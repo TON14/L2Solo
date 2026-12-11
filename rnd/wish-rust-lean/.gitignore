@@ -1,0 +1,6 @@
+target/
+.lake/
+*.node
+*.llbc
+Cargo.lock
+lake-manifest.json

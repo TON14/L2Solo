@@ -1,0 +1,15 @@
+[package]
+name = "wish-napi"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "2", default-features = false, features = ["napi8"] }
+napi-derive = "2"
+wish-core = { path = "../wish-core" }
+
+[build-dependencies]
+napi-build = "2"
