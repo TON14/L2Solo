@@ -1,0 +1,12 @@
+{
+  "name": "l2solo-rnd-fast-check-economy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated property-based testing R&D harness for L2Solo economy and stock invariants",
+  "scripts": {
+    "test": "node run-properties.js"
+  },
+  "devDependencies": {
+    "fast-check": "^3.23.2"
+  }
+}
