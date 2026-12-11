@@ -15,6 +15,28 @@ const HuntCycle = invoke('GameServer/Bot/AI/HuntCycle');
 
 const constant = value => () => value;
 
+// CombatantView defaults, finite coercion, non-finite fallback, and immutability.
+const defaultView = CombatantView.view();
+assert.deepStrictEqual(defaultView, CombatantView.DEFAULTS);
+assert.strictEqual(Object.isFrozen(defaultView), true);
+const coercedView = CombatantView.view({
+    pAtk: '420',
+    pDef: Infinity,
+    mDef: NaN,
+    str: undefined,
+    dex: null,
+    critDamageMul: '1.5',
+    extraIgnored: 999
+});
+assert.strictEqual(coercedView.pAtk, 420);
+assert.strictEqual(coercedView.pDef, CombatantView.DEFAULTS.pDef);
+assert.strictEqual(coercedView.mDef, CombatantView.DEFAULTS.mDef);
+assert.strictEqual(coercedView.str, CombatantView.DEFAULTS.str);
+assert.strictEqual(coercedView.dex, 0);
+assert.strictEqual(coercedView.critDamageMul, 1.5);
+assert.strictEqual('extraIgnored' in coercedView, false);
+assert.strictEqual(Object.isFrozen(coercedView), true);
+
 // A shield that blocks adds its defence (one rule, hot and cold).
 const attacker = CombatantView.view({ pAtk: 1000, critRate: 0 });
 const bare = CombatantView.view({ pDef: 400, dex: 30 });
