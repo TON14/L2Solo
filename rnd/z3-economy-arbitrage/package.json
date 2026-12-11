@@ -1,0 +1,12 @@
+{
+  "name": "l2solo-rnd-z3-economy-arbitrage",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated Z3 SMT solver R&D checking L2Solo C4 economy tables for arbitrage cycles",
+  "scripts": {
+    "check": "node check-arbitrage.js"
+  },
+  "devDependencies": {
+    "z3-solver": "^4.13.4"
+  }
+}
