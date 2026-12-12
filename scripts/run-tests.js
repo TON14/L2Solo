@@ -1283,6 +1283,7 @@ const tests = [
     'tests/test_gear_intermediate_candidates.js',
     'tests/test_minimum_relations_pk.js',
     'tests/test_bot_improvements.js',
+    'tests/test_bot_improvement_rejections.js',
     'tests/test_database_mutation_admission.js',
     'tests/test_party_assembly_events.js',
     'tests/test_market_fulfilled_wanted.js',
@@ -1558,6 +1559,7 @@ const defaultConfigTests = new Set([
     'tests/test_player_board_window.js',
     'tests/test_population_intake.js',
     'tests/test_bot_improvements.js',
+    'tests/test_bot_improvement_rejections.js',
     'tests/test_database_mutation_admission.js',
     'tests/test_party_assembly_events.js',
     // Code-audit fixes 2026-10-14: regression tests of the fixed rows.

@@ -369,7 +369,8 @@ const REFUSALS = new Set(['economy_material_protected', 'economy_funding_changed
     'craft_recipe_changed', 'craft_recipe_materials_changed', 'craft_product_changed', 'craft_product_template_changed',
     'craft_material_identity_changed', 'improvement_source_changed', 'improvement_source_retired',
     'improvement_missing_materials',
-    'soul_crystal_resonance', 'afk_trade_shop_changed', 'afk_trade_stock_changed', 'inventory_item_changed',
+    'soul_crystal_resonance', 'already_owned', 'incompatible_loadout', 'arrow_stock_limit',
+    'afk_trade_shop_changed', 'afk_trade_stock_changed', 'inventory_item_changed',
     'board_cap_reached', 'not_enough_adena']);
 const refused = error => FailureLog.refusal(error) && REFUSALS.has(error.message);
 
