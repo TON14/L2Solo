@@ -1,4 +1,5 @@
 const ItemTemplateIndex = require('../../../Item/ItemTemplateIndex');
+const InventoryMutationQueue = require('../../../Inventory/InventoryMutationQueue');
 const Service = invoke('GameServer/Items/WeaponSAService');
 const Catalog = invoke('GameServer/Items/C4WeaponSAExchange');
 const DataCache = invoke('GameServer/DataCache');
@@ -41,26 +42,28 @@ module.exports = async function weaponSA(session, parts) {
     try {
         if (!actor || session.characterLeaving || session.trade) throw Error('weapon_sa_unavailable');
         if (parts[1] === 'apply' && parts.length === 3) {
-            const matchedContext = context && context.token === parts[2] && context.actor === actor ? context : null;
-            const validateInTx = () => {
-                if (session.actor !== actor || session.characterLeaving || session.trade) throw Error('weapon_sa_unavailable');
-                checkWeightLimit(actor, matchedContext);
-            };
-            validateInTx();
-            const result = await Database.withWeaponSAValidator(validateInTx, () => Service.exchange(session, parts[2]));
-            if (actor.backpack) {
-                Item.bindInventory(actor.backpack);
-                actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
-            }
-            if (session.actor === actor && !session.characterLeaving) {
-                actor.statusUpdateVitals?.(actor);
-                Service.menu(session, result.operation, 0, `Special ability ${result.operation === 'install' ? 'installed' : 'removed'}. Enchantment +${result.weapon.enchant} preserved.`);
-            }
+            await InventoryMutationQueue.run(InventoryMutationQueue.target(actor), async () => {
+                const matchedContext = context && context.token === parts[2] && context.actor === actor ? context : null;
+                const validateInTx = () => {
+                    if (session.actor !== actor || session.characterLeaving || session.trade) throw Error('weapon_sa_unavailable');
+                    checkWeightLimit(actor, matchedContext);
+                };
+                validateInTx();
+                const result = await Database.withWeaponSAValidator(validateInTx, () => Service.exchange(session, parts[2]));
+                if (actor.backpack) {
+                    Item.bindInventory(actor.backpack);
+                    actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
+                }
+                if (session.actor === actor && !session.characterLeaving) {
+                    actor.statusUpdateVitals?.(actor);
+                    Service.menu(session, result.operation, 0, `Special ability ${result.operation === 'install' ? 'installed' : 'removed'}. Enchantment +${result.weapon.enchant} preserved.`);
+                }
+            });
         } else if (parts[1] === 'preview' && parts.length === 4) Service.preview(session, Number(parts[2]), parts[3]);
         else if (parts[1] === 'menu' && parts.length <= 4) Service.menu(session, parts[2], parts[3]);
         else throw Error('Unknown weapon service.');
     } catch (error) {
-        if (session?.actor === actor && !session.characterLeaving) {
+        if (session && session.actor === actor && !session.characterLeaving) {
             session.dataSendToMe?.(invoke('GameServer/Network/Response').actionFailed());
             const message = error.message === 'weapon_sa_tax_changed'
                 ? 'The castle tax changed. Select the weapon to see the new price.'

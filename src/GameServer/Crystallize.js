@@ -1,4 +1,5 @@
 const ItemTemplateIndex = require('./Item/ItemTemplateIndex');
+const InventoryMutationQueue = require('./Inventory/InventoryMutationQueue');
 const C4EnchantRules = invoke('GameServer/Items/C4EnchantRules');
 const Database = invoke('Database');
 const DataCache = invoke('GameServer/DataCache');
@@ -36,75 +37,83 @@ function canCrystallize(session, actor, item, count) {
 async function crystallize(session, objectId, count) {
     const actor = session?.actor;
     const actorId = Number(actor?.fetchId?.());
-    const item = actor?.backpack?.fetchItemRaw?.(objectId);
-    const plan = canCrystallize(session, actor, item, count);
-    if (!plan || !Number.isSafeInteger(actorId) || actorId <= 0 || activeCrystallizers.has(actorId)) {
+    if (!actor || !Number.isSafeInteger(actorId) || actorId <= 0 || session.characterLeaving) {
         if (session && !session.characterLeaving) session.dataSendToMe?.(ServerResponse.actionFailed());
         return false;
     }
-    const crystal = ItemTemplateIndex.find(DataCache.items, plan.grade.crystalId);
-    if (!crystal) {
-        if (!session.characterLeaving) session.dataSendToMe?.(ServerResponse.actionFailed());
-        return false;
-    }
 
-    const sourceId = item.fetchId();
-    const sourceSelfId = item.fetchSelfId();
-    const expectedEnchant = Math.max(0, Number(item.fetchEnchantLevel?.() || 0));
-    const validate = () => {
-        const currentItem = actor.backpack?.fetchItemRaw?.(sourceId);
-        const currentPlan = canCrystallize(session, actor, currentItem, count);
-        if (currentItem !== item || !currentPlan
-            || currentItem.fetchSelfId() !== sourceSelfId
-            || Math.max(0, Number(currentItem.fetchEnchantLevel?.() || 0)) !== expectedEnchant
-            || currentPlan.grade.crystalId !== plan.grade.crystalId
-            || currentPlan.amount !== plan.amount) {
-            throw new Error('crystallize_state_changed');
+    return InventoryMutationQueue.run(InventoryMutationQueue.target(actor), async () => {
+        if (session.actor !== actor || session.characterLeaving) return false;
+        const item = actor.backpack?.fetchItemRaw?.(objectId);
+        const plan = canCrystallize(session, actor, item, count);
+        if (!plan || activeCrystallizers.has(actorId)) {
+            if (!session.characterLeaving) session.dataSendToMe?.(ServerResponse.actionFailed());
+            return false;
         }
-    };
+        const crystal = ItemTemplateIndex.find(DataCache.items, plan.grade.crystalId);
+        if (!crystal) {
+            if (!session.characterLeaving) session.dataSendToMe?.(ServerResponse.actionFailed());
+            return false;
+        }
 
-    activeCrystallizers.add(actorId);
-    try {
-        await CharacterWriteQueue.flushCharacter(actorId);
-        const result = await Database.crystallizeInventoryItem(actorId, {
-            sourceId,
-            sourceSelfId,
-            expectedEnchant,
-            crystalId: plan.grade.crystalId,
-            crystalName: crystal.template?.name || '',
-            crystalAmount: plan.amount,
-            validate
-        });
-        actor.backpack.items = actor.backpack.items.filter((entry) => entry !== item);
-        const existing = actor.backpack.fetchItemRaw(result.id);
-        if (existing) {
-            existing.setAmount(result.amount);
-        } else {
-            actor.backpack.items.push(new Item(result.id, {
-                ...utils.crushOb(crystal),
-                amount: result.amount,
-                equipped: false,
-                slot: 0
-            }));
+        const sourceId = item.fetchId();
+        const sourceSelfId = item.fetchSelfId();
+        const expectedEnchant = Math.max(0, Number(item.fetchEnchantLevel?.() || 0));
+        const validate = () => {
+            const currentItem = actor.backpack?.fetchItemRaw?.(sourceId);
+            const currentPlan = canCrystallize(session, actor, currentItem, count);
+            if (currentItem !== item || !currentPlan
+                || currentItem.fetchSelfId() !== sourceSelfId
+                || Math.max(0, Number(currentItem.fetchEnchantLevel?.() || 0)) !== expectedEnchant
+                || currentPlan.grade.crystalId !== plan.grade.crystalId
+                || currentPlan.amount !== plan.amount) {
+                throw new Error('crystallize_state_changed');
+            }
+        };
+
+        activeCrystallizers.add(actorId);
+        try {
+            await CharacterWriteQueue.flushCharacter(actorId);
+            const result = await Database.crystallizeInventoryItem(actorId, {
+                sourceId,
+                sourceSelfId,
+                expectedEnchant,
+                crystalId: plan.grade.crystalId,
+                crystalName: crystal.template?.name || '',
+                crystalAmount: plan.amount,
+                validate
+            });
+            actor.backpack.items = actor.backpack.items.filter((entry) => entry !== item);
+            const existing = actor.backpack.fetchItemRaw(result.id);
+            if (existing) {
+                existing.setAmount(result.amount);
+            } else {
+                actor.backpack.items.push(new Item(result.id, {
+                    ...utils.crushOb(crystal),
+                    amount: result.amount,
+                    equipped: false,
+                    slot: 0
+                }));
+            }
+            Item.bindInventory(actor.backpack);
+            actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
+            actor.backpack.onInventoryChange?.(sourceSelfId);
+            actor.backpack.onInventoryChange?.(plan.grade.crystalId);
+            if (session.actor === actor && !session.characterLeaving) {
+                actor.statusUpdateVitals?.(actor);
+                session.dataSendToMe?.(ServerResponse.itemsList(actor.backpack.fetchItems()));
+            }
+            return true;
+        } catch (error) {
+            utils.infoWarn('Crystallize', 'rejected %s: %s', actor.fetchName(), error.message);
+            if (session.actor === actor && !session.characterLeaving) {
+                session.dataSendToMe?.(ServerResponse.actionFailed());
+            }
+            return false;
+        } finally {
+            activeCrystallizers.delete(actorId);
         }
-        Item.bindInventory(actor.backpack);
-        actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
-        actor.backpack.onInventoryChange?.(sourceSelfId);
-        actor.backpack.onInventoryChange?.(plan.grade.crystalId);
-        if (session.actor === actor && !session.characterLeaving) {
-            actor.statusUpdateVitals?.(actor);
-            session.dataSendToMe?.(ServerResponse.itemsList(actor.backpack.fetchItems()));
-        }
-        return true;
-    } catch (error) {
-        utils.infoWarn('Crystallize', 'rejected %s: %s', actor.fetchName(), error.message);
-        if (session.actor === actor && !session.characterLeaving) {
-            session.dataSendToMe?.(ServerResponse.actionFailed());
-        }
-        return false;
-    } finally {
-        activeCrystallizers.delete(actorId);
-    }
+    });
 }
 
 module.exports = { crystallize };

@@ -1,5 +1,6 @@
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
 const InventoryLimits = require('../Inventory/InventoryLimits');
+const InventoryMutationQueue = require('../Inventory/InventoryMutationQueue');
 const posture = invoke('GameServer/Actor/Generics/Posture');
 const C4RecipeItems = invoke('GameServer/Items/C4RecipeItems');
 const ServerResponse = invoke('GameServer/Network/Response');
@@ -300,7 +301,7 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
     const actorId = Number(crafter?.fetchId?.());
     const publicStation = isPublicCraftStation(crafterSession);
     const fail = () => {
-        if (session?.actor === customer && !session.characterLeaving) {
+        if (session && session.actor === customer && !session.characterLeaving) {
             if (crafter && recipe) session.dataSendToMe?.(ServerResponse.recipeShopItemInfo(crafter, recipe.recipeId, 0));
             session.dataSendToMe?.(ServerResponse.actionFailed());
         }
@@ -308,26 +309,17 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
     };
     if (!customer || !crafter || customer === crafter || !recipe || !entry
         || session.characterLeaving || session.persistenceMode === 'ephemeral'
-        || customer.isDead?.() || crafter.isDead?.()
-        || customer.fetchIsOnline?.() === false || crafter.fetchIsOnline?.() === false
-        || hasActiveTrade(session) || session.activeEnchantItem
-        || (!order.botOrder && (customer.state?.fetchCombats?.() || customer.state?.fetchHits?.() || customer.state?.fetchCasts?.()))
-        || Number(customer.fetchPrivateStoreType?.() || 0) !== 0
-        || Number(crafter.fetchPrivateStoreType?.()) !== MANUFACTURE || recipe.type !== shop(crafter).type
-        || !knownRecipe(crafter, recipe.recipeId, recipe.type) || craftLevel(crafter, recipe.type) < recipe.level
-        || (!publicStation && Number(crafter.fetchMp?.() || 0) < recipe.mpCost) || !distanceAllows(customer, crafter)
-        || !Number.isSafeInteger(customerId) || !Number.isSafeInteger(actorId) || activeCrafters.has(actorId)) return fail();
+        || !Number.isSafeInteger(customerId) || !Number.isSafeInteger(actorId)) return fail();
 
     const batches = order.batches ?? 1;
     if (!Number.isSafeInteger(batches) || batches < 1 || batches > 64) return fail();
     if (order.botOrder && recipe.successRate < 100 && batches !== 1) return fail();
-    const inputs = publicStation ? require('./StationRecipe').forStation(recipe) : recipe;
-    const consumed = materialPlan(customer.backpack, inputs.materials.map(row => ({ ...row, amount: row.amount * batches })));
     const template = productTemplate(recipe);
-    if (!consumed || !template) return fail();
+    if (!template) return fail();
     const unitPrice = Number(entry.price), price = unitPrice * batches;
-    if (!Number.isSafeInteger(price) || price < 0 || price > MAX_STACK || Number(customer.backpack.fetchTotalAdena?.() || 0) < price) return fail();
+    if (!Number.isSafeInteger(price) || price < 0 || price > MAX_STACK) return fail();
 
+    const inputs = publicStation ? require('./StationRecipe').forStation(recipe) : recipe;
     const product = {
         selfId: recipe.productId,
         name: template.template?.name || '',
@@ -335,75 +327,95 @@ async function craft(session, crafterId, recipeId, random = Math.random, order =
         stackable: !!template.etc?.stackable,
         slot: template.etc?.slot || 0
     };
-    if (!order.botOrder && !checkCustomerLimits(customer, crafter, consumed, product, template, price)) return fail();
-    const crafterMp = publicStation ? Number(crafter.fetchMp()) : Number(crafter.fetchMp()) - recipe.mpCost * batches;
-    const validate = () => {
+
+    return InventoryMutationQueue.runMany([crafter, customer], async () => {
         if (session.actor !== customer || session.characterLeaving || session.persistenceMode === 'ephemeral'
             || crafterSession.actor !== crafter || findSession(actorId) !== crafterSession
-            || order.botOrder && !(World.user?.sessions || []).includes(session)
-            || customer.isDead?.() || crafter.isDead?.() || customer.fetchIsOnline?.() === false || crafter.fetchIsOnline?.() === false
+            || customer.isDead?.() || crafter.isDead?.()
+            || customer.fetchIsOnline?.() === false || crafter.fetchIsOnline?.() === false
             || hasActiveTrade(session) || session.activeEnchantItem
             || (!order.botOrder && (customer.state?.fetchCombats?.() || customer.state?.fetchHits?.() || customer.state?.fetchCasts?.()))
-            || Number(crafter.fetchPrivateStoreType?.()) !== MANUFACTURE || Number(customer.fetchPrivateStoreType?.() || 0) !== 0
+            || Number(customer.fetchPrivateStoreType?.() || 0) !== 0
+            || Number(crafter.fetchPrivateStoreType?.()) !== MANUFACTURE || recipe.type !== shop(crafter).type
             || !shop(crafter).entries.includes(entry) || Number(entry.price) !== unitPrice
-            || order.expectedPrice != null && Number(order.expectedPrice) !== unitPrice
+            || (order.expectedPrice != null && Number(order.expectedPrice) !== unitPrice)
             || !knownRecipe(crafter, recipe.recipeId, recipe.type) || craftLevel(crafter, recipe.type) < recipe.level
-            || !distanceAllows(customer, crafter) || !publicStation && Number(crafter.fetchMp()) < recipe.mpCost * batches
-            || !consumedValid(customer, consumed)
-            || (price > 0 && Number(customer.backpack.fetchTotalAdena?.() || 0) < price)
-            || (!order.botOrder && !checkCustomerLimits(customer, crafter, consumed, product, template, price)))
-            throw Error('player_workshop_changed');
-        return { crafterMp: Number(crafter.fetchMp()) - (publicStation ? 0 : recipe.mpCost * batches) };
-    };
-    let committed;
-    activeCrafters.add(actorId);
-    try {
-        await Promise.all([CharacterWriteQueue.flushCharacter(actorId), CharacterWriteQueue.flushCharacter(customerId)]);
-        validate();
-        const success = order.botOrder || recipe.successRate >= 100 || (Number(random()) * 100) < recipe.successRate;
-        const result = await Database.craftForCustomer(actorId, customerId, {
-            materials: consumed.map(({ item, amount }) => ({ id: item.fetchId(), selfId: item.fetchSelfId(), amount })),
-            product: success ? product : null,
-            crafterMp,
-            price,
-            adena: { name: 'Adena' }, validate,
-            economyCommand: order.economyCommand, funding: order.funding,
-            liveWorkshop: order.botOrder ? { recipeId: recipe.recipeId, batches, unitPrice, publicStation } : null,
-            fundingPacket: order.botOrder ? () => session.coldLifeState?.stats?.money : null, random
-        });
-        committed = { ...result, committed: true, success: result.success ?? success };
-        crafter.setMp?.(result.crafterMp ?? crafterMp);
-        applyMaterials(customer, consumed, result.sources);
-        if (committed.success) applyItem(customer, result.product.id, result.product.amount, {
-            ...utils.crushOb(template), amount: product.amount, equipped: false, slot: product.slot
-        });
-        applyAdena(customer, result.customerAdena);
-        applyAdena(crafter, result.crafterAdena);
-        if (session.actor === customer && !session.characterLeaving) {
-            customer.statusUpdateVitals?.(customer);
-            session.dataSendToMe?.(ServerResponse.itemsList(customer.backpack.fetchItems()));
-            session.dataSendToMe?.(ServerResponse.recipeShopItemInfo(crafter, recipe.recipeId, committed.success ? 1 : 0));
-        }
-        if (crafterSession?.actor === crafter && !crafterSession.characterLeaving) {
-            crafter.statusUpdateVitals?.(crafter);
-            crafter.automation?.replenishVitals?.(crafter);
-            crafterSession.dataSendToMe?.(ServerResponse.itemsList(crafter.backpack.fetchItems()));
-        }
-        if (order.botOrder && session.coldLifeState) {
-            PrivateStoreTrade.syncInventory(session, customer, await Database.fetchItems(customerId), price,
-                { ...order.funding, itemId: recipe.productId });
-        }
-        return order.botOrder ? committed : committed.success;
-    } catch (error) {
-        if (committed) {
-            utils.infoWarn('Crafting', 'presentation after committed manufacture: %s', error.message);
+            || (!publicStation && Number(crafter.fetchMp?.() || 0) < recipe.mpCost * batches) || !distanceAllows(customer, crafter)
+            || activeCrafters.has(actorId)) return fail();
+
+        const consumed = materialPlan(customer.backpack, inputs.materials.map(row => ({ ...row, amount: row.amount * batches })));
+        if (!consumed || Number(customer.backpack.fetchTotalAdena?.() || 0) < price) return fail();
+        if (!order.botOrder && !checkCustomerLimits(customer, crafter, consumed, product, template, price)) return fail();
+
+        const crafterMp = publicStation ? Number(crafter.fetchMp()) : Number(crafter.fetchMp()) - recipe.mpCost * batches;
+        const validate = () => {
+            if (session.actor !== customer || session.characterLeaving || session.persistenceMode === 'ephemeral'
+                || crafterSession.actor !== crafter || findSession(actorId) !== crafterSession
+                || order.botOrder && !(World.user?.sessions || []).includes(session)
+                || customer.isDead?.() || crafter.isDead?.() || customer.fetchIsOnline?.() === false || crafter.fetchIsOnline?.() === false
+                || hasActiveTrade(session) || session.activeEnchantItem
+                || (!order.botOrder && (customer.state?.fetchCombats?.() || customer.state?.fetchHits?.() || customer.state?.fetchCasts?.()))
+                || Number(crafter.fetchPrivateStoreType?.()) !== MANUFACTURE || Number(customer.fetchPrivateStoreType?.() || 0) !== 0
+                || !shop(crafter).entries.includes(entry) || Number(entry.price) !== unitPrice
+                || order.expectedPrice != null && Number(order.expectedPrice) !== unitPrice
+                || !knownRecipe(crafter, recipe.recipeId, recipe.type) || craftLevel(crafter, recipe.type) < recipe.level
+                || !distanceAllows(customer, crafter) || !publicStation && Number(crafter.fetchMp()) < recipe.mpCost * batches
+                || !consumedValid(customer, consumed)
+                || (price > 0 && Number(customer.backpack.fetchTotalAdena?.() || 0) < price)
+                || (!order.botOrder && !checkCustomerLimits(customer, crafter, consumed, product, template, price)))
+                throw Error('player_workshop_changed');
+            return { crafterMp: Number(crafter.fetchMp()) - (publicStation ? 0 : recipe.mpCost * batches) };
+        };
+        let committed;
+        activeCrafters.add(actorId);
+        try {
+            await Promise.all([CharacterWriteQueue.flushCharacter(actorId), CharacterWriteQueue.flushCharacter(customerId)]);
+            validate();
+            const success = order.botOrder || recipe.successRate >= 100 || (Number(random()) * 100) < recipe.successRate;
+            const result = await Database.craftForCustomer(actorId, customerId, {
+                materials: consumed.map(({ item, amount }) => ({ id: item.fetchId(), selfId: item.fetchSelfId(), amount })),
+                product: success ? product : null,
+                crafterMp,
+                price,
+                adena: { name: 'Adena' }, validate,
+                economyCommand: order.economyCommand, funding: order.funding,
+                liveWorkshop: order.botOrder ? { recipeId: recipe.recipeId, batches, unitPrice, publicStation } : null,
+                fundingPacket: order.botOrder ? () => session.coldLifeState?.stats?.money : null, random
+            });
+            committed = { ...result, committed: true, success: result.success ?? success };
+            crafter.setMp?.(result.crafterMp ?? crafterMp);
+            applyMaterials(customer, consumed, result.sources);
+            if (committed.success) applyItem(customer, result.product.id, result.product.amount, {
+                ...utils.crushOb(template), amount: product.amount, equipped: false, slot: product.slot
+            });
+            applyAdena(customer, result.customerAdena);
+            applyAdena(crafter, result.crafterAdena);
+            if (session.actor === customer && !session.characterLeaving) {
+                customer.statusUpdateVitals?.(customer);
+                session.dataSendToMe?.(ServerResponse.itemsList(customer.backpack.fetchItems()));
+                session.dataSendToMe?.(ServerResponse.recipeShopItemInfo(crafter, recipe.recipeId, committed.success ? 1 : 0));
+            }
+            if (crafterSession?.actor === crafter && !crafterSession.characterLeaving) {
+                crafter.statusUpdateVitals?.(crafter);
+                crafter.automation?.replenishVitals?.(crafter);
+                crafterSession.dataSendToMe?.(ServerResponse.itemsList(crafter.backpack.fetchItems()));
+            }
+            if (order.botOrder && session.coldLifeState) {
+                PrivateStoreTrade.syncInventory(session, customer, await Database.fetchItems(customerId), price,
+                    { ...order.funding, itemId: recipe.productId });
+            }
             return order.botOrder ? committed : committed.success;
+        } catch (error) {
+            if (committed) {
+                utils.infoWarn('Crafting', 'presentation after committed manufacture: %s', error.message);
+                return order.botOrder ? committed : committed.success;
+            }
+            utils.infoWarn('Crafting', 'manufacture rejected: %s', error.message || error);
+            return fail();
+        } finally {
+            activeCrafters.delete(actorId);
         }
-        utils.infoWarn('Crafting', 'manufacture rejected: %s', error.message || error);
-        return fail();
-    } finally {
-        activeCrafters.delete(actorId);
-    }
+    });
 }
 
 module.exports = { MANUFACTURE, MANUFACTURE_MANAGE, shop, open, title, publish, makeInfo, previous, craft };

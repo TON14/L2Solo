@@ -1,6 +1,7 @@
 const Catalog = require('../../../Items/DimensionalDiamondCatalog');
 const ItemTemplateIndex = require('../../../Item/ItemTemplateIndex');
 const InventoryLimits = require('../../../Inventory/InventoryLimits');
+const InventoryMutationQueue = require('../../../Inventory/InventoryMutationQueue');
 const data = Catalog.data;
 const Service = invoke('GameServer/Quest/QuestService');
 const Profession = invoke('GameServer/SecondProfession');
@@ -92,28 +93,35 @@ module.exports = function diamondExchange(session, parts) {
             if (actorBusy(session, actor)) throw new Error('Exchange is currently unavailable');
             checkCapacityAndWeight(actor, recipe);
         };
-        let rows;
-        try {
-            validate();
-            rows = await Database.exchangeDimensionalDiamond(actor.fetchId(), itemId, { validate });
-        } catch (error) {
-            if (current()) return render(session, 'The exchange could not be completed. Check your Dimensional Diamonds, bag space and weight.');
-            return;
-        }
-        // A new selection loads its own inventory. Keep an accepted exchange
-        // on the original character without refreshing its detached actor.
-        if (session.actor !== actor || session.characterLeaving) return;
-        for (const row of rows) {
-            if (!row.amount) actor.backpack.items = actor.backpack.items.filter(item => item.fetchId() !== row.id);
-            else if (actor.backpack.fetchItemRaw(row.id)) actor.backpack.fetchItemRaw(row.id).setAmount(row.amount);
-            else actor.backpack.insertItem(row.id, row.selfId, row);
-        }
-        Item.bindInventory(actor.backpack);
-        actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
-        actor.statusUpdateVitals?.(actor);
-        session.dataSendToMe(Response.itemsList(actor.backpack.fetchItems()));
-        Service.transmitItemReceived(session, itemId, 1);
-        if (current()) return render(session, `Received ${H.itemName(itemId)}.`);
+        return InventoryMutationQueue.run(InventoryMutationQueue.target(actor), async () => {
+            if (!current()) return;
+            if (!Catalog.hasNpc(session.activeNpcTalk?.selfId) || !Profession.nearbyNpc(session) || actorBusy(session, actor)) {
+                return session.dataSendToMe(Response.actionFailed());
+            }
+            let rows;
+            try {
+                validate();
+                rows = await Database.exchangeDimensionalDiamond(actor.fetchId(), itemId, { validate });
+            } catch (error) {
+                if (current()) return render(session, 'The exchange could not be completed. Check your Dimensional Diamonds, bag space and weight.');
+                return;
+            }
+            // A new selection loads its own inventory. Keep an accepted exchange
+            // on the original character without refreshing its detached actor.
+            if (session.actor !== actor) return;
+            for (const row of rows) {
+                if (!row.amount) actor.backpack.items = actor.backpack.items.filter(item => item.fetchId() !== row.id);
+                else if (actor.backpack.fetchItemRaw(row.id)) actor.backpack.fetchItemRaw(row.id).setAmount(row.amount);
+                else actor.backpack.insertItem(row.id, row.selfId, row);
+            }
+            Item.bindInventory(actor.backpack);
+            actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
+            if (session.characterLeaving) return;
+            actor.statusUpdateVitals?.(actor);
+            session.dataSendToMe(Response.itemsList(actor.backpack.fetchItems()));
+            Service.transmitItemReceived(session, itemId, 1);
+            if (current()) return render(session, `Received ${H.itemName(itemId)}.`);
+        });
     }).catch(error => {
         utils.infoWarn('Quest', 'diamond exchange failed: %s', error.message);
         if (current()) session.dataSendToMe(Response.actionFailed());
