@@ -13,6 +13,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { randomInt } = require('node:crypto');
 const MIN_RANDOM_CREST_ID = 0x10000000;
 const mutationAdmission = new AsyncLocalStorage();
+const weaponSAValidator = new AsyncLocalStorage();
 // Bots the overdue line named: who moves their revision, with the caller (a
 // worker step begun before the move is refused). Four bots, 60 lines each.
 const revisionTrace = new Map();
@@ -9184,14 +9185,34 @@ const Database = {
             return { currentFeed, remaining:food.amount-1 };
         }, 'pet:mount-food'));
     },
-    exchangeDimensionalDiamond(characterId, itemId) {
+    exchangeDimensionalDiamond(characterId, itemId, options = {}) {
         return withCharacterFlush(characterId, () => inTransaction(() => {
+            options?.validate?.();
             const recipe = require('./GameServer/Items/DimensionalDiamondCatalog').recipe(itemId);
             if (!recipe) throw new Error('Invalid dimensional diamond exchange');
-            const diamonds = all('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 7562 AND equipped = 0 ORDER BY id', [characterId]);
+            const diamonds = all('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 7562 AND equipped = 0 AND amount > 0 ORDER BY id', [characterId]);
             if (diamonds.reduce((sum, item) => sum + item.amount, 0) < recipe.cost) throw new Error('Not enough dimensional diamonds');
             const template = ItemTemplateIndex.findStrictRequired(DataCache.items, itemId);
             if (!template?.etc.stackable) throw new Error('Missing teleport scroll template');
+            let remainingPreview = recipe.cost;
+            let freedSlots = 0;
+            for (const item of diamonds) {
+                const used = Math.min(remainingPreview, item.amount);
+                if (!used) break;
+                remainingPreview -= used;
+                if (used === item.amount) freedSlots += 1;
+            }
+            const scroll = one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? AND equipped = 0 AND amount > 0 ORDER BY id LIMIT 1', [characterId, itemId]);
+            if (scroll) {
+                const nextAmount = Number(scroll.amount) + 1;
+                if (!Number.isSafeInteger(nextAmount) || nextAmount > 2147483647) throw new Error('Inventory stack overflow');
+            } else if (freedSlots === 0) {
+                const ownerRow = one('SELECT race FROM characters WHERE id = ?', [characterId]);
+                const expandSkill = one('SELECT level FROM skills WHERE characterId = ? AND selfId = 1372', [characterId]);
+                const slotLimit = InventoryLimits.capacity(ownerRow?.race, expandSkill?.level || 0);
+                const currentSlots = Number(one('SELECT COUNT(*) AS count FROM items WHERE characterId = ? AND amount > 0', [characterId])?.count || 0);
+                if (currentSlots + 1 > slotLimit) throw new Error('Inventory is full');
+            }
             const changed = new Set();
             let remaining = recipe.cost;
             for (const item of diamonds) {
@@ -9202,7 +9223,6 @@ const Database = {
                 if (used === item.amount) write('DELETE FROM items WHERE id = ?', [item.id]);
                 else write('UPDATE items SET amount = ? WHERE id = ?', [item.amount - used, item.id]);
             }
-            const scroll = one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? AND equipped = 0 ORDER BY id LIMIT 1', [characterId, itemId]);
             if (scroll) { write('UPDATE items SET amount = amount + 1 WHERE id = ?', [scroll.id]); changed.add(scroll.id); }
             else changed.add(Number(write('INSERT INTO items(selfId, name, amount, characterId) VALUES (?, ?, 1, ?)', [itemId, template.template.name, characterId]).insertId));
             return [...changed].map(id => one('SELECT * FROM items WHERE id = ? AND characterId = ?', [id, characterId]) || { id, amount: 0 });
@@ -9368,13 +9388,19 @@ const Database = {
             return true;
         }, 'item:soul-crystal'));
     },
-    exchangePetTicket(characterId, ticketId) {
+    exchangePetTicket(characterId, ticketId, options = {}) {
         return withCharacterFlush(characterId, () => inTransaction(() => {
+            options?.validate?.();
             const ticket = one('SELECT selfId, amount, equipped FROM items WHERE id = ? AND characterId = ?', [ticketId, characterId]);
             const output = require('./GameServer/Pets/PetExchangeData').tickets[ticket?.selfId];
             if (!ticket || !output || ticket.amount < 1 || ticket.equipped) throw new Error('Pet ticket missing or no longer owned');
-            const slots = one('SELECT COUNT(*) AS count FROM items WHERE characterId = ?', [characterId]).count;
-            if (ticket.amount > 1 && slots >= 80) throw new Error('Inventory is full');
+            if (ticket.amount > 1) {
+                const ownerRow = one('SELECT race FROM characters WHERE id = ?', [characterId]);
+                const expandSkill = one('SELECT level FROM skills WHERE characterId = ? AND selfId = 1372', [characterId]);
+                const slotLimit = InventoryLimits.capacity(ownerRow?.race, expandSkill?.level || 0);
+                const slots = Number(one('SELECT COUNT(*) AS count FROM items WHERE characterId = ? AND amount > 0', [characterId])?.count || 0);
+                if (slots >= slotLimit) throw new Error('Inventory is full');
+            }
             const remaining = ticket.amount - 1;
             if (remaining) write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [remaining, ticketId, characterId]);
             else write('DELETE FROM items WHERE id = ? AND characterId = ?', [ticketId, characterId]);
@@ -9739,10 +9765,15 @@ const Database = {
         }, 'craft:self'));
     },
 
+    withWeaponSAValidator(validator, work) {
+        return weaponSAValidator.run(validator, work);
+    },
+
     exchangeWeaponSA(characterId, { npcId, recipeId, sourceObjectId, expectedSelfId, expectedEnchant, validate, smith, expectedOwner, expectedTax }) {
         let publishIncome;
         return withCharacterFlush(characterId, () => inTransaction(() => {
             validate();
+            weaponSAValidator.getStore()?.();
             const catalog = invoke('GameServer/Items/C4WeaponSAExchange');
             const recipe = catalog.resolve(npcId, recipeId);
             const target = recipe && ItemTemplateIndex.findStrictRequired(DataCache.items, recipe.productId);
@@ -9865,7 +9896,7 @@ const Database = {
             for (const [selfId, amount] of required) {
                 const rows = all(`SELECT id, selfId, amount, equipped, slot
                     FROM items
-                    WHERE characterId = ? AND selfId = ? AND amount > 0
+                    WHERE characterId = ? AND selfId = ? AND amount > 0 AND COALESCE(enchant, 0) = 0
                     ORDER BY equipped ASC, id`, [characterId, selfId]);
                 if (rows.reduce((sum, row) => sum + Number(row.amount || 0), 0) < amount) {
                     throw new Error('combination ingredient changed');
