@@ -265,20 +265,43 @@ async function openReviewActions(clanIds) {
     return open;
 }
 
+async function reviewClanLevels(clanIds) {
+    const rows = await Database.execute(
+        [`SELECT id, level FROM clans WHERE id IN (${clanIds.map(() => '?').join(',')})`, clanIds],
+        'clan-review:levels'
+    );
+    const levels = new Map();
+    for (const row of rows || []) {
+        const id = number(row?.id);
+        if (id > 0 && row.level !== undefined && row.level !== null
+            && String(row.level).trim() !== '' && Number.isFinite(Number(row.level))) {
+            levels.set(id, number(row.level));
+        }
+    }
+    return levels;
+}
+
 async function scheduleReviews() {
     const at = Date.now();
     releaseLeaseWaits(at);
     const events = await ReviewEvents.drain(Database);
     if (!events.length) return;
+    const clanIds = events.map(event => event.clanId);
     let open;
-    try { open = await openReviewActions(events.map(event => event.clanId)); } catch (error) {
+    let levels;
+    try {
+        open = await openReviewActions(clanIds);
+        levels = await reviewClanLevels(clanIds);
+    } catch (error) {
         for (const event of events) for (const cause of event.causes) ReviewEvents.changed(event.clanId, cause);
         throw error;
     }
     for (let index = 0; index < events.length; index++) {
         const event = events[index];
+        const level = levels.get(number(event.clanId));
         try {
             for (const actionType of [ACTION_TYPES.PLAN, ACTION_TYPES.SUPPLIES]) {
+                if (actionType === ACTION_TYPES.SUPPLIES && level !== undefined && level < 1) continue;
                 const active = open.get(`${event.clanId}:${actionType}`);
                 // A running action owns its captured input. Keep the event for
                 // a later pass instead of discarding a concurrent change: at
@@ -524,7 +547,7 @@ async function execute(action, options = {}) {
             case ACTION_TYPES.SUPPLIES:
                 result = await WarehouseService.resolveClan(clan, { deadlineAt,
                     batchSize: Config.warehouseDepositBatchSize });
-                {
+                if (number(clan.level) >= 1 && result?.reason !== 'warehouse_level_unavailable') {
                     const exchange = await invoke('GameServer/Clan/ClanWarehouseEquipmentService').resolveClan(clan.id, { deadlineAt });
                     result.exchanged = number(exchange.exchanged); result.warehousePending = exchange.pending === true;
                 }
@@ -643,6 +666,10 @@ async function resolveAction(action, options = {}) {
                 await scheduleTitleReview(clan);
             }
             const advanced = result?.advanced?.ok === true || result?.advanced === true;
+            if (clan && ok && String(action.actionType) === ACTION_TYPES.PLAN
+                && number(clan.level) < 1 && !advanced && !result?.production) {
+                await scheduleProduction(clan);
+            }
             const marketMiss = String(action.actionType) === ACTION_TYPES.MARKET
                 && String(result?.reason || result?.code || '') === Contracts.REASON_CODES.MARKET_NO_OFFER;
             const playerMarketWait = marketMiss
