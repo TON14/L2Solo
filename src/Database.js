@@ -9656,17 +9656,19 @@ const Database = {
     // row keeps vitals saved at level-up only, so it lags a hot body's.
     craftInventoryItems(characterId, { materials, product, mp, coldState = null, economyCommand = null,
         recipeId = 0, batches = 1, random = Math.random, validate = null, liveMp = null }) {
+        const MAX_STACK = 0x7fffffff;
         return withCharacterFlush(characterId, () => inTransaction(() => {
             const step = economyStepUnsafe(characterId, economyCommand, EconomyCommit.KINDS.craft);
             if (step?.replay) return step.replay;
-            validate?.();
+            const live = validate?.();
+            if (!step && live?.mp != null) mp = live.mp;
             let success = !!product;
             if (step) {
                 const recipe = C4Recipes.resolveByRecipeId(recipeId);
                 if (!recipe || !Number.isSafeInteger(batches) || batches < 1 || batches > 64
                     || !one('SELECT recipeId FROM character_recipes WHERE characterId=? AND recipeId=?', [characterId, recipeId])) throw Error('craft_recipe_changed');
                 const skill = one('SELECT level FROM skills WHERE characterId=? AND selfId=?',
-                    [characterId, recipe.type === 'dwarven' ? 172 : 132]);
+                    [characterId, recipe.type === 'dwarven' ? 172 : 1320]);
                 const currentMp = step.row.phase === 'cold' ? Number(step.row.mp) : Number(liveMp?.() || 0);
                 if (Number(skill?.level || 0) < Number(recipe.level) || currentMp < recipe.mpCost * batches) throw Error('craft_skill_or_mp_changed');
                 const required = new Map(), supplied = new Map();
@@ -9700,9 +9702,24 @@ const Database = {
                 if (Diagnostics.active()) stageNativeDiagnostic(characterId, step, 'craft_material', 'validated',
                     { item: Number(material.selfId), nativeId: Number(source.id), recipeId: Number(recipeId), owned: Number(source.amount), requested: Number(material.amount) });
             }
-            const target = product?.stackable ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? ORDER BY id LIMIT 1', [characterId, product.selfId]) : null;
+            const target = product?.stackable ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? AND amount > 0 ORDER BY id LIMIT 1', [characterId, product.selfId]) : null;
             let productId = Number(target?.id || 0);
             const productAmount = Number(target?.amount || 0) + Number(product?.amount || 0);
+            if (product && (!Number.isSafeInteger(productAmount) || productAmount <= 0 || productAmount > MAX_STACK)) {
+                throw new Error('craft_product_overflow');
+            }
+            if (product && !target) {
+                const freedSlots = sources.filter((source) => source.amount <= 0).length;
+                const neededSlots = product.stackable ? 1 : Number(product.amount);
+                const netAddedSlots = neededSlots - freedSlots;
+                if (netAddedSlots > 0) {
+                    const ownerRow = one('SELECT race FROM characters WHERE id = ?', [characterId]);
+                    const expandSkill = one('SELECT level FROM skills WHERE characterId = ? AND selfId = 1372', [characterId]);
+                    const slotLimit = InventoryLimits.capacity(ownerRow?.race, expandSkill?.level || 0);
+                    const currentSlots = Number(one('SELECT COUNT(*) AS count FROM items WHERE characterId = ? AND amount > 0', [characterId])?.count || 0);
+                    if (currentSlots + netAddedSlots > slotLimit) throw new Error('craft_inventory_full');
+                }
+            }
             sources.forEach((source) => source.amount <= 0 ? write('DELETE FROM items WHERE id = ? AND characterId = ?', [source.id, characterId]) : write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [source.amount, source.id, characterId]));
             if (target) write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [productAmount, productId, characterId]);
             else if (product) {
@@ -10479,18 +10496,24 @@ const Database = {
                 } else if (clanCraft.learning) throw new Error('clan recipe knowledge changed');
                 crafterMp = Number(clanCrafter.mp) - Number(clanCraft.mpCost);
             }
+            const MAX_STACK = 0x7fffffff;
             const sources = [];
             for (const material of [...materials].sort((left, right) => Number(left.id) - Number(right.id))) {
                 const source = one('SELECT id, selfId, amount, equipped FROM items WHERE id = ? AND characterId = ?', [material.id, customerId]);
-                if (!source || (workshop || liveWorkshop) && source.equipped || Number(source.selfId) !== Number(material.selfId) || Number(source.amount) < Number(material.amount)) throw new Error('customer craft material changed');
+                if (!source || source.equipped || Number(source.selfId) !== Number(material.selfId) || Number(source.amount) < Number(material.amount)) throw new Error('customer craft material changed');
                 sources.push({ id: Number(source.id), amount: Number(source.amount) - Number(material.amount) });
                 if (Diagnostics.active()) stageNativeDiagnostic(customerId, null, 'craft_material', 'validated',
                     { item: Number(material.selfId), nativeId: Number(source.id), recipeId: Number(clanCraft?.recipeId || 0), owned: Number(source.amount), requested: Number(material.amount) });
             }
-            const fee = Number(price) || 0;
-            const customerAdena = fee > 0 ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 57 ORDER BY id LIMIT 1', [customerId]) : null;
+            const fee = price == null ? 0 : Number(price);
+            if (!Number.isSafeInteger(fee) || fee < 0 || fee > MAX_STACK) throw Error('craft_fee_overflow');
+            const customerAdena = fee > 0 ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 57 AND amount > 0 ORDER BY id LIMIT 1', [customerId]) : null;
             if (fee > 0 && (!customerAdena || Number(customerAdena.amount) < fee)) throw new Error('customer adena changed');
-            let crafterAdena = fee > 0 ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 57 ORDER BY id LIMIT 1', [crafterId]) : null;
+            let crafterAdena = fee > 0 ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 57 AND amount > 0 ORDER BY id LIMIT 1', [crafterId]) : null;
+            if (fee > 0 && crafterAdena) {
+                const projectedCrafterAdena = Number(crafterAdena.amount) + fee;
+                if (!Number.isSafeInteger(projectedCrafterAdena) || projectedCrafterAdena > MAX_STACK) throw Error('craft_fee_overflow');
+            }
             // One native roll after validated physical inputs and fees;
             // the saved completion returns before every mutable quote check.
             if (step) {
@@ -10501,10 +10524,23 @@ const Database = {
             const warehouseOutput = !!manualOrder && clanOrder.final === true;
             const target = product?.stackable ? warehouseOutput
                 ? one('SELECT id, amount FROM clan_warehouse_items WHERE clanId = ? AND selfId = ? AND enchant = 0 ORDER BY id LIMIT 1', [manualOrder.clanId, product.selfId])
-                : one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? ORDER BY id LIMIT 1', [customerId, product.selfId]) : null;
+                : one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? AND amount > 0 ORDER BY id LIMIT 1', [customerId, product.selfId]) : null;
             let productId = Number(target?.id || 0);
             const productAmount = Number(target?.amount || 0) + Number(product?.amount || 0);
-            if (!Number.isSafeInteger(productAmount) || productAmount < 0) throw Error('craft_product_overflow');
+            if (product && (!Number.isSafeInteger(productAmount) || productAmount <= 0 || productAmount > MAX_STACK)) throw Error('craft_product_overflow');
+            if (!warehouseOutput && product && !target) {
+                const freedSlots = sources.filter((source) => source.amount <= 0).length
+                    + (fee > 0 && Number(customerAdena.amount) === fee ? 1 : 0);
+                const neededSlots = product.stackable ? 1 : Number(product.amount);
+                const netAddedSlots = neededSlots - freedSlots;
+                if (netAddedSlots > 0) {
+                    const customerRow = one('SELECT race FROM characters WHERE id = ?', [customerId]);
+                    const expandSkill = one('SELECT level FROM skills WHERE characterId = ? AND selfId = 1372', [customerId]);
+                    const slotLimit = InventoryLimits.capacity(customerRow?.race, expandSkill?.level || 0);
+                    const currentSlots = Number(one('SELECT COUNT(*) AS count FROM items WHERE characterId = ? AND amount > 0', [customerId])?.count || 0);
+                    if (currentSlots + netAddedSlots > slotLimit) throw new Error('craft_inventory_full');
+                }
+            }
             sources.forEach((source) => source.amount <= 0 ? write('DELETE FROM items WHERE id = ? AND characterId = ?', [source.id, customerId]) : write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [source.amount, source.id, customerId]));
             if (warehouseOutput && product) {
                 if (target) write('UPDATE clan_warehouse_items SET amount = ?, updatedAt = ? WHERE id = ? AND clanId = ?', [productAmount, now(), productId, manualOrder.clanId]);
@@ -10549,10 +10585,12 @@ const Database = {
             }
             let nextCrafterAdena = null;
             if (fee > 0) {
-                write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [Number(customerAdena.amount) - fee, customerAdena.id, customerId]);
+                const nextCustomerAdena = Number(customerAdena.amount) - fee;
+                if (nextCustomerAdena <= 0) write('DELETE FROM items WHERE id = ? AND characterId = ?', [customerAdena.id, customerId]);
+                else write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [nextCustomerAdena, customerAdena.id, customerId]);
                 if (crafterAdena) {
                     nextCrafterAdena = Number(crafterAdena.amount) + fee;
-                    if (!Number.isSafeInteger(nextCrafterAdena)) throw Error('craft_fee_overflow');
+                    if (!Number.isSafeInteger(nextCrafterAdena) || nextCrafterAdena > MAX_STACK) throw Error('craft_fee_overflow');
                     write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [nextCrafterAdena, crafterAdena.id, crafterId]);
                 } else {
                     const id = write('INSERT INTO items (selfId, name, amount, equipped, slot, characterId) VALUES (57, ?, ?, 0, 0, ?)', [adena?.name || 'Adena', fee, crafterId]).insertId;
