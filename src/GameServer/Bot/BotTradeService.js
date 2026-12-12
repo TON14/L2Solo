@@ -33,6 +33,14 @@ function isRealPlayerSession(session) {
     return !!session?.actor && !isBotSession(session) && session.actor.fetchIsOnline?.() !== false;
 }
 
+function isActorDead(actor) {
+    return Boolean(actor?.isDead?.() || actor?.state?.fetchDead?.());
+}
+
+function inPrivateStore(actor) {
+    return Number(actor?.fetchPrivateStoreType?.() || 0) !== 0;
+}
+
 function actorName(session) {
     return session?.actor?.fetchName?.() || session?.accountId || 'unknown';
 }
@@ -169,7 +177,10 @@ function tradeIsOpen(trade) {
         cancelTrade(trade, 'disconnected');
         return false;
     }
-    if (trade.botSession.actor.isDead?.() || actorDistance(trade.playerSession.actor, trade.botSession.actor) > TRADE_RANGE) {
+    if (isActorDead(trade.playerSession.actor) || isActorDead(trade.botSession.actor)
+        || inPrivateStore(trade.playerSession.actor)
+        || (!trade.negotiationId && inPrivateStore(trade.botSession.actor))
+        || actorDistance(trade.playerSession.actor, trade.botSession.actor) > TRADE_RANGE) {
         cancelTrade(trade, 'state_changed');
         return false;
     }
@@ -229,7 +240,10 @@ function createTrade(playerSession, botSession, direction, metadata = {}) {
 }
 
 function canStart(playerSession, botSession, { allowMerchant = false } = {}) {
-    if (!isRealPlayerSession(playerSession) || !isBotSession(botSession) || !botSession.actor) return 'invalid_target';
+    if (!isRealPlayerSession(playerSession) || !isBotSession(botSession) || !botSession.actor
+        || botSession.actor.fetchIsOnline?.() === false) return 'invalid_target';
+    if (isActorDead(playerSession.actor) || isActorDead(botSession.actor)) return 'actor_dead';
+    if (inPrivateStore(playerSession.actor) || (!allowMerchant && inPrivateStore(botSession.actor))) return 'private_store_active';
     if (botSession.plan === 'merchant' && !allowMerchant) return 'merchant_store';
     if (actorDistance(playerSession.actor, botSession.actor) > TRADE_RANGE) return 'too_far';
     if (committingTrade(playerSession) || committingTrade(botSession)) return 'trade_committing';
@@ -246,8 +260,12 @@ function startPlayerTrade(playerSession, targetSession) {
         return { ok: true, trade: existing, reused: true };
     }
 
+    const targetTrade = activeTradeFor(targetSession);
+    if (targetTrade && targetTrade.playerSession !== playerSession) {
+        return { ok: false, reason: 'trade_active' };
+    }
+
     cancel(playerSession, 'replaced', false);
-    cancel(targetSession, 'replaced', false);
 
     const trade = createTrade(playerSession, targetSession, 'player_inbound');
     attachTrade(trade);
@@ -263,8 +281,11 @@ function startBuffTrade(playerSession, botSession, offer) {
         || Number(offer.providerId) !== Number(botSession.actor.fetchId())
         || !Number.isSafeInteger(Number(offer.price)) || Number(offer.price) <= 0
         || Number(offer.price) > MAX_ADENA_AMOUNT) return { ok: false, reason: 'invalid_buff_quote' };
+    const targetTrade = activeTradeFor(botSession);
+    if (targetTrade && targetTrade.playerSession !== playerSession) {
+        return { ok: false, reason: 'trade_active' };
+    }
     cancel(playerSession, 'replaced', false);
-    cancel(botSession, 'replaced', false);
     const trade = createTrade(playerSession, botSession, 'player_inbound');
     trade.buffService = offer;
     attachTrade(trade);
@@ -341,12 +362,16 @@ function addPlayerItem(playerSession, objectId, amount) {
     // Player payments use the client's signed 32-bit count, not the ordinary item cap.
     const itemLimit = Number(item.fetchSelfId()) === 57 ? MAX_ADENA_AMOUNT : MAX_ITEM_AMOUNT;
     const limit = trade.buffService ? Number(trade.buffService.price) : itemLimit;
-    const qty = Math.max(1, Math.min(limit, Math.floor(Number(amount) || 1)));
-    if (isIndividualEnchantScroll(item) && qty > Number(item.fetchAmount()) - (current?.count || 0)) {
-        return { ok: false, reason: 'insufficient_item' };
+    const rawAmount = Number(amount);
+    if (!Number.isSafeInteger(rawAmount) || rawAmount <= 0) return { ok: false, reason: 'invalid_amount' };
+    const qty = Math.min(limit, rawAmount);
+    if (!item.fetchStackable?.()) {
+        if (current || rawAmount !== 1) return { ok: false, reason: 'insufficient_item' };
     }
-    const nextCount = Math.min(item.fetchAmount(), limit, (current?.count || 0) + qty);
-    if (nextCount <= 0 || nextCount + minimumRetain(item) > Number(item.fetchAmount())) return { ok: false, reason: 'insufficient_item' };
+    const owned = Number(item.fetchAmount());
+    const previousCount = current?.count || 0;
+    const nextCount = Math.min(owned, limit, previousCount + qty);
+    if (nextCount <= previousCount || nextCount + minimumRetain(item) > owned) return { ok: false, reason: 'insufficient_item' };
     const line = lineFor(item, nextCount);
     trade.playerItems.set(Number(objectId), line);
     trade.playerConfirmed = false;
@@ -363,7 +388,9 @@ function offerBotItem(botSession, objectId, amount, { batchScrolls = false } = {
     const current = trade.botItems.get(canonicalObjectId);
     if (!current && trade.botItems.size >= MAX_TRADE_LINES) return { ok: false, reason: 'trade_line_limit' };
 
-    const requested = Math.max(1, Math.min(MAX_ITEM_AMOUNT, Math.floor(Number(amount) || 1)));
+    const rawAmount = Number(amount);
+    if (!Number.isSafeInteger(rawAmount) || rawAmount <= 0) return { ok: false, reason: 'invalid_amount' };
+    const requested = Math.min(MAX_ITEM_AMOUNT, rawAmount);
     const reservations = botReservations(botSession);
     const previousReservation = reservations.get(canonicalObjectId);
     if (previousReservation && previousReservation.tradeId !== trade.id) {
@@ -753,14 +780,20 @@ async function finishCommit(trade, playerSession, entries, databaseTransfers) {
             }
         } });
     } catch (error) {
-        // The transaction wrote nothing: the trade is open again and can be
-        // confirmed or cancelled as before.
+        // The transaction wrote nothing: if the player left or switched characters
+        // while awaiting SQLite, detach silently so the replacement character gets
+        // no stale packets; otherwise reopen the trade as before.
         trade.state = 'open';
         trade.commitPromise = null;
+        const playerActorChanged = trade.playerSession.actor !== trade.playerActor;
+        if (playerActorChanged) cancelTrade(trade, 'actor_changed', false);
         const fallbackFailure = error?.message === 'inventory_stack_overflow'
             ? { ok: false, reason: 'inventory_stack_overflow', error }
             : { ok: false, reason: 'database_failed', error };
-        const result = error.tradeFailure || fallbackFailure;
+        const result = {
+            ...(error.tradeFailure || fallbackFailure),
+            playerActorChanged
+        };
         recordSupplyTrade(trade, 'failed', result.reason, false);
         return result;
     }
