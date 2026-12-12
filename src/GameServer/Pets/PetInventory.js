@@ -1,5 +1,6 @@
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
 const InventoryLimits = require('../Inventory/InventoryLimits');
+const InventoryMutationQueue = require('../Inventory/InventoryMutationQueue');
 const BeginnerShots = require('../Items/C4BeginnerShots');
 const Rules = require('./PetRules');
 const { gear } = require('../../../data/Pets/c4-gear.json');
@@ -84,34 +85,40 @@ async function apply(pet, command) {
     const actor = session?.actor;
     if (!actor || actor.pet !== pet || pet.petData.dead || pet.petData.expired) throw new Error('Pet inventory unavailable');
     if (session.persistenceMode === 'ephemeral') throw new Error('Pet inventory is unavailable in ephemeral encounters');
-    await runtime().persist(pet);
-    const result = await Database.transferPetInventory(actor.fetchId(), pet.fetchPetControlItemObjectId(), command);
-    pet.petData.inventory = result.inventory;
-    if (result.currentFeed !== undefined) pet.setCurrentFeed(result.currentFeed);
-    const row = result.playerItem;
-    if (row) {
-        const existing = actor.backpack.fetchItemRaw(row.id);
-        if (!row.amount) {
-            actor.backpack.items = actor.backpack.items.filter(item => item.fetchId() !== row.id);
-        } else if (existing) {
-            existing.setAmount(row.amount);
-        } else {
-            actor.backpack.insertItem(row.id, row.selfId, row);
+    return InventoryMutationQueue.run(InventoryMutationQueue.target(actor), async () => {
+        if (session.actor !== actor || session.characterLeaving || actor.pet !== pet || pet.petData.dead || pet.petData.expired) {
+            throw new Error('Pet inventory unavailable');
         }
-        Item.bindInventory(actor.backpack);
-        actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
-        actor.backpack.onInventoryChange?.(row.selfId);
-    }
-    actor.backpack.fetchItemRaw(pet.fetchPetControlItemObjectId())?.setPetData(runtime().snapshot(pet));
-    runtime().applyStats(pet);
-    pet.setHp(Math.min(pet.fetchHp(), pet.fetchMaxHp()));
-    if (session.actor === actor && !session.characterLeaving) {
-        publish(pet);
-        if (row) actor.statusUpdateVitals?.(actor);
-        session.dataSendToMe?.(Response.itemsList(actor.backpack.fetchItems()));
-        runtime().publish(pet);
-    }
-    return result;
+        if (session.persistenceMode === 'ephemeral') throw new Error('Pet inventory is unavailable in ephemeral encounters');
+        await runtime().persist(pet);
+        const result = await Database.transferPetInventory(actor.fetchId(), pet.fetchPetControlItemObjectId(), command);
+        pet.petData.inventory = result.inventory;
+        if (result.currentFeed !== undefined) pet.setCurrentFeed(result.currentFeed);
+        const row = result.playerItem;
+        if (row) {
+            const existing = actor.backpack.fetchItemRaw(row.id);
+            if (!row.amount) {
+                actor.backpack.items = actor.backpack.items.filter(item => item.fetchId() !== row.id);
+            } else if (existing) {
+                existing.setAmount(row.amount);
+            } else {
+                actor.backpack.insertItem(row.id, row.selfId, row);
+            }
+            Item.bindInventory(actor.backpack);
+            actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
+            actor.backpack.onInventoryChange?.(row.selfId);
+        }
+        actor.backpack.fetchItemRaw(pet.fetchPetControlItemObjectId())?.setPetData(runtime().snapshot(pet));
+        runtime().applyStats(pet);
+        pet.setHp(Math.min(pet.fetchHp(), pet.fetchMaxHp()));
+        if (session.actor === actor && !session.characterLeaving) {
+            publish(pet);
+            if (row) actor.statusUpdateVitals?.(actor);
+            session.dataSendToMe?.(Response.itemsList(actor.backpack.fetchItems()));
+            runtime().publish(pet);
+        }
+        return result;
+    });
 }
 function transfer(session, itemId, amount, direction) {
     const pet = active(session);
@@ -190,25 +197,31 @@ function autoFeed(pet) {
 }
 function autoFeedMounted(pet) {
     return queue(pet, async () => {
-        const actor = pet.ownerSession?.actor;
-        if (!actor || actor.pet !== pet || !(actor.fetchMounted?.() || actor.mounted)) return;
-        const food = Rules.typeForNpc(pet.fetchSelfId()).food.map(id=>actor.backpack.fetchItemFromSelfId(id)).find(Boolean);
-        if (!food || pet.ownerSession.persistenceMode === 'ephemeral') return;
-        await runtime().persist(pet);
-        const result = await Database.feedMountedPet(actor.fetchId(),pet.fetchPetControlItemObjectId(),food.fetchId(),foodValue(food.fetchSelfId()));
-        if (result.remaining) {
-            food.setAmount(result.remaining);
-        } else {
-            actor.backpack.items = actor.backpack.items.filter(item=>item!==food);
-            Item.bindInventory(actor.backpack);
-            actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
-            actor.backpack.onInventoryChange?.(food.fetchSelfId());
-        }
-        pet.setCurrentFeed(result.currentFeed);
-        if (pet.ownerSession?.actor === actor && !pet.ownerSession.characterLeaving) {
-            actor.statusUpdateVitals?.(actor);
-            pet.ownerSession.dataSendToMe?.(Response.itemsList(actor.backpack.fetchItems()));
-        }
+        const session = pet.ownerSession;
+        const actor = session?.actor;
+        if (!actor || session.characterLeaving || actor.pet !== pet || !(actor.fetchMounted?.() || actor.mounted)) return;
+        if (session.persistenceMode === 'ephemeral') return;
+        await InventoryMutationQueue.run(InventoryMutationQueue.target(actor), async () => {
+            if (session.actor !== actor || session.characterLeaving || actor.pet !== pet || !(actor.fetchMounted?.() || actor.mounted)) return;
+            if (session.persistenceMode === 'ephemeral') return;
+            const food = Rules.typeForNpc(pet.fetchSelfId()).food.map(id => actor.backpack.fetchItemFromSelfId(id)).find(Boolean);
+            if (!food) return;
+            await runtime().persist(pet);
+            const result = await Database.feedMountedPet(actor.fetchId(), pet.fetchPetControlItemObjectId(), food.fetchId(), foodValue(food.fetchSelfId()));
+            if (result.remaining) {
+                food.setAmount(result.remaining);
+            } else {
+                actor.backpack.items = actor.backpack.items.filter(item => item !== food);
+                Item.bindInventory(actor.backpack);
+                actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
+                actor.backpack.onInventoryChange?.(food.fetchSelfId());
+            }
+            pet.setCurrentFeed(result.currentFeed);
+            if (session.actor === actor && !session.characterLeaving) {
+                actor.statusUpdateVitals?.(actor);
+                session.dataSendToMe?.(Response.itemsList(actor.backpack.fetchItems()));
+            }
+        });
     });
 }
 function rename(session, name) {

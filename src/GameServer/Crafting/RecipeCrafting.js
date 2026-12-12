@@ -1,5 +1,6 @@
 const ItemTemplateIndex = require('../Item/ItemTemplateIndex');
 const InventoryLimits = require('../Inventory/InventoryLimits');
+const InventoryMutationQueue = require('../Inventory/InventoryMutationQueue');
 const C4RecipeItems = invoke('GameServer/Items/C4RecipeItems');
 const ServerResponse = invoke('GameServer/Network/Response');
 const Database = invoke('Database');
@@ -164,23 +165,10 @@ async function craftSelf(session, recipeId, random = Math.random, options = {}) 
     const recipe = C4RecipeItems.resolveByRecipeId(recipeId);
     const bot = session?.botSession === true || session?.constructor?.name === 'BotSession'
         || String(session?.accountId || '').startsWith('bot_');
-    if (!actor || !recipe || (!options.economyCommand && (bot
-        ? (actor.isDead?.() || Number(actor.fetchPrivateStoreType?.() || 0) > 0)
-        : !canHumanCraft(session, actor, recipe)))) {
-        return fail(session);
-    }
-    if (!Number.isFinite(actorId) || activeCrafters.has(actorId)) return fail(session, recipe);
-    if (!options.economyCommand && bot && (!hasLearnedRecipe(actor, recipe) || Number(craftLevelFor(actor, recipe) || 0) < recipe.level)) {
-        return fail(session, recipe);
-    }
-    if (!options.economyCommand && Number(actor.fetchMp?.() || 0) < recipe.mpCost) return fail(session, recipe);
-
-    const consumed = materialPlan(actor.backpack, recipe.materials);
-    if (!consumed && !options.economyCommand) return fail(session, recipe);
-
+    if (!actor || !recipe) return fail(session);
+    if (!Number.isFinite(actorId)) return fail(session, recipe);
     const template = productTemplate(recipe);
     if (!template) return fail(session, recipe);
-    const mp = Number(actor.fetchMp?.() || 0) - recipe.mpCost;
     const product = {
         selfId: recipe.productId,
         name: template.template?.name || '',
@@ -188,77 +176,95 @@ async function craftSelf(session, recipeId, random = Math.random, options = {}) 
         stackable: !!template.etc?.stackable,
         slot: template.etc?.slot || 0
     };
-    if (!options.economyCommand && !bot && !checkCraftLimits(actor, consumed, product, template)) {
-        return fail(session, recipe);
-    }
 
-    activeCrafters.add(actorId);
     const Commit = require('../Bot/Economy/EconomyCommit');
-    let command = null, committed = null;
-    try {
-        await CharacterWriteQueue.flushCharacter(actorId);
-        if (bot) {
-            const state = invoke('GameServer/Bot/Population/BotLifeState').cachedState(actorId);
-            if (!state) throw Error('economy_owner_missing');
-            const admitted = await Commit.admit(state, Commit.KINDS.craft, options.economyCommand);
-            command = admitted.command;
-            if (Object.isExtensible(options)) options.economyCommand = command;
+    return InventoryMutationQueue.run(InventoryMutationQueue.target(actor), async () => {
+        if (session.actor !== actor || session.characterLeaving) return false;
+        if (!options.economyCommand && (bot
+            ? (actor.isDead?.() || Number(actor.fetchPrivateStoreType?.() || 0) > 0)
+            : !canHumanCraft(session, actor, recipe))) {
+            return fail(session);
         }
-        const drawn = bot ? true : recipe.successRate >= 100 || (Number(random()) * 100) < recipe.successRate;
-        const result = await Database.craftInventoryItems(actorId, {
-            materials: (consumed || []).map(({ item, amount }) => ({ id: item.fetchId(), selfId: item.fetchSelfId(), amount })),
-            product: drawn ? product : null, mp, economyCommand: command,
-            recipeId: bot ? recipe.recipeId : 0, random,
-            // The hot body owns its vitals: its MP now, read after validate in the transaction.
-            liveMp: () => Number(actor.fetchMp?.() || 0),
-            validate: bot ? () => {
-                const registered = invoke('GameServer/World/World').registeredActorById(actorId);
-                if (registered?.session !== session || registered?.actor !== actor || session.actor !== actor
-                    || actor.isDead?.() || Number(actor.fetchPrivateStoreType?.() || 0) > 0
-                    || !hasLearnedRecipe(actor, recipe) || Number(craftLevelFor(actor, recipe)) < recipe.level) throw Error('craft_actor_changed');
-            } : () => {
-                if (!canHumanCraft(session, actor, recipe)) throw Error('craft_actor_changed');
-                if (!consumedValid(actor, consumed)) throw Error('craft_material_changed');
-                const currentMp = Number(actor.fetchMp?.() || 0);
-                if (currentMp < recipe.mpCost) throw Error('craft_mp_changed');
-                if (!checkCraftLimits(actor, consumed, product, template)) throw Error('craft_inventory_limit');
-                return { mp: currentMp - recipe.mpCost };
+        if (activeCrafters.has(actorId)) return fail(session, recipe);
+        if (!options.economyCommand && bot && (!hasLearnedRecipe(actor, recipe) || Number(craftLevelFor(actor, recipe) || 0) < recipe.level)) {
+            return fail(session, recipe);
+        }
+        if (!options.economyCommand && Number(actor.fetchMp?.() || 0) < recipe.mpCost) return fail(session, recipe);
+
+        const consumed = materialPlan(actor.backpack, recipe.materials);
+        if (!consumed && !options.economyCommand) return fail(session, recipe);
+        if (!options.economyCommand && !bot && !checkCraftLimits(actor, consumed, product, template)) {
+            return fail(session, recipe);
+        }
+        const mp = Number(actor.fetchMp?.() || 0) - recipe.mpCost;
+
+        activeCrafters.add(actorId);
+        let command = null, committed = null;
+        try {
+            await CharacterWriteQueue.flushCharacter(actorId);
+            if (bot) {
+                const state = invoke('GameServer/Bot/Population/BotLifeState').cachedState(actorId);
+                if (!state) throw Error('economy_owner_missing');
+                const admitted = await Commit.admit(state, Commit.KINDS.craft, options.economyCommand);
+                command = admitted.command;
+                if (Object.isExtensible(options)) options.economyCommand = command;
             }
-        });
-        committed = result;
-        const success = bot ? result.success : drawn;
-        if (result.coldLifeRow) Commit.acceptRow(result.coldLifeRow);
-        if (result.replayed) {
-            const rows = await Database.fetchItems(actorId, 'recipe_craft_self');
-            actor.backpack.items = rows.map(row => {
-                const data = ItemTemplateIndex.find(DataCache.items, Number(row.selfId));
-                return new Item(row.id, { ...utils.crushOb(data || {}), amount: row.amount,
-                    enchant: row.enchant, equipped: !!row.equipped, slot: row.slot });
+            const drawn = bot ? true : recipe.successRate >= 100 || (Number(random()) * 100) < recipe.successRate;
+            const result = await Database.craftInventoryItems(actorId, {
+                materials: (consumed || []).map(({ item, amount }) => ({ id: item.fetchId(), selfId: item.fetchSelfId(), amount })),
+                product: drawn ? product : null, mp, economyCommand: command,
+                recipeId: bot ? recipe.recipeId : 0, random,
+                // The hot body owns its vitals: its MP now, read after validate in the transaction.
+                liveMp: () => Number(actor.fetchMp?.() || 0),
+                validate: bot ? () => {
+                    const registered = invoke('GameServer/World/World').registeredActorById(actorId);
+                    if (registered?.session !== session || registered?.actor !== actor || session.actor !== actor
+                        || actor.isDead?.() || Number(actor.fetchPrivateStoreType?.() || 0) > 0
+                        || !hasLearnedRecipe(actor, recipe) || Number(craftLevelFor(actor, recipe)) < recipe.level) throw Error('craft_actor_changed');
+                } : () => {
+                    if (!canHumanCraft(session, actor, recipe)) throw Error('craft_actor_changed');
+                    if (!consumedValid(actor, consumed)) throw Error('craft_material_changed');
+                    const currentMp = Number(actor.fetchMp?.() || 0);
+                    if (currentMp < recipe.mpCost) throw Error('craft_mp_changed');
+                    if (!checkCraftLimits(actor, consumed, product, template)) throw Error('craft_inventory_limit');
+                    return { mp: currentMp - recipe.mpCost };
+                }
             });
-            rebindBackpack(actor, rows.map((row) => row.selfId));
-        } else if (success) applyCommittedCraft(actor, consumed, product, template, result);
-        else applyCommittedMaterials(actor, consumed, result.sources);
-        if (!result.replayed) {
-            actor.setMp?.(result.mp !== undefined ? Number(result.mp) : Math.max(0, Number(actor.fetchMp?.() || 0) - recipe.mpCost));
+            committed = result;
+            const success = bot ? result.success : drawn;
+            if (result.coldLifeRow) Commit.acceptRow(result.coldLifeRow);
+            if (result.replayed) {
+                const rows = await Database.fetchItems(actorId, 'recipe_craft_self');
+                actor.backpack.items = rows.map(row => {
+                    const data = ItemTemplateIndex.find(DataCache.items, Number(row.selfId));
+                    return new Item(row.id, { ...utils.crushOb(data || {}), amount: row.amount,
+                        enchant: row.enchant, equipped: !!row.equipped, slot: row.slot });
+                });
+                rebindBackpack(actor, rows.map((row) => row.selfId));
+            } else if (success) applyCommittedCraft(actor, consumed, product, template, result);
+            else applyCommittedMaterials(actor, consumed, result.sources);
+            if (!result.replayed) {
+                actor.setMp?.(result.mp !== undefined ? Number(result.mp) : Math.max(0, Number(actor.fetchMp?.() || 0) - recipe.mpCost));
+            }
+            if (session.actor === actor && !session.characterLeaving) {
+                actor.statusUpdateVitals?.(actor);
+                actor.automation?.replenishVitals?.(actor);
+                session.dataSendToMe?.(ServerResponse.itemsList(actor.backpack.fetchItems()));
+                sendMakeInfo(session, recipe, success ? 1 : 0);
+            }
+            return success;
+        } catch (error) {
+            utils.infoWarn('Crafting', 'craft rejected: %s', error.message || error);
+            if (committed?.committed) return !!committed.success;
+            // The act refused the craft and committed nothing: say why, so a bot's held
+            // craft is marked refused (HotWealthCraftService) instead of tried again.
+            if (Object.isExtensible(options)) options.refused = String(error.message || error);
+            return session.actor === actor && !session.characterLeaving ? fail(session, recipe) : false;
+        } finally {
+            Commit.finish(actorId, command);
+            activeCrafters.delete(actorId);
         }
-        if (session.actor === actor && !session.characterLeaving) {
-            actor.statusUpdateVitals?.(actor);
-            actor.automation?.replenishVitals?.(actor);
-            session.dataSendToMe?.(ServerResponse.itemsList(actor.backpack.fetchItems()));
-            sendMakeInfo(session, recipe, success ? 1 : 0);
-        }
-        return success;
-    } catch (error) {
-        utils.infoWarn('Crafting', 'craft rejected: %s', error.message || error);
-        if (committed?.committed) return !!committed.success;
-        // The act refused the craft and committed nothing: say why, so a bot's held
-        // craft is marked refused (HotWealthCraftService) instead of tried again.
-        if (Object.isExtensible(options)) options.refused = String(error.message || error);
-        return session.actor === actor && !session.characterLeaving ? fail(session, recipe) : false;
-    } finally {
-        Commit.finish(actorId, command);
-        activeCrafters.delete(actorId);
-    }
+    });
 }
 
 module.exports = {

@@ -1,4 +1,5 @@
 const ItemTemplateIndex = require('../../../Item/ItemTemplateIndex');
+const InventoryMutationQueue = require('../../../Inventory/InventoryMutationQueue');
 const NpcIndex = require('../../NpcObjectIndex');
 const Service = invoke('GameServer/Items/MammonUnsealService');
 const DataCache = invoke('GameServer/DataCache');
@@ -39,26 +40,28 @@ module.exports = async function(session, parts) {
     try {
         ensureReady(session, actor);
         if (parts[1] === 'exchange') {
-            const objectId = Number(parts[2]);
-            const productId = Number(parts[3]);
-            const validate = () => {
-                ensureReady(session, actor);
-                checkItemAndWeight(actor, objectId, productId);
-            };
-            await Service.exchange(session, objectId, productId, validate);
-            if (actor.backpack) {
-                Item.bindInventory(actor.backpack);
-                actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
-            }
-            if (session.actor === actor && !session.characterLeaving) {
-                actor.statusUpdateVitals?.(actor);
-                Service.menu(session, 0, 'Your item has been unsealed.');
-            }
+            await InventoryMutationQueue.run(InventoryMutationQueue.target(actor), async () => {
+                const objectId = Number(parts[2]);
+                const productId = Number(parts[3]);
+                const validate = () => {
+                    ensureReady(session, actor);
+                    checkItemAndWeight(actor, objectId, productId);
+                };
+                await Service.exchange(session, objectId, productId, validate);
+                if (actor.backpack) {
+                    Item.bindInventory(actor.backpack);
+                    actor.backpack.inventoryRevision = Number(actor.backpack.inventoryRevision || 0) + 1;
+                }
+                if (session.actor === actor && !session.characterLeaving) {
+                    actor.statusUpdateVitals?.(actor);
+                    Service.menu(session, 0, 'Your item has been unsealed.');
+                }
+            });
         } else {
             Service.menu(session, parts[1] === 'page' ? Number(parts[2]) : 0);
         }
     } catch (error) {
-        if (session?.actor === actor && !session.characterLeaving) {
+        if (session && session.actor === actor && !session.characterLeaving) {
             session.dataSendToMe?.(invoke('GameServer/Network/Response').actionFailed());
         }
     }
