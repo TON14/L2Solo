@@ -542,7 +542,7 @@ async function activate(partyId, reason = 'near_player', options = {}) {
         const prepared = sessions.map(session => Life.partySessionSnapshot(session, states.find(s => s.characterId === id(session)), 'hot', reason));
         ({ party, states } = await transition(Parties.find(partyId), states, prepared, 'hot', reason));
         publish(sessions, states, party);
-        for (const state of states) invoke('GameServer/Bot/Population/PopulationMetrics').recordActivation(Date.now() - transitionStartedAt);
+        for (let i = 0; i < states.length; i++) invoke('GameServer/Bot/Population/PopulationMetrics').recordActivation(Date.now() - transitionStartedAt);
         if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) console.info('BotPopulation :: activated party %s members=%d reason=%s', partyId, states.length, reason);
         if (raidObjective(party) && options.raidFanout !== false) {
             const competitors = Parties.raidCompetitors(Parties.raidBossKey(party), 'active', party.partyId, 'raid_fanout_activate');
@@ -624,7 +624,8 @@ async function cooldown(partyId, reason = 'policy', options = {}) {
             return !sessions.some(s => !s || s.populationStaging || !Cooldown.canCooldown(s, options).ok
             || s.actor.state.fetchHits?.() || s.actor.state.fetchCasts?.()
             || invoke('GameServer/Bot/AI/PartyAwareness').npcThreateningActor(s)
-            || (!options.ignoreVisibility && (Date.now() - Number(s.populationHotAt || 0) < Config.cooldownGraceMs
+            || (!options.ignoreVisibility && (
+                (!options.ignoreCooldownGrace && Date.now() - Number(s.populationHotAt || 0) < Config.cooldownGraceMs)
                 || players.some(p => Math.hypot(p.actor.fetchLocX() - s.actor.fetchLocX(), p.actor.fetchLocY() - s.actor.fetchLocY()) <= Config.keepHotRadius()))));
         };
         if (!eligible()) {
@@ -670,7 +671,7 @@ async function cooldown(partyId, reason = 'policy', options = {}) {
                 await cooldown(competitor.partyId, reason, { ...options, raidFanout: false });
             }
         }
-        for (const state of result.states) invoke('GameServer/Bot/Population/PopulationMetrics').recordCooldown(Date.now() - transitionStartedAt);
+        for (let i = 0; i < result.states.length; i++) invoke('GameServer/Bot/Population/PopulationMetrics').recordCooldown(Date.now() - transitionStartedAt);
         if (invoke('GameServer/Bot/Population/PopulationConfig').developerDiagnostics === true) console.info('BotPopulation :: cooled party %s members=%d reason=%s', partyId, next.length, reason);
         return { ok: true, ...result, count: next.length };
     } catch (error) {
