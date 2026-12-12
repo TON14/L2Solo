@@ -10623,6 +10623,7 @@ const Database = {
 
     transferPetInventory(characterId, controlId, command) {
         return withCharacterFlush(characterId, () => inTransaction(() => {
+            command?.validate?.();
             const collar = one('SELECT selfId, petData FROM items WHERE id = ? AND characterId = ?', [controlId, characterId]);
             if (!collar || !require('./GameServer/Pets/PetRules').TYPES[collar.selfId]) throw new Error('Pet control item no longer owned');
             const state = collar.petData ? JSON.parse(collar.petData) : {};
@@ -10633,12 +10634,23 @@ const Database = {
             let playerItem = null;
             let currentFeed;
             if (command.direction === 'deposit') {
+                const CastleServices = require('./GameServer/Siege/CastleServices');
                 const source = one('SELECT * FROM items WHERE id = ? AND characterId = ?', [command.itemId, characterId]);
-                if (!source || source.id === controlId || source.equipped || source.amount < amount || source.petData || require('./GameServer/Pets/PetRules').TYPES[source.selfId]) throw new Error('Item cannot be given to a pet');
-                const target = command.stackable ? inventory.find(item => item.selfId === source.selfId && !item.equipped) : null;
+                const template = source ? ItemTemplateIndex.find(DataCache.items, Number(source.selfId)) : null;
+                const stackable = template ? Boolean(template.etc?.stackable) : Boolean(command.stackable);
+                const isQuest = String(template?.template?.kind || '').includes('Quest');
+                if (!source || source.id === controlId || source.equipped || source.amount < amount || source.petData
+                    || (!stackable && (Number(source.amount) !== 1 || amount !== 1))
+                    || isQuest
+                    || BeginnerShots.isRestricted(source.selfId)
+                    || CastleServices.isRegalia(source.selfId)
+                    || require('./GameServer/Pets/PetRules').TYPES[source.selfId]) {
+                    throw new Error('Item cannot be given to a pet');
+                }
+                const target = stackable ? inventory.find(item => item.selfId === source.selfId && !item.equipped) : null;
                 if (target) {
-                    if (target.amount + amount > 2147483647) throw new Error('Pet stack overflow');
-                    target.amount += amount;
+                    if (!Number.isSafeInteger(Number(target.amount) + amount) || Number(target.amount) + amount > 2147483647) throw new Error('Pet stack overflow');
+                    target.amount = Number(target.amount) + amount;
                 } else {
                     if (inventory.length >= 80) throw new Error('Pet inventory is full');
                     // Reserve an object ID in the same AUTOINCREMENT namespace as player items.
@@ -10658,11 +10670,23 @@ const Database = {
                 } else {
                     if (source.equipped) throw new Error('Unequip the pet item first');
                     if (command.direction === 'withdraw') {
-                        const target = command.stackable ? one('SELECT * FROM items WHERE characterId = ? AND selfId = ? AND petData IS NULL ORDER BY id LIMIT 1', [characterId, source.selfId]) : null;
-                        if (target && target.amount + amount > 2147483647) throw new Error('Inventory stack overflow');
+                        const template = ItemTemplateIndex.find(DataCache.items, Number(source.selfId));
+                        const stackable = template ? Boolean(template.etc?.stackable) : Boolean(command.stackable);
+                        if (!stackable && amount !== 1) throw new Error('Invalid pet item amount');
+                        const target = stackable ? one('SELECT * FROM items WHERE characterId = ? AND selfId = ? AND petData IS NULL AND amount > 0 ORDER BY id LIMIT 1', [characterId, source.selfId]) : null;
+                        if (target) {
+                            const nextAmount = Number(target.amount) + amount;
+                            if (!Number.isSafeInteger(nextAmount) || nextAmount > 2147483647) throw new Error('Inventory stack overflow');
+                        } else {
+                            const ownerRow = one('SELECT race FROM characters WHERE id = ?', [characterId]);
+                            const expandSkill = one('SELECT level FROM skills WHERE characterId = ? AND selfId = 1372', [characterId]);
+                            const slotLimit = InventoryLimits.capacity(ownerRow?.race, expandSkill?.level || 0);
+                            const currentSlots = Number(one('SELECT COUNT(*) AS count FROM items WHERE characterId = ? AND amount > 0', [characterId])?.count || 0);
+                            if (currentSlots + 1 > slotLimit) throw new Error('Inventory is full');
+                        }
                         const id = target?.id || Number(write('INSERT INTO items(selfId, name, amount, enchant, characterId) VALUES (?, ?, ?, ?, ?)', [source.selfId, source.name, amount, source.enchant || 0, characterId]).insertId);
-                        if (target) write('UPDATE items SET amount = ? WHERE id = ?', [target.amount + amount, id]);
-                        playerItem = { ...source, id, amount: (target?.amount || 0) + amount, equipped: false };
+                        if (target) write('UPDATE items SET amount = ? WHERE id = ?', [Number(target.amount) + amount, id]);
+                        playerItem = { ...source, id, amount: (Number(target?.amount) || 0) + amount, equipped: false };
                     } else if (command.direction === 'consume') {
                         // Eaten food and the feed it gives are one write, as in feedMountedPet.
                         const Rules = require('./GameServer/Pets/PetRules');
