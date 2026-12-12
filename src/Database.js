@@ -9656,17 +9656,19 @@ const Database = {
     // row keeps vitals saved at level-up only, so it lags a hot body's.
     craftInventoryItems(characterId, { materials, product, mp, coldState = null, economyCommand = null,
         recipeId = 0, batches = 1, random = Math.random, validate = null, liveMp = null }) {
+        const MAX_STACK = 0x7fffffff;
         return withCharacterFlush(characterId, () => inTransaction(() => {
             const step = economyStepUnsafe(characterId, economyCommand, EconomyCommit.KINDS.craft);
             if (step?.replay) return step.replay;
-            validate?.();
+            const live = validate?.();
+            if (!step && live?.mp != null) mp = live.mp;
             let success = !!product;
             if (step) {
                 const recipe = C4Recipes.resolveByRecipeId(recipeId);
                 if (!recipe || !Number.isSafeInteger(batches) || batches < 1 || batches > 64
                     || !one('SELECT recipeId FROM character_recipes WHERE characterId=? AND recipeId=?', [characterId, recipeId])) throw Error('craft_recipe_changed');
                 const skill = one('SELECT level FROM skills WHERE characterId=? AND selfId=?',
-                    [characterId, recipe.type === 'dwarven' ? 172 : 132]);
+                    [characterId, recipe.type === 'dwarven' ? 172 : 1320]);
                 const currentMp = step.row.phase === 'cold' ? Number(step.row.mp) : Number(liveMp?.() || 0);
                 if (Number(skill?.level || 0) < Number(recipe.level) || currentMp < recipe.mpCost * batches) throw Error('craft_skill_or_mp_changed');
                 const required = new Map(), supplied = new Map();
@@ -9700,9 +9702,24 @@ const Database = {
                 if (Diagnostics.active()) stageNativeDiagnostic(characterId, step, 'craft_material', 'validated',
                     { item: Number(material.selfId), nativeId: Number(source.id), recipeId: Number(recipeId), owned: Number(source.amount), requested: Number(material.amount) });
             }
-            const target = product?.stackable ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? ORDER BY id LIMIT 1', [characterId, product.selfId]) : null;
+            const target = product?.stackable ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? AND amount > 0 ORDER BY id LIMIT 1', [characterId, product.selfId]) : null;
             let productId = Number(target?.id || 0);
             const productAmount = Number(target?.amount || 0) + Number(product?.amount || 0);
+            if (product && (!Number.isSafeInteger(productAmount) || productAmount <= 0 || productAmount > MAX_STACK)) {
+                throw new Error('craft_product_overflow');
+            }
+            if (product && !target) {
+                const freedSlots = sources.filter((source) => source.amount <= 0).length;
+                const neededSlots = product.stackable ? 1 : Number(product.amount);
+                const netAddedSlots = neededSlots - freedSlots;
+                if (netAddedSlots > 0) {
+                    const ownerRow = one('SELECT race FROM characters WHERE id = ?', [characterId]);
+                    const expandSkill = one('SELECT level FROM skills WHERE characterId = ? AND selfId = 1372', [characterId]);
+                    const slotLimit = InventoryLimits.capacity(ownerRow?.race, expandSkill?.level || 0);
+                    const currentSlots = Number(one('SELECT COUNT(*) AS count FROM items WHERE characterId = ? AND amount > 0', [characterId])?.count || 0);
+                    if (currentSlots + netAddedSlots > slotLimit) throw new Error('craft_inventory_full');
+                }
+            }
             sources.forEach((source) => source.amount <= 0 ? write('DELETE FROM items WHERE id = ? AND characterId = ?', [source.id, characterId]) : write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [source.amount, source.id, characterId]));
             if (target) write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [productAmount, productId, characterId]);
             else if (product) {
@@ -10479,18 +10496,24 @@ const Database = {
                 } else if (clanCraft.learning) throw new Error('clan recipe knowledge changed');
                 crafterMp = Number(clanCrafter.mp) - Number(clanCraft.mpCost);
             }
+            const MAX_STACK = 0x7fffffff;
             const sources = [];
             for (const material of [...materials].sort((left, right) => Number(left.id) - Number(right.id))) {
                 const source = one('SELECT id, selfId, amount, equipped FROM items WHERE id = ? AND characterId = ?', [material.id, customerId]);
-                if (!source || (workshop || liveWorkshop) && source.equipped || Number(source.selfId) !== Number(material.selfId) || Number(source.amount) < Number(material.amount)) throw new Error('customer craft material changed');
+                if (!source || source.equipped || Number(source.selfId) !== Number(material.selfId) || Number(source.amount) < Number(material.amount)) throw new Error('customer craft material changed');
                 sources.push({ id: Number(source.id), amount: Number(source.amount) - Number(material.amount) });
                 if (Diagnostics.active()) stageNativeDiagnostic(customerId, null, 'craft_material', 'validated',
                     { item: Number(material.selfId), nativeId: Number(source.id), recipeId: Number(clanCraft?.recipeId || 0), owned: Number(source.amount), requested: Number(material.amount) });
             }
-            const fee = Number(price) || 0;
-            const customerAdena = fee > 0 ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 57 ORDER BY id LIMIT 1', [customerId]) : null;
+            const fee = price == null ? 0 : Number(price);
+            if (!Number.isSafeInteger(fee) || fee < 0 || fee > MAX_STACK) throw Error('craft_fee_overflow');
+            const customerAdena = fee > 0 ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 57 AND amount > 0 ORDER BY id LIMIT 1', [customerId]) : null;
             if (fee > 0 && (!customerAdena || Number(customerAdena.amount) < fee)) throw new Error('customer adena changed');
-            let crafterAdena = fee > 0 ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 57 ORDER BY id LIMIT 1', [crafterId]) : null;
+            let crafterAdena = fee > 0 ? one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = 57 AND amount > 0 ORDER BY id LIMIT 1', [crafterId]) : null;
+            if (fee > 0 && crafterAdena) {
+                const projectedCrafterAdena = Number(crafterAdena.amount) + fee;
+                if (!Number.isSafeInteger(projectedCrafterAdena) || projectedCrafterAdena > MAX_STACK) throw Error('craft_fee_overflow');
+            }
             // One native roll after validated physical inputs and fees;
             // the saved completion returns before every mutable quote check.
             if (step) {
@@ -10501,10 +10524,23 @@ const Database = {
             const warehouseOutput = !!manualOrder && clanOrder.final === true;
             const target = product?.stackable ? warehouseOutput
                 ? one('SELECT id, amount FROM clan_warehouse_items WHERE clanId = ? AND selfId = ? AND enchant = 0 ORDER BY id LIMIT 1', [manualOrder.clanId, product.selfId])
-                : one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? ORDER BY id LIMIT 1', [customerId, product.selfId]) : null;
+                : one('SELECT id, amount FROM items WHERE characterId = ? AND selfId = ? AND amount > 0 ORDER BY id LIMIT 1', [customerId, product.selfId]) : null;
             let productId = Number(target?.id || 0);
             const productAmount = Number(target?.amount || 0) + Number(product?.amount || 0);
-            if (!Number.isSafeInteger(productAmount) || productAmount < 0) throw Error('craft_product_overflow');
+            if (product && (!Number.isSafeInteger(productAmount) || productAmount <= 0 || productAmount > MAX_STACK)) throw Error('craft_product_overflow');
+            if (!warehouseOutput && product && !target) {
+                const freedSlots = sources.filter((source) => source.amount <= 0).length
+                    + (fee > 0 && Number(customerAdena.amount) === fee ? 1 : 0);
+                const neededSlots = product.stackable ? 1 : Number(product.amount);
+                const netAddedSlots = neededSlots - freedSlots;
+                if (netAddedSlots > 0) {
+                    const customerRow = one('SELECT race FROM characters WHERE id = ?', [customerId]);
+                    const expandSkill = one('SELECT level FROM skills WHERE characterId = ? AND selfId = 1372', [customerId]);
+                    const slotLimit = InventoryLimits.capacity(customerRow?.race, expandSkill?.level || 0);
+                    const currentSlots = Number(one('SELECT COUNT(*) AS count FROM items WHERE characterId = ? AND amount > 0', [customerId])?.count || 0);
+                    if (currentSlots + netAddedSlots > slotLimit) throw new Error('craft_inventory_full');
+                }
+            }
             sources.forEach((source) => source.amount <= 0 ? write('DELETE FROM items WHERE id = ? AND characterId = ?', [source.id, customerId]) : write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [source.amount, source.id, customerId]));
             if (warehouseOutput && product) {
                 if (target) write('UPDATE clan_warehouse_items SET amount = ?, updatedAt = ? WHERE id = ? AND clanId = ?', [productAmount, now(), productId, manualOrder.clanId]);
@@ -10549,10 +10585,12 @@ const Database = {
             }
             let nextCrafterAdena = null;
             if (fee > 0) {
-                write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [Number(customerAdena.amount) - fee, customerAdena.id, customerId]);
+                const nextCustomerAdena = Number(customerAdena.amount) - fee;
+                if (nextCustomerAdena <= 0) write('DELETE FROM items WHERE id = ? AND characterId = ?', [customerAdena.id, customerId]);
+                else write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [nextCustomerAdena, customerAdena.id, customerId]);
                 if (crafterAdena) {
                     nextCrafterAdena = Number(crafterAdena.amount) + fee;
-                    if (!Number.isSafeInteger(nextCrafterAdena)) throw Error('craft_fee_overflow');
+                    if (!Number.isSafeInteger(nextCrafterAdena) || nextCrafterAdena > MAX_STACK) throw Error('craft_fee_overflow');
                     write('UPDATE items SET amount = ? WHERE id = ? AND characterId = ?', [nextCrafterAdena, crafterAdena.id, crafterId]);
                 } else {
                     const id = write('INSERT INTO items (selfId, name, amount, equipped, slot, characterId) VALUES (57, ?, ?, 0, 0, ?)', [adena?.name || 'Adena', fee, crafterId]).insertId;
@@ -10623,6 +10661,7 @@ const Database = {
 
     transferPetInventory(characterId, controlId, command) {
         return withCharacterFlush(characterId, () => inTransaction(() => {
+            command?.validate?.();
             const collar = one('SELECT selfId, petData FROM items WHERE id = ? AND characterId = ?', [controlId, characterId]);
             if (!collar || !require('./GameServer/Pets/PetRules').TYPES[collar.selfId]) throw new Error('Pet control item no longer owned');
             const state = collar.petData ? JSON.parse(collar.petData) : {};
@@ -10633,12 +10672,23 @@ const Database = {
             let playerItem = null;
             let currentFeed;
             if (command.direction === 'deposit') {
+                const CastleServices = require('./GameServer/Siege/CastleServices');
                 const source = one('SELECT * FROM items WHERE id = ? AND characterId = ?', [command.itemId, characterId]);
-                if (!source || source.id === controlId || source.equipped || source.amount < amount || source.petData || require('./GameServer/Pets/PetRules').TYPES[source.selfId]) throw new Error('Item cannot be given to a pet');
-                const target = command.stackable ? inventory.find(item => item.selfId === source.selfId && !item.equipped) : null;
+                const template = source ? ItemTemplateIndex.find(DataCache.items, Number(source.selfId)) : null;
+                const stackable = template ? Boolean(template.etc?.stackable) : Boolean(command.stackable);
+                const isQuest = String(template?.template?.kind || '').includes('Quest');
+                if (!source || source.id === controlId || source.equipped || source.amount < amount || source.petData
+                    || (!stackable && (Number(source.amount) !== 1 || amount !== 1))
+                    || isQuest
+                    || BeginnerShots.isRestricted(source.selfId)
+                    || CastleServices.isRegalia(source.selfId)
+                    || require('./GameServer/Pets/PetRules').TYPES[source.selfId]) {
+                    throw new Error('Item cannot be given to a pet');
+                }
+                const target = stackable ? inventory.find(item => item.selfId === source.selfId && !item.equipped) : null;
                 if (target) {
-                    if (target.amount + amount > 2147483647) throw new Error('Pet stack overflow');
-                    target.amount += amount;
+                    if (!Number.isSafeInteger(Number(target.amount) + amount) || Number(target.amount) + amount > 2147483647) throw new Error('Pet stack overflow');
+                    target.amount = Number(target.amount) + amount;
                 } else {
                     if (inventory.length >= 80) throw new Error('Pet inventory is full');
                     // Reserve an object ID in the same AUTOINCREMENT namespace as player items.
@@ -10658,11 +10708,23 @@ const Database = {
                 } else {
                     if (source.equipped) throw new Error('Unequip the pet item first');
                     if (command.direction === 'withdraw') {
-                        const target = command.stackable ? one('SELECT * FROM items WHERE characterId = ? AND selfId = ? AND petData IS NULL ORDER BY id LIMIT 1', [characterId, source.selfId]) : null;
-                        if (target && target.amount + amount > 2147483647) throw new Error('Inventory stack overflow');
+                        const template = ItemTemplateIndex.find(DataCache.items, Number(source.selfId));
+                        const stackable = template ? Boolean(template.etc?.stackable) : Boolean(command.stackable);
+                        if (!stackable && amount !== 1) throw new Error('Invalid pet item amount');
+                        const target = stackable ? one('SELECT * FROM items WHERE characterId = ? AND selfId = ? AND petData IS NULL AND amount > 0 ORDER BY id LIMIT 1', [characterId, source.selfId]) : null;
+                        if (target) {
+                            const nextAmount = Number(target.amount) + amount;
+                            if (!Number.isSafeInteger(nextAmount) || nextAmount > 2147483647) throw new Error('Inventory stack overflow');
+                        } else {
+                            const ownerRow = one('SELECT race FROM characters WHERE id = ?', [characterId]);
+                            const expandSkill = one('SELECT level FROM skills WHERE characterId = ? AND selfId = 1372', [characterId]);
+                            const slotLimit = InventoryLimits.capacity(ownerRow?.race, expandSkill?.level || 0);
+                            const currentSlots = Number(one('SELECT COUNT(*) AS count FROM items WHERE characterId = ? AND amount > 0', [characterId])?.count || 0);
+                            if (currentSlots + 1 > slotLimit) throw new Error('Inventory is full');
+                        }
                         const id = target?.id || Number(write('INSERT INTO items(selfId, name, amount, enchant, characterId) VALUES (?, ?, ?, ?, ?)', [source.selfId, source.name, amount, source.enchant || 0, characterId]).insertId);
-                        if (target) write('UPDATE items SET amount = ? WHERE id = ?', [target.amount + amount, id]);
-                        playerItem = { ...source, id, amount: (target?.amount || 0) + amount, equipped: false };
+                        if (target) write('UPDATE items SET amount = ? WHERE id = ?', [Number(target.amount) + amount, id]);
+                        playerItem = { ...source, id, amount: (Number(target?.amount) || 0) + amount, equipped: false };
                     } else if (command.direction === 'consume') {
                         // Eaten food and the feed it gives are one write, as in feedMountedPet.
                         const Rules = require('./GameServer/Pets/PetRules');
