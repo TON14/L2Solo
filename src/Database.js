@@ -13,6 +13,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { randomInt } = require('node:crypto');
 const MIN_RANDOM_CREST_ID = 0x10000000;
 const mutationAdmission = new AsyncLocalStorage();
+const weaponSAValidator = new AsyncLocalStorage();
 // Bots the overdue line named: who moves their revision, with the caller (a
 // worker step begun before the move is refused). Four bots, 60 lines each.
 const revisionTrace = new Map();
@@ -9739,10 +9740,15 @@ const Database = {
         }, 'craft:self'));
     },
 
+    withWeaponSAValidator(validator, work) {
+        return weaponSAValidator.run(validator, work);
+    },
+
     exchangeWeaponSA(characterId, { npcId, recipeId, sourceObjectId, expectedSelfId, expectedEnchant, validate, smith, expectedOwner, expectedTax }) {
         let publishIncome;
         return withCharacterFlush(characterId, () => inTransaction(() => {
             validate();
+            weaponSAValidator.getStore()?.();
             const catalog = invoke('GameServer/Items/C4WeaponSAExchange');
             const recipe = catalog.resolve(npcId, recipeId);
             const target = recipe && ItemTemplateIndex.findStrictRequired(DataCache.items, recipe.productId);
