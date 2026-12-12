@@ -3,7 +3,7 @@ const posture = invoke('GameServer/Actor/Generics/Posture');
 const ClanRules = require('../../Clan/ClanRules');
 const NpcIndex = require('../../World/NpcObjectIndex');
 const Service = invoke('GameServer/Clan/ClanAmbitionService');
-const { ITEM, MOB, NPC } = Rules;
+const { ITEM, MOB } = Rules;
 const MANAGER = 7191; // High Priest Hollint's Oren dialog offers clan services.
 const NPC_STEPS = { 1: 'meet_martien', 3: 'second', 4: 'meet_smith', 6: 'third', 7: 'meet_rodemai',
     8: 'riddle', 9: 'cemetery', 11: 'return_scepter', 12: 'finish' };
@@ -94,9 +94,11 @@ function release(session) {
 }
 
 function tick(session, bot, Generics, ai) {
+    const siegeRecallActive = Boolean(session.botSiegeCastleId
+        || require('../../Siege/Runtime').hasActiveSiegeRecall(session));
     if (!Service.eligible(session) || bot.fetchLevel() < Rules.BOT_MIN_LEVEL || session.partyCompanion
         || session.followPlayerSession || session.clanCommandParty?.active || session.supplyErrandPhase || session.clanHallVisit
-        || session.activeTrade || session.activeNegotiation || session.plan === 'merchant') {
+        || session.activeTrade || session.activeNegotiation || session.plan === 'merchant' || siegeRecallActive) {
         release(session);
         return false;
     }
@@ -162,7 +164,8 @@ async function requestLeader(clan) {
         activationRetry.set(id, next);
         return next;
     };
-    if (life.stats?.playerPartyTakeover || life.stats?.tradeMeeting) return retryLater();
+    if (life.stats?.playerPartyTakeover || life.stats?.tradeMeeting
+        || require('../../Siege/Runtime').isBotSiegeRecallActive(id)) return retryLater();
     if (pendingActivations.has(id)) return pendingActivations.get(id);
     const pending = invoke('GameServer/Bot/Population/PopulationService').requestActivation(life, 'clan_ambition')
         .then(result => result?.ok === false && transientActivationRefusals.has(result.reason) ? retryLater() : undefined)

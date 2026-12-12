@@ -398,10 +398,425 @@ async function botPlays() {
     assert.equal(savedBot.sp, 17);
 }
 
+async function botSiegeHotRecall() {
+    const Director = require('../src/GameServer/Siege/BotSiege');
+    const SiegeRuntime = require('../src/GameServer/Siege/Runtime');
+    const BotAI = invoke('GameServer/Bot/BotAI');
+    const Cooldown = invoke('GameServer/Bot/Population/Cooldown');
+    const Population = invoke('GameServer/Bot/Population/PopulationService');
+    const Life = invoke('GameServer/Bot/Population/BotLifeState');
+    const Parties = invoke('GameServer/Bot/Population/BackgroundPartyState');
+    const Manager = invoke('GameServer/Bot/BotManager');
+    const HotPartyAI = invoke('GameServer/Bot/AI/HotBackgroundParty');
+    const DataCache = invoke('GameServer/DataCache');
+    const old = {
+        started: Population.started,
+        cooldownSession: Population.cooldownSession,
+        realPlayerSessions: Population.realPlayerSessions,
+        requestActivation: Population.requestActivation,
+        cachedState: Life.cachedState,
+        findParty: Parties.find,
+        sessions: Manager.sessions,
+        fetchNpcsInRadius: World.fetchNpcsInRadius,
+        registeredActorById: World.registeredActorById,
+        worldNpc: World.npc,
+        npcs: DataCache.npcs,
+        findClan: Clan.findById
+    };
+
+    const clanId = 9054;
+    const leaderId = 2054001;
+    const mateId = 2054002;
+    const defenderId = 2054003;
+    const raidDefId = 2054004;
+    const soloId = 2054005;
+    const exClanDefId = 2054006;
+    const pvpBotId = 2054007;
+    const hotPartyId = 'bgp_siege_recall_54';
+    const raidPartyId = 'bgp_siege_raid_54';
+    const defPartyId = 'bgp_siege_def_54';
+    const now = Date.now();
+    const startsAt = now + 5 * 60000;
+    const endsAt = startsAt + 7200000;
+    let siegeClock = startsAt - 4 * 60000;
+
+    const makeActor = (id, { actorClanId = clanId, combats = false, hits = false, locX = 50000, locY = 50000, locZ = -3000 } = {}) => {
+        let inCombat = combats;
+        let hitting = hits;
+        return {
+            fetchId: () => id,
+            fetchName: () => `headless-char-${id}`,
+            fetchClanId: () => actorClanId,
+            fetchLevel: () => 65,
+            fetchHp: () => 1000,
+            fetchMaxHp: () => 1000,
+            fetchMp: () => 500,
+            fetchMaxMp: () => 500,
+            fetchSp: () => 500000,
+            fetchLocX: () => locX,
+            fetchLocY: () => locY,
+            fetchLocZ: () => locZ,
+            fetchIsOnline: () => true,
+            isDead: () => false,
+            unselect() {},
+            moveTo() {},
+            backpack: { fetchItems: () => [] },
+            attack: { abortCast() {}, clear() {} },
+            automation: { replenishVitals() {}, stopReplenish() {} },
+            state: {
+                fetchCombats: () => inCombat,
+                setCombats(v) { inCombat = v; },
+                fetchHits: () => hitting,
+                setHits(v) { hitting = v; },
+                fetchCasts: () => false,
+                fetchDead: () => false,
+                fetchSeated: () => false,
+                fetchTowards: () => false
+            }
+        };
+    };
+
+    // Leader stays in post-kill 15s CombatStance (combats: true) with no live threat;
+    // mate starts mid-swing (hits: true) so first advance arms holds and waits, then clears hits
+    // while keeping combats: true (proving post-kill CombatStance does not livelock pulls or cooldown).
+    const leaderSession = {
+        accountId: 'bot_headless_54a',
+        actor: makeActor(leaderId, { combats: true }),
+        clanAmbitionActive: true,
+        questStatesLoaded: true,
+        questStates: new Map(),
+        hotBackgroundPartyId: hotPartyId
+    };
+    const mateSession = {
+        accountId: 'bot_headless_54b',
+        actor: makeActor(mateId, { combats: true, hits: true }),
+        clanAmbitionActive: true,
+        hotBackgroundPartyId: hotPartyId
+    };
+    const defSession = {
+        accountId: 'bot_headless_54c',
+        actor: makeActor(defenderId, { combats: true }),
+        clanAmbitionActive: true,
+        hotBackgroundPartyId: defPartyId
+    };
+    const raidDefSession = {
+        accountId: 'bot_headless_54d',
+        actor: makeActor(raidDefId),
+        hotBackgroundPartyId: raidPartyId
+    };
+    const soloSession = {
+        accountId: 'bot_headless_54e',
+        actor: makeActor(soloId, { combats: true }),
+        clanAmbitionActive: true
+    };
+    const exClanDefSession = {
+        accountId: 'bot_headless_54f',
+        actor: makeActor(exClanDefId, { actorClanId: 0 })
+    };
+    const pvpBotSession = {
+        accountId: 'bot_headless_54g',
+        actor: makeActor(pvpBotId),
+        pvpEncounter: { key: 'enc_54' }
+    };
+    const allSessions = [leaderSession, mateSession, defSession, raidDefSession, soloSession, exClanDefSession, pvpBotSession];
+    const partiesMap = new Map([
+        [hotPartyId, { partyId: hotPartyId, status: 'hot', leaderId, memberIds: [leaderId, mateId], stats: {} }],
+        [defPartyId, { partyId: defPartyId, status: 'hot', leaderId: defenderId, memberIds: [defenderId], stats: {} }],
+        [raidPartyId, { partyId: raidPartyId, status: 'hot', leaderId: raidDefId, memberIds: [raidDefId], stats: { objective: { sourceKind: 'raid', raidBoss: true, raidBossTemplateId: 10131, npcId: 10131 } } }]
+    ]);
+
+    try {
+        const fakeClan = {
+            id: clanId,
+            name: 'headless-clan-54',
+            level: 4,
+            leaderId,
+            members: [leaderId, soloId, pvpBotId].map(id => ({ id, characterId: id, level: 65, accountName: `bot_headless_${id}`, inventory: {} }))
+        };
+        Clan.findById = (id) => (Number(id) === clanId ? fakeClan : old.findClan.call(Clan, id));
+        Population.started = true;
+        Population.realPlayerSessions = () => [];
+        World.fetchNpcsInRadius = () => [];
+        World.registeredActorById = (id) => {
+            const found = allSessions.find(s => s.actor.fetchId() === Number(id));
+            return found ? { session: found, actor: found.actor } : null;
+        };
+        Manager.sessions = allSessions;
+        Parties.find = (pid) => partiesMap.get(pid) || null;
+
+        DataCache.npcs = [];
+        DataCache.init();
+        World.npc = { ...(World.npc || {}), spawns: [...(World.npc?.spawns || [])], grid: {}, gridKeys: new Map() };
+
+        const attack = { clanId, leaderId, memberIds: [leaderId, soloId, pvpBotId], parties: [[leaderId, soloId, pvpBotId]], engineers: [] };
+        const runtimeStore = {
+            loadCastleSiege: (castleId) => (castleId === 1
+                ? { startsAt, endsAt, owner: 0, registrations: { [clanId]: 'attacker' }, battle: null, botAttacks: { [clanId]: attack } }
+                : { startsAt: startsAt + 86400000, endsAt: startsAt + 93600000, owner: 0, registrations: {}, battle: null }),
+            saveCastleSiege() {},
+            saveCastleSiegeHistory() {}
+        };
+        SiegeRuntime.start(World, runtimeStore, { botSieges: 'true' }, () => siegeClock);
+        const gludioSiege = SiegeRuntime.battlefield(1);
+
+        const cooldownCalls = [];
+        const lifeStates = new Map([
+            [leaderId, { characterId: leaderId, phase: 'hot', accountName: 'bot_headless_54a', sp: 1000000, stats: { clanId }, loc: { locX: 50000, locY: 50000, locZ: -3000 } }],
+            [mateId, { characterId: mateId, phase: 'hot', accountName: 'bot_headless_54b', sp: 1000000, stats: { clanId }, loc: { locX: 50000, locY: 50000, locZ: -3000 } }],
+            [defenderId, { characterId: defenderId, phase: 'hot', accountName: 'bot_headless_54c', sp: 1000000, stats: { clanId }, loc: { locX: 50000, locY: 50000, locZ: -3000 } }],
+            [raidDefId, { characterId: raidDefId, phase: 'hot', accountName: 'bot_headless_54d', sp: 1000000, stats: { clanId }, loc: { locX: 50000, locY: 50000, locZ: -3000 } }],
+            [soloId, { characterId: soloId, phase: 'hot', accountName: 'bot_headless_54e', sp: 1000000, stats: { clanId }, loc: { locX: 50000, locY: 50000, locZ: -3000 } }],
+            [exClanDefId, { characterId: exClanDefId, phase: 'hot', accountName: 'bot_headless_54f', sp: 1000000, stats: { clanId: 0 }, loc: { locX: 50000, locY: 50000, locZ: -3000 } }],
+            [pvpBotId, { characterId: pvpBotId, phase: 'hot', accountName: 'bot_headless_54g', sp: 1000000, stats: { clanId, pvpEncounter: { key: 'enc_54' } }, loc: { locX: 50000, locY: 50000, locZ: -3000 } }]
+        ]);
+        Life.cachedState = (id) => lifeStates.get(Number(id)) || null;
+        let failNextCooldown = false;
+        Population.cooldownSession = async (session, reason, opts) => {
+            cooldownCalls.push({ id: session.actor.fetchId(), reason, opts });
+            assert.equal(opts?.pauseClanAmbition, true, 'siege recall must pass pauseClanAmbition: true');
+            assert.equal(opts?.ignoreCooldownGrace, true, 'siege recall must pass ignoreCooldownGrace: true');
+            if (failNextCooldown) {
+                failNextCooldown = false;
+                return { ok: false, reason: 'party_member_busy_or_visible' };
+            }
+            const pid = session.hotBackgroundPartyId;
+            if (pid) {
+                const party = partiesMap.get(pid);
+                const cooledStates = party.memberIds.map(memberId => {
+                    const st = { ...lifeStates.get(memberId), phase: 'cold' };
+                    lifeStates.set(memberId, st);
+                    return st;
+                });
+                return { ok: true, party, states: cooledStates, count: cooledStates.length };
+            }
+            const id = session.actor.fetchId();
+            const st = { ...lifeStates.get(id), phase: 'cold' };
+            lifeStates.set(id, st);
+            return { ok: true, state: st };
+        };
+
+        const director = new Director(gludioSiege, clanId);
+
+        // 1. Staging advance: soloId attaches & releases clanAmbitionActive; leader's party has mate mid-swing (hits=true)
+        //    -> arms siegeRecall on BOTH party members and waits; pvpBotId (in pvpEncounter) is skipped.
+        await director.advance(siegeClock);
+        assert.equal(director.sessions.has(soloSession), true, 'solo hot member attaches to siege');
+        assert.equal(soloSession.clanAmbitionActive, false, 'syncParties releases clanAmbitionActive on attach');
+        assert(leaderSession.siegeRecall, 'staging recall arms siegeRecall on leader');
+        assert(mateSession.siegeRecall && mateSession.siegeRecall.partyId === hotPartyId,
+            'staging recall arms party-scoped siegeRecall on hot party mate');
+        assert.equal(leaderSession.clanAmbitionActive, false, 'leader clanAmbitionActive released');
+        assert.equal(mateSession.clanAmbitionActive, false, 'party mate clanAmbitionActive released');
+        assert.equal(cooldownCalls.length, 0, 'does not cool while mate is mid-swing and skips pvpEncounter bot');
+        assert.equal(pvpBotSession.siegeRecall, undefined, 'pvpEncounter bot is never armed or recalled');
+
+        // 2. Non-vacuous ClanAmbitionQuestAI.tick yield check:
+        //    leaderSession has questStatesLoaded=true, level=65, Lv 4 clan -> WITHOUT siegeRecall, tick() returns true
+        //    and sets clanAmbitionActive=true; WITH active siegeRecall it yields (returns false & releases).
+        const savedRecall = leaderSession.siegeRecall;
+        leaderSession.siegeRecall = null;
+        assert.equal(Bot.tick(leaderSession, leaderSession.actor, {}, {}), true,
+            'baseline: eligible Lv 4 leader enters ClanAmbitionQuestAI when no siege recall is active');
+        assert.equal(leaderSession.clanAmbitionActive, true);
+        leaderSession.siegeRecall = savedRecall;
+        assert.equal(Bot.tick(leaderSession, leaderSession.actor, {}, {}), false,
+            'ClanAmbitionQuestAI yields during active siegeRecall');
+        assert.equal(leaderSession.clanAmbitionActive, false);
+        // Expired hold must NOT keep blocking ClanAmbitionQuestAI even while siege order is still current (&& not ||).
+        while (leaderSession.clanAmbitionPending) await new Promise(resolve => setImmediate(resolve));
+        leaderSession.clanAmbitionRetryAt = 0;
+        leaderSession.siegeRecall = { ...savedRecall, expiresAt: Date.now() - 1 };
+        assert.equal(Bot.tick(leaderSession, leaderSession.actor, {}, {}), true,
+            'expired siegeRecall clears itself and allows ClanAmbitionQuestAI to resume');
+        assert.equal(leaderSession.siegeRecall, undefined);
+        while (leaderSession.clanAmbitionPending) await new Promise(resolve => setImmediate(resolve));
+        leaderSession.clanAmbitionRetryAt = 0;
+        leaderSession.siegeRecall = savedRecall;
+        leaderSession.clanAmbitionActive = false;
+
+        // 3. Post-kill 15s CombatStance (combats=true, hits=false, no npcThreateningActor):
+        //    HotBackgroundParty halts new pulls immediately AND BotSiege cools down immediately (no 15s livelock!).
+        mateSession.actor.state.setHits(false);
+        assert.equal(mateSession.actor.state.fetchCombats(), true, 'post-kill CombatStance remains true');
+        assert.equal(HotPartyAI.tick(mateSession, mateSession.actor, {}, {}), true);
+        assert.equal(mateSession.lastDecision?.action, 'party_siege_recall',
+            'HotBackgroundParty halts new pulls even while post-kill fetchCombats() is still true');
+
+        // Failed cooldown must clear armed holds on all party members so no party stays frozen.
+        failNextCooldown = true;
+        await director.advance(siegeClock + 5000);
+        assert.equal(cooldownCalls.length, 1);
+        assert.equal(leaderSession.siegeRecall, undefined, 'failed cooldown clears leader siegeRecall');
+        assert.equal(mateSession.siegeRecall, undefined, 'failed cooldown clears mate siegeRecall');
+
+        // Retry after backoff cools the party cleanly even with post-kill fetchCombats() === true.
+        await director.advance(siegeClock + 11000);
+        assert.equal(cooldownCalls.length, 2, 'staging cools hot-party leader despite post-kill fetchCombats()');
+        assert.equal(cooldownCalls[1].reason, 'castle_siege');
+        assert.equal(lifeStates.get(leaderId).phase, 'cold', 'leader transitioned to cold');
+        assert.equal(leaderSession.siegeRecall, undefined, 'siegeRecall cleared after cooldown');
+        assert.equal(mateSession.siegeRecall, undefined, 'mate siegeRecall cleared after cooldown');
+        assert.equal(director.retryAt.has(leaderId), false, 'successful recall clears retryAt for immediate activation');
+
+        // 4. BotAI.tick solo recall halts pulls during post-kill CombatStance and clears both siegeRecall & siegeSupply on expiry.
+        const soloRecallHold = { id: `1:${startsAt}:${clanId}`, requesterId: soloId, expiresAt: Date.now() + 30000 };
+        soloSession.botSiegeParty = undefined;
+        soloSession.botSiegeCastleId = undefined;
+        soloSession.siegeRecall = soloRecallHold;
+        soloSession.siegeSupply = soloRecallHold;
+        soloSession.clanAmbitionActive = true;
+        soloSession.currentTargetId = 7777;
+        BotAI.tick(soloSession);
+        assert.equal(soloSession.clanAmbitionActive, false, 'BotAI releases clanAmbitionActive on solo siegeRecall');
+        assert.equal(soloSession.currentTargetId, undefined, 'BotAI halts solo pulls even with post-kill fetchCombats() === true');
+        soloRecallHold.expiresAt = Date.now() - 1;
+        assert.equal(SiegeRuntime.hasActiveSiegeRecall(soloSession), false);
+        assert.equal(soloSession.siegeRecall, undefined, 'expired hold clears siegeRecall');
+        assert.equal(soloSession.siegeSupply, undefined, 'expired hold clears siegeSupply');
+
+        // 5. Real SiegeRuntime.isBotSiegeRecallCurrent / isBotSiegeRecallActive + ClanAmbitionQuestAI.requestLeader deferral
+        //    + expiry past endsAt / garrison until + string requesterId coercion.
+        let ambitionActivations = 0;
+        Population.requestActivation = async () => { ambitionActivations += 1; return { ok: true }; };
+        assert.equal(SiegeRuntime.isBotSiegeRecallCurrent(String(leaderId), `1:${startsAt}:${clanId}`), true,
+            'real SiegeRuntime.isBotSiegeRecallCurrent coerces requesterId and recognizes active attack order');
+        assert.equal(SiegeRuntime.isBotSiegeRecallCurrent(leaderId, `1:${startsAt + 1}:${clanId}`), false,
+            'real SiegeRuntime.isBotSiegeRecallCurrent rejects stale startsAt');
+        assert.equal(SiegeRuntime.isBotSiegeRecallActive(leaderId), true,
+            'real SiegeRuntime.isBotSiegeRecallActive returns true for enlisted attacker in prep/staging');
+        assert.equal(SiegeRuntime.isBotSiegeRecallActive(9999999), false,
+            'real SiegeRuntime.isBotSiegeRecallActive returns false for unrelated bot');
+        const deferredUntil = await Bot.requestLeader(fakeClan);
+        assert(typeof deferredUntil === 'number' && deferredUntil > Date.now(),
+            'requestLeader returns retry timestamp when leader is under real siege recall');
+        assert.equal(ambitionActivations, 0, 'requestLeader must not re-activate leader for clan_ambition during siege recall');
+
+        // Past endsAt, attack order is no longer current or active.
+        const savedClock = siegeClock;
+        siegeClock = endsAt + 1;
+        assert.equal(SiegeRuntime.isBotSiegeRecallCurrent(leaderId, `1:${startsAt}:${clanId}`), false,
+            'attack order expires at endsAt');
+        assert.equal(SiegeRuntime.isBotSiegeRecallActive(leaderId), false,
+            'isBotSiegeRecallActive returns false past endsAt');
+        siegeClock = savedClock;
+
+        // 6. !staging supply recall on hot party extracts state from cooled.states and calls prepare().
+        lifeStates.set(leaderId, { ...lifeStates.get(leaderId), phase: 'hot' });
+        lifeStates.set(mateId, { ...lifeStates.get(mateId), phase: 'hot' });
+        leaderSession.clanAmbitionActive = true;
+        mateSession.clanAmbitionActive = true;
+        const supplyPrepared = [];
+        const supplyDirector = new Director({
+            definition: gludioSiege.definition,
+            world: World,
+            config: { botAssemblyLead: 20 * 60000 },
+            state: { startsAt: siegeClock + 45 * 60000, endsAt: siegeClock + 165 * 60000, owner: 0, botAttacks: { [clanId]: attack }, registrations: { [clanId]: 'attacker' } },
+            active: () => false,
+            clock: () => siegeClock,
+            withdrawBots(id) { delete this.state.botAttacks[id]; }
+        }, clanId);
+        supplyDirector.prepare = async (state) => { supplyPrepared.push(state.characterId); };
+        cooldownCalls.length = 0;
+        await supplyDirector.advance(siegeClock);
+        assert.equal(cooldownCalls.length, 1, '!staging recalls hot-party member with pauseClanAmbition');
+        assert.equal(cooldownCalls[0].reason, 'siege_supply');
+        assert.deepEqual(supplyPrepared, [leaderId], '!staging extracts member state from cooled.states and calls prepare');
+
+        // 7. assembleDefenders recalls unattached hot-party defender (even when siege is active),
+        //    skips raid-boss hot party AND ex-clan defender, and defend: order expires at garrison.until.
+        fakeClan.members.push(
+            { id: defenderId, characterId: defenderId, level: 65, accountName: `bot_headless_${defenderId}`, inventory: {} },
+            { id: raidDefId, characterId: raidDefId, level: 65, accountName: `bot_headless_${raidDefId}`, inventory: {} }
+        );
+        gludioSiege.state.owner = clanId;
+        gludioSiege.state.botGarrison = { clanId, until: endsAt, parties: [[raidDefId, exClanDefId, defenderId]] };
+        assert.equal(SiegeRuntime.isBotSiegeRecallCurrent(String(defenderId), `defend:1:${endsAt}:${clanId}`), true,
+            'real SiegeRuntime.isBotSiegeRecallCurrent recognizes active defender garrison');
+        assert.equal(SiegeRuntime.isBotSiegeRecallActive(defenderId), true,
+            'real SiegeRuntime.isBotSiegeRecallActive returns true for active garrison defender');
+        siegeClock = endsAt + 1;
+        assert.equal(SiegeRuntime.isBotSiegeRecallCurrent(defenderId, `defend:1:${endsAt}:${clanId}`), false,
+            'defend: recall order expires at garrison.until');
+        siegeClock = savedClock;
+
+        // Baseline: Cooldown.canCooldown rejects defSession without pauseClanAmbition, allows with pauseClanAmbition.
+        assert.equal(Cooldown.canCooldown(defSession, {}).ok, false);
+        assert.equal(Cooldown.canCooldown(defSession, { pauseClanAmbition: true }).ok, true);
+
+        cooldownCalls.length = 0;
+        const defDirector = new Director({
+            definition: gludioSiege.definition,
+            world: World,
+            state: gludioSiege.state,
+            active: () => true,
+            clock: () => siegeClock
+        }, clanId);
+        defDirector.syncParties(gludioSiege.state.botGarrison);
+        assert.equal(defDirector.sessions.has(defSession), false, 'hot-party defender not yet attached');
+        await defDirector.assembleDefenders(gludioSiege.state.botGarrison, Life, Population, siegeClock);
+        assert.equal(cooldownCalls.length, 1, 'assembleDefenders skips raid party and ex-clan defender, recalling hot-party defender');
+        assert.equal(cooldownCalls[0].id, defenderId);
+        assert.equal(lifeStates.get(defenderId).phase, 'cold');
+        assert.equal(lifeStates.get(raidDefId).phase, 'hot', 'raid-boss hot party is not disrupted');
+        assert.equal(lifeStates.get(exClanDefId).phase, 'hot', 'ex-clan defender is never recalled/thrashed');
+        assert.equal(defDirector.retryAt.has(defenderId), false);
+
+        // If real player approaches while party holds siegeRecall, subsequent skip clears holds so party isn't frozen.
+        leaderSession.siegeRecall = { id: `1:${startsAt}:${clanId}`, requesterId: leaderId, expiresAt: Date.now() + 30000 };
+        mateSession.siegeRecall = { ...leaderSession.siegeRecall, partyId: hotPartyId };
+        Population.realPlayerSessions = () => [{ actor: { fetchLocX: () => 50000, fetchLocY: () => 50000 } }];
+        const skippedNearPlayer = await director.recallHotMember(leaderSession, {
+            id: leaderId, orderId: `1:${startsAt}:${clanId}`, reason: 'castle_siege',
+            at: siegeClock, deadlineAt: endsAt, ttlMs: 30000, retryMs: 5000, life: Life, population: Population
+        });
+        assert.equal(skippedNearPlayer.skipped, true);
+        assert.equal(leaderSession.siegeRecall, undefined, 'skipped recall clears armed leader hold');
+        assert.equal(mateSession.siegeRecall, undefined, 'skipped recall clears armed mate hold');
+        assert.equal(director.retryAt.get(leaderId), siegeClock + 5000, 'skipped recall sets retryAt backoff');
+
+        // Early skip (Cooldown.canCooldown fails on leader, e.g. pvpDefense or player <= 6000u)
+        // must STILL clear armed siegeRecall on ALL hot-party mates too!
+        Population.realPlayerSessions = () => [];
+        leaderSession.siegeRecall = { id: `1:${startsAt}:${clanId}`, requesterId: leaderId, expiresAt: Date.now() + 30000 };
+        mateSession.siegeRecall = { ...leaderSession.siegeRecall, partyId: hotPartyId };
+        leaderSession.pvpDefense = true;
+        try {
+            const earlySkipped = await director.recallHotMember(leaderSession, {
+                id: leaderId, orderId: `1:${startsAt}:${clanId}`, reason: 'castle_siege',
+                at: siegeClock + 6000, deadlineAt: endsAt, ttlMs: 30000, retryMs: 5000, life: Life, population: Population
+            });
+            assert.equal(earlySkipped.skipped, true);
+            assert.equal(leaderSession.siegeRecall, undefined, 'early skip clears leader hold');
+            assert.equal(mateSession.siegeRecall, undefined, 'early skip clears party mate hold too');
+        } finally {
+            delete leaderSession.pvpDefense;
+        }
+
+        director.stop();
+        supplyDirector.stop();
+        defDirector.stop();
+    } finally {
+        SiegeRuntime.stop(World);
+        DataCache.npcs = old.npcs;
+        World.npc = old.worldNpc;
+        Clan.findById = old.findClan;
+        Population.started = old.started;
+        Population.cooldownSession = old.cooldownSession;
+        Population.realPlayerSessions = old.realPlayerSessions;
+        Population.requestActivation = old.requestActivation;
+        Life.cachedState = old.cachedState;
+        Parties.find = old.findParty;
+        Manager.sessions = old.sessions;
+        World.fetchNpcsInRadius = old.fetchNpcsInRadius;
+        World.registeredActorById = old.registeredActorById;
+    }
+}
+
 (async () => {
     await seed();
     await play();
     await botPlays();
+    await botSiegeHotRecall();
     const rows = await Database.execute(['SELECT id, level FROM clans ORDER BY id'], 'test:ambition:levels');
     assert.deepEqual(rows.map(({ level }) => level), [5, 5]);
     console.log('Clan Ambition player and bot quest paths passed');

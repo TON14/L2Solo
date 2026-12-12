@@ -434,7 +434,7 @@ const BotAI = {
         return invoke('GameServer/Bot/AI/BotBuffs').closestGuide({ locX, locY });
     },
 
-    triggerFarAwayChatEvent(session, bot) {
+    triggerFarAwayChatEvent(session) {
         return invoke('GameServer/Bot/Population/BotGlobalChat').maybeAmbient(session);
     },
 
@@ -503,10 +503,19 @@ const BotAI = {
         if (!botDead && !defendingPvp
             && BotTradeService.activeTradeSummary(session)) return;
 
-        if (!botDead && !defendingPvp && session.siegeSupply && !bot.state.fetchCombats()) {
-            const { id, expiresAt } = session.siegeSupply;
-            if (expiresAt > tickStartedAt && require('../Siege/Runtime').isBotSupplyOrderCurrent(bot.fetchId(), id)) return;
-            delete session.siegeSupply;
+        if (!botDead && !defendingPvp && (session.siegeRecall || session.siegeSupply)) {
+            if (require('../Siege/Runtime').hasActiveSiegeRecall(session, tickStartedAt)) {
+                invoke('GameServer/Bot/AI/ClanAmbitionQuestAI').release(session);
+                // Do not gate pull-halt on fetchCombats(): post-kill CombatStance stays true
+                // for 15s while HuntingState would otherwise pull a new mob every 1-2s.
+                if (!session.hotBackgroundPartyId
+                    && !invoke('GameServer/Bot/AI/PartyAwareness').npcThreateningActor(session)) {
+                    invoke('GameServer/Bot/AI/BotPvpTactics').stop(session, bot);
+                    session.currentTargetId = undefined;
+                    bot.unselect?.();
+                    return;
+                }
+            }
         }
 
         if (!botDead && !defendingPvp && (session.clanAmbitionActive || bot.fetchClanId?.())
