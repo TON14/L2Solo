@@ -9865,7 +9865,7 @@ const Database = {
             for (const [selfId, amount] of required) {
                 const rows = all(`SELECT id, selfId, amount, equipped, slot
                     FROM items
-                    WHERE characterId = ? AND selfId = ? AND amount > 0
+                    WHERE characterId = ? AND selfId = ? AND amount > 0 AND COALESCE(enchant, 0) = 0
                     ORDER BY equipped ASC, id`, [characterId, selfId]);
                 if (rows.reduce((sum, row) => sum + Number(row.amount || 0), 0) < amount) {
                     throw new Error('combination ingredient changed');
