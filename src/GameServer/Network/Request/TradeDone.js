@@ -107,6 +107,16 @@ async function tradeDone(session, buffer) {
                             ? botText("These items would overload you. Reduce the trade amounts.")
                             : botText("These items would overload me. Reduce the trade amounts."));
             }
+            if (result.reason === 'inventory_stack_overflow' && confirmation.trade?.botSession) {
+                BotManager.botTell(confirmation.trade.botSession, session,
+                    result.stackBlocked?.player && result.stackBlocked?.bot
+                        ? botText("That trade would exceed the maximum stack limit for both of us.")
+                        : result.stackBlocked?.player
+                            ? botText("That trade would exceed your maximum stack limit.")
+                            : result.stackBlocked?.bot
+                                ? botText("That trade would exceed my maximum stack limit.")
+                                : botText("That trade would exceed the maximum stack limit."));
+            }
             BotTradeService.cancel(session);
             session.dataSendToMe(ServerResponse.actionFailed());
             session.dataSendToMe(ServerResponse.tradeDone(false));
