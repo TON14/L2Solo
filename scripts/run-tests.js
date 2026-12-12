@@ -764,6 +764,7 @@ const tests = [
     'tests/test_c4_buff_modifiers.js',
     'tests/test_c4_protocol_packets.js',
     'tests/test_trade_item_line.js',
+    'tests/test_opcodes_table.js',
     'tests/test_cubic_charinfo.js',
     'tests/test_player_movement_speed_packets.js',
     'tests/test_auth_server_advertised_hostname.js',
