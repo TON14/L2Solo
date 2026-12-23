@@ -1706,7 +1706,7 @@ mod tests {
             .expect("workspace root");
         let res = run_selftest(root).expect("selftest must pass");
         assert!(res.ok);
-        assert_eq!(res.passed, 14);
+        assert_eq!(res.passed, 15);
     }
 
     #[test]
