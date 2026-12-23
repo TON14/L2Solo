@@ -2,7 +2,7 @@
 //!
 //! Enforces zero bot crates, Lean/Kani/TLA+ (treating `SKIPPED`/`UNAVAILABLE` as failure),
 //! conformance report `fail == 0` + exhaustive 63-rule coverage matrix, `l2-c4-rules-core`
-//! runtime wiring scan, all 4 live TCP & catalog oracle modules, and `/observer/api/perf`
+//! runtime wiring scan, all 8 live TCP & catalog oracle modules, and `/observer/api/perf`
 //! (`bots.count == 0`, `botsEnabled == false`, `tick_total.count > 0`, `p95_ms <= 25.0`).
 //! Never short-circuits; emits a clean `redBugs` inventory and exits `1` whenever any check
 //! fails or any bug/gap is red.

@@ -7,9 +7,14 @@
 //! - Paired positive + negative controls on the same fixture
 //! - Collects every `PASS` and `FAIL` verdict without short-circuiting
 
+pub mod c4_combat_skills;
+pub mod c4_endgame_systems;
+pub mod c4_party_pets_ai;
+pub mod c4_services_world;
 pub mod clans_economy_endgame;
 pub mod combat_ai_pets;
 pub mod lobby_relog;
+pub(crate) mod parity_helpers;
 pub mod town_npcs;
 pub mod world_npc_sweep;
 
@@ -89,7 +94,7 @@ pub struct RedBugEntry {
     pub evidence: Option<String>,
 }
 
-/// Aggregate result across all 4 live TCP & catalog oracle modules.
+/// Aggregate result across all 8 live TCP & catalog oracle modules.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OracleSuiteResult {
@@ -219,6 +224,10 @@ pub fn run_oracle_module(module: OracleModuleName, config: &OracleConfig) -> Ora
         OracleModuleName::TownNpcs => town_npcs::run(config),
         OracleModuleName::CombatAiPets => combat_ai_pets::run(config),
         OracleModuleName::ClansEconomyEndgame => clans_economy_endgame::run(config),
+        OracleModuleName::C4ServicesWorld => c4_services_world::run(config),
+        OracleModuleName::C4CombatSkills => c4_combat_skills::run(config),
+        OracleModuleName::C4PartyPetsAi => c4_party_pets_ai::run(config),
+        OracleModuleName::C4EndgameSystems => c4_endgame_systems::run(config),
     }
 }
 
@@ -235,7 +244,7 @@ fn panicked_module_result(module: &'static str, elapsed_ms: u64) -> OracleModule
     ctx.into_result(&[module], elapsed_ms)
 }
 
-/// Runs all 4 isolated ephemeral-port live TCP & catalog oracle modules concurrently
+/// Runs all 8 isolated ephemeral-port live TCP & catalog oracle modules concurrently
 /// via `std::thread::scope`, preserving deterministic module ordering in the result.
 pub fn run_all_oracles(config: &OracleConfig) -> OracleSuiteResult {
     let start = Instant::now();
@@ -244,6 +253,10 @@ pub fn run_all_oracles(config: &OracleConfig) -> OracleSuiteResult {
         let h_towns = s.spawn(|| town_npcs::run(config));
         let h_combat = s.spawn(|| combat_ai_pets::run(config));
         let h_endgame = s.spawn(|| clans_economy_endgame::run(config));
+        let h_p_services = s.spawn(|| c4_services_world::run(config));
+        let h_p_combat = s.spawn(|| c4_combat_skills::run(config));
+        let h_p_party = s.spawn(|| c4_party_pets_ai::run(config));
+        let h_p_endgame = s.spawn(|| c4_endgame_systems::run(config));
 
         let elapsed = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         vec![
@@ -259,6 +272,18 @@ pub fn run_all_oracles(config: &OracleConfig) -> OracleSuiteResult {
             h_endgame
                 .join()
                 .unwrap_or_else(|_| panicked_module_result("clans_economy_endgame", elapsed())),
+            h_p_services
+                .join()
+                .unwrap_or_else(|_| panicked_module_result("c4_services_world", elapsed())),
+            h_p_combat
+                .join()
+                .unwrap_or_else(|_| panicked_module_result("c4_combat_skills", elapsed())),
+            h_p_party
+                .join()
+                .unwrap_or_else(|_| panicked_module_result("c4_party_pets_ai", elapsed())),
+            h_p_endgame
+                .join()
+                .unwrap_or_else(|_| panicked_module_result("c4_endgame_systems", elapsed())),
         ]
     });
 

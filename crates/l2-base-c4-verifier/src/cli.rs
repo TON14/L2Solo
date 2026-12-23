@@ -53,6 +53,10 @@ pub enum OracleModuleName {
     TownNpcs,
     CombatAiPets,
     ClansEconomyEndgame,
+    C4ServicesWorld,
+    C4CombatSkills,
+    C4PartyPetsAi,
+    C4EndgameSystems,
 }
 
 impl OracleModuleName {
@@ -62,8 +66,12 @@ impl OracleModuleName {
             "town_npcs" => Ok(Self::TownNpcs),
             "combat_ai_pets" => Ok(Self::CombatAiPets),
             "clans_economy_endgame" => Ok(Self::ClansEconomyEndgame),
+            "c4_services_world" => Ok(Self::C4ServicesWorld),
+            "c4_combat_skills" => Ok(Self::C4CombatSkills),
+            "c4_party_pets_ai" => Ok(Self::C4PartyPetsAi),
+            "c4_endgame_systems" => Ok(Self::C4EndgameSystems),
             other => Err(format!(
-                "Invalid --module '{other}' (expected one of: lobby_relog, town_npcs, combat_ai_pets, clans_economy_endgame)"
+                "Invalid --module '{other}' (expected one of: lobby_relog, town_npcs, combat_ai_pets, clans_economy_endgame, c4_services_world, c4_combat_skills, c4_party_pets_ai, c4_endgame_systems)"
             )),
         }
     }
@@ -74,6 +82,10 @@ impl OracleModuleName {
             Self::TownNpcs => "town_npcs",
             Self::CombatAiPets => "combat_ai_pets",
             Self::ClansEconomyEndgame => "clans_economy_endgame",
+            Self::C4ServicesWorld => "c4_services_world",
+            Self::C4CombatSkills => "c4_combat_skills",
+            Self::C4PartyPetsAi => "c4_party_pets_ai",
+            Self::C4EndgameSystems => "c4_endgame_systems",
         }
     }
 }
@@ -270,7 +282,7 @@ where
         }
         if opts.strict && saw_suite {
             return Err(
-                "--strict always runs all 4 oracle modules and does not accept --suite <name>"
+                "--strict always runs all 8 oracle modules and does not accept --suite <name>"
                     .to_string(),
             );
         }
@@ -294,8 +306,8 @@ pub fn help_text() -> &'static str {
      \x20 --clippy-diff           Run diff-scoped cargo clippy regression guard against --base <ref>\n\
      \x20 --base <git-ref>        Base git ref for --clippy-diff (default: upstream/develop)\n\
      \x20 --ci-smoke              Run live TCP base-game smoke suite(s) against an isolated l2-server\n\
-     \x20 --strict                Run strict 4-pillar Base C4 judge incl. all 4 live TCP oracles (exit 1 on any red/skipped)\n\
-     \x20 --module <name>         Diagnostic single oracle module: lobby_relog|town_npcs|combat_ai_pets|clans_economy_endgame (disallowed with --strict)\n\
+     \x20 --strict                Run strict 4-pillar Base C4 judge incl. all 8 live TCP oracles (exit 1 on any red/skipped)\n\
+     \x20 --module <name>         Diagnostic single oracle module: lobby_relog|town_npcs|combat_ai_pets|clans_economy_endgame|c4_services_world|c4_combat_skills|c4_party_pets_ai|c4_endgame_systems (disallowed with --strict)\n\
      \x20 --binary <path>         Path to native l2-server binary (required with --ci-smoke; optional with --module; disallowed with --strict)\n\
      \x20 --data-dir <path>       Static C4 data directory (default: <repo>/data)\n\
      \x20 --timeout-ms <ms>       Client packet timeout in ms (default: 6000, range: 500..=300000)\n\

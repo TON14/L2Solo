@@ -1189,6 +1189,177 @@ impl C4WireClient {
         self.send_raw(&encode_clan_war_declare_raw(target_clan_name))
     }
 
+    /// Sends `ClanWarWithdraw (0x4f)` without 8-byte block padding or checksum.
+    pub fn clan_war_withdraw(&mut self, target_clan_name: &str) -> Result<(), String> {
+        let mut raw = encode_clan_war_declare_raw(target_clan_name);
+        if let Some(op) = raw.first_mut() {
+            *op = 0x4f;
+        }
+        self.send_raw(&raw)
+    }
+
+    /// Sends `QuestList (0x63)`.
+    pub fn quest_list(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0x63))
+    }
+
+    /// Sends `QuestAbort (0x64)`.
+    pub fn quest_abort(&mut self, quest_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x64);
+        w.write_d(quest_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `MultiSellChoose (0xa7)`.
+    pub fn multisell_choose(&mut self, list_id: i32, entry_id: i32, amount: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xa7);
+        w.write_d(list_id).write_d(entry_id).write_d(amount);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestAcquireSkill (0x6c)` raw (unhandled opcodes are sent cleanly for server checks).
+    pub fn acquire_skill(&mut self, skill_id: i32, level: i32, skill_type: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x6c);
+        w.write_d(skill_id).write_d(level).write_d(skill_type);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestSsqStatus (0xc7)` for pages `1..=4`.
+    pub fn request_ssq_status(&mut self, page: u8) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xc7);
+        w.write_c(page);
+        self.send_packet(w)
+    }
+
+    /// Sends `PetRename (0x89)`.
+    pub fn pet_rename(&mut self, name: &str) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x89);
+        w.write_s(name);
+        self.send_packet(w)
+    }
+
+    /// Sends `PetUseItem (0x8a)`.
+    pub fn pet_use_item(&mut self, object_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x8a);
+        w.write_d(object_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `PetDepositItem (0x8b)`.
+    pub fn pet_deposit_item(&mut self, object_id: i32, amount: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x8b);
+        w.write_d(object_id).write_d(amount);
+        self.send_packet(w)
+    }
+
+    /// Sends `PetWithdrawItem (0x8c)`.
+    pub fn pet_withdraw_item(&mut self, object_id: i32, amount: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x8c);
+        w.write_d(object_id).write_d(amount);
+        self.send_packet(w)
+    }
+
+    /// Sends `ExtendedAutoSoulShot` (`0xd0`, sub `0x05`).
+    pub fn auto_soulshot(&mut self, item_id: i32, enabled: bool) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xd0);
+        w.write_h(5).write_d(item_id).write_d(i32::from(enabled));
+        self.send_packet(w)
+    }
+
+    /// Sends `ActionUse (0x45)`.
+    pub fn action_use(&mut self, action_id: i32, ctrl: bool, shift: bool) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x45);
+        w.write_d(action_id)
+            .write_d(i32::from(ctrl))
+            .write_c(u8::from(shift));
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestPledgePower (0xc0)`.
+    pub fn pledge_power(&mut self, member_id: i32, action: i32, privileges: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xc0);
+        w.write_d(member_id).write_d(action);
+        if action == 3 {
+            w.write_d(privileges);
+        }
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestWithdrawalPledge (0x26)`.
+    pub fn request_withdrawal_pledge(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0x26))
+    }
+
+    /// Sends `RequestOustPledgeMember (0x27)`.
+    pub fn request_oust_pledge_member(&mut self, name: &str) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x27);
+        w.write_s(name);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestSetPledgeCrest (0x53)`.
+    pub fn request_set_pledge_crest(&mut self, data: &[u8]) -> Result<(), String> {
+        let len_i32 = i32::try_from(data.len())
+            .map_err(|_| format!("crest length overflow: {}", data.len()))?;
+        let mut w = PacketWriter::with_capacity(0x53, 8 + data.len());
+        w.write_d(len_i32).write_b(data);
+        self.send_packet(w)
+    }
+
+    /// Sends `ChangePartyLeader (0xee)`.
+    pub fn change_party_leader(&mut self, name: &str) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xee);
+        w.write_s(name);
+        self.send_packet(w)
+    }
+
+    /// Sends `DlgAnswer (0xc5)` in response to `ConfirmDlg (0xed)`.
+    pub fn confirm_dlg_answer(
+        &mut self,
+        message_id: i32,
+        answer: i32,
+        requester_id: i32,
+    ) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xc5);
+        w.write_d(message_id).write_d(answer).write_d(requester_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `WarehouseDeposit (0x31)` exact-length frame (`5 + count * 8`).
+    pub fn warehouse_deposit_items(&mut self, pairs: &[(i32, i32)]) -> Result<(), String> {
+        let count = i32::try_from(pairs.len())
+            .map_err(|_| format!("warehouse deposit count overflow: {}", pairs.len()))?;
+        let mut raw = Vec::with_capacity(5 + pairs.len() * 8);
+        raw.push(0x31);
+        raw.extend_from_slice(&count.to_le_bytes());
+        for &(oid, amount) in pairs {
+            raw.extend_from_slice(&oid.to_le_bytes());
+            raw.extend_from_slice(&amount.to_le_bytes());
+        }
+        self.send_raw(&raw)
+    }
+
+    /// Sends `WarehouseWithdraw (0x32)` exact-length frame (`5 + count * 8`).
+    pub fn warehouse_withdraw_items(&mut self, pairs: &[(i32, i32)]) -> Result<(), String> {
+        let count = i32::try_from(pairs.len())
+            .map_err(|_| format!("warehouse withdraw count overflow: {}", pairs.len()))?;
+        let mut raw = Vec::with_capacity(5 + pairs.len() * 8);
+        raw.push(0x32);
+        raw.extend_from_slice(&count.to_le_bytes());
+        for &(oid, amount) in pairs {
+            raw.extend_from_slice(&oid.to_le_bytes());
+            raw.extend_from_slice(&amount.to_le_bytes());
+        }
+        self.send_raw(&raw)
+    }
+
+    /// Sends `DestCancel (0x37)`.
+    pub fn target_cancel(&mut self) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x37);
+        w.write_h(0);
+        self.send_packet(w)
+    }
+
     /// Sends `RecipeBookOpen (0xac)` (`0` = dwarven, `1` = common).
     pub fn recipe_book_open(&mut self, book_type: i32) -> Result<(), String> {
         let mut w = PacketWriter::new(0xac);
@@ -2460,7 +2631,543 @@ pub fn decode_party_spelled(buf: &[u8]) -> Result<PartySpelledPacket, DecodeErro
 
 /// Checks if a packet is `ExStorageMaxCount` (`0xfe 0x2e`).
 pub fn is_ex_storage_max_count(pkt: &LoggedPacket) -> bool {
-    pkt.body.len() >= 3 && pkt.body[0] == 0xfe && u16::from_le_bytes([pkt.body[1], pkt.body[2]]) == 0x2e
+    ex_sub_opcode(&pkt.body) == Some(0x2e)
+}
+
+/// Extracts the little-endian `u16` extended sub-opcode from a `0xfe` server packet.
+pub fn ex_sub_opcode(body: &[u8]) -> Option<u16> {
+    if body.len() >= 3 && body[0] == 0xfe {
+        Some(u16::from_le_bytes([body[1], body[2]]))
+    } else {
+        None
+    }
+}
+
+/// Decoded `MultiSellList` (`0xd0`) entry summary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiSellEntrySummary {
+    pub entry_id: i32,
+    pub product_id: i16,
+    pub product_amount: i32,
+    pub ingredient_count: i16,
+    pub ingredients: Vec<(i16, i32)>,
+}
+
+/// Decoded `MultiSellList` (`0xd0`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiSellListPacket {
+    pub list_id: i32,
+    pub page: i32,
+    pub finished: bool,
+    pub page_size: i32,
+    pub entries: Vec<MultiSellEntrySummary>,
+}
+
+/// Decodes `MultiSellList` (`0xd0`).
+pub fn decode_multi_sell_list(buf: &[u8]) -> Result<MultiSellListPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xd0)?;
+    let list_id = r.read_d()?;
+    let page = r.read_d()?;
+    let finished = r.read_d()? != 0;
+    let page_size = r.read_d()?;
+    let raw_count = r.read_d()?;
+    let entry_count = checked_count(raw_count, "multisell.entries", r.remaining(), 21)?;
+    let mut entries = Vec::with_capacity(entry_count);
+    for _ in 0..entry_count {
+        let entry_id = r.read_d()?;
+        let _stackable = r.read_c()?;
+        let prod_count = r.read_h()?;
+        let ing_count = r.read_h()?;
+        let prod_n = checked_count(i32::from(prod_count), "multisell.products", r.remaining(), 14)?;
+        let ing_n = checked_count(i32::from(ing_count), "multisell.ingredients", r.remaining(), 10)?;
+        let mut product_id = 0i16;
+        let mut product_amount = 0i32;
+        for idx in 0..prod_n {
+            let pid = r.read_h()?;
+            let _body = r.read_d()?;
+            let _class2 = r.read_h()?;
+            let amt = r.read_d()?;
+            let _enchant = r.read_h()?;
+            if idx == 0 {
+                product_id = pid;
+                product_amount = amt;
+            }
+        }
+        let mut ingredients = Vec::with_capacity(ing_n);
+        for _ in 0..ing_n {
+            let iid = r.read_h()?;
+            let _class2 = r.read_h()?;
+            let amt = r.read_d()?;
+            let _enchant = r.read_h()?;
+            ingredients.push((iid, amt));
+        }
+        entries.push(MultiSellEntrySummary {
+            entry_id,
+            product_id,
+            product_amount,
+            ingredient_count: ing_count,
+            ingredients,
+        });
+    }
+    Ok(MultiSellListPacket {
+        list_id,
+        page,
+        finished,
+        page_size,
+        entries,
+    })
+}
+
+/// Decoded `DoorInfo` (`0x4c`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoorInfoPacket {
+    pub object_id: i32,
+    pub door_id: i32,
+    pub is_open: Option<bool>,
+    pub max_hp: Option<i32>,
+    pub hp: Option<i32>,
+}
+
+/// Decodes `DoorInfo` (`0x4c`).
+pub fn decode_door_info(buf: &[u8]) -> Result<DoorInfoPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x4c)?;
+    let object_id = r.read_d()?;
+    let door_id = r.read_d()?;
+    if r.remaining() >= 28 {
+        let _static_flag = r.read_d()?;
+        let _damage = r.read_d()?;
+        let closed_flag = r.read_d()?;
+        let max_hp = r.read_d()?;
+        let hp = r.read_d()?;
+        let _a = r.read_d()?;
+        let _b = r.read_d()?;
+        Ok(DoorInfoPacket {
+            object_id,
+            door_id,
+            is_open: Some(closed_flag == 0),
+            max_hp: Some(max_hp),
+            hp: Some(hp),
+        })
+    } else {
+        Ok(DoorInfoPacket {
+            object_id,
+            door_id,
+            is_open: None,
+            max_hp: None,
+            hp: None,
+        })
+    }
+}
+
+/// Decoded `DoorStatusUpdate` (`0x4d`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoorStatusUpdatePacket {
+    pub object_id: i32,
+    pub is_open: bool,
+    pub damage: i32,
+    pub attackable: bool,
+    pub door_id: i32,
+    pub max_hp: i32,
+    pub hp: i32,
+}
+
+/// Decodes `DoorStatusUpdate` (`0x4d`).
+pub fn decode_door_status_update(buf: &[u8]) -> Result<DoorStatusUpdatePacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x4d)?;
+    let object_id = r.read_d()?;
+    let closed_flag = r.read_d()?;
+    let damage = r.read_d()?;
+    let attackable = r.read_d()? != 0;
+    let door_id = r.read_d()?;
+    let max_hp = r.read_d()?;
+    let hp = r.read_d()?;
+    Ok(DoorStatusUpdatePacket {
+        object_id,
+        is_open: closed_flag == 0,
+        damage,
+        attackable,
+        door_id,
+        max_hp,
+        hp,
+    })
+}
+
+/// Decoded `MagicSkillUse` / `SkillStarted` (`0x48`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MagicSkillUsePacket {
+    pub actor_id: i32,
+    pub target_id: i32,
+    pub skill_id: i32,
+    pub skill_level: i32,
+    pub hit_time_ms: i32,
+    pub reuse_ms: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+/// Decodes `MagicSkillUse` (`0x48`).
+pub fn decode_magic_skill_use(buf: &[u8]) -> Result<MagicSkillUsePacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x48)?;
+    Ok(MagicSkillUsePacket {
+        actor_id: r.read_d()?,
+        target_id: r.read_d()?,
+        skill_id: r.read_d()?,
+        skill_level: r.read_d()?,
+        hit_time_ms: r.read_d()?,
+        reuse_ms: r.read_d()?,
+        x: r.read_d()?,
+        y: r.read_d()?,
+        z: r.read_d()?,
+    })
+}
+
+/// Decodes `MagicSkillCanceld` (`0x49`).
+pub fn decode_magic_skill_canceld(buf: &[u8]) -> Result<i32, DecodeError> {
+    let mut r = begin_decode(buf, 0x49)?;
+    Ok(r.read_d()?)
+}
+
+/// Decoded `DropItem` (`0x0c`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropItemPacket {
+    pub dropper_id: i32,
+    pub object_id: i32,
+    pub item_id: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub stackable: bool,
+    pub amount: i32,
+}
+
+/// Decodes `DropItem` (`0x0c`).
+pub fn decode_drop_item(buf: &[u8]) -> Result<DropItemPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x0c)?;
+    Ok(DropItemPacket {
+        dropper_id: r.read_d()?,
+        object_id: r.read_d()?,
+        item_id: r.read_d()?,
+        x: r.read_d()?,
+        y: r.read_d()?,
+        z: r.read_d()?,
+        stackable: r.read_d()? != 0,
+        amount: r.read_d()?,
+    })
+}
+
+/// Decoded `ConfirmDlg` (`0xed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmDlgPacket {
+    pub message_id: i32,
+    pub requester_id: Option<i32>,
+    pub params: Vec<SysMsgParam>,
+}
+
+/// Decodes `ConfirmDlg` (`0xed`).
+pub fn decode_confirm_dlg(buf: &[u8]) -> Result<ConfirmDlgPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xed)?;
+    let message_id = r.read_d()?;
+    let raw_count = r.read_d()?;
+    let count = checked_count(raw_count, "confirm_dlg.params", r.remaining(), 4)?;
+    let mut params = Vec::with_capacity(count);
+    for _ in 0..count {
+        let kind = r.read_d()?;
+        let p = match kind {
+            0 => SysMsgParam::Text(r.read_s()?),
+            1..=3 => SysMsgParam::Int {
+                kind,
+                value: r.read_d()?,
+            },
+            4 => {
+                let id = r.read_d()?;
+                let lvl = r.read_d()?;
+                SysMsgParam::Skill { id, level: lvl }
+            }
+            7 => SysMsgParam::Zone {
+                x: r.read_d()?,
+                y: r.read_d()?,
+                z: r.read_d()?,
+            },
+            _ => SysMsgParam::Int {
+                kind,
+                value: r.read_d()?,
+            },
+        };
+        params.push(p);
+    }
+    let requester_id = if r.remaining() >= 4 {
+        let _time = r.read_d()?;
+        if r.remaining() >= 4 {
+            Some(r.read_d()?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(ConfirmDlgPacket {
+        message_id,
+        requester_id,
+        params,
+    })
+}
+
+/// Decoded `ExFishingStart` (`0xfe 0x13`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExFishingStartPacket {
+    pub object_id: i32,
+    pub fish_type: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+/// Decodes `ExFishingStart` (`0xfe 0x13`).
+pub fn decode_ex_fishing_start(buf: &[u8]) -> Result<ExFishingStartPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xfe)?;
+    let sub = r.read_h()?;
+    if sub != 0x13 {
+        return Err(DecodeError::InvalidCount {
+            field: "ex_fishing_start.sub",
+            count: i64::from(sub),
+        });
+    }
+    Ok(ExFishingStartPacket {
+        object_id: r.read_d()?,
+        fish_type: r.read_d()?,
+        x: r.read_d()?,
+        y: r.read_d()?,
+        z: r.read_d()?,
+    })
+}
+
+/// Decoded `PetInfo` (`0xb1`) key fields for parity checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PetInfoSummary {
+    pub summon_type: i32,
+    pub object_id: i32,
+    pub template_id: i32,
+    pub atk_spd: i32,
+    pub run_spd: i32,
+    pub walk_spd: i32,
+    pub name: String,
+    pub fed: i32,
+    pub max_fed: i32,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub mp: i32,
+    pub max_mp: i32,
+    pub level: i32,
+    pub exp: i32,
+}
+
+/// Decodes `PetInfo` (`0xb1`) summary fields.
+pub fn decode_pet_info_summary(buf: &[u8]) -> Result<PetInfoSummary, DecodeError> {
+    let mut r = begin_decode(buf, 0xb1)?;
+    let summon_type = r.read_d()?;
+    let object_id = r.read_d()?;
+    let template_id = r.read_d()?;
+    let _attackable = r.read_d()?;
+    let _x = r.read_d()?;
+    let _y = r.read_d()?;
+    let _z = r.read_d()?;
+    let _head = r.read_d()?;
+    let _pad = r.read_d()?;
+    let _cast_spd = r.read_d()?;
+    let atk_spd = r.read_d()?;
+    let run_spd = r.read_d()?;
+    let walk_spd = r.read_d()?;
+    for _ in 0..6 {
+        let _ = r.read_d()?;
+    }
+    for _ in 0..4 {
+        let _ = r.read_f()?;
+    }
+    for _ in 0..3 {
+        let _ = r.read_d()?;
+    }
+    for _ in 0..5 {
+        let _ = r.read_c()?;
+    }
+    let name = r.read_s()?;
+    let _title = r.read_s()?;
+    let _ = r.read_d()?;
+    let _owner_pvp = r.read_d()?;
+    let _owner_karma = r.read_d()?;
+    let fed = r.read_d()?;
+    let max_fed = r.read_d()?;
+    let hp = r.read_d()?;
+    let max_hp = r.read_d()?;
+    let mp = r.read_d()?;
+    let max_mp = r.read_d()?;
+    let _sp = r.read_d()?;
+    let level = r.read_d()?;
+    let exp = r.read_d()?;
+    Ok(PetInfoSummary {
+        summon_type,
+        object_id,
+        template_id,
+        atk_spd,
+        run_spd,
+        walk_spd,
+        name,
+        fed,
+        max_fed,
+        hp,
+        max_hp,
+        mp,
+        max_mp,
+        level,
+        exp,
+    })
+}
+
+/// Decoded `PetItemList` (`0xb2`) entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PetItemEntry {
+    pub object_id: i32,
+    pub item_id: i32,
+    pub amount: i32,
+    pub equipped: bool,
+}
+
+/// Decodes `PetItemList` (`0xb2`).
+pub fn decode_pet_item_list(buf: &[u8]) -> Result<Vec<PetItemEntry>, DecodeError> {
+    let mut r = begin_decode(buf, 0xb2)?;
+    let raw_count = r.read_h()?;
+    let count = checked_count(i32::from(raw_count), "pet_item_list.items", r.remaining(), 26)?;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        let _class1 = r.read_h()?;
+        let object_id = r.read_d()?;
+        let item_id = r.read_d()?;
+        let amount = r.read_d()?;
+        let _class2 = r.read_h()?;
+        let _custom1 = r.read_h()?;
+        let equipped = r.read_h()? != 0;
+        let _body = r.read_d()?;
+        let _enchant = r.read_h()?;
+        let _custom2 = r.read_h()?;
+        items.push(PetItemEntry {
+            object_id,
+            item_id,
+            amount,
+            equipped,
+        });
+    }
+    Ok(items)
+}
+
+/// Decoded `SSQStatus` (`0xf5`) page 1 / page 3 header summary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SsqStatusDecoded {
+    Page1 {
+        period: u8,
+        cycle: i32,
+        player_stone_contrib: i32,
+        player_adena_collect: i32,
+        dusk_stone_score: i32,
+        dusk_festival_score: i32,
+        dusk_total_score: i32,
+        dusk_percent: u8,
+        dawn_stone_score: i32,
+        dawn_festival_score: i32,
+        dawn_total_score: i32,
+        dawn_percent: u8,
+    },
+    Page3 {
+        period: u8,
+        seals: Vec<(u8, u8, u8, u8)>,
+    },
+    Other {
+        page: u8,
+        period: u8,
+    },
+}
+
+/// Decodes `SSQStatus` (`0xf5`).
+pub fn decode_ssq_status(buf: &[u8]) -> Result<SsqStatusDecoded, DecodeError> {
+    let mut r = begin_decode(buf, 0xf5)?;
+    let page = r.read_c()?;
+    let period = r.read_c()?;
+    match page {
+        1 => {
+            let cycle = r.read_d()?;
+            let _period_msg = r.read_d()?;
+            let _rem_msg = r.read_d()?;
+            let _player_cabal = r.read_c()?;
+            let _player_seal = r.read_c()?;
+            let player_stone_contrib = r.read_d()?;
+            let player_adena_collect = r.read_d()?;
+            let dusk_stone_score = r.read_d()?;
+            let dusk_festival_score = r.read_d()?;
+            let dusk_total_score = r.read_d()?;
+            let dusk_percent = r.read_c()?;
+            let dawn_stone_score = r.read_d()?;
+            let dawn_festival_score = r.read_d()?;
+            let dawn_total_score = r.read_d()?;
+            let dawn_percent = r.read_c()?;
+            Ok(SsqStatusDecoded::Page1 {
+                period,
+                cycle,
+                player_stone_contrib,
+                player_adena_collect,
+                dusk_stone_score,
+                dusk_festival_score,
+                dusk_total_score,
+                dusk_percent,
+                dawn_stone_score,
+                dawn_festival_score,
+                dawn_total_score,
+                dawn_percent,
+            })
+        }
+        3 => {
+            let _hold_pct = r.read_c()?;
+            let _claim_pct = r.read_c()?;
+            let raw_count = r.read_c()?;
+            let count = checked_count(i32::from(raw_count), "ssq_status.seals", r.remaining(), 4)?;
+            let mut seals = Vec::with_capacity(count);
+            for _ in 0..count {
+                seals.push((r.read_c()?, r.read_c()?, r.read_c()?, r.read_c()?));
+            }
+            Ok(SsqStatusDecoded::Page3 { period, seals })
+        }
+        _ => Ok(SsqStatusDecoded::Other { page, period }),
+    }
+}
+
+/// Decoded `PurchaseList` (`0x11`) summary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PurchaseListPacket {
+    pub list_id: i32,
+    pub entries: Vec<(i32, i64)>,
+}
+
+/// Decodes `PurchaseList` (`0x11`).
+pub fn decode_purchase_list(buf: &[u8]) -> Result<PurchaseListPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x11)?;
+    let _money = r.read_d()?;
+    let list_id = r.read_d()?;
+    let raw_count = r.read_h()?;
+    let count = checked_count(i32::from(raw_count), "purchase_list.items", r.remaining(), 32)?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let _class1 = r.read_h()?;
+        let _obj_id = r.read_d()?;
+        let self_id = r.read_d()?;
+        let _amount = r.read_d()?;
+        let _class2 = r.read_h()?;
+        let _custom1 = r.read_h()?;
+        let _body = r.read_d()?;
+        let _enchant = r.read_h()?;
+        let _custom2 = r.read_h()?;
+        let _custom3 = r.read_h()?;
+        let price = i64::from(r.read_d()? as u32);
+        entries.push((self_id, price));
+    }
+    Ok(PurchaseListPacket { list_id, entries })
 }
 
 /// Returns human-readable packet name for diagnostics.

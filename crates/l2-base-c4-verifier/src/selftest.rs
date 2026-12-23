@@ -907,6 +907,7 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             vec!["--strict", "--binary", "/tmp/l2-server"],
             vec!["--strict", "--suite", "exp"],
             vec!["--strict", "--module", "town_npcs"],
+            vec!["--strict", "--module", "c4_services_world"],
             vec!["--module", "town_npcs", "--suite", "exp"],
             vec!["--module", "town_npcs", "--selftest"],
             vec!["--module", "nonexistent_module"],
@@ -921,6 +922,10 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             ("town-npcs", OracleModuleName::TownNpcs),
             ("combat_ai_pets", OracleModuleName::CombatAiPets),
             ("clans-economy-endgame", OracleModuleName::ClansEconomyEndgame),
+            ("c4_services_world", OracleModuleName::C4ServicesWorld),
+            ("c4-combat-skills", OracleModuleName::C4CombatSkills),
+            ("c4_party_pets_ai", OracleModuleName::C4PartyPetsAi),
+            ("c4-endgame-systems", OracleModuleName::C4EndgameSystems),
         ] {
             let parsed = parse_args(["--module", raw, "--json"], cwd)?;
             if parsed.module != Some(expected) || parsed.mode != "module" || !parsed.json {
@@ -929,6 +934,151 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             if OracleModuleName::parse(expected.as_str())? != expected {
                 return Err(format!("round-trip mismatch for {}", expected.as_str()));
             }
+        }
+        Ok(())
+    })?;
+
+    check("wire.parity_decoders_controls", &mut checks, || {
+        use crate::wire_client::{
+            decode_confirm_dlg, decode_door_info, decode_door_status_update, decode_drop_item,
+            decode_ex_fishing_start, decode_magic_skill_canceld, decode_magic_skill_use,
+            decode_multi_sell_list, decode_pet_item_list, decode_purchase_list, decode_ssq_status,
+            ex_sub_opcode, SsqStatusDecoded,
+        };
+        use l2_c4_protocol::wire::PacketWriter;
+
+        // MultiSellList (0xd0) positive + negative
+        let mut ms = PacketWriter::new(0xd0);
+        ms.write_d(42).write_d(1).write_d(1).write_d(40).write_d(1)
+            .write_d(7).write_c(1).write_h(1).write_h(1)
+            .write_h(100).write_d(16).write_h(0).write_d(1).write_h(0)
+            .write_h(57).write_h(0).write_d(500).write_h(0);
+        let ms_bytes = ms.finish(false);
+        let ms_dec = decode_multi_sell_list(&ms_bytes).map_err(|e| format!("multisell: {e}"))?;
+        if ms_dec.list_id != 42 || ms_dec.entries.len() != 1 || ms_dec.entries[0].ingredients != vec![(57, 500)] {
+            return Err(format!("multisell mismatch: {ms_dec:?}"));
+        }
+        if decode_multi_sell_list(&ms_bytes[..10]).is_ok() {
+            return Err("truncated multisell must fail".to_string());
+        }
+
+        // DoorInfo (0x4c) & DoorStatusUpdate (0x4d) positive + negative
+        let mut di = PacketWriter::new(0x4c);
+        di.write_d(5001).write_d(19210001).write_d(1).write_d(1).write_d(0).write_d(1000).write_d(800).write_d(0).write_d(0);
+        let di_b = di.finish(false);
+        let di_d = decode_door_info(&di_b).map_err(|e| format!("door_info: {e}"))?;
+        if di_d.is_open != Some(true) || di_d.hp != Some(800) {
+            return Err(format!("door_info mismatch: {di_d:?}"));
+        }
+        if decode_door_info(&[0x4c, 1, 2]).is_ok() {
+            return Err("truncated door_info must fail".to_string());
+        }
+        let mut ds = PacketWriter::new(0x4d);
+        ds.write_d(5001).write_d(1).write_d(0).write_d(1).write_d(19210001).write_d(1000).write_d(700);
+        let ds_b = ds.finish(false);
+        let ds_d = decode_door_status_update(&ds_b).map_err(|e| format!("door_status: {e}"))?;
+        if ds_d.is_open || !ds_d.attackable || ds_d.hp != 700 {
+            return Err(format!("door_status mismatch: {ds_d:?}"));
+        }
+        if decode_door_status_update(&ds_b[..12]).is_ok() {
+            return Err("truncated door_status must fail".to_string());
+        }
+
+        // MagicSkillUse (0x48), MagicSkillCanceld (0x49), DropItem (0x0c)
+        let mut msu = PacketWriter::new(0x48);
+        msu.write_d(1).write_d(2).write_d(1016).write_d(3).write_d(6000).write_d(15000).write_d(10).write_d(20).write_d(30);
+        let msu_b = msu.finish(false);
+        let msu_d = decode_magic_skill_use(&msu_b).map_err(|e| format!("msu: {e}"))?;
+        if msu_d.skill_id != 1016 || msu_d.target_id != 2 || msu_d.hit_time_ms != 6000 {
+            return Err(format!("msu mismatch: {msu_d:?}"));
+        }
+        if decode_magic_skill_use(&msu_b[..12]).is_ok() {
+            return Err("truncated msu must fail".to_string());
+        }
+        let mut msc = PacketWriter::new(0x49);
+        msc.write_d(99);
+        let msc_b = msc.finish(false);
+        if decode_magic_skill_canceld(&msc_b).map_err(|e| format!("msc: {e}"))? != 99 {
+            return Err("msc actor id mismatch".to_string());
+        }
+        if decode_magic_skill_canceld(&[0x49, 1]).is_ok() {
+            return Err("truncated msc must fail".to_string());
+        }
+        let mut dr = PacketWriter::new(0x0c);
+        dr.write_d(10).write_d(20).write_d(57).write_d(1).write_d(2).write_d(3).write_d(1).write_d(500);
+        let dr_b = dr.finish(false);
+        let dr_d = decode_drop_item(&dr_b).map_err(|e| format!("drop: {e}"))?;
+        if dr_d.dropper_id != 10 || dr_d.item_id != 57 || !dr_d.stackable || dr_d.amount != 500 {
+            return Err(format!("drop mismatch: {dr_d:?}"));
+        }
+        if decode_drop_item(&dr_b[..10]).is_ok() {
+            return Err("truncated drop must fail".to_string());
+        }
+
+        // ConfirmDlg (0xed)
+        let mut cd = PacketWriter::new(0xed);
+        cd.write_d(1510).write_d(1).write_d(0).write_s("HeadlessChar1").write_d(30000).write_d(77);
+        let cd_b = cd.finish(false);
+        let cd_d = decode_confirm_dlg(&cd_b).map_err(|e| format!("confirm_dlg: {e}"))?;
+        if cd_d.message_id != 1510 || cd_d.requester_id != Some(77) {
+            return Err(format!("confirm_dlg mismatch: {cd_d:?}"));
+        }
+        if decode_confirm_dlg(&cd_b[..5]).is_ok() {
+            return Err("truncated confirm_dlg must fail".to_string());
+        }
+
+        // ExFishingStart (0xfe 0x13) & ex_sub_opcode
+        let mut fs_pkt = PacketWriter::new(0xfe);
+        fs_pkt.write_h(0x13).write_d(5).write_d(1).write_d(100).write_d(200).write_d(-3000);
+        let fs_b = fs_pkt.finish(false);
+        if ex_sub_opcode(&fs_b) != Some(0x13) {
+            return Err("ex_sub_opcode mismatch".to_string());
+        }
+        let fs_d = decode_ex_fishing_start(&fs_b).map_err(|e| format!("fishing_start: {e}"))?;
+        if fs_d.object_id != 5 || fs_d.x != 100 {
+            return Err(format!("fishing_start mismatch: {fs_d:?}"));
+        }
+        if decode_ex_fishing_start(&[0xfe, 0x14, 0x00, 0, 0, 0, 0]).is_ok() {
+            return Err("wrong ex fishing subopcode must fail".to_string());
+        }
+
+        // PetItemList (0xb2)
+        let mut pil = PacketWriter::new(0xb2);
+        pil.write_h(1).write_h(0).write_d(301).write_d(2515).write_d(5).write_h(0).write_h(0xff).write_h(0).write_d(0).write_h(0).write_h(0);
+        let pil_b = pil.finish(false);
+        let pil_d = decode_pet_item_list(&pil_b).map_err(|e| format!("pet_item_list: {e}"))?;
+        if pil_d.len() != 1 || pil_d[0].item_id != 2515 || pil_d[0].amount != 5 {
+            return Err(format!("pet_item_list mismatch: {pil_d:?}"));
+        }
+        if decode_pet_item_list(&pil_b[..10]).is_ok() {
+            return Err("truncated pet_item_list must fail".to_string());
+        }
+
+        // SSQStatus (0xf5) page 3 & PurchaseList (0x11)
+        let mut ssq = PacketWriter::new(0xf5);
+        ssq.write_c(3).write_c(1).write_c(10).write_c(35).write_c(3)
+            .write_c(1).write_c(2).write_c(40).write_c(60)
+            .write_c(2).write_c(1).write_c(55).write_c(45)
+            .write_c(3).write_c(0).write_c(10).write_c(10);
+        let ssq_b = ssq.finish(false);
+        match decode_ssq_status(&ssq_b).map_err(|e| format!("ssq_status: {e}"))? {
+            SsqStatusDecoded::Page3 { period: 1, seals } if seals.len() == 3 && seals[0] == (1, 2, 40, 60) => {}
+            other => return Err(format!("ssq_status mismatch: {other:?}")),
+        }
+        if decode_ssq_status(&[0xf5, 3]).is_ok() {
+            return Err("truncated ssq_status must fail".to_string());
+        }
+
+        let mut pl = PacketWriter::new(0x11);
+        pl.write_d(1000).write_d(77).write_h(1)
+            .write_h(0).write_d(1).write_d(1060).write_d(0).write_h(0).write_h(0).write_d(0).write_h(0).write_h(0).write_h(0).write_d(50);
+        let pl_b = pl.finish(false);
+        let pl_d = decode_purchase_list(&pl_b).map_err(|e| format!("purchase_list: {e}"))?;
+        if pl_d.list_id != 77 || pl_d.entries != vec![(1060, 50)] {
+            return Err(format!("purchase_list mismatch: {pl_d:?}"));
+        }
+        if decode_purchase_list(&pl_b[..10]).is_ok() {
+            return Err("truncated purchase_list must fail".to_string());
         }
         Ok(())
     })?;
