@@ -47,8 +47,9 @@ use l2_siege_core::tax::{distribute_tax, CastleFinance};
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_set_level, admin_teleport_and_appear, count_table_rows_ro, fail_ev, fail_msg,
-    finalize_harness, login_or_create_char, record_check, spawn_parity_harness,
+    admin_give_adena, admin_set_level, admin_teleport_and_appear, count_table_rows_ro, fail_ev,
+    fail_msg, finalize_harness, login_or_create_char, record_check, spawn_parity_harness,
+    talk_to_npc_at,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::wire_client::{decode_ssq_status, ex_sub_opcode, C4WireClient, SsqStatusDecoded};
@@ -58,6 +59,10 @@ pub(crate) const GROUP: &str = "c4_endgame_systems";
 const ACCOUNT_1: &str = "headless_1";
 const CHAR_1: &str = "HeadlessChar1";
 const GIRAN_SQUARE: (i32, i32, i32) = (83_400, 147_943, -3_404);
+const FISHERMAN_KLAUS_ID: i32 = 8579;
+const FISHERMAN_KLAUS_SPOT: (i32, i32, i32) = (149_278, -57_653, -2_968);
+// Water zone 15018 (Talking Island Harbor) from data/World/c4_water_zones.json.
+const WATER_HARBOR_SPOT: (i32, i32, i32) = (-82_000, 248_000, -3_850);
 
 fn check_4_14_fishing_wire_packets(
     c1: &mut C4WireClient,
@@ -78,11 +83,43 @@ fn check_4_14_fishing_wire_packets(
             "expected no 0xfe 0x13".to_string(),
         ));
     }
-    // Check whether fishing wire encoder emits ExFishingStart (0xfe 0x13) in l2-server / l2-c4-protocol.
-    let _ = l2_items_core::fishing::SKILL_PUMPING;
-    Err(fail_ev(
-        "ExFishing* (0xfe 0x13..0x16) wire packets not implemented for live fishing flow",
-        "no ExFishingStart/End/StartCombat/HpRegen (0xfe 0x13..0x16) packet encoders in l2-c4-protocol".to_string(),
+
+    // Positive control: visit Fisherman Klaus (8579), move to water zone 15018, cast Fishing (1312),
+    // and wait for ExFishingStart (0xfe 0x13).
+    let _ = admin_give_adena(c1, CHAR_1, 50_000, timeout); // best-effort adena for rod/lure purchase
+    let fisherman_talk = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout);
+    let fisherman_ok = fisherman_talk.is_ok();
+    let mut buy_list_opened = false;
+    if fisherman_ok {
+        let seq_buy = c1.next_seq();
+        let _ = c1.bypass("buy-shop npc"); // best-effort probe whether fisherman sells rods
+        c1.pump(Duration::from_millis(300));
+        buy_list_opened = c1.packets_from(seq_buy).any(|p| p.opcode == Some(0x11));
+    }
+    admin_teleport_and_appear(
+        c1,
+        WATER_HARBOR_SPOT.0,
+        WATER_HARBOR_SPOT.1,
+        WATER_HARBOR_SPOT.2,
+        timeout,
+    )
+    .map_err(fail_msg)?;
+    let seq_pos = c1.next_seq();
+    c1.skill_use(SKILL_FISHING, false, false).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(1200));
+    let saw_fishing_start = c1
+        .packets_from(seq_pos)
+        .any(|p| ex_sub_opcode(&p.body) == Some(0x13));
+    if !saw_fishing_start {
+        return Err(fail_ev(
+            "live Fishing (1312) at water zone 15018 did not emit ExFishingStart (0xfe 0x13)",
+            format!(
+                "fisherman_8579_talk_ok={fisherman_ok}, buy_list_opened={buy_list_opened}, water_spot={WATER_HARBOR_SPOT:?}, ex_0x13=false"
+            ),
+        ));
+    }
+    Ok(format!(
+        "ExFishingStart (0xfe 0x13) emitted at water zone 15018 (fisherman_ok={fisherman_ok}, buy_list_opened={buy_list_opened})"
     ))
 }
 

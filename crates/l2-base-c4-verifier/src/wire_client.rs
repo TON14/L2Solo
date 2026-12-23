@@ -3164,7 +3164,7 @@ pub fn decode_purchase_list(buf: &[u8]) -> Result<PurchaseListPacket, DecodeErro
         let _enchant = r.read_h()?;
         let _custom2 = r.read_h()?;
         let _custom3 = r.read_h()?;
-        let price = i64::from(r.read_d()? as u32);
+        let price = i64::from(u32::from_le_bytes(r.read_d()?.to_le_bytes()));
         entries.push((self_id, price));
     }
     Ok(PurchaseListPacket { list_id, entries })

@@ -43,12 +43,16 @@ use l2_hot_combat_core::{
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_full_buff, admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev, fail_msg,
-    finalize_harness, login_or_create_char, read_char_ro, record_check, spawn_parity_harness,
+    admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
+    fail_ev, fail_msg, finalize_harness, latest_hp_mp_for, login_or_create_char,
+    open_admin_panel, read_char_ro, record_check, spawn_parity_harness,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::smokes::select_target;
-use crate::wire_client::{decode_abnormal_status_entries, decode_user_info, C4WireClient};
+use crate::wire_client::{
+    decode_abnormal_status_entries, decode_skills_list, decode_system_message, decode_user_info,
+    C4WireClient,
+};
 
 pub(crate) const GROUP: &str = "c4_combat_skills";
 
@@ -56,7 +60,12 @@ const ACCOUNT_1: &str = "headless_1";
 const CHAR_1: &str = "HeadlessChar1";
 const ACCOUNT_2: &str = "headless_2";
 const CHAR_2: &str = "HeadlessChar2";
-const OPEN_SPOT: (i32, i32, i32) = (80_200, 140_200, -3_500);
+// Confirmed open-field spot outside town peace zones (south plains near Dion).
+const OPEN_SPOT: (i32, i32, i32) = (48_000, 186_000, -3_500);
+const SKILL_REFLECT_DAMAGE: i32 = 86;
+const DARK_AVENGER_CLASS_ID: i32 = 6;
+const SHORT_BOW_ID: i32 = 13;
+const WOODEN_ARROW_ID: i32 = 17;
 const PAN_DRYAD_ID: i32 = 10_019;
 const PAN_DRYAD_SPOT: (i32, i32, i32) = (7_352, 169_433, -3_172);
 
@@ -99,14 +108,19 @@ fn load_all_skill_ids(data_dir: &Path) -> Result<BTreeSet<i32>, String> {
     Ok(ids)
 }
 
-fn check_4_5_damage_shield(data_dir: &Path) -> Result<String, (String, Option<String>)> {
+fn check_4_5_damage_shield(
+    c1: &mut C4WireClient,
+    c2: &mut C4WireClient,
+    data_dir: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let path = data_dir.join("Skills/Active/active.json");
     let raw = fs::read_to_string(&path).map_err(|e| fail_msg(format!("read active.json: {e}")))?;
-    let skill_present = raw.contains("\"selfId\": 1243") || raw.contains("\"selfId\":1243");
+    let skill_present = raw.contains("\"selfId\": 86") || raw.contains("\"selfId\":86");
     if !skill_present {
         return Err(fail_ev(
-            "Damage Shield skill entry missing from active skill catalog",
-            "expected skill 1243 in active.json".to_string(),
+            "Reflect Damage skill (86) missing from active skill catalog",
+            "expected skill 86 in data/Skills/Active/active.json".to_string(),
         ));
     }
     // Positive control: `reflectDam` writes to `reflect_dam` without adding to `effective_absorb_dam()`.
@@ -119,10 +133,92 @@ fn check_4_5_damage_shield(data_dir: &Path) -> Result<String, (String, Option<St
             format!("reflect_dam={}, effective_absorb_dam={absorb}", mods.reflect_dam),
         ));
     }
-    // Check bow-exclusion: `EffectStatModifiers` stores a single scalar `reflect_dam` without melee-only/bow-exclusion tracking.
-    Err(fail_ev(
-        "Damage Shield melee-only / bow-exclusion rule not modeled separately in EffectStatModifiers",
-        format!("reflect_dam={}, effective_absorb_dam={absorb} (no melee-only bow exclusion flag)", mods.reflect_dam),
+
+    // Live TCP melee vs bow reflection test outside peace zone.
+    let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
+    let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
+    admin_set_level(c1, 52, timeout).map_err(fail_msg)?;
+    admin_set_level(c2, 52, timeout).map_err(fail_msg)?;
+    // Switch c2 to Dark Avenger (class 6) so skill 86 (Reflect Damage) is on its class tree.
+    open_admin_panel(c2, timeout).map_err(fail_msg)?;
+    let seq_cls = c2.next_seq();
+    c2.bypass(&format!("change-class {DARK_AVENGER_CLASS_ID}")).map_err(fail_msg)?;
+    c2.pump(Duration::from_millis(350));
+    let has_reflect = c2
+        .packets_from(seq_cls)
+        .filter(|p| p.opcode == Some(0x58))
+        .filter_map(|p| decode_skills_list(&p.body).ok())
+        .any(|sl| sl.skills.iter().any(|s| s.id == SKILL_REFLECT_DAMAGE));
+
+    admin_teleport_and_appear(c1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+        .map_err(fail_msg)?;
+    admin_teleport_and_appear(c2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+        .map_err(fail_msg)?;
+    // Cast Reflect Damage (86) on c2.
+    let seq_cast = c2.next_seq();
+    c2.skill_use(SKILL_REFLECT_DAMAGE, false, false).map_err(fail_msg)?;
+    c2.pump(Duration::from_millis(600));
+    let reflect_buff_seen = c2
+        .packets_from(seq_cast)
+        .filter(|p| p.opcode == Some(0x7f))
+        .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+        .any(|entries| entries.iter().any(|(sid, _, _)| *sid == SKILL_REFLECT_DAMAGE));
+
+    if !reflect_buff_seen {
+        return Err(fail_ev(
+            "Dark Avenger could not activate Reflect Damage (86) for live melee-vs-bow check",
+            format!("has_skill_86_in_list={has_reflect}, reflect_buff_active=false, core_reflect_dam={}", mods.reflect_dam),
+        ));
+    }
+
+    // Melee hit: c1 MUST lose HP from reflected damage.
+    let seq_m = c1.next_seq();
+    let hp_before_melee = latest_hp_mp_for(c1, c1_id, 0).0;
+    select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+        .map_err(fail_msg)?;
+    c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(1200));
+    let hp_after_melee = latest_hp_mp_for(c1, c1_id, seq_m).0.or(hp_before_melee);
+    let melee_reflected = match (hp_before_melee, hp_after_melee) {
+        (Some(b), Some(a)) => a < b,
+        _ => false,
+    };
+
+    // Bow hit: equip Short Bow (13) + Wooden Arrow (17), step back, fire at c2; c1 HP MUST NOT drop.
+    let _ = admin_give_adena(c1, CHAR_1, 50_000, timeout); // best-effort adena for bow/arrows
+    let bow_obj = admin_shop_buy(c1, "weapon-none", SHORT_BOW_ID, 1, timeout)
+        .ok() // best-effort bow buy; absence captured below
+        .and_then(|items| items.into_iter().find(|i| i.item_id == SHORT_BOW_ID).map(|i| i.object_id));
+    let arrow_obj = admin_shop_buy(c1, "supply-arrows", WOODEN_ARROW_ID, 20, timeout)
+        .ok() // best-effort arrow buy; absence captured below
+        .and_then(|items| items.into_iter().find(|i| i.item_id == WOODEN_ARROW_ID).map(|i| i.object_id));
+    if let Some(obj) = bow_obj {
+        let _ = c1.use_item(obj); // best-effort equip bow
+    }
+    if let Some(obj) = arrow_obj {
+        let _ = c1.use_item(obj); // best-effort equip arrows
+    }
+    c1.pump(Duration::from_millis(200));
+    admin_teleport_and_appear(c1, OPEN_SPOT.0 + 250, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+        .map_err(fail_msg)?;
+    let seq_b = c1.next_seq();
+    let hp_before_bow = latest_hp_mp_for(c1, c1_id, 0).0;
+    c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(1200));
+    let hp_after_bow = latest_hp_mp_for(c1, c1_id, seq_b).0.or(hp_before_bow);
+    let bow_reflected = match (hp_before_bow, hp_after_bow) {
+        (Some(b), Some(a)) => a < b,
+        _ => false,
+    };
+
+    if !melee_reflected || bow_reflected {
+        return Err(fail_ev(
+            format!("Damage Shield live reflection parity gap (melee_reflected={melee_reflected}, bow_reflected={bow_reflected})"),
+            format!("melee_hp={hp_before_melee:?}->{hp_after_melee:?}, bow_hp={hp_before_bow:?}->{hp_after_bow:?}"),
+        ));
+    }
+    Ok(format!(
+        "Damage Shield (86) reflected melee ({hp_before_melee:?}->{hp_after_melee:?}) and spared bow ({hp_before_bow:?}->{hp_after_bow:?})"
     ))
 }
 
@@ -308,34 +404,54 @@ fn check_4_9_pvp_flag_duration_20s(
     select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
 
     let seq = c1.next_seq();
-    c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
-    let flag_start = Instant::now();
+    let mut flag_start: Option<Instant> = None;
     let mut saw_flag = false;
     let mut saw_blink = false;
     let mut clear_elapsed: Option<f64> = None;
-    let deadline = Instant::now() + Duration::from_secs(24);
-    while Instant::now() < deadline {
-        let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll waiting for flag expiry
+    let mut last_sysmsg: Option<i32> = None;
+    let wait_flag_until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < wait_flag_until && !saw_flag {
+        c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
+        let _ = c1.poll_packet(Duration::from_millis(220)); // best-effort poll waiting for flag start
         for pkt in c1.packets_from(seq) {
+            if pkt.opcode == Some(0x64)
+                && let Ok(sm) = decode_system_message(&pkt.body)
+            {
+                last_sysmsg = Some(sm.message_id);
+            }
             if pkt.opcode == Some(0x04)
                 && let Ok(ui) = decode_user_info(&pkt.body)
                 && ui.actor_id == c1_id
+                && ui.pvp_flag == 1
             {
-                if ui.pvp_flag == 1 && !saw_flag {
-                    saw_flag = true;
-                } else if ui.pvp_flag == 2 {
-                    saw_blink = true;
-                } else if saw_flag && ui.pvp_flag == 0 && clear_elapsed.is_none() {
-                    clear_elapsed = Some(flag_start.elapsed().as_secs_f64());
-                }
+                saw_flag = true;
+                flag_start = Some(Instant::now());
             }
         }
-        if clear_elapsed.is_some() {
-            break;
+    }
+    if let Some(t0) = flag_start {
+        let deadline = t0 + Duration::from_secs(24);
+        while Instant::now() < deadline {
+            let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll waiting for flag expiry
+            for pkt in c1.packets_from(seq) {
+                if pkt.opcode == Some(0x04)
+                    && let Ok(ui) = decode_user_info(&pkt.body)
+                    && ui.actor_id == c1_id
+                {
+                    if ui.pvp_flag == 2 {
+                        saw_blink = true;
+                    } else if ui.pvp_flag == 0 && clear_elapsed.is_none() {
+                        clear_elapsed = Some(t0.elapsed().as_secs_f64());
+                    }
+                }
+            }
+            if clear_elapsed.is_some() {
+                break;
+            }
         }
     }
     if !saw_flag {
-        gaps.push("live_pvp_hit_did_not_set_pvpFlag_1".to_string());
+        gaps.push(format!("live_pvp_hit_did_not_set_pvpFlag_1(last_sysmsg={last_sysmsg:?})"));
     } else if let Some(secs) = clear_elapsed {
         if !(18.5..=21.5).contains(&secs) {
             gaps.push(format!("live_pvp_flag_duration={secs:.2}s (expected 20.0+-1.5s)"));
@@ -724,7 +840,6 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let timeout = config.timeout.max(Duration::from_secs(6));
 
     // Pure core & catalog checks execute instantaneously even before booting the live server.
-    record_check(&mut ctx, "c4_combat_skills::damage_shield_additive_no_bow", GROUP, check_4_5_damage_shield(&config.data_dir));
     record_check(&mut ctx, "c4_combat_skills::cast_interrupt_maxhp_and_level", GROUP, check_4_7_cast_interrupt_maxhp_and_level());
     record_check(&mut ctx, "c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop", GROUP, check_4_8_death_drop_pk6_and_white_mob());
     record_check(&mut ctx, "c4_combat_skills::mp_consume_split_start_and_finish", GROUP, check_4_10_mp_consume_split(&config.data_dir));
@@ -742,10 +857,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     record_check(&mut ctx, "c4_combat_skills::blow_overhit_shield_order_and_negate_level", GROUP, check_new_1_11_overhit_shield_order_negate());
     record_check(&mut ctx, "c4_combat_skills::mp_reuse_buckets_quiver_race_fortune_unlock", GROUP, check_new_1_12_buckets_quiver_race_fortune_unlock(&config.data_dir));
 
-    // Boot isolated 0-bot server for the 3 live TCP checks (4.6, 4.9, 4.15).
+    // Boot isolated 0-bot server for the 4 live TCP checks (4.5, 4.6, 4.9, 4.15).
     let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-combat-", false) {
         Ok(pair) => pair,
         Err(err) => {
+            record_check(&mut ctx, "c4_combat_skills::damage_shield_additive_no_bow", GROUP, Err(fail_msg(err.clone())));
             record_check(&mut ctx, "c4_combat_skills::effect_pool_20_and_debuff_refresh", GROUP, Err(fail_msg(err.clone())));
             record_check(&mut ctx, "c4_combat_skills::pvp_flag_duration_20s", GROUP, Err(fail_msg(err.clone())));
             record_check(&mut ctx, "c4_combat_skills::raid_boss_curse_level_gap", GROUP, Err(fail_msg(err)));
@@ -774,7 +890,12 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     };
 
-    let _ = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout); // best-effort starter weapon
+    if let Ok(items) = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)
+        && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+    {
+        let _ = c1.use_item(wpn.object_id); // best-effort equip starter weapon
+        c1.pump(Duration::from_millis(120));
+    }
     let _ = read_char_ro(harness.db_path(), CHAR_1); // confirm read-only DB access
 
     record_check(
@@ -794,6 +915,13 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_combat_skills::raid_boss_curse_level_gap",
         GROUP,
         check_4_15_raid_boss_curse(&mut c1, timeout),
+    );
+    // Damage Shield test mutates c2 class to Dark Avenger (6), so run it last.
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::damage_shield_additive_no_bow",
+        GROUP,
+        check_4_5_damage_shield(&mut c1, &mut c2, &config.data_dir, timeout),
     );
 
     c1.logout_graceful(Duration::from_secs(3));

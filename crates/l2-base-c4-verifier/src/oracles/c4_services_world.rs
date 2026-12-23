@@ -58,25 +58,25 @@ const HASTE_POTION_ID: i32 = 734;
 const MANA_DRUG_ID: i32 = 726;
 const MANA_POTION_ID: i32 = 728;
 
-// 17 distinct low-level declarative quests with real NPC spawns (all min_level <= 28).
+// 17 distinct Human-eligible quests (race=None, min_level <= 28, no prerequisite item) with real NPC spawns.
 const QUEST_FIXTURES: &[(i32, i32, (i32, i32, i32))] = &[
-    (266, 12091, (49_262, 53_607, -3_216)),
-    (292, 7532, (116_190, -178_441, -948)),
-    (263, 7346, (6_532, 19_903, -3_693)),
-    (274, 7569, (-45_952, -114_784, -199)),
+    (257, 7039, (-82_236, 241_573, -3_728)),
     (347, 7526, (115_315, -182_155, -1_444)),
     (325, 7336, (-14_005, 126_542, -3_148)),
-    (296, 7519, (116_268, -177_524, -914)),
     (259, 7497, (-114_685, 222_291, -2_925)),
     (362, 7957, (18_378, 145_052, -3_074)),
     (306, 7004, (-84_204, 240_403, -3_717)),
-    (316, 7155, (45_725, 52_105, -2_795)),
     (317, 7361, (45_610, 49_008, -3_059)),
     (379, 7074, (16_937, 144_041, -3_014)),
     (326, 7435, (-79_705, 155_131, -3_176)),
     (328, 7436, (-16_832, 210_256, -3_661)),
     (380, 7069, (16_236, 142_153, -2_688)),
     (298, 7333, (-16_623, 124_028, -3_118)),
+    (369, 7376, (-79_557, 150_982, -3_043)),
+    (370, 7612, (-16_895, 194_229, -4_207)),
+    (330, 7469, (21_040, 144_608, -3_069)),
+    (363, 7956, (17_025, 146_070, -3_074)),
+    (340, 7332, (-14_409, 121_023, -2_989)),
 ];
 
 const ARENA_SPOTS: &[(&str, (i32, i32, i32), (i32, i32, i32))] = &[
@@ -140,14 +140,24 @@ fn kill_char_for_pk(
     admin_teleport_and_appear(victim, spot.0 + 30, spot.1, spot.2, timeout)?;
     select_target(killer, victim_id, spot.0 + 30, spot.1, spot.2, timeout)?;
     let seq_atk = killer.next_seq();
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut last_send = Instant::now() - Duration::from_secs(2);
+    let mut last_sysmsg: Option<String> = None;
+    let deadline = Instant::now() + Duration::from_secs(4);
     let mut killed = false;
     while Instant::now() < deadline {
-        // Force-attack with Ctrl=true and cast Wind Strike (1177) when available for fast kill.
-        killer.attack(victim_id, spot.0 + 30, spot.1, spot.2, true)?;
-        let _ = killer.skill_use(1177, true, false); // best-effort fast nuke for mystic killer
-        let _ = killer.poll_packet(Duration::from_millis(180)); // best-effort poll during combat
-        let _ = victim.poll_packet(Duration::from_millis(60)); // best-effort poll during combat
+        // Send attack periodically without spamming mid-swing.
+        if last_send.elapsed() >= Duration::from_millis(900) {
+            killer.attack(victim_id, spot.0 + 30, spot.1, spot.2, true)?;
+            last_send = Instant::now();
+        }
+        let _ = killer.poll_packet(Duration::from_millis(160)); // best-effort poll during combat
+        let _ = victim.poll_packet(Duration::from_millis(80)); // best-effort poll during combat
+        if let Some(txt) = killer.packets_from(seq_atk).filter_map(|p| {
+            (p.opcode == Some(0x4a) && p.body.len() >= 10)
+                .then(|| format!("0x4a(len={})", p.body.len()))
+        }).last() {
+            last_sysmsg = Some(txt);
+        }
         if killer.packets_from(seq_atk).chain(victim.packets_from(0)).any(|p| {
             p.opcode == Some(0x06)
                 && p.body.len() >= 5
@@ -158,7 +168,11 @@ fn kill_char_for_pk(
         }
     }
     if !killed {
-        return Err("killer failed to kill victim within 12s".to_string());
+        let v_hp = latest_hp_mp_for(victim, victim_id, 0).0;
+        let v_db_karma = read_char_ro(db_path, CHAR_2).ok().map(|r| r.karma); // best-effort diagnostic
+        return Err(format!(
+            "killer failed to kill victim within 4s (victim_hp={v_hp:?}, db_karma={v_db_karma:?}, last_msg={last_sysmsg:?})"
+        ));
     }
     killer.pump(Duration::from_millis(250));
     let ui = killer
@@ -195,13 +209,23 @@ fn check_4_1_karma_npc_refusal(
     c1.wait_packet(seq, timeout, |p| p.opcode == Some(0x41))
         .map_err(|e| fail_ev("positive warehouse did not open WareHouseDepositList (0x41)", e))?;
 
-    let (_, html_g) = talk_to_npc_at(c1, GATEKEEPER_CLARISSA_ID, GATEKEEPER_CLARISSA_SPOT, timeout)
+    let (_, _html_g) = talk_to_npc_at(c1, GATEKEEPER_CLARISSA_ID, GATEKEEPER_CLARISSA_SPOT, timeout)
         .map_err(|e| fail_ev("positive gatekeeper talk failed", e))?;
-    let dest_bypass = extract_first_gatekeeper_dest(&html_g).unwrap_or_else(|| "15".to_string());
+    // Open Clarissa's destination submenu first, then parse the first offered destination ID.
+    let seq_menu = c1.next_seq();
+    c1.bypass("gatekeeper-teleport").map_err(fail_msg)?;
+    let menu_pkt = c1
+        .wait_packet(seq_menu, timeout, |p| p.opcode == Some(0x0f))
+        .map_err(|e| fail_ev("positive gatekeeper submenu did not open", e))?;
+    let list_html = decode_npc_html_message(&menu_pkt.body)
+        .map(|m| m.html)
+        .unwrap_or_default();
+    let dest_bypass = extract_first_gatekeeper_dest(&list_html)
+        .ok_or_else(|| fail_ev("positive gatekeeper submenu listed no destinations", list_html.chars().take(160).collect::<String>()))?;
     let seq = c1.next_seq();
     c1.bypass(&format!("gatekeeper-teleport {dest_bypass}")).map_err(fail_msg)?;
     let _gk_pos = c1
-        .wait_packet(seq, timeout, |p| p.opcode == Some(0x28) || p.opcode == Some(0x0f))
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x28))
         .map_err(|e| fail_ev(format!("positive gatekeeper teleport '{dest_bypass}' failed"), e))?;
 
     // Legitimately gain positive karma by PKing unflagged HeadlessChar2 outside peace zone.

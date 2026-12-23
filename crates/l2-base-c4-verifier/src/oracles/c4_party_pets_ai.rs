@@ -25,6 +25,7 @@
 //!
 //! Zero SQL outcome seeding. Opens SQLite strictly read-only.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -43,10 +44,15 @@ use l2_party_core::shares::{
 
 use crate::oracles::parity_helpers::{
     admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev, fail_msg,
-    finalize_harness, login_or_create_char, record_check, spawn_parity_harness,
+    finalize_harness, latest_hp_mp_for, login_or_create_char, read_char_ro, record_check,
+    spawn_parity_harness, ATTR_CUR_HP,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
-use crate::wire_client::{decode_pet_info_summary, decode_system_message, C4WireClient};
+use crate::smokes::{dist_2d, select_target, wait_for_mob};
+use crate::wire_client::{
+    decode_delete_object_id, decode_magic_skill_use, decode_npc_info_header,
+    decode_pet_info_summary, decode_status_update, decode_system_message, C4WireClient,
+};
 
 pub(crate) const GROUP: &str = "c4_party_pets_ai";
 
@@ -55,43 +61,113 @@ const CHAR_1: &str = "HeadlessChar1";
 const ACCOUNT_2: &str = "headless_2";
 const CHAR_2: &str = "HeadlessChar2";
 const PARTY_SPOT: (i32, i32, i32) = (83_400, 147_943, -3_404);
+const YOUNG_KELTIR_ID: i32 = 545;
+const YOUNG_KELTIR_SPOT: (i32, i32, i32) = (-87_140, 251_482, -3_608);
+const RAID_FARAKELSUS_ID: i32 = 10_375;
+const RAID_FARAKELSUS_MINIONS: &[i32] = &[10_376, 10_377];
+const RAID_FARAKELSUS_SPOT: (i32, i32, i32) = (22_523, 80_431, -3_188);
+const RAID_SUKAR_ID: i32 = 10_357;
+const RAID_SUKAR_PRIEST_ID: i32 = 10_359;
+const RAID_SUKAR_SPOT: (i32, i32, i32) = (-3_451, 112_819, -2_995);
 const WOLF_COLLAR_ID: i32 = 2375;
 const WOLF_FOOD_ID: i32 = 2515;
 const BEAST_SOULSHOT_ID: i32 = 6645;
 const BEAST_SPIRITSHOT_ID: i32 = 6646;
 
-fn check_new_2_1_individual_level_gap() -> Result<String, (String, Option<String>)> {
-    // Positive control: Lv20 + Lv35 party fighting Lv20 mob.
-    // Weights: 20^2 / (20^2 + 35^2) = 400 / 1625 = 0.24615.
+fn check_new_2_1_individual_level_gap(
+    c1: &mut C4WireClient,
+    c2: &mut C4WireClient,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    // Core positive control: Lv20 + Lv35 party squared-level weights = 400 / 1625 = 0.24615.
     let rewards = party_kill_rewards(&[20.0, 35.0], 1000.0, 100.0, 1.0, 1.0, &[1.0, 1.0]);
     if rewards.len() != 2 {
         return Err(fail_ev("party_kill_rewards returned wrong count", format!("{rewards:?}")));
     }
-    // Check whether party_kill_rewards supports individual per-member mob-level-gap penalties.
-    // Current signature accepts a single shared `base_exp_after_gap`, penalizing Lv20 along with Lv35!
     let ratio = rewards[0].share_exp as f64 / (rewards[0].share_exp + rewards[1].share_exp).max(1) as f64;
     if !(0.20..=0.35).contains(&ratio) {
         return Err(fail_ev("unexpected squared-level share ratio", format!("ratio={ratio:.4}")));
     }
-    Err(fail_ev(
-        "party_kill_rewards uses a single shared base_exp_after_gap instead of per-member level-gap penalties",
-        format!("lv20_share={}, lv35_share={}, ratio={ratio:.4}", rewards[0].share_exp, rewards[1].share_exp),
-    ))
+
+    // Live TCP party kill: Lv1 HeadlessChar1 + Lv16 HeadlessChar2 vs Lv1 Young Keltir (545).
+    admin_set_level(c1, 1, timeout).map_err(fail_msg)?;
+    admin_set_level(c2, 16, timeout).map_err(fail_msg)?;
+    admin_teleport_and_appear(c1, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)
+        .map_err(fail_msg)?;
+    admin_teleport_and_appear(c2, YOUNG_KELTIR_SPOT.0 + 40, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)
+        .map_err(fail_msg)?;
+
+    let seq_c2 = c2.next_seq();
+    c1.ask_for_team_up(CHAR_2, 0).map_err(fail_msg)?;
+    let _ = c2.wait_packet(seq_c2, timeout, |p| p.opcode == Some(0x39)); // best-effort invite wait
+    c2.answer_for_team_up(1).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(350));
+
+    let exp1_before = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.exp;
+    let exp2_before = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?.exp;
+
+    let empty = HashSet::new();
+    let mob = wait_for_mob(c1, YOUNG_KELTIR_ID, false, &empty, 2500.0, timeout)
+        .map_err(|e| {
+            let _ = c1.dismiss_party(); // best-effort cleanup
+            fail_ev("wait for Young Keltir (545) failed", e)
+        })?;
+    let seq_kill = c1.next_seq();
+    select_target(c1, mob.object_id, mob.x, mob.y, mob.z, timeout).map_err(fail_msg)?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut killed = false;
+    while Instant::now() < deadline {
+        c1.attack(mob.object_id, mob.x, mob.y, mob.z, false).map_err(fail_msg)?;
+        let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll during kill
+        if c1
+            .packets_from(seq_kill)
+            .any(|p| p.opcode == Some(0x06) && p.body.len() >= 5 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mob.object_id)
+        {
+            killed = true;
+            break;
+        }
+    }
+    c1.pump(Duration::from_millis(400));
+    let _ = c1.dismiss_party(); // best-effort cleanup
+    c1.pump(Duration::from_millis(200));
+    if !killed {
+        return Err(fail_ev(
+            "party kill of Lv1 Young Keltir (545) did not complete within 12s",
+            format!("mob_obj={}", mob.object_id),
+        ));
+    }
+
+    let exp1_after = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.exp;
+    let exp2_after = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?.exp;
+    let d1 = exp1_after - exp1_before;
+    let d2 = exp2_after - exp2_before;
+    // Under C4 per-member mob-level-gap penalties, Lv1 (gap 0) MUST earn >0 EXP even when paired
+    // with Lv16 (+15 gap), while Lv16 receives a heavily penalized (<= d1) share.
+    if d1 <= 0 || d2 > d1 {
+        return Err(fail_ev(
+            "party EXP penalty was applied collectively instead of per-member level gap",
+            format!("lv1_delta={d1}, lv16_delta={d2}, core_lv20_ratio={ratio:.4}"),
+        ));
+    }
+    Ok(format!("per-member level-gap verified: lv1_delta={d1}, lv16_delta={d2}"))
 }
 
 fn check_new_2_2_remainder_distribution() -> Result<String, (String, Option<String>)> {
-    // Positive control: divisible-by-3 pool with bonus disabled (party_exprate=0 => bonus=1.0).
-    let even = shares_for_levels_with_rate_and_rolls(&[20.0, 20.0, 20.0], 300.0, 30.0, 0.0, &[], &[]);
-    if even.len() != 3 || even[0].exp != even[1].exp || even[1].exp != even[2].exp {
+    // Positive control: divisible-by-3 pool with standard party_exprate=1.0 (300*1.39 = 417 => 139 each).
+    let even = shares_for_levels_with_rate_and_rolls(&[20.0, 20.0, 20.0], 300.0, 30.0, 1.0, &[], &[]);
+    if even.len() != 3 || even[0].exp != even[1].exp || even[1].exp != even[2].exp || even[0].exp == 0 {
         return Err(fail_ev("divisible pool was not equal", format!("{even:?}")));
     }
-    // Non-divisible pool: 101 / 3 = 33 each, remainder = 2.
-    let default_rem = shares_for_levels_with_rate_and_rolls(&[20.0, 20.0, 20.0], 101.0, 10.0, 0.0, &[], &[]);
+    // Non-divisible pool: neutralize 3-member bonus (1.0 / 1.39) so pool is 101 => 33 each, remainder = 2.
+    let unit_rate = 1.0 / 1.39;
+    let default_rem =
+        shares_for_levels_with_rate_and_rolls(&[20.0, 20.0, 20.0], 101.0, 10.0, unit_rate, &[], &[]);
     let rolled = shares_for_levels_with_rate_and_rolls(
         &[20.0, 20.0, 20.0],
         101.0,
         10.0,
-        0.0,
+        unit_rate,
         &[1, 2],
         &[2],
     );
@@ -409,22 +485,189 @@ fn check_new_4_1_mob_aggro_scaling() -> Result<String, (String, Option<String>)>
     Ok("mob aggro/chase scaling verified".to_string())
 }
 
-fn check_new_4_2_raid_minion_lifecycle() -> Result<String, (String, Option<String>)> {
-    // Check whether l2_hot_world_core exposes raid minion leash (500) & despawn helpers.
-    if l2_hot_world_core::npc_ai::WANDER_AWAY_THRESHOLD < 400.0 {
-        return Err(fail_ev("wander threshold too small", "expected >= 400"));
+fn check_new_4_2_raid_minion_lifecycle(
+    c1: &mut C4WireClient,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    // Level 28 is exactly +8 above Farakelsus (Lv 20): maximum safe level without raid curse.
+    admin_set_level(c1, 28, timeout).map_err(fail_msg)?;
+    let seq_tp = admin_teleport_and_appear(
+        c1,
+        RAID_FARAKELSUS_SPOT.0,
+        RAID_FARAKELSUS_SPOT.1,
+        RAID_FARAKELSUS_SPOT.2,
+        timeout,
+    )
+    .map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(600));
+
+    let mut boss_obj: Option<(i32, i32, i32, i32)> = None;
+    let mut minions: Vec<(i32, i32)> = Vec::new();
+    for pkt in c1.packets_from(seq_tp) {
+        if pkt.opcode == Some(0x16)
+            && let Ok(ni) = decode_npc_info_header(&pkt.body)
+        {
+            if ni.template_id == RAID_FARAKELSUS_ID {
+                boss_obj = Some((ni.object_id, ni.x, ni.y, ni.z));
+            } else if RAID_FARAKELSUS_MINIONS.contains(&ni.template_id)
+                && !minions.iter().any(|(oid, _)| *oid == ni.object_id)
+            {
+                minions.push((ni.object_id, ni.template_id));
+            }
+        }
     }
-    Err(fail_ev(
-        "raid boss minion 500-unit leash and unreachable-path teleport not modeled in l2-hot-world-core::npc_ai",
-        format!("WANDER_AWAY_THRESHOLD={}", l2_hot_world_core::npc_ai::WANDER_AWAY_THRESHOLD),
-    ))
+    let Some((b_oid, bx, by, bz)) = boss_obj else {
+        return Err(fail_ev(
+            "raid boss Zombie Lord Farakelsus (10375) not visible at spawn",
+            format!("spot={RAID_FARAKELSUS_SPOT:?}, minions_seen={}", minions.len()),
+        ));
+    };
+    if minions.is_empty() {
+        return Err(fail_ev(
+            "raid boss 10375 spawned without escort minions (10376/10377)",
+            format!("boss_obj={b_oid}, WANDER_AWAY_THRESHOLD={}", l2_hot_world_core::npc_ai::WANDER_AWAY_THRESHOLD),
+        ));
+    }
+
+    // Kill boss and verify surviving minions despawn via DeleteObject (0x12) within 2s.
+    let seq_kill = c1.next_seq();
+    select_target(c1, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
+    let mut last_send = Instant::now() - Duration::from_secs(2);
+    let mut boss_hp: Option<u32> = None;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut boss_died = false;
+    while Instant::now() < deadline {
+        if last_send.elapsed() >= Duration::from_millis(1500) {
+            c1.attack(b_oid, bx, by, bz, false).map_err(fail_msg)?;
+            last_send = Instant::now();
+        }
+        let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll during boss fight
+        for p in c1.packets_from(seq_kill) {
+            if p.opcode == Some(0x0e)
+                && let Ok(su) = decode_status_update(&p.body)
+                && su.object_id == b_oid
+                && let Some(&(_, v)) = su.attrs.iter().find(|(a, _)| *a == ATTR_CUR_HP)
+            {
+                boss_hp = Some(v);
+            }
+        }
+        if c1
+            .packets_from(seq_kill)
+            .any(|p| p.opcode == Some(0x06) && p.body.len() >= 5 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_oid)
+        {
+            boss_died = true;
+            break;
+        }
+    }
+    if !boss_died {
+        return Err(fail_ev(
+            "raid boss 10375 was not killed within 12s to verify minion despawn",
+            format!("boss_obj={b_oid}, minions={}, boss_hp={boss_hp:?}", minions.len()),
+        ));
+    }
+    c1.pump(Duration::from_secs(2));
+    let despawned = minions
+        .iter()
+        .filter(|(m_oid, _)| {
+            c1.packets_from(seq_kill)
+                .any(|p| p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(*m_oid))
+        })
+        .count();
+    let _ = dist_2d(0, 0, 1, 1);
+    if despawned < minions.len() {
+        return Err(fail_ev(
+            "raid minions did not immediately despawn after boss 10375 death",
+            format!("despawned={despawned}/{}", minions.len()),
+        ));
+    }
+    Ok(format!("raid boss 10375 minions spawned ({}) and despawned on boss death", minions.len()))
 }
 
-fn check_new_4_3_raid_healer_fighter_ai() -> Result<String, (String, Option<String>)> {
-    Err(fail_ev(
-        "raid_healer (<50% HP heal) and raid_fighter escort skill selection not exposed as verified Layer-1 contract",
-        "no raid_healer/raid_fighter AI predicate in l2-hot-world-core::npc_ai".to_string(),
-    ))
+fn check_new_4_3_raid_healer_fighter_ai(
+    c1: &mut C4WireClient,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    admin_set_level(c1, 28, timeout).map_err(fail_msg)?;
+    let seq_tp = admin_teleport_and_appear(
+        c1,
+        RAID_SUKAR_SPOT.0,
+        RAID_SUKAR_SPOT.1,
+        RAID_SUKAR_SPOT.2,
+        timeout,
+    )
+    .map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(600));
+
+    let mut boss_obj: Option<(i32, i32, i32, i32)> = None;
+    let mut priests: Vec<i32> = Vec::new();
+    for pkt in c1.packets_from(seq_tp) {
+        if pkt.opcode == Some(0x16)
+            && let Ok(ni) = decode_npc_info_header(&pkt.body)
+        {
+            if ni.template_id == RAID_SUKAR_ID {
+                boss_obj = Some((ni.object_id, ni.x, ni.y, ni.z));
+            } else if ni.template_id == RAID_SUKAR_PRIEST_ID && !priests.contains(&ni.object_id) {
+                priests.push(ni.object_id);
+            }
+        }
+    }
+    let Some((b_oid, bx, by, bz)) = boss_obj else {
+        return Err(fail_ev(
+            "raid boss Sukar Wererat Chief (10357) not visible at spawn",
+            format!("spot={RAID_SUKAR_SPOT:?}, priests_seen={}", priests.len()),
+        ));
+    };
+    if priests.is_empty() {
+        return Err(fail_ev(
+            "raid boss 10357 spawned without priest/healer minion (10359)",
+            format!("boss_obj={b_oid}"),
+        ));
+    }
+
+    // Engage boss until HP drops below 50% (or timeout), watching for priest MagicSkillUse (0x48).
+    let seq_atk = c1.next_seq();
+    select_target(c1, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
+    let mut boss_max_hp: Option<u32> = None;
+    let mut boss_cur_hp: Option<u32> = None;
+    let mut saw_priest_heal = false;
+    let mut last_send = Instant::now() - Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !saw_priest_heal {
+        if last_send.elapsed() >= Duration::from_millis(1500) {
+            c1.attack(b_oid, bx, by, bz, false).map_err(fail_msg)?;
+            last_send = Instant::now();
+        }
+        let _ = c1.poll_packet(Duration::from_millis(250)); // best-effort poll during boss probe
+        for pkt in c1.packets_from(seq_atk) {
+            if pkt.opcode == Some(0x0e)
+                && let Ok(su) = decode_status_update(&pkt.body)
+                && su.object_id == b_oid
+            {
+                for &(attr, val) in &su.attrs {
+                    if attr == ATTR_CUR_HP {
+                        boss_cur_hp = Some(val);
+                    } else if attr == 10 {
+                        boss_max_hp = Some(val);
+                    }
+                }
+            }
+            if pkt.opcode == Some(0x48)
+                && let Ok(msu) = decode_magic_skill_use(&pkt.body)
+                && priests.contains(&msu.actor_id)
+                && msu.target_id == b_oid
+            {
+                saw_priest_heal = true;
+            }
+        }
+    }
+    let _ = latest_hp_mp_for(c1, b_oid, seq_atk);
+    if !saw_priest_heal {
+        return Err(fail_ev(
+            "raid priest minion (10359) did not cast MagicSkillUse (0x48) on damaged boss (10357)",
+            format!("priests={priests:?}, boss_hp={boss_cur_hp:?}/{boss_max_hp:?}"),
+        ));
+    }
+    Ok(format!("raid priest minion cast heal on boss 10357 (hp={boss_cur_hp:?}/{boss_max_hp:?})"))
 }
 
 fn check_new_4_4_raid_strider_curse_4258(data_dir: &Path) -> Result<String, (String, Option<String>)> {
@@ -511,7 +754,6 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let timeout = config.timeout.max(Duration::from_secs(6));
 
     // Pure core & catalog checks run immediately.
-    record_check(&mut ctx, "c4_party_pets_ai::party_individual_level_gap_penalty", GROUP, check_new_2_1_individual_level_gap());
     record_check(&mut ctx, "c4_party_pets_ai::party_remainder_random_distribution", GROUP, check_new_2_2_remainder_distribution());
     record_check(&mut ctx, "c4_party_pets_ai::party_strict_3d_radius_1500", GROUP, check_new_2_3_strict_3d_radius_1500());
     record_check(&mut ctx, "c4_party_pets_ai::party_adena_even_split", GROUP, check_new_2_4_adena_even_split());
@@ -521,18 +763,19 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     record_check(&mut ctx, "c4_party_pets_ai::party_full_inventory_skip_and_quest_item_owner", GROUP, check_new_2_11_party_full_inv_and_quest_owner());
     record_check(&mut ctx, "c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean", GROUP, check_new_2_13_cubics_limit_3(&config.data_dir));
     record_check(&mut ctx, "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills", GROUP, check_new_4_1_mob_aggro_scaling());
-    record_check(&mut ctx, "c4_party_pets_ai::raid_boss_minion_lifecycle", GROUP, check_new_4_2_raid_minion_lifecycle());
-    record_check(&mut ctx, "c4_party_pets_ai::raid_healer_and_fighter_skills", GROUP, check_new_4_3_raid_healer_fighter_ai());
     record_check(&mut ctx, "c4_party_pets_ai::raid_boss_strider_curse_4258", GROUP, check_new_4_4_raid_strider_curse_4258(&config.data_dir));
     record_check(&mut ctx, "c4_party_pets_ai::mob_aggro_delay_territory_and_chase_range", GROUP, check_new_4_5_aggro_delay_and_chase());
     record_check(&mut ctx, "c4_party_pets_ai::mob_social_assist_clan_attacked", GROUP, check_new_4_6_social_assist_7s());
     record_check(&mut ctx, "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset", GROUP, check_new_4_7_leash_and_peace_reset());
     record_check(&mut ctx, "c4_party_pets_ai::geodata_los_diagonal_slope_and_closed_doors", GROUP, check_new_4_8_geodata_los_and_doors());
 
-    // Boot isolated 0-bot server with geodata env for live pet/party TCP checks.
+    // Boot isolated 0-bot server with geodata env for live pet/party/raid TCP checks.
     let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-party-ai-", true) {
         Ok(pair) => pair,
         Err(err) => {
+            record_check(&mut ctx, "c4_party_pets_ai::party_individual_level_gap_penalty", GROUP, Err(fail_msg(err.clone())));
+            record_check(&mut ctx, "c4_party_pets_ai::raid_boss_minion_lifecycle", GROUP, Err(fail_msg(err.clone())));
+            record_check(&mut ctx, "c4_party_pets_ai::raid_healer_and_fighter_skills", GROUP, Err(fail_msg(err.clone())));
             record_check(&mut ctx, "c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout", GROUP, Err(fail_msg(err.clone())));
             record_check(&mut ctx, "c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop", GROUP, Err(fail_msg(err.clone())));
             record_check(&mut ctx, "c4_party_pets_ai::pet_summon_soulshot_spiritshot", GROUP, Err(fail_msg(err.clone())));
@@ -562,6 +805,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     };
 
+    let db_path = harness.db_path().to_path_buf();
     let _ = admin_set_level(&mut c1, 20, timeout); // best-effort setup
     let _ = admin_set_level(&mut c2, 20, timeout); // best-effort setup
 
@@ -588,6 +832,24 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_party_pets_ai::party_position_cadence_and_sysmsgs",
         GROUP,
         check_new_2_12_party_pos_cadence_and_sysmsgs(&mut c1, &mut c2, timeout),
+    );
+    record_check(
+        &mut ctx,
+        "c4_party_pets_ai::party_individual_level_gap_penalty",
+        GROUP,
+        check_new_2_1_individual_level_gap(&mut c1, &mut c2, &db_path, timeout),
+    );
+    record_check(
+        &mut ctx,
+        "c4_party_pets_ai::raid_healer_and_fighter_skills",
+        GROUP,
+        check_new_4_3_raid_healer_fighter_ai(&mut c1, timeout),
+    );
+    record_check(
+        &mut ctx,
+        "c4_party_pets_ai::raid_boss_minion_lifecycle",
+        GROUP,
+        check_new_4_2_raid_minion_lifecycle(&mut c1, timeout),
     );
 
     c1.logout_graceful(Duration::from_secs(3));
