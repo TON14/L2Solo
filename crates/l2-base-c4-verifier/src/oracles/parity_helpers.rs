@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::oracles::{
     open_db_readonly, oracle_base_ini_content, oracle_env, oracle_env_with_geodata, OracleConfig,
@@ -22,9 +22,7 @@ use crate::wire_client::{
 
 pub(crate) const TRACKING_ISSUE: &str = "TON14/L2Solo#492";
 pub(crate) const ATTR_CUR_HP: i32 = 9;
-pub(crate) const ATTR_MAX_HP: i32 = 10;
 pub(crate) const ATTR_CUR_MP: i32 = 11;
-pub(crate) const ATTR_MAX_MP: i32 = 12;
 
 /// Verdict payload for a single parity check: `Ok(pass_msg)` or `Err((fail_msg, evidence))`.
 pub(crate) type CheckOutcome = Result<String, (String, Option<String>)>;
@@ -123,23 +121,6 @@ pub(crate) fn admin_set_level(
     let pkt = client
         .wait_packet(seq, timeout, |p| p.opcode == Some(0x04))
         .map_err(|e| format!("admin-set-level {level} wait UserInfo: {e}"))?;
-    let ui = decode_user_info(&pkt.body).map_err(|e| format!("decode UserInfo: {e}"))?;
-    client.pump(Duration::from_millis(120));
-    Ok(ui)
-}
-
-/// Changes class via the `.admin` panel (`change-class <class_id>`).
-pub(crate) fn admin_change_class(
-    client: &mut C4WireClient,
-    class_id: i32,
-    timeout: Duration,
-) -> Result<UserInfoPacket, String> {
-    open_admin_panel(client, timeout)?;
-    let seq = client.next_seq();
-    client.bypass(&format!("change-class {class_id}"))?;
-    let pkt = client
-        .wait_packet(seq, timeout, |p| p.opcode == Some(0x04))
-        .map_err(|e| format!("change-class {class_id} wait UserInfo: {e}"))?;
     let ui = decode_user_info(&pkt.body).map_err(|e| format!("decode UserInfo: {e}"))?;
     client.pump(Duration::from_millis(120));
     Ok(ui)
@@ -299,42 +280,6 @@ pub(crate) fn latest_hp_mp_for(
     (hp, mp)
 }
 
-/// Waits up to `wait` for a `StatusUpdate (0x0e)` carrying `attr_id` for `actor_id`.
-pub(crate) fn wait_status_attr(
-    client: &mut C4WireClient,
-    actor_id: i32,
-    attr_id: i32,
-    since_seq: u64,
-    wait: Duration,
-) -> Option<u32> {
-    let deadline = Instant::now() + wait;
-    while Instant::now() < deadline {
-        if let Some(val) = client
-            .packet_log()
-            .iter()
-            .rev()
-            .take_while(|p| p.seq >= since_seq)
-            .find_map(|p| {
-                if p.opcode == Some(0x0e)
-                    && let Ok(su) = decode_status_update(&p.body)
-                    && su.object_id == actor_id
-                {
-                    return su
-                        .attrs
-                        .into_iter()
-                        .find(|(a, _)| *a == attr_id)
-                        .map(|(_, v)| v);
-                }
-                None
-            })
-        {
-            return Some(val);
-        }
-        let _ = client.poll_packet(Duration::from_millis(80));
-    }
-    None
-}
-
 // --- Strictly read-only SQLite helpers (`OpenFlags::SQLITE_OPEN_READ_ONLY`) ---
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -373,85 +318,6 @@ pub(crate) fn read_char_ro(db_path: &Path, char_name: &str) -> Result<CharRoRow,
         },
     )
     .map_err(|e| format!("read-only character query '{char_name}': {e}"))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ClanRoRow {
-    pub id: i64,
-    pub level: i64,
-    pub ally_id: i64,
-    pub dissolving_expiry: i64,
-    pub char_penalty_expiry: i64,
-    pub ally_dissolve_at: i64,
-    pub ally_oust_at: i64,
-}
-
-pub(crate) fn read_clan_ro(db_path: &Path, clan_name: &str) -> Result<Option<ClanRoRow>, String> {
-    let conn = open_db_readonly(db_path)?;
-    let res = conn.query_row(
-        "SELECT id, level, allyId, dissolvingExpiryTime, charPenaltyExpiryTime, allyDissolveAt, allyOustAt \
-         FROM clans WHERE name = ?1",
-        rusqlite::params![clan_name],
-        |r| {
-            Ok(ClanRoRow {
-                id: r.get(0)?,
-                level: r.get(1)?,
-                ally_id: r.get(2)?,
-                dissolving_expiry: r.get(3)?,
-                char_penalty_expiry: r.get(4)?,
-                ally_dissolve_at: r.get(5)?,
-                ally_oust_at: r.get(6)?,
-            })
-        },
-    );
-    match res {
-        Ok(row) => Ok(Some(row)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(format!("read-only clan query '{clan_name}': {e}")),
-    }
-}
-
-pub(crate) fn read_item_total_ro(
-    db_path: &Path,
-    char_name: &str,
-    self_id: i32,
-) -> Result<i64, String> {
-    let conn = open_db_readonly(db_path)?;
-    let total: Option<i64> = conn
-        .query_row(
-            "SELECT SUM(i.amount) FROM items i \
-             JOIN characters c ON c.id = i.characterId \
-             WHERE c.name = ?1 AND i.selfId = ?2",
-            rusqlite::params![char_name, self_id],
-            |r| r.get(0),
-        )
-        .map_err(|e| format!("read-only item sum '{char_name}' item {self_id}: {e}"))?;
-    Ok(total.unwrap_or(0))
-}
-
-pub(crate) fn read_item_latest_ro(
-    db_path: &Path,
-    char_name: &str,
-    self_id: i32,
-) -> Result<Option<(i32, i64, i32)>, String> {
-    let conn = open_db_readonly(db_path)?;
-    let res = conn.query_row(
-        "SELECT i.id, i.amount, i.enchant FROM items i \
-         JOIN characters c ON c.id = i.characterId \
-         WHERE c.name = ?1 AND i.selfId = ?2 \
-         ORDER BY i.id DESC LIMIT 1",
-        rusqlite::params![char_name, self_id],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
-    );
-    match res {
-        Ok((id, amt, enc)) => {
-            let oid = i32::try_from(id).map_err(|_| format!("item id overflow: {id}"))?;
-            let ench = i32::try_from(enc).map_err(|_| format!("enchant overflow: {enc}"))?;
-            Ok(Some((oid, amt, ench)))
-        }
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(format!("read-only item latest '{char_name}' item {self_id}: {e}")),
-    }
 }
 
 pub(crate) fn count_table_rows_ro(db_path: &Path, table: &str) -> Result<i64, String> {
