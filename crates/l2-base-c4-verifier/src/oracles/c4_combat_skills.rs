@@ -208,6 +208,8 @@ fn check_4_5_damage_shield(
     c1.pump(Duration::from_millis(200));
     admin_teleport_and_appear(c1, OPEN_SPOT.0 + 250, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
         .map_err(fail_msg)?;
+    // Drain any melee-phase StatusUpdate packets on c2 before measuring the bow shot.
+    c2.pump(Duration::from_millis(250));
     let seq_b = c1.next_seq();
     let seq_c2_b = c2.next_seq();
     select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)

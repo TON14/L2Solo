@@ -19,7 +19,7 @@
 //!
 //! Zero SQL outcome seeding. Opens SQLite strictly read-only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -47,14 +47,16 @@ use l2_siege_core::tax::{distribute_tax, CastleFinance};
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_give_adena, admin_set_level, admin_teleport_and_appear, count_table_rows_ro, fail_ev,
-    fail_msg, finalize_harness, login_or_create_char, record_check, send_purchase_raw,
-    spawn_parity_harness, talk_to_npc_at,
+    admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
+    count_table_rows_ro, fail_ev, fail_msg, finalize_harness, login_or_create_char, read_char_ro,
+    record_check, send_purchase_raw, talk_to_npc_at,
 };
-use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
+use crate::oracles::{oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx, OracleModuleResult};
+use crate::server_harness::{HarnessOptions, ServerHarness};
+use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_items_list, decode_purchase_list, decode_skills_list, decode_ssq_status, ex_sub_opcode,
-    C4WireClient, SsqStatusDecoded,
+    decode_items_list, decode_purchase_list, decode_skills_list, decode_speak, decode_ssq_status,
+    ex_sub_opcode, C4WireClient, SsqStatusDecoded,
 };
 
 pub(crate) const GROUP: &str = "c4_endgame_systems";
@@ -64,11 +66,14 @@ const CHAR_1: &str = "HeadlessChar1";
 const GIRAN_SQUARE: (i32, i32, i32) = (83_400, 147_943, -3_404);
 const FISHERMAN_KLAUS_ID: i32 = 8579;
 const FISHERMAN_KLAUS_SPOT: (i32, i32, i32) = (149_278, -57_653, -2_968);
+const YOUNG_KELTIR_ID: i32 = 545;
+const YOUNG_KELTIR_SPOT: (i32, i32, i32) = (-87_140, 251_482, -3_608);
 // Water zone 15018 (Talking Island Harbor) from data/World/c4_water_zones.json.
 const WATER_HARBOR_SPOT: (i32, i32, i32) = (-82_000, 248_000, -3_850);
 
 fn check_4_14_fishing_wire_packets(
     c1: &mut C4WireClient,
+    db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     // Negative control: casting Fishing far from water / without rod MUST NOT send ExFishingStart (0xfe 0x13).
@@ -87,22 +92,78 @@ fn check_4_14_fishing_wire_packets(
         ));
     }
 
-    // Positive control: visit Fisherman Klaus (8579), learn fishing skills, try buying/equipping rod+lure,
-    // move to water zone 15018, cast Fishing (1312), and wait for ExFishingStart (0xfe 0x13).
+    // Legitimately earn >= 400 SP via 1 Lv1 Young Keltir kill (harness runs spRate = 1000).
+    let sp_now = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.sp;
+    if sp_now < 400 {
+        admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
+        if let Ok(items) = admin_shop_buy(c1, "weapon-none", 1, 1, timeout)
+            && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+        {
+            c1.use_item(wpn.object_id).map_err(fail_msg)?;
+            c1.pump(Duration::from_millis(120));
+        }
+        admin_teleport_and_appear(
+            c1,
+            YOUNG_KELTIR_SPOT.0,
+            YOUNG_KELTIR_SPOT.1,
+            YOUNG_KELTIR_SPOT.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let empty = HashSet::new();
+        let mob = wait_for_mob(c1, YOUNG_KELTIR_ID, false, &empty, 2500.0, timeout)
+            .map_err(|e| fail_ev("wait for Young Keltir (545) to earn fishing SP failed", e))?;
+        let seq_kill = c1.next_seq();
+        select_target(c1, mob.object_id, mob.x, mob.y, mob.z, timeout).map_err(fail_msg)?;
+        let mut last_send = Instant::now() - Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut killed = false;
+        while Instant::now() < deadline {
+            if last_send.elapsed() >= Duration::from_millis(1200) {
+                c1.attack(mob.object_id, mob.x, mob.y, mob.z, false).map_err(fail_msg)?;
+                last_send = Instant::now();
+            }
+            let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll during kill
+            if c1.packets_from(seq_kill).any(|p| {
+                p.opcode == Some(0x06)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mob.object_id
+            }) {
+                killed = true;
+                break;
+            }
+        }
+        c1.pump(Duration::from_millis(250));
+        if !killed {
+            return Err(fail_ev(
+                "setup failed: could not kill Young Keltir (545) to earn >=400 SP",
+                format!("mob_obj={}", mob.object_id),
+            ));
+        }
+    }
+    let sp_after_kill = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.sp;
+    admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
+
+    // Positive control: visit Fisherman Klaus (8579), learn fishing skills, try buying & confirming
+    // rod+lure equip, move to water zone 15018, cast Fishing (1312), and wait for ExFishingStart (0xfe 0x13).
     admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
     let fisherman_ok = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout).is_ok();
     let mut learned_1312 = false;
+    let mut shop_has_rod = false;
+    let mut shop_has_lure = false;
     let mut rod_equipped = false;
     let mut lure_equipped = false;
     if fisherman_ok {
         let seq_learn = c1.next_seq();
         c1.bypass("fisherman learn").map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(350));
-        learned_1312 = c1
-            .packets_from(seq_learn)
-            .filter(|p| p.opcode == Some(0x58))
-            .filter_map(|p| decode_skills_list(&p.body).ok())
-            .any(|sl| sl.skills.iter().any(|s| s.id == SKILL_FISHING));
+        let _ = c1.wait_packet(seq_learn, timeout, |p| p.opcode == Some(0x0f)); // wait reply HTML
+        let seq_sk = c1.next_seq();
+        c1.send_raw(&[0x3f]).map_err(fail_msg)?;
+        if let Ok(sk_pkt) = c1.wait_packet(seq_sk, Duration::from_secs(3), |p| p.opcode == Some(0x58))
+            && let Ok(sl) = decode_skills_list(&sk_pkt.body)
+        {
+            learned_1312 = sl.skills.iter().any(|s| s.id == SKILL_FISHING);
+        }
 
         let seq_buy = c1.next_seq();
         c1.bypass("buy-shop npc").map_err(fail_msg)?;
@@ -110,27 +171,43 @@ fn check_4_14_fishing_wire_packets(
             && let Ok(pl) = decode_purchase_list(&pl_pkt.body)
         {
             if let Some(&(rod_id, _)) = pl.entries.iter().find(|(id, _)| (6529..=6534).contains(id)) {
+                shop_has_rod = true;
                 let seq_rod = c1.next_seq();
                 send_purchase_raw(c1, pl.list_id, rod_id, 1).map_err(fail_msg)?;
                 if let Ok(inv_pkt) = c1.wait_packet(seq_rod, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
                     && let Ok(inv) = decode_items_list(&inv_pkt.body)
                     && let Some(rod_item) = inv.items.iter().find(|i| i.item_id == rod_id)
                 {
+                    let seq_eq_rod = c1.next_seq();
                     c1.use_item(rod_item.object_id).map_err(fail_msg)?;
-                    rod_equipped = true;
-                    c1.pump(Duration::from_millis(200));
+                    if let Ok(eq_pkt) = c1.wait_packet(seq_eq_rod, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
+                        && let Ok(eq_inv) = decode_items_list(&eq_pkt.body)
+                    {
+                        rod_equipped = eq_inv
+                            .items
+                            .iter()
+                            .any(|i| i.object_id == rod_item.object_id && i.equipped);
+                    }
                 }
             }
             if let Some(&(lure_id, _)) = pl.entries.iter().find(|(id, _)| (6519..=6528).contains(id) || (7807..=7809).contains(id)) {
+                shop_has_lure = true;
                 let seq_lure = c1.next_seq();
                 send_purchase_raw(c1, pl.list_id, lure_id, 1).map_err(fail_msg)?;
                 if let Ok(inv_pkt) = c1.wait_packet(seq_lure, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
                     && let Ok(inv) = decode_items_list(&inv_pkt.body)
                     && let Some(lure_item) = inv.items.iter().find(|i| i.item_id == lure_id)
                 {
+                    let seq_eq_lure = c1.next_seq();
                     c1.use_item(lure_item.object_id).map_err(fail_msg)?;
-                    lure_equipped = true;
-                    c1.pump(Duration::from_millis(200));
+                    c1.pump(Duration::from_millis(350));
+                    let saw_fail = c1.packets_from(seq_eq_lure).any(|p| p.opcode == Some(0x25));
+                    let saw_equipped_msg = c1.packets_from(seq_eq_lure).any(|p| {
+                        p.opcode == Some(0x4a)
+                            && decode_speak(&p.body)
+                                .is_ok_and(|s| s.text.contains("equipped for fishing."))
+                    });
+                    lure_equipped = saw_equipped_msg && !saw_fail;
                 }
             }
         }
@@ -149,16 +226,16 @@ fn check_4_14_fishing_wire_packets(
     let saw_fishing_start = c1
         .packets_from(seq_pos)
         .any(|p| ex_sub_opcode(&p.body) == Some(0x13));
-    if !saw_fishing_start {
+    if !learned_1312 || !rod_equipped || !lure_equipped || !saw_fishing_start {
         return Err(fail_ev(
             "live Fishing (1312) at water zone 15018 did not emit ExFishingStart (0xfe 0x13)",
             format!(
-                "fisherman_ok={fisherman_ok}, learned_1312={learned_1312}, rod_equipped={rod_equipped}, lure_equipped={lure_equipped}, water_spot={WATER_HARBOR_SPOT:?}, ex_0x13=false"
+                "fisherman_ok={fisherman_ok}, sp={sp_after_kill}, learned_1312={learned_1312}, shop_has_rod={shop_has_rod}, shop_has_lure={shop_has_lure}, rod_equipped={rod_equipped}, lure_equipped={lure_equipped}, water_spot={WATER_HARBOR_SPOT:?}, ex_0x13={saw_fishing_start}"
             ),
         ));
     }
     Ok(format!(
-        "ExFishingStart (0xfe 0x13) emitted at water zone 15018 (learned_1312={learned_1312}, rod={rod_equipped}, lure={lure_equipped})"
+        "ExFishingStart (0xfe 0x13) emitted at water zone 15018 (sp={sp_after_kill}, learned_1312={learned_1312}, rod={rod_equipped}, lure={lure_equipped})"
     ))
 }
 
@@ -558,12 +635,31 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     record_check(&mut ctx, "c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2", GROUP, check_new_3_12_manor_lockout_and_reserve());
     record_check(&mut ctx, "c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator", GROUP, check_new_3_14_olympiad_ceil_points_and_timings());
 
-    let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-endgame-", false) {
-        Ok(pair) => pair,
+    // Enable spRate = 1000 solely in this isolated harness so 1 real Young Keltir kill earns >=400 SP.
+    let endgame_ini = format!("{}\n[General]\nspRate = 1000\n", oracle_base_ini_content());
+    let endgame_opts = HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(endgame_ini),
+        temp_prefix: "l2-oracle-c4-endgame-",
+        ..HarnessOptions::default()
+    };
+    let endgame_env = oracle_env();
+    let (harness, game_port) = match ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        endgame_opts,
+        Duration::from_secs(45),
+        &endgame_env,
+    ) {
+        Ok(h) => {
+            let p = h.game_port();
+            (h, p)
+        }
         Err(err) => {
-            record_check(&mut ctx, "c4_endgame_systems::fishing_wire_packets_ex_13_to_16", GROUP, Err(fail_msg(err.clone())));
-            record_check(&mut ctx, "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain", GROUP, Err(fail_msg(err.clone())));
-            record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, Err(fail_msg(err)));
+            let msg = err;
+            record_check(&mut ctx, "c4_endgame_systems::fishing_wire_packets_ex_13_to_16", GROUP, Err(fail_msg(msg.clone())));
+            record_check(&mut ctx, "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain", GROUP, Err(fail_msg(msg.clone())));
+            record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, Err(fail_msg(msg)));
             let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
             return ctx.into_result(&[GROUP], elapsed);
         }
@@ -587,13 +683,12 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     };
 
-    let _ = admin_set_level(&mut c1, 20, timeout); // best-effort setup
-
+    // Kill Young Keltir at Lv 1 (zero level-gap penalty) inside check_4_14 before raising level to 20.
     record_check(
         &mut ctx,
         "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
         GROUP,
-        check_4_14_fishing_wire_packets(&mut c1, timeout),
+        check_4_14_fishing_wire_packets(&mut c1, &db_path, timeout),
     );
     record_check(
         &mut ctx,
