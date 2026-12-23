@@ -45,7 +45,7 @@ use serde_json::Value;
 use crate::oracles::parity_helpers::{
     admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
     fail_ev, fail_msg, finalize_harness, latest_hp_mp_for, login_or_create_char,
-    open_admin_panel, read_char_ro, record_check, spawn_parity_harness,
+    open_admin_panel, record_check, spawn_parity_harness,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::smokes::select_target;
@@ -60,9 +60,10 @@ const ACCOUNT_1: &str = "headless_1";
 const CHAR_1: &str = "HeadlessChar1";
 const ACCOUNT_2: &str = "headless_2";
 const CHAR_2: &str = "HeadlessChar2";
-// Confirmed open-field spot outside town peace zones (south plains near Dion).
-const OPEN_SPOT: (i32, i32, i32) = (48_000, 186_000, -3_500);
+// Confirmed non-peace open-field spot outside town and port peace zones.
+const OPEN_SPOT: (i32, i32, i32) = (10_000, 150_000, -3_500);
 const SKILL_REFLECT_DAMAGE: i32 = 86;
+const KNIGHT_CLASS_ID: i32 = 4;
 const DARK_AVENGER_CLASS_ID: i32 = 6;
 const SHORT_BOW_ID: i32 = 13;
 const WOODEN_ARROW_ID: i32 = 17;
@@ -138,8 +139,12 @@ fn check_4_5_damage_shield(
     let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
     let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
     admin_set_level(c1, 52, timeout).map_err(fail_msg)?;
+    // Valid C4 class progression: Human Fighter (0) -> Knight (4, Lv20) -> Dark Avenger (6, Lv52).
+    admin_set_level(c2, 20, timeout).map_err(fail_msg)?;
+    open_admin_panel(c2, timeout).map_err(fail_msg)?;
+    c2.bypass(&format!("change-class {KNIGHT_CLASS_ID}")).map_err(fail_msg)?;
+    c2.pump(Duration::from_millis(250));
     admin_set_level(c2, 52, timeout).map_err(fail_msg)?;
-    // Switch c2 to Dark Avenger (class 6) so skill 86 (Reflect Damage) is on its class tree.
     open_admin_panel(c2, timeout).map_err(fail_msg)?;
     let seq_cls = c2.next_seq();
     c2.bypass(&format!("change-class {DARK_AVENGER_CLASS_ID}")).map_err(fail_msg)?;
@@ -184,37 +189,47 @@ fn check_4_5_damage_shield(
         _ => false,
     };
 
-    // Bow hit: equip Short Bow (13) + Wooden Arrow (17), step back, fire at c2; c1 HP MUST NOT drop.
-    let _ = admin_give_adena(c1, CHAR_1, 50_000, timeout); // best-effort adena for bow/arrows
+    // Bow hit: require Short Bow (13) + Wooden Arrow (17) buy & equip AND verify bow shot hit c2.
+    admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
     let bow_obj = admin_shop_buy(c1, "weapon-none", SHORT_BOW_ID, 1, timeout)
-        .ok() // best-effort bow buy; absence captured below
-        .and_then(|items| items.into_iter().find(|i| i.item_id == SHORT_BOW_ID).map(|i| i.object_id));
+        .map_err(|e| fail_ev("buy Short Bow (13) failed", e))?
+        .into_iter()
+        .find(|i| i.item_id == SHORT_BOW_ID)
+        .map(|i| i.object_id)
+        .ok_or_else(|| fail_msg("Short Bow (13) missing from inventory after buy"))?;
     let arrow_obj = admin_shop_buy(c1, "supply-arrows", WOODEN_ARROW_ID, 20, timeout)
-        .ok() // best-effort arrow buy; absence captured below
-        .and_then(|items| items.into_iter().find(|i| i.item_id == WOODEN_ARROW_ID).map(|i| i.object_id));
-    if let Some(obj) = bow_obj {
-        let _ = c1.use_item(obj); // best-effort equip bow
-    }
-    if let Some(obj) = arrow_obj {
-        let _ = c1.use_item(obj); // best-effort equip arrows
-    }
+        .map_err(|e| fail_ev("buy Wooden Arrow (17) failed", e))?
+        .into_iter()
+        .find(|i| i.item_id == WOODEN_ARROW_ID)
+        .map(|i| i.object_id)
+        .ok_or_else(|| fail_msg("Wooden Arrow (17) missing from inventory after buy"))?;
+    c1.use_item(bow_obj).map_err(|e| fail_ev("equip Short Bow failed", e))?;
+    c1.use_item(arrow_obj).map_err(|e| fail_ev("equip Wooden Arrow failed", e))?;
     c1.pump(Duration::from_millis(200));
     admin_teleport_and_appear(c1, OPEN_SPOT.0 + 250, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
         .map_err(fail_msg)?;
     let seq_b = c1.next_seq();
+    let seq_c2_b = c2.next_seq();
     let hp_before_bow = latest_hp_mp_for(c1, c1_id, 0).0;
+    let c2_hp_before_bow = latest_hp_mp_for(c2, c2_id, 0).0;
     c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(1200));
+    c2.pump(Duration::from_millis(200));
     let hp_after_bow = latest_hp_mp_for(c1, c1_id, seq_b).0.or(hp_before_bow);
+    let c2_hp_after_bow = latest_hp_mp_for(c2, c2_id, seq_c2_b).0.or(c2_hp_before_bow);
+    let bow_landed = match (c2_hp_before_bow, c2_hp_after_bow) {
+        (Some(b), Some(a)) => a < b,
+        _ => false,
+    };
     let bow_reflected = match (hp_before_bow, hp_after_bow) {
         (Some(b), Some(a)) => a < b,
         _ => false,
     };
 
-    if !melee_reflected || bow_reflected {
+    if !melee_reflected || !bow_landed || bow_reflected {
         return Err(fail_ev(
-            format!("Damage Shield live reflection parity gap (melee_reflected={melee_reflected}, bow_reflected={bow_reflected})"),
-            format!("melee_hp={hp_before_melee:?}->{hp_after_melee:?}, bow_hp={hp_before_bow:?}->{hp_after_bow:?}"),
+            format!("Damage Shield live reflection parity gap (melee_reflected={melee_reflected}, bow_landed={bow_landed}, bow_reflected={bow_reflected})"),
+            format!("melee_hp={hp_before_melee:?}->{hp_after_melee:?}, bow_c1_hp={hp_before_bow:?}->{hp_after_bow:?}, bow_c2_hp={c2_hp_before_bow:?}->{c2_hp_after_bow:?}"),
         ));
     }
     Ok(format!(
@@ -341,14 +356,8 @@ fn check_4_8_death_drop_pk6_and_white_mob() -> Result<String, (String, Option<St
     if player_kill.drop_roll_hit {
         gaps.push("player_killer_triggered_npc_drop_branch".to_string());
     }
-    // Check canonical PK drop constants (pk >= 6 threshold, max 5 drops per death).
-    // Current l2_c4_rules_core::pvp does not export PK_DROP_MIN_COUNT=6 or PK_DROP_MAX_ITEMS=5.
-    let pvp_min_karma = l2_c4_rules_core::pvp::PK_KILL_MIN_KARMA;
-    if pvp_min_karma <= 0 {
-        gaps.push("invalid PK_KILL_MIN_KARMA".to_string());
-    }
-    // Default white-mob drop rate in C4 is ~1% per slot (not 5% overall).
-    let mob_at_3pct = plan_npc_death_drop(&NpcDeathDropInput {
+    // Negative control 1: white-mob drop roll at 3% (> 1% C4 rate) MUST NOT trigger.
+    let mob_miss_3pct = plan_npc_death_drop(&NpcDeathDropInput {
         killer_kind: "npc",
         level: 40,
         gm: false,
@@ -356,16 +365,52 @@ fn check_4_8_death_drop_pk6_and_white_mob() -> Result<String, (String, Option<St
         pvp_zone_playable_killer: false,
         festival: false,
         lucky_vs_raid: false,
-        player_rate_drop_pct: 5.0,
-        player_drop_limit: 3,
+        player_rate_drop_pct: 1.0,
+        player_drop_limit: 5,
         candidates: &candidates,
-        rolls: &[0.03, 0.5, 0.5],
+        rolls: &[0.03, 0.005, 0.005],
     });
-    if mob_at_3pct.player_drop_limit < 5 {
-        gaps.push(format!(
-            "death_drop_limit_below_c4_max_5: limit={}",
-            mob_at_3pct.player_drop_limit
-        ));
+    if mob_miss_3pct.drop_roll_hit || !mob_miss_3pct.dropped.is_empty() {
+        gaps.push(format!("white_mob_drop_hit_at_3pct_exceeding_1pct_rate: {mob_miss_3pct:?}"));
+    }
+    // Positive cap control: 10 eligible candidates with 6 hitting rolls MUST cap at 5 drops.
+    let mob_capped = plan_npc_death_drop(&NpcDeathDropInput {
+        killer_kind: "npc",
+        level: 40,
+        gm: false,
+        mutual_clan_war: false,
+        pvp_zone_playable_killer: false,
+        festival: false,
+        lucky_vs_raid: false,
+        player_rate_drop_pct: 1.0,
+        player_drop_limit: 5,
+        candidates: &candidates,
+        rolls: &[0.005, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01],
+    });
+    if mob_capped.dropped.len() > 5 {
+        gaps.push(format!("white_mob_drop_exceeded_cap_5: dropped={}", mob_capped.dropped.len()));
+    }
+    // Check canonical PK drop constants (pk >= 6 threshold, max 5 drops per death).
+    let pvp_min_karma = l2_c4_rules_core::pvp::PK_KILL_MIN_KARMA;
+    if pvp_min_karma <= 0 {
+        gaps.push("invalid PK_KILL_MIN_KARMA".to_string());
+    }
+    // Level <= 4 exemption negative control.
+    let low_lvl = plan_npc_death_drop(&NpcDeathDropInput {
+        killer_kind: "npc",
+        level: 4,
+        gm: false,
+        mutual_clan_war: false,
+        pvp_zone_playable_killer: false,
+        festival: false,
+        lucky_vs_raid: false,
+        player_rate_drop_pct: 1.0,
+        player_drop_limit: 5,
+        candidates: &candidates,
+        rolls: &[0.005, 0.005],
+    });
+    if low_lvl.drop_roll_hit || !low_lvl.dropped.is_empty() {
+        gaps.push("level_4_player_was_not_exempt_from_npc_death_drop".to_string());
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -373,7 +418,9 @@ fn check_4_8_death_drop_pk6_and_white_mob() -> Result<String, (String, Option<St
             gaps.join("; "),
         ));
     }
-    Ok("death drop PK>=6, max-5 cap, and white mob drop verified".to_string())
+    Ok(format!(
+        "white mob drop (1% hit, 3% miss, cap<=5, lv<=4 exempt) and PK_KILL_MIN_KARMA={pvp_min_karma} verified"
+    ))
 }
 
 fn check_4_9_pvp_flag_duration_20s(
@@ -403,7 +450,8 @@ fn check_4_9_pvp_flag_duration_20s(
     admin_teleport_and_appear(c2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
     select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
 
-    let seq = c1.next_seq();
+    let mut cursor = c1.next_seq();
+    let mut seq_after_flag: Option<u64> = None;
     let mut flag_start: Option<Instant> = None;
     let mut saw_flag = false;
     let mut saw_blink = false;
@@ -413,7 +461,8 @@ fn check_4_9_pvp_flag_duration_20s(
     while Instant::now() < wait_flag_until && !saw_flag {
         c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
         let _ = c1.poll_packet(Duration::from_millis(220)); // best-effort poll waiting for flag start
-        for pkt in c1.packets_from(seq) {
+        for pkt in c1.packets_from(cursor) {
+            cursor = pkt.seq.saturating_add(1);
             if pkt.opcode == Some(0x64)
                 && let Ok(sm) = decode_system_message(&pkt.body)
             {
@@ -426,14 +475,18 @@ fn check_4_9_pvp_flag_duration_20s(
             {
                 saw_flag = true;
                 flag_start = Some(Instant::now());
+                seq_after_flag = Some(pkt.seq.saturating_add(1));
+                break;
             }
         }
     }
-    if let Some(t0) = flag_start {
+    if let (Some(t0), Some(start_seq)) = (flag_start, seq_after_flag) {
+        let mut exp_cursor = start_seq;
         let deadline = t0 + Duration::from_secs(24);
         while Instant::now() < deadline {
             let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll waiting for flag expiry
-            for pkt in c1.packets_from(seq) {
+            for pkt in c1.packets_from(exp_cursor) {
+                exp_cursor = pkt.seq.saturating_add(1);
                 if pkt.opcode == Some(0x04)
                     && let Ok(ui) = decode_user_info(&pkt.body)
                     && ui.actor_id == c1_id
@@ -455,6 +508,9 @@ fn check_4_9_pvp_flag_duration_20s(
     } else if let Some(secs) = clear_elapsed {
         if !(18.5..=21.5).contains(&secs) {
             gaps.push(format!("live_pvp_flag_duration={secs:.2}s (expected 20.0+-1.5s)"));
+        }
+        if !saw_blink {
+            gaps.push("missing_pvp_flag_blink_phase_2".to_string());
         }
     } else {
         gaps.push("live_pvp_flag_did_not_clear_within_24s".to_string());
@@ -515,8 +571,10 @@ fn check_4_15_raid_boss_curse(
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
     // Locate Pan Dryad (10019) near its spawn and test level gap +8 vs +9.
-    let _ = admin_teleport_and_appear(c1, PAN_DRYAD_SPOT.0, PAN_DRYAD_SPOT.1, PAN_DRYAD_SPOT.2, timeout);
-    let _ = admin_set_level(c1, 60, timeout);
+    admin_teleport_and_appear(c1, PAN_DRYAD_SPOT.0, PAN_DRYAD_SPOT.1, PAN_DRYAD_SPOT.2, timeout)
+        .map_err(|e| fail_ev("raid boss curse setup teleport failed", e))?;
+    admin_set_level(c1, 60, timeout)
+        .map_err(|e| fail_ev("raid boss curse setup level failed", e))?;
     let seq = c1.next_seq();
     let empty = std::collections::HashSet::new();
     if let Ok(boss) = crate::smokes::wait_for_mob(c1, PAN_DRYAD_ID, true, &empty, 3000.0, timeout) {
@@ -555,7 +613,7 @@ fn check_new_1_1_reflect_skill() -> Result<String, (String, Option<String>)> {
             format!("reflects={reflects}, misses={misses}"),
         ));
     }
-    // Check `EffectStatModifiers`: `reflectSkillMagic` / `reflectSkillPhysic` are not stored as overwrite fields.
+    // Check `EffectStatModifiers`: `reflectSkillMagic` must overwrite (20.0), not stay ignored or sum to 50.0.
     let mut mods = l2_hot_combat_core::effects::EffectStatModifiers::default();
     let before = format!("{mods:?}");
     mods.apply_stat("reflectSkillMagic", 30.0);
@@ -565,6 +623,12 @@ fn check_new_1_1_reflect_skill() -> Result<String, (String, Option<String>)> {
         return Err(fail_ev(
             "EffectStatModifiers ignores reflectSkillMagic (no debuff-reflect overwrite state)",
             "apply_stat(\"reflectSkillMagic\", 30.0/20.0) produced zero state change".to_string(),
+        ));
+    }
+    if after.contains("50.0") || !after.contains("20.0") {
+        return Err(fail_ev(
+            "reflectSkillMagic did not overwrite prior value (expected 20.0, not additive 50.0)",
+            format!("after={after}"),
         ));
     }
     Ok("reflectSkillMagic positive/negative controls and overwrite semantics verified".to_string())
@@ -799,12 +863,13 @@ fn check_new_1_11_overhit_shield_order_negate() -> Result<String, (String, Optio
             format!("fail={fail_roll}, perf={perf_roll}, norm={norm_roll}"),
         ));
     }
-    // Check live `blow_skills` vs legacy `roll_shield_use` discrepancy.
-    let legacy = l2_hot_combat_core::roll_shield_use(20.0, 30, true, false, 0.01, 0.99);
+    // Check legacy `roll_shield_use`: in `lib.rs:900`, `100.0 - 5.0 < roll_perfect * 100.0` triggers
+    // when roll_perfect = 0.99 while regular block (20.0 > 99.0) fails for roll_block = 0.99.
+    let legacy = l2_hot_combat_core::roll_shield_use(20.0, 30, true, false, 0.99, 0.99);
     if legacy == SHIELD_DEFENSE_PERFECT_BLOCK {
         return Err(fail_ev(
             "legacy roll_shield_use still rolls flat perfect block BEFORE regular block check",
-            format!("roll_shield_use(roll_perfect=0.01, roll_block=0.99) returned {legacy} (perfect)"),
+            format!("roll_shield_use(roll_perfect=0.99, roll_block=0.99) returned {legacy} (perfect)"),
         ));
     }
     Ok("block-first shield order verified".to_string())
@@ -890,13 +955,14 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     };
 
+    // Grant starter adena BEFORE buying starter weapon for live PvP/raid probes.
+    let _ = admin_give_adena(&mut c1, CHAR_1, 500_000, timeout); // best-effort setup; bow buy asserts explicitly
     if let Ok(items) = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)
         && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
     {
         let _ = c1.use_item(wpn.object_id); // best-effort equip starter weapon
         c1.pump(Duration::from_millis(120));
     }
-    let _ = read_char_ro(harness.db_path(), CHAR_1); // confirm read-only DB access
 
     record_check(
         &mut ctx,

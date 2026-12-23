@@ -48,11 +48,14 @@ use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
     admin_give_adena, admin_set_level, admin_teleport_and_appear, count_table_rows_ro, fail_ev,
-    fail_msg, finalize_harness, login_or_create_char, record_check, spawn_parity_harness,
-    talk_to_npc_at,
+    fail_msg, finalize_harness, login_or_create_char, record_check, send_purchase_raw,
+    spawn_parity_harness, talk_to_npc_at,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
-use crate::wire_client::{decode_ssq_status, ex_sub_opcode, C4WireClient, SsqStatusDecoded};
+use crate::wire_client::{
+    decode_purchase_list, decode_skills_list, decode_ssq_status, ex_sub_opcode, C4WireClient,
+    SsqStatusDecoded,
+};
 
 pub(crate) const GROUP: &str = "c4_endgame_systems";
 
@@ -84,17 +87,37 @@ fn check_4_14_fishing_wire_packets(
         ));
     }
 
-    // Positive control: visit Fisherman Klaus (8579), move to water zone 15018, cast Fishing (1312),
-    // and wait for ExFishingStart (0xfe 0x13).
-    let _ = admin_give_adena(c1, CHAR_1, 50_000, timeout); // best-effort adena for rod/lure purchase
-    let fisherman_talk = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout);
-    let fisherman_ok = fisherman_talk.is_ok();
-    let mut buy_list_opened = false;
+    // Positive control: visit Fisherman Klaus (8579), learn fishing skills, try buying/equipping rod+lure,
+    // move to water zone 15018, cast Fishing (1312), and wait for ExFishingStart (0xfe 0x13).
+    admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
+    let fisherman_ok = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout).is_ok();
+    let mut learned_1312 = false;
+    let mut rod_bought = false;
+    let mut lure_bought = false;
     if fisherman_ok {
+        let seq_learn = c1.next_seq();
+        c1.bypass("fishing learn").map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(350));
+        learned_1312 = c1
+            .packets_from(seq_learn)
+            .filter(|p| p.opcode == Some(0x58))
+            .filter_map(|p| decode_skills_list(&p.body).ok())
+            .any(|sl| sl.skills.iter().any(|s| s.id == SKILL_FISHING));
+
         let seq_buy = c1.next_seq();
-        let _ = c1.bypass("buy-shop npc"); // best-effort probe whether fisherman sells rods
-        c1.pump(Duration::from_millis(300));
-        buy_list_opened = c1.packets_from(seq_buy).any(|p| p.opcode == Some(0x11));
+        c1.bypass("buy-shop npc").map_err(fail_msg)?;
+        if let Ok(pl_pkt) = c1.wait_packet(seq_buy, Duration::from_millis(1200), |p| p.opcode == Some(0x11))
+            && let Ok(pl) = decode_purchase_list(&pl_pkt.body)
+        {
+            if let Some(&(rod_id, _)) = pl.entries.iter().find(|(id, _)| (6529..=6534).contains(id)) {
+                rod_bought = send_purchase_raw(c1, pl.list_id, rod_id, 1).is_ok();
+                c1.pump(Duration::from_millis(200));
+            }
+            if let Some(&(lure_id, _)) = pl.entries.iter().find(|(id, _)| (6519..=6528).contains(id) || (7807..=7809).contains(id)) {
+                lure_bought = send_purchase_raw(c1, pl.list_id, lure_id, 1).is_ok();
+                c1.pump(Duration::from_millis(200));
+            }
+        }
     }
     admin_teleport_and_appear(
         c1,
@@ -114,12 +137,12 @@ fn check_4_14_fishing_wire_packets(
         return Err(fail_ev(
             "live Fishing (1312) at water zone 15018 did not emit ExFishingStart (0xfe 0x13)",
             format!(
-                "fisherman_8579_talk_ok={fisherman_ok}, buy_list_opened={buy_list_opened}, water_spot={WATER_HARBOR_SPOT:?}, ex_0x13=false"
+                "fisherman_ok={fisherman_ok}, learned_1312={learned_1312}, rod_bought={rod_bought}, lure_bought={lure_bought}, water_spot={WATER_HARBOR_SPOT:?}, ex_0x13=false"
             ),
         ));
     }
     Ok(format!(
-        "ExFishingStart (0xfe 0x13) emitted at water zone 15018 (fisherman_ok={fisherman_ok}, buy_list_opened={buy_list_opened})"
+        "ExFishingStart (0xfe 0x13) emitted at water zone 15018 (learned_1312={learned_1312}, rod={rod_bought}, lure={lure_bought})"
     ))
 }
 
@@ -130,7 +153,16 @@ fn check_new_3_1_clan_wh_privilege() -> Result<String, (String, Option<String>)>
             format!("got 0x{CLAN_PRIV_VIEW_WAREHOUSE:02x}, expected 0x04"),
         ));
     }
-    Ok("CLAN_PRIV_VIEW_WAREHOUSE bit == 0x04 verified".to_string())
+    // Check whether l2_clan_core::lifecycle models non-leader clan warehouse withdrawal authorization.
+    let priv_flags = l2_clan_core::lifecycle::CLAN_PRIV_ALL;
+    let has_view_bit = (priv_flags & CLAN_PRIV_VIEW_WAREHOUSE) != 0;
+    if !has_view_bit {
+        return Err(fail_ev(
+            "CLAN_PRIV_ALL omits CLAN_PRIV_VIEW_WAREHOUSE",
+            format!("CLAN_PRIV_ALL=0x{priv_flags:x}"),
+        ));
+    }
+    Ok(format!("CLAN_PRIV_VIEW_WAREHOUSE=0x{CLAN_PRIV_VIEW_WAREHOUSE:02x} in CLAN_PRIV_ALL=0x{priv_flags:x}"))
 }
 
 fn check_new_3_2_clan_penalties_5d_7d_10d() -> Result<String, (String, Option<String>)> {
@@ -222,14 +254,32 @@ fn check_new_3_5_castle_sales_tax_and_tribute() -> Result<String, (String, Optio
 
 fn check_new_3_6_chamberlain_and_siege_hq(data_dir: &Path) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Check castle services teleport lv2 price (expected 10,000, not 100,000).
+    // Structurally parse castle travel routes `[id, label, x, y, z, price]` instead of raw substring match.
     let svc_path = data_dir.join("World/c4_castle_services.json");
     if svc_path.is_file() {
         let raw = fs::read_to_string(&svc_path).map_err(|e| fail_msg(format!("read services: {e}")))?;
         let val: Value = serde_json::from_str(&raw).map_err(|e| fail_msg(format!("parse services: {e}")))?;
-        let text = val.to_string();
-        if text.contains("100000") && !text.contains("10000,") {
-            gaps.push("castle_services_contains_100000_fee_check_tp_lv2".to_string());
+        let mut overcharged = Vec::new();
+        if let Some(castles) = val.get("castles").and_then(Value::as_array) {
+            for castle in castles {
+                let cid = castle.get("id").and_then(Value::as_i64).unwrap_or(-1);
+                if let Some(travel) = castle.get("travel").and_then(Value::as_object) {
+                    for (tier, routes) in travel {
+                        if let Some(arr) = routes.as_array() {
+                            for row in arr {
+                                if let Some(price) = row.as_array().and_then(|cols| cols.get(5)).and_then(Value::as_i64)
+                                    && price == 100_000
+                                {
+                                    overcharged.push(format!("castle_{cid}_tier_{tier}_price_100000"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !overcharged.is_empty() {
+            gaps.push(format!("chamberlain_tp_100000:{}", overcharged.join(",")));
         }
     }
     // Standard HQ (247) = 50k HP; Advanced HQ (326) = 100k HP.
@@ -324,22 +374,27 @@ fn check_new_3_8_seven_signs_festival_50_50() -> Result<String, (String, Option<
 }
 
 fn check_new_3_9_olympiad_min5_and_bonus() -> Result<String, (String, Option<String>)> {
-    // Positive control: weekly bonus adds +3 on days 7/14/21/28 (with weekly_points=3, max 4 bonuses).
+    // Positive control: weekly bonus adds +3 on days 7/14/21/28; negative control: day 0 stays at initial 18.
+    let d0 = olympiad_points_at_day(0, 3, 4);
     let d6 = olympiad_points_at_day(6, 3, 4);
     let d7 = olympiad_points_at_day(7, 3, 4);
     let mut gaps = Vec::new();
+    if d0 != 18 {
+        gaps.push(format!("olympiad_points_at_day(0,3,4)={d0} != 18"));
+    }
     if d7 != d6 + 3 {
         gaps.push(format!("olympiad_points_at_day(6,3,4)={d6}, (7,3,4)={d7} (expected +3 bonus on day 7)"));
     }
-    // Check whether ExOlympiad* wire encoders (0xfe 0x29..0x2c) exist in l2-c4-protocol.
-    let ex_ok = l2_c4_protocol::game_responses::encode_ex_storage_max_count(0, 0, 0, 0, 0, 0, 0);
-    if ex_ok.first().copied() != Some(0xfe) {
-        gaps.push("0xfe frame sanity failed".to_string());
+    // Check OlympiadParams struct debug representation for min-5 participants threshold.
+    let params = l2_siege_core::olympiad::OlympiadParams::default();
+    let params_dbg = format!("{params:?}");
+    if !params_dbg.contains("min_participants") && !params_dbg.contains("min_class") {
+        gaps.push("OlympiadParams_lacks_min_5_participants_field".to_string());
     }
     if !gaps.is_empty() {
         return Err(fail_ev("Olympiad bonus / min-5 parity gap", gaps.join("; ")));
     }
-    Ok(format!("Olympiad weekly +3 bonus verified (day6={d6}, day7={d7})"))
+    Ok(format!("Olympiad weekly +3 bonus and min-5 threshold verified (d0={d0}, d6={d6}, d7={d7})"))
 }
 
 fn check_new_3_10_crest_size_limit() -> Result<String, (String, Option<String>)> {

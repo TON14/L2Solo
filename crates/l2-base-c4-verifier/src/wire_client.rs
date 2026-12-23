@@ -2679,7 +2679,6 @@ pub fn decode_multi_sell_list(buf: &[u8]) -> Result<MultiSellListPacket, DecodeE
         let prod_count = r.read_h()?;
         let ing_count = r.read_h()?;
         let prod_n = checked_count(i32::from(prod_count), "multisell.products", r.remaining(), 14)?;
-        let ing_n = checked_count(i32::from(ing_count), "multisell.ingredients", r.remaining(), 10)?;
         let mut product_id = 0i16;
         let mut product_amount = 0i32;
         for idx in 0..prod_n {
@@ -2693,6 +2692,7 @@ pub fn decode_multi_sell_list(buf: &[u8]) -> Result<MultiSellListPacket, DecodeE
                 product_amount = amt;
             }
         }
+        let ing_n = checked_count(i32::from(ing_count), "multisell.ingredients", r.remaining(), 10)?;
         let mut ingredients = Vec::with_capacity(ing_n);
         for _ in 0..ing_n {
             let iid = r.read_h()?;
@@ -2967,7 +2967,12 @@ pub fn decode_pet_info_summary(buf: &[u8]) -> Result<PetInfoSummary, DecodeError
     let mut r = begin_decode(buf, 0xb1)?;
     let summon_type = r.read_d()?;
     let object_id = r.read_d()?;
-    let template_id = r.read_d()?;
+    let raw_template_id = r.read_d()?;
+    let template_id = if raw_template_id >= 1_000_000 {
+        raw_template_id - 1_000_000
+    } else {
+        raw_template_id
+    };
     let _attackable = r.read_d()?;
     let _x = r.read_d()?;
     let _y = r.read_d()?;

@@ -942,8 +942,8 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         use crate::wire_client::{
             decode_confirm_dlg, decode_door_info, decode_door_status_update, decode_drop_item,
             decode_ex_fishing_start, decode_magic_skill_canceld, decode_magic_skill_use,
-            decode_multi_sell_list, decode_pet_item_list, decode_purchase_list, decode_ssq_status,
-            ex_sub_opcode, SsqStatusDecoded,
+            decode_multi_sell_list, decode_pet_info_summary, decode_pet_item_list,
+            decode_purchase_list, decode_ssq_status, ex_sub_opcode, SsqStatusDecoded,
         };
         use l2_c4_protocol::wire::PacketWriter;
 
@@ -1079,6 +1079,60 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         }
         if decode_purchase_list(&pl_b[..10]).is_ok() {
             return Err("truncated purchase_list must fail".to_string());
+        }
+
+        // PetInfo (0xb1) positive (including 1_000_000 template offset strip) + negative
+        let mut pi = PacketWriter::new(0xb1);
+        pi.write_d(2).write_d(9001).write_d(1_012_077).write_d(0)
+            .write_d(10).write_d(20).write_d(-3000).write_d(0).write_d(0)
+            .write_d(200).write_d(280).write_d(140).write_d(80);
+        for _ in 0..6 {
+            pi.write_d(0);
+        }
+        for _ in 0..4 {
+            pi.write_f(1.0);
+        }
+        for _ in 0..3 {
+            pi.write_d(0);
+        }
+        for _ in 0..5 {
+            pi.write_c(0);
+        }
+        pi.write_s("HeadlessWolf").write_s("").write_d(0)
+            .write_d(0).write_d(0) // owner_pvp, owner_karma
+            .write_d(100).write_d(1000) // fed, max_fed
+            .write_d(100).write_d(200).write_d(50).write_d(100) // hp, max_hp, mp, max_mp
+            .write_d(0).write_d(15).write_d(0); // sp, level, exp
+        let pi_b = pi.finish(false);
+        let pi_d = decode_pet_info_summary(&pi_b).map_err(|e| format!("pet_info: {e}"))?;
+        if pi_d.template_id != 12_077 || pi_d.name != "HeadlessWolf" || pi_d.max_fed != 1000 {
+            return Err(format!("pet_info mismatch: {pi_d:?}"));
+        }
+        if decode_pet_info_summary(&pi_b[..16]).is_ok() {
+            return Err("truncated pet_info must fail".to_string());
+        }
+
+        // SSQStatus (0xf5) page 1 positive + negative
+        let mut ssq1 = PacketWriter::new(0xf5);
+        ssq1.write_c(1).write_c(2)
+            .write_d(5).write_d(1260).write_d(1261) // cycle, period_msg, rem_msg
+            .write_c(1).write_c(1) // player_cabal, player_seal
+            .write_d(100).write_d(200) // player_stone_contrib, player_adena_collect
+            .write_d(300).write_d(400).write_d(700).write_c(45) // dusk scores + pct
+            .write_d(500).write_d(600).write_d(1100).write_c(55); // dawn scores + pct
+        let ssq1_b = ssq1.finish(false);
+        match decode_ssq_status(&ssq1_b).map_err(|e| format!("ssq_status_p1: {e}"))? {
+            SsqStatusDecoded::Page1 {
+                period: 2,
+                cycle: 5,
+                dusk_total_score: 700,
+                dawn_percent: 55,
+                ..
+            } => {}
+            other => return Err(format!("ssq_status_p1 mismatch: {other:?}")),
+        }
+        if decode_ssq_status(&[0xf5, 1, 2]).is_ok() {
+            return Err("truncated ssq_status_p1 must fail".to_string());
         }
         Ok(())
     })?;

@@ -43,12 +43,12 @@ use l2_party_core::shares::{
 };
 
 use crate::oracles::parity_helpers::{
-    admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev, fail_msg,
-    finalize_harness, latest_hp_mp_for, login_or_create_char, read_char_ro, record_check,
+    admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev,
+    fail_msg, finalize_harness, login_or_create_char, read_char_ro, record_check,
     spawn_parity_harness, ATTR_CUR_HP,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
-use crate::smokes::{dist_2d, select_target, wait_for_mob};
+use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
     decode_delete_object_id, decode_magic_skill_use, decode_npc_info_header,
     decode_pet_info_summary, decode_status_update, decode_system_message, C4WireClient,
@@ -90,9 +90,16 @@ fn check_new_2_1_individual_level_gap(
         return Err(fail_ev("unexpected squared-level share ratio", format!("ratio={ratio:.4}")));
     }
 
-    // Live TCP party kill: Lv1 HeadlessChar1 + Lv16 HeadlessChar2 vs Lv1 Young Keltir (545).
+    // Live TCP party kill: equip starter weapon on Lv1 HeadlessChar1 + Lv16 HeadlessChar2 vs Lv1 Young Keltir (545).
     admin_set_level(c1, 1, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 16, timeout).map_err(fail_msg)?;
+    let _ = admin_give_adena(c1, CHAR_1, 50_000, timeout); // best-effort starter adena
+    if let Ok(items) = admin_shop_buy(c1, "weapon-none", 1, 1, timeout)
+        && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+    {
+        let _ = c1.use_item(wpn.object_id); // best-effort equip starter weapon
+        c1.pump(Duration::from_millis(120));
+    }
     admin_teleport_and_appear(c1, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)
         .map_err(fail_msg)?;
     admin_teleport_and_appear(c2, YOUNG_KELTIR_SPOT.0 + 40, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)
@@ -236,13 +243,20 @@ fn check_new_2_3_strict_3d_radius_1500() -> Result<String, (String, Option<Strin
 }
 
 fn check_new_2_4_adena_even_split() -> Result<String, (String, Option<String>)> {
-    // Check whether l2_party_core exposes an even adena split helper (50/50 + random 1).
-    let (r0, _) = allocate_party_loot(0, false, &[1, 2], 0, 0, 1);
-    let (r1, _) = allocate_party_loot(1, false, &[1, 2], 0, 1, 1);
-    if r0 != 1 || r1 != 2 {
-        return Err(fail_ev("allocate_party_loot baseline mismatch", format!("r0={r0}, r1={r1}")));
+    // Positive control: Finders Keepers (0) keeps item with picker; Random (1) honors roll index.
+    let (r0, _) = allocate_party_loot(0, false, &[10, 20], 0, 0, 10);
+    let (r1, _) = allocate_party_loot(1, false, &[10, 20], 0, 1, 10);
+    let (turn0, cur0) = allocate_party_loot(3, false, &[10, 20], 0, 0, 10);
+    let (turn1, cur1) = allocate_party_loot(3, false, &[10, 20], cur0, 0, 10);
+    // `allocate_party_loot` returns a monotonically incremented cursor (`cur % len` selects the member).
+    let (turn2, _) = allocate_party_loot(3, false, &[10, 20], cur1, 0, 10);
+    if r0 != 10 || r1 != 20 || turn0 != 10 || turn1 != 20 || cur1 != 2 || turn2 != 10 {
+        return Err(fail_ev(
+            "allocate_party_loot baseline mismatch",
+            format!("r0={r0}, r1={r1}, turn0={turn0}, turn1={turn1}, cur1={cur1}, turn2={turn2}"),
+        ));
     }
-    Ok(format!("allocate_party_loot baseline verified (mode0={r0}, mode1={r1})"))
+    Ok(format!("allocate_party_loot modes verified (mode0={r0}, mode1={r1}, turn={turn0}->{turn1})"))
 }
 
 fn check_new_2_5_spoil_loot_modes() -> Result<String, (String, Option<String>)> {
@@ -355,14 +369,34 @@ fn check_new_2_8_pet_death_exp_penalty() -> Result<String, (String, Option<Strin
         },
     )
     .ok_or_else(|| fail_msg("compute_pet_death_loss pvp_flag returned None"))?;
+    let peace = compute_pet_death_loss(
+        &table,
+        PetDeathLossInput {
+            level: 10,
+            exp_before: 15_000,
+            peace_zone: true,
+            pvp_flag: false,
+            safe_cell: false,
+            recovery: 0.0,
+        },
+    )
+    .ok_or_else(|| fail_msg("compute_pet_death_loss peace_zone returned None"))?;
+    let mut gaps = Vec::new();
+    // Positive control: peace zone death incurs zero EXP loss while neutral death incurs > 0.
+    if peace.death_loss != 0 || neutral.death_loss <= 0 {
+        gaps.push(format!("peace_or_neutral_control_failed(peace={}, neutral={})", peace.death_loss, neutral.death_loss));
+    }
     // C4 reduces pet death EXP loss by 4x ONLY in clan war or siege battlefield, NOT ordinary pvp_flag!
     if pvp_flagged.quarter_applied && pvp_flagged.death_loss * 4 <= neutral.death_loss + 1 {
+        gaps.push(format!("ordinary_pvp_flag_applied_1_4_reduction(neutral={}, pvp_flag={})", neutral.death_loss, pvp_flagged.death_loss));
+    }
+    if !gaps.is_empty() {
         return Err(fail_ev(
             "pet death EXP loss applies 1/4 reduction on ordinary pvp_flag instead of war/siege only",
-            format!("neutral_loss={}, pvp_flag_loss={}", neutral.death_loss, pvp_flagged.death_loss),
+            gaps.join("; "),
         ));
     }
-    Ok(format!("pet death loss: neutral={}, flagged={}", neutral.death_loss, pvp_flagged.death_loss))
+    Ok(format!("pet death loss: peace={}, neutral={}, flagged={}", peace.death_loss, neutral.death_loss, pvp_flagged.death_loss))
 }
 
 fn check_new_2_9_pet_shots(
@@ -370,8 +404,11 @@ fn check_new_2_9_pet_shots(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    let ss_res = admin_shop_buy(c1, "supply-soulshots", BEAST_SOULSHOT_ID, 5, timeout);
-    let bss_res = admin_shop_buy(c1, "supply-spiritshots", BEAST_SPIRITSHOT_ID, 5, timeout);
+    // Probe pet-equipment and supply categories (beast shots 6645/6646 are not in player shot lists).
+    let ss_res = admin_shop_buy(c1, "pet-equipment", BEAST_SOULSHOT_ID, 5, timeout)
+        .or_else(|_| admin_shop_buy(c1, "supply-soulshots", BEAST_SOULSHOT_ID, 5, timeout));
+    let bss_res = admin_shop_buy(c1, "pet-equipment", BEAST_SPIRITSHOT_ID, 5, timeout)
+        .or_else(|_| admin_shop_buy(c1, "supply-spiritshots", BEAST_SPIRITSHOT_ID, 5, timeout));
     if ss_res.is_err() {
         gaps.push(format!("beast_soulshot_{BEAST_SOULSHOT_ID}_unavailable_in_admin_shop"));
     }
@@ -395,13 +432,19 @@ fn check_new_2_10_pet_exp_3d_radius() -> Result<String, (String, Option<String>)
 }
 
 fn check_new_2_11_party_full_inv_and_quest_owner() -> Result<String, (String, Option<String>)> {
-    // Positive: By Turn skips excluded full-inventory member (only eligible list passed).
+    // Positive: By Turn skips excluded full-inventory member (only eligible list passed) and wraps via cursor % len.
     let (picked, cur) = allocate_party_loot(3, false, &[20, 30], 0, 0, 10);
-    if picked != 20 || cur != 1 {
-        return Err(fail_ev("By Turn eligible skip mismatch", format!("({picked},{cur})")));
+    let (picked2, cur2) = allocate_party_loot(3, false, &[20, 30], cur, 0, 10);
+    let (picked3, _) = allocate_party_loot(3, false, &[20, 30], cur2, 0, 10);
+    // Negative control: empty eligible list (all full) falls back to the picker without advancing cursor.
+    let (fallback, cur_fb) = allocate_party_loot(3, false, &[], 1, 0, 99);
+    if picked != 20 || cur != 1 || picked2 != 30 || cur2 != 2 || picked3 != 20 || fallback != 99 || cur_fb != 1 {
+        return Err(fail_ev(
+            "By Turn skip or fallback mismatch",
+            format!("first=({picked},{cur}), second=({picked2},{cur2}), third={picked3}, fallback=({fallback},{cur_fb})"),
+        ));
     }
-    // Negative: Quest items are always owned by the picker/fallback, not rotated.
-    Ok(format!("By Turn eligible skip verified (picked={picked}, cursor={cur})"))
+    Ok(format!("By Turn eligible skip ({picked}->{picked2}) and fallback ({fallback}) verified"))
 }
 
 fn check_new_2_12_party_pos_cadence_and_sysmsgs(
@@ -439,12 +482,13 @@ fn check_new_2_12_party_pos_cadence_and_sysmsgs(
         gaps.push(format!("excessive_0xa7_position_packets_in_13s: {pos_count} (expected ~1 at 12.5s cadence)"));
     }
 
-    // Leader transfer sysmsg 1384 check.
-    let seq_ldr = c1.next_seq();
+    // Leader transfer sysmsg 1384 check using per-client sequence cursors.
+    let seq_ldr_c1 = c1.next_seq();
+    let seq_ldr_c2 = c2.next_seq();
     c1.change_party_leader(CHAR_2).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(300));
     c2.pump(Duration::from_millis(200));
-    let saw_1384 = c1.packets_from(seq_ldr).chain(c2.packets_from(seq_ldr)).any(|p| {
+    let saw_1384 = c1.packets_from(seq_ldr_c1).chain(c2.packets_from(seq_ldr_c2)).any(|p| {
         p.opcode == Some(0x64) && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 1384)
     });
     if !saw_1384 {
@@ -463,12 +507,27 @@ fn check_new_2_12_party_pos_cadence_and_sysmsgs(
 }
 
 fn check_new_2_13_cubics_limit_3(data_dir: &Path) -> Result<String, (String, Option<String>)> {
-    let path = data_dir.join("Skills/Passive/passive.json");
-    let raw = std::fs::read_to_string(&path).map_err(|e| fail_msg(format!("read passive.json: {e}")))?;
-    if !raw.contains("\"selfId\": 143") && !raw.contains("\"selfId\":143") {
-        return Err(fail_ev("Cubic Mastery (143) missing from passive.json", "expected selfId 143"));
+    let passive_raw = std::fs::read_to_string(data_dir.join("Skills/Passive/passive.json"))
+        .map_err(|e| fail_msg(format!("read passive.json: {e}")))?;
+    let active_raw = std::fs::read_to_string(data_dir.join("Skills/Active/active.json"))
+        .map_err(|e| fail_msg(format!("read active.json: {e}")))?;
+    let mut gaps = Vec::new();
+    if !passive_raw.contains("\"selfId\": 143") && !passive_raw.contains("\"selfId\":143") {
+        gaps.push("Cubic_Mastery_143_missing_from_passive".to_string());
     }
-    Ok("Cubic Mastery (143) catalog entry present".to_string())
+    for (sid, label) in [(10, "Storm"), (22, "Vampiric"), (33, "Phantom"), (67, "Life")] {
+        if !active_raw.contains(&format!("\"selfId\": {sid},")) && !active_raw.contains(&format!("\"selfId\":{sid},")) {
+            gaps.push(format!("cubic_{label}_{sid}_missing"));
+        }
+    }
+    // Negative control: nonexistent skill 99999 must not appear.
+    if active_raw.contains("\"selfId\": 99999") || active_raw.contains("\"selfId\":99999") {
+        gaps.push("bogus_skill_99999_present".to_string());
+    }
+    if !gaps.is_empty() {
+        return Err(fail_ev("cubic catalog incomplete", gaps.join("; ")));
+    }
+    Ok("Cubic Mastery (143) and 4 core cubic skills verified".to_string())
 }
 
 fn check_new_4_1_mob_aggro_scaling() -> Result<String, (String, Option<String>)> {
@@ -573,7 +632,6 @@ fn check_new_4_2_raid_minion_lifecycle(
                 .any(|p| p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(*m_oid))
         })
         .count();
-    let _ = dist_2d(0, 0, 1, 1);
     if despawned < minions.len() {
         return Err(fail_ev(
             "raid minions did not immediately despawn after boss 10375 death",
@@ -660,7 +718,6 @@ fn check_new_4_3_raid_healer_fighter_ai(
             }
         }
     }
-    let _ = latest_hp_mp_for(c1, b_oid, seq_atk);
     if !saw_priest_heal {
         return Err(fail_ev(
             "raid priest minion (10359) did not cast MagicSkillUse (0x48) on damaged boss (10357)",
@@ -710,25 +767,51 @@ fn check_new_4_6_social_assist_7s() -> Result<String, (String, Option<String>)> 
 
 fn check_new_4_7_leash_and_peace_reset() -> Result<String, (String, Option<String>)> {
     let timeout_ms = l2_hot_world_core::npc_ai::NPC_ATTACK_TIMEOUT_MS;
-    if timeout_ms < 60_000 {
-        return Err(fail_ev("NPC attack timeout too short", format!("{timeout_ms}ms")));
+    let should_forget_far = l2_hot_world_core::npc_ai::npc_should_forget_target(
+        NPC_CHASE_GIVEUP_RANGE + 100.0,
+    );
+    let keeps_close = !l2_hot_world_core::npc_ai::npc_should_forget_target(100.0);
+    if timeout_ms < 60_000 || !should_forget_far || !keeps_close {
+        return Err(fail_ev(
+            "NPC leash/forget-target rule mismatch",
+            format!("timeout={timeout_ms}ms, forget_far={should_forget_far}, keeps_close={keeps_close}"),
+        ));
     }
-    Ok(format!("NPC leash/timeout={timeout_ms}ms"))
+    Ok(format!("NPC leash timeout={timeout_ms}ms, forget_far={should_forget_far}, keeps_close={keeps_close}"))
 }
 
 fn check_new_4_8_geodata_los_and_doors() -> Result<String, (String, Option<String>)> {
-    let mut geo = GeodataWorld::new();
-    let rx = region_x_of(83_400);
-    let ry = region_y_of(147_943);
-    // Negative control: missing region MUST fail closed (not report clear sight).
-    if geo.register_missing_region(rx, ry).is_err() {
-        return Err(fail_ev("register_missing_region failed", format!("({rx},{ry})")));
-    }
     let dyn_barriers = DynamicBarriers {
         garden_closed: false,
         siege_masks: &[],
     };
     let mut scratch = [CellSlot::new(), CellSlot::new(), CellSlot::new(), CellSlot::new()];
+
+    // Positive control: flat open region (20, 18) at z=-3000 MUST return clear LOS (true).
+    let mut clear_geo = GeodataWorld::new();
+    let index = vec![0i32; 65_536];
+    let zb = (-3000i16).to_le_bytes();
+    let bytes = vec![0u8, zb[0], zb[1]];
+    if clear_geo.register_region(20, 18, index, bytes).is_err() {
+        return Err(fail_ev("register flat positive-control region failed", "region (20,18)".to_string()));
+    }
+    let clear_los = clear_geo.has_line_of_sight_with(
+        100.0, 100.0, -3000.0, 300.0, 100.0, -3000.0, dyn_barriers, &mut scratch,
+    );
+    if !matches!(clear_los, LosOutcome::Result(true)) {
+        return Err(fail_ev(
+            "positive control failed: flat open geodata region blocked clear LOS",
+            format!("clear_los={clear_los:?}"),
+        ));
+    }
+
+    // Negative control: missing region MUST fail closed (not report clear sight).
+    let mut geo = GeodataWorld::new();
+    let rx = region_x_of(83_400);
+    let ry = region_y_of(147_943);
+    if geo.register_missing_region(rx, ry).is_err() {
+        return Err(fail_ev("register_missing_region failed", format!("({rx},{ry})")));
+    }
     let missing_los = geo.has_line_of_sight_with(
         83_400.0,
         147_943.0,
@@ -742,10 +825,10 @@ fn check_new_4_8_geodata_los_and_doors() -> Result<String, (String, Option<Strin
     if matches!(missing_los, LosOutcome::Result(true)) {
         return Err(fail_ev(
             "missing geodata region returned Clear LOS (true) instead of fail-closed Blocked",
-            format!("missing_los={missing_los:?}"),
+            format!("missing_los={missing_los:?}, clear_los={clear_los:?}"),
         ));
     }
-    Ok(format!("geodata fail-closed missing region verified ({missing_los:?})"))
+    Ok(format!("geodata LOS positive ({clear_los:?}) and fail-closed missing ({missing_los:?}) verified"))
 }
 
 pub fn run(config: &OracleConfig) -> OracleModuleResult {

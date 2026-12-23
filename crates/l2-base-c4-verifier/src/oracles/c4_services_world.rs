@@ -24,13 +24,13 @@ use serde_json::Value;
 use crate::oracles::parity_helpers::{
     admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev,
     fail_msg, finalize_harness, latest_hp_mp_for, login_or_create_char, read_char_ro, record_check,
-    spawn_parity_harness, talk_to_npc_at, ATTR_CUR_HP,
+    spawn_parity_harness, talk_to_npc_at,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
-use crate::smokes::{dist_2d, select_target};
+use crate::smokes::select_target;
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_npc_html_message, decode_quest_list,
-    decode_user_info, C4WireClient,
+    decode_skills_list, decode_user_info, C4WireClient,
 };
 
 pub(crate) const GROUP: &str = "c4_services_world";
@@ -81,8 +81,8 @@ const QUEST_FIXTURES: &[(i32, i32, (i32, i32, i32))] = &[
 
 const ARENA_SPOTS: &[(&str, (i32, i32, i32), (i32, i32, i32))] = &[
     ("giran_arena", (73_000, 142_760, -3_768), (73_890, 142_656, -3_778)),
-    ("gludin_arena", (-87_328, 142_266, -3_640), (-86_200, 142_266, -3_640)),
-    ("monster_derby", (12_661, 181_687, -3_560), (14_000, 181_687, -3_560)),
+    ("gludin_arena", (-88_000, 142_000, -3_640), (-86_800, 142_500, -3_640)),
+    ("monster_derby", (12_661, 183_400, -3_560), (14_500, 183_400, -3_560)),
     ("colosseum_1", (149_460, 46_725, -3_413), (146_900, 46_725, -3_413)),
 ];
 
@@ -140,6 +140,7 @@ fn kill_char_for_pk(
     admin_teleport_and_appear(victim, spot.0 + 30, spot.1, spot.2, timeout)?;
     select_target(killer, victim_id, spot.0 + 30, spot.1, spot.2, timeout)?;
     let seq_atk = killer.next_seq();
+    let seq_victim = victim.next_seq();
     let mut last_send = Instant::now() - Duration::from_secs(2);
     let mut last_sysmsg: Option<String> = None;
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -158,7 +159,7 @@ fn kill_char_for_pk(
         }).last() {
             last_sysmsg = Some(txt);
         }
-        if killer.packets_from(seq_atk).chain(victim.packets_from(0)).any(|p| {
+        if killer.packets_from(seq_atk).chain(victim.packets_from(seq_victim)).any(|p| {
             p.opcode == Some(0x06)
                 && p.body.len() >= 5
                 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == victim_id
@@ -375,12 +376,12 @@ fn check_4_3_quest_limit_16(
     // Negative control: 17th quest MUST be rejected when 16 quests are active.
     let (q17, npc17, spot17) = QUEST_FIXTURES[16];
     talk_to_npc_at(c1, npc17, spot17, timeout).map_err(fail_msg)?;
-    let seq17 = c1.next_seq();
     c1.bypass(&format!("quest {q17} start")).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(300));
+    let seq_ql17 = c1.next_seq();
     c1.quest_list().map_err(fail_msg)?;
     let ql17 = c1
-        .wait_packet(seq17, timeout, |p| p.opcode == Some(0x80))
+        .wait_packet(seq_ql17, timeout, |p| p.opcode == Some(0x80))
         .map_err(fail_msg)?;
     let entries17 = decode_quest_list(&ql17.body).map_err(|e| fail_msg(format!("decode 0x80: {e}")))?;
     let q17_accepted = entries17.iter().any(|e| e.quest_id == q17);
@@ -388,12 +389,12 @@ fn check_4_3_quest_limit_16(
 
     // Slot release check: abort first quest, re-check list length.
     let abort_q = accepted[0];
-    let seq_abort = c1.next_seq();
     c1.quest_abort(abort_q).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(250));
+    let seq_ql_after = c1.next_seq();
     c1.quest_list().map_err(fail_msg)?;
     let ql_after = c1
-        .wait_packet(seq_abort, timeout, |p| p.opcode == Some(0x80))
+        .wait_packet(seq_ql_after, timeout, |p| p.opcode == Some(0x80))
         .map_err(fail_msg)?;
     let entries_after =
         decode_quest_list(&ql_after.body).map_err(|e| fail_msg(format!("decode 0x80 after abort: {e}")))?;
@@ -505,8 +506,16 @@ fn check_4_13_skill_books_and_catalog(
     c1.acquire_skill(10, 1, 0).map_err(fail_msg)?; // Summon Storm Cubic requires book 3039
     c1.pump(Duration::from_millis(300));
     let acq_handled = c1.packets_from(seq_acq).any(|p| p.opcode == Some(0x58) || p.opcode == Some(0x64));
+    let skill_10_granted = c1
+        .packets_from(seq_acq)
+        .filter(|p| p.opcode == Some(0x58))
+        .filter_map(|p| decode_skills_list(&p.body).ok())
+        .any(|sl| sl.skills.iter().any(|s| s.id == 10));
     if !acq_handled {
         gaps.push("request_acquire_skill_0x6c_unhandled_no_skilllist_or_sysmsg".to_string());
+    }
+    if skill_10_granted {
+        gaps.push("request_acquire_skill_0x6c_granted_skill_10_without_spellbook_3039".to_string());
     }
 
     // Mandatory C4 skill catalog check (including Noblesse Blessing 1323).
@@ -619,22 +628,21 @@ fn check_4_17_environmental_zones_and_arenas(
         }
     }
 
-    // Live check: Mother Tree / Elven regen & HP probe baseline (positive sanity on StatusUpdate).
-    let seq_hp = c1.next_seq();
-    let _ = admin_teleport_and_appear(c1, 46_934, 51_467, -2_977, timeout);
-    let _ = latest_hp_mp_for(c1, c1.actor_id().unwrap_or(0), seq_hp);
-    let _ = ATTR_CUR_HP;
-
-    // Also inspect whether any abnormal poison effect appeared during brief swamp/poison zone check.
-    let seq_swamp = c1.next_seq();
-    let _ = admin_teleport_and_appear(c1, -18_000, 128_000, -3_700, timeout);
-    let _ = c1.packets_from(seq_swamp).find(|p| {
-        p.opcode == Some(0x7f) && decode_abnormal_status_entries(&p.body).is_ok()
-    });
-    let _ = dist_2d(0, 0, 1, 1);
-
-    // Silence unused decode_npc_html_message warning if not directly checked.
-    let _ = decode_npc_html_message;
+    // Live check: Mother Tree / Elven regen zone teleport probe.
+    let seq_hp = admin_teleport_and_appear(c1, 46_934, 51_467, -2_977, timeout)
+        .map_err(fail_msg)?;
+    if let Some(aid) = c1.actor_id() {
+        let (hp_seen, _) = latest_hp_mp_for(c1, aid, seq_hp);
+        if hp_seen.is_none() {
+            // No StatusUpdate required on stationary idle; check abnormal status sanity instead.
+            let has_bad_0x7f = c1
+                .packets_from(seq_hp)
+                .any(|p| p.opcode == Some(0x7f) && decode_abnormal_status_entries(&p.body).is_err());
+            if has_bad_0x7f {
+                gaps.push("mother_tree_malformed_abnormal_status_0x7f".to_string());
+            }
+        }
+    }
 
     if !gaps.is_empty() {
         return Err(fail_ev(
