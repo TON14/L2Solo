@@ -210,6 +210,8 @@ fn check_4_5_damage_shield(
         .map_err(fail_msg)?;
     let seq_b = c1.next_seq();
     let seq_c2_b = c2.next_seq();
+    select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+        .map_err(fail_msg)?;
     let hp_before_bow = latest_hp_mp_for(c1, c1_id, 0).0;
     let c2_hp_before_bow = latest_hp_mp_for(c2, c2_id, 0).0;
     c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
@@ -387,8 +389,8 @@ fn check_4_8_death_drop_pk6_and_white_mob() -> Result<String, (String, Option<St
         candidates: &candidates,
         rolls: &[0.005, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01],
     });
-    if mob_capped.dropped.len() > 5 {
-        gaps.push(format!("white_mob_drop_exceeded_cap_5: dropped={}", mob_capped.dropped.len()));
+    if mob_capped.dropped.len() != 5 {
+        gaps.push(format!("white_mob_drop_expected_exact_cap_5: dropped={}", mob_capped.dropped.len()));
     }
     // Check canonical PK drop constants (pk >= 6 threshold, max 5 drops per death).
     let pvp_min_karma = l2_c4_rules_core::pvp::PK_KILL_MIN_KARMA;

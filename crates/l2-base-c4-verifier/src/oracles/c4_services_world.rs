@@ -180,6 +180,7 @@ fn kill_char_for_pk(
         .packet_log()
         .iter()
         .rev()
+        .take_while(|p| p.seq >= seq_atk)
         .find_map(|p| (p.opcode == Some(0x04)).then(|| decode_user_info(&p.body).ok()).flatten())
         .ok_or_else(|| "missing killer UserInfo after PK".to_string())?;
     let row = read_char_ro(db_path, CHAR_1)?;

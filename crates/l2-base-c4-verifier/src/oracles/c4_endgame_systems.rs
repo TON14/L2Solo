@@ -53,8 +53,8 @@ use crate::oracles::parity_helpers::{
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::wire_client::{
-    decode_purchase_list, decode_skills_list, decode_ssq_status, ex_sub_opcode, C4WireClient,
-    SsqStatusDecoded,
+    decode_items_list, decode_purchase_list, decode_skills_list, decode_ssq_status, ex_sub_opcode,
+    C4WireClient, SsqStatusDecoded,
 };
 
 pub(crate) const GROUP: &str = "c4_endgame_systems";
@@ -92,11 +92,11 @@ fn check_4_14_fishing_wire_packets(
     admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
     let fisherman_ok = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout).is_ok();
     let mut learned_1312 = false;
-    let mut rod_bought = false;
-    let mut lure_bought = false;
+    let mut rod_equipped = false;
+    let mut lure_equipped = false;
     if fisherman_ok {
         let seq_learn = c1.next_seq();
-        c1.bypass("fishing learn").map_err(fail_msg)?;
+        c1.bypass("fisherman learn").map_err(fail_msg)?;
         c1.pump(Duration::from_millis(350));
         learned_1312 = c1
             .packets_from(seq_learn)
@@ -110,12 +110,28 @@ fn check_4_14_fishing_wire_packets(
             && let Ok(pl) = decode_purchase_list(&pl_pkt.body)
         {
             if let Some(&(rod_id, _)) = pl.entries.iter().find(|(id, _)| (6529..=6534).contains(id)) {
-                rod_bought = send_purchase_raw(c1, pl.list_id, rod_id, 1).is_ok();
-                c1.pump(Duration::from_millis(200));
+                let seq_rod = c1.next_seq();
+                send_purchase_raw(c1, pl.list_id, rod_id, 1).map_err(fail_msg)?;
+                if let Ok(inv_pkt) = c1.wait_packet(seq_rod, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
+                    && let Ok(inv) = decode_items_list(&inv_pkt.body)
+                    && let Some(rod_item) = inv.items.iter().find(|i| i.item_id == rod_id)
+                {
+                    c1.use_item(rod_item.object_id).map_err(fail_msg)?;
+                    rod_equipped = true;
+                    c1.pump(Duration::from_millis(200));
+                }
             }
             if let Some(&(lure_id, _)) = pl.entries.iter().find(|(id, _)| (6519..=6528).contains(id) || (7807..=7809).contains(id)) {
-                lure_bought = send_purchase_raw(c1, pl.list_id, lure_id, 1).is_ok();
-                c1.pump(Duration::from_millis(200));
+                let seq_lure = c1.next_seq();
+                send_purchase_raw(c1, pl.list_id, lure_id, 1).map_err(fail_msg)?;
+                if let Ok(inv_pkt) = c1.wait_packet(seq_lure, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
+                    && let Ok(inv) = decode_items_list(&inv_pkt.body)
+                    && let Some(lure_item) = inv.items.iter().find(|i| i.item_id == lure_id)
+                {
+                    c1.use_item(lure_item.object_id).map_err(fail_msg)?;
+                    lure_equipped = true;
+                    c1.pump(Duration::from_millis(200));
+                }
             }
         }
     }
@@ -137,12 +153,12 @@ fn check_4_14_fishing_wire_packets(
         return Err(fail_ev(
             "live Fishing (1312) at water zone 15018 did not emit ExFishingStart (0xfe 0x13)",
             format!(
-                "fisherman_ok={fisherman_ok}, learned_1312={learned_1312}, rod_bought={rod_bought}, lure_bought={lure_bought}, water_spot={WATER_HARBOR_SPOT:?}, ex_0x13=false"
+                "fisherman_ok={fisherman_ok}, learned_1312={learned_1312}, rod_equipped={rod_equipped}, lure_equipped={lure_equipped}, water_spot={WATER_HARBOR_SPOT:?}, ex_0x13=false"
             ),
         ));
     }
     Ok(format!(
-        "ExFishingStart (0xfe 0x13) emitted at water zone 15018 (learned_1312={learned_1312}, rod={rod_bought}, lure={lure_bought})"
+        "ExFishingStart (0xfe 0x13) emitted at water zone 15018 (learned_1312={learned_1312}, rod={rod_equipped}, lure={lure_equipped})"
     ))
 }
 
@@ -260,6 +276,7 @@ fn check_new_3_6_chamberlain_and_siege_hq(data_dir: &Path) -> Result<String, (St
         let raw = fs::read_to_string(&svc_path).map_err(|e| fail_msg(format!("read services: {e}")))?;
         let val: Value = serde_json::from_str(&raw).map_err(|e| fail_msg(format!("parse services: {e}")))?;
         let mut overcharged = Vec::new();
+        let mut routes_inspected = 0usize;
         if let Some(castles) = val.get("castles").and_then(Value::as_array) {
             for castle in castles {
                 let cid = castle.get("id").and_then(Value::as_i64).unwrap_or(-1);
@@ -267,16 +284,20 @@ fn check_new_3_6_chamberlain_and_siege_hq(data_dir: &Path) -> Result<String, (St
                     for (tier, routes) in travel {
                         if let Some(arr) = routes.as_array() {
                             for row in arr {
-                                if let Some(price) = row.as_array().and_then(|cols| cols.get(5)).and_then(Value::as_i64)
-                                    && price == 100_000
-                                {
-                                    overcharged.push(format!("castle_{cid}_tier_{tier}_price_100000"));
+                                if let Some(price) = row.as_array().and_then(|cols| cols.get(5)).and_then(Value::as_i64) {
+                                    routes_inspected += 1;
+                                    if price == 100_000 {
+                                        overcharged.push(format!("castle_{cid}_tier_{tier}_price_100000"));
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+        if routes_inspected == 0 {
+            gaps.push("castle_services_travel_schema_empty".to_string());
         }
         if !overcharged.is_empty() {
             gaps.push(format!("chamberlain_tp_100000:{}", overcharged.join(",")));
