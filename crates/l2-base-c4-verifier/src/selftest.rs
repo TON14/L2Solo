@@ -922,6 +922,7 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             vec!["--strict", "--check", "damage_shield"],
             vec!["--module", "c4_combat_skills", "--check"],
             vec!["--module", "c4_combat_skills", "--check", "--json"],
+            vec!["--module", "lobby_relog", "--check", "clean_shutdown"],
         ] {
             if parse_args(bad, cwd).is_ok() {
                 return Err("expected conflicting/disallowed flags to be rejected".to_string());
@@ -948,6 +949,20 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         let filtered = parse_args(["--module", "c4_combat_skills", "--check", "damage_shield"], cwd)?;
         if filtered.check_filter.as_deref() != Some("damage_shield") {
             return Err(format!("unexpected --check parse: {filtered:?}"));
+        }
+        let matched = crate::oracles::matching_checks_in_module(
+            OracleModuleName::C4CombatSkills,
+            "damage_shield",
+        );
+        if matched != vec!["c4_combat_skills::damage_shield_additive_no_bow"] {
+            return Err(format!("unexpected --check match set: {matched:?}"));
+        }
+        let zero_match = crate::oracles::matching_checks_in_module(
+            OracleModuleName::C4CombatSkills,
+            "damage-shield-typo",
+        );
+        if !zero_match.is_empty() {
+            return Err(format!("expected 0 matches for typo filter, got {zero_match:?}"));
         }
         Ok(())
     })?;

@@ -309,10 +309,14 @@ fn check_4_5_damage_shield(
     let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
     // Ensure c1 has Expertise B (Human Fighter -> Rogue -> Hawkeye Lv52) so Bow of Peril (287)
     // has zero grade penalty whether this check runs standalone (--check) or after other checks.
-    admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
-    let _ = admin_change_class(c1, ROGUE_CLASS_ID, timeout);
-    admin_set_level(c1, 52, timeout).map_err(fail_msg)?;
-    let _ = admin_change_class(c1, HAWKEYE_CLASS_ID, timeout);
+    if latest_user_info_for(c1, c1_id, 0).map(|u| u.class_id) != Some(HAWKEYE_CLASS_ID) {
+        admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
+        admin_change_class(c1, ROGUE_CLASS_ID, timeout).map_err(fail_msg)?;
+        admin_set_level(c1, 52, timeout).map_err(fail_msg)?;
+        admin_change_class(c1, HAWKEYE_CLASS_ID, timeout).map_err(fail_msg)?;
+    } else {
+        admin_set_level(c1, 52, timeout).map_err(fail_msg)?;
+    }
     // Valid C4 class progression: Human Fighter (0) -> Knight (4, Lv20) -> Dark Avenger (6, Lv52).
     admin_set_level(c2, 20, timeout).map_err(fail_msg)?;
     admin_change_class(c2, KNIGHT_CLASS_ID, timeout).map_err(fail_msg)?;
@@ -716,8 +720,8 @@ fn check_4_6_effect_pool_20_and_refresh(
                     mix_t.pump(Duration::from_millis(900));
                     let after_mix = latest_abnormal_entries(&mix_t, seq_mx);
                     if after_mix.iter().any(|(sid, _, _)| *sid == 1168) {
-                        if after_mix.len() > 20 {
-                            gaps.push(format!("mixed_buff_debuff_pool_exceeded_20(len={})", after_mix.len()));
+                        if after_mix.len() != 20 {
+                            gaps.push(format!("mixed_buff_debuff_pool_unexpected_len(len={}, expected=20)", after_mix.len()));
                         } else if pre_mix_first.is_some_and(|old| after_mix.iter().any(|(sid, _, _)| *sid == old)) {
                             gaps.push(format!("mixed_buff_debuff_pool_failed_to_evict_oldest_{pre_mix_first:?}"));
                         }
@@ -2525,7 +2529,7 @@ fn check_new_1_3_dispel_cancel_bane_mass(
             for _attempt in 0..10 {
                 let seq_mw = tgt.next_seq();
                 cast_mass_bane_once(&mut staker, 1344)?;
-                tgt.pump(Duration::from_millis(500));
+                tgt.pump(Duration::from_millis(900));
                 let icons = if tgt.packets_from(seq_mw).any(|p| p.opcode == Some(0x7f)) {
                     latest_abnormal_entries(&tgt, seq_mw)
                 } else {
@@ -2546,7 +2550,7 @@ fn check_new_1_3_dispel_cancel_bane_mass(
             for _attempt in 0..10 {
                 let seq_mm = tgt.next_seq();
                 cast_mass_bane_once(&mut staker, 1345)?;
-                tgt.pump(Duration::from_millis(500));
+                tgt.pump(Duration::from_millis(900));
                 let icons = if tgt.packets_from(seq_mm).any(|p| p.opcode == Some(0x7f)) {
                     latest_abnormal_entries(&tgt, seq_mm)
                 } else {
@@ -3070,11 +3074,12 @@ fn check_new_1_7_curse_of_disease(
         // moderate mAtk ~47 -> strips CP and drops ~400-700 HP safely without one-shotting on a crit)
         // before equipping A-grade Sword of Miracles (151) + BSSP for Curse of Disease (1269).
         admin_give_adena(&mut necro, "HeadlessCodN", 50_000_000, timeout)?;
-        if let Some(d_wpn) = admin_shop_buy(&mut necro, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)?
+        let d_wpn_obj = admin_shop_buy(&mut necro, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)?
             .into_iter()
             .find(|i| i.item_id == SWORD_OF_REVOLUTION_ID)
-        {
-            let _ = necro.use_item(d_wpn.object_id);
+            .map(|i| i.object_id);
+        if let Some(obj) = d_wpn_obj {
+            necro.use_item(obj)?;
             necro.pump(Duration::from_millis(120));
         }
         let ui_t0 = latest_user_info_for(&tgt, tgt_id, 0).ok_or("missing initial tgt UserInfo")?;
@@ -3172,15 +3177,47 @@ fn check_new_1_7_curse_of_disease(
             gaps.push("curse_of_disease_1269_never_landed_live".to_string());
             return Ok(());
         }
-        // Re-damage slightly so heal is not clamped to maxHp (wait for 0x76 + 900ms past land_at_ms).
-        let seq_redmg = necro.next_seq();
-        let _ = necro.skill_use(1177, true, false);
-        let _ = necro.wait_packet(seq_redmg, Duration::from_secs(7), |p| p.opcode == Some(0x76));
-        tgt.pump(Duration::from_millis(900));
+        // Re-damage slightly using D-grade Sword of Revolution (129) so a magic crit cannot
+        // one-shot tgt while ensuring tgt stays well below maxHp for both regen and cursed heal.
+        if let Some(obj) = d_wpn_obj {
+            necro.use_item(obj)?;
+            necro.pump(Duration::from_millis(120));
+        }
+        for redmg_try in 0..2 {
+            let hp_now = latest_actor_hp(&tgt, tgt_id, 0).unwrap_or(max_hp as u32);
+            if hp_now == 0 {
+                return Err("tgt_died_during_cod_redamage".to_string());
+            }
+            if i64::from(max_hp) - i64::from(hp_now) >= 250 {
+                break;
+            }
+            if redmg_try > 0 {
+                std::thread::sleep(Duration::from_millis(6200));
+            }
+            let seq_redmg = necro.next_seq();
+            necro.skill_use(1177, true, false)?;
+            let _ = necro.wait_packet(seq_redmg, Duration::from_secs(7), |p| p.opcode == Some(0x76));
+            tgt.pump(Duration::from_millis(900));
+        }
+        let hp_post_redmg = latest_actor_hp(&tgt, tgt_id, 0).unwrap_or(0);
+        if hp_post_redmg == 0 {
+            return Err("tgt_died_before_cod_cursed_regen".to_string());
+        }
+        if i64::from(max_hp) - i64::from(hp_post_redmg) < 100 {
+            gaps.push(format!(
+                "tgt_not_damaged_enough_before_cursed_regen(hp={hp_post_redmg}, max_hp={max_hp})"
+            ));
+        }
         // Passive regen under Curse of Disease must NOT be halved (phase-locked single regen tick).
         let regen_cursed = measure_regen_tick(&mut tgt);
-        if regen_base > 3 && (regen_cursed as f64) < (regen_base as f64) * 0.7 {
-            gaps.push(format!("curse_of_disease_halved_passive_regen(base={regen_base},cursed={regen_cursed})"));
+        if regen_base <= 3 {
+            gaps.push(format!(
+                "baseline_passive_regen_not_observed(base={regen_base},cursed={regen_cursed})"
+            ));
+        } else if (regen_cursed as f64) < (regen_base as f64) * 0.7 {
+            gaps.push(format!(
+                "curse_of_disease_halved_passive_regen(base={regen_base},cursed={regen_cursed})"
+            ));
         }
 
         // Active heal under Curse of Disease MUST be halved (~0.5x).
@@ -4033,7 +4070,7 @@ fn check_live_shots_and_arrows(
         admin_teleport_and_appear(&mut f, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
 
         // 3. Spiritshot (2509) & Blessed Spiritshot (3947) on Mystic (Wind Strike 1177) vs bare cast.
-        // Cast on 3 fresh higher-HP Gora Werewolves (12) from 450u so neither bare, sps, nor bsps
+        // Cast on 3 fresh higher-HP Gora Werewolves (12) from 540u so neither bare, sps, nor bsps
         // overkills to 0 HP, verifying both faster cast time AND bare_dmg < sps_dmg < bsps_dmg.
         let werewolf_spots = [
             (-66_830, 98_219, -3_659),

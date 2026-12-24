@@ -114,10 +114,20 @@ pub struct OracleConfig {
     pub binary_path: PathBuf,
     pub data_dir: PathBuf,
     pub timeout: Duration,
-    /// Optional diagnostic check-ID substring filter (only via `--module ... --check <sub\>`).
+    /// Optional diagnostic check-ID substring filter (only via `--module c4_combat_skills --check <substring>`).
     pub check_filter: Option<String>,
     /// Emit per-check PASS/FAIL progress lines on stderr (used by interactive `--module` runs).
     pub progress: bool,
+}
+
+/// Returns all canonical check IDs belonging to `module` whose ID contains `needle`.
+pub fn matching_checks_in_module(module: OracleModuleName, needle: &str) -> Vec<&'static str> {
+    let prefix = format!("{}::", module.as_str());
+    crate::c4_map::ALL_ORACLE_CHECK_IDS
+        .iter()
+        .copied()
+        .filter(|id| id.starts_with(&prefix) && id.contains(needle))
+        .collect()
 }
 
 impl OracleConfig {

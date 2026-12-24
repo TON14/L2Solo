@@ -90,6 +90,11 @@ impl OracleModuleName {
             Self::C4EndgameSystems => "c4_endgame_systems",
         }
     }
+
+    /// Returns whether this module honors `--check <substring>` filtering.
+    pub fn supports_check_filter(self) -> bool {
+        matches!(self, Self::C4CombatSkills)
+    }
 }
 
 /// Maximum accepted `--timeout-ms` (5 minutes) to prevent absurd waits or overflow.
@@ -324,8 +329,17 @@ where
                     .to_string(),
             );
         }
-        if opts.check_filter.is_some() && opts.module.is_none() {
-            return Err("--check requires --module <name>".to_string());
+        if opts.check_filter.is_some() {
+            match opts.module {
+                None => return Err("--check requires --module <name>".to_string()),
+                Some(m) if !m.supports_check_filter() => {
+                    return Err(format!(
+                        "--check is currently supported only for --module c4_combat_skills (unsupported for --module {})",
+                        m.as_str()
+                    ));
+                }
+                Some(_) => {}
+            }
         }
     }
     Ok(opts)
@@ -345,7 +359,7 @@ pub fn help_text() -> &'static str {
      \x20 --ci-smoke              Run live TCP base-game smoke suite(s) against an isolated l2-server\n\
      \x20 --strict                Run strict 4-pillar Base C4 judge incl. all 8 live TCP oracles (exit 1 on any red/skipped)\n\
      \x20 --module <name>         Diagnostic single oracle module: lobby_relog|town_npcs|combat_ai_pets|clans_economy_endgame|c4_services_world|c4_combat_skills|c4_party_pets_ai|c4_endgame_systems (disallowed with --strict)\n\
-     \x20 --check <substring>     Filter checks within --module by substring match (diagnostic only; requires --module)\n\
+     \x20 --check <substring>     Filter checks within --module c4_combat_skills by substring match (fails if 0 checks match)\n\
      \x20 --binary <path>         Path to native l2-server binary (required with --ci-smoke; optional with --module; disallowed with --strict)\n\
      \x20 --data-dir <path>       Static C4 data directory (default: <repo>/data)\n\
      \x20 --timeout-ms <ms>       Client packet timeout in ms (default: 6000, range: 500..=300000)\n\

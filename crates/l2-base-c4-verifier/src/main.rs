@@ -13,7 +13,9 @@ use l2_base_c4_verifier::c4_map::{
 use l2_base_c4_verifier::checker::{run_build_and_tree, run_formal_checks, run_pillar1};
 use l2_base_c4_verifier::ci_guard::{run_clippy_diff, run_domain_static_lint};
 use l2_base_c4_verifier::cli::{help_text, parse_args};
-use l2_base_c4_verifier::oracles::{run_oracle_module, OracleConfig, OracleStatus};
+use l2_base_c4_verifier::oracles::{
+    matching_checks_in_module, run_oracle_module, OracleConfig, OracleStatus,
+};
 use l2_base_c4_verifier::perf::{run_isolated_perf_probe, LivePerfResult};
 use l2_base_c4_verifier::registry::{base_c4_subsystems, validate_subsystem_registry};
 use l2_base_c4_verifier::report::{
@@ -283,6 +285,16 @@ fn main() -> ExitCode {
     }
 
     if let Some(module) = opts.module {
+        if let Some(needle) = opts.check_filter.as_deref() {
+            let matched = matching_checks_in_module(module, needle);
+            if matched.is_empty() {
+                eprintln!(
+                    "FAIL: --check '{needle}' matched 0 checks in module '{}'",
+                    module.as_str()
+                );
+                return ExitCode::from(2);
+            }
+        }
         let binary_path = if let Some(explicit_bin) = opts.binary {
             explicit_bin
         } else {
@@ -320,17 +332,24 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+        let module_ok = result.fail_count == 0 && !result.checks.is_empty();
         if opts.json {
             println!("{serialized}");
         } else {
             println!(
                 "Diagnostic Oracle Module `{}`: {} ({} pass / {} fail, {} ms)",
                 result.module,
-                if result.fail_count == 0 { "PASS" } else { "FAIL" },
+                if module_ok { "PASS" } else { "FAIL" },
                 result.pass_count,
                 result.fail_count,
                 result.elapsed_ms
             );
+            if result.checks.is_empty() {
+                eprintln!(
+                    "  - FAIL [{}] no checks executed for module '{}'",
+                    result.module, result.module
+                );
+            }
             for c in result
                 .checks
                 .iter()
@@ -344,7 +363,7 @@ fn main() -> ExitCode {
                 println!("  - FAIL [{}] {}: {}{}", c.group, c.id, c.message, suffix);
             }
         }
-        return if result.fail_count == 0 {
+        return if module_ok {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
