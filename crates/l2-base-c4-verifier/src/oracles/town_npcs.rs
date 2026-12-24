@@ -3824,6 +3824,8 @@ mod tests {
             repo_root,
             binary_path: bin,
             timeout: Duration::from_secs(8),
+            check_filter: None,
+            progress: false,
         };
         let lobby = crate::oracles::lobby_relog::run(&cfg);
         println!("LOBBY: pass={} fail={}", lobby.pass_count, lobby.fail_count);

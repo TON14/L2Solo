@@ -7745,6 +7745,8 @@ mod tests {
             repo_root,
             binary_path: std::path::PathBuf::new(),
             timeout: Duration::from_secs(5),
+            check_filter: None,
+            progress: false,
         };
         assert_eq!(audit_drop_instance_vectors(&vectors_dir).unwrap(), 14);
         assert_eq!(audit_shop_tax_vectors(&vectors_dir).unwrap(), 54);
@@ -7825,6 +7827,8 @@ mod tests {
             repo_root,
             binary_path: bin,
             timeout: Duration::from_secs(8),
+            check_filter: None,
+            progress: false,
         };
         let res = run(&cfg);
         println!(

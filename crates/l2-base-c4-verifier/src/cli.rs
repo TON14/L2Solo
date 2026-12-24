@@ -109,6 +109,7 @@ pub struct CliOptions {
     pub ci_smoke: bool,
     pub strict: bool,
     pub module: Option<OracleModuleName>,
+    pub check_filter: Option<String>,
     pub binary: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub timeout_ms: u64,
@@ -133,6 +134,7 @@ impl Default for CliOptions {
             ci_smoke: false,
             strict: false,
             module: None,
+            check_filter: None,
             binary: None,
             data_dir: None,
             timeout_ms: 6000,
@@ -233,6 +235,16 @@ where
                 opts.module = Some(OracleModuleName::parse(raw.as_ref())?);
                 opts.mode = "module".to_string();
             }
+            "--check" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "Missing substring value for --check".to_string())?;
+                let val = raw.as_ref().trim();
+                if val.is_empty() || val.starts_with('-') {
+                    return Err("Invalid substring value for --check".to_string());
+                }
+                opts.check_filter = Some(val.to_string());
+            }
             "--binary" => {
                 opts.binary = Some(take_non_empty_path(&mut iter, "--binary", cwd)?);
             }
@@ -312,6 +324,9 @@ where
                     .to_string(),
             );
         }
+        if opts.check_filter.is_some() && opts.module.is_none() {
+            return Err("--check requires --module <name>".to_string());
+        }
     }
     Ok(opts)
 }
@@ -330,6 +345,7 @@ pub fn help_text() -> &'static str {
      \x20 --ci-smoke              Run live TCP base-game smoke suite(s) against an isolated l2-server\n\
      \x20 --strict                Run strict 4-pillar Base C4 judge incl. all 8 live TCP oracles (exit 1 on any red/skipped)\n\
      \x20 --module <name>         Diagnostic single oracle module: lobby_relog|town_npcs|combat_ai_pets|clans_economy_endgame|c4_services_world|c4_combat_skills|c4_party_pets_ai|c4_endgame_systems (disallowed with --strict)\n\
+     \x20 --check <substring>     Filter checks within --module by substring match (diagnostic only; requires --module)\n\
      \x20 --binary <path>         Path to native l2-server binary (required with --ci-smoke; optional with --module; disallowed with --strict)\n\
      \x20 --data-dir <path>       Static C4 data directory (default: <repo>/data)\n\
      \x20 --timeout-ms <ms>       Client packet timeout in ms (default: 6000, range: 500..=300000)\n\

@@ -921,20 +921,25 @@ fn check_henna_tattoos(
 /// Runs the two new Layer 2b checks under the `c4_combat_skills` module group.
 pub(crate) fn run_extra_checks(
     ctx: &mut OracleCtx,
+    config: &crate::oracles::OracleConfig,
     game_port: u16,
     db_path: &Path,
     timeout: Duration,
 ) {
-    record_check(
-        ctx,
-        "c4_combat_skills::dance_song_mp_stacking",
-        GROUP,
-        check_dance_song_mp_stacking(game_port, timeout),
-    );
-    record_check(
-        ctx,
-        "c4_combat_skills::henna_tattoos",
-        GROUP,
-        check_henna_tattoos(game_port, db_path, timeout),
-    );
+    if config.matches_check("c4_combat_skills::dance_song_mp_stacking") {
+        record_check(
+            ctx,
+            "c4_combat_skills::dance_song_mp_stacking",
+            GROUP,
+            check_dance_song_mp_stacking(game_port, timeout),
+        );
+    }
+    if config.matches_check("c4_combat_skills::henna_tattoos") {
+        record_check(
+            ctx,
+            "c4_combat_skills::henna_tattoos",
+            GROUP,
+            check_henna_tattoos(game_port, db_path, timeout),
+        );
+    }
 }

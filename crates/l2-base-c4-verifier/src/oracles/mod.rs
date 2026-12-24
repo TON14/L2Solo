@@ -114,6 +114,19 @@ pub struct OracleConfig {
     pub binary_path: PathBuf,
     pub data_dir: PathBuf,
     pub timeout: Duration,
+    /// Optional diagnostic check-ID substring filter (only via `--module ... --check <sub\>`).
+    pub check_filter: Option<String>,
+    /// Emit per-check PASS/FAIL progress lines on stderr (used by interactive `--module` runs).
+    pub progress: bool,
+}
+
+impl OracleConfig {
+    /// Returns `true` when `check_id` should run under the active `--check` filter.
+    pub fn matches_check(&self, check_id: &str) -> bool {
+        self.check_filter
+            .as_deref()
+            .is_none_or(|needle| check_id.contains(needle))
+    }
 }
 
 /// Accumulates verdicts inside one oracle module without short-circuiting.
@@ -121,6 +134,7 @@ pub struct OracleCtx {
     pub module: &'static str,
     pub checks: Vec<OracleCheck>,
     pub server_log_tail: Option<String>,
+    pub progress: bool,
 }
 
 impl OracleCtx {
@@ -129,12 +143,21 @@ impl OracleCtx {
             module,
             checks: Vec::new(),
             server_log_tail: None,
+            progress: false,
         }
     }
 
+    pub fn set_progress(&mut self, enabled: bool) {
+        self.progress = enabled;
+    }
+
     pub fn pass(&mut self, id: impl Into<String>, group: &str, message: impl Into<String>) {
+        let id = id.into();
+        if self.progress {
+            eprintln!("  [PASS] {id}");
+        }
         self.checks.push(OracleCheck {
-            id: id.into(),
+            id,
             group: group.to_string(),
             status: OracleStatus::Pass,
             issue_ref: None,
@@ -151,8 +174,12 @@ impl OracleCtx {
         rule_id: &str,
         message: impl Into<String>,
     ) {
+        let id = id.into();
+        if self.progress {
+            eprintln!("  [PASS] {id}");
+        }
         self.checks.push(OracleCheck {
-            id: id.into(),
+            id,
             group: group.to_string(),
             status: OracleStatus::Pass,
             issue_ref: None,
@@ -172,8 +199,12 @@ impl OracleCtx {
         message: impl Into<String>,
         evidence: Option<String>,
     ) {
+        let id = id.into();
+        if self.progress {
+            eprintln!("  [FAIL] {id}");
+        }
         self.checks.push(OracleCheck {
-            id: id.into(),
+            id,
             group: group.to_string(),
             status: OracleStatus::Fail,
             issue_ref: issue_ref.map(ToString::to_string),

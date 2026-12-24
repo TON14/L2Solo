@@ -918,6 +918,10 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             vec!["--module", "town_npcs", "--selftest"],
             vec!["--module", "nonexistent_module"],
             vec!["--module"],
+            vec!["--check", "damage_shield"],
+            vec!["--strict", "--check", "damage_shield"],
+            vec!["--module", "c4_combat_skills", "--check"],
+            vec!["--module", "c4_combat_skills", "--check", "--json"],
         ] {
             if parse_args(bad, cwd).is_ok() {
                 return Err("expected conflicting/disallowed flags to be rejected".to_string());
@@ -940,6 +944,10 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             if OracleModuleName::parse(expected.as_str())? != expected {
                 return Err(format!("round-trip mismatch for {}", expected.as_str()));
             }
+        }
+        let filtered = parse_args(["--module", "c4_combat_skills", "--check", "damage_shield"], cwd)?;
+        if filtered.check_filter.as_deref() != Some("damage_shield") {
+            return Err(format!("unexpected --check parse: {filtered:?}"));
         }
         Ok(())
     })?;

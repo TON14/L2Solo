@@ -521,6 +521,8 @@ pub fn run_strict(
             binary_path: bin_path.to_path_buf(),
             data_dir: data_dir.clone(),
             timeout: Duration::from_millis(timeout_ms),
+            check_filter: None,
+            progress: false,
         };
         let oracle_suite = run_all_oracles(&cfg);
         let perf_env = oracle_env();

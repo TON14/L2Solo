@@ -303,6 +303,8 @@ fn main() -> ExitCode {
             binary_path,
             data_dir,
             timeout: Duration::from_millis(opts.timeout_ms),
+            check_filter: opts.check_filter,
+            progress: !opts.json,
         };
         let result = run_oracle_module(module, &config);
         let serialized = match serde_json::to_string_pretty(&result) {
