@@ -2205,6 +2205,761 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     c2.logout_graceful(Duration::from_secs(3));
     c3.logout_graceful(Duration::from_secs(3));
     finalize_harness(&mut ctx, harness);
+
+    // Isolated Double-Lock harnesses for Layer 2a combat, CP, and enchanting contracts.
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::live_shots_and_arrows",
+        GROUP,
+        check_live_shots_and_arrows(config, timeout),
+    );
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::cp_combat_potions_regen",
+        GROUP,
+        check_cp_combat_potions_regen(config, timeout),
+    );
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::enchanting_beyond_plus_one",
+        GROUP,
+        check_enchanting_beyond_plus_one(config, timeout),
+    );
+
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     ctx.into_result(&[GROUP], elapsed)
+}
+
+fn read_item_amount_ro(db_path: &Path, char_name: &str, self_id: i32) -> Result<i64, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COALESCE(SUM(i.amount), 0) FROM items i \
+         JOIN characters c ON c.id = i.characterId \
+         WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0",
+        rusqlite::params![char_name, self_id],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read-only item amount '{char_name}' selfId={self_id}: {e}"))
+}
+
+fn read_item_enchant_ro(db_path: &Path, object_id: i32) -> Result<i64, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT enchant FROM items WHERE id = ?1",
+        rusqlite::params![i64::from(object_id)],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read-only item enchant id={object_id}: {e}"))
+}
+
+fn item_exists_ro(db_path: &Path, object_id: i32) -> Result<bool, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    let cnt: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM items WHERE id = ?1",
+            rusqlite::params![i64::from(object_id)],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read-only item exists id={object_id}: {e}"))?;
+    Ok(cnt > 0)
+}
+
+fn decode_atk_hdr(body: &[u8]) -> Option<(i32, i32, i32, u8)> {
+    if body.len() < 14 || body[0] != 0x05 {
+        return None;
+    }
+    Some((
+        i32::from_le_bytes([body[1], body[2], body[3], body[4]]),
+        i32::from_le_bytes([body[5], body[6], body[7], body[8]]),
+        i32::from_le_bytes([body[9], body[10], body[11], body[12]]),
+        body[13],
+    ))
+}
+
+fn spawn_custom_combat_harness(
+    config: &OracleConfig,
+    prefix: &'static str,
+    extra_ini: &str,
+) -> Result<(crate::server_harness::ServerHarness, u16, std::path::PathBuf), String> {
+    let env = crate::oracles::oracle_env();
+    let ini = format!("{}\n{extra_ini}\n", crate::oracles::oracle_base_ini_content());
+    let opts = crate::server_harness::HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(ini),
+        require_observer: false,
+        temp_prefix: prefix,
+        ..Default::default()
+    };
+    let h = crate::server_harness::ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        opts,
+        Duration::from_secs(30),
+        &env,
+    )?;
+    let port = h.game_port();
+    let db = h.db_path().to_path_buf();
+    Ok((h, port, db))
+}
+
+fn check_live_shots_and_arrows(
+    config: &OracleConfig,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut h, port, db_path) = spawn_custom_combat_harness(config, "l2-oracle-shots-", "")
+        .map_err(fail_msg)?;
+    let res: Result<String, String> = (|| {
+        let mut f = login_or_create_char(port, ACCOUNT_1, CHAR_1, 0, timeout)?.0;
+        let mut m = login_or_create_char(port, ACCOUNT_3, CHAR_3, HUMAN_MYSTIC_CLASS_ID, timeout)?.0;
+        let fid = f.actor_id().ok_or("missing fighter actor_id")?;
+        let mid = m.actor_id().ok_or("missing mystic actor_id")?;
+        let mut gaps = Vec::new();
+        let mut killed = std::collections::HashSet::new();
+
+        // 1. Soulshots + Auto-Soulshot (0xd0:0x05) on Fighter with NG Short Sword (1, ss=1).
+        admin_give_adena(&mut f, CHAR_1, 50_000, timeout)?;
+        let inv_sw = admin_shop_buy(&mut f, "weapon-none", 1, 1, timeout)?;
+        let sw_obj = inv_sw.iter().find(|i| i.item_id == 1).map(|i| i.object_id).ok_or("Short Sword 1 missing")?;
+        f.use_item(sw_obj)?;
+        f.pump(Duration::from_millis(150));
+
+        let inv_ss = admin_shop_buy(&mut f, "supply-soulshots", 1835, 10, timeout)?;
+        let _ss_obj = inv_ss.iter().find(|i| i.item_id == 1835).map(|i| i.object_id).ok_or("NG Soulshot 1835 missing")?;
+        let inv_bad_ss = admin_shop_buy(&mut f, "supply-soulshots", 1463, 5, timeout)?;
+        let bad_ss_obj = inv_bad_ss.iter().find(|i| i.item_id == 1463).map(|i| i.object_id).ok_or("D Soulshot 1463 missing")?;
+
+        // Negative control: wrong-grade D-soulshot (1463) on NG weapon rejected via UseItem & 0xd0:0x05.
+        let seq_bad = f.next_seq();
+        f.use_item(bad_ss_obj)?;
+        f.auto_soulshot(1463, true)?;
+        f.pump(Duration::from_millis(200));
+        let bad_charged = f.packets_from(seq_bad).any(|p| p.opcode == Some(0x48));
+        let bad_auto_ack = f.packets_from(seq_bad).any(|p| {
+            crate::wire_client::decode_ex_auto_soul_shot(&p.body).is_ok_and(|(id, en)| id == 1463 && en)
+        });
+        let bad_db = read_item_amount_ro(&db_path, CHAR_1, 1463)?;
+        if bad_charged || bad_auto_ack || bad_db != 5 {
+            gaps.push(format!("wrong_grade_ss_1463_accepted(charged={bad_charged}, ack={bad_auto_ack}, db={bad_db})"));
+        }
+
+        // Bare non-crit melee hit vs auto-soulshot (0xd0:0x05) hit on Young Keltir (545).
+        admin_teleport_and_appear(&mut f, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
+        let mut bare_dmg = None;
+        for _ in 0..4 {
+            let mob = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 2500.0, timeout)?;
+            killed.insert(mob.object_id);
+            admin_teleport_and_appear(&mut f, mob.x, mob.y, mob.z, timeout)?;
+            select_target(&mut f, mob.object_id, mob.x, mob.y, mob.z, timeout)?;
+            let seq = f.next_seq();
+            f.attack(mob.object_id, mob.x, mob.y, mob.z, false)?;
+            if let Ok(pkt) = f.wait_packet(seq, timeout, |p| decode_atk_hdr(&p.body).is_some_and(|(s, d, _, _)| s == fid && d == mob.object_id))
+                && let Some((_, _, dmg, flags)) = decode_atk_hdr(&pkt.body)
+                && dmg > 0 && (flags & 0xf0) == 0
+            {
+                bare_dmg = Some(dmg);
+                let _ = stop_auto_attack(&mut f, (mob.x, mob.y, mob.z));
+                break;
+            }
+            let _ = stop_auto_attack(&mut f, (mob.x, mob.y, mob.z));
+        }
+        let ss_db0 = read_item_amount_ro(&db_path, CHAR_1, 1835)?;
+        let seq_auto = f.next_seq();
+        f.auto_soulshot(1835, true)?;
+        let auto_ack = f.wait_packet(seq_auto, timeout, |p| {
+            crate::wire_client::decode_ex_auto_soul_shot(&p.body).is_ok_and(|(id, en)| id == 1835 && en)
+        }).is_ok();
+        let charge_48 = f.packets_from(seq_auto).any(|p| {
+            p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|ms| ms.skill_id == 2039)
+        }) || f.wait_packet(seq_auto, Duration::from_millis(800), |p| {
+            p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|ms| ms.skill_id == 2039)
+        }).is_ok();
+        if !auto_ack || !charge_48 {
+            gaps.push(format!("auto_soulshot_0xd0_05_failed(ack={auto_ack}, charge_2039={charge_48})"));
+        }
+        // Two consecutive swings must consume exact 2 soulshots (1 loaded on enable + 1 reloaded on swing 2).
+        let mob_ss = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 2500.0, timeout)?;
+        admin_teleport_and_appear(&mut f, mob_ss.x, mob_ss.y, mob_ss.z, timeout)?;
+        select_target(&mut f, mob_ss.object_id, mob_ss.x, mob_ss.y, mob_ss.z, timeout)?;
+        let seq_swings = f.next_seq();
+        let mut ss_hits = Vec::new();
+        f.attack(mob_ss.object_id, mob_ss.x, mob_ss.y, mob_ss.z, false)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut cursor = seq_swings;
+        while Instant::now() < deadline && ss_hits.len() < 2 {
+            let _ = f.poll_packet(Duration::from_millis(120));
+            for p in f.packets_from(cursor) {
+                cursor = p.seq.saturating_add(1);
+                if let Some((s, d, dmg, flags)) = decode_atk_hdr(&p.body)
+                    && s == fid && d == mob_ss.object_id
+                {
+                    ss_hits.push((dmg, flags));
+                }
+            }
+        }
+        let _ = f.auto_soulshot(1835, false);
+        let _ = stop_auto_attack(&mut f, (mob_ss.x, mob_ss.y, mob_ss.z));
+        let ss_db1 = read_item_amount_ro(&db_path, CHAR_1, 1835)?;
+        let ss_flagged = ss_hits.iter().filter(|(_, fl)| (fl & 0x10) != 0).count();
+        let ss_clean = ss_hits.iter().find(|(d, fl)| *d > 0 && (fl & 0x10) != 0 && (fl & 0xe0) == 0).map(|(d, _)| *d);
+        if ss_hits.len() < 2 || ss_flagged < 2 {
+            gaps.push(format!("auto_ss_2_swings_incomplete(hits={ss_hits:?}, flagged={ss_flagged})"));
+        }
+        if ss_db0 - ss_db1 != 2 {
+            gaps.push(format!("auto_ss_consumption_mismatch({ss_db0}->{ss_db1}, expected -2)"));
+        }
+        if let (Some(b), Some(s)) = (bare_dmg, ss_clean)
+            && s <= b
+        {
+            gaps.push(format!("ss_did_not_boost_damage(bare={b}, ss={s})"));
+        }
+
+        // 2. Bow & Arrows: 0 arrows blocks attack; 2 arrows allows 2 shots and blocks 3rd.
+        let inv_bow = admin_shop_buy(&mut f, "weapon-none", SHORT_BOW_ID, 1, timeout)?;
+        let bow_obj = inv_bow.iter().find(|i| i.item_id == SHORT_BOW_ID).map(|i| i.object_id).ok_or("Short Bow 13 missing")?;
+        f.use_item(bow_obj)?;
+        f.pump(Duration::from_millis(150));
+        let mob_bow = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 2500.0, timeout)?;
+        admin_teleport_and_appear(&mut f, mob_bow.x + 150, mob_bow.y, mob_bow.z, timeout)?;
+        select_target(&mut f, mob_bow.object_id, mob_bow.x, mob_bow.y, mob_bow.z, timeout)?;
+        let seq_no_arr = f.next_seq();
+        f.attack(mob_bow.object_id, mob_bow.x, mob_bow.y, mob_bow.z, false)?;
+        f.pump(Duration::from_millis(700));
+        let no_arr_failed = f.packets_from(seq_no_arr).any(|p| p.opcode == Some(0x25));
+        let no_arr_fired = f.packets_from(seq_no_arr).any(|p| decode_atk_hdr(&p.body).is_some_and(|(s, _, _, _)| s == fid));
+        if !no_arr_failed || no_arr_fired {
+            gaps.push(format!("bow_0_arrows_not_blocked(action_failed={no_arr_failed}, fired={no_arr_fired})"));
+        }
+        let inv_arr = admin_shop_buy(&mut f, "supply-arrows", WOODEN_ARROW_ID, 2, timeout)?;
+        let arr_obj = inv_arr.iter().find(|i| i.item_id == WOODEN_ARROW_ID).map(|i| i.object_id).ok_or("Wooden Arrow 17 missing")?;
+        f.use_item(arr_obj)?;
+        f.pump(Duration::from_millis(150));
+        let mut arrow_shots = 0usize;
+        for _ in 0..2 {
+            let seq_shot = f.next_seq();
+            f.attack(mob_bow.object_id, mob_bow.x, mob_bow.y, mob_bow.z, false)?;
+            if f.wait_packet(seq_shot, Duration::from_secs(4), |p| {
+                decode_atk_hdr(&p.body).is_some_and(|(s, d, _, _)| s == fid && d == mob_bow.object_id)
+            }).is_ok() {
+                arrow_shots += 1;
+            }
+            let _ = stop_auto_attack(&mut f, (mob_bow.x + 150, mob_bow.y, mob_bow.z));
+            f.pump(Duration::from_millis(1500));
+        }
+        let arr_db_after = read_item_amount_ro(&db_path, CHAR_1, WOODEN_ARROW_ID)?;
+        if arrow_shots != 2 || arr_db_after != 0 {
+            gaps.push(format!("bow_2_arrows_mismatch(shots={arrow_shots}, db_after={arr_db_after})"));
+        }
+        let seq_3rd = f.next_seq();
+        f.attack(mob_bow.object_id, mob_bow.x, mob_bow.y, mob_bow.z, false)?;
+        f.pump(Duration::from_millis(600));
+        let third_blocked = f.packets_from(seq_3rd).any(|p| p.opcode == Some(0x25))
+            && !f.packets_from(seq_3rd).any(|p| decode_atk_hdr(&p.body).is_some_and(|(s, _, _, _)| s == fid));
+        if !third_blocked {
+            gaps.push("bow_3rd_shot_with_0_arrows_not_blocked".to_string());
+        }
+
+        // 3. Spiritshot (2509) & Blessed Spiritshot (3947) on Mystic (Wind Strike 1177) vs bare cast.
+        // Cast on 3 fresh higher-HP Gora Werewolves (12) from 450u so neither bare, sps, nor bsps
+        // overkills to 0 HP, verifying both faster cast time AND bare_dmg < sps_dmg < bsps_dmg.
+        let werewolf_spots = [
+            GORA_WEREWOLF_SPOT,
+            (-73_890, 99_919, -3_624),
+            (-65_535, 98_327, -3_704),
+        ];
+        let sec3_res: Result<(), String> = (|| {
+            admin_set_level(&mut m, 5, timeout)?;
+            admin_give_adena(&mut m, CHAR_3, 50_000, timeout)?;
+            let inv_m_sw = admin_shop_buy(&mut m, "weapon-none", 1, 1, timeout)?;
+            let m_sw = inv_m_sw.iter().find(|i| i.item_id == 1).map(|i| i.object_id).ok_or("Mystic weapon 1 missing")?;
+            m.use_item(m_sw)?;
+            let inv_sps = admin_shop_buy(&mut m, "supply-spiritshots", 2509, 5, timeout)?;
+            let sps_obj = inv_sps.iter().find(|i| i.item_id == 2509).map(|i| i.object_id).ok_or("NG Spiritshot 2509 missing")?;
+            let inv_bsps = admin_shop_buy(&mut m, "supply-blessed-spiritshots", 3947, 5, timeout)?;
+            let bsps_obj = inv_bsps.iter().find(|i| i.item_id == 3947).map(|i| i.object_id).ok_or("NG Blessed Spiritshot 3947 missing")?;
+
+            let cast_one = |cli: &mut C4WireClient, target: i32, tx: i32, ty: i32, tz: i32| -> Result<(i32, i32, i32), String> {
+                let seq_sel = cli.next_seq();
+                select_target(cli, target, tx, ty, tz, timeout)?;
+                let mut max_hp: i32 = 0;
+                let mut cur_hp_after: Option<i32> = None;
+                for p in cli.packets_from(seq_sel) {
+                    if p.opcode == Some(0x0e)
+                        && let Ok(su) = decode_status_update(&p.body)
+                        && su.object_id == target
+                    {
+                        for (a, v) in su.attrs {
+                            if a == 0x0a { max_hp = v as i32; }
+                        }
+                    }
+                }
+                let seq = cli.next_seq();
+                cli.skill_use(1177, false, false)?;
+                let msu_pkt = cli.wait_packet(seq, Duration::from_secs(5), |p| {
+                    p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|x| x.actor_id == mid && x.skill_id == 1177)
+                })?;
+                let hit_time = decode_magic_skill_use(&msu_pkt.body).map_err(|e| format!("{e:?}"))?.hit_time_ms;
+                let su_pkt = cli.wait_packet(seq, Duration::from_secs(6), |p| {
+                    p.opcode == Some(0x0e)
+                        && decode_status_update(&p.body).is_ok_and(|su| {
+                            su.object_id == target && su.attrs.iter().any(|(a, _)| *a == 0x09)
+                        })
+                })?;
+                if let Ok(su) = decode_status_update(&su_pkt.body) {
+                    for (a, v) in su.attrs {
+                        if a == 0x0a { max_hp = v as i32; }
+                        if a == 0x09 { cur_hp_after = Some(v as i32); }
+                    }
+                }
+                let dmg = match cur_hp_after {
+                    Some(hp) if max_hp > 0 => (max_hp - hp).max(0),
+                    _ => 0,
+                };
+                cli.pump(Duration::from_millis(1200));
+                Ok((hit_time, dmg, cur_hp_after.unwrap_or(0)))
+            };
+            let mut used_wolves = std::collections::HashSet::new();
+            admin_teleport_and_appear(&mut m, werewolf_spots[0].0, werewolf_spots[0].1, werewolf_spots[0].2, timeout)?;
+            let mob_c = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
+            used_wolves.insert(mob_c.object_id);
+            admin_teleport_and_appear(&mut m, mob_c.x + 450, mob_c.y, mob_c.z, timeout)?;
+            let (bare_ht, bare_mdmg, bare_hp_left) = cast_one(&mut m, mob_c.object_id, mob_c.x, mob_c.y, mob_c.z)?;
+
+            let sps_db0 = read_item_amount_ro(&db_path, CHAR_3, 2509)?;
+            m.use_item(sps_obj)?;
+            m.pump(Duration::from_millis(150));
+            admin_teleport_and_appear(&mut m, werewolf_spots[1].0, werewolf_spots[1].1, werewolf_spots[1].2, timeout)?;
+            let mob_s = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
+            used_wolves.insert(mob_s.object_id);
+            admin_teleport_and_appear(&mut m, mob_s.x + 450, mob_s.y, mob_s.z, timeout)?;
+            let (sps_ht, sps_mdmg, sps_hp_left) = cast_one(&mut m, mob_s.object_id, mob_s.x, mob_s.y, mob_s.z)?;
+            let sps_db1 = read_item_amount_ro(&db_path, CHAR_3, 2509)?;
+
+            let bsps_db0 = read_item_amount_ro(&db_path, CHAR_3, 3947)?;
+            m.use_item(bsps_obj)?;
+            m.pump(Duration::from_millis(150));
+            admin_teleport_and_appear(&mut m, werewolf_spots[2].0, werewolf_spots[2].1, werewolf_spots[2].2, timeout)?;
+            let mob_b = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
+            used_wolves.insert(mob_b.object_id);
+            admin_teleport_and_appear(&mut m, mob_b.x + 450, mob_b.y, mob_b.z, timeout)?;
+            let (bsps_ht, bsps_mdmg, bsps_hp_left) = cast_one(&mut m, mob_b.object_id, mob_b.x, mob_b.y, mob_b.z)?;
+            let bsps_db1 = read_item_amount_ro(&db_path, CHAR_3, 3947)?;
+
+            if sps_db0 - sps_db1 != 1 || bsps_db0 - bsps_db1 != 1 {
+                gaps.push(format!("spiritshot_stack_mismatch(sps={sps_db0}->{sps_db1}, bsps={bsps_db0}->{bsps_db1})"));
+            }
+            if sps_ht >= bare_ht || bsps_ht >= bare_ht {
+                gaps.push(format!("spiritshot_hit_time_not_faster(bare={bare_ht}, sps={sps_ht}, bsps={bsps_ht})"));
+            }
+            if bare_mdmg <= 0 || bare_hp_left <= 0 || sps_hp_left <= 0 || bsps_hp_left <= 0 {
+                gaps.push(format!(
+                    "spiritshot_damage_probe_nonpositive_or_overkill(bare={bare_mdmg}/left={bare_hp_left}, sps={sps_mdmg}/left={sps_hp_left}, bsps={bsps_mdmg}/left={bsps_hp_left})"
+                ));
+            } else if !(bare_mdmg < sps_mdmg && sps_mdmg < bsps_mdmg) {
+                gaps.push(format!(
+                    "spiritshot_damage_ordering_broken(bare={bare_mdmg}, sps={sps_mdmg}, bsps={bsps_mdmg})"
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(e) = sec3_res {
+            gaps.push(format!("spiritshot_probe_error: {e}"));
+        }
+        // Check pure shot multiplier formula sanity paired with live consumption above.
+        let sps_mul = l2_hot_combat_core::shots::magic_m_atk_multiplier(true, false);
+        let bsps_mul = l2_hot_combat_core::shots::magic_m_atk_multiplier(true, true);
+        if (sps_mul - 2.0).abs() > 1e-6 || (bsps_mul - 4.0).abs() > 1e-6 {
+            gaps.push(format!("magic_m_atk_multiplier_drift(sps={sps_mul}, bsps={bsps_mul})"));
+        }
+
+        f.logout_graceful(Duration::from_secs(2));
+        m.logout_graceful(Duration::from_secs(2));
+        if !gaps.is_empty() {
+            return Err(gaps.join("; "));
+        }
+        Ok(format!(
+            "live shots & arrows ok: ss_2_swings={ss_db0}->{ss_db1} bare={bare_dmg:?} ss={ss_clean:?}, bow 0-arrow blocked & 2 arrows consumed, sps/bsps dmg & hit_time verified"
+        ))
+    })();
+    h.shutdown();
+    res.map_err(|e| fail_ev("live_shots_and_arrows failed", e))
+}
+
+fn check_cp_combat_potions_regen(
+    config: &OracleConfig,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut h, port, db_path) = spawn_custom_combat_harness(config, "l2-oracle-cp-", "")
+        .map_err(fail_msg)?;
+    let res: Result<String, String> = (|| {
+        let mut c1 = login_or_create_char(port, ACCOUNT_1, CHAR_1, 0, timeout)?.0;
+        let mut c2 = login_or_create_char(port, ACCOUNT_2, CHAR_2, 0, timeout)?.0;
+        let c2_id = c2.actor_id().ok_or("missing c2 actor_id")?;
+        let mut gaps = Vec::new();
+
+        admin_set_level(&mut c1, 20, timeout)?;
+        admin_set_level(&mut c2, 20, timeout)?;
+        admin_give_adena(&mut c1, CHAR_1, 50_000, timeout)?;
+        let inv_sw = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)?;
+        let sw_obj = inv_sw.iter().find(|i| i.item_id == 1).map(|i| i.object_id).ok_or("weapon 1 missing")?;
+        c1.use_item(sw_obj)?;
+        let inv_cp = admin_shop_buy(&mut c2, "supply-potions", 5591, 3, timeout)?;
+        let cp_obj = inv_cp.iter().find(|i| i.item_id == 5591).map(|i| i.object_id).ok_or("CP Potion 5591 missing")?;
+
+        admin_teleport_and_appear(&mut c1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut c2, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        let ui_c2_0 = latest_user_info_for(&c2, c2_id, 0).ok_or("missing c2 UserInfo")?;
+        let max_hp = ui_c2_0.max_hp as u32;
+        let max_cp = ui_c2_0.max_cp as u32;
+        if max_cp == 0 {
+            return Err("c2 Lv20 has max_cp == 0".to_string());
+        }
+
+        // 1. PvP hit drains CP BEFORE HP.
+        select_target(&mut c1, c2_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        let seq_pvp = c2.next_seq();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut last_atk = Instant::now() - Duration::from_secs(2);
+        let mut cp_after_hit = None;
+        let mut hp_after_hit = None;
+        while Instant::now() < deadline {
+            if last_atk.elapsed() >= Duration::from_millis(900) {
+                let _ = c1.attack(c2_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, true);
+                last_atk = Instant::now();
+            }
+            let _ = c2.poll_packet(Duration::from_millis(120));
+            let _ = c1.poll_packet(Duration::from_millis(40));
+            if let Some(su) = c2.packets_from(seq_pvp)
+                .filter(|p| p.opcode == Some(0x0e))
+                .filter_map(|p| decode_status_update(&p.body).ok())
+                .filter(|su| su.object_id == c2_id)
+                .last()
+            {
+                let cp = su.attrs.iter().find(|(a, _)| *a == 0x21).map(|(_, v)| *v);
+                let hp = su.attrs.iter().find(|(a, _)| *a == 0x09).map(|(_, v)| *v);
+                if cp.is_some_and(|v| v < max_cp) {
+                    cp_after_hit = cp;
+                    hp_after_hit = hp;
+                    break;
+                }
+            }
+        }
+        let _ = stop_auto_attack(&mut c1, OPEN_SPOT);
+        admin_teleport_and_appear(&mut c1, OPEN_SPOT.0 + 1500, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        let (Some(cp_hit), Some(hp_hit)) = (cp_after_hit, hp_after_hit) else {
+            return Err(format!("PvP hit did not drain c2 CP (max_cp={max_cp})"));
+        };
+        if cp_hit > 0 && hp_hit < max_hp {
+            gaps.push(format!("pvp_hit_drained_hp_before_cp_depleted(cp={cp_hit}/{max_cp}, hp={hp_hit}/{max_hp})"));
+        }
+
+        // 2. Passive CP regen ticks upward over ~4s.
+        let seq_reg = c2.next_seq();
+        c2.pump(Duration::from_millis(4200));
+        let cp_after_regen = c2.packets_from(seq_reg)
+            .filter(|p| p.opcode == Some(0x0e))
+            .filter_map(|p| decode_status_update(&p.body).ok())
+            .filter(|su| su.object_id == c2_id)
+            .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x21).map(|(_, v)| *v))
+            .max();
+        if cp_after_regen.is_none_or(|r| r <= cp_hit) {
+            gaps.push(format!("passive_cp_regen_did_not_tick_up(after_hit={cp_hit}, after_regen={cp_after_regen:?})"));
+        }
+
+        // 3. CP Potion (5591 -> skill 2166) restores CP (clamped <= max_cp) and consumes 1 potion.
+        let cp_base_pot = cp_after_regen.unwrap_or(cp_hit);
+        let cp_db0 = read_item_amount_ro(&db_path, CHAR_2, 5591)?;
+        let seq_pot = c2.next_seq();
+        c2.use_item(cp_obj)?;
+        c2.pump(Duration::from_millis(450));
+        let msu_2166 = c2.packets_from(seq_pot)
+            .filter(|p| p.opcode == Some(0x48))
+            .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+            .any(|m| m.skill_id == 2166);
+        let cp_after_pot = c2.packets_from(seq_pot)
+            .filter(|p| p.opcode == Some(0x0e))
+            .filter_map(|p| decode_status_update(&p.body).ok())
+            .filter(|su| su.object_id == c2_id)
+            .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x21).map(|(_, v)| *v))
+            .max();
+        let cp_db1 = read_item_amount_ro(&db_path, CHAR_2, 5591)?;
+        if !msu_2166 {
+            gaps.push("cp_potion_5591_missing_0x48_skill_2166".to_string());
+        }
+        if cp_db1 != cp_db0 - 1 {
+            gaps.push(format!("cp_potion_5591_stack_mismatch({cp_db0}->{cp_db1})"));
+        }
+        if cp_after_pot.is_none_or(|v| v <= cp_base_pot || v > max_cp) {
+            gaps.push(format!("cp_potion_5591_cp_restore_invalid({cp_base_pot}->{cp_after_pot:?}/{max_cp})"));
+        }
+
+        // 4. Mob PvE hit bypasses CP directly into HP (C4 rule).
+        let cp_pre_pve = cp_after_pot.unwrap_or(cp_base_pot);
+        admin_teleport_and_appear(&mut c2, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
+        let mob = wait_for_mob(&mut c2, GORA_WEREWOLF_ID, true, &std::collections::HashSet::new(), 2500.0, timeout)?;
+        let seq_pve = c2.next_seq();
+        admin_teleport_and_appear(&mut c2, mob.x, mob.y, mob.z, timeout)?;
+        let pve_deadline = Instant::now() + Duration::from_secs(12);
+        let mut pve_hp = None;
+        let mut pve_cp = None;
+        while Instant::now() < pve_deadline {
+            let _ = c2.poll_packet(Duration::from_millis(120));
+            if let Some(su) = c2.packets_from(seq_pve)
+                .filter(|p| p.opcode == Some(0x0e))
+                .filter_map(|p| decode_status_update(&p.body).ok())
+                .filter(|su| su.object_id == c2_id)
+                .last()
+            {
+                let hp = su.attrs.iter().find(|(a, _)| *a == 0x09).map(|(_, v)| *v);
+                let cp = su.attrs.iter().find(|(a, _)| *a == 0x21).map(|(_, v)| *v);
+                if hp.is_some_and(|v| v < max_hp) {
+                    pve_hp = hp;
+                    pve_cp = cp;
+                    break;
+                }
+            }
+        }
+        if pve_hp.is_none() {
+            gaps.push("mob_pve_did_not_damage_c2_hp".to_string());
+        } else if let Some(cp_pve) = pve_cp
+            && cp_pve < cp_pre_pve
+        {
+            gaps.push(format!("mob_pve_hit_drained_cp({cp_pre_pve}->{cp_pve})"));
+        }
+
+        c1.logout_graceful(Duration::from_secs(2));
+        c2.logout_graceful(Duration::from_secs(2));
+        if !gaps.is_empty() {
+            return Err(gaps.join("; "));
+        }
+        Ok(format!(
+            "CP verified: PvP {max_cp}->{cp_hit} (HP={hp_hit}/{max_hp}), regen->{cp_after_regen:?}, potion 5591->{cp_after_pot:?} (db {cp_db0}->{cp_db1}), PvE HP={pve_hp:?} CP={pve_cp:?}"
+        ))
+    })();
+    h.shutdown();
+    res.map_err(|e| fail_ev("cp_combat_potions_regen failed", e))
+}
+
+fn check_enchanting_beyond_plus_one(
+    config: &OracleConfig,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    const D_WEAPON_ID: i32 = 129; // Sword of Revolution (D, cristals=2545)
+    const D_FULL_ARMOR_ID: i32 = 396; // Salamander Skin Mail (D, slot=15 full-body, pDef=136)
+    const NG_SWORD_ID: i32 = 1;
+    const SCROLL_EW_D: i32 = 955;
+    const SCROLL_EA_D: i32 = 956;
+    const BLESSED_EW_D: i32 = 6575;
+    const CRYSTAL_D: i32 = 1458;
+
+    // Enchant scrolls (955/956/6575) are non-stackable in C4 data, so pick a live object_id
+    // matching `scroll_self` from the latest ItemList (0x1b) before each attempt.
+    let enchant_once = |c: &mut C4WireClient, scroll_self: i32, target_obj: i32| -> Result<i32, String> {
+        let scroll_obj = c
+            .packet_log()
+            .iter()
+            .rev()
+            .find(|p| p.opcode == Some(0x1b))
+            .and_then(|p| crate::wire_client::decode_items_list(&p.body).ok())
+            .and_then(|list| list.items.into_iter().find(|it| it.item_id == scroll_self && it.amount > 0))
+            .map(|it| it.object_id)
+            .ok_or_else(|| format!("no live scroll {scroll_self} in latest ItemList"))?;
+        let seq_u = c.next_seq();
+        c.use_item(scroll_obj)?;
+        c.wait_packet(seq_u, timeout, |p| {
+            p.opcode == Some(0x6f)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == scroll_self
+        })?;
+        let seq_e = c.next_seq();
+        c.enchant_item(target_obj)?;
+        let res_pkt = c.wait_packet(seq_e, timeout, |p| p.opcode == Some(0x81) && p.body.len() >= 5)?;
+        let code = i32::from_le_bytes([res_pkt.body[1], res_pkt.body[2], res_pkt.body[3], res_pkt.body[4]]);
+        let _ = c.wait_packet(seq_e, Duration::from_secs(2), |p| p.opcode == Some(0x1b));
+        c.pump(Duration::from_millis(80));
+        Ok(code)
+    };
+
+    // Part A: 100% weapon chance — negative controls, safe +0->+3 weapon, +0->+4 full-body armor, +4 glow on UserInfo & viewer CharInfo, relog persistence.
+    let (mut h100, port100, db100) = spawn_custom_combat_harness(
+        config,
+        "l2-oracle-ench100-",
+        "[Enchant]\nweaponChance = 100\nmageWeaponChance = 100\narmorChance = 100\n",
+    )
+    .map_err(fail_msg)?;
+    let res100: Result<String, String> = (|| {
+        let mut c1 = login_or_create_char(port100, ACCOUNT_1, CHAR_1, 0, timeout)?.0;
+        let mut viewer = login_or_create_char(port100, ACCOUNT_2, CHAR_2, 0, timeout)?.0;
+        let c1_id = c1.actor_id().ok_or("missing c1 actor_id")?;
+        admin_teleport_and_appear(&mut c1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut viewer, OPEN_SPOT.0 + 50, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        viewer.pump(Duration::from_millis(300));
+
+        let mut gaps = Vec::new();
+        // Neg 1: unarmed EnchantItem -> EnchantResult(2).
+        let seq_un = c1.next_seq();
+        c1.enchant_item(0x7fff_1234)?;
+        let un_pkt = c1.wait_packet(seq_un, timeout, |p| p.opcode == Some(0x81) && p.body.len() >= 5)?;
+        let un_code = i32::from_le_bytes([un_pkt.body[1], un_pkt.body[2], un_pkt.body[3], un_pkt.body[4]]);
+        if un_code != 2 {
+            gaps.push(format!("unarmed_enchant_expected_2_got_{un_code}"));
+        }
+
+        admin_give_adena(&mut c1, CHAR_1, 100_000, timeout)?;
+        let inv_w = admin_shop_buy(&mut c1, "weapon-d", D_WEAPON_ID, 1, timeout)?;
+        let w_obj = inv_w.iter().find(|i| i.item_id == D_WEAPON_ID).map(|i| i.object_id).ok_or("D weapon 129 missing")?;
+        let inv_ng = admin_shop_buy(&mut c1, "weapon-none", NG_SWORD_ID, 1, timeout)?;
+        let ng_obj = inv_ng.iter().find(|i| i.item_id == NG_SWORD_ID).map(|i| i.object_id).ok_or("NG sword 1 missing")?;
+        let inv_fa = admin_shop_buy(&mut c1, "armor-d", D_FULL_ARMOR_ID, 1, timeout)?;
+        let fa_obj = inv_fa.iter().find(|i| i.item_id == D_FULL_ARMOR_ID).map(|i| i.object_id).ok_or("D full armor 396 missing")?;
+        let _ = admin_shop_buy(&mut c1, "enchant-weapon-normal", SCROLL_EW_D, 5, timeout)?;
+        let _ = admin_shop_buy(&mut c1, "enchant-armor-normal", SCROLL_EA_D, 5, timeout)?;
+
+        // Neg 2: armed bogus object ID -> EnchantResult(2), 0 scroll loss.
+        let code_bogus = enchant_once(&mut c1, SCROLL_EW_D, 0x7fff_1234)?;
+        let ew_after_bogus = read_item_amount_ro(&db100, CHAR_1, SCROLL_EW_D)?;
+        if code_bogus != 2 || ew_after_bogus != 5 {
+            gaps.push(format!("armed_bogus_mismatch(code={code_bogus}, scrolls={ew_after_bogus})"));
+        }
+
+        // Neg 3: wrong-grade D-scroll on NG sword -> EnchantResult(2), 0 scroll loss.
+        let code_wrong = enchant_once(&mut c1, SCROLL_EW_D, ng_obj)?;
+        let ew_after_wrong = read_item_amount_ro(&db100, CHAR_1, SCROLL_EW_D)?;
+        if code_wrong != 2 || ew_after_wrong != 5 {
+            gaps.push(format!("wrong_grade_mismatch(code={code_wrong}, scrolls={ew_after_wrong})"));
+        }
+
+        // Safe +0 -> +3 weapon (equipped): verify P.Atk & M.Atk strictly increase, glow == 0 at +3.
+        let seq_eq = c1.next_seq();
+        c1.use_item(w_obj)?;
+        c1.wait_packet(seq_eq, timeout, |p| p.opcode == Some(0x04))?;
+        let ui0 = latest_user_info_for(&c1, c1_id, seq_eq).ok_or("missing UserInfo after equip 129")?;
+        let mut prev_patk = ui0.p_atk;
+        let mut prev_matk = ui0.m_atk;
+        for step in 1..=3 {
+            let seq_s = c1.next_seq();
+            let code = enchant_once(&mut c1, SCROLL_EW_D, w_obj)?;
+            let ui = latest_user_info_for(&c1, c1_id, seq_s).ok_or("missing UserInfo after weapon enchant")?;
+            if code != 0 || ui.p_atk <= prev_patk || ui.m_atk <= prev_matk || ui.enchant_effect != 0 {
+                gaps.push(format!("weapon_plus_{step}_mismatch(code={code}, pAtk={prev_patk}->{} mAtk={prev_matk}->{} glow={})", ui.p_atk, ui.m_atk, ui.enchant_effect));
+            }
+            prev_patk = ui.p_atk;
+            prev_matk = ui.m_atk;
+        }
+        // Enchant weapon +3 -> +4: glow MUST become 4 on self UserInfo AND viewer CharInfo!
+        let seq_p4_v = viewer.next_seq();
+        let seq_p4 = c1.next_seq();
+        let code4 = enchant_once(&mut c1, SCROLL_EW_D, w_obj)?;
+        let ui4 = latest_user_info_for(&c1, c1_id, seq_p4).ok_or("missing UserInfo at +4")?;
+        viewer.pump(Duration::from_millis(350));
+        let ci4_glow = viewer.packets_from(seq_p4_v)
+            .filter(|p| p.opcode == Some(0x03))
+            .filter_map(|p| crate::wire_client::decode_char_info(&p.body).ok())
+            .filter(|ci| ci.actor_id == c1_id)
+            .last()
+            .map(|ci| ci.enchant_effect);
+        if code4 != 0 || ui4.enchant_effect != 4 || ci4_glow != Some(4) {
+            gaps.push(format!("weapon_plus_4_glow_mismatch(code={code4}, ui_glow={}, ci_glow={ci4_glow:?})", ui4.enchant_effect));
+        }
+
+        // Full-body D armor (396) safe +0 -> +4 while equipped: P.Def strictly increases.
+        let seq_eq_a = c1.next_seq();
+        c1.use_item(fa_obj)?;
+        c1.wait_packet(seq_eq_a, timeout, |p| p.opcode == Some(0x04))?;
+        let mut prev_pdef = latest_user_info_for(&c1, c1_id, seq_eq_a).ok_or("missing UserInfo after equip armor")?.p_def;
+        for step in 1..=4 {
+            let seq_a = c1.next_seq();
+            let code = enchant_once(&mut c1, SCROLL_EA_D, fa_obj)?;
+            let ui = latest_user_info_for(&c1, c1_id, seq_a).ok_or("missing UserInfo after armor enchant")?;
+            if code != 0 || ui.p_def <= prev_pdef {
+                gaps.push(format!("full_armor_plus_{step}_mismatch(code={code}, pDef={prev_pdef}->{})", ui.p_def));
+            }
+            prev_pdef = ui.p_def;
+        }
+
+        // Relog persistence: weapon +4 glow & armor +4 preserved in UserInfo & SQLite.
+        viewer.logout_graceful(Duration::from_secs(2));
+        c1.logout_graceful(Duration::from_secs(2));
+        let (mut c1_re, ui_re) = login_or_create_char(port100, ACCOUNT_1, CHAR_1, 0, timeout)?;
+        let db_w_ench = read_item_enchant_ro(&db100, w_obj)?;
+        let db_fa_ench = read_item_enchant_ro(&db100, fa_obj)?;
+        if ui_re.enchant_effect != 4 || db_w_ench != 4 || db_fa_ench != 4 {
+            gaps.push(format!("relog_persist_mismatch(glow={}, db_w={db_w_ench}, db_fa={db_fa_ench})", ui_re.enchant_effect));
+        }
+        c1_re.logout_graceful(Duration::from_secs(2));
+        if !gaps.is_empty() {
+            return Err(gaps.join("; "));
+        }
+        Ok("100% enchant path ok: neg controls, +0->+4 weapon & full armor stats, +4 glow (UserInfo & CharInfo), relog persist".to_string())
+    })();
+    h100.shutdown();
+    let msg100 = res100.map_err(|e| fail_ev("enchanting_beyond_plus_one (safe/glow) failed", e))?;
+
+    // Part B: 0% overenchant chance — safe +3 weapon/unequipped full-armor +4, blessed reset to +0, normal break to D crystals.
+    let (mut h0, port0, db0) = spawn_custom_combat_harness(
+        config,
+        "l2-oracle-ench0-",
+        "[Enchant]\nweaponChance = 0\nmageWeaponChance = 0\narmorChance = 0\nblessedWeaponChance = 0\nblessedMageWeaponChance = 0\n",
+    )
+    .map_err(fail_msg)?;
+    let res0: Result<String, String> = (|| {
+        let mut c1 = login_or_create_char(port0, ACCOUNT_1, CHAR_1, 0, timeout)?.0;
+        let mut gaps = Vec::new();
+        admin_give_adena(&mut c1, CHAR_1, 100_000, timeout)?;
+        let inv_w = admin_shop_buy(&mut c1, "weapon-d", D_WEAPON_ID, 1, timeout)?;
+        let w_obj = inv_w.iter().find(|i| i.item_id == D_WEAPON_ID).map(|i| i.object_id).ok_or("D weapon 129 missing")?;
+        let inv_fa = admin_shop_buy(&mut c1, "armor-d", D_FULL_ARMOR_ID, 1, timeout)?;
+        let fa_obj = inv_fa.iter().find(|i| i.item_id == D_FULL_ARMOR_ID).map(|i| i.object_id).ok_or("D full armor 396 missing")?;
+        let _ = admin_shop_buy(&mut c1, "enchant-weapon-normal", SCROLL_EW_D, 10, timeout)?;
+        let _ = admin_shop_buy(&mut c1, "enchant-armor-normal", SCROLL_EA_D, 5, timeout)?;
+        let _ = admin_shop_buy(&mut c1, "enchant-weapon-blessed", BLESSED_EW_D, 2, timeout)?;
+
+        // Unequipped full-body armor (396) MUST still be safe up to +4 even with armorChance = 0!
+        for step in 1..=4 {
+            let code = enchant_once(&mut c1, SCROLL_EA_D, fa_obj)?;
+            let ench = read_item_enchant_ro(&db0, fa_obj)?;
+            if code != 0 || ench != step {
+                gaps.push(format!("unequipped_full_armor_safe_{step}_failed(code={code}, db_ench={ench})"));
+                break;
+            }
+        }
+        // Safe +0 -> +3 on weapon with 0% chance.
+        for step in 1..=3 {
+            let code = enchant_once(&mut c1, SCROLL_EW_D, w_obj)?;
+            let ench = read_item_enchant_ro(&db0, w_obj)?;
+            if code != 0 || ench != step {
+                gaps.push(format!("weapon_safe_{step}_failed(code={code}, db_ench={ench})"));
+                break;
+            }
+        }
+        // Overenchant +3 -> +4 with BLESSED scroll (0% chance): EnchantResult(2), item survives at enchant=0!
+        let bw_code = enchant_once(&mut c1, BLESSED_EW_D, w_obj)?;
+        let w_alive_after_blessed = item_exists_ro(&db0, w_obj)?;
+        let w_ench_after_blessed = read_item_enchant_ro(&db0, w_obj).unwrap_or(-1);
+        let bw_left = read_item_amount_ro(&db0, CHAR_1, BLESSED_EW_D)?;
+        if bw_code != 2 || !w_alive_after_blessed || w_ench_after_blessed != 0 || bw_left != 1 {
+            gaps.push(format!("blessed_fail_mismatch(code={bw_code}, alive={w_alive_after_blessed}, ench={w_ench_after_blessed}, bw_left={bw_left})"));
+        }
+
+        // Bring back to +3 safe, then overenchant +3 -> +4 with NORMAL scroll (0% chance): breaks into exact D crystals!
+        for _ in 1..=3 {
+            let _ = enchant_once(&mut c1, SCROLL_EW_D, w_obj)?;
+        }
+        let cryst0 = read_item_amount_ro(&db0, CHAR_1, CRYSTAL_D)?;
+        let brk_code = enchant_once(&mut c1, SCROLL_EW_D, w_obj)?;
+        let w_alive_after_break = item_exists_ro(&db0, w_obj)?;
+        let cryst1 = read_item_amount_ro(&db0, CHAR_1, CRYSTAL_D)?;
+        let expected_cryst = i64::from(l2_items_core::enchant_rules::break_crystal_yield(2545, "D", true, 3));
+        if brk_code != 1 || w_alive_after_break || (cryst1 - cryst0) != expected_cryst {
+            gaps.push(format!("normal_break_mismatch(code={brk_code}, alive={w_alive_after_break}, cryst={cryst0}->{cryst1}, exp_delta={expected_cryst})"));
+        }
+
+        c1.logout_graceful(Duration::from_secs(2));
+        if !gaps.is_empty() {
+            return Err(gaps.join("; "));
+        }
+        Ok(format!("0% overenchant ok: unequipped full-armor safe +4, blessed reset +0, break +{expected_cryst} D-crystals"))
+    })();
+    h0.shutdown();
+    let msg0 = res0.map_err(|e| fail_ev("enchanting_beyond_plus_one (break/blessed) failed", e))?;
+    Ok(format!("{msg100} | {msg0}"))
 }

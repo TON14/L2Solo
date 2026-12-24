@@ -1623,6 +1623,7 @@ pub struct UserInfoPacket {
     pub cubics: Vec<i16>,
     pub max_cp: i32,
     pub cp: i32,
+    pub enchant_effect: u8,
 }
 
 pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
@@ -1709,6 +1710,7 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
     let _ = r.read_d()?;
     let max_cp = r.read_d()?;
     let cp = r.read_d()?;
+    let enchant_effect = r.read_c()?;
     Ok(UserInfoPacket {
         x,
         y,
@@ -1748,6 +1750,7 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
         cubics,
         max_cp,
         cp,
+        enchant_effect,
     })
 }
 
@@ -1893,6 +1896,7 @@ pub struct CharInfoPacket {
     pub class_id: i32,
     pub title: String,
     pub clan_id: i32,
+    pub enchant_effect: u8,
 }
 
 pub fn decode_char_info(buf: &[u8]) -> Result<CharInfoPacket, DecodeError> {
@@ -1917,6 +1921,29 @@ pub fn decode_char_info(buf: &[u8]) -> Result<CharInfoPacket, DecodeError> {
     }
     let title = r.read_s()?;
     let clan_id = r.read_d()?;
+    let _crest_id = r.read_d()?;
+    let _ally_id = r.read_d()?;
+    let _ally_crest_id = r.read_d()?;
+    let _ = r.read_d()?;
+    let _standing = r.read_c()?;
+    let _running = r.read_c()?;
+    let _combat = r.read_c()?;
+    let _dead = r.read_c()?;
+    let _invisible = r.read_c()?;
+    let _mount_type = r.read_c()?;
+    let _private_store_type = r.read_c()?;
+    let cubics_len = checked_count(i32::from(r.read_h()?), "char_info.cubics", r.remaining(), 2)?;
+    for _ in 0..cubics_len {
+        let _ = r.read_h()?;
+    }
+    let _party_matching = r.read_c()?;
+    let _abnormal_mask = r.read_d()?;
+    let _swimming = r.read_c()?;
+    let _eval_score = r.read_h()?;
+    let _mount_npc_id = r.read_d()?;
+    let _class_id2 = r.read_d()?;
+    let _ = r.read_d()?;
+    let enchant_effect = r.read_c()?;
     Ok(CharInfoPacket {
         x,
         y,
@@ -1928,7 +1955,23 @@ pub fn decode_char_info(buf: &[u8]) -> Result<CharInfoPacket, DecodeError> {
         class_id,
         title,
         clan_id,
+        enchant_effect,
     })
+}
+
+/// Decodes `ExAutoSoulShot (0xfe:0x12)` -> `(item_id, enabled)`.
+pub fn decode_ex_auto_soul_shot(buf: &[u8]) -> Result<(i32, bool), DecodeError> {
+    let mut r = begin_decode(buf, 0xfe)?;
+    let sub = r.read_h()?;
+    if sub != 0x12 {
+        return Err(DecodeError::UnexpectedOpcode {
+            expected: 0x12,
+            actual: Some(u8::try_from(sub & 0xff).unwrap_or(0)),
+        });
+    }
+    let item_id = r.read_d()?;
+    let enabled = r.read_d()? != 0;
+    Ok((item_id, enabled))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 161
-//! normal-path oracle checks across the 8 verifier modules (157 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 164
+//! normal-path oracle checks across the 8 verifier modules (160 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 161 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 164 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -404,7 +404,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::skill_books_and_catalog",
     "c4_services_world::clan_hall_doors_and_catalog",
     "c4_services_world::environmental_zones_and_arenas",
-    // c4_combat_skills (21)
+    // c4_combat_skills (24)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
     "c4_combat_skills::cast_interrupt_maxhp_and_level",
@@ -426,6 +426,9 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_combat_skills::positional_angle_sectors_90_deg",
     "c4_combat_skills::blow_overhit_shield_order_and_negate_level",
     "c4_combat_skills::mp_reuse_buckets_quiver_race_fortune_unlock",
+    "c4_combat_skills::live_shots_and_arrows",
+    "c4_combat_skills::cp_combat_potions_regen",
+    "c4_combat_skills::enchanting_beyond_plus_one",
     // c4_party_pets_ai (21)
     "c4_party_pets_ai::party_individual_level_gap_penalty",
     "c4_party_pets_ai::party_remainder_random_distribution",
@@ -861,9 +864,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.live_shots_and_arrows",
         domain: DomainId::Domain2,
         title: "Live player Soulshots/Spiritshots/Blessed Spiritshots (0xd0:0x05) & Arrows",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for 2x/4x shot multipliers, cast speed, grade mismatch, multi-shot consumption, and out-of-arrows bow blocking.",
+        status: ContractStatus::OracleReadyRed,
+        linked_checks: &["c4_combat_skills::live_shots_and_arrows"],
+        gap_reason: "Stage 1 oracle added; pending Stage 2 server fix and live E2E verification.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -888,9 +891,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.enchanting_beyond_plus_one",
         domain: DomainId::Domain2,
         title: "Enchanting beyond +1 (safe +3/+4, overenchant break, blessed reset-to-0, +4 glow, armor/jewelry stats)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage past +0->+1 safe weapon enchant (missing overenchant risk, crystal break, blessed reset, armor/jewelry enchant, and +4 glow).",
+        status: ContractStatus::OracleReadyRed,
+        linked_checks: &["c4_combat_skills::enchanting_beyond_plus_one"],
+        gap_reason: "Stage 1 oracle added; pending Stage 2 server fix and live E2E verification.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -924,9 +927,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.cp_combat_potions_regen",
         domain: DomainId::Domain2,
         title: "Live CP combat absorption, CP potions & CP regeneration",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for PvP CP depletion before HP, CP potions, and resting/standing CP regen.",
+        status: ContractStatus::OracleReadyRed,
+        linked_checks: &["c4_combat_skills::cp_combat_potions_regen"],
+        gap_reason: "Stage 1 oracle added; pending Stage 2 server fix and live E2E verification.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2600,13 +2603,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 161/161 check bijection, and (when
+/// Validates structural invariants, exact 164/164 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 161 {
+    if ALL_ORACLE_CHECK_IDS.len() != 164 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 161 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 164 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

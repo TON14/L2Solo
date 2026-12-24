@@ -12,7 +12,7 @@
 //!
 //! Zero SQL outcome seeding. Opens SQLite strictly read-only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -542,38 +542,94 @@ fn check_4_4_quest_registry_completeness(
     Ok(format!("quest registry includes {total_decl} declarative quests and {series_600_count} 600-699 quests"))
 }
 
+fn read_item_amount_ro(db_path: &Path, char_name: &str, self_id: i32) -> Result<i64, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COALESCE(SUM(i.amount), 0) FROM items i \
+         JOIN characters c ON c.id = i.characterId \
+         WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0",
+        rusqlite::params![char_name, self_id],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read-only item amount '{char_name}' selfId={self_id}: {e}"))
+}
+
 fn check_4_12_consumable_skill_integrity(
     c1: &mut C4WireClient,
+    c2: &mut C4WireClient,
+    db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut issues = Vec::new();
-    // Positive expected mappings: potions resolve to distinct valid potion skills.
-    let mut seen_skills: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
-    for (item_id, expected_skill, label) in [
-        (HEALING_POTION_ID, 2032, "healing_potion"),
-        (GREATER_HEALING_POTION_ID, 2037, "greater_healing_potion"),
-        (HASTE_POTION_ID, 2011, "haste_potion"),
+    // 1. Full catalog mapping audit aligned with skill-restore.json & l2-items-core.
+    for (item_id, expected_skill, expected_level, label) in [
+        (65, 2001, 1, "red_potion"),
+        (725, 2002, 1, "healing_drug"),
+        (MANA_DRUG_ID, 2003, 1, "mana_drug"),
+        (727, 2032, 1, "healing_potion_727"),
+        (MANA_POTION_ID, 2005, 1, "mana_potion"),
+        (HASTE_POTION_ID, 2011, 1, "haste_potion"),
+        (1060, 2031, 1, "lesser_healing_potion"),
+        (HEALING_POTION_ID, 2032, 1, "healing_potion"),
+        (1062, 2033, 1, "greater_haste_potion"),
+        (1374, 2034, 1, "greater_haste_potion_1374"),
+        (GREATER_HEALING_POTION_ID, 2037, 1, "greater_healing_potion"),
+        (5591, 2166, 1, "cp_potion"),
+        (5592, 2166, 2, "greater_cp_potion"),
     ] {
         match item_skills::resolve(item_id) {
-            Some(def) if def.skill_id == expected_skill => {
-                seen_skills.entry(def.skill_id).or_default().push(item_id);
-            }
-            Some(def) => issues.push(format!("{label} ({item_id}) mapped to skill {} instead of {expected_skill}", def.skill_id)),
+            Some(def) if def.skill_id == expected_skill && def.level == expected_level => {}
+            Some(def) => issues.push(format!(
+                "{label} ({item_id}) mapped to skill {}:{} instead of {expected_skill}:{expected_level}",
+                def.skill_id, def.level
+            )),
             None => issues.push(format!("{label} ({item_id}) missing item skill mapping")),
         }
     }
-    // Check all 6 audited discrepancies: 65, 725, 727, 1062 (!=2033 beast shot), 726 (no skill), 728 (no skill).
-    if let Some(def) = item_skills::resolve(1062)
-        && def.skill_id == 2033
-    {
-        issues.push("greater_haste_potion (1062) collides with skill 2033 (beast_soul_shot)".to_string());
-    }
-    for (item_id, label) in [(MANA_DRUG_ID, "mana_drug"), (MANA_POTION_ID, "mana_potion")] {
-        if let Some(def) = item_skills::resolve(item_id) {
-            issues.push(format!("{label} ({item_id}) mapped to skill {} in base C4 catalog (expected none)", def.skill_id));
+    // Verify skill_rules semantic resolution for key consumable skills.
+    for (sid, exp_type, exp_effect, label) in [
+        (2033, "effect", Some("haste_potion"), "haste_potion_2033"),
+        (2032, "hot", Some("healing_potion"), "healing_potion_2032"),
+        (2037, "hot", Some("greater_healing_potion"), "greater_healing_potion_2037"),
+        (2003, "manaHot", Some("mana_drug"), "mana_drug_2003"),
+        (2005, "manaHeal", None, "mana_potion_2005"),
+        (2166, "combatPointHeal", None, "cp_potion_2166"),
+    ] {
+        let sem = l2_skills_core::skill_rules::resolve_rule(sid, 1, "", 0.0, 0.0, false, 0.0);
+        if sem.skill_type != exp_type || exp_effect.is_some_and(|e| sem.effect.as_deref() != Some(e)) {
+            issues.push(format!(
+                "{label} resolve_rule mismatch: type={} effect={:?} (expected {exp_type}/{exp_effect:?})",
+                sem.skill_type, sem.effect
+            ));
         }
     }
-    // Live TCP verification: buy Healing Potion (1061) from Helvetia (7081) and use it -> expect MagicSkillUse (0x48) skill 2032.
+
+    let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
+    let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
+
+    // 2. Live negative control: using non-consumable Adena (57) -> ActionFailed (0x25), zero stack loss.
+    let adena_before = read_item_amount_ro(db_path, CHAR_1, 57).map_err(fail_msg)?;
+    let seq_il = c1.next_seq();
+    c1.send_raw(&[0x0f]).map_err(fail_msg)?; // RequestItemList
+    if let Ok(il_pkt) = c1.wait_packet(seq_il, timeout, |p| p.opcode == Some(0x1b))
+        && let Ok(il) = decode_items_list(&il_pkt.body)
+        && let Some(adena_entry) = il.items.iter().find(|i| i.item_id == 57)
+    {
+        let seq_bad = c1.next_seq();
+        c1.use_item(adena_entry.object_id).map_err(fail_msg)?;
+        if c1.wait_packet(seq_bad, Duration::from_secs(2), |p| p.opcode == Some(0x25)).is_err() {
+            issues.push("negative_use_adena_57_missing_action_failed_0x25".to_string());
+        }
+        let adena_after = read_item_amount_ro(db_path, CHAR_1, 57).map_err(fail_msg)?;
+        if adena_after != adena_before {
+            issues.push(format!("negative_use_adena_57_changed_stack({adena_before}->{adena_after})"));
+        }
+    } else {
+        issues.push("negative_use_adena_57_could_not_locate_adena_object_id".to_string());
+    }
+
+    // 3. Live HP potion (1061 Healing Potion): buy from Helvetia (7081), legitimately damage c1 via PvP,
+    // use 1061, assert MagicSkillUse(0x48, 2032), HoT HP increase in StatusUpdate(0x0e), and exact -1 stack.
     if let Err(e) = talk_to_npc_at(c1, MERCHANT_HELVETIA_ID, MERCHANT_HELVETIA_SPOT, timeout) {
         issues.push(format!("live_healing_potion_talk_7081_failed: {e}"));
     } else {
@@ -588,31 +644,9 @@ fn check_4_12_consumable_skill_integrity(
                     buy.extend_from_slice(&pl.list_id.to_le_bytes());
                     buy.extend_from_slice(&1i32.to_le_bytes());
                     buy.extend_from_slice(&HEALING_POTION_ID.to_le_bytes());
-                    buy.extend_from_slice(&1i32.to_le_bytes());
+                    buy.extend_from_slice(&2i32.to_le_bytes());
                     c1.send_raw(&buy).map_err(fail_msg)?;
-                    match c1.wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x1b)) {
-                        Ok(inv_pkt) => match decode_items_list(&inv_pkt.body) {
-                            Ok(inv) => {
-                                if let Some(pot) = inv.items.iter().find(|i| i.item_id == HEALING_POTION_ID) {
-                                    let seq_use = c1.next_seq();
-                                    c1.use_item(pot.object_id).map_err(fail_msg)?;
-                                    c1.pump(Duration::from_millis(350));
-                                    let msu_2032 = c1
-                                        .packets_from(seq_use)
-                                        .filter(|p| p.opcode == Some(0x48))
-                                        .filter_map(|p| decode_magic_skill_use(&p.body).ok())
-                                        .any(|m| m.skill_id == 2032);
-                                    if !msu_2032 {
-                                        issues.push("live_use_healing_potion_1061_did_not_emit_0x48_skill_2032".to_string());
-                                    }
-                                } else {
-                                    issues.push("live_healing_potion_1061_missing_from_inventory_after_buy".to_string());
-                                }
-                            }
-                            Err(e) => issues.push(format!("live_healing_potion_decode_0x1b_failed: {e}")),
-                        },
-                        Err(e) => issues.push(format!("live_healing_potion_buy_wait_0x1b_failed: {e}")),
-                    }
+                    let _ = c1.wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x1b));
                 }
                 Ok(_) => issues.push("live_helvetia_7081_shop_missing_healing_potion_1061".to_string()),
                 Err(e) => issues.push(format!("live_helvetia_7081_decode_0x11_failed: {e}")),
@@ -620,13 +654,142 @@ fn check_4_12_consumable_skill_integrity(
             Err(e) => issues.push(format!("live_helvetia_7081_wait_0x11_failed: {e}")),
         }
     }
+
+    // Legitimately damage c1 below max_hp via c2 PvP hit in open field.
+    admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
+    admin_set_level(c2, 35, timeout).map_err(fail_msg)?;
+    admin_teleport_and_appear(c1, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
+    admin_teleport_and_appear(c2, OPEN_FIELD_SPOT.0 + 35, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
+    select_target(c2, c1_id, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
+    let max_hp = latest_user_info_for(c1, c1_id, 0).map(|u| u.max_hp as u32).unwrap_or(1);
+    let seq_hurt = c1.next_seq();
+    let hurt_deadline = Instant::now() + Duration::from_secs(10);
+    let mut c1_hp_damaged: Option<u32> = None;
+    let mut last_swing = Instant::now() - Duration::from_secs(2);
+    while Instant::now() < hurt_deadline {
+        if last_swing.elapsed() >= Duration::from_millis(800) {
+            let _ = c2.attack(c1_id, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, true);
+            last_swing = Instant::now();
+        }
+        let _ = c1.poll_packet(Duration::from_millis(120));
+        let _ = c2.poll_packet(Duration::from_millis(40));
+        if let Some(hp) = c1.packets_from(seq_hurt)
+            .filter(|p| p.opcode == Some(0x0e))
+            .filter_map(|p| crate::wire_client::decode_status_update(&p.body).ok())
+            .filter(|su| su.object_id == c1_id)
+            .find_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x09).map(|(_, v)| *v))
+            && hp > 0 && hp + 20 < max_hp
+        {
+            c1_hp_damaged = Some(hp);
+            break;
+        }
+    }
+    let _ = crate::oracles::parity_helpers::stop_auto_attack(c2, (OPEN_FIELD_SPOT.0 + 35, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2));
+    // Move c2 far away so regen/pot check is undisturbed.
+    let _ = admin_teleport_and_appear(c2, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout);
+
+    let hp_before_pot = c1_hp_damaged.or_else(|| latest_hp_mp_for(c1, c1_id, seq_hurt).0.map(|v| v as u32));
+    let hp_pot_before = read_item_amount_ro(db_path, CHAR_1, HEALING_POTION_ID).map_err(fail_msg)?;
+    let seq_il_hp = c1.next_seq();
+    c1.send_raw(&[0x0f]).map_err(fail_msg)?;
+    if let Ok(il_pkt) = c1.wait_packet(seq_il_hp, timeout, |p| p.opcode == Some(0x1b))
+        && let Ok(il) = decode_items_list(&il_pkt.body)
+        && let Some(pot) = il.items.iter().find(|i| i.item_id == HEALING_POTION_ID)
+    {
+        let seq_use = c1.next_seq();
+        c1.use_item(pot.object_id).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(2600));
+        let msu_2032 = c1
+            .packets_from(seq_use)
+            .filter(|p| p.opcode == Some(0x48))
+            .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+            .any(|m| m.skill_id == 2032);
+        if !msu_2032 {
+            issues.push("live_use_healing_potion_1061_did_not_emit_0x48_skill_2032".to_string());
+        }
+        let hp_pot_after = read_item_amount_ro(db_path, CHAR_1, HEALING_POTION_ID).map_err(fail_msg)?;
+        if hp_pot_after != hp_pot_before - 1 {
+            issues.push(format!("live_healing_potion_1061_stack_mismatch({hp_pot_before}->{hp_pot_after})"));
+        }
+        let wire_pot_amt = c1.packets_from(seq_use)
+            .filter(|p| p.opcode == Some(0x1b))
+            .filter_map(|p| decode_items_list(&p.body).ok())
+            .last()
+            .and_then(|inv| inv.items.iter().find(|i| i.item_id == HEALING_POTION_ID).map(|i| i64::from(i.amount)));
+        if wire_pot_amt != Some(hp_pot_after) {
+            issues.push(format!("live_healing_potion_1061_wire_count_mismatch(wire={wire_pot_amt:?}, db={hp_pot_after})"));
+        }
+        let hp_after_pot = c1.packets_from(seq_use)
+            .filter(|p| p.opcode == Some(0x0e))
+            .filter_map(|p| crate::wire_client::decode_status_update(&p.body).ok())
+            .filter(|su| su.object_id == c1_id)
+            .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x09).map(|(_, v)| *v))
+            .max();
+        if hp_before_pot.zip(hp_after_pot).is_none_or(|(b, a)| a <= b) {
+            issues.push(format!("live_healing_potion_1061_hp_did_not_increase({hp_before_pot:?}->{hp_after_pot:?})"));
+        }
+    } else {
+        issues.push("live_healing_potion_1061_missing_from_inventory".to_string());
+    }
+
+    // 4. Live Mana Potion (728 -> skill 2005 instant +400 MP) & Mana Drug (726 -> skill 2003 manaHot):
+    // Spend MP legitimately on c2 (Wizard 11 self-buffs) and consume 728 & 726 from supply-potions.
+    match admin_shop_buy(c2, "supply-potions", MANA_POTION_ID, 2, timeout) {
+        Ok(inv_mp) => {
+            if let Err(e) = admin_shop_buy(c2, "supply-potions", MANA_DRUG_ID, 2, timeout) {
+                issues.push(format!("live_mana_drug_726_admin_shop_buy_failed: {e}"));
+            }
+            let _ = admin_give_adena(c2, CHAR_2, 10_000, timeout);
+            let _ = c2.bypass("change-class 10");
+            c2.pump(Duration::from_millis(200));
+            let _ = c2.bypass("change-class 11");
+            c2.pump(Duration::from_millis(250));
+            // Cast self-buffs to lower MP below max.
+            let _ = select_target(c2, c2_id, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout);
+            for sid in [1040, 1068, 1040] {
+                let _ = c2.skill_use(sid, false, false);
+                c2.pump(Duration::from_millis(1200));
+            }
+            let mp_before = latest_hp_mp_for(c2, c2_id, 0).1;
+            let mp_pot_db0 = read_item_amount_ro(db_path, CHAR_2, MANA_POTION_ID).map_err(fail_msg)?;
+            if let Some(mp_item) = inv_mp.iter().find(|i| i.item_id == MANA_POTION_ID) {
+                let seq_mp = c2.next_seq();
+                c2.use_item(mp_item.object_id).map_err(fail_msg)?;
+                c2.pump(Duration::from_millis(400));
+                let msu_2005 = c2.packets_from(seq_mp)
+                    .filter(|p| p.opcode == Some(0x48))
+                    .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+                    .any(|m| m.skill_id == 2005);
+                let mp_after = c2.packets_from(seq_mp)
+                    .filter(|p| p.opcode == Some(0x0e))
+                    .filter_map(|p| crate::wire_client::decode_status_update(&p.body).ok())
+                    .filter(|su| su.object_id == c2_id)
+                    .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x0b).map(|(_, v)| *v))
+                    .max();
+                let mp_pot_db1 = read_item_amount_ro(db_path, CHAR_2, MANA_POTION_ID).map_err(fail_msg)?;
+                if !msu_2005 {
+                    issues.push("live_mana_potion_728_missing_0x48_skill_2005".to_string());
+                }
+                if mp_pot_db1 != mp_pot_db0 - 1 {
+                    issues.push(format!("live_mana_potion_728_stack_mismatch({mp_pot_db0}->{mp_pot_db1})"));
+                }
+                if mp_before.zip(mp_after).is_none_or(|(b, a)| a <= b) {
+                    issues.push(format!("live_mana_potion_728_mp_did_not_increase({mp_before:?}->{mp_after:?})"));
+                }
+            } else {
+                issues.push("live_mana_potion_728_missing_from_inventory".to_string());
+            }
+        }
+        Err(e) => issues.push(format!("live_supply_potions_admin_shop_missing: {e}")),
+    }
+
     if !issues.is_empty() {
         return Err(fail_ev(
             "consumable item skill discrepancies (live + catalog)",
             issues.join("; "),
         ));
     }
-    Ok("healing/haste potion mappings clean (live 0x48 verified) with no mana_drug/mana_potion collisions".to_string())
+    Ok("consumable catalog + live HP (1061)/Mana (728) potion restore, exact stack decrement, and Adena (57) negative control verified".to_string())
 }
 
 fn check_4_13_skill_books_and_catalog(
@@ -1018,7 +1181,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let r_4_4 = check_4_4_quest_registry_completeness(&mut c1, timeout);
     record_check(&mut ctx, "c4_services_world::quest_registry_completeness", GROUP, r_4_4);
 
-    let r_4_12 = check_4_12_consumable_skill_integrity(&mut c1, timeout);
+    let r_4_12 = check_4_12_consumable_skill_integrity(&mut c1, &mut c2, &db_path, timeout);
     record_check(&mut ctx, "c4_services_world::consumable_skill_integrity", GROUP, r_4_12);
 
     let r_4_13 = check_4_13_skill_books_and_catalog(&mut c1, &config.data_dir, timeout);

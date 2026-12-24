@@ -1613,45 +1613,82 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 }
             };
 
-            // Positive control: sit/stand ChangeWaitType broadcast (0x2f) matching actor_id & wait_type
+            // Double-Lock posture toggle: sit (0x2f=0), reject double-sit (0x25, no dup 0x2f),
+            // reject walk while seated (0x25, no 0x01), reject attack while seated (0x25, no 0x05),
+            // stand (0x2f=1), then verify walk succeeds (0x01).
             let killer_id = killer.actor_id();
-            let seq_sit = killer.next_seq();
-            let sit_res = send_change_wait_type(&mut killer, 0).and_then(|()| {
+            let posture_res: Result<(), String> = (|| {
+                let kid = killer_id.ok_or_else(|| "missing killer actor_id".to_string())?;
+                let pos_mob = wait_for_mob(&mut killer, GREMLIN_TEMPLATE_ID, true, &HashSet::new(), 1500.0, timeout)
+                    .map_err(|e| format!("posture target mob lookup: {e}"))?;
+                let seq_sit = killer.next_seq();
+                send_change_wait_type(&mut killer, 0)?;
                 killer.wait_packet(seq_sit, Duration::from_secs(3), |p| {
                     p.opcode == Some(0x2f)
                         && p.body.len() >= 9
-                        && killer_id.is_some_and(|id| {
-                            i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == id
-                        })
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == kid
                         && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 0
-                })
-            });
-            let seq_stand = killer.next_seq();
-            let stand_res = send_change_wait_type(&mut killer, 1).and_then(|()| {
+                })?;
+                // Negative 1: duplicate sit while already seated -> ActionFailed (0x25), no duplicate 0x2f.
+                let seq_dup = killer.next_seq();
+                send_change_wait_type(&mut killer, 0)?;
+                killer.wait_packet(seq_dup, Duration::from_secs(3), |p| p.opcode == Some(0x25))?;
+                killer.pump(Duration::from_millis(120));
+                if killer.packets_from(seq_dup).any(|p| p.opcode == Some(0x2f)) {
+                    return Err("duplicate sit emitted ChangeWaitType (0x2f)".to_string());
+                }
+                // Negative 2: walk while seated -> ActionFailed (0x25), zero MoveToLocation (0x01).
+                let seq_w = killer.next_seq();
+                let (px, py, pz) = killer.actor_loc();
+                killer.walk(px + 80, py, pz, px, py, pz)?;
+                killer.wait_packet(seq_w, Duration::from_secs(3), |p| p.opcode == Some(0x25))?;
+                killer.pump(Duration::from_millis(150));
+                if killer.packets_from(seq_w).any(|p| decode_move_to_location_dest(&p.body).is_some_and(|(oid, _, _, _)| oid == kid)) {
+                    return Err("walk while seated emitted MoveToLocation (0x01)".to_string());
+                }
+                // Negative 3: attack while seated -> ActionFailed (0x25), zero Attack (0x05).
+                let seq_a = killer.next_seq();
+                killer.attack(pos_mob.object_id, pos_mob.x, pos_mob.y, pos_mob.z, false)?;
+                killer.wait_packet(seq_a, Duration::from_secs(3), |p| p.opcode == Some(0x25))?;
+                killer.pump(Duration::from_millis(200));
+                if killer.packets_from(seq_a).any(|p| decode_attack_header(&p.body).is_some_and(|(s, _, _, _)| s == kid)) {
+                    return Err("attack while seated emitted Attack (0x05)".to_string());
+                }
+                // Stand up and confirm walk positive control emits MoveToLocation (0x01).
+                let seq_stand = killer.next_seq();
+                send_change_wait_type(&mut killer, 1)?;
                 killer.wait_packet(seq_stand, Duration::from_secs(3), |p| {
                     p.opcode == Some(0x2f)
                         && p.body.len() >= 9
-                        && killer_id.is_some_and(|id| {
-                            i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == id
-                        })
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == kid
                         && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 1
-                })
-            });
-            if sit_res.is_ok() && stand_res.is_ok() {
-                ctx.pass(
+                })?;
+                let seq_walk_ok = killer.next_seq();
+                killer.walk(px + 60, py, pz, px, py, pz)?;
+                killer.wait_packet(seq_walk_ok, Duration::from_secs(3), |p| {
+                    decode_move_to_location_dest(&p.body).is_some_and(|(oid, _, _, _)| oid == kid)
+                })?;
+                // Return to spawn position cleanly.
+                let seq_back = killer.next_seq();
+                killer.walk(px, py, pz, px + 60, py, pz)?;
+                let _ = killer.wait_packet(seq_back, Duration::from_secs(2), |p| p.opcode == Some(0x01));
+                killer.pump(Duration::from_millis(250));
+                Ok(())
+            })();
+            match posture_res {
+                Ok(()) => ctx.pass(
                     "combat_ai_pets::posture_toggle",
                     GROUP_COMBAT,
-                    "ChangeWaitType sit/stand (0x2f) confirmed over TCP",
-                );
-            } else {
-                ctx.fail(
+                    "ChangeWaitType sit/stand (0x2f) + double-sit/walk/attack guards (0x25) + stand-walk positive control verified over TCP",
+                ),
+                Err(err) => ctx.fail(
                     "combat_ai_pets::posture_toggle",
                     GROUP_COMBAT,
                     Some("TON14/L2Solo#297"),
                     Some("regen.posture_residence"),
-                    "Sit/stand ChangeWaitType (0x2f) failed",
-                    Some(format!("sit={sit_res:?} stand={stand_res:?}")),
-                );
+                    "Posture toggle Double-Lock check failed",
+                    Some(err),
+                ),
             }
 
             // Real melee combat at level 1: kill Gremlin (5198), assert exact 29 EXP / 2 SP delta & DB match, bystander 0/0
