@@ -27,8 +27,9 @@ use serde_json::Value;
 use crate::oracles::{open_db_readonly, OracleCtx, OracleStatus};
 use crate::smokes::{dist_2d, ensure_char, login_and_read, select_target};
 use crate::wire_client::{
-    decode_items_list, decode_npc_html_message, decode_npc_info_header, decode_purchase_list,
-    decode_teleport_to_location, C4WireClient,
+    decode_items_list, decode_multi_sell_list, decode_npc_html_message, decode_npc_info_header,
+    decode_purchase_list, decode_teleport_to_location, decode_warehouse_withdrawal_header,
+    C4WireClient,
 };
 
 use super::town_npcs::GROUP;
@@ -527,7 +528,8 @@ fn classify_roles(
         || tl.contains("seer")
         || tl.contains("tetrarch")
         || tl.contains("abyssal celebrant")
-        || tl.contains("priest of the earth");
+        || tl.contains("priest of the earth")
+        || tl.contains("hierarch");
     let is_ziggurat = matches!(sid, 8095..=8110 | 8114..=8125);
     let is_gatekeeper = kind == "Teleporter" || tl.contains("gatekeeper") || is_ziggurat;
     let is_other_service = matches!(
@@ -885,10 +887,12 @@ fn open_npc_dialog(
         for p in client.packets_from(seq_tp) {
             if p.opcode == Some(0x16) {
                 if let Ok(n) = decode_npc_info_header(&p.body) {
-                    known_npcs
-                        .entry(n.template_id)
-                        .or_default()
-                        .push((n.object_id, n.x, n.y, n.z));
+                    let entries = known_npcs.entry(n.template_id).or_default();
+                    if let Some(existing) = entries.iter_mut().find(|e| e.0 == n.object_id) {
+                        *existing = (n.object_id, n.x, n.y, n.z);
+                    } else {
+                        entries.push((n.object_id, n.x, n.y, n.z));
+                    }
                 }
             }
         }
@@ -1154,6 +1158,8 @@ fn check_single_target(
                     if is_outside_ziggurat {
                         return Err("ziggurat_allowed_unregistered_teleport_0x28".to_string());
                     }
+                } else if !is_outside_ziggurat {
+                    return Err(format!("exit_ziggurat_refused_exit(op={:?})", pkt.opcode));
                 } else if pkt.opcode == Some(0x0f) {
                     check_html_reply(client, &pkt, &z_cmd)?;
                 }
@@ -1213,8 +1219,19 @@ fn check_single_target(
                     match pkt.opcode {
                         Some(0x28) => ack_teleport_if_moved(client, last_tp, pkt.seq)?,
                         Some(0x0f) => check_html_reply(client, &pkt, &bs_cmd)?,
+                        Some(0x11) => {
+                            let _ = decode_purchase_list_count(&pkt.body)?;
+                        }
+                        Some(0x10) => {
+                            let _ = decode_sell_list_entries(&pkt.body)?;
+                        }
+                        Some(0xd0) => {
+                            if decode_multisell_list_count(&pkt.body)? == 0 {
+                                return Err(format!("blacksmith_multisell_empty({bs_cmd})"));
+                            }
+                        }
                         Some(0x25) => return Err(format!("blacksmith_refused_0x25({bs_cmd})")),
-                        _ => {}
+                        other => return Err(format!("blacksmith_unexpected_op({bs_cmd}):{other:?}")),
                     }
                 }
             } else if target.roles.is_guild_master {
@@ -1235,8 +1252,19 @@ fn check_single_target(
                 match pkt.opcode {
                     Some(0x28) => ack_teleport_if_moved(client, last_tp, pkt.seq)?,
                     Some(0x0f) => check_html_reply(client, &pkt, &gm_cmd)?,
+                    Some(0x11) => {
+                        let _ = decode_purchase_list_count(&pkt.body)?;
+                    }
+                    Some(0x10) => {
+                        let _ = decode_sell_list_entries(&pkt.body)?;
+                    }
+                    Some(0xd0) => {
+                        if decode_multisell_list_count(&pkt.body)? == 0 {
+                            return Err(format!("guild_master_multisell_empty({gm_cmd})"));
+                        }
+                    }
                     Some(0x25) => return Err(format!("guild_master_refused_0x25({gm_cmd})")),
-                    _ => {}
+                    other => return Err(format!("guild_master_unexpected_op({gm_cmd}):{other:?}")),
                 }
             } else {
                 // Keep the sweep character unregistered for Seven Signs so outside Ziggurat
@@ -1278,8 +1306,35 @@ fn check_single_target(
                 match pkt.opcode {
                     Some(0x28) => ack_teleport_if_moved(client, last_tp, pkt.seq)?,
                     Some(0x0f) => check_html_reply(client, &pkt, &svc_cmd)?,
+                    Some(0x11) => {
+                        let _ = decode_purchase_list_count(&pkt.body)?;
+                    }
+                    Some(0x10) => {
+                        let _ = decode_sell_list_entries(&pkt.body)?;
+                    }
+                    Some(0xd0) => {
+                        if decode_multisell_list_count(&pkt.body)? == 0 {
+                            return Err(format!("service_multisell_empty({svc_cmd})"));
+                        }
+                    }
+                    Some(0x41 | 0x42) => {
+                        let mut hdr = pkt.body.clone();
+                        if !hdr.is_empty() {
+                            hdr[0] = 0x42;
+                        }
+                        let (_, _, count) = decode_warehouse_withdrawal_header(&hdr)
+                            .map_err(|e| format!("service_wh_decode({svc_cmd}):{e:?}"))?;
+                        if count < 0 {
+                            return Err(format!("service_wh_negative_count({svc_cmd}):{count}"));
+                        }
+                    }
                     Some(0x25) => return Err(format!("service_refused_0x25({svc_cmd})")),
-                    _ => {}
+                    Some(0x8a | 0xe2 | 0xe5 | 0xf5) => {
+                        if pkt.body.len() < 5 {
+                            return Err(format!("service_short_pkt({svc_cmd}):len={}", pkt.body.len()));
+                        }
+                    }
+                    other => return Err(format!("service_unexpected_op({svc_cmd}):{other:?}")),
                 }
             }
             Ok(())
@@ -1399,6 +1454,61 @@ fn send_wh_transfer(client: &mut C4WireClient, opcode: u8, obj_id: i32, amount: 
     client.send_raw(&buf)
 }
 
+fn send_multisell_choose(client: &mut C4WireClient, list_id: i32, entry_id: i32, amount: i32) -> Result<(), String> {
+    let mut buf = Vec::with_capacity(13);
+    buf.push(0xa7);
+    buf.extend_from_slice(&list_id.to_le_bytes());
+    buf.extend_from_slice(&entry_id.to_le_bytes());
+    buf.extend_from_slice(&amount.to_le_bytes());
+    client.send_raw(&buf)
+}
+
+fn decode_wh_header_any(body: &[u8]) -> Result<(i16, i32, i16), String> {
+    if !matches!(body.first().copied(), Some(0x41 | 0x42)) {
+        return Err(format!("unexpected warehouse list opcode {:?}", body.first()));
+    }
+    let mut normalized = body.to_vec();
+    normalized[0] = 0x42;
+    decode_warehouse_withdrawal_header(&normalized).map_err(|e| format!("decode wh header: {e:?}"))
+}
+
+fn lookup_item_base_price(data_dir: &Path, target_self_id: i32) -> Result<i64, String> {
+    fn walk(dir: &Path, target_self_id: i32) -> Result<Option<i64>, String> {
+        let entries = fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("dir entry: {e}"))?;
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(p) = walk(&path, target_self_id)? {
+                    return Ok(Some(p));
+                }
+            } else if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let raw = fs::read_to_string(&path)
+                    .map_err(|e| format!("read {}: {e}", path.display()))?;
+                let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                if let Some(arr) = val.as_array() {
+                    for item in arr {
+                        let sid = item.get("selfId").and_then(Value::as_i64).unwrap_or(-1);
+                        if sid == i64::from(target_self_id) {
+                            let price = item
+                                .get("template")
+                                .and_then(|t| t.get("price"))
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0);
+                            return Ok(Some(price.round() as i64));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+    walk(&data_dir.join("Items"), target_self_id)?
+        .ok_or_else(|| format!("base price not found in data/Items for selfId={target_self_id}"))
+}
+
 fn db_char_adena_and_item(db_path: &Path, char_name: &str, self_id: i32) -> Result<(i64, i64, i64), String> {
     let conn = open_db_readonly(db_path)?;
     let char_id: i64 = conn
@@ -1478,6 +1588,7 @@ struct DoubleLockSummary {
 }
 
 fn run_double_lock_transactions(
+    data_dir: &Path,
     db_path: &Path,
     game_port: u16,
     timeout: Duration,
@@ -1518,8 +1629,7 @@ fn run_double_lock_transactions(
         };
     }
 
-    // 1. Merchant Double-Lock: insufficient-Adena refusal + real Buy (0x1f) + Sell (0x1e) + SQLite DB check.
-    let mut purchased_item_id = 0i32;
+    // 1. Merchant Double-Lock: insufficient-Adena refusal + real Buy (0x1f) + Sell (0x1e) + canonical C4 sell price + SQLite DB check.
     let merchant_err = (|| -> Result<(), String> {
         let (_, giran_html) = talk_known_world_npc(&mut client, 7082, 80_518, 147_873, -3_506, timeout)?;
         let (buy_cmd, _) = find_trade_bypass(&giran_html)
@@ -1540,14 +1650,16 @@ fn run_double_lock_transactions(
             .min_by_key(|&&(_, p)| p)
             .ok_or_else(|| "7082 purchase list has no positive-price item".to_string())?;
 
-        // Negative control: 0 Adena must be refused with no item granted.
+        // Negative control: 0 Adena must emit an explicit refusal (0x25/0x4a/0x64) with no DB mutation.
         let (_, adena_zero, qty_zero) = db_char_adena_and_item(db_path, ch, item_self_id)?;
         if adena_zero >= unit_price {
             return Err(format!("fresh char unexpectedly had {adena_zero} adena >= {unit_price}"));
         }
         let seq_neg = client.next_seq();
         send_buy_one(&mut client, pl.list_id, item_self_id, 1)?;
-        let _ = client.wait_packet(seq_neg, timeout, |p| matches!(p.opcode, Some(0x25 | 0x64)));
+        client
+            .wait_packet(seq_neg, timeout, |p| matches!(p.opcode, Some(0x25 | 0x4a | 0x64)))
+            .map_err(|e| format!("7082 0-adena buy did not emit refusal: {e}"))?;
         let (_, adena_after_neg, qty_after_neg) = db_char_adena_and_item(db_path, ch, item_self_id)?;
         if adena_after_neg != adena_zero || qty_after_neg != qty_zero {
             return Err(format!(
@@ -1579,9 +1691,10 @@ fn run_double_lock_transactions(
         if qty_after_buy != qty_before + 1 {
             return Err(format!("7082 buy DB qty mismatch: {qty_before} -> {qty_after_buy}"));
         }
-        purchased_item_id = item_self_id;
 
-        // Live Sell (0x1e) back to 7082 and verify Adena credit + DB deletion.
+        // Live Sell (0x1e) back to 7082: verify canonical C4 sell price (floor(base_price / 2)) independently from data/Items.
+        let base_price = lookup_item_base_price(data_dir, item_self_id)?;
+        let expected_sell_price = base_price / 2;
         let seq_sl = client.next_seq();
         client.bypass("sell-shop")?;
         let sl_pkt = client
@@ -1592,15 +1705,30 @@ fn run_double_lock_transactions(
             .iter()
             .find(|r| r.1 == item_self_id && r.2 >= 1)
             .ok_or_else(|| format!("7082 SellList missing bought item {item_self_id}"))?;
+        if i64::from(sell_price) != expected_sell_price {
+            return Err(format!(
+                "7082 sell price diverged from C4 base/2: got {sell_price}, expected {expected_sell_price} (base={base_price})"
+            ));
+        }
         let seq_sell = client.next_seq();
         send_sell_one(&mut client, 0, obj_id, s_self_id, 1)?;
-        let _ = client
+        let sell_inv_pkt = client
             .wait_packet(seq_sell, timeout, |p| p.opcode == Some(0x1b))
             .map_err(|e| format!("7082 sell no 0x1b: {e}"))?;
+        let sell_inv = decode_items_list(&sell_inv_pkt.body).map_err(|e| format!("7082 sell decode 0x1b: {e}"))?;
+        let wire_qty_after_sell: i64 = sell_inv
+            .items
+            .iter()
+            .filter(|it| it.item_id == item_self_id)
+            .map(|it| i64::from(it.amount))
+            .sum();
+        if wire_qty_after_sell != qty_before {
+            return Err(format!("7082 sell ItemsList qty mismatch: {wire_qty_after_sell} != {qty_before}"));
+        }
         let (_, adena_after_sell, qty_after_sell) = db_char_adena_and_item(db_path, ch, item_self_id)?;
-        if adena_after_sell - adena_after_buy != i64::from(sell_price) {
+        if adena_after_sell - adena_after_buy != expected_sell_price {
             return Err(format!(
-                "7082 sell adena delta mismatch: {adena_after_buy} -> {adena_after_sell} expected +{sell_price}"
+                "7082 sell adena delta mismatch: {adena_after_buy} -> {adena_after_sell} expected +{expected_sell_price}"
             ));
         }
         if qty_after_sell != qty_before {
@@ -1616,6 +1744,9 @@ fn run_double_lock_transactions(
         let ti_pl_pkt = client
             .wait_packet(seq_ti_pl, timeout, |p| p.opcode == Some(0x11))
             .map_err(|e| format!("7001 no 0x11: {e}"))?;
+        let _ = client.wait_packet(ti_pl_pkt.seq.saturating_add(1), Duration::from_millis(500), |p| {
+            p.opcode == Some(0x25)
+        });
         let ti_pl = decode_purchase_list(&ti_pl_pkt.body).map_err(|e| format!("7001 decode 0x11: {e}"))?;
         let &(ti_item, ti_price) = ti_pl
             .entries
@@ -1626,9 +1757,13 @@ fn run_double_lock_transactions(
         let (_, ti_ad_b, ti_q_b) = db_char_adena_and_item(db_path, ch, ti_item)?;
         let seq_ti_buy = client.next_seq();
         send_buy_one(&mut client, ti_pl.list_id, ti_item, 1)?;
-        let _ = client
+        let ti_inv_pkt = client
             .wait_packet(seq_ti_buy, timeout, |p| p.opcode == Some(0x1b))
             .map_err(|e| format!("7001 buy no 0x1b: {e}"))?;
+        let ti_inv = decode_items_list(&ti_inv_pkt.body).map_err(|e| format!("7001 decode 0x1b: {e}"))?;
+        if !ti_inv.items.iter().any(|it| it.item_id == ti_item && it.amount >= 1) {
+            return Err(format!("7001 buy missing item {ti_item} in ItemsList"));
+        }
         let (_, ti_ad_a, ti_q_a) = db_char_adena_and_item(db_path, ch, ti_item)?;
         if ti_ad_b - ti_ad_a != ti_price || ti_q_a != ti_q_b + 1 {
             return Err(format!(
@@ -1639,8 +1774,11 @@ fn run_double_lock_transactions(
     })()
     .err();
 
-    // 2. Combined Service+Quest Double-Lock: execute BOTH service action AND quest transition on 7001 & 7003.
+    // 2. Combined Service+Quest Double-Lock: execute real Buy (0x1f) on BOTH 7001 & 7003 plus real Q258 quest accept in DB at 7001.
     let combined_err = (|| -> Result<(), String> {
+        let seq_lv3 = client.next_seq();
+        client.bypass("admin-set-level 3")?;
+        let _ = client.wait_packet(seq_lv3, timeout, |p| p.opcode == Some(0x04))?;
         for &(sid, x, y, z) in &[(7001, -86_385, 243_267, -3_717), (7003, -83_789, 240_799, -3_717)] {
             let (obj_id, html) = talk_known_world_npc(&mut client, sid, x, y, z, timeout)?;
             let (svc_cmd, _) = find_trade_bypass(&html)
@@ -1653,21 +1791,68 @@ fn run_double_lock_transactions(
             let _ = client.wait_packet(s_pkt.seq.saturating_add(1), Duration::from_millis(500), |p| {
                 p.opcode == Some(0x25)
             });
-            if decode_purchase_list_count(&s_pkt.body)? == 0 {
-                return Err(format!("combined {sid} returned empty buy list"));
+            let pl = decode_purchase_list(&s_pkt.body).map_err(|e| format!("combined {sid} decode 0x11: {e}"))?;
+            let &(c_item, c_price) = pl
+                .entries
+                .iter()
+                .filter(|&&(_, p)| p > 0)
+                .min_by_key(|&&(_, p)| p)
+                .ok_or_else(|| format!("combined {sid} returned empty buy list"))?;
+            let (_, ad_b, _) = db_char_adena_and_item(db_path, ch, c_item)?;
+            if ad_b < c_price {
+                let seq_gr = client.next_seq();
+                client.bypass(&format!("admin-give-adena {ch} {}", c_price.saturating_mul(2).max(10_000)))?;
+                let _ = client.wait_packet(seq_gr, timeout, |p| p.opcode == Some(0x1b))?;
+            }
+            let (_, ad_b, q_b) = db_char_adena_and_item(db_path, ch, c_item)?;
+            let seq_cb = client.next_seq();
+            send_buy_one(&mut client, pl.list_id, c_item, 1)?;
+            let cb_pkt = client
+                .wait_packet(seq_cb, timeout, |p| p.opcode == Some(0x1b))
+                .map_err(|e| format!("combined {sid} buy no 0x1b: {e}"))?;
+            let cb_inv = decode_items_list(&cb_pkt.body).map_err(|e| format!("combined {sid} decode 0x1b: {e}"))?;
+            if !cb_inv.items.iter().any(|it| it.item_id == c_item && it.amount >= 1) {
+                return Err(format!("combined {sid} buy missing item {c_item} in ItemsList"));
+            }
+            let (_, ad_a, q_a) = db_char_adena_and_item(db_path, ch, c_item)?;
+            if ad_b - ad_a != c_price || q_a != q_b + 1 {
+                return Err(format!(
+                    "combined {sid} buy DB mismatch: adena {ad_b}->{ad_a} (price {c_price}), qty {q_b}->{q_a}"
+                ));
             }
             let q_cmd = find_quest_link_bypass(&html, sid)
                 .ok_or_else(|| format!("combined {sid} missing quest link"))?;
             click_quest_link(&mut client, obj_id, &q_cmd, timeout)?;
+            if sid == 7001 {
+                let seq_qs = client.next_seq();
+                client.bypass("quest 258 start")?;
+                let qs_pkt = client
+                    .wait_packet(seq_qs, timeout, |p| p.opcode == Some(0x0f))
+                    .map_err(|e| format!("7001 Q258 start no 0x0f: {e}"))?;
+                let _ = client.wait_packet(qs_pkt.seq.saturating_add(1), Duration::from_millis(500), |p| {
+                    p.opcode == Some(0x25)
+                });
+                let conn = open_db_readonly(db_path)?;
+                let q_state: String = conn
+                    .query_row(
+                        "SELECT cq.state FROM character_quests cq JOIN characters c ON c.id = cq.characterId WHERE c.name = ?1 AND cq.questId = 258",
+                        [ch],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("7001 Q258 not persisted in character_quests: {e}"))?;
+                if q_state != "started" {
+                    return Err(format!("7001 Q258 unexpected state: {q_state}"));
+                }
+            }
         }
         Ok(())
     })()
     .err();
 
-    // 3. Service Categories Double-Lock: Warehouse deposit+withdraw+DB, Blacksmith multisell,
-    //    Grand Master class dialog, Gatekeeper live 0x28 teleport, Doorman HTML.
+    // 3. Service Categories Double-Lock: Warehouse deposit+withdraw+neg, Blacksmith 7300 dual-sword 0xa7,
+    //    Grand Master 7109 menu+neg, Doorman 12323 non-owner refusal, Gatekeeper 7080 Lv45 paid TP + DB coords.
     let service_err = (|| -> Result<(), String> {
-        // Warehouse 7086 (Taurin, Giran): deposit & withdraw Adena=100, verifying account_warehouse_items DB.
+        // Warehouse 7086 (Taurin, Giran): decode 0x41/0x42, deposit/withdraw Adena=100 + fee=30 + negative over-withdraw.
         let (_, wh_html) = talk_known_world_npc(&mut client, 7086, 80_752, 146_400, -3_533, timeout)?;
         if !wh_html.to_ascii_lowercase().contains("warehouse deposit") {
             return Err("7086 missing warehouse deposit link".to_string());
@@ -1682,6 +1867,10 @@ fn run_double_lock_transactions(
         let _ = client.wait_packet(dep_list.seq.saturating_add(1), Duration::from_millis(500), |p| {
             p.opcode == Some(0x25)
         });
+        let (wh_t_dep, _, wh_cnt_dep) = decode_wh_header_any(&dep_list.body)?;
+        if wh_t_dep != 1 || wh_cnt_dep < 1 {
+            return Err(format!("7086 unexpected 0x41 header: type={wh_t_dep} count={wh_cnt_dep}"));
+        }
         let conn = open_db_readonly(db_path)?;
         let adena_obj_id: i32 = conn
             .query_row(
@@ -1698,7 +1887,6 @@ fn run_double_lock_transactions(
             .map_err(|e| format!("7086 deposit 0x31 no 0x1b: {e}"))?;
         let wh_mid = db_account_wh_qty(db_path, acc, 57)?;
         let (_, ad_mid_wh, _) = db_char_adena_and_item(db_path, ch, 57)?;
-        // Canonical C4 warehouse deposit fee: 30 Adena per deposited slot.
         const WH_DEPOSIT_FEE: i64 = 30;
         if wh_mid != wh_pre + 100 || ad_mid_wh != ad_pre_wh - 100 - WH_DEPOSIT_FEE {
             return Err(format!(
@@ -1714,6 +1902,10 @@ fn run_double_lock_transactions(
         let _ = client.wait_packet(wd_list.seq.saturating_add(1), Duration::from_millis(500), |p| {
             p.opcode == Some(0x25)
         });
+        let (wh_t_wd, _, wh_cnt_wd) = decode_wh_header_any(&wd_list.body)?;
+        if wh_t_wd != 1 || wh_cnt_wd < 1 {
+            return Err(format!("7086 unexpected 0x42 header: type={wh_t_wd} count={wh_cnt_wd}"));
+        }
         let conn = open_db_readonly(db_path)?;
         let wh_obj_id: i32 = conn
             .query_row(
@@ -1723,6 +1915,15 @@ fn run_double_lock_transactions(
             )
             .map_err(|e| format!("lookup wh adena obj_id: {e}"))?;
         drop(conn);
+        // Negative control: over-withdraw 999_999 must be refused with DB unchanged.
+        let seq_wd_neg = client.next_seq();
+        send_wh_transfer(&mut client, 0x32, wh_obj_id, 999_999)?;
+        client
+            .wait_packet(seq_wd_neg, timeout, |p| matches!(p.opcode, Some(0x25 | 0x64)))
+            .map_err(|e| format!("7086 over-withdraw not refused: {e}"))?;
+        if db_account_wh_qty(db_path, acc, 57)? != wh_mid {
+            return Err("7086 over-withdraw mutated account_warehouse_items".to_string());
+        }
         let seq_wd = client.next_seq();
         send_wh_transfer(&mut client, 0x32, wh_obj_id, 100)?;
         let _ = client
@@ -1737,18 +1938,81 @@ fn run_double_lock_transactions(
             ));
         }
 
-        // Blacksmith 7300 (Pushkin, Giran): multisell 0xd0 non-empty.
+        // Blacksmith 7300 (Pushkin, Giran): negative 0xa7 refusal, then buy 2x Saber (123) at 7084 and forge Saber*Saber (2516).
+        let (_, _) = talk_known_world_npc(&mut client, 7300, 77_458, 148_169, -3_595, timeout)?;
+        let seq_ms_neg = client.next_seq();
+        client.bypass("multisell 7300")?;
+        let ms_neg_pkt = client
+            .wait_packet(seq_ms_neg, timeout, |p| p.opcode == Some(0xd0))
+            .map_err(|e| format!("7300 multisell no 0xd0: {e}"))?;
+        let ms_neg = decode_multi_sell_list(&ms_neg_pkt.body).map_err(|e| format!("7300 decode 0xd0: {e:?}"))?;
+        if ms_neg.entries.is_empty() {
+            return Err("7300 multisell returned 0 entries".to_string());
+        }
+        let seq_ms_fail = client.next_seq();
+        send_multisell_choose(&mut client, 7300, 100_000, 1)?;
+        client
+            .wait_packet(seq_ms_fail, timeout, |p| matches!(p.opcode, Some(0x25 | 0x4a | 0x64)))
+            .map_err(|e| format!("7300 missing-ingredient 0xa7 not refused: {e}"))?;
+        let (_, _, dual_pre) = db_char_adena_and_item(db_path, ch, 2516)?;
+        if dual_pre != 0 {
+            return Err(format!("7300 missing-ingredient 0xa7 created 2516: {dual_pre}"));
+        }
+
+        // Buy 2x Saber (123) live from Weapon Trader Graham (7084), zero SQL seeding.
+        let seq_gr_saber = client.next_seq();
+        client.bypass(&format!("admin-give-adena {ch} 2000000"))?;
+        let _ = client.wait_packet(seq_gr_saber, timeout, |p| p.opcode == Some(0x1b))?;
+        let (_, w_html) = talk_known_world_npc(&mut client, 7084, 79_747, 146_492, -3_518, timeout)?;
+        let (w_buy_cmd, _) = find_trade_bypass(&w_html)
+            .ok_or_else(|| "7084 missing buy-shop bypass".to_string())?;
+        let seq_wpl = client.next_seq();
+        client.bypass(&w_buy_cmd)?;
+        let wpl_pkt = client
+            .wait_packet(seq_wpl, timeout, |p| p.opcode == Some(0x11))
+            .map_err(|e| format!("7084 no 0x11: {e}"))?;
+        let _ = client.wait_packet(wpl_pkt.seq.saturating_add(1), Duration::from_millis(400), |p| {
+            p.opcode == Some(0x25)
+        });
+        let wpl = decode_purchase_list(&wpl_pkt.body).map_err(|e| format!("7084 decode 0x11: {e}"))?;
+        if !wpl.entries.iter().any(|&(id, _)| id == 123) {
+            return Err("7084 purchase list missing Saber (123)".to_string());
+        }
+        let (_, _, saber_pre) = db_char_adena_and_item(db_path, ch, 123)?;
+        for _ in 0..2 {
+            let seq_sb = client.next_seq();
+            send_buy_one(&mut client, wpl.list_id, 123, 1)?;
+            let _ = client.wait_packet(seq_sb, timeout, |p| p.opcode == Some(0x1b))
+                .map_err(|e| format!("7084 Saber buy no 0x1b: {e}"))?;
+        }
+        let (_, _, saber_mid) = db_char_adena_and_item(db_path, ch, 123)?;
+        if saber_mid != saber_pre + 2 {
+            return Err(format!("7084 Saber DB qty mismatch: {saber_pre} -> {saber_mid}"));
+        }
+
         let (_, _) = talk_known_world_npc(&mut client, 7300, 77_458, 148_169, -3_595, timeout)?;
         let seq_ms = client.next_seq();
         client.bypass("multisell 7300")?;
-        let ms_pkt = client
-            .wait_packet(seq_ms, timeout, |p| p.opcode == Some(0xd0))
-            .map_err(|e| format!("7300 multisell no 0xd0: {e}"))?;
-        if decode_multisell_list_count(&ms_pkt.body)? == 0 {
-            return Err("7300 multisell returned 0 entries".to_string());
+        let _ = client.wait_packet(seq_ms, timeout, |p| p.opcode == Some(0xd0))
+            .map_err(|e| format!("7300 reopen multisell no 0xd0: {e}"))?;
+        let seq_choose = client.next_seq();
+        send_multisell_choose(&mut client, 7300, 100_000, 1)?;
+        let ch_inv_pkt = client
+            .wait_packet(seq_choose, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("7300 dual-sword 0xa7 no 0x1b: {e}"))?;
+        let ch_inv = decode_items_list(&ch_inv_pkt.body).map_err(|e| format!("7300 decode 0x1b: {e}"))?;
+        if !ch_inv.items.iter().any(|it| it.item_id == 2516 && it.amount >= 1) {
+            return Err("7300 dual-sword 0xa7 missing Saber*Saber (2516) in ItemsList".to_string());
+        }
+        let (_, _, dual_post) = db_char_adena_and_item(db_path, ch, 2516)?;
+        let (_, _, saber_post) = db_char_adena_and_item(db_path, ch, 123)?;
+        if dual_post != dual_pre + 1 || saber_post != saber_pre {
+            return Err(format!(
+                "7300 0xa7 DB mismatch: 2516 {dual_pre}->{dual_post}, 123 {saber_pre}->{saber_post}"
+            ));
         }
 
-        // Grand Master 7109 (Hannavalt, Giran): change-class menu returns non-stub class options.
+        // Grand Master 7109 (Hannavalt, Giran): view-only menu + refuse direct questless transfer (autoClassMaster=false).
         let (gm_obj, _) = talk_known_world_npc(&mut client, 7109, 85_655, 146_471, -3_399, timeout)?;
         let seq_gm = client.next_seq();
         client.bypass("change-class menu")?;
@@ -1759,14 +2023,44 @@ fn run_double_lock_transactions(
         if gm_html.npc_object_id != gm_obj || !gm_html.html.to_ascii_lowercase().contains("change-class") {
             return Err("7109 change-class menu missing class transfer links".to_string());
         }
+        let seq_gm_neg = client.next_seq();
+        client.bypass("change-class 1")?;
+        client
+            .wait_packet(seq_gm_neg, timeout, |p| matches!(p.opcode, Some(0x0f | 0x25)))
+            .map_err(|e| format!("7109 questless change-class 1 no refusal: {e}"))?;
+        let conn = open_db_readonly(db_path)?;
+        let gm_cls: i32 = conn
+            .query_row("SELECT classId FROM characters WHERE name = ?1", [ch], |r| r.get(0))
+            .map_err(|e| format!("7109 db classId: {e}"))?;
+        drop(conn);
+        if gm_cls != 0 {
+            return Err(format!("7109 mutated classId to {gm_cls} with autoClassMaster=false"));
+        }
 
-        // Doorman 12323 (Aden Inner Doorman): non-stub castle gatekeeper dialog.
+        // Doorman 12323 (Aden Inner Doorman): click door control -> verify non-owner refusal.
         let (_, dm_html) = talk_known_world_npc(&mut client, 12323, 149_208, 4_339, -440, timeout)?;
         if !dm_html.to_ascii_lowercase().contains("castle-chamberlain door") {
             return Err("12323 doorman missing castle door controls".to_string());
         }
+        let seq_dm = client.next_seq();
+        client.bypass("castle-chamberlain door open all")?;
+        let dm_rep = client
+            .wait_packet(seq_dm, timeout, |p| matches!(p.opcode, Some(0x0f | 0x25)))
+            .map_err(|e| format!("12323 door click no refusal reply: {e}"))?;
+        if dm_rep.opcode == Some(0x0f) {
+            let dm_txt = decode_npc_html_message(&dm_rep.body)
+                .map_err(|e| format!("12323 decode refusal: {e:?}"))?;
+            let dl = dm_txt.html.to_ascii_lowercase();
+            if dl.contains("opened") || dl.contains("doors are now open") {
+                return Err(format!("12323 opened castle doors for non-owner: {}", dm_txt.html));
+            }
+        }
 
-        // Gatekeeper 7080 (Clarissa, Giran): real paid teleport (0x28) to Dion (25) with coord delta.
+        // Gatekeeper 7080 (Clarissa, Giran): raise to Lv 45 (> Lv 40 newbie free-TP cap) and verify paid teleport fee + coords.
+        let seq_lv45 = client.next_seq();
+        client.bypass("admin-set-level 45")?;
+        let _ = client.wait_packet(seq_lv45, timeout, |p| p.opcode == Some(0x04))?;
+        let (_, ad_pre_tp, _) = db_char_adena_and_item(db_path, ch, 57)?;
         let actor_id = client.actor_id();
         let (_, _) = talk_known_world_npc(&mut client, 7080, 83_396, 147_904, -3_404, timeout)?;
         let seq_gk = client.next_seq();
@@ -1779,13 +2073,36 @@ fn run_double_lock_transactions(
         if dist_2d(tp.x, tp.y, 15_670, 142_983) > 500.0 {
             return Err(format!("7080 teleport coord mismatch: got ({},{},{})", tp.x, tp.y, tp.z));
         }
+        let (_, ad_post_tp, _) = db_char_adena_and_item(db_path, ch, 57)?;
+        if ad_pre_tp <= ad_post_tp {
+            return Err(format!(
+                "7080 Lv45 paid teleport did not deduct Adena: {ad_pre_tp} -> {ad_post_tp}"
+            ));
+        }
 
-        let _ = purchased_item_id;
         Ok(())
     })()
     .err();
 
     let _ = client.logout_and_close_ack(timeout);
+    let service_err = service_err.or_else(|| {
+        let conn = match open_db_readonly(db_path) {
+            Ok(c) => c,
+            Err(e) => return Some(format!("7080 post-logout DB open failed: {e}")),
+        };
+        let (lx, ly): (i32, i32) = match conn.query_row(
+            "SELECT locX, locY FROM characters WHERE name = ?1",
+            [ch],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ) {
+            Ok(p) => p,
+            Err(e) => return Some(format!("7080 post-logout DB loc lookup failed: {e}")),
+        };
+        if dist_2d(lx, ly, 15_670, 142_983) > 600.0 {
+            return Some(format!("7080 post-logout DB loc ({lx},{ly}) not persisted near Dion"));
+        }
+        None
+    });
     DoubleLockSummary {
         merchant_err,
         combined_err,
@@ -1978,7 +2295,7 @@ pub fn run_world_npc_sweep(
         }
     };
 
-    let dl = run_double_lock_transactions(db_path, game_port, timeout);
+    let dl = run_double_lock_transactions(data_dir, db_path, game_port, timeout);
     if let Some(err) = dl.merchant_err {
         bucket.merchant_failed.push(format!("double_lock_buy_sell: {err}"));
     }

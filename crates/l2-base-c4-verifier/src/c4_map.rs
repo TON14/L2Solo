@@ -703,7 +703,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d1.dynamic_service_npcs_gap",
         domain: DomainId::Domain1,
-        title: "Dynamic service NPCs gap check",
+        title: "Dynamic & non-Giran service NPCs live Double-Lock (buy/WH/multisell/GM/Ziggurat)",
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["town_npcs::dynamic_service_npcs_gap"],
         gap_reason: "",
@@ -712,7 +712,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d1.world_merchants_live_sweep",
         domain: DomainId::Domain1,
-        title: "World merchants dialog sweep",
+        title: "World merchants sweep + Double-Lock Buy/Sell (tax covered by d1.castle_shop_tax_live)",
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["town_npcs::world_merchants_live_sweep"],
         gap_reason: "",
@@ -721,7 +721,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d1.world_combined_service_quest_live_sweep",
         domain: DomainId::Domain1,
-        title: "World combined service/quest NPC dialog sweep",
+        title: "World combined service/quest NPCs sweep + live buy & Q258 quest accept",
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["town_npcs::world_combined_service_quest_live_sweep"],
         gap_reason: "",
@@ -730,7 +730,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d1.world_service_npcs_live_sweep",
         domain: DomainId::Domain1,
-        title: "World service NPCs dialog sweep",
+        title: "World service NPCs sweep + Double-Lock WH/multisell/GM/doorman/paid TP (henna in d2.henna_tattoos)",
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["town_npcs::world_service_npcs_live_sweep"],
         gap_reason: "",

@@ -1100,7 +1100,8 @@ fn dynamic_and_non_giran_bypass_ok(opcode: Option<u8>, needle: &str) -> bool {
         "buy" => opcode == Some(0x11),
         "deposit" => opcode == Some(0x41),
         "multisell" => opcode == Some(0xd0),
-        // Unregistered player must be refused by Ziggurat (8095/8103), never teleported (0x28).
+        // Outside Ziggurat (e.g. 8095) refuses unregistered players (0x0f/0x25);
+        // inside exit Ziggurat (e.g. 8103) canonically allows leaving (0x28).
         "seven-signs-dungeon-teleport" => matches!(opcode, Some(0x25 | 0x0f)),
         "class" => opcode == Some(0x0f),
         _ => false,
@@ -3090,34 +3091,165 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         match bp_res {
                             Ok(bp_pkt) => {
                                 let is_outside_ziggurat = matches!(svc.id, 8095..=8102 | 8114..=8119);
-                                if svc.expected_bypass_needle == "seven-signs-dungeon-teleport"
-                                    && bp_pkt.opcode == Some(0x28)
-                                {
-                                    let _ = complete_teleport_barrier(&mut client, bp_pkt.seq, timeout);
+                                if svc.expected_bypass_needle == "seven-signs-dungeon-teleport" {
                                     if is_outside_ziggurat {
-                                        svc_failed.push(format!(
-                                            "{}(id={} unregistered_teleport_0x28)",
-                                            svc.name, svc.id
-                                        ));
+                                        if bp_pkt.opcode == Some(0x28) {
+                                            let _ = complete_teleport_barrier(&mut client, bp_pkt.seq, timeout);
+                                            svc_failed.push(format!("{}(id={} unregistered_teleport_0x28)", svc.name, svc.id));
+                                        } else if bp_pkt.opcode == Some(0x0f) {
+                                            match decode_npc_html_message(&bp_pkt.body) {
+                                                Ok(ref_html) => {
+                                                    let rl = ref_html.html.to_ascii_lowercase();
+                                                    let explains = rl.contains("seven signs")
+                                                        || rl.contains("seal")
+                                                        || rl.contains("registered")
+                                                        || rl.contains("priest")
+                                                        || rl.contains("dawn")
+                                                        || rl.contains("dusk");
+                                                    if ref_html.npc_object_id == npc.object_id && explains {
+                                                        svc_passed += 1;
+                                                    } else {
+                                                        svc_failed.push(format!(
+                                                            "{}(id={} ziggurat_refusal_missing_reason obj={} vs {} html={})",
+                                                            svc.name, svc.id, ref_html.npc_object_id, npc.object_id,
+                                                            ref_html.html.chars().take(120).collect::<String>()
+                                                        ));
+                                                    }
+                                                }
+                                                Err(e) => svc_failed.push(format!("{}(id={} ziggurat_decode:{e:?})", svc.name, svc.id)),
+                                            }
+                                        } else {
+                                            svc_failed.push(format!("{}(id={} ziggurat_unexpected_op:{:?})", svc.name, svc.id, bp_pkt.opcode));
+                                        }
+                                    } else if bp_pkt.opcode == Some(0x28) {
+                                        // Inside exit Ziggurat (8103) MUST allow exit (0x28) and move away.
+                                        match decode_teleport_to_location(&bp_pkt.body) {
+                                            Ok(tp) => match complete_teleport_barrier(&mut client, bp_pkt.seq, timeout) {
+                                                Ok(()) if dist_2d(tp.x, tp.y, svc.x, svc.y) > 500.0 => svc_passed += 1,
+                                                Ok(()) => svc_failed.push(format!("{}(id={} exit_coord_unchanged:{},{})", svc.name, svc.id, tp.x, tp.y)),
+                                                Err(e) => svc_failed.push(format!("{}(id={} exit_barrier_err:{e})", svc.name, svc.id)),
+                                            },
+                                            Err(e) => svc_failed.push(format!("{}(id={} exit_tp_decode:{e:?})", svc.name, svc.id)),
+                                        }
                                     } else {
-                                        // Inside exit Ziggurat (e.g. 8103) canonically allows leaving even when unregistered.
-                                        svc_passed += 1;
+                                        svc_failed.push(format!("{}(id={} exit_ziggurat_refused:{:?})", svc.name, svc.id, bp_pkt.opcode));
                                     }
                                 } else if svc.expected_bypass_needle == "multisell"
                                     && bp_pkt.opcode == Some(0xd0)
                                 {
-                                    // Double-Lock: verify Mendio (7504) returns a non-empty MultiSell list.
-                                    match crate::wire_client::decode_multi_sell_list(&bp_pkt.body) {
-                                        Ok(ms) if !ms.entries.is_empty() => svc_passed += 1,
-                                        Ok(_) => svc_failed.push(format!("{}(id={} multisell_empty)", svc.name, svc.id)),
-                                        Err(e) => svc_failed.push(format!("{}(id={} multisell_decode:{e:?})", svc.name, svc.id)),
+                                    // Double-Lock: Mendio (7504) non-empty MultiSell + negative 0xa7 + real dual-sword forge (2516).
+                                    let ms_res: Result<(), String> = (|| {
+                                        let ms = crate::wire_client::decode_multi_sell_list(&bp_pkt.body)
+                                            .map_err(|e| format!("multisell_decode:{e:?}"))?;
+                                        if ms.entries.is_empty() {
+                                            return Err("multisell_empty".to_string());
+                                        }
+                                        // Helper to read DB qty.
+                                        let db_qty = |self_id: i32| -> Result<i64, String> {
+                                            let conn = open_db_readonly(&db_path)?;
+                                            conn.query_row(
+                                                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0",
+                                                rusqlite::params![CHAR_NAME, self_id],
+                                                |r| r.get(0),
+                                            )
+                                            .map_err(|e| format!("db_qty({self_id}):{e}"))
+                                        };
+                                        let send_choose = |c: &mut C4WireClient, list_id: i32, entry_id: i32, amount: i32| -> Result<(), String> {
+                                            let mut buf = Vec::with_capacity(13);
+                                            buf.push(0xa7);
+                                            buf.extend_from_slice(&list_id.to_le_bytes());
+                                            buf.extend_from_slice(&entry_id.to_le_bytes());
+                                            buf.extend_from_slice(&amount.to_le_bytes());
+                                            c.send_raw(&buf)
+                                        };
+                                        // Negative control: 0xa7 without Sabers must be refused.
+                                        let dual_pre = db_qty(2516)?;
+                                        let seq_neg = client.next_seq();
+                                        send_choose(&mut client, svc.id, 100_000, 1)?;
+                                        client
+                                            .wait_packet(seq_neg, timeout, |p| matches!(p.opcode, Some(0x25 | 0x4a | 0x64)))
+                                            .map_err(|e| format!("multisell_neg_no_refusal:{e}"))?;
+                                        if db_qty(2516)? != dual_pre {
+                                            return Err("multisell_neg_mutated_db".to_string());
+                                        }
+                                        // Positive control: buy 2x Saber (123) at Giran Weapon Trader 7084, return to 7504, forge 2516.
+                                        let seq_gr = client.next_seq();
+                                        client.bypass(&format!("admin-give-adena {CHAR_NAME} 2000000"))?;
+                                        let _ = client.wait_packet(seq_gr, timeout, |p| p.opcode == Some(0x1b))?;
+                                        let seq_tp_w = teleport_and_sync_aoi(&mut client, 79_747, 146_492, -3_518, timeout)?;
+                                        let w_npc = find_nearest_npc_strict(
+                                            &client,
+                                            seq_tp_w,
+                                            "Graham (7084)",
+                                            |n| n.template_id == 7084 && dist_2d(n.x, n.y, 79_747, 146_492) <= 2500.0,
+                                            79_747,
+                                            146_492,
+                                        )?
+                                        .ok_or_else(|| "7084_not_in_aoi".to_string())?;
+                                        let seq_wt = client.next_seq();
+                                        select_target(&mut client, w_npc.object_id, w_npc.x, w_npc.y, w_npc.z, timeout)?;
+                                        client.action(w_npc.object_id, w_npc.x, w_npc.y, w_npc.z, false)?;
+                                        let wt_pkt = client.wait_packet(seq_wt, timeout, |p| p.opcode == Some(0x0f))?;
+                                        let _ = client.wait_packet(wt_pkt.seq.saturating_add(1), Duration::from_millis(400), |p| p.opcode == Some(0x25));
+                                        let seq_wpl = client.next_seq();
+                                        client.bypass("buy-shop npc")?;
+                                        let wpl_pkt = client.wait_packet(seq_wpl, timeout, |p| p.opcode == Some(0x11))?;
+                                        let _ = client.wait_packet(wpl_pkt.seq.saturating_add(1), Duration::from_millis(400), |p| p.opcode == Some(0x25));
+                                        let wpl = crate::wire_client::decode_purchase_list(&wpl_pkt.body)
+                                            .map_err(|e| format!("7084_decode_0x11:{e:?}"))?;
+                                        let saber_pre = db_qty(123)?;
+                                        for _ in 0..2 {
+                                            let mut b = Vec::with_capacity(17);
+                                            b.push(0x1f);
+                                            b.extend_from_slice(&wpl.list_id.to_le_bytes());
+                                            b.extend_from_slice(&1i32.to_le_bytes());
+                                            b.extend_from_slice(&123i32.to_le_bytes());
+                                            b.extend_from_slice(&1i32.to_le_bytes());
+                                            let seq_b = client.next_seq();
+                                            client.send_raw(&b)?;
+                                            let _ = client.wait_packet(seq_b, timeout, |p| p.opcode == Some(0x1b))?;
+                                        }
+                                        // Return to Mendio (7504) and execute real 0xa7 forge.
+                                        let seq_tp_m = teleport_and_sync_aoi(&mut client, svc.x, svc.y, svc.z, timeout)?;
+                                        let m_npc = find_nearest_npc_strict(
+                                            &client,
+                                            seq_tp_m,
+                                            svc.name,
+                                            |n| n.template_id == svc.id && dist_2d(n.x, n.y, svc.x, svc.y) <= 2500.0,
+                                            svc.x,
+                                            svc.y,
+                                        )?
+                                        .ok_or_else(|| "7504_not_in_aoi_return".to_string())?;
+                                        let seq_mt = client.next_seq();
+                                        select_target(&mut client, m_npc.object_id, m_npc.x, m_npc.y, m_npc.z, timeout)?;
+                                        client.action(m_npc.object_id, m_npc.x, m_npc.y, m_npc.z, false)?;
+                                        let mt_pkt = client.wait_packet(seq_mt, timeout, |p| p.opcode == Some(0x0f))?;
+                                        let _ = client.wait_packet(mt_pkt.seq.saturating_add(1), Duration::from_millis(400), |p| p.opcode == Some(0x25));
+                                        let seq_mo = client.next_seq();
+                                        client.bypass(&cmd)?;
+                                        let _ = client.wait_packet(seq_mo, timeout, |p| p.opcode == Some(0xd0))?;
+                                        let seq_ok = client.next_seq();
+                                        send_choose(&mut client, svc.id, 100_000, 1)?;
+                                        let inv_pkt = client.wait_packet(seq_ok, timeout, |p| p.opcode == Some(0x1b))?;
+                                        let inv = crate::wire_client::decode_items_list(&inv_pkt.body)
+                                            .map_err(|e| format!("7504_decode_0x1b:{e:?}"))?;
+                                        if !inv.items.iter().any(|it| it.item_id == 2516 && it.amount >= 1) {
+                                            return Err("7504_missing_2516_in_items_list".to_string());
+                                        }
+                                        if db_qty(2516)? != dual_pre + 1 || db_qty(123)? != saber_pre {
+                                            return Err(format!("7504_db_mismatch:2516={}->{},123={}->{}", dual_pre, db_qty(2516)?, saber_pre, db_qty(123)?));
+                                        }
+                                        Ok(())
+                                    })();
+                                    match ms_res {
+                                        Ok(()) => svc_passed += 1,
+                                        Err(e) => svc_failed.push(format!("{}(id={} {e})", svc.name, svc.id)),
                                     }
                                 } else if svc.expected_bypass_needle == "buy"
                                     && bp_pkt.opcode == Some(0x11)
-                                    && matches!(svc.id, 8256 | 8300)
                                 {
-                                    // Double-Lock: verify dynamic traders Leon (8256) & Drumond (8300) serve
-                                    // non-empty PurchaseList and execute a real live Purchase (0x1f) persisted to DB.
+                                    // Double-Lock: ALL dynamic/non-Giran traders (8256, 8300, 7060) execute
+                                    // real live Purchase (0x1f), decode ItemsList (0x1b), and verify exact Adena + DB qty.
                                     let buy_res: Result<(), String> = (|| {
                                         let pl = crate::wire_client::decode_purchase_list(&bp_pkt.body)
                                             .map_err(|e| format!("purchase_list_decode:{e:?}"))?;
@@ -3132,19 +3264,47 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                             Duration::from_millis(400),
                                             |p| p.opcode == Some(0x25),
                                         );
-                                        let grant = unit_price.saturating_mul(2).max(10_000);
-                                        let seq_g = client.next_seq();
-                                        client.bypass(&format!("admin-give-adena {CHAR_NAME} {grant}"))?;
-                                        let _ = client.wait_packet(seq_g, timeout, |p| p.opcode == Some(0x1b))?;
-                                        let qty_before: i64 = {
+                                        let db_adena_qty = |iid: i32| -> Result<(i64, i64), String> {
                                             let conn = open_db_readonly(&db_path)?;
-                                            conn.query_row(
-                                                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0",
-                                                rusqlite::params![CHAR_NAME, item_id],
+                                            let a: i64 = conn.query_row(
+                                                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = 57 AND i.amount > 0",
+                                                [CHAR_NAME],
                                                 |r| r.get(0),
-                                            )
-                                            .map_err(|e| format!("db_pre_qty:{e}"))?
+                                            ).map_err(|e| format!("db_adena:{e}"))?;
+                                            let q: i64 = conn.query_row(
+                                                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0",
+                                                rusqlite::params![CHAR_NAME, iid],
+                                                |r| r.get(0),
+                                            ).map_err(|e| format!("db_qty:{e}"))?;
+                                            Ok((a, q))
                                         };
+                                        let (adena_init, qty_init) = db_adena_qty(item_id)?;
+                                        if svc.id == 8256 {
+                                            // Negative control: unpayable quantity must be refused with DB unchanged.
+                                            let neg_amt: i32 = if adena_init < unit_price { 1 } else { 999_999 };
+                                            let mut neg = Vec::with_capacity(17);
+                                            neg.push(0x1f);
+                                            neg.extend_from_slice(&pl.list_id.to_le_bytes());
+                                            neg.extend_from_slice(&1i32.to_le_bytes());
+                                            neg.extend_from_slice(&item_id.to_le_bytes());
+                                            neg.extend_from_slice(&neg_amt.to_le_bytes());
+                                            let seq_neg = client.next_seq();
+                                            client.send_raw(&neg)?;
+                                            client
+                                                .wait_packet(seq_neg, timeout, |p| matches!(p.opcode, Some(0x25 | 0x4a | 0x64)))
+                                                .map_err(|e| format!("buy_neg_no_refusal:{e}"))?;
+                                            let (a_neg, q_neg) = db_adena_qty(item_id)?;
+                                            if a_neg != adena_init || q_neg != qty_init {
+                                                return Err(format!("buy_neg_mutated_db:{adena_init}->{a_neg},{qty_init}->{q_neg}"));
+                                            }
+                                        }
+                                        if adena_init < unit_price {
+                                            let grant = unit_price.saturating_mul(2).max(10_000);
+                                            let seq_g = client.next_seq();
+                                            client.bypass(&format!("admin-give-adena {CHAR_NAME} {grant}"))?;
+                                            let _ = client.wait_packet(seq_g, timeout, |p| p.opcode == Some(0x1b))?;
+                                        }
+                                        let (adena_before, qty_before) = db_adena_qty(item_id)?;
                                         let mut buy = Vec::with_capacity(17);
                                         buy.push(0x1f);
                                         buy.extend_from_slice(&pl.list_id.to_le_bytes());
@@ -3153,24 +3313,99 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                         buy.extend_from_slice(&1i32.to_le_bytes());
                                         let seq_buy = client.next_seq();
                                         client.send_raw(&buy)?;
-                                        let _ = client
+                                        let inv_pkt = client
                                             .wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x1b))
                                             .map_err(|e| format!("buy_no_0x1b:{e}"))?;
-                                        let qty_after: i64 = {
-                                            let conn = open_db_readonly(&db_path)?;
-                                            conn.query_row(
-                                                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0",
-                                                rusqlite::params![CHAR_NAME, item_id],
-                                                |r| r.get(0),
-                                            )
-                                            .map_err(|e| format!("db_post_qty:{e}"))?
-                                        };
+                                        let inv = crate::wire_client::decode_items_list(&inv_pkt.body)
+                                            .map_err(|e| format!("buy_decode_0x1b:{e:?}"))?;
+                                        if !inv.items.iter().any(|it| it.item_id == item_id && it.amount >= 1) {
+                                            return Err(format!("buy_missing_item_{item_id}_in_0x1b"));
+                                        }
+                                        let (adena_after, qty_after) = db_adena_qty(item_id)?;
+                                        if adena_before - adena_after != unit_price {
+                                            return Err(format!("db_adena_mismatch:{adena_before}->{adena_after} (price={unit_price})"));
+                                        }
                                         if qty_after != qty_before + 1 {
                                             return Err(format!("db_qty_mismatch:{qty_before}->{qty_after}"));
                                         }
                                         Ok(())
                                     })();
                                     match buy_res {
+                                        Ok(()) => svc_passed += 1,
+                                        Err(e) => svc_failed.push(format!("{}(id={} {e})", svc.name, svc.id)),
+                                    }
+                                } else if svc.expected_bypass_needle == "deposit"
+                                    && bp_pkt.opcode == Some(0x41)
+                                {
+                                    // Double-Lock: Rikadio (7503) decode 0x41/0x42 + real Deposit (0x31) + Withdraw (0x32) + fee=30 + DB.
+                                    let wh_res: Result<(), String> = (|| {
+                                        let _ = client.wait_packet(bp_pkt.seq.saturating_add(1), Duration::from_millis(400), |p| p.opcode == Some(0x25));
+                                        let mut hdr41 = bp_pkt.body.clone();
+                                        hdr41[0] = 0x42;
+                                        let (t41, _, c41) = crate::wire_client::decode_warehouse_withdrawal_header(&hdr41)
+                                            .map_err(|e| format!("decode_0x41:{e:?}"))?;
+                                        if t41 != 1 || c41 < 1 {
+                                            return Err(format!("bad_0x41_header:t={t41},c={c41}"));
+                                        }
+                                        let db_bag_wh = || -> Result<(i64, i64), String> {
+                                            let conn = open_db_readonly(&db_path)?;
+                                            let bag: i64 = conn.query_row(
+                                                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = 57 AND i.amount > 0",
+                                                [CHAR_NAME],
+                                                |r| r.get(0),
+                                            ).map_err(|e| format!("db_bag:{e}"))?;
+                                            let wh: i64 = conn.query_row(
+                                                "SELECT COALESCE(SUM(amount), 0) FROM account_warehouse_items WHERE accountName = ?1 COLLATE NOCASE AND selfId = 57 AND amount > 0",
+                                                [ACCOUNT],
+                                                |r| r.get(0),
+                                            ).map_err(|e| format!("db_wh:{e}"))?;
+                                            Ok((bag, wh))
+                                        };
+                                        let (bag_pre, wh_pre) = db_bag_wh()?;
+                                        let adena_oid: i32 = open_db_readonly(&db_path)?.query_row(
+                                            "SELECT i.id FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = 57 AND i.amount > 0 LIMIT 1",
+                                            [CHAR_NAME],
+                                            |r| r.get(0),
+                                        ).map_err(|e| format!("lookup_bag_adena:{e}"))?;
+                                        let send_wh = |c: &mut C4WireClient, op: u8, oid: i32, amt: i32| -> Result<(), String> {
+                                            let mut b = Vec::with_capacity(13);
+                                            b.push(op);
+                                            b.extend_from_slice(&1i32.to_le_bytes());
+                                            b.extend_from_slice(&oid.to_le_bytes());
+                                            b.extend_from_slice(&amt.to_le_bytes());
+                                            c.send_raw(&b)
+                                        };
+                                        let seq_d = client.next_seq();
+                                        send_wh(&mut client, 0x31, adena_oid, 100)?;
+                                        let _ = client.wait_packet(seq_d, timeout, |p| p.opcode == Some(0x1b))?;
+                                        let (bag_mid, wh_mid) = db_bag_wh()?;
+                                        if wh_mid != wh_pre + 100 || bag_mid != bag_pre - 130 {
+                                            return Err(format!("wh_dep_mismatch:bag={bag_pre}->{bag_mid},wh={wh_pre}->{wh_mid}"));
+                                        }
+                                        let seq_wdo = client.next_seq();
+                                        client.bypass("warehouse withdraw")?;
+                                        let wd_pkt = client.wait_packet(seq_wdo, timeout, |p| p.opcode == Some(0x42))?;
+                                        let _ = client.wait_packet(wd_pkt.seq.saturating_add(1), Duration::from_millis(400), |p| p.opcode == Some(0x25));
+                                        let (t42, _, c42) = crate::wire_client::decode_warehouse_withdrawal_header(&wd_pkt.body)
+                                            .map_err(|e| format!("decode_0x42:{e:?}"))?;
+                                        if t42 != 1 || c42 < 1 {
+                                            return Err(format!("bad_0x42_header:t={t42},c={c42}"));
+                                        }
+                                        let wh_oid: i32 = open_db_readonly(&db_path)?.query_row(
+                                            "SELECT id FROM account_warehouse_items WHERE accountName = ?1 COLLATE NOCASE AND selfId = 57 AND amount > 0 LIMIT 1",
+                                            [ACCOUNT],
+                                            |r| r.get(0),
+                                        ).map_err(|e| format!("lookup_wh_adena:{e}"))?;
+                                        let seq_w = client.next_seq();
+                                        send_wh(&mut client, 0x32, wh_oid, 100)?;
+                                        let _ = client.wait_packet(seq_w, timeout, |p| p.opcode == Some(0x1b))?;
+                                        let (bag_post, wh_post) = db_bag_wh()?;
+                                        if wh_post != wh_pre || bag_post != bag_pre - 30 {
+                                            return Err(format!("wh_wd_mismatch:bag={bag_pre}->{bag_post},wh={wh_pre}->{wh_post}"));
+                                        }
+                                        Ok(())
+                                    })();
+                                    match wh_res {
                                         Ok(()) => svc_passed += 1,
                                         Err(e) => svc_failed.push(format!("{}(id={} {e})", svc.name, svc.id)),
                                     }
@@ -3185,9 +3420,25 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                             Ok(bp_html) => {
                                                 let bp_lower = bp_html.html.to_ascii_lowercase();
                                                 let is_stub = bp_lower.contains("greetings, traveler")
-                                                    || !bp_lower.contains("<html");
+                                                    || !bp_lower.contains("<html")
+                                                    || !bp_lower.contains("change-class");
                                                 if bp_html.npc_object_id == npc.object_id && !is_stub {
-                                                    svc_passed += 1;
+                                                    // Negative control: questless change-class 1 must be refused when autoClassMaster=false.
+                                                    let seq_neg = client.next_seq();
+                                                    let _ = client.bypass("change-class 1");
+                                                    match client.wait_packet(seq_neg, timeout, |p| matches!(p.opcode, Some(0x0f | 0x25))) {
+                                                        Ok(_) => {
+                                                            let cls_after: i32 = open_db_readonly(&db_path)
+                                                                .and_then(|c| c.query_row("SELECT classId FROM characters WHERE name = ?1", [CHAR_NAME], |r| r.get(0)).map_err(|e| format!("{e}")))
+                                                                .unwrap_or(-1);
+                                                            if cls_after == 0 {
+                                                                svc_passed += 1;
+                                                            } else {
+                                                                svc_failed.push(format!("{}(id={} class_mutated:{cls_after})", svc.name, svc.id));
+                                                            }
+                                                        }
+                                                        Err(e) => svc_failed.push(format!("{}(id={} class_neg_no_reply:{e})", svc.name, svc.id)),
+                                                    }
                                                 } else {
                                                     svc_failed.push(format!(
                                                         "{}(id={} class_reply_stub_or_wrong_obj obj={} vs {})",
@@ -3201,10 +3452,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                             )),
                                         }
                                     } else {
-                                        svc_passed += 1;
+                                        svc_failed.push(format!("{}(id={} unexpected_0x0f_for_{})", svc.name, svc.id, svc.expected_bypass_needle));
                                     }
                                 } else {
-                                    svc_passed += 1;
+                                    svc_failed.push(format!("{}(id={} unexpected_op:{:?}_for_{})", svc.name, svc.id, bp_pkt.opcode, svc.expected_bypass_needle));
                                 }
                             }
                             Err(e) => svc_failed.push(format!(
