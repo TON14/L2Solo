@@ -2343,10 +2343,10 @@ fn check_live_shots_and_arrows(
         }
 
         // Bare non-crit melee hit vs auto-soulshot (0xd0:0x05) hit on Young Keltir (545).
-        admin_teleport_and_appear(&mut f, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
         let mut bare_dmg = None;
         for _ in 0..4 {
-            let mob = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 2500.0, timeout)?;
+            admin_teleport_and_appear(&mut f, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
+            let mob = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 3500.0, timeout)?;
             killed.insert(mob.object_id);
             admin_teleport_and_appear(&mut f, mob.x, mob.y, mob.z, timeout)?;
             select_target(&mut f, mob.object_id, mob.x, mob.y, mob.z, timeout)?;
@@ -2377,7 +2377,8 @@ fn check_live_shots_and_arrows(
             gaps.push(format!("auto_soulshot_0xd0_05_failed(ack={auto_ack}, charge_2039={charge_48})"));
         }
         // Two consecutive swings must consume exact 2 soulshots (1 loaded on enable + 1 reloaded on swing 2).
-        let mob_ss = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 2500.0, timeout)?;
+        admin_teleport_and_appear(&mut f, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
+        let mob_ss = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 3500.0, timeout)?;
         admin_teleport_and_appear(&mut f, mob_ss.x, mob_ss.y, mob_ss.z, timeout)?;
         select_target(&mut f, mob_ss.object_id, mob_ss.x, mob_ss.y, mob_ss.z, timeout)?;
         let seq_swings = f.next_seq();
@@ -2415,7 +2416,9 @@ fn check_live_shots_and_arrows(
         }
 
         // 2. Bow & Arrows: 0 arrows blocks attack; 2 arrows allows 2 shots and blocks 3rd.
-        // Use a Lv16 Gora Werewolf (12) from 250u so a Lv1 Short Bow never kills it in 2 shots.
+        // Level fighter to 20 so the Lv16 Gora Werewolf (12) never kills `f` during the 6.4s bow
+        // cycle, while an NG Short Bow (13) leaves the werewolf alive after 2 shots.
+        admin_set_level(&mut f, 20, timeout)?;
         let inv_bow = admin_shop_buy(&mut f, "weapon-none", SHORT_BOW_ID, 1, timeout)?;
         let bow_obj = inv_bow.iter().find(|i| i.item_id == SHORT_BOW_ID).map(|i| i.object_id).ok_or("Short Bow 13 missing")?;
         f.use_item(bow_obj)?;
@@ -2460,7 +2463,14 @@ fn check_live_shots_and_arrows(
         let third_ops: Vec<Option<u8>> = f.packets_from(seq_3rd).map(|p| p.opcode).collect();
         let third_blocked = f.packets_from(seq_3rd).any(|p| p.opcode == Some(0x25))
             && !f.packets_from(seq_3rd).any(|p| decode_atk_hdr(&p.body).is_some_and(|(s, _, _, _)| s == fid));
-        if !third_blocked {
+        let fighter_died = f.packets_from(seq_no_arr).any(|p| {
+            p.opcode == Some(0x06)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == fid
+        });
+        if fighter_died {
+            gaps.push("bow_section_fighter_died_before_3rd_shot_check".to_string());
+        } else if !third_blocked {
             gaps.push(format!("bow_3rd_shot_with_0_arrows_not_blocked(ops={third_ops:?})"));
         }
         admin_teleport_and_appear(&mut f, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
@@ -2633,13 +2643,15 @@ fn check_cp_combat_potions_regen(
             return Err("c2 Lv20 has max_cp == 0".to_string());
         }
 
-        // 1. PvP hit drains CP BEFORE HP.
+        // 1. PvP hit drains CP BEFORE HP (drain at least 25% of max_cp so 4.2s passive regen
+        //    ticks up strictly above cp_hit while staying well below max_cp for Step 3).
         select_target(&mut c1, c2_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let seq_pvp = c2.next_seq();
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(12);
         let mut last_atk = Instant::now() - Duration::from_secs(2);
         let mut cp_after_hit = None;
         let mut hp_after_hit = None;
+        let target_cp = max_cp.saturating_mul(3) / 4;
         while Instant::now() < deadline {
             if last_atk.elapsed() >= Duration::from_millis(900) {
                 let _ = c1.attack(c2_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, true);
@@ -2658,7 +2670,9 @@ fn check_cp_combat_potions_regen(
                 if cp.is_some_and(|v| v < max_cp) {
                     cp_after_hit = cp;
                     hp_after_hit = hp;
-                    break;
+                    if cp.is_some_and(|v| v > 0 && v <= target_cp) {
+                        break;
+                    }
                 }
             }
         }
