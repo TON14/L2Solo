@@ -1275,6 +1275,20 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
+    /// Sends `RequestJoinPledge (0x24)`.
+    pub fn request_join_pledge(&mut self, target_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x24);
+        w.write_d(target_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestAnswerJoinPledge (0x25)`.
+    pub fn request_answer_join_pledge(&mut self, answer: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x25);
+        w.write_d(answer);
+        self.send_packet(w)
+    }
+
     /// Sends `RequestPledgePower (0xc0)`.
     pub fn pledge_power(&mut self, member_id: i32, action: i32, privileges: i32) -> Result<(), String> {
         let mut w = PacketWriter::new(0xc0);
@@ -2960,6 +2974,8 @@ pub struct PetInfoSummary {
     pub max_mp: i32,
     pub level: i32,
     pub exp: i32,
+    pub load: i32,
+    pub max_load: i32,
 }
 
 /// Decodes `PetInfo` (`0xb1`) summary fields.
@@ -3009,6 +3025,10 @@ pub fn decode_pet_info_summary(buf: &[u8]) -> Result<PetInfoSummary, DecodeError
     let _sp = r.read_d()?;
     let level = r.read_d()?;
     let exp = r.read_d()?;
+    let _exp_this = r.read_d()?;
+    let _exp_next = r.read_d()?;
+    let load = r.read_d()?;
+    let max_load = r.read_d()?;
     Ok(PetInfoSummary {
         summon_type,
         object_id,
@@ -3025,6 +3045,8 @@ pub fn decode_pet_info_summary(buf: &[u8]) -> Result<PetInfoSummary, DecodeError
         max_mp,
         level,
         exp,
+        load,
+        max_load,
     })
 }
 
@@ -3148,6 +3170,15 @@ pub fn decode_ssq_status(buf: &[u8]) -> Result<SsqStatusDecoded, DecodeError> {
 pub struct PurchaseListPacket {
     pub list_id: i32,
     pub entries: Vec<(i32, i64)>,
+}
+
+/// Decodes the header `(wh_type, adena, count)` of `WareHouseWithdrawalList (0x42)`.
+pub fn decode_warehouse_withdrawal_header(buf: &[u8]) -> Result<(i16, i32, i16), DecodeError> {
+    let mut r = begin_decode(buf, 0x42)?;
+    let wh_type = r.read_h()?;
+    let adena = r.read_d()?;
+    let count = r.read_h()?;
+    Ok((wh_type, adena, count))
 }
 
 /// Decodes `PurchaseList` (`0x11`).

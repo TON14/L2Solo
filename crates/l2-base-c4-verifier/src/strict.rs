@@ -246,23 +246,35 @@ pub fn evaluate_strict_outcome(
     }
     for u in &unwired_rules_core.unwired {
         let note = if u.called_internally {
-            " (called internally in l2-c4-rules-core)"
+            format!(" (called internally in {})", u.crate_name)
         } else {
-            " (unreferenced outside tests)"
+            " (unreferenced outside tests)".to_string()
+        };
+        let ref_suffix = if u.referenced_by.is_empty() {
+            String::new()
+        } else {
+            format!("; oracle refs: {}", u.referenced_by.join(", "))
+        };
+        let severity = if !u.referenced_by.is_empty() {
+            "high"
+        } else if u.called_internally {
+            "low"
+        } else {
+            "medium"
         };
         red_bugs.push(RedBugEntry {
-            id: format!("wiring::l2-c4-rules-core::{}", u.name),
+            id: format!("wiring::{}::{}", u.crate_name, u.name),
             group: "rules_core_wiring".to_string(),
             pillar: "pillar1_wiring".to_string(),
-            severity: if u.called_internally { "low" } else { "medium" }.to_string(),
+            severity: severity.to_string(),
             status: "unwired".to_string(),
             issue_ref: None,
             rule_id: None,
             message: format!(
-                "pub fn `{}` at {}:{} is not referenced in non-test crates/l2-server/src/{note}",
-                u.name, u.file, u.line
+                "`{}` ({}) at {}:{} is not transitively reachable from non-test Layer-1 crates/l2-server/src/{note}{ref_suffix}",
+                u.name, u.crate_name, u.file, u.line
             ),
-            evidence: Some(format!("{}:{}", u.file, u.line)),
+            evidence: Some(format!("{}:{}{ref_suffix}", u.file, u.line)),
         });
     }
 
@@ -590,10 +602,12 @@ pub fn format_strict_human_report(report: &StrictReport) -> String {
             report.rule_coverage.uncovered_rules.len(),
         ),
         format!(
-            "Pillar 1 (Rules Wiring): {} ({}/{} wired, {} unwired)",
+            "Pillar 1 (Rules Wiring): {} (rules-core {}/{}, oracle-refs {}/{}, {} unwired)",
             if report.unwired_rules_core.ok { "PASS" } else { "FAIL" },
             report.unwired_rules_core.wired_count,
             report.unwired_rules_core.total_pub_fns,
+            report.unwired_rules_core.oracle_refs_wired,
+            report.unwired_rules_core.oracle_refs_checked,
             report.unwired_rules_core.unwired.len(),
         ),
         format!(

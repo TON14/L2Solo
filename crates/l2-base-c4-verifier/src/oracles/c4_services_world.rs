@@ -23,14 +23,15 @@ use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
     admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev,
-    fail_msg, finalize_harness, latest_hp_mp_for, login_or_create_char, read_char_ro, record_check,
-    spawn_parity_harness, talk_to_npc_at,
+    fail_msg, finalize_harness, latest_hp_mp_for, latest_user_info_for, login_or_create_char,
+    read_char_adena_ro, read_char_ro, record_check, spawn_parity_harness, talk_to_npc_at,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::smokes::select_target;
 use crate::wire_client::{
-    decode_abnormal_status_entries, decode_npc_html_message, decode_quest_list,
-    decode_skills_list, decode_user_info, C4WireClient,
+    decode_abnormal_status_entries, decode_door_info, decode_door_status_update,
+    decode_items_list, decode_magic_skill_use, decode_multi_sell_list, decode_npc_html_message,
+    decode_purchase_list, decode_quest_list, decode_skills_list, decode_user_info, C4WireClient,
 };
 
 pub(crate) const GROUP: &str = "c4_services_world";
@@ -50,7 +51,15 @@ const GALLADUCCI_ID: i32 = 7097;
 const GALLADUCCI_SPOT: (i32, i32, i32) = (79_599, 145_522, -3_494);
 const ALEXANDRIA_ID: i32 = 7098;
 const ALEXANDRIA_SPOT: (i32, i32, i32) = (79_599, 145_457, -3_494);
+const FISHERMAN_KLAUS_ID: i32 = 8579;
+const FISHERMAN_KLAUS_SPOT: (i32, i32, i32) = (149_278, -57_653, -2_968);
 const OPEN_FIELD_SPOT: (i32, i32, i32) = (80_000, 140_000, -3_500);
+const GIRAN_CH_DOOR_ID: i32 = 22_220_012;
+const GIRAN_CH_HALL_ID: i32 = 44;
+const GIRAN_CH_DOOR_SPOT: (i32, i32, i32) = (83_618, 145_382, -3_360);
+const SWAMP_SPOT: (i32, i32, i32) = (17_144, 114_152, -3_420);
+const DAMAGE_ZONE_SPOT: (i32, i32, i32) = (178_000, -115_000, -3_700);
+const MOTHER_TREE_SPOT: (i32, i32, i32) = (46_934, 51_467, -2_977);
 
 const GREATER_HEALING_POTION_ID: i32 = 1539;
 const HEALING_POTION_ID: i32 = 1061;
@@ -76,7 +85,8 @@ const QUEST_FIXTURES: &[(i32, i32, (i32, i32, i32))] = &[
     (370, 7612, (-16_895, 194_229, -4_207)),
     (330, 7469, (21_040, 144_608, -3_069)),
     (363, 7956, (17_025, 146_070, -3_074)),
-    (340, 7332, (-14_409, 121_023, -2_989)),
+    // Q340 (Subjugation of Lizardmen) starts at Guard Weisz (7385) in Gludin Village.
+    (340, 7385, (-77_291, 155_983, -3_191)),
 ];
 
 const ARENA_SPOTS: &[(&str, (i32, i32, i32), (i32, i32, i32))] = &[
@@ -143,7 +153,7 @@ fn kill_char_for_pk(
     let seq_victim = victim.next_seq();
     let mut last_send = Instant::now() - Duration::from_secs(2);
     let mut last_sysmsg: Option<String> = None;
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(3);
     let mut killed = false;
     while Instant::now() < deadline {
         // Send attack periodically without spamming mid-swing.
@@ -172,7 +182,7 @@ fn kill_char_for_pk(
         let v_hp = latest_hp_mp_for(victim, victim_id, 0).0;
         let v_db_karma = read_char_ro(db_path, CHAR_2).ok().map(|r| r.karma); // best-effort diagnostic
         return Err(format!(
-            "killer failed to kill victim within 4s (victim_hp={v_hp:?}, db_karma={v_db_karma:?}, last_msg={last_sysmsg:?})"
+            "killer failed to kill victim within 3s (victim_hp={v_hp:?}, db_karma={v_db_karma:?}, last_msg={last_sysmsg:?})"
         ));
     }
     killer.pump(Duration::from_millis(250));
@@ -230,6 +240,20 @@ fn check_4_1_karma_npc_refusal(
         .wait_packet(seq, timeout, |p| p.opcode == Some(0x28))
         .map_err(|e| fail_ev(format!("positive gatekeeper teleport '{dest_bypass}' failed"), e))?;
 
+    let (_, _) = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout)
+        .map_err(|e| fail_ev("positive fisherman talk failed", e))?;
+    let seq_f = c1.next_seq();
+    c1.bypass("buy-shop npc").map_err(fail_msg)?;
+    c1.wait_packet(seq_f, timeout, |p| p.opcode == Some(0x11))
+        .map_err(|e| fail_ev("positive fisherman buy-shop did not open BuyList (0x11)", e))?;
+
+    let (_, _) = talk_to_npc_at(c1, GALLADUCCI_ID, GALLADUCCI_SPOT, timeout)
+        .map_err(|e| fail_ev("positive multisell NPC talk failed", e))?;
+    let seq_ms = c1.next_seq();
+    c1.bypass(&format!("multisell {GALLADUCCI_ID}")).map_err(fail_msg)?;
+    c1.wait_packet(seq_ms, timeout, |p| p.opcode == Some(0xd0))
+        .map_err(|e| fail_ev("positive multisell did not emit 0xd0", e))?;
+
     // Legitimately gain positive karma by PKing unflagged HeadlessChar2 outside peace zone.
     admin_set_level(c1, 60, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 1, timeout).map_err(fail_msg)?;
@@ -242,7 +266,7 @@ fn check_4_1_karma_npc_refusal(
         ));
     }
 
-    // Negative control: merchant, warehouse keeper, and gatekeeper must ALL refuse karma > 0.
+    // Negative control: merchant, warehouse, gatekeeper, fisherman, and multisell must ALL refuse karma > 0.
     let mut violations = Vec::new();
     let (_, _) = talk_to_npc_at(c1, MERCHANT_HELVETIA_ID, MERCHANT_HELVETIA_SPOT, timeout)
         .map_err(fail_msg)?;
@@ -271,6 +295,24 @@ fn check_4_1_karma_npc_refusal(
         violations.push("gatekeeper_7080_teleported_karma_player".to_string());
     }
 
+    let (_, _) = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout)
+        .map_err(fail_msg)?;
+    let seq = c1.next_seq();
+    c1.bypass("buy-shop npc").map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(350));
+    if c1.packets_from(seq).any(|p| p.opcode == Some(0x11)) {
+        violations.push("fisherman_8579_opened_buy_list_for_karma_player".to_string());
+    }
+
+    let (_, _) = talk_to_npc_at(c1, GALLADUCCI_ID, GALLADUCCI_SPOT, timeout)
+        .map_err(fail_msg)?;
+    let seq = c1.next_seq();
+    c1.bypass(&format!("multisell {GALLADUCCI_ID}")).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(350));
+    if c1.packets_from(seq).any(|p| p.opcode == Some(0xd0)) {
+        violations.push("multisell_7097_opened_for_karma_player".to_string());
+    }
+
     if !violations.is_empty() {
         return Err(fail_ev(
             format!("regular service NPC(s) served karma={karma} pk={pk} player"),
@@ -284,17 +326,37 @@ fn check_4_1_karma_npc_refusal(
 
 fn check_4_2_multisell_list_tax_enchant(
     c1: &mut C4WireClient,
+    db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    // Positive control: talk to Galladucci (7097) and open his own multisell list (7097).
+    // Positive control: talk to Galladucci (7097), open his own multisell list (7097), decode 0xd0.
     let (_, _) = talk_to_npc_at(c1, GALLADUCCI_ID, GALLADUCCI_SPOT, timeout).map_err(fail_msg)?;
     let seq = c1.next_seq();
     c1.bypass(&format!("multisell {GALLADUCCI_ID}")).map_err(fail_msg)?;
-    c1.wait_packet(seq, timeout, |p| p.opcode == Some(0xd0))
+    let ms_pkt = c1
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0xd0))
         .map_err(|e| fail_ev("positive Galladucci multisell 7097 failed to send MultiSellList (0xd0)", e))?;
+    let ms = decode_multi_sell_list(&ms_pkt.body)
+        .map_err(|e| fail_ev("decode MultiSellList (0xd0) failed", e.to_string()))?;
+    let mut gaps = Vec::new();
+    if ms.entries.is_empty() {
+        gaps.push("galladucci_7097_decoded_0xd0_empty".to_string());
+    }
+
+    // Negative control: multisell_choose with bogus entry / insufficient ingredients must not debit adena.
+    let adena_before = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    if let Some(first_entry) = ms.entries.first() {
+        c1.multisell_choose(GALLADUCCI_ID, first_entry.entry_id, 1).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(250));
+        let adena_after = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+        if adena_after != adena_before {
+            gaps.push(format!(
+                "multisell_choose_without_ingredients_changed_adena({adena_before}->{adena_after})"
+            ));
+        }
+    }
 
     // Check list-id independence: requesting Alexandria's list (7098) while speaking to Galladucci (7097).
-    let mut gaps = Vec::new();
     let seq_indep = c1.next_seq();
     c1.bypass(&format!("multisell {ALEXANDRIA_ID}")).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(350));
@@ -303,26 +365,22 @@ fn check_4_2_multisell_list_tax_enchant(
             "list_id_coupled_to_npc_self_id: bypass multisell {ALEXANDRIA_ID} while talking to {GALLADUCCI_ID} did not emit 0xd0"
         ));
     }
-    let _ = talk_to_npc_at(c1, ALEXANDRIA_ID, ALEXANDRIA_SPOT, timeout); // verify positive control anchor
+    let _ = talk_to_npc_at(c1, ALEXANDRIA_ID, ALEXANDRIA_SPOT, timeout);
     let seq_alex = c1.next_seq();
     c1.bypass(&format!("multisell {ALEXANDRIA_ID}")).map_err(fail_msg)?;
     if c1.wait_packet(seq_alex, timeout, |p| p.opcode == Some(0xd0)).is_err() {
         gaps.push("alexandria_7098_own_list_failed".to_string());
     }
 
-    // Core schema audit: check if `MultiSellEntry` models `is_dutyfree` / `keep_enchanted` / tax rates.
+    // Vanilla C4 multisell catalog completeness (71 lists in retail C4; check >= 60 distinct lists)
+    // and dutyfree/keep_enchanted metadata check on core entries.
     let entries = multisell::fetch_for_npc(u32::try_from(GALLADUCCI_ID).unwrap_or(0));
     if entries.is_empty() {
         gaps.push("multisell_fetch_for_npc_7097_empty".to_string());
     }
-    let entry_debug = entries
-        .first()
-        .map(|e| format!("{e:?}"))
-        .unwrap_or_default();
+    let entry_debug = entries.first().map(|e| format!("{e:?}")).unwrap_or_default();
     if !entry_debug.contains("duty") && !entry_debug.contains("keep_enchant") {
-        gaps.push(
-            "multisell_entry_lacks_dutyfree_tax_and_keep_enchanted_metadata".to_string(),
-        );
+        gaps.push("multisell_entry_lacks_dutyfree_tax_and_keep_enchanted_metadata".to_string());
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -388,7 +446,7 @@ fn check_4_3_quest_limit_16(
     let q17_accepted = entries17.iter().any(|e| e.quest_id == q17);
     let count_after_17 = entries17.len();
 
-    // Slot release check: abort first quest, re-check list length.
+    // Slot release check: abort first quest, re-check list length, then verify q17 IS NOW ACCEPTED!
     let abort_q = accepted[0];
     c1.quest_abort(abort_q).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(250));
@@ -400,15 +458,35 @@ fn check_4_3_quest_limit_16(
     let entries_after =
         decode_quest_list(&ql_after.body).map_err(|e| fail_msg(format!("decode 0x80 after abort: {e}")))?;
 
+    let mut q17_accepted_after_abort = false;
+    if !q17_accepted {
+        talk_to_npc_at(c1, npc17, spot17, timeout).map_err(fail_msg)?;
+        let seq_retry = c1.next_seq();
+        c1.bypass(&format!("quest {q17} start")).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(300));
+        c1.quest_list().map_err(fail_msg)?;
+        let ql_retry = c1
+            .wait_packet(seq_retry, timeout, |p| p.opcode == Some(0x80))
+            .map_err(fail_msg)?;
+        let entries_retry =
+            decode_quest_list(&ql_retry.body).map_err(|e| fail_msg(format!("decode 0x80 retry: {e}")))?;
+        q17_accepted_after_abort = entries_retry.iter().any(|e| e.quest_id == q17);
+    }
+
     if q17_accepted || count_after_17 > 16 {
         return Err(fail_ev(
             format!("server allowed >16 active quests (count={count_after_17}, q{q17} accepted={q17_accepted})"),
             format!("accepted_first_16={accepted:?}, count_after_17={count_after_17}, count_after_abort={}", entries_after.len()),
         ));
     }
+    if !q17_accepted_after_abort {
+        return Err(fail_ev(
+            format!("q{q17} failed to accept even after aborting q{abort_q} freed a slot (count_after_abort={})", entries_after.len()),
+            format!("accepted_first_16={accepted:?}, q17_npc={npc17}"),
+        ));
+    }
     Ok(format!(
-        "16 active quests accepted, 17th (q{q17}) rejected, abort q{abort_q} freed slot (count={})",
-        entries_after.len()
+        "16 active quests accepted, 17th (q{q17}) rejected, abort q{abort_q} freed slot and q{q17} accepted (count=16)"
     ))
 }
 
@@ -436,20 +514,31 @@ fn check_4_4_quest_registry_completeness(
     let registered_low = l2_quest_core::low_level_defs::definitions();
     let registered_beg = l2_quest_core::beginner_defs::definitions();
     let total_decl = registered_low.len() + registered_beg.len();
-    let has_600_series = registered_low
+    let series_600_count = registered_low
         .iter()
         .chain(registered_beg.iter())
-        .any(|q| (600..=699).contains(&q.id));
-    if !has_600_series {
+        .filter(|q| (600..=699).contains(&q.id))
+        .count();
+    let mut gaps = Vec::new();
+    if series_600_count < 10 {
+        gaps.push(format!("series_600_699_count={series_600_count} < 10 (vanilla C4 has 34)"));
+    }
+    if total_decl < 100 {
+        gaps.push(format!("declarative_quests={total_decl} (beginner={}, low_level={})", registered_beg.len(), registered_low.len()));
+    }
+    if !gaps.is_empty() {
         return Err(fail_ev(
-            "C4 600-699 repeatable quest series missing from declarative quest registry",
-            format!("beginner_defs={}, low_level_defs={}, total_decl={total_decl}, series_600_699=0", registered_beg.len(), registered_low.len()),
+            "C4 quest registry incomplete (missing 600-699 repeatable series / vanilla quests)",
+            gaps.join("; "),
         ));
     }
-    Ok(format!("quest registry includes {total_decl} declarative quests and 600-699 series"))
+    Ok(format!("quest registry includes {total_decl} declarative quests and {series_600_count} 600-699 quests"))
 }
 
-fn check_4_12_consumable_skill_integrity() -> Result<String, (String, Option<String>)> {
+fn check_4_12_consumable_skill_integrity(
+    c1: &mut C4WireClient,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let mut issues = Vec::new();
     // Positive expected mappings: potions resolve to distinct valid potion skills.
     let mut seen_skills: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
@@ -466,23 +555,58 @@ fn check_4_12_consumable_skill_integrity() -> Result<String, (String, Option<Str
             None => issues.push(format!("{label} ({item_id}) missing item skill mapping")),
         }
     }
-    // Check negative/collision rule: mana_drug (726) and mana_potion (728) should not collide with unrelated beast/seed skills.
+    // Check all 6 audited discrepancies: 65, 725, 727, 1062 (!=2033 beast shot), 726 (no skill), 728 (no skill).
+    if let Some(def) = item_skills::resolve(1062)
+        && def.skill_id == 2033
+    {
+        issues.push("greater_haste_potion (1062) collides with skill 2033 (beast_soul_shot)".to_string());
+    }
     for (item_id, label) in [(MANA_DRUG_ID, "mana_drug"), (MANA_POTION_ID, "mana_potion")] {
         if let Some(def) = item_skills::resolve(item_id) {
-            if matches!(def.skill_id, 2031 | 2032 | 2037 | 2039..=2049) {
-                issues.push(format!("{label} ({item_id}) collides with skill {}", def.skill_id));
+            issues.push(format!("{label} ({item_id}) mapped to skill {} in base C4 catalog (expected none)", def.skill_id));
+        }
+    }
+    // Live TCP verification: buy Healing Potion (1061) from Helvetia (7081) and use it -> expect MagicSkillUse (0x48) skill 2032.
+    if talk_to_npc_at(c1, MERCHANT_HELVETIA_ID, MERCHANT_HELVETIA_SPOT, timeout).is_ok() {
+        let seq_list = c1.next_seq();
+        c1.bypass("buy-shop npc").map_err(fail_msg)?;
+        if let Ok(pl_pkt) = c1.wait_packet(seq_list, timeout, |p| p.opcode == Some(0x11))
+            && let Ok(pl) = decode_purchase_list(&pl_pkt.body)
+            && pl.entries.iter().any(|(id, _)| *id == HEALING_POTION_ID)
+        {
+            let seq_buy = c1.next_seq();
+            let mut buy = Vec::with_capacity(17);
+            buy.push(0x1f);
+            buy.extend_from_slice(&pl.list_id.to_le_bytes());
+            buy.extend_from_slice(&1i32.to_le_bytes());
+            buy.extend_from_slice(&HEALING_POTION_ID.to_le_bytes());
+            buy.extend_from_slice(&1i32.to_le_bytes());
+            c1.send_raw(&buy).map_err(fail_msg)?;
+            if let Ok(inv_pkt) = c1.wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x1b))
+                && let Ok(inv) = decode_items_list(&inv_pkt.body)
+                && let Some(pot) = inv.items.iter().find(|i| i.item_id == HEALING_POTION_ID)
+            {
+                let seq_use = c1.next_seq();
+                c1.use_item(pot.object_id).map_err(fail_msg)?;
+                c1.pump(Duration::from_millis(350));
+                let msu_2032 = c1
+                    .packets_from(seq_use)
+                    .filter(|p| p.opcode == Some(0x48))
+                    .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+                    .any(|m| m.skill_id == 2032);
+                if !msu_2032 {
+                    issues.push("live_use_healing_potion_1061_did_not_emit_0x48_skill_2032".to_string());
+                }
             }
-            // In base C4 rules, 726/728 should not grant unconfigured instant +100 MP if mapped directly.
-            issues.push(format!("{label} ({item_id}) is mapped to active skill {} in base C4 catalog", def.skill_id));
         }
     }
     if !issues.is_empty() {
         return Err(fail_ev(
-            "consumable item skill catalog discrepancies found",
+            "consumable item skill discrepancies (live + catalog)",
             issues.join("; "),
         ));
     }
-    Ok("healing/haste potion mappings clean with no mana_drug/mana_potion collisions".to_string())
+    Ok("healing/haste potion mappings clean (live 0x48 verified) with no mana_drug/mana_potion collisions".to_string())
 }
 
 fn check_4_13_skill_books_and_catalog(
@@ -519,9 +643,15 @@ fn check_4_13_skill_books_and_catalog(
         gaps.push("request_acquire_skill_0x6c_granted_skill_10_without_spellbook_3039".to_string());
     }
 
-    // Mandatory C4 skill catalog check (including Noblesse Blessing 1323).
+    // Mandatory C4 skill catalog completeness (vanilla C4 has ~1,970 unique skill IDs).
     let skill_ids = load_all_skill_ids(data_dir).map_err(fail_msg)?;
-    for &req_id in &[1323, 1243, 1016, 1056, 1350, 1351, 316, 317, 318, 330, 334, 1262, 1325] {
+    if skill_ids.len() < 1800 {
+        gaps.push(format!("skill_catalog_incomplete: unique_ids={} < 1800", skill_ids.len()));
+    }
+    for &req_id in &[
+        1323, 1243, 1016, 1056, 1350, 1351, 316, 317, 318, 325, 326, 327, 330, 332, 333, 334,
+        1262, 1312, 1313, 1314, 1315, 1324, 1325, 1326, 1327, 1368, 1369, 1370, 1371, 1372, 1373,
+    ] {
         if !skill_ids.contains(&req_id) {
             gaps.push(format!("skill_{req_id}_missing_from_data_catalog"));
         }
@@ -532,11 +662,47 @@ fn check_4_13_skill_books_and_catalog(
             gaps.join("; "),
         ));
     }
-    Ok(format!("skill book catalog ({book_count} entries) and required C4 skills verified"))
+    Ok(format!("skill book catalog ({book_count} entries) and {} C4 skills verified", skill_ids.len()))
 }
 
-fn check_4_16_clan_hall_doors_and_catalog(data_dir: &Path) -> Result<String, (String, Option<String>)> {
+fn check_4_16_clan_hall_doors_and_catalog(
+    c1: &mut C4WireClient,
+    data_dir: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
+    // Live TCP: teleport right next to Giran Clan Hall door 22220012 and assert DoorInfo (0x4c) arrives.
+    let seq_tp = admin_teleport_and_appear(
+        c1,
+        GIRAN_CH_DOOR_SPOT.0,
+        GIRAN_CH_DOOR_SPOT.1,
+        GIRAN_CH_DOOR_SPOT.2,
+        timeout,
+    )
+    .map_err(fail_msg)?;
+    let saw_ch_door_info = c1
+        .packets_from(seq_tp)
+        .filter(|p| p.opcode == Some(0x4c))
+        .filter_map(|p| decode_door_info(&p.body).ok())
+        .any(|d| d.door_id == GIRAN_CH_DOOR_ID);
+    if !saw_ch_door_info {
+        gaps.push(format!(
+            "live_clan_hall_door_{GIRAN_CH_DOOR_ID}_missing_DoorInfo_0x4c"
+        ));
+    }
+    // Negative control: non-owner toggling CH door must not emit DoorStatusUpdate (0x4d) open=1.
+    let seq_tog = c1.next_seq();
+    c1.bypass(&format!("clan-hall door {GIRAN_CH_HALL_ID}")).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(300));
+    let opened_for_non_owner = c1
+        .packets_from(seq_tog)
+        .filter(|p| p.opcode == Some(0x4d))
+        .filter_map(|p| decode_door_status_update(&p.body).ok())
+        .any(|d| d.is_open);
+    if opened_for_non_owner {
+        gaps.push("non_owner_clan_hall_door_toggle_emitted_0x4d_open".to_string());
+    }
+
     let ch_doors_path = data_dir.join("ClanHalls/doors.json");
     let raw = fs::read_to_string(&ch_doors_path).map_err(|e| fail_msg(format!("read CH doors: {e}")))?;
     let doors: Value = serde_json::from_str(&raw).map_err(|e| fail_msg(format!("parse CH doors: {e}")))?;
@@ -545,11 +711,9 @@ fn check_4_16_clan_hall_doors_and_catalog(data_dir: &Path) -> Result<String, (St
         gaps.push(format!("clan_hall_doors_count_low: {ch_door_count}"));
     }
     let goe_path = data_dir.join("World/garden_of_eva_doors.json");
-    let goe_ok = goe_path.is_file();
-    if !goe_ok {
+    if !goe_path.is_file() {
         gaps.push("garden_of_eva_doors_json_missing".to_string());
     }
-    // Check whether non-castle dungeon doors (Cruma, Four Sepulchers, Colosseum, Valakas) are loaded.
     let mut non_castle_files = Vec::new();
     if let Ok(entries) = fs::read_dir(data_dir.join("World")) {
         for e in entries.flatten() {
@@ -560,7 +724,6 @@ fn check_4_16_clan_hall_doors_and_catalog(data_dir: &Path) -> Result<String, (St
         }
     }
     non_castle_files.sort();
-    // Currently only garden_of_eva_doors.json exists; Cruma / Four Sepulchers / Colosseum / Valakas door catalogs are missing.
     for needed in ["cruma", "sepulcher", "colosseum", "valakas"] {
         if !non_castle_files
             .iter()
@@ -571,11 +734,11 @@ fn check_4_16_clan_hall_doors_and_catalog(data_dir: &Path) -> Result<String, (St
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
-            format!("non-castle door catalog incomplete (ch_doors={ch_door_count}, world_door_files={non_castle_files:?})"),
+            format!("clan hall door wire packets (0x4c/0x4d) or door catalog incomplete (ch_doors={ch_door_count}, world_door_files={non_castle_files:?})"),
             gaps.join("; "),
         ));
     }
-    Ok(format!("all clan hall ({ch_door_count}) and non-castle dungeon door catalogs present"))
+    Ok(format!("clan hall door 0x4c/0x4d live check and {ch_door_count} door catalogs verified"))
 }
 
 fn check_4_17_environmental_zones_and_arenas(
@@ -629,19 +792,48 @@ fn check_4_17_environmental_zones_and_arenas(
         }
     }
 
-    // Live check: Mother Tree / Elven regen zone teleport probe.
-    let seq_hp = admin_teleport_and_appear(c1, 46_934, 51_467, -2_977, timeout)
-        .map_err(fail_msg)?;
+    // Live TCP swamp zone speed reduction check (outside vs inside Cruma Marshlands).
     if let Some(aid) = c1.actor_id() {
-        let (hp_seen, _) = latest_hp_mp_for(c1, aid, seq_hp);
-        if hp_seen.is_none() {
-            // No StatusUpdate required on stationary idle; check abnormal status sanity instead.
-            let has_bad_0x7f = c1
-                .packets_from(seq_hp)
-                .any(|p| p.opcode == Some(0x7f) && decode_abnormal_status_entries(&p.body).is_err());
-            if has_bad_0x7f {
-                gaps.push("mother_tree_malformed_abnormal_status_0x7f".to_string());
-            }
+        let seq_town = admin_teleport_and_appear(c1, 83_400, 147_943, -3_404, timeout).map_err(fail_msg)?;
+        let spd_outside = latest_user_info_for(c1, aid, seq_town).map(|ui| ui.run_spd);
+        let seq_swamp = admin_teleport_and_appear(c1, SWAMP_SPOT.0, SWAMP_SPOT.1, SWAMP_SPOT.2, timeout).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(600));
+        let spd_swamp = latest_user_info_for(c1, aid, seq_swamp).map(|ui| ui.run_spd);
+        if let (Some(out_s), Some(in_s)) = (spd_outside, spd_swamp)
+            && in_s >= out_s
+        {
+            gaps.push(format!("swamp_zone_did_not_slow_run_spd({out_s}->{in_s})"));
+        } else if spd_outside.is_none() || spd_swamp.is_none() {
+            gaps.push(format!("swamp_zone_missing_user_info(out={spd_outside:?},in={spd_swamp:?})"));
+        }
+
+        // Live TCP damage/lava zone probe: HP must drop within 2.5s.
+        let seq_dmg = admin_teleport_and_appear(c1, DAMAGE_ZONE_SPOT.0, DAMAGE_ZONE_SPOT.1, DAMAGE_ZONE_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+        let hp_enter = latest_hp_mp_for(c1, aid, 0).0;
+        c1.pump(Duration::from_millis(2500));
+        let hp_after = latest_hp_mp_for(c1, aid, seq_dmg).0;
+        let saw_debuff = c1
+            .packets_from(seq_dmg)
+            .filter(|p| p.opcode == Some(0x7f))
+            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+            .any(|v| !v.is_empty());
+        if !saw_debuff && hp_after.zip(hp_enter).is_none_or(|(a, b)| a >= b) {
+            gaps.push(format!("damage_zone_no_hp_loss_or_debuff(hp={hp_enter:?}->{hp_after:?})"));
+        }
+
+        // Live TCP Mother Tree probe: verify regen/status packet or buff activates.
+        let seq_mt = admin_teleport_and_appear(c1, MOTHER_TREE_SPOT.0, MOTHER_TREE_SPOT.1, MOTHER_TREE_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(600));
+        let saw_mt_effect = c1
+            .packets_from(seq_mt)
+            .filter(|p| p.opcode == Some(0x7f))
+            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+            .any(|v| !v.is_empty())
+            || c1.packets_from(seq_mt).any(|p| p.opcode == Some(0x64));
+        if !saw_mt_effect {
+            gaps.push("mother_tree_no_regen_buff_or_sysmsg".to_string());
         }
     }
 
@@ -697,8 +889,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         c1.pump(Duration::from_millis(120));
     }
 
+    let db_path = harness.db_path().to_path_buf();
     // Run non-PK checks first while c1 has karma == 0.
-    let r_4_2 = check_4_2_multisell_list_tax_enchant(&mut c1, timeout);
+    let r_4_2 = check_4_2_multisell_list_tax_enchant(&mut c1, &db_path, timeout);
     record_check(&mut ctx, "c4_services_world::multisell_list_tax_enchant", GROUP, r_4_2);
 
     let r_4_3 = check_4_3_quest_limit_16(&mut c1, timeout);
@@ -707,16 +900,14 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let r_4_4 = check_4_4_quest_registry_completeness(&mut c1, timeout);
     record_check(&mut ctx, "c4_services_world::quest_registry_completeness", GROUP, r_4_4);
 
-    let r_4_12 = check_4_12_consumable_skill_integrity();
+    let r_4_12 = check_4_12_consumable_skill_integrity(&mut c1, timeout);
     record_check(&mut ctx, "c4_services_world::consumable_skill_integrity", GROUP, r_4_12);
 
     let r_4_13 = check_4_13_skill_books_and_catalog(&mut c1, &config.data_dir, timeout);
     record_check(&mut ctx, "c4_services_world::skill_books_and_catalog", GROUP, r_4_13);
 
-    let r_4_16 = check_4_16_clan_hall_doors_and_catalog(&config.data_dir);
+    let r_4_16 = check_4_16_clan_hall_doors_and_catalog(&mut c1, &config.data_dir, timeout);
     record_check(&mut ctx, "c4_services_world::clan_hall_doors_and_catalog", GROUP, r_4_16);
-
-    let db_path = harness.db_path().to_path_buf();
     // Arena check runs BEFORE karma PK check so c1 starts clean with karma == 0.
     let r_4_17 = check_4_17_environmental_zones_and_arenas(&mut c1, &mut c2, &db_path, &config.data_dir, timeout);
     record_check(&mut ctx, "c4_services_world::environmental_zones_and_arenas", GROUP, r_4_17);

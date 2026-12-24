@@ -580,6 +580,7 @@ dependencies = [
  "l2-party-core",
  "l2-quest-core",
  "l2-siege-core",
+ "l2-skills-core",
  "l2-stat-core",
  "l2-world-data",
  "rusqlite",

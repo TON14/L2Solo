@@ -13,8 +13,8 @@
 //! - NEW-3.9  Olympiad min 5 participants, cleanse, weekly +3 bonus, `ExOlympiad*` packets
 //! - NEW-3.10 Crest size limit (512..=3072), alliance dissolve guard, war stop flag, multi-bid
 //! - NEW-3.11 Siege limits (256/255), ally attacker reject, 14-day cycle
-//! - NEW-3.12 Manor lockout windows, price bounds (0.6x..10x), type 2, rollover reserve
-//! - NEW-3.13 Seven Signs rounding (35%/10%), festival fee pool, `SSQStatus` (`0xf5`)
+//! - NEW-3.12 Manor lockout windows, price bounds (0.6x..10x), type 2, rollover reserve, harvest=1
+//! - NEW-3.13 Seven Signs rounding (35%/10%), non-voter denom exclusion, festival pool, `SSQStatus` (`0xf5`)
 //! - NEW-3.14 Olympiad `ceil(min/3)` points, arena count (>4..22), timings (30s/50s), calendar
 //!
 //! Zero SQL outcome seeding. Opens SQLite strictly read-only.
@@ -22,24 +22,25 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use l2_clan_core::clan_hall::evaluate_clan_hall_regen;
 use l2_clan_core::lifecycle::{
-    check_set_clan_crest, clan_join_cooldown, ALLIANCE_OUST_DISMISS_PENALTY_HOURS,
-    CLAN_JOIN_COOLDOWN_MS, CLAN_PRIV_VIEW_WAREHOUSE, MAX_CLAN_CREST_BYTES,
+    check_set_clan_crest, clan_join_cooldown, evaluate_alliance_cooldowns,
+    ALLIANCE_OUST_DISMISS_PENALTY_HOURS, CLAN_JOIN_COOLDOWN_MS, CLAN_PRIV_VIEW_WAREHOUSE,
+    MAX_CLAN_CREST_BYTES,
 };
 use l2_items_core::fishing::SKILL_FISHING;
 use l2_siege_core::catalog_data::SIEGE_NPC_TEMPLATES;
 use l2_siege_core::manor::{
-    evaluate_manor_reserve, evaluate_manor_trade, is_manor_config_window_open, ManorTradeInput,
-    MANOR_CROSS_TERRITORY_FEE_PCT,
+    evaluate_manor_reserve, evaluate_manor_settlement, evaluate_manor_trade,
+    is_manor_config_window_open, ManorTradeInput, MANOR_CROSS_TERRITORY_FEE_PCT,
 };
 use l2_siege_core::olympiad::{
-    olympiad_point_transfer, olympiad_points_at_day, OLYMPIAD_PREP_SECONDS,
+    olympiad_point_transfer, olympiad_points_at_day, OlympiadParams, OLYMPIAD_PREP_SECONDS,
     OLYMPIAD_PRE_NOTICE_SECONDS,
 };
-use l2_siege_core::rules::HEADQUARTERS;
+use l2_siege_core::rules::{settings, territory_castle_id, SiegeSettingsInput, HEADQUARTERS};
 use l2_siege_core::seven_signs::{
     compute_standings, FestivalRecord, SsqPlayerRecord, SIDE_DAWN, SIDE_DUSK,
 };
@@ -47,29 +48,53 @@ use l2_siege_core::tax::{distribute_tax, CastleFinance};
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
+    admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
     count_table_rows_ro, fail_ev, fail_msg, finalize_harness, login_or_create_char, read_char_ro,
-    record_check, send_purchase_raw, talk_to_npc_at,
+    read_clan_ro, record_check, send_purchase_raw, table_columns_ro, talk_to_npc_at,
 };
-use crate::oracles::{oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx, OracleModuleResult};
+use crate::oracles::{
+    oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx, OracleModuleResult,
+};
 use crate::server_harness::{HarnessOptions, ServerHarness};
 use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
     decode_items_list, decode_purchase_list, decode_skills_list, decode_speak, decode_ssq_status,
-    ex_sub_opcode, C4WireClient, SsqStatusDecoded,
+    decode_warehouse_withdrawal_header, ex_sub_opcode, C4WireClient, SsqStatusDecoded,
 };
 
 pub(crate) const GROUP: &str = "c4_endgame_systems";
 
 const ACCOUNT_1: &str = "headless_1";
 const CHAR_1: &str = "HeadlessChar1";
+const ACCOUNT_2: &str = "headless_2";
+const CHAR_2: &str = "HeadlessChar2";
+const PARITY_CLAN_NAME: &str = "ParityClanA";
+
 const GIRAN_SQUARE: (i32, i32, i32) = (83_400, 147_943, -3_404);
 const FISHERMAN_KLAUS_ID: i32 = 8579;
 const FISHERMAN_KLAUS_SPOT: (i32, i32, i32) = (149_278, -57_653, -2_968);
+const GRAND_MASTER_BITZ_ID: i32 = 7026;
+const GRAND_MASTER_BITZ_SPOT: (i32, i32, i32) = (-83_326, 242_964, -3_718);
+const WAREHOUSE_WILFORD_ID: i32 = 7005;
+const WAREHOUSE_WILFORD_SPOT: (i32, i32, i32) = (-81_512, 243_424, -3_720);
+const MANOR_MANAGER_GODDARD_ID: i32 = 8402;
+const MANOR_MANAGER_GODDARD_SPOT: (i32, i32, i32) = (145_704, -57_104, -2_976);
+const OLYMPIAD_MANAGER_GODDARD_ID: i32 = 8688;
+const OLYMPIAD_MANAGER_GODDARD_SPOT: (i32, i32, i32) = (147_472, -55_232, -2_728);
+const PRIEST_OF_DAWN_GODDARD_ID: i32 = 8692;
+const PRIEST_OF_DAWN_GODDARD_SPOT: (i32, i32, i32) = (148_256, -55_504, -2_776);
+const RUNE_TOWN_SPOT: (i32, i32) = (36_048, -48_208);
 const YOUNG_KELTIR_ID: i32 = 545;
 const YOUNG_KELTIR_SPOT: (i32, i32, i32) = (-87_140, 251_482, -3_608);
 // Water zone 15018 (Talking Island Harbor) from data/World/c4_water_zones.json.
 const WATER_HARBOR_SPOT: (i32, i32, i32) = (-82_000, 248_000, -3_850);
+const DAY_MS: i64 = 86_400_000;
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
 
 fn check_4_14_fishing_wire_packets(
     c1: &mut C4WireClient,
@@ -92,9 +117,9 @@ fn check_4_14_fishing_wire_packets(
         ));
     }
 
-    // Legitimately earn >= 400 SP via 1 Lv1 Young Keltir kill (harness runs spRate = 1000).
+    // Legitimately earn >= 50,000 SP via 1 Lv1 Young Keltir kill (isolated harness runs spRate = 25000).
     let sp_now = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.sp;
-    if sp_now < 400 {
+    if sp_now < 50_000 {
         admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
         if let Ok(items) = admin_shop_buy(c1, "weapon-none", 1, 1, timeout)
             && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
@@ -102,6 +127,7 @@ fn check_4_14_fishing_wire_packets(
             c1.use_item(wpn.object_id).map_err(fail_msg)?;
             c1.pump(Duration::from_millis(120));
         }
+        let _ = admin_full_buff(c1, timeout);
         admin_teleport_and_appear(
             c1,
             YOUNG_KELTIR_SPOT.0,
@@ -112,11 +138,11 @@ fn check_4_14_fishing_wire_packets(
         .map_err(fail_msg)?;
         let empty = HashSet::new();
         let mob = wait_for_mob(c1, YOUNG_KELTIR_ID, false, &empty, 2500.0, timeout)
-            .map_err(|e| fail_ev("wait for Young Keltir (545) to earn fishing SP failed", e))?;
+            .map_err(|e| fail_ev("wait for Young Keltir (545) to earn fishing/clan SP failed", e))?;
         let seq_kill = c1.next_seq();
         select_target(c1, mob.object_id, mob.x, mob.y, mob.z, timeout).map_err(fail_msg)?;
         let mut last_send = Instant::now() - Duration::from_secs(2);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(18);
         let mut killed = false;
         while Instant::now() < deadline {
             if last_send.elapsed() >= Duration::from_millis(1200) {
@@ -136,7 +162,7 @@ fn check_4_14_fishing_wire_packets(
         c1.pump(Duration::from_millis(250));
         if !killed {
             return Err(fail_ev(
-                "setup failed: could not kill Young Keltir (545) to earn >=400 SP",
+                "setup failed: could not kill Young Keltir (545) to earn >=50000 SP",
                 format!("mob_obj={}", mob.object_id),
             ));
         }
@@ -190,7 +216,11 @@ fn check_4_14_fishing_wire_packets(
                     }
                 }
             }
-            if let Some(&(lure_id, _)) = pl.entries.iter().find(|(id, _)| (6519..=6528).contains(id) || (7807..=7809).contains(id)) {
+            if let Some(&(lure_id, _)) = pl
+                .entries
+                .iter()
+                .find(|(id, _)| (6519..=6528).contains(id) || (7807..=7809).contains(id))
+            {
                 shop_has_lure = true;
                 let seq_lure = c1.next_seq();
                 send_purchase_raw(c1, pl.list_id, lure_id, 1).map_err(fail_msg)?;
@@ -239,55 +269,269 @@ fn check_4_14_fishing_wire_packets(
     ))
 }
 
-fn check_new_3_1_clan_wh_privilege() -> Result<String, (String, Option<String>)> {
+/// Live TCP check for `NEW-3.1`: creates `ParityClanA` (Lv1), invites `c2`, deposits 1 item at
+/// Wilford (7005), verifies leader gets `0x42`, non-leader with priv `0` is denied, and non-leader
+/// granted `CP_CL_VIEW_WAREHOUSE (0x04)` MUST receive `0x42`.
+fn check_new_3_1_clan_wh_privilege(
+    c1: &mut C4WireClient,
+    c2: &mut C4WireClient,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<(String, bool), (String, Option<String>)> {
     if CLAN_PRIV_VIEW_WAREHOUSE != 0x04 {
         return Err(fail_ev(
             "CLAN_PRIV_VIEW_WAREHOUSE bit mismatch",
             format!("got 0x{CLAN_PRIV_VIEW_WAREHOUSE:02x}, expected 0x04"),
         ));
     }
-    // Check whether l2_clan_core::lifecycle models non-leader clan warehouse withdrawal authorization.
-    let priv_flags = l2_clan_core::lifecycle::CLAN_PRIV_ALL;
-    let has_view_bit = (priv_flags & CLAN_PRIV_VIEW_WAREHOUSE) != 0;
-    if !has_view_bit {
+    let c2_actor_id = c2
+        .actor_id()
+        .ok_or_else(|| fail_msg("c2 missing actor_id before clan invite"))?;
+    let c2_db_id = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?.id;
+    let c2_member_id = i32::try_from(c2_db_id).map_err(|_| fail_msg("c2 db id overflow"))?;
+
+    // Ensure c1 has enough level/adena/SP and create ParityClanA at Grand Master Bitz (7026).
+    admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
+    admin_give_adena(c1, CHAR_1, 2_000_000, timeout).map_err(fail_msg)?;
+    talk_to_npc_at(c1, GRAND_MASTER_BITZ_ID, GRAND_MASTER_BITZ_SPOT, timeout)
+        .map_err(|e| fail_ev("talk to Grand Master Bitz (7026) failed", e))?;
+    let seq_cr = c1.next_seq();
+    c1.bypass(&format!("clan create {PARITY_CLAN_NAME}")).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(400));
+    let clan_after_create = read_clan_ro(db_path, PARITY_CLAN_NAME).map_err(fail_msg)?;
+    let Some(clan_row) = clan_after_create else {
+        let html_seen = c1.packets_from(seq_cr).any(|p| p.opcode == Some(0x0f));
         return Err(fail_ev(
-            "CLAN_PRIV_ALL omits CLAN_PRIV_VIEW_WAREHOUSE",
-            format!("CLAN_PRIV_ALL=0x{priv_flags:x}"),
+            "failed to create ParityClanA at Grand Master Bitz (7026)",
+            format!("html_seen={html_seen}"),
+        ));
+    };
+
+    // Level clan 0 -> 1 so clan warehouse is unlocked.
+    let seq_lv = c1.next_seq();
+    c1.bypass("clan level-up").map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(400));
+    let clan_lv1 = read_clan_ro(db_path, PARITY_CLAN_NAME)
+        .map_err(fail_msg)?
+        .map_or(clan_row.level, |r| r.level);
+    if clan_lv1 < 1 {
+        let sp_now = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.sp;
+        let html_seen = c1.packets_from(seq_lv).any(|p| p.opcode == Some(0x0f));
+        return Err(fail_ev(
+            "failed to level ParityClanA from 0 to 1",
+            format!("clan_level={clan_lv1}, c1_sp={sp_now}, html_seen={html_seen}"),
         ));
     }
-    Ok(format!("CLAN_PRIV_VIEW_WAREHOUSE=0x{CLAN_PRIV_VIEW_WAREHOUSE:02x} in CLAN_PRIV_ALL=0x{priv_flags:x}"))
+
+    // Bring c2 next to Bitz and invite into ParityClanA via RequestJoinPledge (0x24) / Answer (0x25).
+    admin_teleport_and_appear(
+        c2,
+        GRAND_MASTER_BITZ_SPOT.0 + 30,
+        GRAND_MASTER_BITZ_SPOT.1,
+        GRAND_MASTER_BITZ_SPOT.2,
+        timeout,
+    )
+    .map_err(fail_msg)?;
+    let seq_c2_inv = c2.next_seq();
+    c1.request_join_pledge(c2_actor_id).map_err(fail_msg)?;
+    let _ = c2.wait_packet(seq_c2_inv, timeout, |p| p.opcode == Some(0x32));
+    c2.request_answer_join_pledge(1).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(350));
+    c2.pump(Duration::from_millis(250));
+    let c2_clan_id = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?.clan_id;
+    if c2_clan_id != clan_row.id {
+        return Err(fail_ev(
+            "c2 did not join ParityClanA via 0x24/0x25",
+            format!("c2_clan_id={c2_clan_id}, expected={}", clan_row.id),
+        ));
+    }
+
+    // Buy 1 Dagger (item_id 1) on c1 from weapon-none and deposit into clan warehouse at Wilford (7005).
+    let inv = admin_shop_buy(c1, "weapon-none", 1, 1, timeout).map_err(fail_msg)?;
+    let pot_oid = inv
+        .iter()
+        .find(|i| i.item_id == 1 && !i.equipped)
+        .or_else(|| inv.iter().find(|i| i.item_id == 1))
+        .map(|i| i.object_id)
+        .ok_or_else(|| fail_msg("dagger (1) missing from c1 inventory"))?;
+    talk_to_npc_at(c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout)
+        .map_err(|e| fail_ev("talk to Wilford (7005) on c1 failed", e))?;
+    let seq_dep = c1.next_seq();
+    c1.bypass("warehouse clan-deposit").map_err(fail_msg)?;
+    let _ = c1
+        .wait_packet(seq_dep, timeout, |p| p.opcode == Some(0x41))
+        .map_err(|e| fail_ev("leader clan-deposit did not emit WareHouseDepositList (0x41)", e))?;
+    c1.warehouse_deposit_items(&[(pot_oid, 1)]).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(350));
+    let cwh_rows = count_table_rows_ro(db_path, "clan_warehouse_items").map_err(fail_msg)?;
+    if cwh_rows < 1 {
+        return Err(fail_ev(
+            "clan warehouse deposit did not persist item in clan_warehouse_items",
+            format!("clan_warehouse_items count={cwh_rows}"),
+        ));
+    }
+
+    // Positive control 1: leader c1 opens clan-withdraw and MUST receive 0x42 (type == 2).
+    let seq_l_wd = c1.next_seq();
+    c1.bypass("warehouse clan-withdraw").map_err(fail_msg)?;
+    let l_pkt = c1
+        .wait_packet(seq_l_wd, timeout, |p| p.opcode == Some(0x42))
+        .map_err(|e| fail_ev("leader clan-withdraw did not emit 0x42", e))?;
+    let (wh_type, _, item_cnt) = decode_warehouse_withdrawal_header(&l_pkt.body)
+        .map_err(|e| fail_ev("decode leader 0x42 failed", e.to_string()))?;
+    if wh_type != 2 || item_cnt < 1 {
+        return Err(fail_ev(
+            "leader clan-withdraw returned unexpected 0x42 header",
+            format!("wh_type={wh_type}, item_cnt={item_cnt}"),
+        ));
+    }
+
+    // Negative control: non-leader c2 with priv=0 MUST NOT receive 0x42.
+    talk_to_npc_at(c2, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout)
+        .map_err(|e| fail_ev("talk to Wilford (7005) on c2 failed", e))?;
+    let seq_neg = c2.next_seq();
+    c2.bypass("warehouse clan-withdraw").map_err(fail_msg)?;
+    c2.pump(Duration::from_millis(450));
+    if c2.packets_from(seq_neg).any(|p| p.opcode == Some(0x42)) {
+        return Err(fail_ev(
+            "negative control failed: non-leader c2 with priv=0 opened clan warehouse (0x42)",
+            "expected ActionFailed (0x25), not 0x42".to_string(),
+        ));
+    }
+
+    // Positive control 2 (actual C4 defect): grant c2 CP_CL_VIEW_WAREHOUSE (0x04) via RequestPledgePower (0xc0, action=3).
+    c1.pledge_power(c2_member_id, 3, CLAN_PRIV_VIEW_WAREHOUSE)
+        .map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(300));
+    c2.pump(Duration::from_millis(200));
+    let seq_pos = c2.next_seq();
+    c2.bypass("warehouse clan-withdraw").map_err(fail_msg)?;
+    c2.pump(Duration::from_millis(600));
+    let c2_got_0x42 = c2.packets_from(seq_pos).any(|p| p.opcode == Some(0x42));
+    if !c2_got_0x42 {
+        return Err(fail_ev(
+            "non-leader c2 with CP_CL_VIEW_WAREHOUSE (0x04) denied clan warehouse withdrawal (0x42)",
+            format!("clan_id={}, cwh_rows={cwh_rows}, leader_ok=true, priv0_denied=true, priv04_0x42=false", clan_row.id),
+        ));
+    }
+    Ok((
+        format!("leader and CP_CL_VIEW_WAREHOUSE (0x04) member both received 0x42 (cwh_rows={cwh_rows})"),
+        true,
+    ))
 }
 
-fn check_new_3_2_clan_penalties_5d_7d_10d() -> Result<String, (String, Option<String>)> {
+/// Live TCP check for `NEW-3.2`: ousts `c2` from `ParityClanA` (verifying 5d penalties), then
+/// dissolves `ParityClanA` (verifying 7d pending dissolve & 10d leader create cooldown).
+fn check_new_3_2_clan_penalties_5d_7d_10d(
+    c1: &mut C4WireClient,
+    db_path: &Path,
+    clan_ready: bool,
+) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    let five_days_ms = 5_i64 * 24 * 60 * 60 * 1000;
+    let five_days_ms = 5 * DAY_MS;
     if CLAN_JOIN_COOLDOWN_MS != five_days_ms {
         gaps.push(format!(
             "CLAN_JOIN_COOLDOWN_MS={CLAN_JOIN_COOLDOWN_MS}ms (expected {five_days_ms}ms = 5 days)"
         ));
     }
-    // Negative control: 25 hours after leave/kick MUST still be in cooldown!
     let at_25h = clan_join_cooldown(0, 25 * 3600 * 1000);
     if at_25h.can_join {
         gaps.push("clan_join_cooldown_expired_at_25h_instead_of_5_days".to_string());
     }
+
+    if clan_ready {
+        let before_ms = now_epoch_ms();
+        c1.request_oust_pledge_member(CHAR_2).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(450));
+        let c2_row = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+        let min_5d = before_ms + (4 * DAY_MS + 12 * 3_600_000);
+        if c2_row.clan_id != 0 {
+            gaps.push(format!("c2_still_in_clan_after_oust(clan_id={})", c2_row.clan_id));
+        }
+        if c2_row.clan_join_expiry < min_5d {
+            gaps.push(format!(
+                "c2_clanJoinExpiryTime_below_4.5d(delta_h={:.1})",
+                (c2_row.clan_join_expiry - before_ms) as f64 / 3_600_000.0
+            ));
+        }
+        if let Some(clan_row) = read_clan_ro(db_path, PARITY_CLAN_NAME).map_err(fail_msg)?
+            && clan_row.char_penalty_expiry < min_5d
+        {
+            gaps.push(format!(
+                "clan_charPenaltyExpiryTime_below_4.5d(delta_h={:.1})",
+                (clan_row.char_penalty_expiry - before_ms) as f64 / 3_600_000.0
+            ));
+        }
+
+        // Dissolve ParityClanA (after crest test NEW-3.10!) -> must stay pending 7d, leader create CD 10d.
+        let before_dis = now_epoch_ms();
+        c1.bypass("clan dissolve").map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(450));
+        let min_7d = before_dis + (6 * DAY_MS + 12 * 3_600_000);
+        let min_10d = before_dis + (9 * DAY_MS + 12 * 3_600_000);
+        match read_clan_ro(db_path, PARITY_CLAN_NAME).map_err(fail_msg)? {
+            None => gaps.push("clan_immediately_deleted_instead_of_7d_pending_dissolve".to_string()),
+            Some(c_row) if c_row.dissolving_expiry < min_7d => gaps.push(format!(
+                "clan_dissolvingExpiryTime_below_6.5d(delta_h={:.1})",
+                (c_row.dissolving_expiry - before_dis) as f64 / 3_600_000.0
+            )),
+            Some(_) => {}
+        }
+        let c1_row = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+        if c1_row.clan_create_expiry < min_10d {
+            gaps.push(format!(
+                "c1_clanCreateExpiryTime_below_9.5d(delta_h={:.1})",
+                (c1_row.clan_create_expiry - before_dis) as f64 / 3_600_000.0
+            ));
+        }
+    } else {
+        gaps.push("live_clan_not_created_for_penalties_check".to_string());
+    }
+
     if !gaps.is_empty() {
         return Err(fail_ev(
-            "clan leave/kick penalty is 24h instead of C4 5 days",
+            "clan leave/kick (5d), dissolve (7d), or create (10d) penalty mismatch",
             gaps.join("; "),
         ));
     }
-    Ok("clan join/kick penalty 5 days verified (still active at 25h)".to_string())
+    Ok("live clan penalties verified: oust=5d, dissolve=7d pending, create=10d".to_string())
 }
 
-fn check_new_3_3_alliance_oust_24h() -> Result<String, (String, Option<String>)> {
+fn check_new_3_3_alliance_oust_24h(db_path: &Path) -> Result<String, (String, Option<String>)> {
+    let mut gaps = Vec::new();
     if ALLIANCE_OUST_DISMISS_PENALTY_HOURS != 24 {
-        return Err(fail_ev(
-            "ALLIANCE_OUST_DISMISS_PENALTY_HOURS != 24",
-            format!("got {ALLIANCE_OUST_DISMISS_PENALTY_HOURS}"),
+        gaps.push(format!(
+            "ALLIANCE_OUST_DISMISS_PENALTY_HOURS={ALLIANCE_OUST_DISMISS_PENALTY_HOURS} != 24"
         ));
     }
-    Ok(format!("alliance oust penalty == {ALLIANCE_OUST_DISMISS_PENALTY_HOURS}h"))
+    let (_, oust_ok_23h) = evaluate_alliance_cooldowns(0, 23);
+    let (_, oust_ok_24h) = evaluate_alliance_cooldowns(0, 24);
+    if oust_ok_23h || !oust_ok_24h {
+        gaps.push(format!(
+            "evaluate_alliance_cooldowns_bad_boundary(23h={oust_ok_23h}, 24h={oust_ok_24h})"
+        ));
+    }
+    // Check live DB schema: C4 tracks a 24h alliance-side invite lockout when an alliance ousts a clan.
+    let ally_cols = table_columns_ro(db_path, "alliances").map_err(fail_msg)?;
+    let has_oust_col = ally_cols.iter().any(|c| {
+        let lower = c.to_ascii_lowercase();
+        lower.contains("oust") || lower.contains("penalty") || lower.contains("expiry")
+    });
+    if !has_oust_col {
+        gaps.push(format!(
+            "alliances_table_missing_24h_oust_penalty_column(cols={})",
+            ally_cols.join(",")
+        ));
+    }
+    if !gaps.is_empty() {
+        return Err(fail_ev(
+            "alliance oust 24h invite lockout is not persisted at alliance level",
+            gaps.join("; "),
+        ));
+    }
+    Ok(format!(
+        "alliance oust penalty == {ALLIANCE_OUST_DISMISS_PENALTY_HOURS}h with alliance-level persistence"
+    ))
 }
 
 fn check_new_3_4_clan_hall_billing_and_regen() -> Result<String, (String, Option<String>)> {
@@ -314,40 +558,48 @@ fn check_new_3_4_clan_hall_billing_and_regen() -> Result<String, (String, Option
 }
 
 fn check_new_3_5_castle_sales_tax_and_tribute() -> Result<String, (String, Option<String>)> {
+    let mut gaps = Vec::new();
+    // Giran (castle_id=3): C4 tax_sysget_rate = 75% (castle gross = 250 from tax=1000),
+    // Aden tribute = 50% of castle gross (125 to Aden, 125 to Giran).
     let finance = CastleFinance {
-        castle_id: 3, // Giran
+        castle_id: 3,
         owner_clan_id: Some(1),
         tax_pct: 10,
         treasury: 0,
     };
     let aden = CastleFinance {
-        castle_id: 5, // Aden
+        castle_id: 5,
         owner_clan_id: Some(2),
         tax_pct: 15,
         treasury: 0,
     };
     let res = distribute_tax(finance, Some(aden), 1000, 1000)
         .ok_or_else(|| fail_msg("distribute_tax returned None"))?;
-    if res.seller_credit <= 0 && res.tribute <= 0 {
-        return Err(fail_ev(
-            "distribute_tax produced zero seller_credit and tribute",
-            format!("{res:?}"),
+    if res.tribute != 125 || res.seller_credit != 125 {
+        gaps.push(format!(
+            "giran_tax_1000_expected_(tribute=125,seller=125)_got_(tribute={},seller={})",
+            res.tribute, res.seller_credit
         ));
     }
-    // Check whether CastleFinance models C4 `tax_sysget_rate` (e.g., 75% system cut for Giran).
-    let dbg = format!("{finance:?}");
-    if !dbg.contains("sysget") {
-        return Err(fail_ev(
-            "CastleFinance lacks C4 tax_sysget_rate system share before castle treasury credit",
-            format!("finance={dbg}, dist={res:?}"),
+    // Rune territory (castle_id=8) must be mapped in TAX_REGIONS.
+    let rune_castle = territory_castle_id(RUNE_TOWN_SPOT.0, RUNE_TOWN_SPOT.1);
+    if rune_castle != Some(8) {
+        gaps.push(format!(
+            "territory_castle_id({},{})={rune_castle:?}_expected_Some(8)",
+            RUNE_TOWN_SPOT.0, RUNE_TOWN_SPOT.1
         ));
     }
-    Ok(format!("castle sales tax & tribute verified ({res:?})"))
+    if !gaps.is_empty() {
+        return Err(fail_ev(
+            "castle sales tax missing C4 sysget cut / tribute split or Rune territory",
+            gaps.join("; "),
+        ));
+    }
+    Ok(format!("castle sales tax & Rune territory verified ({res:?})"))
 }
 
 fn check_new_3_6_chamberlain_and_siege_hq(data_dir: &Path) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Structurally parse castle travel routes `[id, label, x, y, z, price]` instead of raw substring match.
     let svc_path = data_dir.join("World/c4_castle_services.json");
     if svc_path.is_file() {
         let raw = fs::read_to_string(&svc_path).map_err(|e| fail_msg(format!("read services: {e}")))?;
@@ -380,7 +632,6 @@ fn check_new_3_6_chamberlain_and_siege_hq(data_dir: &Path) -> Result<String, (St
             gaps.push(format!("chamberlain_tp_100000:{}", overcharged.join(",")));
         }
     }
-    // Standard HQ (247) = 50k HP; Advanced HQ (326) = 100k HP.
     if HEADQUARTERS != 247 {
         gaps.push(format!("HEADQUARTERS={HEADQUARTERS} != 247"));
     }
@@ -397,12 +648,16 @@ fn check_new_3_6_chamberlain_and_siege_hq(data_dir: &Path) -> Result<String, (St
     Ok("chamberlain fees and HQ (247/326) verified".to_string())
 }
 
-fn check_new_3_7_manor_5pct_seller_fee() -> Result<String, (String, Option<String>)> {
+fn check_new_3_7_manor_5pct_seller_fee(
+    c1: &mut C4WireClient,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
     if MANOR_CROSS_TERRITORY_FEE_PCT != 5 {
         gaps.push(format!("MANOR_CROSS_TERRITORY_FEE_PCT={MANOR_CROSS_TERRITORY_FEE_PCT} != 5"));
     }
-    // Cross-territory crop sale of 1000 adena must charge 5% (50) from seller, 0 from home castle.
+    // Cross-territory crop sale of 1000 adena MUST charge 5% (50) from seller payout,
+    // so castle treasury delta is -1000 (NOT -1050).
     let cross = evaluate_manor_trade(&ManorTradeInput {
         is_crop: true,
         amount: 1,
@@ -414,28 +669,50 @@ fn check_new_3_7_manor_5pct_seller_fee() -> Result<String, (String, Option<Strin
         cross_territory: true,
         reward_item_price: 100,
     });
-    let home = evaluate_manor_trade(&ManorTradeInput {
+    if cross.commission != 50 {
+        gaps.push(format!("cross_commission_expected_50_got_{}", cross.commission));
+    }
+    if cross.treasury_delta != -1000 {
+        gaps.push(format!(
+            "cross_treasury_charged_seller_fee(delta={}, expected=-1000)",
+            cross.treasury_delta
+        ));
+    }
+    // Negative control: crop sale exceeding max_adena cap MUST be rejected.
+    let over_cap = evaluate_manor_trade(&ManorTradeInput {
         is_crop: true,
         amount: 1,
         quantity: 10,
         price: 1000,
         reward_type: 1,
-        max_adena: 100_000,
+        max_adena: 10,
         treasury: 100_000,
         cross_territory: false,
         reward_item_price: 100,
     });
-    if cross.ok && home.ok {
-        let dbg_c = format!("{cross:?}");
-        let dbg_h = format!("{home:?}");
-        if dbg_c == dbg_h {
-            gaps.push("cross_territory_and_home_manor_trade_outcomes_identical".to_string());
+    if over_cap.ok {
+        gaps.push("crop_sale_exceeding_max_adena_erroneously_accepted".to_string());
+    }
+
+    // Live check: talk to Goddard Manor Manager (8402) and open menu for setting/info packets (0xfe 0x1f/0x20).
+    let talk_res = talk_to_npc_at(c1, MANOR_MANAGER_GODDARD_ID, MANOR_MANAGER_GODDARD_SPOT, timeout);
+    if talk_res.is_ok() {
+        let seq_m = c1.next_seq();
+        c1.bypass("manor menu").map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(350));
+        let saw_ex_manor = c1
+            .packets_from(seq_m)
+            .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x1f | 0x20)));
+        if !saw_ex_manor {
+            gaps.push("manor_8402_did_not_emit_ExShowSeedInfo_or_CropInfo_0xfe_1f_20".to_string());
         }
+    } else {
+        gaps.push("talk_to_manor_manager_8402_failed".to_string());
     }
     if !gaps.is_empty() {
-        return Err(fail_ev("manor 5% seller commission gap", gaps.join("; ")));
+        return Err(fail_ev("manor 5% seller commission / ExShowManor gap", gaps.join("; ")));
     }
-    Ok(format!("manor cross-territory fee={MANOR_CROSS_TERRITORY_FEE_PCT}% verified"))
+    Ok("manor 5% seller fee, max_adena guard, and 0xfe 0x1f/0x20 verified".to_string())
 }
 
 fn check_new_3_8_seven_signs_festival_50_50() -> Result<String, (String, Option<String>)> {
@@ -452,7 +729,6 @@ fn check_new_3_8_seven_signs_festival_50_50() -> Result<String, (String, Option<
         },
     );
     let mut records = BTreeMap::new();
-    // Side Dusk submits 501 Blood Offerings in ONE league only, losing the other 4.
     records.insert(
         0,
         FestivalRecord {
@@ -471,71 +747,125 @@ fn check_new_3_8_seven_signs_festival_50_50() -> Result<String, (String, Option<
     Ok(format!("SSQ 50/50 festival weighting verified (winner={})", st.winner))
 }
 
-fn check_new_3_9_olympiad_min5_and_bonus() -> Result<String, (String, Option<String>)> {
-    // Positive control: weekly bonus adds +3 on days 7/14/21/28; negative control: day 0 stays at initial 18.
+fn check_new_3_9_olympiad_min5_and_bonus(
+    c1: &mut C4WireClient,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let mut gaps = Vec::new();
     let d0 = olympiad_points_at_day(0, 3, 4);
     let d6 = olympiad_points_at_day(6, 3, 4);
     let d7 = olympiad_points_at_day(7, 3, 4);
-    let mut gaps = Vec::new();
     if d0 != 18 {
         gaps.push(format!("olympiad_points_at_day(0,3,4)={d0} != 18"));
     }
     if d7 != d6 + 3 {
-        gaps.push(format!("olympiad_points_at_day(6,3,4)={d6}, (7,3,4)={d7} (expected +3 bonus on day 7)"));
+        gaps.push(format!(
+            "olympiad_points_at_day(6,3,4)={d6}, (7,3,4)={d7} (expected +3 bonus on day 7)"
+        ));
     }
-    // Check OlympiadParams struct debug representation for min-5 participants threshold.
-    let params = l2_siege_core::olympiad::OlympiadParams::default();
-    let params_dbg = format!("{params:?}");
-    if !params_dbg.contains("min_participants") && !params_dbg.contains("min_class") {
-        gaps.push("OlympiadParams_lacks_min_5_participants_field".to_string());
+    let params = OlympiadParams::default();
+    // Hero candidacy requires 5 matches; min-5 participant queue gate is a distinct rule.
+    if params.hero_min_matches != 5 {
+        gaps.push(format!("hero_min_matches={} != 5", params.hero_min_matches));
+    }
+    // Live check: talk to Goddard Olympiad Manager (8688) and look for ExOlympiad* (0xfe 0x29..=0x2c).
+    if talk_to_npc_at(
+        c1,
+        OLYMPIAD_MANAGER_GODDARD_ID,
+        OLYMPIAD_MANAGER_GODDARD_SPOT,
+        timeout,
+    )
+    .is_ok()
+    {
+        let seq_ol = c1.next_seq();
+        c1.bypass("olympiad status").map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(350));
+        let saw_ex_olymp = c1
+            .packets_from(seq_ol)
+            .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x29..=0x2c)));
+        if !saw_ex_olymp {
+            gaps.push("olympiad_8688_did_not_emit_ExOlympiad_0xfe_29_to_2c".to_string());
+        }
+    } else {
+        gaps.push("talk_to_olympiad_manager_8688_failed".to_string());
     }
     if !gaps.is_empty() {
-        return Err(fail_ev("Olympiad bonus / min-5 parity gap", gaps.join("; ")));
+        return Err(fail_ev("Olympiad bonus / min-5 / ExOlympiad packet gap", gaps.join("; ")));
     }
-    Ok(format!("Olympiad weekly +3 bonus and min-5 threshold verified (d0={d0}, d6={d6}, d7={d7})"))
+    Ok(format!("Olympiad +3 bonus and ExOlympiad packets verified (d0={d0}, d6={d6}, d7={d7})"))
 }
 
-fn check_new_3_10_crest_size_limit() -> Result<String, (String, Option<String>)> {
+fn check_new_3_10_crest_size_limit(
+    c1: &mut C4WireClient,
+    clan_ready: bool,
+) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Positive control: valid 1024-byte clan crest MUST be accepted in C4 (512..=3072).
-    let valid_1024 = check_set_clan_crest(true, 8, false, 5, 1024);
-    if valid_1024.is_err() {
+    // Positive controls: 1024B and 3072B crests MUST be accepted in C4 (512..=3072).
+    if check_set_clan_crest(true, 8, false, 5, 1024).is_err() {
         gaps.push(format!(
             "MAX_CLAN_CREST_BYTES={MAX_CLAN_CREST_BYTES} rejects valid 1024B crest (C4 accepts 512..=3072B)"
         ));
     }
-    // Negative control: 4096-byte crest MUST be rejected.
-    let invalid_4096 = check_set_clan_crest(true, 8, false, 5, 4096);
-    if invalid_4096.is_ok() {
+    if check_set_clan_crest(true, 8, false, 5, 3072).is_err() {
+        gaps.push(format!(
+            "MAX_CLAN_CREST_BYTES={MAX_CLAN_CREST_BYTES} rejects valid 3072B crest"
+        ));
+    }
+    // Negative control: 4096B crest MUST be rejected.
+    if check_set_clan_crest(true, 8, false, 5, 4096).is_ok() {
         gaps.push("oversize_4096B_crest_erroneously_accepted".to_string());
+    }
+    if clan_ready {
+        let seq = c1.next_seq();
+        c1.request_set_pledge_crest(&vec![0u8; 1024]).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(300));
+        let failed = c1.packets_from(seq).any(|p| p.opcode == Some(0x25));
+        if failed {
+            gaps.push("live_1024B_pledge_crest_rejected_with_ActionFailed_0x25".to_string());
+        }
     }
     if !gaps.is_empty() {
         return Err(fail_ev("clan crest size limit differs from C4 (512..=3072B)", gaps.join("; ")));
     }
-    Ok("clan crest size limit (512..=3072B) verified".to_string())
+    Ok("clan crest size limit (512..=3072B) verified live and in core".to_string())
 }
 
 fn check_new_3_11_siege_14d_cycle(db_path: &Path) -> Result<String, (String, Option<String>)> {
+    let mut gaps = Vec::new();
     let count = count_table_rows_ro(db_path, "castle_sieges").map_err(fail_msg)?;
-    if count <= 0 {
-        return Err(fail_ev(
-            "castle_sieges table empty on freshly booted server",
-            format!("castle_sieges count={count}"),
+    if count < 7 {
+        gaps.push(format!("castle_sieges_count={count}_expected_>=7"));
+    }
+    let def_cfg = settings(&SiegeSettingsInput {
+        enabled: true,
+        first_start_ms: None,
+        schedule_offset_hours: 0.0,
+        interval_days: None,
+        registration_lead_minutes: None,
+        bot_assembly_lead_minutes: None,
+        duration_minutes: None,
+    });
+    let expected_ms = 14.0 * DAY_MS as f64;
+    if (def_cfg.interval - expected_ms).abs() > 1.0 {
+        gaps.push(format!(
+            "default_siege_interval_days={:.1}_expected_14.0",
+            def_cfg.interval / DAY_MS as f64
         ));
     }
-    Ok(format!("castle_sieges initialized ({count} castles)"))
+    if !gaps.is_empty() {
+        return Err(fail_ev("siege 14-day default cycle or castle initialization gap", gaps.join("; ")));
+    }
+    Ok(format!("castle_sieges ({count} castles) and 14-day default cycle verified"))
 }
 
 fn check_new_3_12_manor_lockout_and_reserve() -> Result<String, (String, Option<String>)> {
-    // Positive control: 20:30 UTC is inside the 20:00..06:00 manor configure window.
     let open_2030 = is_manor_config_window_open(20 * 3_600_000 + 30 * 60_000);
-    // Negative control: 12:00 UTC midday is outside the configure window.
     let closed_1200 = !is_manor_config_window_open(12 * 3_600_000);
-    // Lockout window check: 19:55..20:05 and 05:55..06:05 MUST block config/trade (SysMsg 879).
     let lockout_2000_open = is_manor_config_window_open(20 * 3_600_000);
     let lockout_0600_open = is_manor_config_window_open(6 * 3_600_000);
-    // Reserve check: insufficient treasury must reject order rollover.
     let (res_ok, _, _) = evaluate_manor_reserve(100, 200, 200);
+    // C4 mature crop transfer transfers at least 1 item when harvest == 1: max(1, floor(1 * 90 / 100)) = 1.
+    let (_, transferred_1, _, _, _) = evaluate_manor_settlement(1000, 0, 0, 1);
     let mut gaps = Vec::new();
     if !open_2030 {
         gaps.push("manor_config_window_closed_at_20_30".to_string());
@@ -552,17 +882,126 @@ fn check_new_3_12_manor_lockout_and_reserve() -> Result<String, (String, Option<
     if res_ok {
         gaps.push("manor_reserve_accepted_insufficient_treasury".to_string());
     }
-    if !gaps.is_empty() {
-        return Err(fail_ev("manor lockout/reserve parity gap", gaps.join("; ")));
+    if transferred_1 != 1 {
+        gaps.push(format!(
+            "evaluate_manor_settlement(harvest=1)_transferred={transferred_1}_expected_1"
+        ));
     }
-    Ok("manor lockout windows and treasury reserve guard verified".to_string())
+    if !gaps.is_empty() {
+        return Err(fail_ev("manor lockout/reserve/settlement parity gap", gaps.join("; ")));
+    }
+    Ok("manor lockout windows, treasury reserve guard, and harvest=1 transfer verified".to_string())
 }
 
 fn check_new_3_13_ssq_0xf5_and_rounding(
     c1: &mut C4WireClient,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    // Live RequestSsqStatus (0xc7) page 1 and page 3.
+    let mut gaps = Vec::new();
+
+    // Core check 1: independent rounding causes stone score sum != 500 (2505 vs 2495 -> 251 + 250 = 501).
+    let mut p_stone = BTreeMap::new();
+    p_stone.insert(
+        1,
+        SsqPlayerRecord { side: SIDE_DAWN, seal: 1, contribution: 2505, credit: 2505, bonus: 0, count: 1 },
+    );
+    p_stone.insert(
+        2,
+        SsqPlayerRecord { side: SIDE_DUSK, seal: 1, contribution: 2495, credit: 2495, bonus: 0, count: 1 },
+    );
+    let st_stone = compute_standings(&p_stone, &BTreeMap::new(), [0; 4]);
+    if st_stone.dawn.stones + st_stone.dusk.stones != 500 {
+        gaps.push(format!(
+            "ssq_stone_points_sum_!=_500(dawn={},dusk={})",
+            st_stone.dawn.stones, st_stone.dusk.stones
+        ));
+    }
+
+    // Core check 2: 69/200 = 34.5% MUST NOT round up to 35% to win an unowned seal.
+    let mut p_35 = BTreeMap::new();
+    for id in 1..=200_i64 {
+        p_35.insert(
+            id,
+            SsqPlayerRecord {
+                side: SIDE_DAWN,
+                seal: if id <= 69 { 1 } else { 2 },
+                contribution: 100,
+                credit: 100,
+                bonus: 0,
+                count: 1,
+            },
+        );
+    }
+    let st_35 = compute_standings(&p_35, &BTreeMap::new(), [0; 4]);
+    if st_35.owners[1] == SIDE_DAWN {
+        gaps.push(format!(
+            "ssq_rounded_69_of_200(34.5%)_to_{}%_and_won_unowned_seal",
+            st_35.dawn.percent[1]
+        ));
+    }
+
+    // Core check 3: 19/200 = 9.5% MUST NOT round up to 10% to retain a prior-owned seal.
+    let mut p_10 = BTreeMap::new();
+    for id in 1..=200_i64 {
+        p_10.insert(
+            id,
+            SsqPlayerRecord {
+                side: SIDE_DAWN,
+                seal: if id <= 19 { 1 } else { 2 },
+                contribution: 100,
+                credit: 100,
+                bonus: 0,
+                count: 1,
+            },
+        );
+    }
+    let st_10 = compute_standings(&p_10, &BTreeMap::new(), [0, SIDE_DAWN, 0, 0]);
+    if st_10.owners[1] == SIDE_DAWN {
+        gaps.push(format!(
+            "ssq_rounded_19_of_200(9.5%)_to_{}%_and_retained_seal",
+            st_10.dawn.percent[1]
+        ));
+    }
+
+    // Core check 4: members with seal == 0 MUST be excluded from the seal percentage denominator.
+    let mut p_zero = BTreeMap::new();
+    for id in 1..=10_i64 {
+        p_zero.insert(
+            id,
+            SsqPlayerRecord {
+                side: SIDE_DAWN,
+                seal: if id <= 3 { 1 } else { 0 },
+                contribution: 100,
+                credit: 100,
+                bonus: 0,
+                count: 1,
+            },
+        );
+    }
+    let st_zero = compute_standings(&p_zero, &BTreeMap::new(), [0; 4]);
+    if st_zero.dawn.percent[1] != 100 {
+        gaps.push(format!(
+            "ssq_seal0_included_in_denom(got_{}%,expected_100%)",
+            st_zero.dawn.percent[1]
+        ));
+    }
+
+    // Live check: register at Priest of Dawn (8692) for Seal 1 (Avarice), then inspect SSQStatus (0xf5) p1/p3.
+    let joined = if talk_to_npc_at(
+        c1,
+        PRIEST_OF_DAWN_GODDARD_ID,
+        PRIEST_OF_DAWN_GODDARD_SPOT,
+        timeout,
+    )
+    .is_ok()
+    {
+        c1.bypass("seven-signs join 1").map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(350));
+        true
+    } else {
+        false
+    };
+
     let seq1 = c1.next_seq();
     c1.request_ssq_status(1).map_err(fail_msg)?;
     let p1 = c1
@@ -581,14 +1020,22 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         (
             SsqStatusDecoded::Page1 { period, cycle, .. },
             SsqStatusDecoded::Page3 { seals, .. },
-        ) if seals.len() == 3 && period <= 3 => Ok(format!(
-            "SSQStatus 0xf5 page 1 (period={period}, cycle={cycle}) and page 3 (3 seals) verified"
-        )),
-        (d1, d3) => Err(fail_ev(
-            "SSQStatus 0xf5 returned unexpected payload",
-            format!("p1={d1:?}, p3={d3:?}"),
-        )),
+        ) if seals.len() == 3 && period <= 3 => {
+            let dawn_seal1_pct = seals[0].3;
+            if joined && dawn_seal1_pct != 100 {
+                gaps.push(format!(
+                    "live_ssq_0xf5_p3_dawn_seal1_pct={dawn_seal1_pct}_expected_100(cycle={cycle},period={period})"
+                ));
+            }
+        }
+        (d1, d3) => {
+            gaps.push(format!("unexpected_0xf5_payload(p1={d1:?},p3={d3:?})"));
+        }
     }
+    if !gaps.is_empty() {
+        return Err(fail_ev("Seven Signs rounding / seal denominator / 0xf5 gap", gaps.join("; ")));
+    }
+    Ok("Seven Signs rounding, seal denominator, and live SSQStatus (0xf5) verified".to_string())
 }
 
 fn check_new_3_14_olympiad_ceil_points_and_timings() -> Result<String, (String, Option<String>)> {
@@ -600,10 +1047,14 @@ fn check_new_3_14_olympiad_ceil_points_and_timings() -> Result<String, (String, 
         ));
     }
     if OLYMPIAD_PRE_NOTICE_SECONDS != 30 {
-        gaps.push(format!("OLYMPIAD_PRE_NOTICE_SECONDS={OLYMPIAD_PRE_NOTICE_SECONDS} != 30"));
+        gaps.push(format!(
+            "OLYMPIAD_PRE_NOTICE_SECONDS={OLYMPIAD_PRE_NOTICE_SECONDS} != 30"
+        ));
     }
     if OLYMPIAD_PREP_SECONDS != 50 {
-        gaps.push(format!("OLYMPIAD_PREP_SECONDS={OLYMPIAD_PREP_SECONDS} != 50"));
+        gaps.push(format!(
+            "OLYMPIAD_PREP_SECONDS={OLYMPIAD_PREP_SECONDS} != 50"
+        ));
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -622,21 +1073,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let timeout = config.timeout.max(Duration::from_secs(6));
 
     // Pure core & catalog checks run immediately.
-    record_check(&mut ctx, "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege", GROUP, check_new_3_1_clan_wh_privilege());
-    record_check(&mut ctx, "c4_endgame_systems::clan_penalties_5d_7d_10d", GROUP, check_new_3_2_clan_penalties_5d_7d_10d());
-    record_check(&mut ctx, "c4_endgame_systems::alliance_oust_24h_penalty", GROUP, check_new_3_3_alliance_oust_24h());
     record_check(&mut ctx, "c4_endgame_systems::clan_hall_function_billing_and_regen_mul", GROUP, check_new_3_4_clan_hall_billing_and_regen());
     record_check(&mut ctx, "c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute", GROUP, check_new_3_5_castle_sales_tax_and_tribute());
     record_check(&mut ctx, "c4_endgame_systems::chamberlain_prices_and_siege_hq_hp", GROUP, check_new_3_6_chamberlain_and_siege_hq(&config.data_dir));
-    record_check(&mut ctx, "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets", GROUP, check_new_3_7_manor_5pct_seller_fee());
     record_check(&mut ctx, "c4_endgame_systems::seven_signs_festival_50_50_weighting", GROUP, check_new_3_8_seven_signs_festival_50_50());
-    record_check(&mut ctx, "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets", GROUP, check_new_3_9_olympiad_min5_and_bonus());
-    record_check(&mut ctx, "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs", GROUP, check_new_3_10_crest_size_limit());
     record_check(&mut ctx, "c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2", GROUP, check_new_3_12_manor_lockout_and_reserve());
     record_check(&mut ctx, "c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator", GROUP, check_new_3_14_olympiad_ceil_points_and_timings());
 
-    // Enable spRate = 1000 solely in this isolated harness so 1 real Young Keltir kill earns >=400 SP.
-    let endgame_ini = format!("{}\n[General]\nspRate = 1000\n", oracle_base_ini_content());
+    // Isolated spRate = 25000 so 1 real Young Keltir kill earns >= 50,000 SP (fishing + clan Lv0->1).
+    let endgame_ini = format!("{}\n[General]\nspRate = 25000\n", oracle_base_ini_content());
     let endgame_opts = HarnessOptions {
         data_dir: Some(config.data_dir.clone()),
         ini_content: Some(endgame_ini),
@@ -656,22 +1101,27 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             (h, p)
         }
         Err(err) => {
-            let msg = err;
-            record_check(&mut ctx, "c4_endgame_systems::fishing_wire_packets_ex_13_to_16", GROUP, Err(fail_msg(msg.clone())));
-            record_check(&mut ctx, "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain", GROUP, Err(fail_msg(msg.clone())));
-            record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, Err(fail_msg(msg)));
+            for id in [
+                "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
+                "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
+                "c4_endgame_systems::clan_penalties_5d_7d_10d",
+                "c4_endgame_systems::alliance_oust_24h_penalty",
+                "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets",
+                "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets",
+                "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs",
+                "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain",
+                "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5",
+            ] {
+                record_check(&mut ctx, id, GROUP, Err(fail_msg(err.clone())));
+            }
             let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
             return ctx.into_result(&[GROUP], elapsed);
         }
     };
 
     let db_path = harness.db_path().to_path_buf();
-    record_check(
-        &mut ctx,
-        "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain",
-        GROUP,
-        check_new_3_11_siege_14d_cycle(&db_path),
-    );
+    record_check(&mut ctx, "c4_endgame_systems::alliance_oust_24h_penalty", GROUP, check_new_3_3_alliance_oust_24h(&db_path));
+    record_check(&mut ctx, "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain", GROUP, check_new_3_11_siege_14d_cycle(&db_path));
 
     let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
         Ok((c, _)) => c,
@@ -682,21 +1132,43 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             return ctx.into_result(&[GROUP], elapsed);
         }
     };
+    let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
+        Ok((c, _)) => c,
+        Err(err) => {
+            record_check(&mut ctx, "c4_endgame_systems::login_char2", GROUP, Err(fail_msg(err)));
+            c1.logout_graceful(Duration::from_secs(2));
+            finalize_harness(&mut ctx, harness);
+            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            return ctx.into_result(&[GROUP], elapsed);
+        }
+    };
 
-    // Kill Young Keltir at Lv 1 (zero level-gap penalty) inside check_4_14 before raising level to 20.
-    record_check(
-        &mut ctx,
-        "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
-        GROUP,
-        check_4_14_fishing_wire_packets(&mut c1, &db_path, timeout),
-    );
-    record_check(
-        &mut ctx,
-        "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5",
-        GROUP,
-        check_new_3_13_ssq_0xf5_and_rounding(&mut c1, timeout),
-    );
+    // 1. Kill Young Keltir at Lv1 (earns >= 50k SP), then Fishing check at Lv20.
+    record_check(&mut ctx, "c4_endgame_systems::fishing_wire_packets_ex_13_to_16", GROUP, check_4_14_fishing_wire_packets(&mut c1, &db_path, timeout));
 
+    // 2. Create ParityClanA Lv1, invite c2, test clan warehouse CP_CL_VIEW_WAREHOUSE (0x04).
+    let wh_res = check_new_3_1_clan_wh_privilege(&mut c1, &mut c2, &db_path, timeout);
+    let clan_ready = match &wh_res {
+        Ok((_, ready)) => *ready,
+        Err((msg, _)) => {
+            // Even when c2's 0x04 denial fails honestly, ParityClanA exists if the error came at step 3.
+            msg.contains("CP_CL_VIEW_WAREHOUSE")
+        }
+    };
+    record_check(&mut ctx, "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege", GROUP, wh_res.map(|(m, _)| m));
+
+    // 3. Test crest size limit (including live 1024B upload) BEFORE dissolving ParityClanA.
+    record_check(&mut ctx, "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs", GROUP, check_new_3_10_crest_size_limit(&mut c1, clan_ready));
+
+    // 4. Oust c2 (5d penalty) and dissolve ParityClanA (7d pending dissolve, 10d leader create cooldown).
+    record_check(&mut ctx, "c4_endgame_systems::clan_penalties_5d_7d_10d", GROUP, check_new_3_2_clan_penalties_5d_7d_10d(&mut c1, &db_path, clan_ready));
+
+    // 5. Manor, Olympiad, and Seven Signs live NPC probes in Goddard.
+    record_check(&mut ctx, "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets", GROUP, check_new_3_7_manor_5pct_seller_fee(&mut c1, timeout));
+    record_check(&mut ctx, "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets", GROUP, check_new_3_9_olympiad_min5_and_bonus(&mut c1, timeout));
+    record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, check_new_3_13_ssq_0xf5_and_rounding(&mut c1, timeout));
+
+    c2.logout_graceful(Duration::from_secs(2));
     c1.logout_graceful(Duration::from_secs(3));
     finalize_harness(&mut ctx, harness);
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);

@@ -255,6 +255,98 @@ pub(crate) fn talk_to_npc_at(
     Ok((npc.object_id, html.html))
 }
 
+/// Changes a character's class via `.admin` (`change-class <class_id>`).
+pub(crate) fn admin_change_class(
+    client: &mut C4WireClient,
+    class_id: i32,
+    timeout: Duration,
+) -> Result<(), String> {
+    open_admin_panel(client, timeout)?;
+    let seq = client.next_seq();
+    client.bypass(&format!("change-class {class_id}"))?;
+    let pkt = client
+        .wait_packet(seq, timeout, |p| {
+            matches!(p.opcode, Some(0x58 | 0x04 | 0x0f))
+        })
+        .map_err(|e| format!("change-class {class_id} wait skills/user_info/html: {e}"))?;
+    if pkt.opcode == Some(0x0f) {
+        // Give the server a brief moment to deliver accompanying 0x58/0x04 on success.
+        client.pump(Duration::from_millis(250));
+        let got_state = client
+            .packets_from(seq)
+            .any(|p| p.opcode == Some(0x58) || p.opcode == Some(0x04));
+        if !got_state {
+            let html = decode_npc_html_message(&pkt.body)
+                .map(|h| h.html)
+                .unwrap_or_else(|_| "<undecodable html>".to_string());
+            return Err(format!("change-class {class_id} rejected: {html}"));
+        }
+    }
+    client.pump(Duration::from_millis(180));
+    Ok(())
+}
+
+/// Forms a party between `leader` and `member`, explicitly confirming `PartySmallWindowAll (0x4e)`.
+pub(crate) fn form_party(
+    leader: &mut C4WireClient,
+    member: &mut C4WireClient,
+    member_name: &str,
+    distribution: i32,
+    timeout: Duration,
+) -> Result<(), String> {
+    // Clear any leftover party state on either client from a previous check.
+    let _ = leader.request_dismiss_party();
+    let _ = member.request_dismiss_party();
+    let _ = leader.dismiss_party();
+    let _ = member.dismiss_party();
+    leader.pump(Duration::from_millis(200));
+    member.pump(Duration::from_millis(200));
+
+    let seq_leader = leader.next_seq();
+    let seq_member = member.next_seq();
+    leader.ask_for_team_up(member_name, distribution)?;
+    if let Err(e) = member.wait_packet(seq_member, timeout, |p| p.opcode == Some(0x39)) {
+        leader.pump(Duration::from_millis(200));
+        let l_fail = leader.packets_from(seq_leader).any(|p| p.opcode == Some(0x25));
+        let l_msgs: Vec<i32> = leader
+            .packets_from(seq_leader)
+            .filter(|p| p.opcode == Some(0x64))
+            .filter_map(|p| crate::wire_client::decode_system_message(&p.body).ok().map(|m| m.message_id))
+            .collect();
+        return Err(format!(
+            "party invite (0x39) did not arrive at {member_name}: {e} (leader_0x25={l_fail}, leader_sysmsgs={l_msgs:?})"
+        ));
+    }
+    member.answer_for_team_up(1)?;
+    member
+        .wait_packet(seq_member, timeout, |p| p.opcode == Some(0x4e))
+        .map_err(|e| format!("PartySmallWindowAll (0x4e) did not arrive at {member_name}: {e}"))?;
+    leader
+        .wait_packet(seq_leader, timeout, |p| matches!(p.opcode, Some(0x4e | 0x4f)))
+        .map_err(|e| format!("PartySmallWindowAll/Add (0x4e/0x4f) did not arrive at leader: {e}"))?;
+    leader.pump(Duration::from_millis(120));
+    Ok(())
+}
+
+/// Returns the latest decoded `UserInfo (0x04)` for `actor_id` received at or after `since_seq`.
+pub(crate) fn latest_user_info_for(
+    client: &C4WireClient,
+    actor_id: i32,
+    since_seq: u64,
+) -> Option<UserInfoPacket> {
+    client
+        .packet_log()
+        .iter()
+        .rev()
+        .take_while(|p| p.seq >= since_seq)
+        .find_map(|p| {
+            (p.opcode == Some(0x04))
+                .then(|| decode_user_info(&p.body).ok())
+                .flatten()
+                .filter(|ui| ui.actor_id == actor_id)
+        })
+}
+
 /// Reads the latest `(cur_hp, cur_mp)` from `StatusUpdate (0x0e)` packets since `since_seq`.
 pub(crate) fn latest_hp_mp_for(
     client: &C4WireClient,
@@ -334,6 +426,91 @@ pub(crate) fn count_table_rows_ro(db_path: &Path, table: &str) -> Result<i64, St
     let conn = open_db_readonly(db_path)?;
     conn.query_row(sql, [], |r| r.get(0))
         .map_err(|e| format!("read-only count {table}: {e}"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClanRoRow {
+    pub id: i64,
+    pub level: i64,
+    pub leader_id: i64,
+    pub dissolving_expiry: i64,
+    pub char_penalty_expiry: i64,
+    pub ally_id: i64,
+    pub ally_oust_at: i64,
+    pub ally_dissolve_at: i64,
+}
+
+pub(crate) fn read_clan_ro(db_path: &Path, clan_name: &str) -> Result<Option<ClanRoRow>, String> {
+    let conn = open_db_readonly(db_path)?;
+    let res = conn.query_row(
+        "SELECT id, level, leaderId, dissolvingExpiryTime, charPenaltyExpiryTime, \
+         allyId, allyOustAt, allyDissolveAt FROM clans WHERE name = ?1",
+        rusqlite::params![clan_name],
+        |r| {
+            Ok(ClanRoRow {
+                id: r.get(0)?,
+                level: r.get(1)?,
+                leader_id: r.get(2)?,
+                dissolving_expiry: r.get(3)?,
+                char_penalty_expiry: r.get(4)?,
+                ally_id: r.get(5)?,
+                ally_oust_at: r.get(6)?,
+                ally_dissolve_at: r.get(7)?,
+            })
+        },
+    );
+    match res {
+        Ok(row) => Ok(Some(row)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(format!("read-only clan query '{clan_name}': {e}")),
+    }
+}
+
+pub(crate) fn read_char_adena_ro(db_path: &Path, char_name: &str) -> Result<i64, String> {
+    let conn = open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COALESCE(SUM(i.amount), 0) FROM items i \
+         JOIN characters c ON c.id = i.characterId \
+         WHERE c.name = ?1 AND i.selfId = 57 AND i.amount > 0",
+        rusqlite::params![char_name],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read-only adena query '{char_name}': {e}"))
+}
+
+pub(crate) fn read_pet_fed_ro(db_path: &Path, npc_id: i32) -> Result<Option<i64>, String> {
+    let conn = open_db_readonly(db_path)?;
+    let res = conn.query_row(
+        "SELECT fed FROM pet_data WHERE npc_id = ?1 ORDER BY object_id DESC LIMIT 1",
+        rusqlite::params![npc_id],
+        |r| r.get(0),
+    );
+    match res {
+        Ok(fed) => Ok(Some(fed)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(format!("read-only pet_data query npc_id={npc_id}: {e}")),
+    }
+}
+
+pub(crate) fn table_columns_ro(db_path: &Path, table: &str) -> Result<Vec<String>, String> {
+    let sql = match table {
+        "alliances" => "PRAGMA table_info(alliances)",
+        "clans" => "PRAGMA table_info(clans)",
+        "pet_data" => "PRAGMA table_info(pet_data)",
+        other => return Err(format!("disallowed table name for PRAGMA table_info: {other}")),
+    };
+    let conn = open_db_readonly(db_path)?;
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| format!("prepare {sql}: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| format!("query {sql}: {e}"))?;
+    let mut cols = Vec::new();
+    for col in rows {
+        cols.push(col.map_err(|e| format!("read col from {sql}: {e}"))?);
+    }
+    Ok(cols)
 }
 
 /// Checks if a freshly bootstrapped server can be stopped cleanly and logs the tail on error.

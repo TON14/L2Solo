@@ -1102,10 +1102,17 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             .write_d(0).write_d(0) // owner_pvp, owner_karma
             .write_d(100).write_d(1000) // fed, max_fed
             .write_d(100).write_d(200).write_d(50).write_d(100) // hp, max_hp, mp, max_mp
-            .write_d(0).write_d(15).write_d(0); // sp, level, exp
+            .write_d(0).write_d(15).write_d(0) // sp, level, exp
+            .write_d(0).write_d(0) // exp_this, exp_next
+            .write_d(120).write_d(5000); // load, max_load
         let pi_b = pi.finish(false);
         let pi_d = decode_pet_info_summary(&pi_b).map_err(|e| format!("pet_info: {e}"))?;
-        if pi_d.template_id != 12_077 || pi_d.name != "HeadlessWolf" || pi_d.max_fed != 1000 {
+        if pi_d.template_id != 12_077
+            || pi_d.name != "HeadlessWolf"
+            || pi_d.max_fed != 1000
+            || pi_d.load != 120
+            || pi_d.max_load != 5000
+        {
             return Err(format!("pet_info mismatch: {pi_d:?}"));
         }
         if decode_pet_info_summary(&pi_b[..16]).is_ok() {
@@ -1534,6 +1541,8 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             ok: true,
             total_pub_fns: 1,
             wired_count: 1,
+            oracle_refs_checked: 0,
+            oracle_refs_wired: 0,
             unwired: vec![],
             error: None,
         };
@@ -1711,6 +1720,144 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         Ok(())
     })?;
 
+    // 9b. scan_unwired_rules_core oracle-ref reachability: catches dead core fns/consts/methods
+    // across ALL Layer-1 `l2-*-core` crates referenced by verifier oracles.
+    check("oracles.scan_unwired_oracle_core_refs_controls", &mut checks, || {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "l2-verifier-oracle-wiring-{}-{nonce}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let _guard = TempDirGuard(base.clone());
+
+        let rules_dir = base.join("crates/l2-c4-rules-core/src");
+        let siege_dir = base.join("crates/l2-siege-core/src");
+        let clan_dir = base.join("crates/l2-clan-core/src");
+        let server_dir = base.join("crates/l2-server/src");
+        let bots_dir = server_dir.join("game_server/bots");
+        let oracle_dir = base.join("crates/l2-base-c4-verifier/src/oracles");
+        for d in [&rules_dir, &siege_dir, &clan_dir, &bots_dir, &oracle_dir] {
+            fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+
+        fs::write(rules_dir.join("lib.rs"), "pub fn base_rule() -> i32 { 1 }\n")
+            .map_err(|e| e.to_string())?;
+        fs::write(
+            siege_dir.join("lib.rs"),
+            "pub mod submod;\n\
+             pub mod submod2;\n\
+             pub const WIRED_CONST: i32 = 10;\n\
+             pub const DEAD_CONST: i32 = 20;\n\
+             pub fn wired_siege_fn() -> i32 { WIRED_CONST }\n\
+             pub fn dead_siege_fn() -> i32 { 99 }\n\
+             pub struct SiegeCalc;\n\
+             impl SiegeCalc {\n\
+               pub fn wired_method(&self) -> i32 { 1 }\n\
+               pub fn dead_method(&self) -> i32 { 2 }\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            siege_dir.join("submod.rs"),
+            "pub fn wired_mod_fn() -> i32 { 7 }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            siege_dir.join("submod2.rs"),
+            "pub const WIRED_MOD_CONST: i32 = 11;\npub struct Helper;\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            clan_dir.join("lib.rs"),
+            "pub fn bot_only_clan_fn() -> i32 { 3 }\n\
+             pub use l2_siege_core::wired_siege_fn;\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            server_dir.join("main.rs"),
+            "use l2_siege_core::SiegeCalc;\n\
+             use l2_siege_core::submod;\n\
+             use l2_siege_core::submod2::{self, Helper};\n\
+             pub fn run() -> i32 {\n\
+               let c = SiegeCalc;\n\
+               let _h = Helper;\n\
+               l2_c4_rules_core::base_rule() + l2_siege_core::wired_siege_fn() + c.wired_method() + submod::wired_mod_fn() + submod2::WIRED_MOD_CONST\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            bots_dir.join("bot.rs"),
+            "pub fn bot_run() -> i32 { l2_clan_core::bot_only_clan_fn() }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            oracle_dir.join("sample_oracle.rs"),
+            "use l2_siege_core::{wired_siege_fn, dead_siege_fn, WIRED_CONST, DEAD_CONST, SiegeCalc};\n\
+             use l2_siege_core::submod;\n\
+             use l2_siege_core::submod2::{self, Helper};\n\
+             use l2_clan_core::{bot_only_clan_fn};\n\
+             pub fn check() {\n\
+               let c = SiegeCalc;\n\
+               let _h = Helper;\n\
+               let _ = wired_siege_fn() + dead_siege_fn() + WIRED_CONST + DEAD_CONST + c.wired_method() + c.dead_method() + bot_only_clan_fn();\n\
+               let _ = submod::wired_mod_fn() + submod2::WIRED_MOD_CONST;\n\
+               let _ = l2_clan_core::wired_siege_fn();\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let res = scan_unwired_rules_core(&base);
+        if res.error.is_some() || res.ok {
+            return Err(format!("expected ok=false with no error, got {res:?}"));
+        }
+        let unwired: Vec<(&str, &str)> = res
+            .unwired
+            .iter()
+            .map(|u| (u.crate_name.as_str(), u.name.as_str()))
+            .collect();
+        for expected in [
+            ("l2-siege-core", "dead_siege_fn"),
+            ("l2-siege-core", "DEAD_CONST"),
+            ("l2-siege-core", "SiegeCalc::dead_method"),
+            ("l2-clan-core", "bot_only_clan_fn"),
+        ] {
+            if !unwired.contains(&expected) {
+                return Err(format!("missing expected unwired oracle ref {expected:?} in {unwired:?}"));
+            }
+        }
+        for forbidden in [
+            ("l2-c4-rules-core", "base_rule"),
+            ("l2-siege-core", "wired_siege_fn"),
+            ("l2-siege-core", "WIRED_CONST"),
+            ("l2-siege-core", "SiegeCalc::wired_method"),
+            ("l2-siege-core", "wired_mod_fn"),
+            ("l2-siege-core", "WIRED_MOD_CONST"),
+            ("l2-clan-core", "wired_siege_fn"),
+        ] {
+            if unwired.contains(&forbidden) {
+                return Err(format!("unexpected wired symbol flagged as unwired {forbidden:?}: {unwired:?}"));
+            }
+        }
+        let has_ref_by = res
+            .unwired
+            .iter()
+            .all(|u| u.referenced_by.iter().any(|r| r == "sample_oracle.rs"));
+        if !has_ref_by {
+            return Err(format!("expected referenced_by sample_oracle.rs on all unwired items: {:?}", res.unwired));
+        }
+        Ok(())
+    })?;
+
     Ok(SelfTestResult {
         ok: true,
         passed: checks.len(),
@@ -1760,7 +1907,7 @@ mod tests {
             .expect("workspace root");
         let res = run_selftest(root).expect("selftest must pass");
         assert!(res.ok);
-        assert_eq!(res.passed, 15);
+        assert_eq!(res.passed, 16);
     }
 
     #[test]

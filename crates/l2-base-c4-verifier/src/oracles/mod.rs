@@ -18,7 +18,7 @@ pub(crate) mod parity_helpers;
 pub mod town_npcs;
 pub mod world_npc_sweep;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -984,23 +984,32 @@ pub fn check_rule_coverage_with_root(
 // Static scan: unwired `pub fn` items in `crates/l2-c4-rules-core/src/`
 // ---------------------------------------------------------------------------
 
-/// One `pub fn` declared in `crates/l2-c4-rules-core/src/` without a non-test reference in `crates/l2-server/src/`.
+/// One Layer-1 core symbol (`pub fn`, `pub const`/`pub static`, or `Type::method`)
+/// without a transitive non-test reference in Layer-1 `crates/l2-server/src/`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnwiredRuleFn {
+    pub crate_name: String,
     pub name: String,
     pub file: String,
     pub line: usize,
     pub called_internally: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_by: Vec<String>,
 }
 
-/// Result of scanning `crates/l2-c4-rules-core/src/` for `pub fn` runtime wiring.
+/// Result of scanning `crates/l2-c4-rules-core/src/` AND all oracle-referenced
+/// `crates/l2-*-core/src/` domain symbols for transitive runtime wiring in Layer-1 `l2-server`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnwiredRulesScanResult {
     pub ok: bool,
     pub total_pub_fns: usize,
     pub wired_count: usize,
+    #[serde(default)]
+    pub oracle_refs_checked: usize,
+    #[serde(default)]
+    pub oracle_refs_wired: usize,
     pub unwired: Vec<UnwiredRuleFn>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -1215,7 +1224,24 @@ fn parse_use_tree_items(tree: &str, out: &mut Vec<(String, String, bool)>) {
                 }
             }
             if let Some(brace_close) = matching_close {
-                parse_use_tree_items(&part[brace_open + 1..brace_close], out);
+                let prefix = part[..brace_open].trim().trim_end_matches(':').trim();
+                let inner = &part[brace_open + 1..brace_close];
+                let mut inner_items = Vec::new();
+                parse_use_tree_items(inner, &mut inner_items);
+                // If `submod::{self, Foo}` contains bare `self`, register `submod` as a module prefix.
+                let has_bare_self = inner.split(',').any(|seg| seg.trim() == "self");
+                if has_bare_self && !prefix.is_empty() {
+                    let mod_leaf = prefix.rsplit("::").next().unwrap_or("").trim();
+                    if !mod_leaf.is_empty()
+                        && mod_leaf != "self"
+                        && mod_leaf != "*"
+                        && mod_leaf.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                        && !mod_leaf.chars().any(|c| c.is_ascii_uppercase())
+                    {
+                        out.push((mod_leaf.to_string(), mod_leaf.to_string(), true));
+                    }
+                }
+                out.extend(inner_items);
             }
             continue;
         }
@@ -1234,7 +1260,9 @@ fn parse_use_tree_items(tree: &str, out: &mut Vec<(String, String, bool)>) {
         } else {
             let leaf = part.rsplit("::").next().unwrap_or("").trim();
             if !leaf.is_empty() && leaf != "self" && leaf != "*" {
-                out.push((leaf.to_string(), leaf.to_string(), false));
+                let is_mod_candidate = leaf.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                    && !leaf.chars().any(|c| c.is_ascii_uppercase());
+                out.push((leaf.to_string(), leaf.to_string(), is_mod_candidate));
             }
         }
     }
@@ -1298,7 +1326,7 @@ fn extract_crate_refs_with_code(cleaned: &str, crate_name: &str) -> (HashSet<Str
             if orig != "self" {
                 refs.insert(orig.clone());
             }
-            if *is_mod_alias {
+            if *is_mod_alias && non_use_code.contains(&format!("{local}::")) {
                 module_aliases.push(local.clone());
             }
         }
@@ -1711,14 +1739,162 @@ fn has_method_or_assoc_call(code: &str, ident: &str) -> bool {
     false
 }
 
-/// Scans `crates/l2-c4-rules-core/src/` for `pub fn` items and verifies each is transitively
-/// reachable from Layer-1 non-test `crates/l2-server/src/` code (excluding `game_server/bots/`)
-/// through Layer-1 core crates and `pub use` re-exports (excluding bot crates,
-/// `l2-c4-conformance`, and `l2-base-c4-verifier`).
+/// Extracts top-level `pub const` / `pub static` declarations `(name, line, initializer)`
+/// from a stripped Rust source file (skipping items inside `impl` or function bodies).
+fn extract_pub_consts(cleaned: &str) -> Vec<(String, usize, String)> {
+    let mut out = Vec::new();
+    let mut brace_depth = 0usize;
+    let mut current: Option<(String, usize, String)> = None;
+
+    for (idx, line) in cleaned.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if current.is_none() && brace_depth == 0 {
+            let after_kw = if let Some(rest) = trimmed.strip_prefix("pub const ") {
+                if rest.starts_with("fn ") || rest.starts_with("unsafe fn ") {
+                    None
+                } else {
+                    Some(rest)
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("pub static mut ") {
+                Some(rest)
+            } else {
+                trimmed.strip_prefix("pub static ")
+            };
+            if let Some(rest) = after_kw {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() && name != "fn" {
+                    let init = rest
+                        .find('=')
+                        .map(|eq| rest[eq + 1..].to_string())
+                        .unwrap_or_default();
+                    if line.contains(';') && brace_depth == 0 {
+                        out.push((name, idx + 1, init));
+                    } else {
+                        current = Some((name, idx + 1, init));
+                    }
+                }
+            }
+        } else if let Some((_, _, ref mut acc)) = current {
+            acc.push('\n');
+            acc.push_str(line);
+        }
+
+        for ch in line.chars() {
+            match ch {
+                '{' => brace_depth += 1,
+                '}' => brace_depth = brace_depth.saturating_sub(1),
+                ';' if brace_depth == 0 => {
+                    if let Some(done) = current.take() {
+                        out.push(done);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(done) = current.take() {
+        out.push(done);
+    }
+    out
+}
+
+/// Checks if `node` OR any target reachable from `node` strictly via `pub use` re-exports
+/// is present in `visited` (the Layer-1 `l2-server` transitive closure).
+fn is_reachable_via_reexport(
+    start: &(String, String),
+    visited: &HashSet<(String, String)>,
+    reexport_edges: &HashMap<(String, String), Vec<(String, String)>>,
+    glob_reexports: &HashMap<String, Vec<String>>,
+    crate_defined_free_fns: &HashMap<String, HashSet<String>>,
+    crate_defined_consts: &HashMap<String, HashSet<String>>,
+) -> bool {
+    if visited.contains(start) {
+        return true;
+    }
+    let mut stack = vec![start.clone()];
+    let mut seen = HashSet::new();
+    seen.insert(start.clone());
+    while let Some(cur) = stack.pop() {
+        if visited.contains(&cur) {
+            return true;
+        }
+        if let Some(targets) = reexport_edges.get(&cur) {
+            for t in targets {
+                if seen.insert(t.clone()) {
+                    stack.push(t.clone());
+                }
+            }
+        }
+        if let Some(gdeps) = glob_reexports.get(&cur.0) {
+            for gdep in gdeps {
+                let target = (gdep.clone(), cur.1.clone());
+                let defined = crate_defined_free_fns
+                    .get(gdep)
+                    .is_some_and(|s| s.contains(&cur.1))
+                    || crate_defined_consts
+                        .get(gdep)
+                        .is_some_and(|s| s.contains(&cur.1));
+                if (defined || reexport_edges.contains_key(&target) || glob_reexports.contains_key(gdep))
+                    && seen.insert(target.clone())
+                {
+                    stack.push(target);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Resolves `(crate_ident, sym)` through `pub use` re-exports to its declaring `(crate_ident, file, line)` if found.
+fn resolve_symbol_location(
+    start: &(String, String),
+    symbol_locs: &HashMap<(String, String), (String, usize)>,
+    reexport_edges: &HashMap<(String, String), Vec<(String, String)>>,
+    glob_reexports: &HashMap<String, Vec<String>>,
+) -> Option<(String, String, usize)> {
+    let mut stack = vec![start.clone()];
+    let mut seen = HashSet::new();
+    seen.insert(start.clone());
+    while let Some(cur) = stack.pop() {
+        if let Some((file, line)) = symbol_locs.get(&cur) {
+            return Some((cur.0, file.clone(), *line));
+        }
+        if let Some(targets) = reexport_edges.get(&cur) {
+            for t in targets {
+                if seen.insert(t.clone()) {
+                    stack.push(t.clone());
+                }
+            }
+        }
+        if let Some(gdeps) = glob_reexports.get(&cur.0) {
+            for gdep in gdeps {
+                let target = (gdep.clone(), cur.1.clone());
+                if seen.insert(target.clone()) {
+                    stack.push(target);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Scans `crates/l2-c4-rules-core/src/` for all `pub fn` items AND scans all non-test
+/// oracle modules under `crates/l2-base-c4-verifier/src/oracles/` for every referenced
+/// Layer-1 core `pub fn`, `pub const`/`pub static`, or `Type::method`, verifying each is
+/// transitively reachable from Layer-1 non-test `crates/l2-server/src/` code (excluding
+/// `game_server/bots/`, bot crates, `l2-c4-conformance`, and `l2-base-c4-verifier`).
 pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
     let rules_crate = "l2_c4_rules_core";
     let rules_dir = repo_root.join("crates").join("l2-c4-rules-core").join("src");
     let server_dir = repo_root.join("crates").join("l2-server").join("src");
+    let oracles_dir = repo_root
+        .join("crates")
+        .join("l2-base-c4-verifier")
+        .join("src")
+        .join("oracles");
     let mut rule_files = Vec::new();
     let mut server_files = Vec::new();
 
@@ -1729,6 +1905,8 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
             ok: false,
             total_pub_fns: 0,
             wired_count: 0,
+            oracle_refs_checked: 0,
+            oracle_refs_wired: 0,
             unwired: Vec::new(),
             error: Some(err),
         };
@@ -1741,6 +1919,8 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 ok: false,
                 total_pub_fns: 0,
                 wired_count: 0,
+                oracle_refs_checked: 0,
+                oracle_refs_wired: 0,
                 unwired: Vec::new(),
                 error: Some(err),
             };
@@ -1759,6 +1939,8 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                     ok: false,
                     total_pub_fns: 0,
                     wired_count: 0,
+                    oracle_refs_checked: 0,
+                    oracle_refs_wired: 0,
                     unwired: Vec::new(),
                     error: Some(format!("Failed reading {}: {e}", path.display())),
                 };
@@ -1777,14 +1959,19 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
         rules_corpus.push('\n');
     }
 
-    // 2. Index every Layer-1 core crate: definitions, `impl` methods by type, `pub use` re-exports, and file texts.
+    // 2. Index every Layer-1 core crate: definitions, `pub const`/`pub static`, `impl` methods by type,
+    // `pub use` re-exports, locations, and file texts.
     struct CoreFileData {
         cleaned: String,
         fns: Vec<(String, String, Option<String>)>,
+        consts: Vec<(String, usize, String)>,
     }
     let mut crate_files_data: HashMap<String, Vec<CoreFileData>> = HashMap::new();
     let mut crate_defined_free_fns: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut crate_defined_consts: HashMap<String, HashSet<String>> = HashMap::new();
     let mut crate_type_methods: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
+    let mut symbol_locs: HashMap<(String, String), (String, usize)> = HashMap::new();
+    let mut crate_corpus: HashMap<String, String> = HashMap::new();
     let mut reexport_edges: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
     let mut glob_reexports: HashMap<String, Vec<String>> = HashMap::new();
 
@@ -1795,13 +1982,17 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 ok: false,
                 total_pub_fns: 0,
                 wired_count: 0,
+                oracle_refs_checked: 0,
+                oracle_refs_wired: 0,
                 unwired: Vec::new(),
                 error: Some(err),
             };
         }
         let mut fdatas = Vec::with_capacity(files.len());
         let free_set = crate_defined_free_fns.entry(crate_ident.clone()).or_default();
+        let const_set = crate_defined_consts.entry(crate_ident.clone()).or_default();
         let tm_map = crate_type_methods.entry(crate_ident.clone()).or_default();
+        let corpus = crate_corpus.entry(crate_ident.clone()).or_default();
         for path in &files {
             let raw = match fs::read_to_string(path) {
                 Ok(s) => s,
@@ -1810,16 +2001,38 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                         ok: false,
                         total_pub_fns: 0,
                         wired_count: 0,
+                        oracle_refs_checked: 0,
+                        oracle_refs_wired: 0,
                         unwired: Vec::new(),
                         error: Some(format!("Failed reading {}: {e}", path.display())),
                     };
                 }
             };
             let cleaned = strip_rust_comments_strings_and_tests(&raw);
+            let rel = path
+                .strip_prefix(repo_root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (name, line) in extract_pub_fns(&cleaned) {
+                symbol_locs
+                    .entry((crate_ident.clone(), name))
+                    .or_insert_with(|| (rel.clone(), line));
+            }
+            let consts = extract_pub_consts(&cleaned);
+            for (name, line, _) in &consts {
+                const_set.insert(name.clone());
+                symbol_locs
+                    .entry((crate_ident.clone(), name.clone()))
+                    .or_insert_with(|| (rel.clone(), *line));
+            }
             let fns = extract_fn_defs_with_bodies(&cleaned);
             for (name, _, impl_ty) in &fns {
                 if let Some(ty) = impl_ty {
                     tm_map.entry(ty.clone()).or_default().insert(name.clone());
+                    symbol_locs
+                        .entry((crate_ident.clone(), fn_node_key(name, Some(ty))))
+                        .or_insert_with(|| (rel.clone(), 1));
                 } else {
                     free_set.insert(name.clone());
                 }
@@ -1841,19 +2054,23 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                         .push((dep.clone(), orig.clone()));
                 }
             }
+            corpus.push_str(&cleaned);
+            corpus.push('\n');
             fdatas.push(CoreFileData {
                 cleaned,
                 fns,
+                consts,
             });
         }
         crate_files_data.insert(crate_ident.clone(), fdatas);
     }
 
     // 3. Build call graph edges `(caller_crate, caller_key) -> (callee_crate, callee_key)`.
-    // Free functions use `fn_name`; `impl` methods use `Type::method` so distinct types never collide.
+    // Free functions & consts use `name`; `impl` methods use `Type::method` so distinct types never collide.
     let mut call_edges: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
     for (crate_ident, fdatas) in &crate_files_data {
         let local_free_fns = crate_defined_free_fns.get(crate_ident);
+        let local_consts = crate_defined_consts.get(crate_ident);
         let local_type_methods = crate_type_methods.get(crate_ident);
         for fd in fdatas {
             let mut dep_refs_cache: Vec<(String, HashSet<String>, String)> = Vec::new();
@@ -1872,6 +2089,29 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 }
             }
 
+            // Edges from `pub const` / `pub static` initializers to local fns/consts.
+            for (cname, _, init_body) in &fd.consts {
+                if init_body.is_empty() {
+                    continue;
+                }
+                let caller = (crate_ident.clone(), cname.clone());
+                let edges = call_edges.entry(caller).or_default();
+                if let Some(defs) = local_free_fns {
+                    for callee_name in defs {
+                        if has_free_call(init_body, callee_name) {
+                            edges.push((crate_ident.clone(), callee_name.clone()));
+                        }
+                    }
+                }
+                if let Some(cdefs) = local_consts {
+                    for callee_const in cdefs {
+                        if callee_const != cname && count_ident_occurrences(init_body, callee_const) > 0 {
+                            edges.push((crate_ident.clone(), callee_const.clone()));
+                        }
+                    }
+                }
+            }
+
             for (fn_name, body, caller_impl_ty) in &fd.fns {
                 if body.is_empty() {
                     continue;
@@ -1882,14 +2122,21 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 );
                 let edges = call_edges.entry(caller).or_default();
 
-                // Intra-crate calls: free-fn call syntax only for free functions; receiver-qualified
-                // or same-`impl` method call syntax for `impl` methods.
+                // Intra-crate calls: free-fn call syntax only for free functions; identifier match for local consts;
+                // receiver-qualified or same-`impl` method call syntax for `impl` methods.
                 if let Some(defs) = local_free_fns {
                     for callee_name in defs {
                         if (caller_impl_ty.is_some() || callee_name != fn_name)
                             && has_free_call(body, callee_name)
                         {
                             edges.push((crate_ident.clone(), callee_name.clone()));
+                        }
+                    }
+                }
+                if let Some(cdefs) = local_consts {
+                    for callee_const in cdefs {
+                        if count_ident_occurrences(body, callee_const) > 0 {
+                            edges.push((crate_ident.clone(), callee_const.clone()));
                         }
                     }
                 }
@@ -1911,10 +2158,11 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                     }
                 }
 
-                // Cross-crate calls (free functions, multi-line aliased imports, glob imports, and impl methods).
+                // Cross-crate calls (free functions, consts/statics, multi-line aliased imports, glob imports, impl methods).
                 for (dep, refs, dep_use_stmts) in &dep_refs_cache {
                     let has_glob = refs.contains("*");
                     let dep_free = crate_defined_free_fns.get(dep);
+                    let dep_consts = crate_defined_consts.get(dep);
                     for sym in refs {
                         if sym == "*" {
                             continue;
@@ -1940,6 +2188,13 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                             for callee_name in defs {
                                 if has_free_call(body, callee_name) {
                                     edges.push((dep.clone(), callee_name.clone()));
+                                }
+                            }
+                        }
+                        if let Some(cdefs) = dep_consts {
+                            for callee_const in cdefs {
+                                if count_ident_occurrences(body, callee_const) > 0 {
+                                    edges.push((dep.clone(), callee_const.clone()));
                                 }
                             }
                         }
@@ -1980,6 +2235,8 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                     ok: false,
                     total_pub_fns: 0,
                     wired_count: 0,
+                    oracle_refs_checked: 0,
+                    oracle_refs_wired: 0,
                     unwired: Vec::new(),
                     error: Some(format!("Failed reading {}: {e}", path.display())),
                 };
@@ -2006,12 +2263,26 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                         }
                     }
                 }
+                if let Some(cdefs) = crate_defined_consts.get(crate_ident) {
+                    for c in cdefs {
+                        if count_ident_occurrences(&non_use_code, c) > 0 {
+                            push_node((crate_ident.clone(), c.clone()), &mut queue, &mut visited);
+                        }
+                    }
+                }
                 if let Some(gdeps) = glob_reexports.get(crate_ident) {
                     for gdep in gdeps {
                         if let Some(defs) = crate_defined_free_fns.get(gdep) {
                             for d in defs {
                                 if has_free_call(&non_use_code, d) {
                                     push_node((gdep.clone(), d.clone()), &mut queue, &mut visited);
+                                }
+                            }
+                        }
+                        if let Some(cdefs) = crate_defined_consts.get(gdep) {
+                            for c in cdefs {
+                                if count_ident_occurrences(&non_use_code, c) > 0 {
+                                    push_node((gdep.clone(), c.clone()), &mut queue, &mut visited);
                                 }
                             }
                         }
@@ -2047,9 +2318,13 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
         if let Some(gdeps) = glob_reexports.get(&node.0) {
             for gdep in gdeps {
                 let target = (gdep.clone(), node.1.clone());
-                if crate_defined_free_fns
+                let defined = crate_defined_free_fns
                     .get(gdep)
                     .is_some_and(|s| s.contains(&node.1))
+                    || crate_defined_consts
+                        .get(gdep)
+                        .is_some_and(|s| s.contains(&node.1));
+                if defined
                     || reexport_edges.contains_key(&target)
                     || glob_reexports.contains_key(gdep)
                 {
@@ -2064,28 +2339,200 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
         }
     }
 
+    // 6. Audit all declared `pub fn` items in `l2-c4-rules-core`.
     let mut wired_count = 0usize;
     let mut unwired = Vec::new();
+    let mut unwired_keys: HashMap<(String, String), usize> = HashMap::new();
     for (name, file, line) in declared {
-        let is_wired = visited.contains(&(rules_crate.to_string(), name.clone()));
+        let key = (rules_crate.to_string(), name.clone());
+        let is_wired = visited.contains(&key);
         if is_wired {
             wired_count += 1;
         } else {
             let called_internally = count_ident_occurrences(&rules_corpus, &name) > 1;
+            let idx = unwired.len();
             unwired.push(UnwiredRuleFn {
+                crate_name: rules_crate.replace('_', "-"),
                 name,
                 file,
                 line,
                 called_internally,
+                referenced_by: Vec::new(),
             });
+            unwired_keys.insert(key, idx);
         }
     }
-    unwired.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)).then_with(|| a.name.cmp(&b.name)));
-    let total_pub_fns = wired_count + unwired.len();
+
+    // 7. Audit ALL domain functions, consts/statics, and `Type::method` calls referenced
+    // from non-test oracle files in `crates/l2-base-c4-verifier/src/oracles/`.
+    let mut oracle_ref_sources: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    if oracles_dir.is_dir() {
+        let mut oracle_files = Vec::new();
+        if let Err(err) = collect_rs_files(&oracles_dir, true, &mut oracle_files) {
+            return UnwiredRulesScanResult {
+                ok: false,
+                total_pub_fns: 0,
+                wired_count: 0,
+                oracle_refs_checked: 0,
+                oracle_refs_wired: 0,
+                unwired: Vec::new(),
+                error: Some(err),
+            };
+        }
+        for path in &oracle_files {
+            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if fname == "mod.rs" {
+                continue;
+            }
+            let raw = match fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    return UnwiredRulesScanResult {
+                        ok: false,
+                        total_pub_fns: 0,
+                        wired_count: 0,
+                        oracle_refs_checked: 0,
+                        oracle_refs_wired: 0,
+                        unwired: Vec::new(),
+                        error: Some(format!("Failed reading {}: {e}", path.display())),
+                    };
+                }
+            };
+            let cleaned = strip_rust_comments_strings_and_tests(&raw);
+            for (crate_ident, _) in &core_crates {
+                // Skip pure wire-framing helper crate (`PacketWriter`, etc.) unless non-wire domain fn.
+                if crate_ident == "l2_c4_protocol" {
+                    continue;
+                }
+                let pfx = format!("{crate_ident}::");
+                if !cleaned.contains(&pfx) {
+                    continue;
+                }
+                let (file_refs, non_use_code) = extract_crate_refs_with_code(&cleaned, crate_ident);
+                let has_glob = file_refs.contains("*");
+                for sym in &file_refs {
+                    if sym == "*" {
+                        continue;
+                    }
+                    let node = (crate_ident.clone(), sym.clone());
+                    let is_free_or_const = resolve_symbol_location(
+                        &node,
+                        &symbol_locs,
+                        &reexport_edges,
+                        &glob_reexports,
+                    )
+                    .is_some();
+                    if is_free_or_const {
+                        oracle_ref_sources
+                            .entry(node)
+                            .or_default()
+                            .insert(fname.to_string());
+                    }
+                    // Also check `Type::method` calls on types imported from `crate_ident`.
+                    if let Some(tm_map) = crate_type_methods.get(crate_ident)
+                        && let Some(methods) = tm_map.get(sym)
+                    {
+                        for m in methods {
+                            if has_method_or_assoc_call(&non_use_code, m) {
+                                let mnode = (crate_ident.clone(), fn_node_key(m, Some(sym)));
+                                oracle_ref_sources
+                                    .entry(mnode)
+                                    .or_default()
+                                    .insert(fname.to_string());
+                            }
+                        }
+                    }
+                }
+                if has_glob {
+                    if let Some(defs) = crate_defined_free_fns.get(crate_ident) {
+                        for d in defs {
+                            if has_free_call(&non_use_code, d) {
+                                oracle_ref_sources
+                                    .entry((crate_ident.clone(), d.clone()))
+                                    .or_default()
+                                    .insert(fname.to_string());
+                            }
+                        }
+                    }
+                    if let Some(cdefs) = crate_defined_consts.get(crate_ident) {
+                        for c in cdefs {
+                            if count_ident_occurrences(&non_use_code, c) > 0 {
+                                oracle_ref_sources
+                                    .entry((crate_ident.clone(), c.clone()))
+                                    .or_default()
+                                    .insert(fname.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut oracle_refs_checked = 0usize;
+    let mut oracle_refs_wired = 0usize;
+    for (node, sources) in oracle_ref_sources {
+        let Some((decl_crate, decl_file, decl_line)) =
+            resolve_symbol_location(&node, &symbol_locs, &reexport_edges, &glob_reexports)
+        else {
+            continue;
+        };
+        oracle_refs_checked += 1;
+        let is_wired = is_reachable_via_reexport(
+            &node,
+            &visited,
+            &reexport_edges,
+            &glob_reexports,
+            &crate_defined_free_fns,
+            &crate_defined_consts,
+        ) || visited.contains(&(decl_crate.clone(), node.1.clone()));
+        if is_wired {
+            oracle_refs_wired += 1;
+            continue;
+        }
+        let canon_key = (decl_crate.clone(), node.1.clone());
+        let src_list: Vec<String> = sources.into_iter().collect();
+        if let Some(&idx) = unwired_keys.get(&canon_key) {
+            unwired[idx].referenced_by = src_list;
+        } else {
+            let called_internally = crate_corpus
+                .get(&decl_crate)
+                .is_some_and(|c| count_ident_occurrences(c, node.1.rsplit("::").next().unwrap_or(&node.1)) > 1);
+            let idx = unwired.len();
+            unwired.push(UnwiredRuleFn {
+                crate_name: decl_crate.replace('_', "-"),
+                name: node.1,
+                file: decl_file,
+                line: decl_line,
+                called_internally,
+                referenced_by: src_list,
+            });
+            unwired_keys.insert(canon_key, idx);
+        }
+    }
+
+    unwired.sort_by(|a, b| {
+        a.crate_name
+            .cmp(&b.crate_name)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let total_pub_fns = wired_count
+        + unwired
+            .iter()
+            .filter(|u| u.crate_name == "l2-c4-rules-core" && u.referenced_by.is_empty())
+            .count()
+        + unwired
+            .iter()
+            .filter(|u| u.crate_name == "l2-c4-rules-core" && !u.referenced_by.is_empty())
+            .count();
     UnwiredRulesScanResult {
         ok: unwired.is_empty(),
         total_pub_fns,
         wired_count,
+        oracle_refs_checked,
+        oracle_refs_wired,
         unwired,
         error: None,
     }

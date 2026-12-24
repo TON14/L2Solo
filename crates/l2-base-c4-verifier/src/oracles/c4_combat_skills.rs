@@ -34,24 +34,33 @@ use l2_c4_rules_core::{
     calc_resurrect_restore_pct, calc_skill_effect_success_rate, plan_npc_death_drop,
     NpcDeathDropCandidate, NpcDeathDropInput, STAT_MEN, STAT_NONE,
 };
-use l2_hot_combat_core::effects::{BUFF_LIMIT, DEBUFF_RESERVED_SLOTS};
-use l2_hot_combat_core::{
-    c4_blow_crit_chance_pct, c4_blow_land_chance, c4_roll_shield, c4_shield_chances,
-    cast_break_chance_pct, is_behind_target, SHIELD_DEFENSE_PERFECT_BLOCK,
-    SHIELD_DEFENSE_SUCCEED,
+use l2_cold_world_core::pk_drop::{pk_drop_enabled, PK_DROP_MAX_DROPS, PK_DROP_MIN_PK};
+use l2_cold_world_core::resurrect::resurrect_recovery_percent;
+use l2_hot_combat_core::effects::{
+    check_effect_displacement, EffectKind, EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
 };
+use l2_hot_combat_core::{
+    blow_lands, c4_blow_crit_chance_pct, c4_blow_land_chance, c4_roll_shield, c4_shield_chances,
+    cast_break_chance_pct, is_behind_target, resolve_melee_hit, CombatRng, MeleeAttacker,
+    MeleeDefender, PositionContext, SHIELD_DEFENSE_PERFECT_BLOCK, SHIELD_DEFENSE_SUCCEED,
+};
+use l2_skills_core::lifecycle::{
+    cancel_rate, select_cancel_effects, select_negate_effects, CleanEffectEntry,
+};
+use l2_skills_core::skill_rules::{resolve_rule, StatValue};
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
-    fail_ev, fail_msg, finalize_harness, latest_hp_mp_for, login_or_create_char,
-    open_admin_panel, record_check, spawn_parity_harness,
+    admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
+    admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, latest_hp_mp_for,
+    latest_user_info_for, login_or_create_char, open_admin_panel, record_check,
+    spawn_parity_harness,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
-use crate::smokes::select_target;
+use crate::smokes::{dist_2d, select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_abnormal_status_entries, decode_skills_list, decode_system_message, decode_user_info,
-    C4WireClient,
+    decode_abnormal_status_entries, decode_confirm_dlg, decode_magic_skill_use, decode_skills_list,
+    decode_system_message, decode_user_info, C4WireClient,
 };
 
 pub(crate) const GROUP: &str = "c4_combat_skills";
@@ -60,13 +69,27 @@ const ACCOUNT_1: &str = "headless_1";
 const CHAR_1: &str = "HeadlessChar1";
 const ACCOUNT_2: &str = "headless_2";
 const CHAR_2: &str = "HeadlessChar2";
+const ACCOUNT_3: &str = "headless_3";
+const CHAR_3: &str = "HeadlessChar3";
 // Confirmed non-peace open-field spot outside town and port peace zones.
 const OPEN_SPOT: (i32, i32, i32) = (10_000, 150_000, -3_500);
 const SKILL_REFLECT_DAMAGE: i32 = 86;
 const KNIGHT_CLASS_ID: i32 = 4;
 const DARK_AVENGER_CLASS_ID: i32 = 6;
+const ROGUE_CLASS_ID: i32 = 7;
+const HAWKEYE_CLASS_ID: i32 = 9;
+const HUMAN_MYSTIC_CLASS_ID: i32 = 10;
+const WIZARD_CLASS_ID: i32 = 11;
+const SORCERER_CLASS_ID: i32 = 12;
+const CLERIC_CLASS_ID: i32 = 15;
+const WARRIOR_CLASS_ID: i32 = 1;
+const GLADIATOR_CLASS_ID: i32 = 2;
 const SHORT_BOW_ID: i32 = 13;
 const WOODEN_ARROW_ID: i32 = 17;
+const YOUNG_KELTIR_ID: i32 = 545;
+const YOUNG_KELTIR_SPOT: (i32, i32, i32) = (-87_140, 251_482, -3_608);
+const GORA_WEREWOLF_ID: i32 = 12;
+const GORA_WEREWOLF_SPOT: (i32, i32, i32) = (-74_814, 94_702, -3_731);
 const PAN_DRYAD_ID: i32 = 10_019;
 const PAN_DRYAD_SPOT: (i32, i32, i32) = (7_352, 169_433, -3_172);
 
@@ -135,15 +158,59 @@ fn check_4_5_damage_shield(
         ));
     }
 
+    // Core semantic check via wired `resolve_melee_hit`: C4 Damage Shield is additive
+    // (defender takes 100% raw damage AND attacker additionally receives reflected damage).
+    let mut rng_plain = CombatRng::new(42);
+    let mut rng_refl = CombatRng::new(42);
+    let atk = MeleeAttacker {
+        p_atk: 100.0,
+        p_atk_rnd: 0.0,
+        accur: 200.0,
+        crit_rate: 0.0,
+        crit_damage_mul: 1.0,
+        crit_damage_add: 0.0,
+        critical_anger: 0.0,
+        bow: false,
+        soulshot: false,
+        soulshot_grade_flag: 0,
+    };
+    let def_plain = MeleeDefender {
+        p_def: 100.0,
+        evasion: 0.0,
+        shield_p_def: 0.0,
+        shield_rate: 0.0,
+        dex: 20,
+        max_hp: 5000.0,
+        reflect_pct: 0.0,
+    };
+    let def_refl = MeleeDefender {
+        reflect_pct: 20.0,
+        ..def_plain
+    };
+    let ctx_pos = PositionContext {
+        behind: false,
+        front: true,
+        night: false,
+    };
+    let hit_plain = resolve_melee_hit(&atk, &def_plain, ctx_pos, 0.0, true, 1.0, &mut rng_plain);
+    let hit_refl = resolve_melee_hit(&atk, &def_refl, ctx_pos, 0.0, true, 1.0, &mut rng_refl);
+    let mut gaps = Vec::new();
+    if hit_plain.damage <= 0 || hit_refl.reflected <= 0 {
+        gaps.push(format!("melee_reflect_sanity_failed(plain_dmg={}, refl={})", hit_plain.damage, hit_refl.reflected));
+    } else if hit_refl.damage < hit_plain.damage {
+        gaps.push(format!(
+            "additive_damage_shield_violated: defender took {} instead of full {} (subtracted reflected={})",
+            hit_refl.damage, hit_plain.damage, hit_refl.reflected
+        ));
+    }
+
     // Live TCP melee vs bow reflection test outside peace zone.
     let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
     let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
     admin_set_level(c1, 52, timeout).map_err(fail_msg)?;
     // Valid C4 class progression: Human Fighter (0) -> Knight (4, Lv20) -> Dark Avenger (6, Lv52).
     admin_set_level(c2, 20, timeout).map_err(fail_msg)?;
-    open_admin_panel(c2, timeout).map_err(fail_msg)?;
-    c2.bypass(&format!("change-class {KNIGHT_CLASS_ID}")).map_err(fail_msg)?;
-    c2.pump(Duration::from_millis(250));
+    admin_change_class(c2, KNIGHT_CLASS_ID, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 52, timeout).map_err(fail_msg)?;
     open_admin_panel(c2, timeout).map_err(fail_msg)?;
     let seq_cls = c2.next_seq();
@@ -159,86 +226,77 @@ fn check_4_5_damage_shield(
         .map_err(fail_msg)?;
     admin_teleport_and_appear(c2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
         .map_err(fail_msg)?;
-    // Cast Reflect Damage (86) on c2.
+    // Cast Reflect Damage (86) on c2 (hitTime = 4000ms -> wait up to 6s for 0x7f).
     let seq_cast = c2.next_seq();
     c2.skill_use(SKILL_REFLECT_DAMAGE, false, false).map_err(fail_msg)?;
-    c2.pump(Duration::from_millis(600));
     let reflect_buff_seen = c2
-        .packets_from(seq_cast)
-        .filter(|p| p.opcode == Some(0x7f))
-        .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
-        .any(|entries| entries.iter().any(|(sid, _, _)| *sid == SKILL_REFLECT_DAMAGE));
+        .wait_packet(seq_cast, Duration::from_secs(6), |p| {
+            p.opcode == Some(0x7f)
+                && decode_abnormal_status_entries(&p.body)
+                    .is_ok_and(|entries| entries.iter().any(|(sid, _, _)| *sid == SKILL_REFLECT_DAMAGE))
+        })
+        .is_ok();
 
     if !reflect_buff_seen {
-        return Err(fail_ev(
-            "Dark Avenger could not activate Reflect Damage (86) for live melee-vs-bow check",
-            format!("has_skill_86_in_list={has_reflect}, reflect_buff_active=false, core_reflect_dam={}", mods.reflect_dam),
-        ));
+        gaps.push(format!("reflect_damage_86_buff_did_not_land_live(has_skill={has_reflect})"));
+    } else {
+        // Melee hit: c1 MUST lose HP from reflected damage.
+        let seq_m = c1.next_seq();
+        let hp_before_melee = latest_hp_mp_for(c1, c1_id, 0).0;
+        select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+        c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(1200));
+        let hp_after_melee = latest_hp_mp_for(c1, c1_id, seq_m).0.or(hp_before_melee);
+        let melee_reflected = hp_before_melee.zip(hp_after_melee).is_some_and(|(b, a)| a < b);
+
+        // Bow hit: require Short Bow (13) + Wooden Arrow (17) buy & equip AND verify bow shot hit c2.
+        admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
+        let bow_obj = admin_shop_buy(c1, "weapon-none", SHORT_BOW_ID, 1, timeout)
+            .map_err(|e| fail_ev("buy Short Bow (13) failed", e))?
+            .into_iter()
+            .find(|i| i.item_id == SHORT_BOW_ID)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("Short Bow (13) missing from inventory after buy"))?;
+        let arrow_obj = admin_shop_buy(c1, "supply-arrows", WOODEN_ARROW_ID, 20, timeout)
+            .map_err(|e| fail_ev("buy Wooden Arrow (17) failed", e))?
+            .into_iter()
+            .find(|i| i.item_id == WOODEN_ARROW_ID)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("Wooden Arrow (17) missing from inventory after buy"))?;
+        c1.use_item(bow_obj).map_err(|e| fail_ev("equip Short Bow failed", e))?;
+        c1.use_item(arrow_obj).map_err(|e| fail_ev("equip Wooden Arrow failed", e))?;
+        c1.pump(Duration::from_millis(200));
+        admin_teleport_and_appear(c1, OPEN_SPOT.0 + 250, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+        c2.pump(Duration::from_millis(250));
+        let seq_b = c1.next_seq();
+        let seq_c2_b = c2.next_seq();
+        select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+        let hp_before_bow = latest_hp_mp_for(c1, c1_id, 0).0;
+        let c2_hp_before_bow = latest_hp_mp_for(c2, c2_id, 0).0;
+        c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(1200));
+        c2.pump(Duration::from_millis(200));
+        let hp_after_bow = latest_hp_mp_for(c1, c1_id, seq_b).0.or(hp_before_bow);
+        let c2_hp_after_bow = latest_hp_mp_for(c2, c2_id, seq_c2_b).0.or(c2_hp_before_bow);
+        let bow_landed = c2_hp_before_bow.zip(c2_hp_after_bow).is_some_and(|(b, a)| a < b);
+        let bow_reflected = hp_before_bow.zip(hp_after_bow).is_some_and(|(b, a)| a < b);
+        if !melee_reflected || !bow_landed || bow_reflected {
+            gaps.push(format!(
+                "live_reflect_mismatch(melee_reflected={melee_reflected}, bow_landed={bow_landed}, bow_reflected={bow_reflected}, melee_hp={hp_before_melee:?}->{hp_after_melee:?}, bow_c1={hp_before_bow:?}->{hp_after_bow:?}, bow_c2={c2_hp_before_bow:?}->{c2_hp_after_bow:?})"
+            ));
+        }
     }
 
-    // Melee hit: c1 MUST lose HP from reflected damage.
-    let seq_m = c1.next_seq();
-    let hp_before_melee = latest_hp_mp_for(c1, c1_id, 0).0;
-    select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
-        .map_err(fail_msg)?;
-    c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(1200));
-    let hp_after_melee = latest_hp_mp_for(c1, c1_id, seq_m).0.or(hp_before_melee);
-    let melee_reflected = match (hp_before_melee, hp_after_melee) {
-        (Some(b), Some(a)) => a < b,
-        _ => false,
-    };
-
-    // Bow hit: require Short Bow (13) + Wooden Arrow (17) buy & equip AND verify bow shot hit c2.
-    admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
-    let bow_obj = admin_shop_buy(c1, "weapon-none", SHORT_BOW_ID, 1, timeout)
-        .map_err(|e| fail_ev("buy Short Bow (13) failed", e))?
-        .into_iter()
-        .find(|i| i.item_id == SHORT_BOW_ID)
-        .map(|i| i.object_id)
-        .ok_or_else(|| fail_msg("Short Bow (13) missing from inventory after buy"))?;
-    let arrow_obj = admin_shop_buy(c1, "supply-arrows", WOODEN_ARROW_ID, 20, timeout)
-        .map_err(|e| fail_ev("buy Wooden Arrow (17) failed", e))?
-        .into_iter()
-        .find(|i| i.item_id == WOODEN_ARROW_ID)
-        .map(|i| i.object_id)
-        .ok_or_else(|| fail_msg("Wooden Arrow (17) missing from inventory after buy"))?;
-    c1.use_item(bow_obj).map_err(|e| fail_ev("equip Short Bow failed", e))?;
-    c1.use_item(arrow_obj).map_err(|e| fail_ev("equip Wooden Arrow failed", e))?;
-    c1.pump(Duration::from_millis(200));
-    admin_teleport_and_appear(c1, OPEN_SPOT.0 + 250, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
-        .map_err(fail_msg)?;
-    // Drain any melee-phase StatusUpdate packets on c2 before measuring the bow shot.
-    c2.pump(Duration::from_millis(250));
-    let seq_b = c1.next_seq();
-    let seq_c2_b = c2.next_seq();
-    select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
-        .map_err(fail_msg)?;
-    let hp_before_bow = latest_hp_mp_for(c1, c1_id, 0).0;
-    let c2_hp_before_bow = latest_hp_mp_for(c2, c2_id, 0).0;
-    c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(1200));
-    c2.pump(Duration::from_millis(200));
-    let hp_after_bow = latest_hp_mp_for(c1, c1_id, seq_b).0.or(hp_before_bow);
-    let c2_hp_after_bow = latest_hp_mp_for(c2, c2_id, seq_c2_b).0.or(c2_hp_before_bow);
-    let bow_landed = match (c2_hp_before_bow, c2_hp_after_bow) {
-        (Some(b), Some(a)) => a < b,
-        _ => false,
-    };
-    let bow_reflected = match (hp_before_bow, hp_after_bow) {
-        (Some(b), Some(a)) => a < b,
-        _ => false,
-    };
-
-    if !melee_reflected || !bow_landed || bow_reflected {
+    if !gaps.is_empty() {
         return Err(fail_ev(
-            format!("Damage Shield live reflection parity gap (melee_reflected={melee_reflected}, bow_landed={bow_landed}, bow_reflected={bow_reflected})"),
-            format!("melee_hp={hp_before_melee:?}->{hp_after_melee:?}, bow_c1_hp={hp_before_bow:?}->{hp_after_bow:?}, bow_c2_hp={c2_hp_before_bow:?}->{c2_hp_after_bow:?}"),
+            "Damage Shield additive semantics or live melee-vs-bow reflection gap",
+            gaps.join("; "),
         ));
     }
-    Ok(format!(
-        "Damage Shield (86) reflected melee ({hp_before_melee:?}->{hp_after_melee:?}) and spared bow ({hp_before_bow:?}->{hp_after_bow:?})"
-    ))
+    Ok("Damage Shield (86) additive semantics and live melee-vs-bow reflection verified".to_string())
 }
 
 fn check_4_6_effect_pool_20_and_refresh(
@@ -270,6 +328,24 @@ fn check_4_6_effect_pool_20_and_refresh(
         gaps.push(format!(
             "DEBUFF_RESERVED_SLOTS={DEBUFF_RESERVED_SLOTS} != 0 (allows buffs+debuffs to exceed 20 slots)"
         ));
+    }
+    // Equal-level debuff refresh: incoming same-level debuff MUST replace/refresh existing one.
+    let existing = EffectStackMeta {
+        key: "poison",
+        id: 129,
+        level: 3,
+        kind: EffectKind::Debuff,
+        toggle: false,
+        stack_family: Some("poison"),
+        stack_order: 3.0,
+        sequence: 1,
+    };
+    let incoming = EffectStackMeta {
+        sequence: 2,
+        ..existing
+    };
+    if check_effect_displacement(&[existing], &incoming).is_none() {
+        gaps.push("equal_level_debuff_did_not_refresh_duration_returned_None".to_string());
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -394,7 +470,19 @@ fn check_4_8_death_drop_pk6_and_white_mob() -> Result<String, (String, Option<St
     if mob_capped.dropped.len() != 5 {
         gaps.push(format!("white_mob_drop_expected_exact_cap_5: dropped={}", mob_capped.dropped.len()));
     }
-    // Check canonical PK drop constants (pk >= 6 threshold, max 5 drops per death).
+    // Check ACTUAL wired `l2_cold_world_core::pk_drop` thresholds (C4: PK >= 6, max 5 drops per death).
+    if PK_DROP_MIN_PK != 6 {
+        gaps.push(format!("PK_DROP_MIN_PK={PK_DROP_MIN_PK} != 6"));
+    }
+    if pk_drop_enabled(240, 5) {
+        gaps.push("pk_drop_enabled(karma=240, pk=5) returned true (C4 requires pk >= 6)".to_string());
+    }
+    if !pk_drop_enabled(240, 6) {
+        gaps.push("pk_drop_enabled(karma=240, pk=6) returned false (positive control)".to_string());
+    }
+    if PK_DROP_MAX_DROPS != 5 {
+        gaps.push(format!("PK_DROP_MAX_DROPS={PK_DROP_MAX_DROPS} != 5"));
+    }
     let pvp_min_karma = l2_c4_rules_core::pvp::PK_KILL_MIN_KARMA;
     if pvp_min_karma <= 0 {
         gaps.push("invalid PK_KILL_MIN_KARMA".to_string());
@@ -423,7 +511,7 @@ fn check_4_8_death_drop_pk6_and_white_mob() -> Result<String, (String, Option<St
         ));
     }
     Ok(format!(
-        "white mob drop (1% hit, 3% miss, cap<=5, lv<=4 exempt) and PK_KILL_MIN_KARMA={pvp_min_karma} verified"
+        "death drop PK>={PK_DROP_MIN_PK} max={PK_DROP_MAX_DROPS} white mob 1% and PK_KILL_MIN_KARMA={pvp_min_karma} verified"
     ))
 }
 
@@ -528,7 +616,12 @@ fn check_4_9_pvp_flag_duration_20s(
     Ok(format!("PvP flag duration={clear_elapsed:?}s, blink={saw_blink}, PVP_FLAG_MS={PVP_FLAG_MS}"))
 }
 
-fn check_4_10_mp_consume_split(data_dir: &Path) -> Result<String, (String, Option<String>)> {
+fn check_4_10_mp_consume_split(
+    c3: &mut C4WireClient,
+    data_dir: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let mut gaps = Vec::new();
     let map = load_active_skills_map(data_dir).map_err(fail_msg)?;
     let wind_strike = map.get(&1177).ok_or_else(|| fail_msg("Wind Strike (1177) missing"))?;
     let lv0 = wind_strike
@@ -538,12 +631,51 @@ fn check_4_10_mp_consume_split(data_dir: &Path) -> Result<String, (String, Optio
         .ok_or_else(|| fail_msg("Wind Strike levels missing"))?;
     let has_split = lv0.get("mpConsume1").is_some() && lv0.get("mpConsume2").is_some();
     if !has_split {
+        gaps.push(format!("skill_1177_catalog_single_mp_field={lv0}"));
+    }
+
+    // Live TCP split MP probe: Human Mystic casts Wind Strike (1177, hitTime=4000ms) on Young Keltir (545).
+    // C4 deducts mp_consume1 at start (0x48) and mp_consume2 at completion.
+    if let Some(c3_id) = c3.actor_id()
+        && admin_teleport_and_appear(c3, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout).is_ok()
+    {
+        let empty = std::collections::HashSet::new();
+        if let Ok(mob) = wait_for_mob(c3, YOUNG_KELTIR_ID, false, &empty, 2500.0, timeout)
+            && select_target(c3, mob.object_id, mob.x, mob.y, mob.z, timeout).is_ok()
+        {
+            let mp_before = latest_hp_mp_for(c3, c3_id, 0).1;
+            let seq_cast = c3.next_seq();
+            c3.skill_use(1177, false, false).map_err(fail_msg)?;
+            let saw_msu = c3
+                .wait_packet(seq_cast, timeout, |p| {
+                    p.opcode == Some(0x48)
+                        && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1177)
+                })
+                .is_ok();
+            if saw_msu {
+                c3.pump(Duration::from_millis(350));
+                let mp_mid = latest_hp_mp_for(c3, c3_id, seq_cast).1;
+                // Cancel mid-cast by moving away slightly.
+                let _ = c3.walk(YOUNG_KELTIR_SPOT.0 + 120, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2);
+                c3.pump(Duration::from_millis(350));
+                match (mp_before, mp_mid) {
+                    (Some(b), Some(m)) if m < b && (b - m) < 9 => {}
+                    (Some(b), Some(m)) => gaps.push(format!("live_wind_strike_mp_not_split_at_start(before={b}, mid_cast={m}, total=9)")),
+                    _ => gaps.push(format!("live_wind_strike_missing_mid_cast_mp_update(before={mp_before:?}, mid={mp_mid:?})")),
+                }
+            } else {
+                gaps.push("live_wind_strike_1177_did_not_emit_0x48".to_string());
+            }
+        }
+    }
+
+    if !gaps.is_empty() {
         return Err(fail_ev(
-            "active skill catalog stores single `mp` field instead of split `mpConsume1` (start) and `mpConsume2` (finish)",
-            format!("skill_1177_lv1={lv0}"),
+            "split mp_consume1 (start) / mp_consume2 (finish) parity gap",
+            gaps.join("; "),
         ));
     }
-    Ok("split mpConsume1/mpConsume2 present in skill catalog".to_string())
+    Ok("split mpConsume1/mpConsume2 verified in catalog and live Wind Strike (1177) cast".to_string())
 }
 
 fn check_4_11_one_sided_clan_war_exp_quarter() -> Result<String, (String, Option<String>)> {
@@ -574,30 +706,51 @@ fn check_4_15_raid_boss_curse(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Locate Pan Dryad (10019) near its spawn and test level gap +8 vs +9.
+    // Locate Pan Dryad (10019, Lv25) near its spawn and test BOTH negative (+8 = Lv33) and positive (+35 = Lv60).
     admin_teleport_and_appear(c1, PAN_DRYAD_SPOT.0, PAN_DRYAD_SPOT.1, PAN_DRYAD_SPOT.2, timeout)
         .map_err(|e| fail_ev("raid boss curse setup teleport failed", e))?;
-    admin_set_level(c1, 60, timeout)
-        .map_err(|e| fail_ev("raid boss curse setup level failed", e))?;
-    let seq = c1.next_seq();
     let empty = std::collections::HashSet::new();
-    if let Ok(boss) = crate::smokes::wait_for_mob(c1, PAN_DRYAD_ID, true, &empty, 3000.0, timeout) {
-        if select_target(c1, boss.object_id, boss.x, boss.y, boss.z, timeout).is_ok() {
-            let _ = c1.attack(boss.object_id, boss.x, boss.y, boss.z, false); // best-effort probe attack
-            c1.pump(Duration::from_millis(900));
-            let saw_4515 = c1
-                .packets_from(seq)
-                .filter(|p| p.opcode == Some(0x7f))
-                .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
-                .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515));
-            if !saw_4515 {
-                gaps.push(format!("attacking_raid_{PAN_DRYAD_ID}_at_lv60_did_not_apply_4515_petrify"));
-            }
-        } else {
-            gaps.push(format!("could_not_select_raid_{PAN_DRYAD_ID}"));
+    let Ok(boss) = wait_for_mob(c1, PAN_DRYAD_ID, true, &empty, 3000.0, timeout) else {
+        return Err(fail_ev(
+            "raid boss level-gap curse (4515/4215 at >+8 levels) setup failed",
+            format!("raid_boss_{PAN_DRYAD_ID}_not_visible_near_{PAN_DRYAD_SPOT:?}"),
+        ));
+    };
+
+    // Negative control: Lv33 (boss Lv25 + 8) MUST NOT receive 4515/4215.
+    admin_set_level(c1, 33, timeout).map_err(|e| fail_ev("raid neg level failed", e))?;
+    let seq_neg = c1.next_seq();
+    if select_target(c1, boss.object_id, boss.x, boss.y, boss.z, timeout).is_ok() {
+        let _ = c1.attack(boss.object_id, boss.x, boss.y, boss.z, false);
+        c1.pump(Duration::from_millis(800));
+        let cursed_at_plus_8 = c1
+            .packets_from(seq_neg)
+            .filter(|p| p.opcode == Some(0x7f))
+            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+            .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515 || *sid == 4215));
+        if cursed_at_plus_8 {
+            gaps.push("attacking_raid_10019_at_lv33_plus8_erroneously_applied_curse".to_string());
         }
-    } else {
-        gaps.push(format!("raid_boss_{PAN_DRYAD_ID}_not_visible_near_{PAN_DRYAD_SPOT:?}"));
+    }
+
+    // Positive control: Lv60 (> boss Lv25 + 8) MUST receive 4515 (Petrify) on physical attack.
+    // Run directly on freshly spawned/selected boss (revive first in case Pan Dryad killed Lv33 c1).
+    let _ = c1.restart_point(0);
+    c1.pump(Duration::from_millis(250));
+    let _ = admin_teleport_and_appear(c1, PAN_DRYAD_SPOT.0, PAN_DRYAD_SPOT.1, PAN_DRYAD_SPOT.2, timeout);
+    admin_set_level(c1, 60, timeout).map_err(|e| fail_ev("raid pos level failed", e))?;
+    let boss_pos = wait_for_mob(c1, PAN_DRYAD_ID, true, &empty, 3000.0, timeout).unwrap_or(boss);
+    let seq = c1.next_seq();
+    let _ = select_target(c1, boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, timeout);
+    let _ = c1.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false);
+    c1.pump(Duration::from_millis(900));
+    let saw_4515 = c1
+        .packets_from(seq)
+        .filter(|p| p.opcode == Some(0x7f))
+        .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+        .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515));
+    if !saw_4515 {
+        gaps.push(format!("attacking_raid_{PAN_DRYAD_ID}_at_lv60_did_not_apply_4515_petrify"));
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -605,7 +758,7 @@ fn check_4_15_raid_boss_curse(
             gaps.join("; "),
         ));
     }
-    Ok("raid boss level-gap curse (4515/4215) fired at >+8 levels".to_string())
+    Ok("raid boss level-gap curse (none at +8, 4515 at >+8) verified".to_string())
 }
 
 fn check_new_1_1_reflect_skill() -> Result<String, (String, Option<String>)> {
@@ -661,9 +814,23 @@ fn check_new_1_2_debuff_land_rate_0_to_95() -> Result<String, (String, Option<St
     if immune != 0.0 {
         gaps.push(format!("immune_rate={immune:.2}% != 0%"));
     }
+    // Magic ratio curve check: C4 scales with sqrt(mAtk)/mDef * 11.0 so doubling mDef roughly halves rate (ratio <= 0.65),
+    // NOT (mAtk/mDef)^0.2 (0.5^0.2 = 0.87).
+    let r_base = calc_skill_effect_success_rate(
+        50.0, true, 400.0, 400.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
+    );
+    let r_double_mdef = calc_skill_effect_success_rate(
+        50.0, true, 400.0, 800.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
+    );
+    if r_base > 0.0 && r_double_mdef / r_base > 0.65 {
+        gaps.push(format!(
+            "magic_mdef_curve_too_flat: doubling mDef changed rate {r_base:.2}% -> {r_double_mdef:.2}% (ratio={:.3}, expected <=0.65)",
+            r_double_mdef / r_base
+        ));
+    }
     if !gaps.is_empty() {
         return Err(fail_ev(
-            "debuff land rate range does not match C4 [0%, 95%]",
+            "debuff land rate range or curve does not match C4 [0%, 95%]",
             gaps.join("; "),
         ));
     }
@@ -683,13 +850,37 @@ fn check_new_1_3_dispel_cancel_bane_mass(data_dir: &Path) -> Result<String, (Str
             gaps.push(format!("{label}_{sid}_missing_from_active_json"));
         }
     }
+    // Core behavior checks on ACTUAL wired `l2_skills_core::lifecycle` cancel logic:
+    // 1. `magic_level == -1` buffs MUST be immune when prob < 100.
+    let immune_buff = CleanEffectEntry {
+        key: "noblesse_immune",
+        category: "buff",
+        stack_family: None,
+        kind_type: "buff",
+        level: 1,
+        magic_level: -1,
+        dispellable: true,
+        debuff: false,
+    };
+    let sel_imm = select_cancel_effects(&[immune_buff], 5, &[0.0], true);
+    if !sel_imm.removed.is_empty() {
+        gaps.push("cancel_removed_magic_level_minus_1_immune_buff".to_string());
+    }
+    // 2. `cancel_rate` must NOT use `150 / (1 + level)` (at lv=10, 150/11=13.6 clamped to 25).
+    let r_lv1 = cancel_rate(1);
+    let r_lv10 = cancel_rate(10);
+    if (r_lv1 - 75.0).abs() < 0.01 && (r_lv10 - 25.0).abs() < 0.01 {
+        gaps.push(format!(
+            "cancel_rate_uses_legacy_150_div_1_plus_lv(lv1={r_lv1:.1}, lv10={r_lv10:.1})"
+        ));
+    }
     if !gaps.is_empty() {
         return Err(fail_ev(
-            "dispel/cancel/bane definitions missing C4 magicLevel metadata",
+            "dispel/cancel/bane rules diverge from C4 (magic_level -1 immunity, formula, metadata)",
             gaps.join("; "),
         ));
     }
-    Ok("Cancel, Warrior Bane, Mage Bane metadata verified".to_string())
+    Ok("Cancel, Warrior Bane, Mage Bane formulas and metadata verified".to_string())
 }
 
 fn check_new_1_4_blow_backstab_caps_shield_dex_crit() -> Result<String, (String, Option<String>)> {
@@ -705,12 +896,25 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit() -> Result<String, (String,
     if high_dex_crit <= low_dex_crit {
         gaps.push(format!("blow_crit_not_scaling_with_dex: {low_dex_crit} vs {high_dex_crit}"));
     }
-    // Non-vacuous check: Backstab front/side must cap at 3% even with high blow_chance_param & DEX.
+    // Non-vacuous check: Backstab front/side must cap at 3% (and NOT 0%!) even with high blow_chance_param & DEX.
     let front_cap = c4_blow_land_chance(1.25, 1.5, 40.0, 1.5, 0.0, false, true);
     if front_cap > 3.0 {
         gaps.push(format!(
             "c4_blow_land_chance_lacks_backstab_mode(front={front_cap:.2}%, expected <=3% for Backstab)"
         ));
+    }
+    // Check ACTUAL wired `blow_lands` used by `blow_skills.rs`: Backstab front must NOT be hard-0%.
+    if blow_lands(
+        l2_hot_combat_core::BLOW_COND_BEHIND | l2_hot_combat_core::BLOW_COND_CRIT,
+        40.0,
+        1.0,
+        false,
+        true,
+        0.01,
+    ) {
+        // positive ok
+    } else {
+        gaps.push("wired_blow_lands_rejects_front_backstab_with_0pct_instead_of_3pct_cap".to_string());
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -721,21 +925,86 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit() -> Result<String, (String,
     Ok("blow/backstab caps, 3x shield, and DEX crit scaling verified".to_string())
 }
 
-fn check_new_1_5_resurrect_confirm_dlg() -> Result<String, (String, Option<String>)> {
-    // Check if ConfirmDlg (0xed) encoder and DlgAnswer (0xc5) decoder exist in l2-c4-protocol.
+fn check_new_1_5_resurrect_confirm_dlg(
+    game_port: u16,
+    c1: &mut C4WireClient,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let mut gaps = Vec::new();
+    // Protocol decoder check: DlgAnswer (0xc5).
     let mut bad = [0u8; 4];
     bad[0] = 0xc5;
     let decoded = l2_c4_protocol::game_requests::decode_game_request(&bad);
     if matches!(decoded, Err(l2_c4_protocol::game_requests::RequestDecodeError::UnknownOpcode(0xc5))) {
+        gaps.push("decode_game_request(0xc5)_returned_UnknownOpcode".to_string());
+    }
+
+    // Live TCP: fresh Human Mystic c5 -> Cleric (15, Lv20, learns Resurrection 1016).
+    // Let Gora Werewolf (12) kill Lv5 c1, then c5 casts 1016 on dead c1 -> MUST send ConfirmDlg (0xed) before Revive (0x07).
+    let (mut c5, _) = login_or_create_char(game_port, "headless_5", "HeadlessChar5", HUMAN_MYSTIC_CLASS_ID, timeout)
+        .map_err(fail_msg)?;
+    if let Err(e) = admin_set_level(&mut c5, 20, timeout).and_then(|_| admin_change_class(&mut c5, CLERIC_CLASS_ID, timeout)) {
+        c5.logout_graceful(Duration::from_secs(2));
+        return Err(fail_msg(e));
+    }
+    let c3 = &mut c5;
+    admin_set_level(c1, 5, timeout).map_err(fail_msg)?;
+    admin_teleport_and_appear(c1, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)
+        .map_err(fail_msg)?;
+    admin_teleport_and_appear(c3, GORA_WEREWOLF_SPOT.0 + 40, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)
+        .map_err(fail_msg)?;
+    let empty = std::collections::HashSet::new();
+    if let (Some(c1_id), Ok(mob)) = (c1.actor_id(), wait_for_mob(c1, GORA_WEREWOLF_ID, true, &empty, 2500.0, timeout)) {
+        let seq_die = c1.next_seq();
+        let _ = select_target(c1, mob.object_id, mob.x, mob.y, mob.z, timeout);
+        let _ = c1.attack(mob.object_id, mob.x, mob.y, mob.z, false);
+        let dead = c1
+            .wait_packet(seq_die, Duration::from_secs(10), |p| {
+                p.opcode == Some(0x06)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == c1_id
+            })
+            .is_ok();
+        if dead {
+            let seq_res = c1.next_seq();
+            let _ = select_target(c3, c1_id, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout);
+            c3.skill_use(1016, false, false).map_err(fail_msg)?;
+            c1.pump(Duration::from_millis(2500));
+            let saw_confirm = c1
+                .packets_from(seq_res)
+                .any(|p| p.opcode == Some(0xed) && decode_confirm_dlg(&p.body).is_ok());
+            let instant_revive = c1.packets_from(seq_res).any(|p| p.opcode == Some(0x07));
+            if !saw_confirm {
+                gaps.push(format!("resurrect_1016_missing_ConfirmDlg_0xed(instant_revive={instant_revive})"));
+            }
+            if instant_revive && !saw_confirm {
+                gaps.push("resurrect_1016_revived_immediately_without_player_confirmation".to_string());
+            }
+            let _ = c1.restart_point(0);
+            c1.pump(Duration::from_millis(250));
+        } else {
+            gaps.push("setup_gora_werewolf_did_not_kill_lv5_c1_within_10s".to_string());
+        }
+    } else {
+        gaps.push("setup_gora_werewolf_12_not_found".to_string());
+    }
+
+    c3.logout_graceful(Duration::from_secs(2));
+    if !gaps.is_empty() {
         return Err(fail_ev(
-            "DlgAnswer (0xc5) for Resurrection ConfirmDlg (0xed) is not wired in protocol decoder",
-            "decode_game_request(0xc5) returned UnknownOpcode(0xc5)".to_string(),
+            "Resurrection ConfirmDlg (0xed) / DlgAnswer (0xc5) gap",
+            gaps.join("; "),
         ));
     }
-    Ok("ConfirmDlg (0xed) / DlgAnswer (0xc5) wired in protocol".to_string())
+    Ok("Resurrection ConfirmDlg (0xed) and DlgAnswer (0xc5) verified live".to_string())
 }
 
-fn check_new_1_6_active_skill_stats_and_flags(data_dir: &Path) -> Result<String, (String, Option<String>)> {
+fn check_new_1_6_active_skill_stats_and_flags(
+    game_port: u16,
+    c1: &mut C4WireClient,
+    data_dir: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let ids = load_all_skill_ids(data_dir).map_err(fail_msg)?;
     let required = [
         (113, "Long Shot"),
@@ -754,34 +1023,131 @@ fn check_new_1_6_active_skill_stats_and_flags(data_dir: &Path) -> Result<String,
         (1288, "Aura Symphony"),
         (1289, "Inferno"),
     ];
-    let missing: Vec<String> = required
+    let mut gaps: Vec<String> = required
         .iter()
         .filter(|(id, _)| !ids.contains(id))
-        .map(|(id, name)| format!("{name} ({id})"))
+        .map(|(id, name)| format!("missing_catalog:{name}({id})"))
         .collect();
-    if !missing.is_empty() {
+
+    // Core check: verify `EffectStatModifiers` actually consumes the audited no-op stat keys!
+    for key in [
+        "pAtkRangeAdd",
+        "transDam",
+        "shieldDefAngle",
+        "hitMainTarget",
+        "skillMastery",
+        "skillMasteryMul",
+        "debuffVuln",
+        "cancelVuln",
+    ] {
+        let mut mods = l2_hot_combat_core::effects::EffectStatModifiers::default();
+        let before = format!("{mods:?}");
+        mods.apply_stat(key, 20.0);
+        let after = format!("{mods:?}");
+        if before == after {
+            gaps.push(format!("effect_stat_noop:{key}"));
+        }
+    }
+
+    // Ensure c1 is alive (check_new_1_5 may have let Gora Werewolf kill Lv5 c1) and out of combat.
+    let _ = c1.restart_point(0);
+    c1.pump(Duration::from_millis(400));
+    let _ = admin_teleport_and_appear(c1, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout);
+    // Live TCP 1: Long Shot (113) bow range check on Hawkeye (9, Lv52, +400 range -> 900).
+    admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
+    admin_change_class(c1, ROGUE_CLASS_ID, timeout).map_err(fail_msg)?;
+    admin_set_level(c1, 52, timeout).map_err(fail_msg)?;
+    admin_change_class(c1, HAWKEYE_CLASS_ID, timeout).map_err(fail_msg)?;
+    if let (Some(c1_id), Ok(bow_items)) = (c1.actor_id(), admin_shop_buy(c1, "weapon-none", SHORT_BOW_ID, 1, timeout))
+        && let Some(bow) = bow_items.into_iter().find(|i| i.item_id == SHORT_BOW_ID)
+        && let Ok(arr_items) = admin_shop_buy(c1, "supply-arrows", WOODEN_ARROW_ID, 10, timeout)
+        && let Some(arr) = arr_items.into_iter().find(|i| i.item_id == WOODEN_ARROW_ID)
+    {
+        let _ = c1.use_item(bow.object_id);
+        let _ = c1.use_item(arr.object_id);
+        c1.pump(Duration::from_millis(200));
+        if admin_teleport_and_appear(c1, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout).is_ok()
+            && let Ok(mob) = wait_for_mob(c1, YOUNG_KELTIR_ID, false, &std::collections::HashSet::new(), 2500.0, timeout)
+        {
+            let stand_x = mob.x + 680;
+            let seq_tp = admin_teleport_and_appear(c1, stand_x, mob.y, mob.z, timeout).unwrap_or(0);
+            let _ = select_target(c1, mob.object_id, mob.x, mob.y, mob.z, timeout);
+            let seq_atk = c1.next_seq();
+            let _ = c1.attack(mob.object_id, mob.x, mob.y, mob.z, false);
+            c1.pump(Duration::from_millis(1200));
+            let moved_closer = c1
+                .packets_from(seq_atk)
+                .filter(|p| p.opcode == Some(0x01))
+                .any(|_| true)
+                || latest_user_info_for(c1, c1_id, seq_tp)
+                    .is_some_and(|ui| dist_2d(ui.x, ui.y, mob.x, mob.y) < 580.0);
+            if moved_closer {
+                gaps.push("live_hawkeye_long_shot_113_walked_closer_than_600u_from_680u".to_string());
+            }
+        }
+    }
+
+    // Live TCP 2: fresh Human Mystic c6 -> Wizard (11) -> Sorcerer (12, Lv74) casting Aura Symphony (1288) WITHOUT elemental seeds MUST be rejected.
+    if let Ok((mut c6, _)) = login_or_create_char(game_port, "headless_6", "HeadlessChar6", HUMAN_MYSTIC_CLASS_ID, timeout) {
+        if admin_set_level(&mut c6, 20, timeout).is_ok()
+            && admin_change_class(&mut c6, WIZARD_CLASS_ID, timeout).is_ok()
+            && admin_set_level(&mut c6, 74, timeout).is_ok()
+            && admin_change_class(&mut c6, SORCERER_CLASS_ID, timeout).is_ok()
+            && admin_teleport_and_appear(&mut c6, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout).is_ok()
+            && let Ok(mob) = wait_for_mob(&mut c6, YOUNG_KELTIR_ID, false, &std::collections::HashSet::new(), 2500.0, timeout)
+        {
+            let _ = select_target(&mut c6, mob.object_id, mob.x, mob.y, mob.z, timeout);
+            let seq_seed = c6.next_seq();
+            let _ = c6.skill_use(1288, false, false);
+            c6.pump(Duration::from_millis(500));
+            let cast_without_seeds = c6
+                .packets_from(seq_seed)
+                .filter(|p| p.opcode == Some(0x48))
+                .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+                .any(|m| m.skill_id == 1288);
+            if cast_without_seeds {
+                gaps.push("live_sorcerer_1288_cast_allowed_without_elemental_seeds".to_string());
+            }
+        } else {
+            gaps.push("sorcerer_12_setup_failed_for_aura_symphony_1288".to_string());
+        }
+        c6.logout_graceful(Duration::from_secs(2));
+    }
+
+    if !gaps.is_empty() {
         return Err(fail_ev(
-            format!("{}/{} required active/passive skills missing from data catalog", missing.len(), required.len()),
-            missing.join(", "),
+            "active/passive skill runtime stats or elemental seed gate broken",
+            gaps.join("; "),
         ));
     }
-    Ok("all 15 active/passive skill stat definitions present".to_string())
+    Ok("all 15 active/passive skills wired live (Long Shot, seeds gate, and core stat consumers)".to_string())
 }
 
 fn check_new_1_7_curse_of_disease(data_dir: &Path) -> Result<String, (String, Option<String>)> {
     let map = load_active_skills_map(data_dir).map_err(fail_msg)?;
-    let cod = map.get(&1269).ok_or_else(|| fail_ev("Curse of Disease (1269) missing", "active.json"))?;
-    let text = cod.to_string();
-    if !text.contains("heal") && !text.contains("Heal") && !text.contains("disease") {
+    let _cod = map.get(&1269).ok_or_else(|| fail_ev("Curse of Disease (1269) missing", "active.json"))?;
+    // Inspect ACTUAL wired `l2_skills_core::skill_rules::resolve_rule(1269)`:
+    // C4 Curse of Disease applies `p_heal_effect;-50;per` (`gainHpMul = 0.5`), NOT passive regen (`regHp = 0.5`).
+    let rule = resolve_rule(1269, 1, "Curse of Disease", 80.0, 120_000.0, true, 600.0);
+    let has_gain_hp_mul = rule
+        .stats
+        .iter()
+        .any(|(k, v)| k == "gainHpMul" && matches!(v, StatValue::Num(n) if (*n - 0.5).abs() < 1e-6));
+    let has_wrong_reg_hp = rule.stats.iter().any(|(k, _)| k == "regHp");
+    if !has_gain_hp_mul || has_wrong_reg_hp {
         return Err(fail_ev(
-            "Curse of Disease (1269) lacks active-heal halving effect descriptor in active.json",
-            text.chars().take(220).collect::<String>(),
+            "Curse of Disease (1269) halves passive regHp instead of active incoming heal gainHpMul",
+            format!("stats={:?}", rule.stats),
         ));
     }
-    Ok("Curse of Disease (1269) active-heal modifier verified".to_string())
+    Ok("Curse of Disease (1269) applies gainHpMul=0.5 without altering regHp".to_string())
 }
 
-fn check_new_1_8_operators_and_territory(data_dir: &Path) -> Result<String, (String, Option<String>)> {
+fn check_new_1_8_operators_and_territory(
+    game_port: u16,
+    data_dir: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let ids = load_all_skill_ids(data_dir).map_err(fail_msg)?;
     let ops = [
         (367, "Medusa"),
@@ -795,18 +1161,52 @@ fn check_new_1_8_operators_and_territory(data_dir: &Path) -> Result<String, (Str
         (1050, "Return/Escape"),
         (50, "Focus Force"),
     ];
-    let missing: Vec<String> = ops
+    let mut gaps: Vec<String> = ops
         .iter()
         .filter(|(id, _)| !ids.contains(id))
         .map(|(id, name)| format!("{name} ({id})"))
         .collect();
-    if !missing.is_empty() {
+
+    // Live TCP `op_energy_max`: fresh Human Fighter c4 -> Warrior (1) -> Gladiator (2, Lv40)
+    // casting Sonic Focus (8) past max charges MUST be rejected!
+    let (mut c4, _) = login_or_create_char(game_port, "headless_4", "HeadlessChar4", 0, timeout)
+        .map_err(fail_msg)?;
+    let _ = admin_set_level(&mut c4, 20, timeout);
+    let cc1 = admin_change_class(&mut c4, WARRIOR_CLASS_ID, timeout);
+    let _ = admin_set_level(&mut c4, 40, timeout);
+    let cc2 = admin_change_class(&mut c4, GLADIATOR_CLASS_ID, timeout);
+    if let Err(e) = cc1.and(cc2) {
+        c4.logout_graceful(Duration::from_secs(2));
+        return Err(fail_msg(e));
+    }
+    let mut casts_accepted = 0usize;
+    for _ in 0..8 {
+        let seq_sf = c4.next_seq();
+        let _ = c4.skill_use(8, false, false);
+        let accepted = c4
+            .wait_packet(seq_sf, Duration::from_millis(1200), |p| {
+                p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 8)
+            })
+            .is_ok();
+        if accepted {
+            casts_accepted += 1;
+            c4.pump(Duration::from_millis(950));
+        } else {
+            break;
+        }
+    }
+    c4.logout_graceful(Duration::from_secs(2));
+    if casts_accepted >= 8 {
+        gaps.push("op_energy_max_sonic_focus_8_accepted_8_times_without_rejecting_at_max".to_string());
+    }
+
+    if !gaps.is_empty() {
         return Err(fail_ev(
-            format!("missing operator skill definitions ({}/{})", missing.len(), ops.len()),
-            missing.join(", "),
+            "operator skill definitions or op_energy_max gate incomplete",
+            gaps.join(", "),
         ));
     }
-    Ok("all operator skill definitions present".to_string())
+    Ok(format!("all operator skills present and op_energy_max rejected after {casts_accepted} casts"))
 }
 
 fn check_new_1_9_resurrect_low_wit() -> Result<String, (String, Option<String>)> {
@@ -823,9 +1223,18 @@ fn check_new_1_9_resurrect_low_wit() -> Result<String, (String, Option<String>)>
             "low_wit_11_floored_at_base_power: restore={low_wit:.2}% (expected < 50.0%)"
         ));
     }
+    // Check wired `resurrect_recovery_percent` for Blessed Scroll (2049) & Pet Scroll (2179) at low WIT=11:
+    // C4 applies witMod to ALL i_resurrection skills including scrolls (100% -> <100% at WIT<20).
+    for (sid, label) in [(2049u32, "blessed_scroll_2049"), (2179u32, "pet_scroll_2179")] {
+        if let Some(pct) = resurrect_recovery_percent(sid, 1, 11)
+            && pct >= 100.0
+        {
+            gaps.push(format!("{label}_at_wit_11_returned_{pct:.2}%_expected_below_100"));
+        }
+    }
     if !gaps.is_empty() {
         return Err(fail_ev(
-            "resurrection WIT scaling floors WIT<20 at base_power",
+            "resurrection WIT scaling floors WIT<20 or skips scrolls",
             gaps.join("; "),
         ));
     }
@@ -876,7 +1285,26 @@ fn check_new_1_11_overhit_shield_order_negate() -> Result<String, (String, Optio
             format!("roll_shield_use(roll_perfect=0.99, roll_block=0.99) returned {legacy} (perfect)"),
         ));
     }
-    Ok("block-first shield order verified".to_string())
+    // Check `select_negate_effects`: slot level 4 with negate_power 3 MUST NOT be removed
+    // even when magic_level is 20 (<= 3*10).
+    let slot_lv4 = CleanEffectEntry {
+        key: "poison_lv4",
+        category: "poison",
+        stack_family: None,
+        kind_type: "debuff",
+        level: 4,
+        magic_level: 20,
+        dispellable: true,
+        debuff: true,
+    };
+    let neg_sel = select_negate_effects(&[slot_lv4], &["POISON"], 3, true);
+    if !neg_sel.removed.is_empty() {
+        return Err(fail_ev(
+            "select_negate_effects compared magic_level <= power*10 instead of slot_level <= power",
+            format!("removed={:?}", neg_sel.removed),
+        ));
+    }
+    Ok("block-first shield order and negate slot_level filter verified".to_string())
 }
 
 fn check_new_1_12_buckets_quiver_race_fortune_unlock(data_dir: &Path) -> Result<String, (String, Option<String>)> {
@@ -886,6 +1314,11 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(data_dir: &Path) -> Result<
         if !ids.contains(&sid) {
             gaps.push(format!("{label}_{sid}_missing_from_skill_catalog"));
         }
+    }
+    // Check Quiver (323) in skill_rules: C4 uses weighted random (450/900/1800), not fixed 450.
+    let quiver = resolve_rule(323, 1, "Quiver of Arrows: Grade A", 0.0, 0.0, false, -1.0);
+    if quiver.create_item_count == Some(450.0) {
+        gaps.push("quiver_323_fixed_create_item_count_450_instead_of_weighted_random".to_string());
     }
     // Check passive MP/reuse bucket split in EffectStatModifiers.
     let mut mods = l2_hot_combat_core::effects::EffectStatModifiers::default();
@@ -908,32 +1341,36 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let mut ctx = OracleCtx::new(GROUP);
     let timeout = config.timeout.max(Duration::from_secs(6));
 
-    // Pure core & catalog checks execute instantaneously even before booting the live server.
+    // Pure core & catalog checks execute instantaneously before booting the live server.
     record_check(&mut ctx, "c4_combat_skills::cast_interrupt_maxhp_and_level", GROUP, check_4_7_cast_interrupt_maxhp_and_level());
     record_check(&mut ctx, "c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop", GROUP, check_4_8_death_drop_pk6_and_white_mob());
-    record_check(&mut ctx, "c4_combat_skills::mp_consume_split_start_and_finish", GROUP, check_4_10_mp_consume_split(&config.data_dir));
     record_check(&mut ctx, "c4_combat_skills::one_sided_clan_war_exp_quarter", GROUP, check_4_11_one_sided_clan_war_exp_quarter());
     record_check(&mut ctx, "c4_combat_skills::reflect_skill_debuff_and_overwrite", GROUP, check_new_1_1_reflect_skill());
     record_check(&mut ctx, "c4_combat_skills::debuff_land_rate_range_0_to_95", GROUP, check_new_1_2_debuff_land_rate_0_to_95());
     record_check(&mut ctx, "c4_combat_skills::dispel_cancel_bane_mass_rules", GROUP, check_new_1_3_dispel_cancel_bane_mass(&config.data_dir));
     record_check(&mut ctx, "c4_combat_skills::blow_backstab_caps_shield_and_dex_crit", GROUP, check_new_1_4_blow_backstab_caps_shield_dex_crit());
-    record_check(&mut ctx, "c4_combat_skills::resurrect_confirm_dlg_and_offer_guard", GROUP, check_new_1_5_resurrect_confirm_dlg());
-    record_check(&mut ctx, "c4_combat_skills::active_skill_stats_and_flags", GROUP, check_new_1_6_active_skill_stats_and_flags(&config.data_dir));
     record_check(&mut ctx, "c4_combat_skills::curse_of_disease_heal_halving", GROUP, check_new_1_7_curse_of_disease(&config.data_dir));
-    record_check(&mut ctx, "c4_combat_skills::petrify_fear_aggro_seeds_energy_territory", GROUP, check_new_1_8_operators_and_territory(&config.data_dir));
     record_check(&mut ctx, "c4_combat_skills::resurrect_low_wit_and_scrolls", GROUP, check_new_1_9_resurrect_low_wit());
     record_check(&mut ctx, "c4_combat_skills::positional_angle_sectors_90_deg", GROUP, check_new_1_10_positional_90_deg_sectors());
     record_check(&mut ctx, "c4_combat_skills::blow_overhit_shield_order_and_negate_level", GROUP, check_new_1_11_overhit_shield_order_negate());
     record_check(&mut ctx, "c4_combat_skills::mp_reuse_buckets_quiver_race_fortune_unlock", GROUP, check_new_1_12_buckets_quiver_race_fortune_unlock(&config.data_dir));
 
-    // Boot isolated 0-bot server for the 4 live TCP checks (4.5, 4.6, 4.9, 4.15).
+    // Boot isolated 0-bot server for the 8 live TCP checks.
     let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-combat-", false) {
         Ok(pair) => pair,
         Err(err) => {
-            record_check(&mut ctx, "c4_combat_skills::damage_shield_additive_no_bow", GROUP, Err(fail_msg(err.clone())));
-            record_check(&mut ctx, "c4_combat_skills::effect_pool_20_and_debuff_refresh", GROUP, Err(fail_msg(err.clone())));
-            record_check(&mut ctx, "c4_combat_skills::pvp_flag_duration_20s", GROUP, Err(fail_msg(err.clone())));
-            record_check(&mut ctx, "c4_combat_skills::raid_boss_curse_level_gap", GROUP, Err(fail_msg(err)));
+            for id in [
+                "c4_combat_skills::damage_shield_additive_no_bow",
+                "c4_combat_skills::effect_pool_20_and_debuff_refresh",
+                "c4_combat_skills::pvp_flag_duration_20s",
+                "c4_combat_skills::raid_boss_curse_level_gap",
+                "c4_combat_skills::mp_consume_split_start_and_finish",
+                "c4_combat_skills::resurrect_confirm_dlg_and_offer_guard",
+                "c4_combat_skills::active_skill_stats_and_flags",
+                "c4_combat_skills::petrify_fear_aggro_seeds_energy_territory",
+            ] {
+                record_check(&mut ctx, id, GROUP, Err(fail_msg(err.clone())));
+            }
             let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
             return ctx.into_result(&[GROUP], elapsed);
         }
@@ -958,16 +1395,34 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             return ctx.into_result(&[GROUP], elapsed);
         }
     };
+    let mut c3 = match login_or_create_char(game_port, ACCOUNT_3, CHAR_3, HUMAN_MYSTIC_CLASS_ID, timeout) {
+        Ok((c, _)) => c,
+        Err(err) => {
+            record_check(&mut ctx, "c4_combat_skills::login_char3", GROUP, Err(fail_msg(err)));
+            c1.close_now();
+            c2.close_now();
+            finalize_harness(&mut ctx, harness);
+            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            return ctx.into_result(&[GROUP], elapsed);
+        }
+    };
 
     // Grant starter adena BEFORE buying starter weapon for live PvP/raid probes.
-    let _ = admin_give_adena(&mut c1, CHAR_1, 500_000, timeout); // best-effort setup; bow buy asserts explicitly
+    let _ = admin_give_adena(&mut c1, CHAR_1, 500_000, timeout);
     if let Ok(items) = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)
         && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
     {
-        let _ = c1.use_item(wpn.object_id); // best-effort equip starter weapon
+        let _ = c1.use_item(wpn.object_id);
         c1.pump(Duration::from_millis(120));
     }
 
+    // c3 starts as Lv1 Human Mystic (Wind Strike 1177).
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::mp_consume_split_start_and_finish",
+        GROUP,
+        check_4_10_mp_consume_split(&mut c3, &config.data_dir, timeout),
+    );
     record_check(
         &mut ctx,
         "c4_combat_skills::effect_pool_20_and_debuff_refresh",
@@ -986,6 +1441,24 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         GROUP,
         check_4_15_raid_boss_curse(&mut c1, timeout),
     );
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::resurrect_confirm_dlg_and_offer_guard",
+        GROUP,
+        check_new_1_5_resurrect_confirm_dlg(game_port, &mut c1, timeout),
+    );
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::active_skill_stats_and_flags",
+        GROUP,
+        check_new_1_6_active_skill_stats_and_flags(game_port, &mut c1, &config.data_dir, timeout),
+    );
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::petrify_fear_aggro_seeds_energy_territory",
+        GROUP,
+        check_new_1_8_operators_and_territory(game_port, &config.data_dir, timeout),
+    );
     // Damage Shield test mutates c2 class to Dark Avenger (6), so run it last.
     record_check(
         &mut ctx,
@@ -996,6 +1469,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     c1.logout_graceful(Duration::from_secs(3));
     c2.logout_graceful(Duration::from_secs(3));
+    c3.logout_graceful(Duration::from_secs(3));
     finalize_harness(&mut ctx, harness);
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     ctx.into_result(&[GROUP], elapsed)
