@@ -2017,6 +2017,7 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         fs::write(
             rules_dir.join("lib.rs"),
             "pub const WIRED_CONST: i32 = 42;\n\
+             pub const UNWIRED_CONST: i32 = 99;\n\
              pub fn real_called() -> i32 { 1 }\n\
              pub fn bot_cfg_only() -> i32 { 2 }\n\
              pub fn dead_code_helper_only() -> i32 { 3 }\n\
@@ -2153,6 +2154,31 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         }
         if res.verification_note.is_empty() {
             return Err("UnwiredRulesScanResult.verification_note must not be empty".to_string());
+        }
+        let used_syms = crate::oracles::layer1_server_uses_crate_symbols(
+            &base,
+            "l2_c4_rules_core",
+            &[
+                "WIRED_CONST",
+                "UNWIRED_CONST",
+                "real_called",
+                "dead_ref_c",
+                "bot_cfg_only",
+            ],
+        )?;
+        for expected in ["WIRED_CONST", "real_called"] {
+            if !used_syms.contains(expected) {
+                return Err(format!(
+                    "layer1_server_uses_crate_symbols missed wired symbol '{expected}': {used_syms:?}"
+                ));
+            }
+        }
+        for forbidden in ["UNWIRED_CONST", "dead_ref_c", "bot_cfg_only"] {
+            if used_syms.contains(forbidden) {
+                return Err(format!(
+                    "layer1_server_uses_crate_symbols wrongly accepted '{forbidden}': {used_syms:?}"
+                ));
+            }
         }
         Ok(())
     })?;

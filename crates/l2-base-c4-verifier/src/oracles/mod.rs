@@ -1110,7 +1110,7 @@ fn parse_inline_mod_name(trimmed: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    if name.is_empty() || rest.contains(';') {
+    if name.is_empty() || rest[name.len()..].trim_start().starts_with(';') {
         None
     } else {
         Some(name)
@@ -1649,8 +1649,10 @@ fn extract_crate_refs(cleaned: &str, crate_name: &str) -> CrateRefs {
     refs
 }
 
-/// Returns the subset of `symbols` from `crate_name` that are actually called/used in non-`use`,
+/// Returns the subset of `symbols` from `crate_name` that are actually used in non-`use`,
 /// non-test, non-bot Layer 1 `crates/l2-server/src/` code (excluding `game_server/bots/`).
+/// Free functions require call-site syntax (`(` or `::<`), whereas constants, statics, and
+/// types may match via non-`use` identifier/type references.
 pub fn layer1_server_uses_crate_symbols(
     repo_root: &Path,
     crate_name: &str,
@@ -1659,6 +1661,36 @@ pub fn layer1_server_uses_crate_symbols(
     let server_dir = repo_root.join("crates").join("l2-server").join("src");
     let mut server_files = Vec::new();
     collect_rs_files(&server_dir, true, &mut server_files)?;
+
+    // Classify requested symbols as free functions vs constants/statics/types from the target crate.
+    let target_src = repo_root
+        .join("crates")
+        .join(crate_name.replace('_', "-"))
+        .join("src");
+    let mut free_fn_leaves: HashSet<String> = HashSet::new();
+    let mut const_leaves: HashSet<String> = HashSet::new();
+    let has_target_src = target_src.is_dir();
+    if has_target_src {
+        let mut target_files = Vec::new();
+        collect_rs_files(&target_src, true, &mut target_files)?;
+        for path in &target_files {
+            let raw = fs::read_to_string(path)
+                .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+            let cleaned = strip_rust_comments_strings_and_tests(&raw);
+            let mod_path = file_mod_path(&target_src, path);
+            for fdef in extract_fn_defs_with_bodies_in_mod(&cleaned, &mod_path) {
+                if fdef.impl_ty.is_none() {
+                    let (_, leaf) = split_mod_and_leaf(&fdef.name);
+                    free_fn_leaves.insert(leaf.to_string());
+                }
+            }
+            for (cname, _, _) in extract_pub_consts_in_mod(&cleaned, &mod_path) {
+                let (_, leaf) = split_mod_and_leaf(&cname);
+                const_leaves.insert(leaf.to_string());
+            }
+        }
+    }
+
     let mut used = HashSet::new();
     for path in &server_files {
         let raw = fs::read_to_string(path)
@@ -1667,14 +1699,42 @@ pub fn layer1_server_uses_crate_symbols(
         let refs = extract_crate_refs(&cleaned, crate_name);
         let has_glob = !refs.glob_prefixes.is_empty();
         for &sym in symbols {
-            if !used.contains(sym)
-                && (refs.called_fns.contains(sym)
+            if used.contains(sym) {
+                continue;
+            }
+            let requires_call = if has_target_src {
+                free_fn_leaves.contains(sym) && !const_leaves.contains(sym)
+            } else {
+                sym.chars()
+                    .next()
+                    .is_some_and(|c| !c.is_ascii_uppercase())
+            };
+            let matched = if requires_call {
+                refs.called_fns.contains(sym)
                     || refs
                         .called_fns
                         .iter()
                         .any(|s| s.rsplit("::").next() == Some(sym))
-                    || (has_glob && has_free_call(&refs.non_use_code, sym)))
-            {
+                    || (has_glob && has_free_call(&refs.non_use_code, sym))
+            } else {
+                refs.ident_refs.contains(sym)
+                    || refs
+                        .ident_refs
+                        .iter()
+                        .any(|s| s.rsplit("::").next() == Some(sym))
+                    || refs.type_refs.contains(sym)
+                    || refs
+                        .type_refs
+                        .iter()
+                        .any(|s| s.rsplit("::").next() == Some(sym))
+                    || refs.called_fns.contains(sym)
+                    || refs
+                        .called_fns
+                        .iter()
+                        .any(|s| s.rsplit("::").next() == Some(sym))
+                    || (has_glob && count_ident_occurrences(&refs.non_use_code, sym) > 0)
+            };
+            if matched {
                 used.insert(sym.to_string());
             }
         }
@@ -2194,7 +2254,23 @@ fn extract_pub_consts_in_mod(cleaned: &str, base_mod: &str) -> Vec<(String, usiz
                         .find('=')
                         .map(|eq| rest[eq + 1..].to_string())
                         .unwrap_or_default();
-                    if line.contains(';') {
+                    let has_stmt_semi = {
+                        let mut bdepth = 0usize;
+                        let mut found = false;
+                        for ch in line.chars() {
+                            match ch {
+                                '[' => bdepth += 1,
+                                ']' => bdepth = bdepth.saturating_sub(1),
+                                ';' if bdepth == 0 => {
+                                    found = true;
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        found
+                    };
+                    if has_stmt_semi {
                         out.push((qual, idx + 1, init));
                     } else {
                         current = Some((qual, idx + 1, init));
@@ -2667,7 +2743,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
         let local_type_methods = crate_type_methods.get(crate_ident);
         for fd in fdatas {
             let (intra_uses, intra_globs) = extract_intra_crate_use_items(&fd.cleaned, &fd.mod_path);
-            let mut dep_refs_cache: Vec<(String, CrateRefs, String)> = Vec::new();
+            let mut dep_refs_cache: Vec<(String, String)> = Vec::new();
             for dep in &known_crates {
                 if dep == crate_ident {
                     continue;
@@ -2683,7 +2759,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                     || !refs.glob_prefixes.is_empty()
                 {
                     let dep_use_stmts = extract_dep_use_stmts(&fd.cleaned, dep);
-                    dep_refs_cache.push((dep.clone(), refs, dep_use_stmts));
+                    dep_refs_cache.push((dep.clone(), dep_use_stmts));
                 }
             }
 
@@ -2834,7 +2910,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 }
 
                 // Cross-crate calls: require call-site syntax for free fns; allow ident match for consts/types.
-                for (dep, refs, dep_use_stmts) in &dep_refs_cache {
+                for (dep, dep_use_stmts) in &dep_refs_cache {
                     let body_refs = if !dep_use_stmts.is_empty() || body.contains(&format!("{dep}::")) {
                         Some(extract_crate_refs(&format!("{dep_use_stmts}\n{body}"), dep))
                     } else {
@@ -2902,7 +2978,6 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                             }
                         }
                     }
-                    let _ = refs;
                 }
             }
         }

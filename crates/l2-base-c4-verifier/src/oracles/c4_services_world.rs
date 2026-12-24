@@ -824,23 +824,31 @@ fn check_4_17_environmental_zones_and_arenas(
     } else {
         match login_or_create_char(game_port, ACCOUNT_4, CHAR_4, 0, timeout) {
             Ok((mut c_out, _)) => {
-                let _ = admin_set_level(&mut c_out, 40, timeout);
-                let _ = admin_give_adena(&mut c_out, CHAR_4, 50_000, timeout);
-                if let Ok(items) = admin_shop_buy(&mut c_out, "weapon-none", 1, 1, timeout)
-                    && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
-                {
-                    let _ = c_out.use_item(wpn.object_id);
-                    c_out.pump(Duration::from_millis(120));
-                }
-                match kill_char_for_pk(&mut c_out, CHAR_4, c2, db_path, giran_outside, timeout) {
-                    Ok((out_karma, out_pk)) => {
-                        if out_karma <= 0 || out_pk <= 0 {
-                            gaps.push(format!(
-                                "giran_outside_arena_did_not_award_karma_pk(karma={out_karma},pk={out_pk})"
-                            ));
+                let setup_res = admin_set_level(&mut c_out, 40, timeout)
+                    .and_then(|_| admin_give_adena(&mut c_out, CHAR_4, 50_000, timeout))
+                    .and_then(|_| admin_shop_buy(&mut c_out, "weapon-none", 1, 1, timeout))
+                    .and_then(|items| {
+                        let wpn = items
+                            .iter()
+                            .find(|i| i.item_id == 1)
+                            .ok_or_else(|| "weapon 1 missing after admin_shop_buy".to_string())?;
+                        c_out.use_item(wpn.object_id)?;
+                        c_out.pump(Duration::from_millis(120));
+                        Ok(())
+                    });
+                if let Err(e) = setup_res {
+                    gaps.push(format!("giran_outside_arena_setup_failed:{e}"));
+                } else {
+                    match kill_char_for_pk(&mut c_out, CHAR_4, c2, db_path, giran_outside, timeout) {
+                        Ok((out_karma, out_pk)) => {
+                            if out_karma <= 0 || out_pk <= 0 {
+                                gaps.push(format!(
+                                    "giran_outside_arena_did_not_award_karma_pk(karma={out_karma},pk={out_pk})"
+                                ));
+                            }
                         }
+                        Err(e) => gaps.push(format!("giran_outside_arena_kill_probe_failed:{e}")),
                     }
-                    Err(e) => gaps.push(format!("giran_outside_arena_kill_probe_failed:{e}")),
                 }
                 c_out.logout_graceful(Duration::from_secs(2));
             }
@@ -887,7 +895,7 @@ fn check_4_17_environmental_zones_and_arenas(
         // Mother Tree regen effect (0x7f) or SystemMessage (114).
         let seq_mt_human = admin_teleport_and_appear(c1, MOTHER_TREE_SPOT.0, MOTHER_TREE_SPOT.1, MOTHER_TREE_SPOT.2, timeout)
             .map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(600));
+        c1.pump(Duration::from_millis(1500));
         let human_new_mt_effect = c1
             .packets_from(seq_mt_human)
             .filter(|p| p.opcode == Some(0x7f))
@@ -921,7 +929,7 @@ fn check_4_17_environmental_zones_and_arenas(
                     timeout,
                 ) {
                     Ok(seq_mt_elf) => {
-                        c_elf.pump(Duration::from_millis(600));
+                        c_elf.pump(Duration::from_millis(1500));
                         let saw_new_mt_effect = c_elf
                             .packets_from(seq_mt_elf)
                             .filter(|p| p.opcode == Some(0x7f))
