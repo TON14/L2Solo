@@ -3063,7 +3063,7 @@ pub struct PetItemEntry {
 pub fn decode_pet_item_list(buf: &[u8]) -> Result<Vec<PetItemEntry>, DecodeError> {
     let mut r = begin_decode(buf, 0xb2)?;
     let raw_count = r.read_h()?;
-    let count = checked_count(i32::from(raw_count), "pet_item_list.items", r.remaining(), 26)?;
+    let count = checked_count(i32::from(raw_count), "pet_item_list.items", r.remaining(), 28)?;
     let mut items = Vec::with_capacity(count);
     for _ in 0..count {
         let _class1 = r.read_h()?;

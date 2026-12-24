@@ -31,7 +31,8 @@ use crate::smokes::select_target;
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_door_info, decode_door_status_update,
     decode_items_list, decode_magic_skill_use, decode_multi_sell_list, decode_npc_html_message,
-    decode_purchase_list, decode_quest_list, decode_skills_list, decode_user_info, C4WireClient,
+    decode_purchase_list, decode_quest_list, decode_skills_list, decode_system_message,
+    decode_user_info, C4WireClient,
 };
 
 pub(crate) const GROUP: &str = "c4_services_world";
@@ -567,37 +568,50 @@ fn check_4_12_consumable_skill_integrity(
         }
     }
     // Live TCP verification: buy Healing Potion (1061) from Helvetia (7081) and use it -> expect MagicSkillUse (0x48) skill 2032.
-    if talk_to_npc_at(c1, MERCHANT_HELVETIA_ID, MERCHANT_HELVETIA_SPOT, timeout).is_ok() {
+    if let Err(e) = talk_to_npc_at(c1, MERCHANT_HELVETIA_ID, MERCHANT_HELVETIA_SPOT, timeout) {
+        issues.push(format!("live_healing_potion_talk_7081_failed: {e}"));
+    } else {
         let seq_list = c1.next_seq();
         c1.bypass("buy-shop npc").map_err(fail_msg)?;
-        if let Ok(pl_pkt) = c1.wait_packet(seq_list, timeout, |p| p.opcode == Some(0x11))
-            && let Ok(pl) = decode_purchase_list(&pl_pkt.body)
-            && pl.entries.iter().any(|(id, _)| *id == HEALING_POTION_ID)
-        {
-            let seq_buy = c1.next_seq();
-            let mut buy = Vec::with_capacity(17);
-            buy.push(0x1f);
-            buy.extend_from_slice(&pl.list_id.to_le_bytes());
-            buy.extend_from_slice(&1i32.to_le_bytes());
-            buy.extend_from_slice(&HEALING_POTION_ID.to_le_bytes());
-            buy.extend_from_slice(&1i32.to_le_bytes());
-            c1.send_raw(&buy).map_err(fail_msg)?;
-            if let Ok(inv_pkt) = c1.wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x1b))
-                && let Ok(inv) = decode_items_list(&inv_pkt.body)
-                && let Some(pot) = inv.items.iter().find(|i| i.item_id == HEALING_POTION_ID)
-            {
-                let seq_use = c1.next_seq();
-                c1.use_item(pot.object_id).map_err(fail_msg)?;
-                c1.pump(Duration::from_millis(350));
-                let msu_2032 = c1
-                    .packets_from(seq_use)
-                    .filter(|p| p.opcode == Some(0x48))
-                    .filter_map(|p| decode_magic_skill_use(&p.body).ok())
-                    .any(|m| m.skill_id == 2032);
-                if !msu_2032 {
-                    issues.push("live_use_healing_potion_1061_did_not_emit_0x48_skill_2032".to_string());
+        match c1.wait_packet(seq_list, timeout, |p| p.opcode == Some(0x11)) {
+            Ok(pl_pkt) => match decode_purchase_list(&pl_pkt.body) {
+                Ok(pl) if pl.entries.iter().any(|(id, _)| *id == HEALING_POTION_ID) => {
+                    let seq_buy = c1.next_seq();
+                    let mut buy = Vec::with_capacity(17);
+                    buy.push(0x1f);
+                    buy.extend_from_slice(&pl.list_id.to_le_bytes());
+                    buy.extend_from_slice(&1i32.to_le_bytes());
+                    buy.extend_from_slice(&HEALING_POTION_ID.to_le_bytes());
+                    buy.extend_from_slice(&1i32.to_le_bytes());
+                    c1.send_raw(&buy).map_err(fail_msg)?;
+                    match c1.wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x1b)) {
+                        Ok(inv_pkt) => match decode_items_list(&inv_pkt.body) {
+                            Ok(inv) => {
+                                if let Some(pot) = inv.items.iter().find(|i| i.item_id == HEALING_POTION_ID) {
+                                    let seq_use = c1.next_seq();
+                                    c1.use_item(pot.object_id).map_err(fail_msg)?;
+                                    c1.pump(Duration::from_millis(350));
+                                    let msu_2032 = c1
+                                        .packets_from(seq_use)
+                                        .filter(|p| p.opcode == Some(0x48))
+                                        .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+                                        .any(|m| m.skill_id == 2032);
+                                    if !msu_2032 {
+                                        issues.push("live_use_healing_potion_1061_did_not_emit_0x48_skill_2032".to_string());
+                                    }
+                                } else {
+                                    issues.push("live_healing_potion_1061_missing_from_inventory_after_buy".to_string());
+                                }
+                            }
+                            Err(e) => issues.push(format!("live_healing_potion_decode_0x1b_failed: {e}")),
+                        },
+                        Err(e) => issues.push(format!("live_healing_potion_buy_wait_0x1b_failed: {e}")),
+                    }
                 }
-            }
+                Ok(_) => issues.push("live_helvetia_7081_shop_missing_healing_potion_1061".to_string()),
+                Err(e) => issues.push(format!("live_helvetia_7081_decode_0x11_failed: {e}")),
+            },
+            Err(e) => issues.push(format!("live_helvetia_7081_wait_0x11_failed: {e}")),
         }
     }
     if !issues.is_empty() {
@@ -807,34 +821,52 @@ fn check_4_17_environmental_zones_and_arenas(
             gaps.push(format!("swamp_zone_missing_user_info(out={spd_outside:?},in={spd_swamp:?})"));
         }
 
-        // Live TCP damage/lava zone probe: HP must drop within 2.5s.
+        // Live TCP damage/lava zone probe: capture fresh pre-entry HP and require strict HP drop within 2.5s.
+        let hp_enter = latest_hp_mp_for(c1, aid, seq_swamp)
+            .0
+            .or_else(|| latest_user_info_for(c1, aid, seq_swamp).and_then(|ui| u32::try_from(ui.hp).ok()));
         let seq_dmg = admin_teleport_and_appear(c1, DAMAGE_ZONE_SPOT.0, DAMAGE_ZONE_SPOT.1, DAMAGE_ZONE_SPOT.2, timeout)
             .map_err(fail_msg)?;
-        let hp_enter = latest_hp_mp_for(c1, aid, 0).0;
         c1.pump(Duration::from_millis(2500));
-        let hp_after = latest_hp_mp_for(c1, aid, seq_dmg).0;
-        let saw_debuff = c1
+        let hp_after = latest_hp_mp_for(c1, aid, seq_dmg)
+            .0
+            .or_else(|| latest_user_info_for(c1, aid, seq_dmg).and_then(|ui| u32::try_from(ui.hp).ok()));
+        let pre_mt_effects: std::collections::BTreeSet<i32> = c1
             .packets_from(seq_dmg)
             .filter(|p| p.opcode == Some(0x7f))
             .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
-            .any(|v| !v.is_empty());
-        if !saw_debuff && hp_after.zip(hp_enter).is_none_or(|(a, b)| a >= b) {
-            gaps.push(format!("damage_zone_no_hp_loss_or_debuff(hp={hp_enter:?}->{hp_after:?})"));
+            .flat_map(|v| v.into_iter().map(|(sid, _, _)| sid))
+            .collect();
+        if hp_after.zip(hp_enter).is_none_or(|(a, b)| a >= b) {
+            gaps.push(format!("damage_zone_no_hp_loss(hp={hp_enter:?}->{hp_after:?})"));
         }
 
-        // Live TCP Mother Tree probe: verify regen/status packet or buff activates.
+        // Live TCP Mother Tree probe: require a NEW 0x7f effect ID not present in damage zone,
+        // HP increase, or Mother Tree shadow system message (104/105).
+        let hp_mt_before = hp_after.or(hp_enter);
         let seq_mt = admin_teleport_and_appear(c1, MOTHER_TREE_SPOT.0, MOTHER_TREE_SPOT.1, MOTHER_TREE_SPOT.2, timeout)
             .map_err(fail_msg)?;
         c1.pump(Duration::from_millis(600));
-        let saw_mt_effect = c1
+        let hp_mt_after = latest_hp_mp_for(c1, aid, seq_mt)
+            .0
+            .or_else(|| latest_user_info_for(c1, aid, seq_mt).and_then(|ui| u32::try_from(ui.hp).ok()));
+        let saw_new_mt_effect = c1
             .packets_from(seq_mt)
             .filter(|p| p.opcode == Some(0x7f))
             .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
-            .any(|v| !v.is_empty())
-            || c1.packets_from(seq_mt).any(|p| p.opcode == Some(0x64));
-        if !saw_mt_effect {
-            gaps.push("mother_tree_no_regen_buff_or_sysmsg".to_string());
+            .any(|v| v.iter().any(|(sid, _, _)| !pre_mt_effects.contains(sid)));
+        let saw_mt_sysmsg = c1.packets_from(seq_mt).any(|p| {
+            p.opcode == Some(0x64)
+                && decode_system_message(&p.body).is_ok_and(|m| matches!(m.message_id, 104 | 105))
+        });
+        let hp_recovered = hp_mt_after.zip(hp_mt_before).is_some_and(|(a, b)| a > b);
+        if !saw_new_mt_effect && !saw_mt_sysmsg && !hp_recovered {
+            gaps.push(format!(
+                "mother_tree_no_regen_effect(hp={hp_mt_before:?}->{hp_mt_after:?},new_0x7f={saw_new_mt_effect},sysmsg={saw_mt_sysmsg})"
+            ));
         }
+    } else {
+        gaps.push("missing_actor_id_for_env_zone_probes".to_string());
     }
 
     if !gaps.is_empty() {

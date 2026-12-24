@@ -451,7 +451,7 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
         if c2_row.clan_join_expiry < min_5d {
             gaps.push(format!(
                 "c2_clanJoinExpiryTime_below_4.5d(delta_h={:.1})",
-                (c2_row.clan_join_expiry - before_ms) as f64 / 3_600_000.0
+                c2_row.clan_join_expiry.saturating_sub(before_ms) as f64 / 3_600_000.0
             ));
         }
         if let Some(clan_row) = read_clan_ro(db_path, PARITY_CLAN_NAME).map_err(fail_msg)?
@@ -459,7 +459,7 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
         {
             gaps.push(format!(
                 "clan_charPenaltyExpiryTime_below_4.5d(delta_h={:.1})",
-                (clan_row.char_penalty_expiry - before_ms) as f64 / 3_600_000.0
+                clan_row.char_penalty_expiry.saturating_sub(before_ms) as f64 / 3_600_000.0
             ));
         }
 
@@ -473,7 +473,7 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
             None => gaps.push("clan_immediately_deleted_instead_of_7d_pending_dissolve".to_string()),
             Some(c_row) if c_row.dissolving_expiry < min_7d => gaps.push(format!(
                 "clan_dissolvingExpiryTime_below_6.5d(delta_h={:.1})",
-                (c_row.dissolving_expiry - before_dis) as f64 / 3_600_000.0
+                c_row.dissolving_expiry.saturating_sub(before_dis) as f64 / 3_600_000.0
             )),
             Some(_) => {}
         }
@@ -481,7 +481,7 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
         if c1_row.clan_create_expiry < min_10d {
             gaps.push(format!(
                 "c1_clanCreateExpiryTime_below_9.5d(delta_h={:.1})",
-                (c1_row.clan_create_expiry - before_dis) as f64 / 3_600_000.0
+                c1_row.clan_create_expiry.saturating_sub(before_dis) as f64 / 3_600_000.0
             ));
         }
     } else {
@@ -797,37 +797,56 @@ fn check_new_3_9_olympiad_min5_and_bonus(
 
 fn check_new_3_10_crest_size_limit(
     c1: &mut C4WireClient,
+    db_path: &Path,
     clan_ready: bool,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Positive controls: 1024B and 3072B crests MUST be accepted in C4 (512..=3072).
-    if check_set_clan_crest(true, 8, false, 5, 1024).is_err() {
+    // Positive controls: 512B, 1024B, and 3072B crests MUST be accepted in C4 at clan level >= 3.
+    if check_set_clan_crest(true, 8, false, 3, 512).is_err() {
+        gaps.push("valid_512B_crest_rejected_at_clan_lv3".to_string());
+    }
+    if check_set_clan_crest(true, 8, false, 3, 1024).is_err() {
         gaps.push(format!(
             "MAX_CLAN_CREST_BYTES={MAX_CLAN_CREST_BYTES} rejects valid 1024B crest (C4 accepts 512..=3072B)"
         ));
     }
-    if check_set_clan_crest(true, 8, false, 5, 3072).is_err() {
+    if check_set_clan_crest(true, 8, false, 3, 3072).is_err() {
         gaps.push(format!(
             "MAX_CLAN_CREST_BYTES={MAX_CLAN_CREST_BYTES} rejects valid 3072B crest"
         ));
     }
-    // Negative control: 4096B crest MUST be rejected.
+    // Negative controls: 4096B oversize, clan level 1, and dissolving clan MUST be rejected.
     if check_set_clan_crest(true, 8, false, 5, 4096).is_ok() {
         gaps.push("oversize_4096B_crest_erroneously_accepted".to_string());
     }
+    if check_set_clan_crest(true, 8, false, 1, 512).is_ok() {
+        gaps.push("crest_upload_erroneously_accepted_at_clan_lv1".to_string());
+    }
+    if check_set_clan_crest(true, 8, true, 5, 512).is_ok() {
+        gaps.push("crest_upload_erroneously_accepted_while_dissolving".to_string());
+    }
+    // Live negative control on Lv1 ParityClanA (level < 3): upload MUST emit ActionFailed (0x25)
+    // AND leave clans.crestId == 0 in read-only SQLite (no silent drop or accidental save).
     if clan_ready {
         let seq = c1.next_seq();
         c1.request_set_pledge_crest(&vec![0u8; 1024]).map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(300));
-        let failed = c1.packets_from(seq).any(|p| p.opcode == Some(0x25));
-        if failed {
-            gaps.push("live_1024B_pledge_crest_rejected_with_ActionFailed_0x25".to_string());
+        c1.pump(Duration::from_millis(350));
+        let saw_reject = c1.packets_from(seq).any(|p| p.opcode == Some(0x25));
+        let crest_id = read_clan_ro(db_path, PARITY_CLAN_NAME)
+            .map_err(fail_msg)?
+            .map_or(-1, |r| r.crest_id);
+        if !saw_reject || crest_id != 0 {
+            gaps.push(format!(
+                "live_lv1_1024B_crest_guard_failed(saw_0x25={saw_reject},db_crest_id={crest_id})"
+            ));
         }
+    } else {
+        gaps.push("live_clan_not_created_for_crest_check".to_string());
     }
     if !gaps.is_empty() {
         return Err(fail_ev("clan crest size limit differs from C4 (512..=3072B)", gaps.join("; ")));
     }
-    Ok("clan crest size limit (512..=3072B) verified live and in core".to_string())
+    Ok("clan crest size limit (512..=3072B) and live Lv1 rejection verified".to_string())
 }
 
 fn check_new_3_11_siege_14d_cycle(db_path: &Path) -> Result<String, (String, Option<String>)> {
@@ -999,6 +1018,7 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         c1.pump(Duration::from_millis(350));
         true
     } else {
+        gaps.push("talk_to_priest_of_dawn_8692_failed".to_string());
         false
     };
 
@@ -1158,7 +1178,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     record_check(&mut ctx, "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege", GROUP, wh_res.map(|(m, _)| m));
 
     // 3. Test crest size limit (including live 1024B upload) BEFORE dissolving ParityClanA.
-    record_check(&mut ctx, "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs", GROUP, check_new_3_10_crest_size_limit(&mut c1, clan_ready));
+    record_check(&mut ctx, "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs", GROUP, check_new_3_10_crest_size_limit(&mut c1, &db_path, clan_ready));
 
     // 4. Oust c2 (5d penalty) and dissolve ParityClanA (7d pending dissolve, 10d leader create cooldown).
     record_check(&mut ctx, "c4_endgame_systems::clan_penalties_5d_7d_10d", GROUP, check_new_3_2_clan_penalties_5d_7d_10d(&mut c1, &db_path, clan_ready));

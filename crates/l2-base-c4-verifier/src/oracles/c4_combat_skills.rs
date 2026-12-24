@@ -636,37 +636,46 @@ fn check_4_10_mp_consume_split(
 
     // Live TCP split MP probe: Human Mystic casts Wind Strike (1177, hitTime=4000ms) on Young Keltir (545).
     // C4 deducts mp_consume1 at start (0x48) and mp_consume2 at completion.
-    if let Some(c3_id) = c3.actor_id()
-        && admin_teleport_and_appear(c3, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout).is_ok()
-    {
-        let empty = std::collections::HashSet::new();
-        if let Ok(mob) = wait_for_mob(c3, YOUNG_KELTIR_ID, false, &empty, 2500.0, timeout)
-            && select_target(c3, mob.object_id, mob.x, mob.y, mob.z, timeout).is_ok()
-        {
-            let mp_before = latest_hp_mp_for(c3, c3_id, 0).1;
-            let seq_cast = c3.next_seq();
-            c3.skill_use(1177, false, false).map_err(fail_msg)?;
-            let saw_msu = c3
-                .wait_packet(seq_cast, timeout, |p| {
-                    p.opcode == Some(0x48)
-                        && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1177)
-                })
-                .is_ok();
-            if saw_msu {
-                c3.pump(Duration::from_millis(350));
-                let mp_mid = latest_hp_mp_for(c3, c3_id, seq_cast).1;
-                // Cancel mid-cast by moving away slightly.
-                let _ = c3.walk(YOUNG_KELTIR_SPOT.0 + 120, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2);
-                c3.pump(Duration::from_millis(350));
-                match (mp_before, mp_mid) {
-                    (Some(b), Some(m)) if m < b && (b - m) < 9 => {}
-                    (Some(b), Some(m)) => gaps.push(format!("live_wind_strike_mp_not_split_at_start(before={b}, mid_cast={m}, total=9)")),
-                    _ => gaps.push(format!("live_wind_strike_missing_mid_cast_mp_update(before={mp_before:?}, mid={mp_mid:?})")),
+    if let Some(c3_id) = c3.actor_id() {
+        if let Err(e) = admin_teleport_and_appear(c3, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout) {
+            gaps.push(format!("live_wind_strike_teleport_failed: {e}"));
+        } else {
+            let empty = std::collections::HashSet::new();
+            match wait_for_mob(c3, YOUNG_KELTIR_ID, false, &empty, 2500.0, timeout) {
+                Ok(mob) => {
+                    if let Err(e) = select_target(c3, mob.object_id, mob.x, mob.y, mob.z, timeout) {
+                        gaps.push(format!("live_wind_strike_select_target_failed: {e}"));
+                    } else {
+                        let mp_before = latest_hp_mp_for(c3, c3_id, 0).1;
+                        let seq_cast = c3.next_seq();
+                        c3.skill_use(1177, false, false).map_err(fail_msg)?;
+                        let saw_msu = c3
+                            .wait_packet(seq_cast, timeout, |p| {
+                                p.opcode == Some(0x48)
+                                    && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1177)
+                            })
+                            .is_ok();
+                        if saw_msu {
+                            c3.pump(Duration::from_millis(350));
+                            let mp_mid = latest_hp_mp_for(c3, c3_id, seq_cast).1;
+                            // Cancel mid-cast by moving away slightly.
+                            let _ = c3.walk(YOUNG_KELTIR_SPOT.0 + 120, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2);
+                            c3.pump(Duration::from_millis(350));
+                            match (mp_before, mp_mid) {
+                                (Some(b), Some(m)) if m < b && (b - m) < 9 => {}
+                                (Some(b), Some(m)) => gaps.push(format!("live_wind_strike_mp_not_split_at_start(before={b}, mid_cast={m}, total=9)")),
+                                _ => gaps.push(format!("live_wind_strike_missing_mid_cast_mp_update(before={mp_before:?}, mid={mp_mid:?})")),
+                            }
+                        } else {
+                            gaps.push("live_wind_strike_1177_did_not_emit_0x48".to_string());
+                        }
+                    }
                 }
-            } else {
-                gaps.push("live_wind_strike_1177_did_not_emit_0x48".to_string());
+                Err(e) => gaps.push(format!("live_wind_strike_mob_545_not_found: {e}")),
             }
         }
+    } else {
+        gaps.push("live_wind_strike_missing_c3_actor_id".to_string());
     }
 
     if !gaps.is_empty() {
@@ -721,7 +730,8 @@ fn check_4_15_raid_boss_curse(
     admin_set_level(c1, 33, timeout).map_err(|e| fail_ev("raid neg level failed", e))?;
     let seq_neg = c1.next_seq();
     if select_target(c1, boss.object_id, boss.x, boss.y, boss.z, timeout).is_ok() {
-        let _ = c1.attack(boss.object_id, boss.x, boss.y, boss.z, false);
+        c1.attack(boss.object_id, boss.x, boss.y, boss.z, false)
+            .map_err(|e| fail_ev("raid neg attack send failed", e))?;
         c1.pump(Duration::from_millis(800));
         let cursed_at_plus_8 = c1
             .packets_from(seq_neg)
@@ -731,26 +741,37 @@ fn check_4_15_raid_boss_curse(
         if cursed_at_plus_8 {
             gaps.push("attacking_raid_10019_at_lv33_plus8_erroneously_applied_curse".to_string());
         }
+    } else {
+        gaps.push(format!("could_not_select_raid_{PAN_DRYAD_ID}_at_lv33"));
     }
 
     // Positive control: Lv60 (> boss Lv25 + 8) MUST receive 4515 (Petrify) on physical attack.
-    // Run directly on freshly spawned/selected boss (revive first in case Pan Dryad killed Lv33 c1).
+    // Revive first in case Pan Dryad killed Lv33 c1, then require a fresh boss snapshot.
     let _ = c1.restart_point(0);
     c1.pump(Duration::from_millis(250));
-    let _ = admin_teleport_and_appear(c1, PAN_DRYAD_SPOT.0, PAN_DRYAD_SPOT.1, PAN_DRYAD_SPOT.2, timeout);
+    admin_teleport_and_appear(c1, PAN_DRYAD_SPOT.0, PAN_DRYAD_SPOT.1, PAN_DRYAD_SPOT.2, timeout)
+        .map_err(|e| fail_ev("raid pos teleport failed", e))?;
     admin_set_level(c1, 60, timeout).map_err(|e| fail_ev("raid pos level failed", e))?;
-    let boss_pos = wait_for_mob(c1, PAN_DRYAD_ID, true, &empty, 3000.0, timeout).unwrap_or(boss);
-    let seq = c1.next_seq();
-    let _ = select_target(c1, boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, timeout);
-    let _ = c1.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false);
-    c1.pump(Duration::from_millis(900));
-    let saw_4515 = c1
-        .packets_from(seq)
-        .filter(|p| p.opcode == Some(0x7f))
-        .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
-        .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515));
-    if !saw_4515 {
-        gaps.push(format!("attacking_raid_{PAN_DRYAD_ID}_at_lv60_did_not_apply_4515_petrify"));
+    match wait_for_mob(c1, PAN_DRYAD_ID, true, &empty, 3000.0, timeout) {
+        Ok(boss_pos) => {
+            if let Err(e) = select_target(c1, boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, timeout) {
+                gaps.push(format!("could_not_select_raid_{PAN_DRYAD_ID}_at_lv60: {e}"));
+            } else if let Err(e) = c1.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false) {
+                gaps.push(format!("raid_{PAN_DRYAD_ID}_attack_send_failed: {e}"));
+            } else {
+                let seq = c1.next_seq();
+                c1.pump(Duration::from_millis(900));
+                let saw_4515 = c1
+                    .packets_from(seq)
+                    .filter(|p| p.opcode == Some(0x7f))
+                    .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+                    .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515));
+                if !saw_4515 {
+                    gaps.push(format!("attacking_raid_{PAN_DRYAD_ID}_at_lv60_did_not_apply_4515_petrify"));
+                }
+            }
+        }
+        Err(e) => gaps.push(format!("raid_boss_{PAN_DRYAD_ID}_not_visible_at_lv60: {e}")),
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -1058,60 +1079,101 @@ fn check_new_1_6_active_skill_stats_and_flags(
     admin_change_class(c1, ROGUE_CLASS_ID, timeout).map_err(fail_msg)?;
     admin_set_level(c1, 52, timeout).map_err(fail_msg)?;
     admin_change_class(c1, HAWKEYE_CLASS_ID, timeout).map_err(fail_msg)?;
-    if let (Some(c1_id), Ok(bow_items)) = (c1.actor_id(), admin_shop_buy(c1, "weapon-none", SHORT_BOW_ID, 1, timeout))
-        && let Some(bow) = bow_items.into_iter().find(|i| i.item_id == SHORT_BOW_ID)
-        && let Ok(arr_items) = admin_shop_buy(c1, "supply-arrows", WOODEN_ARROW_ID, 10, timeout)
-        && let Some(arr) = arr_items.into_iter().find(|i| i.item_id == WOODEN_ARROW_ID)
-    {
-        let _ = c1.use_item(bow.object_id);
-        let _ = c1.use_item(arr.object_id);
-        c1.pump(Duration::from_millis(200));
-        if admin_teleport_and_appear(c1, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout).is_ok()
-            && let Ok(mob) = wait_for_mob(c1, YOUNG_KELTIR_ID, false, &std::collections::HashSet::new(), 2500.0, timeout)
-        {
-            let stand_x = mob.x + 680;
-            let seq_tp = admin_teleport_and_appear(c1, stand_x, mob.y, mob.z, timeout).unwrap_or(0);
-            let _ = select_target(c1, mob.object_id, mob.x, mob.y, mob.z, timeout);
-            let seq_atk = c1.next_seq();
-            let _ = c1.attack(mob.object_id, mob.x, mob.y, mob.z, false);
-            c1.pump(Duration::from_millis(1200));
-            let moved_closer = c1
-                .packets_from(seq_atk)
-                .filter(|p| p.opcode == Some(0x01))
-                .any(|_| true)
-                || latest_user_info_for(c1, c1_id, seq_tp)
-                    .is_some_and(|ui| dist_2d(ui.x, ui.y, mob.x, mob.y) < 580.0);
-            if moved_closer {
-                gaps.push("live_hawkeye_long_shot_113_walked_closer_than_600u_from_680u".to_string());
+    // Live TCP 1: Long Shot (113) bow range check on Hawkeye (9, Lv52, +400 range -> 900).
+    let c1_id_opt = c1.actor_id();
+    let bow_res = admin_shop_buy(c1, "weapon-none", SHORT_BOW_ID, 1, timeout);
+    let arr_res = admin_shop_buy(c1, "supply-arrows", WOODEN_ARROW_ID, 10, timeout);
+    match (c1_id_opt, bow_res, arr_res) {
+        (Some(c1_id), Ok(bow_items), Ok(arr_items)) => {
+            match (
+                bow_items.into_iter().find(|i| i.item_id == SHORT_BOW_ID),
+                arr_items.into_iter().find(|i| i.item_id == WOODEN_ARROW_ID),
+            ) {
+                (Some(bow), Some(arr)) => {
+                    c1.use_item(bow.object_id).map_err(fail_msg)?;
+                    c1.use_item(arr.object_id).map_err(fail_msg)?;
+                    c1.pump(Duration::from_millis(200));
+                    if let Err(e) = admin_teleport_and_appear(c1, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout) {
+                        gaps.push(format!("live_hawkeye_long_shot_teleport_failed: {e}"));
+                    } else if let Ok(mob) = wait_for_mob(c1, YOUNG_KELTIR_ID, false, &std::collections::HashSet::new(), 2500.0, timeout) {
+                        let stand_x = mob.x + 680;
+                        let seq_tp = admin_teleport_and_appear(c1, stand_x, mob.y, mob.z, timeout)
+                            .map_err(fail_msg)?;
+                        if let Err(e) = select_target(c1, mob.object_id, mob.x, mob.y, mob.z, timeout) {
+                            gaps.push(format!("live_hawkeye_long_shot_select_failed: {e}"));
+                        } else {
+                            let seq_atk = c1.next_seq();
+                            c1.attack(mob.object_id, mob.x, mob.y, mob.z, false).map_err(fail_msg)?;
+                            c1.pump(Duration::from_millis(1200));
+                            let fired_shot = c1.packets_from(seq_atk).any(|p| {
+                                p.opcode == Some(0x05)
+                                    && p.body.len() >= 9
+                                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == c1_id
+                                    && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == mob.object_id
+                            });
+                            let moved_closer = c1
+                                .packets_from(seq_atk)
+                                .any(|p| p.opcode == Some(0x01))
+                                || latest_user_info_for(c1, c1_id, seq_tp)
+                                    .is_some_and(|ui| dist_2d(ui.x, ui.y, mob.x, mob.y) < 580.0);
+                            if moved_closer {
+                                gaps.push("live_hawkeye_long_shot_113_walked_closer_than_600u_from_680u".to_string());
+                            }
+                            if !fired_shot {
+                                gaps.push("live_hawkeye_long_shot_113_did_not_fire_attack_0x05_from_680u".to_string());
+                            }
+                        }
+                    } else {
+                        gaps.push("live_hawkeye_long_shot_mob_545_not_found".to_string());
+                    }
+                }
+                _ => gaps.push("live_hawkeye_missing_bow_or_arrows_in_inventory".to_string()),
             }
         }
+        (None, _, _) => gaps.push("live_hawkeye_missing_c1_actor_id".to_string()),
+        (_, Err(e), _) => gaps.push(format!("live_hawkeye_buy_short_bow_failed: {e}")),
+        (_, _, Err(e)) => gaps.push(format!("live_hawkeye_buy_arrows_failed: {e}")),
     }
 
     // Live TCP 2: fresh Human Mystic c6 -> Wizard (11) -> Sorcerer (12, Lv74) casting Aura Symphony (1288) WITHOUT elemental seeds MUST be rejected.
-    if let Ok((mut c6, _)) = login_or_create_char(game_port, "headless_6", "HeadlessChar6", HUMAN_MYSTIC_CLASS_ID, timeout) {
-        if admin_set_level(&mut c6, 20, timeout).is_ok()
-            && admin_change_class(&mut c6, WIZARD_CLASS_ID, timeout).is_ok()
-            && admin_set_level(&mut c6, 74, timeout).is_ok()
-            && admin_change_class(&mut c6, SORCERER_CLASS_ID, timeout).is_ok()
-            && admin_teleport_and_appear(&mut c6, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout).is_ok()
-            && let Ok(mob) = wait_for_mob(&mut c6, YOUNG_KELTIR_ID, false, &std::collections::HashSet::new(), 2500.0, timeout)
-        {
-            let _ = select_target(&mut c6, mob.object_id, mob.x, mob.y, mob.z, timeout);
-            let seq_seed = c6.next_seq();
-            let _ = c6.skill_use(1288, false, false);
-            c6.pump(Duration::from_millis(500));
-            let cast_without_seeds = c6
-                .packets_from(seq_seed)
-                .filter(|p| p.opcode == Some(0x48))
-                .filter_map(|p| decode_magic_skill_use(&p.body).ok())
-                .any(|m| m.skill_id == 1288);
-            if cast_without_seeds {
-                gaps.push("live_sorcerer_1288_cast_allowed_without_elemental_seeds".to_string());
+    match login_or_create_char(game_port, "headless_6", "HeadlessChar6", HUMAN_MYSTIC_CLASS_ID, timeout) {
+        Ok((mut c6, _)) => {
+            if admin_set_level(&mut c6, 20, timeout).is_ok()
+                && admin_change_class(&mut c6, WIZARD_CLASS_ID, timeout).is_ok()
+                && admin_set_level(&mut c6, 74, timeout).is_ok()
+                && admin_change_class(&mut c6, SORCERER_CLASS_ID, timeout).is_ok()
+                && admin_teleport_and_appear(&mut c6, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout).is_ok()
+                && let Ok(mob) = wait_for_mob(&mut c6, YOUNG_KELTIR_ID, false, &std::collections::HashSet::new(), 2500.0, timeout)
+            {
+                let seq_sk = c6.next_seq();
+                let _ = c6.send_raw(&[0x3f]);
+                let knows_1288 = c6
+                    .wait_packet(seq_sk, timeout, |p| p.opcode == Some(0x58))
+                    .ok()
+                    .and_then(|p| decode_skills_list(&p.body).ok())
+                    .is_some_and(|sl| sl.skills.iter().any(|s| s.id == 1288));
+                if !knows_1288 {
+                    gaps.push("sorcerer_12_does_not_know_aura_symphony_1288_positive_control_failed".to_string());
+                } else {
+                    let _ = select_target(&mut c6, mob.object_id, mob.x, mob.y, mob.z, timeout);
+                    let seq_seed = c6.next_seq();
+                    let _ = c6.skill_use(1288, false, false);
+                    c6.pump(Duration::from_millis(500));
+                    let cast_without_seeds = c6
+                        .packets_from(seq_seed)
+                        .filter(|p| p.opcode == Some(0x48))
+                        .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+                        .any(|m| m.skill_id == 1288);
+                    if cast_without_seeds {
+                        gaps.push("live_sorcerer_1288_cast_allowed_without_elemental_seeds".to_string());
+                    }
+                }
+            } else {
+                gaps.push("sorcerer_12_setup_failed_for_aura_symphony_1288".to_string());
             }
-        } else {
-            gaps.push("sorcerer_12_setup_failed_for_aura_symphony_1288".to_string());
+            c6.logout_graceful(Duration::from_secs(2));
         }
-        c6.logout_graceful(Duration::from_secs(2));
+        Err(e) => gaps.push(format!("login_headless_6_failed_for_aura_symphony_1288: {e}")),
     }
 
     if !gaps.is_empty() {
@@ -1190,13 +1252,18 @@ fn check_new_1_8_operators_and_territory(
             .is_ok();
         if accepted {
             casts_accepted += 1;
-            c4.pump(Duration::from_millis(950));
+            // Sonic Focus (8) has hitTime=900ms, reuse=1000ms -> wait 1200ms so reuse cannot cause false rejection.
+            c4.pump(Duration::from_millis(1200));
         } else {
             break;
         }
     }
     c4.logout_graceful(Duration::from_secs(2));
-    if casts_accepted >= 8 {
+    if casts_accepted < 2 {
+        gaps.push(format!(
+            "op_energy_max_positive_control_failed_only_{casts_accepted}_sonic_focus_casts_accepted"
+        ));
+    } else if casts_accepted >= 8 {
         gaps.push("op_energy_max_sonic_focus_8_accepted_8_times_without_rejecting_at_max".to_string());
     }
 

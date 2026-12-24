@@ -2340,6 +2340,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
     }
 
     // 6. Audit all declared `pub fn` items in `l2-c4-rules-core`.
+    let total_pub_fns = declared.len();
     let mut wired_count = 0usize;
     let mut unwired = Vec::new();
     let mut unwired_keys: HashMap<(String, String), usize> = HashMap::new();
@@ -2518,15 +2519,6 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
             .then_with(|| a.line.cmp(&b.line))
             .then_with(|| a.name.cmp(&b.name))
     });
-    let total_pub_fns = wired_count
-        + unwired
-            .iter()
-            .filter(|u| u.crate_name == "l2-c4-rules-core" && u.referenced_by.is_empty())
-            .count()
-        + unwired
-            .iter()
-            .filter(|u| u.crate_name == "l2-c4-rules-core" && !u.referenced_by.is_empty())
-            .count();
     UnwiredRulesScanResult {
         ok: unwired.is_empty(),
         total_pub_fns,

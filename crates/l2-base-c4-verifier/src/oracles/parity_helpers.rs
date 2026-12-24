@@ -438,13 +438,14 @@ pub(crate) struct ClanRoRow {
     pub ally_id: i64,
     pub ally_oust_at: i64,
     pub ally_dissolve_at: i64,
+    pub crest_id: i64,
 }
 
 pub(crate) fn read_clan_ro(db_path: &Path, clan_name: &str) -> Result<Option<ClanRoRow>, String> {
     let conn = open_db_readonly(db_path)?;
     let res = conn.query_row(
         "SELECT id, level, leaderId, dissolvingExpiryTime, charPenaltyExpiryTime, \
-         allyId, allyOustAt, allyDissolveAt FROM clans WHERE name = ?1",
+         allyId, allyOustAt, allyDissolveAt, crestId FROM clans WHERE name = ?1",
         rusqlite::params![clan_name],
         |r| {
             Ok(ClanRoRow {
@@ -456,6 +457,7 @@ pub(crate) fn read_clan_ro(db_path: &Path, clan_name: &str) -> Result<Option<Cla
                 ally_id: r.get(5)?,
                 ally_oust_at: r.get(6)?,
                 ally_dissolve_at: r.get(7)?,
+                crest_id: r.get(8)?,
             })
         },
     );
@@ -476,6 +478,21 @@ pub(crate) fn read_char_adena_ro(db_path: &Path, char_name: &str) -> Result<i64,
         |r| r.get(0),
     )
     .map_err(|e| format!("read-only adena query '{char_name}': {e}"))
+}
+
+pub(crate) fn read_char_non_adena_item_count_ro(
+    db_path: &Path,
+    char_name: &str,
+) -> Result<i64, String> {
+    let conn = open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COALESCE(SUM(i.amount), 0) FROM items i \
+         JOIN characters c ON c.id = i.characterId \
+         WHERE c.name = ?1 AND i.selfId != 57 AND i.amount > 0",
+        rusqlite::params![char_name],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read-only non-adena item count query '{char_name}': {e}"))
 }
 
 pub(crate) fn read_pet_fed_ro(db_path: &Path, npc_id: i32) -> Result<Option<i64>, String> {
