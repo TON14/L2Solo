@@ -162,6 +162,18 @@ impl BotVisibility {
             .is_some_and(|t| t.last_target.take().is_some())
     }
 
+    pub(super) fn set_tracked_cp(&mut self, bot_id: i64, cp: f64, max_cp: f64) {
+        if let Some(track) = self.tracked.get_mut(&bot_id) {
+            track.cp = cp;
+            track.max_cp = max_cp;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn tracked_cp(&self, bot_id: i64) -> Option<(f64, f64)> {
+        self.tracked.get(&bot_id).map(|t| (t.cp, t.max_cp))
+    }
+
     #[cfg(test)]
     pub(super) fn insert_test_tracked(&mut self, bot_id: i64) {
         self.tracked.insert(

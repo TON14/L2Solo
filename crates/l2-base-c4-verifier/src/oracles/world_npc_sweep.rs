@@ -1459,7 +1459,7 @@ fn send_multisell_choose(client: &mut C4WireClient, list_id: i32, entry_id: i32,
     client.send_raw(&buf)
 }
 
-fn decode_wh_header_any(body: &[u8]) -> Result<(i16, i32, i16), String> {
+pub(super) fn decode_wh_header_any(body: &[u8]) -> Result<(i16, i32, i16), String> {
     if !matches!(body.first().copied(), Some(0x41 | 0x42)) {
         return Err(format!("unexpected warehouse list opcode {:?}", body.first()));
     }
@@ -1941,6 +1941,13 @@ fn run_double_lock_transactions(
         let ms_neg_pkt = client
             .wait_packet(seq_ms_neg, timeout, |p| p.opcode == Some(0xd0))
             .map_err(|e| format!("7300 multisell no 0xd0: {e}"))?;
+        // Drain trailing ActionFailed (0x25) emitted after MultiSellList (0xd0)
+        // so the invalid-0xa7 negative control below cannot match a stale 0x25.
+        let _ = client.wait_packet(
+            ms_neg_pkt.seq.saturating_add(1),
+            Duration::from_millis(400),
+            |p| p.opcode == Some(0x25),
+        );
         let ms_neg = decode_multi_sell_list(&ms_neg_pkt.body).map_err(|e| format!("7300 decode 0xd0: {e:?}"))?;
         if ms_neg.entries.is_empty() {
             return Err("7300 multisell returned 0 entries".to_string());
@@ -1948,8 +1955,8 @@ fn run_double_lock_transactions(
         let seq_ms_fail = client.next_seq();
         send_multisell_choose(&mut client, 7300, 100_000, 1)?;
         client
-            .wait_packet(seq_ms_fail, timeout, |p| matches!(p.opcode, Some(0x25 | 0x4a | 0x64)))
-            .map_err(|e| format!("7300 missing-ingredient 0xa7 not refused: {e}"))?;
+            .wait_packet(seq_ms_fail, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| format!("7300 missing-ingredient 0xa7 not refused with 0x25: {e}"))?;
         let (_, _, dual_pre) = db_char_adena_and_item(db_path, ch, 2516)?;
         if dual_pre != 0 {
             return Err(format!("7300 missing-ingredient 0xa7 created 2516: {dual_pre}"));
@@ -2019,11 +2026,31 @@ fn run_double_lock_transactions(
         if gm_html.npc_object_id != gm_obj || !gm_html.html.to_ascii_lowercase().contains("change-class") {
             return Err("7109 change-class menu missing class transfer links".to_string());
         }
+        // Raise to Lv 20 so the FIRST_PROFESSION_MIN_LEVEL gate does not shadow the
+        // quest / autoClassMaster=false refusal at Hannavalt (7109).
+        let seq_lv20 = client.next_seq();
+        client.bypass("admin-set-level 20")?;
+        let _ = client
+            .wait_packet(seq_lv20, timeout, |p| p.opcode == Some(0x04))
+            .map_err(|e| format!("7109 set level 20 no 0x04: {e}"))?;
         let seq_gm_neg = client.next_seq();
         client.bypass("change-class 1")?;
-        client
-            .wait_packet(seq_gm_neg, timeout, |p| matches!(p.opcode, Some(0x0f | 0x25)))
-            .map_err(|e| format!("7109 questless change-class 1 no refusal: {e}"))?;
+        let gm_ref_pkt = client
+            .wait_packet(seq_gm_neg, timeout, |p| p.opcode == Some(0x0f))
+            .map_err(|e| format!("7109 questless change-class 1 no 0x0f refusal: {e}"))?;
+        let gm_ref_html = decode_npc_html_message(&gm_ref_pkt.body)
+            .map_err(|e| format!("7109 refusal decode: {e:?}"))?;
+        let gm_rl = gm_ref_html.html.to_ascii_lowercase();
+        if gm_ref_html.npc_object_id != gm_obj
+            || gm_rl.contains("at least level")
+            || (!gm_rl.contains("profession quest") && !gm_rl.contains("autoclassmaster"))
+        {
+            return Err(format!(
+                "7109 questless change-class 1 returned wrong refusal: obj={} html={}",
+                gm_ref_html.npc_object_id,
+                gm_ref_html.html.chars().take(160).collect::<String>()
+            ));
+        }
         let conn = open_db_readonly(db_path)?;
         let gm_cls: i32 = conn
             .query_row("SELECT classId FROM characters WHERE name = ?1", [ch], |r| r.get(0))
@@ -2033,23 +2060,28 @@ fn run_double_lock_transactions(
             return Err(format!("7109 mutated classId to {gm_cls} with autoClassMaster=false"));
         }
 
-        // Doorman 12323 (Aden Inner Doorman): click door control -> verify non-owner refusal.
-        let (_, dm_html) = talk_known_world_npc(&mut client, 12323, 149_208, 4_339, -440, timeout)?;
+        // Doorman 12323 (Aden Inner Doorman): click door control -> verify explicit non-owner clan refusal.
+        let (dm_obj, dm_html) = talk_known_world_npc(&mut client, 12323, 149_208, 4_339, -440, timeout)?;
         if !dm_html.to_ascii_lowercase().contains("castle-chamberlain door") {
             return Err("12323 doorman missing castle door controls".to_string());
         }
         let seq_dm = client.next_seq();
         client.bypass("castle-chamberlain door open all")?;
         let dm_rep = client
-            .wait_packet(seq_dm, timeout, |p| matches!(p.opcode, Some(0x0f | 0x25)))
-            .map_err(|e| format!("12323 door click no refusal reply: {e}"))?;
-        if dm_rep.opcode == Some(0x0f) {
-            let dm_txt = decode_npc_html_message(&dm_rep.body)
-                .map_err(|e| format!("12323 decode refusal: {e:?}"))?;
-            let dl = dm_txt.html.to_ascii_lowercase();
-            if dl.contains("opened") || dl.contains("doors are now open") {
-                return Err(format!("12323 opened castle doors for non-owner: {}", dm_txt.html));
-            }
+            .wait_packet(seq_dm, timeout, |p| p.opcode == Some(0x0f))
+            .map_err(|e| format!("12323 door click no 0x0f non-owner refusal: {e}"))?;
+        let dm_txt = decode_npc_html_message(&dm_rep.body)
+            .map_err(|e| format!("12323 decode refusal: {e:?}"))?;
+        let dl = dm_txt.html.to_ascii_lowercase();
+        if dm_txt.npc_object_id != dm_obj
+            || dl.contains("opened")
+            || dl.contains("doors are now open")
+            || !dl.contains("only the castle owner clan")
+        {
+            return Err(format!(
+                "12323 unexpected non-owner reply: obj={} (expected {dm_obj}) html={}",
+                dm_txt.npc_object_id, dm_txt.html
+            ));
         }
 
         // Gatekeeper 7080 (Clarissa, Giran): raise to Lv 45 (> Lv 40 newbie free-TP cap) and verify paid teleport fee + coords.

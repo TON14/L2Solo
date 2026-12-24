@@ -824,15 +824,24 @@ maxBots = 48
         bad_buy.extend_from_slice(&price.to_le_bytes());
         let neg_from = client.logged.len();
         client.send(&bad_buy);
-        let _ = client.wait_opcode_from(neg_from, 0x25, Duration::from_millis(600));
-        let adena_after_neg: i64 = {
+        assert!(
+            client.wait_opcode_from(neg_from, 0x25, Duration::from_millis(600)).is_some(),
+            "bogus 0x79 must be explicitly refused with ActionFailed (0x25)"
+        );
+        let (adena_after_neg, qty_after_neg): (i64, i64) = {
             let conn = open_db_ro(&srv.db_path);
-            conn.query_row(
+            let a = conn.query_row(
                 "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = 'HeadlessChar1' AND i.selfId = 57",
                 [], |r| r.get(0),
-            ).expect("post neg adena")
+            ).expect("post neg adena");
+            let q = conn.query_row(
+                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = 'HeadlessChar1' AND i.selfId = ?1",
+                [item_self_id], |r| r.get(0),
+            ).expect("post neg item qty");
+            (a, q)
         };
         assert_eq!(adena_after_neg, adena_before, "bogus 0x79 must not debit Adena");
+        assert_eq!(qty_after_neg, qty_before, "bogus 0x79 must not grant items");
 
         // Reopen the seller's store list before positive purchase (failed 0x79 may clear active trade session).
         let l2_from = client.logged.len();
@@ -945,11 +954,22 @@ maxBots = 48
                         saw_mob_retaliate = true;
                     }
                 }
-                Some(0x76) if pkt.len() >= 9 => {
+                Some(0x76) if pkt.len() >= 21 => {
+                    // MagicSkillLaunched: opcode(1) + actor_id(4) + skill_id(4) + level(4) + target_count(4) + target_ids[..](4*n)
                     let att = i32::from_le_bytes([pkt[1], pkt[2], pkt[3], pkt[4]]);
-                    let tgt = i32::from_le_bytes([pkt[5], pkt[6], pkt[7], pkt[8]]);
-                    if saw_bot_ids.contains(&att) && saw_mob_ids.contains(&tgt) {
-                        saw_bot_attack = true;
+                    let count = i32::from_le_bytes([pkt[13], pkt[14], pkt[15], pkt[16]]).max(0) as usize;
+                    if saw_bot_ids.contains(&att) {
+                        for i in 0..count {
+                            let off = 17 + i * 4;
+                            if off + 4 > pkt.len() {
+                                break;
+                            }
+                            let tgt = i32::from_le_bytes([pkt[off], pkt[off + 1], pkt[off + 2], pkt[off + 3]]);
+                            if saw_mob_ids.contains(&tgt) {
+                                saw_bot_attack = true;
+                                break;
+                            }
+                        }
                     }
                 }
                 Some(0x0e) => {

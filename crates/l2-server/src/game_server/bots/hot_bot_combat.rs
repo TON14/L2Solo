@@ -346,13 +346,32 @@ fn award_bot_mob_kill(
     let _ = npc_self_id;
     let _ = epoch_now;
 
-    if new_level > bot.level {
+    let leveled_vitals = if new_level > bot.level {
         bot.level = new_level;
-        let (max_hp, max_mp, _) = world_data.vitals_for(bot.class_id, new_level as u32);
+        let (max_hp, max_mp, max_cp) = world_data.vitals_for(bot.class_id, new_level as u32);
         bot.max_hp = max_hp;
         bot.max_mp = max_mp;
         bot.hp = max_hp;
         bot.mp = max_mp;
+        Some((max_hp, max_mp, max_cp))
+    } else {
+        None
+    };
+    if let Some((max_hp, max_mp, max_cp)) = leveled_vitals {
+        state
+            .sim
+            .living
+            .bot_visibility
+            .set_tracked_cp(bot_id, max_cp, max_cp);
+        let _ = state.hot_world.set_vitals(
+            bot_id as u32,
+            max_hp as f32,
+            max_hp as f32,
+            max_mp as f32,
+            max_mp as f32,
+            max_cp as f32,
+            max_cp as f32,
+        );
     }
 }
 
@@ -1311,21 +1330,107 @@ mod tests {
         pve.last_regen_broadcast_ms = 10_000;
         state.sim.living.bot_visibility.pve.insert(bot_id, pve);
 
+        // Attach an in-world viewer session tracking this bot so broadcast_bot_packet actually delivers.
+        let mut viewer = ConnSession::new([0u8; 8]);
+        viewer.phase = ConnPhase::InWorld;
+        viewer.known_bots.insert(bot_id);
+        state.sessions.insert(1, viewer);
+
         // Negative control: 20Hz ticks inside the 1s window must not broadcast StatusUpdate (0x0e).
         let mut out = Vec::new();
         for t in [10_050u64, 10_100, 10_200, 10_500] {
             tick_single_bot_pve(&runtime.world_data, &runtime.store, &mut state, bot_id, t, t, &mut out);
         }
         assert!(out.is_empty(), "resting bot must not broadcast StatusUpdate at 20Hz inside 1s window");
+        assert_eq!(
+            state.sim.living.bot_visibility.pve[&bot_id].last_regen_broadcast_ms,
+            10_000,
+            "resting bot must not advance broadcast timestamp inside 1s window"
+        );
         assert!(state.sim.living.bot_visibility.pve[&bot_id].resting);
 
-        // Positive control: once >= 1s has elapsed and vitals changed, StatusUpdate is broadcast.
+        // Positive control: once >= 1s has elapsed and vitals changed, StatusUpdate (0x0e) is emitted to the viewer.
         tick_single_bot_pve(&runtime.world_data, &runtime.store, &mut state, bot_id, 11_100, 11_100, &mut out);
         let bot_hp_after = state.hot_world.get_entity(entity).unwrap().hp;
         assert!(bot_hp_after > 100.0, "resting bot should regenerate HP");
-        assert!(
-            state.sim.living.bot_visibility.pve[&bot_id].last_regen_broadcast_ms == 11_100,
+        assert_eq!(
+            state.sim.living.bot_visibility.pve[&bot_id].last_regen_broadcast_ms,
+            11_100,
             "resting bot should mark broadcast timestamp after 1s elapsed"
         );
+        assert!(
+            out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x0e)),
+            "resting bot must emit StatusUpdate (0x0e) to subscribed viewer once 1s elapsed"
+        );
+    }
+
+    #[test]
+    fn award_bot_mob_kill_level_up_syncs_hot_world_vitals_immediately() {
+        let (_temp, runtime) = super::super::super::teleport::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let mut bot = super::super::living_world::make_bot(
+            &runtime.world_data,
+            &[],
+            &runtime.store,
+            88,
+            "Giran",
+            0,
+            Some(1),
+            10_000,
+            89,
+        )
+        .expect("make_bot");
+        let bot_id = bot.id;
+        let entity = bot_id as u32;
+        let old_level = bot.level;
+        let class_id = bot.class_id;
+        bot.dead = false;
+        bot.hp = 10.0;
+        bot.mp = 5.0;
+        let old_max_hp = bot.max_hp;
+        let idx = state.sim.living.bots.len();
+        state.sim.living.by_id.insert(bot_id, idx);
+        state.sim.living.bots.push(bot);
+        let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: entity,
+            flags: FLAG_ALIVE,
+            hp: 10.0,
+            max_hp: old_max_hp as f32,
+            mp: 5.0,
+            max_mp: 50.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 1.0,
+            mp_regen: 1.0,
+            cp_regen: 0.0,
+            x: 120_000.0,
+            y: 120_000.0,
+            z: -3_000.0,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state.sim.living.bot_visibility.insert_test_tracked(bot_id);
+
+        award_bot_mob_kill(&runtime.world_data, &mut state, bot_id, 0, 1_000_000.0, 100, 1, 10_000);
+
+        let bot_after = &state.sim.living.bots[idx];
+        assert!(bot_after.level > old_level, "huge EXP kill must level up bot");
+        let (exp_hp, exp_mp, exp_cp) = runtime.world_data.vitals_for(class_id, bot_after.level as u32);
+        let hw = state.hot_world.get_entity(entity).expect("hot_world entity");
+        assert!((f64::from(hw.max_hp) - exp_hp).abs() < 0.5, "hot_world max_hp must sync on level-up");
+        assert!((f64::from(hw.hp) - exp_hp).abs() < 0.5, "hot_world hp must refill on level-up");
+        assert!((f64::from(hw.max_mp) - exp_mp).abs() < 0.5, "hot_world max_mp must sync on level-up");
+        assert!((f64::from(hw.mp) - exp_mp).abs() < 0.5, "hot_world mp must refill on level-up");
+        assert!((f64::from(hw.max_cp) - exp_cp).abs() < 0.5, "hot_world max_cp must sync on level-up");
+        assert!((f64::from(hw.cp) - exp_cp).abs() < 0.5, "hot_world cp must refill on level-up");
+        let (track_cp, track_max_cp) = state
+            .sim
+            .living
+            .bot_visibility
+            .tracked_cp(bot_id)
+            .expect("tracked");
+        assert!((track_max_cp - exp_cp).abs() < 0.5 && (track_cp - exp_cp).abs() < 0.5);
     }
 }

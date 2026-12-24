@@ -3139,6 +3139,13 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                 {
                                     // Double-Lock: Mendio (7504) non-empty MultiSell + negative 0xa7 + real dual-sword forge (2516).
                                     let ms_res: Result<(), String> = (|| {
+                                        // Drain trailing ActionFailed (0x25) emitted after MultiSellList (0xd0)
+                                        // so the invalid-0xa7 negative control below cannot match a stale 0x25.
+                                        let _ = client.wait_packet(
+                                            bp_pkt.seq.saturating_add(1),
+                                            Duration::from_millis(400),
+                                            |p| p.opcode == Some(0x25),
+                                        );
                                         let ms = crate::wire_client::decode_multi_sell_list(&bp_pkt.body)
                                             .map_err(|e| format!("multisell_decode:{e:?}"))?;
                                         if ms.entries.is_empty() {
@@ -3162,13 +3169,13 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                             buf.extend_from_slice(&amount.to_le_bytes());
                                             c.send_raw(&buf)
                                         };
-                                        // Negative control: 0xa7 without Sabers must be refused.
+                                        // Negative control: 0xa7 without Sabers must be refused with ActionFailed (0x25).
                                         let dual_pre = db_qty(2516)?;
                                         let seq_neg = client.next_seq();
                                         send_choose(&mut client, svc.id, 100_000, 1)?;
                                         client
-                                            .wait_packet(seq_neg, timeout, |p| matches!(p.opcode, Some(0x25 | 0x4a | 0x64)))
-                                            .map_err(|e| format!("multisell_neg_no_refusal:{e}"))?;
+                                            .wait_packet(seq_neg, timeout, |p| p.opcode == Some(0x25))
+                                            .map_err(|e| format!("multisell_neg_no_0x25:{e}"))?;
                                         if db_qty(2516)? != dual_pre {
                                             return Err("multisell_neg_mutated_db".to_string());
                                         }
@@ -3340,10 +3347,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                     // Double-Lock: Rikadio (7503) decode 0x41/0x42 + real Deposit (0x31) + Withdraw (0x32) + fee=30 + DB.
                                     let wh_res: Result<(), String> = (|| {
                                         let _ = client.wait_packet(bp_pkt.seq.saturating_add(1), Duration::from_millis(400), |p| p.opcode == Some(0x25));
-                                        let mut hdr41 = bp_pkt.body.clone();
-                                        hdr41[0] = 0x42;
-                                        let (t41, _, c41) = crate::wire_client::decode_warehouse_withdrawal_header(&hdr41)
-                                            .map_err(|e| format!("decode_0x41:{e:?}"))?;
+                                        let (t41, _, c41) = super::world_npc_sweep::decode_wh_header_any(&bp_pkt.body)
+                                            .map_err(|e| format!("decode_0x41:{e}"))?;
                                         if t41 != 1 || c41 < 1 {
                                             return Err(format!("bad_0x41_header:t={t41},c={c41}"));
                                         }
@@ -3423,21 +3428,44 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                                     || !bp_lower.contains("<html")
                                                     || !bp_lower.contains("change-class");
                                                 if bp_html.npc_object_id == npc.object_id && !is_stub {
-                                                    // Negative control: questless change-class 1 must be refused when autoClassMaster=false.
-                                                    let seq_neg = client.next_seq();
-                                                    let _ = client.bypass("change-class 1");
-                                                    match client.wait_packet(seq_neg, timeout, |p| matches!(p.opcode, Some(0x0f | 0x25))) {
-                                                        Ok(_) => {
-                                                            let cls_after: i32 = open_db_readonly(&db_path)
-                                                                .and_then(|c| c.query_row("SELECT classId FROM characters WHERE name = ?1", [CHAR_NAME], |r| r.get(0)).map_err(|e| format!("{e}")))
-                                                                .unwrap_or(-1);
-                                                            if cls_after == 0 {
-                                                                svc_passed += 1;
-                                                            } else {
-                                                                svc_failed.push(format!("{}(id={} class_mutated:{cls_after})", svc.name, svc.id));
-                                                            }
+                                                    // Raise to Lv 20 so the FIRST_PROFESSION_MIN_LEVEL gate does not shadow
+                                                    // the quest / autoClassMaster=false refusal at Rains (7288).
+                                                    let cls_neg_res: Result<(), String> = (|| {
+                                                        let seq_lv20 = client.next_seq();
+                                                        client.bypass("admin-set-level 20")?;
+                                                        let _ = client
+                                                            .wait_packet(seq_lv20, timeout, |p| p.opcode == Some(0x04))
+                                                            .map_err(|e| format!("class_set_lv20_no_0x04:{e}"))?;
+                                                        let seq_neg = client.next_seq();
+                                                        client.bypass("change-class 1")?;
+                                                        let ref_pkt = client
+                                                            .wait_packet(seq_neg, timeout, |p| p.opcode == Some(0x0f))
+                                                            .map_err(|e| format!("class_neg_no_0x0f:{e}"))?;
+                                                        let ref_html = decode_npc_html_message(&ref_pkt.body)
+                                                            .map_err(|e| format!("class_neg_decode:{e:?}"))?;
+                                                        let rl = ref_html.html.to_ascii_lowercase();
+                                                        if ref_html.npc_object_id != npc.object_id
+                                                            || rl.contains("at least level")
+                                                            || (!rl.contains("profession quest")
+                                                                && !rl.contains("autoclassmaster"))
+                                                        {
+                                                            return Err(format!(
+                                                                "class_neg_wrong_refusal obj={} html={}",
+                                                                ref_html.npc_object_id,
+                                                                ref_html.html.chars().take(160).collect::<String>()
+                                                            ));
                                                         }
-                                                        Err(e) => svc_failed.push(format!("{}(id={} class_neg_no_reply:{e})", svc.name, svc.id)),
+                                                        let cls_after: i32 = open_db_readonly(&db_path)?
+                                                            .query_row("SELECT classId FROM characters WHERE name = ?1", [CHAR_NAME], |r| r.get(0))
+                                                            .map_err(|e| format!("class_db:{e}"))?;
+                                                        if cls_after != 0 {
+                                                            return Err(format!("class_mutated:{cls_after}"));
+                                                        }
+                                                        Ok(())
+                                                    })();
+                                                    match cls_neg_res {
+                                                        Ok(()) => svc_passed += 1,
+                                                        Err(e) => svc_failed.push(format!("{}(id={} {e})", svc.name, svc.id)),
                                                     }
                                                 } else {
                                                     svc_failed.push(format!(
