@@ -9,6 +9,9 @@
 //! skills resolve the pending entitlement via the `clear_*` / `restore_*`
 //! helpers in this module.
 
+use l2_c4_rules_core::{
+    plan_npc_death_drop, NpcDeathDropCandidate, NpcDeathDropInput,
+};
 use l2_cold_world_core::death::{
     c4_death_penalty, derive_death_penalty_context, DeathContextInputs, DeathSourceKind,
 };
@@ -263,6 +266,26 @@ pub(super) fn on_player_died(
         pk_drop_guards,
         outbound,
     );
+
+    // 2b. Non-karma NPC-kill item drop (`death.npc_kill_item_drop`, default 5% / max 3 / Lv>4).
+    if ch_before.karma <= 0
+        && !derived.pk_drop_suppressed
+        && attacker_id != 0
+        && attacker_id != player_id
+        && !ctx.killer_playable
+    {
+        apply_npc_death_drop(
+            world_data,
+            store,
+            state,
+            conn_id,
+            attacker_id,
+            &ch_before,
+            &ctx,
+            pk_drop_guards,
+            outbound,
+        );
+    }
 
     // 3. Death EXP penalty (C4 brackets, quartered in clan war/festival).
     let max_level = state.sim.config.general.max_level;
@@ -527,6 +550,155 @@ fn apply_pk_death_drop(
     if dropped_any {
         // A dropped worn item changes the paperdoll/load: refresh the view, send
         // ItemsList and broadcast CharInfo to viewers.
+        let _ = super::items::refresh_actor_equipment_and_stats(
+            world_data, store, state, conn_id, true, true, true, outbound,
+        );
+    }
+}
+
+/// Non-karma NPC-killer death drop (`death.npc_kill_item_drop`), delegating
+/// branch/limit/eligibility rolls to `l2_c4_rules_core::plan_npc_death_drop`.
+#[allow(clippy::too_many_arguments)]
+fn apply_npc_death_drop(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    attacker_id: u32,
+    ch: &CharacterRecord,
+    ctx: &l2_cold_world_core::death::DeathPenaltyContext,
+    guards: PkDeathDropContext,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let rate_pct = state.sim.config.general.player_rate_drop;
+    let limit = state.sim.config.general.player_drop_limit;
+    if rate_pct <= 0.0 || limit == 0 || ch.items.is_empty() {
+        return;
+    }
+    let starter_ids: HashSet<u32> = world_data
+        .starter_items
+        .values()
+        .flat_map(|items| items.iter().map(|spec| spec.self_id))
+        .collect();
+    let mut rows: Vec<(&crate::persistence::ItemRecord, NpcDeathDropCandidate)> = Vec::new();
+    for item in &ch.items {
+        let meta = world_data.static_world.get_item_meta(item.self_id);
+        let template = world_data.static_world.get_item(item.self_id);
+        let kind = meta.map(|m| m.kind.as_str()).unwrap_or("");
+        let is_quest =
+            template.is_some_and(|t| t.is_quest()) || kind.eq_ignore_ascii_case("Other.Quest");
+        let info = PkDropItemInfo {
+            self_id: item.self_id,
+            kind,
+            amount: item.amount,
+            is_quest,
+            is_shadow: false,
+            is_hero: l2_siege_core::olympiad::is_hero_weapon_id(i64::from(item.self_id)),
+            is_starter: starter_ids.contains(&item.self_id),
+            is_newbie: false,
+            droppable: !super::olympiad::is_hero_weapon_undroppable(item.self_id),
+            pet_locked: false,
+        };
+        if !info.eligible() {
+            continue;
+        }
+        rows.push((
+            item,
+            NpcDeathDropCandidate {
+                item_id: item.id,
+                eligible: true,
+                equipped: item.equipped,
+                is_weapon: kind.contains("Weapon"),
+            },
+        ));
+    }
+    if rows.is_empty() {
+        return;
+    }
+    let candidates: Vec<NpcDeathDropCandidate> = rows.iter().map(|(_, c)| *c).collect();
+    let mut rolls = Vec::with_capacity(candidates.len() + 1);
+    for _ in 0..=candidates.len() {
+        rolls.push(state.npc_world.rng.next_f64());
+    }
+    let killer_is_raid = state
+        .npc_world
+        .npcs
+        .get(&attacker_id)
+        .is_some_and(|n| n.template.raid_boss);
+    let outcome = plan_npc_death_drop(&NpcDeathDropInput {
+        killer_kind: "npc",
+        level: i64::from(ch.level),
+        gm: false,
+        mutual_clan_war: guards.clan_war_either_direction,
+        pvp_zone_playable_killer: guards.pvp_zone_with_playable_killer,
+        festival: ctx.festival,
+        lucky_vs_raid: ctx.lucky_skill && killer_is_raid,
+        player_rate_drop_pct: rate_pct,
+        player_drop_limit: limit,
+        candidates: &candidates,
+        rolls: &rolls,
+    });
+    if outcome.dropped.is_empty() {
+        return;
+    }
+    let (x, y, z) = state
+        .hot_world
+        .get_entity(ch.id as u32)
+        .map(|snap| {
+            (
+                f64_to_i32(f64::from(snap.x)),
+                f64_to_i32(f64::from(snap.y)),
+                f64_to_i32(f64::from(snap.z)),
+            )
+        })
+        .unwrap_or((ch.loc_x, ch.loc_y, ch.loc_z));
+    let aoi_radius = state.npc_world.aoi_radius;
+    let mut dropped_any = false;
+    for item_obj_id in outcome.dropped {
+        let Some((item, _)) = rows.iter().find(|(it, _)| it.id == item_obj_id) else {
+            continue;
+        };
+        let removed = match store.lock() {
+            Ok(mut st) => st.consume_item(ch.id, item.id, item.amount, true),
+            Err(_) => return,
+        };
+        if removed.is_err() {
+            continue;
+        }
+        let wire = world_data.item_wire.get(&item.self_id);
+        let meta = world_data.static_world.get_item_meta(item.self_id);
+        let template = world_data.static_world.get_item(item.self_id);
+        let name = wire
+            .map(|w| w.name.clone())
+            .or_else(|| meta.map(|m| m.name.clone()))
+            .unwrap_or_else(|| item.name.clone());
+        let stackable = wire
+            .map(|w| w.stackable)
+            .or_else(|| template.map(|t| t.is_stackable_strict()))
+            .unwrap_or(false);
+        let mass = wire
+            .map(|w| w.mass)
+            .or_else(|| template.map(|t| t.mass))
+            .unwrap_or(0.0);
+        let enchant = if stackable { 0 } else { item.enchant };
+        super::ground_items::spawn_ground_item_and_notify(
+            state,
+            Some(conn_id),
+            aoi_radius,
+            item.self_id,
+            name,
+            item.amount,
+            enchant,
+            stackable,
+            mass,
+            x,
+            y,
+            z,
+            outbound,
+        );
+        dropped_any = true;
+    }
+    if dropped_any {
         let _ = super::items::refresh_actor_equipment_and_stats(
             world_data, store, state, conn_id, true, true, true, outbound,
         );
@@ -3050,5 +3222,97 @@ mod tests {
         let snap_town = state.hot_world.get_entity(char_id as u32).unwrap();
         assert_ne!((snap_town.x as i32, snap_town.y as i32, snap_town.z as i32), gludio_restart);
         assert_ne!(snap_town.flags & FLAG_ALIVE, 0);
+    }
+
+    #[test]
+    fn non_karma_npc_death_drop_respects_level_and_item_eligibility() {
+        let (_dir, runtime, conn_id, char_id) = setup_runtime(4, 1_000, 0, 0, false);
+        let mut state = runtime.state.lock().unwrap();
+        state.sim.config.general.player_rate_drop = 100.0;
+        state.sim.config.general.player_drop_limit = 3;
+        {
+            let mut st = runtime.store.lock().unwrap();
+            // Add Adena (exempt) and an eligible non-starter item (Animal Bone 1872).
+            st.add_item(
+                char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 57,
+                    name: "Adena".to_string(),
+                    amount: 500,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+            st.add_item(
+                char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 1872,
+                    name: "Animal Bone".to_string(),
+                    amount: 2,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        }
+        let npc_id = 9_999_012u32;
+        let mut ch_lv4 = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+        ch_lv4.level = 4;
+        ch_lv4.karma = 0;
+        let ctx = l2_cold_world_core::death::DeathPenaltyContext::default();
+        let guards = PkDeathDropContext {
+            siege_or_arena: false,
+            pvp_zone_with_playable_killer: false,
+            clan_war_either_direction: false,
+        };
+        let mut out = Vec::new();
+        apply_npc_death_drop(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            conn_id,
+            npc_id,
+            &ch_lv4,
+            &ctx,
+            guards,
+            &mut out,
+        );
+        let after_lv4 = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+        assert!(
+            after_lv4.items.iter().any(|i| i.self_id == 1872 && i.amount == 2),
+            "Lv4 player must be exempt from non-karma NPC-kill item drop"
+        );
+
+        // Positive control: Lv5 player drops Animal Bone (1872), never Adena (57).
+        let mut ch_lv5 = after_lv4;
+        ch_lv5.level = 5;
+        let mut dropped_bone = false;
+        for seed in 1..64u64 {
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            apply_npc_death_drop(
+                &runtime.world_data,
+                &runtime.store,
+                &mut state,
+                conn_id,
+                npc_id,
+                &ch_lv5,
+                &ctx,
+                guards,
+                &mut out,
+            );
+            let now = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+            assert!(
+                now.items.iter().any(|i| i.self_id == 57 && i.amount == 500),
+                "Adena must never drop on non-karma NPC death"
+            );
+            if !now.items.iter().any(|i| i.self_id == 1872) {
+                dropped_bone = true;
+                break;
+            }
+        }
+        assert!(dropped_bone, "Lv5 non-karma player with playerRateDrop=100 must drop eligible item");
     }
 }

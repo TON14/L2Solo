@@ -348,6 +348,8 @@ fn award_bot_mob_kill(
 
     let leveled_vitals = if new_level > bot.level {
         bot.level = new_level;
+        let promoted = super::living_world::resolve_profession_class(bot.class_id, new_level, bot.id);
+        bot.class_id = promoted;
         let (max_hp, max_mp, max_cp) = world_data.vitals_for(bot.class_id, new_level as u32);
         bot.max_hp = max_hp;
         bot.max_mp = max_mp;
@@ -363,6 +365,9 @@ fn award_bot_mob_kill(
             .living
             .bot_visibility
             .set_tracked_cp(bot_id, max_cp, max_cp);
+        // Drop cached BotActorView so combat picks upgraded class skills/passives
+        // and sync_visible_bots rebuilds & broadcasts fresh CharInfo.
+        state.sim.living.bot_visibility.invalidate_view(bot_id);
         let _ = state.hot_world.set_vitals(
             bot_id as u32,
             max_hp as f32,
@@ -459,13 +464,16 @@ fn resolve_bot_pve_pending_skill(
         cached.wit,
         cached.weapon_kind.is_armed(),
     );
+    // Layer 2 living-world cold-credit shortcut: armed hot-combat bots use spiritshots (blessed at Lv20+) without tracking ammo inventory.
+    let use_spiritshot = cached.weapon_kind.is_armed();
+    let use_blessed_sps = use_spiritshot && cached.level >= 20;
     let outcome = resolve_magic_skill_hit(
         &MagicSkillAttacker {
             level: cached.level,
             m_atk: cached.m_atk,
             m_crit_rate,
-            spiritshot: false,
-            blessed_spiritshot: false,
+            spiritshot: use_spiritshot,
+            blessed_spiritshot: use_blessed_sps,
         },
         &MagicSkillDefender {
             level: pending.target_level,
@@ -1058,7 +1066,7 @@ fn tick_single_bot_pve(
             skill.base_hit_time,
             speed,
             true,
-            false,
+            cached.weapon_kind.is_armed(),
             skill.static_hit_time,
         );
         let reuse_ms =
@@ -1155,6 +1163,8 @@ fn tick_single_bot_pve(
     } else {
         1.0
     };
+    // Layer 2 living-world cold-credit shortcut: armed hot-combat bots use soulshots without tracking ammo inventory.
+    let use_soulshot = cached.weapon_kind.is_armed();
     let attacker = MeleeAttacker {
         p_atk: cached.p_atk.max(1.0),
         p_atk_rnd: cached.p_atk_rnd,
@@ -1164,8 +1174,8 @@ fn tick_single_bot_pve(
         crit_damage_add: cached.crit_damage_add,
         critical_anger: 0.0,
         bow: is_bow,
-        soulshot: false,
-        soulshot_grade_flag: 0,
+        soulshot: use_soulshot,
+        soulshot_grade_flag: if use_soulshot { cached.weapon_grade_flag } else { 0 },
     };
     let defender = MeleeDefender {
         p_def: mob_p_def.max(1.0),
@@ -1383,7 +1393,6 @@ mod tests {
         let bot_id = bot.id;
         let entity = bot_id as u32;
         let old_level = bot.level;
-        let class_id = bot.class_id;
         bot.dead = false;
         bot.hp = 10.0;
         bot.mp = 5.0;
@@ -1417,7 +1426,8 @@ mod tests {
 
         let bot_after = &state.sim.living.bots[idx];
         assert!(bot_after.level > old_level, "huge EXP kill must level up bot");
-        let (exp_hp, exp_mp, exp_cp) = runtime.world_data.vitals_for(class_id, bot_after.level as u32);
+        let (exp_hp, exp_mp, exp_cp) =
+            runtime.world_data.vitals_for(bot_after.class_id, bot_after.level as u32);
         let hw = state.hot_world.get_entity(entity).expect("hot_world entity");
         assert!((f64::from(hw.max_hp) - exp_hp).abs() < 0.5, "hot_world max_hp must sync on level-up");
         assert!((f64::from(hw.hp) - exp_hp).abs() < 0.5, "hot_world hp must refill on level-up");
@@ -1432,5 +1442,104 @@ mod tests {
             .tracked_cp(bot_id)
             .expect("tracked");
         assert!((track_max_cp - exp_cp).abs() < 0.5 && (track_cp - exp_cp).abs() < 0.5);
+    }
+
+    #[test]
+    fn award_bot_mob_kill_lv19_to_20_auto_promotes_class_and_upgrades_skills() {
+        let (_temp, runtime) = super::super::super::teleport::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let mut bot = super::super::living_world::make_bot(
+            &runtime.world_data,
+            &[],
+            &runtime.store,
+            191,
+            "Talking Island",
+            0,
+            Some(10), // Human Mystic
+            10_000,
+            192,
+        )
+        .expect("make_bot");
+        let bot_id = bot.id;
+        let entity = bot_id as u32;
+        let levels = &runtime.world_data.static_world.experience().levels;
+        let lv19_threshold = levels[18];
+        let lv20_threshold = levels[19];
+        bot.class_id = 10;
+        bot.level = 19;
+        bot.exp = lv19_threshold as i64;
+        bot.dead = false;
+        let (hp19, mp19, cp19) = runtime.world_data.vitals_for(10, 19);
+        bot.max_hp = hp19;
+        bot.hp = hp19;
+        bot.max_mp = mp19;
+        bot.mp = mp19;
+        let idx = state.sim.living.bots.len();
+        state.sim.living.by_id.insert(bot_id, idx);
+        state.sim.living.bots.push(bot);
+        let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: entity,
+            flags: FLAG_ALIVE,
+            hp: hp19 as f32,
+            max_hp: hp19 as f32,
+            mp: mp19 as f32,
+            max_mp: mp19 as f32,
+            cp: cp19 as f32,
+            max_cp: cp19 as f32,
+            hp_regen: 1.0,
+            mp_regen: 1.0,
+            cp_regen: 0.0,
+            x: 120_000.0,
+            y: 120_000.0,
+            z: -3_000.0,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state.sim.living.bot_visibility.insert_test_tracked(bot_id);
+        let needed_exp = (lv20_threshold.saturating_sub(lv19_threshold) + 100) as f64;
+        // Temporarily ensure x1 rate so bot lands cleanly at Lv 20.
+        state.sim.config.general.progression_preset = "x1".to_string();
+        state.sim.config.general.exp_rate = 1.0;
+
+        award_bot_mob_kill(&runtime.world_data, &mut state, bot_id, 0, needed_exp, 500, 19, 10_000);
+
+        let bot_after = state.sim.living.bots[idx].clone();
+        assert_eq!(bot_after.level, 20, "bot must level from 19 to 20");
+        assert!(
+            matches!(bot_after.class_id, 11 | 15),
+            "Human Mystic at Lv20 must auto-promote to Wizard (11) or Cleric (15), got {}",
+            bot_after.class_id
+        );
+        let (exp_hp, exp_mp, exp_cp) = runtime.world_data.vitals_for(bot_after.class_id, 20);
+        let hw = state.hot_world.get_entity(entity).expect("hot_world entity");
+        assert!((f64::from(hw.max_hp) - exp_hp).abs() < 0.5);
+        assert!((f64::from(hw.max_mp) - exp_mp).abs() < 0.5);
+        assert!((f64::from(hw.max_cp) - exp_cp).abs() < 0.5);
+        assert!(
+            state.sim.living.bot_visibility.view_pve_snapshot(bot_id).is_none(),
+            "cached BotActorView must be invalidated on level-up/class promotion"
+        );
+        let rebuilt = super::super::bot_visibility::build_bot_view_no_store(&bot_after, &runtime.world_data);
+        let skill = rebuilt.skill.expect("promoted mystic must have offensive magic skill");
+        assert!(skill.magic, "promoted mystic should cast magic");
+        assert!(
+            !(skill.skill_id == 1177 && skill.level == 1),
+            "Lv20 promoted mystic must upgrade beyond Lv1 Wind Strike (got {}:{})",
+            skill.skill_id,
+            skill.level
+        );
+        // Verify passives from BOTH starter class 10 and promoted class up to Lv20 boosted M.Atk / P.Def vs base Lv1.
+        let mut lv1_bot = bot_after;
+        lv1_bot.class_id = 10;
+        lv1_bot.level = 1;
+        let lv1_view = super::super::bot_visibility::build_bot_view_no_store(&lv1_bot, &runtime.world_data);
+        assert!(
+            rebuilt.view.combat.m_atk > lv1_view.view.combat.m_atk,
+            "Lv20 promoted mystic with class-lineage passives must have higher M.Atk ({} vs {})",
+            rebuilt.view.combat.m_atk,
+            lv1_view.view.combat.m_atk
+        );
     }
 }

@@ -1091,7 +1091,7 @@ fn next_profession_class(class_id: u32, level: i32, seed: i64) -> Option<u32> {
 
 /// Walk every profession threshold already passed (Lv20/Lv40/Lv76), returning
 /// the resolved final C4 class id. Matches BotClassProgression.plan.
-fn resolve_profession_class(class_id: u32, level: i32, seed: i64) -> u32 {
+pub(super) fn resolve_profession_class(class_id: u32, level: i32, seed: i64) -> u32 {
     let mut current = class_id;
     for _ in 0..3 {
         match next_profession_class(current, level, seed) {
@@ -1100,6 +1100,48 @@ fn resolve_profession_class(class_id: u32, level: i32, seed: i64) -> u32 {
         }
     }
     current
+}
+
+/// Parent class lookup walking third -> second -> first -> starter tables.
+fn parent_profession_class(class_id: u32) -> Option<u32> {
+    if let Some(route) = l2_quest_core::third_profession::ROUTES
+        .iter()
+        .find(|route| route.class_id as u32 == class_id)
+    {
+        return Some(route.parent_class_id as u32);
+    }
+    for parent in 0u32..=60u32 {
+        if l2_bot_ops_core::bot_roles::second_prof_options(i64::from(parent))
+            .contains(&i64::from(class_id))
+        {
+            return Some(parent);
+        }
+    }
+    for &(starter, options) in FIRST_PROFESSION_OPTIONS {
+        if options.contains(&class_id) {
+            return Some(starter);
+        }
+    }
+    None
+}
+
+/// Returns the full C4 class lineage from starter class to `class_id` (root-to-leaf,
+/// deduped, max 4 entries). `data/Skills/Tree/tree.json` does not duplicate parent
+/// skills into promoted classes, so bot skill/passive lookups walk this chain.
+pub(super) fn class_lineage(class_id: u32) -> Vec<u32> {
+    let mut chain = vec![class_id];
+    let mut cur = class_id;
+    for _ in 0..3 {
+        match parent_profession_class(cur) {
+            Some(parent) if !chain.contains(&parent) => {
+                chain.push(parent);
+                cur = parent;
+            }
+            _ => break,
+        }
+    }
+    chain.reverse();
+    chain
 }
 
 fn region_town_for_race(race: i32) -> &'static str {

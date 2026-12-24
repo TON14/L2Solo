@@ -37,6 +37,26 @@ pub const BLESSED_SPIRITSHOT_BY_RANK: [(&str, i32); 6] = [
     ("a", 3951),
     ("s", 3952),
 ];
+/// Arrow item id by C4 bow rank (`none/d/c/b/a/s`).
+pub const ARROW_BY_RANK: [(&str, u32); 6] = [
+    ("none", 17),
+    ("d", 1341),
+    ("c", 1342),
+    ("b", 1343),
+    ("a", 1344),
+    ("s", 1345),
+];
+
+/// Returns the grade-matched C4 arrow item id for a bow weapon rank.
+#[inline]
+pub fn expected_arrow_item_id(rank: &str) -> u32 {
+    let norm = normalize_rank(rank);
+    ARROW_BY_RANK
+        .iter()
+        .find(|&&(name, _)| name == norm)
+        .map(|&(_, id)| id)
+        .unwrap_or(17)
+}
 /// Quest beginner soulshot (no-grade weapons only).
 pub const BEGINNER_SOULSHOT_ID: i32 = 5789;
 /// Quest beginner spiritshot (no-grade weapons only).
@@ -660,5 +680,23 @@ mod tests {
         assert_eq!(2, roll_miser_shots(2, 5, 20.0, 0.1));
         assert!((expected_cheap_shot_mp(10, 1, 34.0) - 6.94).abs() < 1e-12);
         assert!((expected_cheap_shot_mp(10, 20, 50.0) - 10.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn arrow_grade_helpers_match_c4_bow_ranks() {
+        let expected = [
+            ("none", 17u32),
+            ("d", 1341),
+            ("c", 1342),
+            ("b", 1343),
+            ("a", 1344),
+            ("s", 1345),
+        ];
+        for (rank, arrow_id) in expected {
+            assert_eq!(expected_arrow_item_id(rank), arrow_id);
+            let upper = rank.to_ascii_uppercase();
+            assert_eq!(expected_arrow_item_id(&upper), arrow_id);
+        }
+        assert_eq!(expected_arrow_item_id("unknown"), 17);
     }
 }

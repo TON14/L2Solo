@@ -2,14 +2,15 @@
 //! and actor combat-stat / load recomputation.
 
 use l2_c4_protocol::game_responses::{
-    encode_action_failed, encode_console_text, encode_speak, ConsoleParam,
+    encode_action_failed, encode_console_text, encode_skill_started, encode_speak, ConsoleParam,
 };
 use l2_hot_combat_core::shots::ShotKind;
 use l2_items_core::enchant_rules::resolve_enchant_scroll;
 use l2_items_core::paperdoll::{
-    is_castle_regalia, is_pet_gear, is_wearable_kind, plan_equip, unequip_mask_to_slot,
-    EquippedSlotItem,
+    is_castle_regalia, is_pet_gear, is_wearable_kind, plan_equip_with_last_slot,
+    unequip_mask_to_slot, EquippedSlotItem, SLOT_EAR_L, SLOT_EAR_R, SLOT_FINGER_L, SLOT_FINGER_R,
 };
+use l2_skills_core::skill_rules::resolve_rule;
 
 use crate::persistence::{CharacterRecord, EquipStateChange, ItemRecord};
 
@@ -536,8 +537,16 @@ impl GameRuntime {
         let mut shot_item_use: Option<u32> = None;
         let mut pet_control_item_use: Option<(i64, u32)> = None;
         let mut seed_item_use: Option<u32> = None;
+        let mut consumable_skill_use: Option<(i64, l2_items_core::item_skills::ItemSkillDef)> = None;
         let mut fishing_item_self_id: Option<u32> = None;
         let mut seven_signs_record = false;
+        let (last_ring_slot, last_earring_slot) = state
+            .sessions
+            .get(&conn_id)
+            .map(|s| (s.last_ring_slot, s.last_earring_slot))
+            .unwrap_or((None, None));
+        let mut equipped_paired_slot: Option<i32> = None;
+        let mut unequipped_paired_slot: Option<i32> = None;
         let console_msgs: Vec<Vec<u8>> = {
             let Ok(mut st) = self.store.lock() else {
                 return;
@@ -602,6 +611,13 @@ impl GameRuntime {
             {
                 seed_item_use = Some(target.self_id);
                 Vec::new()
+            } else if let Some(item_skill) = i32::try_from(target.self_id)
+                .ok()
+                .and_then(l2_items_core::item_skills::resolve)
+                .filter(|d| d.handler.is_none() && d.teleport.is_none() && d.food_for.is_empty())
+            {
+                consumable_skill_use = Some((target.id, item_skill));
+                Vec::new()
             } else if !item_is_wearable(&self.world_data, target.self_id)
                 || is_pet_gear(target.self_id)
                 || is_castle_regalia(target.self_id)
@@ -610,6 +626,7 @@ impl GameRuntime {
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             } else if target.equipped {
+                let prev_slot = target.slot;
                 if st
                     .set_item_equip_state(char_id, target.id, false, 0)
                     .is_err()
@@ -617,6 +634,9 @@ impl GameRuntime {
                     let fail = encode_action_failed();
                     queue_send(&mut state.sessions, conn_id, &fail, outbound);
                     return;
+                }
+                if matches!(prev_slot, SLOT_FINGER_R | SLOT_FINGER_L | SLOT_EAR_R | SLOT_EAR_L) {
+                    unequipped_paired_slot = Some(prev_slot);
                 }
                 vec![encode_console_text(
                     CONSOLE_UNEQUIPPED,
@@ -635,12 +655,25 @@ impl GameRuntime {
                         is_wearable: item_is_wearable(&self.world_data, it.self_id),
                     })
                     .collect();
+                let last_paired = match canonical_slot {
+                    SLOT_FINGER_R | SLOT_FINGER_L => last_ring_slot,
+                    SLOT_EAR_R | SLOT_EAR_L => last_earring_slot,
+                    _ => None,
+                };
 
-                let Some(plan) = plan_equip(&equipped_items, target.id, canonical_slot) else {
+                let Some(plan) =
+                    plan_equip_with_last_slot(&equipped_items, target.id, canonical_slot, last_paired)
+                else {
                     let fail = encode_action_failed();
                     queue_send(&mut state.sessions, conn_id, &fail, outbound);
                     return;
                 };
+                if matches!(
+                    plan.target_slot,
+                    SLOT_FINGER_R | SLOT_FINGER_L | SLOT_EAR_R | SLOT_EAR_L
+                ) {
+                    equipped_paired_slot = Some(plan.target_slot);
+                }
 
                 let mut changes = Vec::with_capacity(plan.unequip_ids.len() + 1);
                 let mut msgs = Vec::with_capacity(plan.unequip_ids.len() + 1);
@@ -744,6 +777,17 @@ impl GameRuntime {
             );
             return;
         }
+        if let Some((item_obj_id, item_skill)) = consumable_skill_use {
+            self.on_use_consumable_skill_item(
+                state,
+                conn_id,
+                char_id,
+                item_obj_id,
+                item_skill,
+                outbound,
+            );
+            return;
+        }
         if let Some(shot_self_id) = shot_item_use {
             let player_id = state
                 .sessions
@@ -784,6 +828,28 @@ impl GameRuntime {
             return;
         }
 
+        if let Some(slot) = equipped_paired_slot {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                match slot {
+                    SLOT_FINGER_R | SLOT_FINGER_L => s.last_ring_slot = Some(slot),
+                    SLOT_EAR_R | SLOT_EAR_L => s.last_earring_slot = Some(slot),
+                    _ => {}
+                }
+            }
+        } else if let Some(slot) = unequipped_paired_slot {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                match slot {
+                    SLOT_FINGER_R | SLOT_FINGER_L if s.last_ring_slot == Some(slot) => {
+                        s.last_ring_slot = None;
+                    }
+                    SLOT_EAR_R | SLOT_EAR_L if s.last_earring_slot == Some(slot) => {
+                        s.last_earring_slot = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         for msg in console_msgs {
             queue_send(&mut state.sessions, conn_id, &msg, outbound);
         }
@@ -797,6 +863,375 @@ impl GameRuntime {
             true,
             outbound,
         );
+    }
+
+    /// Executes a self-consumable item skill (healing/HoT, mana/ManaHoT, CP potion,
+    /// buff potion, cleanse, dummy) wired through `l2_items_core::item_skills::resolve`.
+    fn on_use_consumable_skill_item(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        item_obj_id: i64,
+        item_skill: l2_items_core::item_skills::ItemSkillDef,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Ok(skill_id) = u32::try_from(item_skill.skill_id) else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
+        let Some(def) = self.world_data.skill_def(skill_id) else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
+        let Some(level_def) = def.resolve_level_def(item_skill.level) else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
+        let semantic = resolve_rule(
+            item_skill.skill_id,
+            level_def.level,
+            &def.name,
+            level_def.power,
+            f64::from(def.buff),
+            def.spell,
+            f64::from(def.distance),
+        );
+        if !matches!(
+            semantic.skill_type.as_str(),
+            "combatPointHeal"
+                | "manaHeal"
+                | "manaHealPercent"
+                | "healStatic"
+                | "heal"
+                | "hot"
+                | "manaHot"
+                | "effect"
+                | "cleanse"
+                | "dummy"
+        ) {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        }
+        let now_ms = state.wall_clock.now_ms();
+        let blocked = state.sessions.get(&conn_id).is_some_and(|s| {
+            let imp = super::effects::player_impairments(s, now_ms);
+            !l2_hot_combat_core::can_use_basic_action(&imp)
+                || s.skill_reuse_until
+                    .get(&skill_id)
+                    .is_some_and(|&until| now_ms < until)
+        });
+        if blocked {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        }
+
+        let player_id = char_id as u32;
+        // Pre-build effect for buff/HoT consumables before consuming the item
+        // so an unbuildable effect never eats a potion.
+        let prepared_effect = match semantic.skill_type.as_str() {
+            "hot" | "manaHot" | "effect" => {
+                let mut duration_ms = semantic
+                    .duration_ms
+                    .unwrap_or(f64::from(def.buff))
+                    .round()
+                    .max(0.0) as u64;
+                if duration_ms == 0 {
+                    if let Some(tick) = semantic.hot.as_ref().or(semantic.mana_hot.as_ref()) {
+                        let interval = if tick.interval_ms > 0 {
+                            tick.interval_ms as u64
+                        } else {
+                            super::effects::HOT_DEFAULT_INTERVAL_MS
+                        };
+                        duration_ms = interval.saturating_mul(tick.count.max(1) as u64).max(15_000);
+                    } else {
+                        duration_ms = 1_200_000;
+                    }
+                }
+                let Some(mut effect) = super::effects::build_effect_from_semantic(
+                    skill_id,
+                    level_def.level,
+                    &def.name,
+                    duration_ms,
+                    &semantic,
+                    now_ms,
+                ) else {
+                    queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                    return;
+                };
+                effect.source_id = player_id;
+                Some(effect)
+            }
+            _ => None,
+        };
+        if item_skill.consume {
+            let updated_items = self.store.lock().ok().and_then(|mut st| {
+                st.consume_item(char_id, item_obj_id, 1, true).ok()?;
+                st.character_by_id(char_id).map(|ch| ch.items)
+            });
+            let Some(items) = updated_items else {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            };
+            let list_pkt = build_items_list_sorted_packet(false, &items);
+            queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
+        }
+
+        let reuse_ms = semantic
+            .reuse_time
+            .or_else(|| level_def.reuse.map(f64::from))
+            .unwrap_or(f64::from(def.reuse))
+            .round()
+            .max(0.0) as u64;
+        if reuse_ms > 0 {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.skill_reuse_until
+                    .insert(skill_id, now_ms.saturating_add(reuse_ms));
+                s.skill_reuse_duration_ms.insert(skill_id, reuse_ms);
+                s.skill_reuse_level.insert(skill_id, level_def.level);
+            }
+        }
+
+        let (px, py, pz) = state
+            .hot_world
+            .get_entity(player_id)
+            .map(|snap| {
+                (
+                    f64_to_i32(f64::from(snap.x)),
+                    f64_to_i32(f64::from(snap.y)),
+                    f64_to_i32(f64::from(snap.z)),
+                )
+            })
+            .unwrap_or((0, 0, 0));
+        let msu = encode_skill_started(
+            player_id as i32,
+            player_id as i32,
+            skill_id as i32,
+            level_def.level,
+            0,
+            reuse_ms.min(i32::MAX as u64) as i32,
+            px,
+            py,
+            pz,
+        );
+        broadcast_to_player_and_viewers(state, conn_id, &msu, outbound);
+
+        match semantic.skill_type.as_str() {
+            "combatPointHeal" => {
+                let amount = semantic.power.unwrap_or(level_def.power).max(0.0) as f32;
+                if let Some(snap) = state.hot_world.get_entity(player_id) {
+                    let new_cp = (snap.cp + amount).min(snap.max_cp);
+                    let _ = state.hot_world.set_vitals(
+                        player_id,
+                        snap.hp,
+                        snap.max_hp,
+                        snap.mp,
+                        snap.max_mp,
+                        new_cp,
+                        snap.max_cp,
+                    );
+                    let status = build_vitals_status_update(
+                        player_id as i32,
+                        f64::from(snap.hp),
+                        f64::from(snap.max_hp),
+                        f64::from(snap.mp),
+                        f64::from(snap.max_mp),
+                        f64::from(new_cp),
+                        f64::from(snap.max_cp),
+                    );
+                    queue_send(&mut state.sessions, conn_id, &status, outbound);
+                }
+            }
+            "manaHeal" | "manaHealPercent" => {
+                if let Some(snap) = state.hot_world.get_entity(player_id) {
+                    let amount = if semantic.skill_type == "manaHealPercent" {
+                        let pct = semantic
+                            .mana_heal_percent
+                            .or(semantic.mana_power)
+                            .or(semantic.power)
+                            .unwrap_or(level_def.power);
+                        f64::from(snap.max_mp) * (pct / 100.0)
+                    } else {
+                        semantic
+                            .mana_power
+                            .or(semantic.power)
+                            .unwrap_or(level_def.power)
+                    }
+                    .max(0.0) as f32;
+                    let new_mp = (snap.mp + amount).min(snap.max_mp);
+                    let _ = state.hot_world.set_vitals(
+                        player_id,
+                        snap.hp,
+                        snap.max_hp,
+                        new_mp,
+                        snap.max_mp,
+                        snap.cp,
+                        snap.max_cp,
+                    );
+                    let status = build_vitals_status_update(
+                        player_id as i32,
+                        f64::from(snap.hp),
+                        f64::from(snap.max_hp),
+                        f64::from(new_mp),
+                        f64::from(snap.max_mp),
+                        f64::from(snap.cp),
+                        f64::from(snap.max_cp),
+                    );
+                    queue_send(&mut state.sessions, conn_id, &status, outbound);
+                }
+            }
+            "healStatic" | "heal" => {
+                if let Some(snap) = state.hot_world.get_entity(player_id) {
+                    let base = semantic
+                        .heal_power
+                        .or(semantic.power)
+                        .unwrap_or(level_def.power)
+                        .max(0.0);
+                    let amount = base as f32;
+                    let new_hp = (snap.hp + amount).min(snap.max_hp);
+                    let _ = state.hot_world.set_vitals(
+                        player_id,
+                        new_hp,
+                        snap.max_hp,
+                        snap.mp,
+                        snap.max_mp,
+                        snap.cp,
+                        snap.max_cp,
+                    );
+                    let status = build_vitals_status_update(
+                        player_id as i32,
+                        f64::from(new_hp),
+                        f64::from(snap.max_hp),
+                        f64::from(snap.mp),
+                        f64::from(snap.max_mp),
+                        f64::from(snap.cp),
+                        f64::from(snap.max_cp),
+                    );
+                    queue_send(&mut state.sessions, conn_id, &status, outbound);
+                    refresh_player_conditional_stats_after_hp_change(
+                        &self.world_data,
+                        &self.store,
+                        state,
+                        conn_id,
+                        HpRefreshChange {
+                            old_hp: f64::from(snap.hp),
+                            new_hp: f64::from(new_hp),
+                            send_status_update: false,
+                        },
+                        outbound,
+                    );
+                }
+            }
+            "hot" | "manaHot" | "effect" => {
+                if let Some(effect) = prepared_effect {
+                    let new_has_stats = effect.has_stats();
+                    let mut next_seq = state.npc_world.next_effect_seq;
+                    let removed = state.sessions.get_mut(&conn_id).and_then(|s| {
+                        let res = super::effects::apply_to_store(
+                            &mut s.effects,
+                            &mut next_seq,
+                            effect,
+                            now_ms,
+                        );
+                        if res.is_some() {
+                            s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+                        }
+                        res
+                    });
+                    state.npc_world.next_effect_seq = next_seq;
+                    if let Some(removed_list) = removed {
+                        let recompute = new_has_stats || removed_list.iter().any(|e| e.has_stats());
+                        super::effects::refresh_player_after_effect_change(
+                            &self.world_data,
+                            &self.store,
+                            state,
+                            conn_id,
+                            now_ms,
+                            recompute,
+                            outbound,
+                        );
+                    }
+                }
+            }
+            "cleanse" => {
+                let mut removed_any = false;
+                let mut recompute = false;
+                if let Some(s) = state.sessions.get_mut(&conn_id) {
+                    if !semantic.cleanse.is_empty() {
+                        s.effects.retain(|e| {
+                            let drop = semantic.cleanse.iter().any(|entry| {
+                                l2_skills_core::lifecycle::cleanse_matches(
+                                    &e.key,
+                                    &e.category,
+                                    e.id as i32,
+                                    e.level,
+                                    entry.category,
+                                    entry.skill_id,
+                                    entry.max_level,
+                                )
+                            });
+                            if drop {
+                                removed_any = true;
+                                recompute |= e.has_stats();
+                            }
+                            !drop
+                        });
+                    } else if let Some(negate_stats) = semantic.negate_stats {
+                        let entries: Vec<l2_skills_core::lifecycle::CleanEffectEntry<'_>> = s
+                            .effects
+                            .iter()
+                            .map(|e| l2_skills_core::lifecycle::CleanEffectEntry {
+                                key: e.key.as_str(),
+                                category: e.category.as_str(),
+                                stack_family: e.stack_family.as_deref(),
+                                kind_type: "",
+                                level: i64::from(e.level),
+                                magic_level: 0,
+                                dispellable: e.dispellable,
+                                debuff: e.kind == l2_hot_combat_core::effects::EffectKind::Debuff,
+                            })
+                            .collect();
+                        let drop_keys: HashSet<String> =
+                            l2_skills_core::lifecycle::select_negate_effects(
+                                &entries,
+                                negate_stats,
+                                semantic.negate_power.unwrap_or(9.0) as i64,
+                                true,
+                            )
+                            .removed
+                            .into_iter()
+                            .map(str::to_string)
+                            .collect();
+                        if !drop_keys.is_empty() {
+                            s.effects.retain(|e| {
+                                let drop = drop_keys.contains(&e.key);
+                                if drop {
+                                    removed_any = true;
+                                    recompute |= e.has_stats();
+                                }
+                                !drop
+                            });
+                        }
+                    }
+                    if removed_any {
+                        s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+                    }
+                }
+                if removed_any {
+                    super::effects::refresh_player_after_effect_change(
+                        &self.world_data,
+                        &self.store,
+                        state,
+                        conn_id,
+                        now_ms,
+                        recompute,
+                        outbound,
+                    );
+                }
+            }
+            "dummy" => {}
+            _ => {}
+        }
     }
 
     fn on_use_extractable_item(
@@ -1057,6 +1492,9 @@ impl GameRuntime {
             return;
         };
 
+        let unequipped_paired_slot: Option<i32> =
+            matches!(slot_index, SLOT_FINGER_R | SLOT_FINGER_L | SLOT_EAR_R | SLOT_EAR_L)
+                .then_some(slot_index);
         let console_msgs: Vec<Vec<u8>> = {
             let Ok(mut st) = self.store.lock() else {
                 return;
@@ -1103,6 +1541,19 @@ impl GameRuntime {
             msgs
         };
 
+        if let Some(slot) = unequipped_paired_slot {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                match slot {
+                    SLOT_FINGER_R | SLOT_FINGER_L if s.last_ring_slot == Some(slot) => {
+                        s.last_ring_slot = None;
+                    }
+                    SLOT_EAR_R | SLOT_EAR_L if s.last_earring_slot == Some(slot) => {
+                        s.last_earring_slot = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
         for msg in console_msgs {
             queue_send(&mut state.sessions, conn_id, &msg, outbound);
         }
@@ -1349,13 +1800,12 @@ mod tests {
     #[test]
     fn use_item_and_unequip_item_recompute_stats_resolve_conflicts_and_broadcast() {
         let (_dir, _wd, store, rt, mut state, char_id, _peer_id) = setup_world_and_actor("equip");
-        let (sword_id, gloves_id, potion_id) = {
+        let (sword_id, gloves_id) = {
             let st = store.lock().unwrap();
             let ch = st.character_by_id(char_id).unwrap();
             (
                 ch.items.iter().find(|i| i.self_id == 2369).unwrap().id,
                 ch.items.iter().find(|i| i.self_id == 2368).unwrap().id,
-                ch.items.iter().find(|i| i.self_id == 1060).unwrap().id,
             )
         };
 
@@ -1393,9 +1843,28 @@ mod tests {
         assert_eq!(post_unequip.paperdoll[SLOT_DUAL as usize].id, 0);
         assert_eq!(post_unequip.combat.p_atk, unarmed_patk);
 
-        // 4. Negative controls: non-wearable potion, unknown item, invalid unequip mask, and dead state all send ActionFailed (0x25).
+        // 4. Negative controls: non-consumable Adena (57), unknown item, invalid unequip mask, and empty slot all send ActionFailed (0x25).
+        let adena_id = store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 57,
+                    name: "Adena".to_string(),
+                    amount: 10,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|it| it.self_id == 57)
+            .unwrap()
+            .id;
         for (label, op_fn) in [
-            ("potion", Box::new(|rt: &GameRuntime, st: &mut WorldState, o: &mut Vec<OutboundCmd>| rt.on_use_item(st, 1, potion_id as i32, o)) as Box<dyn Fn(&GameRuntime, &mut WorldState, &mut Vec<OutboundCmd>)>),
+            ("non_consumable_adena", Box::new(|rt: &GameRuntime, st: &mut WorldState, o: &mut Vec<OutboundCmd>| rt.on_use_item(st, 1, adena_id as i32, o)) as Box<dyn Fn(&GameRuntime, &mut WorldState, &mut Vec<OutboundCmd>)>),
             ("missing", Box::new(|rt: &GameRuntime, st: &mut WorldState, o: &mut Vec<OutboundCmd>| rt.on_use_item(st, 1, 999_999, o))),
             ("bad_mask", Box::new(|rt: &GameRuntime, st: &mut WorldState, o: &mut Vec<OutboundCmd>| rt.on_unequip_item(st, 1, 0b11, o))),
             ("empty_slot", Box::new(|rt: &GameRuntime, st: &mut WorldState, o: &mut Vec<OutboundCmd>| rt.on_unequip_item(st, 1, 1 << SLOT_WEAPON, o))),
@@ -2308,6 +2777,162 @@ mod tests {
                 .map(|it| it.amount)
                 .sum::<i64>(),
             1
+        );
+    }
+
+    #[test]
+    fn consumable_potions_cp_mana_hp_and_paired_ring_swap() {
+        let (_dir, store, rt, mut state, char_id) = real_data_actor(
+            "potions-and-rings",
+            Vec::new(),
+            Vec::new(),
+            500.0,
+        );
+        let (hp_pot, mana_pot, cp_pot, r1, r2, r3, antidote) = {
+            let mut st = store.lock().unwrap();
+            let add = |st: &mut WorldStore, sid: u32, name: &str, amount: i64, stack: bool| -> i64 {
+                st.add_item(
+                    char_id,
+                    AddItemSpec {
+                        self_id: sid,
+                        name: name.to_string(),
+                        amount,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: stack,
+                    },
+                )
+                .unwrap()
+                .into_iter()
+                .find(|it| it.self_id == sid)
+                .unwrap()
+                .id
+            };
+            let hp = add(&mut st, 1061, "Healing Potion", 2, true);
+            let mp = add(&mut st, 728, "Mana Potion", 2, true);
+            let cp = add(&mut st, 5591, "CP Potion", 2, true);
+            let r1 = add(&mut st, 116, "Ring of Magic", 1, false);
+            let r2 = add(&mut st, 875, "Ring of Knowledge", 1, false);
+            let r3 = add(&mut st, 876, "Ring of Anguish", 1, false);
+            let antidote = add(&mut st, 1831, "Antidote", 2, true);
+            (hp, mp, cp, r1, r2, r3, antidote)
+        };
+        let pid = char_id as u32;
+        let _ = state.hot_world.set_vitals(pid, 100.0, 500.0, 50.0, 500.0, 10.0, 300.0);
+
+        // HP Potion (1061 -> skill 2032 HoT): consumes 1, emits 0x48, adds active HoT effect.
+        let mut out = Vec::new();
+        rt.on_use_item(&mut state, 1, hp_pot as i32, &mut out);
+        assert!(opcodes_of(&out).contains(&0x48), "1061 must emit MagicSkillUse 0x48");
+        assert!(
+            state.sessions[&1].effects.iter().any(|e| e.id == 2032 && e.hot.is_some()),
+            "1061 must attach HoT effect 2032"
+        );
+        let hot_expiry = state.sessions[&1]
+            .next_effect_expiry_ms
+            .expect("1061 HoT must schedule next_effect_expiry_ms");
+        assert_eq!(
+            store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().find(|i| i.id == hp_pot).unwrap().amount,
+            1
+        );
+        // Verify tick_effects actually expires the consumable HoT once past expiry.
+        out.clear();
+        super::effects::tick_effects(&rt.world_data, &rt.store, &mut state, hot_expiry + 1, false, &mut out);
+        assert!(
+            state.sessions[&1].effects.iter().all(|e| e.id != 2032),
+            "1061 HoT effect 2032 must expire cleanly via tick_effects"
+        );
+        assert!(
+            state.sessions[&1].next_effect_expiry_ms.is_none(),
+            "next_effect_expiry_ms must clear when last consumable effect expires"
+        );
+
+        // Antidote (1831 -> skill 2042) cleanses an active poison effect and updates expiry.
+        let now_ms = state.wall_clock.now_ms();
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.effects.push(super::effects::ActiveEffect {
+                key: "poison".to_string(),
+                id: 4082,
+                level: 1,
+                name: "Poison".to_string(),
+                kind: l2_hot_combat_core::effects::EffectKind::Debuff,
+                category: "poison".to_string(),
+                stack_family: Some("poison".to_string()),
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: 0,
+                expires_at_ms: Some(now_ms + 30_000),
+                sequence: 9999,
+            });
+            s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+        }
+        out.clear();
+        rt.on_use_item(&mut state, 1, antidote as i32, &mut out);
+        assert!(opcodes_of(&out).contains(&0x48), "1831 Antidote must emit MagicSkillUse 0x48");
+        assert!(
+            state.sessions[&1].effects.iter().all(|e| e.category != "poison"),
+            "1831 Antidote must cleanse active poison effect"
+        );
+        assert!(
+            state.sessions[&1].next_effect_expiry_ms.is_none(),
+            "next_effect_expiry_ms must clear after Antidote removes the only timed effect"
+        );
+
+        // Mana Potion (728 -> skill 2005 instant +400 MP): consumes 1, restores MP.
+        out.clear();
+        rt.on_use_item(&mut state, 1, mana_pot as i32, &mut out);
+        assert!(opcodes_of(&out).contains(&0x48), "728 must emit MagicSkillUse 0x48");
+        assert!(opcodes_of(&out).contains(&0x0e), "728 must emit StatusUpdate 0x0e");
+        assert!(state.hot_world.get_entity(pid).unwrap().mp > 50.0);
+        assert_eq!(
+            store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().find(|i| i.id == mana_pot).unwrap().amount,
+            1
+        );
+
+        // CP Potion (5591 -> skill 2166 instant +50 CP): consumes 1, restores CP.
+        out.clear();
+        rt.on_use_item(&mut state, 1, cp_pot as i32, &mut out);
+        assert!(opcodes_of(&out).contains(&0x48), "5591 must emit MagicSkillUse 0x48");
+        assert!(opcodes_of(&out).contains(&0x0e), "5591 must emit StatusUpdate 0x0e");
+        assert!((state.hot_world.get_entity(pid).unwrap().cp - 60.0).abs() < 0.5);
+        assert_eq!(
+            store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().find(|i| i.id == cp_pot).unwrap().amount,
+            1
+        );
+
+        // Paired 3-ring swap alternates R <-> L instead of overwriting the same slot.
+        for ring in [r1, r2, r3] {
+            out.clear();
+            rt.on_use_item(&mut state, 1, ring as i32, &mut out);
+        }
+        let eq_after_r3 = |st: &WorldStore| -> Vec<u32> {
+            let mut ids: Vec<u32> = st
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| i.equipped && matches!(i.slot, SLOT_FINGER_R | SLOT_FINGER_L))
+                .map(|i| i.self_id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(eq_after_r3(&store.lock().unwrap()), vec![875, 876]);
+        out.clear();
+        rt.on_use_item(&mut state, 1, r1 as i32, &mut out);
+        assert_eq!(
+            eq_after_r3(&store.lock().unwrap()),
+            vec![116, 876],
+            "re-equipping r1 must alternate slots and displace r2 (875), keeping r3 (876)"
         );
     }
 }

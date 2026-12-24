@@ -4215,15 +4215,15 @@ mod tests {
             "expected Wind Walk (1204) active effect after support buff"
         );
 
-        // Bow swing on castle door prefers equipped arrow stack over an earlier unequipped stack and emits ItemList (0x1b).
+        // Bow swing on castle door consumes grade-matched (NG) equipped arrow stack and leaves unequipped D-grade stack untouched.
         let (unequipped_arrow_id, equipped_arrow_id) = {
             let mut st = runtime.store.lock().unwrap();
             let uneq = st
                 .add_item(
                     atk_id,
                     AddItemSpec {
-                        self_id: 17,
-                        name: "Wooden Arrow".to_string(),
+                        self_id: 1341,
+                        name: "Bone Arrow".to_string(),
                         amount: 5,
                         enchant: 0,
                         slot: 0,
@@ -4235,8 +4235,8 @@ mod tests {
                 .add_item(
                     atk_id,
                     AddItemSpec {
-                        self_id: 1341,
-                        name: "Bone Arrow".to_string(),
+                        self_id: 17,
+                        name: "Wooden Arrow".to_string(),
                         amount: 5,
                         enchant: 0,
                         slot: 0,

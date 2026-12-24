@@ -103,6 +103,10 @@ impl BotVisibility {
         self.pve.get(&bot_id).is_some_and(|p| p.is_controlling())
     }
 
+    pub(super) fn invalidate_view(&mut self, bot_id: i64) {
+        self.views.remove(&bot_id);
+    }
+
     pub(super) fn view_pve_snapshot(&self, bot_id: i64) -> Option<BotPveActorSnap> {
         let v = self.views.get(&bot_id)?;
         Some(BotPveActorSnap {
@@ -125,6 +129,7 @@ impl BotVisibility {
             reuse_delay: v.view.combat.reuse_delay,
             attack_range: v.view.combat.attack_range,
             weapon_kind: v.view.combat.weapon_kind,
+            weapon_grade_flag: v.weapon_grade_flag,
             skill: v.skill,
         })
     }
@@ -243,6 +248,7 @@ struct BotViewSource {
 #[derive(Clone)]
 pub(super) struct BotActorView {
     pub view: PlayerActorView,
+    pub weapon_grade_flag: u8,
     pub skill: Option<BotCombatSkill>,
 }
 
@@ -267,6 +273,7 @@ pub(super) struct BotPveActorSnap {
     pub reuse_delay: f64,
     pub attack_range: f64,
     pub weapon_kind: l2_hot_combat_core::WeaponKind,
+    pub weapon_grade_flag: u8,
     pub skill: Option<BotCombatSkill>,
 }
 
@@ -464,13 +471,54 @@ fn starter_fallback_items(world: &LoadedWorldData, class_id: u32) -> Vec<ItemRec
     items
 }
 
+/// Collects all eligible passive skills across the bot's full C4 class lineage
+/// up to `level`, keeping the highest rank per skill id.
+fn class_passive_skills(world: &LoadedWorldData, class_id: u32, level: i32) -> Vec<(u32, i32)> {
+    let cap_level = level.max(1);
+    let mut best_by_id: HashMap<u32, i32> = HashMap::new();
+    for cid in super::living_world::class_lineage(class_id) {
+        for skill in world.base_skills_for_class(cid) {
+            if skill.passive {
+                best_by_id
+                    .entry(skill.self_id)
+                    .and_modify(|cur| *cur = (*cur).max(skill.level))
+                    .or_insert(skill.level);
+            }
+        }
+        let Some(entries) = world.skill_trees.get(&cid) else {
+            continue;
+        };
+        for entry in entries {
+            let Some(def) = world.skill_def(entry.self_id) else {
+                continue;
+            };
+            if !def.passive {
+                continue;
+            }
+            let Some(tree_level) = entry
+                .levels
+                .iter()
+                .filter(|lv| lv.p_level <= cap_level)
+                .max_by_key(|lv| lv.level)
+            else {
+                continue;
+            };
+            let Some(resolved) = def.resolve_level(tree_level.level) else {
+                continue;
+            };
+            best_by_id
+                .entry(entry.self_id)
+                .and_modify(|cur| *cur = (*cur).max(resolved))
+                .or_insert(resolved);
+        }
+    }
+    let mut out: Vec<(u32, i32)> = best_by_id.into_iter().collect();
+    out.sort_unstable_by_key(|&(id, _)| id);
+    out
+}
+
 fn fallback_character(bot: &BotState, world: &LoadedWorldData) -> CharacterRecord {
-    let passive_skills = world
-        .base_skills_for_class(bot.class_id)
-        .into_iter()
-        .filter(|skill| skill.passive)
-        .map(|skill| (skill.self_id, skill.level))
-        .collect();
+    let passive_skills = class_passive_skills(world, bot.class_id, bot.level);
     CharacterRecord {
         id: bot.id,
         username: bot.account.clone(),
@@ -570,42 +618,43 @@ fn offensive_skill_from(
     })
 }
 
-/// Derives the best class-tree offensive skill up to the bot's level. Native
-/// bot characters have no persisted `skills` rows, so this keeps mage bots
-/// able to cast MagicSkillUse instead of only swinging melee.
+/// Derives the best class-tree offensive skill across the bot's full C4 class
+/// lineage up to the bot's level. Prefers magic attacks for mages and higher
+/// `(p_level, power, level)` so promoted bots upgrade beyond Lv 1 nukes.
 fn class_offensive_skill(
     world: &LoadedWorldData,
     class_id: u32,
     level: i32,
 ) -> Option<BotCombatSkill> {
-    let entries = world.skill_trees.get(&class_id)?;
-    let mut best: Option<BotCombatSkill> = None;
-    for entry in entries {
-        let Some(tree_level) = entry
-            .levels
-            .iter()
-            .filter(|lv| lv.p_level <= level.max(1))
-            .max_by_key(|lv| lv.level)
-        else {
+    let cap_level = level.max(1);
+    let mut best: Option<(i32, BotCombatSkill)> = None;
+    for cid in super::living_world::class_lineage(class_id) {
+        let Some(entries) = world.skill_trees.get(&cid) else {
             continue;
         };
-        let Some(skill) = offensive_skill_from(world, entry.self_id as i32, tree_level.level)
-        else {
-            continue;
-        };
-        let is_magic = skill.magic;
-        let better = best.as_ref().is_none_or(|current| {
-            is_magic && !current.magic || (is_magic == current.magic && skill.level > current.level)
-        });
-        if better {
-            best = Some(skill);
-        }
-        if is_magic {
-            // Prefer the first class-tree magic attack (e.g. Wind Strike).
-            return best;
+        for entry in entries {
+            let Some(tree_level) = entry
+                .levels
+                .iter()
+                .filter(|lv| lv.p_level <= cap_level)
+                .max_by_key(|lv| lv.level)
+            else {
+                continue;
+            };
+            let Some(skill) = offensive_skill_from(world, entry.self_id as i32, tree_level.level)
+            else {
+                continue;
+            };
+            let rank = (skill.magic, tree_level.p_level, skill.power.round() as i64, skill.level);
+            let better = best.as_ref().is_none_or(|(cur_p, current)| {
+                rank > (current.magic, *cur_p, current.power.round() as i64, current.level)
+            });
+            if better {
+                best = Some((tree_level.p_level, skill));
+            }
         }
     }
-    best
+    best.map(|(_, skill)| skill)
 }
 
 fn pick_bot_combat_skill(
@@ -613,15 +662,23 @@ fn pick_bot_combat_skill(
     skills: &[(i32, i32, bool)],
     bot: &BotState,
 ) -> Option<BotCombatSkill> {
+    let mut best = class_offensive_skill(world, bot.class_id, bot.level);
     for &(self_id, level, passive) in skills {
         if passive {
             continue;
         }
-        if let Some(skill) = offensive_skill_from(world, self_id, level) {
-            return Some(skill);
+        let Some(skill) = offensive_skill_from(world, self_id, level) else {
+            continue;
+        };
+        let better = best.as_ref().is_none_or(|current| {
+            (skill.magic, skill.power.round() as i64, skill.level)
+                > (current.magic, current.power.round() as i64, current.level)
+        });
+        if better {
+            best = Some(skill);
         }
     }
-    class_offensive_skill(world, bot.class_id, bot.level)
+    best
 }
 
 fn build_bot_view_from(
@@ -633,6 +690,19 @@ fn build_bot_view_from(
     let mut ch = db_char.unwrap_or_else(|| fallback_character(bot, world));
     ch.level = bot.level.max(1);
     ch.class_id = i32::try_from(bot.class_id).unwrap_or(ch.class_id);
+    // Merge all eligible class-lineage passives up to the bot's current level
+    // (keeping max level per skill id) so promoted/leveled bots gain passives
+    // even without persisted `skills` rows.
+    let mut passive_map: HashMap<u32, i32> = ch.passive_skills.into_iter().collect();
+    for (sid, lv) in class_passive_skills(world, bot.class_id, bot.level) {
+        passive_map
+            .entry(sid)
+            .and_modify(|cur| *cur = (*cur).max(lv))
+            .or_insert(lv);
+    }
+    let mut merged_passives: Vec<(u32, i32)> = passive_map.into_iter().collect();
+    merged_passives.sort_unstable_by_key(|&(id, _)| id);
+    ch.passive_skills = merged_passives;
     if ch.clan_id != bot.clan_id {
         // The persisted clan display fields belong to the old clan; never leak
         // its crest/ally ids after the hot bot moves to a different clan.
@@ -652,8 +722,13 @@ fn build_bot_view_from(
     view.private_store_type = 0;
     view.seated = false;
     view.abnormal_mask = 0;
+    let weapon_grade_flag = super::super::shots::actor_weapon_grade_flag(world, &view);
     let skill = pick_bot_combat_skill(world, skills, bot);
-    BotActorView { view, skill }
+    BotActorView {
+        view,
+        weapon_grade_flag,
+        skill,
+    }
 }
 
 #[cfg(test)]

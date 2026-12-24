@@ -68,6 +68,7 @@ const NG_BLUNT_IRON_HAMMER_ID: i32 = 87;
 const STONE_GIANT_ID: i32 = 378; // lv 13, 4274:1 bluntWpnVuln=1.1x + 4273:2 daggerWpnVuln=0.7x (ratio ~1.57x)
 const STONE_GIANT_SPOT: (i32, i32, i32) = (42_568, 246_887, -6_513);
 const RING_IDS: [i32; 3] = [116, 875, 876];
+const EARRING_IDS: [i32; 3] = [112, 113, 114];
 const HOSTILE_MOB_ID: i32 = 12; // Gora Werewolf lv 16
 const HOSTILE_MOB_SPOT: (i32, i32, i32) = (-74_814, 94_702, -3_731);
 const STRONG_MOB_CASES: [(i32, &str, (i32, i32, i32), u32); 3] = [
@@ -1613,45 +1614,114 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 }
             };
 
-            // Positive control: sit/stand ChangeWaitType broadcast (0x2f) matching actor_id & wait_type
+            // Double-Lock posture toggle: sit (0x2f=0), reject double-sit (0x25, no dup 0x2f),
+            // reject walk while seated (0x25, no 0x01), reject attack while seated (0x25, no 0x05),
+            // stand (0x2f=1), then verify walk succeeds (0x01).
             let killer_id = killer.actor_id();
-            let seq_sit = killer.next_seq();
-            let sit_res = send_change_wait_type(&mut killer, 0).and_then(|()| {
+            let posture_res: Result<(), String> = (|| {
+                let kid = killer_id.ok_or_else(|| "missing killer actor_id".to_string())?;
+                let pos_mob = wait_for_mob(&mut killer, GREMLIN_TEMPLATE_ID, true, &HashSet::new(), 1500.0, timeout)
+                    .map_err(|e| format!("posture target mob lookup: {e}"))?;
+                let seq_sit = killer.next_seq();
+                send_change_wait_type(&mut killer, 0)?;
                 killer.wait_packet(seq_sit, Duration::from_secs(3), |p| {
                     p.opcode == Some(0x2f)
                         && p.body.len() >= 9
-                        && killer_id.is_some_and(|id| {
-                            i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == id
-                        })
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == kid
                         && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 0
-                })
-            });
-            let seq_stand = killer.next_seq();
-            let stand_res = send_change_wait_type(&mut killer, 1).and_then(|()| {
+                })?;
+                // Negative 1: duplicate sit while already seated -> ActionFailed (0x25), no duplicate 0x2f.
+                let seq_dup = killer.next_seq();
+                send_change_wait_type(&mut killer, 0)?;
+                killer.wait_packet(seq_dup, Duration::from_secs(3), |p| p.opcode == Some(0x25))?;
+                killer.pump(Duration::from_millis(120));
+                if killer.packets_from(seq_dup).any(|p| p.opcode == Some(0x2f)) {
+                    return Err("duplicate sit emitted ChangeWaitType (0x2f)".to_string());
+                }
+                // Negative 2: walk while seated -> ActionFailed (0x25), zero MoveToLocation (0x01).
+                let seq_w = killer.next_seq();
+                let (px, py, pz) = killer.actor_loc();
+                killer.walk(px + 80, py, pz, px, py, pz)?;
+                killer.wait_packet(seq_w, Duration::from_secs(3), |p| p.opcode == Some(0x25))?;
+                killer.pump(Duration::from_millis(150));
+                if killer.packets_from(seq_w).any(|p| decode_move_to_location_dest(&p.body).is_some_and(|(oid, _, _, _)| oid == kid)) {
+                    return Err("walk while seated emitted MoveToLocation (0x01)".to_string());
+                }
+                // Negative 3: attack while seated -> ActionFailed (0x25), zero Attack (0x05).
+                let seq_a = killer.next_seq();
+                killer.attack(pos_mob.object_id, pos_mob.x, pos_mob.y, pos_mob.z, false)?;
+                killer.wait_packet(seq_a, Duration::from_secs(3), |p| p.opcode == Some(0x25))?;
+                killer.pump(Duration::from_millis(200));
+                if killer.packets_from(seq_a).any(|p| decode_attack_header(&p.body).is_some_and(|(s, _, _, _)| s == kid)) {
+                    return Err("attack while seated emitted Attack (0x05)".to_string());
+                }
+                // Stand up and confirm walk (0x01) positive control on Lv1 Fighter `killer`.
+                let seq_stand = killer.next_seq();
+                send_change_wait_type(&mut killer, 1)?;
                 killer.wait_packet(seq_stand, Duration::from_secs(3), |p| {
                     p.opcode == Some(0x2f)
                         && p.body.len() >= 9
-                        && killer_id.is_some_and(|id| {
-                            i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == id
-                        })
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == kid
                         && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 1
-                })
-            });
-            if sit_res.is_ok() && stand_res.is_ok() {
-                ctx.pass(
+                })?;
+                let seq_walk_ok = killer.next_seq();
+                killer.walk(px + 60, py, pz, px, py, pz)?;
+                killer.wait_packet(seq_walk_ok, Duration::from_secs(3), |p| {
+                    decode_move_to_location_dest(&p.body).is_some_and(|(oid, _, _, _)| oid == kid)
+                })?;
+                // Return to spawn position cleanly.
+                let seq_back = killer.next_seq();
+                killer.walk(px, py, pz, px + 60, py, pz)?;
+                let _ = killer.wait_packet(seq_back, Duration::from_secs(2), |p| p.opcode == Some(0x01));
+                killer.pump(Duration::from_millis(250));
+                // Verify seated cast guard (0x25, zero 0x48) + standing cast positive control (0x48)
+                // on a fresh Lv1 Human Mystic (class 10) which starts with Self Heal (1216).
+                ensure_char_with_class(game_port, "headless_post", "HeadlessPost", 0, 10, timeout)?;
+                let (mut mystic, _mui) = login_and_read(game_port, "headless_post", true, 250, timeout)?;
+                let mid = mystic.actor_id().ok_or_else(|| "missing mystic actor_id".to_string())?;
+                let seq_msit = mystic.next_seq();
+                send_change_wait_type(&mut mystic, 0)?;
+                mystic.wait_packet(seq_msit, Duration::from_secs(3), |p| {
+                    p.opcode == Some(0x2f)
+                        && p.body.len() >= 9
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mid
+                        && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 0
+                })?;
+                let seq_msk_neg = mystic.next_seq();
+                mystic.skill_use(1216, false, false)?;
+                mystic.wait_packet(seq_msk_neg, Duration::from_secs(3), |p| p.opcode == Some(0x25))?;
+                mystic.pump(Duration::from_millis(150));
+                if mystic.packets_from(seq_msk_neg).any(|p| p.opcode == Some(0x48)) {
+                    return Err("mystic skill cast while seated emitted MagicSkillUse (0x48)".to_string());
+                }
+                let seq_mstand = mystic.next_seq();
+                send_change_wait_type(&mut mystic, 1)?;
+                mystic.wait_packet(seq_mstand, Duration::from_secs(3), |p| {
+                    p.opcode == Some(0x2f)
+                        && p.body.len() >= 9
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mid
+                        && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == 1
+                })?;
+                let seq_msk_ok = mystic.next_seq();
+                mystic.skill_use(1216, false, false)?;
+                mystic.wait_packet(seq_msk_ok, Duration::from_secs(3), |p| p.opcode == Some(0x48))?;
+                mystic.logout_graceful(Duration::from_secs(2));
+                Ok(())
+            })();
+            match posture_res {
+                Ok(()) => ctx.pass(
                     "combat_ai_pets::posture_toggle",
                     GROUP_COMBAT,
-                    "ChangeWaitType sit/stand (0x2f) confirmed over TCP",
-                );
-            } else {
-                ctx.fail(
+                    "ChangeWaitType sit/stand (0x2f) + double-sit/walk/attack guards (0x25) + stand-walk positive control verified over TCP",
+                ),
+                Err(err) => ctx.fail(
                     "combat_ai_pets::posture_toggle",
                     GROUP_COMBAT,
                     Some("TON14/L2Solo#297"),
                     Some("regen.posture_residence"),
-                    "Sit/stand ChangeWaitType (0x2f) failed",
-                    Some(format!("sit={sit_res:?} stand={stand_res:?}")),
-                );
+                    "Posture toggle Double-Lock check failed",
+                    Some(err),
+                ),
             }
 
             // Real melee combat at level 1: kill Gremlin (5198), assert exact 29 EXP / 2 SP delta & DB match, bystander 0/0
@@ -2217,66 +2287,68 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 ),
             }
 
-            // 4g. paired_accessory_slot_swap (TON14/L2Solo#36): 3 distinct slot-4 rings (116, 875, 876)
-            let ring_res: Result<String, String> = (|| {
+            // 4g. paired_accessory_slot_swap (TON14/L2Solo#36): 3 rings (116, 875, 876) + 3 earrings (112, 113, 114).
+            let swap_res: Result<String, String> = (|| {
                 admin_ok.as_ref().map_err(Clone::clone)?;
-                let mut obj_ids = Vec::with_capacity(3);
-                for rid in RING_IDS {
-                    admin_shop_buy(&mut killer, "armor-none", rid, 1, timeout)?;
-                    obj_ids.push(query_item_obj_id_ro(&db_path, CHAR_KILLER, rid)?);
-                }
-                for (idx, &oid) in obj_ids.iter().enumerate() {
-                    let seq_eq = killer.next_seq();
-                    killer.use_item(oid)?;
-                    killer.wait_packet(seq_eq, timeout, |p| p.opcode == Some(0x1b))?;
-                    let eq_rings: Vec<i32> = latest_equipped_ids(&killer)?
-                        .into_iter()
-                        .filter(|id| RING_IDS.contains(id))
-                        .collect();
-                    if idx == 0 && eq_rings != vec![RING_IDS[0]] {
-                        return Err(format!("after ring 1 equip expected [{}], got {eq_rings:?}", RING_IDS[0]));
+                let mut test_pair = |ids: [i32; 3], label: &str| -> Result<String, String> {
+                    let mut obj_ids = Vec::with_capacity(3);
+                    for aid in ids {
+                        admin_shop_buy(&mut killer, "armor-none", aid, 1, timeout)?;
+                        obj_ids.push(query_item_obj_id_ro(&db_path, CHAR_KILLER, aid)?);
                     }
-                    let mut want_r2 = vec![RING_IDS[0], RING_IDS[1]];
-                    want_r2.sort_unstable();
-                    if idx == 1 && eq_rings != want_r2 {
-                        return Err(format!("after ring 2 equip expected {want_r2:?}, got {eq_rings:?}"));
-                    }
-                    if idx == 2 {
-                        if eq_rings.len() != 2 || !eq_rings.contains(&RING_IDS[2]) {
-                            return Err(format!("after ring 3 equip expected 2 rings incl. {}, got {eq_rings:?}", RING_IDS[2]));
-                        }
-                        let replaced = if eq_rings.contains(&RING_IDS[0]) { RING_IDS[1] } else { RING_IDS[0] };
-                        let stayed = if replaced == RING_IDS[0] { RING_IDS[1] } else { RING_IDS[0] };
-                        // Re-equipping the displaced ring must displace `stayed`, keeping RING_IDS[2] equipped.
-                        let rep_oid = if replaced == RING_IDS[0] { obj_ids[0] } else { obj_ids[1] };
-                        let seq_re = killer.next_seq();
-                        killer.use_item(rep_oid)?;
-                        killer.wait_packet(seq_re, timeout, |p| p.opcode == Some(0x1b))?;
-                        let eq_after: Vec<i32> = latest_equipped_ids(&killer)?
+                    for (idx, &oid) in obj_ids.iter().enumerate() {
+                        let seq_eq = killer.next_seq();
+                        killer.use_item(oid)?;
+                        killer.wait_packet(seq_eq, timeout, |p| p.opcode == Some(0x1b))?;
+                        let eq_now: Vec<i32> = latest_equipped_ids(&killer)?
                             .into_iter()
-                            .filter(|id| RING_IDS.contains(id))
+                            .filter(|id| ids.contains(id))
                             .collect();
-                        if eq_after.len() != 2 || !eq_after.contains(&replaced) || !eq_after.contains(&RING_IDS[2]) {
-                            return Err(format!(
-                                "paired ring swap stuck on same slot: after_r3={eq_rings:?}, re_equip_{replaced} expected [{replaced}, {}] (displacing {stayed}), got {eq_after:?}",
-                                RING_IDS[2]
-                            ));
+                        if idx == 0 && eq_now != vec![ids[0]] {
+                            return Err(format!("after {label} 1 equip expected [{}], got {eq_now:?}", ids[0]));
                         }
-                        return Ok(format!(
-                            "3-ring paired slot swap alternated cleanly: after_r3={eq_rings:?} -> {eq_after:?}"
-                        ));
+                        let mut want_2 = vec![ids[0], ids[1]];
+                        want_2.sort_unstable();
+                        if idx == 1 && eq_now != want_2 {
+                            return Err(format!("after {label} 2 equip expected {want_2:?}, got {eq_now:?}"));
+                        }
+                        if idx == 2 {
+                            if eq_now.len() != 2 || !eq_now.contains(&ids[2]) {
+                                return Err(format!("after {label} 3 equip expected 2 {label}s incl. {}, got {eq_now:?}", ids[2]));
+                            }
+                            let replaced = if eq_now.contains(&ids[0]) { ids[1] } else { ids[0] };
+                            let stayed = if replaced == ids[0] { ids[1] } else { ids[0] };
+                            let rep_oid = if replaced == ids[0] { obj_ids[0] } else { obj_ids[1] };
+                            let seq_re = killer.next_seq();
+                            killer.use_item(rep_oid)?;
+                            killer.wait_packet(seq_re, timeout, |p| p.opcode == Some(0x1b))?;
+                            let eq_after: Vec<i32> = latest_equipped_ids(&killer)?
+                                .into_iter()
+                                .filter(|id| ids.contains(id))
+                                .collect();
+                            if eq_after.len() != 2 || !eq_after.contains(&replaced) || !eq_after.contains(&ids[2]) {
+                                return Err(format!(
+                                    "paired {label} swap stuck on same slot: after_3={eq_now:?}, re_equip_{replaced} expected [{replaced}, {}] (displacing {stayed}), got {eq_after:?}",
+                                    ids[2]
+                                ));
+                            }
+                            return Ok(format!("{label}: {eq_now:?}->{eq_after:?}"));
+                        }
                     }
-                }
-                Err("unreachable ring swap state".to_string())
+                    Err(format!("unreachable {label} swap state"))
+                };
+                let ring_msg = test_pair(RING_IDS, "ring")?;
+                let ear_msg = test_pair(EARRING_IDS, "earring")?;
+                Ok(format!("paired accessory slot swap alternated cleanly ({ring_msg}; {ear_msg})"))
             })();
-            match ring_res {
+            match swap_res {
                 Ok(msg) => ctx.pass("combat_ai_pets::paired_accessory_slot_swap", GROUP_COMBAT, msg),
                 Err(err) => ctx.fail(
                     "combat_ai_pets::paired_accessory_slot_swap",
                     GROUP_COMBAT,
                     Some("TON14/L2Solo#36"),
                     None,
-                    "Paired ring slot swap check failed",
+                    "Paired ring/earring slot swap check failed",
                     Some(err),
                 ),
             }
