@@ -89,7 +89,10 @@ impl BotVisibility {
     }
 
     pub(super) fn tracked_bot_ids(&self) -> Vec<i64> {
-        self.tracked.keys().copied().collect()
+        let mut ids: Vec<i64> = self.tracked.keys().copied().collect();
+        // Deterministic ordering so RNG draws and mob target selection never depend on HashMap hash seed.
+        ids.sort_unstable();
+        ids
     }
 
     pub(super) fn is_retaliating(&self, bot_id: i64) -> bool {
@@ -100,8 +103,37 @@ impl BotVisibility {
         self.pve.get(&bot_id).is_some_and(|p| p.is_controlling())
     }
 
-    pub(super) fn view_clone(&self, bot_id: i64) -> Option<BotActorView> {
-        self.views.get(&bot_id).cloned()
+    pub(super) fn view_pve_snapshot(&self, bot_id: i64) -> Option<BotPveActorSnap> {
+        let v = self.views.get(&bot_id)?;
+        Some(BotPveActorSnap {
+            level: v.view.level,
+            radius: v.view.radius,
+            run_speed: v.view.run_speed,
+            cast_spd: v.view.cast_spd,
+            p_atk: v.view.combat.p_atk,
+            p_atk_rnd: v.view.combat.p_atk_rnd,
+            m_atk: v.view.combat.m_atk,
+            p_def: v.view.combat.p_def,
+            accur: v.view.combat.accur,
+            crit_rate: v.view.combat.crit_rate,
+            crit_damage_mul: v.view.combat.crit_damage_mul,
+            crit_damage_add: v.view.combat.crit_damage_add,
+            m_crit_rate_mul: v.view.combat.m_crit_rate_mul,
+            m_crit_rate_add: v.view.combat.m_crit_rate_add,
+            wit: v.view.combat.wit,
+            atk_spd: v.view.combat.atk_spd,
+            reuse_delay: v.view.combat.reuse_delay,
+            attack_range: v.view.combat.attack_range,
+            weapon_kind: v.view.combat.weapon_kind,
+            skill: v.skill,
+        })
+    }
+
+    pub(super) fn view_damage_modifiers(
+        &self,
+        bot_id: i64,
+    ) -> Option<&l2_hot_combat_core::DamageModifierStats> {
+        self.views.get(&bot_id).map(|v| &v.view.combat.damage_modifiers)
     }
 
     pub(super) fn set_tracked_pos_and_target(
@@ -128,6 +160,27 @@ impl BotVisibility {
         self.tracked
             .get_mut(&bot_id)
             .is_some_and(|t| t.last_target.take().is_some())
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_test_tracked(&mut self, bot_id: i64) {
+        self.tracked.insert(
+            bot_id,
+            BotTrack {
+                last_target: None,
+                last_pos: None,
+                last_store: None,
+                was_dead: false,
+                head: 0,
+                cp: 0.0,
+                max_cp: 0.0,
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_test_view(&mut self, bot_id: i64, view: BotActorView) {
+        self.views.insert(bot_id, view);
     }
 
     pub(super) fn clear(&mut self) {
@@ -181,7 +234,31 @@ pub(super) struct BotActorView {
     pub skill: Option<BotCombatSkill>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
+pub(super) struct BotPveActorSnap {
+    pub level: i32,
+    pub radius: f64,
+    pub run_speed: i32,
+    pub cast_spd: i32,
+    pub p_atk: f64,
+    pub p_atk_rnd: f64,
+    pub m_atk: f64,
+    pub p_def: f64,
+    pub accur: f64,
+    pub crit_rate: f64,
+    pub crit_damage_mul: f64,
+    pub crit_damage_add: f64,
+    pub m_crit_rate_mul: f64,
+    pub m_crit_rate_add: f64,
+    pub wit: i32,
+    pub atk_spd: i32,
+    pub reuse_delay: f64,
+    pub attack_range: f64,
+    pub weapon_kind: l2_hot_combat_core::WeaponKind,
+    pub skill: Option<BotCombatSkill>,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct BotCombatSkill {
     pub skill_id: u32,
     pub level: i32,
@@ -574,7 +651,7 @@ fn build_bot_view(bot: &BotState, world: &LoadedWorldData, store: &WorldStore) -
     build_bot_view_from(bot, world, db_char, &skills)
 }
 
-fn build_bot_view_no_store(bot: &BotState, world: &LoadedWorldData) -> BotActorView {
+pub(super) fn build_bot_view_no_store(bot: &BotState, world: &LoadedWorldData) -> BotActorView {
     build_bot_view_from(bot, world, None, &[])
 }
 
@@ -1348,6 +1425,7 @@ pub(super) fn apply_damage_to_bot(
             track.last_target = None;
         }
         state.sim.living.bot_visibility.retaliation.remove(&bot_i64);
+        state.sim.living.bot_visibility.pve.remove(&bot_i64);
         for session in state.sessions.values_mut() {
             clear_bot_target_refs(session, bot_i64);
         }

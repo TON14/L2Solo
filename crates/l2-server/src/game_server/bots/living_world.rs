@@ -1293,7 +1293,7 @@ pub(super) fn ensure_town_shop_places(
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-fn make_bot(
+pub(super) fn make_bot(
     world: &LoadedWorldData,
     spots: &[BotSpot],
     store: &Arc<Mutex<WorldStore>>,
@@ -2139,6 +2139,7 @@ impl LivingWorld {
         if self.geodata_cache.is_none() && config.geodata_dir.is_dir() {
             let shared = Arc::new(Mutex::new(HashMap::new()));
             let mut preload = NativeGeodata::new_with_cache(config.geodata_dir.clone(), Arc::clone(&shared));
+            // Best-effort cache warm-up for Giran plaza geodata; missing region falls back cleanly.
             let _ = preload.has_region_for(81_920, 148_000);
             self.geodata_cache = Some(shared);
         }
