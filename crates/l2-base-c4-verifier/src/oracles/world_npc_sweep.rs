@@ -1318,12 +1318,8 @@ fn check_single_target(
                         }
                     }
                     Some(0x41 | 0x42) => {
-                        let mut hdr = pkt.body.clone();
-                        if !hdr.is_empty() {
-                            hdr[0] = 0x42;
-                        }
-                        let (_, _, count) = decode_warehouse_withdrawal_header(&hdr)
-                            .map_err(|e| format!("service_wh_decode({svc_cmd}):{e:?}"))?;
+                        let (_, _, count) = decode_wh_header_any(&pkt.body)
+                            .map_err(|e| format!("service_wh_decode({svc_cmd}):{e}"))?;
                         if count < 0 {
                             return Err(format!("service_wh_negative_count({svc_cmd}):{count}"));
                         }
