@@ -798,6 +798,8 @@ maxBots = 48
         let list_pkt = client
             .wait_opcode_from(l_from, 0x9b, IO_TIMEOUT)
             .expect("PrivateStoreListSell (0x9b)");
+        let after_9b = client.logged.len();
+        let _ = client.wait_opcode_from(after_9b, 0x25, Duration::from_millis(600));
         assert!(list_pkt.len() >= 17 + 34, "bot seller must expose >=1 item");
         let obj_id = i32::from_le_bytes([list_pkt[21], list_pkt[22], list_pkt[23], list_pkt[24]]);
         let item_self_id = i32::from_le_bytes([list_pkt[25], list_pkt[26], list_pkt[27], list_pkt[28]]);
@@ -1068,6 +1070,8 @@ enabled = false
     let cm_pkt = client
         .wait_opcode_from(cls_from, 0x0f, IO_TIMEOUT)
         .expect(".class opens Class Master HTML");
+    let after_cm = client.logged.len();
+    let _ = client.wait_opcode_from(after_cm, 0x25, Duration::from_millis(600));
     let (_, cm_html) = decode_html_msg(&cm_pkt).expect("decode Class Master HTML");
     assert!(
         cm_html.contains("auto-class-master 1")
