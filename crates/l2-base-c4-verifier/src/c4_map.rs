@@ -404,9 +404,10 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::skill_books_and_catalog",
     "c4_services_world::clan_hall_doors_and_catalog",
     "c4_services_world::environmental_zones_and_arenas",
-    // c4_combat_skills (21)
+    // c4_combat_skills (23)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
+    "c4_combat_skills::dance_song_mp_stacking",
     "c4_combat_skills::cast_interrupt_maxhp_and_level",
     "c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop",
     "c4_combat_skills::pvp_flag_duration_20s",
@@ -426,6 +427,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_combat_skills::positional_angle_sectors_90_deg",
     "c4_combat_skills::blow_overhit_shield_order_and_negate_level",
     "c4_combat_skills::mp_reuse_buckets_quiver_race_fortune_unlock",
+    "c4_combat_skills::henna_tattoos",
     // c4_party_pets_ai (21)
     "c4_party_pets_ai::party_individual_level_gap_penalty",
     "c4_party_pets_ai::party_remainder_random_distribution",
@@ -905,19 +907,19 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d2.henna_tattoos",
         domain: DomainId::Domain2,
-        title: "Henna / Tattoos (0xba-0xbc, 0xe3-0xe5, +5 cap)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for dye equip/remove, class/slot restrictions, +5 stat cap, and cancel fee refunds.",
+        title: "Henna / Tattoos (0xba-0xbf, 0xe2-0xe6, +5 cap, 3 slots, 5-dye refund, relog)",
+        status: ContractStatus::OracleReadyRed,
+        linked_checks: &["c4_combat_skills::henna_tattoos"],
+        gap_reason: "Live TCP oracle written in c4_skills_buffs_ext.rs; server Henna domain not yet implemented.",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.dance_song_mp_stacking",
         domain: DomainId::Domain2,
-        title: "Dances & Songs live MP penalty stacking",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for cumulative Dance/Song MP cost stacking across active buff slots.",
+        title: "Dances & Songs live MP penalty stacking (+100% per active song/dance)",
+        status: ContractStatus::OracleReadyRed,
+        linked_checks: &["c4_combat_skills::dance_song_mp_stacking"],
+        gap_reason: "Live TCP oracle written in c4_skills_buffs_ext.rs; server cumulative song/dance MP penalty not yet implemented.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2604,9 +2606,9 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 161 {
+    if ALL_ORACLE_CHECK_IDS.len() != 163 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 161 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 163 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

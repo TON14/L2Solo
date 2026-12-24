@@ -1033,6 +1033,70 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             return Err("truncated confirm_dlg must fail".to_string());
         }
 
+        // HennaEquipList (0xe2), HennaItemInfo (0xe3), HennaInfo (0xe4),
+        // HennaUnequipList (0xe5), HennaItemRemoveInfo (0xe6)
+        {
+            use crate::wire_client::{
+                decode_henna_equip_list, decode_henna_info, decode_henna_item_info,
+                decode_henna_item_remove_info, decode_henna_unequip_list,
+            };
+            let mut he = PacketWriter::new(0xe2);
+            he.write_d(500_000).write_d(3).write_d(1)
+                .write_d(169).write_d(4613).write_d(10).write_d(628_000).write_d(1);
+            let he_b = he.finish(false);
+            let he_d = decode_henna_equip_list(&he_b).map_err(|e| format!("henna_equip_list: {e}"))?;
+            if he_d.adena != 500_000 || he_d.slots != 3 || he_d.rows.len() != 1 || he_d.rows[0].symbol_id != 169 {
+                return Err(format!("henna_equip_list mismatch: {he_d:?}"));
+            }
+            if decode_henna_equip_list(&he_b[..10]).is_ok() {
+                return Err("truncated henna_equip_list must fail".to_string());
+            }
+            let mut hi = PacketWriter::new(0xe3);
+            hi.write_d(169).write_d(4613).write_d(10).write_d(628_000).write_d(1).write_d(900_000);
+            for (cur, proj) in [(21, 21i8), (40, 44), (43, 39), (25, 25), (30, 30), (11, 11)] {
+                hi.write_d(cur).write_c(proj as u8);
+            }
+            let hi_b = hi.finish(false);
+            let hi_d = decode_henna_item_info(&hi_b).map_err(|e| format!("henna_item_info: {e}"))?;
+            if hi_d.symbol_id != 169 || hi_d.projected_stats[1] != 44 || hi_d.projected_stats[2] != 39 {
+                return Err(format!("henna_item_info mismatch: {hi_d:?}"));
+            }
+            if decode_henna_item_info(&hi_b[..20]).is_ok() {
+                return Err("truncated henna_item_info must fail".to_string());
+            }
+            let mut hinfo = PacketWriter::new(0xe4);
+            for d in [0i8, 5, -4, 0, -4, 0] {
+                hinfo.write_c(d as u8);
+            }
+            hinfo.write_d(3).write_d(2).write_d(169).write_d(169).write_d(170).write_d(170);
+            let hinfo_b = hinfo.finish(false);
+            let hinfo_d = decode_henna_info(&hinfo_b).map_err(|e| format!("henna_info: {e}"))?;
+            if hinfo_d.stat_deltas != [0, 5, -4, 0, -4, 0] || hinfo_d.drawn_symbol_ids != vec![169, 170] {
+                return Err(format!("henna_info mismatch: {hinfo_d:?}"));
+            }
+            if decode_henna_info(&hinfo_b[..10]).is_ok() {
+                return Err("truncated henna_info must fail".to_string());
+            }
+            let mut hu = PacketWriter::new(0xe5);
+            hu.write_d(500_000).write_d(3).write_d(1)
+                .write_d(169).write_d(4613).write_d(5).write_d(125_600).write_d(1);
+            let hu_b = hu.finish(false);
+            let hu_d = decode_henna_unequip_list(&hu_b).map_err(|e| format!("henna_unequip_list: {e}"))?;
+            if hu_d.rows.len() != 1 || hu_d.rows[0].amount != 5 {
+                return Err(format!("henna_unequip_list mismatch: {hu_d:?}"));
+            }
+            let mut hri = PacketWriter::new(0xe6);
+            hri.write_d(169).write_d(4613).write_d(5).write_d(125_600).write_d(1).write_d(500_000);
+            for (cur, proj) in [(21, 21i8), (44, 40), (39, 43), (25, 25), (30, 30), (11, 11)] {
+                hri.write_d(cur).write_c(proj as u8);
+            }
+            let hri_b = hri.finish(false);
+            let hri_d = decode_henna_item_remove_info(&hri_b).map_err(|e| format!("henna_item_remove_info: {e}"))?;
+            if hri_d.amount != 5 || hri_d.projected_stats[1] != 40 {
+                return Err(format!("henna_item_remove_info mismatch: {hri_d:?}"));
+            }
+        }
+
         // ExFishingStart (0xfe 0x13) & ex_sub_opcode
         let mut fs_pkt = PacketWriter::new(0xfe);
         fs_pkt.write_h(0x13).write_d(5).write_d(1).write_d(100).write_d(200).write_d(-3000);
@@ -1895,9 +1959,9 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if full.summary.domains.len() != 11 {
             return Err(format!("expected 11 domains, got {}", full.summary.domains.len()));
         }
-        if full.summary.mapped_oracle_checks != 161 {
+        if full.summary.mapped_oracle_checks != 163 {
             return Err(format!(
-                "expected 161 mapped oracle checks (incl. 4 harness infra), got {}",
+                "expected 163 mapped oracle checks (incl. 4 harness infra), got {}",
                 full.summary.mapped_oracle_checks
             ));
         }

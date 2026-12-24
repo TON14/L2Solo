@@ -937,7 +937,25 @@ fn run_toggle_relog_persistence_probe(
     timeout: Duration,
 ) -> Result<String, String> {
     ensure_char_with_class(game_port, ACCOUNT_TOGGLE, CHAR_TOGGLE, 3, 49, timeout)?;
-    let (mut orc, _ui) = login_and_read(game_port, ACCOUNT_TOGGLE, true, 250, timeout)?;
+    let (mut orc, _ui_base) = login_and_read(game_port, ACCOUNT_TOGGLE, true, 250, timeout)?;
+    let orc_id = orc
+        .actor_id()
+        .ok_or_else(|| "missing actor_id for toggle char".to_string())?;
+    let latest_patk = |client: &C4WireClient, id: i32| -> Option<i32> {
+        client
+            .packet_log()
+            .iter()
+            .rev()
+            .find_map(|p| {
+                (p.opcode == Some(0x04))
+                    .then(|| decode_user_info(&p.body).ok())
+                    .flatten()
+                    .filter(|u| u.actor_id == id)
+                    .map(|u| u.p_atk)
+            })
+    };
+    let patk_base = latest_patk(&orc, orc_id)
+        .ok_or_else(|| "missing base UserInfo p_atk for toggle char".to_string())?;
     let cast_seq = orc.next_seq();
     orc.skill_use(SOUL_CRY_SKILL_ID, false, false)?;
     let _live_abn_pkt = orc.wait_packet(cast_seq, timeout, |p| {
@@ -945,6 +963,8 @@ fn run_toggle_relog_persistence_probe(
             && decode_abnormal_status_entries(&p.body)
                 .is_ok_and(|entries| entries.iter().any(|&(sid, _, _)| sid == SOUL_CRY_SKILL_ID))
     })?;
+    orc.pump(Duration::from_millis(120));
+    let patk_active = latest_patk(&orc, orc_id).unwrap_or(patk_base);
     orc.logout_and_close_ack(timeout)
         .map_err(|e| format!("orc toggle logout failed: {e}"))?;
 
@@ -964,6 +984,7 @@ fn run_toggle_relog_persistence_probe(
     };
 
     let (mut orc2, _ui2) = login_and_read(game_port, ACCOUNT_TOGGLE, true, 200, timeout)?;
+    let orc2_id = orc2.actor_id().unwrap_or(orc_id);
     // Server only emits AbnormalStatusUpdate (0x7f) on login when restored effects are non-empty,
     // so a timeout means zero effects were restored (not a transport error).
     let relogin_has_toggle = match orc2.wait_packet(0, Duration::from_secs(2), |p| p.opcode == Some(0x7f)) {
@@ -977,6 +998,7 @@ fn run_toggle_relog_persistence_probe(
             return Err(format!("relogin 0x7f wait transport error: {e}"));
         }
     };
+    let patk_relog = latest_patk(&orc2, orc2_id).unwrap_or(0);
     orc2.logout_and_close_ack(timeout)
         .map_err(|e| format!("orc toggle relogin logout failed: {e}"))?;
 
@@ -985,8 +1007,13 @@ fn run_toggle_relog_persistence_probe(
             "toggle Soul Cry ({SOUL_CRY_SKILL_ID}) dropped across logout/relogin (expected togglesPersisted=true per effect.expiry_persistence): db_has_toggle={db_has_toggle} relogin_has_toggle={relogin_has_toggle} db_effects={raw_db_effects:?}"
         ));
     }
+    if patk_relog <= patk_base || patk_relog != patk_active {
+        return Err(format!(
+            "toggle Soul Cry ({SOUL_CRY_SKILL_ID}) stat modifier not restored on relogin: base_pAtk={patk_base} active_pAtk={patk_active} relogin_pAtk={patk_relog}"
+        ));
+    }
     Ok(format!(
-        "toggle Soul Cry ({SOUL_CRY_SKILL_ID}) persisted in DB and restored in 0x7f across relogin"
+        "toggle Soul Cry ({SOUL_CRY_SKILL_ID}) persisted in DB, restored in 0x7f, and pAtk {patk_base}->{patk_active}->{patk_relog} across relogin"
     ))
 }
 
