@@ -1075,10 +1075,13 @@ pub(super) fn restore_effects_from_json(
             .get("stackFamily")
             .and_then(JsonValue::as_str)
             .map(str::to_string);
-        let dispellable = obj
-            .get("dispellable")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(true);
+        let dispellable = if toggle {
+            false
+        } else {
+            obj.get("dispellable")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true)
+        };
         let mut stats = Vec::new();
         let mut bool_stats = Vec::new();
         if let Some(stats_map) = obj.get("stats").and_then(JsonValue::as_object) {

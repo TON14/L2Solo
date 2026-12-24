@@ -60,7 +60,7 @@ def witScopedSkill (skillId : Nat) : Bool :=
 
 /-- Apply the WIT-scaling scope to a skill's base recovery percent. -/
 def skillRecoveryPct (skillId : Nat) (basePower witMod : Rat) : Rat :=
-  if witScopedSkill skillId || 0 < basePower then resurrectRestorePct basePower witMod else basePower
+  if witScopedSkill skillId then resurrectRestorePct basePower witMod else basePower
 
 /-- Caster view for mass resurrection target selection (`Attack.resolveSkillTargets`). -/
 structure MassResurrectCaster where

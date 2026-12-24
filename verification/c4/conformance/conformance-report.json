@@ -7,12 +7,12 @@
     "timestamps": false,
     "inputs": {
       "mapping.json": {
-        "sha256": "c6e7f9024bed6dee2a7b0575a1cd476b8082517ff140f4d91bb23e0b7bd95f3c",
+        "sha256": "a69343c87057baa70c3de3027505411799b28f38402fe6b01381d2a02c8e212c",
         "bytes": 629901
       },
       "adapter-results.json": {
-        "sha256": "ecd612b123ff37fcb91e02a265d2010b676c53dfb1fdd1b7bea3eafc18745622",
-        "bytes": 98900
+        "sha256": "4e4fc447147e9c77091c95e8d840df828faccc60e1ff05fc4b59d886d5844315",
+        "bytes": 99411
       },
       "existing-test-results.json": {
         "sha256": "b6a711b45919a56f181b1fe799c62a3c189c63cfca15fa17b5079f36bb1193a6",
@@ -50,9 +50,9 @@
       "executed": 307,
       "notExecuted": 9,
       "byStatus": {
-        "pass": 254,
+        "pass": 253,
         "fail": 0,
-        "unsupported": 53,
+        "unsupported": 54,
         "not-executed": 9
       },
       "byConformanceClass": {
@@ -78,10 +78,10 @@
       "files": 103,
       "total": 7440,
       "adapterHandled": 7333,
-      "adapterSupported": 7206,
-      "adapterPass": 7206,
+      "adapterSupported": 7204,
+      "adapterPass": 7204,
       "adapterFail": 0,
-      "adapterUnsupported": 127,
+      "adapterUnsupported": 129,
       "executableByExistingOracleTests": 626,
       "fileLevelByExistingOracleTests": 626,
       "executedByExistingOracleTests": 549,
@@ -104,16 +104,16 @@
         "vectorsUpperBound": 496
       },
       "union": {
-        "lowerBound": 7259,
-        "upperBound": 7259,
+        "lowerBound": 7257,
+        "upperBound": 7257,
         "exact": true
       },
       "coverage": {
-        "adapterVerdictPct": 96.85,
+        "adapterVerdictPct": 96.83,
         "adapterHandledPct": 98.56,
         "existingOracleTestsPct": 7.38,
-        "combinedLowerBoundPct": 97.57,
-        "combinedUpperBoundPct": 97.57
+        "combinedLowerBoundPct": 97.54,
+        "combinedUpperBoundPct": 97.54
       },
       "definition": "Oracle vectors are the committed vectors in verification/c4/oracle-vectors (103 files, 7440 vectors). adapterHandled = vectors handed to Rust adapters, including Unsupported outcomes (runner totals.executed). adapterSupported = vectors that received an adapter verdict (pass + fail); coverage percentages use adapterSupported / total, never adapterHandled. executedByExistingOracleTests = rule vectors actually executed by existing oracle-corpus tests that ran in existing-test-results.json (mapping executor.oracleVectorsExecutable = sum of existing-test-coverage vectorsByRule; filtered tests count only what they execute, e.g. karma-exp-wash.json 16 file vectors -> 2 executed); executableByExistingOracleTests/fileLevelByExistingOracleTests = rule vectors in the linked oracle files before filtering (mapping executor.oracleVectorsFileLevel). Reported separately from adapters. union lower/upper bounds are summed per rule as max(adapterSupported, existingOracleExecuted) and min(total, adapterSupported + existingOracleExecuted); they are exact when no rule mixes partial existing coverage with adapter verdicts. Overlap between adapter-supported and existing-oracle-covered vectors is bounded per rule by max(0, a+e-total)..min(a,e). adapterSupported + existingExecuted is never treated as additive when overlap rules exist."
     },
@@ -130,17 +130,17 @@
       "rulesWithAdapter": 304,
       "rulesExecuted": 304,
       "rulesSupported": 295,
-      "rulesFullyPassing": 251,
+      "rulesFullyPassing": 250,
       "rulesWithFailures": 0,
-      "rulesWithUnsupported": 53,
+      "rulesWithUnsupported": 54,
       "rulesAllUnsupported": 9,
       "vectors": 7440,
       "executed": 7333,
-      "supported": 7206,
+      "supported": 7204,
       "rulesWithAdapterExecution": 295,
-      "pass": 7206,
+      "pass": 7204,
       "fail": 0,
-      "unsupported": 127
+      "unsupported": 129
     },
     "failures": {
       "adapter": 0,
@@ -163,8 +163,8 @@
       "openRules": 0
     },
     "unsupported": {
-      "vectors": 127,
-      "rules": 53,
+      "vectors": 129,
+      "rules": 54,
       "allUnsupportedRules": 9,
       "allUnsupportedVectors": 14
     },
@@ -468,13 +468,13 @@
       "rules": 298,
       "executed": 298,
       "notExecuted": 0,
-      "passing": 254,
+      "passing": 253,
       "failing": 0,
-      "unsupported": 44,
+      "unsupported": 45,
       "byStatus": {
-        "pass": 254,
+        "pass": 253,
         "fail": 0,
-        "unsupported": 44,
+        "unsupported": 45,
         "not-executed": 0
       },
       "oracleVectors": {
@@ -482,18 +482,18 @@
         "executableByExistingOracleTests": 626,
         "executedByExistingOracleTests": 549,
         "adapterHandled": 7319,
-        "adapterSupported": 7206,
-        "unionLowerBound": 7259,
-        "unionUpperBound": 7259
+        "adapterSupported": 7204,
+        "unionLowerBound": 7257,
+        "unionUpperBound": 7257
       },
       "adapter": {
         "rulesWithAdapter": 295,
         "rulesExecuted": 295,
-        "supported": 7206,
+        "supported": 7204,
         "executed": 7319,
-        "pass": 7206,
+        "pass": 7204,
         "fail": 0,
-        "unsupported": 113,
+        "unsupported": 115,
         "allUnsupportedRules": 0
       },
       "existingTests": {
@@ -810,13 +810,13 @@
       "rules": 71,
       "executed": 71,
       "notExecuted": 0,
-      "passing": 65,
+      "passing": 64,
       "failing": 0,
-      "unsupported": 6,
+      "unsupported": 7,
       "byStatus": {
-        "pass": 65,
+        "pass": 64,
         "fail": 0,
-        "unsupported": 6,
+        "unsupported": 7,
         "not-executed": 0
       },
       "oracleVectors": {
@@ -824,18 +824,18 @@
         "executableByExistingOracleTests": 78,
         "executedByExistingOracleTests": 78,
         "adapterHandled": 2236,
-        "adapterSupported": 2225,
-        "unionLowerBound": 2230,
-        "unionUpperBound": 2230
+        "adapterSupported": 2223,
+        "unionLowerBound": 2228,
+        "unionUpperBound": 2228
       },
       "adapter": {
         "rulesWithAdapter": 70,
         "rulesExecuted": 70,
-        "supported": 2225,
+        "supported": 2223,
         "executed": 2236,
-        "pass": 2225,
+        "pass": 2223,
         "fail": 0,
-        "unsupported": 11,
+        "unsupported": 13,
         "allUnsupportedRules": 0
       },
       "existingTests": {
@@ -1082,10 +1082,10 @@
     "files": 103,
     "total": 7440,
     "adapterHandled": 7333,
-    "adapterSupported": 7206,
-    "adapterPass": 7206,
+    "adapterSupported": 7204,
+    "adapterPass": 7204,
     "adapterFail": 0,
-    "adapterUnsupported": 127,
+    "adapterUnsupported": 129,
     "executableByExistingOracleTests": 626,
     "fileLevelByExistingOracleTests": 626,
     "executedByExistingOracleTests": 549,
@@ -1108,16 +1108,16 @@
       "vectorsUpperBound": 496
     },
     "union": {
-      "lowerBound": 7259,
-      "upperBound": 7259,
+      "lowerBound": 7257,
+      "upperBound": 7257,
       "exact": true
     },
     "coverage": {
-      "adapterVerdictPct": 96.85,
+      "adapterVerdictPct": 96.83,
       "adapterHandledPct": 98.56,
       "existingOracleTestsPct": 7.38,
-      "combinedLowerBoundPct": 97.57,
-      "combinedUpperBoundPct": 97.57
+      "combinedLowerBoundPct": 97.54,
+      "combinedUpperBoundPct": 97.54
     },
     "definition": "Oracle vectors are the committed vectors in verification/c4/oracle-vectors (103 files, 7440 vectors). adapterHandled = vectors handed to Rust adapters, including Unsupported outcomes (runner totals.executed). adapterSupported = vectors that received an adapter verdict (pass + fail); coverage percentages use adapterSupported / total, never adapterHandled. executedByExistingOracleTests = rule vectors actually executed by existing oracle-corpus tests that ran in existing-test-results.json (mapping executor.oracleVectorsExecutable = sum of existing-test-coverage vectorsByRule; filtered tests count only what they execute, e.g. karma-exp-wash.json 16 file vectors -> 2 executed); executableByExistingOracleTests/fileLevelByExistingOracleTests = rule vectors in the linked oracle files before filtering (mapping executor.oracleVectorsFileLevel). Reported separately from adapters. union lower/upper bounds are summed per rule as max(adapterSupported, existingOracleExecuted) and min(total, adapterSupported + existingOracleExecuted); they are exact when no rule mixes partial existing coverage with adapter verdicts. Overlap between adapter-supported and existing-oracle-covered vectors is bounded per rule by max(0, a+e-total)..min(a,e). adapterSupported + existingExecuted is never treated as additive when overlap rules exist."
   },
@@ -1214,17 +1214,17 @@
     "rulesWithAdapter": 304,
     "rulesExecuted": 304,
     "rulesSupported": 295,
-    "rulesFullyPassing": 251,
+    "rulesFullyPassing": 250,
     "rulesWithFailures": 0,
-    "rulesWithUnsupported": 53,
+    "rulesWithUnsupported": 54,
     "rulesAllUnsupported": 9,
     "vectors": 7440,
     "executed": 7333,
-    "supported": 7206,
+    "supported": 7204,
     "rulesWithAdapterExecution": 295,
-    "pass": 7206,
+    "pass": 7204,
     "fail": 0,
-    "unsupported": 127
+    "unsupported": 129
   },
   "failures": [],
   "mismatchAnalysis": {
@@ -1435,9 +1435,9 @@
     }
   },
   "unsupported": {
-    "vectors": 127,
-    "rules": 53,
-    "withMatchingDivergence": 34,
+    "vectors": 129,
+    "rules": 54,
+    "withMatchingDivergence": 35,
     "allUnsupported": {
       "count": 9,
       "vectors": 14,
@@ -1872,6 +1872,33 @@
           "label": "adapter limitation (not a mismatch)",
           "crosswalkApplied": false,
           "note": "adapter limitation (not a mismatch); related documented divergence(s): damage.target_modifiers#1, damage.target_modifiers#2, damage.target_modifiers#3, damage.target_modifiers#4"
+        }
+      },
+      {
+        "ruleId": "effect.expiry_persistence",
+        "vectors": 2,
+        "messages": [
+          "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)"
+        ],
+        "matchingDivergenceIds": [
+          "effect.expiry_persistence#1"
+        ],
+        "divergences": [
+          {
+            "id": "effect.expiry_persistence#1",
+            "classification": "implementation_gap",
+            "severity": "medium",
+            "summary": "D3b-5: runtime persists only buffs; debuffs, toggles and DoT/HoT/mana tick state are not persisted across relogin. Goal v14 Lean completeness proves the persist-all model in C4Spec/Effects (activity/persist/prune, serialized schema roundtrip, restore stack/order/phase/fields; 84 new theorems); runtime persist-all implementation, SQLite/JSON wire, UserInfo packet order and tick scheduling remain Goal v15 one-pass clean-core runtime handoff #293/#331.",
+            "issue": "https://github.com/TON14/L2Solo/issues/293"
+          }
+        ],
+        "allUnsupported": false,
+        "existingTestExecutable": false,
+        "assessment": {
+          "verdict": "unsupported",
+          "label": "adapter limitation (not a mismatch)",
+          "crosswalkApplied": false,
+          "note": "adapter limitation (not a mismatch); related documented divergence(s): effect.expiry_persistence#1"
         }
       },
       {
@@ -3065,6 +3092,18 @@
         "vectorId": "reflect-source-audit",
         "file": "effects.json",
         "message": "effect.damage_reflection: armorSet3551ReflectDam/infinityReflectDam/infinityReflectSkill checked; equipmentReflectSkillEntryCount=5 vs expected Some(6) (TON14/L2Solo#486, verified dynamically in l2-base-c4-verifier) and raidBossExcluded remain unsupported"
+      },
+      {
+        "ruleId": "effect.expiry_persistence",
+        "vectorId": "restore-before-userinfo-order",
+        "file": "effects.json",
+        "message": "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)"
+      },
+      {
+        "ruleId": "effect.expiry_persistence",
+        "vectorId": "restore-persist-all-policy-audit",
+        "file": "effects.json",
+        "message": "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)"
       },
       {
         "ruleId": "geodata.barrier_garden_of_eva",
@@ -14491,7 +14530,7 @@
       "leanStatus": "proven",
       "issue": "https://github.com/TON14/L2Solo/issues/293",
       "knownDivergences": 1,
-      "reason": "vector-executable: l2-c4-conformance adapter supported 16/16 vectors (pass 16, fail 0, unsupported 0).",
+      "reason": "vector-executable: l2-c4-conformance adapter supported 14/16 vectors (pass 14, fail 0, unsupported 2).",
       "rustImpl": {
         "pureCore": [],
         "runtime": [
@@ -14504,18 +14543,18 @@
       },
       "blocking": false,
       "executed": true,
-      "status": "pass",
+      "status": "unsupported",
       "reasons": [
-        "adapter: 16/16 vector(s) passed"
+        "adapter: 2 vector(s) unsupported"
       ],
       "oracleVectors": {
         "total": 16,
         "executableByExistingOracleTests": 0,
         "executedByExistingOracleTests": 0,
         "adapterHandled": 16,
-        "adapterSupported": 16,
-        "unionLowerBound": 16,
-        "unionUpperBound": 16
+        "adapterSupported": 14,
+        "unionLowerBound": 14,
+        "unionUpperBound": 14
       },
       "oracleFiles": [
         "oracle-vectors/effects.json"
@@ -14523,7 +14562,26 @@
       "referenceDivergenceIds": [
         "effect.expiry_persistence#1"
       ],
-      "divergenceAssessment": null,
+      "divergenceAssessment": {
+        "kind": "unsupported",
+        "verdict": "unsupported",
+        "label": "adapter limitation (not a mismatch)",
+        "matchingDivergenceIds": [
+          "effect.expiry_persistence#1"
+        ],
+        "crosswalkApplied": false,
+        "issue": null,
+        "note": "adapter limitation (not a mismatch); related documented divergence(s): effect.expiry_persistence#1",
+        "divergences": [
+          {
+            "id": "effect.expiry_persistence#1",
+            "classification": "implementation_gap",
+            "severity": "medium",
+            "summary": "D3b-5: runtime persists only buffs; debuffs, toggles and DoT/HoT/mana tick state are not persisted across relogin. Goal v14 Lean completeness proves the persist-all model in C4Spec/Effects (activity/persist/prune, serialized schema roundtrip, restore stack/order/phase/fields; 84 new theorems); runtime persist-all implementation, SQLite/JSON wire, UserInfo packet order and tick scheduling remain Goal v15 one-pass clean-core runtime handoff #293/#331.",
+            "issue": "https://github.com/TON14/L2Solo/issues/293"
+          }
+        ]
+      },
       "modelCorrection": {
         "level": null,
         "label": null,
@@ -14535,10 +14593,10 @@
         "hasAdapter": true,
         "vectors": 16,
         "executed": 16,
-        "supported": 16,
-        "pass": 16,
+        "supported": 14,
+        "pass": 14,
         "fail": 0,
-        "unsupported": 0,
+        "unsupported": 2,
         "allUnsupported": false
       },
       "existingTests": {

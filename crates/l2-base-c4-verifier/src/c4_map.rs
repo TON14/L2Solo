@@ -1133,9 +1133,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.resurrect_low_wit_and_scrolls",
         domain: DomainId::Domain2,
         title: "Resurrection low-WIT scaling & pet/blessed scrolls",
-        status: ContractStatus::VerifiedE2eGreen,
+        status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::resurrect_low_wit_and_scrolls"],
-        gap_reason: "",
+        gap_reason: "Live Shillien Oracle WIT=19 bounded check green and pure-core/in-process death.rs tests verify raw 100% scrolls 2014/2049/2062/2179; live TCP RequestUseItem scroll dispatch awaits Stream A items.rs integration.",
         temporary_shortcut: None,
     },
     C4Contract {

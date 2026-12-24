@@ -588,11 +588,12 @@ fn check_4_6_effect_pool_20_and_refresh(
         admin_set_level(&mut deb, 62, timeout)?;
         admin_change_class(&mut deb, SORCERER_CLASS_ID, timeout)?;
         let deb_bssp = equip_mage_weapon_and_bssp(&mut deb, "HeadlessDeb", 10, timeout)?;
-        admin_set_level(&mut deb_t, 14, timeout)?;
+        admin_set_level(&mut deb_t, 25, timeout)?;
         admin_teleport_and_appear(&mut deb, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         admin_teleport_and_appear(&mut deb_t, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         select_target(&mut deb, deb_t_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let mut dur1: Option<i32> = None;
+        let mut hp_after_land1: Option<u32> = None;
         for attempt in 0..4 {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_millis(12_500));
@@ -613,6 +614,7 @@ fn check_4_6_effect_pool_20_and_refresh(
             }
             if let Some(&(_, _, d)) = matches.first() {
                 dur1 = Some(*d);
+                hp_after_land1 = latest_actor_hp(&deb_t, deb_t_id, 0);
                 break;
             }
         }
@@ -620,25 +622,34 @@ fn check_4_6_effect_pool_20_and_refresh(
             gaps.push("debuff_1168_never_landed_live_for_refresh_check".to_string());
             return Ok(());
         };
-        // Wait 12.5s (1 reuse cycle) and prove Poison (1168, 30s) is STILL active BEFORE re-casting.
+        // Wait 12.5s (1 reuse cycle) and prove Poison (1168, 30s) is STILL active AND ticking live BEFORE re-casting.
         let land1_at = std::time::Instant::now();
         let mut refreshed = false;
         let mut active_before_recast = false;
         let mut last_diag = String::new();
         for attempt in 0..2 {
+            let mut active_now = false;
             std::thread::sleep(Duration::from_millis(12_500));
             deb_t.pump(Duration::from_millis(150));
             let elapsed_s = land1_at.elapsed().as_secs();
             let pre_entries = latest_abnormal_entries(&deb_t, 0);
+            let hp_now = latest_actor_hp(&deb_t, deb_t_id, 0);
+            let hp_dropped = match (hp_after_land1, hp_now) {
+                (Some(h0), Some(h1)) => h1 < h0,
+                _ => false,
+            };
             if let Some(&(_, _, rem)) = pre_entries.iter().find(|(sid, _, _)| *sid == 1168) {
                 let est_rem = rem - elapsed_s as i32;
-                if est_rem > 0 && elapsed_s < 26 {
-                    active_before_recast = true;
+                if est_rem > 0 && elapsed_s < 26 && hp_dropped {
+                    active_now = true;
                 }
             }
-            if !active_before_recast {
+            active_before_recast = active_now;
+            if !active_now {
                 if attempt == 0 {
-                    gaps.push("debuff_1168_not_confirmed_active_before_refresh_recast".to_string());
+                    gaps.push(format!(
+                        "debuff_1168_not_confirmed_ticking_live_before_recast(el={elapsed_s}s, hp_before={hp_after_land1:?}, hp_now={hp_now:?})"
+                    ));
                 }
                 break;
             }
@@ -668,6 +679,45 @@ fn check_4_6_effect_pool_20_and_refresh(
         }
         if !refreshed {
             gaps.push(format!("equal_level_debuff_1168_did_not_refresh_duration_live(initial={d1}s, active_before={active_before_recast}, {last_diag})"));
+        }
+        // Mixed buff+debuff 20-slot overflow check: fill Lv25 deb_t to 20 buffs, then land Poison (1168) ->
+        // must keep total <= 20, contain 1168, and evict oldest buff (DEBUFF_RESERVED_SLOTS == 0).
+        let seq_fb2 = deb_t.next_seq();
+        admin_full_buff(&mut deb_t, timeout)?;
+        deb_t.pump(Duration::from_millis(250));
+        let pre_mix = latest_abnormal_entries(&deb_t, seq_fb2);
+        let pre_mix_len = pre_mix.len();
+        let pre_mix_first = pre_mix.first().map(|e| e.0);
+        if pre_mix_len == 20 && !pre_mix.iter().any(|(sid, _, _)| *sid == 1168) {
+            let mut mixed_ok = false;
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(12_500));
+                }
+                if let Some(obj) = deb_bssp {
+                    let _ = deb.use_item(obj);
+                }
+                let seq_mx = deb_t.next_seq();
+                let seq_mx_d = deb.next_seq();
+                deb.skill_use(1168, true, false)?;
+                let _ = deb.wait_packet(seq_mx_d, Duration::from_secs(7), |p| p.opcode == Some(0x76));
+                deb_t.pump(Duration::from_millis(900));
+                let after_mix = latest_abnormal_entries(&deb_t, seq_mx);
+                if after_mix.iter().any(|(sid, _, _)| *sid == 1168) {
+                    if after_mix.len() > 20 {
+                        gaps.push(format!("mixed_buff_debuff_pool_exceeded_20(len={})", after_mix.len()));
+                    } else if pre_mix_first.is_some_and(|old| after_mix.iter().any(|(sid, _, _)| *sid == old)) {
+                        gaps.push(format!("mixed_buff_debuff_pool_failed_to_evict_oldest_{pre_mix_first:?}"));
+                    }
+                    mixed_ok = true;
+                    break;
+                }
+            }
+            if !mixed_ok {
+                gaps.push("mixed_buff_debuff_pool_poison_1168_never_landed".to_string());
+            }
+        } else if pre_mix_len != 20 {
+            gaps.push(format!("mixed_buff_debuff_pool_admin_full_buff_len_{pre_mix_len}_expected_20"));
         }
         Ok(())
     })();
@@ -842,9 +892,11 @@ fn check_4_7_cast_interrupt_maxhp_and_level(
             let caster_max_hp = latest_user_info_for(&caster, caster_id, 0)
                 .map(|u| u.max_hp)
                 .unwrap_or(0);
+            let mut cp_stripped = false;
             for _ in 0..4 {
                 let cur_hp = latest_actor_hp(&caster, caster_id, 0).unwrap_or(caster_max_hp as u32);
                 if i64::from(cur_hp) < i64::from(caster_max_hp) {
+                    cp_stripped = true;
                     break;
                 }
                 let _ = select_target(&mut hitter2, caster_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout);
@@ -852,13 +904,24 @@ fn check_4_7_cast_interrupt_maxhp_and_level(
                 caster.pump(Duration::from_millis(1200));
                 let _ = stop_auto_attack(&mut hitter2, OPEN_SPOT);
             }
+            if !cp_stripped
+                && i64::from(latest_actor_hp(&caster, caster_id, 0).unwrap_or(caster_max_hp as u32))
+                    >= i64::from(caster_max_hp)
+            {
+                return Err("heavy_hit_branch_failed_to_strip_caster_cp".to_string());
+            }
             let mut heavy_canceled = false;
             for _ in 0..6 {
                 let _ = select_target(&mut caster, h2_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout);
                 let _ = select_target(&mut hitter2, caster_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout);
                 let seq_hv = caster.next_seq();
                 caster.skill_use(1177, true, false)?;
-                let _ = caster.wait_packet(seq_hv, Duration::from_secs(4), |p| p.opcode == Some(0x48));
+                caster
+                    .wait_packet(seq_hv, Duration::from_secs(4), |p| {
+                        p.opcode == Some(0x48)
+                            && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1177)
+                    })
+                    .map_err(|e| format!("heavy_hit_caster_1177_missing_0x48: {e}"))?;
                 hitter2.attack(caster_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, true)?;
                 let got_cancel = caster
                     .wait_packet(seq_hv, Duration::from_millis(3500), |p| p.opcode == Some(0x49))
@@ -1981,7 +2044,8 @@ fn check_new_1_1_reflect_skill(
         for friendly_sid in [1015, 1040, 1068] {
             let seq_f = cast.next_seq();
             cast.skill_use(friendly_sid, false, false)?;
-            let _ = cast.wait_packet(seq_f, Duration::from_secs(6), |p| p.opcode == Some(0x76));
+            cast.wait_packet(seq_f, Duration::from_secs(6), |p| p.opcode == Some(0x76))
+                .map_err(|e| format!("friendly_skill_{friendly_sid}_missing_0x76: {e}"))?;
             cast.pump(Duration::from_millis(900));
             if latest_abnormal_entries(&cast, seq_f).iter().any(|(sid, _, _)| *sid == friendly_sid) {
                 gaps.push(format!("friendly_skill_{friendly_sid}_wrongly_reflected_onto_caster"));
@@ -2374,6 +2438,9 @@ fn check_new_1_3_dispel_cancel_bane_mass(
             };
             if !icons.iter().any(|(sid, _, _)| *sid == 1085) {
                 mb_ok = true;
+                if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
+                    gaps.push(format!("mage_bane_1351_removed_unrelated_buffs(icons={icons:?})"));
+                }
                 let ui_mb = latest_user_info_for(&tgt, tgt_id, 0).unwrap_or(ui_buffed.clone());
                 if ui_mb.cast_spd >= ui_buffed.cast_spd {
                     gaps.push(format!("mage_bane_1351_did_not_drop_cast_spd({}->{})", ui_buffed.cast_spd, ui_mb.cast_spd));
@@ -2384,11 +2451,93 @@ fn check_new_1_3_dispel_cancel_bane_mass(
         if !mb_ok {
             gaps.push("mage_bane_1351_did_not_remove_acumen_1085_live".to_string());
         }
+        // Live Mass Warrior Bane (1344) & Mass Mage Bane (1345) via Lv78 Soultaker (classId 95) inside radius 300.
+        let (mut staker, _) = login_or_create_char(game_port, "headless_dsp_m", "HeadlessDispM", HUMAN_MYSTIC_CLASS_ID, timeout)?;
+        let mass_res: Result<(), String> = (|| {
+            admin_set_level(&mut staker, 20, timeout)?;
+            admin_change_class(&mut staker, WIZARD_CLASS_ID, timeout)?;
+            admin_set_level(&mut staker, 40, timeout)?;
+            admin_change_class(&mut staker, 13, timeout)?;
+            admin_set_level(&mut staker, 78, timeout)?;
+            admin_change_class(&mut staker, 95, timeout)?;
+            let staker_bssp = equip_mage_weapon_and_bssp(&mut staker, "HeadlessDispM", 20, timeout)?;
+            admin_teleport_and_appear(&mut staker, OPEN_SPOT.0, OPEN_SPOT.1 - 80, OPEN_SPOT.2, timeout)?;
+            select_target(&mut pp, tgt_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            for sid in [1040, 1068, 1086, 1085] {
+                let seq_mb0 = tgt.next_seq();
+                pp.skill_use(sid, false, false)?;
+                wait_for_effect(&mut tgt, seq_mb0, sid, Duration::from_secs(6))
+                    .map_err(|e| format!("mass_bane_rebuff_{sid}_failed: {e}"))?;
+            }
+            select_target(&mut staker, tgt_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            let mut mwb_ok = false;
+            for attempt in 0..8 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(10_500));
+                }
+                if let Some(obj) = staker_bssp {
+                    let _ = staker.use_item(obj);
+                }
+                let seq_mw = tgt.next_seq();
+                let seq_mw_c = staker.next_seq();
+                staker.skill_use(1344, true, false)?;
+                let _ = staker.wait_packet(seq_mw_c, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+                tgt.pump(Duration::from_millis(500));
+                let icons = if tgt.packets_from(seq_mw).any(|p| p.opcode == Some(0x7f)) {
+                    latest_abnormal_entries(&tgt, seq_mw)
+                } else {
+                    latest_abnormal_entries(&tgt, 0)
+                };
+                if !icons.iter().any(|(sid, _, _)| *sid == 1086) {
+                    mwb_ok = true;
+                    if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
+                        gaps.push(format!("mass_warrior_bane_1344_removed_unrelated_buffs(icons={icons:?})"));
+                    }
+                    break;
+                }
+            }
+            if !mwb_ok {
+                gaps.push("mass_warrior_bane_1344_did_not_remove_haste_1086_live".to_string());
+            }
+            let mut mmb_ok = false;
+            for attempt in 0..8 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(10_500));
+                }
+                if let Some(obj) = staker_bssp {
+                    let _ = staker.use_item(obj);
+                }
+                let seq_mm = tgt.next_seq();
+                let seq_mm_c = staker.next_seq();
+                staker.skill_use(1345, true, false)?;
+                let _ = staker.wait_packet(seq_mm_c, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+                tgt.pump(Duration::from_millis(500));
+                let icons = if tgt.packets_from(seq_mm).any(|p| p.opcode == Some(0x7f)) {
+                    latest_abnormal_entries(&tgt, seq_mm)
+                } else {
+                    latest_abnormal_entries(&tgt, 0)
+                };
+                if !icons.iter().any(|(sid, _, _)| *sid == 1085) {
+                    mmb_ok = true;
+                    if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
+                        gaps.push(format!("mass_mage_bane_1345_removed_unrelated_buffs(icons={icons:?})"));
+                    }
+                    break;
+                }
+            }
+            if !mmb_ok {
+                gaps.push("mass_mage_bane_1345_did_not_remove_acumen_1085_live".to_string());
+            }
+            Ok(())
+        })();
+        staker.logout_graceful(Duration::from_secs(2));
+        mass_res?;
         // Live Cancel (1056) probe: re-buff target with 6 buffs + non-dispellable toggle Vicious Stance (312).
         for sid in [1040, 1068, 1086, 1085, 1204, 1036] {
             let seq_rb = tgt.next_seq();
             pp.skill_use(sid, false, false)?;
-            let _ = wait_for_effect(&mut tgt, seq_rb, sid, Duration::from_secs(6));
+            wait_for_effect(&mut tgt, seq_rb, sid, Duration::from_secs(6))
+                .map_err(|e| format!("cancel_rebuff_{sid}_failed: {e}"))?;
         }
         let seq_vs = tgt.next_seq();
         tgt.skill_use(312, false, false)?;
@@ -2400,6 +2549,12 @@ fn check_new_1_3_dispel_cancel_bane_mass(
             .map(|(id, _, _)| id)
             .filter(|&id| id != 312)
             .collect();
+        if pre_cancel_buffs.len() < 6 {
+            gaps.push(format!(
+                "cancel_1056_pre_buff_count_{}_below_6_cap_not_exercised(buffs={pre_cancel_buffs:?})",
+                pre_cancel_buffs.len()
+            ));
+        }
         select_target(&mut sorc, tgt_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let mut cancel_ok = false;
         for attempt in 0..3 {
@@ -2637,8 +2792,13 @@ fn check_new_1_5_resurrect_confirm_dlg(
         if pending_after != 0 || reason_after != "resurrection" {
             gaps.push(format!("resurrection_did_not_consume_death_entitlement(pending={pending_after},reason={reason_after})"));
         }
-        if exp_after <= exp_dead {
-            gaps.push(format!("accepted_resurrect_did_not_restore_exp(dead={exp_dead},after={exp_after},lost={lost_exp})"));
+        let restored = exp_after - exp_dead;
+        let expected_pct = calc_resurrect_restore_pct(70.0, 20);
+        let expected_restore = (lost_exp as f64 * expected_pct / 100.0).round() as i64;
+        if restored <= 0 || (restored - expected_restore).abs() > 2 {
+            gaps.push(format!(
+                "accepted_resurrect_exp_mismatch(dead={exp_dead},after={exp_after},restored={restored},expected={expected_restore},pct={expected_pct:.2}%,lost={lost_exp})"
+            ));
         }
         Ok(())
     })();
@@ -3083,27 +3243,35 @@ fn check_new_1_9_resurrect_low_wit(
             "low_wit_11_out_of_range: restore={low_wit:.2}% (expected strictly in (15.0, 50.0))"
         ));
     }
-    // Check wired `resurrect_recovery_percent` for Blessed Scroll (2049) & Pet Scroll (2179) at low WIT=11:
-    // MUST return Some(pct) strictly in (30.0, 100.0) (never silently pass on None!).
-    for (sid, label) in [(2049u32, "blessed_scroll_2049"), (2179u32, "pet_scroll_2179")] {
+    // Scrolls (2049/2062/2179) use raw base power (100.0%) regardless of low WIT;
+    // Scroll 2014 restores 0.0%; explicit `pet_resurrect_recovery_percent` scales with WIT.
+    for (sid, label, expected) in [
+        (2049u32, "blessed_scroll_2049", 100.0),
+        (2062u32, "l2day_scroll_2062", 100.0),
+        (2179u32, "pet_scroll_2179", 100.0),
+        (2014u32, "scroll_2014", 0.0),
+    ] {
         match resurrect_recovery_percent(sid, 1, 11) {
-            Some(pct) if (30.0..100.0).contains(&pct) => {}
-            Some(pct) => gaps.push(format!("{label}_at_wit_11_returned_{pct:.2}%_expected_in_(30,100)")),
+            Some(pct) if (pct - expected).abs() < 1e-6 => {}
+            Some(pct) => gaps.push(format!("{label}_at_wit_11_returned_{pct:.2}%_expected_{expected:.2}%")),
             None => gaps.push(format!("{label}_returned_None")),
         }
     }
+    let pet_wit11 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(100.0, 11);
+    if !(30.0..100.0).contains(&pet_wit11) {
+        gaps.push(format!("pet_wit11_formula_out_of_range({pet_wit11:.2}%)"));
+    }
 
     // Live TCP: fresh Lv10 victim dies to Gora Werewolf -> Lv40 Shillien Oracle (38->42, base WIT=19 < 20)
-    // casts Resurrection (1016 lv2, base_power=30%) -> accept ConfirmDlg (0xed) via 0xc5 ->
-    // assert Revive (0x07) AND restored EXP strictly < 30% * lost_exp!
+    // casts Resurrection (1016 lv2, base_power=20%) -> accept ConfirmDlg (0xed) via 0xc5 ->
+    // assert Revive (0x07) AND restored EXP matches calc_resurrect_restore_pct(20%, 19) = 19%!
     let (mut victim, _) = login_or_create_char(game_port, "headless_lw_v", "HeadlessLwV", 0, timeout)
         .map_err(fail_msg)?;
     let (mut so, _) = login_or_create_char(game_port, "headless_lw_c", "HeadlessLwC", 38, timeout)
         .map_err(fail_msg)?;
     let live_res: Result<(), String> = (|| {
-        admin_set_level(&mut so, 20, timeout)?;
-        admin_change_class(&mut so, 42, timeout)?;
         admin_set_level(&mut so, 40, timeout)?;
+        admin_change_class(&mut so, 42, timeout)?;
         admin_set_level(&mut victim, 10, timeout)?;
         admin_teleport_and_appear(&mut victim, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
         let victim_id = victim.actor_id().ok_or("missing lw victim actor_id")?;
@@ -3140,12 +3308,20 @@ fn check_new_1_9_resurrect_low_wit(
         victim.pump(Duration::from_millis(300));
         let (exp_after, pending_after, _, _) = read_char_exp_and_pending_res_ro(db_path, "HeadlessLwV")?;
         let restored = exp_after - exp_dead;
-        let base_restore = (lost_exp as f64 * 0.30).round() as i64;
+        let base_pct = l2_cold_world_core::resurrect::resurrect_base_power(1016, 2)
+            .ok_or("missing resurrect_base_power(1016, 2)")?;
+        let base_restore = (lost_exp as f64 * base_pct / 100.0).round() as i64;
+        let expected_pct = calc_resurrect_restore_pct(base_pct, 19);
+        let expected_restore = (lost_exp as f64 * expected_pct / 100.0).round() as i64;
         if pending_after != 0 || restored <= 0 {
             gaps.push(format!("lw_resurrect_failed_restore(pending={pending_after}, restored={restored}, lost={lost_exp})"));
         } else if restored >= base_restore {
             gaps.push(format!(
-                "lw_wit19_resurrect_did_not_scale_below_30pct(restored={restored}, base_30pct={base_restore}, lost={lost_exp})"
+                "lw_wit19_resurrect_did_not_scale_below_{base_pct:.0}pct(restored={restored}, base={base_restore}, lost={lost_exp})"
+            ));
+        } else if (restored - expected_restore).abs() > 2 {
+            gaps.push(format!(
+                "lw_wit19_resurrect_exp_mismatch(restored={restored}, expected={expected_restore}, pct={expected_pct:.2}%, lost={lost_exp})"
             ));
         }
         Ok(())

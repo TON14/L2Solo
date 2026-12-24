@@ -87,7 +87,7 @@ pub fn resurrect_recovery_percent(
     caster_wit: i32,
 ) -> Option<f64> {
     let base = resurrect_base_power(skill_id, skill_level)?;
-    Some(if resurrect_skill_uses_wit(skill_id) || base > 0.0 {
+    Some(if resurrect_skill_uses_wit(skill_id) {
         calc_resurrect_restore_pct(base, caster_wit)
     } else {
         base
@@ -325,6 +325,9 @@ mod tests {
         assert_eq!(resurrect_base_power(2062, 1), Some(100.0));
         assert_eq!(resurrect_base_power(2179, 1), Some(100.0));
         assert_eq!(resurrect_base_power(2014, 2), None);
+        assert_eq!(resurrect_base_power(2049, 2), None);
+        assert_eq!(resurrect_base_power(2062, 2), None);
+        assert_eq!(resurrect_base_power(2179, 2), None);
         assert_eq!(resurrect_base_power(9999, 1), None);
 
         assert!(resurrect_skill_uses_wit(1016));
@@ -344,12 +347,13 @@ mod tests {
         // 1254 power 40 / WIT 23 = 46.4%; WIT 10 scales below 40%.
         assert_close(resurrect_recovery_percent(1254, 4, 23).unwrap(), 46.4);
         assert_close(resurrect_recovery_percent(1254, 4, 10).unwrap(), 40.0 * base_stat_mod(STAT_WIT, 10));
-        // Scrolls and pet 2179: 0% stays 0%; 100% stays 100% at WIT >= 20, scales below 100% at WIT < 20.
+        // Scrolls and pet 2179 return raw base power regardless of caster WIT.
         assert_close(resurrect_recovery_percent(2014, 1, 99).unwrap(), 0.0);
         for scroll in [2049, 2062, 2179] {
             assert_close(resurrect_recovery_percent(scroll, 1, 99).unwrap(), 100.0);
+            assert_close(resurrect_recovery_percent(scroll, 1, 11).unwrap(), 100.0);
+            assert_close(resurrect_recovery_percent(scroll, 1, 10).unwrap(), 100.0);
         }
-        assert_close(resurrect_recovery_percent(2179, 1, 10).unwrap(), 100.0 * base_stat_mod(STAT_WIT, 10));
         assert_eq!(resurrect_recovery_percent(1016, 99, 20), None);
     }
 
@@ -400,6 +404,19 @@ mod tests {
         assert_eq!(
             mass_resurrect_targets(caster, &candidates, 0.0),
             vec![2, 3, 7]
+        );
+        let offset_caster = MassResurrectCaster {
+            x: 100.0,
+            y: 100.0,
+            ..caster
+        };
+        let offset_candidates = vec![
+            candidate(10, 7, 0, 0, true, 150.0, 150.0), // distance ~70.7 <= 200
+            candidate(11, 7, 0, 0, true, 301.0, 100.0), // distance 201 > 200
+        ];
+        assert_eq!(
+            mass_resurrect_targets(offset_caster, &offset_candidates, MASS_RESURRECTION_RADIUS),
+            vec![10]
         );
         let far = vec![candidate(9, 7, 0, 0, true, 5000.0, 0.0)];
         assert!(mass_resurrect_targets(caster, &far, MASS_RESURRECTION_RADIUS).is_empty());

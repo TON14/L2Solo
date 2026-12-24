@@ -472,18 +472,14 @@ theorem skillRecoveryPct_1254 (base witMod : Rat) :
   rw [witScopedSkill_1254]
   simp
 
-theorem skillRecoveryPct_raw_scrolls {base : Rat} (hb : 0 ≤ base) (witMod : Rat) :
-    skillRecoveryPct 2014 base witMod = resurrectRestorePct base witMod ∧
-      skillRecoveryPct 2049 base witMod = resurrectRestorePct base witMod ∧
-      skillRecoveryPct 2062 base witMod = resurrectRestorePct base witMod ∧
-      skillRecoveryPct 2179 base witMod = resurrectRestorePct base witMod := by
+theorem skillRecoveryPct_raw_scrolls (base witMod : Rat) :
+    skillRecoveryPct 2014 base witMod = base ∧
+      skillRecoveryPct 2049 base witMod = base ∧
+      skillRecoveryPct 2062 base witMod = base ∧
+      skillRecoveryPct 2179 base witMod = base := by
   unfold skillRecoveryPct
   rw [witScopedSkill_2014, witScopedSkill_2049, witScopedSkill_2062, witScopedSkill_2179]
-  by_cases hpos : 0 < base
-  · simp [hpos]
-  · have hzero : base = 0 := by grind
-    subst hzero
-    simp [resurrectRestorePct_zero_base]
+  simp
 
 theorem massResurrectEligible_not_self {radius : Rat} {c : MassResurrectCaster}
     {t : MassResurrectCandidate} (h : massResurrectEligible radius c t) : t.id ≠ c.id := h.1

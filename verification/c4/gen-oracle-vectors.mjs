@@ -472,7 +472,7 @@ function activeSkillPower(skillId, skillLevel) {
 // 2014/2049/2062 and pet 2179 pass their raw base power.
 function refWitScoped(skillId) { return Number(skillId) === 1016 || Number(skillId) === 1254; }
 function refSkillRecovery(skillId, basePower, casterWit) {
-  return (refWitScoped(skillId) || Number(basePower) > 0) ? resurrectExact(basePower, casterWit) : Number(basePower);
+  return refWitScoped(skillId) ? resurrectExact(basePower, casterWit) : Number(basePower);
 }
 // Final target impact of Mass Resurrection 1254: fixed affect range 200,
 // dead pledge (same non-zero clan) or friend (same non-zero party), self excluded.

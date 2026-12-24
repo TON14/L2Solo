@@ -218,6 +218,7 @@ pub(super) fn rebuild_toggle_states_from_effects(
         );
         let interval_ms = semantic
             .toggle_interval_ms
+            .filter(|v| v.is_finite())
             .unwrap_or(DEFAULT_TOGGLE_INTERVAL_MS)
             .max(1.0)
             .round() as u64;

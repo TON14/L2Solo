@@ -68391,7 +68391,7 @@
       ]
     },
     "oracle-vectors/resurrect-mass-pet.json": {
-      "sha256": "6ba8e79fa5f19a02aa9ad2542567c400ad01d339bf219c4c714a7d364a9a65f2",
+      "sha256": "6387871e6422eee6b144c308d1a8017f6e069c9a5d25dd41adfab953e67b12ae",
       "rules": [
         "resurrect.skill_recovery",
         "resurrect.mass",

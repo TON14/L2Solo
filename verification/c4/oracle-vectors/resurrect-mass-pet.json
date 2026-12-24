@@ -746,7 +746,7 @@
         "basePower": 100,
         "witScoped": false,
         "casterWit": 10,
-        "recoveryPercent": 61
+        "recoveryPercent": 100
       },
       "provenance": {
         "method": "reference_formula",
@@ -771,7 +771,7 @@
         "basePower": 100,
         "witScoped": false,
         "casterWit": 10,
-        "recoveryPercent": 61
+        "recoveryPercent": 100
       },
       "provenance": {
         "method": "reference_formula",

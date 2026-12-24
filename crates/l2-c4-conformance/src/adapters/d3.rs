@@ -5973,57 +5973,10 @@ fn effect_expiry_persistence(vector: &Value) -> Outcome {
     if exp.as_object().is_some_and(|m| m.is_empty()) {
         return Outcome::Unsupported("effect.expiry_persistence: empty expected".into());
     }
-    if let Some(audit) = s(inputs, "audit") {
-        let mut diffs = Vec::new();
-        let fields = l2_hot_combat_core::PERSISTED_EFFECT_FIELDS;
-        let has_debuffs = fields.contains(&"type") && fields.contains(&"dispellable");
-        let has_toggles = fields.contains(&"toggle") && fields.contains(&"toggleMpDrain");
-        let has_periodic = fields.contains(&"periodic");
-        let boundary_excl = !should_persist_effect_all(Some(1000), 1000);
-        match audit {
-            "persist-all active effect state" => {
-                let actual = json!({
-                    "persistAll": has_debuffs && has_toggles && has_periodic,
-                    "debuffsPersisted": has_debuffs,
-                    "togglesPersisted": has_toggles,
-                    "periodicTickStatePersisted": has_periodic,
-                    "expiredAtBoundaryExcluded": boundary_excl,
-                    "restoreOrder": [
-                        "parse",
-                        "filterExpired",
-                        "reapplyStackDisplacement",
-                        "restorePeriodicPhase",
-                        "restoreBeforeUserInfo",
-                        "refreshStatsAndPackets"
-                    ],
-                    "toggleExpiry": null,
-                    "periodicNeverNoneForPersisted": has_periodic
-                });
-                cmp_value("audit", exp, &actual, &mut diffs);
-                return finish(diffs);
-            }
-            "restore-before-UserInfo phase order" => {
-                let actual = json!({
-                    "order": [
-                        "parse",
-                        "filterExpired",
-                        "reapplyStackDisplacement",
-                        "restorePeriodicPhase",
-                        "restoreBeforeUserInfo",
-                        "refreshStatsAndPackets"
-                    ],
-                    "userInfoAfterRestore": true,
-                    "statsAndPacketsRefreshedAfterRestore": true
-                });
-                cmp_value("audit", exp, &actual, &mut diffs);
-                return finish(diffs);
-            }
-            _ => {
-                return Outcome::Unsupported(format!(
-                    "effect.expiry_persistence: unknown audit '{audit}'"
-                ));
-            }
-        }
+    if inputs.get("audit").is_some() {
+        return Outcome::Unsupported(
+            "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)".into(),
+        );
     }
     if let (Some(exp_at), Some(now_ms)) = (
         inputs.get("expiresAt").and_then(Value::as_u64),
