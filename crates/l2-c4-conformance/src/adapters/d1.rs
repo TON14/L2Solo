@@ -3853,15 +3853,24 @@ fn pvp_kill_tally(vector: &Value) -> Outcome {
         return Outcome::Unsupported("missing inputs/expected".to_string());
     };
     let mut diffs = Vec::new();
-    if let Some(exp_flag_ms) = ji(expected, "lisvusPvpVsPvpMs").or_else(|| ji(expected, "flagMs")) {
+    if let Some(exp_flag_ms) = ji(expected, "lisvusPvpVsPvpMs") {
         if exp_flag_ms != PVP_FLAG_MS as i64 {
             cmp_i("lisvusPvpVsPvpMs", exp_flag_ms, PVP_FLAG_MS as i64, &mut diffs);
             return finish(diffs);
         }
-        return Outcome::Unsupported(
-            "flag-duration vector also pins Lisvus PvP-vs-normal timer (40000 ms) not exposed by l2-c4-rules-core; PVP_FLAG_MS matches C4 PvP-vs-PvP 20000 ms"
-                .to_string(),
-        );
+        let legacy_note = ji(expected, "flagMs")
+            .filter(|&v| v != PVP_FLAG_MS as i64)
+            .map(|v| format!(" (deliberate divergence from pre-cutover vector flagMs={v})"))
+            .unwrap_or_default();
+        return Outcome::Unsupported(format!(
+            "flag-duration vector also pins Lisvus PvP-vs-normal timer (40000 ms) not exposed by l2-c4-rules-core; PVP_FLAG_MS matches C4 PvP-vs-PvP 20000 ms{legacy_note}"
+        ));
+    }
+    if let Some(exp_flag_ms) = ji(expected, "flagMs") {
+        if exp_flag_ms != PVP_FLAG_MS as i64 {
+            cmp_i("flagMs", exp_flag_ms, PVP_FLAG_MS as i64, &mut diffs);
+            return finish(diffs);
+        }
     }
     if let Some(target_karma) = ji(inputs, "targetKarma") {
         let actual = flags_attacker(target_karma as i32);

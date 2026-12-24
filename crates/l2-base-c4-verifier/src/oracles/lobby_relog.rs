@@ -19,7 +19,7 @@ use l2_c4_protocol::wire::PacketWriter;
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_give_adena, admin_shop_buy,
+    admin_give_adena, admin_set_level, admin_shop_buy,
 };
 use crate::oracles::{
     open_db_readonly, oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx,
@@ -29,7 +29,7 @@ use crate::server_harness::{HarnessOptions, ServerHarness};
 use crate::smokes::login_and_read;
 use crate::wire_client::{
     authenticate_login_server, decode_items_list, decode_macro_list, decode_shortcut_init,
-    C4WireClient, DEFAULT_BLOWFISH_KEY,
+    decode_user_info, C4WireClient, DEFAULT_BLOWFISH_KEY,
 };
 
 const GROUP: &str = "lobby_relog_macros_shortcuts";
@@ -343,9 +343,17 @@ fn run_login_server_auth_and_races_lobby(
         let _ = r1.restart_to_lobby(timeout)?;
 
         // Live CharDelete (0x0c) slot 6 -> CharDeleteOk (0x23) + CharSelectInfo (6 chars).
+        let deleted_name = lobby_sw
+            .chars
+            .get(6)
+            .map(|c| c.name.clone())
+            .ok_or_else(|| "Missing slot 6 character before CharDelete".to_string())?;
         let after_del = r1.delete_char(6, timeout)?;
         if after_del.chars.len() != 6 {
             return Err(format!("Expected 6 chars after deleting slot 6, got {}", after_del.chars.len()));
+        }
+        if after_del.chars.iter().any(|c| c.name == deleted_name) {
+            return Err(format!("CharDelete(6) did not remove expected slot 6 character '{deleted_name}'"));
         }
         // Negative 2: duplicate name & case-variant rejected while slot is free.
         let dup_exact = r1.create_char_expect_fail("HlHumFtr", 0, 0, 0, 0, 0, 0, timeout)?;
@@ -419,6 +427,9 @@ fn run_login_server_auth_and_races_lobby(
         let db_r2_final = read_char_count_for_account_ro(&db_path, "headless_r2")?;
         if db_r1_final != 7 || db_r2_final != 2 {
             return Err(format!("Unexpected DB counts: r1={db_r1_final}/7 r2={db_r2_final}/2"));
+        }
+        if let Some(err_line) = harness.first_error_line() {
+            return Err(format!("Server logged error during races/lobby suite: {err_line}"));
         }
         Ok(format!(
             "All 5 races & 9 starter classes verified (stats, distinct town spawns, equipped gear), 7-slot cap(1), dup/case name(2), invalid race/class, Restart(0x46->0x5f) & CharDelete(0x0c->0x23) ok"
@@ -1701,6 +1712,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let mut relogin_abn_count: Option<usize> = None;
     let rapid_res = (|| -> Result<String, String> {
         let (mut prep, prep_ui) = login_and_read(game_port, ACCOUNT, true, 200, timeout)?;
+        // Raise to Lv 2 so EXP/level conservation proves non-trivial values (not hardcoded 0/1).
+        admin_set_level(&mut prep, 2, timeout)?;
+        let prep_after_lvl = prep
+            .packet_log()
+            .iter()
+            .rev()
+            .find(|p| p.opcode == Some(0x04))
+            .and_then(|p| decode_user_info(&p.body).ok())
+            .ok_or_else(|| "missing UserInfo (0x04) after admin-set-level 2".to_string())?;
         let prep_abn_ids: std::collections::BTreeSet<i32> = prep
             .wait_packet(0, timeout, |p| p.opcode == Some(0x7f))
             .ok()
@@ -1767,9 +1787,20 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         prep.logout_and_close_ack(timeout)?;
 
         let exp_loc = read_char_loc_ro(&db_path, CHAR_NAME)?;
+        if (i64::from(exp_loc.0) - i64::from(prep_ui.x)).abs() <= 10
+            && (i64::from(exp_loc.1) - i64::from(prep_ui.y)).abs() <= 10
+        {
+            return Err(format!(
+                "walk did not flush before relog: exp_loc={exp_loc:?} stayed at start ({}, {})",
+                prep_ui.x, prep_ui.y
+            ));
+        }
         let (exp_xp, exp_sp, exp_lvl) = read_char_vitals_ro(&db_path, CHAR_NAME)?;
+        if exp_lvl < 2 || exp_xp <= 0 {
+            return Err(format!("expected non-trivial lvl>=2/exp>0 before relog, got lvl={exp_lvl} exp={exp_xp}"));
+        }
         let exp_rows = count_char_rows_ro(&db_path, "items", CHAR_NAME)?;
-        let mut last_ui_hp_mp_cp = None::<(i32, i32, i32)>;
+        let mut last_ui_hp_mp_cp = Some((prep_after_lvl.hp, prep_after_lvl.mp, prep_after_lvl.cp));
 
         for cycle in 1..=3 {
             let mut c = C4WireClient::authenticate(
@@ -1786,6 +1817,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 .wait_packet(0, timeout, |p| p.opcode == Some(0x7f))
                 .map_err(|e| format!("cycle {cycle} missing 0x7f: {e}"))
                 .and_then(|p| decode_abnormal_status_entries(&p.body))?;
+            // Read the final post-effect UserInfo (0x04) emitted on EnterWorld (carries computed max/cur CP).
+            c.pump(Duration::from_millis(80));
+            let cui = c
+                .packet_log()
+                .iter()
+                .rev()
+                .find(|p| p.opcode == Some(0x04))
+                .and_then(|p| decode_user_info(&p.body).ok())
+                .unwrap_or(cui);
             let abn_ids: std::collections::BTreeSet<i32> =
                 abn_entries.iter().map(|&(sid, _, _)| sid).collect();
             if cycle == 1 {
@@ -1836,11 +1876,12 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 || i64::from(cui.level) != exp_lvl
                 || cui.hp <= 0
                 || cui.mp <= 0
+                || cui.cp <= 0
             {
                 c.close_now();
                 return Err(format!(
-                    "cycle {cycle} state mismatch: loc=({},{})/{exp_loc:?} exp={}/{exp_xp} sp={}/{exp_sp} lvl={}/{exp_lvl} hp={} mp={}",
-                    cui.x, cui.y, cui.exp, cui.sp, cui.level, cui.hp, cui.mp
+                    "cycle {cycle} state mismatch: loc=({},{})/{exp_loc:?} exp={}/{exp_xp} sp={}/{exp_sp} lvl={}/{exp_lvl} hp={} mp={} cp={}",
+                    cui.x, cui.y, cui.exp, cui.sp, cui.level, cui.hp, cui.mp, cui.cp
                 ));
             }
             if let Some((ehp, emp, ecp)) = last_ui_hp_mp_cp {

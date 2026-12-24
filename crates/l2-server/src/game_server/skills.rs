@@ -1704,6 +1704,45 @@ pub(super) fn tick_player_skill_cast(
                 return;
             }
 
+            // Re-check peace zone before charging MP/HP in case either side
+            // crossed a town border during cast time.
+            if cast.is_enemy_target && cast.target_id != player_id {
+                let target_karma_opt = state
+                    .char_to_conn
+                    .get(&i64::from(cast.target_id))
+                    .and_then(|&tconn| {
+                        state
+                            .sessions
+                            .get(&tconn)
+                            .and_then(|s| s.actor.as_ref().map(|a| a.karma))
+                    })
+                    .or_else(|| {
+                        super::bots::is_bot_id(state, cast.target_id)
+                            .then(|| super::bots::bot_view_karma(state, i64::from(cast.target_id)))
+                    });
+                if let Some(target_karma) = target_karma_opt {
+                    if let Some(ts) = state.hot_world.get_entity(cast.target_id) {
+                        if super::pvp::refuse_peace_zone_attack(
+                            world_data,
+                            state,
+                            conn_id,
+                            player_id,
+                            target_karma,
+                            (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z)),
+                            (f64::from(ts.x), f64::from(ts.y), f64::from(ts.z)),
+                            outbound,
+                        ) {
+                            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                                s.combat.active_cast = None;
+                            }
+                            let fail = encode_action_failed();
+                            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            return;
+                        }
+                    }
+                }
+            }
+
             // Consume MP (and HP if any) + broadcast StatusUpdate vitals to caster
             let new_mp = (f64::from(psnap.mp) - cast.mp_cost).max(0.0) as f32;
             let new_hp = if cast.hp_cost > 0.0 {
@@ -4386,14 +4425,25 @@ mod tests {
         assert_eq!(PacketReader::new(&pkts[0]).read_d().unwrap(), CONSOLE_INCORRECT_TARGET);
         assert!(state.sessions.get(&1).unwrap().combat.active_cast.is_none());
 
-        // 2. Enemy skill targeting another player is rejected (even with ctrl = true)
+        // 2. Enemy skill targeting another white/unflagged player without ctrl is rejected with ActionFailed(0x25).
         state.sessions.get_mut(&1).unwrap().target_id = Some(other_player_id as i32);
+        let mut other_actor = state.sessions.get(&1).unwrap().actor.clone().unwrap();
+        other_actor.char_id = i64::from(other_player_id);
+        other_actor.name = "HeadlessChar2".to_string();
+        let mut other_session = ConnSession::new([0u8; 8]);
+        other_session.phase = ConnPhase::InWorld;
+        other_session.actor = Some(other_actor);
+        state.sessions.insert(2, other_session);
+        out.clear();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1177, false, &mut out);
+        let pkts = packets_of(&out);
+        assert_eq!(pkts.iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+        assert!(state.sessions.get(&1).unwrap().combat.active_cast.is_none());
+
+        // 3. With ctrl = true outside peace zones, Layer-1 PvP accepts the enemy skill cast.
         out.clear();
         handle_skill_use_request(&world_data, &store, &mut state, 1, 1177, true, &mut out);
-        let pkts = packets_of(&out);
-        assert_eq!(pkts.iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x64, 0x25]);
-        assert_eq!(PacketReader::new(&pkts[0]).read_d().unwrap(), CONSOLE_INCORRECT_TARGET);
-        assert!(state.sessions.get(&1).unwrap().combat.active_cast.is_none());
+        assert!(state.sessions.get(&1).unwrap().combat.active_cast.is_some());
     }
 
     #[allow(clippy::too_many_arguments)]

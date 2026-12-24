@@ -216,9 +216,9 @@ pub(super) fn refuse_peace_zone_attack(
         .get(&conn_id)
         .and_then(|s| s.actor.as_ref().map(|a| a.karma))
         .unwrap_or(0);
-    let both_in_peace = is_peace_zone_blocked(world_data, attacker_pos, target_pos);
+    let peace_zone_blocked = is_peace_zone_blocked(world_data, attacker_pos, target_pos);
     let (blocked, _) =
-        check_peace_zone_red_targetability(attacker_karma, target_karma, both_in_peace);
+        check_peace_zone_red_targetability(attacker_karma, target_karma, peace_zone_blocked);
     if blocked {
         send_peace_zone_refusal(state, conn_id, player_id, outbound);
         true
@@ -450,8 +450,12 @@ pub(super) fn tick_pvp_flag_expiries(
     for (conn_id, next_wire) in transitions {
         if let Some(session) = state.sessions.get_mut(&conn_id) {
             if next_wire == 0 {
-                session.pvp_flag_started_ms = 0;
-                session.pvp_flag_until_ms = 0;
+                let (_, restored_until) =
+                    l2_c4_rules_core::pvp::restore_pvp_flag(session.pvp_flag_until_ms, now_ms);
+                session.pvp_flag_until_ms = restored_until;
+                if restored_until == 0 {
+                    session.pvp_flag_started_ms = 0;
+                }
             }
             session.pvp_flag_wire = next_wire;
         }
@@ -562,36 +566,21 @@ pub(super) fn on_player_killed_by_player(
     if outcome == KillOutcome::None {
         return;
     }
-    let Some(ch) = store
-        .lock()
-        .ok()
-        .and_then(|st| st.character_by_id(attacker_char_id))
-    else {
-        if let Some(session) = state.sessions.get_mut(&attacker_conn) {
-            if let Some(actor) = session.actor.as_mut() {
-                let tally = tally_after_kill(
-                    0,
-                    0,
-                    actor.karma,
-                    killer_level,
-                    outcome,
-                    victim_level,
-                );
-                actor.karma = tally.karma;
-            }
-        }
-        refresh_flag_packets(world_data, store, state, attacker_conn, outbound);
-        return;
-    };
-    let tally = tally_after_kill(
-        ch.pvp,
-        ch.pk,
-        ch.karma,
-        killer_level,
-        outcome,
-        victim_level,
-    );
-    if let Ok(mut st) = store.lock() {
+    let new_karma = {
+        let Ok(mut st) = store.lock() else {
+            return;
+        };
+        let Some(ch) = st.character_by_id(attacker_char_id) else {
+            return;
+        };
+        let tally = tally_after_kill(
+            ch.pvp,
+            ch.pk,
+            ch.karma,
+            killer_level,
+            outcome,
+            victim_level,
+        );
         if st
             .update_character_pvp_pk_karma(
                 attacker_char_id,
@@ -603,10 +592,11 @@ pub(super) fn on_player_killed_by_player(
         {
             return;
         }
-    }
+        tally.karma
+    };
     if let Some(session) = state.sessions.get_mut(&attacker_conn) {
         if let Some(actor) = session.actor.as_mut() {
-            actor.karma = tally.karma;
+            actor.karma = new_karma;
         }
     }
     refresh_flag_packets(world_data, store, state, attacker_conn, outbound);

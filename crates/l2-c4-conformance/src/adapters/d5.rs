@@ -792,13 +792,19 @@ fn pvp_config_defaults(vector: &Value) -> Outcome {
 
     cmp_expected_i64(pvp, "PvPVsPvPTime", "pvpProperties.PvPVsPvPTime", PVP_FLAG_MS as i64, &mut diffs, &mut verified);
     let native = expected.get("nativeVsReference");
+    let legacy_flag_note = native
+        .and_then(|n| n.get("flagMs"))
+        .and_then(|f| i(f, "native"))
+        .filter(|&v| v != PVP_FLAG_MS as i64)
+        .map(|v| format!("; nativeVsReference.flagMs.native={v} superseded by C4 PvPVsPvPTime={PVP_FLAG_MS}"))
+        .unwrap_or_default();
     cmp_expected_i64(native.and_then(|n| n.get("partyRewardRadius")), "native", "nativeVsReference.partyRewardRadius.native", PARTY_REWARD_RADIUS.round() as i64, &mut diffs, &mut verified);
 
     if !diffs.is_empty() {
         return finish(diffs);
     }
     Outcome::Unsupported(format!(
-        "config-default audit: pure dependency constants verified for [{}], but reference/runtime config fields are unverified (pvpProperties.BaseKarmaLost/AwardPKKillPVPPoint/PvPVsNormalTime, altSettings.*, otherProperties.{{PartyXpCutoffMethod,PartyXpCutoffPercent,PartyXpCutoffLevel}}, requestTimeoutSeconds, nativeVsReference reference values/notes); no public pure Rust functions/constants expose them, so full vector execution is blocked",
+        "config-default audit: pure dependency constants verified for [{}]{legacy_flag_note}, but reference/runtime config fields are unverified (pvpProperties.BaseKarmaLost/AwardPKKillPVPPoint/PvPVsNormalTime, altSettings.*, otherProperties.{{PartyXpCutoffMethod,PartyXpCutoffPercent,PartyXpCutoffLevel}}, requestTimeoutSeconds, nativeVsReference reference values/notes); no public pure Rust functions/constants expose them, so full vector execution is blocked",
         verified.join(", ")
     ))
 }

@@ -2689,6 +2689,7 @@ mod tests {
         let mut del = PacketWriter::new(0x0c);
         del.write_d(0);
         c1.send_packet(del.finish(false));
+        assert_eq!(c1.recv_packet()[0], 0x23);
         let after_del = c1.recv_packet();
         assert_eq!(after_del[0], 0x13);
         assert_eq!(PacketReader::new(&after_del).read_d().unwrap(), 0);

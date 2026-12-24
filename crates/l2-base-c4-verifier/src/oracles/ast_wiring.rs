@@ -774,6 +774,7 @@ impl<'ast> Visit<'ast> for RefVisitor<'_> {
     fn visit_block(&mut self, node: &'ast syn::Block) {
         let saved_b = self.bindings.len();
         let saved_g = self.globs.len();
+        let saved_rg = self.refs.globs.len();
         let saved_l = self.locals.len();
         for stmt in &node.stmts {
             if let syn::Stmt::Item(Item::Use(u)) = stmt
@@ -801,6 +802,7 @@ impl<'ast> Visit<'ast> for RefVisitor<'_> {
         }
         self.bindings.truncate(saved_b);
         self.globs.truncate(saved_g);
+        self.refs.globs.truncate(saved_rg);
         self.locals.truncate(saved_l);
     }
 
@@ -1624,15 +1626,15 @@ fn resolve_refs_to_nodes(
         }
     }
 
-    // 2. Non-call identifier refs: ONLY constants/statics/types/non-free-fn symbols!
-    // Never seed free functions from bare non-call references (`let _ = fn_name;`).
+    // 2. Non-call identifier refs: ONLY constants/statics!
+    // Never seed free functions or uncalled Type::method references (`let _ = fn_or_method;`).
     for (c, sym) in &refs.ident_refs {
         if !crate_allowed(c) {
             continue;
         }
         let node = (c.clone(), sym.clone());
-        let (is_free, is_const) = index.resolves_to_free_fn(&node);
-        if is_const || !is_free {
+        let (_is_free, is_const) = index.resolves_to_free_fn(&node);
+        if is_const {
             if caller_crate == Some(c.as_str()) && self_key == Some(sym.as_str()) {
                 continue;
             }
@@ -1682,7 +1684,7 @@ fn resolve_refs_to_nodes(
         if let Some(defs) = index.defined_free_fns.get(&g.crate_ident) {
             for d in defs {
                 let (dmod, leaf) = split_mod_and_leaf(d);
-                if (g.mod_path.is_empty() || dmod == g.mod_path) && refs.bare_calls.contains(leaf) {
+                if dmod == g.mod_path && refs.bare_calls.contains(leaf) {
                     out.push((g.crate_ident.clone(), d.clone()));
                 }
             }
@@ -1690,7 +1692,7 @@ fn resolve_refs_to_nodes(
         if let Some(cdefs) = index.defined_consts.get(&g.crate_ident) {
             for c in cdefs {
                 let (cmod, leaf) = split_mod_and_leaf(c);
-                if (g.mod_path.is_empty() || cmod == g.mod_path) && refs.bare_idents.contains(leaf)
+                if cmod == g.mod_path && refs.bare_idents.contains(leaf)
                 {
                     out.push((g.crate_ident.clone(), c.clone()));
                 }
@@ -2162,7 +2164,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 if let Some(defs) = index.defined_free_fns.get(&g.crate_ident) {
                     for d in defs {
                         let (dmod, leaf) = split_mod_and_leaf(d);
-                        if (g.mod_path.is_empty() || dmod == g.mod_path)
+                        if dmod == g.mod_path
                             && refs.bare_calls.contains(leaf)
                         {
                             oracle_ref_sources
@@ -2175,7 +2177,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 if let Some(cdefs) = index.defined_consts.get(&g.crate_ident) {
                     for c in cdefs {
                         let (cmod, leaf) = split_mod_and_leaf(c);
-                        if (g.mod_path.is_empty() || cmod == g.mod_path)
+                        if cmod == g.mod_path
                             && refs.bare_idents.contains(leaf)
                         {
                             oracle_ref_sources
@@ -2369,5 +2371,39 @@ mod tests {
         assert!(!refs
             .called_fns
             .contains(&("l2_clan_core".to_string(), "dropped_fn".to_string())));
+    }
+
+    #[test]
+    fn ast_block_glob_does_not_leak_and_bare_method_ref_rejected() {
+        let src = r#"
+            pub fn probe() {
+                {
+                    use l2_siege_core::inner::*;
+                    let _ = inside_glob();
+                }
+                let _ = l2_siege_core::MyType::dead_method;
+                let _ = l2_siege_core::MyType::live_method();
+            }
+        "#;
+        let refs = extract_for_test(src, "l2_siege_core");
+        // Block-local glob MUST be truncated on block exit (no leak to file scope).
+        assert!(!refs
+            .globs
+            .iter()
+            .any(|g| g.crate_ident == "l2_siege_core" && g.mod_path == "inner"));
+        // Called assoc fn IS tracked; bare uncalled Type::dead_method MUST NOT enter called_fns or assoc_calls.
+        assert!(refs.assoc_calls.contains(&(
+            "l2_siege_core".to_string(),
+            "MyType".to_string(),
+            "live_method".to_string()
+        )));
+        assert!(!refs.assoc_calls.contains(&(
+            "l2_siege_core".to_string(),
+            "MyType".to_string(),
+            "dead_method".to_string()
+        )));
+        assert!(!refs
+            .called_fns
+            .contains(&("l2_siege_core".to_string(), "MyType::dead_method".to_string())));
     }
 }
