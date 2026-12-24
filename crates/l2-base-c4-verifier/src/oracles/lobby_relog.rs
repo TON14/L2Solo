@@ -18,13 +18,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use l2_c4_protocol::wire::PacketWriter;
 use serde_json::Value;
 
+use crate::oracles::parity_helpers::{
+    admin_give_adena, admin_shop_buy,
+};
 use crate::oracles::{
     open_db_readonly, oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx,
     OracleModuleResult,
 };
 use crate::server_harness::{HarnessOptions, ServerHarness};
-use crate::smokes::{ensure_char, latest_user_info, login_and_read};
-use crate::wire_client::{decode_items_list, decode_macro_list, decode_shortcut_init, C4WireClient};
+use crate::smokes::login_and_read;
+use crate::wire_client::{
+    authenticate_login_server, decode_items_list, decode_macro_list, decode_shortcut_init,
+    C4WireClient, DEFAULT_BLOWFISH_KEY,
+};
 
 const GROUP: &str = "lobby_relog_macros_shortcuts";
 const ACCOUNT: &str = "headless_1";
@@ -42,6 +48,385 @@ const ADENA_ITEM_ID: i32 = 57;
 const RACE_CYCLES: usize = 5;
 const RACE_ADENA_PER_CYCLE: i64 = 10_000;
 const RACE_WALK_STEP: i32 = 120;
+const AUTH_PASS: &str = "HeadlessPass1";
+const WRONG_PASS: &str = "WrongPass999";
+const SWORD_OF_REVOLUTION_ID: i32 = 129;
+const ENCHANT_WEAPON_D_ID: i32 = 955;
+const WOODEN_ARROW_ID: i32 = 17;
+
+fn oracle_strict_auth_ini_content() -> String {
+    oracle_base_ini_content().replace("allowDirectZeroAuth = true", "allowDirectZeroAuth = false")
+}
+
+fn read_char_count_for_account_ro(db_path: &Path, account: &str) -> Result<i64, String> {
+    let conn = open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COUNT(*) FROM characters WHERE username = ?1 COLLATE NOCASE",
+        rusqlite::params![account],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read-only char count for '{account}': {e}"))
+}
+
+fn read_char_vitals_ro(db_path: &Path, char_name: &str) -> Result<(i64, i64, i64), String> {
+    let conn = open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COALESCE(exp, 0), COALESCE(sp, 0), COALESCE(level, 1) FROM characters WHERE name = ?1",
+        rusqlite::params![char_name],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(|e| format!("read-only vitals query for '{char_name}': {e}"))
+}
+
+fn run_login_server_auth_and_races_lobby(
+    config: &OracleConfig,
+    ctx: &mut OracleCtx,
+    timeout: Duration,
+) {
+    let env = oracle_env();
+    let opts = HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(oracle_strict_auth_ini_content()),
+        require_observer: false,
+        temp_prefix: "l2-oracle-d0-auth-",
+        ..HarnessOptions::default()
+    };
+    let mut harness = match ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        opts,
+        Duration::from_secs(30),
+        &env,
+    ) {
+        Ok(h) => h,
+        Err(err) => {
+            ctx.fail(
+                "lobby_relog::login_server_auth",
+                GROUP,
+                Some("TON14/L2Solo#492"),
+                None,
+                "Failed spawning allowDirectZeroAuth=false server",
+                Some(err.clone()),
+            );
+            ctx.fail(
+                "lobby_relog::races_starter_classes_lobby",
+                GROUP,
+                Some("TON14/L2Solo#492"),
+                None,
+                "Failed spawning allowDirectZeroAuth=false server",
+                Some(err),
+            );
+            return;
+        }
+    };
+
+    let auth_port = harness.auth_port();
+    let game_port = harness.game_port();
+    let db_path = harness.db_path().to_path_buf();
+
+    // --- Contract: d0.login_server_auth ---
+    let auth_res = (|| -> Result<String, String> {
+        let acct = "headless_a1";
+        let cname = "HeadlessAuth1";
+        // Negative 1: direct zero-auth to game_port MUST be rejected.
+        if C4WireClient::connect_direct_zero_auth("127.0.0.1", game_port, acct, Duration::from_secs(3)).is_ok() {
+            return Err("Negative 1 failed: direct zero-auth succeeded with allowDirectZeroAuth=false".to_string());
+        }
+        // Negative 3: bogus PlayOk keys sent directly to GameServer MUST be rejected.
+        let mut bogus = C4WireClient::connect_game_server("127.0.0.1", game_port, timeout)?;
+        let b_seq = bogus.next_seq();
+        bogus.game_auth_login(acct, 123_456, 654_321)?;
+        if bogus.wait_char_select(b_seq, Duration::from_secs(2)).is_ok() {
+            bogus.close_now();
+            return Err("Negative 3 failed: bogus PlayOk keys reached CharSelectInfo".to_string());
+        }
+        bogus.close_now();
+
+        // Positive: full LoginServer handshake -> GameServer AuthLogin -> Create -> EnterWorld.
+        let mut c1 = C4WireClient::authenticate(
+            "127.0.0.1",
+            auth_port,
+            Some(game_port),
+            acct,
+            AUTH_PASS,
+            timeout,
+        )?;
+        let info = c1.wait_char_select(0, timeout)?;
+        if info.chars.is_empty() {
+            let _ = c1.create_char(cname, 0, 0, 0, 0, 0, 0, timeout)?;
+        }
+        let ui1 = c1.enter_world_wait_items(0, true, timeout)?;
+        if ui1.name != cname || ui1.level != 1 || ui1.hp <= 0 {
+            c1.close_now();
+            return Err(format!("Positive LoginServer EnterWorld mismatch: {ui1:?}"));
+        }
+
+        // Negative 2: wrong password MUST receive LoginFail code 3.
+        match authenticate_login_server(
+            "127.0.0.1",
+            auth_port,
+            acct,
+            WRONG_PASS,
+            DEFAULT_BLOWFISH_KEY,
+            timeout,
+        ) {
+            Ok(_) => {
+                c1.close_now();
+                return Err("Negative 2 failed: wrong password obtained PlayOk".to_string());
+            }
+            Err(err) if err.contains("LoginFail code 3") => {}
+            Err(err) => {
+                c1.close_now();
+                return Err(format!("Negative 2 unexpected error (expected LoginFail code 3): {err}"));
+            }
+        }
+
+        // Duplicate login kick: second valid LoginServer login on same account kicks c1 cleanly.
+        let mut c2 = C4WireClient::authenticate(
+            "127.0.0.1",
+            auth_port,
+            Some(game_port),
+            acct,
+            AUTH_PASS,
+            timeout,
+        )?;
+        let info2 = c2.wait_char_select(0, timeout)?;
+        if info2.chars.len() != 1 {
+            c1.close_now();
+            c2.close_now();
+            return Err(format!("Duplicate login saw {} chars instead of 1", info2.chars.len()));
+        }
+        let ui2 = c2.enter_world(0, timeout)?;
+        let c1_kicked = match c1.poll_packet(Duration::from_secs(2)) {
+            Err(_) | Ok(None) => true,
+            Ok(Some(_)) => match c1.poll_packet(Duration::from_secs(2)) {
+                Err(_) | Ok(None) => true,
+                Ok(Some(_)) => false,
+            },
+        };
+        c1.close_now();
+        if !c1_kicked {
+            c2.close_now();
+            return Err("Duplicate login did not disconnect stale client 1".to_string());
+        }
+        // Verify client 2 remains healthy and playable after kick.
+        c2.walk(ui2.x + 80, ui2.y, ui2.z, ui2.x, ui2.y, ui2.z)?;
+        c2.pump(Duration::from_millis(200));
+        c2.logout_and_close_ack(timeout)?;
+
+        let db_chars = read_char_count_for_account_ro(&db_path, acct)?;
+        if db_chars != 1 {
+            return Err(format!("Expected 1 char row in DB for '{acct}', got {db_chars}"));
+        }
+        if let Some(err_line) = harness.first_error_line() {
+            return Err(format!("Server logged error during auth test: {err_line}"));
+        }
+        Ok(format!(
+            "allowDirectZeroAuth=false enforced, bogus PlayOk rejected, wrong password returned LoginFail(3), full Blowfish/RSA/PlayOk ok, duplicate login cleanly kicked stale session (db_chars=1)"
+        ))
+    })();
+    match auth_res {
+        Ok(msg) => ctx.pass("lobby_relog::login_server_auth", GROUP, msg),
+        Err(err) => ctx.fail(
+            "lobby_relog::login_server_auth",
+            GROUP,
+            Some("TON14/L2Solo#492"),
+            None,
+            "LoginServer auth / duplicate-kick contract failed",
+            Some(err),
+        ),
+    }
+
+    // --- Contract: d0.races_starter_classes_lobby ---
+    let races_res = (|| -> Result<String, String> {
+        // (race, class_id, name, STR, DEX, CON, INT, WIT, MEN)
+        const STARTERS: &[(i32, i32, &str, i32, i32, i32, i32, i32, i32)] = &[
+            (0, 0, "HlHumFtr", 40, 30, 43, 21, 11, 25),
+            (0, 10, "HlHumMys", 22, 21, 27, 41, 20, 39),
+            (1, 18, "HlElfFtr", 36, 35, 36, 23, 14, 26),
+            (1, 25, "HlElfMys", 21, 24, 25, 37, 23, 40),
+            (2, 31, "HlDelFtr", 41, 34, 32, 25, 12, 26),
+            (2, 38, "HlDelMys", 23, 23, 24, 44, 19, 37),
+            (3, 44, "HlOrcFtr", 40, 26, 47, 18, 12, 27),
+            (3, 49, "HlOrcMys", 27, 24, 31, 31, 15, 42),
+            (4, 53, "HlDwfFtr", 39, 29, 45, 20, 10, 27),
+        ];
+
+        let mut race_spawns: std::collections::BTreeMap<i32, (i32, i32)> = std::collections::BTreeMap::new();
+        let mut r1 = C4WireClient::authenticate(
+            "127.0.0.1",
+            auth_port,
+            Some(game_port),
+            "headless_r1",
+            AUTH_PASS,
+            timeout,
+        )?;
+        let _ = r1.wait_char_select(0, timeout)?;
+
+        // Negative 3: invalid (race, class_id) combo rejected.
+        let bad_combo_code = r1.create_char_expect_fail("HlBadCombo", 0, 0, 49, 0, 0, 0, timeout)?;
+        if bad_combo_code < 0 {
+            return Err(format!("Unexpected CharCreateFail code {bad_combo_code} for invalid race/class"));
+        }
+
+        // First 7 starter classes on headless_r1.
+        for (slot, &(race, cid, cname, st, dx, cn, it, wt, mn)) in STARTERS[..7].iter().enumerate() {
+            let info = r1.create_char(cname, race, 0, cid, 0, 0, 0, timeout)?;
+            if info.chars.len() != slot + 1 {
+                return Err(format!("Expected {} chars after creating {cname}, got {}", slot + 1, info.chars.len()));
+            }
+            let ui = r1.enter_world_wait_items(slot as i32, true, timeout)?;
+            let got_stats = (ui.str_stat, ui.dex, ui.con, ui.int_stat, ui.wit, ui.men);
+            let exp_stats = (st, dx, cn, it, wt, mn);
+            if ui.race != race || ui.class_id != cid || got_stats != exp_stats {
+                return Err(format!(
+                    "{cname} mismatch: race={}/{race} class={}/{cid} stats={got_stats:?}/{exp_stats:?}",
+                    ui.race, ui.class_id
+                ));
+            }
+            let equipped_count = r1
+                .packet_log()
+                .iter()
+                .rev()
+                .find(|p| p.opcode == Some(0x1b))
+                .and_then(|p| decode_items_list(&p.body).ok())
+                .map_or(0, |il| il.items.iter().filter(|i| i.equipped).count());
+            if equipped_count == 0 {
+                return Err(format!("{cname} (class {cid}) entered world with 0 equipped starter items"));
+            }
+            race_spawns.entry(race).or_insert((ui.x, ui.y));
+            if slot == 0 {
+                // Live Restart (0x46) -> RestartResponse (0x5f) + CharSelectInfo (0x13).
+                let back = r1.restart_to_lobby(timeout)?;
+                if back.chars.len() != 1 {
+                    return Err(format!("Restart after slot 0 returned {} chars", back.chars.len()));
+                }
+            } else {
+                let _ = r1.restart_to_lobby(timeout)?;
+            }
+        }
+
+        // Negative 1: 7-slot account cap rejects 8th char with code 1.
+        let cap_code = r1.create_char_expect_fail("HlEighthCh", 0, 0, 0, 0, 0, 0, timeout)?;
+        if cap_code != 1 {
+            return Err(format!("Expected CharCreateFail(1 TOO_MANY) on 8th char, got {cap_code}"));
+        }
+        let db_r1 = read_char_count_for_account_ro(&db_path, "headless_r1")?;
+        if db_r1 != 7 {
+            return Err(format!("Expected 7 DB rows on headless_r1 after cap rejection, got {db_r1}"));
+        }
+
+        // Verify Restart (0x46) switching between slot 0 and slot 1.
+        let ui_s0 = r1.enter_world(0, timeout)?;
+        if ui_s0.class_id != 0 {
+            return Err(format!("Expected slot 0 class 0, got {}", ui_s0.class_id));
+        }
+        let lobby_sw = r1.restart_to_lobby(timeout)?;
+        if lobby_sw.chars.len() != 7 {
+            return Err(format!("Restart from slot 0 returned {} chars, expected 7", lobby_sw.chars.len()));
+        }
+        let ui_s1 = r1.enter_world(1, timeout)?;
+        if ui_s1.class_id != 10 {
+            return Err(format!("Expected slot 1 class 10 after Restart switch, got {}", ui_s1.class_id));
+        }
+        let _ = r1.restart_to_lobby(timeout)?;
+
+        // Live CharDelete (0x0c) slot 6 -> CharDeleteOk (0x23) + CharSelectInfo (6 chars).
+        let after_del = r1.delete_char(6, timeout)?;
+        if after_del.chars.len() != 6 {
+            return Err(format!("Expected 6 chars after deleting slot 6, got {}", after_del.chars.len()));
+        }
+        // Negative 2: duplicate name & case-variant rejected while slot is free.
+        let dup_exact = r1.create_char_expect_fail("HlHumFtr", 0, 0, 0, 0, 0, 0, timeout)?;
+        let dup_case = r1.create_char_expect_fail("hlhumftr", 0, 0, 0, 0, 0, 0, timeout)?;
+        if dup_exact != 2 || dup_case != 2 {
+            return Err(format!("Expected CharCreateFail(2 NAME_EXISTS) for exact/case dup, got {dup_exact}/{dup_case}"));
+        }
+        // Re-create 7th char in freed slot.
+        let recreated = r1.create_char("HlOrcFtrB", 3, 0, 44, 0, 0, 0, timeout)?;
+        if recreated.chars.len() != 7 {
+            return Err(format!("Expected 7 chars after recreating slot 6, got {}", recreated.chars.len()));
+        }
+        r1.logout_and_close_ack(timeout)?;
+
+        // Remaining 2 starter classes (Orc Mystic 49, Dwarf Fighter 53) on headless_r2.
+        let mut r2 = C4WireClient::authenticate(
+            "127.0.0.1",
+            auth_port,
+            Some(game_port),
+            "headless_r2",
+            AUTH_PASS,
+            timeout,
+        )?;
+        let _ = r2.wait_char_select(0, timeout)?;
+        for (slot, &(race, cid, cname, st, dx, cn, it, wt, mn)) in STARTERS[7..].iter().enumerate() {
+            let _ = r2.create_char(cname, race, 0, cid, 0, 0, 0, timeout)?;
+            let ui = r2.enter_world_wait_items(slot as i32, true, timeout)?;
+            let got_stats = (ui.str_stat, ui.dex, ui.con, ui.int_stat, ui.wit, ui.men);
+            let exp_stats = (st, dx, cn, it, wt, mn);
+            if ui.race != race || ui.class_id != cid || got_stats != exp_stats {
+                return Err(format!(
+                    "{cname} mismatch: race={}/{race} class={}/{cid} stats={got_stats:?}/{exp_stats:?}",
+                    ui.race, ui.class_id
+                ));
+            }
+            let equipped_count = r2
+                .packet_log()
+                .iter()
+                .rev()
+                .find(|p| p.opcode == Some(0x1b))
+                .and_then(|p| decode_items_list(&p.body).ok())
+                .map_or(0, |il| il.items.iter().filter(|i| i.equipped).count());
+            if equipped_count == 0 {
+                return Err(format!("{cname} (class {cid}) entered world with 0 equipped starter items"));
+            }
+            race_spawns.entry(race).or_insert((ui.x, ui.y));
+            let _ = r2.restart_to_lobby(timeout)?;
+        }
+        r2.logout_and_close_ack(timeout)?;
+
+        // Verify all 5 races spawn in distinct starting towns (> 10,000u apart).
+        if race_spawns.len() != 5 {
+            return Err(format!("Expected 5 distinct race spawns, got {:?}", race_spawns.keys().collect::<Vec<_>>()));
+        }
+        let entries: Vec<(i32, (i32, i32))> = race_spawns.into_iter().collect();
+        for i in 0..entries.len() {
+            for j in (i + 1)..entries.len() {
+                let (r_a, (ax, ay)) = entries[i];
+                let (r_b, (bx, by)) = entries[j];
+                let dist = ((f64::from(ax) - f64::from(bx)).powi(2)
+                    + (f64::from(ay) - f64::from(by)).powi(2))
+                .sqrt();
+                if dist <= 10_000.0 {
+                    return Err(format!(
+                        "Races {r_a} and {r_b} spawned too close ({dist:.1}u <= 10000u): ({ax},{ay}) vs ({bx},{by})"
+                    ));
+                }
+            }
+        }
+        let db_r1_final = read_char_count_for_account_ro(&db_path, "headless_r1")?;
+        let db_r2_final = read_char_count_for_account_ro(&db_path, "headless_r2")?;
+        if db_r1_final != 7 || db_r2_final != 2 {
+            return Err(format!("Unexpected DB counts: r1={db_r1_final}/7 r2={db_r2_final}/2"));
+        }
+        Ok(format!(
+            "All 5 races & 9 starter classes verified (stats, distinct town spawns, equipped gear), 7-slot cap(1), dup/case name(2), invalid race/class, Restart(0x46->0x5f) & CharDelete(0x0c->0x23) ok"
+        ))
+    })();
+    match races_res {
+        Ok(msg) => ctx.pass("lobby_relog::races_starter_classes_lobby", GROUP, msg),
+        Err(err) => ctx.fail(
+            "lobby_relog::races_starter_classes_lobby",
+            GROUP,
+            Some("TON14/L2Solo#492"),
+            None,
+            "Races / starter classes / lobby contract failed",
+            Some(err),
+        ),
+    }
+
+    harness.shutdown();
+}
 
 fn epoch_now_ms() -> u64 {
     SystemTime::now()
@@ -877,37 +1262,70 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     };
 
+    let auth_port = harness.auth_port();
     let game_port = harness.game_port();
     let db_path = harness.db_path().to_path_buf();
     let timeout = config.timeout;
 
-    // 1. Auth -> Game -> Create char -> EnterWorld
-    if let Err(err) = ensure_char(game_port, ACCOUNT, CHAR_NAME, timeout) {
-        ctx.fail(
-            "lobby_relog::char_create",
-            GROUP,
-            None,
-            None,
-            "Failed to create character over TCP",
-            Some(err),
-        );
-        ctx.server_log_tail = Some(harness.log_tail());
-        harness.shutdown();
-        return ctx.into_result(
-            &[GROUP],
-            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-        );
-    }
+    // 1. Real LoginServer PlayOk -> Game -> Create char -> EnterWorld (full C4 initial state check)
+    let enter_res = (|| -> Result<(C4WireClient, crate::wire_client::UserInfoPacket, usize), String> {
+        let mut c = C4WireClient::authenticate(
+            "127.0.0.1",
+            auth_port,
+            Some(game_port),
+            ACCOUNT,
+            AUTH_PASS,
+            timeout,
+        )?;
+        let info = c.wait_char_select(0, timeout)?;
+        if info.chars.is_empty() {
+            let _ = c.create_char(CHAR_NAME, 0, 0, 0, 0, 0, 0, timeout)?;
+        }
+        let ui = c.enter_world_wait_items(0, true, timeout)?;
+        c.pump(Duration::from_millis(300));
+        let il = c
+            .packet_log()
+            .iter()
+            .rev()
+            .find(|p| p.opcode == Some(0x1b))
+            .and_then(|p| decode_items_list(&p.body).ok())
+            .ok_or_else(|| "missing ItemsList (0x1b) on EnterWorld".to_string())?;
+        let equipped = il.items.iter().filter(|i| i.equipped).count();
+        let base_stats = (ui.str_stat, ui.dex, ui.con, ui.int_stat, ui.wit, ui.men);
+        let in_ti = (ui.x - (-72_662)).abs() <= 5_000 && (ui.y - 258_431).abs() <= 5_000;
+        if ui.level != 1
+            || ui.race != 0
+            || ui.class_id != 0
+            || base_stats != (40, 30, 43, 21, 11, 25)
+            || ui.hp <= 0
+            || ui.mp <= 0
+            || ui.exp != 0
+            || ui.sp != 0
+            || ui.pvp != 0
+            || ui.pk != 0
+            || ui.karma != 0
+            || ui.pvp_flag != 0
+            || !in_ti
+            || equipped == 0
+        {
+            c.close_now();
+            return Err(format!(
+                "EnterWorld initial state mismatch: lvl={} race={} class={} stats={base_stats:?} hp={} mp={} exp={} sp={} pvp={} pk={} karma={} flag={} loc=({},{},{}) equipped={equipped}",
+                ui.level, ui.race, ui.class_id, ui.hp, ui.mp, ui.exp, ui.sp, ui.pvp, ui.pk, ui.karma, ui.pvp_flag, ui.x, ui.y, ui.z
+            ));
+        }
+        Ok((c, ui, il.items.len()))
+    })();
 
-    let (mut client, ui) = match login_and_read(game_port, ACCOUNT, true, 400, timeout) {
-        Ok(pair) => pair,
+    let (mut client, ui, item_count) = match enter_res {
+        Ok(triple) => triple,
         Err(err) => {
             ctx.fail(
                 "lobby_relog::enter_world",
                 GROUP,
+                Some("TON14/L2Solo#492"),
                 None,
-                None,
-                "EnterWorld failed",
+                "Authenticated EnterWorld failed",
                 Some(err),
             );
             ctx.server_log_tail = Some(harness.log_tail());
@@ -920,37 +1338,15 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     };
 
     let base_loc = (ui.x, ui.y, ui.z);
-    let base_hp = ui.hp.unwrap_or(0);
-    let base_mp = ui.mp.unwrap_or(0);
-    let item_count = client
-        .packet_log()
-        .iter()
-        .rev()
-        .find(|p| p.opcode == Some(0x1b))
-        .and_then(|p| decode_items_list(&p.body).ok())
-        .map_or(0, |il| il.items.len());
-
-    if ui.level == Some(1) && base_hp > 0 && base_mp > 0 && item_count > 0 {
-        ctx.pass(
-            "lobby_relog::enter_world",
-            GROUP,
-            format!(
-                "EnterWorld ok: level=1 hp={base_hp} mp={base_mp} loc={base_loc:?} items={item_count}"
-            ),
-        );
-    } else {
-        ctx.fail(
-            "lobby_relog::enter_world",
-            GROUP,
-            None,
-            None,
-            "Unexpected initial EnterWorld state",
-            Some(format!(
-                "level={:?} hp={base_hp} mp={base_mp} items={item_count}",
-                ui.level
-            )),
-        );
-    }
+    let base_hp = ui.hp;
+    let base_mp = ui.mp;
+    ctx.pass(
+        "lobby_relog::enter_world",
+        GROUP,
+        format!(
+            "Authenticated LoginServer PlayOk EnterWorld ok: lvl=1 race=0 class=0 stats=(40,30,43,21,11,25) hp={base_hp} mp={base_mp} loc={base_loc:?} items={item_count}"
+        ),
+    );
 
     // 2. Shortcut bar negative control + register (FIFO barrier: send invalid 120 immediately before valid slot 0)
     let seq_sc = client.next_seq();
@@ -1289,33 +1685,180 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let post_buff_effects = read_char_effects_ro(&db_path, CHAR_NAME)
         .and_then(|raw| count_effects_json_entries(&raw).map(|n| (raw, n)));
 
-    // 5. Rapid 3-cycle relog persistence check (TON14/L2Solo#485); also capture AbnormalStatusUpdate (0x7f) on cycle 1.
-    let mut rapid_ok = true;
-    let mut rapid_err = None;
+    // 5. Upgraded rapid 3-cycle relog conservation check: verifies adena, arrow stack (25),
+    //    weapon enchant (+1), active buffs (0x7f), HP/MP/CP, EXP/SP, walked (x,y,z), and DB parity.
     let mut relogin_abn_count: Option<usize> = None;
-    for cycle in 1..=3 {
-        match login_and_read(game_port, ACCOUNT, true, 150, timeout) {
-            Ok((mut c, _)) => {
-                if latest_user_info(c.packet_log()).is_none() {
-                    rapid_ok = false;
-                    rapid_err = Some(format!("cycle {cycle}: missing UserInfo"));
-                }
-                if cycle == 1 {
-                    relogin_abn_count = c
-                        .wait_packet(0, timeout, |p| p.opcode == Some(0x7f))
-                        .ok()
-                        .and_then(|p| decode_abnormal_status_entries(&p.body).ok())
-                        .map(|entries| entries.len());
-                }
-                c.close_now();
-            }
-            Err(err) => {
-                rapid_ok = false;
-                rapid_err = Some(format!("cycle {cycle}: {err}"));
-                break;
-            }
+    let rapid_res = (|| -> Result<String, String> {
+        let (mut prep, prep_ui) = login_and_read(game_port, ACCOUNT, true, 200, timeout)?;
+        let prep_abn_ids: std::collections::BTreeSet<i32> = prep
+            .wait_packet(0, timeout, |p| p.opcode == Some(0x7f))
+            .ok()
+            .and_then(|p| decode_abnormal_status_entries(&p.body).ok())
+            .map(|entries| entries.into_iter().map(|(sid, _, _)| sid).collect())
+            .unwrap_or_default();
+        if prep_abn_ids.is_empty() {
+            prep.close_now();
+            return Err("missing active buffs (0x7f) before rapid 3x relog".to_string());
         }
-    }
+        admin_give_adena(&mut prep, CHAR_NAME, 50_000, timeout)?;
+        let arrow_items = admin_shop_buy(&mut prep, "supply-arrows", WOODEN_ARROW_ID, 25, timeout)?;
+        let arrow_qty: u32 = arrow_items
+            .iter()
+            .filter(|i| i.item_id == WOODEN_ARROW_ID)
+            .map(|i| i.amount)
+            .sum();
+        if arrow_qty < 25 {
+            prep.close_now();
+            return Err(format!("expected >=25 Wooden Arrows after buy, got {arrow_qty}"));
+        }
+        let wpn_items = admin_shop_buy(&mut prep, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)?;
+        let wpn_obj_id = wpn_items
+            .iter()
+            .find(|i| i.item_id == SWORD_OF_REVOLUTION_ID)
+            .map(|i| i.object_id)
+            .ok_or_else(|| "Sword of Revolution missing after admin-shop buy".to_string())?;
+        let scr_items = admin_shop_buy(
+            &mut prep,
+            "enchant-weapon-normal",
+            ENCHANT_WEAPON_D_ID,
+            1,
+            timeout,
+        )?;
+        let scr_obj_id = scr_items
+            .iter()
+            .find(|i| i.item_id == ENCHANT_WEAPON_D_ID)
+            .map(|i| i.object_id)
+            .ok_or_else(|| "Enchant Weapon (D) scroll missing after admin-shop buy".to_string())?;
+        let seq_arm = prep.next_seq();
+        prep.use_item(scr_obj_id)?;
+        prep.wait_packet(seq_arm, timeout, |p| p.opcode == Some(0x6f))?;
+        let seq_enc = prep.next_seq();
+        prep.enchant_item(wpn_obj_id)?;
+        let enc_pkt = prep.wait_packet(seq_enc, timeout, |p| p.opcode == Some(0x81))?;
+        let enc_code = (enc_pkt.body.len() >= 5).then(|| {
+            i32::from_le_bytes([
+                enc_pkt.body[1],
+                enc_pkt.body[2],
+                enc_pkt.body[3],
+                enc_pkt.body[4],
+            ])
+        });
+        if enc_code != Some(0) {
+            prep.close_now();
+            return Err(format!("expected safe +1 EnchantResult(0), got {enc_code:?}"));
+        }
+        // Walk from base position so hot_world coordinates must be flushed across all 3 relogs.
+        let target_x = prep_ui.x.saturating_add(150);
+        let target_y = prep_ui.y.saturating_add(80);
+        prep.walk(target_x, target_y, prep_ui.z, prep_ui.x, prep_ui.y, prep_ui.z)?;
+        prep.pump(Duration::from_millis(850));
+        let exp_adena = items_list_adena_total(&prep)?;
+        prep.logout_and_close_ack(timeout)?;
+
+        let exp_loc = read_char_loc_ro(&db_path, CHAR_NAME)?;
+        let (exp_xp, exp_sp, exp_lvl) = read_char_vitals_ro(&db_path, CHAR_NAME)?;
+        let exp_rows = count_char_rows_ro(&db_path, "items", CHAR_NAME)?;
+        let mut last_ui_hp_mp_cp = None::<(i32, i32, i32)>;
+
+        for cycle in 1..=3 {
+            let mut c = C4WireClient::authenticate(
+                "127.0.0.1",
+                auth_port,
+                Some(game_port),
+                ACCOUNT,
+                AUTH_PASS,
+                timeout,
+            )?;
+            let _ = c.wait_char_select(0, timeout)?;
+            let cui = c.enter_world_wait_items(0, true, timeout)?;
+            let abn_entries = c
+                .wait_packet(0, timeout, |p| p.opcode == Some(0x7f))
+                .map_err(|e| format!("cycle {cycle} missing 0x7f: {e}"))
+                .and_then(|p| decode_abnormal_status_entries(&p.body))?;
+            let abn_ids: std::collections::BTreeSet<i32> =
+                abn_entries.iter().map(|&(sid, _, _)| sid).collect();
+            if cycle == 1 {
+                relogin_abn_count = Some(abn_entries.len());
+            }
+            if abn_ids != prep_abn_ids {
+                c.close_now();
+                return Err(format!("cycle {cycle} buff IDs drifted: got={abn_ids:?} expected={prep_abn_ids:?}"));
+            }
+            let il = c
+                .packet_log()
+                .iter()
+                .rev()
+                .find(|p| p.opcode == Some(0x1b))
+                .and_then(|p| decode_items_list(&p.body).ok())
+                .ok_or_else(|| format!("cycle {cycle} missing ItemsList (0x1b)"))?;
+            let got_adena: i64 = il
+                .items
+                .iter()
+                .filter(|i| i.item_id == ADENA_ITEM_ID)
+                .fold(0i64, |acc, i| acc.saturating_add(i64::from(i.amount)));
+            let got_arrows: u32 = il
+                .items
+                .iter()
+                .filter(|i| i.item_id == WOODEN_ARROW_ID)
+                .map(|i| i.amount)
+                .sum();
+            let got_enchant = il
+                .items
+                .iter()
+                .find(|i| i.object_id == wpn_obj_id && i.item_id == SWORD_OF_REVOLUTION_ID)
+                .map(|i| i.enchant);
+            if got_adena != exp_adena
+                || got_arrows != arrow_qty
+                || got_enchant != Some(1)
+                || i64::try_from(il.items.len()).unwrap_or(i64::MAX) != exp_rows
+            {
+                c.close_now();
+                return Err(format!(
+                    "cycle {cycle} inventory mismatch: adena={got_adena}/{exp_adena} arrows={got_arrows}/{arrow_qty} enchant={got_enchant:?}/Some(1) rows={}/{exp_rows}",
+                    il.items.len()
+                ));
+            }
+            if (i64::from(cui.x) - i64::from(exp_loc.0)).abs() > 10
+                || (i64::from(cui.y) - i64::from(exp_loc.1)).abs() > 10
+                || i64::from(cui.exp) != exp_xp
+                || i64::from(cui.sp) != exp_sp
+                || i64::from(cui.level) != exp_lvl
+                || cui.hp <= 0
+                || cui.mp <= 0
+            {
+                c.close_now();
+                return Err(format!(
+                    "cycle {cycle} state mismatch: loc=({},{})/{exp_loc:?} exp={}/{exp_xp} sp={}/{exp_sp} lvl={}/{exp_lvl} hp={} mp={}",
+                    cui.x, cui.y, cui.exp, cui.sp, cui.level, cui.hp, cui.mp
+                ));
+            }
+            if let Some((ehp, emp, ecp)) = last_ui_hp_mp_cp {
+                if (cui.hp - ehp).abs() > 5 || (cui.mp - emp).abs() > 5 || (cui.cp - ecp).abs() > 5 {
+                    c.close_now();
+                    return Err(format!(
+                        "cycle {cycle} vitals drifted: got=({},{},{}) expected=({ehp},{emp},{ecp})",
+                        cui.hp, cui.mp, cui.cp
+                    ));
+                }
+            } else {
+                last_ui_hp_mp_cp = Some((cui.hp, cui.mp, cui.cp));
+            }
+            c.logout_and_close_ack(timeout)?;
+        }
+
+        let db_adena = read_char_adena_ro(&db_path, CHAR_NAME)?;
+        let db_rows = count_char_rows_ro(&db_path, "items", CHAR_NAME)?;
+        if db_adena != exp_adena || db_rows != exp_rows || harness.first_error_line().is_some() {
+            return Err(format!(
+                "post-relog DB mismatch: adena={db_adena}/{exp_adena} rows={db_rows}/{exp_rows} server_err={:?}",
+                harness.first_error_line()
+            ));
+        }
+        Ok(format!(
+            "3-cycle authenticated relog conserved adena={exp_adena}, arrows={arrow_qty}, +1 SwordOfRev, {} buffs, EXP/SP=({exp_xp},{exp_sp}), HP/MP/CP={last_ui_hp_mp_cp:?}, walked loc={exp_loc:?}, rows={exp_rows}, 0 server errors",
+            prep_abn_ids.len()
+        ))
+    })();
 
     match (pre_buff_effects, buff_send, post_buff_effects, relogin_abn_count) {
         (Err(err), _, _, _) => {
@@ -1381,34 +1924,16 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     }
 
-    let final_items_res = count_char_rows_ro(&db_path, "items", CHAR_NAME);
-    let expected_items = i64::try_from(item_count).unwrap_or(i64::MAX);
-    match final_items_res {
-        Ok(final_items)
-            if rapid_ok
-                && item_count > 0
-                && final_items == expected_items
-                && harness.first_error_line().is_none() =>
-        {
-            ctx.pass(
-                "lobby_relog::rapid_relog_3x",
-                GROUP,
-                format!("3-cycle rapid relog conserved {final_items} item rows with 0 server errors"),
-            );
-        }
-        other => {
-            ctx.fail(
-                "lobby_relog::rapid_relog_3x",
-                GROUP,
-                Some("TON14/L2Solo#485"),
-                None,
-                "Rapid relog persistence or inventory conservation check failed",
-                Some(format!(
-                    "rapid_ok={rapid_ok} items={other:?}/{expected_items} err={rapid_err:?} server_err={:?}",
-                    harness.first_error_line()
-                )),
-            );
-        }
+    match rapid_res {
+        Ok(msg) => ctx.pass("lobby_relog::rapid_relog_3x", GROUP, msg),
+        Err(err) => ctx.fail(
+            "lobby_relog::rapid_relog_3x",
+            GROUP,
+            Some("TON14/L2Solo#485"),
+            None,
+            "Rapid 3-cycle relog persistence check failed",
+            Some(err),
+        ),
     }
 
     match check_buff_expiry_relog_parity(game_port, &db_path, relogin_abn_count, timeout) {
@@ -1522,6 +2047,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         );
     }
     harness.shutdown();
+
+    // Isolated allowDirectZeroAuth=false server for LoginServer auth + 5-race/9-class lobby contracts.
+    run_login_server_auth_and_races_lobby(config, &mut ctx, timeout);
 
     ctx.into_result(
         &[GROUP],

@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 158
-//! normal-path oracle checks across the 8 verifier modules (154 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 161
+//! normal-path oracle checks across the 8 verifier modules (157 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -243,7 +243,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 158/158 check bijection.
+/// but explicitly accounted for in the 161/161 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -279,7 +279,6 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "combat_ai_pets::login",
     "combat_ai_pets::server_boot",
     "combat_ai_pets::warlock_logout_ack",
-    "lobby_relog::char_create",
     "lobby_relog::relogin_persistence",
     "lobby_relog::server_boot",
     "town_npcs::admin_open",
@@ -290,9 +289,11 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 158 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 161 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
-    // lobby_relog (15)
+    // lobby_relog (17)
+    "lobby_relog::login_server_auth",
+    "lobby_relog::races_starter_classes_lobby",
     "lobby_relog::enter_world",
     "lobby_relog::shortcut_invalid_slot_rejected",
     "lobby_relog::shortcut_register",
@@ -399,12 +400,13 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::skill_books_and_catalog",
     "c4_services_world::clan_hall_doors_and_catalog",
     "c4_services_world::environmental_zones_and_arenas",
-    // c4_combat_skills (20)
+    // c4_combat_skills (21)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
     "c4_combat_skills::cast_interrupt_maxhp_and_level",
     "c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop",
     "c4_combat_skills::pvp_flag_duration_20s",
+    "c4_combat_skills::live_pvp_pk_karma_wash",
     "c4_combat_skills::mp_consume_split_start_and_finish",
     "c4_combat_skills::one_sided_clan_war_exp_quarter",
     "c4_combat_skills::raid_boss_curse_level_gap",
@@ -469,49 +471,49 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d0.login_server_auth",
         domain: DomainId::Domain0,
         title: "LoginServer :2106 Blowfish/RSA/PlayOk/ServerList & duplicate kick",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E verifier coverage for LoginServer protocol 2106 handshake, Blowfish/RSA encryption, ServerList, PlayOk session handoff, and duplicate login kick.",
+        status: ContractStatus::OracleReadyRed,
+        linked_checks: &["lobby_relog::login_server_auth"],
+        gap_reason: "Oracle-First Double-Lock check written (allowDirectZeroAuth=false); pending live server verification.",
     },
     C4Contract {
         id: "d0.races_starter_classes_lobby",
         domain: DomainId::Domain0,
         title: "All 5 races, 9 starter classes, 7-slot cap, duplicate reject, CharDelete (0x0c) & Restart (0x46)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "No live E2E coverage across all 5 races and 9 starter classes (base stats, starting gear, 7-slot cap, duplicate name rejection, character deletion, and lobby restart).",
+        status: ContractStatus::OracleReadyRed,
+        linked_checks: &["lobby_relog::races_starter_classes_lobby"],
+        gap_reason: "Oracle-First Double-Lock check written; missing CharDeleteOk (0x23) on CharDelete (0x0c) pending Stage 3 fix.",
     },
     C4Contract {
         id: "d0.live_pvp_pk_karma_wash",
         domain: DomainId::Domain0,
         title: "Live PvP kill tally, PK kill karma award & mob EXP karma wash cycle",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "No live E2E cycle verifying PvP tally increment, PK karma grant, and subsequent mob-kill karma wash back to zero.",
+        status: ContractStatus::OracleReadyRed,
+        linked_checks: &["c4_combat_skills::live_pvp_pk_karma_wash"],
+        gap_reason: "Oracle-First Double-Lock check written; missing Layer-1 player-vs-player combat, flagging, death tally, and karma wash verification.",
     },
     C4Contract {
         id: "d0.enter_world_smoke",
         domain: DomainId::Domain0,
-        title: "Single Human Fighter zero-auth EnterWorld",
-        status: ContractStatus::SmokeOnly,
+        title: "Authenticated LoginServer PlayOk EnterWorld with initial stats/spawn/gear",
+        status: ContractStatus::OracleReadyRed,
         linked_checks: &["lobby_relog::enter_world"],
-        gap_reason: "Narrow zero-auth single Human Fighter EnterWorld smoke; omits LoginServer auth and other races/classes.",
+        gap_reason: "Upgraded to full LoginServer PlayOk EnterWorld with canonical base stats, coords, vitals, and equipped starter gear verification.",
     },
     C4Contract {
         id: "d0.rapid_relog_smoke",
         domain: DomainId::Domain0,
-        title: "Rapid 3x relog item-row count check",
-        status: ContractStatus::SmokeOnly,
+        title: "Rapid 3x relog conservation (adena, stacks, +1 enchant, buffs, EXP/SP, vitals, loc)",
+        status: ContractStatus::OracleReadyRed,
         linked_checks: &["lobby_relog::rapid_relog_3x"],
-        gap_reason: "Checks item-row count parity only across 3 rapid relogs without verifying item stacks, enchant levels, buffs, or stats.",
+        gap_reason: "Upgraded to full 3-cycle authenticated relog conservation check across inventory, stacks, +1 enchant, buffs, vitals, EXP/SP, and coordinates.",
     },
     C4Contract {
         id: "d0.pvp_flag_duration_20s",
         domain: DomainId::Domain0,
-        title: "PvP flag 20s duration & 5s blink phase",
-        status: ContractStatus::StubBypassable,
+        title: "PvP flag 20s duration, 5s blink, repeat-hit refresh, peace/no-ctrl/red-target controls",
+        status: ContractStatus::OracleReadyRed,
         linked_checks: &["c4_combat_skills::pvp_flag_duration_20s"],
-        gap_reason: "Setup-blocked by missing Layer-1 PvP attack flagging; still lacks peace-zone/karma-target negative controls and repeat-hit timer refresh verification.",
+        gap_reason: "Upgraded to full Double-Lock live check; pending Layer-1 PvP combat, PVP_FLAG_MS=20_000, blink phase, and rule wiring.",
     },
     C4Contract {
         id: "d0.concurrent_logout_race",
@@ -2374,13 +2376,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 158/158 check bijection, and (when
+/// Validates structural invariants, exact 161/161 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 158 {
+    if ALL_ORACLE_CHECK_IDS.len() != 161 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 158 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 161 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

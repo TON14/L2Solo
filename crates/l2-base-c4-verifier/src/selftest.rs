@@ -1895,9 +1895,9 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if full.summary.domains.len() != 11 {
             return Err(format!("expected 11 domains, got {}", full.summary.domains.len()));
         }
-        if full.summary.mapped_oracle_checks != 158 {
+        if full.summary.mapped_oracle_checks != 161 {
             return Err(format!(
-                "expected 158 mapped oracle checks (incl. 4 harness infra), got {}",
+                "expected 161 mapped oracle checks (incl. 4 harness infra), got {}",
                 full.summary.mapped_oracle_checks
             ));
         }

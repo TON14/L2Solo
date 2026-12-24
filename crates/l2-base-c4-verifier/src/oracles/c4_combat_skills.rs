@@ -97,6 +97,46 @@ const GORA_WEREWOLF_ID: i32 = 12;
 const GORA_WEREWOLF_SPOT: (i32, i32, i32) = (-74_814, 94_702, -3_731);
 const PAN_DRYAD_ID: i32 = 10_019;
 const PAN_DRYAD_SPOT: (i32, i32, i32) = (7_352, 169_433, -3_172);
+const GIRAN_PEACE_SPOT: (i32, i32, i32) = (83_400, 148_600, -3_400);
+const SWORD_OF_REVOLUTION_ID: i32 = 129;
+
+fn read_char_pvp_pk_karma_ro(db_path: &Path, char_name: &str) -> Result<(i32, i32, i32), String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COALESCE(pvp, 0), COALESCE(pk, 0), COALESCE(karma, 0) FROM characters WHERE name = ?1",
+        rusqlite::params![char_name],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(|e| format!("read-only pvp/pk/karma query for '{char_name}': {e}"))
+}
+
+fn kill_target_player(
+    attacker: &mut C4WireClient,
+    victim: &mut C4WireClient,
+    victim_id: i32,
+    spot: (i32, i32, i32),
+    ctrl: bool,
+    timeout: Duration,
+) -> Result<(), String> {
+    let die_seq = victim.next_seq();
+    select_target(attacker, victim_id, spot.0, spot.1, spot.2, timeout)?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut last_atk = Instant::now() - Duration::from_secs(1);
+    while Instant::now() < deadline {
+        if last_atk.elapsed() >= Duration::from_millis(600) {
+            let _ = attacker.attack(victim_id, spot.0, spot.1, spot.2, ctrl);
+            last_atk = Instant::now();
+        }
+        let _ = victim.poll_packet(Duration::from_millis(120));
+        let _ = attacker.poll_packet(Duration::from_millis(60));
+        if victim.packets_from(die_seq).any(|p| p.opcode == Some(0x06)) {
+            let _ = stop_auto_attack(attacker, spot);
+            return Ok(());
+        }
+    }
+    let _ = stop_auto_attack(attacker, spot);
+    Err(format!("victim {victim_id} did not receive Die (0x06) within 12s (ctrl={ctrl})"))
+}
 
 fn load_active_skills_map(data_dir: &Path) -> Result<std::collections::BTreeMap<i32, Value>, String> {
     let path = data_dir.join("Skills/Active/active.json");
@@ -524,6 +564,7 @@ fn check_4_8_death_drop_pk6_and_white_mob() -> Result<String, (String, Option<St
 }
 
 fn check_4_9_pvp_flag_duration_20s(
+    game_port: u16,
     c1: &mut C4WireClient,
     c2: &mut C4WireClient,
     timeout: Duration,
@@ -549,12 +590,42 @@ fn check_4_9_pvp_flag_duration_20s(
         gaps.push(format!("PVP_FLAG_BLINK_MS={PVP_FLAG_BLINK_MS}ms (expected 5000ms)"));
     }
 
-    // Live TCP measurement: c1 hits unflagged c2 once, cancels auto-attack as soon as
-    // pvp_flag == 1 is observed, and measures wall time until blink (2) and clear (0).
     let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
     let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
     admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 40, timeout).map_err(fail_msg)?;
+
+    // Negative 1 (Peace Zone): even with ctrl=true, attacking white c2 inside Giran peace zone
+    // must be refused with 0 damage and c1 remaining unflagged.
+    let seq_pz_c1 = admin_teleport_and_appear(c1, GIRAN_PEACE_SPOT.0, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout).map_err(fail_msg)?;
+    admin_teleport_and_appear(c2, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout).map_err(fail_msg)?;
+    let hp_pz_before = latest_actor_hp(c2, c2_id, 0);
+    let seq_pz_atk = c1.next_seq();
+    let seq_pz_c2 = c2.next_seq();
+    select_target(c1, c2_id, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout).map_err(fail_msg)?;
+    c1.attack(c2_id, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, true).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(700));
+    c2.pump(Duration::from_millis(300));
+    let pz_refused = c1.packets_from(seq_pz_atk).any(|p| {
+        p.opcode == Some(0x25)
+            || (p.opcode == Some(0x4a)
+                && crate::wire_client::decode_speak(&p.body)
+                    .is_ok_and(|sp| sp.text.to_ascii_lowercase().contains("peace zone")))
+    });
+    let hp_pz_after = latest_actor_hp(c2, c2_id, seq_pz_c2).or(hp_pz_before);
+    let pz_c1_flag = latest_user_info_for(c1, c1_id, seq_pz_c1).map_or(0, |ui| ui.pvp_flag);
+    stop_auto_attack(c1, GIRAN_PEACE_SPOT).map_err(fail_msg)?;
+    if !pz_refused {
+        gaps.push("neg1_peace_zone_attack_not_refused".to_string());
+    }
+    if hp_pz_before.zip(hp_pz_after).is_some_and(|(b, a)| a < b) {
+        gaps.push(format!("neg1_peace_zone_dealt_damage({hp_pz_before:?}->{hp_pz_after:?})"));
+    }
+    if pz_c1_flag != 0 {
+        gaps.push(format!("neg1_peace_zone_flagged_attacker(pvp_flag={pz_c1_flag})"));
+    }
+
+    // Move to open field outside peace zone.
     let seq_tp1 = admin_teleport_and_appear(c1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(c2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
     if let Some(ui_init) = latest_user_info_for(c1, c1_id, seq_tp1)
@@ -562,20 +633,52 @@ fn check_4_9_pvp_flag_duration_20s(
     {
         gaps.push(format!("c1_started_already_flagged(pvp_flag={})", ui_init.pvp_flag));
     }
+
+    // Negative 2 (No-Ctrl on white): attacking white unflagged c2 with ctrl=false must be refused.
+    let hp_nc_before = latest_actor_hp(c2, c2_id, 0);
+    let seq_nc_atk = c1.next_seq();
+    let seq_nc_c2 = c2.next_seq();
+    select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
+    c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, false).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(700));
+    c2.pump(Duration::from_millis(300));
+    let nc_refused = c1.packets_from(seq_nc_atk).any(|p| p.opcode == Some(0x25));
+    let hp_nc_after = latest_actor_hp(c2, c2_id, seq_nc_c2).or(hp_nc_before);
+    let nc_c1_flag = latest_user_info_for(c1, c1_id, seq_tp1).map_or(0, |ui| ui.pvp_flag);
+    stop_auto_attack(c1, OPEN_SPOT).map_err(fail_msg)?;
+    if !nc_refused {
+        gaps.push("neg2_no_ctrl_white_attack_not_refused".to_string());
+    }
+    if hp_nc_before.zip(hp_nc_after).is_some_and(|(b, a)| a < b) {
+        gaps.push(format!("neg2_no_ctrl_white_dealt_damage({hp_nc_before:?}->{hp_nc_after:?})"));
+    }
+    if nc_c1_flag != 0 {
+        gaps.push(format!("neg2_no_ctrl_white_flagged_attacker(pvp_flag={nc_c1_flag})"));
+    }
+
+    // Positive (Flag -> Damage -> Repeat-Hit Refresh -> Blink -> Clear):
+    // Re-position c1 next to c2, hit once (ctrl=true) verifying real HP loss + flag=1,
+    // stop immediately, wait 6s, hit a second time (refresh!), stop immediately,
+    // then verify blink (2) at 13.5..=17.5s and clear (0) at 18.5..=21.5s after hit 2.
+    admin_teleport_and_appear(c1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
+    admin_teleport_and_appear(c2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
     select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
 
+    let hp_hit1_before = latest_actor_hp(c2, c2_id, 0);
+    let seq_hit1_c2 = c2.next_seq();
     let mut cursor = c1.next_seq();
-    let mut seq_after_flag: Option<u64> = None;
-    let mut flag_start: Option<Instant> = None;
+    let mut flag_start1: Option<Instant> = None;
     let mut saw_flag = false;
     let mut saw_blink = false;
     let mut blink_elapsed: Option<f64> = None;
     let mut clear_elapsed: Option<f64> = None;
     let mut last_sysmsg: Option<i32> = None;
+    let mut cleared_early_after_refresh = false;
     let wait_flag_until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < wait_flag_until && !saw_flag {
         c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
-        let _ = c1.poll_packet(Duration::from_millis(220)); // best-effort poll waiting for flag start
+        let _ = c1.poll_packet(Duration::from_millis(220));
+        let _ = c2.poll_packet(Duration::from_millis(80));
         for pkt in c1.packets_from(cursor) {
             cursor = pkt.seq.saturating_add(1);
             if pkt.opcode == Some(0x64)
@@ -589,32 +692,59 @@ fn check_4_9_pvp_flag_duration_20s(
                 && ui.pvp_flag == 1
             {
                 saw_flag = true;
-                flag_start = Some(Instant::now());
-                seq_after_flag = Some(pkt.seq.saturating_add(1));
+                flag_start1 = Some(Instant::now());
                 break;
             }
         }
     }
-    if let (Some(t0), Some(start_seq)) = (flag_start, seq_after_flag) {
-        // Cancel auto-attack immediately so c1 stops refreshing the PvP flag timer.
+    if saw_flag {
         stop_auto_attack(c1, OPEN_SPOT).map_err(fail_msg)?;
-        let mut exp_cursor = start_seq;
-        let deadline = t0 + Duration::from_secs(24);
+        c2.pump(Duration::from_millis(800));
+        let hp_hit1_after = latest_actor_hp(c2, c2_id, seq_hit1_c2).or(hp_hit1_before);
+        if !hp_hit1_before.zip(hp_hit1_after).is_some_and(|(b, a)| a < b) {
+            gaps.push(format!(
+                "pos_hit1_did_not_damage_c2({hp_hit1_before:?}->{hp_hit1_after:?})"
+            ));
+        }
+
+        // Wait ~6s, confirm still flagged, then deliver hit 2 to refresh the 20s flag timer.
+        std::thread::sleep(Duration::from_secs(6));
+        c1.pump(Duration::from_millis(120));
+        let t0_first = flag_start1.unwrap_or_else(Instant::now);
+        let still_flagged = latest_user_info_for(c1, c1_id, 0).is_some_and(|ui| ui.pvp_flag != 0);
+        if !still_flagged {
+            gaps.push(format!("pos_flag_dropped_before_refresh_at_{:.1}s", t0_first.elapsed().as_secs_f64()));
+        }
+
+        admin_teleport_and_appear(c1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
+        select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
+        let seq_hit2 = c1.next_seq();
+        c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
+        let t_hit2 = Instant::now();
+        c1.pump(Duration::from_millis(400));
+        stop_auto_attack(c1, OPEN_SPOT).map_err(fail_msg)?;
+
+        let mut exp_cursor = seq_hit2;
+        let deadline = t_hit2 + Duration::from_secs(24);
         while Instant::now() < deadline {
-            let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll waiting for flag expiry
+            let _ = c1.poll_packet(Duration::from_millis(200));
             for pkt in c1.packets_from(exp_cursor) {
                 exp_cursor = pkt.seq.saturating_add(1);
                 if pkt.opcode == Some(0x04)
                     && let Ok(ui) = decode_user_info(&pkt.body)
                     && ui.actor_id == c1_id
                 {
+                    let el = t_hit2.elapsed().as_secs_f64();
                     if ui.pvp_flag == 2 {
                         saw_blink = true;
                         if blink_elapsed.is_none() {
-                            blink_elapsed = Some(t0.elapsed().as_secs_f64());
+                            blink_elapsed = Some(el);
                         }
                     } else if ui.pvp_flag == 0 && clear_elapsed.is_none() {
-                        clear_elapsed = Some(t0.elapsed().as_secs_f64());
+                        if el < 17.5 {
+                            cleared_early_after_refresh = true;
+                        }
+                        clear_elapsed = Some(el);
                     }
                 }
             }
@@ -623,11 +753,14 @@ fn check_4_9_pvp_flag_duration_20s(
             }
         }
     }
+
     if !saw_flag {
         gaps.push(format!("live_pvp_hit_did_not_set_pvpFlag_1(last_sysmsg={last_sysmsg:?})"));
     } else if let Some(secs) = clear_elapsed {
-        if !(18.5..=21.5).contains(&secs) {
-            gaps.push(format!("live_pvp_flag_duration={secs:.2}s (expected 20.0+-1.5s)"));
+        if cleared_early_after_refresh {
+            gaps.push(format!("repeat_hit_did_not_refresh_flag_cleared_early_at={secs:.2}s"));
+        } else if !(18.5..=21.5).contains(&secs) {
+            gaps.push(format!("live_pvp_flag_duration_after_refresh={secs:.2}s (expected 20.0+-1.5s)"));
         }
         match blink_elapsed {
             Some(bs) if (13.5..=17.5).contains(&bs) => {}
@@ -635,15 +768,295 @@ fn check_4_9_pvp_flag_duration_20s(
             None => gaps.push("missing_pvp_flag_blink_phase_2".to_string()),
         }
     } else {
-        gaps.push("live_pvp_flag_did_not_clear_within_24s".to_string());
+        gaps.push("live_pvp_flag_did_not_clear_within_24s_after_refresh".to_string());
     }
+
+    // Negative 3 (Red target): spawn two temp accounts so c1/c2 remain white.
+    // red_a PK-kills red_v to legitimately gain karma >= 240 (zero SQL writes).
+    if saw_flag {
+        let red_res = (|| -> Result<(), String> {
+            let (mut red_a, _) = login_or_create_char(game_port, "headless_reda", "HeadlessRedA", 0, timeout)?;
+            let (mut red_v, _) = login_or_create_char(game_port, "headless_redv", "HeadlessRedV", 0, timeout)?;
+            let red_a_id = red_a.actor_id().ok_or("missing red_a actor_id")?;
+            let red_v_id = red_v.actor_id().ok_or("missing red_v actor_id")?;
+            admin_set_level(&mut red_a, 25, timeout)?;
+            admin_set_level(&mut red_v, 5, timeout)?;
+            admin_teleport_and_appear(&mut red_a, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            admin_teleport_and_appear(&mut red_v, OPEN_SPOT.0 + 160, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            kill_target_player(&mut red_a, &mut red_v, red_v_id, (OPEN_SPOT.0 + 160, OPEN_SPOT.1, OPEN_SPOT.2), true, timeout)?;
+            red_a.pump(Duration::from_millis(300));
+            let karma_after_pk = latest_user_info_for(&red_a, red_a_id, 0).map_or(0, |ui| ui.karma);
+            if karma_after_pk < 240 {
+                red_a.close_now();
+                red_v.close_now();
+                return Err(format!("red_a failed to gain PK karma >= 240 (got {karma_after_pk})"));
+            }
+
+            // White c1 attacks red_a with ctrl=false outside peace zone: damage lands, c1 stays pvp_flag == 0.
+            let seq_c1_red = admin_teleport_and_appear(c1, OPEN_SPOT.0 + 80, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            red_a.pump(Duration::from_millis(200));
+            let red_hp_before = latest_actor_hp(&red_a, red_a_id, 0);
+            let seq_ra_atk = red_a.next_seq();
+            select_target(c1, red_a_id, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            c1.attack(red_a_id, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, false)?;
+            c1.pump(Duration::from_millis(900));
+            red_a.pump(Duration::from_millis(300));
+            let red_hp_after = latest_actor_hp(&red_a, red_a_id, seq_ra_atk).or(red_hp_before);
+            let c1_flag_vs_red = latest_user_info_for(c1, c1_id, seq_c1_red).map_or(0, |ui| ui.pvp_flag);
+            stop_auto_attack(c1, (OPEN_SPOT.0 + 80, OPEN_SPOT.1, OPEN_SPOT.2))?;
+            if !red_hp_before.zip(red_hp_after).is_some_and(|(b, a)| a < b) {
+                red_a.close_now();
+                red_v.close_now();
+                return Err(format!("no-ctrl attack on red target did not land damage ({red_hp_before:?}->{red_hp_after:?})"));
+            }
+            if c1_flag_vs_red != 0 {
+                red_a.close_now();
+                red_v.close_now();
+                return Err(format!("attacking red target wrongly flagged c1 (pvp_flag={c1_flag_vs_red})"));
+            }
+
+            // Inside Giran peace zone, even attacking red_a with ctrl=true must be refused.
+            admin_teleport_and_appear(c1, GIRAN_PEACE_SPOT.0, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
+            admin_teleport_and_appear(&mut red_a, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
+            let seq_pz_red = c1.next_seq();
+            let seq_ra_pz = red_a.next_seq();
+            let red_pz_before = latest_actor_hp(&red_a, red_a_id, 0);
+            select_target(c1, red_a_id, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
+            c1.attack(red_a_id, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, true)?;
+            c1.pump(Duration::from_millis(600));
+            red_a.pump(Duration::from_millis(200));
+            let red_pz_refused = c1.packets_from(seq_pz_red).any(|p| {
+                p.opcode == Some(0x25)
+                    || (p.opcode == Some(0x4a)
+                        && crate::wire_client::decode_speak(&p.body)
+                            .is_ok_and(|sp| sp.text.to_ascii_lowercase().contains("peace zone")))
+            });
+            let red_pz_after = latest_actor_hp(&red_a, red_a_id, seq_ra_pz).or(red_pz_before);
+            stop_auto_attack(c1, GIRAN_PEACE_SPOT)?;
+            red_a.logout_graceful(Duration::from_secs(2));
+            red_v.logout_graceful(Duration::from_secs(2));
+            if !red_pz_refused || red_pz_before.zip(red_pz_after).is_some_and(|(b, a)| a < b) {
+                return Err(format!("peace-zone red-target attack was not refused (refused={red_pz_refused}, hp={red_pz_before:?}->{red_pz_after:?})"));
+            }
+            Ok(())
+        })();
+        if let Err(e) = red_res {
+            gaps.push(format!("neg3_red_target_failed: {e}"));
+        }
+    }
+
     if !gaps.is_empty() {
         return Err(fail_ev(
-            format!("PvP flag duration mismatch (saw_flag={saw_flag}, saw_blink={saw_blink}, blink={blink_elapsed:?}, clear={clear_elapsed:?})"),
+            format!("PvP flag Double-Lock check failed (saw_flag={saw_flag}, saw_blink={saw_blink}, blink={blink_elapsed:?}, clear={clear_elapsed:?})"),
             gaps.join("; "),
         ));
     }
-    Ok(format!("PvP flag blink={blink_elapsed:?}s, clear={clear_elapsed:?}s, PVP_FLAG_MS={PVP_FLAG_MS}"))
+    Ok(format!("PvP flag Double-Lock ok: peace/no-ctrl/red-target controls passed, repeat-hit refreshed timer, blink={blink_elapsed:?}s, clear={clear_elapsed:?}s, PVP_FLAG_MS={PVP_FLAG_MS}"))
+}
+
+fn check_live_pvp_pk_karma_wash(config: &OracleConfig, timeout: Duration) -> Result<String, (String, Option<String>)> {
+    let env = crate::oracles::oracle_env();
+    let ini = format!(
+        "{}\n[General]\nexpRate = 100\n",
+        crate::oracles::oracle_base_ini_content()
+    );
+    let opts = crate::server_harness::HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(ini),
+        temp_prefix: "l2-oracle-d0-pvp-wash-",
+        ..crate::server_harness::HarnessOptions::default()
+    };
+    let mut harness = crate::server_harness::ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        opts,
+        Duration::from_secs(45),
+        &env,
+    )
+    .map_err(|e| fail_ev("spawn expRate=100 PvP/PK/karma-wash server failed", e))?;
+    let game_port = harness.game_port();
+    let db_path = harness.db_path().to_path_buf();
+
+    let res = (|| -> Result<String, String> {
+        let (mut p1, _) = login_or_create_char(game_port, "headless_p1", "HeadlessPvpA", 0, timeout)?;
+        let (mut p2, _) = login_or_create_char(game_port, "headless_p2", "HeadlessPvpB", 0, timeout)?;
+        let p1_id = p1.actor_id().ok_or("missing p1 actor_id")?;
+        let p2_id = p2.actor_id().ok_or("missing p2 actor_id")?;
+
+        admin_set_level(&mut p1, 15, timeout)?;
+        admin_set_level(&mut p2, 15, timeout)?;
+
+        // Phase A — Mutual PvP Kill: p1 hits p2 unfarmed/unbuffed (ctrl=true -> flagged),
+        // p2 hits back (flagged), then p1 buffs + equips D-grade sword, casts live hostile
+        // Power Strike (3), and kills p2.
+        admin_teleport_and_appear(&mut p1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut p2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        let seq_p1_a = p1.next_seq();
+        select_target(&mut p1, p2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        p1.attack(p2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true)?;
+        let p1_flagged = p1
+            .wait_packet(seq_p1_a, Duration::from_secs(5), |p| {
+                p.opcode == Some(0x04)
+                    && decode_user_info(&p.body)
+                        .is_ok_and(|ui| ui.actor_id == p1_id && ui.pvp_flag != 0)
+            })
+            .is_ok();
+        stop_auto_attack(&mut p1, OPEN_SPOT)?;
+        if !p1_flagged {
+            return Err("Phase A failed: p1 did not become flagged after hitting p2".to_string());
+        }
+        // Make p2 flag by hitting p1 back (ctrl=false works since p1 is already flagged!).
+        let seq_p2_a = p2.next_seq();
+        select_target(&mut p2, p1_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        p2.attack(p1_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, false)?;
+        let p2_flagged = p2
+            .wait_packet(seq_p2_a, Duration::from_secs(5), |p| {
+                p.opcode == Some(0x04)
+                    && decode_user_info(&p.body)
+                        .is_ok_and(|ui| ui.actor_id == p2_id && ui.pvp_flag != 0)
+            })
+            .is_ok();
+        stop_auto_attack(&mut p2, (OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2))?;
+        if !p2_flagged {
+            return Err("Phase A failed: p2 did not become flagged after hitting flagged p1 back".to_string());
+        }
+        // Now buff p1 and equip Sword of Revolution (129) for Phase A kill + Phases B & C.
+        admin_full_buff(&mut p1, timeout)?;
+        admin_give_adena(&mut p1, "HeadlessPvpA", 500_000, timeout)?;
+        if let Ok(items) = admin_shop_buy(&mut p1, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)
+            && let Some(wpn) = items.iter().find(|i| i.item_id == SWORD_OF_REVOLUTION_ID)
+        {
+            p1.use_item(wpn.object_id)?;
+            p1.pump(Duration::from_millis(150));
+        }
+        // Cast live hostile skill Power Strike (3) against flagged p2 before finishing melee kill.
+        admin_teleport_and_appear(&mut p1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut p2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        select_target(&mut p1, p2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        let seq_ps = p1.next_seq();
+        p1.skill_use(3, true, false)?;
+        let saw_power_strike = p1
+            .wait_packet(seq_ps, Duration::from_secs(5), |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body)
+                        .is_ok_and(|m| m.actor_id == p1_id && m.skill_id == 3)
+            })
+            .is_ok();
+        if !saw_power_strike {
+            return Err("Phase A failed: hostile Power Strike (3) against flagged p2 did not emit MagicSkillUse (0x48)".to_string());
+        }
+        p1.pump(Duration::from_millis(600));
+        p2.pump(Duration::from_millis(300));
+        // Finish p2 via melee only if still alive after Power Strike.
+        let p2_already_dead = p2.packets_from(seq_p2_a).any(|p| p.opcode == Some(0x06));
+        if !p2_already_dead {
+            kill_target_player(&mut p1, &mut p2, p2_id, (OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2), true, timeout)?;
+        }
+        p1.pump(Duration::from_millis(400));
+        let (db_pvp_a, db_pk_a, db_karma_a) = read_char_pvp_pk_karma_ro(&db_path, "HeadlessPvpA")?;
+        let ui_p1_a = latest_user_info_for(&p1, p1_id, 0).ok_or("Phase A missing p1 UserInfo")?;
+        if db_pvp_a != 1 || db_pk_a != 0 || db_karma_a != 0 || ui_p1_a.pvp != 1 || ui_p1_a.pk != 0 || ui_p1_a.karma != 0 {
+            return Err(format!(
+                "Phase A tally mismatch: db=({db_pvp_a},{db_pk_a},{db_karma_a}) wire=({},{},{}) expected=(1,0,0)",
+                ui_p1_a.pvp, ui_p1_a.pk, ui_p1_a.karma
+            ));
+        }
+        // Respawn p2 cleanly in town (Revive 0x07 or TeleportToLocation 0x28).
+        let seq_resp_a = p2.next_seq();
+        p2.restart_point(0)?;
+        p2.wait_packet(seq_resp_a, timeout, |p| p.opcode == Some(0x07) || p.opcode == Some(0x28))?;
+        p2.pump(Duration::from_millis(300));
+        let p2_alive_hp = latest_actor_hp(&p2, p2_id, seq_resp_a)
+            .or_else(|| latest_user_info_for(&p2, p2_id, 0).and_then(|ui| u32::try_from(ui.hp).ok()));
+        if !p2_alive_hp.is_some_and(|hp| hp > 0) {
+            return Err(format!("Phase A respawn failed: p2 not alive with hp > 0 (got {p2_alive_hp:?})"));
+        }
+
+        // Phase B — Unflagged PK Kill: p2 returns white (pvp_flag==0), p1 kills p2 with ctrl=true.
+        admin_teleport_and_appear(&mut p1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        let seq_p2_b = admin_teleport_and_appear(&mut p2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        if latest_user_info_for(&p2, p2_id, seq_p2_b).is_some_and(|ui| ui.pvp_flag != 0) {
+            return Err("Phase B failed: p2 still flagged after death+respawn".to_string());
+        }
+        kill_target_player(&mut p1, &mut p2, p2_id, (OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2), true, timeout)?;
+        p1.pump(Duration::from_millis(400));
+        let (db_pvp_b, db_pk_b, db_karma_b) = read_char_pvp_pk_karma_ro(&db_path, "HeadlessPvpA")?;
+        let ui_p1_b = latest_user_info_for(&p1, p1_id, 0).ok_or("Phase B missing p1 UserInfo")?;
+        if db_pvp_b != 1 || db_pk_b != 1 || db_karma_b < 240 || ui_p1_b.pvp != 1 || ui_p1_b.pk != 1 || ui_p1_b.karma != db_karma_b {
+            return Err(format!(
+                "Phase B PK/karma mismatch: db=({db_pvp_b},{db_pk_b},{db_karma_b}) wire=({},{},{}) expected=(1,1,>=240)",
+                ui_p1_b.pvp, ui_p1_b.pk, ui_p1_b.karma
+            ));
+        }
+        let seq_resp_b = p2.next_seq();
+        p2.restart_point(0)?;
+        p2.wait_packet(seq_resp_b, timeout, |p| p.opcode == Some(0x07) || p.opcode == Some(0x28))?;
+        p2.pump(Duration::from_millis(300));
+        let p2_resp_hp = latest_actor_hp(&p2, p2_id, seq_resp_b)
+            .or_else(|| latest_user_info_for(&p2, p2_id, 0).and_then(|ui| u32::try_from(ui.hp).ok()));
+        if !p2_resp_hp.is_some_and(|hp| hp > 0) {
+            return Err(format!("Phase B respawn failed: p2 not alive with hp > 0 (got {p2_resp_hp:?})"));
+        }
+        p2.logout_graceful(Duration::from_secs(2));
+
+        // Phase C — Live Mob Karma Wash: red p1 kills Gora Werewolves (12) until karma == 0.
+        admin_teleport_and_appear(&mut p1, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
+        let mut cur_karma = db_karma_b;
+        let mut killed_ids = BTreeSet::new();
+        let mut karma_drops = 0usize;
+        for _attempt in 0..25 {
+            if cur_karma == 0 {
+                break;
+            }
+            let exclude: std::collections::HashSet<i32> = killed_ids.iter().copied().collect();
+            let mob = wait_for_mob(&mut p1, GORA_WEREWOLF_ID, false, &exclude, 3000.0, timeout)
+                .map_err(|e| format!("Phase C mob 12 lookup failed at karma={cur_karma}: {e}"))?;
+            killed_ids.insert(mob.object_id);
+            let die_seq = p1.next_seq();
+            select_target(&mut p1, mob.object_id, mob.x, mob.y, mob.z, timeout)?;
+            let kill_deadline = Instant::now() + Duration::from_secs(12);
+            let mut last_atk = Instant::now() - Duration::from_secs(1);
+            while Instant::now() < kill_deadline {
+                if last_atk.elapsed() >= Duration::from_millis(600) {
+                    let _ = p1.attack(mob.object_id, mob.x, mob.y, mob.z, false);
+                    last_atk = Instant::now();
+                }
+                let _ = p1.poll_packet(Duration::from_millis(120));
+                if p1.packets_from(die_seq).any(|p| p.opcode == Some(0x06)) {
+                    break;
+                }
+            }
+            p1.pump(Duration::from_millis(250));
+            let (_, _, next_db_karma) = read_char_pvp_pk_karma_ro(&db_path, "HeadlessPvpA")?;
+            if next_db_karma < cur_karma {
+                karma_drops += 1;
+                cur_karma = next_db_karma;
+            }
+        }
+        let ui_p1_c = latest_user_info_for(&p1, p1_id, 0).ok_or("Phase C missing p1 UserInfo")?;
+        p1.logout_graceful(Duration::from_secs(2));
+        if cur_karma != 0 || ui_p1_c.karma != 0 || karma_drops == 0 {
+            return Err(format!(
+                "Phase C karma wash incomplete: db_karma={cur_karma} wire_karma={} drops={karma_drops} kills={}",
+                ui_p1_c.karma,
+                killed_ids.len()
+            ));
+        }
+        Ok(format!(
+            "Mutual PvP kill (pvp=1,pk=0,karma=0), unflagged PK kill (pvp=1,pk=1,karma={db_karma_b}), and live mob karma wash to 0 in {} kills ({karma_drops} decrements) verified",
+            killed_ids.len()
+        ))
+    })();
+
+    let stop = harness.stop_keep_db();
+    harness.shutdown();
+    if !stop.clean || stop.first_error_line.is_some() {
+        return Err(fail_ev(
+            "PvP/PK/karma-wash server shutdown not clean",
+            format!("exit={:?} err={:?} res={res:?}", stop.exit_code, stop.first_error_line),
+        ));
+    }
+    res.map_err(|e| fail_ev("live PvP / PK / karma-wash contract failed", e))
 }
 
 fn check_4_10_mp_consume_split(
@@ -1623,7 +2036,13 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         &mut ctx,
         "c4_combat_skills::pvp_flag_duration_20s",
         GROUP,
-        check_4_9_pvp_flag_duration_20s(&mut c1, &mut c2, timeout),
+        check_4_9_pvp_flag_duration_20s(game_port, &mut c1, &mut c2, timeout),
+    );
+    record_check(
+        &mut ctx,
+        "c4_combat_skills::live_pvp_pk_karma_wash",
+        GROUP,
+        check_live_pvp_pk_karma_wash(config, timeout),
     );
     record_check(
         &mut ctx,

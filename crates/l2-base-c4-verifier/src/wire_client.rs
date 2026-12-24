@@ -893,6 +893,79 @@ impl C4WireClient {
         self.wait_char_select(resp.seq + 1, timeout)
     }
 
+    /// Sends `CreateNewChar (0x0b)` and asserts it fails with `CharCreateFail (0x1a)`,
+    /// returning the server error code.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_char_expect_fail(
+        &mut self,
+        name: &str,
+        race: i32,
+        sex: i32,
+        class_id: i32,
+        hair: i32,
+        hair_color: i32,
+        face: i32,
+        timeout: Duration,
+    ) -> Result<i32, String> {
+        let since = self.next_seq();
+        let mut w = PacketWriter::new(0x0b);
+        w.write_s(name)
+            .write_d(race)
+            .write_d(sex)
+            .write_d(class_id)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0)
+            .write_d(hair)
+            .write_d(hair_color)
+            .write_d(face);
+        self.send_packet(w)?;
+        let resp =
+            self.wait_packet(since, timeout, |p| matches!(p.opcode, Some(0x19 | 0x1a)))?;
+        if resp.opcode == Some(0x19) {
+            return Err(format!(
+                "Expected CharCreateFail (0x1a) for '{name}' (race={race}, class={class_id}), but CharCreateOk (0x19) succeeded"
+            ));
+        }
+        PacketReader::new(&resp.body)
+            .read_d()
+            .map_err(|e| format!("Malformed CharCreateFail (0x1a) payload: {e}"))
+    }
+
+    /// Sends `CharDelete (0x0c)` and strictly awaits `CharDeleteOk (0x23)` followed by
+    /// a refreshed `CharSelectInfo (0x13)`.
+    pub fn delete_char(&mut self, slot: i32, timeout: Duration) -> Result<CharSelectInfo, String> {
+        let since = self.next_seq();
+        let mut w = PacketWriter::new(0x0c);
+        w.write_d(slot);
+        self.send_packet(w)?;
+        let ok_pkt = self.wait_packet(since, timeout, |p| p.opcode == Some(0x23))
+            .map_err(|e| format!("CharDelete (0x0c) slot={slot} missing CharDeleteOk (0x23): {e}"))?;
+        self.wait_char_select(ok_pkt.seq.saturating_add(1), timeout)
+    }
+
+    /// Sends `RequestRestart (0x46)` from in-world and strictly awaits `RestartResponse (0x5f)`
+    /// (`ok == 1`) followed by a refreshed `CharSelectInfo (0x13)`.
+    pub fn restart_to_lobby(&mut self, timeout: Duration) -> Result<CharSelectInfo, String> {
+        let since = self.next_seq();
+        self.send_packet(PacketWriter::new(0x46))?;
+        let resp = self.wait_packet(since, timeout, |p| p.opcode == Some(0x5f))
+            .map_err(|e| format!("RequestRestart (0x46) missing RestartResponse (0x5f): {e}"))?;
+        let ok_flag = PacketReader::new(&resp.body)
+            .read_d()
+            .map_err(|e| format!("Malformed RestartResponse (0x5f): {e}"))?;
+        if ok_flag != 1 {
+            return Err(format!("RestartResponse (0x5f) rejected restart with code {ok_flag}"));
+        }
+        self.actor_id = None;
+        self.actor_name = None;
+        self.actor_loc = (0, 0, 0);
+        self.wait_char_select(resp.seq.saturating_add(1), timeout)
+    }
+
     fn track_actor_state(&mut self, pkt: &LoggedPacket) {
         match pkt.opcode {
             Some(0x04) => {
@@ -1522,6 +1595,12 @@ pub struct UserInfoPacket {
     pub class_id: i32,
     pub level: i32,
     pub exp: i32,
+    pub str_stat: i32,
+    pub dex: i32,
+    pub con: i32,
+    pub int_stat: i32,
+    pub wit: i32,
+    pub men: i32,
     pub max_hp: i32,
     pub hp: i32,
     pub max_mp: i32,
@@ -1539,6 +1618,8 @@ pub struct UserInfoPacket {
     pub walk_spd: i32,
     pub title: String,
     pub clan_id: i32,
+    pub pk: i32,
+    pub pvp: i32,
     pub cubics: Vec<i16>,
     pub max_cp: i32,
     pub cp: i32,
@@ -1557,9 +1638,12 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
     let class_id = r.read_d()?;
     let level = r.read_d()?;
     let exp = r.read_d()?;
-    for _ in 0..6 {
-        let _ = r.read_d()?;
-    }
+    let str_stat = r.read_d()?;
+    let dex = r.read_d()?;
+    let con = r.read_d()?;
+    let int_stat = r.read_d()?;
+    let wit = r.read_d()?;
+    let men = r.read_d()?;
     let max_hp = r.read_d()?;
     let hp = r.read_d()?;
     let max_mp = r.read_d()?;
@@ -1603,8 +1687,8 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
     let _mount_type = r.read_c()?;
     let _store_type = r.read_c()?;
     let _is_crafter = r.read_c()?;
-    let _pk = r.read_d()?;
-    let _pvp = r.read_d()?;
+    let pk = r.read_d()?;
+    let pvp = r.read_d()?;
     let cubics_len = checked_count(i32::from(r.read_h()?), "user_info.cubics", r.remaining(), 2)?;
     let mut cubics = Vec::with_capacity(cubics_len);
     for _ in 0..cubics_len {
@@ -1636,6 +1720,12 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
         class_id,
         level,
         exp,
+        str_stat,
+        dex,
+        con,
+        int_stat,
+        wit,
+        men,
         max_hp,
         hp,
         max_mp,
@@ -1653,6 +1743,8 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
         walk_spd,
         title,
         clan_id,
+        pk,
+        pvp,
         cubics,
         max_cp,
         cp,
