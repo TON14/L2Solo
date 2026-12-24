@@ -632,7 +632,7 @@ fn check_4_9_pvp_flag_duration_20s(
     let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
     let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
     admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
-    admin_set_level(c2, 40, timeout).map_err(fail_msg)?;
+    admin_set_level(c2, 20, timeout).map_err(fail_msg)?;
 
     // Negative 1 (Peace Zone): even with ctrl=true, attacking white c2 inside Giran peace zone
     // must be refused with the peace-zone chat message, 0 HP+CP damage, and c1 unflagged.
@@ -658,7 +658,9 @@ fn check_4_9_pvp_flag_duration_20s(
     if !pz_refused {
         gaps.push("neg1_peace_zone_attack_missing_peace_zone_refusal_chat".to_string());
     }
-    if hp_pz_before.zip(hp_pz_after).is_some_and(|(b, a)| a < b) {
+    if hp_pz_before.is_none() {
+        gaps.push("neg1_peace_zone_missing_c2_hp_cp".to_string());
+    } else if hp_pz_before.zip(hp_pz_after).is_some_and(|(b, a)| a < b) {
         gaps.push(format!("neg1_peace_zone_dealt_damage({hp_pz_before:?}->{hp_pz_after:?})"));
     }
     match pz_c1_flag {
@@ -693,7 +695,9 @@ fn check_4_9_pvp_flag_duration_20s(
     if !nc_refused {
         gaps.push("neg2_no_ctrl_white_attack_not_refused".to_string());
     }
-    if hp_nc_before.zip(hp_nc_after).is_some_and(|(b, a)| a < b) {
+    if hp_nc_before.is_none() {
+        gaps.push("neg2_no_ctrl_missing_c2_hp_cp".to_string());
+    } else if hp_nc_before.zip(hp_nc_after).is_some_and(|(b, a)| a < b) {
         gaps.push(format!("neg2_no_ctrl_white_dealt_damage({hp_nc_before:?}->{hp_nc_after:?})"));
     }
     match nc_c1_flag {
@@ -744,9 +748,19 @@ fn check_4_9_pvp_flag_duration_20s(
         }
     }
     if saw_flag {
+        // Wait up to 4s for at least one hit to land (avoids single-swing evasion flakiness),
+        // then stop immediately before running the 6s wait + refresh hit.
+        let hit1_deadline = Instant::now() + Duration::from_secs(4);
+        let mut hp_hit1_after = latest_actor_hp_plus_cp(c2, c2_id, seq_hit1_c2).or(hp_hit1_before);
+        while Instant::now() < hit1_deadline
+            && !hp_hit1_before.zip(hp_hit1_after).is_some_and(|(b, a)| a < b)
+        {
+            let _ = c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true);
+            c1.pump(Duration::from_millis(200));
+            c2.pump(Duration::from_millis(300));
+            hp_hit1_after = latest_actor_hp_plus_cp(c2, c2_id, seq_hit1_c2).or(hp_hit1_before);
+        }
         stop_auto_attack(c1, OPEN_SPOT).map_err(fail_msg)?;
-        c2.pump(Duration::from_millis(1200));
-        let hp_hit1_after = latest_actor_hp_plus_cp(c2, c2_id, seq_hit1_c2).or(hp_hit1_before);
         if !hp_hit1_before.zip(hp_hit1_after).is_some_and(|(b, a)| a < b) {
             gaps.push(format!(
                 "pos_hit1_did_not_damage_c2({hp_hit1_before:?}->{hp_hit1_after:?})"
@@ -851,10 +865,16 @@ fn check_4_9_pvp_flag_duration_20s(
             let red_hp_before = latest_actor_hp_plus_cp(&red_a, red_a_id, 0);
             let seq_ra_atk = red_a.next_seq();
             select_target(c1, red_a_id, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
-            c1.attack(red_a_id, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, false)?;
-            c1.pump(Duration::from_millis(1200));
-            red_a.pump(Duration::from_millis(400));
-            let red_hp_after = latest_actor_hp_plus_cp(&red_a, red_a_id, seq_ra_atk).or(red_hp_before);
+            let red_hit_deadline = Instant::now() + Duration::from_secs(5);
+            let mut red_hp_after = red_hp_before;
+            while Instant::now() < red_hit_deadline
+                && !red_hp_before.zip(red_hp_after).is_some_and(|(b, a)| a < b)
+            {
+                c1.attack(red_a_id, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, false)?;
+                c1.pump(Duration::from_millis(250));
+                red_a.pump(Duration::from_millis(350));
+                red_hp_after = latest_actor_hp_plus_cp(&red_a, red_a_id, seq_ra_atk).or(red_hp_before);
+            }
             let c1_flag_vs_red = latest_user_info_for(c1, c1_id, seq_c1_red)
                 .or_else(|| latest_user_info_for(c1, c1_id, 0))
                 .ok_or_else(|| "missing c1 UserInfo after attacking red target".to_string())?
@@ -890,7 +910,10 @@ fn check_4_9_pvp_flag_duration_20s(
             stop_auto_attack(c1, GIRAN_PEACE_SPOT)?;
             red_a.logout_graceful(Duration::from_secs(2));
             red_v.logout_graceful(Duration::from_secs(2));
-            if !red_pz_refused || red_pz_before.zip(red_pz_after).is_some_and(|(b, a)| a < b) {
+            if red_pz_before.is_none()
+                || !red_pz_refused
+                || red_pz_before.zip(red_pz_after).is_some_and(|(b, a)| a < b)
+            {
                 return Err(format!("peace-zone red-target attack was not refused (refused={red_pz_refused}, ehp={red_pz_before:?}->{red_pz_after:?})"));
             }
             Ok(())

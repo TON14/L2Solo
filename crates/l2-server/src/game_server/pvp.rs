@@ -759,4 +759,25 @@ mod tests {
         clear_pvp_flag_on_death(&runtime.world_data, &runtime.store, &mut state, 1, true, &mut out);
         assert_eq!(state.sessions[&1].pvp_flag_until_ms, 0);
     }
+
+    #[test]
+    fn despawn_clears_pvp_flag_for_restart_reuse() {
+        let (_temp, runtime) = super::clan::tests::setup_clan_runtime("pvp_flag_restart");
+        let mut state = runtime.state.lock().unwrap();
+        let _c1 = super::clan::tests::spawn_clan_player(
+            &runtime, &mut state, 1, "headless-account-1", "HeadlessPvp1", 50,
+        );
+        {
+            let sess = state.sessions.get_mut(&1).unwrap();
+            sess.pvp_flag_started_ms = 1_000;
+            sess.pvp_flag_until_ms = 21_000;
+            sess.pvp_flag_wire = 1;
+        }
+        let mut out = Vec::new();
+        despawn_session_actor(&mut state, &runtime.store, 1, &mut out);
+        let sess = &state.sessions[&1];
+        assert_eq!(sess.pvp_flag_started_ms, 0);
+        assert_eq!(sess.pvp_flag_until_ms, 0);
+        assert_eq!(sess.pvp_flag_wire, 0);
+    }
 }

@@ -111,6 +111,9 @@ pub(super) fn despawn_session_actor(
         session.in_water = false;
         session.drown_at_ms = None;
         session.next_drown_tick_ms = None;
+        session.pvp_flag_started_ms = 0;
+        session.pvp_flag_until_ms = 0;
+        session.pvp_flag_wire = 0;
         session.combat.reset();
         return;
     }
@@ -142,6 +145,9 @@ pub(super) fn despawn_session_actor(
     session.in_water = false;
     session.drown_at_ms = None;
     session.next_drown_tick_ms = None;
+    session.pvp_flag_started_ms = 0;
+    session.pvp_flag_until_ms = 0;
+    session.pvp_flag_wire = 0;
     session.known_npcs.clear();
     session.known_doors.clear();
     session.known_ground_items.clear();
