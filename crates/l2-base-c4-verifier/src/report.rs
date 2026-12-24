@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::c4_map::CompletenessMapSummary;
 use crate::checker::{
     BuildCheckResult, FormalCheckResult, FormalChecksResult, Pillar1Result, BOT_CRATES,
 };
@@ -45,6 +46,7 @@ pub struct FullReport {
     pub overall_status: String,
     pub options: ReportOptions,
     pub pillars: Pillars,
+    pub completeness_map: CompletenessMapSummary,
 }
 
 /// Formats an optional latency in milliseconds to 3 decimals, or `"n/a"` if absent/non-finite.
@@ -268,6 +270,21 @@ pub fn format_human_report(report: &FullReport) -> String {
         "Remaining not-executed ({}): {}",
         conf.not_executed_count,
         conf.not_executed_rules.join(", ")
+    ));
+
+    lines.push(String::new());
+    let cm = &report.completeness_map;
+    lines.push(format!(
+        "C4 Completeness Map:     c4ParityComplete={}, e2eReadiness={:.1}% ({}/{} green; red={}, stub={}, smoke={}, blind={}, jsDebt={})",
+        cm.c4_parity_complete,
+        cm.e2e_readiness_pct,
+        cm.verified_e2e_green,
+        cm.total_contracts,
+        cm.oracle_ready_red,
+        cm.stub_bypassable,
+        cm.smoke_only,
+        cm.blind,
+        cm.remaining_js_scripts_count,
     ));
 
     lines.push(String::new());

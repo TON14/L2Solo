@@ -31,8 +31,11 @@ use std::time::{Duration, Instant};
 
 use l2_c4_rules_core::pvp::{pvp_flag_phase, PVP_FLAG_BLINK_MS, PVP_FLAG_MS};
 use l2_c4_rules_core::{
-    calc_resurrect_restore_pct, calc_skill_effect_success_rate, plan_npc_death_drop,
-    NpcDeathDropCandidate, NpcDeathDropInput, STAT_MEN, STAT_NONE,
+    calc_resurrect_restore_pct, calc_skill_effect_success_rate, death_exp_loss_bps,
+    plan_npc_death_drop, NpcDeathDropCandidate, NpcDeathDropInput, STAT_MEN, STAT_NONE,
+};
+use l2_cold_world_core::death::{
+    c4_death_penalty, derive_death_penalty_context, DeathContextInputs, DeathSourceKind,
 };
 use l2_cold_world_core::pk_drop::{pk_drop_enabled, PK_DROP_MAX_DROPS, PK_DROP_MIN_PK};
 use l2_cold_world_core::resurrect::resurrect_recovery_percent;
@@ -52,11 +55,13 @@ use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
     admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
-    admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, latest_hp_mp_for,
-    latest_user_info_for, login_or_create_char, open_admin_panel, record_check,
-    spawn_parity_harness,
+    admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, latest_actor_hp,
+    latest_hp_mp_for, latest_user_info_for, login_or_create_char, open_admin_panel, record_check,
+    spawn_parity_harness, stop_auto_attack,
 };
-use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
+use crate::oracles::{
+    strip_rust_comments_strings_tests_and_bots, OracleConfig, OracleCtx, OracleModuleResult,
+};
 use crate::smokes::{dist_2d, select_target, wait_for_mob};
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_confirm_dlg, decode_magic_skill_use, decode_skills_list,
@@ -240,15 +245,16 @@ fn check_4_5_damage_shield(
     if !reflect_buff_seen {
         gaps.push(format!("reflect_damage_86_buff_did_not_land_live(has_skill={has_reflect})"));
     } else {
-        // Melee hit: c1 MUST lose HP from reflected damage.
+        // Melee hit: capture authoritative HP from UserInfo (0x04) + StatusUpdate (0x0e).
         let seq_m = c1.next_seq();
-        let hp_before_melee = latest_hp_mp_for(c1, c1_id, 0).0;
+        let hp_before_melee = latest_actor_hp(c1, c1_id, 0);
         select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
             .map_err(fail_msg)?;
         c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
         c1.pump(Duration::from_millis(1200));
-        let hp_after_melee = latest_hp_mp_for(c1, c1_id, seq_m).0.or(hp_before_melee);
+        let hp_after_melee = latest_actor_hp(c1, c1_id, seq_m).or(hp_before_melee);
         let melee_reflected = hp_before_melee.zip(hp_after_melee).is_some_and(|(b, a)| a < b);
+        stop_auto_attack(c1, OPEN_SPOT).map_err(fail_msg)?;
 
         // Bow hit: require Short Bow (13) + Wooden Arrow (17) buy & equip AND verify bow shot hit c2.
         admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
@@ -267,20 +273,22 @@ fn check_4_5_damage_shield(
         c1.use_item(bow_obj).map_err(|e| fail_ev("equip Short Bow failed", e))?;
         c1.use_item(arrow_obj).map_err(|e| fail_ev("equip Wooden Arrow failed", e))?;
         c1.pump(Duration::from_millis(200));
-        admin_teleport_and_appear(c1, OPEN_SPOT.0 + 250, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
+        let bow_spot = (OPEN_SPOT.0 + 250, OPEN_SPOT.1, OPEN_SPOT.2);
+        admin_teleport_and_appear(c1, bow_spot.0, bow_spot.1, bow_spot.2, timeout)
             .map_err(fail_msg)?;
         c2.pump(Duration::from_millis(250));
         let seq_b = c1.next_seq();
         let seq_c2_b = c2.next_seq();
         select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)
             .map_err(fail_msg)?;
-        let hp_before_bow = latest_hp_mp_for(c1, c1_id, 0).0;
-        let c2_hp_before_bow = latest_hp_mp_for(c2, c2_id, 0).0;
+        let hp_before_bow = latest_actor_hp(c1, c1_id, 0);
+        let c2_hp_before_bow = latest_actor_hp(c2, c2_id, 0);
         c1.attack(c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, true).map_err(fail_msg)?;
         c1.pump(Duration::from_millis(1200));
         c2.pump(Duration::from_millis(200));
-        let hp_after_bow = latest_hp_mp_for(c1, c1_id, seq_b).0.or(hp_before_bow);
-        let c2_hp_after_bow = latest_hp_mp_for(c2, c2_id, seq_c2_b).0.or(c2_hp_before_bow);
+        let hp_after_bow = latest_actor_hp(c1, c1_id, seq_b).or(hp_before_bow);
+        let c2_hp_after_bow = latest_actor_hp(c2, c2_id, seq_c2_b).or(c2_hp_before_bow);
+        stop_auto_attack(c1, bow_spot).map_err(fail_msg)?;
         let bow_landed = c2_hp_before_bow.zip(c2_hp_after_bow).is_some_and(|(b, a)| a < b);
         let bow_reflected = hp_before_bow.zip(hp_after_bow).is_some_and(|(b, a)| a < b);
         if !melee_reflected || !bow_landed || bow_reflected {
@@ -521,25 +529,39 @@ fn check_4_9_pvp_flag_duration_20s(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Core constant check.
+    // Core constant and phase checks matching `l2_c4_rules_core::pvp::pvp_flag_phase`.
     if PVP_FLAG_MS != 20_000 {
         gaps.push(format!("PVP_FLAG_MS={PVP_FLAG_MS}ms (expected 20000ms)"));
     }
-    let (phase, _, _) = pvp_flag_phase(17_000, 0, PVP_FLAG_MS, true);
-    if phase == "idle" {
-        gaps.push(format!("pvp_flag_phase_idle_at_17s_with_duration_{PVP_FLAG_MS}ms"));
+    let (phase_active, _, flagged_active) = pvp_flag_phase(10_000, 0, PVP_FLAG_MS, true);
+    if phase_active != "active" || !flagged_active {
+        gaps.push(format!("pvp_flag_phase_10s_expected_active(got={phase_active},flagged={flagged_active})"));
+    }
+    let (phase_blink, _, flagged_blink) = pvp_flag_phase(17_000, 0, PVP_FLAG_MS, true);
+    if phase_blink != "blink" || phase_blink == "inactive" || !flagged_blink {
+        gaps.push(format!("pvp_flag_phase_17s_expected_blink(got={phase_blink},flagged={flagged_blink})"));
+    }
+    let (phase_inactive, _, flagged_inactive) = pvp_flag_phase(21_000, 0, PVP_FLAG_MS, true);
+    if phase_inactive != "inactive" || flagged_inactive {
+        gaps.push(format!("pvp_flag_phase_21s_expected_inactive(got={phase_inactive},flagged={flagged_inactive})"));
     }
     if PVP_FLAG_BLINK_MS != 5_000 {
         gaps.push(format!("PVP_FLAG_BLINK_MS={PVP_FLAG_BLINK_MS}ms (expected 5000ms)"));
     }
 
-    // Live TCP measurement: c1 hits unflagged c2 once, measure wall time until pvpFlag == 0.
+    // Live TCP measurement: c1 hits unflagged c2 once, cancels auto-attack as soon as
+    // pvp_flag == 1 is observed, and measures wall time until blink (2) and clear (0).
     let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
     let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
     admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 40, timeout).map_err(fail_msg)?;
-    admin_teleport_and_appear(c1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
+    let seq_tp1 = admin_teleport_and_appear(c1, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(c2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
+    if let Some(ui_init) = latest_user_info_for(c1, c1_id, seq_tp1)
+        && ui_init.pvp_flag != 0
+    {
+        gaps.push(format!("c1_started_already_flagged(pvp_flag={})", ui_init.pvp_flag));
+    }
     select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
 
     let mut cursor = c1.next_seq();
@@ -547,6 +569,7 @@ fn check_4_9_pvp_flag_duration_20s(
     let mut flag_start: Option<Instant> = None;
     let mut saw_flag = false;
     let mut saw_blink = false;
+    let mut blink_elapsed: Option<f64> = None;
     let mut clear_elapsed: Option<f64> = None;
     let mut last_sysmsg: Option<i32> = None;
     let wait_flag_until = Instant::now() + Duration::from_secs(5);
@@ -573,6 +596,8 @@ fn check_4_9_pvp_flag_duration_20s(
         }
     }
     if let (Some(t0), Some(start_seq)) = (flag_start, seq_after_flag) {
+        // Cancel auto-attack immediately so c1 stops refreshing the PvP flag timer.
+        stop_auto_attack(c1, OPEN_SPOT).map_err(fail_msg)?;
         let mut exp_cursor = start_seq;
         let deadline = t0 + Duration::from_secs(24);
         while Instant::now() < deadline {
@@ -585,6 +610,9 @@ fn check_4_9_pvp_flag_duration_20s(
                 {
                     if ui.pvp_flag == 2 {
                         saw_blink = true;
+                        if blink_elapsed.is_none() {
+                            blink_elapsed = Some(t0.elapsed().as_secs_f64());
+                        }
                     } else if ui.pvp_flag == 0 && clear_elapsed.is_none() {
                         clear_elapsed = Some(t0.elapsed().as_secs_f64());
                     }
@@ -601,19 +629,21 @@ fn check_4_9_pvp_flag_duration_20s(
         if !(18.5..=21.5).contains(&secs) {
             gaps.push(format!("live_pvp_flag_duration={secs:.2}s (expected 20.0+-1.5s)"));
         }
-        if !saw_blink {
-            gaps.push("missing_pvp_flag_blink_phase_2".to_string());
+        match blink_elapsed {
+            Some(bs) if (13.5..=17.5).contains(&bs) => {}
+            Some(bs) => gaps.push(format!("live_pvp_flag_blink_at={bs:.2}s (expected 13.5..=17.5s)")),
+            None => gaps.push("missing_pvp_flag_blink_phase_2".to_string()),
         }
     } else {
         gaps.push("live_pvp_flag_did_not_clear_within_24s".to_string());
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
-            format!("PvP flag duration mismatch (saw_flag={saw_flag}, saw_blink={saw_blink}, clear={clear_elapsed:?})"),
+            format!("PvP flag duration mismatch (saw_flag={saw_flag}, saw_blink={saw_blink}, blink={blink_elapsed:?}, clear={clear_elapsed:?})"),
             gaps.join("; "),
         ));
     }
-    Ok(format!("PvP flag duration={clear_elapsed:?}s, blink={saw_blink}, PVP_FLAG_MS={PVP_FLAG_MS}"))
+    Ok(format!("PvP flag blink={blink_elapsed:?}s, clear={clear_elapsed:?}s, PVP_FLAG_MS={PVP_FLAG_MS}"))
 }
 
 fn check_4_10_mp_consume_split(
@@ -687,27 +717,110 @@ fn check_4_10_mp_consume_split(
     Ok("split mpConsume1/mpConsume2 verified in catalog and live Wind Strike (1177) cast".to_string())
 }
 
-fn check_4_11_one_sided_clan_war_exp_quarter() -> Result<String, (String, Option<String>)> {
+fn check_4_11_one_sided_clan_war_exp_quarter(
+    repo_root: &Path,
+) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Core relation check: mutual vs one-sided war constants exist.
     let mutual_bits = l2_c4_rules_core::pvp::RELATION_MUTUAL_WAR;
     let onesided_bits = l2_c4_rules_core::pvp::RELATION_1SIDED_WAR;
     if mutual_bits == 0 || onesided_bits == 0 {
         gaps.push("missing war relation bits".to_string());
     }
-    // Check `kill_outcome`: one-sided war victim loses 25% of base EXP in C4 (same as mutual war),
-    // not 100% neutral death loss.
-    let outcome_onesided = l2_c4_rules_core::pvp::kill_outcome(0, 0, false, false, true);
-    if outcome_onesided.as_str() == "pk" {
-        gaps.push("one_sided_war_not_distinguished_in_kill_outcome_exp_loss".to_string());
+    // Core death EXP loss API checks (neutral vs outgoing/incoming one-sided war vs NPC killer).
+    if death_exp_loss_bps(25, false) != 700 || death_exp_loss_bps(25, true) != 175 {
+        gaps.push("death_exp_loss_bps_lv25_quarter_mismatch".to_string());
     }
+    let mut thresholds = vec![0u64; 78];
+    for (idx, slot) in thresholds.iter_mut().enumerate() {
+        *slot = (idx as u64).saturating_mul(100_000);
+    }
+    let neutral_ctx = derive_death_penalty_context(DeathContextInputs {
+        source: DeathSourceKind::Playable,
+        victim_clan_id: 100,
+        killer_clan_id: 200,
+        ..DeathContextInputs::default()
+    });
+    let neutral = c4_death_penalty(2_500_000, 25, 78, &thresholds, neutral_ctx.context);
+    let outgoing_ctx = derive_death_penalty_context(DeathContextInputs {
+        source: DeathSourceKind::Playable,
+        victim_clan_id: 100,
+        killer_clan_id: 200,
+        clan_war_outgoing: true,
+        clan_war_incoming: false,
+        ..DeathContextInputs::default()
+    });
+    let outgoing = c4_death_penalty(2_500_000, 25, 78, &thresholds, outgoing_ctx.context);
+    let incoming_ctx = derive_death_penalty_context(DeathContextInputs {
+        source: DeathSourceKind::Playable,
+        victim_clan_id: 100,
+        killer_clan_id: 200,
+        clan_war_outgoing: false,
+        clan_war_incoming: true,
+        ..DeathContextInputs::default()
+    });
+    let incoming = c4_death_penalty(2_500_000, 25, 78, &thresholds, incoming_ctx.context);
+    let npc_ctx = derive_death_penalty_context(DeathContextInputs {
+        source: DeathSourceKind::Npc,
+        victim_clan_id: 100,
+        killer_clan_id: 200,
+        clan_war_incoming: true,
+        ..DeathContextInputs::default()
+    });
+    let npc_death = c4_death_penalty(2_500_000, 25, 78, &thresholds, npc_ctx.context);
+
+    if neutral.exp_lost <= 0 {
+        gaps.push(format!("neutral_death_exp_loss_zero({})", neutral.exp_lost));
+    }
+    if !outgoing_ctx.context.clan_war || outgoing.exp_lost != neutral.exp_lost / 4 {
+        gaps.push(format!(
+            "outgoing_one_sided_war_not_quartered(flag={},lost={},neutral={})",
+            outgoing_ctx.context.clan_war, outgoing.exp_lost, neutral.exp_lost
+        ));
+    }
+    if !incoming_ctx.context.clan_war || incoming.exp_lost != neutral.exp_lost / 4 {
+        gaps.push(format!(
+            "incoming_one_sided_war_not_quartered(flag={},lost={},neutral={})",
+            incoming_ctx.context.clan_war, incoming.exp_lost, neutral.exp_lost
+        ));
+    }
+    if npc_ctx.context.clan_war || npc_death.exp_lost != neutral.exp_lost {
+        gaps.push(format!(
+            "npc_killer_wrongly_quartered(flag={},lost={},neutral={})",
+            npc_ctx.context.clan_war, npc_death.exp_lost, neutral.exp_lost
+        ));
+    }
+
+    // Verify Layer-1 server `derive_death_context_inputs` passes `clan_war_incoming` instead of discarding it.
+    let death_rs = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server")
+        .join("death.rs");
+    let raw = fs::read_to_string(&death_rs)
+        .map_err(|e| fail_msg(format!("read death.rs: {e}")))?;
+    let cleaned = strip_rust_comments_strings_tests_and_bots(&raw);
+    let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fn_marker = "fn derive_death_context_inputs(";
+    if let Some(start) = compact.find(fn_marker) {
+        let body = &compact[start..compact.len().min(start + 2200)];
+        if body.contains("(clan_war_outgoing, _)")
+            || body.contains("(clan_war_outgoing,_)")
+            || !body.contains("clan_war_incoming")
+        {
+            gaps.push("server_derive_death_context_inputs_discards_clan_war_incoming".to_string());
+        }
+    } else {
+        gaps.push("server_derive_death_context_inputs_not_found".to_string());
+    }
+
     if !gaps.is_empty() {
         return Err(fail_ev(
-            "one-sided clan war 1/4 EXP loss reduction not modeled separately from neutral kill",
+            "one-sided clan war 1/4 EXP loss not wired for incoming war direction",
             gaps.join("; "),
         ));
     }
-    Ok("one-sided clan war 1/4 EXP reduction verified".to_string())
+    Ok("one-sided clan war outgoing/incoming 1/4 death EXP loss verified in core and server derivation".to_string())
 }
 
 fn check_4_15_raid_boss_curse(
@@ -1421,7 +1534,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     // Pure core & catalog checks execute instantaneously before booting the live server.
     record_check(&mut ctx, "c4_combat_skills::cast_interrupt_maxhp_and_level", GROUP, check_4_7_cast_interrupt_maxhp_and_level());
     record_check(&mut ctx, "c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop", GROUP, check_4_8_death_drop_pk6_and_white_mob());
-    record_check(&mut ctx, "c4_combat_skills::one_sided_clan_war_exp_quarter", GROUP, check_4_11_one_sided_clan_war_exp_quarter());
+    record_check(&mut ctx, "c4_combat_skills::one_sided_clan_war_exp_quarter", GROUP, check_4_11_one_sided_clan_war_exp_quarter(&config.repo_root));
     record_check(&mut ctx, "c4_combat_skills::reflect_skill_debuff_and_overwrite", GROUP, check_new_1_1_reflect_skill());
     record_check(&mut ctx, "c4_combat_skills::debuff_land_rate_range_0_to_95", GROUP, check_new_1_2_debuff_land_rate_0_to_95());
     record_check(&mut ctx, "c4_combat_skills::dispel_cancel_bane_mass_rules", GROUP, check_new_1_3_dispel_cancel_bane_mass(&config.data_dir));

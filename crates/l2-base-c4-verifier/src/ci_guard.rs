@@ -481,6 +481,155 @@ fn is_strictly_non_prod_cfg_expr(expr: &str) -> bool {
     false
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TriBool {
+    True,
+    False,
+    Unknown,
+}
+
+/// Strips `//` and nested `/* ... */` comments inside a single attribute body while preserving string literals.
+fn strip_comments_preserving_strings(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    while i < len {
+        if bytes[i] == b'/' && bytes.get(i + 1).copied() == Some(b'/') {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1).copied() == Some(b'*') {
+            let mut depth = 1usize;
+            i += 2;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1).copied() == Some(b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1).copied() == Some(b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            out.push('"');
+            i += 1;
+            while i < len {
+                let ch = raw.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
+                out.push(ch);
+                i += ch.len_utf8();
+                if ch == '\\' && i < len {
+                    let esc = raw.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
+                    out.push(esc);
+                    i += esc.len_utf8();
+                } else if ch == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        let ch = raw.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Evaluates a compact (whitespace-free) `cfg(...)` predicate in Layer-1 (0-bot, non-test, non-kani) mode.
+fn eval_layer1_cfg_expr(expr: &str) -> TriBool {
+    let e = expr.trim();
+    if e == "test" || e == "kani" || e == "feature=\"bots\"" {
+        return TriBool::False;
+    }
+    if let Some(inner) = e.strip_prefix("not(").and_then(|s| s.strip_suffix(')')) {
+        return match eval_layer1_cfg_expr(inner) {
+            TriBool::True => TriBool::False,
+            TriBool::False => TriBool::True,
+            TriBool::Unknown => TriBool::Unknown,
+        };
+    }
+    if let Some(inner) = e.strip_prefix("all(").and_then(|s| s.strip_suffix(')')) {
+        let args = split_top_level_cfg_args(inner);
+        if args.is_empty() {
+            return TriBool::Unknown;
+        }
+        let mut saw_unknown = false;
+        for arg in args {
+            match eval_layer1_cfg_expr(arg) {
+                TriBool::False => return TriBool::False,
+                TriBool::Unknown => saw_unknown = true,
+                TriBool::True => {}
+            }
+        }
+        return if saw_unknown {
+            TriBool::Unknown
+        } else {
+            TriBool::True
+        };
+    }
+    if let Some(inner) = e.strip_prefix("any(").and_then(|s| s.strip_suffix(')')) {
+        let args = split_top_level_cfg_args(inner);
+        if args.is_empty() {
+            return TriBool::Unknown;
+        }
+        let mut saw_unknown = false;
+        for arg in args {
+            match eval_layer1_cfg_expr(arg) {
+                TriBool::True => return TriBool::True,
+                TriBool::Unknown => saw_unknown = true,
+                TriBool::False => {}
+            }
+        }
+        return if saw_unknown {
+            TriBool::Unknown
+        } else {
+            TriBool::False
+        };
+    }
+    TriBool::Unknown
+}
+
+fn is_non_layer1_attr(raw_attr_inner: &str) -> bool {
+    let no_comments = strip_comments_preserving_strings(raw_attr_inner);
+    let compact: String = no_comments.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(inner) = compact.strip_prefix("cfg(").and_then(|s| s.strip_suffix(')')) {
+        return eval_layer1_cfg_expr(inner) == TriBool::False;
+    }
+    if let Some(inner) = compact
+        .strip_prefix("cfg_attr(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let args = split_top_level_cfg_args(inner);
+        if args.len() >= 2 && eval_layer1_cfg_expr(args[0]) == TriBool::True {
+            let allows_dead_code = args[1..].iter().any(|a| {
+                a.strip_prefix("allow(")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .is_some_and(|list| {
+                        split_top_level_cfg_args(list)
+                            .iter()
+                            .any(|lint| *lint == "dead_code")
+                    })
+            });
+            if allows_dead_code {
+                return true;
+            }
+        }
+    }
+    compact == "test"
+        || compact.starts_with("test(")
+        || compact.ends_with("::test")
+        || compact.contains("::test(")
+        || compact == "kani::proof"
+        || compact.starts_with("kani::proof(")
+        || compact.starts_with("kani::unwind(")
+}
+
 fn is_test_or_kani_attr(attr_inner: &str) -> bool {
     let compact: String = attr_inner.chars().filter(|c| !c.is_whitespace()).collect();
     if let Some(inner) = compact.strip_prefix("cfg(").and_then(|s| s.strip_suffix(')')) {
@@ -519,6 +668,27 @@ fn contains_ident_word(haystack: &str, needle: &str) -> bool {
 /// Tracks `paren_depth` and `bracket_depth` so array types like `[u8; 4]` before `{` never
 /// prematurely terminate the range on `;`.
 pub fn find_non_prod_line_ranges(scrubbed: &str) -> Vec<(usize, usize)> {
+    find_attr_line_ranges(scrubbed, |start, end| {
+        let inner = std::str::from_utf8(&scrubbed.as_bytes()[start..end]).unwrap_or("");
+        is_test_or_kani_attr(inner)
+    })
+}
+
+/// Finds 1-based `(start_line, end_line)` ranges of non-Layer-1 items in `l2-server`:
+/// strips `#[cfg(test)]`, `#[cfg(kani)]`, `#[test]`, `#[kani::proof]`, `#[cfg(feature = "bots")]`,
+/// and `#[cfg_attr(not(feature = "bots"), allow(dead_code))]` (while keeping `#[cfg(not(feature = "bots"))]`).
+/// Inspects `raw_src` for attribute bodies so string literals like `"bots"` remain visible.
+pub fn find_non_layer1_line_ranges(raw_src: &str, scrubbed: &str) -> Vec<(usize, usize)> {
+    find_attr_line_ranges(scrubbed, |start, end| {
+        let inner = raw_src.get(start..end).unwrap_or("");
+        is_non_layer1_attr(inner)
+    })
+}
+
+fn find_attr_line_ranges(
+    scrubbed: &str,
+    mut matches_attr: impl FnMut(usize, usize) -> bool,
+) -> Vec<(usize, usize)> {
     let bytes = scrubbed.as_bytes();
     let len = bytes.len();
     let line_offsets = build_line_offsets(scrubbed);
@@ -546,8 +716,7 @@ pub fn find_non_prod_line_ranges(scrubbed: &str) -> Vec<(usize, usize)> {
             let Some(inner_end) = closed_at else {
                 break;
             };
-            let inner = std::str::from_utf8(&bytes[inner_start..inner_end]).unwrap_or("");
-            if is_test_or_kani_attr(inner) {
+            if matches_attr(inner_start, inner_end) {
                 let start_line = byte_to_line(&line_offsets, attr_start);
                 let mut cur = i;
                 loop {

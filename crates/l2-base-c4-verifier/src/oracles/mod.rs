@@ -998,6 +998,10 @@ pub struct UnwiredRuleFn {
     pub referenced_by: Vec<String>,
 }
 
+/// Secondary-guard disclaimer attached to every static wiring report.
+pub const STATIC_WIRING_NOTE: &str =
+    "Static call-graph wiring is a secondary guard only; it never substitutes for live end-to-end C4 verification.";
+
 /// Result of scanning `crates/l2-c4-rules-core/src/` AND all oracle-referenced
 /// `crates/l2-*-core/src/` domain symbols for transitive runtime wiring in Layer-1 `l2-server`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1011,8 +1015,28 @@ pub struct UnwiredRulesScanResult {
     #[serde(default)]
     pub oracle_refs_wired: usize,
     pub unwired: Vec<UnwiredRuleFn>,
+    #[serde(default)]
+    pub verification_note: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+fn blank_line_ranges(scrubbed: &str, ranges: &[(usize, usize)]) -> String {
+    if ranges.is_empty() {
+        return scrubbed.to_string();
+    }
+    let mut out = String::with_capacity(scrubbed.len());
+    for (idx, line) in scrubbed.lines().enumerate() {
+        let line_no = idx + 1;
+        let in_range = ranges
+            .iter()
+            .any(|&(start, end)| line_no >= start && line_no <= end);
+        if !in_range {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Strips Rust line/block comments, string/char literals, and strictly non-production
@@ -1022,25 +1046,148 @@ pub struct UnwiredRulesScanResult {
 pub fn strip_rust_comments_strings_and_tests(src: &str) -> String {
     let lexed = crate::ci_guard::lex_rust_source(src);
     let non_prod_ranges = crate::ci_guard::find_non_prod_line_ranges(&lexed.scrubbed);
-    if non_prod_ranges.is_empty() {
-        return lexed.scrubbed;
-    }
-    let mut out = String::with_capacity(lexed.scrubbed.len());
-    for (idx, line) in lexed.scrubbed.lines().enumerate() {
-        let line_no = idx + 1;
-        let in_non_prod = non_prod_ranges
-            .iter()
-            .any(|&(start, end)| line_no >= start && line_no <= end);
-        if !in_non_prod {
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-    out
+    blank_line_ranges(&lexed.scrubbed, &non_prod_ranges)
+}
+
+/// Strips comments, string/char literals, test/kani items, `#[cfg(feature = "bots")]`,
+/// and `#[cfg_attr(not(feature = "bots"), allow(dead_code))]` items from Layer-1 `l2-server` files.
+pub fn strip_rust_comments_strings_tests_and_bots(src: &str) -> String {
+    let lexed = crate::ci_guard::lex_rust_source(src);
+    let non_layer1 = crate::ci_guard::find_non_layer1_line_ranges(src, &lexed.scrubbed);
+    blank_line_ranges(&lexed.scrubbed, &non_layer1)
 }
 
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Skips zero or more leading outer attributes (`#[...]`) on the same line.
+fn strip_leading_outer_attrs(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if !s.starts_with("#[") {
+            return s;
+        }
+        let bytes = s.as_bytes();
+        let mut depth = 1usize;
+        let mut idx = 2usize;
+        while idx < bytes.len() && depth > 0 {
+            match bytes[idx] {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                _ => {}
+            }
+            idx += 1;
+        }
+        if depth != 0 {
+            return s;
+        }
+        s = &s[idx..];
+    }
+}
+
+fn strip_leading_vis(s: &str) -> &str {
+    let trimmed = s.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("pub") {
+        let after_pub = rest.trim_start();
+        if after_pub.starts_with('(') {
+            if let Some(close) = after_pub.find(')') {
+                return after_pub[close + 1..].trim_start();
+            }
+            return trimmed;
+        }
+        if after_pub.len() < rest.len() {
+            return after_pub;
+        }
+    }
+    trimmed
+}
+
+fn parse_inline_mod_name(trimmed: &str) -> Option<String> {
+    let s = strip_leading_vis(strip_leading_outer_attrs(trimmed));
+    let rest = s.strip_prefix("mod ")?.trim_start();
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() || rest.contains(';') {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn file_mod_path(src_dir: &Path, path: &Path) -> String {
+    let Ok(rel) = path.strip_prefix(src_dir) else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for comp in rel.components() {
+        let s = comp.as_os_str().to_string_lossy();
+        parts.push(s.into_owned());
+    }
+    let Some(last) = parts.pop() else {
+        return String::new();
+    };
+    let stem = last.strip_suffix(".rs").unwrap_or(&last);
+    if !matches!(stem, "lib" | "main" | "mod") {
+        parts.push(stem.to_string());
+    }
+    parts.join("::")
+}
+
+fn join_mod_path(base: &str, seg: &str) -> String {
+    if base.is_empty() {
+        seg.to_string()
+    } else if seg.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}::{seg}")
+    }
+}
+
+fn current_mod_path(base_mod: &str, mod_stack: &[(usize, String)]) -> String {
+    let mut acc = base_mod.to_string();
+    for (_, seg) in mod_stack {
+        acc = join_mod_path(&acc, seg);
+    }
+    acc
+}
+
+fn resolve_relative_mod(current_mod: &str, rel_path: &str) -> String {
+    let p = rel_path.trim();
+    if let Some(rest) = p.strip_prefix("crate::") {
+        return rest.to_string();
+    }
+    if p == "crate" {
+        return String::new();
+    }
+    if let Some(rest) = p.strip_prefix("self::") {
+        return join_mod_path(current_mod, rest);
+    }
+    if p == "self" {
+        return current_mod.to_string();
+    }
+    let mut base_segs: Vec<&str> = if current_mod.is_empty() {
+        Vec::new()
+    } else {
+        current_mod.split("::").collect()
+    };
+    let mut cur = p;
+    while let Some(rest) = cur.strip_prefix("super::") {
+        base_segs.pop();
+        cur = rest;
+    }
+    if cur == "super" {
+        base_segs.pop();
+        return base_segs.join("::");
+    }
+    if base_segs.len() == current_mod.split("::").filter(|s| !s.is_empty()).count()
+        && !cur.is_empty()
+    {
+        return join_mod_path(current_mod, cur);
+    }
+    join_mod_path(&base_segs.join("::"), cur)
 }
 
 fn count_ident_occurrences(haystack: &str, ident: &str) -> usize {
@@ -1064,23 +1211,30 @@ fn count_ident_occurrences(haystack: &str, ident: &str) -> usize {
     count
 }
 
-fn extract_pub_fns(cleaned: &str) -> Vec<(String, usize)> {
-    // Only extract free top-level/module-level `pub fn` items, excluding inherent/trait `impl` methods
-    // (whose generic names like `as_str`/`parse`/`is_eligible` cause false-positive matches in l2-server).
+fn extract_pub_fns_in_mod(cleaned: &str, base_mod: &str) -> Vec<(String, usize)> {
+    // Only extract free module-level `pub fn` items (including inline `mod` blocks and same-line
+    // attributes like `#[inline] pub fn`), excluding inherent/trait `impl` methods.
     let mut out = Vec::new();
     let mut brace_depth = 0usize;
     let mut impl_depths: Vec<usize> = Vec::new();
+    let mut mod_stack: Vec<(usize, String)> = Vec::new();
     let mut pending_impl = false;
+    let mut pending_mod: Option<String> = None;
 
     for (idx, line) in cleaned.lines().enumerate() {
-        let trimmed = line.trim_start();
+        let trimmed = strip_leading_outer_attrs(line);
         let in_impl = !impl_depths.is_empty();
 
         if !in_impl && (trimmed.starts_with("impl ") || trimmed.starts_with("impl<")) {
             pending_impl = true;
+        } else if !in_impl && pending_mod.is_none() {
+            if let Some(mname) = parse_inline_mod_name(trimmed) {
+                pending_mod = Some(mname);
+            }
         }
 
-        if !in_impl {
+        let at_mod_depth = !in_impl && brace_depth == mod_stack.last().map_or(0, |(d, _)| *d);
+        if at_mod_depth {
             let after_pub = if let Some(rest) = trimmed.strip_prefix("pub const fn ") {
                 Some(rest)
             } else if let Some(rest) = trimmed.strip_prefix("pub async fn ") {
@@ -1094,7 +1248,8 @@ fn extract_pub_fns(cleaned: &str) -> Vec<(String, usize)> {
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
                 if !name.is_empty() {
-                    out.push((name, idx + 1));
+                    let mod_path = current_mod_path(base_mod, &mod_stack);
+                    out.push((join_mod_path(&mod_path, &name), idx + 1));
                 }
             }
         }
@@ -1106,15 +1261,27 @@ fn extract_pub_fns(cleaned: &str) -> Vec<(String, usize)> {
                     if pending_impl {
                         impl_depths.push(brace_depth);
                         pending_impl = false;
+                    } else if let Some(mname) = pending_mod.take() {
+                        mod_stack.push((brace_depth, mname));
                     }
                 }
                 '}' => {
                     if impl_depths.last() == Some(&brace_depth) {
                         impl_depths.pop();
                     }
+                    if mod_stack.last().is_some_and(|(d, _)| *d == brace_depth) {
+                        mod_stack.pop();
+                    }
                     brace_depth = brace_depth.saturating_sub(1);
                 }
-                ';' if pending_impl => pending_impl = false,
+                ';' => {
+                    if pending_impl {
+                        pending_impl = false;
+                    }
+                    if pending_mod.is_some() {
+                        pending_mod = None;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1184,7 +1351,27 @@ fn scan_use_stmt_end(bytes: &[u8], start: usize) -> usize {
     end
 }
 
-fn parse_use_tree_items(tree: &str, out: &mut Vec<(String, String, bool)>) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UseItem {
+    orig_path: String,
+    local: String,
+    is_mod_alias: bool,
+}
+
+fn is_mod_like_ident(ident: &str) -> bool {
+    !ident.is_empty()
+        && ident != "self"
+        && ident != "*"
+        && ident.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && !ident.chars().any(|c| c.is_ascii_uppercase())
+}
+
+fn parse_use_tree_items(
+    prefix: &str,
+    tree: &str,
+    out: &mut Vec<UseItem>,
+    glob_prefixes: &mut Vec<String>,
+) {
     let mut depth = 0usize;
     let mut start = 0usize;
     let mut parts = Vec::new();
@@ -1224,59 +1411,96 @@ fn parse_use_tree_items(tree: &str, out: &mut Vec<(String, String, bool)>) {
                 }
             }
             if let Some(brace_close) = matching_close {
-                let prefix = part[..brace_open].trim().trim_end_matches(':').trim();
+                let raw_pfx = part[..brace_open].trim().trim_end_matches(':').trim();
+                let sub_pfx = raw_pfx.rsplit('}').next().unwrap_or(raw_pfx).trim();
+                let next_prefix = join_mod_path(prefix, sub_pfx);
                 let inner = &part[brace_open + 1..brace_close];
-                let mut inner_items = Vec::new();
-                parse_use_tree_items(inner, &mut inner_items);
-                // If `submod::{self, Foo}` contains bare `self`, register `submod` as a module prefix.
-                let has_bare_self = inner.split(',').any(|seg| seg.trim() == "self");
-                if has_bare_self && !prefix.is_empty() {
-                    let mod_leaf = prefix.rsplit("::").next().unwrap_or("").trim();
-                    if !mod_leaf.is_empty()
-                        && mod_leaf != "self"
-                        && mod_leaf != "*"
-                        && mod_leaf.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                        && !mod_leaf.chars().any(|c| c.is_ascii_uppercase())
-                    {
-                        out.push((mod_leaf.to_string(), mod_leaf.to_string(), true));
-                    }
-                }
-                out.extend(inner_items);
+                parse_use_tree_items(&next_prefix, inner, out, glob_prefixes);
             }
             continue;
         }
         if let Some((orig, alias)) = part.split_once(" as ") {
-            let orig_trimmed = orig.trim();
+            let orig_trimmed = orig.trim().trim_end_matches(':').trim();
             let orig_leaf = orig_trimmed.rsplit("::").next().unwrap_or("").trim();
             let alias_ident = alias.trim();
             if !orig_leaf.is_empty() && !alias_ident.is_empty() {
-                // Only record `self as alias` or lowercase snake_case module aliases (excluding `_`) for `<alias>::item` resolution.
+                let full_orig = if orig_trimmed == "self" {
+                    prefix.to_string()
+                } else {
+                    join_mod_path(prefix, orig_trimmed)
+                };
                 let is_mod_alias = alias_ident != "_"
-                    && (orig_leaf == "self"
-                        || (orig_leaf.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                            && !orig_leaf.chars().any(|c| c.is_ascii_uppercase())));
-                out.push((orig_leaf.to_string(), alias_ident.to_string(), is_mod_alias));
+                    && (orig_leaf == "self" || is_mod_like_ident(orig_leaf));
+                out.push(UseItem {
+                    orig_path: full_orig,
+                    local: alias_ident.to_string(),
+                    is_mod_alias,
+                });
             }
         } else {
-            let leaf = part.rsplit("::").next().unwrap_or("").trim();
+            let cleaned_part = part.trim().trim_end_matches(':').trim();
+            if cleaned_part == "*" {
+                glob_prefixes.push(prefix.to_string());
+                continue;
+            }
+            if let Some(sub_glob) = cleaned_part.strip_suffix("::*") {
+                glob_prefixes.push(join_mod_path(prefix, sub_glob));
+                continue;
+            }
+            if cleaned_part == "self" {
+                let mod_leaf = prefix.rsplit("::").next().unwrap_or("").trim();
+                if is_mod_like_ident(mod_leaf) {
+                    out.push(UseItem {
+                        orig_path: prefix.to_string(),
+                        local: mod_leaf.to_string(),
+                        is_mod_alias: true,
+                    });
+                }
+                continue;
+            }
+            let leaf = cleaned_part.rsplit("::").next().unwrap_or("").trim();
             if !leaf.is_empty() && leaf != "self" && leaf != "*" {
-                let is_mod_candidate = leaf.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                    && !leaf.chars().any(|c| c.is_ascii_uppercase());
-                out.push((leaf.to_string(), leaf.to_string(), is_mod_candidate));
+                out.push(UseItem {
+                    orig_path: join_mod_path(prefix, cleaned_part),
+                    local: leaf.to_string(),
+                    is_mod_alias: is_mod_like_ident(leaf),
+                });
             }
         }
     }
 }
 
-/// Extracts all `crate_name` item names actually referenced in one `ci_guard`-stripped
-/// source file (either via a direct `<crate_name>::...::<name>` path or via a
-/// `use <crate_name>::...;` import whose local identifier appears in non-`use` code),
-/// returning `(referenced_names, non_use_code)`.
-fn extract_crate_refs_with_code(cleaned: &str, crate_name: &str) -> (HashSet<String>, String) {
+#[derive(Default)]
+struct CrateRefs {
+    called_fns: HashSet<String>,
+    ident_refs: HashSet<String>,
+    type_refs: HashSet<String>,
+    assoc_calls: HashSet<String>,
+    glob_prefixes: Vec<String>,
+    non_use_code: String,
+}
+
+fn is_call_site_tail(tail: &str) -> bool {
+    let t = tail.trim_start();
+    t.starts_with('(') || t.starts_with("::<")
+}
+
+fn is_type_like_ident(ident: &str) -> bool {
+    ident
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase())
+}
+
+/// Extracts all `crate_name` item references from one stripped source file,
+/// preserving submodule paths, tracking qualified `Type::assoc_fn()` calls,
+/// and distinguishing actual function call sites (`(` / `::<`) from bare
+/// non-call dead references (`let _ = fn_name;`, `let _ = (fn1, fn2);`).
+fn extract_crate_refs(cleaned: &str, crate_name: &str) -> CrateRefs {
     let prefix = format!("{crate_name}::");
     let mut non_use_code = String::with_capacity(cleaned.len());
-    let mut imported_pairs: Vec<(String, String, bool)> = Vec::new();
-    let mut has_glob_import = false;
+    let mut imported_items: Vec<UseItem> = Vec::new();
+    let mut glob_prefixes: Vec<String> = Vec::new();
 
     let bytes = cleaned.as_bytes();
     let len = bytes.len();
@@ -1286,18 +1510,13 @@ fn extract_crate_refs_with_code(cleaned: &str, crate_name: &str) -> (HashSet<Str
         if at_word_start && cleaned[i..].starts_with("use") {
             let after_use = i + 3;
             if after_use < len && bytes[after_use].is_ascii_whitespace() {
-                // Scan forward to the terminating `;` (or unmatched `}`) of the `use` statement.
                 let end = scan_use_stmt_end(bytes, after_use);
                 let stmt_raw = &cleaned[after_use..end];
                 let stmt: String = stmt_raw.split_whitespace().collect::<Vec<_>>().join(" ");
                 let stmt = stmt.replace(" :: ", "::").replace(":: ", "::").replace(" ::", "::");
                 if let Some(rest) = stmt.strip_prefix(&prefix) {
-                    if rest.contains('*') {
-                        has_glob_import = true;
-                    }
-                    parse_use_tree_items(rest, &mut imported_pairs);
+                    parse_use_tree_items("", rest, &mut imported_items, &mut glob_prefixes);
                 }
-                // Preserve newlines so code offsets stay clean.
                 for b in &bytes[i..end.min(len)] {
                     if *b == b'\n' {
                         non_use_code.push('\n');
@@ -1314,41 +1533,73 @@ fn extract_crate_refs_with_code(cleaned: &str, crate_name: &str) -> (HashSet<Str
         i += ch.len_utf8();
     }
 
-    let mut refs = HashSet::new();
-    // Track ONLY genuine module aliases (`use crate_name::submod as alias;` / `{self as alias}`) so `alias::item` resolves
-    // without treating type/enum aliases (`Bar as B`) as module namespaces or inserting literal `"self"` into `refs`.
-    let mut module_aliases: Vec<String> = Vec::new();
-    for (orig, local, is_mod_alias) in &imported_pairs {
-        if local == "_" {
+    let mut refs = CrateRefs {
+        glob_prefixes,
+        ..CrateRefs::default()
+    };
+    // Map module alias prefix -> crate-relative module path.
+    let mut prefixes: Vec<(String, String)> = vec![(prefix.clone(), String::new())];
+    for item in &imported_items {
+        if item.local == "_" {
             continue;
         }
-        if count_ident_occurrences(&non_use_code, local) > 0 {
-            if orig != "self" {
-                refs.insert(orig.clone());
+        if count_ident_occurrences(&non_use_code, &item.local) == 0 {
+            continue;
+        }
+        if !item.orig_path.is_empty() && item.orig_path != "self" {
+            refs.ident_refs.insert(item.orig_path.clone());
+            if has_free_call(&non_use_code, &item.local) {
+                refs.called_fns.insert(item.orig_path.clone());
             }
-            if *is_mod_alias && non_use_code.contains(&format!("{local}::")) {
-                module_aliases.push(local.clone());
+            let leaf = item.orig_path.rsplit("::").next().unwrap_or(&item.orig_path);
+            if is_type_like_ident(leaf) {
+                refs.type_refs.insert(item.orig_path.clone());
+                // Capture `<LocalType>::assoc_fn(` calls directly.
+                let t_pfx = format!("{}::", item.local);
+                let nc_bytes = non_use_code.as_bytes();
+                let mut pos = 0usize;
+                while let Some(rel) = non_use_code[pos..].find(&t_pfx) {
+                    let idx = pos + rel;
+                    let before_ok = idx == 0
+                        || (!is_ident_byte(nc_bytes[idx - 1]) && nc_bytes[idx - 1] != b':');
+                    pos = idx + t_pfx.len();
+                    if !before_ok {
+                        continue;
+                    }
+                    let m_start = pos;
+                    while pos < nc_bytes.len() && is_ident_byte(nc_bytes[pos]) {
+                        pos += 1;
+                    }
+                    if pos > m_start && is_call_site_tail(&non_use_code[pos..]) {
+                        let method = &non_use_code[m_start..pos];
+                        refs.assoc_calls
+                            .insert(format!("{}::{method}", item.orig_path));
+                    }
+                }
+            }
+        }
+        if item.is_mod_alias && non_use_code.contains(&format!("{}::", item.local)) {
+            let alias_pfx = format!("{}::", item.local);
+            if !prefixes.iter().any(|(p, _)| p == &alias_pfx) {
+                prefixes.push((alias_pfx, item.orig_path.clone()));
             }
         }
     }
 
-    // Walk direct `<crate_name>::...::<ident>` and `<alias>::...::<ident>` qualified paths in non-`use` code.
-    let mut prefixes = vec![prefix.clone()];
-    for alias in module_aliases {
-        prefixes.push(format!("{alias}::"));
-    }
+    // Walk direct `<crate_name>::...` and `<mod_alias>::...` qualified paths in non-`use` code.
     let nc_bytes = non_use_code.as_bytes();
-    for pfx in &prefixes {
+    for (pfx, mod_base) in &prefixes {
         let mut search_from = 0usize;
         while let Some(rel) = non_use_code[search_from..].find(pfx.as_str()) {
             let idx = search_from + rel;
-            let before_ok = idx == 0 || (!is_ident_byte(nc_bytes[idx - 1]) && nc_bytes[idx - 1] != b':');
+            let before_ok = idx == 0
+                || (!is_ident_byte(nc_bytes[idx - 1]) && nc_bytes[idx - 1] != b':');
             search_from = idx + pfx.len();
             if !before_ok {
                 continue;
             }
             let mut cur = idx + pfx.len();
-            let mut last_ident: Option<&str> = None;
+            let mut segs: Vec<&str> = Vec::new();
             loop {
                 let ident_start = cur;
                 while cur < nc_bytes.len() && is_ident_byte(nc_bytes[cur]) {
@@ -1357,29 +1608,49 @@ fn extract_crate_refs_with_code(cleaned: &str, crate_name: &str) -> (HashSet<Str
                 if cur == ident_start {
                     break;
                 }
-                last_ident = Some(&non_use_code[ident_start..cur]);
-                if non_use_code[cur..].starts_with("::") {
+                segs.push(&non_use_code[ident_start..cur]);
+                if non_use_code[cur..].starts_with("::")
+                    && !non_use_code[cur..].starts_with("::<")
+                {
                     cur += 2;
                 } else {
                     break;
                 }
             }
-            if let Some(leaf) = last_ident {
-                refs.insert(leaf.to_string());
+            if !segs.is_empty() {
+                let rel_path = join_mod_path(mod_base, &segs.join("::"));
+                let is_call = is_call_site_tail(&non_use_code[cur..]);
+                refs.ident_refs.insert(rel_path.clone());
+                if is_call {
+                    refs.called_fns.insert(rel_path.clone());
+                }
+                if let Some(&last) = segs.last()
+                    && is_type_like_ident(last)
+                {
+                    refs.type_refs.insert(rel_path);
+                }
+                if segs.len() >= 2 {
+                    let penult = segs[segs.len() - 2];
+                    let last = segs[segs.len() - 1];
+                    if is_type_like_ident(penult) {
+                        let type_rel = join_mod_path(mod_base, &segs[..segs.len() - 1].join("::"));
+                        if is_call {
+                            refs.assoc_calls.insert(format!("{type_rel}::{last}"));
+                        }
+                        refs.type_refs.insert(type_rel);
+                    }
+                }
             }
             search_from = cur.max(idx + pfx.len());
         }
     }
 
-    if has_glob_import {
-        // Record sentinel so caller knows this file uses `use <crate_name>::...::*;`.
-        refs.insert("*".to_string());
-    }
-    (refs, non_use_code)
+    refs.non_use_code = non_use_code;
+    refs
 }
 
-/// Returns the subset of `symbols` from `crate_name` that are actually used in non-`use`,
-/// non-test Layer 1 `crates/l2-server/src/` code (excluding `game_server/bots/`).
+/// Returns the subset of `symbols` from `crate_name` that are actually called/used in non-`use`,
+/// non-test, non-bot Layer 1 `crates/l2-server/src/` code (excluding `game_server/bots/`).
 pub fn layer1_server_uses_crate_symbols(
     repo_root: &Path,
     crate_name: &str,
@@ -1392,13 +1663,17 @@ pub fn layer1_server_uses_crate_symbols(
     for path in &server_files {
         let raw = fs::read_to_string(path)
             .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
-        let cleaned = strip_rust_comments_strings_and_tests(&raw);
-        let (file_refs, non_use_code) = extract_crate_refs_with_code(&cleaned, crate_name);
-        let has_glob = file_refs.contains("*");
+        let cleaned = strip_rust_comments_strings_tests_and_bots(&raw);
+        let refs = extract_crate_refs(&cleaned, crate_name);
+        let has_glob = !refs.glob_prefixes.is_empty();
         for &sym in symbols {
             if !used.contains(sym)
-                && (file_refs.contains(sym)
-                    || (has_glob && count_ident_occurrences(&non_use_code, sym) > 0))
+                && (refs.called_fns.contains(sym)
+                    || refs
+                        .called_fns
+                        .iter()
+                        .any(|s| s.rsplit("::").next() == Some(sym))
+                    || (has_glob && has_free_call(&refs.non_use_code, sym)))
             {
                 used.insert(sym.to_string());
             }
@@ -1440,18 +1715,64 @@ fn discover_layer1_core_crates(repo_root: &Path) -> Result<Vec<(String, PathBuf)
     Ok(out)
 }
 
-/// Extracts `pub use <dep_crate>::...;` re-exports from a stripped Rust source file,
-/// returning `Vec<(dep_crate, orig_name, exported_name)>` where `"*"` marks a glob re-export.
+/// Extracts BOTH cross-crate and intra-crate `pub use ...;` re-exports from a stripped file.
+/// Returns `(explicit_edges, glob_edges)` where:
+/// - `explicit_edges`: `(exported_mod_key, target_crate, target_key)`
+/// - `glob_edges`: `(exported_mod_prefix, target_crate, target_mod_prefix)`
 fn extract_pub_use_reexports(
     cleaned: &str,
+    current_crate: &str,
+    base_mod: &str,
     known_crates: &HashSet<String>,
-) -> Vec<(String, String, String)> {
-    let mut out = Vec::new();
+) -> (Vec<(String, String, String)>, Vec<(String, String, String)>) {
+    let mut explicit = Vec::new();
+    let mut globs = Vec::new();
+    let mut brace_depth = 0usize;
+    let mut mod_stack: Vec<(usize, String)> = Vec::new();
+    let mut pending_mod: Option<String> = None;
+
     let bytes = cleaned.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
     while i < len {
+        let b = bytes[i];
+        if b == b'{' {
+            brace_depth += 1;
+            if let Some(mname) = pending_mod.take() {
+                mod_stack.push((brace_depth, mname));
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            if mod_stack.last().is_some_and(|(d, _)| *d == brace_depth) {
+                mod_stack.pop();
+            }
+            brace_depth = brace_depth.saturating_sub(1);
+            i += 1;
+            continue;
+        }
         let at_word_start = i == 0 || !is_ident_byte(bytes[i - 1]);
+        if at_word_start && cleaned[i..].starts_with("mod") && i + 3 < len && bytes[i + 3].is_ascii_whitespace() {
+            let mut cur = i + 3;
+            while cur < len && bytes[cur].is_ascii_whitespace() {
+                cur += 1;
+            }
+            let ns = cur;
+            while cur < len && is_ident_byte(bytes[cur]) {
+                cur += 1;
+            }
+            if cur > ns {
+                pending_mod = Some(cleaned[ns..cur].to_string());
+            }
+            i = cur;
+            continue;
+        }
+        if b == b';' {
+            pending_mod = None;
+            i += 1;
+            continue;
+        }
         if at_word_start && cleaned[i..].starts_with("pub") {
             let mut cur = i + 3;
             while cur < len && bytes[cur].is_ascii_whitespace() {
@@ -1466,19 +1787,37 @@ fn extract_pub_use_reexports(
                 let stmt_raw = &cleaned[after_use..end];
                 let stmt: String = stmt_raw.split_whitespace().collect::<Vec<_>>().join(" ");
                 let stmt = stmt.replace(" :: ", "::").replace(":: ", "::").replace(" ::", "::");
-                if let Some((dep, rest)) = stmt.split_once("::") {
-                    let dep_ident = dep.trim();
-                    if known_crates.contains(dep_ident) {
-                        if rest.contains('*') {
-                            out.push((dep_ident.to_string(), "*".to_string(), "*".to_string()));
-                        } else {
-                            let mut items = Vec::new();
-                            parse_use_tree_items(rest, &mut items);
-                            for (orig, local, _) in items {
-                                if orig != "self" && local != "_" {
-                                    out.push((dep_ident.to_string(), orig, local));
-                                }
-                            }
+                let cur_mod = current_mod_path(base_mod, &mod_stack);
+                if let Some((head, rest)) = stmt.split_once("::") {
+                    let head_ident = head.trim();
+                    let (target_crate, target_base, rel_rest) = if known_crates.contains(head_ident) {
+                        (head_ident.to_string(), String::new(), rest)
+                    } else if head_ident == "crate" {
+                        (current_crate.to_string(), String::new(), rest)
+                    } else if head_ident == "self" {
+                        (current_crate.to_string(), cur_mod.clone(), rest)
+                    } else if head_ident == "super" {
+                        (
+                            current_crate.to_string(),
+                            resolve_relative_mod(&cur_mod, "super"),
+                            rest,
+                        )
+                    } else {
+                        (current_crate.to_string(), join_mod_path(&cur_mod, head_ident), rest)
+                    };
+                    let mut items = Vec::new();
+                    let mut glob_pfxs = Vec::new();
+                    parse_use_tree_items(&target_base, rel_rest, &mut items, &mut glob_pfxs);
+                    for g in glob_pfxs {
+                        globs.push((cur_mod.clone(), target_crate.clone(), g));
+                    }
+                    for item in items {
+                        if item.orig_path != "self" && item.local != "_" {
+                            explicit.push((
+                                join_mod_path(&cur_mod, &item.local),
+                                target_crate.clone(),
+                                item.orig_path,
+                            ));
                         }
                     }
                 }
@@ -1489,33 +1828,43 @@ fn extract_pub_use_reexports(
         let ch = cleaned[i..].chars().next().unwrap_or(' ');
         i += ch.len_utf8();
     }
-    out
+    (explicit, globs)
 }
 
-/// Extracts `(fn_name, body_text, impl_type_opt)` definitions from a stripped Rust source file.
-fn extract_fn_defs_with_bodies(cleaned: &str) -> Vec<(String, String, Option<String>)> {
+/// Extracted core function definition with signature and body text.
+struct CoreFnDef {
+    name: String,
+    sig: String,
+    body: String,
+    impl_ty: Option<String>,
+}
+
+/// Extracts `CoreFnDef` definitions (including parameter/return signatures) from a stripped Rust source file.
+fn extract_fn_defs_with_bodies_in_mod(
+    cleaned: &str,
+    base_mod: &str,
+) -> Vec<CoreFnDef> {
+    struct PendingFn {
+        name: String,
+        impl_ty: Option<String>,
+        body_depth: usize,
+        sig: String,
+        body: String,
+        in_body: bool,
+        sig_bracket_depth: usize,
+    }
+
     let mut out = Vec::new();
     let lines: Vec<&str> = cleaned.lines().collect();
     let mut brace_depth = 0usize;
     let mut impl_stack: Vec<(usize, Option<String>)> = Vec::new();
+    let mut mod_stack: Vec<(usize, String)> = Vec::new();
     let mut pending_impl: Option<Option<String>> = None;
-    let mut pending_fn: Option<(String, Option<String>, usize, String, bool)> = None;
-    // (fn_name, impl_type_opt, open_depth, body_acc, body_started)
+    let mut pending_mod: Option<String> = None;
+    let mut pending_fn: Option<PendingFn> = None;
 
     fn strip_fn_prefix(trimmed: &str) -> Option<&str> {
-        let mut s = trimmed;
-        if let Some(rest) = s.strip_prefix("pub") {
-            let after_pub = rest.trim_start();
-            if after_pub.starts_with('(') {
-                if let Some(close) = after_pub.find(')') {
-                    s = after_pub[close + 1..].trim_start();
-                } else {
-                    return None;
-                }
-            } else if after_pub.len() < rest.len() {
-                s = after_pub;
-            }
-        }
+        let mut s = strip_leading_vis(strip_leading_outer_attrs(trimmed));
         for kw in ["const ", "async ", "unsafe ", "extern \"C\" "] {
             if let Some(rest) = s.strip_prefix(kw) {
                 s = rest.trim_start();
@@ -1526,7 +1875,6 @@ fn extract_fn_defs_with_bodies(cleaned: &str) -> Vec<(String, String, Option<Str
 
     fn parse_impl_type(trimmed: &str) -> Option<String> {
         let rest = if let Some(r) = trimmed.strip_prefix("impl<") {
-            // Skip balanced generic parameters `<...>`.
             let mut d = 1usize;
             let mut pos = None;
             for (idx, ch) in r.char_indices() {
@@ -1564,26 +1912,49 @@ fn extract_fn_defs_with_bodies(cleaned: &str) -> Vec<(String, String, Option<Str
     }
 
     for line in lines {
-        let trimmed = line.trim_start();
-        let in_fn_body = pending_fn.as_ref().is_some_and(|p| p.4);
+        let trimmed = strip_leading_outer_attrs(line);
+        let in_fn_body = pending_fn.as_ref().is_some_and(|p| p.in_body);
 
-        if !in_fn_body && impl_stack.is_empty() && (trimmed.starts_with("impl ") || trimmed.starts_with("impl<")) {
-            pending_impl = Some(parse_impl_type(trimmed));
+        if !in_fn_body && impl_stack.is_empty() {
+            if trimmed.starts_with("impl ") || trimmed.starts_with("impl<") {
+                pending_impl = Some(parse_impl_type(trimmed));
+            } else if pending_mod.is_none()
+                && let Some(mname) = parse_inline_mod_name(trimmed)
+            {
+                pending_mod = Some(mname);
+            }
         }
         if pending_fn.is_none() {
-            let impl_ty = impl_stack.last().and_then(|(_, t)| t.clone());
-            // Only parse top-level or impl-level functions (not nested helper fns inside fn bodies).
-            let at_item_depth = impl_stack.is_empty() && brace_depth == 0
+            let cur_mod = current_mod_path(base_mod, &mod_stack);
+            let impl_ty = impl_stack
+                .last()
+                .and_then(|(_, t)| t.as_ref())
+                .map(|ty| join_mod_path(&cur_mod, ty));
+            let mod_depth = mod_stack.last().map_or(0, |(d, _)| *d);
+            let at_item_depth = (impl_stack.is_empty() && brace_depth == mod_depth)
                 || impl_stack.last().is_some_and(|(d, _)| *d == brace_depth);
-            if at_item_depth {
-                if let Some(rest) = strip_fn_prefix(trimmed) {
-                    let name: String = rest
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
-                    if !name.is_empty() {
-                        pending_fn = Some((name, impl_ty, brace_depth, String::new(), false));
-                    }
+            if at_item_depth
+                && let Some(rest) = strip_fn_prefix(trimmed)
+            {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() {
+                    let key_name = if impl_ty.is_some() {
+                        name
+                    } else {
+                        join_mod_path(&cur_mod, &name)
+                    };
+                    pending_fn = Some(PendingFn {
+                        name: key_name,
+                        impl_ty,
+                        body_depth: brace_depth,
+                        sig: String::new(),
+                        body: String::new(),
+                        in_body: false,
+                        sig_bracket_depth: 0,
+                    });
                 }
             }
         }
@@ -1594,12 +1965,14 @@ fn extract_fn_defs_with_bodies(cleaned: &str) -> Vec<(String, String, Option<Str
                     brace_depth += 1;
                     if let Some(ty) = pending_impl.take() {
                         impl_stack.push((brace_depth, ty));
+                    } else if let Some(mname) = pending_mod.take() {
+                        mod_stack.push((brace_depth, mname));
                     } else if let Some(ref mut pf) = pending_fn {
-                        if !pf.4 {
-                            pf.2 = brace_depth;
-                            pf.4 = true;
+                        if !pf.in_body {
+                            pf.body_depth = brace_depth;
+                            pf.in_body = true;
                         } else {
-                            pf.3.push(ch);
+                            pf.body.push(ch);
                         }
                     }
                 }
@@ -1607,13 +1980,21 @@ fn extract_fn_defs_with_bodies(cleaned: &str) -> Vec<(String, String, Option<Str
                     if impl_stack.last().is_some_and(|(d, _)| *d == brace_depth) {
                         impl_stack.pop();
                     }
+                    if mod_stack.last().is_some_and(|(d, _)| *d == brace_depth) {
+                        mod_stack.pop();
+                    }
                     if let Some(ref mut pf) = pending_fn {
-                        if pf.4 && brace_depth == pf.2 {
-                            if let Some((name, impl_ty, _, body, _)) = pending_fn.take() {
-                                out.push((name, body, impl_ty));
+                        if pf.in_body && brace_depth == pf.body_depth {
+                            if let Some(done) = pending_fn.take() {
+                                out.push(CoreFnDef {
+                                    name: done.name,
+                                    sig: done.sig,
+                                    body: done.body,
+                                    impl_ty: done.impl_ty,
+                                });
                             }
-                        } else if pf.4 {
-                            pf.3.push(ch);
+                        } else if pf.in_body {
+                            pf.body.push(ch);
                         }
                     }
                     brace_depth = brace_depth.saturating_sub(1);
@@ -1622,24 +2003,58 @@ fn extract_fn_defs_with_bodies(cleaned: &str) -> Vec<(String, String, Option<Str
                     if pending_impl.is_some() {
                         pending_impl = None;
                     }
-                    if pending_fn.as_ref().is_some_and(|p| !p.4) {
+                    if pending_mod.is_some() {
+                        pending_mod = None;
+                    }
+                    if pending_fn
+                        .as_ref()
+                        .is_some_and(|p| !p.in_body && p.sig_bracket_depth == 0)
+                    {
                         pending_fn = None;
                     } else if let Some(ref mut pf) = pending_fn {
-                        pf.3.push(ch);
+                        if pf.in_body {
+                            pf.body.push(ch);
+                        } else {
+                            pf.sig.push(ch);
+                        }
+                    }
+                }
+                '[' => {
+                    if let Some(ref mut pf) = pending_fn {
+                        if pf.in_body {
+                            pf.body.push(ch);
+                        } else {
+                            pf.sig_bracket_depth += 1;
+                            pf.sig.push(ch);
+                        }
+                    }
+                }
+                ']' => {
+                    if let Some(ref mut pf) = pending_fn {
+                        if pf.in_body {
+                            pf.body.push(ch);
+                        } else {
+                            pf.sig_bracket_depth = pf.sig_bracket_depth.saturating_sub(1);
+                            pf.sig.push(ch);
+                        }
                     }
                 }
                 _ => {
                     if let Some(ref mut pf) = pending_fn {
-                        if pf.4 {
-                            pf.3.push(ch);
+                        if pf.in_body {
+                            pf.body.push(ch);
+                        } else {
+                            pf.sig.push(ch);
                         }
                     }
                 }
             }
         }
         if let Some(ref mut pf) = pending_fn {
-            if pf.4 {
-                pf.3.push('\n');
+            if pf.in_body {
+                pf.body.push('\n');
+            } else {
+                pf.sig.push('\n');
             }
         }
     }
@@ -1739,16 +2154,24 @@ fn has_method_or_assoc_call(code: &str, ident: &str) -> bool {
     false
 }
 
-/// Extracts top-level `pub const` / `pub static` declarations `(name, line, initializer)`
-/// from a stripped Rust source file (skipping items inside `impl` or function bodies).
-fn extract_pub_consts(cleaned: &str) -> Vec<(String, usize, String)> {
+/// Extracts top-level and inline-`mod` `pub const` / `pub static` declarations
+/// `(qual_name, line, initializer)` from a stripped Rust source file.
+fn extract_pub_consts_in_mod(cleaned: &str, base_mod: &str) -> Vec<(String, usize, String)> {
     let mut out = Vec::new();
     let mut brace_depth = 0usize;
+    let mut mod_stack: Vec<(usize, String)> = Vec::new();
+    let mut pending_mod: Option<String> = None;
     let mut current: Option<(String, usize, String)> = None;
 
     for (idx, line) in cleaned.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if current.is_none() && brace_depth == 0 {
+        let trimmed = strip_leading_outer_attrs(line);
+        let mod_depth = mod_stack.last().map_or(0, |(d, _)| *d);
+        if current.is_none() && brace_depth == mod_depth {
+            if pending_mod.is_none()
+                && let Some(mname) = parse_inline_mod_name(trimmed)
+            {
+                pending_mod = Some(mname);
+            }
             let after_kw = if let Some(rest) = trimmed.strip_prefix("pub const ") {
                 if rest.starts_with("fn ") || rest.starts_with("unsafe fn ") {
                     None
@@ -1766,14 +2189,15 @@ fn extract_pub_consts(cleaned: &str) -> Vec<(String, usize, String)> {
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
                 if !name.is_empty() && name != "fn" {
+                    let qual = join_mod_path(&current_mod_path(base_mod, &mod_stack), &name);
                     let init = rest
                         .find('=')
                         .map(|eq| rest[eq + 1..].to_string())
                         .unwrap_or_default();
-                    if line.contains(';') && brace_depth == 0 {
-                        out.push((name, idx + 1, init));
+                    if line.contains(';') {
+                        out.push((qual, idx + 1, init));
                     } else {
-                        current = Some((name, idx + 1, init));
+                        current = Some((qual, idx + 1, init));
                     }
                 }
             }
@@ -1784,10 +2208,28 @@ fn extract_pub_consts(cleaned: &str) -> Vec<(String, usize, String)> {
 
         for ch in line.chars() {
             match ch {
-                '{' => brace_depth += 1,
-                '}' => brace_depth = brace_depth.saturating_sub(1),
-                ';' if brace_depth == 0 => {
-                    if let Some(done) = current.take() {
+                '{' => {
+                    brace_depth += 1;
+                    if current.is_none()
+                        && let Some(mname) = pending_mod.take()
+                    {
+                        mod_stack.push((brace_depth, mname));
+                    }
+                }
+                '}' => {
+                    if mod_stack.last().is_some_and(|(d, _)| *d == brace_depth) {
+                        mod_stack.pop();
+                    }
+                    brace_depth = brace_depth.saturating_sub(1);
+                }
+                ';' => {
+                    if pending_mod.is_some() {
+                        pending_mod = None;
+                    }
+                    let cur_mod_depth = mod_stack.last().map_or(0, |(d, _)| *d);
+                    if brace_depth == cur_mod_depth
+                        && let Some(done) = current.take()
+                    {
                         out.push(done);
                     }
                 }
@@ -1801,19 +2243,41 @@ fn extract_pub_consts(cleaned: &str) -> Vec<(String, usize, String)> {
     out
 }
 
+fn split_mod_and_leaf(qual: &str) -> (&str, &str) {
+    match qual.rsplit_once("::") {
+        Some((m, leaf)) => (m, leaf),
+        None => ("", qual),
+    }
+}
+
+/// Checks if `start` or any target reachable via explicit or module-scoped glob `pub use`
+/// re-exports exists in `target_map` or `visited`.
+fn expand_reexport_targets(
+    node: &(String, String),
+    reexport_edges: &HashMap<(String, String), Vec<(String, String)>>,
+    glob_reexports: &HashMap<(String, String), Vec<(String, String)>>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(targets) = reexport_edges.get(node) {
+        out.extend(targets.iter().cloned());
+    }
+    let (mod_pfx, leaf) = split_mod_and_leaf(&node.1);
+    if let Some(gtargets) = glob_reexports.get(&(node.0.clone(), mod_pfx.to_string())) {
+        for (gcrate, gmod) in gtargets {
+            out.push((gcrate.clone(), join_mod_path(gmod, leaf)));
+        }
+    }
+    out
+}
+
 /// Checks if `node` OR any target reachable from `node` strictly via `pub use` re-exports
 /// is present in `visited` (the Layer-1 `l2-server` transitive closure).
 fn is_reachable_via_reexport(
     start: &(String, String),
     visited: &HashSet<(String, String)>,
     reexport_edges: &HashMap<(String, String), Vec<(String, String)>>,
-    glob_reexports: &HashMap<String, Vec<String>>,
-    crate_defined_free_fns: &HashMap<String, HashSet<String>>,
-    crate_defined_consts: &HashMap<String, HashSet<String>>,
+    glob_reexports: &HashMap<(String, String), Vec<(String, String)>>,
 ) -> bool {
-    if visited.contains(start) {
-        return true;
-    }
     let mut stack = vec![start.clone()];
     let mut seen = HashSet::new();
     seen.insert(start.clone());
@@ -1821,71 +2285,233 @@ fn is_reachable_via_reexport(
         if visited.contains(&cur) {
             return true;
         }
-        if let Some(targets) = reexport_edges.get(&cur) {
-            for t in targets {
-                if seen.insert(t.clone()) {
-                    stack.push(t.clone());
-                }
-            }
-        }
-        if let Some(gdeps) = glob_reexports.get(&cur.0) {
-            for gdep in gdeps {
-                let target = (gdep.clone(), cur.1.clone());
-                let defined = crate_defined_free_fns
-                    .get(gdep)
-                    .is_some_and(|s| s.contains(&cur.1))
-                    || crate_defined_consts
-                        .get(gdep)
-                        .is_some_and(|s| s.contains(&cur.1));
-                if (defined || reexport_edges.contains_key(&target) || glob_reexports.contains_key(gdep))
-                    && seen.insert(target.clone())
-                {
-                    stack.push(target);
-                }
+        for target in expand_reexport_targets(&cur, reexport_edges, glob_reexports) {
+            if seen.insert(target.clone()) {
+                stack.push(target);
             }
         }
     }
     false
 }
 
-/// Resolves `(crate_ident, sym)` through `pub use` re-exports to its declaring `(crate_ident, file, line)` if found.
+/// Resolves `(crate_ident, sym)` through explicit and glob `pub use` re-exports
+/// to its declaring `(crate_ident, qual_sym, file, line)` if found.
 fn resolve_symbol_location(
     start: &(String, String),
     symbol_locs: &HashMap<(String, String), (String, usize)>,
     reexport_edges: &HashMap<(String, String), Vec<(String, String)>>,
-    glob_reexports: &HashMap<String, Vec<String>>,
-) -> Option<(String, String, usize)> {
+    glob_reexports: &HashMap<(String, String), Vec<(String, String)>>,
+) -> Option<(String, String, String, usize)> {
     let mut stack = vec![start.clone()];
     let mut seen = HashSet::new();
     seen.insert(start.clone());
     while let Some(cur) = stack.pop() {
         if let Some((file, line)) = symbol_locs.get(&cur) {
-            return Some((cur.0, file.clone(), *line));
+            return Some((cur.0, cur.1, file.clone(), *line));
         }
-        if let Some(targets) = reexport_edges.get(&cur) {
-            for t in targets {
-                if seen.insert(t.clone()) {
-                    stack.push(t.clone());
-                }
-            }
-        }
-        if let Some(gdeps) = glob_reexports.get(&cur.0) {
-            for gdep in gdeps {
-                let target = (gdep.clone(), cur.1.clone());
-                if seen.insert(target.clone()) {
-                    stack.push(target);
-                }
+        for target in expand_reexport_targets(&cur, reexport_edges, glob_reexports) {
+            if seen.insert(target.clone()) {
+                stack.push(target);
             }
         }
     }
     None
 }
 
+/// Resolves a referenced type `(crate_ident, type_path)` through explicit and glob `pub use`
+/// re-exports to all matching `(decl_crate, decl_type_key)` entries in `crate_type_methods`.
+fn resolve_type_targets(
+    start: &(String, String),
+    crate_type_methods: &HashMap<String, HashMap<String, HashSet<String>>>,
+    reexport_edges: &HashMap<(String, String), Vec<(String, String)>>,
+    glob_reexports: &HashMap<(String, String), Vec<(String, String)>>,
+) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut stack = vec![start.clone()];
+    let mut seen = HashSet::new();
+    seen.insert(start.clone());
+    while let Some(cur) = stack.pop() {
+        if crate_type_methods
+            .get(&cur.0)
+            .is_some_and(|tm| tm.contains_key(&cur.1))
+        {
+            found.push(cur.clone());
+        }
+        for target in expand_reexport_targets(&cur, reexport_edges, glob_reexports) {
+            if seen.insert(target.clone()) {
+                stack.push(target);
+            }
+        }
+    }
+    found
+}
+
+/// Returns true if `(crate_ident, sym)` resolves (directly or via re-export) to a free function.
+fn resolves_to_free_fn(
+    start: &(String, String),
+    crate_defined_free_fns: &HashMap<String, HashSet<String>>,
+    crate_defined_consts: &HashMap<String, HashSet<String>>,
+    reexport_edges: &HashMap<(String, String), Vec<(String, String)>>,
+    glob_reexports: &HashMap<(String, String), Vec<(String, String)>>,
+) -> (bool, bool) {
+    let mut is_free = false;
+    let mut is_const = false;
+    let mut stack = vec![start.clone()];
+    let mut seen = HashSet::new();
+    seen.insert(start.clone());
+    while let Some(cur) = stack.pop() {
+        if crate_defined_consts
+            .get(&cur.0)
+            .is_some_and(|s| s.contains(&cur.1))
+        {
+            is_const = true;
+        }
+        if crate_defined_free_fns
+            .get(&cur.0)
+            .is_some_and(|s| s.contains(&cur.1))
+        {
+            is_free = true;
+        }
+        for target in expand_reexport_targets(&cur, reexport_edges, glob_reexports) {
+            if seen.insert(target.clone()) {
+                stack.push(target);
+            }
+        }
+    }
+    (is_free, is_const)
+}
+
+/// Scans `body` for direct intra-crate module-qualified calls (`sub::fn_name(` or `crate::sub::fn_name(`)
+/// and `self::fn_name(` / `super::fn_name(`, resolving them relative to `caller_mod`.
+fn collect_intra_crate_qualified_calls(
+    body: &str,
+    caller_mod: &str,
+    local_free_fns: &HashSet<String>,
+    out: &mut Vec<String>,
+) {
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        if is_ident_byte(bytes[i]) {
+            let start = i;
+            if start > 0 && bytes[start - 1] == b'.' {
+                while i < len && is_ident_byte(bytes[i]) {
+                    i += 1;
+                }
+                continue;
+            }
+            let mut segs: Vec<&str> = Vec::new();
+            let mut cur = start;
+            loop {
+                let s0 = cur;
+                while cur < len && is_ident_byte(bytes[cur]) {
+                    cur += 1;
+                }
+                if cur == s0 {
+                    break;
+                }
+                segs.push(&body[s0..cur]);
+                if body[cur..].starts_with("::") && !body[cur..].starts_with("::<") {
+                    cur += 2;
+                } else {
+                    break;
+                }
+            }
+            if segs.len() >= 2 && is_call_site_tail(&body[cur..]) {
+                let joined = segs.join("::");
+                let resolved = resolve_relative_mod(caller_mod, &joined);
+                if local_free_fns.contains(&resolved) {
+                    out.push(resolved);
+                } else if local_free_fns.contains(&joined) {
+                    out.push(joined);
+                }
+            }
+            i = cur.max(start + 1);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Extracts local `use crate::...;`, `use self::...;`, and `use super::...;` items inside a core file.
+fn extract_intra_crate_use_items(cleaned: &str, file_mod: &str) -> (Vec<UseItem>, Vec<String>) {
+    let mut items = Vec::new();
+    let mut globs = Vec::new();
+    let bytes = cleaned.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        let at_word_start = i == 0 || !is_ident_byte(bytes[i - 1]);
+        if at_word_start && cleaned[i..].starts_with("use") {
+            let after_use = i + 3;
+            if after_use < len && bytes[after_use].is_ascii_whitespace() {
+                let end = scan_use_stmt_end(bytes, after_use);
+                let stmt_raw = &cleaned[after_use..end];
+                let stmt: String = stmt_raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                let stmt = stmt.replace(" :: ", "::").replace(":: ", "::").replace(" ::", "::");
+                let prefix_opt = if let Some(rest) = stmt.strip_prefix("crate::") {
+                    Some(("", rest))
+                } else if let Some(rest) = stmt.strip_prefix("self::") {
+                    Some((file_mod, rest))
+                } else if stmt.starts_with("super::") {
+                    Some(("__SUPER__", stmt.as_str()))
+                } else {
+                    None
+                };
+                if let Some((base, rest)) = prefix_opt {
+                    let mut raw_items = Vec::new();
+                    let mut raw_globs = Vec::new();
+                    parse_use_tree_items(
+                        if base == "__SUPER__" { "" } else { base },
+                        rest,
+                        &mut raw_items,
+                        &mut raw_globs,
+                    );
+                    for mut it in raw_items {
+                        if base == "__SUPER__" {
+                            it.orig_path = resolve_relative_mod(file_mod, &it.orig_path);
+                        }
+                        items.push(it);
+                    }
+                    for g in raw_globs {
+                        globs.push(if base == "__SUPER__" {
+                            resolve_relative_mod(file_mod, &g)
+                        } else {
+                            g
+                        });
+                    }
+                }
+                i = (end + 1).min(len);
+                continue;
+            }
+        }
+        let ch = cleaned[i..].chars().next().unwrap_or(' ');
+        i += ch.len_utf8();
+    }
+    (items, globs)
+}
+
+fn empty_unwired_err(err: String) -> UnwiredRulesScanResult {
+    UnwiredRulesScanResult {
+        ok: false,
+        total_pub_fns: 0,
+        wired_count: 0,
+        oracle_refs_checked: 0,
+        oracle_refs_wired: 0,
+        unwired: Vec::new(),
+        verification_note: STATIC_WIRING_NOTE.to_string(),
+        error: Some(err),
+    }
+}
+
 /// Scans `crates/l2-c4-rules-core/src/` for all `pub fn` items AND scans all non-test
 /// oracle modules under `crates/l2-base-c4-verifier/src/oracles/` for every referenced
 /// Layer-1 core `pub fn`, `pub const`/`pub static`, or `Type::method`, verifying each is
-/// transitively reachable from Layer-1 non-test `crates/l2-server/src/` code (excluding
-/// `game_server/bots/`, bot crates, `l2-c4-conformance`, and `l2-base-c4-verifier`).
+/// transitively reachable via actual call sites from Layer-1 non-test, non-bot
+/// `crates/l2-server/src/` code (excluding `game_server/bots/`, `#[cfg(feature = "bots")]`,
+/// `#[cfg_attr(not(feature = "bots"), allow(dead_code))]`, bot crates, `l2-c4-conformance`,
+/// and `l2-base-c4-verifier`).
 pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
     let rules_crate = "l2_c4_rules_core";
     let rules_dir = repo_root.join("crates").join("l2-c4-rules-core").join("src");
@@ -1901,162 +2527,129 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
     if let Err(err) = collect_rs_files(&rules_dir, true, &mut rule_files)
         .and_then(|()| collect_rs_files(&server_dir, true, &mut server_files))
     {
-        return UnwiredRulesScanResult {
-            ok: false,
-            total_pub_fns: 0,
-            wired_count: 0,
-            oracle_refs_checked: 0,
-            oracle_refs_wired: 0,
-            unwired: Vec::new(),
-            error: Some(err),
-        };
+        return empty_unwired_err(err);
     }
 
     let core_crates = match discover_layer1_core_crates(repo_root) {
         Ok(c) => c,
-        Err(err) => {
-            return UnwiredRulesScanResult {
-                ok: false,
-                total_pub_fns: 0,
-                wired_count: 0,
-                oracle_refs_checked: 0,
-                oracle_refs_wired: 0,
-                unwired: Vec::new(),
-                error: Some(err),
-            };
-        }
+        Err(err) => return empty_unwired_err(err),
     };
     let known_crates: HashSet<String> = core_crates.iter().map(|(c, _)| c.clone()).collect();
 
-    // 1. Collect declared `pub fn` items in `l2-c4-rules-core/src/` and build corpus for `called_internally`.
+    // 1. Collect declared `pub fn` items in `l2-c4-rules-core/src/` with submodule-qualified keys.
     let mut rules_corpus = String::new();
     let mut declared: Vec<(String, String, usize)> = Vec::new();
     for path in &rule_files {
         let raw = match fs::read_to_string(path) {
             Ok(s) => s,
-            Err(e) => {
-                return UnwiredRulesScanResult {
-                    ok: false,
-                    total_pub_fns: 0,
-                    wired_count: 0,
-                    oracle_refs_checked: 0,
-                    oracle_refs_wired: 0,
-                    unwired: Vec::new(),
-                    error: Some(format!("Failed reading {}: {e}", path.display())),
-                };
-            }
+            Err(e) => return empty_unwired_err(format!("Failed reading {}: {e}", path.display())),
         };
         let cleaned = strip_rust_comments_strings_and_tests(&raw);
+        let mod_path = file_mod_path(&rules_dir, path);
         let rel = path
             .strip_prefix(repo_root)
             .unwrap_or(path)
             .to_string_lossy()
             .replace('\\', "/");
-        for (name, line) in extract_pub_fns(&cleaned) {
-            declared.push((name, rel.clone(), line));
+        for (qual_name, line) in extract_pub_fns_in_mod(&cleaned, &mod_path) {
+            declared.push((qual_name, rel.clone(), line));
         }
         rules_corpus.push_str(&cleaned);
         rules_corpus.push('\n');
     }
 
-    // 2. Index every Layer-1 core crate: definitions, `pub const`/`pub static`, `impl` methods by type,
-    // `pub use` re-exports, locations, and file texts.
+    // 2. Index every Layer-1 core crate with submodule-qualified keys (no intra-crate collisions!).
     struct CoreFileData {
+        mod_path: String,
         cleaned: String,
-        fns: Vec<(String, String, Option<String>)>,
+        fns: Vec<CoreFnDef>,
         consts: Vec<(String, usize, String)>,
     }
     let mut crate_files_data: HashMap<String, Vec<CoreFileData>> = HashMap::new();
     let mut crate_defined_free_fns: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut crate_free_fn_leaves: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
     let mut crate_defined_consts: HashMap<String, HashSet<String>> = HashMap::new();
     let mut crate_type_methods: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
     let mut symbol_locs: HashMap<(String, String), (String, usize)> = HashMap::new();
     let mut crate_corpus: HashMap<String, String> = HashMap::new();
     let mut reexport_edges: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
-    let mut glob_reexports: HashMap<String, Vec<String>> = HashMap::new();
+    let mut glob_reexports: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
 
     for (crate_ident, src_dir) in &core_crates {
         let mut files = Vec::new();
         if let Err(err) = collect_rs_files(src_dir, true, &mut files) {
-            return UnwiredRulesScanResult {
-                ok: false,
-                total_pub_fns: 0,
-                wired_count: 0,
-                oracle_refs_checked: 0,
-                oracle_refs_wired: 0,
-                unwired: Vec::new(),
-                error: Some(err),
-            };
+            return empty_unwired_err(err);
         }
         let mut fdatas = Vec::with_capacity(files.len());
         let free_set = crate_defined_free_fns.entry(crate_ident.clone()).or_default();
+        let leaf_map = crate_free_fn_leaves.entry(crate_ident.clone()).or_default();
         let const_set = crate_defined_consts.entry(crate_ident.clone()).or_default();
         let tm_map = crate_type_methods.entry(crate_ident.clone()).or_default();
         let corpus = crate_corpus.entry(crate_ident.clone()).or_default();
         for path in &files {
             let raw = match fs::read_to_string(path) {
                 Ok(s) => s,
-                Err(e) => {
-                    return UnwiredRulesScanResult {
-                        ok: false,
-                        total_pub_fns: 0,
-                        wired_count: 0,
-                        oracle_refs_checked: 0,
-                        oracle_refs_wired: 0,
-                        unwired: Vec::new(),
-                        error: Some(format!("Failed reading {}: {e}", path.display())),
-                    };
-                }
+                Err(e) => return empty_unwired_err(format!("Failed reading {}: {e}", path.display())),
             };
             let cleaned = strip_rust_comments_strings_and_tests(&raw);
+            let mod_path = file_mod_path(src_dir, path);
             let rel = path
                 .strip_prefix(repo_root)
                 .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            for (name, line) in extract_pub_fns(&cleaned) {
+            for (qual_name, line) in extract_pub_fns_in_mod(&cleaned, &mod_path) {
                 symbol_locs
-                    .entry((crate_ident.clone(), name))
+                    .entry((crate_ident.clone(), qual_name))
                     .or_insert_with(|| (rel.clone(), line));
             }
-            let consts = extract_pub_consts(&cleaned);
-            for (name, line, _) in &consts {
-                const_set.insert(name.clone());
+            let consts = extract_pub_consts_in_mod(&cleaned, &mod_path);
+            for (qual_name, line, _) in &consts {
+                const_set.insert(qual_name.clone());
                 symbol_locs
-                    .entry((crate_ident.clone(), name.clone()))
+                    .entry((crate_ident.clone(), qual_name.clone()))
                     .or_insert_with(|| (rel.clone(), *line));
             }
-            let fns = extract_fn_defs_with_bodies(&cleaned);
-            for (name, _, impl_ty) in &fns {
-                if let Some(ty) = impl_ty {
-                    tm_map.entry(ty.clone()).or_default().insert(name.clone());
+            let fns = extract_fn_defs_with_bodies_in_mod(&cleaned, &mod_path);
+            for fdef in &fns {
+                if let Some(ty) = &fdef.impl_ty {
+                    tm_map.entry(ty.clone()).or_default().insert(fdef.name.clone());
                     symbol_locs
-                        .entry((crate_ident.clone(), fn_node_key(name, Some(ty))))
+                        .entry((crate_ident.clone(), fn_node_key(&fdef.name, Some(ty))))
                         .or_insert_with(|| (rel.clone(), 1));
                 } else {
-                    free_set.insert(name.clone());
+                    free_set.insert(fdef.name.clone());
+                    let (_, leaf) = split_mod_and_leaf(&fdef.name);
+                    leaf_map
+                        .entry(leaf.to_string())
+                        .or_default()
+                        .push(fdef.name.clone());
                 }
             }
-            let reexports = extract_pub_use_reexports(&cleaned, &known_crates);
-            for (dep, orig, exported) in &reexports {
-                if dep == crate_ident {
+            let (explicit_rx, glob_rx) =
+                extract_pub_use_reexports(&cleaned, crate_ident, &mod_path, &known_crates);
+            for (exported_key, dep, orig) in explicit_rx {
+                if dep == *crate_ident && orig == exported_key {
                     continue;
                 }
-                if orig == "*" && exported == "*" {
-                    let list = glob_reexports.entry(crate_ident.clone()).or_default();
-                    if !list.contains(dep) {
-                        list.push(dep.clone());
-                    }
-                } else {
-                    reexport_edges
-                        .entry((crate_ident.clone(), exported.clone()))
-                        .or_default()
-                        .push((dep.clone(), orig.clone()));
+                reexport_edges
+                    .entry((crate_ident.clone(), exported_key))
+                    .or_default()
+                    .push((dep, orig));
+            }
+            for (exported_mod, dep, orig_mod) in glob_rx {
+                let list = glob_reexports
+                    .entry((crate_ident.clone(), exported_mod))
+                    .or_default();
+                let target = (dep, orig_mod);
+                if !list.contains(&target) {
+                    list.push(target);
                 }
             }
             corpus.push_str(&cleaned);
             corpus.push('\n');
             fdatas.push(CoreFileData {
+                mod_path,
                 cleaned,
                 fns,
                 consts,
@@ -2066,14 +2659,15 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
     }
 
     // 3. Build call graph edges `(caller_crate, caller_key) -> (callee_crate, callee_key)`.
-    // Free functions & consts use `name`; `impl` methods use `Type::method` so distinct types never collide.
     let mut call_edges: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
     for (crate_ident, fdatas) in &crate_files_data {
         let local_free_fns = crate_defined_free_fns.get(crate_ident);
+        let local_leaf_map = crate_free_fn_leaves.get(crate_ident);
         let local_consts = crate_defined_consts.get(crate_ident);
         let local_type_methods = crate_type_methods.get(crate_ident);
         for fd in fdatas {
-            let mut dep_refs_cache: Vec<(String, HashSet<String>, String)> = Vec::new();
+            let (intra_uses, intra_globs) = extract_intra_crate_use_items(&fd.cleaned, &fd.mod_path);
+            let mut dep_refs_cache: Vec<(String, CrateRefs, String)> = Vec::new();
             for dep in &known_crates {
                 if dep == crate_ident {
                     continue;
@@ -2082,8 +2676,12 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 if !fd.cleaned.contains(&dep_pfx) {
                     continue;
                 }
-                let (refs, _non_use) = extract_crate_refs_with_code(&fd.cleaned, dep);
-                if !refs.is_empty() {
+                let refs = extract_crate_refs(&fd.cleaned, dep);
+                if !refs.ident_refs.is_empty()
+                    || !refs.called_fns.is_empty()
+                    || !refs.type_refs.is_empty()
+                    || !refs.glob_prefixes.is_empty()
+                {
                     let dep_use_stmts = extract_dep_use_stmts(&fd.cleaned, dep);
                     dep_refs_cache.push((dep.clone(), refs, dep_use_stmts));
                 }
@@ -2094,56 +2692,133 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 if init_body.is_empty() {
                     continue;
                 }
+                let (cmod, _) = split_mod_and_leaf(cname);
                 let caller = (crate_ident.clone(), cname.clone());
                 let edges = call_edges.entry(caller).or_default();
                 if let Some(defs) = local_free_fns {
-                    for callee_name in defs {
-                        if has_free_call(init_body, callee_name) {
-                            edges.push((crate_ident.clone(), callee_name.clone()));
+                    let mut qual_calls = Vec::new();
+                    collect_intra_crate_qualified_calls(init_body, cmod, defs, &mut qual_calls);
+                    for q in qual_calls {
+                        edges.push((crate_ident.clone(), q));
+                    }
+                    if let Some(lmap) = local_leaf_map {
+                        for (leaf, targets) in lmap {
+                            if !has_free_call(init_body, leaf) {
+                                continue;
+                            }
+                            let same_mod = join_mod_path(cmod, leaf);
+                            if targets.contains(&same_mod) {
+                                edges.push((crate_ident.clone(), same_mod));
+                            } else if targets.len() == 1 {
+                                edges.push((crate_ident.clone(), targets[0].clone()));
+                            }
                         }
                     }
                 }
                 if let Some(cdefs) = local_consts {
                     for callee_const in cdefs {
-                        if callee_const != cname && count_ident_occurrences(init_body, callee_const) > 0 {
+                        let (_, leaf) = split_mod_and_leaf(callee_const);
+                        if callee_const != cname && count_ident_occurrences(init_body, leaf) > 0 {
                             edges.push((crate_ident.clone(), callee_const.clone()));
                         }
                     }
                 }
             }
 
-            for (fn_name, body, caller_impl_ty) in &fd.fns {
+            for fdef in &fd.fns {
+                let fn_name = &fdef.name;
+                let body = fdef.body.as_str();
+                let sig = fdef.sig.as_str();
+                let caller_impl_ty = &fdef.impl_ty;
                 if body.is_empty() {
                     continue;
                 }
+                let caller_mod = caller_impl_ty
+                    .as_deref()
+                    .map(|ty| split_mod_and_leaf(ty).0)
+                    .unwrap_or_else(|| split_mod_and_leaf(fn_name).0);
                 let caller = (
                     crate_ident.clone(),
                     fn_node_key(fn_name, caller_impl_ty.as_deref()),
                 );
                 let edges = call_edges.entry(caller).or_default();
 
-                // Intra-crate calls: free-fn call syntax only for free functions; identifier match for local consts;
-                // receiver-qualified or same-`impl` method call syntax for `impl` methods.
+                // Intra-crate calls: strictly respect submodule boundaries (no leaf collisions!).
                 if let Some(defs) = local_free_fns {
-                    for callee_name in defs {
-                        if (caller_impl_ty.is_some() || callee_name != fn_name)
-                            && has_free_call(body, callee_name)
+                    let mut qual_calls = Vec::new();
+                    collect_intra_crate_qualified_calls(body, caller_mod, defs, &mut qual_calls);
+                    for q in qual_calls {
+                        if q != *fn_name || caller_impl_ty.is_some() {
+                            edges.push((crate_ident.clone(), q));
+                        }
+                    }
+                    // Same-module bare calls (never matches another module's colliding leaf!).
+                    let same_mod_prefix = if caller_mod.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{caller_mod}::")
+                    };
+                    for target in defs {
+                        let matches_mod = if caller_mod.is_empty() {
+                            !target.contains("::")
+                        } else {
+                            target
+                                .strip_prefix(&same_mod_prefix)
+                                .is_some_and(|rest| !rest.contains("::"))
+                        };
+                        if matches_mod
+                            && (caller_impl_ty.is_some() || target != fn_name)
                         {
-                            edges.push((crate_ident.clone(), callee_name.clone()));
+                            let (_, leaf) = split_mod_and_leaf(target);
+                            if has_free_call(body, leaf) {
+                                edges.push((crate_ident.clone(), target.clone()));
+                            }
+                        }
+                    }
+                    // Explicit intra-crate `use` imports in the file.
+                    for it in &intra_uses {
+                        if has_free_call(body, &it.local) {
+                            let target = (crate_ident.clone(), it.orig_path.clone());
+                            if defs.contains(&it.orig_path)
+                                || reexport_edges.contains_key(&target)
+                            {
+                                edges.push(target);
+                            }
+                        }
+                    }
+                    for gmod in &intra_globs {
+                        for target in defs {
+                            let (tmod, leaf) = split_mod_and_leaf(target);
+                            if tmod == gmod && has_free_call(body, leaf) {
+                                edges.push((crate_ident.clone(), target.clone()));
+                            }
                         }
                     }
                 }
                 if let Some(cdefs) = local_consts {
                     for callee_const in cdefs {
-                        if count_ident_occurrences(body, callee_const) > 0 {
+                        let (cmod, leaf) = split_mod_and_leaf(callee_const);
+                        if (cmod == caller_mod || body.contains(callee_const.as_str()))
+                            && count_ident_occurrences(body, leaf) > 0
+                        {
                             edges.push((crate_ident.clone(), callee_const.clone()));
+                        }
+                    }
+                    for it in &intra_uses {
+                        if cdefs.contains(&it.orig_path)
+                            && count_ident_occurrences(body, &it.local) > 0
+                        {
+                            edges.push((crate_ident.clone(), it.orig_path.clone()));
                         }
                     }
                 }
                 if let Some(tm_map) = local_type_methods {
                     for (ty, methods) in tm_map {
+                        let (_, ty_leaf) = split_mod_and_leaf(ty);
                         let same_impl = caller_impl_ty.as_deref() == Some(ty.as_str());
-                        let ty_mentioned = same_impl || count_ident_occurrences(body, ty) > 0;
+                        let ty_mentioned = same_impl
+                            || count_ident_occurrences(body, ty_leaf) > 0
+                            || count_ident_occurrences(sig, ty_leaf) > 0;
                         if !ty_mentioned {
                             continue;
                         }
@@ -2158,65 +2833,82 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                     }
                 }
 
-                // Cross-crate calls (free functions, consts/statics, multi-line aliased imports, glob imports, impl methods).
+                // Cross-crate calls: require call-site syntax for free fns; allow ident match for consts/types.
                 for (dep, refs, dep_use_stmts) in &dep_refs_cache {
-                    let has_glob = refs.contains("*");
-                    let dep_free = crate_defined_free_fns.get(dep);
-                    let dep_consts = crate_defined_consts.get(dep);
-                    for sym in refs {
-                        if sym == "*" {
-                            continue;
-                        }
-                        let direct_call = has_free_call(body, sym)
-                            || has_method_or_assoc_call(body, sym)
-                            || (dep_free.is_none_or(|d| !d.contains(sym))
-                                && count_ident_occurrences(body, sym) > 0);
-                        if direct_call {
+                    let body_refs = if !dep_use_stmts.is_empty() || body.contains(&format!("{dep}::")) {
+                        Some(extract_crate_refs(&format!("{dep_use_stmts}\n{body}"), dep))
+                    } else {
+                        None
+                    };
+                    if let Some(brefs) = &body_refs {
+                        for sym in &brefs.called_fns {
                             edges.push((dep.clone(), sym.clone()));
-                        } else if !dep_use_stmts.is_empty() {
-                            let (body_refs, _) = extract_crate_refs_with_code(
-                                &format!("{dep_use_stmts}\n{body}"),
-                                dep,
+                        }
+                        for sym in &brefs.ident_refs {
+                            let (is_free, is_const) = resolves_to_free_fn(
+                                &(dep.clone(), sym.clone()),
+                                &crate_defined_free_fns,
+                                &crate_defined_consts,
+                                &reexport_edges,
+                                &glob_reexports,
                             );
-                            if body_refs.contains(sym) {
+                            if is_const || !is_free {
                                 edges.push((dep.clone(), sym.clone()));
                             }
                         }
-                    }
-                    if has_glob {
-                        if let Some(defs) = dep_free {
-                            for callee_name in defs {
-                                if has_free_call(body, callee_name) {
-                                    edges.push((dep.clone(), callee_name.clone()));
+                        for gmod in &brefs.glob_prefixes {
+                            if let Some(defs) = crate_defined_free_fns.get(dep) {
+                                for callee_name in defs {
+                                    let (cmod, leaf) = split_mod_and_leaf(callee_name);
+                                    if (gmod.is_empty() || cmod == gmod)
+                                        && has_free_call(body, leaf)
+                                    {
+                                        edges.push((dep.clone(), callee_name.clone()));
+                                    }
+                                }
+                            }
+                            if let Some(cdefs) = crate_defined_consts.get(dep) {
+                                for callee_const in cdefs {
+                                    let (cmod, leaf) = split_mod_and_leaf(callee_const);
+                                    if (gmod.is_empty() || cmod == gmod)
+                                        && count_ident_occurrences(body, leaf) > 0
+                                    {
+                                        edges.push((dep.clone(), callee_const.clone()));
+                                    }
                                 }
                             }
                         }
-                        if let Some(cdefs) = dep_consts {
-                            for callee_const in cdefs {
-                                if count_ident_occurrences(body, callee_const) > 0 {
-                                    edges.push((dep.clone(), callee_const.clone()));
-                                }
-                            }
-                        }
-                    }
-                    // Method/associated calls on types imported from `dep`.
-                    if let Some(tm_map) = crate_type_methods.get(dep) {
-                        for sym in refs {
-                            if let Some(methods) = tm_map.get(sym) {
-                                for m in methods {
-                                    if has_method_or_assoc_call(body, m) {
-                                        edges.push((dep.clone(), fn_node_key(m, Some(sym))));
+                        // Method / associated calls on types imported or qualified from `dep`.
+                        for tsym in &brefs.type_refs {
+                            let targets = resolve_type_targets(
+                                &(dep.clone(), tsym.clone()),
+                                &crate_type_methods,
+                                &reexport_edges,
+                                &glob_reexports,
+                            );
+                            for (tcrate, tkey) in targets {
+                                if let Some(methods) =
+                                    crate_type_methods.get(&tcrate).and_then(|tm| tm.get(&tkey))
+                                {
+                                    for m in methods {
+                                        let assoc_hit = brefs
+                                            .assoc_calls
+                                            .contains(&format!("{tsym}::{m}"));
+                                        if assoc_hit || has_method_or_assoc_call(body, m) {
+                                            edges.push((tcrate.clone(), fn_node_key(m, Some(&tkey))));
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    let _ = refs;
                 }
             }
         }
     }
 
-    // 4. Seed BFS strictly from Layer-1 non-test `crates/l2-server/src/` (excluding `game_server/bots/`).
+    // 4. Seed BFS strictly from Layer-1 non-test, non-bot `crates/l2-server/src/`.
     let mut queue: std::collections::VecDeque<(String, String)> = std::collections::VecDeque::new();
     let mut visited: HashSet<(String, String)> = HashSet::new();
     let push_node = |node: (String, String),
@@ -2230,73 +2922,96 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
     for path in &server_files {
         let raw = match fs::read_to_string(path) {
             Ok(s) => s,
-            Err(e) => {
-                return UnwiredRulesScanResult {
-                    ok: false,
-                    total_pub_fns: 0,
-                    wired_count: 0,
-                    oracle_refs_checked: 0,
-                    oracle_refs_wired: 0,
-                    unwired: Vec::new(),
-                    error: Some(format!("Failed reading {}: {e}", path.display())),
-                };
-            }
+            Err(e) => return empty_unwired_err(format!("Failed reading {}: {e}", path.display())),
         };
-        let cleaned = strip_rust_comments_strings_and_tests(&raw);
+        let cleaned = strip_rust_comments_strings_tests_and_bots(&raw);
         for (crate_ident, _) in &core_crates {
             let pfx = format!("{crate_ident}::");
             if !cleaned.contains(&pfx) {
                 continue;
             }
-            let (file_refs, non_use_code) = extract_crate_refs_with_code(&cleaned, crate_ident);
-            let has_glob = file_refs.contains("*");
-            for sym in &file_refs {
-                if sym != "*" {
-                    push_node((crate_ident.clone(), sym.clone()), &mut queue, &mut visited);
+            let refs = extract_crate_refs(&cleaned, crate_ident);
+            // Free functions require an actual call site (`(` or `::<`).
+            for sym in &refs.called_fns {
+                push_node((crate_ident.clone(), sym.clone()), &mut queue, &mut visited);
+            }
+            // Bare identifier references only seed constants/statics/types (never free fns like `let _ = fn_name;`).
+            for sym in &refs.ident_refs {
+                let node = (crate_ident.clone(), sym.clone());
+                let (is_free, is_const) = resolves_to_free_fn(
+                    &node,
+                    &crate_defined_free_fns,
+                    &crate_defined_consts,
+                    &reexport_edges,
+                    &glob_reexports,
+                );
+                if is_const || !is_free {
+                    push_node(node, &mut queue, &mut visited);
                 }
             }
-            if has_glob {
+            for gmod in &refs.glob_prefixes {
                 if let Some(defs) = crate_defined_free_fns.get(crate_ident) {
                     for d in defs {
-                        if has_free_call(&non_use_code, d) {
+                        let (dmod, leaf) = split_mod_and_leaf(d);
+                        if (gmod.is_empty() || dmod == gmod)
+                            && has_free_call(&refs.non_use_code, leaf)
+                        {
                             push_node((crate_ident.clone(), d.clone()), &mut queue, &mut visited);
                         }
                     }
                 }
                 if let Some(cdefs) = crate_defined_consts.get(crate_ident) {
                     for c in cdefs {
-                        if count_ident_occurrences(&non_use_code, c) > 0 {
+                        let (cmod, leaf) = split_mod_and_leaf(c);
+                        if (gmod.is_empty() || cmod == gmod)
+                            && count_ident_occurrences(&refs.non_use_code, leaf) > 0
+                        {
                             push_node((crate_ident.clone(), c.clone()), &mut queue, &mut visited);
                         }
                     }
                 }
-                if let Some(gdeps) = glob_reexports.get(crate_ident) {
-                    for gdep in gdeps {
-                        if let Some(defs) = crate_defined_free_fns.get(gdep) {
+                if let Some(gtargets) = glob_reexports.get(&(crate_ident.clone(), gmod.clone())) {
+                    for (gcrate, gtarget_mod) in gtargets {
+                        if let Some(defs) = crate_defined_free_fns.get(gcrate) {
                             for d in defs {
-                                if has_free_call(&non_use_code, d) {
-                                    push_node((gdep.clone(), d.clone()), &mut queue, &mut visited);
+                                let (dmod, leaf) = split_mod_and_leaf(d);
+                                if dmod == gtarget_mod
+                                    && has_free_call(&refs.non_use_code, leaf)
+                                {
+                                    push_node((gcrate.clone(), d.clone()), &mut queue, &mut visited);
                                 }
                             }
                         }
-                        if let Some(cdefs) = crate_defined_consts.get(gdep) {
+                        if let Some(cdefs) = crate_defined_consts.get(gcrate) {
                             for c in cdefs {
-                                if count_ident_occurrences(&non_use_code, c) > 0 {
-                                    push_node((gdep.clone(), c.clone()), &mut queue, &mut visited);
+                                let (cmod, leaf) = split_mod_and_leaf(c);
+                                if cmod == gtarget_mod
+                                    && count_ident_occurrences(&refs.non_use_code, leaf) > 0
+                                {
+                                    push_node((gcrate.clone(), c.clone()), &mut queue, &mut visited);
                                 }
                             }
                         }
                     }
                 }
             }
-            // Method / associated calls on types imported from `crate_ident`.
-            if let Some(tm_map) = crate_type_methods.get(crate_ident) {
-                for sym in &file_refs {
-                    if let Some(methods) = tm_map.get(sym) {
+            // Method / associated calls on types imported or path-qualified from `crate_ident`.
+            for tsym in &refs.type_refs {
+                let targets = resolve_type_targets(
+                    &(crate_ident.clone(), tsym.clone()),
+                    &crate_type_methods,
+                    &reexport_edges,
+                    &glob_reexports,
+                );
+                for (tcrate, tkey) in targets {
+                    if let Some(methods) =
+                        crate_type_methods.get(&tcrate).and_then(|tm| tm.get(&tkey))
+                    {
                         for m in methods {
-                            if has_method_or_assoc_call(&non_use_code, m) {
+                            let assoc_hit = refs.assoc_calls.contains(&format!("{tsym}::{m}"));
+                            if assoc_hit || has_method_or_assoc_call(&refs.non_use_code, m) {
                                 push_node(
-                                    (crate_ident.clone(), fn_node_key(m, Some(sym))),
+                                    (tcrate.clone(), fn_node_key(m, Some(&tkey))),
                                     &mut queue,
                                     &mut visited,
                                 );
@@ -2308,28 +3023,25 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
         }
     }
 
-    // 5. BFS closure over re-exports (including transitive glob re-exports) and call edges.
+    // 5. BFS closure over explicit + module-scoped glob re-exports and call edges.
     while let Some(node) = queue.pop_front() {
-        if let Some(targets) = reexport_edges.get(&node) {
-            for target in targets {
-                push_node(target.clone(), &mut queue, &mut visited);
-            }
-        }
-        if let Some(gdeps) = glob_reexports.get(&node.0) {
-            for gdep in gdeps {
-                let target = (gdep.clone(), node.1.clone());
-                let defined = crate_defined_free_fns
-                    .get(gdep)
-                    .is_some_and(|s| s.contains(&node.1))
-                    || crate_defined_consts
-                        .get(gdep)
-                        .is_some_and(|s| s.contains(&node.1));
-                if defined
-                    || reexport_edges.contains_key(&target)
-                    || glob_reexports.contains_key(gdep)
-                {
-                    push_node(target, &mut queue, &mut visited);
-                }
+        for target in expand_reexport_targets(&node, &reexport_edges, &glob_reexports) {
+            let defined = crate_defined_free_fns
+                .get(&target.0)
+                .is_some_and(|s| s.contains(&target.1))
+                || crate_defined_consts
+                    .get(&target.0)
+                    .is_some_and(|s| s.contains(&target.1))
+                || crate_type_methods
+                    .get(&target.0)
+                    .is_some_and(|tm| tm.contains_key(&target.1))
+                || reexport_edges.contains_key(&target)
+                || glob_reexports.contains_key(&(
+                    target.0.clone(),
+                    split_mod_and_leaf(&target.1).0.to_string(),
+                ));
+            if defined {
+                push_node(target, &mut queue, &mut visited);
             }
         }
         if let Some(callees) = call_edges.get(&node) {
@@ -2350,7 +3062,8 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
         if is_wired {
             wired_count += 1;
         } else {
-            let called_internally = count_ident_occurrences(&rules_corpus, &name) > 1;
+            let (_, leaf) = split_mod_and_leaf(&name);
+            let called_internally = count_ident_occurrences(&rules_corpus, leaf) > 1;
             let idx = unwired.len();
             unwired.push(UnwiredRuleFn {
                 crate_name: rules_crate.replace('_', "-"),
@@ -2370,15 +3083,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
     if oracles_dir.is_dir() {
         let mut oracle_files = Vec::new();
         if let Err(err) = collect_rs_files(&oracles_dir, true, &mut oracle_files) {
-            return UnwiredRulesScanResult {
-                ok: false,
-                total_pub_fns: 0,
-                wired_count: 0,
-                oracle_refs_checked: 0,
-                oracle_refs_wired: 0,
-                unwired: Vec::new(),
-                error: Some(err),
-            };
+            return empty_unwired_err(err);
         }
         for path in &oracle_files {
             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -2387,21 +3092,10 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
             }
             let raw = match fs::read_to_string(path) {
                 Ok(s) => s,
-                Err(e) => {
-                    return UnwiredRulesScanResult {
-                        ok: false,
-                        total_pub_fns: 0,
-                        wired_count: 0,
-                        oracle_refs_checked: 0,
-                        oracle_refs_wired: 0,
-                        unwired: Vec::new(),
-                        error: Some(format!("Failed reading {}: {e}", path.display())),
-                    };
-                }
+                Err(e) => return empty_unwired_err(format!("Failed reading {}: {e}", path.display())),
             };
             let cleaned = strip_rust_comments_strings_and_tests(&raw);
             for (crate_ident, _) in &core_crates {
-                // Skip pure wire-framing helper crate (`PacketWriter`, etc.) unless non-wire domain fn.
                 if crate_ident == "l2_c4_protocol" {
                     continue;
                 }
@@ -2409,12 +3103,8 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                 if !cleaned.contains(&pfx) {
                     continue;
                 }
-                let (file_refs, non_use_code) = extract_crate_refs_with_code(&cleaned, crate_ident);
-                let has_glob = file_refs.contains("*");
-                for sym in &file_refs {
-                    if sym == "*" {
-                        continue;
-                    }
+                let refs = extract_crate_refs(&cleaned, crate_ident);
+                for sym in refs.called_fns.iter().chain(refs.ident_refs.iter()) {
                     let node = (crate_ident.clone(), sym.clone());
                     let is_free_or_const = resolve_symbol_location(
                         &node,
@@ -2424,30 +3114,52 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                     )
                     .is_some();
                     if is_free_or_const {
-                        oracle_ref_sources
-                            .entry(node)
-                            .or_default()
-                            .insert(fname.to_string());
+                        let (is_free, is_const) = resolves_to_free_fn(
+                            &node,
+                            &crate_defined_free_fns,
+                            &crate_defined_consts,
+                            &reexport_edges,
+                            &glob_reexports,
+                        );
+                        if !is_free || is_const || refs.called_fns.contains(sym) {
+                            oracle_ref_sources
+                                .entry(node)
+                                .or_default()
+                                .insert(fname.to_string());
+                        }
                     }
-                    // Also check `Type::method` calls on types imported from `crate_ident`.
-                    if let Some(tm_map) = crate_type_methods.get(crate_ident)
-                        && let Some(methods) = tm_map.get(sym)
-                    {
-                        for m in methods {
-                            if has_method_or_assoc_call(&non_use_code, m) {
-                                let mnode = (crate_ident.clone(), fn_node_key(m, Some(sym)));
-                                oracle_ref_sources
-                                    .entry(mnode)
-                                    .or_default()
-                                    .insert(fname.to_string());
+                }
+                for tsym in &refs.type_refs {
+                    let targets = resolve_type_targets(
+                        &(crate_ident.clone(), tsym.clone()),
+                        &crate_type_methods,
+                        &reexport_edges,
+                        &glob_reexports,
+                    );
+                    for (tcrate, tkey) in targets {
+                        if let Some(methods) =
+                            crate_type_methods.get(&tcrate).and_then(|tm| tm.get(&tkey))
+                        {
+                            for m in methods {
+                                let assoc_hit = refs.assoc_calls.contains(&format!("{tsym}::{m}"));
+                                if assoc_hit || has_method_or_assoc_call(&refs.non_use_code, m) {
+                                    let mnode = (tcrate.clone(), fn_node_key(m, Some(&tkey)));
+                                    oracle_ref_sources
+                                        .entry(mnode)
+                                        .or_default()
+                                        .insert(fname.to_string());
+                                }
                             }
                         }
                     }
                 }
-                if has_glob {
+                for gmod in &refs.glob_prefixes {
                     if let Some(defs) = crate_defined_free_fns.get(crate_ident) {
                         for d in defs {
-                            if has_free_call(&non_use_code, d) {
+                            let (dmod, leaf) = split_mod_and_leaf(d);
+                            if (gmod.is_empty() || dmod == gmod)
+                                && has_free_call(&refs.non_use_code, leaf)
+                            {
                                 oracle_ref_sources
                                     .entry((crate_ident.clone(), d.clone()))
                                     .or_default()
@@ -2457,7 +3169,10 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
                     }
                     if let Some(cdefs) = crate_defined_consts.get(crate_ident) {
                         for c in cdefs {
-                            if count_ident_occurrences(&non_use_code, c) > 0 {
+                            let (cmod, leaf) = split_mod_and_leaf(c);
+                            if (gmod.is_empty() || cmod == gmod)
+                                && count_ident_occurrences(&refs.non_use_code, leaf) > 0
+                            {
                                 oracle_ref_sources
                                     .entry((crate_ident.clone(), c.clone()))
                                     .or_default()
@@ -2473,7 +3188,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
     let mut oracle_refs_checked = 0usize;
     let mut oracle_refs_wired = 0usize;
     for (node, sources) in oracle_ref_sources {
-        let Some((decl_crate, decl_file, decl_line)) =
+        let Some((decl_crate, decl_sym, decl_file, decl_line)) =
             resolve_symbol_location(&node, &symbol_locs, &reexport_edges, &glob_reexports)
         else {
             continue;
@@ -2484,25 +3199,24 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
             &visited,
             &reexport_edges,
             &glob_reexports,
-            &crate_defined_free_fns,
-            &crate_defined_consts,
-        ) || visited.contains(&(decl_crate.clone(), node.1.clone()));
+        ) || visited.contains(&(decl_crate.clone(), decl_sym.clone()));
         if is_wired {
             oracle_refs_wired += 1;
             continue;
         }
-        let canon_key = (decl_crate.clone(), node.1.clone());
+        let canon_key = (decl_crate.clone(), decl_sym.clone());
         let src_list: Vec<String> = sources.into_iter().collect();
         if let Some(&idx) = unwired_keys.get(&canon_key) {
             unwired[idx].referenced_by = src_list;
         } else {
+            let (_, leaf) = split_mod_and_leaf(&decl_sym);
             let called_internally = crate_corpus
                 .get(&decl_crate)
-                .is_some_and(|c| count_ident_occurrences(c, node.1.rsplit("::").next().unwrap_or(&node.1)) > 1);
+                .is_some_and(|c| count_ident_occurrences(c, leaf) > 1);
             let idx = unwired.len();
             unwired.push(UnwiredRuleFn {
                 crate_name: decl_crate.replace('_', "-"),
-                name: node.1,
+                name: decl_sym,
                 file: decl_file,
                 line: decl_line,
                 called_internally,
@@ -2526,6 +3240,7 @@ pub fn scan_unwired_rules_core(repo_root: &Path) -> UnwiredRulesScanResult {
         oracle_refs_checked,
         oracle_refs_wired,
         unwired,
+        verification_note: STATIC_WIRING_NOTE.to_string(),
         error: None,
     }
 }
@@ -2547,33 +3262,39 @@ mod tests {
                 let _ = E::Variant;
                 let _ = ssq_core::aliased_fn();
                 let _ = l2_clan_core::clan_hall::qualified_fn();
+                let _ = l2_clan_core::dead_ref;
+                let _ = (l2_clan_core::tuple_dead_a, l2_clan_core::tuple_dead_b);
             }
         "#;
         let cleaned = strip_rust_comments_strings_and_tests(src);
-        let (clan_refs, _) = extract_crate_refs_with_code(&cleaned, "l2_clan_core");
-        assert!(clan_refs.contains("used_fn"));
-        assert!(clan_refs.contains("qualified_fn"));
-        assert!(!clan_refs.contains("unused_fn"));
-        assert!(!clan_refs.contains("Variant"));
+        let clan = extract_crate_refs(&cleaned, "l2_clan_core");
+        assert!(clan.called_fns.contains("lifecycle::used_fn"));
+        assert!(clan.called_fns.contains("clan_hall::qualified_fn"));
+        assert!(!clan.ident_refs.contains("lifecycle::unused_fn"));
+        assert!(!clan.called_fns.contains("dead_ref"));
+        assert!(!clan.called_fns.contains("tuple_dead_a"));
+        assert!(!clan.called_fns.contains("tuple_dead_b"));
+        assert!(!clan.ident_refs.contains("Variant"));
 
-        let (siege_refs, non_use) = extract_crate_refs_with_code(&cleaned, "l2_siege_core");
-        assert!(siege_refs.contains("*"));
-        assert!(siege_refs.contains("aliased_fn"));
-        assert!(!siege_refs.contains("self"));
-        assert!(count_ident_occurrences(&non_use, "glob_called") > 0);
-        assert_eq!(count_ident_occurrences(&non_use, "unused_fn"), 0);
+        let siege = extract_crate_refs(&cleaned, "l2_siege_core");
+        assert!(siege.glob_prefixes.contains(&"tax".to_string()));
+        assert!(siege.called_fns.contains("seven_signs::aliased_fn"));
+        assert!(!siege.ident_refs.contains("self"));
+        assert!(has_free_call(&siege.non_use_code, "glob_called"));
+        assert_eq!(count_ident_occurrences(&siege.non_use_code, "unused_fn"), 0);
     }
 
     #[test]
     fn parse_use_tree_handles_unmatched_braces_without_panicking() {
         let mut out = Vec::new();
-        parse_use_tree_items("foo} bar::{alpha, beta}", &mut out);
+        let mut globs = Vec::new();
+        parse_use_tree_items("", "foo} bar::{alpha, beta}", &mut out, &mut globs);
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].0, "alpha");
-        assert_eq!(out[1].0, "beta");
+        assert_eq!(out[0].orig_path, "bar::alpha");
+        assert_eq!(out[1].orig_path, "bar::beta");
 
         let mut malformed = Vec::new();
-        parse_use_tree_items("foo} {bar", &mut malformed);
+        parse_use_tree_items("", "foo} {bar", &mut malformed, &mut globs);
         assert!(malformed.is_empty());
 
         let src = r#"
@@ -2581,8 +3302,24 @@ mod tests {
             use l2_clan_core::{a}
             pub fn after() { let _ = l2_clan_core::live_fn(); }
         "#;
-        let (refs, _) = extract_crate_refs_with_code(src, "l2_clan_core");
-        assert!(refs.contains("use_hint"));
-        assert!(refs.contains("live_fn"));
+        let refs = extract_crate_refs(src, "l2_clan_core");
+        assert!(refs.called_fns.contains("use_hint"));
+        assert!(refs.called_fns.contains("live_fn"));
+    }
+
+    #[test]
+    fn extract_crate_refs_tracks_qualified_type_assoc_fn() {
+        let src = r#"
+            pub fn probe() {
+                let mut m = l2_hot_combat_core::effects::EffectStatModifiers::default();
+                m.apply_stat("x", 1.0);
+            }
+        "#;
+        let refs = extract_crate_refs(src, "l2_hot_combat_core");
+        assert!(refs.type_refs.contains("effects::EffectStatModifiers"));
+        assert!(
+            refs.assoc_calls
+                .contains("effects::EffectStatModifiers::default")
+        );
     }
 }

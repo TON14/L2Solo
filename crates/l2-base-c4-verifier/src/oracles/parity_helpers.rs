@@ -73,6 +73,18 @@ pub(crate) fn spawn_parity_harness(
     Ok((harness, port))
 }
 
+/// Returns the canonical C4 race ID for a starting class ID.
+pub(crate) fn race_for_starting_class(class_id: i32) -> i32 {
+    match class_id {
+        0 | 10 => 0,
+        18 | 25 => 1,
+        31 | 38 => 2,
+        44 | 49 => 3,
+        53 => 4,
+        _ => 0,
+    }
+}
+
 /// Logs in an account, creates `char_name` if missing, enters world, and waits for initial packets.
 pub(crate) fn login_or_create_char(
     game_port: u16,
@@ -86,7 +98,8 @@ pub(crate) fn login_or_create_char(
     let slot = if let Some(pos) = info.chars.iter().position(|c| c.name == char_name) {
         i32::try_from(pos).map_err(|_| format!("char slot overflow: {pos}"))?
     } else {
-        let updated = client.create_char(char_name, 0, 0, class_id, 0, 0, 0, timeout)?;
+        let race = race_for_starting_class(class_id);
+        let updated = client.create_char(char_name, race, 0, class_id, 0, 0, 0, timeout)?;
         let pos = updated
             .chars
             .iter()
@@ -370,6 +383,51 @@ pub(crate) fn latest_hp_mp_for(
         }
     }
     (hp, mp)
+}
+
+/// Reads the authoritative latest HP for `actor_id` across both `UserInfo (0x04)`
+/// and `StatusUpdate (0x0e)` in chronological packet order.
+pub(crate) fn latest_actor_hp(
+    client: &C4WireClient,
+    actor_id: i32,
+    since_seq: u64,
+) -> Option<u32> {
+    let mut hp = None;
+    for pkt in client.packets_from(since_seq) {
+        if pkt.opcode == Some(0x04)
+            && let Ok(ui) = decode_user_info(&pkt.body)
+            && ui.actor_id == actor_id
+            && let Ok(val) = u32::try_from(ui.hp)
+        {
+            hp = Some(val);
+        } else if pkt.opcode == Some(0x0e)
+            && let Ok(su) = decode_status_update(&pkt.body)
+            && su.object_id == actor_id
+            && let Some(&(_, val)) = su.attrs.iter().find(|(a, _)| *a == ATTR_CUR_HP)
+        {
+            hp = Some(val);
+        }
+    }
+    hp
+}
+
+/// Stops active and queued melee auto-attacks by clearing the target and issuing
+/// a short move step away from `origin`.
+pub(crate) fn stop_auto_attack(
+    client: &mut C4WireClient,
+    origin: (i32, i32, i32),
+) -> Result<(), String> {
+    client.target_cancel()?;
+    client.walk(
+        origin.0.saturating_sub(60),
+        origin.1,
+        origin.2,
+        origin.0,
+        origin.1,
+        origin.2,
+    )?;
+    client.pump(Duration::from_millis(300));
+    Ok(())
 }
 
 // --- Strictly read-only SQLite helpers (`OpenFlags::SQLITE_OPEN_READ_ONLY`) ---

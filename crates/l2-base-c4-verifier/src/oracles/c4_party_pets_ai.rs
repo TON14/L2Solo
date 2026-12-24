@@ -47,16 +47,18 @@ use l2_skills_core::lifecycle::aggro_hate_for_skill;
 
 use crate::oracles::parity_helpers::{
     admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
-    admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, form_party,
+    admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, form_party, latest_actor_hp,
     login_or_create_char, read_char_adena_ro, read_char_non_adena_item_count_ro, read_char_ro,
-    read_pet_fed_ro, record_check, spawn_parity_harness, talk_to_npc_at, ATTR_CUR_HP,
+    read_pet_fed_ro, record_check, spawn_parity_harness, stop_auto_attack, talk_to_npc_at,
+    ATTR_CUR_HP,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
-use crate::smokes::{select_target, wait_for_mob};
+use crate::smokes::{dist_2d, select_target, wait_for_mob};
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_delete_object_id, decode_drop_item, decode_items_list,
     decode_magic_skill_use, decode_npc_info_header, decode_pet_info_summary, decode_purchase_list,
-    decode_spawn_item, decode_status_update, decode_system_message, ex_sub_opcode, C4WireClient,
+    decode_spawn_item, decode_status_update, decode_system_message, decode_teleport_to_location,
+    ex_sub_opcode, C4WireClient,
 };
 
 pub(crate) const GROUP: &str = "c4_party_pets_ai";
@@ -1058,7 +1060,86 @@ fn check_new_4_1_mob_aggro_scaling(
     Ok(format!("live Aggression (28) switched mob target to c1 (aggro_hate(1000,13)={hate})"))
 }
 
+const HUMAN_MYSTIC_CLASS_ID: i32 = 10;
+const HUMAN_WIZARD_CLASS_ID: i32 = 11;
+const GHOST_STAFF_ID: i32 = 188;
+const BLESSED_SPIRITSHOT_D_ID: i32 = 3948;
+const SKILL_AURA_BURN: i32 = 1172;
+const SKILL_ENERGY_BOLT: i32 = 1274;
+const SKILL_BLAZE: i32 = 1220;
+const RAID_WIZARD_SPELLS: &[i32] = &[SKILL_AURA_BURN, SKILL_ENERGY_BOLT, SKILL_BLAZE];
+const RAID_WIZ_1_ACCOUNT: &str = "headless_5";
+const RAID_WIZ_1_CHAR: &str = "HeadlessChar5";
+const RAID_WIZ_2_ACCOUNT: &str = "headless_6";
+const RAID_WIZ_2_CHAR: &str = "HeadlessChar6";
+
+fn prepare_lv28_raid_wizard(
+    game_port: u16,
+    account: &str,
+    char_name: &str,
+    timeout: Duration,
+) -> Result<C4WireClient, String> {
+    let (mut wiz, ui) =
+        login_or_create_char(game_port, account, char_name, HUMAN_MYSTIC_CLASS_ID, timeout)?;
+    if ui.class_id != HUMAN_WIZARD_CLASS_ID {
+        admin_set_level(&mut wiz, 20, timeout)?;
+        admin_change_class(&mut wiz, HUMAN_WIZARD_CLASS_ID, timeout)?;
+    }
+    // Stay at Lv28 (<= Lv20 + 8) so the C4 raid boss level-gap curse does not fire.
+    if ui.level != 28 || ui.class_id != HUMAN_WIZARD_CLASS_ID {
+        admin_set_level(&mut wiz, 28, timeout)?;
+    }
+    let seq_inv = wiz.next_seq();
+    wiz.send_raw(&[0x0f])?; // RequestItemList
+    let inv_pkt = wiz
+        .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("RequestItemList failed for {char_name}: {e}"))?;
+    let inv = decode_items_list(&inv_pkt.body)
+        .map_err(|e| format!("decode ItemList failed for {char_name}: {e}"))?
+        .items;
+    let existing_staff = inv.iter().find(|i| i.item_id == GHOST_STAFF_ID);
+    let bss_count: u64 = inv
+        .iter()
+        .filter(|i| i.item_id == BLESSED_SPIRITSHOT_D_ID)
+        .map(|i| u64::from(i.amount))
+        .sum();
+    let need_staff_buy = existing_staff.is_none();
+    let need_bss_buy = bss_count < 200;
+    if need_staff_buy || need_bss_buy {
+        admin_give_adena(&mut wiz, char_name, 500_000, timeout)?;
+    }
+    if let Some(staff) = existing_staff {
+        if !staff.equipped {
+            wiz.use_item(staff.object_id)?;
+        }
+    } else {
+        let staff_oid = admin_shop_buy(&mut wiz, "weapon-d", GHOST_STAFF_ID, 1, timeout)?
+            .into_iter()
+            .find(|i| i.item_id == GHOST_STAFF_ID)
+            .map(|i| i.object_id)
+            .ok_or_else(|| "Ghost Staff (188) missing after purchase".to_string())?;
+        wiz.use_item(staff_oid)?;
+    }
+    if need_bss_buy {
+        let bss_items = admin_shop_buy(
+            &mut wiz,
+            "supply-blessed-spiritshots",
+            BLESSED_SPIRITSHOT_D_ID,
+            500,
+            timeout,
+        )?;
+        if !bss_items.iter().any(|i| i.item_id == BLESSED_SPIRITSHOT_D_ID) {
+            return Err("Blessed Spiritshot D (3948) missing after purchase".to_string());
+        }
+    }
+    wiz.auto_soulshot(BLESSED_SPIRITSHOT_D_ID, true)?;
+    admin_full_buff(&mut wiz, timeout)?;
+    wiz.pump(Duration::from_millis(200));
+    Ok(wiz)
+}
+
 fn check_new_4_2_raid_minion_lifecycle(
+    game_port: u16,
     c1: &mut C4WireClient,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
@@ -1102,19 +1183,62 @@ fn check_new_4_2_raid_minion_lifecycle(
         ));
     }
 
-    // Kill boss and verify surviving minions despawn via DeleteObject (0x12) within 2s.
-    let seq_kill = c1.next_seq();
-    select_target(c1, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
-    let mut last_send = Instant::now() - Duration::from_secs(2);
-    let mut boss_hp: Option<u32> = None;
-    let deadline = Instant::now() + Duration::from_secs(12);
-    let mut boss_died = false;
-    while Instant::now() < deadline {
-        if last_send.elapsed() >= Duration::from_millis(1500) {
-            c1.attack(b_oid, bx, by, bz, false).map_err(fail_msg)?;
-            last_send = Instant::now();
+    // Use two buffed Lv28 Wizards with Ghost Staff (188) + Blessed Spiritshot D (3948)
+    // rotating Aura Burn / Energy Bolt / Blaze to realistically kill Farakelsus (17,383 HP, 307 mDef).
+    let mut w1 = prepare_lv28_raid_wizard(game_port, RAID_WIZ_1_ACCOUNT, RAID_WIZ_1_CHAR, timeout)
+        .map_err(|e| fail_ev("raid wizard 1 setup failed", e))?;
+    let mut w2 = match prepare_lv28_raid_wizard(game_port, RAID_WIZ_2_ACCOUNT, RAID_WIZ_2_CHAR, timeout) {
+        Ok(w) => w,
+        Err(e) => {
+            w1.logout_graceful(Duration::from_secs(2));
+            return Err(fail_ev("raid wizard 2 setup failed", e));
         }
-        let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll during boss fight
+    };
+    let seq_kill = c1.next_seq();
+    let seq_w1 = w1.next_seq();
+    let seq_w2 = w2.next_seq();
+    let setup_res = admin_teleport_and_appear(&mut w1, bx + 50, by, bz, timeout)
+        .and_then(|_| admin_teleport_and_appear(&mut w2, bx - 50, by, bz, timeout))
+        .and_then(|_| select_target(&mut w1, b_oid, bx, by, bz, timeout))
+        .and_then(|_| select_target(&mut w2, b_oid, bx, by, bz, timeout));
+    if let Err(e) = setup_res {
+        w1.logout_graceful(Duration::from_secs(2));
+        w2.logout_graceful(Duration::from_secs(2));
+        return Err(fail_msg(e));
+    }
+
+    let mut boss_hp: Option<u32> = None;
+    let deadline = Instant::now() + Duration::from_secs(50);
+    let mut boss_died = false;
+    let mut minion_alerted = false;
+    let mut last_cast = Instant::now() - Duration::from_secs(2);
+    let mut spell_idx = 0usize;
+    while Instant::now() < deadline {
+        if last_cast.elapsed() >= Duration::from_millis(900) {
+            let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
+            spell_idx = spell_idx.saturating_add(1);
+            let _ = w1.skill_use(spell, false, false);
+            let _ = w2.skill_use(spell, false, false);
+            last_cast = Instant::now();
+        }
+        let _ = c1.poll_packet(Duration::from_millis(120)); // best-effort poll during boss fight
+        let _ = w1.poll_packet(Duration::from_millis(60));
+        let _ = w2.poll_packet(Duration::from_millis(60));
+        if !minion_alerted {
+            minion_alerted = c1
+                .packets_from(seq_kill)
+                .chain(w1.packets_from(seq_w1))
+                .chain(w2.packets_from(seq_w2))
+                .any(|p| {
+                    (p.opcode == Some(0x05)
+                        && attack_src_dest(&p.body)
+                            .is_some_and(|(src, _)| minions.iter().any(|(m_oid, _)| *m_oid == src)))
+                        || (p.opcode == Some(0x48)
+                            && decode_magic_skill_use(&p.body).is_ok_and(|msu| {
+                                minions.iter().any(|(m_oid, _)| *m_oid == msu.actor_id)
+                            }))
+                });
+        }
         for p in c1.packets_from(seq_kill) {
             if p.opcode == Some(0x0e)
                 && let Ok(su) = decode_status_update(&p.body)
@@ -1132,10 +1256,12 @@ fn check_new_4_2_raid_minion_lifecycle(
             break;
         }
     }
+    w1.logout_graceful(Duration::from_secs(2));
+    w2.logout_graceful(Duration::from_secs(2));
     if !boss_died {
         return Err(fail_ev(
-            "raid boss 10375 was not killed within 12s to verify minion despawn",
-            format!("boss_obj={b_oid}, minions={}, boss_hp={boss_hp:?}", minions.len()),
+            "raid boss 10375 was not killed within 50s by 2 buffed Lv28 Wizards to verify minion despawn",
+            format!("boss_obj={b_oid}, minions={}, boss_hp={boss_hp:?}, minion_alerted={minion_alerted}", minions.len()),
         ));
     }
     c1.pump(Duration::from_secs(2));
@@ -1149,13 +1275,20 @@ fn check_new_4_2_raid_minion_lifecycle(
     if despawned < minions.len() {
         return Err(fail_ev(
             "raid minions did not immediately despawn after boss 10375 death",
-            format!("despawned={despawned}/{}", minions.len()),
+            format!("despawned={despawned}/{}, minion_alerted={minion_alerted}", minions.len()),
         ));
     }
-    Ok(format!("raid boss 10375 minions spawned ({}) and despawned on boss death", minions.len()))
+    if !minion_alerted {
+        return Err(fail_ev(
+            "raid escort minions (10376/10377) did not aggro-alert when boss 10375 was attacked",
+            format!("boss_obj={b_oid}, minions={}, despawned={despawned}/{}", minions.len(), minions.len()),
+        ));
+    }
+    Ok(format!("raid boss 10375 minions spawned ({}), aggro-alerted, and despawned on boss death", minions.len()))
 }
 
 fn check_new_4_3_raid_healer_fighter_ai(
+    game_port: u16,
     c1: &mut C4WireClient,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
@@ -1196,21 +1329,94 @@ fn check_new_4_3_raid_healer_fighter_ai(
         ));
     }
 
-    // Engage boss until HP drops below 50% (or timeout), watching for priest MagicSkillUse (0x48).
+    // Engage boss with two buffed Lv28 Wizards (Ghost Staff + BSS-D) to realistically drop
+    // Sukar (18,330 HP, 320 mDef) below 50% HP while watching for priest MagicSkillUse (0x48).
+    let mut w1 = prepare_lv28_raid_wizard(game_port, RAID_WIZ_1_ACCOUNT, RAID_WIZ_1_CHAR, timeout)
+        .map_err(|e| fail_ev("raid wizard 1 setup failed", e))?;
+    let mut w2 = match prepare_lv28_raid_wizard(game_port, RAID_WIZ_2_ACCOUNT, RAID_WIZ_2_CHAR, timeout) {
+        Ok(w) => w,
+        Err(e) => {
+            w1.logout_graceful(Duration::from_secs(2));
+            return Err(fail_ev("raid wizard 2 setup failed", e));
+        }
+    };
     let seq_atk = c1.next_seq();
-    select_target(c1, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
+    let setup_res = admin_teleport_and_appear(&mut w1, bx + 50, by, bz, timeout)
+        .and_then(|_| admin_teleport_and_appear(&mut w2, bx - 50, by, bz, timeout))
+        .and_then(|_| select_target(&mut w1, b_oid, bx, by, bz, timeout))
+        .and_then(|_| select_target(&mut w2, b_oid, bx, by, bz, timeout));
+    if let Err(e) = setup_res {
+        w1.logout_graceful(Duration::from_secs(2));
+        w2.logout_graceful(Duration::from_secs(2));
+        return Err(fail_msg(e));
+    }
+
     let mut boss_max_hp: Option<u32> = None;
     let mut boss_cur_hp: Option<u32> = None;
     let mut saw_priest_heal = false;
-    let mut last_send = Instant::now() - Duration::from_secs(2);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut dropped_below_half = false;
+    let mut boss_died = false;
+    let mut hold_until: Option<Instant> = None;
+    let mut last_cast = Instant::now() - Duration::from_secs(2);
+    let mut spell_idx = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(35);
     while Instant::now() < deadline && !saw_priest_heal {
-        if last_send.elapsed() >= Duration::from_millis(1500) {
-            c1.attack(b_oid, bx, by, bz, false).map_err(fail_msg)?;
-            last_send = Instant::now();
+        // Throttle DPS before 50% HP and hold alive <50% for 8s so priest minion (10359) gets a real heal window.
+        let pct_opt = boss_cur_hp
+            .zip(boss_max_hp)
+            .filter(|&(_, m)| m > 0)
+            .map(|(cur, max)| (u64::from(cur) * 100, u64::from(max)));
+        match pct_opt {
+            None => {
+                if last_cast.elapsed() >= Duration::from_millis(900) {
+                    let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
+                    spell_idx = spell_idx.saturating_add(1);
+                    let _ = w1.skill_use(spell, false, false);
+                    let _ = w2.skill_use(spell, false, false);
+                    last_cast = Instant::now();
+                }
+            }
+            Some((cur100, max)) if cur100 > max * 65 => {
+                if last_cast.elapsed() >= Duration::from_millis(900) {
+                    let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
+                    spell_idx = spell_idx.saturating_add(1);
+                    let _ = w1.skill_use(spell, false, false);
+                    let _ = w2.skill_use(spell, false, false);
+                    last_cast = Instant::now();
+                }
+            }
+            Some((cur100, max)) if !dropped_below_half && cur100 > max * 48 => {
+                if last_cast.elapsed() >= Duration::from_millis(1100) {
+                    let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
+                    spell_idx = spell_idx.saturating_add(1);
+                    let _ = w1.skill_use(spell, false, false);
+                    last_cast = Instant::now();
+                }
+            }
+            Some((cur100, max)) if cur100 > 0 && cur100 <= max * 48 => {
+                dropped_below_half = true;
+                hold_until.get_or_insert_with(|| Instant::now() + Duration::from_secs(8));
+            }
+            Some((cur100, max)) if dropped_below_half && cur100 > max * 50 => {
+                if last_cast.elapsed() >= Duration::from_millis(1100) {
+                    let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
+                    spell_idx = spell_idx.saturating_add(1);
+                    let _ = w1.skill_use(spell, false, false);
+                    last_cast = Instant::now();
+                }
+            }
+            Some(_) => {}
         }
-        let _ = c1.poll_packet(Duration::from_millis(250)); // best-effort poll during boss probe
+        let _ = c1.poll_packet(Duration::from_millis(120)); // best-effort poll during boss probe
+        let _ = w1.poll_packet(Duration::from_millis(60));
+        let _ = w2.poll_packet(Duration::from_millis(60));
         for pkt in c1.packets_from(seq_atk) {
+            if pkt.opcode == Some(0x06)
+                && pkt.body.len() >= 5
+                && i32::from_le_bytes([pkt.body[1], pkt.body[2], pkt.body[3], pkt.body[4]]) == b_oid
+            {
+                boss_died = true;
+            }
             if pkt.opcode == Some(0x0e)
                 && let Ok(su) = decode_status_update(&pkt.body)
                 && su.object_id == b_oid
@@ -1231,11 +1437,21 @@ fn check_new_4_3_raid_healer_fighter_ai(
                 saw_priest_heal = true;
             }
         }
+        if boss_cur_hp == Some(0) {
+            boss_died = true;
+        }
+        if boss_died || hold_until.is_some_and(|t| Instant::now() >= t) {
+            break;
+        }
     }
+    w1.logout_graceful(Duration::from_secs(2));
+    w2.logout_graceful(Duration::from_secs(2));
     if !saw_priest_heal {
         return Err(fail_ev(
             "raid priest minion (10359) did not cast MagicSkillUse (0x48) on damaged boss (10357)",
-            format!("priests={priests:?}, boss_hp={boss_cur_hp:?}/{boss_max_hp:?}"),
+            format!(
+                "priests={priests:?}, boss_hp={boss_cur_hp:?}/{boss_max_hp:?}, dropped_below_half={dropped_below_half}, boss_died={boss_died}"
+            ),
         ));
     }
     Ok(format!("raid priest minion cast heal on boss 10357 (hp={boss_cur_hp:?}/{boss_max_hp:?})"))
@@ -1349,7 +1565,10 @@ fn check_new_4_6_social_assist_7s() -> Result<String, (String, Option<String>)> 
     Ok(format!("social assist spawn delay={delay}ms"))
 }
 
-fn check_new_4_7_leash_and_peace_reset() -> Result<String, (String, Option<String>)> {
+fn check_new_4_7_leash_and_peace_reset(
+    c1: &mut C4WireClient,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
     let timeout_ms = l2_hot_world_core::npc_ai::NPC_ATTACK_TIMEOUT_MS;
     let should_forget_far = l2_hot_world_core::npc_ai::npc_should_forget_target(
@@ -1359,8 +1578,8 @@ fn check_new_4_7_leash_and_peace_reset() -> Result<String, (String, Option<Strin
     if timeout_ms < 60_000 || !should_forget_far || !keeps_close {
         gaps.push(format!("timeout={timeout_ms}ms, forget_far={should_forget_far}, keeps_close={keeps_close}"));
     }
-    // Wired core check: C4 requires raid bosses AND minions to leash/teleport back home.
-    // Currently `is_npc_wander_eligible` explicitly excludes both `raid_boss` and `minion`.
+    // Positive & negative controls for idle wandering eligibility: normal monsters MAY wander,
+    // while raid bosses and minions MUST NOT randomly wander idle (separate from leash teleport).
     let base_input = WanderEligibilityInput {
         kind: "Monster",
         has_spawn_def: true,
@@ -1382,16 +1601,120 @@ fn check_new_4_7_leash_and_peace_reset() -> Result<String, (String, Option<Strin
     if !is_npc_wander_eligible(&base_input) {
         gaps.push("positive_control_normal_mob_not_wander_eligible".to_string());
     }
-    if !is_npc_wander_eligible(&WanderEligibilityInput { raid_boss: true, ..base_input }) {
-        gaps.push("raid_boss_excluded_from_leash_return_home_eligibility".to_string());
+    if is_npc_wander_eligible(&WanderEligibilityInput { raid_boss: true, ..base_input }) {
+        gaps.push("raid_boss_must_not_idle_wander".to_string());
     }
-    if !is_npc_wander_eligible(&WanderEligibilityInput { minion: true, ..base_input }) {
-        gaps.push("minion_excluded_from_leash_return_home_eligibility".to_string());
+    if is_npc_wander_eligible(&WanderEligibilityInput { minion: true, ..base_input }) {
+        gaps.push("minion_must_not_idle_wander".to_string());
+    }
+
+    // Live TCP raid leash probe: engage Farakelsus (10375) at Lv28, confirm combat started,
+    // kite past leash range (>1500u from spawn), and assert teleport/return near spawn + HP reset.
+    let c1_id = c1.actor_id().ok_or_else(|| fail_msg("missing c1 actor_id"))?;
+    admin_set_level(c1, 28, timeout).map_err(fail_msg)?;
+    let seq_tp = admin_teleport_and_appear(
+        c1,
+        RAID_FARAKELSUS_SPOT.0,
+        RAID_FARAKELSUS_SPOT.1,
+        RAID_FARAKELSUS_SPOT.2,
+        timeout,
+    )
+    .map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(600));
+    let boss_opt = c1.packets_from(seq_tp).find_map(|p| {
+        (p.opcode == Some(0x16))
+            .then(|| decode_npc_info_header(&p.body).ok())
+            .flatten()
+            .filter(|ni| ni.template_id == RAID_FARAKELSUS_ID)
+    });
+    let Some(boss) = boss_opt else {
+        gaps.push("raid_boss_10375_not_visible_for_leash_probe".to_string());
+        return Err(fail_ev("raid leash teleport probe failed", gaps.join("; ")));
+    };
+    let seq_eng = c1.next_seq();
+    let hp_before = latest_actor_hp(c1, c1_id, 0);
+    select_target(c1, boss.object_id, boss.x, boss.y, boss.z, timeout).map_err(fail_msg)?;
+    c1.attack(boss.object_id, boss.x, boss.y, boss.z, false).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(900));
+    let mut saw_boss_engaged = false;
+    let mut boss_max_hp = None;
+    let mut boss_cur_hp = None;
+    for p in c1.packets_from(seq_eng) {
+        if p.opcode == Some(0x05) && attack_src_dest(&p.body).is_some_and(|(s, _)| s == c1_id || s == boss.object_id) {
+            saw_boss_engaged = true;
+        }
+        if p.opcode == Some(0x0e)
+            && let Ok(su) = decode_status_update(&p.body)
+            && su.object_id == boss.object_id
+        {
+            for &(attr, val) in &su.attrs {
+                if attr == ATTR_CUR_HP {
+                    boss_cur_hp = Some(val);
+                } else if attr == 10 {
+                    boss_max_hp = Some(val);
+                }
+            }
+        }
+    }
+    if !saw_boss_engaged {
+        gaps.push(format!("raid_boss_10375_combat_not_started(c1_hp={hp_before:?})"));
+    }
+
+    // Kite >1500u away in steps from boss spawn.
+    stop_auto_attack(c1, (boss.x, boss.y, boss.z)).map_err(fail_msg)?;
+    let seq_kite = c1.next_seq();
+    let mut cur = (boss.x, boss.y, boss.z);
+    for step in 1..=4 {
+        let next_x = boss.x.saturating_add(step * 450);
+        c1.walk(next_x, boss.y, boss.z, cur.0, cur.1, cur.2).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(900));
+        cur = (next_x, boss.y, boss.z);
+    }
+    c1.pump(Duration::from_millis(1200));
+
+    let saw_boss_tp_home = c1.packets_from(seq_kite).any(|p| {
+        p.opcode == Some(0x28)
+            && decode_teleport_to_location(&p.body)
+                .is_ok_and(|tp| tp.target_id == boss.object_id && dist_2d(tp.x, tp.y, boss.x, boss.y) <= 150.0)
+    });
+    let latest_boss_pos = c1
+        .packets_from(seq_kite)
+        .filter(|p| p.opcode == Some(0x16))
+        .filter_map(|p| decode_npc_info_header(&p.body).ok())
+        .filter(|ni| ni.object_id == boss.object_id)
+        .last()
+        .map(|ni| (ni.x, ni.y));
+    let returned_home = saw_boss_tp_home
+        || latest_boss_pos.is_some_and(|(x, y)| dist_2d(x, y, boss.x, boss.y) <= 150.0);
+    let hp_after_leash = c1
+        .packets_from(seq_kite)
+        .filter(|p| p.opcode == Some(0x0e))
+        .filter_map(|p| decode_status_update(&p.body).ok())
+        .filter(|su| su.object_id == boss.object_id)
+        .flat_map(|su| su.attrs)
+        .filter(|&(a, _)| a == ATTR_CUR_HP)
+        .map(|(_, v)| v)
+        .last()
+        .or(boss_cur_hp);
+    let hp_reset = match (boss_max_hp, hp_after_leash) {
+        (Some(max_h), Some(cur_h)) => cur_h >= max_h,
+        _ => false,
+    };
+    if !returned_home {
+        gaps.push(format!(
+            "raid_boss_10375_did_not_leash_teleport_home(tp={saw_boss_tp_home},pos={latest_boss_pos:?},spawn=({},{}))",
+            boss.x, boss.y
+        ));
+    }
+    if !hp_reset {
+        gaps.push(format!(
+            "raid_boss_10375_hp_not_reset_after_leash(hp={hp_after_leash:?}/{boss_max_hp:?})"
+        ));
     }
     if !gaps.is_empty() {
-        return Err(fail_ev("NPC/raid/minion leash and return-home rule mismatch", gaps.join("; ")));
+        return Err(fail_ev("raid boss leash teleport and HP reset incomplete", gaps.join("; ")));
     }
-    Ok(format!("NPC/raid/minion leash timeout={timeout_ms}ms and return-home verified"))
+    Ok(format!("raid boss 10375 leashed home (tp={saw_boss_tp_home}) with full HP reset"))
 }
 
 fn check_new_4_8_geodata_los_and_doors() -> Result<String, (String, Option<String>)> {
@@ -1456,7 +1779,6 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     record_check(&mut ctx, "c4_party_pets_ai::pet_exp_share_3d_radius_1500_and_party_order", GROUP, check_new_2_10_pet_exp_3d_radius());
     record_check(&mut ctx, "c4_party_pets_ai::mob_aggro_delay_territory_and_chase_range", GROUP, check_new_4_5_aggro_delay_and_chase());
     record_check(&mut ctx, "c4_party_pets_ai::mob_social_assist_clan_attacked", GROUP, check_new_4_6_social_assist_7s());
-    record_check(&mut ctx, "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset", GROUP, check_new_4_7_leash_and_peace_reset());
     record_check(&mut ctx, "c4_party_pets_ai::geodata_los_diagonal_slope_and_closed_doors", GROUP, check_new_4_8_geodata_los_and_doors());
 
     // Boot isolated 0-bot server with geodata env for live pet/party/raid TCP checks.
@@ -1473,6 +1795,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 "c4_party_pets_ai::raid_boss_minion_lifecycle",
                 "c4_party_pets_ai::raid_healer_and_fighter_skills",
                 "c4_party_pets_ai::raid_boss_strider_curse_4258",
+                "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset",
                 "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
                 "c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout",
                 "c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop",
@@ -1594,15 +1917,21 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     );
     record_check(
         &mut ctx,
+        "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset",
+        GROUP,
+        check_new_4_7_leash_and_peace_reset(&mut c1, timeout),
+    );
+    record_check(
+        &mut ctx,
         "c4_party_pets_ai::raid_healer_and_fighter_skills",
         GROUP,
-        check_new_4_3_raid_healer_fighter_ai(&mut c1, timeout),
+        check_new_4_3_raid_healer_fighter_ai(game_port, &mut c1, timeout),
     );
     record_check(
         &mut ctx,
         "c4_party_pets_ai::raid_boss_minion_lifecycle",
         GROUP,
-        check_new_4_2_raid_minion_lifecycle(&mut c1, timeout),
+        check_new_4_2_raid_minion_lifecycle(game_port, &mut c1, timeout),
     );
 
     c1.logout_graceful(Duration::from_secs(3));

@@ -7,6 +7,10 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::c4_map::{
+    build_completeness_map_report, build_completeness_map_summary, scan_remaining_js_debt,
+    validate_c4_map, DomainId,
+};
 use crate::checker::{
     check_bot_crate_exclusion, evaluate_formal_status, parse_conformance_report,
     resolve_default_tmp_base_from, resolve_formal_skill_dir_from, resolve_lake_bin_from,
@@ -22,8 +26,9 @@ use crate::ci_guard::{
 use crate::cli::{parse_args, OracleModuleName, SmokeSuite, MAX_TIMEOUT_MS};
 use crate::oracles::{
     check_rule_coverage_with_root, scan_unwired_rules_core, strip_rust_comments_strings_and_tests,
-    OracleCheck, OracleModuleResult, OracleStatus, OracleSuiteResult, RuleCoverageAuditResult,
-    UnwiredRulesScanResult, RULE_COVERAGE_MATRIX,
+    strip_rust_comments_strings_tests_and_bots, OracleCheck, OracleModuleResult, OracleStatus,
+    OracleSuiteResult, RuleCoverageAuditResult, UnwiredRulesScanResult, RULE_COVERAGE_MATRIX,
+    STATIC_WIRING_NOTE,
 };
 use crate::perf::{validate_perf_snapshot, LivePerfResult, PerfMetrics};
 use crate::registry::{base_c4_subsystems, validate_subsystem_registry, RegistryCounts, RegistryValidation};
@@ -603,6 +608,7 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
                     },
                 },
             },
+            completeness_map: build_completeness_map_summary(repo_root),
         };
         let text = format_human_report(&fake_report);
         for needle in [
@@ -1544,6 +1550,7 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             oracle_refs_checked: 0,
             oracle_refs_wired: 0,
             unwired: vec![],
+            verification_note: STATIC_WIRING_NOTE.to_string(),
             error: None,
         };
         let green_formal_suite = FormalChecksResult {
@@ -1840,8 +1847,8 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             ("l2-siege-core", "wired_siege_fn"),
             ("l2-siege-core", "WIRED_CONST"),
             ("l2-siege-core", "SiegeCalc::wired_method"),
-            ("l2-siege-core", "wired_mod_fn"),
-            ("l2-siege-core", "WIRED_MOD_CONST"),
+            ("l2-siege-core", "submod::wired_mod_fn"),
+            ("l2-siege-core", "submod2::WIRED_MOD_CONST"),
             ("l2-clan-core", "wired_siege_fn"),
         ] {
             if unwired.contains(&forbidden) {
@@ -1854,6 +1861,298 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             .all(|u| u.referenced_by.iter().any(|r| r == "sample_oracle.rs"));
         if !has_ref_by {
             return Err(format!("expected referenced_by sample_oracle.rs on all unwired items: {:?}", res.unwired));
+        }
+        Ok(())
+    })?;
+
+    // 11. C4 completeness map CLI flags, 158/158 check bijection, and status invariants.
+    check("c4_map.bijection_and_status_invariants", &mut checks, || {
+        let cwd = Path::new("/work");
+        let map_opts = parse_args(["--map"], cwd)?;
+        if !map_opts.map || map_opts.domain.is_some() {
+            return Err(format!("unexpected --map parse: {map_opts:?}"));
+        }
+        let map_d0 = parse_args(["--map", "--domain", "0", "--json"], cwd)?;
+        if !map_d0.map || map_d0.domain != Some(DomainId::Domain0) || !map_d0.json {
+            return Err(format!("unexpected --map --domain 0 --json parse: {map_d0:?}"));
+        }
+        // --map must accept --data-dir (auto-appended by l2dev.sh verify).
+        let _map_dd = parse_args(["--map", "--data-dir", "/tmp/data"], cwd)?;
+        for bad in [
+            vec!["--domain", "0"],
+            vec!["--map", "--domain", "11"],
+            vec!["--map", "--domain", "abc"],
+            vec!["--map", "--strict"],
+            vec!["--map", "--selftest"],
+        ] {
+            if parse_args(bad.clone(), cwd).is_ok() {
+                return Err(format!("expected CLI rejection for {bad:?}"));
+            }
+        }
+
+        validate_c4_map(Some(repo_root))?;
+        let full = build_completeness_map_report(repo_root, None);
+        if full.summary.domains.len() != 11 {
+            return Err(format!("expected 11 domains, got {}", full.summary.domains.len()));
+        }
+        if full.summary.mapped_oracle_checks != 158 {
+            return Err(format!(
+                "expected 158 mapped oracle checks (incl. 4 harness infra), got {}",
+                full.summary.mapped_oracle_checks
+            ));
+        }
+        if full.summary.c4_parity_complete {
+            return Err("c4ParityComplete must be false while non-green contracts or JS debt remain".to_string());
+        }
+        if full.summary.verified_e2e_green != 13 {
+            return Err(format!(
+                "expected exactly 13 VerifiedE2eGreen checks, got {}",
+                full.summary.verified_e2e_green
+            ));
+        }
+        let d0 = build_completeness_map_report(repo_root, Some(DomainId::Domain0));
+        if d0.domain_filter != Some(0)
+            || d0.summary.domains.len() != 1
+            || d0.summary.domains[0].domain != 0
+            || d0.contracts.is_empty()
+            || d0.contracts.iter().any(|c| c.domain != 0)
+        {
+            return Err(format!("--domain 0 filter leaked other domains: {:?}", d0.summary.domains));
+        }
+        Ok(())
+    })?;
+
+    // 12. Domain 10 JS/MJS debt scanner positive & negative controls.
+    check("c4_map.scan_remaining_js_debt_controls", &mut checks, || {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "l2-verifier-js-debt-{}-{nonce}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let _guard = TempDirGuard(base.clone());
+
+        let missing = base.join("does-not-exist");
+        if scan_remaining_js_debt(&missing).is_ok() {
+            return Err("missing directory must error in scan_remaining_js_debt".to_string());
+        }
+
+        for rel in [
+            "scripts/legacy.js",
+            "scripts/lib/helper.cjs",
+            "verification/c4/check-x.mjs",
+            "launcher/main/index.cjs",
+            "src/WorldObserver/public/app.js",
+            "verification/c4/gen-oracle-vectors.mjs",
+            "verification/aeneas/gen-js-vectors.mjs",
+            "node_modules/pkg/index.js",
+            "target/debug/out.js",
+        ] {
+            let p = base.join(rel);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(&p, "// fixture\n").map_err(|e| e.to_string())?;
+        }
+
+        let got = scan_remaining_js_debt(&base)?;
+        let expected = vec![
+            "scripts/legacy.js".to_string(),
+            "scripts/lib/helper.cjs".to_string(),
+            "verification/c4/check-x.mjs".to_string(),
+        ];
+        if got != expected {
+            return Err(format!("JS debt mismatch: got={got:?}, expected={expected:?}"));
+        }
+
+        let real = scan_remaining_js_debt(repo_root)?;
+        let mut sorted = real.clone();
+        sorted.sort();
+        if real != sorted {
+            return Err("real scan_remaining_js_debt output must be sorted".to_string());
+        }
+        Ok(())
+    })?;
+
+    // 13. Wiring scanner hardening regressions: bots cfg stripping, intra-crate collisions,
+    // qualified Type::assoc_fn(), dead non-call refs (`let _ = (fn1, fn2);`), inline mod & same-line attrs.
+    check("oracles.scan_unwired_hardening_regressions", &mut checks, || {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "l2-verifier-wiring-hardening-{}-{nonce}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let _guard = TempDirGuard(base.clone());
+
+        let rules_dir = base.join("crates/l2-c4-rules-core/src");
+        let items_dir = base.join("crates/l2-items-core/src");
+        let hot_dir = base.join("crates/l2-hot-combat-core/src");
+        let server_dir = base.join("crates/l2-server/src");
+        let oracle_dir = base.join("crates/l2-base-c4-verifier/src/oracles");
+        for d in [&rules_dir, &items_dir, &hot_dir, &server_dir, &oracle_dir] {
+            fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+
+        // Core rules: dead tuple ref, bare ref, bots-cfg-only, cfg_attr allow(dead_code),
+        // not(bots)-kept, wired const, inline mod + same-line #[inline].
+        fs::write(
+            rules_dir.join("lib.rs"),
+            "pub const WIRED_CONST: i32 = 42;\n\
+             pub fn real_called() -> i32 { 1 }\n\
+             pub fn bot_cfg_only() -> i32 { 2 }\n\
+             pub fn dead_code_helper_only() -> i32 { 3 }\n\
+             pub fn not_bots_kept() -> i32 { 4 }\n\
+             pub fn dead_ref_a() -> i32 { 5 }\n\
+             pub fn dead_ref_b() -> i32 { 6 }\n\
+             pub fn dead_ref_c() -> i32 { 7 }\n\
+             pub mod inner {\n\
+               #[inline] pub fn inline_wired() -> i32 { 8 }\n\
+               #[inline] pub fn inline_dead() -> i32 { 9 }\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Intra-crate collision: sub_a::fetch_for_npc (wired) vs sub_b::fetch_for_npc (unwired).
+        fs::write(
+            items_dir.join("lib.rs"),
+            "pub mod sub_a;\npub mod sub_b;\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(items_dir.join("sub_a.rs"), "pub fn fetch_for_npc() -> i32 { 1 }\n")
+            .map_err(|e| e.to_string())?;
+        fs::write(items_dir.join("sub_b.rs"), "pub fn fetch_for_npc() -> i32 { 2 }\n")
+            .map_err(|e| e.to_string())?;
+
+        // Qualified path Type::assoc_fn() + method call + signature-typed receiver method call.
+        fs::write(
+            hot_dir.join("lib.rs"),
+            "pub mod effects;\n\
+             pub fn use_sig_receiver(m: &effects::EffectStatModifiers, _arr: [u8; 4]) -> f64 {\n\
+               m.sig_method()\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            hot_dir.join("effects.rs"),
+            "#[derive(Default)]\n\
+             pub struct EffectStatModifiers;\n\
+             impl EffectStatModifiers {\n\
+               pub fn apply_stat(&mut self, _k: &str, _v: f64) {}\n\
+               pub fn sig_method(&self) -> f64 { 1.0 }\n\
+               pub fn unused_sig_method(&self) -> f64 { 2.0 }\n\
+               pub fn dead_method(&self) -> f64 { 0.0 }\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Layer-1 server exercises positive controls AND bot-only / dead-ref traps.
+        fs::write(
+            server_dir.join("main.rs"),
+            "#[cfg(feature = \"bots\")]\n\
+             fn only_with_bots() { let _ = l2_c4_rules_core::bot_cfg_only(); }\n\
+             #[cfg_attr(not(feature = \"bots\"), allow(dead_code))]\n\
+             fn on_bot_killed() { let _ = l2_c4_rules_core::dead_code_helper_only(); }\n\
+             #[cfg(not(feature = \"bots\"))]\n\
+             fn base_only() { let _ = l2_c4_rules_core::not_bots_kept(); }\n\
+             pub fn _fake_wire() {\n\
+               let _ = (l2_c4_rules_core::dead_ref_a, l2_c4_rules_core::dead_ref_b);\n\
+               let _ = l2_c4_rules_core::dead_ref_c;\n\
+             }\n\
+             pub fn real_entry() -> i32 {\n\
+               let _ = l2_c4_rules_core::WIRED_CONST;\n\
+               let mut m = l2_hot_combat_core::effects::EffectStatModifiers::default();\n\
+               m.apply_stat(\"k\", 1.0);\n\
+               let _ = l2_hot_combat_core::use_sig_receiver(&m, [0; 4]);\n\
+               l2_c4_rules_core::real_called()\n\
+                 + l2_c4_rules_core::inner::inline_wired()\n\
+                 + l2_items_core::sub_a::fetch_for_npc()\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        fs::write(
+            oracle_dir.join("probe.rs"),
+            "pub fn check() {\n\
+               let _ = l2_items_core::sub_a::fetch_for_npc();\n\
+               let _ = l2_items_core::sub_b::fetch_for_npc();\n\
+               let mut m = l2_hot_combat_core::effects::EffectStatModifiers::default();\n\
+               m.apply_stat(\"k\", 1.0);\n\
+               let _ = m.sig_method();\n\
+               let _ = m.unused_sig_method();\n\
+               let _ = m.dead_method();\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let stripped = strip_rust_comments_strings_tests_and_bots(
+            "#[cfg(feature = \"bots\")]\nfn b() { secret_bot(); }\n\
+             #[cfg_attr(not(feature = \"bots\"), allow(dead_code))]\nfn d() { secret_dead(); }\n\
+             #[cfg(not(feature = \"bots\"))]\nfn k() { keep_layer1(); }\n",
+        );
+        if stripped.contains("secret_bot") || stripped.contains("secret_dead") {
+            return Err(format!("bots stripping leaked code: {stripped}"));
+        }
+        if !stripped.contains("keep_layer1") {
+            return Err(format!("bots stripping dropped #[cfg(not(feature = \"bots\"))]: {stripped}"));
+        }
+
+        let res = scan_unwired_rules_core(&base);
+        if res.error.is_some() || res.ok {
+            return Err(format!("expected ok=false with no scan error, got {res:?}"));
+        }
+        let unwired: Vec<(&str, &str)> = res
+            .unwired
+            .iter()
+            .map(|u| (u.crate_name.as_str(), u.name.as_str()))
+            .collect();
+        for expected in [
+            ("l2-c4-rules-core", "bot_cfg_only"),
+            ("l2-c4-rules-core", "dead_code_helper_only"),
+            ("l2-c4-rules-core", "dead_ref_a"),
+            ("l2-c4-rules-core", "dead_ref_b"),
+            ("l2-c4-rules-core", "dead_ref_c"),
+            ("l2-c4-rules-core", "inner::inline_dead"),
+            ("l2-items-core", "sub_b::fetch_for_npc"),
+            ("l2-hot-combat-core", "effects::EffectStatModifiers::unused_sig_method"),
+            ("l2-hot-combat-core", "effects::EffectStatModifiers::dead_method"),
+        ] {
+            if !unwired.contains(&expected) {
+                return Err(format!("missing expected unwired {expected:?} in {unwired:?}"));
+            }
+        }
+        for forbidden in [
+            ("l2-c4-rules-core", "real_called"),
+            ("l2-c4-rules-core", "not_bots_kept"),
+            ("l2-c4-rules-core", "inner::inline_wired"),
+            ("l2-items-core", "sub_a::fetch_for_npc"),
+            ("l2-hot-combat-core", "effects::EffectStatModifiers::apply_stat"),
+            ("l2-hot-combat-core", "effects::EffectStatModifiers::sig_method"),
+        ] {
+            if unwired.contains(&forbidden) {
+                return Err(format!("wired symbol wrongly flagged {forbidden:?} in {unwired:?}"));
+            }
+        }
+        if res.verification_note.is_empty() {
+            return Err("UnwiredRulesScanResult.verification_note must not be empty".to_string());
         }
         Ok(())
     })?;
@@ -1907,7 +2206,7 @@ mod tests {
             .expect("workspace root");
         let res = run_selftest(root).expect("selftest must pass");
         assert!(res.ok);
-        assert_eq!(res.passed, 16);
+        assert_eq!(res.passed, 19);
     }
 
     #[test]

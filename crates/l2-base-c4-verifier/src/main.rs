@@ -6,6 +6,10 @@ use std::process::ExitCode;
 
 use std::time::Duration;
 
+use l2_base_c4_verifier::c4_map::{
+    build_completeness_map_report, build_completeness_map_summary, format_completeness_map_human,
+    validate_c4_map,
+};
 use l2_base_c4_verifier::checker::{run_build_and_tree, run_formal_checks, run_pillar1};
 use l2_base_c4_verifier::ci_guard::{run_clippy_diff, run_domain_static_lint};
 use l2_base_c4_verifier::cli::{help_text, parse_args};
@@ -112,6 +116,37 @@ fn main() -> ExitCode {
             }
         }
         return ExitCode::SUCCESS;
+    }
+
+    if opts.map {
+        if let Err(err) = validate_c4_map(Some(&repo_root)) {
+            eprintln!("FAIL: l2-base-c4-verifier --map validation failed: {err}");
+            return ExitCode::FAILURE;
+        }
+        let map_report = build_completeness_map_report(&repo_root, opts.domain);
+        let serialized = match serde_json::to_string_pretty(&map_report) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Failed to serialize --map output: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(out_path) = &opts.out {
+            if let Err(err) = write_json_file(out_path, &serialized) {
+                eprintln!("Error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        if opts.json {
+            println!("{serialized}");
+        } else {
+            print!("{}", format_completeness_map_human(&map_report));
+        }
+        return if map_report.summary.js_scan_error.is_none() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
 
     if opts.ci_guard {
@@ -352,6 +387,7 @@ fn main() -> ExitCode {
     let formal = run_formal_checks(&repo_root, opts.skip_formal);
     let subsystems = base_c4_subsystems();
     let registry_validation = validate_subsystem_registry(&subsystems, &repo_root);
+    let completeness_map = build_completeness_map_summary(&repo_root);
 
     let live_perf = if opts.skip_live {
         LivePerfResult {
@@ -402,6 +438,7 @@ fn main() -> ExitCode {
                 live_perf,
             },
         },
+        completeness_map,
     };
 
     let serialized = match serde_json::to_string_pretty(&report) {

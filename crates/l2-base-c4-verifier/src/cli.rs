@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::c4_map::DomainId;
+
 /// Selectable live TCP smoke suite for `--ci-smoke`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SmokeSuite {
@@ -99,6 +101,8 @@ pub struct CliOptions {
     pub mode: String,
     pub json: bool,
     pub selftest: bool,
+    pub map: bool,
+    pub domain: Option<DomainId>,
     pub ci_guard: bool,
     pub clippy_diff: bool,
     pub base_ref: String,
@@ -121,6 +125,8 @@ impl Default for CliOptions {
             mode: "report".to_string(),
             json: false,
             selftest: false,
+            map: false,
+            domain: None,
             ci_guard: false,
             clippy_diff: false,
             base_ref: "upstream/develop".to_string(),
@@ -183,6 +189,16 @@ where
             "--report" => opts.mode = "report".to_string(),
             "--json" => opts.json = true,
             "--selftest" => opts.selftest = true,
+            "--map" => {
+                opts.map = true;
+                opts.mode = "map".to_string();
+            }
+            "--domain" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "Missing domain number for --domain (expected 0..=10)".to_string())?;
+                opts.domain = Some(DomainId::parse(raw.as_ref())?);
+            }
             "--ci-guard" => {
                 opts.ci_guard = true;
                 opts.mode = "ci-guard".to_string();
@@ -256,6 +272,7 @@ where
         }
     }
     let active_modes = usize::from(opts.selftest)
+        + usize::from(opts.map)
         + usize::from(opts.ci_smoke)
         + usize::from(opts.ci_guard)
         + usize::from(opts.clippy_diff)
@@ -264,9 +281,12 @@ where
     if !opts.help {
         if active_modes > 1 {
             return Err(
-                "--selftest, --ci-smoke, --ci-guard, --clippy-diff, --strict, and --module are mutually exclusive modes"
+                "--selftest, --map, --ci-smoke, --ci-guard, --clippy-diff, --strict, and --module are mutually exclusive modes"
                     .to_string(),
             );
+        }
+        if opts.domain.is_some() && !opts.map {
+            return Err("--domain requires --map".to_string());
         }
         if saw_base && !opts.clippy_diff {
             return Err("--base requires --clippy-diff".to_string());
@@ -302,6 +322,8 @@ pub fn help_text() -> &'static str {
      \x20 --report                Human-readable summary report (default)\n\
      \x20 --json                  Print machine-readable JSON report to stdout\n\
      \x20 --selftest              Run pure unit self-tests (positive + negative controls, no cargo/live server)\n\
+     \x20 --map                   Print unified honest 11-domain C4 (656) completeness map & JS debt (<1s, no server)\n\
+     \x20 --domain <0..10>        Filter --map output to a single domain (requires --map)\n\
      \x20 --ci-guard              Run L2Solo domain static Rust lint + unused-dependency audit across all crates\n\
      \x20 --clippy-diff           Run diff-scoped cargo clippy regression guard against --base <ref>\n\
      \x20 --base <git-ref>        Base git ref for --clippy-diff (default: upstream/develop)\n\

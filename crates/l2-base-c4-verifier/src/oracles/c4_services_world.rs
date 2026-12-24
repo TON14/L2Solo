@@ -41,6 +41,11 @@ const ACCOUNT_1: &str = "headless_1";
 const CHAR_1: &str = "HeadlessChar1";
 const ACCOUNT_2: &str = "headless_2";
 const CHAR_2: &str = "HeadlessChar2";
+const ACCOUNT_3: &str = "headless_3";
+const CHAR_3: &str = "HeadlessChar3";
+const ACCOUNT_4: &str = "headless_4";
+const CHAR_4: &str = "HeadlessChar4";
+const ELVEN_FIGHTER_CLASS_ID: i32 = 18;
 
 const MERCHANT_HELVETIA_ID: i32 = 7081;
 const MERCHANT_HELVETIA_SPOT: (i32, i32, i32) = (80_518, 147_922, -3_506);
@@ -139,6 +144,7 @@ fn extract_first_gatekeeper_dest(html: &str) -> Option<String> {
 
 fn kill_char_for_pk(
     killer: &mut C4WireClient,
+    killer_name: &str,
     victim: &mut C4WireClient,
     db_path: &Path,
     spot: (i32, i32, i32),
@@ -194,7 +200,7 @@ fn kill_char_for_pk(
         .take_while(|p| p.seq >= seq_atk)
         .find_map(|p| (p.opcode == Some(0x04)).then(|| decode_user_info(&p.body).ok()).flatten())
         .ok_or_else(|| "missing killer UserInfo after PK".to_string())?;
-    let row = read_char_ro(db_path, CHAR_1)?;
+    let row = read_char_ro(db_path, killer_name)?;
     // Revive victim back to village for subsequent checks.
     victim.restart_point(0)?;
     victim.pump(Duration::from_millis(300));
@@ -258,7 +264,7 @@ fn check_4_1_karma_npc_refusal(
     // Legitimately gain positive karma by PKing unflagged HeadlessChar2 outside peace zone.
     admin_set_level(c1, 60, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 1, timeout).map_err(fail_msg)?;
-    let (karma, pk) = kill_char_for_pk(c1, c2, db_path, OPEN_FIELD_SPOT, timeout)
+    let (karma, pk) = kill_char_for_pk(c1, CHAR_1, c2, db_path, OPEN_FIELD_SPOT, timeout)
         .map_err(|e| fail_ev("PK setup failed", e))?;
     if karma <= 0 || pk <= 0 {
         return Err(fail_ev(
@@ -756,6 +762,7 @@ fn check_4_16_clan_hall_doors_and_catalog(
 }
 
 fn check_4_17_environmental_zones_and_arenas(
+    game_port: u16,
     c1: &mut C4WireClient,
     c2: &mut C4WireClient,
     db_path: &Path,
@@ -792,7 +799,7 @@ fn check_4_17_environmental_zones_and_arenas(
         .unwrap_or((0, 0));
 
     for &(arena_name, inside_spot, _outside_spot) in ARENA_SPOTS {
-        match kill_char_for_pk(c1, c2, db_path, inside_spot, timeout) {
+        match kill_char_for_pk(c1, CHAR_1, c2, db_path, inside_spot, timeout) {
             Ok((karma_after, pk_after)) => {
                 if karma_after != prev_karma || pk_after != prev_pk {
                     gaps.push(format!(
@@ -803,6 +810,41 @@ fn check_4_17_environmental_zones_and_arenas(
                 prev_pk = pk_after;
             }
             Err(e) => gaps.push(format!("{arena_name}_kill_probe_failed:{e}")),
+        }
+    }
+
+    // Outside-arena negative control: killing c2 outside Giran Arena MUST award karma & PK.
+    let giran_outside = ARENA_SPOTS[0].2;
+    if is_in_giran_arena(
+        f64::from(giran_outside.0),
+        f64::from(giran_outside.1),
+        f64::from(giran_outside.2),
+    ) {
+        gaps.push("giran_outside_spot_unexpectedly_inside_arena".to_string());
+    } else {
+        match login_or_create_char(game_port, ACCOUNT_4, CHAR_4, 0, timeout) {
+            Ok((mut c_out, _)) => {
+                let _ = admin_set_level(&mut c_out, 40, timeout);
+                let _ = admin_give_adena(&mut c_out, CHAR_4, 50_000, timeout);
+                if let Ok(items) = admin_shop_buy(&mut c_out, "weapon-none", 1, 1, timeout)
+                    && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+                {
+                    let _ = c_out.use_item(wpn.object_id);
+                    c_out.pump(Duration::from_millis(120));
+                }
+                match kill_char_for_pk(&mut c_out, CHAR_4, c2, db_path, giran_outside, timeout) {
+                    Ok((out_karma, out_pk)) => {
+                        if out_karma <= 0 || out_pk <= 0 {
+                            gaps.push(format!(
+                                "giran_outside_arena_did_not_award_karma_pk(karma={out_karma},pk={out_pk})"
+                            ));
+                        }
+                    }
+                    Err(e) => gaps.push(format!("giran_outside_arena_kill_probe_failed:{e}")),
+                }
+                c_out.logout_graceful(Duration::from_secs(2));
+            }
+            Err(e) => gaps.push(format!("giran_outside_arena_killer_login_failed:{e}")),
         }
     }
 
@@ -841,24 +883,65 @@ fn check_4_17_environmental_zones_and_arenas(
             gaps.push(format!("damage_zone_no_hp_loss(hp={hp_enter:?}->{hp_after:?})"));
         }
 
-        // Live TCP Mother Tree probe: require a NEW 0x7f effect ID not previously seen in this
-        // session OR C4 Mother Tree shadow enter SystemMessage (114).
-        let seq_mt = admin_teleport_and_appear(c1, MOTHER_TREE_SPOT.0, MOTHER_TREE_SPOT.1, MOTHER_TREE_SPOT.2, timeout)
+        // Live TCP Mother Tree negative control: Human (race=0) MUST NOT receive Elf-only
+        // Mother Tree regen effect (0x7f) or SystemMessage (114).
+        let seq_mt_human = admin_teleport_and_appear(c1, MOTHER_TREE_SPOT.0, MOTHER_TREE_SPOT.1, MOTHER_TREE_SPOT.2, timeout)
             .map_err(fail_msg)?;
         c1.pump(Duration::from_millis(600));
-        let saw_new_mt_effect = c1
-            .packets_from(seq_mt)
+        let human_new_mt_effect = c1
+            .packets_from(seq_mt_human)
             .filter(|p| p.opcode == Some(0x7f))
             .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
             .any(|v| v.iter().any(|(sid, _, _)| !pre_mt_effects.contains(sid)));
-        let saw_mt_sysmsg = c1.packets_from(seq_mt).any(|p| {
+        let human_mt_sysmsg = c1.packets_from(seq_mt_human).any(|p| {
             p.opcode == Some(0x64)
                 && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 114)
         });
-        if !saw_new_mt_effect && !saw_mt_sysmsg {
+        if human_new_mt_effect || human_mt_sysmsg {
             gaps.push(format!(
-                "mother_tree_no_regen_effect(new_0x7f={saw_new_mt_effect},sysmsg_114={saw_mt_sysmsg})"
+                "mother_tree_wrongly_applied_to_human(new_0x7f={human_new_mt_effect},sysmsg_114={human_mt_sysmsg})"
             ));
+        }
+
+        // Live TCP Mother Tree positive control: Elven Fighter (race=1, class_id=18) MUST receive
+        // a NEW 0x7f effect ID OR C4 Mother Tree shadow enter SystemMessage (114).
+        match login_or_create_char(game_port, ACCOUNT_3, CHAR_3, ELVEN_FIGHTER_CLASS_ID, timeout) {
+            Ok((mut c_elf, _)) => {
+                let elf_pre_effects: std::collections::BTreeSet<i32> = c_elf
+                    .packets_from(0)
+                    .filter(|p| p.opcode == Some(0x7f))
+                    .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+                    .flat_map(|v| v.into_iter().map(|(sid, _, _)| sid))
+                    .collect();
+                match admin_teleport_and_appear(
+                    &mut c_elf,
+                    MOTHER_TREE_SPOT.0,
+                    MOTHER_TREE_SPOT.1,
+                    MOTHER_TREE_SPOT.2,
+                    timeout,
+                ) {
+                    Ok(seq_mt_elf) => {
+                        c_elf.pump(Duration::from_millis(600));
+                        let saw_new_mt_effect = c_elf
+                            .packets_from(seq_mt_elf)
+                            .filter(|p| p.opcode == Some(0x7f))
+                            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+                            .any(|v| v.iter().any(|(sid, _, _)| !elf_pre_effects.contains(sid)));
+                        let saw_mt_sysmsg = c_elf.packets_from(seq_mt_elf).any(|p| {
+                            p.opcode == Some(0x64)
+                                && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 114)
+                        });
+                        if !saw_new_mt_effect && !saw_mt_sysmsg {
+                            gaps.push(format!(
+                                "mother_tree_no_regen_effect_on_elf(new_0x7f={saw_new_mt_effect},sysmsg_114={saw_mt_sysmsg})"
+                            ));
+                        }
+                    }
+                    Err(e) => gaps.push(format!("mother_tree_elf_teleport_failed:{e}")),
+                }
+                c_elf.logout_graceful(Duration::from_secs(2));
+            }
+            Err(e) => gaps.push(format!("mother_tree_elf_login_failed:{e}")),
         }
     } else {
         gaps.push("missing_actor_id_for_env_zone_probes".to_string());
@@ -936,7 +1019,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let r_4_16 = check_4_16_clan_hall_doors_and_catalog(&mut c1, &config.data_dir, timeout);
     record_check(&mut ctx, "c4_services_world::clan_hall_doors_and_catalog", GROUP, r_4_16);
     // Arena check runs BEFORE karma PK check so c1 starts clean with karma == 0.
-    let r_4_17 = check_4_17_environmental_zones_and_arenas(&mut c1, &mut c2, &db_path, &config.data_dir, timeout);
+    let r_4_17 = check_4_17_environmental_zones_and_arenas(game_port, &mut c1, &mut c2, &db_path, &config.data_dir, timeout);
     record_check(&mut ctx, "c4_services_world::environmental_zones_and_arenas", GROUP, r_4_17);
 
     // Karma check runs last because it legitimately flags c1 with positive karma.

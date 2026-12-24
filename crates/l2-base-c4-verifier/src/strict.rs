@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::c4_map::{build_completeness_map_summary, CompletenessMapSummary};
 use crate::checker::{
     run_build_and_tree, run_formal_checks, run_pillar1, BuildCheckResult, FormalChecksResult,
     Pillar1Result, BOT_CRATES,
@@ -60,6 +61,7 @@ pub struct StrictReport {
     pub live_perf: LivePerfResult,
     pub registry_validation: RegistryValidation,
     pub subsystems: Vec<SubsystemEntry>,
+    pub completeness_map: CompletenessMapSummary,
     pub red_bugs: Vec<RedBugEntry>,
 }
 
@@ -484,6 +486,7 @@ pub fn run_strict(
     let pillar1 = run_pillar1(repo_root, skip_formal);
     let rule_coverage = check_rule_coverage_with_root(&pillar1.conformance, repo_root);
     let unwired_rules_core = scan_unwired_rules_core(repo_root);
+    let completeness_map = build_completeness_map_summary(repo_root);
     let formal = run_formal_checks(repo_root, skip_formal);
     let subsystems = base_c4_subsystems();
     let registry_validation = validate_subsystem_registry(&subsystems, repo_root);
@@ -564,6 +567,7 @@ pub fn run_strict(
         live_perf,
         registry_validation,
         subsystems,
+        completeness_map,
         red_bugs,
     }
 }
@@ -609,6 +613,22 @@ pub fn format_strict_human_report(report: &StrictReport) -> String {
             report.unwired_rules_core.oracle_refs_wired,
             report.unwired_rules_core.oracle_refs_checked,
             report.unwired_rules_core.unwired.len(),
+        ),
+        format!(
+            "  note: {}",
+            report.unwired_rules_core.verification_note
+        ),
+        format!(
+            "C4 Completeness Map:     c4ParityComplete={}, e2eReadiness={:.1}% ({}/{} green; red={}, stub={}, smoke={}, blind={}, jsDebt={})",
+            report.completeness_map.c4_parity_complete,
+            report.completeness_map.e2e_readiness_pct,
+            report.completeness_map.verified_e2e_green,
+            report.completeness_map.total_contracts,
+            report.completeness_map.oracle_ready_red,
+            report.completeness_map.stub_bypassable,
+            report.completeness_map.smoke_only,
+            report.completeness_map.blind,
+            report.completeness_map.remaining_js_scripts_count,
         ),
         format!(
             "Pillar 1 (Lean c4-spec): {}",
