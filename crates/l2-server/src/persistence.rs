@@ -6202,9 +6202,7 @@ fn compute_wh_deposit_fee(slot_count: usize, fee_per_slot: i64) -> Result<i64, W
             .ok_or(WarehouseError::StackOverflow)?;
         return Ok(fee as i64);
     }
-    let fee = (slot_count as i64)
-        .checked_mul(fee_per_slot)
-        .filter(|&v| v >= 0 && (v as u64) <= MAX_ADENA)
+    let fee = l2_trade_core::conservation::checked_warehouse_deposit_fee(slot_count, fee_per_slot)
         .ok_or(WarehouseError::StackOverflow)?;
     Ok(fee)
 }
@@ -6258,7 +6256,6 @@ fn tx_resolve_clan_wh_actor(
     tx: &Transaction<'_>,
     character_id: i64,
     clan_id: i64,
-    require_leader: bool,
 ) -> Result<i32, WarehouseError> {
     if clan_id <= 0 {
         return Err(WarehouseError::OwnerChanged);
@@ -6278,13 +6275,13 @@ fn tx_resolve_clan_wh_actor(
         return Err(WarehouseError::OwnerChanged);
     };
     if db_clan_id != clan_id
-        || clan_level < 1
-        || (privs & l2_clan_core::lifecycle::CLAN_PRIV_VIEW_WAREHOUSE)
-            != l2_clan_core::lifecycle::CLAN_PRIV_VIEW_WAREHOUSE
+        || !l2_trade_core::conservation::clan_warehouse_access_allowed(
+            clan_level as i32,
+            leader_id == character_id,
+            privs,
+            l2_clan_core::lifecycle::CLAN_PRIV_VIEW_WAREHOUSE,
+        )
     {
-        return Err(WarehouseError::OwnerChanged);
-    }
-    if require_leader && leader_id != character_id {
         return Err(WarehouseError::OwnerChanged);
     }
     Ok(race)
@@ -12489,7 +12486,7 @@ impl WorldStore {
             .conn
             .unchecked_transaction()
             .map_err(|e| WarehouseError::Io(sql_err(e)))?;
-        let _race = tx_resolve_clan_wh_actor(&tx, character_id, clan_id, false)?;
+        let _race = tx_resolve_clan_wh_actor(&tx, character_id, clan_id)?;
         tx_fetch_clan_wh_items(&tx, self.world_data.as_deref(), clan_id)
     }
 
@@ -12513,7 +12510,7 @@ impl WorldStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| WarehouseError::Io(sql_err(e)))?;
         flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
-        let _race = tx_resolve_clan_wh_actor(&tx, character_id, clan_id, false)?;
+        let _race = tx_resolve_clan_wh_actor(&tx, character_id, clan_id)?;
 
         if lines.is_empty() {
             let items = tx_fetch_clan_wh_items(&tx, world_data.as_deref(), clan_id)?;
@@ -12679,7 +12676,7 @@ impl WorldStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| WarehouseError::Io(sql_err(e)))?;
         flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
-        let race = tx_resolve_clan_wh_actor(&tx, character_id, clan_id, true)?;
+        let race = tx_resolve_clan_wh_actor(&tx, character_id, clan_id)?;
 
         if lines.is_empty() {
             let items = tx_fetch_clan_wh_items(&tx, world_data.as_deref(), clan_id)?;
@@ -13232,16 +13229,11 @@ impl WorldStore {
                     "invalid_private_store_purchase",
                 ));
             }
-            let line_total = row
-                .amount
-                .checked_mul(row.price)
-                .filter(|&v| v <= i64::from(i32::MAX))
+            let line_total = l2_trade_core::conservation::checked_line_total(row.amount, row.price)
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "invalid_private_store_purchase")
                 })?;
-            grand_total = grand_total
-                .checked_add(line_total)
-                .filter(|&v| v <= i64::from(i32::MAX))
+            grand_total = l2_trade_core::conservation::checked_adena_sum(grand_total, line_total)
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "invalid_private_store_purchase")
                 })?;
@@ -13520,7 +13512,12 @@ impl WorldStore {
             };
 
             if let Some((dst_id, dst_amt)) = target {
-                let total = dst_amt.checked_add(entry.amount).ok_or_else(|| {
+                let (_, total) = l2_trade_core::conservation::checked_stack_delta(
+                    entry.source_amount,
+                    entry.amount,
+                    dst_amt,
+                )
+                .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "private_store_stack_full")
                 })?;
                 tx.execute(
@@ -13903,12 +13900,19 @@ impl WorldStore {
                         .optional()
                         .map_err(|_| PlayerTradeFailure::Storage)?;
                     if let Some((dst_id, dst_amt)) = target {
+                        let (_, new_dst) = l2_trade_core::conservation::checked_stack_delta(
+                            line.source_amount,
+                            line.amount,
+                            dst_amt,
+                        )
+                        .ok_or(PlayerTradeFailure::StackOverflow)?;
                         let merged = merge_stacks(dst_amt.max(0) as u64, line.amount as u64, MAX_STACK)
                             .filter(|m| m.second == 0)
                             .ok_or(PlayerTradeFailure::StackOverflow)?;
+                        debug_assert_eq!(new_dst, merged.first as i64);
                         tx.execute(
                             "UPDATE items SET amount = ?1 WHERE id = ?2 AND characterId = ?3",
-                            params![merged.first as i64, dst_id, char_id],
+                            params![new_dst, dst_id, char_id],
                         )
                         .map_err(|_| PlayerTradeFailure::Storage)?;
                     } else {

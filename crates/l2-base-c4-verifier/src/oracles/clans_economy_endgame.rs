@@ -4322,7 +4322,10 @@ fn run_private_store_buy_package(
     wait_user_info_store_type(c1, seq_ui, id1, 3, Duration::from_secs(3))?;
 
     let buy_part_res: Result<(i64, i64, i64, i64), String> = (|| {
-        select_target(c2, id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+        let _ = c2.target_cancel();
+        c2.pump(Duration::from_millis(80));
+        select_target(c2, id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)
+            .map_err(|e| format!("select_target c1 for Buy store failed: {e}"))?;
         let seq_list = c2.next_seq();
         c2.action(id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, false)?;
         let list_pkt = c2
@@ -4358,8 +4361,10 @@ fn run_private_store_buy_package(
         let seq_inv1 = c1.next_seq();
         let seq_inv2 = c2.next_seq();
         c2.private_store_sell(id1, &[(c2_shot_oid, SOULSHOT_NG_ID, 2, 150)])?;
-        c1.wait_packet(seq_inv1, Duration::from_secs(3), |p| p.opcode == Some(0x1b))?;
-        c2.wait_packet(seq_inv2, Duration::from_secs(3), |p| p.opcode == Some(0x1b))?;
+        c1.wait_packet(seq_inv1, Duration::from_secs(3), |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("buy-store c1 missing 0x1b after 0x96: {e}"))?;
+        c2.wait_packet(seq_inv2, Duration::from_secs(3), |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("buy-store c2 missing 0x1b after 0x96: {e}"))?;
 
         let c1_adena1 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
         let c2_adena1 = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
@@ -4451,7 +4456,10 @@ fn run_private_store_buy_package(
         wait_user_info_store_type(c1, seq_pui, id1, 8, Duration::from_secs(3))
             .map_err(|e| format!("Package Sell did not advertise UserInfo store_type=8: {e}"))?;
 
-        select_target(c2, id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+        let _ = c2.target_cancel();
+        c2.pump(Duration::from_millis(80));
+        select_target(c2, id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)
+            .map_err(|e| format!("select_target c1 for Package Sell failed: {e}"))?;
         let seq_pl = c2.next_seq();
         c2.action(id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, false)?;
         let pl_pkt = c2
@@ -4487,8 +4495,10 @@ fn run_private_store_buy_package(
         let seq_pb1 = c1.next_seq();
         let seq_pb2 = c2.next_seq();
         c2.private_store_buy(id1, &[(c1_shot_oid, 2, 100), (c1_dagger_oid, 1, 300)])?;
-        c1.wait_packet(seq_pb1, Duration::from_secs(3), |p| p.opcode == Some(0x1b))?;
-        c2.wait_packet(seq_pb2, Duration::from_secs(3), |p| p.opcode == Some(0x1b))?;
+        c1.wait_packet(seq_pb1, Duration::from_secs(3), |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("package sell c1 missing 0x1b after 0x79: {e}"))?;
+        c2.wait_packet(seq_pb2, Duration::from_secs(3), |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("package sell c2 missing 0x1b after 0x79: {e}"))?;
         let pk_c1_adena1 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
         let pk_c2_adena1 = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
         let pk_c1_shots1 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;

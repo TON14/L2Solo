@@ -419,17 +419,6 @@ pub(super) fn handle_bypass_warehouse(
                 let Some(ch) = st.character_by_id(char_id) else {
                     return;
                 };
-                let is_leader = st
-                    .clan_by_id(clan_id)
-                    .is_some_and(|c| c.level >= 1 && c.leader_id == char_id);
-                if !is_leader {
-                    if let Some(session) = state.sessions.get_mut(&conn_id) {
-                        session.active_warehouse = None;
-                    }
-                    let fail = encode_action_failed();
-                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                    return;
-                }
                 let Ok(wh) = st.fetch_clan_warehouse_items(char_id, clan_id) else {
                     if let Some(session) = state.sessions.get_mut(&conn_id) {
                         session.active_warehouse = None;
@@ -1672,12 +1661,13 @@ mod tests {
             let mem_after = st.character_by_id(member_id).unwrap();
             assert_eq!(total_adena_of(&mem_after.items), 0, "exact 30 adena fee spent");
 
-            // Even WITH CLAN_PRIV_VIEW_WAREHOUSE, non-leader cannot withdraw!
+            // Member WITH CLAN_PRIV_VIEW_WAREHOUSE CAN withdraw unreserved items; revoking blocks it again.
+            let wh_item_id = wh[0].id;
             let res = st.clan_warehouse_withdraw_batch(
                 member_id,
                 clan_id,
                 &[WarehouseLineSpec {
-                    item_id: wh[0].id,
+                    item_id: wh_item_id,
                     self_id: 1060,
                     amount: 1,
                     stackable: true,
@@ -1685,7 +1675,48 @@ mod tests {
                 10_000.0,
                 now_ms,
             );
-            assert_eq!(res, Err(WarehouseError::OwnerChanged), "non-leader cannot withdraw");
+            let wh = res.expect("member with CP_CL_VIEW_WAREHOUSE must be able to withdraw");
+            assert_eq!(wh[0].amount, 3, "4 - 1 withdrawn by privileged member");
+            let mem_redep = st
+                .clan_warehouse_deposit_batch(
+                    member_id,
+                    clan_id,
+                    &[WarehouseLineSpec {
+                        item_id: mem_pot_id,
+                        self_id: 1060,
+                        amount: 1,
+                        stackable: true,
+                    }],
+                    200,
+                    0,
+                    now_ms,
+                )
+                .unwrap();
+            assert_eq!(mem_redep[0].amount, 4, "restored to 4 for reserved-amount test");
+            // Revoke CLAN_PRIV_VIEW_WAREHOUSE -> member is denied withdraw again.
+            st.set_character_clan_privileges(member_id, 0).unwrap();
+            let denied = st.clan_warehouse_withdraw_batch(
+                member_id,
+                clan_id,
+                &[WarehouseLineSpec {
+                    item_id: mem_redep[0].id,
+                    self_id: 1060,
+                    amount: 1,
+                    stackable: true,
+                }],
+                10_000.0,
+                now_ms,
+            );
+            assert_eq!(
+                denied,
+                Err(WarehouseError::OwnerChanged),
+                "revoking CLAN_PRIV_VIEW_WAREHOUSE must block withdraw"
+            );
+            st.set_character_clan_privileges(
+                member_id,
+                l2_clan_core::lifecycle::CLAN_PRIV_VIEW_WAREHOUSE,
+            )
+            .unwrap();
         }
 
         // 3. reservedAmount is hidden from view and protected from withdrawal.
