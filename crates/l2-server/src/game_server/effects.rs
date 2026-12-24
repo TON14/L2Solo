@@ -1162,7 +1162,7 @@ pub(super) fn refresh_player_after_effect_change(
         let mask = compute_abnormal_mask(&s.effects, now_ms);
         let abn = build_abnormal_status_update_packet(&s.effects, now_ms);
         let sb = build_short_buff_status_update_packet(&s.effects, now_ms);
-        let pvp_flag = i32::from(now_ms < s.pvp_flag_until_ms);
+        let pvp_flag = super::pvp::session_pvp_flag_wire(s, now_ms);
         Some((
             a.char_id,
             a.head,

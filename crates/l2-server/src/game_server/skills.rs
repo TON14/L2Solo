@@ -503,7 +503,33 @@ fn target_is_valid(
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
         if semantic.target == "enemy" {
-            return Err(Some(CONSOLE_INCORRECT_TARGET));
+            if target_id == player_id {
+                return Err(Some(CONSOLE_INCORRECT_TARGET));
+            }
+            let Some(&tconn) = state.char_to_conn.get(&target_i64) else {
+                return Err(Some(CONSOLE_INCORRECT_TARGET));
+            };
+            if semantic.undead_only {
+                return Err(Some(CONSOLE_INCORRECT_TARGET));
+            }
+            let Some(tsnap) = state.hot_world.get_entity(target_id) else {
+                return Err(None);
+            };
+            if (tsnap.flags & FLAG_ALIVE) == 0 {
+                return Err(None);
+            }
+            let Some(tactor) = state.sessions.get(&tconn).and_then(|s| s.actor.as_ref()) else {
+                return Err(None);
+            };
+            if !ctrl && !super::pvp::is_player_auto_attackable_no_peace(state, conn_id, tconn, state.wall_clock.now_ms()) {
+                return Err(None);
+            }
+            return Ok((
+                f64::from(tsnap.x),
+                f64::from(tsnap.y),
+                f64::from(tsnap.z),
+                tactor.radius,
+            ));
         }
         // A player resurrection target must have a live player session; a dead
         // actor with no connection (for example a bot actor or a disconnected
@@ -1149,20 +1175,50 @@ pub(super) fn handle_skill_use_request(
     };
 
     // C4 peace-zone refusal (`SkillExec.handleUser`): an enemy skill against a
-    // playable bot is refused when the caster or target stands in a peace zone
-    // (checked after the Ctrl/relation permission gate, before cast start).
-    let target_is_bot = state
-        .sessions
-        .get(&conn_id)
-        .is_some_and(|s| s.known_bots.contains(&i64::from(target_u32)))
+    // playable target (bot or live player) is refused when the caster or target
+    // stands in a peace zone (checked after Ctrl/relation gate, before cast start).
+    let target_player_conn = if target_u32 != player_id
+        && state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.known_actors.contains(&i64::from(target_u32)))
+    {
+        state.char_to_conn.get(&i64::from(target_u32)).copied()
+    } else {
+        None
+    };
+    let target_is_bot = target_player_conn.is_none()
+        && state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.known_bots.contains(&i64::from(target_u32)))
         && super::bots::is_bot_id(state, target_u32);
-    if target_is_bot && semantic.target == "enemy" {
+    if (target_is_bot || target_player_conn.is_some()) && semantic.target == "enemy" {
+        if super::pvp::refuse_same_cc_attack(
+            state,
+            conn_id,
+            i64::from(player_id),
+            i64::from(target_u32),
+            outbound,
+        ) {
+            return;
+        }
+        let target_karma = if let Some(tconn) = target_player_conn {
+            state
+                .sessions
+                .get(&tconn)
+                .and_then(|s| s.actor.as_ref().map(|a| a.karma))
+                .unwrap_or(0)
+        } else {
+            super::bots::bot_view_karma(state, i64::from(target_u32))
+        };
         if let Some(psnap) = state.hot_world.get_entity(player_id) {
             if super::pvp::refuse_peace_zone_attack(
                 world_data,
                 state,
                 conn_id,
                 player_id,
+                target_karma,
                 (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z)),
                 (tx, ty, tz),
                 outbound,
@@ -1334,6 +1390,37 @@ pub(super) fn tick_player_skill_approach(
             s.skill_approach = None;
         }
         let _ = state.hot_world.stop_movement(player_id);
+        if semantic.target == "enemy" && approach.target_id != player_id {
+            let target_karma_opt = state
+                .char_to_conn
+                .get(&i64::from(approach.target_id))
+                .and_then(|&tconn| {
+                    state
+                        .sessions
+                        .get(&tconn)
+                        .and_then(|s| s.actor.as_ref().map(|a| a.karma))
+                })
+                .or_else(|| {
+                    super::bots::is_bot_id(state, approach.target_id)
+                        .then(|| super::bots::bot_view_karma(state, i64::from(approach.target_id)))
+                });
+            if let Some(target_karma) = target_karma_opt {
+                if let Some(tsnap) = state.hot_world.get_entity(approach.target_id) {
+                    if super::pvp::refuse_peace_zone_attack(
+                        world_data,
+                        state,
+                        conn_id,
+                        player_id,
+                        target_karma,
+                        (px, py, f64::from(psnap.z)),
+                        (f64::from(tsnap.x), f64::from(tsnap.y), f64::from(tsnap.z)),
+                        outbound,
+                    ) {
+                        return;
+                    }
+                }
+            }
+        }
         begin_skill_cast(
             world_data,
             store,
@@ -1661,7 +1748,7 @@ pub(super) fn tick_player_skill_cast(
             // C4 flags the attacker at an offensive skill's landing, resisted or
             // not (`Attack.applyRemoteCastEffect` -> `PvpFlag.attack`).
             if cast.is_enemy_target {
-                super::pvp::mark_attack_on_bot(
+                super::pvp::mark_attack_on_playable(
                     world_data,
                     store,
                     state,
@@ -3136,7 +3223,10 @@ fn apply_combat_point_damage(
             super::arena::opponent_alive(state, cast.target_id)
         } else if let Some(npc) = state.npc_world.npcs.get(&cast.target_id) {
             !npc.dead && npc.template.is_attackable()
-        } else if super::bots::is_bot_id(state, cast.target_id) {
+        } else if super::bots::is_bot_id(state, cast.target_id)
+            || (cast.target_id != player_id
+                && state.char_to_conn.contains_key(&i64::from(cast.target_id)))
+        {
             state.hot_world.get_entity(cast.target_id).is_some_and(|snap| {
                 !super::pvp::is_peace_zone_blocked(
                     world_data,
@@ -3223,6 +3313,9 @@ fn apply_combat_point_damage(
             super::arena::sync_opponent_cp(state, tid, f64::from(new_cp));
         }
         if let Some(&tconn) = state.char_to_conn.get(&i64::from(tid)) {
+            super::pvp::mark_attack_on_playable(
+                world_data, store, state, conn_id, player_id, tid, now_ms, outbound,
+            );
             emit_vitals_status(
                 state,
                 tconn,
@@ -3236,7 +3329,7 @@ fn apply_combat_point_damage(
                 outbound,
             );
         } else if super::bots::is_bot_id(state, tid) {
-            super::pvp::mark_attack_on_bot(
+            super::pvp::mark_attack_on_playable(
                 world_data, store, state, conn_id, player_id, tid, now_ms, outbound,
             );
             super::bots::notify_bot_attacked(state, tid, player_id);

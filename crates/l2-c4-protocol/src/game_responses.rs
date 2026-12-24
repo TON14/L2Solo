@@ -439,6 +439,10 @@ pub fn encode_recipe_shop_msg(actor_id: i32, title: &str) -> Vec<u8> {
     encode_d_string(0xdb, actor_id, title)
 }
 
+pub fn encode_char_delete_ok() -> Vec<u8> {
+    encode_empty(0x23)
+}
+
 pub fn encode_restart() -> Vec<u8> {
     encode_single_d(0x5f, 1)
 }

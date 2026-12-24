@@ -11,8 +11,8 @@
         "bytes": 629901
       },
       "adapter-results.json": {
-        "sha256": "969806e53c074f7d4d3f0628fce91d9f013f918d3c10f655245544b2cbec6d3c",
-        "bytes": 99281
+        "sha256": "5cb9361be23ba0390a1c21950912bfc8e3a284db8da19a9928edbd950fdf2d53",
+        "bytes": 99275
       },
       "existing-test-results.json": {
         "sha256": "b6a711b45919a56f181b1fe799c62a3c189c63cfca15fa17b5079f36bb1193a6",
@@ -2589,7 +2589,7 @@
         "ruleId": "pvp.config_defaults",
         "vectors": 1,
         "messages": [
-          "config-default audit: pure dependency constants verified for [pvpProperties.MinKarma, pvpProperties.MaxKarma, pvpProperties.XPDivider, pvpProperties.MinimumPKRequiredToDrop, ratesProperties.KarmaDropLimit, ratesProperties.KarmaRateDrop, ratesProperties.KarmaRateDropItem, ratesProperties.KarmaRateDropEquip, ratesProperties.KarmaRateDropEquipWeapon, nativeVsReference.flagMs.native, nativeVsReference.partyRewardRadius.native], but reference/runtime config fields are unverified (pvpProperties.BaseKarmaLost/AwardPKKillPVPPoint/PvPVsNormalTime/PvPVsPvPTime, altSettings.*, otherProperties.{PartyXpCutoffMethod,PartyXpCutoffPercent,PartyXpCutoffLevel}, requestTimeoutSeconds, nativeVsReference reference values/notes); no public pure Rust functions/constants expose them, so full vector execution is blocked"
+          "config-default audit: pure dependency constants verified for [pvpProperties.MinKarma, pvpProperties.MaxKarma, pvpProperties.XPDivider, pvpProperties.MinimumPKRequiredToDrop, ratesProperties.KarmaDropLimit, ratesProperties.KarmaRateDrop, ratesProperties.KarmaRateDropItem, ratesProperties.KarmaRateDropEquip, ratesProperties.KarmaRateDropEquipWeapon, pvpProperties.PvPVsPvPTime, nativeVsReference.partyRewardRadius.native], but reference/runtime config fields are unverified (pvpProperties.BaseKarmaLost/AwardPKKillPVPPoint/PvPVsNormalTime, altSettings.*, otherProperties.{PartyXpCutoffMethod,PartyXpCutoffPercent,PartyXpCutoffLevel}, requestTimeoutSeconds, nativeVsReference reference values/notes); no public pure Rust functions/constants expose them, so full vector execution is blocked"
         ],
         "matchingDivergenceIds": [
           "pvp.config_defaults#1"
@@ -2616,7 +2616,7 @@
         "ruleId": "pvp.kill_tally",
         "vectors": 1,
         "messages": [
-          "flag-duration vector also pins Lisvus PvP-vs-normal/PvP timers (40000/20000 ms) not exposed by l2-c4-rules-core; PVP_FLAG_MS matches"
+          "flag-duration vector also pins Lisvus PvP-vs-normal timer (40000 ms) not exposed by l2-c4-rules-core; PVP_FLAG_MS matches C4 PvP-vs-PvP 20000 ms"
         ],
         "matchingDivergenceIds": [
           "pvp.kill_tally#1",
@@ -3409,13 +3409,13 @@
         "ruleId": "pvp.config_defaults",
         "vectorId": "lisvus-and-native-config-audit",
         "file": "pvp-flags.json",
-        "message": "config-default audit: pure dependency constants verified for [pvpProperties.MinKarma, pvpProperties.MaxKarma, pvpProperties.XPDivider, pvpProperties.MinimumPKRequiredToDrop, ratesProperties.KarmaDropLimit, ratesProperties.KarmaRateDrop, ratesProperties.KarmaRateDropItem, ratesProperties.KarmaRateDropEquip, ratesProperties.KarmaRateDropEquipWeapon, nativeVsReference.flagMs.native, nativeVsReference.partyRewardRadius.native], but reference/runtime config fields are unverified (pvpProperties.BaseKarmaLost/AwardPKKillPVPPoint/PvPVsNormalTime/PvPVsPvPTime, altSettings.*, otherProperties.{PartyXpCutoffMethod,PartyXpCutoffPercent,PartyXpCutoffLevel}, requestTimeoutSeconds, nativeVsReference reference values/notes); no public pure Rust functions/constants expose them, so full vector execution is blocked"
+        "message": "config-default audit: pure dependency constants verified for [pvpProperties.MinKarma, pvpProperties.MaxKarma, pvpProperties.XPDivider, pvpProperties.MinimumPKRequiredToDrop, ratesProperties.KarmaDropLimit, ratesProperties.KarmaRateDrop, ratesProperties.KarmaRateDropItem, ratesProperties.KarmaRateDropEquip, ratesProperties.KarmaRateDropEquipWeapon, pvpProperties.PvPVsPvPTime, nativeVsReference.partyRewardRadius.native], but reference/runtime config fields are unverified (pvpProperties.BaseKarmaLost/AwardPKKillPVPPoint/PvPVsNormalTime, altSettings.*, otherProperties.{PartyXpCutoffMethod,PartyXpCutoffPercent,PartyXpCutoffLevel}, requestTimeoutSeconds, nativeVsReference reference values/notes); no public pure Rust functions/constants expose them, so full vector execution is blocked"
       },
       {
         "ruleId": "pvp.kill_tally",
         "vectorId": "flag-duration-ms",
         "file": "pvp-kill-tally.json",
-        "message": "flag-duration vector also pins Lisvus PvP-vs-normal/PvP timers (40000/20000 ms) not exposed by l2-c4-rules-core; PVP_FLAG_MS matches"
+        "message": "flag-duration vector also pins Lisvus PvP-vs-normal timer (40000 ms) not exposed by l2-c4-rules-core; PVP_FLAG_MS matches C4 PvP-vs-PvP 20000 ms"
       },
       {
         "ruleId": "quest.declarative_drop_rules",

@@ -384,7 +384,9 @@ struct ConnSession {
     /// emit `EtcStatusUpdate` only when the grade changes.
     expertise_penalty: i32,
     /// Wall-clock deadline of the 15 s C4 PvP flag (0 = unflagged).
+    pvp_flag_started_ms: u64,
     pvp_flag_until_ms: u64,
+    pvp_flag_wire: i32,
     /// Last reported C4 Weight Penalty grade (`C4WeightPenalty.penalty`); used to
     /// emit `EtcStatusUpdate` only when the grade changes.
     weight_penalty: i32,
@@ -472,7 +474,9 @@ impl ConnSession {
             skill_reuse_duration_ms: HashMap::new(),
             skill_reuse_level: HashMap::new(),
             expertise_penalty: 0,
+            pvp_flag_started_ms: 0,
             pvp_flag_until_ms: 0,
+            pvp_flag_wire: 0,
             weight_penalty: 0,
             falling_until_ms: 0,
             in_water: false,

@@ -790,15 +790,15 @@ fn pvp_config_defaults(vector: &Value) -> Outcome {
     cmp_expected_i64(rates, "KarmaRateDropEquip", "ratesProperties.KarmaRateDropEquip", to_pct(pk_drop_item_chance(true, false)), &mut diffs, &mut verified);
     cmp_expected_i64(rates, "KarmaRateDropEquipWeapon", "ratesProperties.KarmaRateDropEquipWeapon", to_pct(pk_drop_item_chance(true, true)), &mut diffs, &mut verified);
 
+    cmp_expected_i64(pvp, "PvPVsPvPTime", "pvpProperties.PvPVsPvPTime", PVP_FLAG_MS as i64, &mut diffs, &mut verified);
     let native = expected.get("nativeVsReference");
-    cmp_expected_i64(native.and_then(|n| n.get("flagMs")), "native", "nativeVsReference.flagMs.native", PVP_FLAG_MS as i64, &mut diffs, &mut verified);
     cmp_expected_i64(native.and_then(|n| n.get("partyRewardRadius")), "native", "nativeVsReference.partyRewardRadius.native", PARTY_REWARD_RADIUS.round() as i64, &mut diffs, &mut verified);
 
     if !diffs.is_empty() {
         return finish(diffs);
     }
     Outcome::Unsupported(format!(
-        "config-default audit: pure dependency constants verified for [{}], but reference/runtime config fields are unverified (pvpProperties.BaseKarmaLost/AwardPKKillPVPPoint/PvPVsNormalTime/PvPVsPvPTime, altSettings.*, otherProperties.{{PartyXpCutoffMethod,PartyXpCutoffPercent,PartyXpCutoffLevel}}, requestTimeoutSeconds, nativeVsReference reference values/notes); no public pure Rust functions/constants expose them, so full vector execution is blocked",
+        "config-default audit: pure dependency constants verified for [{}], but reference/runtime config fields are unverified (pvpProperties.BaseKarmaLost/AwardPKKillPVPPoint/PvPVsNormalTime, altSettings.*, otherProperties.{{PartyXpCutoffMethod,PartyXpCutoffPercent,PartyXpCutoffLevel}}, requestTimeoutSeconds, nativeVsReference reference values/notes); no public pure Rust functions/constants expose them, so full vector execution is blocked",
         verified.join(", ")
     ))
 }

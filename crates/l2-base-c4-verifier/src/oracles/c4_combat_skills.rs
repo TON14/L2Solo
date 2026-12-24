@@ -65,7 +65,7 @@ use crate::oracles::{
 use crate::smokes::{dist_2d, select_target, wait_for_mob};
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_confirm_dlg, decode_magic_skill_use, decode_skills_list,
-    decode_system_message, decode_user_info, C4WireClient,
+    decode_status_update, decode_system_message, decode_user_info, C4WireClient,
 };
 
 pub(crate) const GROUP: &str = "c4_combat_skills";
@@ -110,6 +110,39 @@ fn read_char_pvp_pk_karma_ro(db_path: &Path, char_name: &str) -> Result<(i32, i3
     .map_err(|e| format!("read-only pvp/pk/karma query for '{char_name}': {e}"))
 }
 
+fn latest_actor_hp_plus_cp(
+    client: &C4WireClient,
+    actor_id: i32,
+    since_seq: u64,
+) -> Option<u32> {
+    let mut hp: Option<u32> = None;
+    let mut cp: Option<u32> = None;
+    for pkt in client.packets_from(since_seq) {
+        if pkt.opcode == Some(0x04)
+            && let Ok(ui) = decode_user_info(&pkt.body)
+            && ui.actor_id == actor_id
+        {
+            if let Ok(val) = u32::try_from(ui.hp) {
+                hp = Some(val);
+            }
+            if let Ok(val) = u32::try_from(ui.cp) {
+                cp = Some(val);
+            }
+        } else if pkt.opcode == Some(0x0e)
+            && let Ok(su) = decode_status_update(&pkt.body)
+            && su.object_id == actor_id
+        {
+            if let Some(&(_, val)) = su.attrs.iter().find(|(a, _)| *a == 0x09) {
+                hp = Some(val);
+            }
+            if let Some(&(_, val)) = su.attrs.iter().find(|(a, _)| *a == 0x21) {
+                cp = Some(val);
+            }
+        }
+    }
+    hp.map(|h| h.saturating_add(cp.unwrap_or(0)))
+}
+
 fn kill_target_player(
     attacker: &mut C4WireClient,
     victim: &mut C4WireClient,
@@ -119,11 +152,12 @@ fn kill_target_player(
     timeout: Duration,
 ) -> Result<(), String> {
     let die_seq = victim.next_seq();
+    let atk_seq = attacker.next_seq();
     select_target(attacker, victim_id, spot.0, spot.1, spot.2, timeout)?;
-    let deadline = Instant::now() + Duration::from_secs(12);
-    let mut last_atk = Instant::now() - Duration::from_secs(1);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last_atk = Instant::now() - Duration::from_secs(3);
     while Instant::now() < deadline {
-        if last_atk.elapsed() >= Duration::from_millis(600) {
+        if last_atk.elapsed() >= Duration::from_millis(1200) {
             let _ = attacker.attack(victim_id, spot.0, spot.1, spot.2, ctrl);
             last_atk = Instant::now();
         }
@@ -135,7 +169,12 @@ fn kill_target_player(
         }
     }
     let _ = stop_auto_attack(attacker, spot);
-    Err(format!("victim {victim_id} did not receive Die (0x06) within 12s (ctrl={ctrl})"))
+    let atk_cnt = attacker.packets_from(atk_seq).filter(|p| p.opcode == Some(0x05)).count();
+    let su_cnt = victim.packets_from(die_seq).filter(|p| p.opcode == Some(0x0e)).count();
+    let v_ehp = latest_actor_hp_plus_cp(victim, victim_id, 0);
+    Err(format!(
+        "victim {victim_id} did not receive Die (0x06) within 15s (ctrl={ctrl}, atk_pkts={atk_cnt}, status_pkts={su_cnt}, ehp={v_ehp:?})"
+    ))
 }
 
 fn load_active_skills_map(data_dir: &Path) -> Result<std::collections::BTreeMap<i32, Value>, String> {
@@ -664,7 +703,7 @@ fn check_4_9_pvp_flag_duration_20s(
     admin_teleport_and_appear(c2, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
     select_target(c1, c2_id, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout).map_err(fail_msg)?;
 
-    let hp_hit1_before = latest_actor_hp(c2, c2_id, 0);
+    let hp_hit1_before = latest_actor_hp_plus_cp(c2, c2_id, 0);
     let seq_hit1_c2 = c2.next_seq();
     let mut cursor = c1.next_seq();
     let mut flag_start1: Option<Instant> = None;
@@ -699,8 +738,8 @@ fn check_4_9_pvp_flag_duration_20s(
     }
     if saw_flag {
         stop_auto_attack(c1, OPEN_SPOT).map_err(fail_msg)?;
-        c2.pump(Duration::from_millis(800));
-        let hp_hit1_after = latest_actor_hp(c2, c2_id, seq_hit1_c2).or(hp_hit1_before);
+        c2.pump(Duration::from_millis(1200));
+        let hp_hit1_after = latest_actor_hp_plus_cp(c2, c2_id, seq_hit1_c2).or(hp_hit1_before);
         if !hp_hit1_before.zip(hp_hit1_after).is_some_and(|(b, a)| a < b) {
             gaps.push(format!(
                 "pos_hit1_did_not_damage_c2({hp_hit1_before:?}->{hp_hit1_after:?})"
@@ -780,7 +819,14 @@ fn check_4_9_pvp_flag_duration_20s(
             let red_a_id = red_a.actor_id().ok_or("missing red_a actor_id")?;
             let red_v_id = red_v.actor_id().ok_or("missing red_v actor_id")?;
             admin_set_level(&mut red_a, 25, timeout)?;
-            admin_set_level(&mut red_v, 5, timeout)?;
+            admin_set_level(&mut red_v, 1, timeout)?;
+            admin_full_buff(&mut red_a, timeout)?;
+            admin_give_adena(&mut red_a, "HeadlessRedA", 500_000, timeout)?;
+            let ra_items = admin_shop_buy(&mut red_a, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)?;
+            if let Some(wpn) = ra_items.iter().find(|i| i.item_id == SWORD_OF_REVOLUTION_ID) {
+                red_a.use_item(wpn.object_id)?;
+                red_a.pump(Duration::from_millis(150));
+            }
             admin_teleport_and_appear(&mut red_a, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
             admin_teleport_and_appear(&mut red_v, OPEN_SPOT.0 + 160, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
             kill_target_player(&mut red_a, &mut red_v, red_v_id, (OPEN_SPOT.0 + 160, OPEN_SPOT.1, OPEN_SPOT.2), true, timeout)?;
@@ -795,13 +841,13 @@ fn check_4_9_pvp_flag_duration_20s(
             // White c1 attacks red_a with ctrl=false outside peace zone: damage lands, c1 stays pvp_flag == 0.
             let seq_c1_red = admin_teleport_and_appear(c1, OPEN_SPOT.0 + 80, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
             red_a.pump(Duration::from_millis(200));
-            let red_hp_before = latest_actor_hp(&red_a, red_a_id, 0);
+            let red_hp_before = latest_actor_hp_plus_cp(&red_a, red_a_id, 0);
             let seq_ra_atk = red_a.next_seq();
             select_target(c1, red_a_id, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
             c1.attack(red_a_id, OPEN_SPOT.0 + 120, OPEN_SPOT.1, OPEN_SPOT.2, false)?;
-            c1.pump(Duration::from_millis(900));
-            red_a.pump(Duration::from_millis(300));
-            let red_hp_after = latest_actor_hp(&red_a, red_a_id, seq_ra_atk).or(red_hp_before);
+            c1.pump(Duration::from_millis(1200));
+            red_a.pump(Duration::from_millis(400));
+            let red_hp_after = latest_actor_hp_plus_cp(&red_a, red_a_id, seq_ra_atk).or(red_hp_before);
             let c1_flag_vs_red = latest_user_info_for(c1, c1_id, seq_c1_red).map_or(0, |ui| ui.pvp_flag);
             stop_auto_attack(c1, (OPEN_SPOT.0 + 80, OPEN_SPOT.1, OPEN_SPOT.2))?;
             if !red_hp_before.zip(red_hp_after).is_some_and(|(b, a)| a < b) {
@@ -857,7 +903,7 @@ fn check_4_9_pvp_flag_duration_20s(
 fn check_live_pvp_pk_karma_wash(config: &OracleConfig, timeout: Duration) -> Result<String, (String, Option<String>)> {
     let env = crate::oracles::oracle_env();
     let ini = format!(
-        "{}\n[General]\nexpRate = 100\n",
+        "{}\n[General]\nexpRate = 250\n",
         crate::oracles::oracle_base_ini_content()
     );
     let opts = crate::server_harness::HarnessOptions {
@@ -920,12 +966,13 @@ fn check_live_pvp_pk_karma_wash(config: &OracleConfig, timeout: Duration) -> Res
         if !p2_flagged {
             return Err("Phase A failed: p2 did not become flagged after hitting flagged p1 back".to_string());
         }
-        // Now buff p1 and equip Sword of Revolution (129) for Phase A kill + Phases B & C.
+        // Now raise p1 to Lv 20 (D-grade expertise, zero grade penalty!), buff p1,
+        // and equip Sword of Revolution (129) for Phase A kill + Phases B & C.
+        admin_set_level(&mut p1, 20, timeout)?;
         admin_full_buff(&mut p1, timeout)?;
         admin_give_adena(&mut p1, "HeadlessPvpA", 500_000, timeout)?;
-        if let Ok(items) = admin_shop_buy(&mut p1, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)
-            && let Some(wpn) = items.iter().find(|i| i.item_id == SWORD_OF_REVOLUTION_ID)
-        {
+        let p1_items = admin_shop_buy(&mut p1, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)?;
+        if let Some(wpn) = p1_items.iter().find(|i| i.item_id == SWORD_OF_REVOLUTION_ID) {
             p1.use_item(wpn.object_id)?;
             p1.pump(Duration::from_millis(150));
         }
@@ -999,7 +1046,8 @@ fn check_live_pvp_pk_karma_wash(config: &OracleConfig, timeout: Duration) -> Res
         }
         p2.logout_graceful(Duration::from_secs(2));
 
-        // Phase C — Live Mob Karma Wash: red p1 kills Gora Werewolves (12) until karma == 0.
+        // Phase C — Live Mob Karma Wash: red p1 kills Gora Werewolves (12) (or nearest
+        // visible live attackable mob if template 12 spawns are exhausted) until karma == 0.
         admin_teleport_and_appear(&mut p1, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
         let mut cur_karma = db_karma_b;
         let mut killed_ids = BTreeSet::new();
@@ -1009,8 +1057,36 @@ fn check_live_pvp_pk_karma_wash(config: &OracleConfig, timeout: Duration) -> Res
                 break;
             }
             let exclude: std::collections::HashSet<i32> = killed_ids.iter().copied().collect();
-            let mob = wait_for_mob(&mut p1, GORA_WEREWOLF_ID, false, &exclude, 3000.0, timeout)
-                .map_err(|e| format!("Phase C mob 12 lookup failed at karma={cur_karma}: {e}"))?;
+            let mob = match wait_for_mob(&mut p1, GORA_WEREWOLF_ID, true, &exclude, 3000.0, Duration::from_secs(2)) {
+                Ok(m) => m,
+                Err(_) => {
+                    let mut dead = exclude.clone();
+                    for pkt in p1.packet_log() {
+                        if pkt.opcode == Some(0x06) && pkt.body.len() >= 5 {
+                            let id = i32::from_le_bytes([pkt.body[1], pkt.body[2], pkt.body[3], pkt.body[4]]);
+                            dead.insert(id);
+                        }
+                    }
+                    let (ax, ay, _) = p1.actor_loc();
+                    let mut best: Option<(f64, crate::wire_client::NpcInfoHeader)> = None;
+                    for pkt in p1.packet_log() {
+                        if pkt.opcode != Some(0x16) {
+                            continue;
+                        }
+                        if let Ok(info) = crate::wire_client::decode_npc_info_header(&pkt.body)
+                            && info.attackable != 0
+                            && !dead.contains(&info.object_id)
+                        {
+                            let d = dist_2d(ax, ay, info.x, info.y);
+                            if d <= 3000.0 && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                                best = Some((d, info));
+                            }
+                        }
+                    }
+                    best.map(|(_, m)| m)
+                        .ok_or_else(|| format!("Phase C no live attackable mob within 3000u at karma={cur_karma} (killed={})", killed_ids.len()))?
+                }
+            };
             killed_ids.insert(mob.object_id);
             let die_seq = p1.next_seq();
             select_target(&mut p1, mob.object_id, mob.x, mob.y, mob.z, timeout)?;

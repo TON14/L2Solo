@@ -90,7 +90,7 @@ pub(super) fn refresh_actor_equipment_and_stats(
             .map_or(0, |&(lv, _)| lv);
         let mods = super::effects::compute_modifiers(&session.effects, now_ms);
         let mask = super::effects::compute_abnormal_mask(&session.effects, now_ms);
-        let pvp_flag = i32::from(now_ms < session.pvp_flag_until_ms);
+        let pvp_flag = super::pvp::session_pvp_flag_wire(session, now_ms);
         let moving = state
             .hot_world
             .get_entity(actor.char_id as u32)
@@ -323,7 +323,7 @@ pub(super) fn refresh_player_conditional_stats_after_hp_change(
             .map_or(0, |&(lv, _)| lv);
         let mods = super::effects::compute_modifiers(&session.effects, now_ms);
         let mask = super::effects::compute_abnormal_mask(&session.effects, now_ms);
-        let pvp_flag = i32::from(now_ms < session.pvp_flag_until_ms);
+        let pvp_flag = super::pvp::session_pvp_flag_wire(session, now_ms);
         let moving = (snap.flags & FLAG_MOVING) != 0;
         let effects = session.effects.clone();
         Some((

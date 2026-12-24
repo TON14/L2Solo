@@ -883,6 +883,15 @@ fn apply_damage_to_player(
             outbound,
         );
         if let Some((world_data, store)) = refresh {
+            super::pvp::on_player_killed_by_player(
+                world_data,
+                store,
+                state,
+                attacker_id,
+                target_conn,
+                now_ms,
+                outbound,
+            );
             super::pvp::clear_pvp_flag_on_death(
                 world_data,
                 store,
@@ -1271,7 +1280,33 @@ impl GameRuntime {
                 .get(&conn_id)
                 .is_some_and(|s| s.known_bots.contains(&i64::from(target_id)))
             && super::bots::is_bot_id(state, target_u32);
-        // Validate target exists as a visible, living, attackable NPC, door, bot, or arena opponent.
+        let target_player_conn = if !target_is_arena_opp
+            && !target_is_door
+            && !target_is_bot
+            && target_u32 != player_id
+            && state
+                .sessions
+                .get(&conn_id)
+                .is_some_and(|s| s.known_actors.contains(&i64::from(target_id)))
+        {
+            state.char_to_conn.get(&i64::from(target_id)).copied()
+        } else {
+            None
+        };
+        let target_is_player = target_player_conn.is_some();
+        let target_is_playable = target_is_bot || target_is_player;
+        let target_karma = if let Some(tconn) = target_player_conn {
+            state
+                .sessions
+                .get(&tconn)
+                .and_then(|s| s.actor.as_ref().map(|a| a.karma))
+                .unwrap_or(0)
+        } else if target_is_bot {
+            super::bots::bot_view_karma(state, i64::from(target_id))
+        } else {
+            0
+        };
+        // Validate target exists as a visible, living, attackable NPC, door, bot, player, or arena opponent.
         let target_info = if target_is_arena_opp {
             super::arena::opponent_attack_target(state, target_u32)
                 .map(|(dead, radius, x, y, z)| (true, dead, radius, x, y, z))
@@ -1310,6 +1345,28 @@ impl GameRuntime {
                 );
             super::bots::bot_attack_target(state, target_u32)
                 .map(|(dead, radius, x, y, z)| (attackable, dead, radius, x, y, z))
+        } else if let Some(tconn) = target_player_conn {
+            (|| {
+                let tactor = state.sessions.get(&tconn)?.actor.as_ref()?;
+                let tsnap = state.hot_world.get_entity(target_u32)?;
+                let dead = (tsnap.flags & FLAG_ALIVE) == 0;
+                let attackable = ctrl
+                    || super::pvp::is_player_auto_attackable(
+                        &self.world_data,
+                        state,
+                        conn_id,
+                        tconn,
+                        now_ms,
+                    );
+                Some((
+                    attackable,
+                    dead,
+                    tactor.radius,
+                    f64::from(tsnap.x),
+                    f64::from(tsnap.y),
+                    f64::from(tsnap.z),
+                ))
+            })()
         } else {
             (|| {
                 let session = state.sessions.get(&conn_id)?;
@@ -1334,7 +1391,7 @@ impl GameRuntime {
             return;
         };
 
-        let talk_only = !target_attackable && !ctrl;
+        let talk_only = !target_is_playable && !target_attackable && !ctrl;
         if talk_only && !l2_hot_combat_core::can_use_basic_action(&impairments) {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -1360,14 +1417,14 @@ impl GameRuntime {
             .map(|s| (s.combat.active_cast.is_some(), s.combat.swing_end_ms > now_ms))
             .unwrap_or((false, false));
         // An active cast rejects repeat attack requests without interrupting or queueing.
-        if has_active_cast && !target_dead && (!target_is_bot || target_attackable) {
+        if has_active_cast && !target_dead && (!target_is_playable || target_attackable) {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
         let decision = evaluate_attack_request(&AttackRequestGate {
             target_dead,
-            can_attack: !target_is_bot || target_attackable,
+            can_attack: !target_is_playable || target_attackable,
             blocked: !talk_only && mid_swing,
             rooted,
             in_range,
@@ -1383,7 +1440,7 @@ impl GameRuntime {
             }
             AttackRequestDecision::QueueAttack => {
                 // C4 peace-zone refusal (`AttackExec.handleUser`): check before queueing.
-                if target_is_bot
+                if target_is_playable
                     && target_attackable
                     && (super::pvp::refuse_same_cc_attack(
                         state,
@@ -1396,6 +1453,7 @@ impl GameRuntime {
                         state,
                         conn_id,
                         player_id,
+                        target_karma,
                         (px, py, pz),
                         (tx, ty, tz),
                         outbound,
@@ -1412,8 +1470,8 @@ impl GameRuntime {
             AttackRequestDecision::AttackFromAuthoritativePosition
             | AttackRequestDecision::StopAutomationAndAttack => {
                 // C4 peace-zone refusal (`AttackExec.handleUser`): a permitted attack on
-                // a playable bot is refused when either side stands in a peace zone.
-                if target_is_bot
+                // a playable target is refused when either side stands in a peace zone.
+                if target_is_playable
                     && target_attackable
                     && (super::pvp::refuse_same_cc_attack(
                         state,
@@ -1426,6 +1484,7 @@ impl GameRuntime {
                         state,
                         conn_id,
                         player_id,
+                        target_karma,
                         (px, py, pz),
                         (tx, ty, tz),
                         outbound,
@@ -1495,7 +1554,15 @@ fn begin_player_approach(
         return;
     };
     let (tx, ty, tz, target_radius) = if let Some(tsnap) = state.hot_world.get_entity(target_id) {
-        let Some(r) = super::bots::approach_target_radius(state, target_id) else {
+        let r = if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
+            state
+                .sessions
+                .get(&tconn)
+                .and_then(|s| s.actor.as_ref().map(|a| a.radius))
+        } else {
+            super::bots::approach_target_radius(state, target_id)
+        };
+        let Some(r) = r else {
             return;
         };
         (f64::from(tsnap.x), f64::from(tsnap.y), f64::from(tsnap.z), r)
@@ -1702,6 +1769,33 @@ pub(super) fn start_player_melee_swing(
                 dex: dex as i32,
                 max_hp: f64::from(tsnap.max_hp),
                 reflect_pct: 0.0,
+            },
+        )
+    } else if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
+        if target_id == player_id {
+            return;
+        }
+        let Some(ta) = state.sessions.get(&tconn).and_then(|s| s.actor.as_ref()) else {
+            return;
+        };
+        if super::pvp::is_peace_zone_blocked(
+            world_data,
+            (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z)),
+            (f64::from(tsnap.x), f64::from(tsnap.y), f64::from(tsnap.z)),
+        ) {
+            return;
+        }
+        (
+            (tsnap.flags & FLAG_ALIVE) == 0,
+            ta.head,
+            MeleeDefender {
+                p_def: ta.combat.p_def,
+                evasion: ta.combat.evasion,
+                shield_p_def: ta.combat.shield_p_def,
+                shield_rate: ta.combat.shield_rate,
+                dex: ta.combat.dex,
+                max_hp: f64::from(tsnap.max_hp),
+                reflect_pct: reflect_dam_for_entity(state, target_id, now_ms),
             },
         )
     } else if let Some(bot) = super::bots::bot_melee_target(state, target_id) {
@@ -2043,10 +2137,13 @@ pub(super) fn start_player_melee_swing(
     );
     broadcast_to_player_and_viewers(state, conn_id, &atk_pkt, outbound);
 
-    let extra_bot_targets: Vec<u32> = extra_pending
+    let extra_playable_targets: Vec<u32> = extra_pending
         .iter()
         .map(|h| h.target_id)
-        .filter(|&id| super::bots::is_bot_id(state, id))
+        .filter(|&id| {
+            super::bots::is_bot_id(state, id)
+                || (id != player_id && state.char_to_conn.contains_key(&i64::from(id)))
+        })
         .collect();
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.combat.auto_target_id = Some(target_id);
@@ -2069,12 +2166,12 @@ pub(super) fn start_player_melee_swing(
     }
     // C4 sets the PvP flag at the swing, before it is known to land
     // (`Attack.meleeHit` -> `PvpFlag.attack`).
-    super::pvp::mark_attack_on_bot(
+    super::pvp::mark_attack_on_playable(
         world_data, store, state, conn_id, player_id, target_id, now_ms, outbound,
     );
-    for bot_id in extra_bot_targets {
-        super::pvp::mark_attack_on_bot(
-            world_data, store, state, conn_id, player_id, bot_id, now_ms, outbound,
+    for playable_id in extra_playable_targets {
+        super::pvp::mark_attack_on_playable(
+            world_data, store, state, conn_id, player_id, playable_id, now_ms, outbound,
         );
     }
 }
@@ -2520,8 +2617,14 @@ fn tick_player_combat(
             if let Some(s) = state.sessions.get_mut(&conn_id) {
                 s.player_approach = None;
             }
-        } else if let Some((tx, ty, t_dead, t_radius)) =
+        } else if let Some((tx, ty, tz, t_dead, t_radius)) =
             super::arena::opponent_approach_info(state, approach.target_id)
+                .or_else(|| {
+                    let &tconn = state.char_to_conn.get(&i64::from(approach.target_id))?;
+                    let actor = state.sessions.get(&tconn)?.actor.as_ref()?;
+                    let snap = state.hot_world.get_entity(approach.target_id)?;
+                    Some((snap, (snap.flags & FLAG_ALIVE) == 0, actor.radius))
+                })
                 .or_else(|| super::bots::approach_target_info(state, approach.target_id))
                 .or_else(|| {
                     state.npc_world.npcs.get(&approach.target_id).and_then(|n| {
@@ -2532,7 +2635,7 @@ fn tick_player_combat(
                         ))
                     })
                 })
-                .map(|(s, dead, r)| (f64::from(s.x), f64::from(s.y), dead, r))
+                .map(|(s, dead, r)| (f64::from(s.x), f64::from(s.y), f64::from(s.z), dead, r))
                 .or_else(|| {
                     let viewer_clan = state
                         .sessions
@@ -2545,10 +2648,20 @@ fn tick_player_combat(
                         viewer_clan,
                         Some((f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z))),
                     )
-                    .map(|(attackable, dead, r, x, y, _)| (x, y, dead || !attackable, r))
+                    .map(|(attackable, dead, r, x, y, z)| (x, y, z, dead || !attackable, r))
                 })
         {
-            if t_dead {
+            let target_is_live_player = approach.target_id != player_id
+                && state.char_to_conn.contains_key(&i64::from(approach.target_id));
+            if t_dead
+                || (target_is_live_player
+                    && !approach.talk
+                    && super::pvp::is_peace_zone_blocked(
+                        world_data,
+                        (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z)),
+                        (tx, ty, tz),
+                    ))
+            {
                 if let Some(s) = state.sessions.get_mut(&conn_id) {
                     s.player_approach = None;
                 }
@@ -2688,6 +2801,15 @@ fn tick_player_combat(
                                 super::arena::opponent_alive(state, hit.target_id)
                             } else if target_is_bot_hit {
                                 super::bots::bot_alive_for_combat(state, hit.target_id)
+                            } else if hit.target_id != player_id
+                                && state.char_to_conn.contains_key(&i64::from(hit.target_id))
+                            {
+                                (ts.flags & FLAG_ALIVE) != 0
+                                    && !super::pvp::is_peace_zone_blocked(
+                                        world_data,
+                                        (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z)),
+                                        (f64::from(ts.x), f64::from(ts.y), f64::from(ts.z)),
+                                    )
                             } else {
                                 state.npc_world.npcs.get(&hit.target_id).is_some_and(|n| !n.dead)
                             }
@@ -2912,6 +3034,25 @@ fn tick_player_combat(
                 let next_target_info = if super::arena::is_arena_opponent(state, next_target_id) {
                     super::arena::opponent_approach_info(state, next_target_id)
                         .map(|(s, d, r)| (f64::from(s.x), f64::from(s.y), d, r))
+                } else if let Some(&tconn) = (next_target_id != player_id)
+                    .then(|| state.char_to_conn.get(&i64::from(next_target_id)))
+                    .flatten()
+                {
+                    state.sessions.get(&tconn).and_then(|s| {
+                        let actor = s.actor.as_ref()?;
+                        let ts = state.hot_world.get_entity(next_target_id)?;
+                        let blocked = super::pvp::is_peace_zone_blocked(
+                            world_data,
+                            (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z)),
+                            (f64::from(ts.x), f64::from(ts.y), f64::from(ts.z)),
+                        );
+                        Some((
+                            f64::from(ts.x),
+                            f64::from(ts.y),
+                            ((ts.flags & FLAG_ALIVE) == 0) || blocked,
+                            actor.radius,
+                        ))
+                    })
                 } else if super::bots::is_bot_id(state, next_target_id) {
                     super::bots::approach_target_info(state, next_target_id)
                         .map(|(s, d, r)| (f64::from(s.x), f64::from(s.y), d, r))

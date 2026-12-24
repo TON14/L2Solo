@@ -905,7 +905,7 @@ pub(super) fn build_actor_user_info_with_effects(
         .map_or(0, |&(lv, _)| lv);
     let mods = super::effects::compute_modifiers(&session.effects, now_ms);
     let abnormal_mask = super::effects::compute_abnormal_mask(&session.effects, now_ms);
-    let pvp_flag = i32::from(now_ms < session.pvp_flag_until_ms);
+    let pvp_flag = super::pvp::session_pvp_flag_wire(session, now_ms);
     let moving = state
         .hot_world
         .get_entity(actor.char_id as u32)

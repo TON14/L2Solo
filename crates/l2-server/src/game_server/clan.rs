@@ -2553,7 +2553,17 @@ pub(super) fn broadcast_relation_changed_for(
             None => (0, false, 0, false),
         };
         let relation = base_relation | siege_bits | war_bits;
-        let auto_attackable = i32::from(karma > 0 || pvp_flag > 0 || siege_enemy || war_attackable);
+        let auto_attackable = i32::from(
+            siege_enemy
+                || l2_c4_rules_core::pvp::is_auto_attackable(
+                    l2_c4_rules_core::pvp::AutoAttackableInput {
+                        mutual_war: war_attackable,
+                        karma,
+                        pvp_flag,
+                        ..l2_c4_rules_core::pvp::AutoAttackableInput::default()
+                    },
+                ),
+        );
         let pkt =
             encode_relation_changed(char_id as i32, relation, auto_attackable, karma, pvp_flag);
         queue_send(&mut state.sessions, other_conn, &pkt, outbound);

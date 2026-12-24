@@ -197,13 +197,24 @@ fn run_login_server_auth_and_races_lobby(
             return Err(format!("Duplicate login saw {} chars instead of 1", info2.chars.len()));
         }
         let ui2 = c2.enter_world(0, timeout)?;
-        let c1_kicked = match c1.poll_packet(Duration::from_secs(2)) {
-            Err(_) | Ok(None) => true,
-            Ok(Some(_)) => match c1.poll_packet(Duration::from_secs(2)) {
-                Err(_) | Ok(None) => true,
-                Ok(Some(_)) => false,
-            },
-        };
+        let kick_deadline = Instant::now() + Duration::from_secs(3);
+        let mut c1_kicked = false;
+        while Instant::now() < kick_deadline {
+            match c1.poll_packet(Duration::from_millis(250)) {
+                Err(_) => {
+                    c1_kicked = true;
+                    break;
+                }
+                Ok(Some(_)) => continue,
+                Ok(None) => {
+                    // Probe the socket when idle; a force-closed peer fails on write/read.
+                    if c1.walk(ui1.x + 10, ui1.y, ui1.z, ui1.x, ui1.y, ui1.z).is_err() {
+                        c1_kicked = true;
+                        break;
+                    }
+                }
+            }
+        }
         c1.close_now();
         if !c1_kicked {
             c2.close_now();
