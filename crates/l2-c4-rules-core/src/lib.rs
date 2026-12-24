@@ -889,20 +889,95 @@ mod tests {
         );
         assert_eq!(too_low, 0.0);
 
-        // Magic mAtk/mDef curve: sqrt(mAtk) / mDef * 11.0.
+        // Magic mAtk/mDef curve: sqrt(mAtk) / mDef * 11.0 (with MEN 20 -> stat_mult).
         let m_base = calc_skill_effect_success_rate(
             50.0, true, 400.0, 400.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
         );
+        let m_expected = 28.6 * debuff_stat_resist_multiplier(STAT_MEN, 20);
+        assert!((m_base - m_expected).abs() < 1e-9, "m_base={m_base} expected={m_expected}");
         let m_double = calc_skill_effect_success_rate(
             50.0, true, 400.0, 800.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
         );
         assert!((m_double / m_base - 0.5).abs() < 1e-9);
 
-        // Full immunity (resist = 0.0) stays 0.0
+        // Full immunity (resist = 0.0) stays 0.0; partial resist (0.5) halves rate.
         let immune = calc_skill_effect_success_rate(
             80.0, false, 0.0, 1.0, false, false, false, 60.0, 40.0, 60.0, 2.0, 0.0, STAT_CON, 20,
         );
         assert_eq!(immune, 0.0);
+        let half_resist = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 0.5, STAT_NONE, 20,
+        );
+        assert!((half_resist - 26.0).abs() < 1e-9, "half_resist={half_resist}");
+
+        // Non-finite base_power in resurrect_restore_pct returns 0.0.
+        assert_eq!(calc_resurrect_restore_pct(f64::NAN, 20), 0.0);
+        // Low WIT (< 20) drops below base_power; WIT == 20 stays exact; high WIT caps at +20.
+        assert!(calc_resurrect_restore_pct(70.0, 19) < 70.0);
+        assert_eq!(calc_resurrect_restore_pct(70.0, 20), 70.0);
+        assert!(calc_resurrect_restore_pct(70.0, 25) > 70.0);
+
+        // Exact shot scaling below and above threshold (10000 / (100 + shot_mod)).
+        let bss_low = calc_skill_effect_success_rate(
+            20.0, false, 0.0, 1.0, false, false, true, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((bss_low - 41.6).abs() < 1e-9, "bss_low={bss_low}");
+        let ss_low = calc_skill_effect_success_rate(
+            20.0, false, 0.0, 1.0, false, true, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((ss_low - 31.2).abs() < 1e-9, "ss_low={ss_low}");
+        let bss_high = calc_skill_effect_success_rate(
+            60.0, false, 0.0, 1.0, false, false, true, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((bss_high - 83.2).abs() < 1e-9, "bss_high={bss_high}");
+        let ss_high = calc_skill_effect_success_rate(
+            60.0, false, 0.0, 1.0, false, true, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((ss_high - (100.0 - 4000.0 / 150.0) * 1.04).abs() < 1e-9, "ss_high={ss_high}");
+        let bss_mid = calc_skill_effect_success_rate(
+            35.0, false, 0.0, 1.0, false, false, true, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((bss_mid - 70.2).abs() < 1e-9, "bss_mid={bss_mid}");
+
+        // Exact level >= 70 scaling, zero-level fallback, and negative delta boundaries.
+        let lv_zero = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 0.0, 0.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((lv_zero - 52.0).abs() < 1e-9, "lv_zero={lv_zero}");
+        let lv_72_70 = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 72.0, 70.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((lv_72_70 - 50.0 * (82.0 / 75.0)).abs() < 1e-9, "lv_72_70={lv_72_70}");
+        let lv_72_69 = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 72.0, 69.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((lv_72_69 - 50.0 * (85.0 / 75.0)).abs() < 1e-9, "lv_72_69={lv_72_69}");
+        let lv_70_70 = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 70.0, 70.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((lv_70_70 - 52.0).abs() < 1e-9, "lv_70_70={lv_70_70}");
+        let neg_m19 = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 1.0, 20.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((neg_m19 - 2.5).abs() < 1e-9, "neg_m19={neg_m19}");
+        let neg_m20 = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 1.0, 21.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert_eq!(neg_m20, 0.0);
+        let neg_m4 = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 36.0, 40.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((neg_m4 - 40.0).abs() < 1e-9, "neg_m4={neg_m4}");
+        let neg_m3 = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 37.0, 40.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((neg_m3 - 50.0).abs() < 1e-9, "neg_m3={neg_m3}");
+        assert_eq!(
+            calc_skill_effect_success_rate(
+                f64::NAN, false, 0.0, 1.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
+            ),
+            0.0
+        );
     }
 
     #[test]

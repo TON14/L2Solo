@@ -493,4 +493,21 @@ mod tests {
         };
         assert!(!already_clear.is_duplicate(52_703));
     }
+
+    #[test]
+    fn pet_and_scroll_resurrect_recovery_boundaries() {
+        assert_eq!(pet_resurrect_recovery_percent(f64::NAN, 20), 0.0);
+        assert_eq!(pet_resurrect_recovery_percent(f64::INFINITY, 20), 0.0);
+        assert_eq!(pet_resurrect_recovery_percent(0.0, 20), 0.0);
+        assert_eq!(pet_resurrect_recovery_percent(-10.0, 20), 0.0);
+        assert_close(pet_resurrect_recovery_percent(50.0, 20), 50.0);
+        assert!(pet_resurrect_recovery_percent(50.0, 25) > 50.0);
+        assert_close(pet_resurrect_recovery_percent(50.0, 99), 70.0);
+        assert_close(pet_resurrect_recovery_percent(90.0, 99), 100.0);
+
+        // Scroll of Resurrection (2014) has base 0 -> returns 0 even with high WIT.
+        assert_eq!(resurrect_recovery_percent(2014, 1, 20), Some(0.0));
+        assert_eq!(resurrect_recovery_percent(2014, 1, 30), Some(0.0));
+        assert_eq!(resurrect_recovery_percent(2049, 1, 20), Some(100.0));
+    }
 }

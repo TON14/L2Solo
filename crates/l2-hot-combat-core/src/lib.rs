@@ -2781,4 +2781,18 @@ mod blow_tests {
         close(calc_critical_with_mods(30, f64::NAN, 1.0, 0.0), 0.0, "NaN returns 0");
         close(calc_critical_with_mods(30, 80.0, f64::INFINITY, 0.0), 0.0, "Inf returns 0");
     }
+
+    #[test]
+    fn c4_additive_melee_reflection_guards_and_math() {
+        assert_eq!(c4_additive_melee_reflection(100, 20.0, true), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(0, 20.0, false), (0, 0));
+        assert_eq!(c4_additive_melee_reflection(-15, 20.0, false), (-15, 0));
+        assert_eq!(c4_additive_melee_reflection(100, 0.0, false), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(100, -10.0, false), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(100, f64::NAN, false), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(100, f64::INFINITY, false), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(105, 20.0, false), (105, 21));
+        assert_eq!(c4_additive_melee_reflection(99, 10.0, false), (99, 9));
+        assert_eq!(c4_additive_melee_reflection(100, 150.0, false), (100, 100));
+    }
 }

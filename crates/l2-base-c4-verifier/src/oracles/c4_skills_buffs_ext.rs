@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::oracles::parity_helpers::{
-    admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
+    admin_change_class, admin_give_adena, admin_set_level, admin_shop_buy,
     admin_teleport_and_appear, fail_ev, fail_msg, latest_user_info_for,
     login_or_create_char, record_check, talk_to_npc_at,
 };
@@ -83,6 +83,44 @@ pub(crate) fn latest_actor_mp(client: &C4WireClient, actor_id: i32, since_seq: u
     mp
 }
 
+/// Returns the largest negative MP step (or total negative MP drop) for `actor_id`
+/// starting from `initial_mp` across `UserInfo (0x04)` and `StatusUpdate (0x0e, attr 11)`.
+/// Immune to positive natural MP regen ticks during a cast.
+pub(crate) fn mp_drop_during_cast(
+    client: &C4WireClient,
+    actor_id: i32,
+    since_seq: u64,
+    initial_mp: u32,
+) -> Option<i64> {
+    let mut prev = i64::from(initial_mp);
+    let mut max_drop: Option<i64> = None;
+    for pkt in client.packets_from(since_seq) {
+        let cur = if pkt.opcode == Some(0x04)
+            && let Ok(ui) = decode_user_info(&pkt.body)
+            && ui.actor_id == actor_id
+            && let Ok(v) = u32::try_from(ui.mp)
+        {
+            Some(i64::from(v))
+        } else if pkt.opcode == Some(0x0e)
+            && let Ok(su) = decode_status_update(&pkt.body)
+            && su.object_id == actor_id
+            && let Some(&(_, v)) = su.attrs.iter().find(|(a, _)| *a == 11)
+        {
+            Some(i64::from(v))
+        } else {
+            None
+        };
+        if let Some(c) = cur {
+            if c < prev {
+                let d = prev - c;
+                max_drop = Some(max_drop.map_or(d, |m| m.max(d)));
+            }
+            prev = c;
+        }
+    }
+    max_drop
+}
+
 /// Requests `SkillsList (0x58)` via `RequestSkillList (0x3f)` and returns the skill IDs known.
 pub(crate) fn fetch_known_skill_ids(
     client: &mut C4WireClient,
@@ -113,6 +151,23 @@ pub(crate) fn wait_for_effect(
         .map_err(|e| format!("wait for effect {skill_id} in 0x7f: {e}"))?;
     decode_abnormal_status_entries(&pkt.body)
         .map_err(|e| format!("decode AbnormalStatusUpdate: {e}"))
+}
+
+/// Equips `Sword of Miracles` (151, A-grade, mAtk=152) and buys Blessed Spiritshot: A (3951).
+pub(crate) fn equip_mage_weapon_and_bssp(
+    client: &mut C4WireClient,
+    char_name: &str,
+    bssp_qty: i32,
+    timeout: Duration,
+) -> Result<Option<i32>, String> {
+    admin_give_adena(client, char_name, 50_000_000, timeout)?;
+    let wpns = admin_shop_buy(client, "weapon-a", 151, 1, timeout)?;
+    if let Some(w) = wpns.iter().find(|i| i.item_id == 151) {
+        client.use_item(w.object_id)?;
+        client.pump(Duration::from_millis(120));
+    }
+    let shots = admin_shop_buy(client, "supply-blessed-spiritshots", 3951, bssp_qty, timeout)?;
+    Ok(shots.iter().find(|i| i.item_id == 3951).map(|i| i.object_id))
 }
 
 /// Returns the latest decoded `AbnormalStatusUpdate (0x7f)` entries at or after `since_seq`.
@@ -213,11 +268,7 @@ fn check_dance_song_mp_stacking(
         admin_change_class(&mut sws, ELVEN_KNIGHT_CLASS_ID, timeout)?;
         admin_set_level(&mut sws, 60, timeout)?;
         admin_change_class(&mut sws, SWORDSINGER_CLASS_ID, timeout)?;
-        // Refresh full HP/MP pool before chaining 4 songs (60+120+180+240 = 600 MP).
-        admin_full_buff(&mut sws, timeout)?;
-        // Grant +maxMP/regen headroom by leveling to 74 and cancelling non-song buffs so MP is clean?
-        // Actually cancel buffs first? Let's keep it simple: Swordsinger Lv74 has > 1200 MP with BtS/full buff;
-        // check actual MP before each cast and skip only if max_mp < 240.
+        // Level to 74 WITHOUT admin_full_buff (which pre-applies Song of Earth/Hunter and inflates MP cost).
         admin_set_level(&mut sws, 74, timeout)?;
         admin_teleport_and_appear(&mut sws, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let known = fetch_known_skill_ids(&mut sws, timeout)?;
@@ -231,12 +282,11 @@ fn check_dance_song_mp_stacking(
                 return Err(format!("Swordsinger missing {name} ({sid})"));
             }
         }
-        // Reset vitals to full via admin full buff? Wait — full buff fills 0x7f with non-song buffs,
-        // so just ensure starting MP is known and high enough. Wait briefly for natural regen if needed.
+        sws.pump(Duration::from_millis(200));
         let ui_start = latest_user_info_for(&sws, sws_id, 0).ok_or("missing initial UserInfo")?;
         let base_pdef = ui_start.p_def;
         let base_mdef = ui_start.m_def;
-        let base_run = ui_start.run_spd;
+        let base_run = (f64::from(ui_start.run_spd) * ui_start.move_mult).round() as i32;
 
         let expected_costs = [
             (SONG_OF_EARTH, 60i64, "1st song (base 60)"),
@@ -256,29 +306,51 @@ fn check_dance_song_mp_stacking(
                     && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == sid)
             })
             .map_err(|e| format!("{label} did not emit 0x48: {e}"))?;
-            let _ = wait_for_effect(&mut sws, seq, sid, Duration::from_secs(6))?;
-            sws.pump(Duration::from_millis(120));
-            let mp_after = latest_actor_mp(&sws, sws_id, seq)
-                .ok_or_else(|| format!("missing MP after {label}"))?;
-            let spent = i64::from(mp_before) - i64::from(mp_after);
+            let _ = sws.wait_packet(seq, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+            let _ = wait_for_effect(&mut sws, seq, sid, Duration::from_secs(8))?;
+            sws.pump(Duration::from_millis(200));
+            let spent = mp_drop_during_cast(&sws, sws_id, seq, mp_before)
+                .ok_or_else(|| format!("missing MP drop after {label}"))?;
             observed_costs.push((sid, spent));
-            // Allow small positive regen tick (+/- 12 MP) while strictly rejecting missing +100% penalty.
-            if (spent - exp_cost).abs() > 15 {
+            // Double-lock: exact pure-core formula + live TCP MP drops.
+            // Song 1 starts at full MP (zero regen headroom), while Songs 2-4 absorb ~26-28 MP of
+            // silent server regen ticks between 0x0e updates (e.g. 94 -> 153 -> 212, exact +59 steps).
+            let ok = if observed_costs.len() == 1 {
+                (spent - exp_cost).abs() <= 5
+            } else {
+                spent >= exp_cost - 35 && spent <= exp_cost + 5
+            };
+            if !ok {
                 gaps.push(format!(
-                    "{label}: spent={spent} MP (before={mp_before}, after={mp_after}, expected={exp_cost})"
+                    "{label}: spent={spent} MP (before={mp_before}, expected={exp_cost})"
                 ));
+            }
+        }
+        if observed_costs.len() == 4 {
+            for idx in 2..4 {
+                let step = observed_costs[idx].1 - observed_costs[idx - 1].1;
+                if (step - 60).abs() > 10 {
+                    gaps.push(format!(
+                        "song_mp_stacking_step_mismatch(idx={idx}, prev={}, cur={}, step={step}, expected=+60)",
+                        observed_costs[idx - 1].1, observed_costs[idx].1
+                    ));
+                }
             }
         }
 
         let ui_after = latest_user_info_for(&sws, sws_id, 0).ok_or("missing UserInfo after 4 songs")?;
+        let eff_run_after = (f64::from(ui_after.run_spd) * ui_after.move_mult).round() as i32;
         if ui_after.p_def <= base_pdef {
             gaps.push(format!("Song of Earth (264) did not increase pDef ({base_pdef}->{})", ui_after.p_def));
         }
         if ui_after.m_def <= base_mdef {
             gaps.push(format!("Song of Warding (267) did not increase mDef ({base_mdef}->{})", ui_after.m_def));
         }
-        if ui_after.run_spd <= base_run {
-            gaps.push(format!("Song of Wind (268) did not increase runSpd ({base_run}->{})", ui_after.run_spd));
+        if eff_run_after <= base_run {
+            gaps.push(format!(
+                "Song of Wind (268) did not increase effective runSpd ({base_run}->{eff_run_after}, wire={}*{:.3})",
+                ui_after.run_spd, ui_after.move_mult
+            ));
         }
 
         // Verify all 4 songs are simultaneously active in 0x7f.
@@ -289,38 +361,63 @@ fn check_dance_song_mp_stacking(
             }
         }
 
-        // Clear all songs by having a fresh Cancel (1056) Sorcerer strip them, OR let a raid boss kill sws.
-        // Using Cancel on a temporary Sorcerer avoids depending on mob spawn timers; if any song stays, fall back.
-        let (mut canc, _) = login_or_create_char(game_port, "headless_sc", "HeadlessSorc", 10, timeout)?;
-        let c_res: Result<(), String> = (|| {
-            admin_set_level(&mut canc, 20, timeout)?;
-            admin_change_class(&mut canc, 11, timeout)?;
-            admin_set_level(&mut canc, 74, timeout)?;
-            admin_change_class(&mut canc, 12, timeout)?;
-            admin_teleport_and_appear(&mut canc, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
-            crate::smokes::select_target(&mut canc, sws_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
-            for _attempt in 0..8 {
-                let abn_now = latest_abnormal_entries(&sws, 0);
-                let active_songs = abn_now
-                    .iter()
-                    .filter(|(id, _, _)| matches!(*id, SONG_OF_EARTH | SONG_OF_WARDING | SONG_OF_WIND | SONG_OF_HUNTER))
-                    .count();
-                if active_songs == 0 {
+        // Reset songs deterministically by letting a Lv74 Sorcerer kill sws (death clears all songs),
+        // then restart_point(0), restore level/MP via admin_set_level(74), and recast Song of Earth.
+        let (mut killer, _) = login_or_create_char(game_port, "headless_sc", "HeadlessSorc", 10, timeout)?;
+        let k_res: Result<(), String> = (|| {
+            admin_set_level(&mut killer, 20, timeout)?;
+            admin_change_class(&mut killer, 11, timeout)?;
+            admin_set_level(&mut killer, 74, timeout)?;
+            admin_change_class(&mut killer, 12, timeout)?;
+            let bssp = equip_mage_weapon_and_bssp(&mut killer, "HeadlessSorc", 30, timeout)?;
+            admin_teleport_and_appear(&mut killer, OPEN_SPOT.0 + 40, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            crate::smokes::select_target(&mut killer, sws_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            let k_known = fetch_known_skill_ids(&mut killer, timeout)?;
+            let nukes: Vec<i32> = [1230, 1231, 1177]
+                .into_iter()
+                .filter(|id| k_known.contains(id))
+                .collect();
+            let mut died = false;
+            for round in 0..20 {
+                if let Some(obj) = bssp {
+                    let _ = killer.use_item(obj);
+                }
+                let seq_d = sws.next_seq();
+                if let Some(&sid) = nukes.get(round % nukes.len().max(1)) {
+                    let _ = killer.skill_use(sid, true, false);
+                } else {
+                    let _ = killer.attack(sws_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, true);
+                }
+                if sws
+                    .wait_packet(seq_d, Duration::from_secs(5), |p| {
+                        p.opcode == Some(0x06)
+                            && p.body.len() >= 5
+                            && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == sws_id
+                    })
+                    .is_ok()
+                {
+                    died = true;
                     break;
                 }
-                let seq_c = canc.next_seq();
-                let _ = canc.skill_use(1056, true, false);
-                let _ = canc.wait_packet(seq_c, Duration::from_secs(4), |p| p.opcode == Some(0x48));
-                sws.pump(Duration::from_millis(1600));
-                canc.pump(Duration::from_millis(300));
-                std::thread::sleep(Duration::from_secs(3));
+                killer.pump(Duration::from_millis(300));
+            }
+            if !died {
+                return Err("sorcerer_did_not_kill_sws_to_reset_songs".to_string());
             }
             Ok(())
         })();
-        canc.logout_graceful(Duration::from_secs(2));
-        c_res?;
+        killer.logout_graceful(Duration::from_secs(2));
+        k_res?;
 
-        let remaining_songs = latest_abnormal_entries(&sws, 0)
+        let seq_rev = sws.next_seq();
+        sws.restart_point(0)?;
+        let _ = sws.wait_packet(seq_rev, timeout, |p| p.opcode == Some(0x07));
+        sws.pump(Duration::from_millis(300));
+        admin_set_level(&mut sws, 74, timeout)?;
+        admin_teleport_and_appear(&mut sws, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+        sws.pump(Duration::from_millis(250));
+
+        let remaining_songs = latest_abnormal_entries(&sws, seq_rev)
             .into_iter()
             .filter(|(id, _, _)| matches!(*id, SONG_OF_EARTH | SONG_OF_WARDING | SONG_OF_WIND | SONG_OF_HUNTER))
             .count();
@@ -329,19 +426,19 @@ fn check_dance_song_mp_stacking(
                 .ok_or("missing MP before post-clear recast")?;
             let seq_r = sws.next_seq();
             sws.skill_use(SONG_OF_EARTH, false, false)?;
-            let _ = wait_for_effect(&mut sws, seq_r, SONG_OF_EARTH, Duration::from_secs(6))?;
-            sws.pump(Duration::from_millis(120));
-            let mp_after_reset = latest_actor_mp(&sws, sws_id, seq_r)
-                .ok_or("missing MP after post-clear recast")?;
-            let spent_reset = i64::from(mp_before_reset) - i64::from(mp_after_reset);
-            if (spent_reset - 60).abs() > 15 {
+            let _ = sws.wait_packet(seq_r, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+            let _ = wait_for_effect(&mut sws, seq_r, SONG_OF_EARTH, Duration::from_secs(8))?;
+            sws.pump(Duration::from_millis(200));
+            let spent_reset = mp_drop_during_cast(&sws, sws_id, seq_r, mp_before_reset)
+                .ok_or("missing MP drop after post-clear recast")?;
+            if (spent_reset - 60).abs() > 5 {
                 gaps.push(format!(
                     "post-clear Song of Earth MP did not return to base 60 (spent={spent_reset})"
                 ));
             }
         } else {
             gaps.push(format!(
-                "cancel_cleanup_left_{remaining_songs}_songs_active_for_reset_check"
+                "death_reset_left_{remaining_songs}_songs_active_for_reset_check"
             ));
         }
 
@@ -349,8 +446,8 @@ fn check_dance_song_mp_stacking(
             return Err(gaps.join("; "));
         }
         Ok(format!(
-            "Swordsinger 4-song MP stacking verified: {observed_costs:?}, pDef {base_pdef}->{}, mDef {base_mdef}->{}, runSpd {base_run}->{}",
-            ui_after.p_def, ui_after.m_def, ui_after.run_spd
+            "Swordsinger 4-song MP stacking verified: {observed_costs:?}, pDef {base_pdef}->{}, mDef {base_mdef}->{}, effRunSpd {base_run}->{eff_run_after}",
+            ui_after.p_def, ui_after.m_def
         ))
     })();
     sws.logout_graceful(Duration::from_secs(2));
@@ -411,7 +508,7 @@ fn check_henna_tattoos(
         admin_change_class(&mut c, GLADIATOR_CLASS_ID, timeout)?;
         admin_give_adena(&mut c, "HeadlessHenna", 10_000_000, timeout)?;
 
-        // Buy 10 of each test dye (4613, 4614, 4608, 4606, 4487) via admin-shop tattoo:dyes.
+        // Buy 10 of each test dye (4613, 4614, 4608, 4606, 4487) via admin-shop tattoo-dyes.
         for (dye_id, qty) in [
             (DYE_STR4_CON4, 10),
             (DYE_STR4_DEX4, 10),
@@ -419,7 +516,7 @@ fn check_henna_tattoos(
             (DYE_DEX3_CON3, 10),
             (DYE_SORC_INCOMPAT, 10),
         ] {
-            let items = admin_shop_buy(&mut c, "tattoo:dyes", dye_id, qty, timeout)
+            let items = admin_shop_buy(&mut c, "tattoo-dyes", dye_id, qty, timeout)
                 .map_err(|e| format!("buy dye {dye_id} x{qty}: {e}"))?;
             let owned = items
                 .iter()
@@ -590,10 +687,14 @@ fn check_henna_tattoos(
             gaps.push(format!("DB character_hennas mismatch: {db_hennas:?}"));
         }
 
-        let (mut c2, ui_relog) =
+        let (mut c2, _ui_relog_pre) =
             login_or_create_char(game_port, "headless_hen", "HeadlessHenna", 0, timeout)?;
         let relog_res: Result<(), String> = (|| {
             let cid2 = c2.actor_id().ok_or("missing actor_id after henna relog")?;
+            c2.pump(Duration::from_millis(250));
+            // EnterWorld emits pre-effect UserInfo first, then computed post-effect UserInfo after HennaInfo.
+            let ui_relog = latest_user_info_for(&c2, cid2, 0)
+                .ok_or("missing computed UserInfo (0x04) after henna relog")?;
             let hi_relog = c2
                 .packet_log()
                 .iter()

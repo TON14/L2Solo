@@ -837,4 +837,102 @@ mod tests {
         assert_eq!(apply_give_sp(10, f64::INFINITY), (0, 10));
         assert_eq!(apply_give_sp(i64::MAX - 5, 100.0), (100, i64::MAX));
     }
+
+    #[test]
+    fn cancel_rate_and_dispel_chance_boundaries() {
+        assert_eq!(cancel_rate(-1), 75.0);
+        assert_eq!(cancel_rate(0), 75.0);
+        assert_eq!(cancel_rate(5), 75.0);
+        assert_eq!(cancel_rate(6), 70.0);
+        assert_eq!(cancel_rate(10), 50.0);
+        assert_eq!(cancel_rate(15), 25.0);
+        assert_eq!(cancel_rate(20), 25.0);
+
+        // magic_level == -1 immunity requires finite base_prob >= 100.
+        assert_eq!(c4_dispel_effect_chance(70, -1, 99.0, 60.0), 0.0);
+        assert_eq!(c4_dispel_effect_chance(70, -1, f64::INFINITY, 60.0), 0.0);
+        assert_eq!(c4_dispel_effect_chance(70, -1, 100.0, 0.0), 100.0);
+
+        // Non-immune base_prob guards and >= 100 override.
+        assert_eq!(c4_dispel_effect_chance(70, 50, f64::NAN, 60.0), 0.0);
+        assert_eq!(c4_dispel_effect_chance(70, 50, 0.0, 60.0), 0.0);
+        assert_eq!(c4_dispel_effect_chance(70, 50, -5.0, 60.0), 0.0);
+        assert_eq!(c4_dispel_effect_chance(70, 50, 100.0, 0.0), 100.0);
+        assert_eq!(c4_dispel_effect_chance(70, 50, 120.0, 0.0), 100.0);
+
+        // Level delta + remaining time bonus + clamp [25, 75].
+        assert_eq!(c4_dispel_effect_chance(60, 50, 30.0, 0.0), 50.0);
+        assert_eq!(c4_dispel_effect_chance(60, 50, 30.0, -120.0), 50.0);
+        assert_eq!(c4_dispel_effect_chance(60, 50, 30.0, f64::NAN), 50.0);
+        assert_eq!(c4_dispel_effect_chance(60, 50, 30.0, 120.0), 51.0);
+        assert_eq!(c4_dispel_effect_chance(60, 50, 30.0, 3600.0), 65.0);
+        assert_eq!(c4_dispel_effect_chance(30, 70, 30.0, 0.0), 25.0);
+        assert_eq!(c4_dispel_effect_chance(80, 30, 30.0, 0.0), 75.0);
+    }
+
+    #[test]
+    fn select_cancel_effects_with_prob_rules_and_caps() {
+        let e = |key: &'static str, level: i64, magic_level: i64, dispellable: bool, debuff: bool| {
+            CleanEffectEntry {
+                key,
+                category: "",
+                stack_family: None,
+                kind_type: if debuff { "debuff" } else { "buff" },
+                level,
+                magic_level,
+                dispellable,
+                debuff,
+            }
+        };
+        let list = [
+            e("debuff", 10, 50, true, true),
+            e("locked", 10, 50, false, false),
+            e("immune", 10, -1, true, false),
+            e("b1", 10, 50, true, false),
+            e("b2", 10, 50, true, false),
+        ];
+
+        // Not landed keeps everything with zero attempts.
+        let missed = select_cancel_effects_with_prob(&list, 0, &[0.0, 0.0, 0.0], false, 100.0);
+        assert!(missed.removed.is_empty());
+        assert!(missed.attempts.is_empty());
+        assert_eq!(missed.kept.len(), 5);
+
+        // base_prob < 100 skips debuff, non-dispellable, and magic_level == -1.
+        // b1 hits (0.49 * 100 < 50), b2 misses at exact boundary (0.5 * 100 == 50).
+        let res = select_cancel_effects_with_prob(&list, 0, &[0.49, 0.50], true, 99.0);
+        assert_eq!(res.removed, vec!["b1"]);
+        assert_eq!(res.kept, vec!["debuff", "locked", "immune", "b2"]);
+        assert_eq!(res.attempts.len(), 2);
+        assert!(res.attempts[0].hit);
+        assert!(!res.attempts[1].hit);
+
+        // Non-finite roll misses; roll_idx increments across candidates.
+        let nan_roll = select_cancel_effects_with_prob(&list, 0, &[f64::NAN, 0.1], true, 0.0);
+        assert_eq!(nan_roll.removed, vec!["b2"]);
+        assert_eq!(nan_roll.attempts.len(), 2);
+
+        // Missing rolls default to 1.0 (miss).
+        let short_rolls = select_cancel_effects_with_prob(&list, 0, &[], true, 0.0);
+        assert!(short_rolls.removed.is_empty());
+        assert_eq!(short_rolls.attempts.len(), 2);
+
+        // base_prob >= 100 overrides magic_level == -1 with rate 100; max_cancelled=1 stops early.
+        let cap1 = select_cancel_effects_with_prob(&list, 1, &[0.99, 0.0], true, 100.0);
+        assert_eq!(cap1.removed, vec!["immune"]);
+        assert_eq!(cap1.attempts.len(), 1);
+        assert_eq!(cap1.attempts[0].rate, 100.0);
+        assert_eq!(cap1.kept, vec!["debuff", "locked", "b1", "b2"]);
+
+        // Non-finite base_prob does NOT override immunity.
+        let inf_prob = select_cancel_effects_with_prob(&list, 0, &[0.0, 0.0], true, f64::INFINITY);
+        assert_eq!(inf_prob.removed, vec!["b1", "b2"]);
+        assert!(inf_prob.kept.contains(&"immune"));
+
+        // max_cancelled=2 stops after 2 removals.
+        let cap2 = select_cancel_effects_with_prob(&list, 2, &[0.0, 0.0, 0.0], true, 100.0);
+        assert_eq!(cap2.removed, vec!["immune", "b1"]);
+        assert_eq!(cap2.kept, vec!["debuff", "locked", "b2"]);
+        assert_eq!(cap2.attempts.len(), 2);
+    }
 }

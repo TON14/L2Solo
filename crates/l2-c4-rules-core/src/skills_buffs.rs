@@ -228,6 +228,7 @@ mod tests {
         assert_eq!(c4_dance_song_mp_cost(0.0, 2, 1.0), 0.0);
         assert_eq!(c4_dance_song_mp_cost(-10.0, 2, 1.0), 0.0);
         assert_eq!(c4_dance_song_mp_cost(f64::NAN, 2, 1.0), 0.0);
+        assert_eq!(c4_dance_song_mp_cost(f64::INFINITY, 2, 1.0), 0.0);
     }
 
     #[test]
@@ -268,6 +269,8 @@ mod tests {
 
         // Exactly 50% maxHp triggers the heavy-hit threshold, still respecting cancel_add.
         assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, false, 0.0), 95.0);
+        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, true, false, -10.0), 99.0);
+        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, true, -10.0), 90.0);
         assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, true, true, 0.0), 99.0);
         assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, false, -100.0), 0.0);
         assert_eq!(c4_cast_break_chance_pct(50.0, 500.0, 40, 40, false, false, -10.0), 8.0);
@@ -279,6 +282,7 @@ mod tests {
         assert!(!c4_cast_break_rolls(50.0, 500.0, 40, 40, false, false, 0.0, 18.0));
         assert!(!c4_cast_break_rolls(250.0, 500.0, 40, 40, false, false, -100.0, 50.0));
         assert!(!c4_cast_break_rolls(0.0, 500.0, 40, 40, false, false, 0.0, 0.0));
+        assert!(!c4_cast_break_rolls(0.0, 500.0, 40, 40, false, false, 0.0, -1.0));
         assert!(!c4_cast_break_rolls(500.0, 500.0, 40, 40, false, false, 0.0, f64::NAN));
     }
 
@@ -291,6 +295,7 @@ mod tests {
         assert!(c4_skill_reflect_applies(true, false, 0.0, 30.0, 29.9));
         assert!(!c4_skill_reflect_applies(true, false, 100.0, 30.0, 30.0));
         assert!(!c4_skill_reflect_applies(true, true, 0.0, 0.0, 0.0));
+        assert!(!c4_skill_reflect_applies(true, true, 0.0, 0.0, -1.0));
         assert!(!c4_skill_reflect_applies(true, true, f64::NAN, 100.0, 0.0));
         assert!(!c4_skill_reflect_applies(true, true, 50.0, 0.0, f64::NAN));
         assert!(c4_skill_reflect_applies(true, true, 150.0, 0.0, 99.9));

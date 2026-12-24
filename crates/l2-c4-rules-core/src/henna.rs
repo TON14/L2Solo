@@ -286,5 +286,7 @@ mod tests {
         );
         let free = sym(1, 4445, 0, 1, -3, 0, 0, 0, 0);
         assert_eq!(compute_henna_remove(&free, 0).unwrap().cancel_fee, 0);
+        let neg = sym(1, 4445, -100, 1, -3, 0, 0, 0, 0);
+        assert_eq!(compute_henna_remove(&neg, 0).unwrap().cancel_fee, 0);
     }
 }

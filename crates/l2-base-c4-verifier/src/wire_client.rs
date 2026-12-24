@@ -1654,6 +1654,7 @@ pub struct UserInfoPacket {
     pub karma: i32,
     pub run_spd: i32,
     pub walk_spd: i32,
+    pub move_mult: f64,
     pub title: String,
     pub clan_id: i32,
     pub pk: i32,
@@ -1710,7 +1711,8 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
     for _ in 0..6 {
         let _ = r.read_d()?;
     }
-    for _ in 0..4 {
+    let move_mult = r.read_f()?;
+    for _ in 0..3 {
         let _ = r.read_f()?;
     }
     for _ in 0..4 {
@@ -1779,6 +1781,7 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
         karma,
         run_spd,
         walk_spd,
+        move_mult,
         title,
         clan_id,
         pk,

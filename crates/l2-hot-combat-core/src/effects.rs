@@ -801,6 +801,45 @@ mod tests {
         assert_eq!(check_effect_displacement(&[m1.clone()], &m3), Some(vec![0]));
         // Negative control: weaker cannot displace stronger
         assert_eq!(check_effect_displacement(&[m3.clone()], &m1), None);
+        // Equal stack_order refreshes (family match)
+        assert_eq!(check_effect_displacement(&[m1.clone()], &m1), Some(vec![0]));
+        // Non-matching family does not displace
+        let other_fam = EffectStackMeta {
+            key: "shield",
+            id: 1040,
+            level: 1,
+            kind: EffectKind::Buff,
+            toggle: false,
+            stack_family: Some("pDef"),
+            stack_order: 1.08,
+            sequence: 3,
+        };
+        assert_eq!(check_effect_displacement(&[m1.clone()], &other_fam), Some(vec![]));
+
+        // Equal-order debuff refreshes; strictly higher order blocks
+        let d1 = EffectStackMeta {
+            key: "slow",
+            id: 1160,
+            level: 1,
+            kind: EffectKind::Debuff,
+            toggle: false,
+            stack_family: Some("SpeedDown"),
+            stack_order: 1.0,
+            sequence: 4,
+        };
+        let d2 = EffectStackMeta { level: 2, stack_order: 2.0, sequence: 5, ..d1.clone() };
+        assert_eq!(check_effect_displacement(&[d1.clone()], &d1), Some(vec![0]));
+        assert_eq!(check_effect_displacement(&[d2.clone()], &d1), None);
+        assert_eq!(check_effect_displacement(&[d1.clone()], &d2), Some(vec![0]));
+
+        // No stack_family: matches by key; lower blocks, equal refreshes, higher replaces, mismatch keeps.
+        let k1 = EffectStackMeta { key: "poison", stack_family: None, level: 1, ..d1.clone() };
+        let k2 = EffectStackMeta { key: "poison", stack_family: None, level: 2, ..d1.clone() };
+        let k_other = EffectStackMeta { key: "bleed", stack_family: None, level: 1, ..d1.clone() };
+        assert_eq!(check_effect_displacement(&[k2.clone()], &k1), None);
+        assert_eq!(check_effect_displacement(&[k1.clone()], &k1), Some(vec![0]));
+        assert_eq!(check_effect_displacement(&[k1.clone()], &k2), Some(vec![0]));
+        assert_eq!(check_effect_displacement(&[k1.clone()], &k_other), Some(vec![]));
 
         // Slot limit: 21 counted buffs evicts oldest (index 0)
         let mut buffs = Vec::new();
