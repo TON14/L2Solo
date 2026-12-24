@@ -655,40 +655,79 @@ fn check_4_12_consumable_skill_integrity(
         }
     }
 
-    // Legitimately damage c1 below max_hp via c2 PvP hit in open field.
+    // Legitimately damage c1 below max_hp via D-armed c2 PvP hit in open field.
     admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 35, timeout).map_err(fail_msg)?;
+    let _ = admin_give_adena(c2, CHAR_2, 100_000, timeout);
+    if let Ok(inv_w) = admin_shop_buy(c2, "weapon-d", 129, 1, timeout)
+        && let Some(w) = inv_w.iter().find(|i| i.item_id == 129)
+    {
+        let _ = c2.use_item(w.object_id);
+        c2.pump(Duration::from_millis(120));
+    }
     admin_teleport_and_appear(c1, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(c2, OPEN_FIELD_SPOT.0 + 35, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
     select_target(c2, c1_id, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
     let max_hp = latest_user_info_for(c1, c1_id, 0).map(|u| u.max_hp as u32).unwrap_or(1);
     let seq_hurt = c1.next_seq();
-    let hurt_deadline = Instant::now() + Duration::from_secs(10);
+    let seq_hurt_c2 = c2.next_seq();
+    let hurt_deadline = Instant::now() + Duration::from_secs(15);
     let mut c1_hp_damaged: Option<u32> = None;
-    let mut last_swing = Instant::now() - Duration::from_secs(2);
+    let _ = c2.attack(c1_id, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, true);
     while Instant::now() < hurt_deadline {
-        if last_swing.elapsed() >= Duration::from_millis(800) {
-            let _ = c2.attack(c1_id, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, true);
-            last_swing = Instant::now();
-        }
         let _ = c1.poll_packet(Duration::from_millis(120));
         let _ = c2.poll_packet(Duration::from_millis(40));
         if let Some(hp) = c1.packets_from(seq_hurt)
             .filter(|p| p.opcode == Some(0x0e))
             .filter_map(|p| crate::wire_client::decode_status_update(&p.body).ok())
             .filter(|su| su.object_id == c1_id)
-            .find_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x09).map(|(_, v)| *v))
+            .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x09).map(|(_, v)| *v))
+            .last()
             && hp > 0 && hp + 20 < max_hp
         {
             c1_hp_damaged = Some(hp);
             break;
         }
     }
+    if c1_hp_damaged.is_none() {
+        let seen_hp: Vec<u32> = c1.packets_from(seq_hurt)
+            .filter(|p| p.opcode == Some(0x0e))
+            .filter_map(|p| crate::wire_client::decode_status_update(&p.body).ok())
+            .filter(|su| su.object_id == c1_id)
+            .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x09).map(|(_, v)| *v))
+            .collect();
+        let c2_ops: Vec<Option<u8>> = c2.packets_from(seq_hurt_c2).map(|p| p.opcode).collect();
+        issues.push(format!("live_healing_potion_setup_failed_to_damage_c1(max_hp={max_hp}, seen_hp={seen_hp:?}, c2_ops={c2_ops:?})"));
+    }
+    // Spend MP legitimately on c2 using its real SkillsList (0x58) active skills (Power Strike 3, Attack Aura 77, etc.)
+    // against c1 before separating, ensuring mp_before < max_mp.
     let _ = crate::oracles::parity_helpers::stop_auto_attack(c2, (OPEN_FIELD_SPOT.0 + 35, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2));
+    let _ = select_target(c2, c1_id, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout);
+    let seq_sk = c2.next_seq();
+    let _ = c2.send_raw(&[0x3f]);
+    let active_sids: Vec<i32> = c2
+        .wait_packet(seq_sk, timeout, |p| p.opcode == Some(0x58))
+        .ok()
+        .and_then(|p| crate::wire_client::decode_skills_list(&p.body).ok())
+        .map(|sl| sl.skills.into_iter().filter(|s| s.passive == 0).map(|s| s.id).take(5).collect())
+        .unwrap_or_else(|| vec![3, 16, 77, 91]);
+    let c2_max_mp_check = latest_user_info_for(c2, c2_id, 0).map(|u| u.max_mp as u32).unwrap_or(0);
+    for sid in active_sids {
+        let _ = c2.skill_use(sid, true, false);
+        c2.pump(Duration::from_millis(1200));
+        if latest_hp_mp_for(c2, c2_id, seq_hurt_c2).1.is_some_and(|cur| cur + 5 < c2_max_mp_check) {
+            break;
+        }
+    }
     // Move c2 far away so regen/pot check is undisturbed.
     let _ = admin_teleport_and_appear(c2, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout);
 
-    let hp_before_pot = c1_hp_damaged.or_else(|| latest_hp_mp_for(c1, c1_id, seq_hurt).0.map(|v| v as u32));
+    // Drain c1's socket buffer after c2 finished casting skills and teleported away so hp_before_pot is never stale.
+    c1.pump(Duration::from_millis(600));
+    let hp_before_pot = latest_hp_mp_for(c1, c1_id, seq_hurt)
+        .0
+        .map(|v| v as u32)
+        .or(c1_hp_damaged);
     let hp_pot_before = read_item_amount_ro(db_path, CHAR_1, HEALING_POTION_ID).map_err(fail_msg)?;
     let seq_il_hp = c1.next_seq();
     c1.send_raw(&[0x0f]).map_err(fail_msg)?;
@@ -733,24 +772,27 @@ fn check_4_12_consumable_skill_integrity(
     }
 
     // 4. Live Mana Potion (728 -> skill 2005 instant +400 MP) & Mana Drug (726 -> skill 2003 manaHot):
-    // Spend MP legitimately on c2 (Wizard 11 self-buffs) and consume 728 & 726 from supply-potions.
+    // Spend MP legitimately on c2 (Fighter Power Strike / active skill cast above) and consume 728 from supply-potions.
     match admin_shop_buy(c2, "supply-potions", MANA_POTION_ID, 2, timeout) {
         Ok(inv_mp) => {
             if let Err(e) = admin_shop_buy(c2, "supply-potions", MANA_DRUG_ID, 2, timeout) {
                 issues.push(format!("live_mana_drug_726_admin_shop_buy_failed: {e}"));
             }
-            let _ = admin_give_adena(c2, CHAR_2, 10_000, timeout);
-            let _ = c2.bypass("change-class 10");
-            c2.pump(Duration::from_millis(200));
-            let _ = c2.bypass("change-class 11");
-            c2.pump(Duration::from_millis(250));
-            // Cast self-buffs to lower MP below max.
-            let _ = select_target(c2, c2_id, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout);
-            for sid in [1040, 1068, 1040] {
-                let _ = c2.skill_use(sid, false, false);
-                c2.pump(Duration::from_millis(1200));
+            // Read c2's current MP after casting Power Strike (3) above (if still full, cast Power Strike/Mortal Blow on c1 again or check max_mp).
+            let c2_max_mp = latest_user_info_for(c2, c2_id, 0).map(|u| u.max_mp as u32).unwrap_or(0);
+            let mut mp_before = latest_hp_mp_for(c2, c2_id, 0).1;
+            if mp_before.is_none_or(|cur| cur + 5 >= c2_max_mp) {
+                // Fall back to self-cast Battle/Self Heal on a temporary Mystic? Actually Fighter at Lv35 knows Lionheart/Power Strike;
+                // cast any active skill on c1 after stepping next to c1 only if still alive.
+                let _ = admin_teleport_and_appear(c2, OPEN_FIELD_SPOT.0 + 35, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout);
+                let _ = select_target(c2, c1_id, OPEN_FIELD_SPOT.0, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout);
+                for sid in [3, 16, 121] {
+                    let _ = c2.skill_use(sid, true, false);
+                    c2.pump(Duration::from_millis(800));
+                }
+                let _ = admin_teleport_and_appear(c2, OPEN_FIELD_SPOT.0 + 1200, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout);
+                mp_before = latest_hp_mp_for(c2, c2_id, 0).1;
             }
-            let mp_before = latest_hp_mp_for(c2, c2_id, 0).1;
             let mp_pot_db0 = read_item_amount_ro(db_path, CHAR_2, MANA_POTION_ID).map_err(fail_msg)?;
             if let Some(mp_item) = inv_mp.iter().find(|i| i.item_id == MANA_POTION_ID) {
                 let seq_mp = c2.next_seq();
@@ -774,7 +816,7 @@ fn check_4_12_consumable_skill_integrity(
                     issues.push(format!("live_mana_potion_728_stack_mismatch({mp_pot_db0}->{mp_pot_db1})"));
                 }
                 if mp_before.zip(mp_after).is_none_or(|(b, a)| a <= b) {
-                    issues.push(format!("live_mana_potion_728_mp_did_not_increase({mp_before:?}->{mp_after:?})"));
+                    issues.push(format!("live_mana_potion_728_mp_did_not_increase({mp_before:?}->{mp_after:?}, max_mp={c2_max_mp})"));
                 }
             } else {
                 issues.push("live_mana_potion_728_missing_from_inventory".to_string());

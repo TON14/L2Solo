@@ -1056,6 +1056,17 @@ pub(super) fn handle_skill_use_request(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
+    // Seated actors cannot cast non-seated skills (Relax 226 / Fake Death 60 stay allowed).
+    let is_seated = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref())
+        .is_some_and(|a| a.seated);
+    if is_seated && !matches!(skill_id, 60 | 226) {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
 
     let Some((skill_level, def, level_def, semantic)) = state
         .sessions

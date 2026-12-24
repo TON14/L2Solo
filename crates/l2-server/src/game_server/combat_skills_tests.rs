@@ -3854,6 +3854,7 @@ fn melee_bow_weapon_vulnerability_scales_hot_damage() {
         "tm_bow_vuln",
         WorldSpec {
             equipped: &[(13, 14)],
+            carried: &[(17, 10)],
             mob_passive_modifiers: passive,
             ..base_spec()
         },
@@ -4312,6 +4313,7 @@ fn melee_absorb_dam_heals_hp_and_skips_bow() {
         "absorb_dam_bow",
         WorldSpec {
             equipped: &[(2, 7)],
+            carried: &[(17, 10)],
             seed: hit_seed,
             ..base_spec()
         },

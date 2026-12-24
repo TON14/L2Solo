@@ -2399,10 +2399,11 @@ fn check_live_shots_and_arrows(
         let _ = f.auto_soulshot(1835, false);
         let _ = stop_auto_attack(&mut f, (mob_ss.x, mob_ss.y, mob_ss.z));
         let ss_db1 = read_item_amount_ro(&db_path, CHAR_1, 1835)?;
-        let ss_flagged = ss_hits.iter().filter(|(_, fl)| (fl & 0x10) != 0).count();
-        let ss_clean = ss_hits.iter().find(|(d, fl)| *d > 0 && (fl & 0x10) != 0 && (fl & 0xe0) == 0).map(|(d, _)| *d);
-        if ss_hits.len() < 2 || ss_flagged < 2 {
-            gaps.push(format!("auto_ss_2_swings_incomplete(hits={ss_hits:?}, flagged={ss_flagged})"));
+        let non_miss_hits: Vec<_> = ss_hits.iter().copied().filter(|(_, fl)| (fl & 0x80) == 0).collect();
+        let ss_flagged = non_miss_hits.iter().filter(|(_, fl)| (fl & 0x10) != 0).count();
+        let ss_clean = non_miss_hits.iter().find(|(d, fl)| *d > 0 && (fl & 0x10) != 0 && (fl & 0xe0) == 0).map(|(d, _)| *d);
+        if ss_hits.len() < 2 || non_miss_hits.is_empty() || ss_flagged != non_miss_hits.len() {
+            gaps.push(format!("auto_ss_2_swings_incomplete(hits={ss_hits:?}, flagged={ss_flagged}/{})", non_miss_hits.len()));
         }
         if ss_db0 - ss_db1 != 2 {
             gaps.push(format!("auto_ss_consumption_mismatch({ss_db0}->{ss_db1}, expected -2)"));
@@ -2414,12 +2415,14 @@ fn check_live_shots_and_arrows(
         }
 
         // 2. Bow & Arrows: 0 arrows blocks attack; 2 arrows allows 2 shots and blocks 3rd.
+        // Use a Lv16 Gora Werewolf (12) from 250u so a Lv1 Short Bow never kills it in 2 shots.
         let inv_bow = admin_shop_buy(&mut f, "weapon-none", SHORT_BOW_ID, 1, timeout)?;
         let bow_obj = inv_bow.iter().find(|i| i.item_id == SHORT_BOW_ID).map(|i| i.object_id).ok_or("Short Bow 13 missing")?;
         f.use_item(bow_obj)?;
         f.pump(Duration::from_millis(150));
-        let mob_bow = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 2500.0, timeout)?;
-        admin_teleport_and_appear(&mut f, mob_bow.x + 150, mob_bow.y, mob_bow.z, timeout)?;
+        admin_teleport_and_appear(&mut f, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
+        let mob_bow = wait_for_mob(&mut f, GORA_WEREWOLF_ID, true, &std::collections::HashSet::new(), 2500.0, timeout)?;
+        admin_teleport_and_appear(&mut f, mob_bow.x + 250, mob_bow.y, mob_bow.z, timeout)?;
         select_target(&mut f, mob_bow.object_id, mob_bow.x, mob_bow.y, mob_bow.z, timeout)?;
         let seq_no_arr = f.next_seq();
         f.attack(mob_bow.object_id, mob_bow.x, mob_bow.y, mob_bow.z, false)?;
@@ -2442,21 +2445,25 @@ fn check_live_shots_and_arrows(
             }).is_ok() {
                 arrow_shots += 1;
             }
-            let _ = stop_auto_attack(&mut f, (mob_bow.x + 150, mob_bow.y, mob_bow.z));
-            f.pump(Duration::from_millis(1500));
+            let _ = stop_auto_attack(&mut f, (mob_bow.x + 250, mob_bow.y, mob_bow.z));
+            // Wait past the full bow swing cycle (~2.8s) so the next shot does not hit QueueAttack.
+            f.pump(Duration::from_millis(3200));
         }
         let arr_db_after = read_item_amount_ro(&db_path, CHAR_1, WOODEN_ARROW_ID)?;
         if arrow_shots != 2 || arr_db_after != 0 {
             gaps.push(format!("bow_2_arrows_mismatch(shots={arrow_shots}, db_after={arr_db_after})"));
         }
+        // Same Gora Werewolf stays alive after 2 shots; verify 3rd shot with 0 arrows is blocked.
         let seq_3rd = f.next_seq();
         f.attack(mob_bow.object_id, mob_bow.x, mob_bow.y, mob_bow.z, false)?;
-        f.pump(Duration::from_millis(600));
+        f.pump(Duration::from_millis(800));
+        let third_ops: Vec<Option<u8>> = f.packets_from(seq_3rd).map(|p| p.opcode).collect();
         let third_blocked = f.packets_from(seq_3rd).any(|p| p.opcode == Some(0x25))
             && !f.packets_from(seq_3rd).any(|p| decode_atk_hdr(&p.body).is_some_and(|(s, _, _, _)| s == fid));
         if !third_blocked {
-            gaps.push("bow_3rd_shot_with_0_arrows_not_blocked".to_string());
+            gaps.push(format!("bow_3rd_shot_with_0_arrows_not_blocked(ops={third_ops:?})"));
         }
+        admin_teleport_and_appear(&mut f, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
 
         // 3. Spiritshot (2509) & Blessed Spiritshot (3947) on Mystic (Wind Strike 1177) vs bare cast.
         // Cast on 3 fresh higher-HP Gora Werewolves (12) from 450u so neither bare, sps, nor bsps
@@ -2467,7 +2474,7 @@ fn check_live_shots_and_arrows(
             (-65_535, 98_327, -3_704),
         ];
         let sec3_res: Result<(), String> = (|| {
-            admin_set_level(&mut m, 5, timeout)?;
+            admin_set_level(&mut m, 10, timeout)?;
             admin_give_adena(&mut m, CHAR_3, 50_000, timeout)?;
             let inv_m_sw = admin_shop_buy(&mut m, "weapon-none", 1, 1, timeout)?;
             let m_sw = inv_m_sw.iter().find(|i| i.item_id == 1).map(|i| i.object_id).ok_or("Mystic weapon 1 missing")?;
@@ -2477,9 +2484,9 @@ fn check_live_shots_and_arrows(
             let inv_bsps = admin_shop_buy(&mut m, "supply-blessed-spiritshots", 3947, 5, timeout)?;
             let bsps_obj = inv_bsps.iter().find(|i| i.item_id == 3947).map(|i| i.object_id).ok_or("NG Blessed Spiritshot 3947 missing")?;
 
-            let cast_one = |cli: &mut C4WireClient, target: i32, tx: i32, ty: i32, tz: i32| -> Result<(i32, i32, i32), String> {
+            let cast_one = |cli: &mut C4WireClient, label: &str, target: i32, tx: i32, ty: i32, tz: i32| -> Result<(i32, i32, i32), String> {
                 let seq_sel = cli.next_seq();
-                select_target(cli, target, tx, ty, tz, timeout)?;
+                select_target(cli, target, tx, ty, tz, timeout).map_err(|e| format!("{label} select_target: {e}"))?;
                 let mut max_hp: i32 = 0;
                 let mut cur_hp_after: Option<i32> = None;
                 for p in cli.packets_from(seq_sel) {
@@ -2496,13 +2503,23 @@ fn check_live_shots_and_arrows(
                 cli.skill_use(1177, false, false)?;
                 let msu_pkt = cli.wait_packet(seq, Duration::from_secs(5), |p| {
                     p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|x| x.actor_id == mid && x.skill_id == 1177)
+                }).map_err(|e| {
+                    let ops: Vec<Option<u8>> = cli.packets_from(seq).map(|p| p.opcode).collect();
+                    format!("{label} wait 0x48: {e} (ops={ops:?})")
                 })?;
                 let hit_time = decode_magic_skill_use(&msu_pkt.body).map_err(|e| format!("{e:?}"))?.hit_time_ms;
                 let su_pkt = cli.wait_packet(seq, Duration::from_secs(6), |p| {
                     p.opcode == Some(0x0e)
                         && decode_status_update(&p.body).is_ok_and(|su| {
-                            su.object_id == target && su.attrs.iter().any(|(a, _)| *a == 0x09)
+                            if su.object_id != target {
+                                return false;
+                            }
+                            let pkt_max = su.attrs.iter().find(|(a, _)| *a == 0x0a).map(|(_, v)| *v as i32).unwrap_or(max_hp);
+                            su.attrs.iter().any(|(a, v)| *a == 0x09 && pkt_max > 0 && (*v as i32) < pkt_max)
                         })
+                }).map_err(|e| {
+                    let ops: Vec<Option<u8>> = cli.packets_from(seq).map(|p| p.opcode).collect();
+                    format!("{label} wait 0x0e damage: {e} (ops={ops:?})")
                 })?;
                 if let Ok(su) = decode_status_update(&su_pkt.body) {
                     for (a, v) in su.attrs {
@@ -2514,15 +2531,17 @@ fn check_live_shots_and_arrows(
                     Some(hp) if max_hp > 0 => (max_hp - hp).max(0),
                     _ => 0,
                 };
-                cli.pump(Duration::from_millis(1200));
+                // Move away safely while waiting out Wind Strike (1177) reuse delay (~6s in C4).
+                let _ = admin_teleport_and_appear(cli, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout);
+                cli.pump(Duration::from_millis(6500));
                 Ok((hit_time, dmg, cur_hp_after.unwrap_or(0)))
             };
             let mut used_wolves = std::collections::HashSet::new();
             admin_teleport_and_appear(&mut m, werewolf_spots[0].0, werewolf_spots[0].1, werewolf_spots[0].2, timeout)?;
             let mob_c = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
             used_wolves.insert(mob_c.object_id);
-            admin_teleport_and_appear(&mut m, mob_c.x + 450, mob_c.y, mob_c.z, timeout)?;
-            let (bare_ht, bare_mdmg, bare_hp_left) = cast_one(&mut m, mob_c.object_id, mob_c.x, mob_c.y, mob_c.z)?;
+            admin_teleport_and_appear(&mut m, mob_c.x + 300, mob_c.y, mob_c.z, timeout)?;
+            let (bare_ht, bare_mdmg, bare_hp_left) = cast_one(&mut m, "bare", mob_c.object_id, mob_c.x, mob_c.y, mob_c.z)?;
 
             let sps_db0 = read_item_amount_ro(&db_path, CHAR_3, 2509)?;
             m.use_item(sps_obj)?;
@@ -2530,8 +2549,8 @@ fn check_live_shots_and_arrows(
             admin_teleport_and_appear(&mut m, werewolf_spots[1].0, werewolf_spots[1].1, werewolf_spots[1].2, timeout)?;
             let mob_s = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
             used_wolves.insert(mob_s.object_id);
-            admin_teleport_and_appear(&mut m, mob_s.x + 450, mob_s.y, mob_s.z, timeout)?;
-            let (sps_ht, sps_mdmg, sps_hp_left) = cast_one(&mut m, mob_s.object_id, mob_s.x, mob_s.y, mob_s.z)?;
+            admin_teleport_and_appear(&mut m, mob_s.x + 300, mob_s.y, mob_s.z, timeout)?;
+            let (sps_ht, sps_mdmg, sps_hp_left) = cast_one(&mut m, "sps", mob_s.object_id, mob_s.x, mob_s.y, mob_s.z)?;
             let sps_db1 = read_item_amount_ro(&db_path, CHAR_3, 2509)?;
 
             let bsps_db0 = read_item_amount_ro(&db_path, CHAR_3, 3947)?;
@@ -2540,8 +2559,8 @@ fn check_live_shots_and_arrows(
             admin_teleport_and_appear(&mut m, werewolf_spots[2].0, werewolf_spots[2].1, werewolf_spots[2].2, timeout)?;
             let mob_b = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
             used_wolves.insert(mob_b.object_id);
-            admin_teleport_and_appear(&mut m, mob_b.x + 450, mob_b.y, mob_b.z, timeout)?;
-            let (bsps_ht, bsps_mdmg, bsps_hp_left) = cast_one(&mut m, mob_b.object_id, mob_b.x, mob_b.y, mob_b.z)?;
+            admin_teleport_and_appear(&mut m, mob_b.x + 300, mob_b.y, mob_b.z, timeout)?;
+            let (bsps_ht, bsps_mdmg, bsps_hp_left) = cast_one(&mut m, "bsps", mob_b.object_id, mob_b.x, mob_b.y, mob_b.z)?;
             let bsps_db1 = read_item_amount_ro(&db_path, CHAR_3, 3947)?;
 
             if sps_db0 - sps_db1 != 1 || bsps_db0 - bsps_db1 != 1 {

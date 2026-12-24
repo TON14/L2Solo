@@ -186,6 +186,10 @@ pub struct GeneralConfig {
     pub quest_adena_rate: Option<f64>,
     /// `[General] pkDeathDropChance`: C4 `KarmaRateDrop` roll (0..=1, default 0.7).
     pub pk_death_drop_chance: f64,
+    /// `[General] playerRateDrop`: non-karma NPC-kill item drop chance % (0..=100, default 5).
+    pub player_rate_drop: f64,
+    /// `[General] playerDropLimit`: max items dropped per non-karma NPC death (default 3).
+    pub player_drop_limit: usize,
     /// `[General] newbieRewardPolicy`: `strict` (default), `grant` or `always`.
     pub newbie_reward_policy: String,
     /// `[General] showMonsterLevel`: appends `Lv <n> [@]` to untitled attackable NPCs.
@@ -217,6 +221,8 @@ impl Default for GeneralConfig {
             quest_sp_rate: None,
             quest_adena_rate: None,
             pk_death_drop_chance: 0.7,
+            player_rate_drop: 5.0,
+            player_drop_limit: 3,
             newbie_reward_policy: "strict".to_string(),
             show_monster_level: true,
             raid_boss_balance: false,
@@ -973,6 +979,12 @@ fn build_server_config(
     }
     if let Some(v) = get_opt(ini, "General", "raidBossBalance") {
         cfg.general.raid_boss_balance = parse_bool("General", "raidBossBalance", v)?;
+    }
+    if let Some(v) = get_opt(ini, "General", "playerRateDrop") {
+        cfg.general.player_rate_drop = parse_nonneg_f64("General", "playerRateDrop", v)?.clamp(0.0, 100.0);
+    }
+    if let Some(v) = get_opt(ini, "General", "playerDropLimit") {
+        cfg.general.player_drop_limit = parse_u32("General", "playerDropLimit", v)? as usize;
     }
     if let Some(v) = get_opt(ini, "General", "autoLearnSkills")
         .or_else(|| get_opt(ini, "General", "auto_learn_skills"))
@@ -1897,6 +1909,36 @@ mod native_section_tests {
 
         std::fs::write(&path, "[General]\nautoLearnSkills = invalid\n").unwrap();
         assert!(load_config_with_env(Some(&path), None, None, &CliOverrides::default()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_player_rate_drop_and_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2_cfg_drop_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.ini");
+
+        std::fs::write(&path, "[General]\n").unwrap();
+        let cfg = load_config_with_env(Some(&path), None, None, &CliOverrides::default()).unwrap();
+        assert_eq!(cfg.general.player_rate_drop, 5.0);
+        assert_eq!(cfg.general.player_drop_limit, 3);
+
+        std::fs::write(&path, "[General]\nplayerRateDrop = 100\nplayerDropLimit = 5\n").unwrap();
+        let cfg = load_config_with_env(Some(&path), None, None, &CliOverrides::default()).unwrap();
+        assert_eq!(cfg.general.player_rate_drop, 100.0);
+        assert_eq!(cfg.general.player_drop_limit, 5);
+
+        std::fs::write(&path, "[General]\nplayerRateDrop = 250\n").unwrap();
+        let cfg = load_config_with_env(Some(&path), None, None, &CliOverrides::default()).unwrap();
+        assert_eq!(cfg.general.player_rate_drop, 100.0);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

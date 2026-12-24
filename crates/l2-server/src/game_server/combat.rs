@@ -1215,6 +1215,7 @@ impl GameRuntime {
             player_radius,
             attack_range,
             is_alive,
+            is_seated,
             already_approaching_same,
             viewer_clan,
         )) = state
@@ -1234,6 +1235,7 @@ impl GameRuntime {
                     actor.radius,
                     actor.combat.attack_range,
                     alive,
+                    actor.seated,
                     approaching_same,
                     actor.clan_id,
                 ))
@@ -1242,7 +1244,7 @@ impl GameRuntime {
             return;
         };
 
-        if !is_alive {
+        if !is_alive || is_seated {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
@@ -1646,6 +1648,56 @@ fn begin_player_approach(
     broadcast_to_player_and_viewers(state, conn_id, &move_pkt, outbound);
 }
 
+/// Consumes one grade-matched arrow for a bow attack (preferring an equipped stack).
+/// On failure (0 matching arrows), clears auto-attack/approach state and sends `ActionFailed`.
+fn consume_bow_arrow_or_reject(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    player_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let expected_arrow = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref())
+        .map(|actor| {
+            let rank = super::shots::actor_weapon_rank(world_data, actor);
+            l2_hot_combat_core::shots::expected_arrow_item_id(rank.as_str())
+        })
+        .unwrap_or(17);
+    let items_pkt = store.lock().ok().and_then(|mut st| {
+        let ch = st.character_by_id(i64::from(player_id))?;
+        let arrow_obj_id = ch
+            .items
+            .iter()
+            .find(|it| it.equipped && it.self_id == expected_arrow && it.amount > 0)
+            .or_else(|| {
+                ch.items
+                    .iter()
+                    .find(|it| it.self_id == expected_arrow && it.amount > 0)
+            })
+            .map(|it| it.id)?;
+        st.consume_item(i64::from(player_id), arrow_obj_id, 1, true)
+            .ok()?;
+        st.character_by_id(i64::from(player_id))
+            .map(|updated| build_items_list_sorted_packet(false, &updated.items))
+    });
+    let Some(pkt) = items_pkt else {
+        if let Some(s) = state.sessions.get_mut(&conn_id) {
+            s.combat.auto_target_id = None;
+            s.combat.repeat_target_id = None;
+            s.player_approach = None;
+        }
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return false;
+    };
+    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn start_player_melee_swing(
     world_data: &LoadedWorldData,
@@ -1682,36 +1734,12 @@ pub(super) fn start_player_melee_swing(
             return;
         }
         let door_p_def = door.p_def;
-        if combat_stats.weapon_kind.is_bow() {
-            let items_pkt = store
-                .lock()
-                .ok()
-                .and_then(|mut st| {
-                    let ch = st.character_by_id(i64::from(player_id))?;
-                    let arrow_obj_id = ch
-                        .items
-                        .iter()
-                        .find(|it| {
-                            it.equipped
-                                && matches!(it.self_id, 17 | 1341..=1345)
-                                && it.amount > 0
-                        })
-                        .or_else(|| {
-                            ch.items
-                                .iter()
-                                .find(|it| matches!(it.self_id, 17 | 1341..=1345) && it.amount > 0)
-                        })
-                        .map(|it| it.id)?;
-                    st.consume_item(i64::from(player_id), arrow_obj_id, 1, true).ok()?;
-                    st.character_by_id(i64::from(player_id))
-                        .map(|updated| build_items_list_sorted_packet(false, &updated.items))
-                });
-            let Some(pkt) = items_pkt else {
-                let fail = encode_action_failed();
-                queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                return;
-            };
-            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        if combat_stats.weapon_kind.is_bow()
+            && !consume_bow_arrow_or_reject(
+                world_data, store, state, conn_id, player_id, outbound,
+            )
+        {
+            return;
         }
         let timing = attack_times(
             f64::from(combat_stats.atk_spd),
@@ -1855,6 +1883,11 @@ pub(super) fn start_player_melee_swing(
     let (target_dead, target_head, defender) = target_def;
 
     if target_dead || (psnap.flags & FLAG_ALIVE) == 0 {
+        return;
+    }
+    if combat_stats.weapon_kind.is_bow()
+        && !consume_bow_arrow_or_reject(world_data, store, state, conn_id, player_id, outbound)
+    {
         return;
     }
     // Attack.hitModifier(attacker, target) * C4WeaponSA.pvpMultiplier(...):

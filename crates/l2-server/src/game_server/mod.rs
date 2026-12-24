@@ -367,6 +367,13 @@ struct ConnSession {
     soulshot_loaded: bool,
     spiritshot_loaded: bool,
     blessed_spiritshot_loaded: bool,
+    /// Last wall-clock timestamp (ms) when a passive regen `StatusUpdate (0x0e)`
+    /// was sent to this session (throttled to ~1 Hz).
+    last_regen_broadcast_ms: u64,
+    /// Last ring/earring paperdoll slot equipped in this session so equipping a 3rd
+    /// paired accessory alternates slots instead of always replacing the canonical one.
+    last_ring_slot: Option<i32>,
+    last_earring_slot: Option<i32>,
     /// C4 walk/run movement mode toggled through `ActionUse` / `WalkAndRun`.
     walking: bool,
     dwarven_recipes: Vec<i32>,
@@ -463,6 +470,9 @@ impl ConnSession {
             soulshot_loaded: false,
             spiritshot_loaded: false,
             blessed_spiritshot_loaded: false,
+            last_regen_broadcast_ms: 0,
+            last_ring_slot: None,
+            last_earring_slot: None,
             walking: false,
             dwarven_recipes: Vec::new(),
             common_recipes: Vec::new(),
@@ -1284,7 +1294,7 @@ impl GameRuntime {
                 Some((conn_id, actor.char_id, hp))
             })
             .collect();
-        let _ = state.hot_world.step_vitals(dt_sec, false);
+        let vitals_changed = state.hot_world.step_vitals(dt_sec, false);
         let _ = items::refresh_players_after_vitals_step(
             &self.world_data,
             &self.store,
@@ -1292,6 +1302,44 @@ impl GameRuntime {
             &regen_tracked,
             &mut outbound,
         );
+        // Broadcast throttled (C4 3-second regen tick) StatusUpdate (0x0e) when
+        // passive HP/MP/CP regen changes a player's vitals (even at full HP when
+        // only CP or MP is regenerating, or when the player has no hp_condition_thresholds).
+        let vitals_now_ms = state.wall_clock.now_ms();
+        for entity_id in vitals_changed {
+            let Some(&conn_id) = state.char_to_conn.get(&i64::from(entity_id)) else {
+                continue;
+            };
+            let should_send = state.sessions.get_mut(&conn_id).is_some_and(|s| {
+                if s.phase != ConnPhase::InWorld {
+                    return false;
+                }
+                if s.last_regen_broadcast_ms == 0 {
+                    s.last_regen_broadcast_ms = vitals_now_ms;
+                    return false;
+                }
+                if vitals_now_ms.saturating_sub(s.last_regen_broadcast_ms) < 3_000 {
+                    return false;
+                }
+                s.last_regen_broadcast_ms = vitals_now_ms;
+                true
+            });
+            if !should_send {
+                continue;
+            }
+            if let Some(snap) = state.hot_world.get_entity(entity_id) {
+                let status = build_vitals_status_update(
+                    entity_id as i32,
+                    f64::from(snap.hp),
+                    f64::from(snap.max_hp),
+                    f64::from(snap.mp),
+                    f64::from(snap.max_mp),
+                    f64::from(snap.cp),
+                    f64::from(snap.max_cp),
+                );
+                queue_send(&mut state.sessions, conn_id, &status, &mut outbound);
+            }
+        }
         for conn_id in movement_changed {
             let _ = items::refresh_actor_equipment_and_stats(
                 &self.world_data,

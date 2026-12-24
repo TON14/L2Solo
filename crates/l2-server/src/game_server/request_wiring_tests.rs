@@ -157,7 +157,7 @@ impl TestEnv {
         extra_items: Vec<NewItemSpec>,
         extra_skills: Vec<NewSkillSpec>,
     ) -> i64 {
-        let (max_hp, max_mp) = self.world_data.template_vitals_for(class_id);
+        let (max_hp, max_mp, max_cp) = self.world_data.vitals_for(class_id, 1);
         let spawn = self.world_data.default_spawn_for_class(class_id);
         let mut items: Vec<NewItemSpec> = self
             .world_data
@@ -209,12 +209,12 @@ impl TestEnv {
                 hair: 0,
                 hair_color: 0,
                 level: 1,
-                hp: DEFAULT_START_HP,
+                hp: max_hp,
                 max_hp,
-                mp: DEFAULT_START_MP,
+                mp: max_mp,
                 max_mp,
-                cp: 0.0,
-                max_cp: 0.0,
+                cp: max_cp,
+                max_cp,
                 loc_x: spawn.loc_x,
                 loc_y: spawn.loc_y,
                 loc_z: spawn.loc_z,
@@ -304,13 +304,32 @@ fn expect_silence_ignoring_ambient_move(client: &mut RawClient, self_char_id: i3
     }
 }
 
+/// Returns true only for a pure passive vitals regen `StatusUpdate (0x0e)`
+/// (`attr_count == 6` from `build_vitals_status_update`), never load updates (`attr_count == 8`).
+fn is_ambient_vitals_regen(pkt: &[u8]) -> bool {
+    if pkt.first() != Some(&0x0e) {
+        return false;
+    }
+    let mut r = PacketReader::new(pkt);
+    r.read_d().is_ok() && r.read_d().ok() == Some(6)
+}
+
 fn expect_silence(client: &mut RawClient) {
-    if let Some(pkt) = client.try_recv_packet(Duration::from_millis(150)) {
-        let op = pkt.first().copied().unwrap_or(0);
-        panic!(
-            "expected no response packet, got opcode 0x{op:02x} (len {})",
-            pkt.len()
-        );
+    let deadline = Instant::now() + Duration::from_millis(150);
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        if let Some(pkt) = client.try_recv_packet(remaining) {
+            if is_ambient_vitals_regen(&pkt) {
+                continue;
+            }
+            let op = pkt.first().copied().unwrap_or(0);
+            panic!(
+                "expected no response packet, got opcode 0x{op:02x} (len {})",
+                pkt.len()
+            );
+        }
     }
 }
 

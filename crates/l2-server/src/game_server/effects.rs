@@ -1496,11 +1496,23 @@ pub(super) fn apply_skill_effect_to_target(
     ) {
         return false;
     }
-    let duration_ms = semantic
+    let mut duration_ms = semantic
         .duration_ms
         .unwrap_or(f64::from(def.buff))
         .round()
         .max(0.0) as u64;
+    if duration_ms == 0 {
+        if let Some(tick) = semantic.hot.as_ref().or(semantic.mana_hot.as_ref()) {
+            let interval = if tick.interval_ms > 0 {
+                tick.interval_ms as u64
+            } else {
+                HOT_DEFAULT_INTERVAL_MS
+            };
+            duration_ms = interval.saturating_mul(tick.count.max(1) as u64).max(15_000);
+        } else if semantic.skill_type == "effect" && semantic.operate_type.as_deref() != Some("toggle") {
+            duration_ms = 1_200_000;
+        }
+    }
     let Some(mut effect) = build_effect_from_semantic(
         skill_id,
         level_def.level,
