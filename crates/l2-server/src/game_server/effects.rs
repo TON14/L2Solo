@@ -31,7 +31,7 @@ use super::*;
 const EXPAND_INVENTORY_SKILL_ID: i32 = 1372;
 const CONSOLE_ATTACK_FAILED: i32 = 158;
 const DOT_DEFAULT_INTERVAL_MS: u64 = 3000;
-const HOT_DEFAULT_INTERVAL_MS: u64 = 1000;
+pub(super) const HOT_DEFAULT_INTERVAL_MS: u64 = 1000;
 
 pub(super) use l2_hot_combat_core::effects::PeriodicTick;
 

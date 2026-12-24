@@ -927,6 +927,43 @@ impl GameRuntime {
         }
 
         let player_id = char_id as u32;
+        // Pre-build effect for buff/HoT consumables before consuming the item
+        // so an unbuildable effect never eats a potion.
+        let prepared_effect = match semantic.skill_type.as_str() {
+            "hot" | "manaHot" | "effect" => {
+                let mut duration_ms = semantic
+                    .duration_ms
+                    .unwrap_or(f64::from(def.buff))
+                    .round()
+                    .max(0.0) as u64;
+                if duration_ms == 0 {
+                    if let Some(tick) = semantic.hot.as_ref().or(semantic.mana_hot.as_ref()) {
+                        let interval = if tick.interval_ms > 0 {
+                            tick.interval_ms as u64
+                        } else {
+                            super::effects::HOT_DEFAULT_INTERVAL_MS
+                        };
+                        duration_ms = interval.saturating_mul(tick.count.max(1) as u64).max(15_000);
+                    } else {
+                        duration_ms = 1_200_000;
+                    }
+                }
+                let Some(mut effect) = super::effects::build_effect_from_semantic(
+                    skill_id,
+                    level_def.level,
+                    &def.name,
+                    duration_ms,
+                    &semantic,
+                    now_ms,
+                ) else {
+                    queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                    return;
+                };
+                effect.source_id = player_id;
+                Some(effect)
+            }
+            _ => None,
+        };
         if item_skill.consume {
             let updated_items = self.store.lock().ok().and_then(|mut st| {
                 st.consume_item(char_id, item_obj_id, 1, true).ok()?;
@@ -979,8 +1016,6 @@ impl GameRuntime {
         );
         broadcast_to_player_and_viewers(state, conn_id, &msu, outbound);
 
-        let level_idx = (level_def.level.max(1) - 1) as usize;
-        let _ = level_idx;
         match semantic.skill_type.as_str() {
             "combatPointHeal" => {
                 let amount = semantic.power.unwrap_or(level_def.power).max(0.0) as f32;
@@ -1088,36 +1123,20 @@ impl GameRuntime {
                 }
             }
             "hot" | "manaHot" | "effect" => {
-                let mut duration_ms = semantic
-                    .duration_ms
-                    .unwrap_or(f64::from(def.buff))
-                    .round()
-                    .max(0.0) as u64;
-                if duration_ms == 0 {
-                    if let Some(tick) = semantic.hot.as_ref().or(semantic.mana_hot.as_ref()) {
-                        let interval = if tick.interval_ms > 0 {
-                            tick.interval_ms as u64
-                        } else {
-                            3_000
-                        };
-                        duration_ms = interval.saturating_mul(tick.count.max(1) as u64).max(15_000);
-                    } else {
-                        duration_ms = 1_200_000;
-                    }
-                }
-                if let Some(mut effect) = super::effects::build_effect_from_semantic(
-                    skill_id,
-                    level_def.level,
-                    &def.name,
-                    duration_ms,
-                    &semantic,
-                    now_ms,
-                ) {
-                    effect.source_id = player_id;
+                if let Some(effect) = prepared_effect {
                     let new_has_stats = effect.has_stats();
                     let mut next_seq = state.npc_world.next_effect_seq;
                     let removed = state.sessions.get_mut(&conn_id).and_then(|s| {
-                        super::effects::apply_to_store(&mut s.effects, &mut next_seq, effect, now_ms)
+                        let res = super::effects::apply_to_store(
+                            &mut s.effects,
+                            &mut next_seq,
+                            effect,
+                            now_ms,
+                        );
+                        if res.is_some() {
+                            s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+                        }
+                        res
                     });
                     state.npc_world.next_effect_seq = next_seq;
                     if let Some(removed_list) = removed {
@@ -1138,41 +1157,64 @@ impl GameRuntime {
                 let mut removed_any = false;
                 let mut recompute = false;
                 if let Some(s) = state.sessions.get_mut(&conn_id) {
-                    let entries: Vec<l2_skills_core::lifecycle::CleanEffectEntry<'_>> = s
-                        .effects
-                        .iter()
-                        .map(|e| l2_skills_core::lifecycle::CleanEffectEntry {
-                            key: e.key.as_str(),
-                            category: e.category.as_str(),
-                            stack_family: e.stack_family.as_deref(),
-                            kind_type: "",
-                            level: i64::from(e.level),
-                            magic_level: 0,
-                            dispellable: e.dispellable,
-                            debuff: e.kind == l2_hot_combat_core::effects::EffectKind::Debuff,
-                        })
-                        .collect();
-                    let negate_stats = semantic.negate_stats.unwrap_or(&[]);
-                    let drop_keys: HashSet<String> =
-                        l2_skills_core::lifecycle::select_negate_effects(
-                            &entries,
-                            negate_stats,
-                            semantic.negate_power.unwrap_or(9.0) as i64,
-                            true,
-                        )
-                        .removed
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect();
-                    if !drop_keys.is_empty() {
+                    if !semantic.cleanse.is_empty() {
                         s.effects.retain(|e| {
-                            let drop = drop_keys.contains(&e.key);
+                            let drop = semantic.cleanse.iter().any(|entry| {
+                                l2_skills_core::lifecycle::cleanse_matches(
+                                    &e.key,
+                                    &e.category,
+                                    e.id as i32,
+                                    e.level,
+                                    entry.category,
+                                    entry.skill_id,
+                                    entry.max_level,
+                                )
+                            });
                             if drop {
                                 removed_any = true;
                                 recompute |= e.has_stats();
                             }
                             !drop
                         });
+                    } else if let Some(negate_stats) = semantic.negate_stats {
+                        let entries: Vec<l2_skills_core::lifecycle::CleanEffectEntry<'_>> = s
+                            .effects
+                            .iter()
+                            .map(|e| l2_skills_core::lifecycle::CleanEffectEntry {
+                                key: e.key.as_str(),
+                                category: e.category.as_str(),
+                                stack_family: e.stack_family.as_deref(),
+                                kind_type: "",
+                                level: i64::from(e.level),
+                                magic_level: 0,
+                                dispellable: e.dispellable,
+                                debuff: e.kind == l2_hot_combat_core::effects::EffectKind::Debuff,
+                            })
+                            .collect();
+                        let drop_keys: HashSet<String> =
+                            l2_skills_core::lifecycle::select_negate_effects(
+                                &entries,
+                                negate_stats,
+                                semantic.negate_power.unwrap_or(9.0) as i64,
+                                true,
+                            )
+                            .removed
+                            .into_iter()
+                            .map(str::to_string)
+                            .collect();
+                        if !drop_keys.is_empty() {
+                            s.effects.retain(|e| {
+                                let drop = drop_keys.contains(&e.key);
+                                if drop {
+                                    removed_any = true;
+                                    recompute |= e.has_stats();
+                                }
+                                !drop
+                            });
+                        }
+                    }
+                    if removed_any {
+                        s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
                     }
                 }
                 if removed_any {
@@ -1758,13 +1800,12 @@ mod tests {
     #[test]
     fn use_item_and_unequip_item_recompute_stats_resolve_conflicts_and_broadcast() {
         let (_dir, _wd, store, rt, mut state, char_id, _peer_id) = setup_world_and_actor("equip");
-        let (sword_id, gloves_id, potion_id) = {
+        let (sword_id, gloves_id) = {
             let st = store.lock().unwrap();
             let ch = st.character_by_id(char_id).unwrap();
             (
                 ch.items.iter().find(|i| i.self_id == 2369).unwrap().id,
                 ch.items.iter().find(|i| i.self_id == 2368).unwrap().id,
-                ch.items.iter().find(|i| i.self_id == 1060).unwrap().id,
             )
         };
 
@@ -1803,7 +1844,6 @@ mod tests {
         assert_eq!(post_unequip.combat.p_atk, unarmed_patk);
 
         // 4. Negative controls: non-consumable Adena (57), unknown item, invalid unequip mask, and empty slot all send ActionFailed (0x25).
-        let _ = potion_id;
         let adena_id = store
             .lock()
             .unwrap()
@@ -2748,7 +2788,7 @@ mod tests {
             Vec::new(),
             500.0,
         );
-        let (hp_pot, mana_pot, cp_pot, r1, r2, r3) = {
+        let (hp_pot, mana_pot, cp_pot, r1, r2, r3, antidote) = {
             let mut st = store.lock().unwrap();
             let add = |st: &mut WorldStore, sid: u32, name: &str, amount: i64, stack: bool| -> i64 {
                 st.add_item(
@@ -2774,7 +2814,8 @@ mod tests {
             let r1 = add(&mut st, 116, "Ring of Magic", 1, false);
             let r2 = add(&mut st, 875, "Ring of Knowledge", 1, false);
             let r3 = add(&mut st, 876, "Ring of Anguish", 1, false);
-            (hp, mp, cp, r1, r2, r3)
+            let antidote = add(&mut st, 1831, "Antidote", 2, true);
+            (hp, mp, cp, r1, r2, r3, antidote)
         };
         let pid = char_id as u32;
         let _ = state.hot_world.set_vitals(pid, 100.0, 500.0, 50.0, 500.0, 10.0, 300.0);
@@ -2787,9 +2828,63 @@ mod tests {
             state.sessions[&1].effects.iter().any(|e| e.id == 2032 && e.hot.is_some()),
             "1061 must attach HoT effect 2032"
         );
+        let hot_expiry = state.sessions[&1]
+            .next_effect_expiry_ms
+            .expect("1061 HoT must schedule next_effect_expiry_ms");
         assert_eq!(
             store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().find(|i| i.id == hp_pot).unwrap().amount,
             1
+        );
+        // Verify tick_effects actually expires the consumable HoT once past expiry.
+        out.clear();
+        super::effects::tick_effects(&rt.world_data, &rt.store, &mut state, hot_expiry + 1, false, &mut out);
+        assert!(
+            state.sessions[&1].effects.iter().all(|e| e.id != 2032),
+            "1061 HoT effect 2032 must expire cleanly via tick_effects"
+        );
+        assert!(
+            state.sessions[&1].next_effect_expiry_ms.is_none(),
+            "next_effect_expiry_ms must clear when last consumable effect expires"
+        );
+
+        // Antidote (1831 -> skill 2042) cleanses an active poison effect and updates expiry.
+        let now_ms = state.wall_clock.now_ms();
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.effects.push(super::effects::ActiveEffect {
+                key: "poison".to_string(),
+                id: 4082,
+                level: 1,
+                name: "Poison".to_string(),
+                kind: l2_hot_combat_core::effects::EffectKind::Debuff,
+                category: "poison".to_string(),
+                stack_family: Some("poison".to_string()),
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: 0,
+                expires_at_ms: Some(now_ms + 30_000),
+                sequence: 9999,
+            });
+            s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+        }
+        out.clear();
+        rt.on_use_item(&mut state, 1, antidote as i32, &mut out);
+        assert!(opcodes_of(&out).contains(&0x48), "1831 Antidote must emit MagicSkillUse 0x48");
+        assert!(
+            state.sessions[&1].effects.iter().all(|e| e.category != "poison"),
+            "1831 Antidote must cleanse active poison effect"
+        );
+        assert!(
+            state.sessions[&1].next_effect_expiry_ms.is_none(),
+            "next_effect_expiry_ms must clear after Antidote removes the only timed effect"
         );
 
         // Mana Potion (728 -> skill 2005 instant +400 MP): consumes 1, restores MP.

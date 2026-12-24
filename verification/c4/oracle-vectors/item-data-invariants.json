@@ -47,12 +47,12 @@
         ],
         "unexpectedSubdirectories": [],
         "missingSubdirectories": [],
-        "files": 76,
+        "files": 77,
         "nonArrayFiles": [],
-        "arrayRows": 6263,
+        "arrayRows": 6265,
         "rowsWithoutValidSelfId": 0,
-        "uniqueSelfIds": 6263,
-        "fullCatalogSelfIds": 6266,
+        "uniqueSelfIds": 6265,
+        "fullCatalogSelfIds": 6268,
         "grandBossItemIds": [
           6660,
           6661,
@@ -101,7 +101,7 @@
         "scope": "unique data/Items templates plus the grand-boss overlay"
       },
       "expected": {
-        "explicitTrue": 3901,
+        "explicitTrue": 3903,
         "explicitFalse": 681,
         "missingInDataItems": 1681,
         "missingByKind": {

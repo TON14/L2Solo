@@ -57,18 +57,6 @@ pub fn expected_arrow_item_id(rank: &str) -> u32 {
         .map(|&(_, id)| id)
         .unwrap_or(17)
 }
-
-/// Returns `true` if `item_id` is a standard C4 arrow (`17` or `1341..=1345`).
-#[inline]
-pub fn is_arrow_item_id(item_id: u32) -> bool {
-    ARROW_BY_RANK.iter().any(|&(_, id)| id == item_id)
-}
-
-/// Returns `true` when `arrow_item_id` matches the equipped bow's C4 grade.
-#[inline]
-pub fn arrow_matches_weapon_grade(arrow_item_id: u32, weapon_rank: &str) -> bool {
-    expected_arrow_item_id(weapon_rank) == arrow_item_id
-}
 /// Quest beginner soulshot (no-grade weapons only).
 pub const BEGINNER_SOULSHOT_ID: i32 = 5789;
 /// Quest beginner spiritshot (no-grade weapons only).
@@ -706,17 +694,9 @@ mod tests {
         ];
         for (rank, arrow_id) in expected {
             assert_eq!(expected_arrow_item_id(rank), arrow_id);
-            assert!(is_arrow_item_id(arrow_id));
-            assert!(arrow_matches_weapon_grade(arrow_id, rank));
             let upper = rank.to_ascii_uppercase();
-            assert!(arrow_matches_weapon_grade(arrow_id, &upper));
-            let wrong_rank = if rank == "none" { "d" } else { "none" };
-            assert!(!arrow_matches_weapon_grade(arrow_id, wrong_rank));
+            assert_eq!(expected_arrow_item_id(&upper), arrow_id);
         }
         assert_eq!(expected_arrow_item_id("unknown"), 17);
-        assert!(!is_arrow_item_id(18));
-        assert!(!is_arrow_item_id(1340));
-        assert!(!is_arrow_item_id(1346));
-        assert!(!is_arrow_item_id(2508));
     }
 }

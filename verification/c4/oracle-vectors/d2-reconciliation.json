@@ -208,11 +208,11 @@
         "scope": "data/Items plus data/RaidBoss/c4_grand_bosses.json items[] vs full C4 item snapshot"
       },
       "expected": {
-        "itemFiles": 76,
-        "dataRows": 6263,
-        "uniqueDataIds": 6263,
+        "itemFiles": 77,
+        "dataRows": 6265,
+        "uniqueDataIds": 6265,
         "overlayIds": 3,
-        "fullCatalogIds": 6266,
+        "fullCatalogIds": 6268,
         "duplicateSelfIds": [],
         "missingIds": [
           1308,
@@ -406,8 +406,6 @@
           5588,
           5589,
           5590,
-          5591,
-          5592,
           5593,
           5594,
           5595,
@@ -1799,8 +1797,8 @@
           7848,
           7849
         ],
-        "missingCount": 1583,
-        "missingPublicCount": 1572,
+        "missingCount": 1581,
+        "missingPublicCount": 1570,
         "missingFourBuildOnlyIds": [
           7839,
           7840,
@@ -1817,7 +1815,7 @@
         "missingByType": {
           "armor": 76,
           "weapon": 72,
-          "etcitem": 931,
+          "etcitem": 929,
           "questitem": 500,
           "accessary": 4
         },
@@ -1826,7 +1824,7 @@
           "quest": 64,
           "fishingRods": 7,
           "spScrolls": 3,
-          "sevenSigns": 4,
+          "sevenSigns": 2,
           "other": 1505
         },
         "referenceSets": {
@@ -1834,7 +1832,7 @@
           "questIds": 64,
           "questReferencedIds": 62,
           "questRequiresIds": 2,
-          "sevenSignsIds": 7,
+          "sevenSignsIds": 5,
           "fishingRodIds": 7,
           "spScrollIds": 3
         },
@@ -1882,14 +1880,14 @@
           ]
         },
         "localExplicit": {
-          "true": 3901,
+          "true": 3903,
           "false": 681,
           "missingInDataItems": 1681,
           "grandBossMissing": 3,
           "fullMissing": 1684
         },
         "deviations": {
-          "agree": 4360,
+          "agree": 4362,
           "falseToCanonicalTrue": 200,
           "trueToCanonicalFalse": 22,
           "missingDefaultFalse": 1684,
@@ -2149,7 +2147,7 @@
         "scope": "local item price/weight/display-name vs canonical full C4 snapshot"
       },
       "expected": {
-        "comparedUniqueLocalIds": 6263,
+        "comparedUniqueLocalIds": 6265,
         "priceDeviations": {
           "count": 11,
           "ids": [
@@ -2367,8 +2365,8 @@
             }
           ]
         },
-        "localVsPublicPriceDiffCount": 581,
-        "localVsPublicWeightDiffCount": 28,
+        "localVsPublicPriceDiffCount": 583,
+        "localVsPublicWeightDiffCount": 30,
         "publicPriceDivergenceCount": 1146,
         "publicPriceZeroCount": 775,
         "publicWeightDivergences": [
@@ -4250,14 +4248,12 @@
         "candidateIds": 429,
         "missingLocalIds": [
           5590,
-          5591,
-          5592,
           5593,
           5594,
           5595,
           5707
         ],
-        "missingLocalCount": 7,
+        "missingLocalCount": 5,
         "missingFullC4Count": 0,
         "overlapRecipeIds": [],
         "overlapSpScrollIds": [
@@ -4267,8 +4263,6 @@
         ],
         "additionalIds": [
           5590,
-          5591,
-          5592,
           5707
         ]
       },
@@ -4362,7 +4356,7 @@
         },
         "sevenSigns": {
           "candidateIds": 429,
-          "missingLocalCount": 7,
+          "missingLocalCount": 5,
           "missingFullC4Count": 0
         }
       },

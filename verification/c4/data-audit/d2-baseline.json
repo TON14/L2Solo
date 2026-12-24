@@ -68,6 +68,7 @@
     "data/Items/Others/c4_necropolis_of_saints.json": "e6de0349287f4df67f286a60f69f5515468d377bc8d612192a14c11a1423eb18",
     "data/Items/Others/c4_necropolis_of_the_disciples.json": "d9fe7da2d48d9577f79983b35394040863e055fd2dd1ad78244e46026b719339",
     "data/Items/Others/c4_necropolis_of_worshipers.json": "1034b0c4e3ea87e51ce17bdad2adddea2b6e982edd10e795fe55d874d665f230",
+    "data/Items/Others/c4_potions.json": "44cba731848a5e6b18fef2c2906fda29605f47154e527d5978a4d44569841ee9",
     "data/Items/Others/c4_quest_298_380_items.json": "994de9f55a9d0a092b7af7c333abb0ddbd64b24679fc653b658b5ed3af8049d8",
     "data/Items/Others/c4_quest_334_items.json": "db8517c6f6092a42900b411b6b02380d6d10e58e8e3a29d537103eab1d062658",
     "data/Items/Others/c4_raid_bosses.json": "40045c2a4ebfc9a1f1113519a0c2fadf46bfcbda81091d1f1259b8561bd340b5",
@@ -259,9 +260,9 @@
       6632
     ],
     "localSnapshot": {
-      "fullCatalogIds": 6266,
-      "missingIds": 1583,
-      "missingPublicIds": 1572,
+      "fullCatalogIds": 6268,
+      "missingIds": 1581,
+      "missingPublicIds": 1570,
       "missingFourBuildOnlyIds": 11,
       "localIdsNotInFull": 0
     },
@@ -311,12 +312,12 @@
       ],
       "unexpectedSubdirectories": [],
       "missingSubdirectories": [],
-      "files": 76,
+      "files": 77,
       "nonArrayFiles": [],
-      "arrayRows": 6263,
+      "arrayRows": 6265,
       "rowsWithoutValidSelfId": 0,
-      "uniqueSelfIds": 6263,
-      "fullCatalogSelfIds": 6266,
+      "uniqueSelfIds": 6265,
+      "fullCatalogSelfIds": 6268,
       "grandBossItemIds": [
         6660,
         6661,
@@ -326,7 +327,7 @@
       "duplicates": []
     },
     "itemStackableFlags": {
-      "explicitTrue": 3901,
+      "explicitTrue": 3903,
       "explicitFalse": 681,
       "missingInDataItems": 1681,
       "missingByKind": {

@@ -944,7 +944,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d2.posture_toggle",
         domain: DomainId::Domain2,
-        title: "Sit/stand posture toggle smoke",
+        title: "Sit/stand posture toggle and seated movement/attack/cast guards",
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["combat_ai_pets::posture_toggle"],
         gap_reason: "",

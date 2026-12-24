@@ -1885,17 +1885,17 @@ pub(super) fn start_player_melee_swing(
     if target_dead || (psnap.flags & FLAG_ALIVE) == 0 {
         return;
     }
-    if combat_stats.weapon_kind.is_bow()
-        && !consume_bow_arrow_or_reject(world_data, store, state, conn_id, player_id, outbound)
-    {
-        return;
-    }
     // Attack.hitModifier(attacker, target) * C4WeaponSA.pvpMultiplier(...):
     // the player's full stat snapshot supplies undead/race bonuses and PvP
     // stats; the target supplies weapon/element weaknesses, race and undead.
     let Some(target_terms) = damage_modifiers::target_hit_terms(state, target_id, now_ms) else {
         return;
     };
+    if combat_stats.weapon_kind.is_bow()
+        && !consume_bow_arrow_or_reject(world_data, store, state, conn_id, player_id, outbound)
+    {
+        return;
+    }
     let modifier = damage_modifiers::combined_damage_modifier(
         false,
         false,

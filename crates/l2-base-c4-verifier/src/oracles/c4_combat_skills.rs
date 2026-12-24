@@ -2314,17 +2314,18 @@ fn check_live_shots_and_arrows(
         let fid = f.actor_id().ok_or("missing fighter actor_id")?;
         let mid = m.actor_id().ok_or("missing mystic actor_id")?;
         let mut gaps = Vec::new();
-        let mut killed = std::collections::HashSet::new();
+        let killed = std::collections::HashSet::new();
 
-        // 1. Soulshots + Auto-Soulshot (0xd0:0x05) on Fighter with NG Short Sword (1, ss=1).
+        // 1. Soulshots + Auto-Soulshot (0xd0:0x05) on Lv20 Fighter with NG Long Sword (2, ss=2 multi-shot).
+        // Level fighter to 20 before Section 1 so both bare and SS hits compare apples-to-apples on Gora Werewolf (12).
+        admin_set_level(&mut f, 20, timeout)?;
         admin_give_adena(&mut f, CHAR_1, 50_000, timeout)?;
-        let inv_sw = admin_shop_buy(&mut f, "weapon-none", 1, 1, timeout)?;
-        let sw_obj = inv_sw.iter().find(|i| i.item_id == 1).map(|i| i.object_id).ok_or("Short Sword 1 missing")?;
+        let inv_sw = admin_shop_buy(&mut f, "weapon-none", 2, 1, timeout)?;
+        let sw_obj = inv_sw.iter().find(|i| i.item_id == 2).map(|i| i.object_id).ok_or("Long Sword 2 missing")?;
         f.use_item(sw_obj)?;
         f.pump(Duration::from_millis(150));
 
-        let inv_ss = admin_shop_buy(&mut f, "supply-soulshots", 1835, 10, timeout)?;
-        let _ss_obj = inv_ss.iter().find(|i| i.item_id == 1835).map(|i| i.object_id).ok_or("NG Soulshot 1835 missing")?;
+        let _ = admin_shop_buy(&mut f, "supply-soulshots", 1835, 20, timeout)?;
         let inv_bad_ss = admin_shop_buy(&mut f, "supply-soulshots", 1463, 5, timeout)?;
         let bad_ss_obj = inv_bad_ss.iter().find(|i| i.item_id == 1463).map(|i| i.object_id).ok_or("D Soulshot 1463 missing")?;
 
@@ -2342,13 +2343,18 @@ fn check_live_shots_and_arrows(
             gaps.push(format!("wrong_grade_ss_1463_accepted(charged={bad_charged}, ack={bad_auto_ack}, db={bad_db})"));
         }
 
-        // Bare non-crit melee hit vs auto-soulshot (0xd0:0x05) hit on Young Keltir (545).
+        // Bare non-crit melee hit vs auto-soulshot (0xd0:0x05) hit on Gora Werewolf (12, same template & pDef).
+        // Each werewolf spawn spot holds 1 wolf, so cycle spots instead of blocking the lone spot in `killed`.
         let mut bare_dmg = None;
-        for _ in 0..4 {
-            admin_teleport_and_appear(&mut f, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
-            let mob = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 3500.0, timeout)?;
-            killed.insert(mob.object_id);
-            admin_teleport_and_appear(&mut f, mob.x, mob.y, mob.z, timeout)?;
+        for attempt in 0..6 {
+            let sp = [
+                GORA_WEREWOLF_SPOT,
+                (-73_890, 99_919, -3_624),
+                (-65_535, 98_327, -3_704),
+            ][attempt % 3];
+            admin_teleport_and_appear(&mut f, sp.0, sp.1, sp.2, timeout)?;
+            let mob = wait_for_mob(&mut f, GORA_WEREWOLF_ID, true, &killed, 3500.0, timeout)?;
+            admin_teleport_and_appear(&mut f, mob.x + 35, mob.y, mob.z, timeout)?;
             select_target(&mut f, mob.object_id, mob.x, mob.y, mob.z, timeout)?;
             let seq = f.next_seq();
             f.attack(mob.object_id, mob.x, mob.y, mob.z, false)?;
@@ -2357,10 +2363,10 @@ fn check_live_shots_and_arrows(
                 && dmg > 0 && (flags & 0xf0) == 0
             {
                 bare_dmg = Some(dmg);
-                let _ = stop_auto_attack(&mut f, (mob.x, mob.y, mob.z));
+                let _ = stop_auto_attack(&mut f, (mob.x + 35, mob.y, mob.z));
                 break;
             }
-            let _ = stop_auto_attack(&mut f, (mob.x, mob.y, mob.z));
+            let _ = stop_auto_attack(&mut f, (mob.x + 35, mob.y, mob.z));
         }
         let ss_db0 = read_item_amount_ro(&db_path, CHAR_1, 1835)?;
         let seq_auto = f.next_seq();
@@ -2376,17 +2382,17 @@ fn check_live_shots_and_arrows(
         if !auto_ack || !charge_48 {
             gaps.push(format!("auto_soulshot_0xd0_05_failed(ack={auto_ack}, charge_2039={charge_48})"));
         }
-        // Two consecutive swings must consume exact 2 soulshots (1 loaded on enable + 1 reloaded on swing 2).
-        admin_teleport_and_appear(&mut f, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
-        let mob_ss = wait_for_mob(&mut f, YOUNG_KELTIR_ID, true, &killed, 3500.0, timeout)?;
-        admin_teleport_and_appear(&mut f, mob_ss.x, mob_ss.y, mob_ss.z, timeout)?;
+        // Two consecutive swings with Long Sword (ss=2) must consume exact 4 soulshots (2 loaded on enable + 2 reloaded on swing 2).
+        admin_teleport_and_appear(&mut f, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
+        let mob_ss = wait_for_mob(&mut f, GORA_WEREWOLF_ID, true, &killed, 3500.0, timeout)?;
+        admin_teleport_and_appear(&mut f, mob_ss.x + 35, mob_ss.y, mob_ss.z, timeout)?;
         select_target(&mut f, mob_ss.object_id, mob_ss.x, mob_ss.y, mob_ss.z, timeout)?;
         let seq_swings = f.next_seq();
         let mut ss_hits = Vec::new();
         f.attack(mob_ss.object_id, mob_ss.x, mob_ss.y, mob_ss.z, false)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(12);
         let mut cursor = seq_swings;
-        while Instant::now() < deadline && ss_hits.len() < 2 {
+        while Instant::now() < deadline && ss_hits.len() < 4 {
             let _ = f.poll_packet(Duration::from_millis(120));
             for p in f.packets_from(cursor) {
                 cursor = p.seq.saturating_add(1);
@@ -2396,9 +2402,14 @@ fn check_live_shots_and_arrows(
                     ss_hits.push((dmg, flags));
                 }
             }
+            if ss_hits.len() >= 2
+                && ss_hits.iter().any(|&(d, fl)| d > 0 && (fl & 0x10) != 0 && (fl & 0xe0) == 0)
+            {
+                break;
+            }
         }
         let _ = f.auto_soulshot(1835, false);
-        let _ = stop_auto_attack(&mut f, (mob_ss.x, mob_ss.y, mob_ss.z));
+        let _ = stop_auto_attack(&mut f, (mob_ss.x + 35, mob_ss.y, mob_ss.z));
         let ss_db1 = read_item_amount_ro(&db_path, CHAR_1, 1835)?;
         let non_miss_hits: Vec<_> = ss_hits.iter().copied().filter(|(_, fl)| (fl & 0x80) == 0).collect();
         let ss_flagged = non_miss_hits.iter().filter(|(_, fl)| (fl & 0x10) != 0).count();
@@ -2406,19 +2417,23 @@ fn check_live_shots_and_arrows(
         if ss_hits.len() < 2 || non_miss_hits.is_empty() || ss_flagged != non_miss_hits.len() {
             gaps.push(format!("auto_ss_2_swings_incomplete(hits={ss_hits:?}, flagged={ss_flagged}/{})", non_miss_hits.len()));
         }
-        if ss_db0 - ss_db1 != 2 {
-            gaps.push(format!("auto_ss_consumption_mismatch({ss_db0}->{ss_db1}, expected -2)"));
+        let expected_ss_used = (ss_hits.len() as i64) * 2;
+        if ss_db0 - ss_db1 != expected_ss_used {
+            gaps.push(format!("auto_ss_multishot_consumption_mismatch({ss_db0}->{ss_db1}, expected -{expected_ss_used} for {} swings at ss=2)", ss_hits.len()));
         }
-        if let (Some(b), Some(s)) = (bare_dmg, ss_clean)
-            && s <= b
-        {
-            gaps.push(format!("ss_did_not_boost_damage(bare={b}, ss={s})"));
+        match (bare_dmg, ss_clean) {
+            (Some(b), Some(s)) => {
+                if s * 100 < b * 160 {
+                    gaps.push(format!("ss_boost_below_2x_band(bare={b}, ss={s})"));
+                }
+            }
+            (b, s) => {
+                gaps.push(format!("ss_damage_comparison_missing(bare={b:?}, ss={s:?})"));
+            }
         }
 
-        // 2. Bow & Arrows: 0 arrows blocks attack; 2 arrows allows 2 shots and blocks 3rd.
-        // Level fighter to 20 so the Lv16 Gora Werewolf (12) never kills `f` during the 6.4s bow
-        // cycle, while an NG Short Bow (13) leaves the werewolf alive after 2 shots.
-        admin_set_level(&mut f, 20, timeout)?;
+        // 2. Bow & Arrows: 0 arrows blocks attack; wrong-grade rejected; 2 arrows allows 2 shots and blocks 3rd.
+        // Fighter is already Lv20 so the Lv16 Gora Werewolf (12) never kills `f` during the 6.4s bow cycle.
         let inv_bow = admin_shop_buy(&mut f, "weapon-none", SHORT_BOW_ID, 1, timeout)?;
         let bow_obj = inv_bow.iter().find(|i| i.item_id == SHORT_BOW_ID).map(|i| i.object_id).ok_or("Short Bow 13 missing")?;
         f.use_item(bow_obj)?;
@@ -2434,6 +2449,17 @@ fn check_live_shots_and_arrows(
         let no_arr_fired = f.packets_from(seq_no_arr).any(|p| decode_atk_hdr(&p.body).is_some_and(|(s, _, _, _)| s == fid));
         if !no_arr_failed || no_arr_fired {
             gaps.push(format!("bow_0_arrows_not_blocked(action_failed={no_arr_failed}, fired={no_arr_fired})"));
+        }
+        // Negative control: wrong-grade D Bone Arrow (1341) on NG Short Bow (13) must reject with 0x25 and 0 stack loss.
+        let _ = admin_shop_buy(&mut f, "supply-arrows", 1341, 2, timeout)?;
+        let seq_bad_arr = f.next_seq();
+        f.attack(mob_bow.object_id, mob_bow.x, mob_bow.y, mob_bow.z, false)?;
+        f.pump(Duration::from_millis(700));
+        let bad_arr_failed = f.packets_from(seq_bad_arr).any(|p| p.opcode == Some(0x25));
+        let bad_arr_fired = f.packets_from(seq_bad_arr).any(|p| decode_atk_hdr(&p.body).is_some_and(|(s, _, _, _)| s == fid));
+        let bad_arr_db = read_item_amount_ro(&db_path, CHAR_1, 1341)?;
+        if !bad_arr_failed || bad_arr_fired || bad_arr_db != 2 {
+            gaps.push(format!("bow_wrong_grade_arrow_1341_not_blocked(failed={bad_arr_failed}, fired={bad_arr_fired}, db={bad_arr_db})"));
         }
         let inv_arr = admin_shop_buy(&mut f, "supply-arrows", WOODEN_ARROW_ID, 2, timeout)?;
         let arr_obj = inv_arr.iter().find(|i| i.item_id == WOODEN_ARROW_ID).map(|i| i.object_id).ok_or("Wooden Arrow 17 missing")?;
@@ -2479,9 +2505,15 @@ fn check_live_shots_and_arrows(
         // Cast on 3 fresh higher-HP Gora Werewolves (12) from 450u so neither bare, sps, nor bsps
         // overkills to 0 HP, verifying both faster cast time AND bare_dmg < sps_dmg < bsps_dmg.
         let werewolf_spots = [
-            GORA_WEREWOLF_SPOT,
+            (-66_830, 98_219, -3_659),
+            (-65_624, 96_522, -3_633),
             (-73_890, 99_919, -3_624),
+            (-71_567, 99_865, -3_630),
+            (-71_094, 102_790, -3_870),
+            (-68_318, 98_984, -3_708),
+            (-65_955, 99_422, -3_656),
             (-65_535, 98_327, -3_704),
+            (-64_446, 98_532, -3_656),
         ];
         let sec3_res: Result<(), String> = (|| {
             admin_set_level(&mut m, 10, timeout)?;
@@ -2490,9 +2522,24 @@ fn check_live_shots_and_arrows(
             let m_sw = inv_m_sw.iter().find(|i| i.item_id == 1).map(|i| i.object_id).ok_or("Mystic weapon 1 missing")?;
             m.use_item(m_sw)?;
             let inv_sps = admin_shop_buy(&mut m, "supply-spiritshots", 2509, 5, timeout)?;
-            let sps_obj = inv_sps.iter().find(|i| i.item_id == 2509).map(|i| i.object_id).ok_or("NG Spiritshot 2509 missing")?;
+            let _ = inv_sps.iter().find(|i| i.item_id == 2509).ok_or("NG Spiritshot 2509 missing")?;
             let inv_bsps = admin_shop_buy(&mut m, "supply-blessed-spiritshots", 3947, 5, timeout)?;
-            let bsps_obj = inv_bsps.iter().find(|i| i.item_id == 3947).map(|i| i.object_id).ok_or("NG Blessed Spiritshot 3947 missing")?;
+            let _ = inv_bsps.iter().find(|i| i.item_id == 3947).ok_or("NG Blessed Spiritshot 3947 missing")?;
+            // Negative control: wrong-grade D-spiritshot (2510) on NG weapon must be rejected via UseItem & 0xd0:0x05.
+            let inv_bad_sps = admin_shop_buy(&mut m, "supply-spiritshots", 2510, 5, timeout)?;
+            let bad_sps_obj = inv_bad_sps.iter().find(|i| i.item_id == 2510).map(|i| i.object_id).ok_or("D Spiritshot 2510 missing")?;
+            let seq_bad_sps = m.next_seq();
+            m.use_item(bad_sps_obj)?;
+            m.auto_soulshot(2510, true)?;
+            m.pump(Duration::from_millis(200));
+            let bad_sps_charged = m.packets_from(seq_bad_sps).any(|p| p.opcode == Some(0x48));
+            let bad_sps_ack = m.packets_from(seq_bad_sps).any(|p| {
+                crate::wire_client::decode_ex_auto_soul_shot(&p.body).is_ok_and(|(id, en)| id == 2510 && en)
+            });
+            let bad_sps_db = read_item_amount_ro(&db_path, CHAR_3, 2510)?;
+            if bad_sps_charged || bad_sps_ack || bad_sps_db != 5 {
+                gaps.push(format!("wrong_grade_sps_2510_accepted(charged={bad_sps_charged}, ack={bad_sps_ack}, db={bad_sps_db})"));
+            }
 
             let cast_one = |cli: &mut C4WireClient, label: &str, target: i32, tx: i32, ty: i32, tz: i32| -> Result<(i32, i32, i32), String> {
                 let seq_sel = cli.next_seq();
@@ -2546,58 +2593,100 @@ fn check_live_shots_and_arrows(
                 cli.pump(Duration::from_millis(6500));
                 Ok((hit_time, dmg, cur_hp_after.unwrap_or(0)))
             };
+            let inv_mps = admin_shop_buy(&mut m, "supply-potions", 728, 3, timeout)?;
+            let mut mp_objs: Vec<i32> = inv_mps.into_iter().filter(|i| i.item_id == 728).map(|i| i.object_id).collect();
+            let mp_obj = mp_objs.pop();
             let mut used_wolves = std::collections::HashSet::new();
-            admin_teleport_and_appear(&mut m, werewolf_spots[0].0, werewolf_spots[0].1, werewolf_spots[0].2, timeout)?;
-            let mob_c = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
-            used_wolves.insert(mob_c.object_id);
-            admin_teleport_and_appear(&mut m, mob_c.x + 300, mob_c.y, mob_c.z, timeout)?;
-            let (bare_ht, bare_mdmg, bare_hp_left) = cast_one(&mut m, "bare", mob_c.object_id, mob_c.x, mob_c.y, mob_c.z)?;
+            let mut spot_idx = 0usize;
+            let mut sample_mode = |cli: &mut C4WireClient, label: &str| -> Result<(i32, i32, i32, usize), String> {
+                let mut hts = Vec::new();
+                let mut dmgs = Vec::new();
+                let mut min_hp_left = i32::MAX;
+                let mut casts = 0usize;
+                for attempt in 0..3 {
+                    // Always use a fresh full-HP werewolf per cast so a prior passive regen 0x0e
+                    // packet (< max_hp) can never prematurely end wait_packet and cancel the cast.
+                    let sp = werewolf_spots[spot_idx % werewolf_spots.len()];
+                    spot_idx += 1;
+                    admin_teleport_and_appear(cli, sp.0, sp.1, sp.2, timeout)?;
+                    let mob = wait_for_mob(cli, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
+                    used_wolves.insert(mob.object_id);
+                    admin_teleport_and_appear(cli, mob.x + 300, mob.y, mob.z, timeout)?;
+                    let (ht, dmg, hp_left) = cast_one(cli, label, mob.object_id, mob.x, mob.y, mob.z)?;
+                    hts.push(ht);
+                    dmgs.push(dmg);
+                    min_hp_left = min_hp_left.min(hp_left);
+                    casts += 1;
+                    // After 2 casts, take a 3rd tiebreaker only if variance > 25% (rare magic crit or half-resist).
+                    if attempt == 1 {
+                        let (lo, hi) = (dmgs[0].min(dmgs[1]), dmgs[0].max(dmgs[1]));
+                        if lo > 0 && hi * 100 <= lo * 125 {
+                            break;
+                        }
+                    }
+                }
+                dmgs.sort_unstable();
+                let med_dmg = dmgs[dmgs.len() / 2];
+                Ok((hts[0], med_dmg, min_hp_left, casts))
+            };
+            let (bare_ht, bare_mdmg, bare_hp_left, _bare_casts) = sample_mode(&mut m, "bare")?;
+            if let Some(oid) = mp_obj {
+                let _ = m.use_item(oid);
+                m.pump(Duration::from_millis(250));
+            }
 
             let sps_db0 = read_item_amount_ro(&db_path, CHAR_3, 2509)?;
-            m.use_item(sps_obj)?;
+            let seq_auto_sps = m.next_seq();
+            m.auto_soulshot(2509, true)?;
+            let sps_ack = m.wait_packet(seq_auto_sps, timeout, |p| {
+                crate::wire_client::decode_ex_auto_soul_shot(&p.body).is_ok_and(|(id, en)| id == 2509 && en)
+            }).is_ok();
             m.pump(Duration::from_millis(150));
-            admin_teleport_and_appear(&mut m, werewolf_spots[1].0, werewolf_spots[1].1, werewolf_spots[1].2, timeout)?;
-            let mob_s = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
-            used_wolves.insert(mob_s.object_id);
-            admin_teleport_and_appear(&mut m, mob_s.x + 300, mob_s.y, mob_s.z, timeout)?;
-            let (sps_ht, sps_mdmg, sps_hp_left) = cast_one(&mut m, "sps", mob_s.object_id, mob_s.x, mob_s.y, mob_s.z)?;
+            let (sps_ht, sps_mdmg, sps_hp_left, sps_casts) = sample_mode(&mut m, "sps")?;
+            let _ = m.auto_soulshot(2509, false);
+            m.pump(Duration::from_millis(150));
             let sps_db1 = read_item_amount_ro(&db_path, CHAR_3, 2509)?;
+            if let Some(oid) = mp_obj {
+                let _ = m.use_item(oid);
+                m.pump(Duration::from_millis(250));
+            }
 
             let bsps_db0 = read_item_amount_ro(&db_path, CHAR_3, 3947)?;
-            m.use_item(bsps_obj)?;
+            let seq_auto_bsps = m.next_seq();
+            m.auto_soulshot(3947, true)?;
+            let bsps_ack = m.wait_packet(seq_auto_bsps, timeout, |p| {
+                crate::wire_client::decode_ex_auto_soul_shot(&p.body).is_ok_and(|(id, en)| id == 3947 && en)
+            }).is_ok();
             m.pump(Duration::from_millis(150));
-            admin_teleport_and_appear(&mut m, werewolf_spots[2].0, werewolf_spots[2].1, werewolf_spots[2].2, timeout)?;
-            let mob_b = wait_for_mob(&mut m, GORA_WEREWOLF_ID, true, &used_wolves, 2500.0, timeout)?;
-            used_wolves.insert(mob_b.object_id);
-            admin_teleport_and_appear(&mut m, mob_b.x + 300, mob_b.y, mob_b.z, timeout)?;
-            let (bsps_ht, bsps_mdmg, bsps_hp_left) = cast_one(&mut m, "bsps", mob_b.object_id, mob_b.x, mob_b.y, mob_b.z)?;
+            let (bsps_ht, bsps_mdmg, bsps_hp_left, bsps_casts) = sample_mode(&mut m, "bsps")?;
+            let _ = m.auto_soulshot(3947, false);
             let bsps_db1 = read_item_amount_ro(&db_path, CHAR_3, 3947)?;
 
-            if sps_db0 - sps_db1 != 1 || bsps_db0 - bsps_db1 != 1 {
-                gaps.push(format!("spiritshot_stack_mismatch(sps={sps_db0}->{sps_db1}, bsps={bsps_db0}->{bsps_db1})"));
+            if !sps_ack || !bsps_ack {
+                gaps.push(format!("auto_spiritshot_ack_missing(sps={sps_ack}, bsps={bsps_ack})"));
             }
-            if sps_ht >= bare_ht || bsps_ht >= bare_ht {
-                gaps.push(format!("spiritshot_hit_time_not_faster(bare={bare_ht}, sps={sps_ht}, bsps={bsps_ht})"));
+            if sps_db0 - sps_db1 != sps_casts as i64 || bsps_db0 - bsps_db1 != bsps_casts as i64 {
+                gaps.push(format!("spiritshot_auto_reload_mismatch(sps={sps_db0}->{sps_db1}/casts={sps_casts}, bsps={bsps_db0}->{bsps_db1}/casts={bsps_casts})"));
+            }
+            if sps_ht * 100 > bare_ht * 85 || bsps_ht * 100 > bare_ht * 85 {
+                gaps.push(format!("spiritshot_hit_time_not_fast_enough(bare={bare_ht}, sps={sps_ht}, bsps={bsps_ht})"));
             }
             if bare_mdmg <= 0 || bare_hp_left <= 0 || sps_hp_left <= 0 || bsps_hp_left <= 0 {
                 gaps.push(format!(
                     "spiritshot_damage_probe_nonpositive_or_overkill(bare={bare_mdmg}/left={bare_hp_left}, sps={sps_mdmg}/left={sps_hp_left}, bsps={bsps_mdmg}/left={bsps_hp_left})"
                 ));
-            } else if !(bare_mdmg < sps_mdmg && sps_mdmg < bsps_mdmg) {
+            } else if sps_mdmg * 100 < bare_mdmg * 125
+                || bsps_mdmg * 100 < bare_mdmg * 175
+                || bsps_mdmg * 100 < sps_mdmg * 125
+            {
                 gaps.push(format!(
-                    "spiritshot_damage_ordering_broken(bare={bare_mdmg}, sps={sps_mdmg}, bsps={bsps_mdmg})"
+                    "spiritshot_damage_magnitude_broken(bare={bare_mdmg}, sps={sps_mdmg}, bsps={bsps_mdmg})"
                 ));
             }
             Ok(())
         })();
         if let Err(e) = sec3_res {
             gaps.push(format!("spiritshot_probe_error: {e}"));
-        }
-        // Check pure shot multiplier formula sanity paired with live consumption above.
-        let sps_mul = l2_hot_combat_core::shots::magic_m_atk_multiplier(true, false);
-        let bsps_mul = l2_hot_combat_core::shots::magic_m_atk_multiplier(true, true);
-        if (sps_mul - 2.0).abs() > 1e-6 || (bsps_mul - 4.0).abs() > 1e-6 {
-            gaps.push(format!("magic_m_atk_multiplier_drift(sps={sps_mul}, bsps={bsps_mul})"));
         }
 
         f.logout_graceful(Duration::from_secs(2));
@@ -2643,15 +2732,15 @@ fn check_cp_combat_potions_regen(
             return Err("c2 Lv20 has max_cp == 0".to_string());
         }
 
-        // 1. PvP hit drains CP BEFORE HP (drain at least 25% of max_cp so 4.2s passive regen
-        //    ticks up strictly above cp_hit while staying well below max_cp for Step 3).
+        // 1. PvP hit drains CP BEFORE HP (drain >= 50% of max_cp so both standing and seated
+        //    passive regen tick up strictly AND CP Potion 5591 (+50 CP) has full headroom).
         select_target(&mut c1, c2_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let seq_pvp = c2.next_seq();
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(16);
         let mut last_atk = Instant::now() - Duration::from_secs(2);
         let mut cp_after_hit = None;
         let mut hp_after_hit = None;
-        let target_cp = max_cp.saturating_mul(3) / 4;
+        let target_cp = max_cp / 2;
         while Instant::now() < deadline {
             if last_atk.elapsed() >= Duration::from_millis(900) {
                 let _ = c1.attack(c2_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, true);
@@ -2685,21 +2774,36 @@ fn check_cp_combat_potions_regen(
             gaps.push(format!("pvp_hit_drained_hp_before_cp_depleted(cp={cp_hit}/{max_cp}, hp={hp_hit}/{max_hp})"));
         }
 
-        // 2. Passive CP regen ticks upward over ~4s.
+        // 2. Passive CP regen ticks upward standing (~4.2s) AND seated (~4.2s).
         let seq_reg = c2.next_seq();
         c2.pump(Duration::from_millis(4200));
-        let cp_after_regen = c2.packets_from(seq_reg)
+        let cp_after_stand = c2.packets_from(seq_reg)
             .filter(|p| p.opcode == Some(0x0e))
             .filter_map(|p| decode_status_update(&p.body).ok())
             .filter(|su| su.object_id == c2_id)
             .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x21).map(|(_, v)| *v))
             .max();
-        if cp_after_regen.is_none_or(|r| r <= cp_hit) {
-            gaps.push(format!("passive_cp_regen_did_not_tick_up(after_hit={cp_hit}, after_regen={cp_after_regen:?})"));
+        if cp_after_stand.is_none_or(|r| r <= cp_hit) {
+            gaps.push(format!("passive_cp_regen_standing_did_not_tick_up(after_hit={cp_hit}, after_stand={cp_after_stand:?})"));
+        }
+        let cp_stand_base = cp_after_stand.unwrap_or(cp_hit);
+        c2.send_raw(&[0x1d, 0, 0, 0, 0])?; // ChangeWaitType sit
+        let seq_sit_reg = c2.next_seq();
+        c2.pump(Duration::from_millis(4200));
+        let cp_after_regen = c2.packets_from(seq_sit_reg)
+            .filter(|p| p.opcode == Some(0x0e))
+            .filter_map(|p| decode_status_update(&p.body).ok())
+            .filter(|su| su.object_id == c2_id)
+            .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x21).map(|(_, v)| *v))
+            .max();
+        c2.send_raw(&[0x1d, 1, 0, 0, 0])?; // ChangeWaitType stand
+        c2.pump(Duration::from_millis(120));
+        if cp_after_regen.is_none_or(|r| r <= cp_stand_base) {
+            gaps.push(format!("passive_cp_regen_seated_did_not_tick_up(after_stand={cp_stand_base}, after_sit={cp_after_regen:?})"));
         }
 
-        // 3. CP Potion (5591 -> skill 2166) restores CP (clamped <= max_cp) and consumes 1 potion.
-        let cp_base_pot = cp_after_regen.unwrap_or(cp_hit);
+        // 3. CP Potion (5591 -> skill 2166 Lv1 power 50) restores >= +45 CP (clamped <= max_cp) and consumes 1 potion.
+        let cp_base_pot = cp_after_regen.unwrap_or(cp_stand_base);
         let cp_db0 = read_item_amount_ro(&db_path, CHAR_2, 5591)?;
         let seq_pot = c2.next_seq();
         c2.use_item(cp_obj)?;
@@ -2721,8 +2825,9 @@ fn check_cp_combat_potions_regen(
         if cp_db1 != cp_db0 - 1 {
             gaps.push(format!("cp_potion_5591_stack_mismatch({cp_db0}->{cp_db1})"));
         }
-        if cp_after_pot.is_none_or(|v| v <= cp_base_pot || v > max_cp) {
-            gaps.push(format!("cp_potion_5591_cp_restore_invalid({cp_base_pot}->{cp_after_pot:?}/{max_cp})"));
+        let exp_min_cp = cp_base_pot.saturating_add(45).min(max_cp);
+        if cp_after_pot.is_none_or(|v| v <= cp_base_pot || v < exp_min_cp || v > max_cp) {
+            gaps.push(format!("cp_potion_5591_cp_restore_invalid({cp_base_pot}->{cp_after_pot:?}/{max_cp}, exp_min={exp_min_cp})"));
         }
 
         // 4. Mob PvE hit bypasses CP directly into HP (C4 rule).
@@ -2753,10 +2858,8 @@ fn check_cp_combat_potions_regen(
         }
         if pve_hp.is_none() {
             gaps.push("mob_pve_did_not_damage_c2_hp".to_string());
-        } else if let Some(cp_pve) = pve_cp
-            && cp_pve < cp_pre_pve
-        {
-            gaps.push(format!("mob_pve_hit_drained_cp({cp_pre_pve}->{cp_pve})"));
+        } else if pve_cp.is_none_or(|cp_pve| cp_pve < cp_pre_pve) {
+            gaps.push(format!("mob_pve_hit_drained_or_missing_cp({cp_pre_pve}->{pve_cp:?})"));
         }
 
         c1.logout_graceful(Duration::from_secs(2));
@@ -2844,8 +2947,10 @@ fn check_enchanting_beyond_plus_one(
         let ng_obj = inv_ng.iter().find(|i| i.item_id == NG_SWORD_ID).map(|i| i.object_id).ok_or("NG sword 1 missing")?;
         let inv_fa = admin_shop_buy(&mut c1, "armor-d", D_FULL_ARMOR_ID, 1, timeout)?;
         let fa_obj = inv_fa.iter().find(|i| i.item_id == D_FULL_ARMOR_ID).map(|i| i.object_id).ok_or("D full armor 396 missing")?;
+        let inv_jewel = admin_shop_buy(&mut c1, "armor-d", 847, 1, timeout)?; // Red Crescent Earring (D)
+        let jewel_obj = inv_jewel.iter().find(|i| i.item_id == 847).map(|i| i.object_id).ok_or("D earring 847 missing")?;
         let _ = admin_shop_buy(&mut c1, "enchant-weapon-normal", SCROLL_EW_D, 5, timeout)?;
-        let _ = admin_shop_buy(&mut c1, "enchant-armor-normal", SCROLL_EA_D, 5, timeout)?;
+        let _ = admin_shop_buy(&mut c1, "enchant-armor-normal", SCROLL_EA_D, 9, timeout)?;
 
         // Neg 2: armed bogus object ID -> EnchantResult(2), 0 scroll loss.
         let code_bogus = enchant_once(&mut c1, SCROLL_EW_D, 0x7fff_1234)?;
@@ -2908,6 +3013,20 @@ fn check_enchanting_beyond_plus_one(
             }
             prev_pdef = ui.p_def;
         }
+        // D jewelry (Red Crescent Earring 847) safe +0 -> +3 while equipped: M.Def strictly increases.
+        let seq_eq_j = c1.next_seq();
+        c1.use_item(jewel_obj)?;
+        c1.wait_packet(seq_eq_j, timeout, |p| p.opcode == Some(0x04))?;
+        let mut prev_mdef = latest_user_info_for(&c1, c1_id, seq_eq_j).ok_or("missing UserInfo after equip jewelry")?.m_def;
+        for step in 1..=3 {
+            let seq_j = c1.next_seq();
+            let code = enchant_once(&mut c1, SCROLL_EA_D, jewel_obj)?;
+            let ui = latest_user_info_for(&c1, c1_id, seq_j).ok_or("missing UserInfo after jewelry enchant")?;
+            if code != 0 || ui.m_def <= prev_mdef {
+                gaps.push(format!("jewelry_plus_{step}_mismatch(code={code}, mDef={prev_mdef}->{})", ui.m_def));
+            }
+            prev_mdef = ui.m_def;
+        }
 
         // Relog persistence: weapon +4 glow & armor +4 preserved in UserInfo & SQLite.
         viewer.logout_graceful(Duration::from_secs(2));
@@ -2942,8 +3061,10 @@ fn check_enchanting_beyond_plus_one(
         let w_obj = inv_w.iter().find(|i| i.item_id == D_WEAPON_ID).map(|i| i.object_id).ok_or("D weapon 129 missing")?;
         let inv_fa = admin_shop_buy(&mut c1, "armor-d", D_FULL_ARMOR_ID, 1, timeout)?;
         let fa_obj = inv_fa.iter().find(|i| i.item_id == D_FULL_ARMOR_ID).map(|i| i.object_id).ok_or("D full armor 396 missing")?;
+        let inv_helm = admin_shop_buy(&mut c1, "armor-d", 45, 1, timeout)?; // Bone Helmet (D, slot 6 non-full-body)
+        let helm_obj = inv_helm.iter().find(|i| i.item_id == 45).map(|i| i.object_id).ok_or("D helmet 45 missing")?;
         let _ = admin_shop_buy(&mut c1, "enchant-weapon-normal", SCROLL_EW_D, 10, timeout)?;
-        let _ = admin_shop_buy(&mut c1, "enchant-armor-normal", SCROLL_EA_D, 5, timeout)?;
+        let _ = admin_shop_buy(&mut c1, "enchant-armor-normal", SCROLL_EA_D, 9, timeout)?;
         let _ = admin_shop_buy(&mut c1, "enchant-weapon-blessed", BLESSED_EW_D, 2, timeout)?;
 
         // Unequipped full-body armor (396) MUST still be safe up to +4 even with armorChance = 0!
@@ -2954,6 +3075,20 @@ fn check_enchanting_beyond_plus_one(
                 gaps.push(format!("unequipped_full_armor_safe_{step}_failed(code={code}, db_ench={ench})"));
                 break;
             }
+        }
+        // Non-full-body armor (Bone Helmet 45) MUST be safe up to +3 and break at +3 -> +4 with armorChance = 0!
+        for step in 1..=3 {
+            let code = enchant_once(&mut c1, SCROLL_EA_D, helm_obj)?;
+            let ench = read_item_enchant_ro(&db0, helm_obj)?;
+            if code != 0 || ench != step {
+                gaps.push(format!("std_armor_safe_{step}_failed(code={code}, db_ench={ench})"));
+                break;
+            }
+        }
+        let helm_brk = enchant_once(&mut c1, SCROLL_EA_D, helm_obj)?;
+        let helm_alive = item_exists_ro(&db0, helm_obj)?;
+        if helm_brk != 1 || helm_alive {
+            gaps.push(format!("std_armor_plus_4_break_failed(code={helm_brk}, alive={helm_alive})"));
         }
         // Safe +0 -> +3 on weapon with 0% chance.
         for step in 1..=3 {
@@ -2981,16 +3116,18 @@ fn check_enchanting_beyond_plus_one(
         let brk_code = enchant_once(&mut c1, SCROLL_EW_D, w_obj)?;
         let w_alive_after_break = item_exists_ro(&db0, w_obj)?;
         let cryst1 = read_item_amount_ro(&db0, CHAR_1, CRYSTAL_D)?;
-        let expected_cryst = i64::from(l2_items_core::enchant_rules::break_crystal_yield(2545, "D", true, 3));
-        if brk_code != 1 || w_alive_after_break || (cryst1 - cryst0) != expected_cryst {
-            gaps.push(format!("normal_break_mismatch(code={brk_code}, alive={w_alive_after_break}, cryst={cryst0}->{cryst1}, exp_delta={expected_cryst})"));
+        // Independent C4 reference crystal yield for D-weapon 2545 cristals at +3 overenchant break:
+        // floor(2545 / 2) + 3 * 90 = 1272 + 270 = 1542 D crystals.
+        const EXPECTED_D_CRYSTALS_AT_PLUS3: i64 = 1542;
+        if brk_code != 1 || w_alive_after_break || (cryst1 - cryst0) != EXPECTED_D_CRYSTALS_AT_PLUS3 {
+            gaps.push(format!("normal_break_mismatch(code={brk_code}, alive={w_alive_after_break}, cryst={cryst0}->{cryst1}, exp_delta={EXPECTED_D_CRYSTALS_AT_PLUS3})"));
         }
 
         c1.logout_graceful(Duration::from_secs(2));
         if !gaps.is_empty() {
             return Err(gaps.join("; "));
         }
-        Ok(format!("0% overenchant ok: unequipped full-armor safe +4, blessed reset +0, break +{expected_cryst} D-crystals"))
+        Ok(format!("0% overenchant ok: unequipped full-armor safe +4, std armor +3/+4 break, blessed reset +0, break +{EXPECTED_D_CRYSTALS_AT_PLUS3} D-crystals"))
     })();
     h0.shutdown();
     let msg0 = res0.map_err(|e| fail_ev("enchanting_beyond_plus_one (break/blessed) failed", e))?;

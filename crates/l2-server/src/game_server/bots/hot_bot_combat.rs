@@ -464,6 +464,7 @@ fn resolve_bot_pve_pending_skill(
         cached.wit,
         cached.weapon_kind.is_armed(),
     );
+    // Layer 2 living-world cold-credit shortcut: armed hot-combat bots use spiritshots (blessed at Lv20+) without tracking ammo inventory.
     let use_spiritshot = cached.weapon_kind.is_armed();
     let use_blessed_sps = use_spiritshot && cached.level >= 20;
     let outcome = resolve_magic_skill_hit(
@@ -1162,6 +1163,7 @@ fn tick_single_bot_pve(
     } else {
         1.0
     };
+    // Layer 2 living-world cold-credit shortcut: armed hot-combat bots use soulshots without tracking ammo inventory.
     let use_soulshot = cached.weapon_kind.is_armed();
     let attacker = MeleeAttacker {
         p_atk: cached.p_atk.max(1.0),
@@ -1391,7 +1393,6 @@ mod tests {
         let bot_id = bot.id;
         let entity = bot_id as u32;
         let old_level = bot.level;
-        let class_id = bot.class_id;
         bot.dead = false;
         bot.hp = 10.0;
         bot.mp = 5.0;
@@ -1425,7 +1426,6 @@ mod tests {
 
         let bot_after = &state.sim.living.bots[idx];
         assert!(bot_after.level > old_level, "huge EXP kill must level up bot");
-        let _ = class_id;
         let (exp_hp, exp_mp, exp_cp) =
             runtime.world_data.vitals_for(bot_after.class_id, bot_after.level as u32);
         let hw = state.hot_world.get_entity(entity).expect("hot_world entity");
