@@ -716,8 +716,11 @@ fn check_4_6_effect_pool_20_and_refresh(
             if !mixed_ok {
                 gaps.push("mixed_buff_debuff_pool_poison_1168_never_landed".to_string());
             }
-        } else if pre_mix_len != 20 {
-            gaps.push(format!("mixed_buff_debuff_pool_admin_full_buff_len_{pre_mix_len}_expected_20"));
+        } else {
+            gaps.push(format!(
+                "mixed_buff_debuff_pool_pre_state_unexpected(len={pre_mix_len}, has_1168={})",
+                pre_mix.iter().any(|(sid, _, _)| *sid == 1168)
+            ));
         }
         Ok(())
     })();

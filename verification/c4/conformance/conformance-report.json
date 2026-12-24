@@ -11,8 +11,8 @@
         "bytes": 629901
       },
       "adapter-results.json": {
-        "sha256": "4e4fc447147e9c77091c95e8d840df828faccc60e1ff05fc4b59d886d5844315",
-        "bytes": 99411
+        "sha256": "aa4641dc00e49684c6bb41911b0a9aed454c74d47bb810ef0e324d34f9736796",
+        "bytes": 99363
       },
       "existing-test-results.json": {
         "sha256": "b6a711b45919a56f181b1fe799c62a3c189c63cfca15fa17b5079f36bb1193a6",
@@ -1878,7 +1878,7 @@
         "ruleId": "effect.expiry_persistence",
         "vectors": 2,
         "messages": [
-          "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)"
+          "effect.expiry_persistence: audit pending live schema/order verification"
         ],
         "matchingDivergenceIds": [
           "effect.expiry_persistence#1"
@@ -3097,13 +3097,13 @@
         "ruleId": "effect.expiry_persistence",
         "vectorId": "restore-before-userinfo-order",
         "file": "effects.json",
-        "message": "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)"
+        "message": "effect.expiry_persistence: audit pending live schema/order verification"
       },
       {
         "ruleId": "effect.expiry_persistence",
         "vectorId": "restore-persist-all-policy-audit",
         "file": "effects.json",
-        "message": "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)"
+        "message": "effect.expiry_persistence: audit pending live schema/order verification"
       },
       {
         "ruleId": "geodata.barrier_garden_of_eva",

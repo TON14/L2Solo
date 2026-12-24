@@ -5975,7 +5975,7 @@ fn effect_expiry_persistence(vector: &Value) -> Outcome {
     }
     if inputs.get("audit").is_some() {
         return Outcome::Unsupported(
-            "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)".into(),
+            "effect.expiry_persistence: audit pending live schema/order verification".into(),
         );
     }
     if let (Some(exp_at), Some(now_ms)) = (

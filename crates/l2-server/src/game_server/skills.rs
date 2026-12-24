@@ -2715,17 +2715,29 @@ fn apply_skill_dispel(
             let Some(csnap) = state.hot_world.get_entity(caster_id) else {
                 return 0;
             };
-            let (caster_party_id, caster_clan_id) = state
+            let (caster_party_id, caster_clan_id, caster_ally_id, known_npcs) = state
                 .char_to_conn
                 .get(&i64::from(caster_id))
                 .and_then(|conn| state.sessions.get(conn))
                 .map(|s| {
+                    let (clan_id, ally_id) = s
+                        .actor
+                        .as_ref()
+                        .map(|a| (a.clan_id, a.clan_ally_id))
+                        .unwrap_or((0, 0));
                     (
                         s.party_id,
-                        s.actor.as_ref().map(|a| a.clan_id).unwrap_or(0),
+                        clan_id,
+                        ally_id,
+                        s.known_npcs.iter().copied().collect::<Vec<u32>>(),
                     )
                 })
-                .unwrap_or((None, 0));
+                .unwrap_or((None, 0, 0, Vec::new()));
+            let attacker_pos = (
+                f64::from(csnap.x),
+                f64::from(csnap.y),
+                f64::from(csnap.z),
+            );
             let mut ids: Vec<u32> = Vec::new();
             for s in state.sessions.values() {
                 let Some(actor) = s.actor.as_ref() else {
@@ -2741,23 +2753,44 @@ fn apply_skill_dispel(
                 if caster_clan_id != 0 && actor.clan_id == caster_clan_id {
                     continue;
                 }
+                if caster_ally_id != 0 && actor.clan_ally_id == caster_ally_id {
+                    continue;
+                }
+                if !super::arena::check_arena_interaction(state, caster_id, tid).0
+                    || super::olympiad::check_olympiad_interaction(state, caster_id, tid)
+                        .is_some_and(|(can_interact, _)| !can_interact)
+                {
+                    continue;
+                }
                 let Some(tsnap) = state.hot_world.get_entity(tid) else {
                     continue;
                 };
                 if tsnap.flags & FLAG_ALIVE == 0 {
                     continue;
                 }
-                if distance_2d(
-                    f64::from(csnap.x),
-                    f64::from(csnap.y),
+                let target_pos = (
                     f64::from(tsnap.x),
                     f64::from(tsnap.y),
-                ) <= radius
+                    f64::from(tsnap.z),
+                );
+                if super::pvp::is_peace_zone_blocked(world_data, attacker_pos, target_pos) {
+                    continue;
+                }
+                if distance_2d(attacker_pos.0, attacker_pos.1, target_pos.0, target_pos.1) <= radius
                 {
                     ids.push(tid);
                 }
             }
-            for (&nid, npc) in &state.npc_world.npcs {
+            for nid in known_npcs {
+                if !super::arena::check_arena_interaction(state, caster_id, nid).0
+                    || super::olympiad::check_olympiad_interaction(state, caster_id, nid)
+                        .is_some_and(|(can_interact, _)| !can_interact)
+                {
+                    continue;
+                }
+                let Some(npc) = state.npc_world.npcs.get(&nid) else {
+                    continue;
+                };
                 if npc.dead || !npc.template.is_attackable() {
                     continue;
                 }
@@ -2768,8 +2801,8 @@ fn apply_skill_dispel(
                     continue;
                 }
                 if distance_2d(
-                    f64::from(csnap.x),
-                    f64::from(csnap.y),
+                    attacker_pos.0,
+                    attacker_pos.1,
                     f64::from(tsnap.x),
                     f64::from(tsnap.y),
                 ) <= radius
@@ -6971,17 +7004,18 @@ mod tests {
         assert_eq!(state.hot_world.get_entity(ally).unwrap().hp, 1000.0, "reflected spell must deal 0 damage to target");
         assert!(state.hot_world.get_entity(player_id).unwrap().hp < 1000.0, "reflected spell must damage caster");
 
-        // 7. Mass Warrior Bane (1344) aura dispel removes pAtkSpeedUp from nearby enemy
-        // without dispelling the caster (or counting expired effects).
+        // 7a. Peace-zone negative control: Mass Warrior Bane (1344) inside Giran peace zone
+        // MUST NOT dispel a nearby bystander player's buffs.
         state.sessions.get_mut(&1).unwrap().party_id = None;
         state.sessions.get_mut(&ally_conn).unwrap().party_id = None;
         if let Some(a) = state.sessions.get_mut(&1).unwrap().actor.as_mut() {
             a.clan_id = 0;
+            a.clan_ally_id = 0;
         }
         if let Some(a) = state.sessions.get_mut(&ally_conn).unwrap().actor.as_mut() {
             a.clan_id = 0;
+            a.clan_ally_id = 0;
         }
-        state.sessions.get_mut(&ally_conn).unwrap().effects.retain(|e| e.key != "mirror_100");
         let make_haste = |seq: u64, exp: u64| super::super::effects::ActiveEffect {
             key: "haste_test".to_string(),
             id: 1086,
@@ -7004,13 +7038,6 @@ mod tests {
             expires_at_ms: Some(exp),
             sequence: seq,
         };
-        state.sessions.get_mut(&1).unwrap().effects.push(make_haste(10, now + 60_000));
-        state.sessions.get_mut(&ally_conn).unwrap().effects.push(make_haste(11, now + 60_000));
-        // Also attach an already-expired buff to verify expired filtering.
-        let mut expired_buff = make_haste(12, now.saturating_sub(1));
-        expired_buff.key = "expired_dummy".to_string();
-        expired_buff.stack_family = Some("SpeedUp".to_string());
-        state.sessions.get_mut(&ally_conn).unwrap().effects.push(expired_buff);
         let mut mass_bane = heal_cast.clone();
         mass_bane.skill_id = 1344;
         mass_bane.skill_level = 1;
@@ -7019,6 +7046,48 @@ mod tests {
         mass_bane.target_id = player_id; // self-centered aura!
         mass_bane.area_radius = 300.0;
         mass_bane.landing_kind = CastLandingKind::Bane;
+        state.sessions.get_mut(&ally_conn).unwrap().effects.retain(|e| e.key != "mirror_100");
+        state.sessions.get_mut(&ally_conn).unwrap().effects.push(make_haste(9, now + 60_000));
+        let _ = state.hot_world.set_position(player_id, 83400.0, 147943.0, -3404.0);
+        let _ = state.hot_world.set_position(ally, 83440.0, 147943.0, -3404.0);
+        assert!(
+            super::pvp::is_peace_zone_blocked(
+                &world_data,
+                (83400.0, 147943.0, -3404.0),
+                (83440.0, 147943.0, -3404.0),
+            ),
+            "Giran town coordinates must be inside a peace zone"
+        );
+        assert_eq!(
+            apply_skill_dispel(&world_data, &store, &mut state, player_id, &mass_bane, now, &mut out),
+            0,
+            "Mass Warrior Bane must NOT dispel bystanders inside a peace zone"
+        );
+        assert!(
+            state.sessions.get(&ally_conn).unwrap().effects.iter().any(|e| e.key == "haste_test"),
+            "peace-zone bystander must keep pAtkSpeedUp"
+        );
+        state.sessions.get_mut(&ally_conn).unwrap().effects.retain(|e| e.key != "haste_test");
+
+        // 7b. Mass Warrior Bane (1344) aura dispel removes pAtkSpeedUp from nearby enemy
+        // outside peace zones without dispelling the caster (or counting expired effects).
+        let _ = state.hot_world.set_position(player_id, 100_000.0, 100_000.0, -3500.0);
+        let _ = state.hot_world.set_position(ally, 100_040.0, 100_000.0, -3500.0);
+        assert!(
+            !super::pvp::is_peace_zone_blocked(
+                &world_data,
+                (100_000.0, 100_000.0, -3500.0),
+                (100_040.0, 100_000.0, -3500.0),
+            ),
+            "wilderness coordinates must be outside peace zones"
+        );
+        state.sessions.get_mut(&1).unwrap().effects.push(make_haste(10, now + 60_000));
+        state.sessions.get_mut(&ally_conn).unwrap().effects.push(make_haste(11, now + 60_000));
+        // Also attach an already-expired buff to verify expired filtering.
+        let mut expired_buff = make_haste(12, now.saturating_sub(1));
+        expired_buff.key = "expired_dummy".to_string();
+        expired_buff.stack_family = Some("SpeedUp".to_string());
+        state.sessions.get_mut(&ally_conn).unwrap().effects.push(expired_buff);
         let mut bane_removed = 0usize;
         for _ in 0..32 {
             bane_removed = apply_skill_dispel(
