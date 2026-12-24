@@ -44,6 +44,13 @@ impl GameRuntime {
             super::admin::open_admin_panel(&self.world_data, state, conn_id, outbound);
             return;
         }
+        if kind == CHAT_ALL
+            && text == ".class"
+            && state.sim.config.general.auto_class_master
+        {
+            super::admin::send_auto_class_master_dialog(&self.world_data, state, conn_id, outbound);
+            return;
+        }
 
         if kind == CHAT_CLAN {
             if clan_id == 0 {

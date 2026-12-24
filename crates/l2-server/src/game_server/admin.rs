@@ -1294,6 +1294,31 @@ pub(super) fn promote_character_class(
     current_level: i32,
     outbound: &mut Vec<OutboundCmd>,
 ) -> Result<(), &'static str> {
+    promote_character_class_with_skill_policy(
+        world_data,
+        store,
+        state,
+        conn_id,
+        char_id,
+        target_class_id,
+        current_level,
+        true,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn promote_character_class_with_skill_policy(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    target_class_id: i32,
+    current_level: i32,
+    auto_learn_skills: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Result<(), &'static str> {
     let (base_max_hp, base_max_mp, _) =
         world_data.vitals_for(target_class_id.max(0) as u32, current_level.max(1) as u32);
     let skills = {
@@ -1313,13 +1338,17 @@ pub(super) fn promote_character_class(
         {
             return Err("persist_failed");
         }
-        award_skills_for_class_and_level(
-            &mut st,
-            world_data,
-            char_id,
-            target_class_id,
-            current_level,
-        )
+        if auto_learn_skills {
+            award_skills_for_class_and_level(
+                &mut st,
+                world_data,
+                char_id,
+                target_class_id,
+                current_level,
+            )
+        } else {
+            st.skills_for_character(char_id)
+        }
     };
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.known_skills.clear();
@@ -1635,6 +1664,176 @@ pub(super) fn handle_bypass_change_class(
         html_esc(class_name)
     );
     send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
+}
+
+/// Returns direct child classes eligible at `(current_class_id, level)` using the
+/// canonical `FIRST_PROF_MAP` / `SECOND_PROF_MAP` / `third_profession` tables.
+pub(super) fn eligible_auto_class_targets(
+    world_data: &LoadedWorldData,
+    current_class_id: i32,
+    level: i32,
+) -> Vec<(i32, String)> {
+    let mut out = Vec::new();
+    let label = |cid: i32| -> String {
+        super::observer_bridge::class_name(world_data, cid)
+    };
+    if level >= l2_quest_core::runtime_rules::FIRST_PROFESSION_MIN_LEVEL {
+        if let Some((_, children)) = FIRST_PROF_MAP.iter().find(|&&(p, _)| p == current_class_id) {
+            for &cid in *children {
+                out.push((cid, label(cid)));
+            }
+        }
+    }
+    if level >= 40 {
+        if let Some((_, children)) = SECOND_PROF_MAP.iter().find(|&&(p, _)| p == current_class_id) {
+            for &cid in *children {
+                out.push((cid, label(cid)));
+            }
+        }
+    }
+    if level >= 76 {
+        if let Some(route) = l2_quest_core::third_profession::for_parent_class(current_class_id) {
+            out.push((route.class_id, label(route.class_id)));
+        }
+    }
+    out
+}
+
+/// Opens the opt-in `[General] autoClassMaster` branch-selection dialog when enabled.
+pub(super) fn send_auto_class_master_dialog(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if !state.sim.config.general.auto_class_master {
+        return;
+    }
+    let Some((char_id, class_id, level)) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let a = s.actor.as_ref()?;
+        Some((a.char_id as u32, a.class_id, a.level))
+    }) else {
+        return;
+    };
+    let choices = eligible_auto_class_targets(world_data, class_id, level);
+    let mut html = String::from("<html><body><font color=\"LEVEL\">Class Master</font><br>");
+    if choices.is_empty() {
+        html.push_str(
+            "No class transfer is currently available at your level and profession.<br></body></html>",
+        );
+    } else {
+        html.push_str("Choose your next profession:<br><br>");
+        for (cid, name) in choices {
+            html.push_str(&format!(
+                r#"<a action="bypass -h auto-class-master {cid}">{}</a><br>"#,
+                html_esc(&name)
+            ));
+        }
+        html.push_str("</body></html>");
+    }
+    send_npc_html(&mut state.sessions, conn_id, char_id, &html, outbound);
+}
+
+/// Handles `bypass -h auto-class-master [class_id]` when `[General] autoClassMaster = true`.
+pub(super) fn handle_bypass_auto_class_master(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if !state.sim.config.general.auto_class_master {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+    let Some(arg) = parts.get(1).copied().filter(|s| !s.is_empty() && *s != "menu") else {
+        send_auto_class_master_dialog(&runtime.world_data, state, conn_id, outbound);
+        return;
+    };
+    let Ok(target_class_id) = arg.parse::<i32>() else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let Some((char_id, current_class_id, current_level, busy)) =
+        state.sessions.get(&conn_id).and_then(|s| {
+            if s.phase != ConnPhase::InWorld {
+                return None;
+            }
+            let actor = s.actor.as_ref()?;
+            let now_ms = state.wall_clock.now_ms();
+            let snap = state.hot_world.get_entity(actor.char_id as u32)?;
+            let dead = (snap.flags & FLAG_ALIVE) == 0;
+            let in_combat = (snap.flags & FLAG_COMBAT) != 0;
+            let busy = dead
+                || actor.private_store_type != 0
+                || in_combat
+                || s.combat.active_cast.is_some()
+                || s.combat.pending_hit.is_some()
+                || s.combat.swing_end_ms > now_ms
+                || s.active_merchant_trade.is_some()
+                || s.active_enchant_item.is_some();
+            Some((actor.char_id, actor.class_id, actor.level, busy))
+        })
+    else {
+        return;
+    };
+    if busy {
+        send_npc_html(
+            &mut state.sessions,
+            conn_id,
+            char_id as u32,
+            "<html><body>Class Master:<br>You cannot change your class while in combat, trading, or busy.</body></html>",
+            outbound,
+        );
+        return;
+    }
+    let Some(required_level) = check_class_transfer_eligibility(current_class_id, target_class_id)
+    else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    if current_level < required_level {
+        let html = format!(
+            r#"<html><body>Class Master:<br>You must be at least level <font color="LEVEL">{required_level}</font> for this class transfer.</body></html>"#
+        );
+        send_npc_html(&mut state.sessions, conn_id, char_id as u32, &html, outbound);
+        return;
+    }
+    let auto_learn = state.sim.config.general.auto_learn_skills;
+    if promote_character_class_with_skill_policy(
+        &runtime.world_data,
+        &runtime.store,
+        state,
+        conn_id,
+        char_id,
+        target_class_id,
+        current_level,
+        auto_learn,
+        outbound,
+    )
+    .is_err()
+    {
+        send_npc_html(
+            &mut state.sessions,
+            conn_id,
+            char_id as u32,
+            "<html><body>Class Master:<br>The class transfer could not be completed.</body></html>",
+            outbound,
+        );
+        return;
+    }
+    let class_name = super::observer_bridge::class_name(&runtime.world_data, target_class_id);
+    let html = format!(
+        r#"<html><body>Class Master:<br>You have advanced to <font color="LEVEL">{}</font>!</body></html>"#,
+        html_esc(&class_name)
+    );
+    send_npc_html(&mut state.sessions, conn_id, char_id as u32, &html, outbound);
 }
 
 #[cfg(test)]

@@ -101,6 +101,8 @@ impl GameRuntime {
             }
         }
 
+        let auto_learn_skills = state.sim.config.general.auto_learn_skills;
+        let auto_class_master = state.sim.config.general.auto_class_master;
         let (
             skills,
             recipes,
@@ -114,7 +116,17 @@ impl GameRuntime {
             let Ok(mut st) = self.store.lock() else {
                 return;
             };
-            let skills = reconcile_automatic_skills(&mut st, &self.world_data, ch.id, ch.level);
+            let skills = if auto_learn_skills {
+                super::progression::award_skills_for_class_and_level(
+                    &mut st,
+                    &self.world_data,
+                    ch.id,
+                    ch.class_id,
+                    ch.level,
+                )
+            } else {
+                reconcile_automatic_skills(&mut st, &self.world_data, ch.id, ch.level)
+            };
             let recipes = st.fetch_character_recipes(ch.id);
             let shortcuts = st.shortcuts_for_character(ch.id);
             let macros = st.fetch_macros(ch.id);
@@ -448,6 +460,12 @@ impl GameRuntime {
         queue_send(&mut state.sessions, conn_id, &welcome_pkt, outbound);
         if let Some(sky_pkt) = super::seven_signs::welcome_packet(state) {
             queue_send(&mut state.sessions, conn_id, &sky_pkt, outbound);
+        }
+        if auto_class_master
+            && !super::admin::eligible_auto_class_targets(&self.world_data, ch.class_id, ch.level)
+                .is_empty()
+        {
+            super::admin::send_auto_class_master_dialog(&self.world_data, state, conn_id, outbound);
         }
     }
 }

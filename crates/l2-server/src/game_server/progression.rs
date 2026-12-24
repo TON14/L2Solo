@@ -207,11 +207,17 @@ pub(super) fn apply_level_up_sequence(
     new_level: i32,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
+    let auto_learn = state.sim.config.general.auto_learn_skills;
+    let auto_cm = state.sim.config.general.auto_class_master;
     let skills = {
         let Ok(mut st) = store.lock() else {
             return false;
         };
-        award_skills_for_class_and_level(&mut st, world_data, char_id, class_id, new_level)
+        if auto_learn {
+            award_skills_for_class_and_level(&mut st, world_data, char_id, class_id, new_level)
+        } else {
+            st.skills_for_character(char_id)
+        }
     };
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.known_skills.clear();
@@ -250,6 +256,11 @@ pub(super) fn apply_level_up_sequence(
         true,
         outbound,
     );
+    if auto_cm
+        && !super::admin::eligible_auto_class_targets(world_data, class_id, new_level).is_empty()
+    {
+        super::admin::send_auto_class_master_dialog(world_data, state, conn_id, outbound);
+    }
     true
 }
 

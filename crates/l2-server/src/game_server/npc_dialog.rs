@@ -242,6 +242,7 @@ pub(super) enum BypassCommand {
     Henna,
     HennaRemove,
     Adventurer,
+    AutoClassMaster,
 }
 
 impl BypassCommand {
@@ -279,6 +280,7 @@ impl BypassCommand {
         Self::Henna,
         Self::HennaRemove,
         Self::Adventurer,
+        Self::AutoClassMaster,
     ];
 
     #[inline]
@@ -317,6 +319,7 @@ impl BypassCommand {
             "henna" => Some(Self::Henna),
             "henna-remove" => Some(Self::HennaRemove),
             "adventurer" => Some(Self::Adventurer),
+            "auto-class-master" => Some(Self::AutoClassMaster),
             _ => None,
         }
     }
@@ -358,6 +361,7 @@ impl BypassCommand {
             Self::Henna => "henna",
             Self::HennaRemove => "henna-remove",
             Self::Adventurer => "adventurer",
+            Self::AutoClassMaster => "auto-class-master",
         }
     }
 
@@ -399,6 +403,7 @@ impl BypassCommand {
             Self::Henna => handle_bypass_henna_draw,
             Self::HennaRemove => handle_bypass_henna_remove,
             Self::Adventurer => handle_bypass_adventurer,
+            Self::AutoClassMaster => super::admin::handle_bypass_auto_class_master,
         }
     }
 }
@@ -1498,7 +1503,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 33);
+        assert_eq!(BypassCommand::ALL.len(), 34);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");

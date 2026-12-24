@@ -193,6 +193,12 @@ pub struct GeneralConfig {
     /// `[General] raidBossBalance`: optional 0.75x scaling for raid boss and minion templates
     /// (default `false` preserves raw C4 overlay stats).
     pub raid_boss_balance: bool,
+    /// `[General] autoLearnSkills`: temporary opt-in shortcut that auto-grants eligible C4
+    /// class skills on level-up, class change, and EnterWorld (default `false` = canonical C4).
+    pub auto_learn_skills: bool,
+    /// `[General] autoClassMaster`: temporary opt-in shortcut exposing `.class` and the
+    /// `auto-class-master` menu at Lv 20/40/76 without quests (default `false` = canonical C4).
+    pub auto_class_master: bool,
 }
 
 impl Default for GeneralConfig {
@@ -214,6 +220,8 @@ impl Default for GeneralConfig {
             newbie_reward_policy: "strict".to_string(),
             show_monster_level: true,
             raid_boss_balance: false,
+            auto_learn_skills: false,
+            auto_class_master: false,
         }
     }
 }
@@ -965,6 +973,16 @@ fn build_server_config(
     }
     if let Some(v) = get_opt(ini, "General", "raidBossBalance") {
         cfg.general.raid_boss_balance = parse_bool("General", "raidBossBalance", v)?;
+    }
+    if let Some(v) = get_opt(ini, "General", "autoLearnSkills")
+        .or_else(|| get_opt(ini, "General", "auto_learn_skills"))
+    {
+        cfg.general.auto_learn_skills = parse_bool("General", "autoLearnSkills", v)?;
+    }
+    if let Some(v) = get_opt(ini, "General", "autoClassMaster")
+        .or_else(|| get_opt(ini, "General", "auto_class_master"))
+    {
+        cfg.general.auto_class_master = parse_bool("General", "autoClassMaster", v)?;
     }
 
     // [Progression]
@@ -1846,6 +1864,39 @@ mod native_section_tests {
             load_config_with_env(Some(&path), None, None, &CliOverrides::default()).is_err(),
             "invalid boolean must be rejected"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_general_auto_shortcut_flags() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2_cfg_auto_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.ini");
+
+        std::fs::write(&path, "[General]\n").unwrap();
+        let cfg = load_config_with_env(Some(&path), None, None, &CliOverrides::default()).unwrap();
+        assert!(!cfg.general.auto_learn_skills);
+        assert!(!cfg.general.auto_class_master);
+
+        std::fs::write(&path, "[General]\nautoLearnSkills = true\nautoClassMaster = true\n").unwrap();
+        let cfg = load_config_with_env(Some(&path), None, None, &CliOverrides::default()).unwrap();
+        assert!(cfg.general.auto_learn_skills);
+        assert!(cfg.general.auto_class_master);
+
+        std::fs::write(&path, "[General]\nauto_learn_skills = true\nauto_class_master = false\n").unwrap();
+        let cfg = load_config_with_env(Some(&path), None, None, &CliOverrides::default()).unwrap();
+        assert!(cfg.general.auto_learn_skills);
+        assert!(!cfg.general.auto_class_master);
+
+        std::fs::write(&path, "[General]\nautoLearnSkills = invalid\n").unwrap();
+        assert!(load_config_with_env(Some(&path), None, None, &CliOverrides::default()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
