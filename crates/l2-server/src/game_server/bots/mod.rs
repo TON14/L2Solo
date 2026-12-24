@@ -8,6 +8,8 @@
 #[cfg(feature = "bots")]
 pub mod bot_visibility;
 #[cfg(feature = "bots")]
+mod hot_bot_combat;
+#[cfg(feature = "bots")]
 pub mod living_world;
 #[cfg(feature = "bots")]
 mod observer;

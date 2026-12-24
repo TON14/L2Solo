@@ -902,7 +902,7 @@ fn hash64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn preset_multiplier(preset: &str) -> f64 {
+pub(super) fn preset_multiplier(preset: &str) -> f64 {
     let trimmed = preset.trim();
     if let Some(rest) = trimmed.strip_prefix('x') {
         if let Ok(v) = rest.parse::<f64>() {
@@ -1155,6 +1155,11 @@ fn select_merchant_market_town(
     if level >= 20 && seed.is_multiple_of(5) {
         let seat_idx = ((seed / 5) as usize) % STATION_TRADER_SEATS.len();
         return (STATION_TRADER_SEATS[seat_idx].town.to_string(), true);
+    }
+    // Route half of starter/non-karma merchants (< Lv 20) to Giran (central world trade hub)
+    // so fresh worlds immediately populate all four Giran plaza quadrants.
+    if level < 20 && seed.is_multiple_of(2) && find_plaza("Giran").is_some() {
+        return ("Giran".to_string(), true);
     }
     (
         target_town_for_bot(
@@ -2131,6 +2136,12 @@ impl LivingWorld {
         }
 
         self.shop_places.reset();
+        if self.geodata_cache.is_none() && config.geodata_dir.is_dir() {
+            let shared = Arc::new(Mutex::new(HashMap::new()));
+            let mut preload = NativeGeodata::new_with_cache(config.geodata_dir.clone(), Arc::clone(&shared));
+            let _ = preload.has_region_for(81_920, 148_000);
+            self.geodata_cache = Some(shared);
+        }
         let mut active_shops = match store.lock() {
             Ok(st) => match st.load_active_afk_trade_shops() {
                 Ok(shops) => shops,
@@ -2922,6 +2933,7 @@ impl LivingWorld {
             .enumerate()
             .filter_map(|(i, b)| {
                 (!b.dead
+                    && b.phase != "hot"
                     && !is_non_hunting_town_activity(&b.activity)
                     && !is_seated_bot(b)
                     && b.activity != "party_companion"
@@ -3142,8 +3154,13 @@ impl LivingWorld {
         let geo_tx = &self.geodata_tx;
         let pending_geo = &mut self.pending_geo_bots;
         let geo_failed = &mut self.geo_failed_until;
+        let pve_active_ref = &self.bot_visibility;
         for bot in &mut self.bots {
-            if bot.dead || is_seated_bot(bot) || bot.activity == "party_companion" {
+            if bot.dead
+                || is_seated_bot(bot)
+                || bot.activity == "party_companion"
+                || pve_active_ref.is_pve_active(bot.id)
+            {
                 continue;
             }
             if bot.phase != "hot" && bot.activity != "siege" {
@@ -3173,9 +3190,13 @@ impl LivingWorld {
                 );
                 bot.loc_x = pos.loc_x as i32;
                 bot.loc_y = pos.loc_y as i32;
-                bot.loc_z = pos.loc_z as i32;
+                let stepped_z = pos.loc_z as i32;
+                bot.loc_z = geo_world
+                    .and_then(|gw| gw.floor_z(bot.loc_x, bot.loc_y, stepped_z))
+                    .unwrap_or(stepped_z);
                 if sample_move_progress_stalled(bot, now_ms) {
                     stop_bot_movement(bot, now_ms);
+                    bot.route.clear();
                 }
             } else {
                 // Snap finished leg to its validated target so short legs do not
@@ -4699,9 +4720,15 @@ impl LivingWorld {
                 if is_on_square(&bot.town, f64::from(bot.loc_x), f64::from(bot.loc_y)) {
                     legacy_merchants.push(idx);
                 }
-            } else if bot.activity == "hunting" && bot.level >= 40 {
+            } else if bot.activity == "hunting"
+                && !matches!(bot.class_id, 56 | 57)
+                && bot.level >= 40
+            {
                 eligible_c_plus.push(idx);
-            } else if bot.activity == "hunting" && bot.level >= 20 {
+            } else if bot.activity == "hunting"
+                && !matches!(bot.class_id, 56 | 57)
+                && bot.level >= 20
+            {
                 eligible_d.push(idx);
             }
         }
@@ -4728,15 +4755,16 @@ impl LivingWorld {
             .filter(|b| !b.dead && b.activity == "hunting")
             .count();
         // Only promote hunting bots in populated worlds (>= 16 bots) and always
-        // preserve at least 4 active hunters.
+        // preserve at least 4 active hunters. Keep a healthy Giran market (6..=16
+        // active shops spread across all plaza quadrants) rather than capping at 2.
+        let giran_target = target_shops.saturating_sub(2).min(16).max(2);
         if self.bots.len() >= 16 && hunting_count > 4 {
-            // Preserve active Lv 40+ hunters: if Giran already has >= 2 active AFK shops,
-            // promote at most `eligible_c_plus.len().saturating_sub(2)` Lv 40+ hunters;
-            // otherwise promote up to `2 - active_giran` so Giran stays active.
-            let c_plus_promote_cap = if active_giran >= 2 {
+            // Preserve active Lv 40+ hunters: leave at least 2 Lv 40+ hunters if Giran
+            // already meets `giran_target`, otherwise allow filling Giran's market.
+            let c_plus_promote_cap = if active_giran >= giran_target {
                 eligible_c_plus.len().saturating_sub(2)
             } else {
-                2 - active_giran
+                (giran_target - active_giran).min(eligible_c_plus.len())
             };
             let c_plus_allowed: Vec<usize> = eligible_c_plus
                 .into_iter()
@@ -4762,7 +4790,7 @@ impl LivingWorld {
                     candidates.push((pick, false, true));
                 }
             }
-            if active_giran < 2 {
+            if active_giran < giran_target {
                 for &idx in &c_plus_allowed {
                     if !candidates.iter().any(|&(c, _, _)| c == idx) {
                         candidates.push((idx, false, false));
@@ -4786,16 +4814,14 @@ impl LivingWorld {
         let mut opened = 0usize;
         let mut attempts = 0usize;
         let mut flushed_barrier = false;
+        let open_cap = if active_giran < giran_target { 20 } else { 12 };
         for (idx, is_existing_merchant, force_giran_buy) in candidates {
-            if opened >= 12 || attempts >= 12 {
+            if opened >= open_cap || attempts >= open_cap {
                 break;
             }
             if !is_existing_merchant
                 && (hunting_count <= 4
-                    || (!force_giran_buy
-                        && active_total >= target_shops
-                        && active_giran >= 2
-                        && active_dion_gludio >= 2))
+                    || (!force_giran_buy && active_total >= target_shops))
             {
                 break;
             }
@@ -4989,11 +5015,6 @@ impl LivingWorld {
                 active_sell += 1;
             } else {
                 active_buy += 1;
-            }
-            if target_town == "Giran" {
-                active_giran += 1;
-            } else if target_town == "Dion" || target_town == "Gludio" {
-                active_dion_gludio += 1;
             }
             if was_hunting {
                 hunting_count = hunting_count.saturating_sub(1);
@@ -5709,7 +5730,7 @@ fn build_craft_shop_entries(
 
 /// Resolves one bot EXP award through the effective cap without ever lowering
 /// the bot's current level or EXP (legacy rows may carry exp=0 at a high level).
-fn resolve_bot_exp_award(
+pub(super) fn resolve_bot_exp_award(
     world: &LoadedWorldData,
     level: i32,
     exp: i64,

@@ -1,0 +1,1100 @@
+//! Hot living-world bot-vs-mob PvE combat loop (`#[cfg(feature = "bots")]`).
+//!
+//! Strictly bounded to **AoI-visible tracked hunting bots** (`bot_visibility.tracked`):
+//! - Acquires real alive spawned monster `NpcInstance`s from `state.npc_world` via
+//!   `state.hot_world.query_npcs_in_radius` (never town NPCs, guards, bosses, summons, or peace zones).
+//! - Approaches targets using wall-safe geodata pathing (`can_walk_straight` -> throttled `find_path`,
+//!   waypoint-by-waypoint stepping, stall detection & blacklist).
+//! - Executes real melee/bow `Attack (0x05)` swings and mage `MagicSkillUse (0x48)` /
+//!   `MagicSkillLaunched (0x76)` casts via `l2-hot-combat-core` formulas.
+//! - Applies real damage to `state.npc_world` mobs through `combat::apply_damage_to_npc_from_bot`
+//!   so viewers receive `StatusUpdate (0x0e)` HP drops, mobs retaliate onto the bot, and dead mobs
+//!   emit `Die (0x06)` + normal corpse decay/respawn + bot EXP/SP/Adena credit.
+
+use std::sync::{Arc, Mutex};
+
+use l2_bot_ai_core::combat_policy::{rest_below_lines, rest_over};
+use l2_bot_party_core::hunt_combat::{target_power_ratio, PowerRatioInput, TargetRole};
+use l2_c4_protocol::game_responses::{
+    encode_attack, encode_magic_skill_launched, encode_move_to_location, encode_skill_started,
+    encode_stop_move,
+};
+use l2_c4_protocol::wire::js_num_to_wire_i32;
+use l2_hot_combat_core::{
+    attack_times, calc_skill_hit_time, calc_skill_mp_cost, calc_skill_reuse_ms, distance_2d,
+    is_within_range, magic_critical_rate, position_context, resolve_magic_skill_hit,
+    resolve_melee_hit, DamageTrait, MagicSkillAttacker, MagicSkillDefender, MeleeAttacker,
+    MeleeDefender, PvpDamageKind,
+};
+use l2_hot_world_core::aggro_rules::is_town_guard;
+use l2_hot_world_core::FLAG_ALIVE;
+
+use crate::data_loader::LoadedWorldData;
+use crate::persistence::WorldStore;
+
+use super::bot_visibility::{
+    bot_store_state, broadcast_bot_packet_in_state, BotActorView,
+};
+use super::living_world::BotState;
+use crate::game_server::*;
+
+const PVE_SEARCH_RADIUS_PRIMARY: f64 = 1_400.0;
+const PVE_SEARCH_RADIUS_FALLBACK: f64 = 2_200.0;
+const PVE_MAX_TARGET_DIST: f64 = 2_400.0;
+const PVE_RECHECK_MS: u64 = 500;
+const PVE_POST_KILL_DELAY_MS: u64 = 450;
+const PVE_PATH_THROTTLE_MS: u64 = 600;
+const PVE_STALL_WINDOW_MS: u64 = 2_500;
+const PVE_STALL_MIN_DIST: f64 = 24.0;
+const PVE_BLACKLIST_MS: u64 = 15_000;
+const PVE_BLACKLIST_CAP: usize = 8;
+const PVE_DEFAULT_STEP_DT_SEC: f64 = 0.05;
+const PVE_MAX_STEP_DT_SEC: f64 = 0.25;
+const PVE_REST_HP_REGEN_FRAC_PER_S: f64 = 0.08;
+const PVE_REST_MP_REGEN_FRAC_PER_S: f64 = 0.08;
+
+#[derive(Clone)]
+pub(super) struct BotPvePendingSkill {
+    target_npc_id: u32,
+    target_level: i32,
+    target_m_def: f64,
+    land_at_ms: u64,
+    skill_id: u32,
+    level: i32,
+    trait_kind: DamageTrait,
+    power: f64,
+    magic_level: f64,
+    level_depend: f64,
+    rolls_magic: bool,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct BotPveState {
+    pub target_npc_id: Option<u32>,
+    next_action_ms: u64,
+    pending_skill: Option<BotPvePendingSkill>,
+    route: Vec<(i32, i32, i32)>,
+    next_path_ms: u64,
+    last_move_target: Option<(i32, i32, i32)>,
+    last_move_step_ms: u64,
+    stall_anchor_ms: u64,
+    stall_anchor_xy: (i32, i32),
+    pub resting: bool,
+    last_regen_ms: u64,
+    blacklist: Vec<(u32, u64)>,
+}
+
+impl BotPveState {
+    pub(super) fn is_controlling(&self) -> bool {
+        self.target_npc_id.is_some() || self.pending_skill.is_some() || self.resting
+    }
+
+    fn is_blacklisted(&self, npc_id: u32, now_ms: u64) -> bool {
+        self.blacklist
+            .iter()
+            .any(|&(id, until)| id == npc_id && now_ms < until)
+    }
+
+    fn blacklist_npc(&mut self, npc_id: u32, now_ms: u64) {
+        self.blacklist.retain(|&(_, until)| now_ms < until);
+        if self.blacklist.len() >= PVE_BLACKLIST_CAP {
+            self.blacklist.remove(0);
+        }
+        self.blacklist
+            .push((npc_id, now_ms.saturating_add(PVE_BLACKLIST_MS)));
+    }
+
+    fn clear_target(&mut self) {
+        self.target_npc_id = None;
+        self.pending_skill = None;
+        self.route.clear();
+        self.last_move_target = None;
+        self.stall_anchor_ms = 0;
+    }
+}
+
+fn is_huntable_mob(
+    world_data: &LoadedWorldData,
+    state: &WorldState,
+    bot_entity: u32,
+    npc_id: u32,
+) -> bool {
+    if state.npc_world.summons.contains_key(&npc_id) {
+        return false;
+    }
+    let Some(npc) = state.npc_world.npcs.get(&npc_id) else {
+        return false;
+    };
+    if npc.dead || !npc.template.is_attackable() || !npc.template.is_killable() {
+        return false;
+    }
+    if npc.template.raid_boss {
+        return false;
+    }
+    if matches!(
+        npc.template.kind.as_str(),
+        "RaidBoss" | "GrandBoss" | "Minion" | "Boss" | "Guard" | "Pet" | "Summon" | "SiegeSummon" | "TownPet" | "Thing"
+    ) {
+        return false;
+    }
+    if is_town_guard(&npc.template.kind, &npc.template.name, None) {
+        return false;
+    }
+    if let Some(combat) = npc.combat.as_ref() {
+        // Never kill-steal mobs actively engaged with a real human player.
+        if combat.target_id != 0
+            && combat.target_id != bot_entity
+            && state.char_to_conn.contains_key(&i64::from(combat.target_id))
+        {
+            return false;
+        }
+    }
+    let Some(snap) = state.hot_world.get_entity(npc_id) else {
+        return false;
+    };
+    if (snap.flags & FLAG_ALIVE) == 0 || snap.hp <= 0.0 {
+        return false;
+    }
+    if world_data
+        .zones
+        .is_in_peace_zone(f64::from(snap.x), f64::from(snap.y), Some(snap.z.round() as i32))
+    {
+        return false;
+    }
+    true
+}
+
+fn bot_is_mage_like(cached: &BotActorView) -> bool {
+    cached.skill.as_ref().is_some_and(|s| s.magic)
+}
+
+fn select_mob_target(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    bot_id: i64,
+    bot_entity: u32,
+    bot: &BotState,
+    cached: &BotActorView,
+    pve: &BotPveState,
+    epoch_now: u64,
+) -> Option<u32> {
+    let bx = f64::from(bot.loc_x);
+    let by = f64::from(bot.loc_y);
+    let bz = f64::from(bot.loc_z);
+    let is_mage = bot_is_mage_like(cached);
+    let role = if is_mage {
+        TargetRole::Mage
+    } else {
+        TargetRole::Other
+    };
+
+    for radius in [PVE_SEARCH_RADIUS_PRIMARY, PVE_SEARCH_RADIUS_FALLBACK] {
+        let candidates = state.hot_world.query_npcs_in_radius(bx, by, radius);
+        let mut best: Option<(u32, f64)> = None;
+        for npc_id in candidates {
+            if pve.is_blacklisted(npc_id, epoch_now) {
+                continue;
+            }
+            if !is_huntable_mob(world_data, state, bot_entity, npc_id) {
+                continue;
+            }
+            let Some(npc) = state.npc_world.npcs.get(&npc_id) else {
+                continue;
+            };
+            let Some(nsnap) = state.hot_world.get_entity(npc_id) else {
+                continue;
+            };
+            let nx = f64::from(nsnap.x);
+            let ny = f64::from(nsnap.y);
+            let nz = f64::from(nsnap.z);
+            let dist = distance_2d(bx, by, nx, ny);
+            if (bz - nz).abs() > 800.0 {
+                continue;
+            }
+            // Prefer mobs already attacking this bot above all else.
+            let attacking_me = npc
+                .combat
+                .as_ref()
+                .is_some_and(|c| c.target_id == bot_entity);
+            let level_gap = npc.template.level - bot.level;
+            if !attacking_me && !(-12..=8).contains(&level_gap) {
+                continue;
+            }
+            let power = target_power_ratio(&PowerRatioInput {
+                role,
+                bot_p_atk: cached.view.combat.p_atk,
+                bot_m_atk: cached.view.combat.m_atk,
+                bot_p_def: cached.view.combat.p_def,
+                bot_max_hp: bot.max_hp.max(1.0),
+                npc_p_atk: npc.template.p_atk.max(1.0),
+                npc_p_def: npc.template.p_def.max(1.0),
+                npc_m_def: npc.template.m_def.max(1.0),
+                npc_max_hp: npc.template.max_hp.max(1.0),
+                bot_offense_ratio: 0.0,
+            })
+            .unwrap_or(1.0);
+            let mut score = if attacking_me {
+                5_000.0 - dist
+            } else {
+                1_500.0 - dist - (f64::from(level_gap.abs()) * 90.0) + (power.clamp(0.4, 2.0) * 120.0)
+            };
+            // Strongly prefer mobs with a straight walkable segment so bots never
+            // try to engage through walls when open-field mobs exist.
+            if state.geodata.can_walk_straight(
+                (bx.round() as i32, by.round() as i32, bz.round() as i32),
+                (nx.round() as i32, ny.round() as i32, nz.round() as i32),
+            ) {
+                score += 400.0;
+            }
+            if best.is_none_or(|(_, best_score)| score > best_score) {
+                best = Some((npc_id, score));
+            }
+        }
+        if let Some((npc_id, _)) = best {
+            let _ = bot_id;
+            return Some(npc_id);
+        }
+    }
+    None
+}
+
+fn award_bot_mob_kill(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    bot_id: i64,
+    npc_self_id: u32,
+    mob_exp: f64,
+    mob_sp: i64,
+    mob_level: i32,
+    epoch_now: u64,
+) {
+    let Some(&idx) = state.sim.living.by_id.get(&bot_id) else {
+        return;
+    };
+    let cap_level = state.sim.config.effective_max_level().max(1);
+    let preset = super::living_world::preset_multiplier(&state.sim.config.general.progression_preset);
+    let exp_mult = (preset * state.sim.config.general.exp_rate).max(0.0);
+    let sp_mult = (preset * state.sim.config.general.sp_rate).max(0.0);
+    let adena_mult = (preset * state.sim.config.general.adena_rate).max(0.0);
+    let gained_exp = (mob_exp.max(1.0) * exp_mult).round() as i64;
+    let gained_sp = (mob_sp.max(0) as f64 * sp_mult).round() as i64;
+    let gained_adena = ((mob_level.max(1) as f64 * 12.0) * adena_mult).round() as i64;
+
+    let bot = &mut state.sim.living.bots[idx];
+    bot.kills = bot.kills.saturating_add(1);
+    let requested_exp = gained_exp.max(0) as u64;
+    let (new_level, new_exp) = super::living_world::resolve_bot_exp_award(
+        world_data,
+        bot.level,
+        bot.exp,
+        requested_exp,
+        cap_level,
+    );
+    bot.exp = new_exp;
+    bot.sp = bot.sp.saturating_add(gained_sp.max(0));
+    bot.adena = bot.adena.saturating_add(gained_adena.max(0));
+    let _ = npc_self_id;
+    let _ = epoch_now;
+
+    if new_level > bot.level {
+        bot.level = new_level;
+        let (max_hp, max_mp, _) = world_data.vitals_for(bot.class_id, new_level as u32);
+        bot.max_hp = max_hp;
+        bot.max_mp = max_mp;
+        bot.hp = max_hp;
+        bot.mp = max_mp;
+    }
+}
+
+fn emit_stop_move_if_moving(
+    state: &mut WorldState,
+    bot_id: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+    head: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let mut should_emit = false;
+    if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+        if pve.last_move_target.take().is_some() {
+            should_emit = true;
+        }
+    }
+    if state.sim.living.bot_visibility.take_tracked_target(bot_id) {
+        should_emit = true;
+    }
+    if should_emit {
+        let pkt = encode_stop_move(bot_id as i32, x, y, z, head);
+        broadcast_bot_packet_in_state(state, bot_id, &pkt, outbound);
+    }
+}
+
+fn resolve_bot_pve_pending_skill(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    bot_id: i64,
+    entity: u32,
+    pending: BotPvePendingSkill,
+    cached: &BotActorView,
+    epoch_now: u64,
+    wall_now: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let mob_info = state.npc_world.npcs.get(&pending.target_npc_id).and_then(|n| {
+        if n.dead {
+            return None;
+        }
+        let s = state.hot_world.get_entity(pending.target_npc_id)?;
+        if (s.flags & FLAG_ALIVE) == 0 || s.hp <= 0.0 {
+            return None;
+        }
+        Some((n.template.self_id, n.template.level, n.template.exp, n.template.sp))
+    });
+    let Some((mob_self_id, mob_level, mob_exp, mob_sp)) = mob_info else {
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.clear_target();
+            pve.next_action_ms = epoch_now.saturating_add(PVE_RECHECK_MS);
+        }
+        return;
+    };
+
+    let modifier = if let Some(target_terms) =
+        crate::game_server::damage_modifiers::target_hit_terms(state, pending.target_npc_id, wall_now)
+    {
+        crate::game_server::damage_modifiers::combined_damage_modifier(
+            true,
+            true,
+            pending.trait_kind,
+            cached.view.combat.weapon_kind,
+            false,
+            PvpDamageKind::Magic,
+            &cached.view.combat.damage_modifiers,
+            &target_terms,
+        )
+    } else {
+        1.0
+    };
+    let m_crit_rate = magic_critical_rate(
+        cached.view.combat.m_crit_rate_mul,
+        cached.view.combat.m_crit_rate_add,
+        cached.view.combat.wit,
+        cached.view.combat.weapon_kind.is_armed(),
+    );
+    let outcome = resolve_magic_skill_hit(
+        &MagicSkillAttacker {
+            level: cached.view.level,
+            m_atk: cached.view.combat.m_atk,
+            m_crit_rate,
+            spiritshot: false,
+            blessed_spiritshot: false,
+        },
+        &MagicSkillDefender {
+            level: pending.target_level,
+            m_def: pending.target_m_def,
+        },
+        pending.power,
+        pending.magic_level,
+        pending.level_depend,
+        pending.rolls_magic,
+        modifier,
+        &mut state.npc_world.rng,
+    );
+    let launched_pkt = encode_magic_skill_launched(
+        bot_id as i32,
+        pending.skill_id as i32,
+        pending.level,
+        &[pending.target_npc_id as i32],
+    );
+    broadcast_bot_packet_in_state(state, bot_id, &launched_pkt, outbound);
+
+    if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+        pve.pending_skill = None;
+    }
+
+    let dmg = outcome.damage.max(1);
+    crate::game_server::combat::apply_damage_to_npc_from_bot(
+        world_data,
+        store,
+        state,
+        entity,
+        pending.target_npc_id,
+        dmg,
+        wall_now,
+        outbound,
+    );
+    let mob_died = state
+        .npc_world
+        .npcs
+        .get(&pending.target_npc_id)
+        .is_none_or(|n| n.dead);
+    if mob_died {
+        award_bot_mob_kill(world_data, state, bot_id, mob_self_id, mob_exp, mob_sp, mob_level, epoch_now);
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.clear_target();
+            pve.next_action_ms = epoch_now.saturating_add(PVE_POST_KILL_DELAY_MS);
+        }
+    }
+}
+
+/// Advances hot PvE combat for every tracked visible hunting bot.
+/// Strictly `O(visible_bots)` — zero cost when no real players are online.
+pub(super) fn tick_bot_pve_combat(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    epoch_now: u64,
+    wall_now: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if state.char_to_conn.is_empty() || state.sim.living.bot_visibility.tracked_is_empty() {
+        return;
+    }
+
+    let bot_ids = state.sim.living.bot_visibility.tracked_bot_ids();
+    for bot_id in bot_ids {
+        tick_single_bot_pve(world_data, store, state, bot_id, epoch_now, wall_now, outbound);
+    }
+}
+
+fn tick_single_bot_pve(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    bot_id: i64,
+    epoch_now: u64,
+    wall_now: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if state.char_to_conn.contains_key(&bot_id)
+        || state.sim.living.bot_visibility.is_retaliating(bot_id)
+    {
+        state.sim.living.bot_visibility.pve.remove(&bot_id);
+        return;
+    }
+    let Some(&idx) = state.sim.living.by_id.get(&bot_id) else {
+        state.sim.living.bot_visibility.pve.remove(&bot_id);
+        return;
+    };
+    let (bot_clone, is_eligible) = {
+        let bot = &state.sim.living.bots[idx];
+        let eligible = !bot.dead
+            && bot.activity == "hunting"
+            && bot.afk_shop.is_none()
+            && bot_store_state(bot).is_none();
+        (bot.clone(), eligible)
+    };
+    if !is_eligible {
+        state.sim.living.bot_visibility.pve.remove(&bot_id);
+        return;
+    }
+    let Some(entity) = u32::try_from(bot_id).ok() else {
+        return;
+    };
+    let Some(bot_snap) = state.hot_world.get_entity(entity) else {
+        return;
+    };
+    if (bot_snap.flags & FLAG_ALIVE) == 0 {
+        state.sim.living.bot_visibility.pve.remove(&bot_id);
+        return;
+    }
+    let Some(cached) = state.sim.living.bot_visibility.view_clone(bot_id) else {
+        return;
+    };
+
+    // Never initiate PvE inside peace zones.
+    if world_data.zones.is_in_peace_zone(
+        f64::from(bot_snap.x),
+        f64::from(bot_snap.y),
+        Some(bot_snap.z.round() as i32),
+    ) {
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.clear_target();
+        }
+        return;
+    }
+
+    let pve_snapshot = state
+        .sim
+        .living
+        .bot_visibility
+        .pve
+        .entry(bot_id)
+        .or_default()
+        .clone();
+
+    // 1. Resolve in-flight magic skill launch if due.
+    if let Some(pending) = pve_snapshot.pending_skill.clone() {
+        if epoch_now < pending.land_at_ms {
+            return;
+        }
+        resolve_bot_pve_pending_skill(
+            world_data,
+            store,
+            state,
+            bot_id,
+            entity,
+            pending,
+            &cached,
+            epoch_now,
+            wall_now,
+            outbound,
+        );
+        return;
+    }
+
+    // 2. Rest / recovery check using `l2-bot-ai-core::combat_policy`.
+    let is_mage = bot_is_mage_like(&cached);
+    let hp_now = f64::from(bot_snap.hp);
+    let max_hp = f64::from(bot_snap.max_hp).max(1.0);
+    let mp_now = f64::from(bot_snap.mp);
+    let max_mp = f64::from(bot_snap.max_mp).max(1.0);
+    let attacked_now = pve_snapshot.target_npc_id.is_some_and(|tid| {
+        state
+            .npc_world
+            .npcs
+            .get(&tid)
+            .is_some_and(|n| !n.dead && n.combat.is_some_and(|c| c.target_id == entity))
+    });
+    if pve_snapshot.resting && !attacked_now {
+        let dt_sec = if pve_snapshot.last_regen_ms > 0 {
+            ((epoch_now.saturating_sub(pve_snapshot.last_regen_ms)) as f64 / 1_000.0).clamp(0.0, 1.0)
+        } else {
+            PVE_DEFAULT_STEP_DT_SEC
+        };
+        let new_hp = (hp_now + max_hp * PVE_REST_HP_REGEN_FRAC_PER_S * dt_sec).min(max_hp);
+        let new_mp = (mp_now + max_mp * PVE_REST_MP_REGEN_FRAC_PER_S * dt_sec).min(max_mp);
+        if let Some(bot) = state.sim.living.bots.get_mut(idx) {
+            bot.hp = new_hp;
+            bot.mp = new_mp;
+        }
+        let _ = state.hot_world.set_vitals(
+            entity,
+            new_hp as f32,
+            bot_snap.max_hp,
+            new_mp as f32,
+            bot_snap.max_mp,
+            bot_snap.cp,
+            bot_snap.max_cp,
+        );
+        let status_pkt = build_vitals_status_update(
+            entity as i32,
+            new_hp,
+            max_hp,
+            new_mp,
+            max_mp,
+            f64::from(bot_snap.cp),
+            f64::from(bot_snap.max_cp),
+        );
+        broadcast_bot_packet_in_state(state, bot_id, &status_pkt, outbound);
+        let done = rest_over(
+            new_hp, new_mp, max_hp, max_mp, is_mage, false, false, 1.0, false, 0.5, false, false, 0.0,
+            0.0,
+        );
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.last_regen_ms = epoch_now;
+            if done {
+                pve.resting = false;
+            }
+        }
+        return;
+    }
+    if !attacked_now
+        && rest_below_lines(
+            hp_now / max_hp,
+            mp_now / max_mp,
+            false,
+            false,
+            is_mage,
+            false,
+            false,
+            1.0,
+        )
+    {
+        emit_stop_move_if_moving(
+            state,
+            bot_id,
+            bot_clone.loc_x,
+            bot_clone.loc_y,
+            bot_clone.loc_z,
+            0,
+            outbound,
+        );
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.clear_target();
+            pve.resting = true;
+            pve.last_regen_ms = epoch_now;
+        }
+        return;
+    }
+
+    // 3. Validate current target or acquire a real spawned monster nearby.
+    let bx = f64::from(bot_snap.x);
+    let by = f64::from(bot_snap.y);
+    let bz = f64::from(bot_snap.z);
+    let current_target_ok = pve_snapshot.target_npc_id.filter(|&tid| {
+        is_huntable_mob(world_data, state, entity, tid)
+            && state.hot_world.get_entity(tid).is_some_and(|s| {
+                distance_2d(bx, by, f64::from(s.x), f64::from(s.y)) <= PVE_MAX_TARGET_DIST
+            })
+    });
+    let target_npc_id = match current_target_ok {
+        Some(tid) => tid,
+        None => {
+            if epoch_now < pve_snapshot.next_action_ms {
+                return;
+            }
+            let Some(picked) = select_mob_target(
+                world_data,
+                state,
+                bot_id,
+                entity,
+                &bot_clone,
+                &cached,
+                &pve_snapshot,
+                epoch_now,
+            ) else {
+                if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                    pve.clear_target();
+                    pve.next_action_ms = epoch_now.saturating_add(PVE_RECHECK_MS);
+                }
+                return;
+            };
+            if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                pve.clear_target();
+                pve.target_npc_id = Some(picked);
+                pve.stall_anchor_ms = epoch_now;
+                pve.stall_anchor_xy = (bot_clone.loc_x, bot_clone.loc_y);
+                pve.last_move_step_ms = epoch_now;
+            }
+            picked
+        }
+    };
+
+    let Some(mob_snap) = state.hot_world.get_entity(target_npc_id) else {
+        return;
+    };
+    let Some((mob_self_id, mob_level, mob_exp, mob_sp, mob_p_def, mob_m_def, mob_evasion, mob_dex, mob_radius, mob_max_hp)) =
+        state.npc_world.npcs.get(&target_npc_id).map(|n| {
+            (
+                n.template.self_id,
+                n.template.level,
+                n.template.exp,
+                n.template.sp,
+                n.template.p_def,
+                n.template.m_def,
+                n.template.evasion,
+                n.template.base_dex,
+                n.template.radius,
+                n.template.max_hp,
+            )
+        })
+    else {
+        return;
+    };
+    let tx = f64::from(mob_snap.x);
+    let ty = f64::from(mob_snap.y);
+    let tz = f64::from(mob_snap.z);
+    let dist = distance_2d(bx, by, tx, ty);
+
+    // Determine effective engage range (magic / bow / melee).
+    let usable_magic_skill = cached
+        .skill
+        .as_ref()
+        .filter(|s| s.magic && mp_now >= s.mp_cost);
+    let is_bow = cached.view.combat.weapon_kind.is_bow();
+    let engage_range = if let Some(skill) = usable_magic_skill {
+        skill.range.clamp(350.0, 600.0)
+    } else if is_bow {
+        cached.view.combat.attack_range.clamp(350.0, 500.0)
+    } else {
+        cached.view.radius + mob_radius + cached.view.combat.attack_range.max(40.0)
+    };
+    let in_range = if usable_magic_skill.is_some() || is_bow {
+        dist <= engage_range + 1.0
+    } else {
+        is_within_range(
+            bx,
+            by,
+            cached.view.radius,
+            tx,
+            ty,
+            mob_radius,
+            cached.view.combat.attack_range.max(40.0),
+        )
+    };
+
+    // 4. Approach mob along wall-safe geodata path when out of engage range.
+    if !in_range {
+        let now_pve = state
+            .sim
+            .living
+            .bot_visibility
+            .pve
+            .get(&bot_id)
+            .cloned()
+            .unwrap_or_default();
+        // Stall check: blacklist unreachable mob if stuck for 2.5s.
+        if now_pve.stall_anchor_ms > 0
+            && epoch_now.saturating_sub(now_pve.stall_anchor_ms) >= PVE_STALL_WINDOW_MS
+        {
+            let moved = distance_2d(
+                f64::from(now_pve.stall_anchor_xy.0),
+                f64::from(now_pve.stall_anchor_xy.1),
+                bx,
+                by,
+            );
+            if moved < PVE_STALL_MIN_DIST {
+                emit_stop_move_if_moving(
+                    state,
+                    bot_id,
+                    bot_clone.loc_x,
+                    bot_clone.loc_y,
+                    bot_clone.loc_z,
+                    0,
+                    outbound,
+                );
+                if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                    pve.blacklist_npc(target_npc_id, epoch_now);
+                    pve.clear_target();
+                    pve.next_action_ms = epoch_now.saturating_add(PVE_RECHECK_MS);
+                }
+                return;
+            }
+            if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                pve.stall_anchor_ms = epoch_now;
+                pve.stall_anchor_xy = (bot_clone.loc_x, bot_clone.loc_y);
+            }
+        }
+
+        let stop_gap = (engage_range * 0.75).max(32.0);
+        let dir_len = dist.max(1.0);
+        let dest_x = (tx - (tx - bx) / dir_len * stop_gap).round() as i32;
+        let dest_y = (ty - (ty - by) / dir_len * stop_gap).round() as i32;
+        let dest_z = tz.round() as i32;
+
+        let straight_clear = state.geodata.can_walk_straight(
+            (bx.round() as i32, by.round() as i32, bz.round() as i32),
+            (dest_x, dest_y, dest_z),
+        );
+        let waypoint = if straight_clear {
+            if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                pve.route.clear();
+            }
+            (dest_x, dest_y, dest_z)
+        } else {
+            let need_repath = now_pve.route.is_empty() && epoch_now >= now_pve.next_path_ms;
+            if need_repath {
+                let path = state.geodata.find_path(
+                    (bot_clone.loc_x, bot_clone.loc_y, bot_clone.loc_z),
+                    (dest_x, dest_y, dest_z),
+                );
+                match path {
+                    Some(pts) if !pts.is_empty() => {
+                        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                            pve.route = pts;
+                            pve.next_path_ms = epoch_now.saturating_add(PVE_PATH_THROTTLE_MS);
+                        }
+                    }
+                    _ => {
+                        emit_stop_move_if_moving(
+                            state,
+                            bot_id,
+                            bot_clone.loc_x,
+                            bot_clone.loc_y,
+                            bot_clone.loc_z,
+                            0,
+                            outbound,
+                        );
+                        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                            pve.blacklist_npc(target_npc_id, epoch_now);
+                            pve.clear_target();
+                            pve.next_action_ms = epoch_now.saturating_add(PVE_RECHECK_MS);
+                        }
+                        return;
+                    }
+                }
+            }
+            let next_wp = state
+                .sim
+                .living
+                .bot_visibility
+                .pve
+                .get(&bot_id)
+                .and_then(|p| p.route.first().copied());
+            match next_wp {
+                Some(wp) => wp,
+                None => return,
+            }
+        };
+
+        let wp_dist = distance_2d(bx, by, f64::from(waypoint.0), f64::from(waypoint.1));
+        if wp_dist <= 24.0 && !straight_clear {
+            if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+                if !pve.route.is_empty() {
+                    pve.route.remove(0);
+                }
+            }
+            return;
+        }
+        let dt_sec = if now_pve.last_move_step_ms > 0 {
+            ((epoch_now.saturating_sub(now_pve.last_move_step_ms)) as f64 / 1_000.0)
+                .clamp(0.01, PVE_MAX_STEP_DT_SEC)
+        } else {
+            PVE_DEFAULT_STEP_DT_SEC
+        };
+        let speed = f64::from(cached.view.run_speed.max(90));
+        let step = (speed * dt_sec).min(wp_dist);
+        let nx = if wp_dist > 0.0 {
+            (bx + (f64::from(waypoint.0) - bx) / wp_dist * step).round() as i32
+        } else {
+            bot_clone.loc_x
+        };
+        let ny = if wp_dist > 0.0 {
+            (by + (f64::from(waypoint.1) - by) / wp_dist * step).round() as i32
+        } else {
+            bot_clone.loc_y
+        };
+        let nz = state
+            .geodata
+            .floor_z(nx, ny, bot_clone.loc_z)
+            .unwrap_or(waypoint.2);
+        let prev_move = now_pve.last_move_target;
+        let head = compute_l2_heading(f64::from(waypoint.0) - bx, f64::from(waypoint.1) - by, 0);
+
+        if let Some(bot) = state.sim.living.bots.get_mut(idx) {
+            bot.loc_x = nx;
+            bot.loc_y = ny;
+            bot.loc_z = nz;
+            bot.target_x = waypoint.0;
+            bot.target_y = waypoint.1;
+            bot.target_z = waypoint.2;
+            bot.move_from = (nx, ny, nz);
+            bot.move_started_ms = epoch_now as i64;
+            bot.move_ends_ms = epoch_now as i64;
+        }
+        let _ = state
+            .hot_world
+            .set_position(entity, nx as f32, ny as f32, nz as f32);
+        state
+            .aoi_grid
+            .upsert(entity, f64::from(nx), f64::from(ny));
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.last_move_step_ms = epoch_now;
+            pve.last_move_target = Some(waypoint);
+        }
+        if prev_move != Some(waypoint) {
+            let move_pkt = encode_move_to_location(
+                bot_id as i32,
+                waypoint.0,
+                waypoint.1,
+                waypoint.2,
+                f64_to_i32(bx),
+                f64_to_i32(by),
+                f64_to_i32(bz),
+            );
+            broadcast_bot_packet_in_state(state, bot_id, &move_pkt, outbound);
+        }
+        state
+            .sim
+            .living
+            .bot_visibility
+            .set_tracked_pos_and_target(bot_id, (nx, ny, nz), Some(waypoint), head);
+        return;
+    }
+
+    // 5. In engage range: stop moving and execute real combat swing or cast.
+    let head = compute_l2_heading(tx - bx, ty - by, 0);
+    emit_stop_move_if_moving(
+        state,
+        bot_id,
+        bot_clone.loc_x,
+        bot_clone.loc_y,
+        bot_clone.loc_z,
+        head,
+        outbound,
+    );
+    state
+        .sim
+        .living
+        .bot_visibility
+        .set_tracked_head(bot_id, head);
+
+    if epoch_now < pve_snapshot.next_action_ms {
+        return;
+    }
+
+    // Magic skill cast path (mages).
+    if let Some(skill) = usable_magic_skill {
+        let speed = f64::from(cached.view.cast_spd.max(150));
+        let hit_time = calc_skill_hit_time(
+            skill.base_hit_time,
+            speed,
+            true,
+            false,
+            skill.static_hit_time,
+        );
+        let reuse_ms =
+            calc_skill_reuse_ms(skill.base_reuse, speed, skill.static_reuse, 1.0, 1.0);
+        let hit_time_wire = js_num_to_wire_i32(hit_time);
+        let reuse_wire = reuse_ms.min(i32::MAX as u64) as i32;
+        let started_pkt = encode_skill_started(
+            bot_id as i32,
+            target_npc_id as i32,
+            skill.skill_id as i32,
+            skill.level,
+            hit_time_wire,
+            reuse_wire,
+            f64_to_i32(bx),
+            f64_to_i32(by),
+            f64_to_i32(bz),
+        );
+        broadcast_bot_packet_in_state(state, bot_id, &started_pkt, outbound);
+        let new_mp = (mp_now - calc_skill_mp_cost(skill.mp_cost, 1.0, 1.0)).max(0.0);
+        if let Some(bot) = state.sim.living.bots.get_mut(idx) {
+            bot.mp = new_mp.min(bot.max_mp);
+        }
+        let _ = state.hot_world.set_vitals(
+            entity,
+            bot_snap.hp,
+            bot_snap.max_hp,
+            new_mp as f32,
+            bot_snap.max_mp,
+            bot_snap.cp,
+            bot_snap.max_cp,
+        );
+        let status_pkt = build_vitals_status_update(
+            entity as i32,
+            hp_now,
+            max_hp,
+            new_mp,
+            max_mp,
+            f64::from(bot_snap.cp),
+            f64::from(bot_snap.max_cp),
+        );
+        broadcast_bot_packet_in_state(state, bot_id, &status_pkt, outbound);
+        let hit_time_ms = hit_time.round().max(1.0) as u64;
+        let land_at_ms = epoch_now.saturating_add(hit_time_ms);
+        let next_action_ms = land_at_ms.max(epoch_now.saturating_add(reuse_ms));
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.pending_skill = Some(BotPvePendingSkill {
+                target_npc_id,
+                target_level: mob_level,
+                target_m_def: mob_m_def,
+                land_at_ms,
+                skill_id: skill.skill_id,
+                level: skill.level,
+                trait_kind: skill.trait_kind,
+                power: skill.power,
+                magic_level: skill.magic_level,
+                level_depend: skill.level_depend,
+                rolls_magic: skill.rolls_magic,
+            });
+            pve.next_action_ms = next_action_ms;
+        }
+        return;
+    }
+
+    // Melee / Bow swing path.
+    let timing = attack_times(
+        f64::from(cached.view.combat.atk_spd.max(150)),
+        is_bow,
+        cached.view.combat.reuse_delay,
+        1.0,
+    );
+    let pos_ctx = position_context(
+        bx,
+        by,
+        tx,
+        ty,
+        0,
+        crate::game_server::stat_sources::is_game_night_now(),
+    );
+    let modifier = if let Some(target_terms) =
+        crate::game_server::damage_modifiers::target_hit_terms(state, target_npc_id, wall_now)
+    {
+        crate::game_server::damage_modifiers::combined_damage_modifier(
+            false,
+            false,
+            DamageTrait::None,
+            cached.view.combat.weapon_kind,
+            false,
+            PvpDamageKind::Melee,
+            &cached.view.combat.damage_modifiers,
+            &target_terms,
+        )
+    } else {
+        1.0
+    };
+    let attacker = MeleeAttacker {
+        p_atk: cached.view.combat.p_atk.max(1.0),
+        p_atk_rnd: cached.view.combat.p_atk_rnd,
+        accur: cached.view.combat.accur,
+        crit_rate: cached.view.combat.crit_rate,
+        crit_damage_mul: cached.view.combat.crit_damage_mul,
+        crit_damage_add: cached.view.combat.crit_damage_add,
+        critical_anger: 0.0,
+        bow: is_bow,
+        soulshot: false,
+        soulshot_grade_flag: 0,
+    };
+    let defender = MeleeDefender {
+        p_def: mob_p_def.max(1.0),
+        evasion: mob_evasion,
+        shield_p_def: 0.0,
+        shield_rate: 0.0,
+        dex: mob_dex,
+        max_hp: mob_max_hp.max(1.0),
+        reflect_pct: 0.0,
+    };
+    let outcome = resolve_melee_hit(
+        &attacker,
+        &defender,
+        pos_ctx,
+        bz - tz,
+        false,
+        modifier,
+        &mut state.npc_world.rng,
+    );
+    let atk_pkt = encode_attack(
+        bot_id as i32,
+        target_npc_id as i32,
+        outcome.damage,
+        outcome.flags,
+        f64_to_i32(bx),
+        f64_to_i32(by),
+        f64_to_i32(bz),
+        &[],
+    );
+    broadcast_bot_packet_in_state(state, bot_id, &atk_pkt, outbound);
+
+    if outcome.landed && outcome.damage > 0 {
+        crate::game_server::combat::apply_damage_to_npc_from_bot(
+            world_data,
+            store,
+            state,
+            entity,
+            target_npc_id,
+            outcome.damage,
+            wall_now,
+            outbound,
+        );
+    }
+
+    let mob_died = state
+        .npc_world
+        .npcs
+        .get(&target_npc_id)
+        .is_none_or(|n| n.dead);
+    let cycle_ms = timing.cycle_ms.round().max(300.0) as u64;
+    if mob_died {
+        award_bot_mob_kill(world_data, state, bot_id, mob_self_id, mob_exp, mob_sp, mob_level, epoch_now);
+        if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+            pve.clear_target();
+            pve.next_action_ms = epoch_now.saturating_add(PVE_POST_KILL_DELAY_MS);
+        }
+    } else if let Some(pve) = state.sim.living.bot_visibility.pve.get_mut(&bot_id) {
+        pve.next_action_ms = epoch_now.saturating_add(cycle_ms);
+    }
+}

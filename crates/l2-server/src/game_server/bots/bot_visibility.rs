@@ -71,6 +71,8 @@ pub(in crate::game_server) struct BotVisibility {
     views: HashMap<i64, BotActorView>,
     /// Bots that recently took player damage and are retaliating.
     retaliation: HashMap<i64, BotRetaliation>,
+    /// Active hot PvE combat state for AoI-visible hunting bots.
+    pub(super) pve: HashMap<i64, super::hot_bot_combat::BotPveState>,
     /// Scratch set reused by `refresh_all_aoi` to avoid per-refresh allocs.
     pub(super) scratch_desired_bots: std::collections::HashSet<i64>,
     pub(super) scratch_arrived_bots: Vec<i64>,
@@ -82,10 +84,57 @@ impl BotVisibility {
         self.tracked.contains_key(&bot_id)
     }
 
+    pub(super) fn tracked_is_empty(&self) -> bool {
+        self.tracked.is_empty()
+    }
+
+    pub(super) fn tracked_bot_ids(&self) -> Vec<i64> {
+        self.tracked.keys().copied().collect()
+    }
+
+    pub(super) fn is_retaliating(&self, bot_id: i64) -> bool {
+        self.retaliation.contains_key(&bot_id)
+    }
+
+    pub(super) fn is_pve_active(&self, bot_id: i64) -> bool {
+        self.pve.get(&bot_id).is_some_and(|p| p.is_controlling())
+    }
+
+    pub(super) fn view_clone(&self, bot_id: i64) -> Option<BotActorView> {
+        self.views.get(&bot_id).cloned()
+    }
+
+    pub(super) fn set_tracked_pos_and_target(
+        &mut self,
+        bot_id: i64,
+        pos: (i32, i32, i32),
+        target: Option<(i32, i32, i32)>,
+        head: i32,
+    ) {
+        if let Some(track) = self.tracked.get_mut(&bot_id) {
+            track.last_pos = Some(pos);
+            track.last_target = target;
+            track.head = head;
+        }
+    }
+
+    pub(super) fn set_tracked_head(&mut self, bot_id: i64, head: i32) {
+        if let Some(track) = self.tracked.get_mut(&bot_id) {
+            track.head = head;
+        }
+    }
+
+    pub(super) fn take_tracked_target(&mut self, bot_id: i64) -> bool {
+        self.tracked
+            .get_mut(&bot_id)
+            .is_some_and(|t| t.last_target.take().is_some())
+    }
+
     pub(super) fn clear(&mut self) {
         self.tracked.clear();
         self.views.clear();
         self.retaliation.clear();
+        self.pve.clear();
         self.scratch_desired_bots.clear();
         self.scratch_arrived_bots.clear();
         self.scratch_departed_bots.clear();
@@ -127,29 +176,29 @@ struct BotViewSource {
 }
 
 #[derive(Clone)]
-struct BotActorView {
-    view: PlayerActorView,
-    skill: Option<BotCombatSkill>,
+pub(super) struct BotActorView {
+    pub view: PlayerActorView,
+    pub skill: Option<BotCombatSkill>,
 }
 
 #[derive(Clone)]
-struct BotCombatSkill {
-    skill_id: u32,
-    level: i32,
-    magic: bool,
+pub(super) struct BotCombatSkill {
+    pub skill_id: u32,
+    pub level: i32,
+    pub magic: bool,
     /// Semantic trait used by `HitRules.targetModifier` (elemental weakness
     /// for magic skills, bow/dagger trait for physical ones).
-    trait_kind: DamageTrait,
-    power: f64,
-    magic_level: f64,
-    level_depend: f64,
-    rolls_magic: bool,
-    base_hit_time: f64,
-    static_hit_time: bool,
-    base_reuse: f64,
-    static_reuse: bool,
-    mp_cost: f64,
-    range: f64,
+    pub trait_kind: DamageTrait,
+    pub power: f64,
+    pub magic_level: f64,
+    pub level_depend: f64,
+    pub rolls_magic: bool,
+    pub base_hit_time: f64,
+    pub static_hit_time: bool,
+    pub base_reuse: f64,
+    pub static_reuse: bool,
+    pub mp_cost: f64,
+    pub range: f64,
 }
 
 #[derive(Clone)]
@@ -202,7 +251,7 @@ fn store_type_for_bot(bot: &BotState) -> u8 {
     bot_store_state(bot).map_or(0, |(t, _)| t)
 }
 
-fn bot_store_state(bot: &BotState) -> Option<(u8, String)> {
+pub(super) fn bot_store_state(bot: &BotState) -> Option<(u8, String)> {
     if let Some(shop) = &bot.afk_shop {
         if shop.lines.iter().any(|l| l.count > 0) {
             return Some((shop.store_type, shop.title.clone()));
@@ -665,7 +714,7 @@ pub(super) fn set_bot_vitals_and_broadcast(
     broadcast_bot_packet_in_state(state, bot_id, status_pkt, outbound);
 }
 
-fn broadcast_bot_packet_in_state(
+pub(super) fn broadcast_bot_packet_in_state(
     state: &mut WorldState,
     bot_id: i64,
     payload: &[u8],
@@ -1385,6 +1434,11 @@ pub(super) fn tick_bot_combat_with_stats(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     tick_bot_combat_inner(Some((world_data, store)), state, outbound);
+    let epoch_now = state.epoch_now_ms().max(0) as u64;
+    let wall_now = state.wall_clock.now_ms();
+    super::hot_bot_combat::tick_bot_pve_combat(
+        world_data, store, state, epoch_now, wall_now, outbound,
+    );
 }
 
 fn tick_bot_combat_inner(
@@ -2044,6 +2098,7 @@ pub(super) fn sync_visible_bots(
         if !should {
             if bot_visibility.tracked.remove(&bot_id).is_some() {
                 bot_visibility.retaliation.remove(&bot_id);
+                bot_visibility.pve.remove(&bot_id);
                 // A live player (bot account logged in) owns the hot entity and
                 // AoI entry; only remove entities that this layer created.
                 if !char_to_conn.contains_key(&bot_id) {

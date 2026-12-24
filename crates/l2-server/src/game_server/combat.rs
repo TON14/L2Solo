@@ -313,6 +313,25 @@ pub(super) fn attacker_drop_levels(state: &WorldState, attacker_id: u32) -> (f64
     (0.0, level)
 }
 
+/// Applies damage from an AoI-visible hunting bot to a real spawned NPC.
+/// Passes `refresh = None` so player-session-only `on_npc_killed` / party EXP
+/// hooks are skipped while HP drops, `StatusUpdate (0x0e)`, hate registration,
+/// `Die (0x06)`, corpse decay, and respawn scheduling run canonically.
+#[cfg(feature = "bots")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_damage_to_npc_from_bot(
+    _world_data: &LoadedWorldData,
+    _store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    bot_entity_id: u32,
+    npc_id: u32,
+    damage: i32,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> i32 {
+    apply_damage_to_npc(state, bot_entity_id, npc_id, damage, now_ms, outbound, None, false)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_damage_to_npc(
     state: &mut WorldState,
@@ -3537,6 +3556,13 @@ fn pick_engageable_hate_target(
             return None;
         };
         let t_state = match state.char_to_conn.get(&i64::from(cand)).copied() {
+            None if super::bots::is_bot_id(state, cand) => {
+                if super::bots::bot_alive_for_combat(state, cand) {
+                    AggroTargetState::Alive
+                } else {
+                    AggroTargetState::Dead
+                }
+            }
             None => AggroTargetState::Offline,
             Some(tc) => match state.sessions.get(&tc) {
                 None => AggroTargetState::Stale,
@@ -3598,7 +3624,15 @@ fn tick_single_npc_combat(
     let target_id = combat.target_id;
     let npc_siege_guard = (nsnap.flags & FLAG_SIEGE_GUARD) != 0;
     let target_conn_opt = state.char_to_conn.get(&i64::from(target_id)).copied();
+    let is_bot_target = target_conn_opt.is_none() && super::bots::is_bot_id(state, target_id);
     let target_state = match target_conn_opt {
+        None if is_bot_target => {
+            if super::bots::bot_alive_for_combat(state, target_id) {
+                AggroTargetState::Alive
+            } else {
+                AggroTargetState::Dead
+            }
+        }
         None => AggroTargetState::Offline,
         Some(tc) => match state.sessions.get(&tc) {
             None => AggroTargetState::Stale,
@@ -3672,24 +3706,41 @@ fn tick_single_npc_combat(
         end_npc_fight(state, npc_id, outbound);
         return false;
     }
-    let Some(target_conn) = target_conn_opt else {
-        end_npc_fight(state, npc_id, outbound);
-        return false;
-    };
     let Some((tsnap, player_p_def, player_evasion, player_shield_p_def, player_shield_rate, player_dex, player_radius, player_head)) =
-        state.sessions.get(&target_conn).and_then(|s| {
-            let a = s.actor.as_ref()?;
-            let ts = state.hot_world.get_entity(target_id)?;
-            Some((
-                ts,
-                a.combat.p_def,
-                a.combat.evasion,
-                a.combat.shield_p_def,
-                a.combat.shield_rate,
-                a.combat.dex,
-                a.radius,
-                a.head,
-            ))
+        (if let Some(target_conn) = target_conn_opt {
+            state.sessions.get(&target_conn).and_then(|s| {
+                let a = s.actor.as_ref()?;
+                let ts = state.hot_world.get_entity(target_id)?;
+                Some((
+                    ts,
+                    a.combat.p_def,
+                    a.combat.evasion,
+                    a.combat.shield_p_def,
+                    a.combat.shield_rate,
+                    a.combat.dex,
+                    a.radius,
+                    a.head,
+                ))
+            })
+        } else if is_bot_target {
+            super::bots::bot_melee_target(state, target_id).and_then(|b| {
+                if b.dead {
+                    return None;
+                }
+                let ts = state.hot_world.get_entity(target_id)?;
+                Some((
+                    ts,
+                    b.p_def,
+                    b.evasion,
+                    b.shield_p_def,
+                    b.shield_rate,
+                    b.dex,
+                    9.0,
+                    b.head,
+                ))
+            })
+        } else {
+            None
         })
     else {
         end_npc_fight(state, npc_id, outbound);
@@ -3840,24 +3891,26 @@ fn tick_single_npc_combat(
     let atk_range = f64::from(tmpl.atk_radius.max(0)).max(player_radius);
     let dist_3d = ((tx - nx).powi(2) + (ty - ny).powi(2) + (tz - nz).powi(2)).sqrt();
 
-    // Hot NPC active skill selection & execution.
-    if dist < WORLD_CLIENT_VIEW_RADIUS
-        && try_cast_npc_combat_skill(
-            world_data,
-            store,
-            state,
-            npc_id,
-            &tmpl,
-            target_id,
-            target_conn,
-            &npc_impairments,
-            nsnap,
-            dist_3d,
-            now_ms,
-            outbound,
-        )
-    {
-        return true;
+    // Hot NPC active skill selection & execution (player targets only).
+    if let Some(target_conn) = target_conn_opt {
+        if dist < WORLD_CLIENT_VIEW_RADIUS
+            && try_cast_npc_combat_skill(
+                world_data,
+                store,
+                state,
+                npc_id,
+                &tmpl,
+                target_id,
+                target_conn,
+                &npc_impairments,
+                nsnap,
+                dist_3d,
+                now_ms,
+                outbound,
+            )
+        {
+            return true;
+        }
     }
 
     if dist_3d <= atk_range + 1.0 {
