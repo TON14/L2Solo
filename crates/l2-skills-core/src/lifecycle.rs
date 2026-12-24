@@ -310,11 +310,42 @@ pub fn should_upsert_skill_level(stored_level: i32, resolved_level: i32) -> bool
 // Cancel / Bane / Negate selection (C4Spec/Skills.lean)
 // ---------------------------------------------------------------------------
 
-/// `C4Spec.Skills.cancelRate`: `clamp(150 / (1 + level), 25, 75)`.
+/// C4 Cancel/Dispel base rate by buff level: `clamp(100 - level * 5, 25, 75)`.
 #[inline]
 pub fn cancel_rate(level: i64) -> f64 {
     let lv = level.max(0) as f64;
-    (150.0 / (1.0 + lv)).clamp(25.0, 75.0)
+    (100.0 - lv * 5.0).clamp(25.0, 75.0)
+}
+
+/// C4 per-effect dispel chance respecting `magic_level == -1` immunity
+/// unless `base_prob >= 100.0`.
+#[inline]
+pub fn c4_dispel_effect_chance(
+    caster_magic_level: i64,
+    target_effect_magic_level: i64,
+    base_prob: f64,
+    remaining_sec: f64,
+) -> f64 {
+    if target_effect_magic_level == -1 {
+        return if base_prob.is_finite() && base_prob >= 100.0 {
+            100.0
+        } else {
+            0.0
+        };
+    }
+    if !base_prob.is_finite() || base_prob <= 0.0 {
+        return 0.0;
+    }
+    if base_prob >= 100.0 {
+        return 100.0;
+    }
+    let d_lv = (caster_magic_level - target_effect_magic_level) as f64;
+    let time_bonus = if remaining_sec.is_finite() && remaining_sec > 0.0 {
+        (remaining_sec / 120.0).min(15.0)
+    } else {
+        0.0
+    };
+    (base_prob + d_lv * 2.0 + time_bonus).clamp(25.0, 75.0)
 }
 
 /// `C4Spec.Skills.baneRate`: `clamp(180 / (1 + level), 40, 95)`.
@@ -396,12 +427,25 @@ pub fn select_bane_effects<'a>(
 }
 
 /// Pure cancel selection: rolls each dispellable non-debuff effect against
-/// `cancel_rate(e.level)` in order, stopping when `max_cancelled > 0` hits reach the cap.
+/// `cancel_rate(e.level)` in order, skipping `magic_level == -1` immune buffs
+/// and stopping when `max_cancelled > 0` hits reach the cap.
 pub fn select_cancel_effects<'a>(
     effects: &[CleanEffectEntry<'a>],
     max_cancelled: usize,
     rolls: &[f64],
     landed: bool,
+) -> CleanSelection<'a> {
+    select_cancel_effects_with_prob(effects, max_cancelled, rolls, landed, 0.0)
+}
+
+/// Like [`select_cancel_effects`], but allows `base_prob >= 100.0` to override
+/// `magic_level == -1` immunity.
+pub fn select_cancel_effects_with_prob<'a>(
+    effects: &[CleanEffectEntry<'a>],
+    max_cancelled: usize,
+    rolls: &[f64],
+    landed: bool,
+    base_prob: f64,
 ) -> CleanSelection<'a> {
     if !landed {
         return CleanSelection {
@@ -411,15 +455,21 @@ pub fn select_cancel_effects<'a>(
             rate: 0.0,
         };
     }
+    let override_immune = base_prob.is_finite() && base_prob >= 100.0;
     let mut removed = Vec::new();
     let mut kept = Vec::new();
     let mut attempts = Vec::new();
     let mut roll_idx = 0usize;
     let mut capped = false;
     for e in effects {
-        let candidate = !e.debuff && e.dispellable;
+        let immune = e.magic_level == -1 && !override_immune;
+        let candidate = !e.debuff && e.dispellable && !immune;
         if candidate && !capped {
-            let rate = cancel_rate(e.level);
+            let rate = if override_immune {
+                100.0
+            } else {
+                cancel_rate(e.level)
+            };
             let roll = rolls.get(roll_idx).copied().unwrap_or(1.0);
             roll_idx += 1;
             let hit = roll.is_finite() && roll * 100.0 < rate;

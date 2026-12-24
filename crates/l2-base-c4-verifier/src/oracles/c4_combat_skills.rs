@@ -30,6 +30,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use l2_c4_rules_core::pvp::{pvp_flag_phase, PVP_FLAG_BLINK_MS, PVP_FLAG_MS};
+use l2_c4_rules_core::skills_buffs::{
+    c4_cast_break_chance_pct, c4_dance_song_mp_cost, c4_skill_reflect_applies,
+    c4_split_mp_consume, should_replace_resurrect_offer, PendingResurrectOffer,
+};
 use l2_c4_rules_core::{
     calc_resurrect_restore_pct, calc_skill_effect_success_rate, death_exp_loss_bps,
     plan_npc_death_drop, NpcDeathDropCandidate, NpcDeathDropInput, STAT_MEN, STAT_NONE,
@@ -43,9 +47,10 @@ use l2_hot_combat_core::effects::{
     check_effect_displacement, EffectKind, EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
 };
 use l2_hot_combat_core::{
-    blow_lands, c4_blow_crit_chance_pct, c4_blow_land_chance, c4_roll_shield, c4_shield_chances,
-    cast_break_chance_pct, is_behind_target, resolve_melee_hit, CombatRng, MeleeAttacker,
-    MeleeDefender, PositionContext, SHIELD_DEFENSE_PERFECT_BLOCK, SHIELD_DEFENSE_SUCCEED,
+    blow_lands, c4_additive_melee_reflection, c4_blow_crit_chance_pct, c4_blow_land_chance,
+    c4_roll_shield, c4_shield_chances, is_behind_target, resolve_melee_hit, CombatRng,
+    MeleeAttacker, MeleeDefender, PositionContext, SHIELD_DEFENSE_PERFECT_BLOCK,
+    SHIELD_DEFENSE_SUCCEED,
 };
 use l2_skills_core::lifecycle::{
     cancel_rate, select_cancel_effects, select_negate_effects, CleanEffectEntry,
@@ -283,7 +288,12 @@ fn check_4_5_damage_shield(
     };
     let hit_plain = resolve_melee_hit(&atk, &def_plain, ctx_pos, 0.0, true, 1.0, &mut rng_plain);
     let hit_refl = resolve_melee_hit(&atk, &def_refl, ctx_pos, 0.0, true, 1.0, &mut rng_refl);
+    let (add_t, add_r) = c4_additive_melee_reflection(100, 20.0, false);
+    let (bow_t, bow_r) = c4_additive_melee_reflection(100, 20.0, true);
     let mut gaps = Vec::new();
+    if add_t != 100 || add_r != 20 || bow_t != 100 || bow_r != 0 {
+        gaps.push(format!("c4_additive_melee_reflection_invalid(melee=({add_t},{add_r}),bow=({bow_t},{bow_r}))"));
+    }
     if hit_plain.damage <= 0 || hit_refl.reflected <= 0 {
         gaps.push(format!("melee_reflect_sanity_failed(plain_dmg={}, refl={})", hit_plain.damage, hit_refl.reflected));
     } else if hit_refl.damage != hit_plain.damage {
@@ -592,17 +602,24 @@ fn check_4_7_cast_interrupt_maxhp_and_level(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Core sanity: existing cast_break_chance_pct increases with damage.
-    let small_dmg_chance = cast_break_chance_pct(10.0, 25, 0.0);
-    let huge_dmg_chance = cast_break_chance_pct(500.0, 25, 0.0);
+    // Core double-lock: c4_cast_break_chance_pct scales with damage/maxHp, level gap, and cancel_add.
+    let small_dmg_chance = c4_cast_break_chance_pct(10.0, 500.0, 40, 40, false, false, 0.0);
+    let huge_dmg_chance = c4_cast_break_chance_pct(500.0, 500.0, 40, 40, false, false, 0.0);
+    let heavy_half_hp = c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, false, 0.0);
+    let lvl_up = c4_cast_break_chance_pct(50.0, 500.0, 40, 50, false, false, 0.0);
+    let lvl_dn = c4_cast_break_chance_pct(50.0, 500.0, 50, 40, false, false, 0.0);
+    let suppressed = c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, false, -100.0);
     if huge_dmg_chance <= small_dmg_chance {
         gaps.push(format!("cast_break_did_not_increase_with_damage(small={small_dmg_chance:.2}%,huge={huge_dmg_chance:.2}%)"));
     }
     if small_dmg_chance > 12.0 {
         gaps.push(format!("10_dmg_ignores_maxHp_and_level_gap(chance={small_dmg_chance:.2}%)"));
     }
-    if cast_break_chance_pct(250.0, 25, 0.0) < 90.0 {
-        gaps.push("50pct_maxHp_hit_under_interrupts".to_string());
+    if heavy_half_hp < 90.0 {
+        gaps.push(format!("50pct_maxHp_hit_under_interrupts(chance={heavy_half_hp:.2}%)"));
+    }
+    if lvl_up <= lvl_dn || suppressed > 0.0 {
+        gaps.push(format!("cast_break_level_or_cancel_add_failed(up={lvl_up:.2},dn={lvl_dn:.2},supp={suppressed:.2})"));
     }
 
     // Live TCP Double-Lock:
@@ -1405,8 +1422,10 @@ fn check_4_10_mp_consume_split(
     let mp1_exp = lv0.get("mpConsume1").and_then(Value::as_i64).unwrap_or(0);
     let mp2_exp = lv0.get("mpConsume2").and_then(Value::as_i64).unwrap_or(0);
     let has_split = mp1_exp > 0 && mp2_exp > 0 && mp1_exp + mp2_exp == 9;
-    if !has_split {
-        gaps.push(format!("skill_1177_catalog_single_mp_field={lv0}"));
+    let (core_mp1, core_mp2) = c4_split_mp_consume(mp1_exp as f64, mp2_exp as f64, 9.0, true);
+    let core_song2 = c4_dance_song_mp_cost(60.0, 1, 1.0);
+    if !has_split || core_mp1 != 2.0 || core_mp2 != 7.0 || core_song2 != 120.0 {
+        gaps.push(format!("skill_1177_catalog_single_mp_field={lv0} core=({core_mp1},{core_mp2},{core_song2})"));
     }
 
     // Live TCP split MP probe: Human Mystic casts Wind Strike (1177, hitTime=4000ms) on Young Keltir (545).
@@ -1687,10 +1706,12 @@ fn check_new_1_1_reflect_skill(
 ) -> Result<String, (String, Option<String>)> {
     let reflects = l2_hot_combat_core::effects::skill_reflects(30.0, 0.1);
     let misses = l2_hot_combat_core::effects::skill_reflects(30.0, 0.9);
-    if !reflects || misses {
+    let debuff_refl = c4_skill_reflect_applies(true, true, 30.0, 0.0, 10.0);
+    let heal_refl = c4_skill_reflect_applies(false, true, 100.0, 100.0, 0.0);
+    if !reflects || misses || !debuff_refl || heal_refl {
         return Err(fail_ev(
             "skill_reflects core sanity failed",
-            format!("reflects={reflects}, misses={misses}"),
+            format!("reflects={reflects}, misses={misses}, debuff_refl={debuff_refl}, heal_refl={heal_refl}"),
         ));
     }
     let mut gaps = Vec::new();
@@ -2064,7 +2085,17 @@ fn check_new_1_5_resurrect_confirm_dlg(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Protocol decoder check: valid 13-byte DlgAnswer (0xc5).
+    // Protocol decoder + offer guard double-lock: valid 13-byte DlgAnswer (0xc5).
+    let cur_offer = PendingResurrectOffer {
+        requester_id: 77,
+        restore_pct: 60.0,
+        expires_at_ms: 10_000,
+    };
+    if should_replace_resurrect_offer(Some(&cur_offer), 50.0, 5_000)
+        || !should_replace_resurrect_offer(Some(&cur_offer), 70.0, 5_000)
+    {
+        gaps.push("should_replace_resurrect_offer_guard_invalid".to_string());
+    }
     let mut dlg_pkt = [0u8; 13];
     dlg_pkt[0] = 0xc5;
     dlg_pkt[1..5].copy_from_slice(&1510i32.to_le_bytes());

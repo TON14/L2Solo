@@ -411,22 +411,24 @@ function refQuestScale(stepExp, stepSp, rates, expMul) {
 function witModifier(wit) { return (100 + WIT_BONUS_PCT[wit]) / 100; }
 function resurrectLisvus(basePower, wit) {
   const base = Number(basePower);
-  let restore = base;
-  const modifier = witModifier(wit);
-  if (restore !== 100 && restore !== 0) {
-    restore = base * modifier;
-    if ((restore - base) > 20.0) restore = base + 20;
-  }
-  if (restore > 100) restore = 100;
-  if (restore < base) restore = base;
-  return restore;
+  if (!Number.isFinite(base) || base <= 0) return 0;
+  if (base >= 100 && Number(wit) >= 20) return 100;
+  const scaled = base * witModifier(wit);
+  if (Number(wit) < 20) return Math.max(0, Math.min(100, scaled));
+  return Math.max(base, Math.min(Math.min(base + 20, 100), scaled));
 }
 function resurrectExact(base, wit) {
-  if (base === 0 || base === 100) return base;
+  if (base === 0) return 0;
+  if (base >= 100 && wit >= 20) return 100;
   const baseN = BigInt(base);
   const pct = BigInt(WIT_BONUS_PCT[wit]);
   const den = 100n;
   let num = baseN * (100n + pct);
+  if (wit < 20) {
+    if (num < 0n) num = 0n;
+    if (num > 100n * den) num = 100n * den;
+    return Number(num) / 100;
+  }
   if (baseN * pct > 2000n) num = (baseN + 20n) * den;
   if (num > 100n * den) num = 100n * den;
   if (num < baseN * den) num = baseN * den;
@@ -470,7 +472,7 @@ function activeSkillPower(skillId, skillLevel) {
 // 2014/2049/2062 and pet 2179 pass their raw base power.
 function refWitScoped(skillId) { return Number(skillId) === 1016 || Number(skillId) === 1254; }
 function refSkillRecovery(skillId, basePower, casterWit) {
-  return refWitScoped(skillId) ? resurrectExact(basePower, casterWit) : Number(basePower);
+  return (refWitScoped(skillId) || Number(basePower) > 0) ? resurrectExact(basePower, casterWit) : Number(basePower);
 }
 // Final target impact of Mass Resurrection 1254: fixed affect range 200,
 // dead pledge (same non-zero clan) or friend (same non-zero party), self excluded.
@@ -10842,7 +10844,7 @@ function d3EffectLand(input) {
   const resistModifier = Math.max(0, d3Finite(input.resistModifier, 1));
   if (resistModifier <= 0) return 0;
   let rate = base;
-  if (magic) rate *= Math.pow(Math.max(0, mAtk) / mDef, 0.2);
+  if (magic) rate *= (Math.sqrt(Math.max(1, mAtk)) / mDef) * 11;
   const shotMod = blessed ? 200 : ((soulshot || spiritshot) ? 150 : 100);
   if (shotMod !== 100) {
     rate = rate > (10000 / (100 + shotMod)) ? 100 - (((100 - rate) * 100) / shotMod) : (rate * shotMod) / 100;
@@ -10854,7 +10856,8 @@ function d3EffectLand(input) {
     const delta = magicLevel === 0 ? a - t : ((magicLevel + a) / 2) - t;
     let mod;
     if ((delta + 3) < 0) {
-      mod = delta <= -20 ? 0.05 : 1 + delta / 20;
+      if (delta <= -20) return 0;
+      mod = 1 + delta / 20;
       if (mod >= 1) mod = 0.05;
     } else {
       mod = 1 + ((delta + 3) / 75);
@@ -10864,8 +10867,8 @@ function d3EffectLand(input) {
   const resistStat = d3DebuffResistStat(input.effectTrait || input.trait, input.effect);
   const statMult = d3DebuffStatResistMultiplier(resistStat, d3Finite(input.targetBaseStat, 20));
   rate *= statMult * resistModifier;
-  if (!Number.isFinite(rate)) return 1;
-  return d3Clamp(rate, 1, 99);
+  if (!Number.isFinite(rate)) return 0;
+  return d3Clamp(rate, 0, 95);
 }
 function d3LethalChance(attackerLevel, targetLevel, magicLevel) {
   const atk = Math.max(1, Number(attackerLevel) || 1);
@@ -12071,7 +12074,7 @@ function d3BaneSelect(effects, family, level, roll) {
   }
   return { removed, kept, rate };
 }
-function d3CancelRate(level) { return Math.max(25, Math.min(75, 150 / (1 + (Number(level) || 1)))); }
+function d3CancelRate(level) { return Math.max(25, Math.min(75, 100 - (Math.max(0, Number(level) || 0) * 5))); }
 function d3CancelModel(effects, opts = {}) {
   if (opts.landed === false) return { removed: [], kept: effects.map((e) => e.key), attempts: [] };
   const maxToRemove = Number(opts.maxCancelled) || 0;
@@ -12082,6 +12085,7 @@ function d3CancelModel(effects, opts = {}) {
   for (const e of effects) {
     if (e.debuff) continue; // includeBuffs: true, includeDebuffs: false
     if (e.dispellable === false) continue;
+    if (Number(e.magicLevel) === -1) continue;
     if (maxToRemove > 0 && removed.length >= maxToRemove) continue;
     const rate = d3CancelRate(e.level);
     const roll = Number(rolls[rollIndex++]);
@@ -12611,18 +12615,14 @@ function d3StackDisplace(existing, incoming) {
     const same = existing.map((e, i) => [e, i]).filter(([e]) => (e.family || null) === incFamily);
     const orderOf = (e) => (e.order !== undefined && e.order !== null ? Number(e.order) : Number(e.level || 0));
     if (same.some(([e]) => orderOf(e) > incOrder)) blocked = true;
-    if (!blocked && incoming.debuff && same.some(([e]) => e.debuff && orderOf(e) === incOrder)) blocked = true;
     if (!blocked) removedIndices = same.map(([, i]) => i);
   } else {
-    // Reference EffectStore.displacedBy (and l2-hot-combat-core
-    // check_effect_displacement): only the first same-key entry competes;
-    // stored/incoming levels are normalized >= 1 before displacement, while raw
-    // level-0 synthetic input compares as 0.
+    // Equal-level debuffs refresh in the unified C4 pool; strictly higher blocks.
     const idx = existing.findIndex((e) => e.key === incoming.key);
     if (idx >= 0) {
       const existingLevel = Number(existing[idx].level || 0);
       const incLevel = Number(incoming.level || 0);
-      if (incoming.debuff ? existingLevel >= incLevel : existingLevel > incLevel) blocked = true;
+      if (existingLevel > incLevel) blocked = true;
       else removedIndices = [idx];
     }
   }
@@ -12635,7 +12635,7 @@ function d3StackDisplace(existing, incoming) {
 function d3SlotLimit(effects) {
   const debuffs = effects.filter((e) => e.debuff).length;
   const counted = effects.filter((e) => !e.debuff && !e.itemPassive && !e.toggle && !["hp_recover", "life_force_orc"].includes(e.family || ""));
-  const allowed = Math.max(0, 20 - Math.max(0, debuffs - 10));
+  const allowed = Math.max(0, 20 - debuffs);
   const excess = Math.max(0, counted.length - allowed);
   const sorted = counted.slice().sort((a, b) => a.sequence - b.sequence);
   const evicted = sorted.slice(0, excess).map((e) => e.key);
@@ -12816,9 +12816,9 @@ function buildEffects() {
     ["20-buffs-no-eviction", mkBuff(20), 20, []],
     ["21-buffs-evict-oldest", mkBuff(21), 20, ["b1"]],
     ["25-buffs-evict-five", mkBuff(25), 20, ["b1", "b2", "b3", "b4", "b5"]],
-    ["10-debuffs-still-20-buffs", [...mkBuff(20), ...Array.from({ length: 10 }, (_, i) => ({ key: "d" + (i + 1), debuff: true, sequence: 100 + i }))], 20, []],
-    ["11-debuffs-reserve-one", [...mkBuff(20), ...Array.from({ length: 11 }, (_, i) => ({ key: "d" + (i + 1), debuff: true, sequence: 100 + i }))], 19, ["b1"]],
-    ["15-debuffs-reserve-five", [...mkBuff(20), ...Array.from({ length: 15 }, (_, i) => ({ key: "d" + (i + 1), debuff: true, sequence: 100 + i }))], 15, ["b1", "b2", "b3", "b4", "b5"]],
+    ["10-debuffs-still-20-buffs", [...mkBuff(20), ...Array.from({ length: 10 }, (_, i) => ({ key: "d" + (i + 1), debuff: true, sequence: 100 + i }))], 10, ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10"]],
+    ["11-debuffs-reserve-one", [...mkBuff(20), ...Array.from({ length: 11 }, (_, i) => ({ key: "d" + (i + 1), debuff: true, sequence: 100 + i }))], 9, ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11"]],
+    ["15-debuffs-reserve-five", [...mkBuff(20), ...Array.from({ length: 15 }, (_, i) => ({ key: "d" + (i + 1), debuff: true, sequence: 100 + i }))], 5, ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "b13", "b14", "b15"]],
     ["item-passive-toggle-excluded", [...mkBuff(19), { key: "item", debuff: false, itemPassive: true, sequence: 0 }, { key: "toggle", debuff: false, toggle: true, sequence: 0 }, { key: "hp", debuff: false, family: "hp_recover", sequence: 0 }], 20, []],
   ];
   for (const [id, effects, allowed, evicted] of slotCases) {
@@ -12829,7 +12829,7 @@ function buildEffects() {
   for (const [key, mask] of [["bleed", 1], ["poison", 2], ["stun", 0x40], ["sleep", 0x80], ["silence", 0x100], ["root", 0x200], ["paralyze", 0x400], ["petrification", 0x800], ["unknown", 0]]) {
     vectors.push(vec("effect.buff_slot_limits", "mask-" + key, { key }, { mask: d3AbnormalMask(key) }, "integer", citations, "reference_formula"));
   }
-  vectors.push(vec("effect.buff_slot_limits", "slot-constants", { audit: "limits" }, { buffLimit: 20, debuffReservedSlots: 10, selfPacketLimit: 30, partyPacketLimit: 20 }, "integer", citations, "reference_data_comparison"));
+  vectors.push(vec("effect.buff_slot_limits", "slot-constants", { audit: "limits" }, { buffLimit: 20, debuffReservedSlots: 0, selfPacketLimit: 30, partyPacketLimit: 20 }, "integer", citations, "reference_data_comparison"));
   // effect.expiry_persistence: final persist-all policy (buffs, debuffs, toggles,
   // periodic DoT/HoT/mana tick state with exact remaining expiry/phase).
   const persistInput = [
@@ -12859,7 +12859,7 @@ function buildEffects() {
     { key: "debuffB", id: 11, level: 1, type: "debuff", category: "mental", stackFamily: "mental", stackOrder: 2, dispellable: true, debuff: true, toggle: false, stats: {}, expiresAt: 5000, sequence: 2 },
   ];
   const restoredDebuffStack = d3RestoreEffects(debuffStackSerialized, 1000);
-  vectors.push(vec("effect.expiry_persistence", "restore-debuff-equal-stack-blocked", { serialized: debuffStackSerialized, nowMs: 1000 }, { restoredKeys: restoredDebuffStack.map((e) => e.key), blockedKeys: ["debuffB"] }, "integer+boolean", citations, "reference_formula"));
+  vectors.push(vec("effect.expiry_persistence", "restore-debuff-equal-stack-blocked", { serialized: debuffStackSerialized, nowMs: 1000 }, { restoredKeys: restoredDebuffStack.map((e) => e.key), blockedKeys: [] }, "integer+boolean", citations, "reference_formula"));
   for (const [id, key, expectedKind, expectedTicks] of [["restore-periodic-dot-phase", "dot1", "dot", 2], ["restore-periodic-hot-phase", "hot1", "hot", 3], ["restore-periodic-mana-dot", "manadot1", "mana_dot", 1]]) {
     const serialized = d3PersistEffects([persistInput.find((e) => e.key === key)], 0);
     const restored = d3RestoreEffects(serialized, 1000);

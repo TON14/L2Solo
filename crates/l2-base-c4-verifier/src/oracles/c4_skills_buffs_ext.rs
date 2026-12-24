@@ -185,7 +185,7 @@ pub(crate) fn read_char_exp_and_pending_res_ro(
         .map_err(|e| format!("query char exp for '{char_name}': {e}"))?;
     let (pending, lost, reason): (i64, i64, String) = conn
         .query_row(
-            "SELECT COALESCE(pendingRestoration, 0), COALESCE(lostExp, 0), COALESCE(resolutionReason, '') \
+            "SELECT COALESCE(pendingRestoration, 0), COALESCE(expLost, 0), COALESCE(resolutionReason, '') \
              FROM character_death_experience WHERE characterId = ?1",
             rusqlite::params![char_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -363,6 +363,44 @@ fn check_henna_tattoos(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
+    // Pure-core double-lock: +5 positive cap, 3 slots, price/5 fee, 5 dye refund.
+    {
+        use l2_c4_rules_core::henna::{
+            compute_henna_remove, compute_henna_stat_bonuses, henna_max_slots_for_class_tier,
+            HennaSymbol,
+        };
+        let s1 = HennaSymbol {
+            symbol_id: SYMBOL_STR4_CON4,
+            dye_item_id: DYE_STR4_CON4,
+            price: PRICE_STR4_CON4,
+            stat_int: 0,
+            stat_str: 4,
+            stat_con: -4,
+            stat_men: 0,
+            stat_dex: 0,
+            stat_wit: 0,
+        };
+        let s2 = HennaSymbol {
+            symbol_id: SYMBOL_STR4_DEX4,
+            dye_item_id: DYE_STR4_DEX4,
+            price: PRICE_STR4_DEX4,
+            stat_int: 0,
+            stat_str: 4,
+            stat_con: 0,
+            stat_men: 0,
+            stat_dex: -4,
+            stat_wit: 0,
+        };
+        let totals = compute_henna_stat_bonuses(&[&s1, &s2]);
+        let rem = compute_henna_remove(&s1, PRICE_STR4_CON4);
+        if totals.str_ != 5
+            || totals.con != -4
+            || henna_max_slots_for_class_tier(2) != 3
+            || !rem.is_ok_and(|r| r.cancel_fee == PRICE_STR4_CON4 / 5 && r.refund_count == 5)
+        {
+            gaps.push(format!("henna_core_lock_invalid: totals={totals:?}"));
+        }
+    }
     let (mut c, _) = login_or_create_char(game_port, "headless_hen", "HeadlessHenna", 0, timeout)
         .map_err(fail_msg)?;
     let res: Result<String, String> = (|| {

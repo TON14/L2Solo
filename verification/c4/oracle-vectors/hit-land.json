@@ -4256,7 +4256,7 @@
         "targetBaseStat": 20
       },
       "expected": {
-        "chance": 99
+        "chance": 95
       },
       "provenance": {
         "method": "reference_formula",
@@ -4313,7 +4313,7 @@
         "targetBaseStat": 20
       },
       "expected": {
-        "chance": 76.6530480906725
+        "chance": 80.48570049520613
       },
       "provenance": {
         "method": "reference_formula",
@@ -4343,7 +4343,7 @@
         "targetBaseStat": 20
       },
       "expected": {
-        "chance": 86.23467910200657
+        "chance": 89.1091684054068
       },
       "provenance": {
         "method": "reference_formula",
@@ -4455,7 +4455,7 @@
         "targetBaseStat": 20
       },
       "expected": {
-        "chance": 4.422291236000337
+        "chance": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -4564,7 +4564,7 @@
         "targetBaseStat": 20
       },
       "expected": {
-        "chance": 99
+        "chance": 95
       },
       "provenance": {
         "method": "reference_formula",

@@ -2,7 +2,7 @@
 //! `MagicSkillLaunched`, MP consumption, and magic damage execution.
 
 use l2_c4_protocol::game_responses::{
-    encode_action_failed, encode_console_text, encode_magic_skill_canceld,
+    encode_action_failed, encode_confirm_dlg, encode_console_text, encode_magic_skill_canceld,
     encode_magic_skill_launched, encode_move_to_pawn, encode_revive, encode_skill_duration_bar,
     encode_skill_started, encode_social_action, encode_stop_move, ConsoleParam,
 };
@@ -18,11 +18,15 @@ use l2_hot_combat_core::{
 use l2_cold_world_core::hit_rules::{calc_drain_heal, calc_heal_amount};
 use l2_hot_world_core::{FLAG_ALIVE, FLAG_MOVING};
 use l2_c4_rules_core::calc_resurrect_restore_pct;
+use l2_c4_rules_core::skills_buffs::{
+    c4_cast_break_rolls, c4_dance_song_mp_cost, c4_skill_reflect_applies, c4_split_mp_consume,
+    music_group_for_skill, should_replace_resurrect_offer, PendingResurrectOffer,
+};
 use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
 use l2_skills_core::lifecycle::{
     aggro_hate_for_skill, aggro_reduce_amount, apply_give_sp, calc_heal_clamped,
     calc_heal_percent, calc_heal_with_gain_mul, is_cleanse_skill_type, select_bane_effects,
-    select_cancel_effects, select_negate_effects, select_skill_targets, CleanEffectEntry,
+    select_cancel_effects_with_prob, select_negate_effects, select_skill_targets, CleanEffectEntry,
     TargetCandidate,
 };
 use l2_skills_core::skill_rules::{resolve_rule, shot_boosts_heal, SkillSemantic};
@@ -682,8 +686,43 @@ fn begin_skill_cast(
     } else {
         mods.physical_mp_consume_mul
     };
-    let mp_cost = calc_skill_mp_cost(base_mp, mp_mul, 1.0);
-    if f64::from(psnap.mp) < mp_cost {
+    let stacked_mp = if let Some(group) = music_group_for_skill(skill_id as i32) {
+        let active_same_group = state
+            .sessions
+            .get(&conn_id)
+            .map(|s| {
+                s.effects
+                    .iter()
+                    .filter(|e| {
+                        e.expires_at_ms.is_none_or(|exp| exp > now_ms)
+                            && e.id != skill_id
+                            && music_group_for_skill(e.id as i32) == Some(group)
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        c4_dance_song_mp_cost(base_mp, active_same_group, mods.dance_mp_consume_mul)
+    } else {
+        base_mp
+    };
+    let total_mp_cost = calc_skill_mp_cost(stacked_mp, mp_mul, 1.0);
+    let (raw_mp1, raw_mp2) = c4_split_mp_consume(
+        level_def.mp_consume1,
+        level_def.mp_consume2,
+        stacked_mp,
+        magic_skill,
+    );
+    let mp_consume1 = if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
+        calc_skill_mp_cost(raw_mp1, mp_mul, 1.0)
+    } else {
+        0.0
+    };
+    let mp_consume2 = if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
+        calc_skill_mp_cost(raw_mp2, mp_mul, 1.0)
+    } else {
+        total_mp_cost
+    };
+    if f64::from(psnap.mp) < mp_consume1 + mp_consume2 {
         let msg = encode_console_text(CONSOLE_DEPLETED_MP, &[]);
         queue_send(&mut state.sessions, conn_id, &msg, outbound);
         return;
@@ -786,6 +825,31 @@ fn begin_skill_cast(
         pz,
     );
     broadcast_to_player_and_viewers(state, conn_id, &started_pkt, outbound);
+
+    // C4 split MP consumption: deduct mpConsume1 immediately on cast start (0x48);
+    // mpConsume2 is stored on PlayerActiveCast.mp_cost and deducted only on completion.
+    if mp_consume1 > 0.0 {
+        let new_mp = (f64::from(psnap.mp) - mp_consume1).max(0.0) as f32;
+        let _ = state.hot_world.set_vitals(
+            player_id,
+            psnap.hp,
+            psnap.max_hp,
+            new_mp,
+            psnap.max_mp,
+            psnap.cp,
+            psnap.max_cp,
+        );
+        let status_pkt = build_vitals_status_update(
+            player_id as i32,
+            f64::from(psnap.hp),
+            f64::from(psnap.max_hp),
+            f64::from(new_mp),
+            f64::from(psnap.max_mp),
+            f64::from(psnap.cp),
+            f64::from(psnap.max_cp),
+        );
+        queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+    }
 
     let bar_pkt = encode_skill_duration_bar(hit_time_wire, 0, hit_time_wire);
     queue_send(&mut state.sessions, conn_id, &bar_pkt, outbound);
@@ -901,7 +965,7 @@ fn begin_skill_cast(
             target_id,
             magic_skill,
             trait_kind: DamageTrait::from_trait_name(&semantic.trait_name),
-            mp_cost,
+            mp_cost: mp_consume2,
             hp_cost,
             power,
             base_crit_rate,
@@ -1939,6 +2003,16 @@ pub(super) fn tick_player_skill_cast(
                 if cast.is_damage_skill {
                     super::shots::clear_loaded_shot_for_cast(state, conn_id, cast.magic_skill);
                 }
+                if !reflected_to_caster && cast.is_enemy_target && cast.target_id != player_id {
+                    let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
+                    let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
+                    if refl_m > 0.0 || refl_p > 0.0 {
+                        let roll = state.npc_world.rng.next_f64() * 100.0;
+                        if c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll) {
+                            reflected_to_caster = true;
+                        }
+                    }
+                }
                 super::effects::apply_skill_effect_to_target(
                     world_data,
                     store,
@@ -2538,7 +2612,8 @@ fn target_reflect_skill_chance(
         .flat_map(|e| e.stats.iter())
         .filter(|(k, _)| k == key || k == "reflectSkill")
         .map(|(_, v)| *v)
-        .sum::<f64>()
+        .last()
+        .unwrap_or(0.0)
         .max(0.0)
 }
 
@@ -2663,7 +2738,8 @@ fn apply_skill_dispel(
                 .map(|_| state.npc_world.rng.next_f64())
                 .collect();
             let max_c = semantic.max_cancelled.unwrap_or(0.0).max(0.0) as usize;
-            let sel = select_cancel_effects(&entries, max_c, &rolls, landed);
+            let base_prob = semantic.base_land_rate.unwrap_or(0.0);
+            let sel = select_cancel_effects_with_prob(&entries, max_c, &rolls, landed, base_prob);
             sel.removed.into_iter().map(str::to_string).collect()
         }
     };
@@ -3985,18 +4061,191 @@ fn apply_resurrection_skill(
             l2_cold_world_core::resurrect::MASS_RESURRECTION_RADIUS,
         );
         for target_id in targets {
-            revive_connected_player(world_data, store, state, target_id, restore_percent, outbound);
+            offer_resurrection_confirm_dlg(
+                state,
+                player_id,
+                target_id,
+                restore_percent,
+                now_ms,
+                outbound,
+            );
         }
         return;
     }
-    revive_connected_player(
-        world_data,
-        store,
+    offer_resurrection_confirm_dlg(
         state,
+        player_id,
         cast.target_id,
         restore_percent,
+        now_ms,
         outbound,
     );
+}
+
+const CONFIRM_DLG_RESURRECT_MSG_ID: i32 = 1510;
+const CONFIRM_DLG_RESURRECT_TTL_MS: u64 = 60_000;
+
+/// Checks C4 cast-interrupt chance using `damage / maxHp`, level difference,
+/// crit/magic flags, and `cancel_add`, interrupting the active cast on hit.
+pub(super) fn maybe_interrupt_player_cast_on_damage(
+    state: &mut WorldState,
+    attacker_id: u32,
+    target_conn: u64,
+    hp_lost: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let info = state.sessions.get(&target_conn).and_then(|s| {
+        // C4 `tryBreakCast` applies only to active, un-landed magic casts.
+        let cast = s.combat.active_cast?;
+        if !cast.magic_skill || cast.landed {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        let tsnap = state.hot_world.get_entity(actor.char_id as u32)?;
+        Some((f64::from(tsnap.max_hp), actor.level, actor.combat.cancel_add))
+    });
+    let Some((target_max_hp, target_level, cancel_add)) = info else {
+        return;
+    };
+    let attacker_level = state
+        .char_to_conn
+        .get(&i64::from(attacker_id))
+        .and_then(|&aconn| state.sessions.get(&aconn)?.actor.as_ref().map(|a| a.level))
+        .or_else(|| {
+            state
+                .npc_world
+                .npcs
+                .get(&attacker_id)
+                .map(|n| n.template.level)
+        })
+        .unwrap_or(target_level);
+    let roll = state.npc_world.rng.next_f64() * 100.0;
+    if c4_cast_break_rolls(
+        f64::from(hp_lost),
+        target_max_hp,
+        target_level,
+        attacker_level,
+        false,
+        false,
+        cancel_add,
+        roll,
+    ) {
+        let _ = interrupt_player_cast(state, target_conn, outbound);
+    }
+}
+
+/// Emits `ConfirmDlg (0xed)` for a resurrection offer when allowed by the better-offer guard.
+fn offer_resurrection_confirm_dlg(
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    restore_percent: f64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(&target_conn) = state.char_to_conn.get(&i64::from(target_id)) else {
+        return;
+    };
+    let is_dead = state
+        .hot_world
+        .get_entity(target_id)
+        .is_some_and(|s| (s.flags & FLAG_ALIVE) == 0);
+    if !is_dead {
+        return;
+    }
+    let caster_name = state
+        .char_to_conn
+        .get(&i64::from(caster_id))
+        .and_then(|&cconn| {
+            state
+                .sessions
+                .get(&cconn)?
+                .actor
+                .as_ref()
+                .map(|a| a.name.clone())
+        })
+        .unwrap_or_default();
+    let accepted = {
+        let Some(target) = state.sessions.get_mut(&target_conn) else {
+            return;
+        };
+        if !should_replace_resurrect_offer(
+            target.pending_resurrect.as_ref(),
+            restore_percent,
+            now_ms as i64,
+        ) {
+            false
+        } else {
+            target.pending_resurrect = Some(PendingResurrectOffer {
+                requester_id: caster_id as i32,
+                restore_pct: restore_percent,
+                expires_at_ms: now_ms.saturating_add(CONFIRM_DLG_RESURRECT_TTL_MS) as i64,
+            });
+            true
+        }
+    };
+    if !accepted {
+        if let Some(&caster_conn) = state.char_to_conn.get(&i64::from(caster_id)) {
+            let msg = encode_console_text(
+                SYSMSG_S1_S2,
+                &[ConsoleParam::Text(
+                    "Resurrection has already been proposed.",
+                )],
+            );
+            queue_send(&mut state.sessions, caster_conn, &msg, outbound);
+        }
+        return;
+    }
+    let pct_str = format!("{}%", restore_percent.round() as i32);
+    let dlg = encode_confirm_dlg(
+        CONFIRM_DLG_RESURRECT_MSG_ID,
+        &[ConsoleParam::Text(&caster_name), ConsoleParam::Text(&pct_str)],
+        CONFIRM_DLG_RESURRECT_TTL_MS as i32,
+        caster_id as i32,
+    );
+    queue_send(&mut state.sessions, target_conn, &dlg, outbound);
+}
+
+/// Handles `DlgAnswer (0xc5)` responses for resurrection confirmation dialogs (`1510`).
+pub(super) fn on_dlg_answer(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    message_id: i32,
+    answer: i32,
+    requester_id: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if message_id != CONFIRM_DLG_RESURRECT_MSG_ID {
+        return;
+    }
+    let now_ms = state.wall_clock.now_ms() as i64;
+    let Some((target_id, offer)) = state.sessions.get_mut(&conn_id).and_then(|s| {
+        let cur = s.pending_resurrect?;
+        if cur.expires_at_ms <= now_ms {
+            s.pending_resurrect = None;
+            return None;
+        }
+        if requester_id != 0 && cur.requester_id != requester_id {
+            return None;
+        }
+        let target_id = s.actor.as_ref()?.char_id as u32;
+        s.pending_resurrect = None;
+        Some((target_id, cur))
+    }) else {
+        return;
+    };
+    if answer == 1 {
+        revive_connected_player(
+            world_data,
+            store,
+            state,
+            target_id,
+            offer.restore_pct,
+            outbound,
+        );
+    }
 }
 
 fn finish_skill_cast(
@@ -4328,7 +4577,7 @@ mod tests {
             .land_at_ms;
         let pkts = packets_of(&out);
         let ops: Vec<u8> = pkts.iter().map(|p| p[0]).collect();
-        assert_eq!(ops, vec![0x48, 0x6d, 0x64]);
+        assert_eq!(ops, vec![0x48, 0x0e, 0x6d, 0x64]);
         let mut sr = PacketReader::new(&pkts[0]);
         assert_eq!(sr.read_d().unwrap(), player_id as i32);
         assert_eq!(sr.read_d().unwrap(), mob_id as i32);
@@ -4479,7 +4728,10 @@ mod tests {
                 level: 1,
                 power,
                 mp: 10.0,
+                mp_consume1: 0.0,
+                mp_consume2: 0.0,
                 hp: 0.0,
+                magic_level: None,
                 item_id: item.0,
                 item_count: item.1,
                 item_count_ot: 0,
@@ -6060,6 +6312,23 @@ mod tests {
         let land_ms = cast.land_at_ms;
         out.clear();
         tick_player_skill_cast(&real_world, &store, &mut state, 1, caster_id, true, land_ms, &mut out);
+        // Accept ConfirmDlg (0xed) on eligible dead allies so the test verifies target selection.
+        for pid in [same_party, same_clan, same_ally, stranger, far_party] {
+            if let Some(&tconn) = state.char_to_conn.get(&i64::from(pid)) {
+                if let Some(offer) = state.sessions.get(&tconn).and_then(|s| s.pending_resurrect) {
+                    on_dlg_answer(
+                        &real_world,
+                        &store,
+                        &mut state,
+                        tconn,
+                        CONFIRM_DLG_RESURRECT_MSG_ID,
+                        1,
+                        offer.requester_id,
+                        &mut out,
+                    );
+                }
+            }
+        }
 
         for (label, pid) in [
             ("same_party", same_party),

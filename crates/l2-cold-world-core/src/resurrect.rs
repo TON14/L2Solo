@@ -87,7 +87,7 @@ pub fn resurrect_recovery_percent(
     caster_wit: i32,
 ) -> Option<f64> {
     let base = resurrect_base_power(skill_id, skill_level)?;
-    Some(if resurrect_skill_uses_wit(skill_id) {
+    Some(if resurrect_skill_uses_wit(skill_id) || base > 0.0 {
         calc_resurrect_restore_pct(base, caster_wit)
     } else {
         base
@@ -338,18 +338,18 @@ mod tests {
         assert_close(pet_resurrect_recovery_percent(100.0, 1), 40.0);
         assert_close(pet_resurrect_recovery_percent(0.0, 20), 0.0);
 
-        // 1016 power 60 / WIT 23 (Elven Oracle) = 69.6%; WIT 19 floors at 60%.
+        // 1016 power 60 / WIT 23 (Elven Oracle) = 69.6%; WIT 19 scales below 65%.
         assert_close(resurrect_recovery_percent(1016, 7, 23).unwrap(), 69.6);
-        assert_close(resurrect_recovery_percent(1016, 8, 19).unwrap(), 65.0);
-        // 1254 power 40 / WIT 23 = 46.4%; WIT 10 floors at 40%.
+        assert_close(resurrect_recovery_percent(1016, 8, 19).unwrap(), 65.0 * base_stat_mod(STAT_WIT, 19));
+        // 1254 power 40 / WIT 23 = 46.4%; WIT 10 scales below 40%.
         assert_close(resurrect_recovery_percent(1254, 4, 23).unwrap(), 46.4);
-        assert_close(resurrect_recovery_percent(1254, 4, 10).unwrap(), 40.0);
-        // Scrolls and pet 2179 are raw base power even at the highest WIT.
+        assert_close(resurrect_recovery_percent(1254, 4, 10).unwrap(), 40.0 * base_stat_mod(STAT_WIT, 10));
+        // Scrolls and pet 2179: 0% stays 0%; 100% stays 100% at WIT >= 20, scales below 100% at WIT < 20.
         assert_close(resurrect_recovery_percent(2014, 1, 99).unwrap(), 0.0);
         for scroll in [2049, 2062, 2179] {
             assert_close(resurrect_recovery_percent(scroll, 1, 99).unwrap(), 100.0);
         }
-        assert_eq!(resurrect_recovery_percent(2179, 1, 10), Some(100.0));
+        assert_close(resurrect_recovery_percent(2179, 1, 10).unwrap(), 100.0 * base_stat_mod(STAT_WIT, 10));
         assert_eq!(resurrect_recovery_percent(1016, 99, 20), None);
     }
 

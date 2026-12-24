@@ -61,6 +61,7 @@ mod enter_world;
 mod fishing;
 mod geodata;
 mod ground_items;
+pub(super) mod henna;
 mod interaction;
 mod items;
 mod kill_rewards;
@@ -407,6 +408,10 @@ struct ConnSession {
     charges_expire_at_ms: u64,
     /// Active toggle skills (drains, Relax/stealth/Fake Death state).
     toggle_states: Vec<toggle_skills::ToggleState>,
+    /// Pending resurrection confirmation dialog offer (`ConfirmDlg 0xed`).
+    pending_resurrect: Option<l2_c4_rules_core::skills_buffs::PendingResurrectOffer>,
+    /// Equipped Henna symbol IDs loaded from `character_hennas` (ordered by slot).
+    henna_symbols: Vec<i32>,
     /// Active fishing minigame state (`fishing.rs`).
     fishing: Option<fishing::ActiveFishingSession>,
     /// Whether a fishing shot is currently charged for the next cast/action.
@@ -488,6 +493,8 @@ impl ConnSession {
             charges: 0,
             charges_expire_at_ms: 0,
             toggle_states: Vec::new(),
+            pending_resurrect: None,
+            henna_symbols: Vec::new(),
             fishing: None,
             fishing_shot_charged: false,
             equipped_lure_item_id: None,
@@ -1171,6 +1178,22 @@ impl GameRuntime {
             }
             GameRequest::HennaEquip { symbol_id } => {
                 self.on_henna_equip(state, conn_id, symbol_id, outbound);
+            }
+            GameRequest::HennaRemoveList => {
+                self.on_henna_remove_list(state, conn_id, outbound);
+            }
+            GameRequest::HennaItemRemoveInfo { symbol_id } => {
+                self.on_henna_item_remove_info(state, conn_id, symbol_id, outbound);
+            }
+            GameRequest::HennaRemove { symbol_id } => {
+                self.on_henna_remove(state, conn_id, symbol_id, outbound);
+            }
+            GameRequest::DlgAnswer {
+                message_id,
+                answer,
+                requester_id,
+            } => {
+                self.on_dlg_answer(state, conn_id, message_id, answer, requester_id, outbound);
             }
             GameRequest::RequestPledgePower { parsed } => {
                 self.on_request_pledge_power(state, conn_id, parsed, outbound);

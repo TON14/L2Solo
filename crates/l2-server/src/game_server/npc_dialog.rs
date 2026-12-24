@@ -540,27 +540,6 @@ fn find_authored_quest_link(html: &str) -> Option<(usize, usize)> {
     None
 }
 
-fn count_player_dyes(runtime: &GameRuntime, char_id: i64) -> i64 {
-    let Ok(st) = runtime.store.lock() else {
-        return 0;
-    };
-    let Some(ch) = st.character_by_id(char_id) else {
-        return 0;
-    };
-    ch.items
-        .iter()
-        .filter(|it| {
-            it.amount > 0
-                && runtime
-                    .world_data
-                    .static_world
-                    .get_item_meta(it.self_id)
-                    .is_some_and(|m| m.kind == "Other.Dye")
-        })
-        .map(|it| it.amount)
-        .sum()
-}
-
 fn handle_bypass_henna_draw(
     runtime: &GameRuntime,
     state: &mut WorldState,
@@ -568,27 +547,7 @@ fn handle_bypass_henna_draw(
     _parts: &[&str],
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let Some((char_id, talk)) = state.sessions.get(&conn_id).and_then(|s| {
-        if s.phase != ConnPhase::InWorld {
-            return None;
-        }
-        Some((s.actor.as_ref()?.char_id, s.active_npc_talk.clone()?))
-    }) else {
-        let fail = encode_action_failed();
-        queue_send(&mut state.sessions, conn_id, &fail, outbound);
-        return;
-    };
-    let npc_name = if talk.name.is_empty() {
-        "Symbol Maker"
-    } else {
-        talk.name.as_str()
-    };
-    let dye_count = count_player_dyes(runtime, char_id);
-    let html = format!(
-        "<html><body>{}<br>To draw a symbol (henna), bring 10 identical dyes compatible with your class and the required Adena fee.<br>Dyes currently carried: <font color=\"LEVEL\">{dye_count}</font>.<br><br>Henna tattoo etching is not implemented yet in this server build.<br><br><a action=\"bypass -h henna-remove\">Remove a tattoo</a></body></html>",
-        html_esc(npc_name)
-    );
-    send_npc_html(&mut state.sessions, conn_id, talk.object_id, &html, outbound);
+    super::henna::dispatch_henna_list(runtime, state, conn_id, outbound);
 }
 
 fn handle_bypass_henna_remove(
@@ -598,27 +557,7 @@ fn handle_bypass_henna_remove(
     _parts: &[&str],
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let Some((char_id, talk)) = state.sessions.get(&conn_id).and_then(|s| {
-        if s.phase != ConnPhase::InWorld {
-            return None;
-        }
-        Some((s.actor.as_ref()?.char_id, s.active_npc_talk.clone()?))
-    }) else {
-        let fail = encode_action_failed();
-        queue_send(&mut state.sessions, conn_id, &fail, outbound);
-        return;
-    };
-    let npc_name = if talk.name.is_empty() {
-        "Symbol Maker"
-    } else {
-        talk.name.as_str()
-    };
-    let dye_count = count_player_dyes(runtime, char_id);
-    let html = format!(
-        "<html><body>{}<br>Henna tattoo removal is not implemented yet in this server build.<br>Dyes currently carried: <font color=\"LEVEL\">{dye_count}</font>.<br><br><a action=\"bypass -h henna\">Draw a tattoo</a></body></html>",
-        html_esc(npc_name)
-    );
-    send_npc_html(&mut state.sessions, conn_id, talk.object_id, &html, outbound);
+    super::henna::dispatch_henna_remove_list(runtime, state, conn_id, outbound);
 }
 
 fn handle_bypass_adventurer(

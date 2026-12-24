@@ -19,8 +19,10 @@ pub use l2_c4_rules_verified::{
     RAID_CURSE_MAX_LEVEL_DIFF, STAT_CON, STAT_DEX, STAT_INT, STAT_MEN, STAT_STR, STAT_WIT,
 };
 
+pub mod henna;
 pub mod pet_rules;
 pub mod pvp;
+pub mod skills_buffs;
 
 /// Integer weight penalty grade `0..=4` as `u32`.
 #[inline]
@@ -204,21 +206,25 @@ pub fn enchant_stat_bonus(
 }
 
 /// Chronicle 4 skill resurrection EXP recovery percent with caster WIT scaling.
-/// `Resurrection` (1016) and `Mass Resurrection` (1254) (L2J Lisvus
-/// `Formulas.calculateSkillResurrectRestorePercent`): the WIT-scaled base is
-/// capped at `base + 20` and at `100`, and floored at the base power so a
-/// caster below WIT 20 never restores less than the skill's base percent.
+///
+/// Scales `base_power` by `base_stat_mod(STAT_WIT, caster_wit)` for both high and
+/// low WIT: when `WIT < 20`, restoration drops below `base_power` (including for
+/// `100%` scrolls/skills). When `WIT >= 20`, caps at `min(base_power + 20, 100)`.
 #[inline]
 pub fn calc_resurrect_restore_pct(base_power: f64, caster_wit: i32) -> f64 {
     if !base_power.is_finite() || base_power <= 0.0 {
         return 0.0;
     }
-    if base_power >= 100.0 {
+    if base_power >= 100.0 && caster_wit >= 20 {
         return 100.0;
     }
     let scaled = base_power * base_stat_mod(STAT_WIT, caster_wit);
-    let cap = (base_power + 20.0).min(100.0);
-    scaled.clamp(base_power, cap)
+    if caster_wit < 20 {
+        scaled.clamp(0.0, 100.0)
+    } else {
+        let cap = (base_power + 20.0).min(100.0);
+        scaled.clamp(base_power, cap)
+    }
 }
 
 /// Chronicle 4 debuff target base-stat resistance multiplier: `max(0, 2 - sqrt(statBonus))`.
@@ -334,16 +340,16 @@ pub fn calc_skill_effect_success_rate(
 
     if magic {
         let atk = if m_atk.is_finite() {
-            m_atk.max(0.0)
+            m_atk.max(1.0)
         } else {
-            0.0
+            1.0
         };
         let def = if m_def.is_finite() {
             m_def.max(1.0)
         } else {
             1.0
         };
-        rate *= (atk / def).powf(0.2);
+        rate *= (atk.sqrt() / def) * 11.0;
     }
 
     let shot_modifier: f64 = if blessed_spiritshot {
@@ -390,11 +396,10 @@ pub fn calc_skill_effect_success_rate(
             ((resolved_magic_lv + atk_lv) / 2.0) - tgt_lv
         };
         let level_modifier = if (delta + 3.0) < 0.0 {
-            let mut m = if delta <= -20.0 {
-                0.05
-            } else {
-                1.0 + (delta / 20.0)
-            };
+            if delta <= -20.0 {
+                return 0.0;
+            }
+            let mut m = 1.0 + (delta / 20.0);
             if m >= 1.0 {
                 m = 0.05;
             }
@@ -405,14 +410,14 @@ pub fn calc_skill_effect_success_rate(
         rate *= level_modifier.abs();
     }
 
-    // Apply C4 CON/MEN/WIT target base-stat resistance and trait resist BEFORE clamping to [1, 99].
+    // Apply C4 CON/MEN/WIT target base-stat resistance and trait resist BEFORE clamping to [0, 95].
     let stat_mult = debuff_stat_resist_multiplier(resist_stat, target_base_stat);
     rate *= stat_mult * resist;
 
     if !rate.is_finite() {
-        return 1.0;
+        return 0.0;
     }
-    rate.clamp(1.0, 99.0)
+    rate.clamp(0.0, 95.0)
 }
 
 /// Chronicle 4 magic level success rate in percent (`1.0..=99.0`).
@@ -844,16 +849,16 @@ mod tests {
         // Scroll of Resurrection (0%) stays 0%, Blessed (100%) stays 100%
         assert_eq!(calc_resurrect_restore_pct(0.0, 30), 0.0);
         assert_eq!(calc_resurrect_restore_pct(100.0, 20), 100.0);
-        // C4 floors the WIT-scaled result at the base power
-        // (`Math.max(restorePercent, baseRestorePercent)`): WIT 10 (0.61x)
-        // would otherwise drop base 70 to 42.7%. WIT 19 (0.95x) must stay 70%
-        // for Shillien Oracle, whose base WIT is 19.
-        assert!((calc_resurrect_restore_pct(70.0, 10) - 70.0).abs() < 1e-9);
-        assert!((calc_resurrect_restore_pct(70.0, 11) - 70.0).abs() < 1e-9);
-        assert!((calc_resurrect_restore_pct(70.0, 12) - 70.0).abs() < 1e-9);
-        assert!((calc_resurrect_restore_pct(70.0, 19) - 70.0).abs() < 1e-9);
-        assert!((calc_resurrect_restore_pct(60.0, 12) - 60.0).abs() < 1e-9);
-        assert!((calc_resurrect_restore_pct(20.0, 10) - 20.0).abs() < 1e-9);
+        // WIT < 20 scales below base power (including 100% skills/scrolls).
+        // WIT 10 -> 0.61x, WIT 11 -> 0.65x, WIT 12 -> 0.69x, WIT 19 -> 0.95x.
+        assert!((calc_resurrect_restore_pct(70.0, 10) - 70.0 * base_stat_mod(STAT_WIT, 10)).abs() < 1e-9);
+        assert!((calc_resurrect_restore_pct(70.0, 11) - 70.0 * base_stat_mod(STAT_WIT, 11)).abs() < 1e-9);
+        assert!(calc_resurrect_restore_pct(70.0, 11) < 70.0);
+        assert!((calc_resurrect_restore_pct(100.0, 11) - 100.0 * base_stat_mod(STAT_WIT, 11)).abs() < 1e-9);
+        assert!(calc_resurrect_restore_pct(100.0, 11) < 100.0);
+        assert!((calc_resurrect_restore_pct(70.0, 19) - 70.0 * base_stat_mod(STAT_WIT, 19)).abs() < 1e-9);
+        assert!((calc_resurrect_restore_pct(60.0, 12) - 60.0 * base_stat_mod(STAT_WIT, 12)).abs() < 1e-9);
+        assert!((calc_resurrect_restore_pct(20.0, 10) - 20.0 * base_stat_mod(STAT_WIT, 10)).abs() < 1e-9);
         // Positive control: above WIT 20 the WIT gain still applies
         // (WIT 21 = 1.05x -> base 60 becomes 63, inside the base+20 cap).
         assert!((calc_resurrect_restore_pct(60.0, 21) - 63.0).abs() < 1e-9);
@@ -872,11 +877,26 @@ mod tests {
         // 50 * (1 + 3/75) * 0.743019 = 52 * 0.743019 ~= 38.637%
         assert!((rate - 38.637013).abs() < 1e-4, "got {rate}");
 
-        // Vulnerability 1.2x on high base chance must still clamp to 99.0 (not 118.8%)
+        // Vulnerability 1.2x on high base chance must still clamp to 95.0 (C4 [0%, 95%] range).
         let clamped = calc_skill_effect_success_rate(
             95.0, false, 0.0, 1.0, false, false, false, 60.0, 40.0, 60.0, 2.0, 1.2, STAT_NONE, 20,
         );
-        assert_eq!(clamped, 99.0);
+        assert_eq!(clamped, 95.0);
+
+        // Extreme level gap (delta <= -20) returns 0.0 (no artificial 1% floor).
+        let too_low = calc_skill_effect_success_rate(
+            80.0, true, 100.0, 100.0, false, false, false, 10.0, 80.0, 10.0, 2.0, 1.0, STAT_MEN, 20,
+        );
+        assert_eq!(too_low, 0.0);
+
+        // Magic mAtk/mDef curve: sqrt(mAtk) / mDef * 11.0.
+        let m_base = calc_skill_effect_success_rate(
+            50.0, true, 400.0, 400.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
+        );
+        let m_double = calc_skill_effect_success_rate(
+            50.0, true, 400.0, 800.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
+        );
+        assert!((m_double / m_base - 0.5).abs() < 1e-9);
 
         // Full immunity (resist = 0.0) stays 0.0
         let immune = calc_skill_effect_success_rate(

@@ -549,6 +549,10 @@ pub enum GameRequest {
     HennaList,
     HennaItemInfo { symbol_id: i32 },
     HennaEquip { symbol_id: i32 },
+    HennaRemoveList,
+    HennaItemRemoveInfo { symbol_id: i32 },
+    HennaRemove { symbol_id: i32 },
+    DlgAnswer { message_id: i32, answer: i32, requester_id: i32 },
     RequestPledgePower { parsed: Option<(i32, i32, i32)> },
     MacroMake(Option<MacroMakeRequest>),
     MacroDelete { macro_id: i32 },
@@ -655,6 +659,10 @@ impl GameRequest {
             Self::HennaList => "HennaList",
             Self::HennaItemInfo { .. } => "HennaItemInfo",
             Self::HennaEquip { .. } => "HennaEquip",
+            Self::HennaRemoveList => "HennaRemoveList",
+            Self::HennaItemRemoveInfo { .. } => "HennaItemRemoveInfo",
+            Self::HennaRemove { .. } => "HennaRemove",
+            Self::DlgAnswer { .. } => "DlgAnswer",
             Self::RequestPledgePower { .. } => "RequestPledgePower",
             Self::MacroMake(_) => "MacroMake",
             Self::MacroDelete { .. } => "MacroDelete",
@@ -955,6 +963,19 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0xba => Ok(GameRequest::HennaList),
         0xbb => Ok(GameRequest::HennaItemInfo { symbol_id: r.read_d()? }),
         0xbc => Ok(GameRequest::HennaEquip { symbol_id: r.read_d()? }),
+        0xbd => Ok(GameRequest::HennaRemoveList),
+        0xbe => Ok(GameRequest::HennaItemRemoveInfo { symbol_id: r.read_d()? }),
+        0xbf => Ok(GameRequest::HennaRemove { symbol_id: r.read_d()? }),
+        0xc5 => {
+            let message_id = r.read_d()?;
+            let answer = r.read_d()?;
+            let requester_id = if r.remaining() >= 4 { r.read_d()? } else { 0 };
+            Ok(GameRequest::DlgAnswer {
+                message_id,
+                answer,
+                requester_id,
+            })
+        }
         0xc0 => Ok(GameRequest::RequestPledgePower {
             parsed: decode_pledge_power(buf)?,
         }),

@@ -7,7 +7,7 @@
 use crate::js_round;
 
 pub const BUFF_LIMIT: usize = 20;
-pub const DEBUFF_RESERVED_SLOTS: usize = 10;
+pub const DEBUFF_RESERVED_SLOTS: usize = 0;
 pub const SELF_PACKET_LIMIT: usize = 30;
 pub const PARTY_PACKET_LIMIT: usize = 20;
 
@@ -150,6 +150,11 @@ pub struct EffectStatModifiers {
     pub s_def_add: f64,
     pub r_shld_mul: f64,
     pub reflect_dam: f64,
+    /// Skill reflection chance (overwrite semantics, NOT additive).
+    pub reflect_skill_magic: f64,
+    pub reflect_skill_physic: f64,
+    /// Dance/Song MP consumption multiplier (multiplicative `*=`).
+    pub dance_mp_consume_mul: f64,
     pub absorb_dam: f64,
     pub absorb_dam_mul: f64,
     pub m_reuse_mul: f64,
@@ -259,6 +264,9 @@ impl Default for EffectStatModifiers {
             s_def_add: 0.0,
             r_shld_mul: 1.0,
             reflect_dam: 0.0,
+            reflect_skill_magic: 0.0,
+            reflect_skill_physic: 0.0,
+            dance_mp_consume_mul: 1.0,
             absorb_dam: 0.0,
             absorb_dam_mul: 1.0,
             m_reuse_mul: 1.0,
@@ -369,6 +377,9 @@ impl EffectStatModifiers {
             "sDefAdd" => self.s_def_add += value,
             "rShldMul" => self.r_shld_mul *= value,
             "reflectDam" => self.reflect_dam += value,
+            "reflectSkillMagic" => self.reflect_skill_magic = value,
+            "reflectSkillPhysic" => self.reflect_skill_physic = value,
+            "danceMpConsumeMul" | "danceMpConsume" => self.dance_mp_consume_mul *= value,
             "absorbDam" => self.absorb_dam += value,
             "absorbDamMul" => self.absorb_dam_mul *= value,
             "mReuseMul" => self.m_reuse_mul *= value,
@@ -624,8 +635,8 @@ pub fn resolve_effect_stack_order(
 
 /// Checks C4 stack displacement (`EffectStore.js::displacedBy`).
 ///
-/// Returns `None` if `incoming` is blocked by a stronger (or equal debuff) existing effect.
-/// Returns `Some(indices)` of existing effects displaced by `incoming`.
+/// Returns `None` if `incoming` is blocked by a strictly stronger existing effect.
+/// Equal-level debuffs refresh (return `Some(displaced)`) per C4 unified pool rules.
 pub fn check_effect_displacement(
     existing: &[EffectStackMeta<'_>],
     incoming: &EffectStackMeta<'_>,
@@ -639,12 +650,6 @@ pub fn check_effect_displacement(
             if entry.stack_order > incoming.stack_order {
                 return None;
             }
-            if incoming.kind == EffectKind::Debuff
-                && entry.kind == EffectKind::Debuff
-                && entry.stack_order == incoming.stack_order
-            {
-                return None;
-            }
             displaced.push(idx);
         }
         return Some(displaced);
@@ -652,10 +657,7 @@ pub fn check_effect_displacement(
 
     for (idx, entry) in existing.iter().enumerate() {
         if entry.key == incoming.key {
-            if incoming.kind == EffectKind::Debuff && entry.level >= incoming.level {
-                return None;
-            }
-            if incoming.kind != EffectKind::Debuff && entry.level > incoming.level {
+            if entry.level > incoming.level {
                 return None;
             }
             return Some(vec![idx]);

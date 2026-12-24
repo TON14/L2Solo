@@ -6,7 +6,7 @@ use l2_c4_protocol::game_responses::{
     encode_die, encode_move_to_pawn, encode_skill_started, encode_stop_move, encode_walk_and_run,
 };
 use l2_hot_combat_core::{
-    action_stop_coords, attack_times, cast_break_rolls, critical_anger_proc, distance_2d,
+    action_stop_coords, attack_times, critical_anger_proc, distance_2d,
     is_facing, is_within_range, movement_stop_radius, npc_collective_accur, npc_collective_evasion,
     position_context, resolve_melee_hit, DamageTrait, MeleeAttacker, MeleeDefender, PvpDamageKind,
 };
@@ -846,8 +846,7 @@ fn apply_damage_to_player(
                 session.drown_at_ms = None;
                 session.next_drown_tick_ms = None;
             }
-            if !session.effects.is_empty() {
-                session.effects.clear();
+            if super::effects::clear_effects_preserving_henna(&mut session.effects) {
                 session.next_effect_expiry_ms = None;
                 session.pending_death_effect_recompute = true;
                 had_effects = true;
@@ -942,22 +941,13 @@ fn apply_damage_to_player(
 
     if attacker_id != player_id {
         if hp_lost > 0 {
-            let cast_stats = state.sessions.get(&target_conn).and_then(|s| {
-                // C4 `tryBreakCast` applies only to active, un-landed magic casts;
-                // physical casts and post-cast cool-time (`landed == true`) never break.
-                match s.combat.active_cast {
-                    Some(cast) if cast.magic_skill && !cast.landed => {
-                        s.actor.as_ref().map(|a| (a.combat.men, a.combat.cancel_add))
-                    }
-                    _ => None,
-                }
-            });
-            if let Some((men, cancel_add)) = cast_stats {
-                let roll = state.npc_world.rng.next_f64();
-                if cast_break_rolls(f64::from(hp_lost), men, cancel_add, roll) {
-                    let _ = super::skills::interrupt_player_cast(state, target_conn, outbound);
-                }
-            }
+            super::skills::maybe_interrupt_player_cast_on_damage(
+                state,
+                attacker_id,
+                target_conn,
+                hp_lost,
+                outbound,
+            );
         }
         enter_player_combat_stance(state, target_conn, now_ms, outbound);
     }
@@ -5971,7 +5961,10 @@ mod tests {
                 level: 1,
                 power: 1.0,
                 mp: 0.0,
+                mp_consume1: 0.0,
+                mp_consume2: 0.0,
                 hp: 0.0,
+                magic_level: None,
                 item_id: 0,
                 item_count: 0,
                 item_count_ot: 0,
@@ -6772,11 +6765,11 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         tick_combat(&wd2, &st2, &mut state2, pending2.hit_at_ms + 50, &mut out2);
         let n_hp2 = state2.hot_world.get_entity(gid2).unwrap().hp;
         assert!((n_hp2 - 2000.0).abs() < 0.01, "npc hp must stay 2000 (got {n_hp2})");
-        // Exact conservation check: 50% reflected split sums to the unreflected hit.
+        // Additive C4 Damage Shield: target takes full raw damage while attacker takes reflected.
         assert_eq!(
-            pending.damage + pending.reflected,
+            pending.damage,
             pending2.damage,
-            "reflect split must conserve raw hit damage"
+            "additive damage shield must not reduce target damage"
         );
         assert_eq!(
             pending.reflected,

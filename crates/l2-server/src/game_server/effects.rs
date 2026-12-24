@@ -922,19 +922,21 @@ pub(super) fn serialize_effects_json(effects: &[ActiveEffect], now_ms: u64) -> S
     let unix_ms = unix_now_ms();
     let mut rows = Vec::new();
     for eff in effects {
-        // Toggles are not persisted until `session.toggle_states` reconstruction on
-        // login is implemented (otherwise they become free permanent effects).
-        if eff.toggle {
+        // ItemPassive carriers (e.g. Henna) are derived authoritatively from dedicated tables.
+        if eff.kind == EffectKind::ItemPassive {
             continue;
         }
-        let Some(exp) = eff.expires_at_ms else {
-            continue;
+        let abs_expires_val = if eff.toggle {
+            OutJson::Null
+        } else {
+            let Some(exp) = eff.expires_at_ms else {
+                continue;
+            };
+            if exp <= now_ms {
+                continue;
+            }
+            OutJson::Number(unix_ms.saturating_add(exp.saturating_sub(now_ms)) as f64)
         };
-        if exp <= now_ms {
-            continue;
-        }
-        let abs_expires_val =
-            OutJson::Number(unix_ms.saturating_add(exp.saturating_sub(now_ms)) as f64);
         let eff_type = if eff.kind == EffectKind::Debuff {
             "debuff"
         } else {
@@ -997,9 +999,9 @@ pub(super) fn serialize_effects_json(effects: &[ActiveEffect], now_ms: u64) -> S
     OutJson::Array(rows).to_json_string()
 }
 
-/// Restores non-expired active effects (buffs, debuffs, periodic ticks) from
-/// `characters.effects` JSON (`CharacterStatus.restoreEffects`). Toggles are skipped
-/// until `session.toggle_states` login reconstruction is wired.
+/// Restores non-expired active effects (buffs, debuffs, toggles, periodic ticks) from
+/// `characters.effects` JSON (`CharacterStatus.restoreEffects`). Caller must invoke
+/// `toggle_skills::rebuild_toggle_states_from_effects` so restored toggles resume upkeep.
 pub(super) fn restore_effects_from_json(
     raw_json: &str,
     now_ms: u64,
@@ -1028,9 +1030,6 @@ pub(super) fn restore_effects_from_json(
             .get("toggle")
             .and_then(JsonValue::as_bool)
             .unwrap_or(false);
-        if toggle {
-            continue;
-        }
         let key = obj
             .get("key")
             .and_then(JsonValue::as_str)
@@ -1040,15 +1039,19 @@ pub(super) fn restore_effects_from_json(
         if key.is_empty() || id == 0 {
             continue;
         }
-        let abs_exp = obj
-            .get("expiresAt")
-            .and_then(JsonValue::as_f64)
-            .unwrap_or(0.0);
-        if !abs_exp.is_finite() || abs_exp <= (unix_ms as f64) {
-            continue;
-        }
-        let remaining_ms = (abs_exp - (unix_ms as f64)).max(1.0).round() as u64;
-        let expires_at_ms = Some(now_ms.saturating_add(remaining_ms));
+        let expires_at_ms = if toggle {
+            None
+        } else {
+            let abs_exp = obj
+                .get("expiresAt")
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.0);
+            if !abs_exp.is_finite() || abs_exp <= (unix_ms as f64) {
+                continue;
+            }
+            let remaining_ms = (abs_exp - (unix_ms as f64)).max(1.0).round() as u64;
+            Some(now_ms.saturating_add(remaining_ms))
+        };
         let level = obj.get("level").and_then(JsonValue::as_i64).unwrap_or(1) as i32;
         let name = obj
             .get("name")
@@ -1575,6 +1578,16 @@ pub(super) fn apply_skill_effect_to_target(
     false
 }
 
+/// Removes all active effects except the Henna passive stat carrier.
+/// Returns `true` if any non-Henna effect was removed.
+pub(super) fn clear_effects_preserving_henna(effects: &mut Vec<ActiveEffect>) -> bool {
+    let before = effects.len();
+    effects.retain(|e| {
+        e.kind == EffectKind::ItemPassive && e.key == super::henna::HENNA_EFFECT_KEY
+    });
+    effects.len() != before
+}
+
 #[cfg(test)]
 pub(super) fn clear_player_effects_on_death(
     world_data: &LoadedWorldData,
@@ -1585,12 +1598,11 @@ pub(super) fn clear_player_effects_on_death(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let had_any = state.sessions.get_mut(&conn_id).is_some_and(|s| {
-        if s.effects.is_empty() {
-            false
-        } else {
-            s.effects.clear();
+        if clear_effects_preserving_henna(&mut s.effects) {
             s.next_effect_expiry_ms = None;
             true
+        } else {
+            false
         }
     });
     if had_any {
@@ -2191,9 +2203,9 @@ mod tests {
             summon_is_cubic: false,
             levels: vec![1, 2, 3],
             level_defs: vec![
-                SkillLevelDef { level: 1, power: 1.0, mp: 10.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                SkillLevelDef { level: 2, power: 1.0, mp: 23.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                SkillLevelDef { level: 3, power: 1.0, mp: 39.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                SkillLevelDef { level: 1, power: 1.0, mp: 10.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                SkillLevelDef { level: 2, power: 1.0, mp: 23.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                SkillLevelDef { level: 3, power: 1.0, mp: 39.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
             ],
         });
         world_data.add_test_skill(SkillDef {
@@ -2213,9 +2225,9 @@ mod tests {
             summon_is_cubic: false,
             levels: vec![1, 2, 3],
             level_defs: vec![
-                SkillLevelDef { level: 1, power: 1.0, mp: 10.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                SkillLevelDef { level: 2, power: 1.0, mp: 20.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                SkillLevelDef { level: 3, power: 1.0, mp: 35.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                SkillLevelDef { level: 1, power: 1.0, mp: 10.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                SkillLevelDef { level: 2, power: 1.0, mp: 20.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                SkillLevelDef { level: 3, power: 1.0, mp: 35.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
             ],
         });
 
@@ -2450,14 +2462,18 @@ mod tests {
         expired_debuff.id = 9905;
         expired_debuff.expires_at_ms = Some(now);
         let mixed_json = serialize_effects_json(&[debuff, toggle_eff, expired_debuff], now);
-        assert!(!mixed_json.contains("test_toggle"), "toggles must not persist until toggle_states restores");
+        assert!(mixed_json.contains("test_toggle"), "toggles must persist across relogin");
         assert!(!mixed_json.contains("expired_debuff"), "expired debuffs must not persist");
         let mut seq2 = 1;
         let mixed_restored = restore_effects_from_json(&mixed_json, now, &mut seq2);
-        assert_eq!(mixed_restored.len(), 1);
-        assert_eq!(mixed_restored[0].kind, EffectKind::Debuff);
-        assert_eq!(mixed_restored[0].mana_dot.as_ref().map(|t| t.amount), Some(7.0));
-        assert_eq!(mixed_restored[0].mana_hot.as_ref().map(|t| t.amount), Some(3.0));
+        assert_eq!(mixed_restored.len(), 2);
+        let restored_debuff = mixed_restored.iter().find(|e| e.key == "test_debuff").unwrap();
+        assert_eq!(restored_debuff.kind, EffectKind::Debuff);
+        assert_eq!(restored_debuff.mana_dot.as_ref().map(|t| t.amount), Some(7.0));
+        assert_eq!(restored_debuff.mana_hot.as_ref().map(|t| t.amount), Some(3.0));
+        let restored_toggle = mixed_restored.iter().find(|e| e.key == "test_toggle").unwrap();
+        assert!(restored_toggle.toggle);
+        assert!(restored_toggle.expires_at_ms.is_none());
 
         // Corrupt oversized periodic ticks are rejected by parse_periodic_tick_json.
         let bad_tick = parse_json("{\"intervalMs\":999999999,\"remaining\":999999,\"amount\":10,\"nextAt\":0}").unwrap();
@@ -2604,23 +2620,23 @@ mod tests {
         let arcane = make(1338, "arcane_chaos", Some("multiple_debuff"), 1);
         let fire = make(1339, "fire_vortex", Some("multiple_debuff"), 2);
 
-        // Equal-order multi_debuff debuffs cannot coexist: incoming one is blocked.
+        // Equal-order debuffs refresh inside the unified C4 20-slot effect pool.
         let mut next_seq = 2;
         let mut store = vec![fire.clone()];
         assert!(
-            apply_to_store(&mut store, &mut next_seq, arcane.clone(), now).is_none(),
-            "Arcane Chaos (1338) must not stack alongside Fire Vortex (1339)"
-        );
-        assert_eq!(store.len(), 1);
-        assert_eq!(store[0].id, 1339);
-
-        let mut store = vec![arcane.clone()];
-        assert!(
-            apply_to_store(&mut store, &mut next_seq, fire.clone(), now).is_none(),
-            "Fire Vortex must not stack alongside Arcane Chaos"
+            apply_to_store(&mut store, &mut next_seq, arcane.clone(), now).is_some(),
+            "Arcane Chaos (1338) refreshes Fire Vortex (1339) at equal stack order"
         );
         assert_eq!(store.len(), 1);
         assert_eq!(store[0].id, 1338);
+
+        let mut store = vec![arcane.clone()];
+        assert!(
+            apply_to_store(&mut store, &mut next_seq, fire, now).is_some(),
+            "Fire Vortex refreshes Arcane Chaos at equal stack order"
+        );
+        assert_eq!(store.len(), 1);
+        assert_eq!(store[0].id, 1339);
 
         // Negative control: a debuff from another family still stacks with Arcane Chaos.
         let poison = make(129, "poison", None, 3);

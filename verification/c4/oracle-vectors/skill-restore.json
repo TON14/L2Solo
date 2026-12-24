@@ -3975,11 +3975,11 @@
       },
       "expected": {
         "removed": [
-          "buff1"
+          "buff1",
+          "buff2",
+          "buff3"
         ],
         "kept": [
-          "buff2",
-          "buff3",
           "passive",
           "debuff1"
         ],
@@ -3994,16 +3994,16 @@
           {
             "key": "buff2",
             "level": 2,
-            "rate": 50,
+            "rate": 75,
             "roll": 0.6,
-            "hit": false
+            "hit": true
           },
           {
             "key": "buff3",
             "level": 6,
-            "rate": 25,
+            "rate": 70,
             "roll": 0.3,
-            "hit": false
+            "hit": true
           }
         ]
       },
@@ -4216,14 +4216,14 @@
           {
             "key": "buff2",
             "level": 2,
-            "rate": 50,
+            "rate": 75,
             "roll": 0.1,
             "hit": true
           },
           {
             "key": "buff3",
             "level": 6,
-            "rate": 25,
+            "rate": 70,
             "roll": 0.1,
             "hit": true
           }
@@ -4335,14 +4335,14 @@
           {
             "key": "buff2",
             "level": 2,
-            "rate": 50,
+            "rate": 75,
             "roll": 0.99,
             "hit": false
           },
           {
             "key": "buff3",
             "level": 6,
-            "rate": 25,
+            "rate": 70,
             "roll": 0.99,
             "hit": false
           }
@@ -4453,14 +4453,14 @@
           {
             "key": "buff2",
             "level": 2,
-            "rate": 50,
+            "rate": 75,
             "roll": 0,
             "hit": true
           },
           {
             "key": "buff3",
             "level": 6,
-            "rate": 25,
+            "rate": 70,
             "roll": 0,
             "hit": true
           }

@@ -186,8 +186,7 @@ pub(super) fn tick_drowning(
                 session.next_drown_tick_ms = None;
                 session.player_approach = None;
                 session.combat.reset();
-                if !session.effects.is_empty() {
-                    session.effects.clear();
+                if super::effects::clear_effects_preserving_henna(&mut session.effects) {
                     session.next_effect_expiry_ms = None;
                     session.pending_death_effect_recompute = true;
                     had_effects = true;

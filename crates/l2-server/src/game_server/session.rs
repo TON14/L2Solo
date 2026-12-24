@@ -104,6 +104,8 @@ pub(super) fn despawn_session_actor(
         session.charges = 0;
         session.charges_expire_at_ms = 0;
         session.toggle_states.clear();
+        session.pending_resurrect = None;
+        session.henna_symbols.clear();
         session.fishing = None;
         session.fishing_shot_charged = false;
         session.equipped_lure_item_id = None;
@@ -138,6 +140,8 @@ pub(super) fn despawn_session_actor(
     session.charges = 0;
     session.charges_expire_at_ms = 0;
     session.toggle_states.clear();
+    session.pending_resurrect = None;
+    session.henna_symbols.clear();
     session.fishing = None;
     session.fishing_shot_charged = false;
     session.equipped_lure_item_id = None;
