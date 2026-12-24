@@ -832,7 +832,7 @@ fn check_4_17_environmental_zones_and_arenas(
             .0
             .or_else(|| latest_user_info_for(c1, aid, seq_dmg).and_then(|ui| u32::try_from(ui.hp).ok()));
         let pre_mt_effects: std::collections::BTreeSet<i32> = c1
-            .packets_from(seq_dmg)
+            .packets_from(0)
             .filter(|p| p.opcode == Some(0x7f))
             .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
             .flat_map(|v| v.into_iter().map(|(sid, _, _)| sid))
@@ -841,15 +841,11 @@ fn check_4_17_environmental_zones_and_arenas(
             gaps.push(format!("damage_zone_no_hp_loss(hp={hp_enter:?}->{hp_after:?})"));
         }
 
-        // Live TCP Mother Tree probe: require a NEW 0x7f effect ID not present in damage zone,
-        // HP increase, or Mother Tree shadow system message (104/105).
-        let hp_mt_before = hp_after.or(hp_enter);
+        // Live TCP Mother Tree probe: require a NEW 0x7f effect ID not previously seen in this
+        // session OR C4 Mother Tree shadow enter SystemMessage (114).
         let seq_mt = admin_teleport_and_appear(c1, MOTHER_TREE_SPOT.0, MOTHER_TREE_SPOT.1, MOTHER_TREE_SPOT.2, timeout)
             .map_err(fail_msg)?;
         c1.pump(Duration::from_millis(600));
-        let hp_mt_after = latest_hp_mp_for(c1, aid, seq_mt)
-            .0
-            .or_else(|| latest_user_info_for(c1, aid, seq_mt).and_then(|ui| u32::try_from(ui.hp).ok()));
         let saw_new_mt_effect = c1
             .packets_from(seq_mt)
             .filter(|p| p.opcode == Some(0x7f))
@@ -857,12 +853,11 @@ fn check_4_17_environmental_zones_and_arenas(
             .any(|v| v.iter().any(|(sid, _, _)| !pre_mt_effects.contains(sid)));
         let saw_mt_sysmsg = c1.packets_from(seq_mt).any(|p| {
             p.opcode == Some(0x64)
-                && decode_system_message(&p.body).is_ok_and(|m| matches!(m.message_id, 104 | 105))
+                && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 114)
         });
-        let hp_recovered = hp_mt_after.zip(hp_mt_before).is_some_and(|(a, b)| a > b);
-        if !saw_new_mt_effect && !saw_mt_sysmsg && !hp_recovered {
+        if !saw_new_mt_effect && !saw_mt_sysmsg {
             gaps.push(format!(
-                "mother_tree_no_regen_effect(hp={hp_mt_before:?}->{hp_mt_after:?},new_0x7f={saw_new_mt_effect},sysmsg={saw_mt_sysmsg})"
+                "mother_tree_no_regen_effect(new_0x7f={saw_new_mt_effect},sysmsg_114={saw_mt_sysmsg})"
             ));
         }
     } else {

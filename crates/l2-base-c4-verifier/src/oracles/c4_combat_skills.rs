@@ -756,18 +756,20 @@ fn check_4_15_raid_boss_curse(
         Ok(boss_pos) => {
             if let Err(e) = select_target(c1, boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, timeout) {
                 gaps.push(format!("could_not_select_raid_{PAN_DRYAD_ID}_at_lv60: {e}"));
-            } else if let Err(e) = c1.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false) {
-                gaps.push(format!("raid_{PAN_DRYAD_ID}_attack_send_failed: {e}"));
             } else {
                 let seq = c1.next_seq();
-                c1.pump(Duration::from_millis(900));
-                let saw_4515 = c1
-                    .packets_from(seq)
-                    .filter(|p| p.opcode == Some(0x7f))
-                    .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
-                    .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515));
-                if !saw_4515 {
-                    gaps.push(format!("attacking_raid_{PAN_DRYAD_ID}_at_lv60_did_not_apply_4515_petrify"));
+                if let Err(e) = c1.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false) {
+                    gaps.push(format!("raid_{PAN_DRYAD_ID}_attack_send_failed: {e}"));
+                } else {
+                    c1.pump(Duration::from_millis(900));
+                    let saw_4515 = c1
+                        .packets_from(seq)
+                        .filter(|p| p.opcode == Some(0x7f))
+                        .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+                        .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515));
+                    if !saw_4515 {
+                        gaps.push(format!("attacking_raid_{PAN_DRYAD_ID}_at_lv60_did_not_apply_4515_petrify"));
+                    }
                 }
             }
         }
@@ -1113,7 +1115,11 @@ fn check_new_1_6_active_skill_stats_and_flags(
                             });
                             let moved_closer = c1
                                 .packets_from(seq_atk)
-                                .any(|p| p.opcode == Some(0x01))
+                                .any(|p| {
+                                    p.opcode == Some(0x01)
+                                        && p.body.len() >= 5
+                                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == c1_id
+                                })
                                 || latest_user_info_for(c1, c1_id, seq_tp)
                                     .is_some_and(|ui| dist_2d(ui.x, ui.y, mob.x, mob.y) < 580.0);
                             if moved_closer {
@@ -1154,18 +1160,22 @@ fn check_new_1_6_active_skill_stats_and_flags(
                     .is_some_and(|sl| sl.skills.iter().any(|s| s.id == 1288));
                 if !knows_1288 {
                     gaps.push("sorcerer_12_does_not_know_aura_symphony_1288_positive_control_failed".to_string());
+                } else if let Err(e) = select_target(&mut c6, mob.object_id, mob.x, mob.y, mob.z, timeout) {
+                    gaps.push(format!("sorcerer_12_select_target_failed_for_1288: {e}"));
                 } else {
-                    let _ = select_target(&mut c6, mob.object_id, mob.x, mob.y, mob.z, timeout);
                     let seq_seed = c6.next_seq();
-                    let _ = c6.skill_use(1288, false, false);
-                    c6.pump(Duration::from_millis(500));
-                    let cast_without_seeds = c6
-                        .packets_from(seq_seed)
-                        .filter(|p| p.opcode == Some(0x48))
-                        .filter_map(|p| decode_magic_skill_use(&p.body).ok())
-                        .any(|m| m.skill_id == 1288);
-                    if cast_without_seeds {
-                        gaps.push("live_sorcerer_1288_cast_allowed_without_elemental_seeds".to_string());
+                    if let Err(e) = c6.skill_use(1288, false, false) {
+                        gaps.push(format!("sorcerer_12_skill_use_1288_send_failed: {e}"));
+                    } else {
+                        c6.pump(Duration::from_millis(500));
+                        let cast_without_seeds = c6
+                            .packets_from(seq_seed)
+                            .filter(|p| p.opcode == Some(0x48))
+                            .filter_map(|p| decode_magic_skill_use(&p.body).ok())
+                            .any(|m| m.skill_id == 1288);
+                        if cast_without_seeds {
+                            gaps.push("live_sorcerer_1288_cast_allowed_without_elemental_seeds".to_string());
+                        }
                     }
                 }
             } else {
