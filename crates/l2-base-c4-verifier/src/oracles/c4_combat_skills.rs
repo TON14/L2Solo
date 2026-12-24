@@ -1116,7 +1116,7 @@ fn check_new_1_6_active_skill_stats_and_flags(
                             let moved_closer = c1
                                 .packets_from(seq_atk)
                                 .any(|p| {
-                                    p.opcode == Some(0x01)
+                                    matches!(p.opcode, Some(0x01 | 0x60))
                                         && p.body.len() >= 5
                                         && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == c1_id
                                 })
