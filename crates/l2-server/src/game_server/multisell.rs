@@ -19,7 +19,22 @@ pub(super) struct ActiveMultiSell {
     pub char_id: i64,
 }
 
-fn nearby_multisell_npc(state: &WorldState, conn_id: u64) -> Option<(u32, u32, i64)> {
+pub(super) fn is_blacksmith_npc(kind: &str, title: &str) -> bool {
+    kind == "Blacksmith" || title.to_ascii_lowercase().contains("blacksmith")
+}
+
+fn resolve_multisell_entries(npc_self_id: u32, kind: &str, title: &str) -> Vec<multisell::MultiSellEntry> {
+    let direct = multisell::fetch_for_npc(npc_self_id);
+    if !direct.is_empty() {
+        return direct;
+    }
+    if is_blacksmith_npc(kind, title) {
+        return multisell::town_blacksmith_dual_swords();
+    }
+    Vec::new()
+}
+
+fn nearby_multisell_npc(state: &WorldState, conn_id: u64) -> Option<(u32, u32, i64, String, String)> {
     let (player_id, char_id, active_talk) = state.sessions.get(&conn_id).and_then(|s| {
         if s.phase != ConnPhase::InWorld
             || s.active_enchant_item.is_some()
@@ -41,7 +56,7 @@ fn nearby_multisell_npc(state: &WorldState, conn_id: u64) -> Option<(u32, u32, i
     if npc.dead || npc.template.self_id != active_talk.self_id {
         return None;
     }
-    if multisell::fetch_for_npc(npc.template.self_id).is_empty() {
+    if resolve_multisell_entries(npc.template.self_id, &npc.template.kind, &npc.template.title).is_empty() {
         return None;
     }
     let nsnap = state.hot_world.get_entity(active_talk.object_id)?;
@@ -53,7 +68,13 @@ fn nearby_multisell_npc(state: &WorldState, conn_id: u64) -> Option<(u32, u32, i
     {
         return None;
     }
-    Some((active_talk.object_id, active_talk.self_id, char_id))
+    Some((
+        active_talk.object_id,
+        active_talk.self_id,
+        char_id,
+        npc.template.kind.clone(),
+        npc.template.title.clone(),
+    ))
 }
 
 fn item_class2(world_data: &LoadedWorldData, self_id: u32) -> i32 {
@@ -87,12 +108,14 @@ pub(super) fn handle_bypass_multisell(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     };
-    let rows = multisell::fetch_for_npc(list_id);
-    let Some((npc_obj_id, npc_self_id, char_id)) = nearby_multisell_npc(state, conn_id) else {
+    let Some((npc_obj_id, npc_self_id, char_id, npc_kind, npc_title)) =
+        nearby_multisell_npc(state, conn_id)
+    else {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     };
+    let rows = resolve_multisell_entries(list_id, &npc_kind, &npc_title);
     if rows.is_empty() || list_id != npc_self_id {
         if let Some(s) = state.sessions.get_mut(&conn_id) {
             s.active_multisell = None;
@@ -169,7 +192,9 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
-        let Some((npc_obj_id, npc_self_id, char_id)) = nearby_multisell_npc(state, conn_id) else {
+        let Some((npc_obj_id, npc_self_id, char_id, npc_kind, npc_title)) =
+            nearby_multisell_npc(state, conn_id)
+        else {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
@@ -186,7 +211,15 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
-        let Some(recipe) = multisell::resolve_entry(ctx.list_id, entry_id) else {
+        let recipe = if entry_id > 0 && entry_id % 100_000 == 0 {
+            let idx = (entry_id / 100_000 - 1) as usize;
+            resolve_multisell_entries(ctx.list_id, &npc_kind, &npc_title)
+                .into_iter()
+                .nth(idx)
+        } else {
+            None
+        };
+        let Some(recipe) = recipe else {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
@@ -196,7 +229,8 @@ impl GameRuntime {
             .get(&conn_id)
             .and_then(|s| s.actor.as_ref())
             .map_or(0.0, |a| a.max_load);
-        let require_zero_enchant = multisell::is_dual_sword_smith(ctx.list_id);
+        let require_zero_enchant =
+            multisell::is_dual_sword_smith(ctx.list_id) || is_blacksmith_npc(&npc_kind, &npc_title);
 
         let locked_ids: std::collections::HashSet<i64> = {
             let Ok(st) = self.store.lock() else {

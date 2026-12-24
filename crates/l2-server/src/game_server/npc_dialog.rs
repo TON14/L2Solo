@@ -33,7 +33,7 @@ use l2_c4_protocol::game_responses::encode_action_failed;
 use l2_c4_protocol::social_responses::encode_npc_html;
 use l2_items_core::{multisell, npc_shop_buy_lists};
 use l2_quest_core::runtime_rules::{
-    decide_npc_dialog_route, has_primary_service, NpcClickKind, NpcDialogFacts, NpcDialogRoute,
+    decide_npc_dialog_route, NpcClickKind, NpcDialogFacts, NpcDialogRoute,
     PrimaryServiceFlags,
 };
 
@@ -75,6 +75,7 @@ const SERVICE_BYPASS_PREFIXES: &[&str] = &[
     "castle-",
     "newbie_buff",
     "henna",
+    "adventurer",
     "second-profession",
     "pet-exchange",
     "mammon-unseal",
@@ -101,16 +102,86 @@ pub(super) fn html_has_service_bypass(html: &str) -> bool {
     false
 }
 
-/// Synthesizes a clean C4-style neutral greeting for peaceful NPCs lacking `data/Html/<id>.html`.
-fn default_greeting_html(npc_name: &str) -> String {
+/// Returns `true` when `npc` represents a merchant/trader service role.
+fn is_merchant_npc(kind: &str, title: &str, is_warehouse: bool, is_blacksmith: bool) -> bool {
+    if kind == "Merchant" {
+        return true;
+    }
+    if is_warehouse || is_blacksmith {
+        return false;
+    }
+    let tl = title.to_ascii_lowercase();
+    tl.contains("trader")
+        || tl.contains("grocer")
+        || tl.contains("seller")
+        || tl.contains("merchant")
+        || tl.contains("peddler")
+        || tl.contains("pet manager")
+}
+
+/// Synthesizes an authentic C4 role-appropriate greeting for NPCs lacking `data/Html/<id>.html`.
+fn default_greeting_html(
+    npc_self_id: u32,
+    npc_name: &str,
+    npc_title: &str,
+    npc_kind: &str,
+    is_merchant: bool,
+    is_blacksmith: bool,
+    is_guild_master: bool,
+) -> String {
     let label = if npc_name.trim().is_empty() {
-        "Traveler"
+        "Adventurer"
     } else {
         npc_name.trim()
     };
+    let esc_label = html_esc(label);
+    let title_prefix = if npc_title.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{} ", html_esc(npc_title.trim()))
+    };
+    if is_merchant {
+        return format!(
+            "<html><body>{title_prefix}{esc_label}:<br>Welcome! Look over my wares and let me know what you wish to buy or sell.<br><br>\
+             <a action=\"bypass -h buy-shop npc\">Buy</a><br>\
+             <a action=\"bypass -h sell-shop\">Sell</a><br></body></html>"
+        );
+    }
+    if is_blacksmith {
+        let mut body = format!(
+            "<html><body>{title_prefix}{esc_label}:<br>Welcome to the forge. Bring me two unequipped +0 swords if you wish to combine them into dual swords.<br><br>\
+             <a action=\"bypass -h multisell {npc_self_id}\">Forge Dual Swords</a><br>"
+        );
+        if is_guild_master {
+            body.push_str(
+                "<a action=\"bypass -h change-class menu\">Listen to information about class transfer</a><br>\
+                 <a action=\"bypass -h clan menu\">Clan</a><br>",
+            );
+        }
+        body.push_str("</body></html>");
+        return body;
+    }
+    if is_guild_master {
+        return format!(
+            "<html><body>{title_prefix}{esc_label}:<br>Welcome, seeker of strength. I can instruct you on the paths of your profession or assist with clan affairs.<br><br>\
+             <a action=\"bypass -h change-class menu\">Listen to information about class transfer</a><br>\
+             <a action=\"bypass -h clan menu\">Clan</a><br></body></html>"
+        );
+    }
+    if npc_self_id == 90_002 {
+        return format!(
+            "<html><body>{title_prefix}{esc_label}:<br>I am surveying the ancient ruins of Giants' Cave. Speak with me if you seek fieldwork.<br><br>\
+             <a action=\"bypass -h html {npc_self_id}-quest\">Quest</a><br></body></html>"
+        );
+    }
+    if npc_kind == "Doormen" {
+        return format!(
+            "<html><body>{title_prefix}{esc_label}:<br>This hall is guarded for its owning clan.<br><br>\
+             <a action=\"bypass -h clan-hall list\">View Clan Hall status</a><br></body></html>"
+        );
+    }
     format!(
-        "<html><body>{}:<br>Greetings, traveler. Is there something I can help you with?<br></body></html>",
-        html_esc(label)
+        "<html><body>{title_prefix}{esc_label}:<br>What brings you here today?<br></body></html>"
     )
 }
 
@@ -168,6 +239,9 @@ pub(super) enum BypassCommand {
     Fisherman,
     Rift,
     Olympiad,
+    Henna,
+    HennaRemove,
+    Adventurer,
 }
 
 impl BypassCommand {
@@ -202,6 +276,9 @@ impl BypassCommand {
         Self::Fisherman,
         Self::Rift,
         Self::Olympiad,
+        Self::Henna,
+        Self::HennaRemove,
+        Self::Adventurer,
     ];
 
     #[inline]
@@ -237,6 +314,9 @@ impl BypassCommand {
             "fisherman" => Some(Self::Fisherman),
             "rift" => Some(Self::Rift),
             "olympiad" => Some(Self::Olympiad),
+            "henna" => Some(Self::Henna),
+            "henna-remove" => Some(Self::HennaRemove),
+            "adventurer" => Some(Self::Adventurer),
             _ => None,
         }
     }
@@ -275,6 +355,9 @@ impl BypassCommand {
             Self::Fisherman => "fisherman",
             Self::Rift => "rift",
             Self::Olympiad => "olympiad",
+            Self::Henna => "henna",
+            Self::HennaRemove => "henna-remove",
+            Self::Adventurer => "adventurer",
         }
     }
 
@@ -313,6 +396,9 @@ impl BypassCommand {
             Self::Fisherman => super::fishing::handle_bypass_fisherman,
             Self::Rift => super::rift::handle_bypass_rift,
             Self::Olympiad => super::olympiad::handle_bypass_olympiad,
+            Self::Henna => handle_bypass_henna_draw,
+            Self::HennaRemove => handle_bypass_henna_remove,
+            Self::Adventurer => handle_bypass_adventurer,
         }
     }
 }
@@ -449,6 +535,94 @@ fn find_authored_quest_link(html: &str) -> Option<(usize, usize)> {
     None
 }
 
+fn handle_bypass_henna_draw(
+    _runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    _parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(talk) = state
+        .sessions
+        .get(&conn_id)
+        .filter(|s| s.phase == ConnPhase::InWorld)
+        .and_then(|s| s.active_npc_talk.clone())
+    else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let npc_name = if talk.name.is_empty() {
+        "Symbol Maker"
+    } else {
+        talk.name.as_str()
+    };
+    let html = format!(
+        "<html><body>{}<br>To draw a symbol (henna), bring 10 identical dyes compatible with your class and the required Adena fee.<br><br><font color=\"LEVEL\">Symbol drawing is available at the Symbol Maker once your class dye inventory is ready.</font><br><br><a action=\"bypass -h henna-remove\">Remove a tattoo</a></body></html>",
+        html_esc(npc_name)
+    );
+    send_npc_html(&mut state.sessions, conn_id, talk.object_id, &html, outbound);
+}
+
+fn handle_bypass_henna_remove(
+    _runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    _parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(talk) = state
+        .sessions
+        .get(&conn_id)
+        .filter(|s| s.phase == ConnPhase::InWorld)
+        .and_then(|s| s.active_npc_talk.clone())
+    else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let npc_name = if talk.name.is_empty() {
+        "Symbol Maker"
+    } else {
+        talk.name.as_str()
+    };
+    let html = format!(
+        "<html><body>{}<br>You currently have no symbols (henna tattoos) etched on your body.<br><br><a action=\"bypass -h henna\">Draw a tattoo</a></body></html>",
+        html_esc(npc_name)
+    );
+    send_npc_html(&mut state.sessions, conn_id, talk.object_id, &html, outbound);
+}
+
+fn handle_bypass_adventurer(
+    _runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    _parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(talk) = state
+        .sessions
+        .get(&conn_id)
+        .filter(|s| s.phase == ConnPhase::InWorld)
+        .and_then(|s| s.active_npc_talk.clone())
+    else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let mut alive_raids = 0usize;
+    for npc in state.npc_world.npcs.values() {
+        if !npc.dead && npc.template.raid_boss {
+            alive_raids += 1;
+        }
+    }
+    let html = format!(
+        "<html><body>Adventure Guild Member:<br>Welcome, adventurer! Here you can track raid boss activity and find quests suited to your level.<br><br>Active Raid Bosses in the world: <font color=\"LEVEL\">{alive_raids}</font><br><br><a action=\"bypass -h html {}-quest\">Quest Information</a></body></html>",
+        talk.self_id
+    );
+    send_npc_html(&mut state.sessions, conn_id, talk.object_id, &html, outbound);
+}
+
 /// Sends `NpcHtml` (0x0f) followed by `ActionFailed` (0x25) to terminate the C4 client interaction.
 pub(super) fn send_npc_html(
     sessions: &mut HashMap<u64, ConnSession>,
@@ -487,7 +661,7 @@ pub(super) fn on_npc_talk(
     npc_object_id: u32,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let Some((npc_self_id, npc_name, npc_title, npc_dead)) = state
+    let Some((npc_self_id, npc_name, npc_title, npc_kind, npc_dead)) = state
         .npc_world
         .npcs
         .get(&npc_object_id)
@@ -496,6 +670,7 @@ pub(super) fn on_npc_talk(
                 npc.template.self_id,
                 npc.template.name.clone(),
                 npc.template.title.clone(),
+                npc.template.kind.clone(),
                 npc.dead,
             )
         })
@@ -522,7 +697,7 @@ pub(super) fn on_npc_talk(
             self_id: npc_self_id,
             object_id: npc_object_id,
             name: npc_name.clone(),
-            title: npc_title,
+            title: npc_title.clone(),
         });
     } else {
         return;
@@ -619,28 +794,38 @@ pub(super) fn on_npc_talk(
         i32::try_from(npc_self_id).is_ok_and(|id| !npc_shop_buy_lists::fetch_for_npc(id).is_empty());
     let has_multisell = !multisell::fetch_for_npc(npc_self_id).is_empty();
     let is_dual_sword = multisell::is_dual_sword_smith(npc_self_id);
+    let is_blacksmith = is_dual_sword || super::multisell::is_blacksmith_npc(&npc_kind, &npc_title);
+    let is_merchant = is_merchant_npc(&npc_kind, &npc_title, is_warehouse, is_blacksmith);
+    let is_guild_master = super::admin::is_guild_master_npc(&npc_kind, &npc_title);
     let is_temple_priest = super::admin::is_temple_priest(npc_self_id);
     let has_service_html_bypass = world_data
         .html_pages
         .get(&npc_self_id.to_string())
         .is_some_and(|h| html_has_service_bypass(h));
-    let service = PrimaryServiceFlags {
-        has_npc_shop,
-        has_multisell,
-        is_temple_priest,
-        is_warehouse,
-        has_service_html_bypass,
-        is_blacksmith_service: is_dual_sword,
-    };
     let has_quest = super::quests::handles_npc(npc_self_id);
-    // Only allow DirectTalk to open a quest directly for non-service NPCs when
-    // the player has an active ("started") quest there; unstarted/ineligible/
+    // Only allow DirectTalk to open a quest directly for non-core-service NPCs
+    // when the player has an active ("started") quest there; unstarted/ineligible/
     // completed quests remain reachable via the explicit Quest link so players
     // never see false quest refusals on a normal NPC click.
-    let has_quest_dialog = if !has_primary_service(service) && has_quest {
+    let has_core_service = has_npc_shop
+        || is_merchant
+        || has_multisell
+        || is_blacksmith
+        || is_warehouse
+        || has_service_html_bypass
+        || is_temple_priest;
+    let has_quest_dialog = if !has_core_service && has_quest {
         super::quests::has_started_quest_at_npc(store, state, conn_id, npc_self_id)
     } else {
         false
+    };
+    let service = PrimaryServiceFlags {
+        has_npc_shop: has_npc_shop || is_merchant,
+        has_multisell: has_multisell || is_blacksmith,
+        is_temple_priest: is_temple_priest || (is_guild_master && !has_quest_dialog),
+        is_warehouse,
+        has_service_html_bypass,
+        is_blacksmith_service: is_blacksmith,
     };
     let route = decide_npc_dialog_route(NpcDialogFacts {
         click: NpcClickKind::DirectTalk,
@@ -683,9 +868,12 @@ pub(super) fn on_npc_talk(
                     npc_object_id,
                     npc_self_id,
                     &npc_name,
+                    &npc_title,
+                    &npc_kind,
                     has_quest,
-                    has_npc_shop,
-                    is_dual_sword,
+                    has_npc_shop || is_merchant,
+                    is_blacksmith,
+                    is_guild_master,
                     outbound,
                 );
             }
@@ -698,9 +886,12 @@ pub(super) fn on_npc_talk(
                 npc_object_id,
                 npc_self_id,
                 &npc_name,
+                &npc_title,
+                &npc_kind,
                 quest_link,
-                has_npc_shop,
-                is_dual_sword,
+                has_npc_shop || is_merchant,
+                is_blacksmith,
+                is_guild_master,
                 outbound,
             );
         }
@@ -713,9 +904,12 @@ pub(super) fn on_npc_talk(
                 npc_object_id,
                 npc_self_id,
                 &npc_name,
+                &npc_title,
+                &npc_kind,
                 has_quest,
-                has_npc_shop,
-                is_dual_sword,
+                has_npc_shop || is_merchant,
+                is_blacksmith,
+                is_guild_master,
                 outbound,
             );
         }
@@ -730,15 +924,26 @@ fn show_default_talk(
     npc_object_id: u32,
     npc_self_id: u32,
     npc_name: &str,
+    npc_title: &str,
+    npc_kind: &str,
     quest_link: bool,
     has_npc_shop: bool,
-    is_dual_sword_smith: bool,
+    is_blacksmith: bool,
+    is_guild_master: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let key = npc_self_id.to_string();
     let mut html = match world_data.html_pages.get(&key) {
         Some(page) => page.clone(),
-        None => default_greeting_html(npc_name),
+        None => default_greeting_html(
+            npc_self_id,
+            npc_name,
+            npc_title,
+            npc_kind,
+            has_npc_shop,
+            is_blacksmith,
+            is_guild_master,
+        ),
     };
 
     if has_npc_shop && !html.to_ascii_lowercase().contains("buy-shop") {
@@ -748,7 +953,7 @@ fn show_default_talk(
         );
     }
 
-    if is_dual_sword_smith {
+    if is_blacksmith {
         let link = format!("multisell {npc_self_id}");
         if !html.to_ascii_lowercase().contains(&link) {
             html = inject_before_body_end(
@@ -758,6 +963,20 @@ fn show_default_talk(
                 ),
             );
         }
+    }
+
+    if is_guild_master && !html.to_ascii_lowercase().contains("change-class") {
+        html = inject_before_body_end(
+            &html,
+            r#"<br><a action="bypass -h change-class menu">Listen to information about class transfer</a><br><a action="bypass -h clan menu">Clan</a><br></body>"#,
+        );
+    }
+
+    if npc_kind == "Adventurer" && !html.to_ascii_lowercase().contains("bypass -h adventurer") {
+        html = inject_before_body_end(
+            &html,
+            r#"<br><a action="bypass -h adventurer">Raid Boss &amp; Quest Information</a><br></body>"#,
+        );
     }
 
     if quest_link {
@@ -1279,7 +1498,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 30);
+        assert_eq!(BypassCommand::ALL.len(), 33);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");

@@ -1904,11 +1904,28 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if full.summary.c4_parity_complete {
             return Err("c4ParityComplete must be false while non-green contracts or JS debt remain".to_string());
         }
-        if full.summary.verified_e2e_green != 19 {
+        if full.summary.verified_e2e_green != 23 {
             return Err(format!(
-                "expected exactly 19 VerifiedE2eGreen checks, got {}",
+                "expected exactly 23 VerifiedE2eGreen checks, got {}",
                 full.summary.verified_e2e_green
             ));
+        }
+        let d6 = build_completeness_map_report(repo_root, Some(DomainId::Domain6));
+        for (cid, needle) in [
+            ("d6.skill_trainer_learning", "autoLearnSkills"),
+            ("d6.class_transfers_1_2_3", "autoClassMaster"),
+        ] {
+            let c = d6
+                .contracts
+                .iter()
+                .find(|c| c.id == cid)
+                .ok_or_else(|| format!("missing {cid} in D6 map"))?;
+            if c.status != crate::c4_map::ContractStatus::Blind {
+                return Err(format!("{cid} must remain Blind until canonical C4 oracle passes"));
+            }
+            if !c.temporary_shortcut.as_deref().is_some_and(|s| s.contains(needle)) {
+                return Err(format!("{cid} missing temporary_shortcut mentioning {needle}"));
+            }
         }
         let d0 = build_completeness_map_report(repo_root, Some(DomainId::Domain0));
         if d0.domain_filter != Some(0)

@@ -58,6 +58,28 @@ pub(super) fn is_temple_priest(npc_self_id: u32) -> bool {
     TEMPLE_PRIEST_IDS.contains(&npc_self_id)
 }
 
+#[inline]
+pub(super) fn is_guild_master_npc(kind: &str, title: &str) -> bool {
+    let tl = title.to_ascii_lowercase();
+    matches!(
+        kind,
+        "Guild Master" | "Guild Coach" | "Trainer" | "VillageMaster"
+    ) || tl.contains("grand master")
+        || tl.contains("grand magister")
+        || tl.contains("high priest")
+        || tl.contains("high prefect")
+        || tl.contains("head blacksmith")
+        || tl.contains("warehouse chief")
+        || tl.contains("master")
+        || tl.contains("magister")
+        || tl.contains("prefect")
+        || tl.contains("seer")
+        || tl.contains("tetrarch")
+        || tl.contains("abyssal celebrant")
+        || tl.contains("priest of the earth")
+        || tl.contains("hierarch")
+}
+
 const FIRST_PROF_MAP: &[(i32, &[i32])] = &[
     (0, &[1, 4, 7]),
     (10, &[11, 15]),
@@ -1425,8 +1447,15 @@ pub(super) fn handle_bypass_change_class(
     parts: &[&str],
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let priest = has_nearby_talk_npc(state, conn_id)
-        .filter(|&(_, self_id)| TEMPLE_PRIEST_IDS.contains(&self_id));
+    let priest = has_nearby_talk_npc(state, conn_id).filter(|&(_, self_id)| {
+        if TEMPLE_PRIEST_IDS.contains(&self_id) {
+            return true;
+        }
+        state.npc_world.npcs.values().any(|n| {
+            n.template.self_id == self_id
+                && is_guild_master_npc(&n.template.kind, &n.template.title)
+        })
+    });
 
     let Some((char_id, current_class_id, current_level, busy, using_admin)) =
         state.sessions.get(&conn_id).and_then(|s| {
@@ -1473,20 +1502,33 @@ pub(super) fn handle_bypass_change_class(
 
     let sub = parts.get(1).copied().unwrap_or("");
     if sub == "menu" {
-        let race = parts.get(2).copied().unwrap_or("");
-        if matches!(race, "human" | "elven" | "darkelven" | "orcdwarf") {
-            let key = format!("Gatekeeper/class-transfer-{race}");
-            if let Some(page) = runtime.world_data.html_pages.get(&key) {
-                let html = if priest.is_some() {
-                    let link = format!(
-                        "<br><a action=\"bypass -h quest {THIRD_PROFESSION_QUEST_ID} offer\">Third Profession Field Trial</a><br></body>"
-                    );
-                    inject_before_body_end(page, &link)
-                } else {
-                    page.clone()
-                };
-                send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
+        let race_arg = parts.get(2).copied().unwrap_or("");
+        let race = if matches!(race_arg, "human" | "elven" | "darkelven" | "orcdwarf") {
+            race_arg
+        } else {
+            let actor_race = state
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| s.actor.as_ref())
+                .map_or(0, |a| a.race);
+            match actor_race {
+                1 => "elven",
+                2 => "darkelven",
+                3 | 4 => "orcdwarf",
+                _ => "human",
             }
+        };
+        let key = format!("Gatekeeper/class-transfer-{race}");
+        if let Some(page) = runtime.world_data.html_pages.get(&key) {
+            let html = if priest.is_some_and(|(_, sid)| TEMPLE_PRIEST_IDS.contains(&sid)) {
+                let link = format!(
+                    "<br><a action=\"bypass -h quest {THIRD_PROFESSION_QUEST_ID} offer\">Third Profession Field Trial</a><br></body>"
+                );
+                inject_before_body_end(page, &link)
+            } else {
+                page.clone()
+            };
+            send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
         }
         return;
     }

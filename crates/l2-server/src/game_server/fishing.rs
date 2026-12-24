@@ -943,11 +943,7 @@ pub(super) fn handle_bypass_fisherman(
                             missing.len()
                         ))
                     }
-                    Err(msg) => {
-                        let fail = encode_action_failed();
-                        queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                        Some(msg)
-                    }
+                    Err(msg) => Some(msg),
                 }
             }
         }

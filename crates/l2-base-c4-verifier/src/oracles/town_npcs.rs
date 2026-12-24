@@ -3089,14 +3089,91 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                         };
                         match bp_res {
                             Ok(bp_pkt) => {
+                                let is_outside_ziggurat = matches!(svc.id, 8095..=8102 | 8114..=8119);
                                 if svc.expected_bypass_needle == "seven-signs-dungeon-teleport"
                                     && bp_pkt.opcode == Some(0x28)
                                 {
                                     let _ = complete_teleport_barrier(&mut client, bp_pkt.seq, timeout);
-                                    svc_failed.push(format!(
-                                        "{}(id={} unregistered_teleport_0x28)",
-                                        svc.name, svc.id
-                                    ));
+                                    if is_outside_ziggurat {
+                                        svc_failed.push(format!(
+                                            "{}(id={} unregistered_teleport_0x28)",
+                                            svc.name, svc.id
+                                        ));
+                                    } else {
+                                        // Inside exit Ziggurat (e.g. 8103) canonically allows leaving even when unregistered.
+                                        svc_passed += 1;
+                                    }
+                                } else if svc.expected_bypass_needle == "multisell"
+                                    && bp_pkt.opcode == Some(0xd0)
+                                {
+                                    // Double-Lock: verify Mendio (7504) returns a non-empty MultiSell list.
+                                    match crate::wire_client::decode_multi_sell_list(&bp_pkt.body) {
+                                        Ok(ms) if !ms.entries.is_empty() => svc_passed += 1,
+                                        Ok(_) => svc_failed.push(format!("{}(id={} multisell_empty)", svc.name, svc.id)),
+                                        Err(e) => svc_failed.push(format!("{}(id={} multisell_decode:{e:?})", svc.name, svc.id)),
+                                    }
+                                } else if svc.expected_bypass_needle == "buy"
+                                    && bp_pkt.opcode == Some(0x11)
+                                    && matches!(svc.id, 8256 | 8300)
+                                {
+                                    // Double-Lock: verify dynamic traders Leon (8256) & Drumond (8300) serve
+                                    // non-empty PurchaseList and execute a real live Purchase (0x1f) persisted to DB.
+                                    let buy_res: Result<(), String> = (|| {
+                                        let pl = crate::wire_client::decode_purchase_list(&bp_pkt.body)
+                                            .map_err(|e| format!("purchase_list_decode:{e:?}"))?;
+                                        let &(item_id, unit_price) = pl
+                                            .entries
+                                            .iter()
+                                            .filter(|&&(_, p)| p > 0)
+                                            .min_by_key(|&&(_, p)| p)
+                                            .ok_or_else(|| "purchase_list_empty".to_string())?;
+                                        let _ = client.wait_packet(
+                                            bp_pkt.seq.saturating_add(1),
+                                            Duration::from_millis(400),
+                                            |p| p.opcode == Some(0x25),
+                                        );
+                                        let grant = unit_price.saturating_mul(2).max(10_000);
+                                        let seq_g = client.next_seq();
+                                        client.bypass(&format!("admin-give-adena {CHAR_NAME} {grant}"))?;
+                                        let _ = client.wait_packet(seq_g, timeout, |p| p.opcode == Some(0x1b))?;
+                                        let qty_before: i64 = {
+                                            let conn = open_db_readonly(&db_path)?;
+                                            conn.query_row(
+                                                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0",
+                                                rusqlite::params![CHAR_NAME, item_id],
+                                                |r| r.get(0),
+                                            )
+                                            .map_err(|e| format!("db_pre_qty:{e}"))?
+                                        };
+                                        let mut buy = Vec::with_capacity(17);
+                                        buy.push(0x1f);
+                                        buy.extend_from_slice(&pl.list_id.to_le_bytes());
+                                        buy.extend_from_slice(&1i32.to_le_bytes());
+                                        buy.extend_from_slice(&item_id.to_le_bytes());
+                                        buy.extend_from_slice(&1i32.to_le_bytes());
+                                        let seq_buy = client.next_seq();
+                                        client.send_raw(&buy)?;
+                                        let _ = client
+                                            .wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x1b))
+                                            .map_err(|e| format!("buy_no_0x1b:{e}"))?;
+                                        let qty_after: i64 = {
+                                            let conn = open_db_readonly(&db_path)?;
+                                            conn.query_row(
+                                                "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0",
+                                                rusqlite::params![CHAR_NAME, item_id],
+                                                |r| r.get(0),
+                                            )
+                                            .map_err(|e| format!("db_post_qty:{e}"))?
+                                        };
+                                        if qty_after != qty_before + 1 {
+                                            return Err(format!("db_qty_mismatch:{qty_before}->{qty_after}"));
+                                        }
+                                        Ok(())
+                                    })();
+                                    match buy_res {
+                                        Ok(()) => svc_passed += 1,
+                                        Err(e) => svc_failed.push(format!("{}(id={} {e})", svc.name, svc.id)),
+                                    }
                                 } else if bp_pkt.opcode == Some(0x0f) {
                                     let _ = client.wait_packet(
                                         bp_pkt.seq.saturating_add(1),
@@ -3365,7 +3442,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     // Step F: Data-driven world-wide peaceful / merchant / combined / service / active-quest NPC sweep
     // (reuses the single isolated 0-bot server via 4 concurrent admin TCP workers).
-    crate::oracles::world_npc_sweep::run_world_npc_sweep(&mut ctx, &config.data_dir, game_port, timeout);
+    crate::oracles::world_npc_sweep::run_world_npc_sweep(&mut ctx, &config.data_dir, &db_path, game_port, timeout);
 
     if let Err(err) = client.logout_and_close_ack(timeout) {
         ctx.fail(

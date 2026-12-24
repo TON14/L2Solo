@@ -252,6 +252,58 @@ const GATEKEEPER_LISTS: &[(u32, &[(u32, &str)])] = &[
         ],
     ),
     (
+        7727,
+        &[
+            (33, "1st Floor Human Wizard Guild"),
+            (34, "2nd Floor Elven Wizard Guild"),
+            (35, "3rd Floor Dark Wizard Guild"),
+            (43, "Oren Castle Town"),
+        ],
+    ),
+    (
+        7716,
+        &[
+            (32, "Ground Floor Lobby"),
+            (34, "2nd Floor Elven Wizard Guild"),
+            (35, "3rd Floor Dark Wizard Guild"),
+        ],
+    ),
+    (
+        7719,
+        &[
+            (32, "Ground Floor Lobby"),
+            (33, "1st Floor Human Wizard Guild"),
+            (35, "3rd Floor Dark Wizard Guild"),
+        ],
+    ),
+    (
+        7722,
+        &[
+            (32, "Ground Floor Lobby"),
+            (33, "1st Floor Human Wizard Guild"),
+            (34, "2nd Floor Elven Wizard Guild"),
+        ],
+    ),
+    (
+        7836,
+        &[
+            (47, "The Town of Giran"),
+            (43, "Oren Castle Town"),
+            (49, "Hunter's Village"),
+            (46, "Aden Castle Town"),
+            (25, "The Town of Dion"),
+        ],
+    ),
+    (
+        7878,
+        &[
+            (59, "The Town of Giran"),
+            (65, "The Town of Dion"),
+            (70, "Heine"),
+            (9, "Talking Island Village"),
+        ],
+    ),
+    (
         7177,
         &[
             (47, "The Town of Giran"),
@@ -536,6 +588,15 @@ pub(super) fn cruma_tower_destination(npc_id: u32, teleport_id: u32) -> Option<G
 }
 
 pub(super) fn seven_signs_dungeon_html(npc_id: u32) -> Option<String> {
+    if npc_id == 12_250 {
+        return Some(
+            "<html><body>Heart of Warding:<br>\
+             A faint glow pulses from the stone guarding the entrance to Antharas' Lair.<br><br>\
+             <a action=\"bypass -h gatekeeper-teleport antharas\">Enter Antharas' Lair</a>\
+             </body></html>"
+                .to_string(),
+        );
+    }
     let ep = ZIGGURAT_ENDPOINTS.iter().find(|e| e.npc_id == npc_id)?;
     let action = if ep.outside {
         "Enter the Forbidden Sanctum"
@@ -554,6 +615,7 @@ pub(super) fn seven_signs_dungeon_html(npc_id: u32) -> Option<String> {
     ))
 }
 
+#[cfg(test)]
 pub(super) fn seven_signs_dungeon_destination(npc_id: u32) -> Option<GatekeeperDestination> {
     ZIGGURAT_ENDPOINTS
         .iter()
@@ -884,6 +946,41 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
         }
         return;
     };
+
+    if talk.self_id == 12_250 && raw_dest == "antharas" {
+        const PORTAL_STONE_ID: u32 = 3865;
+        let has_stone = runtime
+            .store
+            .lock()
+            .ok()
+            .and_then(|st| st.character_by_id(char_id))
+            .is_some_and(|ch| ch.items.iter().any(|it| it.self_id == PORTAL_STONE_ID && it.amount > 0));
+        if !has_stone {
+            send_npc_html(
+                &mut state.sessions,
+                conn_id,
+                talk.object_id,
+                "<html><body>Heart of Warding:<br>You need a Portal Stone to enter Antharas' Lair.</body></html>",
+                outbound,
+            );
+            return;
+        }
+        if !teleport_to(
+            runtime,
+            state,
+            conn_id,
+            173_826,
+            115_333,
+            -7_708,
+            head,
+            false,
+            outbound,
+        ) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        }
+        return;
+    }
 
     let Some(dest) = raw_dest
         .parse::<u32>()
@@ -1337,19 +1434,66 @@ pub(super) fn handle_bypass_seven_signs_dungeon_teleport(
         return;
     };
 
-    let Some(dest) = talk
+    let Some(ep) = talk
         .as_ref()
-        .and_then(|t| seven_signs_dungeon_destination(t.self_id))
+        .and_then(|t| ZIGGURAT_ENDPOINTS.iter().find(|e| e.npc_id == t.self_id))
     else {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
+    };
+    let dest = GatekeeperDestination {
+        loc_x: ep.loc_x,
+        loc_y: ep.loc_y,
+        loc_z: ep.loc_z,
+        price: 0,
     };
 
     if busy || has_nearby_talk_npc(state, conn_id).is_none() {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
+    }
+
+    // Canonical C4 Seven Signs dungeon gating (`SevenSignsDungeonTeleport.js` +
+    // `l2_siege_core::seven_signs::check_dungeon_access`): outside Ziggurat entries
+    // require matching registration & seal ownership when `restrict_dungeons` is enabled.
+    // Inside exit Ziggurats (`ep.outside == false`) always allow leaving.
+    let ssq_cfg = state.sim.config.seven_signs.clone();
+    if ep.outside && ssq_cfg.enabled && ssq_cfg.restrict_dungeons {
+        let now = state.epoch_now_ms();
+        state.sim.seven_signs.initialize(&ssq_cfg, now);
+        state.sim.seven_signs.hydrate_from_store(&runtime.store);
+        let actor_id = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref())
+            .map_or(0, |a| a.char_id);
+        let player_side = state
+            .sim
+            .seven_signs
+            .players
+            .get(&actor_id)
+            .map_or(0, |p| p.side);
+        let seal = if ep.npc_id < 8114 { 1 } else { 2 };
+        let (accessible, _) = l2_siege_core::seven_signs::check_dungeon_access(
+            state.sim.seven_signs.period,
+            state.sim.seven_signs.winner,
+            state.sim.seven_signs.owners,
+            player_side,
+            seal,
+        );
+        if !accessible {
+            let talk_obj_id = talk.as_ref().map_or(0, |t| t.object_id);
+            send_npc_html(
+                &mut state.sessions,
+                conn_id,
+                talk_obj_id,
+                "<html><body>Gatekeeper Ziggurat:<br>You cannot use this gate. Check your Seven Signs registration and seal ownership.</body></html>",
+                outbound,
+            );
+            return;
+        }
     }
 
     if refuse_karma_teleport(state, conn_id, outbound) {
@@ -1770,7 +1914,10 @@ mod tests {
         let snap = state.hot_world.get_entity(p1 as u32).unwrap();
         assert_eq!((snap.x as i32, snap.y as i32, snap.z as i32), (17724, 114004, -11672));
 
-        // Move beside Ziggurat 8095 -> enter Forbidden Sanctum.
+        // Move beside Ziggurat 8095 with Seven Signs dungeon restriction enabled ->
+        // unregistered player is refused (negative control).
+        state.sim.config.seven_signs.enabled = true;
+        state.sim.config.seven_signs.restrict_dungeons = true;
         let _ = state.hot_world.set_position(p1 as u32, -41564.0, 209356.0, -5088.0);
         let mut z_talk = Vec::new();
         super::super::npc_dialog::on_npc_talk(&runtime.world_data, &runtime.store, &mut state, 1, ziggurat, &mut z_talk);
@@ -1778,6 +1925,27 @@ mod tests {
         assert!(z_html.contains("Necropolis of Sacrifice"));
         assert!(z_html.contains("bypass -h seven-signs-dungeon-teleport"));
 
+        let mut z_tp_denied = Vec::new();
+        runtime.on_html_link(&mut state, 1, "seven-signs-dungeon-teleport", &mut z_tp_denied);
+        assert!(
+            !packets_for(&z_tp_denied, 1).iter().any(|p| p[0] == 0x28),
+            "unregistered player must not teleport past outside Ziggurat 8095"
+        );
+        let (_, denied_html) = decode_npc_html(&packets_for(&z_tp_denied, 1)[0]);
+        assert!(denied_html.contains("Seven Signs registration"));
+
+        // Positive control: registered player during competition enters Forbidden Sanctum.
+        let now = state.epoch_now_ms();
+        state.sim.seven_signs.period = l2_siege_core::seven_signs::SSQ_COMPETE;
+        state.sim.seven_signs.players.insert(
+            p1,
+            super::super::seven_signs::SsqPlayer {
+                side: l2_siege_core::seven_signs::SIDE_DAWN,
+                seal: 1,
+                ..Default::default()
+            },
+        );
+        let _ = now;
         let mut z_tp = Vec::new();
         runtime.on_html_link(&mut state, 1, "seven-signs-dungeon-teleport", &mut z_tp);
         assert!(packets_for(&z_tp, 1).iter().any(|p| p[0] == 0x28));

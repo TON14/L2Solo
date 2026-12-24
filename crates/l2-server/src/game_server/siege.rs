@@ -3049,6 +3049,37 @@ pub(super) fn castle_service_npc_talk(
         send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
         return true;
     }
+    if let Some(castle) = world_data
+        .castle_services
+        .castles
+        .iter()
+        .find(|c| c.gates.contains_key(&npc_self_id))
+        .or_else(|| {
+            (npc_self_id == 12323)
+                .then(|| world_data.castle_services.castle(5))
+                .flatten()
+        })
+    {
+        let name = castle_name(castle.id);
+        let mut html = format!("<html><body>{name} Castle Gatekeeper:<br>");
+        if let Some(actions) = castle.gates.get(&npc_self_id) {
+            for act in actions {
+                let op = if act.open { "open" } else { "close" };
+                html.push_str(&format!(
+                    "<a action=\"bypass -h castle-chamberlain door {op} all\">{}</a><br>",
+                    escape_html(&act.label)
+                ));
+            }
+        } else if npc_self_id == 12323 {
+            html.push_str(
+                "<a action=\"bypass -h castle-chamberlain door open all\">Open All Castle Gates</a><br>\
+                 <a action=\"bypass -h castle-chamberlain door close all\">Close All Castle Gates</a><br>",
+            );
+        }
+        html.push_str("</body></html>");
+        send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
+        return true;
+    }
     if let Some(castle_id) = mass_teleporter_castle_id(world_data, npc_self_id) {
         let html = render_mass_teleporter_html(state, castle_id, "");
         send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
@@ -3078,6 +3109,18 @@ pub(super) fn chamberlain_bypass(
     let ready = check_actor_ready_for_castle_service(state, conn_id, |self_id| {
         if let Some(cid) = chamberlain_castle_id(&runtime.world_data, self_id) {
             resolved_castle = cid;
+            true
+        } else if let Some(castle) = runtime
+            .world_data
+            .castle_services
+            .castles
+            .iter()
+            .find(|c| c.gates.contains_key(&self_id))
+        {
+            resolved_castle = castle.id;
+            true
+        } else if self_id == 12323 {
+            resolved_castle = 5;
             true
         } else {
             false

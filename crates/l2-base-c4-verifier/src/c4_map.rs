@@ -165,6 +165,7 @@ pub struct C4Contract {
     pub status: ContractStatus,
     pub linked_checks: &'static [&'static str],
     pub gap_reason: &'static str,
+    pub temporary_shortcut: Option<&'static str>,
 }
 
 /// Serializable contract view emitted by `--map --json`.
@@ -178,6 +179,8 @@ pub struct C4ContractView {
     pub status: ContractStatus,
     pub linked_checks: Vec<String>,
     pub gap_reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temporary_shortcut: Option<String>,
 }
 
 impl From<&C4Contract> for C4ContractView {
@@ -190,6 +193,7 @@ impl From<&C4Contract> for C4ContractView {
             status: c.status,
             linked_checks: c.linked_checks.iter().map(|s| (*s).to_string()).collect(),
             gap_reason: c.gap_reason.to_string(),
+            temporary_shortcut: c.temporary_shortcut.map(str::to_string),
         }
     }
 }
@@ -474,6 +478,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["lobby_relog::login_server_auth"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d0.races_starter_classes_lobby",
@@ -482,6 +487,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["lobby_relog::races_starter_classes_lobby"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d0.live_pvp_pk_karma_wash",
@@ -490,6 +496,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::live_pvp_pk_karma_wash"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d0.enter_world_smoke",
@@ -498,6 +505,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["lobby_relog::enter_world"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d0.rapid_relog_smoke",
@@ -506,6 +514,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["lobby_relog::rapid_relog_3x"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d0.pvp_flag_duration_20s",
@@ -514,6 +523,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::pvp_flag_duration_20s"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d0.concurrent_logout_race",
@@ -522,6 +532,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["lobby_relog::concurrent_logout_race"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -534,6 +545,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for completing a positive player-to-player trade and verifying atomic rollback on cancel.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.private_warehouse_deposit_withdraw",
@@ -542,6 +554,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Private Warehouse item deposit, withdrawal, 30-Adena per-item fee, and relog persistence.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.freight_delivery",
@@ -550,6 +563,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Freight send/receive wire packets and cross-town persistence.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.private_store_buy_package",
@@ -558,6 +572,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Private Store Buy and Package Sell setup, execution, and settlement.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.weight_penalties",
@@ -566,6 +581,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for weight penalty regen, speed, and action blocking thresholds.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.grade_penalties",
@@ -574,6 +590,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for under-level weapon and armor grade penalties across D through S grades.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.inventory_warehouse_slot_limits",
@@ -582,6 +599,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage enforcing inventory and warehouse slot caps (including Dwarf bonuses).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.item_destroy",
@@ -590,6 +608,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for destroying items, stack decrements, and refusing equipped or invalid targets.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.castle_shop_tax_live",
@@ -598,6 +617,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage verifying non-zero castle tax surcharge on NPC shop purchases and credit to castle treasury.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.content_cross_reference_integrity",
@@ -606,6 +626,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::content_cross_reference_integrity"],
         gap_reason: "Static JSON cross-reference audit only; does not execute live NPC interactions.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.npc_spawn_catalogue_audit",
@@ -614,6 +635,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::npc_spawn_catalogue_audit"],
         gap_reason: "Static spawn catalogue check only; does not verify live NPC behavior or combat/service loops.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.content_audit_coverage",
@@ -622,6 +644,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::content_audit_coverage"],
         gap_reason: "Static coverage counter only; no live gameplay loop verified.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.spawn_catalogue_full_gap",
@@ -630,6 +653,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::spawn_catalogue_full_gap"],
         gap_reason: "Static spawn diff report only; no live spawn interaction verified.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.npc_catalogue_audit",
@@ -638,6 +662,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::npc_catalogue_audit"],
         gap_reason: "Static template audit only; no live wire verification.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.invalid_npc_negative",
@@ -646,6 +671,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::invalid_npc_negative"],
         gap_reason: "Negative-refusal-only check without pairing a full live service transaction.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.all_town_live_sweep",
@@ -654,6 +680,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::all_town_live_sweep"],
         gap_reason: "Gatekeeper HTML grep smoke only; never executes actual teleports or deducts fees.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.managed_spawns_gap",
@@ -662,6 +689,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::managed_spawns_gap"],
         gap_reason: "Absence-only static gap check; does not verify managed spawn behavior live.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.content_cross_reference_gap",
@@ -670,38 +698,43 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::content_cross_reference_gap"],
         gap_reason: "Static gap counter only; no live runtime loop executed.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.dynamic_service_npcs_gap",
         domain: DomainId::Domain1,
         title: "Dynamic service NPCs gap check",
-        status: ContractStatus::SmokeOnly,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["town_npcs::dynamic_service_npcs_gap"],
-        gap_reason: "Static gap audit only; does not verify dynamic service transactions live.",
+        gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.world_merchants_live_sweep",
         domain: DomainId::Domain1,
         title: "World merchants dialog sweep",
-        status: ContractStatus::SmokeOnly,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["town_npcs::world_merchants_live_sweep"],
-        gap_reason: "Menu-open smoke only; never buys or sells items or checks Adena/tax changes.",
+        gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.world_combined_service_quest_live_sweep",
         domain: DomainId::Domain1,
         title: "World combined service/quest NPC dialog sweep",
-        status: ContractStatus::SmokeOnly,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["town_npcs::world_combined_service_quest_live_sweep"],
-        gap_reason: "Non-stub HTML check only; never completes service actions or quest transitions.",
+        gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.world_service_npcs_live_sweep",
         domain: DomainId::Domain1,
         title: "World service NPCs dialog sweep",
-        status: ContractStatus::SmokeOnly,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["town_npcs::world_service_npcs_live_sweep"],
-        gap_reason: "Menu-open smoke only; never executes warehouse, blacksmith, or service actions.",
+        gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.item_shop_numeric_audit",
@@ -710,6 +743,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::item_shop_numeric_audit"],
         gap_reason: "Static snapshot comparison only; does not execute live NPC buy/sell trades.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.trade_self_rejected",
@@ -718,6 +752,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::trade_self_rejected"],
         gap_reason: "Negative-refusal-only check without a positive P2P trade completion.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.trade_request_decline",
@@ -726,6 +761,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::trade_request_decline"],
         gap_reason: "Decline-only trade smoke; never accepts, adds items/adena, or commits a trade.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.warehouse_far_rejected",
@@ -734,6 +770,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::warehouse_far_rejected"],
         gap_reason: "Negative-refusal-only distance check without live deposit/withdraw.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.warehouse_open_positive",
@@ -742,6 +779,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::warehouse_open_positive"],
         gap_reason: "Menu-open smoke only; never deposits, withdraws, checks 30-Adena fee, or relogs.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.shop_castle_tax_ownerless",
@@ -750,6 +788,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::shop_castle_tax"],
         gap_reason: "Covers ownerless 0% tax only; never verifies positive castle tax (>0%) or treasury credit.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.private_store_manage_sell",
@@ -758,6 +797,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::private_store_manage_sell"],
         gap_reason: "Opens sell management UI only without verifying buyer transaction or persistence.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.multisell_list_tax_enchant",
@@ -766,6 +806,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::multisell_list_tax_enchant"],
         gap_reason: "Never counts lists; Debug string OR-check passes via a single unused duty_free field without castle tax, keep_enchanted, or live exchange.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.karma_npc_refusal",
@@ -774,6 +815,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::karma_npc_refusal"],
         gap_reason: "Setup-blocked by missing Layer-1 PvP; shares c1 after arena check; refusal probe requires 0x0f HTML and omits sell and withdraw paths.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.clan_warehouse_cp_cl_view_privilege",
@@ -782,6 +824,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::clan_warehouse_cp_cl_view_privilege"],
         gap_reason: "Checks 0x42 packet arrival only for authorized member without decoding payload items, executing live withdrawal (0x32), verifying DB transfer, or testing insufficient-priv withdrawal rejection.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.private_store_quit_unlocks_trade",
@@ -790,6 +833,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::OracleReadyRed,
         linked_checks: &["clans_economy_endgame::private_store_quit_unlocks_trade"],
         gap_reason: "Anti-stub live E2E check currently failing against the Layer-1 server.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.ground_drop_lifecycle",
@@ -798,6 +842,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::ground_drop_lifecycle"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.private_store_partial_sell_revision",
@@ -806,6 +851,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::private_store_partial_sell_revision"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -818,6 +864,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for 2x/4x shot multipliers, cast speed, grade mismatch, multi-shot consumption, and out-of-arrows bow blocking.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.armor_set_bonuses_live",
@@ -826,6 +873,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage verifying full armor set stat bonuses activating on equip and removing on unequip.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.weapon_sa_stat_and_economy",
@@ -834,6 +882,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage across stat SAs, on-crit effects, Cheap Shot, and Miser MP/shot savings (existing SA check covers only 1 proc).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.enchanting_beyond_plus_one",
@@ -842,6 +891,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage past +0->+1 safe weapon enchant (missing overenchant risk, crystal break, blessed reset, armor/jewelry enchant, and +4 glow).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.skill_enchanting",
@@ -850,6 +900,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for skill enchant list, SP/EXP/Book of Giants consumption, success/fail progression, and enchanted effect scaling.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.henna_tattoos",
@@ -858,6 +909,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for dye equip/remove, class/slot restrictions, +5 stat cap, and cancel fee refunds.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.dance_song_mp_stacking",
@@ -866,6 +918,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for cumulative Dance/Song MP cost stacking across active buff slots.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.cp_combat_potions_regen",
@@ -874,6 +927,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for PvP CP depletion before HP, CP potions, and resting/standing CP regen.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.weapon_archetype_mechanics",
@@ -882,6 +936,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for weapon archetype rules (polearm multi-target cone, dual hit split, dagger crit, fist hits, bow reuse).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.posture_toggle",
@@ -890,6 +945,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["combat_ai_pets::posture_toggle"],
         gap_reason: "Basic posture toggle packet smoke; does not test combat/casting/mount posture restrictions.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.skill_dispatch_controls",
@@ -898,6 +954,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["combat_ai_pets::skill_dispatch_controls"],
         gap_reason: "Basic dispatch guard smoke only; does not cover cast cancel, target loss, or reuse gating across skill kinds.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.equipment_reflect_catalog_audit",
@@ -906,6 +963,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["combat_ai_pets::equipment_reflect_catalog_audit"],
         gap_reason: "Static source grep audit only; zero live combat reflection verified.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.enchant_unarmed_rejected",
@@ -914,6 +972,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::enchant_unarmed_rejected"],
         gap_reason: "Negative-refusal-only check without full enchant progression coverage.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.enchant_armed_invalid_object",
@@ -922,6 +981,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::enchant_armed_invalid_object"],
         gap_reason: "Negative-refusal-only check on bogus object ID.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.enchant_safe_plus_one_positive",
@@ -930,6 +990,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::enchant_safe_plus_one_positive"],
         gap_reason: "Narrow +0->+1 safe slice only; omits +2..+3/+4 safe limits, overenchant risk, crystal break, blessed reset, and stat deltas.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.consumable_skill_integrity",
@@ -938,6 +999,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::consumable_skill_integrity"],
         gap_reason: "Omits item IDs 65/725/727, accepts deleting 1062, and live check omits HP heal/consumption and 1062/726/728.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.skill_books_and_catalog",
@@ -946,6 +1008,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::skill_books_and_catalog"],
         gap_reason: "Zero positive control for AcquireSkill (0x6c) so a stub SystemMessage passes, plus JSON ID presence only.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.damage_shield_additive_no_bow",
@@ -954,6 +1017,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::damage_shield_additive_no_bow"],
         gap_reason: "Setup-blocked by missing Layer-1 PvP damage/reflection flow; requires clean live melee reflect vs bow hit delta once PvP lands.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.effect_pool_20_and_debuff_refresh",
@@ -962,6 +1026,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::effect_pool_20_and_debuff_refresh"],
         gap_reason: "Live probe never overflows 20 slots; omits select_slot_evictions, song/dance slots, and stack_family None handling.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.cast_interrupt_maxhp_and_level",
@@ -970,6 +1035,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::cast_interrupt_maxhp_and_level"],
         gap_reason: "Calls a 3-arg pure function that does not take maxHp or level difference; a linear clamp passes without either.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.death_drop_pk6_cap5_and_white_mob_drop",
@@ -978,6 +1044,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop"],
         gap_reason: "Pure unit check supplies 1.0 and 5 directly; calling with 0.0 in server death handling defeats scanner while leaving white drop off.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.mp_consume_split_start_and_finish",
@@ -986,6 +1053,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::mp_consume_split_start_and_finish"],
         gap_reason: "Never verifies mpConsume2 deduction on cast completion or skipping mpConsume2 on mid-cast cancel.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.one_sided_clan_war_exp_quarter",
@@ -994,6 +1062,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::one_sided_clan_war_exp_quarter"],
         gap_reason: "Uses pure death EXP core assertions plus static server check; lacks full live TCP two-clan one-sided war death EXP verification.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.reflect_skill_debuff_and_overwrite",
@@ -1002,6 +1071,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::reflect_skill_debuff_and_overwrite"],
         gap_reason: "A single unused reflect_skill_magic struct field passes; omits reflectSkillPhysic, debuff filtering, and live reflection.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.debuff_land_rate_range_0_to_95",
@@ -1010,6 +1080,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::debuff_land_rate_range_0_to_95"],
         gap_reason: "Missing lower bounds (returning 0.0 everywhere passes) and omits physical debuffs.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.dispel_cancel_bane_mass_rules",
@@ -1018,6 +1089,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::dispel_cancel_bane_mass_rules"],
         gap_reason: "No positive control in select_cancel_effects (returning empty passes); omits prob=100 override and Bane/Mass Bane.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.blow_backstab_caps_shield_and_dex_crit",
@@ -1026,6 +1098,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::blow_backstab_caps_shield_and_dex_crit"],
         gap_reason: "Missing lower/upper bounds (returning 0.0 or true passes) and omits 3x shield block check.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.resurrect_confirm_dlg_and_offer_guard",
@@ -1034,6 +1107,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::resurrect_confirm_dlg_and_offer_guard"],
         gap_reason: "Never sends DlgAnswer (0xc5) to verify Revive (0x07) plus EXP restore, and omits better-offer guard.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.active_skill_stats_and_flags",
@@ -1042,6 +1116,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::active_skill_stats_and_flags"],
         gap_reason: "13 of 15 skills are JSON ID plus Debug-string checks (dead struct field passes); Aura Symphony lacks seeded positive control.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.petrify_fear_aggro_seeds_energy_territory",
@@ -1050,6 +1125,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::petrify_fear_aggro_seeds_energy_territory"],
         gap_reason: "9 of 10 mechanics check JSON selfId existence only; Sonic Focus allows OOM early stop.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.resurrect_low_wit_and_scrolls",
@@ -1058,6 +1134,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::resurrect_low_wit_and_scrolls"],
         gap_reason: "Optional match silently passes on None, tests wrong function for pet scroll 2179, and lacks lower bound on low WIT.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.positional_angle_sectors_90_deg",
@@ -1066,6 +1143,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::positional_angle_sectors_90_deg"],
         gap_reason: "Tests is_behind_target only and never exercises position_context (front sector remains hardcoded at 120 degrees).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.blow_overhit_shield_order_and_negate_level",
@@ -1074,6 +1152,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::blow_overhit_shield_order_and_negate_level"],
         gap_reason: "Omits blow overhit; zero positive controls for roll_shield_use (0 passes) and select_negate_effects (empty passes).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.mp_reuse_buckets_quiver_race_fortune_unlock",
@@ -1082,6 +1161,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::mp_reuse_buckets_quiver_race_fortune_unlock"],
         gap_reason: "Unused song field passes Debug check; quiver, reuse buckets, race restriction, Fortune, and Unlock lack behavioral assertions.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.sa_weapon_procs_partial",
@@ -1090,6 +1170,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["combat_ai_pets::sa_weapon_procs"],
         gap_reason: "Verifies only 1 SA proc live; omits remaining stat, on-crit, Cheap Shot, and Miser SA categories.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.buff_and_effect_relog_persistence",
@@ -1098,6 +1179,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::OracleReadyRed,
         linked_checks: &["lobby_relog::buff_and_effect_relog_persistence"],
         gap_reason: "Anti-stub live E2E check currently failing against the Layer-1 server.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.paired_accessory_slot_swap",
@@ -1106,6 +1188,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::OracleReadyRed,
         linked_checks: &["combat_ai_pets::paired_accessory_slot_swap"],
         gap_reason: "Anti-stub live E2E check currently failing against the Layer-1 server.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.npc_kill_item_drop",
@@ -1114,6 +1197,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::OracleReadyRed,
         linked_checks: &["combat_ai_pets::npc_kill_item_drop"],
         gap_reason: "Anti-stub live E2E check currently failing against the Layer-1 server.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.curse_of_disease_heal_halving",
@@ -1122,6 +1206,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::curse_of_disease_heal_halving"],
         gap_reason: "Pure JSON and resolve_rule metadata check with zero live TCP execution; a 1-line metadata edit passes without server gainHpMul heal or passive-regen handling.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.buff_expiry_relog_parity",
@@ -1130,6 +1215,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["lobby_relog::buff_expiry_relog_parity"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.skill_cooldown_relog_cycle",
@@ -1138,6 +1224,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["lobby_relog::skill_cooldown_relog_cycle"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.melee_kill_and_bystander_control",
@@ -1146,6 +1233,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["combat_ai_pets::melee_kill_and_bystander_control"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.posture_regen_check",
@@ -1154,6 +1242,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["combat_ai_pets::posture_regen_check"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.damage_target_modifiers",
@@ -1162,6 +1251,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["combat_ai_pets::damage_target_modifiers"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.strong_type_hp_mul_audit",
@@ -1170,6 +1260,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["combat_ai_pets::strong_type_hp_mul_audit"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -1182,6 +1273,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for recipe registration, ingredient/MP deduction, and crafted output across success rates.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d3.private_manufacture_store",
@@ -1190,6 +1282,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for opening a Dwarven manufacture workshop, setting prices, and crafting for another player.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d3.crystallize_live",
@@ -1198,6 +1291,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for crystallizing grade equipment into exact crystal counts and enforcing Crystallize skill level.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d3.fishing_full_catch_loop",
@@ -1206,6 +1300,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for the full fishing minigame combat loop through fish reward or line break.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d3.recipe_catalog_present",
@@ -1214,6 +1309,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::recipe_catalog_present"],
         gap_reason: "Static file presence check only; no crafting executed.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d3.recipe_catalog_audit",
@@ -1222,6 +1318,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::recipe_catalog_audit"],
         gap_reason: "Static JSON schema/content audit only; no live recipe execution.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d3.recipe_book_open_positive",
@@ -1230,6 +1327,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::recipe_book_open_positive"],
         gap_reason: "Menu-open smoke only; never registers a recipe or crafts an item.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d3.fishing_activity_smoke",
@@ -1238,6 +1336,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::fishing_activity"],
         gap_reason: "Narrow fishing activity smoke without full bite/pump/reel/catch completion.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d3.fishing_wire_packets_ex_13_to_16",
@@ -1246,6 +1345,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::fishing_wire_packets_ex_13_to_16"],
         gap_reason: "Tests 0xfe 0x13 only; omits 0x14, 0x15, 0x16 and full catch completion.",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -1258,6 +1358,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live server TCP E2E coverage blocking player movement through walls/cliffs/Z-layers or ranged/skill attacks without LOS.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.swimming_drowning_breath",
@@ -1266,6 +1367,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for entering water zones, breath countdown, and drowning HP loss.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.fall_damage_live",
@@ -1274,6 +1376,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for vertical drop height fall damage and safe-height threshold.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.gatekeeper_teleport_execution",
@@ -1282,6 +1385,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage confirming Gatekeeper destination coordinates, Adena fee deduction, and free newbie teleport up to Lv40.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.escape_soe_bsoe_unstuck",
@@ -1290,6 +1394,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Scroll of Escape, Blessed SoE, and Unstuck cast times, item consumption, and nearest-town destination.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.day_night_cycle",
@@ -1298,6 +1403,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for game-clock SunRise/SunSet transitions, Shadow Sense buff, and night-only spawns.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.boats_vehicles",
@@ -1306,6 +1412,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for boarding, scheduled sea routes, tickets, and dock arrivals.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.doors_catalog_audit",
@@ -1314,6 +1421,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["combat_ai_pets::doors_catalog_audit"],
         gap_reason: "Static catalog audit only; omits live multi-door state/LOS transitions.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.mob_ai_combat_loop",
@@ -1322,6 +1430,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["combat_ai_pets::mob_ai_combat_loop"],
         gap_reason: "Narrow single-mob melee engagement smoke; omits aggro radius, social assist, casting, and territory leash.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.raid_boss_spawns_present",
@@ -1330,6 +1439,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::raid_boss_spawns_present"],
         gap_reason: "Static catalog presence check only; no live raid encounter executed.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.raid_entity_balance_audit",
@@ -1338,6 +1448,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::raid_entity_balance_audit"],
         gap_reason: "Static balance JSON audit only; does not verify live boss AI or scaling.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.arena_giran_zone",
@@ -1346,6 +1457,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::arena_giran_zone"],
         gap_reason: "Narrow Giran bounds check only; omits full multi-arena PK/karma contrast.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.clan_hall_doors_and_catalog",
@@ -1354,6 +1466,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::clan_hall_doors_and_catalog"],
         gap_reason: "Zero owner open-door positive control and filename-only catalog check passable by 0-byte files.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.environmental_zones_and_arenas",
@@ -1362,6 +1475,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::environmental_zones_and_arenas"],
         gap_reason: "Filename-only zone catalog check is passable by 0-byte files and poison zone has no live TCP probe.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.raid_boss_curse_level_gap",
@@ -1370,6 +1484,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::raid_boss_curse_level_gap"],
         gap_reason: "Omits magic Raid Curse 4215 (Silence) and lacks confirmed hit on the +8 negative control.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.mob_aggro_scaling_and_hate_skills",
@@ -1378,6 +1493,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::mob_aggro_scaling_and_hate_skills"],
         gap_reason: "aggro_hate_for_skill checks >0 only; omits level-gap scaling and AggroReduce skills.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.raid_boss_minion_lifecycle",
@@ -1386,6 +1502,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::raid_boss_minion_lifecycle"],
         gap_reason: "Omits 500u minion leash, minion respawn while boss is alive, and unreachable boss teleport.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.raid_healer_and_fighter_skills",
@@ -1394,6 +1511,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::raid_healer_and_fighter_skills"],
         gap_reason: "Omits Raid Fighter skills and >50% HP negative control for healer silence.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.raid_boss_strider_curse_4258",
@@ -1402,6 +1520,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::raid_boss_strider_curse_4258"],
         gap_reason: "Omits unmounted negative control, leaves Ride (0x86) undecoded, and tries to summon Lv55+ Strider on Lv28.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.mob_aggro_delay_territory_and_chase_range",
@@ -1410,6 +1529,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::mob_aggro_delay_territory_and_chase_range"],
         gap_reason: "Checks 2 constants only; omits spawn territory gate, 3D chase distance, and |dZ| <= 500 check.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.mob_social_assist_clan_attacked",
@@ -1418,6 +1538,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::mob_social_assist_clan_attacked"],
         gap_reason: "Checks 1 constant only; zero live social-assist behavior tested.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.raid_leash_teleport_and_peace_zone_reset",
@@ -1426,6 +1547,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset"],
         gap_reason: "Live leash probe covers open-field kite only; still needs live peace-zone pull-reset verification.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.geodata_los_diagonal_slope_and_closed_doors",
@@ -1434,6 +1556,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::geodata_los_diagonal_slope_and_closed_doors"],
         gap_reason: "Omits diagonal walls, slope threshold, and closed doors (uses empty DynamicBarriers).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.geodata_los_and_doors_partial",
@@ -1442,6 +1565,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["combat_ai_pets::geodata_los_and_doors"],
         gap_reason: "Covers 1 door plus local geodata file parsing; lacks live server terrain movement and ranged/skill LOS blocking.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.spawn_corpse_decay",
@@ -1450,6 +1574,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["combat_ai_pets::spawn_corpse_decay"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -1462,6 +1587,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage driving a summoned pet to attack, take damage, and kill a target via ActionUse.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.pet_evolution_baby_pets",
@@ -1470,6 +1596,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Hatchling->Strider evolution quests/items or Baby Pet healing/buff behavior.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.strider_wyvern_riding",
@@ -1478,6 +1605,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for mount/dismount (0x86), mounted speed/flight, and attack/skill restrictions.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.pet_death_vanish_timer",
@@ -1486,6 +1614,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage confirming dead pet corpse persistence window and automatic vanish expiry.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.servitor_combat_upkeep_transfer_pain",
@@ -1494,6 +1623,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for servitor combat/skills, periodic crystal upkeep, EXP tax deduction, and Transfer Pain HP split.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_invite_accept_dismiss",
@@ -1502,6 +1632,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::party_invite_accept_dismiss"],
         gap_reason: "Membership toggle smoke only; does not cover leader transfer, loot modes, or combat reward splits.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.servitor_lifecycle_smoke",
@@ -1510,6 +1641,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["combat_ai_pets::servitor_lifecycle"],
         gap_reason: "Summon/unsummon smoke only; omits combat, skills, upkeep ticks, EXP tax, and Transfer Pain.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_remainder_random_distribution",
@@ -1518,6 +1650,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::party_remainder_random_distribution"],
         gap_reason: "Deterministic unwrap_or(1) passes without wiring RNG into server party rewards.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_spoil_loot_modes",
@@ -1526,6 +1659,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::party_spoil_loot_modes"],
         gap_reason: "Live probe exercises mode 4 only with no negative control for modes 0, 1, or 3.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.pet_hunger_autofeed_starvation_and_logout",
@@ -1534,6 +1668,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout"],
         gap_reason: "Checks only fed decrement and max_load > 0; omits <50% penalties, <55% autofeed, starvation, and logout unsummon.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.pet_inventory_equip_rename_and_pk_drop",
@@ -1542,6 +1677,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop"],
         gap_reason: "Undecoded 0xb2 passes on empty packet; omits withdraw, equip, foreign-owner guard, and PK>=6 drop.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.pet_death_exp_penalty_war_or_siege_only",
@@ -1550,6 +1686,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::pet_death_exp_penalty_war_or_siege_only"],
         gap_reason: "Negative-only check for pvp_flag; deleting the 1/4 war/siege branch completely still passes.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.pet_summon_soulshot_spiritshot",
@@ -1558,6 +1695,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::pet_summon_soulshot_spiritshot"],
         gap_reason: "Checks ExAutoSoulShot echo only; omits combat consumption, 2x boost, and Beast Spiritshot (6646).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.pet_exp_share_3d_radius_1500_and_party_order",
@@ -1566,6 +1704,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::pet_exp_share_3d_radius_1500_and_party_order"],
         gap_reason: "Pure constant plus unwired functions; omits 3D dZ distance and party-before-pet execution order.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_full_inventory_skip_and_quest_item_owner",
@@ -1574,6 +1713,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::party_full_inventory_skip_and_quest_item_owner"],
         gap_reason: "Omits quest item owner retention and non-full second member Turn-1 positive control.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_position_cadence_and_sysmsgs",
@@ -1582,6 +1722,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::party_position_cadence_and_sysmsgs"],
         gap_reason: "Missing lower bound (zero position packets passes) and omits SysMsg 108/201.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.cubics_limit_3_heal_threshold_and_olympiad_clean",
@@ -1590,6 +1731,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean"],
         gap_reason: "Single 0x48 cast only; omits 4-cubic cap enforcement, cubic tick/heal thresholds, and Olympiad cleanse.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.pet_cubic_lifecycle_partial",
@@ -1598,6 +1740,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["combat_ai_pets::pet_cubic_lifecycle"],
         gap_reason: "Partial summon/unsummon lifecycle check; omits full pet combat, feeding penalties, cubic proc ticks, and cap enforcement.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_individual_level_gap_penalty",
@@ -1606,6 +1749,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::party_individual_level_gap_penalty"],
         gap_reason: "Asserts only d1 > 0 && d2 <= d1 for Lv13+Lv28 vs Lv13 mob (+15 gap); an even split or lightly penalized Lv28 passes instead of enforcing 0 EXP.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_strict_3d_radius_1500",
@@ -1614,6 +1758,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::OracleReadyRed,
         linked_checks: &["c4_party_pets_ai::party_strict_3d_radius_1500"],
         gap_reason: "Anti-stub live E2E check currently failing against the Layer-1 server.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_adena_even_split",
@@ -1622,6 +1767,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_party_pets_ai::party_adena_even_split"],
         gap_reason: "Drops 100 Adena at dZ=0 and asserts only d2 == 50; omits c1 conservation (c1_before - c1_after == 50) and dZ > 1500 exclusion negative control.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_lifecycle",
@@ -1630,6 +1776,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::OracleReadyRed,
         linked_checks: &["clans_economy_endgame::party_lifecycle"],
         gap_reason: "Anti-stub live E2E check currently failing on PartySpelled (0xee) parity.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d5.party_reward_scope",
@@ -1638,6 +1785,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::party_reward_scope"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -1650,6 +1798,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero of ~305 C4 quests are played end-to-end live from accept through kill drop to reward turn-in.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d6.class_transfers_1_2_3",
@@ -1658,6 +1807,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for real 1st, 2nd, and 3rd class-transfer quests and NPC promotions across all 5 races.",
+        temporary_shortcut: Some("autoClassMaster (opt-in, default false)"),
     },
     C4Contract {
         id: "d6.skill_trainer_learning",
@@ -1666,6 +1816,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage verifying full trainer list, SP deduction, spellbook consumption, and learned skill usability.",
+        temporary_shortcut: Some("autoLearnSkills (opt-in, default false)"),
     },
     C4Contract {
         id: "d6.subclass_system",
@@ -1674,6 +1825,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for subclass eligibility, addition, switching, separate skills/items, and stat recomputation.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d6.quest_npc_availability_gap",
@@ -1682,6 +1834,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::quest_npc_availability_gap"],
         gap_reason: "Static availability diff only; does not play any quest end-to-end.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d6.quest_data_integrity_audit",
@@ -1690,6 +1843,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::quest_data_integrity_audit"],
         gap_reason: "Static JSON integrity check only; no quest execution verified.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d6.quest_radar_session_local_schema",
@@ -1698,6 +1852,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::quest_radar_session_local_schema"],
         gap_reason: "Schema check only; omits live quest progression and radar updates.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d6.quest_live_npc_probe",
@@ -1706,6 +1861,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::quest_live_npc_probe"],
         gap_reason: "Opens quest NPC dialog only; never accepts, progresses, or turns in a quest.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d6.world_active_quest_npcs_live_sweep",
@@ -1714,6 +1870,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["town_npcs::world_active_quest_npcs_live_sweep"],
         gap_reason: "Dialog-open sweep only; zero quests completed end-to-end.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d6.quest_registry_completeness",
@@ -1722,6 +1879,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::quest_registry_completeness"],
         gap_reason: "Checks Vec::len() count only; dummy unplayable rows pass.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d6.quest_limit_16",
@@ -1730,6 +1888,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::OracleReadyRed,
         linked_checks: &["c4_services_world::quest_limit_16"],
         gap_reason: "Anti-stub live E2E check currently failing against the Layer-1 server.",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -1742,6 +1901,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Clan Lv3->5 upgrades (items, proof of blood, member counts), notices, and clan skills.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.alliance_full_lifecycle",
@@ -1750,6 +1910,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for complete alliance creation, invite, oust, crest upload, ally chat, and dissolution.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.clan_war_full_combat",
@@ -1758,6 +1919,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for mutual/one-sided clan war declarations, war kills, relation packets, and war stop.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.clan_hall_auction_and_functions",
@@ -1766,6 +1928,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for winning a CH auction, outbid refund, rent billing, and live HP/MP/EXP/buff/teleport functions.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.castle_siege_full_loop",
@@ -1774,6 +1937,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for a complete positive Castle Siege ending with ownership transfer and Wyvern riding.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.manor_full_loop",
@@ -1782,6 +1946,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for complete Manor lord setup, seed purchase, sowing, harvesting, crop trade, and rollover.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.clan_hall_catalog_present",
@@ -1790,6 +1955,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::clan_hall_catalog_present"],
         gap_reason: "Static file presence check only; no live Clan Hall workflow executed.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.manor_order_and_trade_smoke",
@@ -1798,6 +1964,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::manor_order_and_trade"],
         gap_reason: "Narrow manor smoke without full lord setup, sow, harvest, crop sell, or rollover.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.siege_herald_clanless_rejected",
@@ -1806,6 +1973,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::siege_herald_clanless_rejected"],
         gap_reason: "Negative-refusal-only check without positive siege registration or capture.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.siege_db_clean",
@@ -1814,6 +1982,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::siege_db_clean"],
         gap_reason: "Clean DB state assertion only; does not test any siege state transition.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.clan_hall_functions_smoke",
@@ -1822,6 +1991,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::clan_hall_functions"],
         gap_reason: "Smoke check only; does not verify CH auction win, rent billing, or live buff/regen effects.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.alliance_management_smoke",
@@ -1830,6 +2000,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::alliance_management"],
         gap_reason: "Negative/narrow smoke only; omits full Lv5 alliance lifecycle.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.clan_war_lifecycle_smoke",
@@ -1838,6 +2009,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::clan_war_lifecycle"],
         gap_reason: "Smoke check only; omits full live war combat, kills, and peace stop.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.siege_artifacts_capture_smoke",
@@ -1846,6 +2018,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::siege_artifacts_capture"],
         gap_reason: "Narrow negative/smoke check without live Seal of Ruler (246) ownership transfer.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.siege_hq_and_skills_smoke",
@@ -1854,6 +2027,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::siege_hq_and_skills"],
         gap_reason: "Smoke check only; does not verify HQ HP, siege flag spawn/destroy, or live siege skills.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.alliance_oust_24h_penalty",
@@ -1862,6 +2036,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::alliance_oust_24h_penalty"],
         gap_reason: "Schema column-name check only; an unused column passes without live oust lockout.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.clan_hall_function_billing_and_regen_mul",
@@ -1870,6 +2045,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::clan_hall_function_billing_and_regen_mul"],
         gap_reason: "1.2..=5.0 range passes a hardcoded 1.5; handler only prints HTML and omits billing, MP, and EXP regen.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.castle_sales_tax_sysget_and_aden_tribute",
@@ -1878,6 +2054,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute"],
         gap_reason: "Tests 1 castle and 1 coord only; hardcoded split passes while ignoring other castles and unowned Aden.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.chamberlain_prices_and_siege_hq_hp",
@@ -1886,6 +2063,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::chamberlain_prices_and_siege_hq_hp"],
         gap_reason: "Silently skips if file absent, != 100000 accepts 99999, and never checks max_hp of HQ 247 or 326.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.manor_5pct_seller_fee_and_setting_packets",
@@ -1894,6 +2072,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets"],
         gap_reason: "Never checks reward_count drops 10 -> 9; undecoded 3-byte 0xfe 0x1f/0x20 stub passes.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.crest_size_alliance_war_stop_multibid_ch_funcs",
@@ -1902,6 +2081,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs"],
         gap_reason: "Lv1 negative-only check; 4 of 5 named systems are untested.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.siege_limits_ally_attacker_14d_cycle_chamberlain",
@@ -1910,6 +2090,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain"],
         gap_reason: "A single default constant change (7->14) passes; omits siege limits, ally-attacker guard, and Chamberlain.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.manor_lockout_price_bounds_prob_reward_type2",
@@ -1918,6 +2099,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2"],
         gap_reason: "Omits price bounds, harvest probability, reward type 2, rollover reserve, 6-min lockout window, and harvest==0 negative control.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.clan_penalties_5d_7d_10d",
@@ -1926,6 +2108,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::clan_penalties_5d_7d_10d"],
         gap_reason: "Checks lower bounds on raw SQLite expiry columns only; omits upper bounds, live TCP rejoin/reinvite/recreate refusal, and voluntary clan leave.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d7.clan_level_up_cost_lv0_to_2",
@@ -1934,6 +2117,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::clan_level_up_cost"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -1946,6 +2130,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for a complete Seven Signs registration, dungeon farming, Festival, Seal Validation, and Mammon cycle.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.dimensional_rift_full_run",
@@ -1954,6 +2139,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for party rift entry, fragment consumption, wave spawns, room jumps, and Anakazel boss room.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.olympiad_live_1v1_match",
@@ -1962,6 +2148,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for a live 1v1 Olympiad match, countdown, victory points, and spectator feed.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.noblesse_full_live_flow",
@@ -1970,6 +2157,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage verifying Noblesse grant, Tiara, Blessing skill 1323 persistence, and Noblesse teleports.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.hero_full_live_flow",
@@ -1978,6 +2166,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Hero election, aura, Hero skills, Hero Voice chat, and Infinity weapon grant.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.grand_epic_bosses_live",
@@ -1986,6 +2175,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Epic Boss lairs, entrance quests, wake-up, AI, respawn timers, and epic jewel drops.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.grand_boss_catalog_audit",
@@ -1994,6 +2184,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::grand_boss_catalog_audit"],
         gap_reason: "Static catalog audit only; no Epic Boss lair or combat tested live.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.ssq_status_response",
@@ -2002,6 +2193,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::ssq_status_response"],
         gap_reason: "Status response smoke only; omits registration, seal stones, festival, and validation.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.olympiad_competition_smoke",
@@ -2010,6 +2202,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::olympiad_competition"],
         gap_reason: "Lv10 refusal HTML smoke only; never executes an Olympiad match.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.noblesse_grant_and_status_smoke",
@@ -2018,6 +2211,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::noblesse_grant_and_status"],
         gap_reason: "Narrow refusal/status smoke only; omits Tiara, Blessing 1323, and Noblesse teleports.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.olympiad_hero_status_smoke",
@@ -2026,6 +2220,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::olympiad_hero_status"],
         gap_reason: "Refusal/status smoke only; omits Hero election, aura, skills, voice, and Infinity weapons.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.seven_signs_cycle_smoke",
@@ -2034,6 +2229,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::seven_signs_cycle"],
         gap_reason: "Status smoke only; omits live period transition, Seal Stone turn-in, and Festival.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.rift_passage_access_smoke",
@@ -2042,6 +2238,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::rift_passage_access"],
         gap_reason: "Refusal HTML smoke only; never runs a party through Rift rooms or Anakazel.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.seven_signs_dungeon_access_smoke",
@@ -2050,6 +2247,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::seven_signs_dungeon_access"],
         gap_reason: "Access gate smoke only; does not test Catacombs/Necropolis mobs or Mammon.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.seven_signs_priest_blessing_smoke",
@@ -2058,6 +2256,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::seven_signs_priest_blessing"],
         gap_reason: "Priest dialog smoke only; does not verify full Seven Signs cycle benefits.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.seven_signs_festival_50_50_weighting",
@@ -2066,6 +2265,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::seven_signs_festival_50_50_weighting"],
         gap_reason: "Zero positive control for Festival points (setting festival points to zero passes).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.olympiad_min5_entry_cleanse_bonus_and_packets",
@@ -2074,6 +2274,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets"],
         gap_reason: "Omits min-5 queue gate and cleanse; undecoded 3-byte 0xfe 0x29 stub passes.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.seven_signs_rounding_festival_pool_and_ssq_0xf5",
@@ -2082,6 +2283,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5"],
         gap_reason: "Omits festival_pool; zero positive controls at 35% and 10% thresholds (owners all zero passes).",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.olympiad_ceil_points_arenas_timings_calendar_spectator",
@@ -2090,6 +2292,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator"],
         gap_reason: "Omits 4 of 6 named systems; hardcoded delta=1 passes the (1, 1, 3) case.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d8.seven_signs_record_item",
@@ -2098,6 +2301,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::seven_signs_record_item"],
         gap_reason: "",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -2110,6 +2314,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage across chat channels, range scoping, Ally/Hero/Command Channel delivery, and mute/flood guards.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.friend_list",
@@ -2118,6 +2323,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for friend invite, accept, remove, online/offline notifications, and relog persistence.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.block_list",
@@ -2126,6 +2332,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for blocking/unblocking players and suppressing whisper/party/trade spam.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.evaluate_recommend",
@@ -2134,6 +2341,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for player recommendations, daily reset, and duplicate/self-eval guards.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.petitions_gm",
@@ -2142,6 +2350,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for petition submission, cancellation, and GM interaction packets.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.social_emotes",
@@ -2150,6 +2359,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage verifying SocialAction broadcast and combat/posture restrictions.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.walk_run_toggle",
@@ -2158,6 +2368,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage verifying movement speed delta and packet broadcast on walk/run toggle.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.community_board",
@@ -2166,6 +2377,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage for Community Board pages, region list, clan notices, and memos.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.shortcut_execution",
@@ -2174,6 +2386,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage verifying registered shortcuts actually trigger items, skills, and macros.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.macro_overwrite_and_cap_48",
@@ -2182,6 +2395,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Zero live E2E coverage enforcing macro overwrite semantics and the 48-macro per-character cap.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.shortcut_invalid_slot_rejected",
@@ -2190,6 +2404,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["lobby_relog::shortcut_invalid_slot_rejected"],
         gap_reason: "Negative-refusal-only check without shortcut execution.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.shortcut_register",
@@ -2198,6 +2413,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["lobby_relog::shortcut_register"],
         gap_reason: "Registers a single shortcut without executing item/skill/macro shortcuts.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.shortcut_relog_persist",
@@ -2206,6 +2422,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["lobby_relog::shortcut_relog_persist"],
         gap_reason: "Checks packet persistence across relog only; never executes registered shortcuts.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.cleanup_persisted",
@@ -2214,6 +2431,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["lobby_relog::cleanup_persisted"],
         gap_reason: "Cleanup persistence smoke only; omits overwrite and cap behavior.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.macro_invalid_rejected",
@@ -2222,6 +2440,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["lobby_relog::macro_invalid_rejected"],
         gap_reason: "Negative-refusal-only check without macro overwrite or 48-cap test.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.macro_create",
@@ -2230,6 +2449,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["lobby_relog::macro_create"],
         gap_reason: "Creates a single macro without testing overwrite, 48-cap, or execution.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.macro_relog_persist",
@@ -2238,6 +2458,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::SmokeOnly,
         linked_checks: &["lobby_relog::macro_relog_persist"],
         gap_reason: "Checks macro persistence across relog only; omits overwrite, 48-cap, and execution.",
+        temporary_shortcut: None,
     },
 
     // =========================================================================
@@ -2250,6 +2471,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Dynamic JS-debt scan still reports remaining JS/MJS scripts outside launcher, browser UI, and independent vector generators.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d10.formal_refinement_and_aeneas_strict",
@@ -2258,6 +2480,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "Strict judge does not yet execute formal/c4-refinement and formal/aeneas equivalence proofs.",
+        temporary_shortcut: None,
     },
     C4Contract {
         id: "d10.conformance_63_remaining_rules",
@@ -2266,6 +2489,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         status: ContractStatus::Blind,
         linked_checks: &[],
         gap_reason: "63 conformance rules remain unsupported or not-executed and outside blocking-rules.json.",
+        temporary_shortcut: None,
     },
 ];
 
@@ -2801,6 +3025,9 @@ pub fn format_completeness_map_human(report: &CompletenessMapReport) -> String {
             ));
             if !c.gap_reason.is_empty() {
                 lines.push(format!("      gap: {}", c.gap_reason));
+            }
+            if let Some(shortcut) = &c.temporary_shortcut {
+                lines.push(format!("      temporaryShortcut: {shortcut}"));
             }
         }
     }

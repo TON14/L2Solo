@@ -153,6 +153,26 @@ pub fn fetch_for_npc(list_id: u32) -> Vec<MultiSellEntry> {
     }
 }
 
+/// Returns canonical C4 town-blacksmith dual-sword combination entries
+/// (Pushkin's low/mid dual-sword catalog) without widening `is_dual_sword_smith`.
+pub fn town_blacksmith_dual_swords() -> Vec<MultiSellEntry> {
+    dual_swords::COMBINATIONS
+        .iter()
+        .filter(|c| c.station_key == "pushkin")
+        .map(|c| {
+            let req = if c.left_id == c.right_id {
+                vec![item(c.left_id as u32, 2)]
+            } else {
+                vec![item(c.left_id as u32, 1), item(c.right_id as u32, 1)]
+            };
+            MultiSellEntry {
+                result: item(c.product_id as u32, 1),
+                required: req,
+            }
+        })
+        .collect()
+}
+
 /// Resolves a C4 multi-sell entry ID (`(index + 1) * 100_000`, +0 only).
 pub fn resolve_entry(list_id: u32, entry_id: i32) -> Option<MultiSellEntry> {
     if entry_id <= 0 || entry_id % 100_000 != 0 {
