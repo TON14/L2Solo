@@ -2433,6 +2433,17 @@ fn spawn_kill_test_server(temp: &TempDirGuard, db_path: &Path, ready_file: &Path
     ChildGuard::spawn_with_config_override(db_path, ready_file, Some(&override_ini), &[])
 }
 
+fn spawn_kill_test_server_with_auto_learn(
+    temp: &TempDirGuard,
+    db_path: &Path,
+    ready_file: &Path,
+) -> ChildGuard {
+    let override_ini = temp.path().join("kill_test_override_auto_learn.ini");
+    let body = format!("[General]\nautoLearnSkills = true\n\n{KILL_TEST_OVERRIDE_INI}");
+    fs::write(&override_ini, body).expect("write auto-learn kill-test override ini");
+    ChildGuard::spawn_with_config_override(db_path, ready_file, Some(&override_ini), &[])
+}
+
 fn login_packets_and_find_gremlin(
     c: &mut GameClient,
     player_loc: (i32, i32, i32),
@@ -2697,7 +2708,8 @@ fn kill_level_up_emits_social_skills_refills_vitals_and_persists_over_live_subpr
     );
     let actor_id = char_id as i32;
 
-    let mut server = spawn_kill_test_server(&temp, &db_path, &ready);
+    // Opt into autoLearnSkills=true because this test explicitly verifies level-up skill grants.
+    let mut server = spawn_kill_test_server_with_auto_learn(&temp, &db_path, &ready);
     let (mut c, ui, _items) = login_character_via_auth(
         server.ready().auth_port,
         server.ready().game_port,

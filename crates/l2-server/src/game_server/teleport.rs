@@ -615,19 +615,6 @@ pub(super) fn seven_signs_dungeon_html(npc_id: u32) -> Option<String> {
     ))
 }
 
-#[cfg(test)]
-pub(super) fn seven_signs_dungeon_destination(npc_id: u32) -> Option<GatekeeperDestination> {
-    ZIGGURAT_ENDPOINTS
-        .iter()
-        .find(|e| e.npc_id == npc_id)
-        .map(|ep| GatekeeperDestination {
-            loc_x: ep.loc_x,
-            loc_y: ep.loc_y,
-            loc_z: ep.loc_z,
-            price: 0,
-        })
-}
-
 /// Checks `NpcIndex.nearbyTalkNpc`: alive player, alive matching NPC within 250 units (2D and Z).
 pub(super) fn has_nearby_talk_npc(state: &WorldState, conn_id: u64) -> Option<(u32, u32)> {
     let (player_id, talk) = state.sessions.get(&conn_id).and_then(|s| {
