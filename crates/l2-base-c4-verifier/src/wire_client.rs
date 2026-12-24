@@ -1240,6 +1240,72 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
+    /// Sends `SetPrivateStoreMsgSell (0x77)`.
+    pub fn set_private_store_msg_sell(&mut self, title: &str) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x77);
+        w.write_s(title);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestPrivateStoreManageBuy (0x90)`.
+    pub fn private_store_manage_buy(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0x90))
+    }
+
+    /// Sends `SetPrivateStoreListBuy (0x91)`.
+    /// Each row is `(self_id, enchant, qty, price)`.
+    pub fn set_private_store_list_buy(
+        &mut self,
+        rows: &[(i32, i16, i32, i32)],
+    ) -> Result<(), String> {
+        let count = i32::try_from(rows.len())
+            .map_err(|_| format!("private store buy list row count overflow: {}", rows.len()))?;
+        let mut w = PacketWriter::new(0x91);
+        w.write_d(count);
+        for &(self_id, enchant, qty, price) in rows {
+            w.write_d(self_id)
+                .write_h(enchant)
+                .write_h(0)
+                .write_d(qty)
+                .write_d(price);
+        }
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestPrivateStoreQuitBuy (0x93)`.
+    pub fn private_store_quit_buy(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0x93))
+    }
+
+    /// Sends `SetPrivateStoreMsgBuy (0x94)`.
+    pub fn set_private_store_msg_buy(&mut self, title: &str) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x94);
+        w.write_s(title);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestPrivateStoreSell (0x96)`.
+    /// Each row is `(object_id, self_id, qty, price)`.
+    pub fn private_store_sell(
+        &mut self,
+        merchant_id: i32,
+        rows: &[(i32, i32, i32, i32)],
+    ) -> Result<(), String> {
+        let count = i32::try_from(rows.len())
+            .map_err(|_| format!("private store sell row count overflow: {}", rows.len()))?;
+        let mut w = PacketWriter::new(0x96);
+        w.write_d(merchant_id).write_d(count);
+        for &(object_id, self_id, qty, price) in rows {
+            w.write_d(object_id)
+                .write_d(self_id)
+                .write_h(0)
+                .write_h(0)
+                .write_d(qty)
+                .write_d(price);
+        }
+        self.send_packet(w)
+    }
+
     /// Sends `RequestPrivateStoreBuy (0x79)`.
     /// Each row is `(object_id, amount, price)`.
     pub fn private_store_buy(
@@ -1618,6 +1684,7 @@ pub struct UserInfoPacket {
     pub walk_spd: i32,
     pub title: String,
     pub clan_id: i32,
+    pub store_type: u8,
     pub pk: i32,
     pub pvp: i32,
     pub cubics: Vec<i16>,
@@ -1685,7 +1752,7 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
     let _ally_crest = r.read_d()?;
     let _relation = r.read_d()?;
     let _mount_type = r.read_c()?;
-    let _store_type = r.read_c()?;
+    let store_type = r.read_c()?;
     let _is_crafter = r.read_c()?;
     let pk = r.read_d()?;
     let pvp = r.read_d()?;
@@ -1743,6 +1810,7 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
         walk_spd,
         title,
         clan_id,
+        store_type,
         pk,
         pvp,
         cubics,
@@ -3273,6 +3341,137 @@ pub fn decode_warehouse_withdrawal_header(buf: &[u8]) -> Result<(i16, i32, i16),
     Ok((wh_type, adena, count))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarehouseListItem {
+    pub object_id: i32,
+    pub item_id: i32,
+    pub amount: i32,
+    pub enchant: i16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarehouseListPacket {
+    pub wh_type: i16,
+    pub adena: i32,
+    pub items: Vec<WarehouseListItem>,
+}
+
+/// Decodes `WareHouseDepositList (0x41)` or `WareHouseWithdrawalList (0x42)` payload items.
+pub fn decode_warehouse_list(
+    buf: &[u8],
+    expected_opcode: u8,
+) -> Result<WarehouseListPacket, DecodeError> {
+    let mut r = begin_decode(buf, expected_opcode)?;
+    let wh_type = r.read_h()?;
+    let adena = r.read_d()?;
+    let raw_count = r.read_h()?;
+    let count = checked_count(i32::from(raw_count), "warehouse_list.items", r.remaining(), 32)?;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        let _class1 = r.read_h()?;
+        let object_id = r.read_d()?;
+        let item_id = r.read_d()?;
+        let amount = r.read_d()?;
+        let _class2 = r.read_h()?;
+        let _custom1 = r.read_h()?;
+        let _body_part = r.read_d()?;
+        let enchant = r.read_h()?;
+        let _custom2 = r.read_h()?;
+        let _custom3 = r.read_h()?;
+        let _object_id2 = r.read_d()?;
+        items.push(WarehouseListItem {
+            object_id,
+            item_id,
+            amount,
+            enchant,
+        });
+    }
+    Ok(WarehouseListPacket {
+        wh_type,
+        adena,
+        items,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivateStoreListSellPacket {
+    pub seller_id: i32,
+    pub package_sale: bool,
+    pub adena: u32,
+    /// `(object_id, self_id, qty, price)`
+    pub items: Vec<(i32, i32, u32, u32)>,
+}
+
+/// Decodes `PrivateStoreListSell (0x9b)`.
+pub fn decode_private_store_list_sell(
+    buf: &[u8],
+) -> Result<PrivateStoreListSellPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x9b)?;
+    let seller_id = r.read_d()?;
+    let package_sale = r.read_d()? != 0;
+    let adena = u32::from_le_bytes(r.read_d()?.to_le_bytes());
+    let raw_count = r.read_d()?;
+    let count = checked_count(raw_count, "private_store_list_sell.items", r.remaining(), 34)?;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        let _class2 = r.read_d()?;
+        let object_id = r.read_d()?;
+        let self_id = r.read_d()?;
+        let qty = u32::from_le_bytes(r.read_d()?.to_le_bytes());
+        let _unk1 = r.read_h()?;
+        let _enchant = r.read_h()?;
+        let _unk2 = r.read_h()?;
+        let _body_part = r.read_d()?;
+        let price = u32::from_le_bytes(r.read_d()?.to_le_bytes());
+        let _ref_price = r.read_d()?;
+        items.push((object_id, self_id, qty, price));
+    }
+    Ok(PrivateStoreListSellPacket {
+        seller_id,
+        package_sale,
+        adena,
+        items,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivateStoreListBuyPacket {
+    pub buyer_id: i32,
+    pub adena: u32,
+    /// `(object_id, self_id, count, price)`
+    pub items: Vec<(i32, i32, i32, i32)>,
+}
+
+/// Decodes `PrivateStoreListBuy (0xb8)`.
+pub fn decode_private_store_list_buy(
+    buf: &[u8],
+) -> Result<PrivateStoreListBuyPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xb8)?;
+    let buyer_id = r.read_d()?;
+    let adena = u32::from_le_bytes(r.read_d()?.to_le_bytes());
+    let raw_count = r.read_d()?;
+    let count = checked_count(raw_count, "private_store_list_buy.items", r.remaining(), 34)?;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        let object_id = r.read_d()?;
+        let self_id = r.read_d()?;
+        let _enchant = r.read_h()?;
+        let amount = r.read_d()?;
+        let _ref_price = r.read_d()?;
+        let _unk = r.read_h()?;
+        let _body_part = r.read_d()?;
+        let _class2 = r.read_h()?;
+        let price = r.read_d()?;
+        let _amount2 = r.read_d()?;
+        items.push((object_id, self_id, amount, price));
+    }
+    Ok(PrivateStoreListBuyPacket {
+        buyer_id,
+        adena,
+        items,
+    })
+}
+
 /// Decodes `PurchaseList` (`0x11`).
 pub fn decode_purchase_list(buf: &[u8]) -> Result<PurchaseListPacket, DecodeError> {
     let mut r = begin_decode(buf, 0x11)?;
@@ -3538,5 +3737,64 @@ mod tests {
             l2_c4_protocol::game_requests::decode_clan_war_name(&raw).unwrap(),
             Some("HeadlessClan2".to_string())
         );
+    }
+
+    #[test]
+    fn decode_warehouse_and_private_store_packets_roundtrip_and_reject_truncation() {
+        let wh_dep = l2_c4_protocol::economy_responses::encode_ware_house_deposit_list(
+            1,
+            5000,
+            &[4.0, 101.0, 1835.0, 10.0, 0.0, 0.0, 0.0],
+        );
+        let decoded_dep = decode_warehouse_list(&wh_dep, 0x41).expect("valid 0x41");
+        assert_eq!(decoded_dep.wh_type, 1);
+        assert_eq!(decoded_dep.adena, 5000);
+        assert_eq!(
+            decoded_dep.items,
+            vec![WarehouseListItem {
+                object_id: 101,
+                item_id: 1835,
+                amount: 10,
+                enchant: 0,
+            }]
+        );
+        assert!(decode_warehouse_list(&wh_dep[..20], 0x41).is_err());
+
+        let wh_wd = l2_c4_protocol::economy_responses::encode_ware_house_withdrawal_list(
+            2,
+            1234,
+            &[0.0, 202.0, 1.0, 1.0, 0.0, 128.0, 3.0],
+        );
+        let decoded_wd = decode_warehouse_list(&wh_wd, 0x42).expect("valid 0x42");
+        assert_eq!(decoded_wd.wh_type, 2);
+        assert_eq!(decoded_wd.adena, 1234);
+        assert_eq!(decoded_wd.items[0].object_id, 202);
+        assert_eq!(decoded_wd.items[0].item_id, 1);
+        assert_eq!(decoded_wd.items[0].enchant, 3);
+        assert!(decode_warehouse_list(&wh_wd, 0x41).is_err());
+
+        let ps_sell = l2_c4_protocol::economy_responses::encode_private_store_list_sell(
+            777,
+            true,
+            9000.0,
+            &[0.0, 303.0, 1.0, 1.0, 2.0, 128.0, 500.0, 50.0],
+        );
+        let ds = decode_private_store_list_sell(&ps_sell).expect("valid 0x9b");
+        assert_eq!(ds.seller_id, 777);
+        assert!(ds.package_sale);
+        assert_eq!(ds.adena, 9000);
+        assert_eq!(ds.items, vec![(303, 1, 1, 500)]);
+        assert!(decode_private_store_list_sell(&ps_sell[..20]).is_err());
+
+        let ps_buy = l2_c4_protocol::economy_responses::encode_private_store_list_buy(
+            888.0,
+            4000.0,
+            &[404.0, 1835.0, 0.0, 5.0, 10.0, 0.0, 0.0, 150.0],
+        );
+        let db = decode_private_store_list_buy(&ps_buy).expect("valid 0xb8");
+        assert_eq!(db.buyer_id, 888);
+        assert_eq!(db.adena, 4000);
+        assert_eq!(db.items, vec![(404, 1835, 5, 150)]);
+        assert!(decode_private_store_list_buy(&ps_buy[..20]).is_err());
     }
 }

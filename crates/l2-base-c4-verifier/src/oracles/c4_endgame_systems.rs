@@ -59,7 +59,7 @@ use crate::server_harness::{HarnessOptions, ServerHarness};
 use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
     decode_items_list, decode_purchase_list, decode_skills_list, decode_speak, decode_ssq_status,
-    decode_warehouse_withdrawal_header, ex_sub_opcode, C4WireClient, SsqStatusDecoded,
+    decode_warehouse_list, ex_sub_opcode, C4WireClient, SsqStatusDecoded,
 };
 
 pub(crate) const GROUP: &str = "c4_endgame_systems";
@@ -269,15 +269,54 @@ fn check_4_14_fishing_wire_packets(
     ))
 }
 
-/// Live TCP check for `NEW-3.1`: creates `ParityClanA` (Lv1), invites `c2`, deposits 1 item at
-/// Wilford (7005), verifies leader gets `0x42`, non-leader with priv `0` is denied, and non-leader
-/// granted `CP_CL_VIEW_WAREHOUSE (0x04)` MUST receive `0x42`.
+/// Live TCP check for `NEW-3.1`: creates `ParityClanA` (Lv1), invites `c2`, deposits 1 Dagger at
+/// Wilford (7005), verifies:
+/// - leader gets decoded `0x42` containing the Dagger,
+/// - non-leader with priv `0` is denied BOTH `0x42` view and direct `0x32` withdraw (DB unchanged),
+/// - non-leader granted `CP_CL_VIEW_WAREHOUSE (0x04)` receives decoded `0x42` containing the Dagger,
+/// - revoking `0x04` immediately denies direct `0x32` withdraw (anti-bypass, DB unchanged),
+/// - re-granting `0x04` allows live `0x32` withdraw with verified SQLite transfer & relog persistence.
+fn read_char_item_sum_ro(db_path: &Path, char_name: &str, self_id: i32) -> Result<i64, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    let char_id: i64 = conn
+        .query_row(
+            "SELECT id FROM characters WHERE name = ?1",
+            rusqlite::params![char_name],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read-only lookup char '{char_name}': {e}"))?;
+    let total: Option<i64> = conn
+        .query_row(
+            "SELECT SUM(amount) FROM items WHERE characterId = ?1 AND selfId = ?2",
+            rusqlite::params![char_id, self_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read-only sum item selfId={self_id}: {e}"))?;
+    Ok(total.unwrap_or(0))
+}
+
 fn check_new_3_1_clan_wh_privilege(
+    game_port: u16,
     c1: &mut C4WireClient,
-    c2: &mut C4WireClient,
+    c2: C4WireClient,
     db_path: &Path,
     timeout: Duration,
-) -> Result<(String, bool), (String, Option<String>)> {
+) -> (Result<String, (String, Option<String>)>, Option<C4WireClient>) {
+    let mut c2_opt = Some(c2);
+    let res = check_new_3_1_clan_wh_privilege_inner(game_port, c1, &mut c2_opt, db_path, timeout);
+    (res, c2_opt)
+}
+
+fn check_new_3_1_clan_wh_privilege_inner(
+    game_port: u16,
+    c1: &mut C4WireClient,
+    c2_slot: &mut Option<C4WireClient>,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let c2 = c2_slot
+        .as_mut()
+        .ok_or_else(|| fail_msg("c2 missing before clan warehouse check"))?;
     if CLAN_PRIV_VIEW_WAREHOUSE != 0x04 {
         return Err(fail_ev(
             "CLAN_PRIV_VIEW_WAREHOUSE bit mismatch",
@@ -346,9 +385,11 @@ fn check_new_3_1_clan_wh_privilege(
         ));
     }
 
+    let c2_daggers0 = read_char_item_sum_ro(db_path, CHAR_2, 1).map_err(fail_msg)?;
+
     // Buy 1 Dagger (item_id 1) on c1 from weapon-none and deposit into clan warehouse at Wilford (7005).
     let inv = admin_shop_buy(c1, "weapon-none", 1, 1, timeout).map_err(fail_msg)?;
-    let pot_oid = inv
+    let dagger_oid = inv
         .iter()
         .find(|i| i.item_id == 1 && !i.equipped)
         .or_else(|| inv.iter().find(|i| i.item_id == 1))
@@ -361,7 +402,7 @@ fn check_new_3_1_clan_wh_privilege(
     let _ = c1
         .wait_packet(seq_dep, timeout, |p| p.opcode == Some(0x41))
         .map_err(|e| fail_ev("leader clan-deposit did not emit WareHouseDepositList (0x41)", e))?;
-    c1.warehouse_deposit_items(&[(pot_oid, 1)]).map_err(fail_msg)?;
+    c1.warehouse_deposit_items(&[(dagger_oid, 1)]).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(350));
     let cwh_rows = count_table_rows_ro(db_path, "clan_warehouse_items").map_err(fail_msg)?;
     if cwh_rows < 1 {
@@ -371,52 +412,178 @@ fn check_new_3_1_clan_wh_privilege(
         ));
     }
 
-    // Positive control 1: leader c1 opens clan-withdraw and MUST receive 0x42 (type == 2).
+    // Positive control 1: leader c1 opens clan-withdraw and MUST receive decoded 0x42 (type == 2) containing Dagger (1).
     let seq_l_wd = c1.next_seq();
     c1.bypass("warehouse clan-withdraw").map_err(fail_msg)?;
     let l_pkt = c1
         .wait_packet(seq_l_wd, timeout, |p| p.opcode == Some(0x42))
         .map_err(|e| fail_ev("leader clan-withdraw did not emit 0x42", e))?;
-    let (wh_type, _, item_cnt) = decode_warehouse_withdrawal_header(&l_pkt.body)
+    let l_wh = decode_warehouse_list(&l_pkt.body, 0x42)
         .map_err(|e| fail_ev("decode leader 0x42 failed", e.to_string()))?;
-    if wh_type != 2 || item_cnt < 1 {
+    let cwh_dagger = l_wh
+        .items
+        .iter()
+        .find(|it| it.item_id == 1 && it.amount == 1)
+        .ok_or_else(|| {
+            fail_ev(
+                "leader clan-withdraw 0x42 missing deposited Dagger (1)",
+                format!("wh_type={}, items={:?}", l_wh.wh_type, l_wh.items),
+            )
+        })?;
+    if l_wh.wh_type != 2 {
         return Err(fail_ev(
-            "leader clan-withdraw returned unexpected 0x42 header",
-            format!("wh_type={wh_type}, item_cnt={item_cnt}"),
+            "leader clan-withdraw returned unexpected 0x42 wh_type",
+            format!("wh_type={}", l_wh.wh_type),
         ));
     }
+    let cwh_dagger_obj_id = cwh_dagger.object_id;
 
-    // Negative control: non-leader c2 with priv=0 MUST NOT receive 0x42.
+    // Negative control: non-leader c2 with priv=0 MUST be denied BOTH 0x42 view and direct 0x32 withdraw.
     talk_to_npc_at(c2, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout)
         .map_err(|e| fail_ev("talk to Wilford (7005) on c2 failed", e))?;
+    c2.pump(Duration::from_millis(120));
     let seq_neg = c2.next_seq();
     c2.bypass("warehouse clan-withdraw").map_err(fail_msg)?;
-    c2.pump(Duration::from_millis(450));
-    if c2.packets_from(seq_neg).any(|p| p.opcode == Some(0x42)) {
+    let neg_af = c2.wait_packet(seq_neg, Duration::from_secs(3), |p| p.opcode == Some(0x25));
+    c2.pump(Duration::from_millis(150));
+    if c2.packets_from(seq_neg).any(|p| p.opcode == Some(0x42)) || neg_af.is_err() {
         return Err(fail_ev(
-            "negative control failed: non-leader c2 with priv=0 opened clan warehouse (0x42)",
-            "expected ActionFailed (0x25), not 0x42".to_string(),
+            "negative control failed: non-leader c2 with priv=0 opened clan warehouse (0x42) or lacked ActionFailed",
+            format!("got_af={}", neg_af.is_ok()),
+        ));
+    }
+    c2.pump(Duration::from_millis(120));
+    let seq_neg_wd = c2.next_seq();
+    c2.warehouse_withdraw_items(&[(cwh_dagger_obj_id, 1)])
+        .map_err(fail_msg)?;
+    let neg_wd_af = c2.wait_packet(seq_neg_wd, Duration::from_secs(3), |p| p.opcode == Some(0x25));
+    c2.pump(Duration::from_millis(150));
+    let cwh_after_neg = count_table_rows_ro(db_path, "clan_warehouse_items").map_err(fail_msg)?;
+    let c2_daggers_neg = read_char_item_sum_ro(db_path, CHAR_2, 1).map_err(fail_msg)?;
+    if neg_wd_af.is_err() || cwh_after_neg != cwh_rows || c2_daggers_neg != c2_daggers0 {
+        return Err(fail_ev(
+            "negative control failed: non-leader c2 with priv=0 bypassed direct 0x32 withdraw",
+            format!(
+                "got_af={} cwh_rows {cwh_rows}->{cwh_after_neg} c2_daggers {c2_daggers0}->{c2_daggers_neg}",
+                neg_wd_af.is_ok()
+            ),
         ));
     }
 
-    // Positive control 2 (actual C4 defect): grant c2 CP_CL_VIEW_WAREHOUSE (0x04) via RequestPledgePower (0xc0, action=3).
+    // Positive control 2: grant c2 CP_CL_VIEW_WAREHOUSE (0x04) via RequestPledgePower (0xc0, action=3).
     c1.pledge_power(c2_member_id, 3, CLAN_PRIV_VIEW_WAREHOUSE)
         .map_err(fail_msg)?;
     c1.pump(Duration::from_millis(300));
     c2.pump(Duration::from_millis(200));
     let seq_pos = c2.next_seq();
     c2.bypass("warehouse clan-withdraw").map_err(fail_msg)?;
-    c2.pump(Duration::from_millis(600));
-    let c2_got_0x42 = c2.packets_from(seq_pos).any(|p| p.opcode == Some(0x42));
-    if !c2_got_0x42 {
+    let c2_pkt = c2
+        .wait_packet(seq_pos, Duration::from_secs(3), |p| p.opcode == Some(0x42))
+        .map_err(|_| {
+            fail_ev(
+                "non-leader c2 with CP_CL_VIEW_WAREHOUSE (0x04) denied clan warehouse withdrawal (0x42)",
+                format!("clan_id={}, cwh_rows={cwh_rows}, leader_ok=true, priv0_denied=true, priv04_0x42=false", clan_row.id),
+            )
+        })?;
+    let c2_wh = decode_warehouse_list(&c2_pkt.body, 0x42)
+        .map_err(|e| fail_ev("decode authorized member 0x42 failed", e.to_string()))?;
+    let c2_dagger = c2_wh
+        .items
+        .iter()
+        .find(|it| it.item_id == 1 && it.amount == 1)
+        .ok_or_else(|| {
+            fail_ev(
+                "authorized member 0x42 missing deposited Dagger (1)",
+                format!("wh_type={}, items={:?}", c2_wh.wh_type, c2_wh.items),
+            )
+        })?;
+    if c2_wh.wh_type != 2 {
         return Err(fail_ev(
-            "non-leader c2 with CP_CL_VIEW_WAREHOUSE (0x04) denied clan warehouse withdrawal (0x42)",
-            format!("clan_id={}, cwh_rows={cwh_rows}, leader_ok=true, priv0_denied=true, priv04_0x42=false", clan_row.id),
+            "authorized member 0x42 returned wrong wh_type",
+            format!("wh_type={}", c2_wh.wh_type),
         ));
     }
-    Ok((
-        format!("leader and CP_CL_VIEW_WAREHOUSE (0x04) member both received 0x42 (cwh_rows={cwh_rows})"),
-        true,
+    let wh_oid = c2_dagger.object_id;
+    c2.pump(Duration::from_millis(120));
+
+    // Anti-bypass revocation check: revoking 0x04 while 0x42 is open MUST deny direct 0x32 withdraw.
+    c1.pledge_power(c2_member_id, 3, 0).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(300));
+    c2.pump(Duration::from_millis(150));
+    let seq_rev = c2.next_seq();
+    c2.warehouse_withdraw_items(&[(wh_oid, 1)]).map_err(fail_msg)?;
+    let rev_af = c2.wait_packet(seq_rev, Duration::from_secs(3), |p| p.opcode == Some(0x25));
+    c2.pump(Duration::from_millis(150));
+    let cwh_after_rev = count_table_rows_ro(db_path, "clan_warehouse_items").map_err(fail_msg)?;
+    let c2_daggers_rev = read_char_item_sum_ro(db_path, CHAR_2, 1).map_err(fail_msg)?;
+    if rev_af.is_err() || cwh_after_rev != cwh_rows || c2_daggers_rev != c2_daggers0 {
+        return Err(fail_ev(
+            "revoking CP_CL_VIEW_WAREHOUSE (0x04) did not block direct 0x32 withdraw",
+            format!(
+                "got_af={} cwh_rows {cwh_rows}->{cwh_after_rev} c2_daggers {c2_daggers0}->{c2_daggers_rev}",
+                rev_af.is_ok()
+            ),
+        ));
+    }
+
+    // Re-grant 0x04, re-open 0x42, and execute live 0x32 withdraw -> verify SQLite transfer.
+    c1.pledge_power(c2_member_id, 3, CLAN_PRIV_VIEW_WAREHOUSE)
+        .map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(300));
+    let seq_reopen = c2.next_seq();
+    c2.bypass("warehouse clan-withdraw").map_err(fail_msg)?;
+    let _ = c2
+        .wait_packet(seq_reopen, timeout, |p| p.opcode == Some(0x42))
+        .map_err(|e| fail_ev("re-granted c2 clan-withdraw did not emit 0x42", e))?;
+    c2.pump(Duration::from_millis(120));
+    let seq_wd = c2.next_seq();
+    c2.warehouse_withdraw_items(&[(wh_oid, 1)]).map_err(fail_msg)?;
+    let _ = c2
+        .wait_packet(seq_wd, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| fail_ev("authorized c2 0x32 clan withdraw did not emit ItemsList (0x1b)", e))?;
+    c2.pump(Duration::from_millis(200));
+    let cwh_after_wd = count_table_rows_ro(db_path, "clan_warehouse_items").map_err(fail_msg)?;
+    let c2_daggers_wd = read_char_item_sum_ro(db_path, CHAR_2, 1).map_err(fail_msg)?;
+    if cwh_after_wd != cwh_rows - 1 || c2_daggers_wd != c2_daggers0 + 1 {
+        return Err(fail_ev(
+            "clan warehouse 0x32 withdraw SQLite transfer mismatch",
+            format!(
+                "cwh_rows {cwh_rows}->{cwh_after_wd} (expected {}) c2_daggers {c2_daggers0}->{c2_daggers_wd} (expected {})",
+                cwh_rows - 1,
+                c2_daggers0 + 1
+            ),
+        ));
+    }
+
+    // Relog persistence check: verify withdrawn Dagger (1) persisted on wire (0x1b) and in SQLite.
+    let old_c2 = c2_slot
+        .take()
+        .ok_or_else(|| fail_msg("c2 vanished before relog persistence check"))?;
+    old_c2.logout_and_close_ack(timeout).map_err(fail_msg)?;
+    let (mut c2_relog, _) = login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout)
+        .map_err(|e| fail_ev("c2 relog after clan warehouse withdraw failed", e))?;
+    let seq_inv = c2_relog.next_seq();
+    c2_relog.send_packet(l2_c4_protocol::wire::PacketWriter::new(0x0f)).map_err(fail_msg)?;
+    let inv_pkt = c2_relog
+        .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| fail_ev("c2 relog did not return ItemsList (0x1b)", e))?;
+    let inv_relog = decode_items_list(&inv_pkt.body)
+        .map_err(|e| fail_ev("decode c2 relog ItemsList (0x1b) failed", e.to_string()))?;
+    let has_dagger_wire = inv_relog.items.iter().any(|it| it.item_id == 1 && it.amount >= 1);
+    let c2_daggers_relog =
+        read_char_item_sum_ro(db_path, CHAR_2, 1).map_err(fail_msg)?;
+    *c2_slot = Some(c2_relog);
+    if !has_dagger_wire || c2_daggers_relog != c2_daggers0 + 1 {
+        return Err(fail_ev(
+            "clan warehouse withdrawn Dagger (1) did not persist across c2 relog",
+            format!(
+                "has_dagger_wire={has_dagger_wire} c2_daggers_relog={c2_daggers_relog} expected={}",
+                c2_daggers0 + 1
+            ),
+        ));
+    }
+    Ok(format!(
+        "leader + CP_CL_VIEW_WAREHOUSE (0x04) decoded 0x42, priv=0 & revoke denied 0x32, live 0x32 withdraw transferred Dagger (1) & persisted across relog (cwh {cwh_rows}->{cwh_after_wd})"
     ))
 }
 
@@ -1152,7 +1319,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             return ctx.into_result(&[GROUP], elapsed);
         }
     };
-    let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
+    let c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
         Ok((c, _)) => c,
         Err(err) => {
             record_check(&mut ctx, "c4_endgame_systems::login_char2", GROUP, Err(fail_msg(err)));
@@ -1167,15 +1334,12 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     record_check(&mut ctx, "c4_endgame_systems::fishing_wire_packets_ex_13_to_16", GROUP, check_4_14_fishing_wire_packets(&mut c1, &db_path, timeout));
 
     // 2. Create ParityClanA Lv1, invite c2, test clan warehouse CP_CL_VIEW_WAREHOUSE (0x04).
-    let wh_res = check_new_3_1_clan_wh_privilege(&mut c1, &mut c2, &db_path, timeout);
-    let clan_ready = match &wh_res {
-        Ok((_, ready)) => *ready,
-        Err((msg, _)) => {
-            // Even when c2's 0x04 denial fails honestly, ParityClanA exists if the error came at step 3.
-            msg.contains("CP_CL_VIEW_WAREHOUSE")
-        }
-    };
-    record_check(&mut ctx, "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege", GROUP, wh_res.map(|(m, _)| m));
+    let (wh_res, relogged_c2) = check_new_3_1_clan_wh_privilege(game_port, &mut c1, c2, &db_path, timeout);
+    let clan_ready = read_clan_ro(&db_path, PARITY_CLAN_NAME)
+        .ok()
+        .flatten()
+        .is_some();
+    record_check(&mut ctx, "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege", GROUP, wh_res);
 
     // 3. Test crest size limit (including live 1024B upload) BEFORE dissolving ParityClanA.
     record_check(&mut ctx, "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs", GROUP, check_new_3_10_crest_size_limit(&mut c1, &db_path, clan_ready));
@@ -1188,7 +1352,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     record_check(&mut ctx, "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets", GROUP, check_new_3_9_olympiad_min5_and_bonus(&mut c1, timeout));
     record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, check_new_3_13_ssq_0xf5_and_rounding(&mut c1, timeout));
 
-    c2.logout_graceful(Duration::from_secs(2));
+    if let Some(mut c2_live) = relogged_c2 {
+        c2_live.logout_graceful(Duration::from_secs(2));
+    }
     c1.logout_graceful(Duration::from_secs(3));
     finalize_harness(&mut ctx, harness);
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);

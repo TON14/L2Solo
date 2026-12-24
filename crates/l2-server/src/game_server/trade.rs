@@ -555,6 +555,8 @@ impl GameRuntime {
             || !is_alive(state, target_char)
             || in_store_mode(state, conn_id)
             || in_store_mode(state, target_conn)
+            || has_active_enchant(state, conn_id)
+            || has_active_enchant(state, target_conn)
             || super::olympiad::is_in_active_olympiad_match(state, requester_char)
             || super::olympiad::is_in_active_olympiad_match(state, target_char)
             || !in_trade_range(state, requester_char, target_char)
@@ -645,6 +647,8 @@ impl GameRuntime {
             && is_alive(state, responder_char)
             && !in_store_mode(state, requester_conn)
             && !in_store_mode(state, conn_id)
+            && !has_active_enchant(state, requester_conn)
+            && !has_active_enchant(state, conn_id)
             && in_trade_range(state, requestor_char, responder_char);
         if !live {
             let pkt = encode_trade_done(false);

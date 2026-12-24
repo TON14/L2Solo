@@ -94,11 +94,12 @@ use crate::smokes::{
     dist_2d, ensure_char, kill_mob, login_and_read, select_target, wait_for_mob,
 };
 use crate::wire_client::{
-    decode_abnormal_status_entries, decode_delete_object_id, decode_join_party,
+    decode_abnormal_status_entries, decode_delete_object_id, decode_items_list, decode_join_party,
     decode_npc_html_message, decode_npc_info_header, decode_party_small_window_all,
-    decode_party_spelled, decode_skills_list, decode_spawn_item, decode_speak,
-    decode_status_update, decode_teleport_to_location, decode_trade_done, decode_user_info,
-    C4WireClient,
+    decode_party_spelled, decode_private_store_list_buy, decode_private_store_list_sell,
+    decode_send_trade_request, decode_skills_list, decode_spawn_item, decode_speak,
+    decode_status_update, decode_teleport_to_location, decode_trade_done, decode_trade_start,
+    decode_user_info, decode_warehouse_list, C4WireClient,
 };
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -410,6 +411,108 @@ fn query_item_amount_ro(db_path: &Path, char_name: &str, self_id: i32) -> Result
         )
         .map_err(|e| format!("read-only sum item selfId={self_id}: {e}"))?;
     Ok(total.unwrap_or(0))
+}
+
+fn query_account_wh_items_ro(
+    db_path: &Path,
+    account_name: &str,
+) -> Result<Vec<(i64, i32, i64)>, String> {
+    let conn = open_db_readonly(db_path)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, selfId, amount FROM account_warehouse_items \
+             WHERE accountName = ?1 COLLATE NOCASE ORDER BY id",
+        )
+        .map_err(|e| format!("prepare account_warehouse_items lookup: {e}"))?;
+    let rows = stmt
+        .query_map(rusqlite::params![account_name], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?, r.get::<_, i64>(2)?))
+        })
+        .map_err(|e| format!("query account_warehouse_items: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("collect account_warehouse_items: {e}"))?;
+    Ok(rows)
+}
+
+fn query_account_wh_item_sum_ro(
+    db_path: &Path,
+    account_name: &str,
+    self_id: i32,
+) -> Result<i64, String> {
+    let rows = query_account_wh_items_ro(db_path, account_name)?;
+    Ok(rows
+        .into_iter()
+        .filter(|&(_, sid, _)| sid == self_id)
+        .map(|(_, _, amt)| amt)
+        .sum())
+}
+
+fn query_equipped_item_obj_id_ro(db_path: &Path, char_name: &str) -> Result<Option<i32>, String> {
+    let conn = open_db_readonly(db_path)?;
+    let char_id: i64 = conn
+        .query_row(
+            "SELECT id FROM characters WHERE name = ?1",
+            rusqlite::params![char_name],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read-only lookup char '{char_name}': {e}"))?;
+    let res = conn.query_row(
+        "SELECT id FROM items WHERE characterId = ?1 AND equipped != 0 ORDER BY id LIMIT 1",
+        rusqlite::params![char_id],
+        |r| r.get::<_, i64>(0),
+    );
+    match res {
+        Ok(id) => i32::try_from(id)
+            .map(Some)
+            .map_err(|_| format!("equipped item id overflow: {id}")),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(format!("read-only equipped item lookup: {e}")),
+    }
+}
+
+fn query_unequipped_item_obj_id_ro(
+    db_path: &Path,
+    char_name: &str,
+    self_id: i32,
+) -> Result<i32, String> {
+    let conn = open_db_readonly(db_path)?;
+    let char_id: i64 = conn
+        .query_row(
+            "SELECT id FROM characters WHERE name = ?1",
+            rusqlite::params![char_name],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read-only lookup char '{char_name}': {e}"))?;
+    let item_id: i64 = conn
+        .query_row(
+            "SELECT id FROM items WHERE characterId = ?1 AND selfId = ?2 AND equipped = 0 \
+             ORDER BY amount DESC, id DESC LIMIT 1",
+            rusqlite::params![char_id, self_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read-only lookup unequipped item selfId={self_id}: {e}"))?;
+    i32::try_from(item_id).map_err(|_| format!("item object id overflow: {item_id}"))
+}
+
+fn drain_trailing_packets(client: &mut C4WireClient) {
+    client.pump(Duration::from_millis(120));
+}
+
+fn relog_oracle_client(
+    slot: &mut Option<C4WireClient>,
+    game_port: u16,
+    account: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let old = slot
+        .take()
+        .ok_or_else(|| format!("missing client slot for relog of {account}"))?;
+    old.logout_and_close_ack(timeout)?;
+    let (mut fresh, _) = login_and_read(game_port, account, true, 300, timeout)?;
+    fresh.say(".admin", 0, None)?;
+    fresh.pump(Duration::from_millis(150));
+    *slot = Some(fresh);
+    Ok(())
 }
 
 fn query_clan_row_ro(db_path: &Path, clan_name: &str) -> Result<Option<(i64, i64, i64)>, String> {
@@ -3631,6 +3734,799 @@ fn audit_clan_war_and_ally_vectors(vectors_dir: &Path) -> Result<(usize, usize),
     Ok((war_n, ally_n))
 }
 
+fn wait_user_info_store_type(
+    client: &mut C4WireClient,
+    since_seq: u64,
+    expected_actor_id: i32,
+    expected_store_type: u8,
+    timeout: Duration,
+) -> Result<u8, String> {
+    let deadline = Instant::now() + timeout;
+    let mut last_seen = None;
+    let mut cursor = since_seq;
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if let Ok(pkt) = client.wait_packet(cursor, rem.min(Duration::from_millis(250)), |p| {
+            p.opcode == Some(0x04)
+                && decode_user_info(&p.body).is_ok_and(|ui| ui.actor_id == expected_actor_id)
+        }) {
+            cursor = pkt.seq.saturating_add(1);
+            let ui = decode_user_info(&pkt.body)
+                .map_err(|e| format!("decode UserInfo (0x04): {e:?}"))?;
+            last_seen = Some(ui.store_type);
+            if ui.store_type == expected_store_type {
+                return Ok(ui.store_type);
+            }
+        }
+    }
+    Err(format!(
+        "timed out waiting for UserInfo store_type={expected_store_type} (last_seen={last_seen:?})"
+    ))
+}
+
+fn do_p2p_trade_transfer(
+    from: &mut C4WireClient,
+    to: &mut C4WireClient,
+    db_path: &Path,
+    from_char: &str,
+    from_items: &[(i32, i32)],
+    timeout: Duration,
+) -> Result<(), String> {
+    let to_id = to.actor_id().ok_or_else(|| "missing target actor_id".to_string())?;
+    let seq_req = to.next_seq();
+    from.trade_request(to_id)?;
+    to.wait_packet(seq_req, timeout, |p| p.opcode == Some(0x5e))?;
+    let seq_f_start = from.next_seq();
+    let seq_t_start = to.next_seq();
+    to.answer_trade_request(1)?;
+    from.wait_packet(seq_f_start, timeout, |p| p.opcode == Some(0x1e))?;
+    to.wait_packet(seq_t_start, timeout, |p| p.opcode == Some(0x1e))?;
+    for &(self_id, count) in from_items {
+        if count <= 0 {
+            continue;
+        }
+        let oid = query_unequipped_item_obj_id_ro(db_path, from_char, self_id)?;
+        let seq_own = from.next_seq();
+        let seq_other = to.next_seq();
+        from.add_trade_item(oid, count, 1)?;
+        from.wait_packet(seq_own, timeout, |p| p.opcode == Some(0x20))?;
+        to.wait_packet(seq_other, timeout, |p| p.opcode == Some(0x21))?;
+    }
+    let seq_f_done = from.next_seq();
+    let seq_t_done = to.next_seq();
+    from.trade_done(1)?;
+    to.trade_done(1)?;
+    let f_done = decode_trade_done(
+        &from
+            .wait_packet(seq_f_done, timeout, |p| p.opcode == Some(0x22))?
+            .body,
+    )
+    .map_err(|e| format!("decode from TradeDone: {e:?}"))?;
+    let t_done = decode_trade_done(
+        &to.wait_packet(seq_t_done, timeout, |p| p.opcode == Some(0x22))?
+            .body,
+    )
+    .map_err(|e| format!("decode to TradeDone: {e:?}"))?;
+    if f_done.result != 1 || t_done.result != 1 {
+        return Err(format!(
+            "helper trade transfer failed: from={} to={}",
+            f_done.result, t_done.result
+        ));
+    }
+    from.pump(Duration::from_millis(120));
+    to.pump(Duration::from_millis(120));
+    Ok(())
+}
+
+fn run_p2p_trade_commit_cancel(
+    game_port: u16,
+    c1_slot: &mut Option<C4WireClient>,
+    c2_slot: &mut Option<C4WireClient>,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
+    let c1 = c1_slot.as_mut().ok_or_else(|| "missing c1".to_string())?;
+    let c2 = c2_slot.as_mut().ok_or_else(|| "missing c2".to_string())?;
+    let id1 = c1.actor_id().ok_or_else(|| "missing c1 actor_id".to_string())?;
+    let id2 = c2.actor_id().ok_or_else(|| "missing c2 actor_id".to_string())?;
+
+    teleport_and_appear(c1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+    teleport_and_appear(c2, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+    admin_give_adena(c1, CHAR_1, 5_000, timeout)?;
+    admin_give_adena(c2, CHAR_2, 5_000, timeout)?;
+    admin_shop_buy(c1, "supply-soulshots", Some(SOULSHOT_NG_ID), 5, timeout)?;
+    admin_shop_buy(c2, "supply-soulshots", Some(SOULSHOT_NG_ID), 5, timeout)?;
+
+    let equipped_oid = match query_equipped_item_obj_id_ro(db_path, CHAR_1)? {
+        Some(oid) => oid,
+        None => {
+            admin_shop_buy(c1, "weapon-none", Some(1), 1, timeout)?;
+            let oid = query_unequipped_item_obj_id_ro(db_path, CHAR_1, 1)?;
+            c1.use_item(oid)?;
+            c1.pump(Duration::from_millis(200));
+            query_equipped_item_obj_id_ro(db_path, CHAR_1)?
+                .ok_or_else(|| "failed equipping Dagger for trade guard".to_string())?
+        }
+    };
+
+    let c1_adena0 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+    let c2_adena0 = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    let c1_shots0 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c2_shots0 = query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+    let c1_adena_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+    let c2_adena_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    let c1_shot_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c2_shot_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+
+    // 1. Positive commit: c1 offers 500 Adena + 2 shots; c2 offers 200 Adena + 1 shot.
+    let seq_req = c2.next_seq();
+    c1.trade_request(id2)?;
+    let req_pkt = c2.wait_packet(seq_req, timeout, |p| p.opcode == Some(0x5e))?;
+    let req = decode_send_trade_request(&req_pkt.body)
+        .map_err(|e| format!("decode SendTradeRequest: {e:?}"))?;
+    if req.sender_id != id1 {
+        return Err(format!("SendTradeRequest sender_id={} != {id1}", req.sender_id));
+    }
+    let seq_s1 = c1.next_seq();
+    let seq_s2 = c2.next_seq();
+    c2.answer_trade_request(1)?;
+    let ts1 = decode_trade_start(
+        &c1.wait_packet(seq_s1, timeout, |p| p.opcode == Some(0x1e))?
+            .body,
+    )
+    .map_err(|e| format!("decode c1 TradeStart: {e:?}"))?;
+    let ts2 = decode_trade_start(
+        &c2.wait_packet(seq_s2, timeout, |p| p.opcode == Some(0x1e))?
+            .body,
+    )
+    .map_err(|e| format!("decode c2 TradeStart: {e:?}"))?;
+    if ts1.partner_id != id2 || ts2.partner_id != id1 {
+        return Err(format!(
+            "TradeStart partner mismatch: c1->{} c2->{}",
+            ts1.partner_id, ts2.partner_id
+        ));
+    }
+
+    // Add valid lines on both sides.
+    for (oid, count) in [(c1_adena_oid, 500), (c1_shot_oid, 2)] {
+        let s_own = c1.next_seq();
+        let s_oth = c2.next_seq();
+        c1.add_trade_item(oid, count, 1)?;
+        c1.wait_packet(s_own, timeout, |p| p.opcode == Some(0x20))?;
+        c2.wait_packet(s_oth, timeout, |p| p.opcode == Some(0x21))?;
+    }
+    for (oid, count) in [(c2_adena_oid, 200), (c2_shot_oid, 1)] {
+        let s_own = c2.next_seq();
+        let s_oth = c1.next_seq();
+        c2.add_trade_item(oid, count, 1)?;
+        c2.wait_packet(s_own, timeout, |p| p.opcode == Some(0x20))?;
+        c1.wait_packet(s_oth, timeout, |p| p.opcode == Some(0x21))?;
+    }
+
+    // Guards inside active trade before confirm: over-owned count & equipped item must fail with 0x25.
+    drain_trailing_packets(c1);
+    let over_amt = i32::try_from(c1_adena0.saturating_add(1).min(i64::from(i32::MAX)))
+        .map_err(|_| "over_amt overflow".to_string())?;
+    let seq_over = c1.next_seq();
+    c1.add_trade_item(c1_adena_oid, over_amt, 1)?;
+    c1.wait_packet(seq_over, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+        .map_err(|e| format!("over-owned AddTradeItem did not return ActionFailed (0x25): {e}"))?;
+
+    drain_trailing_packets(c1);
+    let seq_eq = c1.next_seq();
+    c1.add_trade_item(equipped_oid, 1, 1)?;
+    c1.wait_packet(seq_eq, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+        .map_err(|e| format!("equipped AddTradeItem did not return ActionFailed (0x25): {e}"))?;
+
+    // Both confirm TradeDone(1).
+    let seq_d1 = c1.next_seq();
+    let seq_d2 = c2.next_seq();
+    c1.trade_done(1)?;
+    c2.trade_done(1)?;
+    let d1 = decode_trade_done(
+        &c1.wait_packet(seq_d1, timeout, |p| p.opcode == Some(0x22))?
+            .body,
+    )
+    .map_err(|e| format!("decode c1 TradeDone(1): {e:?}"))?;
+    let d2 = decode_trade_done(
+        &c2.wait_packet(seq_d2, timeout, |p| p.opcode == Some(0x22))?
+            .body,
+    )
+    .map_err(|e| format!("decode c2 TradeDone(1): {e:?}"))?;
+    if d1.result != 1 || d2.result != 1 {
+        return Err(format!("positive trade TradeDone mismatch: c1={} c2={}", d1.result, d2.result));
+    }
+    c1.wait_packet(seq_d1, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("c1 missing ItemsList (0x1b) after trade commit: {e}"))?;
+    c2.wait_packet(seq_d2, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("c2 missing ItemsList (0x1b) after trade commit: {e}"))?;
+
+    let c1_adena1 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+    let c2_adena1 = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    let c1_shots1 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c2_shots1 = query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+    if c1_adena0 - c1_adena1 != 300
+        || c2_adena1 - c2_adena0 != 300
+        || c1_shots0 - c1_shots1 != 1
+        || c2_shots1 - c2_shots0 != 1
+    {
+        return Err(format!(
+            "positive trade SQLite mismatch: c1_adena {c1_adena0}->{c1_adena1} c2_adena {c2_adena0}->{c2_adena1} c1_shots {c1_shots0}->{c1_shots1} c2_shots {c2_shots0}->{c2_shots1}"
+        ));
+    }
+
+    // Relog c2 and verify committed trade persisted on wire (0x1b) and in SQLite.
+    relog_oracle_client(c2_slot, game_port, ACCOUNT_2, timeout)?;
+    let c2 = c2_slot.as_mut().ok_or_else(|| "missing c2 after relog".to_string())?;
+    let seq_inv = c2.next_seq();
+    c2.send_packet(PacketWriter::new(0x0f))?;
+    let inv_pkt = c2.wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))?;
+    let inv_relog = decode_items_list(&inv_pkt.body)
+        .map_err(|e| format!("decode c2 relog ItemsList: {e:?}"))?;
+    let wire_adena: i64 = inv_relog
+        .items
+        .iter()
+        .filter(|it| it.item_id == ADENA_ITEM_ID)
+        .map(|it| i64::from(it.amount))
+        .sum();
+    let wire_shots: i64 = inv_relog
+        .items
+        .iter()
+        .filter(|it| it.item_id == SOULSHOT_NG_ID)
+        .map(|it| i64::from(it.amount))
+        .sum();
+    if wire_adena != c2_adena1 || wire_shots != c2_shots1 {
+        return Err(format!(
+            "c2 relog trade persistence mismatch: wire adena={wire_adena} (exp {c2_adena1}), shots={wire_shots} (exp {c2_shots1})"
+        ));
+    }
+    teleport_and_appear(c2, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+
+    // 2. Atomic cancel rollback: open trade, both add items & Adena, c1 cancels -> zero change.
+    let c1 = c1_slot.as_mut().ok_or_else(|| "missing c1".to_string())?;
+    let c1_adena_oid2 = query_unequipped_item_obj_id_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+    let c2_adena_oid2 = query_unequipped_item_obj_id_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    let c1_shot_oid2 = query_unequipped_item_obj_id_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c2_shot_oid2 = query_unequipped_item_obj_id_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+    let seq_req2 = c2.next_seq();
+    c1.trade_request(id2)?;
+    c2.wait_packet(seq_req2, timeout, |p| p.opcode == Some(0x5e))?;
+    let seq_cs1 = c1.next_seq();
+    let seq_cs2 = c2.next_seq();
+    c2.answer_trade_request(1)?;
+    c1.wait_packet(seq_cs1, timeout, |p| p.opcode == Some(0x1e))?;
+    c2.wait_packet(seq_cs2, timeout, |p| p.opcode == Some(0x1e))?;
+    c1.add_trade_item(c1_adena_oid2, 250, 1)?;
+    c1.add_trade_item(c1_shot_oid2, 1, 1)?;
+    c2.add_trade_item(c2_adena_oid2, 100, 1)?;
+    c2.add_trade_item(c2_shot_oid2, 1, 1)?;
+    c1.pump(Duration::from_millis(120));
+    c2.pump(Duration::from_millis(120));
+    let seq_cd1 = c1.next_seq();
+    let seq_cd2 = c2.next_seq();
+    c1.trade_done(0)?;
+    let cd1 = decode_trade_done(
+        &c1.wait_packet(seq_cd1, timeout, |p| p.opcode == Some(0x22))?
+            .body,
+    )
+    .map_err(|e| format!("decode cancel c1 TradeDone: {e:?}"))?;
+    let cd2 = decode_trade_done(
+        &c2.wait_packet(seq_cd2, timeout, |p| p.opcode == Some(0x22))?
+            .body,
+    )
+    .map_err(|e| format!("decode cancel c2 TradeDone: {e:?}"))?;
+    if cd1.result != 0 || cd2.result != 0 {
+        return Err(format!("cancel trade expected TradeDone(0), got c1={} c2={}", cd1.result, cd2.result));
+    }
+    if query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)? != c1_adena1
+        || query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)? != c2_adena1
+        || query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)? != c1_shots1
+        || query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)? != c2_shots1
+    {
+        return Err("cancel trade mutated inventories or Adena".to_string());
+    }
+
+    // 3. Barrier-synced anti-dupe race: concurrent TradeDone(1) vs TradeDone(0).
+    let sum_adena_before = c1_adena1 + c2_adena1;
+    let sum_shots_before = c1_shots1 + c2_shots1;
+    let seq_req3 = c2.next_seq();
+    c1.trade_request(id2)?;
+    c2.wait_packet(seq_req3, timeout, |p| p.opcode == Some(0x5e))?;
+    let seq_rs1 = c1.next_seq();
+    let seq_rs2 = c2.next_seq();
+    c2.answer_trade_request(1)?;
+    c1.wait_packet(seq_rs1, timeout, |p| p.opcode == Some(0x1e))?;
+    c2.wait_packet(seq_rs2, timeout, |p| p.opcode == Some(0x1e))?;
+    c1.add_trade_item(c1_adena_oid2, 200, 1)?;
+    c1.add_trade_item(c1_shot_oid2, 1, 1)?;
+    c2.add_trade_item(c2_adena_oid2, 100, 1)?;
+    c1.pump(Duration::from_millis(120));
+    c2.pump(Duration::from_millis(120));
+    c1.trade_done(1)?;
+    c2.pump(Duration::from_millis(120));
+
+    let seq_rd1 = c1.next_seq();
+    let seq_rd2 = c2.next_seq();
+    let barrier = std::sync::Barrier::new(2);
+    let (r1, r2) = {
+        let c1_ref = &mut *c1;
+        let c2_ref = &mut *c2;
+        std::thread::scope(|s| {
+            let b1 = &barrier;
+            let b2 = &barrier;
+            let h1 = s.spawn(move || -> Result<i32, String> {
+                b1.wait();
+                c2_ref.trade_done(1)?;
+                let p = c2_ref.wait_packet(seq_rd2, timeout, |p| p.opcode == Some(0x22))?;
+                Ok(decode_trade_done(&p.body)
+                    .map_err(|e| format!("decode race c2 TradeDone: {e:?}"))?
+                    .result)
+            });
+            let h2 = s.spawn(move || -> Result<i32, String> {
+                b2.wait();
+                c1_ref.trade_done(0)?;
+                let p = c1_ref.wait_packet(seq_rd1, timeout, |p| p.opcode == Some(0x22))?;
+                Ok(decode_trade_done(&p.body)
+                    .map_err(|e| format!("decode race c1 TradeDone: {e:?}"))?
+                    .result)
+            });
+            (
+                h1.join().unwrap_or_else(|_| Err("race thread 1 panicked".to_string())),
+                h2.join().unwrap_or_else(|_| Err("race thread 2 panicked".to_string())),
+            )
+        })
+    };
+    let (res_c2, res_c1) = (r1?, r2?);
+    if res_c1 != res_c2 || (res_c1 != 0 && res_c1 != 1) {
+        return Err(format!("race TradeDone mismatch: c1={res_c1} c2={res_c2}"));
+    }
+    c1.pump(Duration::from_millis(150));
+    c2.pump(Duration::from_millis(150));
+    let sum_adena_after = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?
+        + query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    let sum_shots_after = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?
+        + query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+    if sum_adena_after != sum_adena_before || sum_shots_after != sum_shots_before {
+        return Err(format!(
+            "trade race conservation violated: adena {sum_adena_before}->{sum_adena_after} shots {sum_shots_before}->{sum_shots_after}"
+        ));
+    }
+
+    // Verify follow-up trade request unlocks cleanly after race.
+    let seq_fu = c2.next_seq();
+    c1.trade_request(id2)?;
+    c2.wait_packet(seq_fu, timeout, |p| p.opcode == Some(0x5e))?;
+    let seq_fu_d = c1.next_seq();
+    c2.answer_trade_request(0)?;
+    c1.wait_packet(seq_fu_d, timeout, |p| p.opcode == Some(0x22))?;
+
+    Ok(format!(
+        "commit ok (delta 300 adena/1 shot, persisted across relog), guards ok, cancel rollback ok, race result={res_c1} conserved (adena={sum_adena_after}, shots={sum_shots_after})"
+    ))
+}
+
+fn run_private_warehouse_deposit_withdraw(
+    game_port: u16,
+    c1_slot: &mut Option<C4WireClient>,
+    c2_slot: &mut Option<C4WireClient>,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
+    let c1 = c1_slot.as_mut().ok_or_else(|| "missing c1".to_string())?;
+    let c2 = c2_slot.as_mut().ok_or_else(|| "missing c2".to_string())?;
+    admin_give_adena(c1, CHAR_1, 2_000, timeout)?;
+    admin_shop_buy(c1, "supply-soulshots", Some(SOULSHOT_NG_ID), 5, timeout)?;
+    admin_shop_buy(c1, "weapon-none", Some(1), 1, timeout)?;
+    admin_shop_buy(c2, "supply-soulshots", Some(SOULSHOT_NG_ID), 2, timeout)?;
+
+    let equipped_oid = match query_equipped_item_obj_id_ro(db_path, CHAR_1)? {
+        Some(oid) => oid,
+        None => {
+            admin_shop_buy(c1, "weapon-none", Some(1), 1, timeout)?;
+            let oid = query_unequipped_item_obj_id_ro(db_path, CHAR_1, 1)?;
+            c1.use_item(oid)?;
+            c1.pump(Duration::from_millis(200));
+            query_equipped_item_obj_id_ro(db_path, CHAR_1)?
+                .ok_or_else(|| "failed equipping item for warehouse guard".to_string())?
+        }
+    };
+
+    // Negative control 1: equipped item deposit rejected at Wilford (7005).
+    talk_to_template_at(c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_SPOT.0, WAREHOUSE_SPOT.1, WAREHOUSE_SPOT.2, timeout)?;
+    let seq_dep_open = c1.next_seq();
+    c1.bypass("warehouse deposit")?;
+    let _ = c1.wait_packet(seq_dep_open, timeout, |p| p.opcode == Some(0x41))?;
+    drain_trailing_packets(c1);
+    let wh_before_neg = query_account_wh_items_ro(db_path, ACCOUNT_1)?;
+    let seq_eq = c1.next_seq();
+    c1.warehouse_deposit_items(&[(equipped_oid, 1)])?;
+    c1.wait_packet(seq_eq, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+        .map_err(|e| format!("equipped warehouse deposit did not emit ActionFailed (0x25): {e}"))?;
+    if query_account_wh_items_ro(db_path, ACCOUNT_1)? != wh_before_neg {
+        return Err("equipped item deposit mutated account_warehouse_items".to_string());
+    }
+
+    // Negative control 2: insufficient Adena (< 30) on c2 via real P2P trade to c1 (zero SQL seeding).
+    let c2_adena_cur = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    if c2_adena_cur >= 30 {
+        teleport_and_appear(c2, WAREHOUSE_SPOT.0 + 25, WAREHOUSE_SPOT.1, WAREHOUSE_SPOT.2, timeout)?;
+        let send_amt = i32::try_from((c2_adena_cur - 10).min(i64::from(i32::MAX)))
+            .map_err(|_| "c2 drain amount overflow".to_string())?;
+        do_p2p_trade_transfer(c2, c1, db_path, CHAR_2, &[(ADENA_ITEM_ID, send_amt)], timeout)?;
+    }
+    let c2_adena_low = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    if c2_adena_low >= 30 {
+        return Err(format!("failed lowering c2 Adena below 30: got {c2_adena_low}"));
+    }
+    talk_to_template_at(c2, WAREHOUSE_WILFORD_ID, WAREHOUSE_SPOT.0, WAREHOUSE_SPOT.1, WAREHOUSE_SPOT.2, timeout)?;
+    let seq_c2_dep = c2.next_seq();
+    c2.bypass("warehouse deposit")?;
+    let _ = c2.wait_packet(seq_c2_dep, timeout, |p| p.opcode == Some(0x41))?;
+    drain_trailing_packets(c2);
+    let c2_shot_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+    let c2_wh_before = query_account_wh_items_ro(db_path, ACCOUNT_2)?;
+    let c2_shots_before = query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+    let seq_c2_fail = c2.next_seq();
+    c2.warehouse_deposit_items(&[(c2_shot_oid, 1)])?;
+    c2.wait_packet(seq_c2_fail, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+        .map_err(|e| format!("low-Adena warehouse deposit did not emit ActionFailed (0x25): {e}"))?;
+    if query_account_wh_items_ro(db_path, ACCOUNT_2)? != c2_wh_before
+        || query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)? != c2_shots_before
+        || query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)? != c2_adena_low
+    {
+        return Err("low-Adena warehouse deposit mutated DB state".to_string());
+    }
+    // Restore c2 Adena for later checks.
+    admin_give_adena(c2, CHAR_2, 5_000, timeout)?;
+
+    // Positive multi-line deposit on c1: stackable (2 Soulshots) + non-stackable (1 Dagger) = 60 Adena fee.
+    talk_to_template_at(c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_SPOT.0, WAREHOUSE_SPOT.1, WAREHOUSE_SPOT.2, timeout)?;
+    let seq_dep2 = c1.next_seq();
+    c1.bypass("warehouse deposit")?;
+    let _ = c1.wait_packet(seq_dep2, timeout, |p| p.opcode == Some(0x41))?;
+    drain_trailing_packets(c1);
+    let c1_shot_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c1_dagger_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_1, 1)?;
+    let c1_adena0 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+    let c1_shots0 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c1_daggers0 = query_item_amount_ro(db_path, CHAR_1, 1)?;
+    let wh_shots0 = query_account_wh_item_sum_ro(db_path, ACCOUNT_1, SOULSHOT_NG_ID)?;
+    let wh_daggers0 = query_account_wh_item_sum_ro(db_path, ACCOUNT_1, 1)?;
+
+    let seq_dep_ok = c1.next_seq();
+    c1.warehouse_deposit_items(&[(c1_shot_oid, 2), (c1_dagger_oid, 1)])?;
+    c1.wait_packet(seq_dep_ok, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("warehouse multi-line deposit did not emit ItemsList (0x1b): {e}"))?;
+    c1.pump(Duration::from_millis(150));
+
+    let c1_adena1 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+    let c1_shots1 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c1_daggers1 = query_item_amount_ro(db_path, CHAR_1, 1)?;
+    let wh_shots1 = query_account_wh_item_sum_ro(db_path, ACCOUNT_1, SOULSHOT_NG_ID)?;
+    let wh_daggers1 = query_account_wh_item_sum_ro(db_path, ACCOUNT_1, 1)?;
+    if c1_adena0 - c1_adena1 != 60
+        || c1_shots0 - c1_shots1 != 2
+        || c1_daggers0 - c1_daggers1 != 1
+        || wh_shots1 - wh_shots0 != 2
+        || wh_daggers1 - wh_daggers0 != 1
+    {
+        return Err(format!(
+            "warehouse deposit SQLite delta mismatch: adena {c1_adena0}->{c1_adena1} (exp -60), shots {c1_shots0}->{c1_shots1}/wh {wh_shots0}->{wh_shots1}, daggers {c1_daggers0}->{c1_daggers1}/wh {wh_daggers0}->{wh_daggers1}"
+        ));
+    }
+
+    // Relog c1 and verify persistence + decoded 0x42 withdrawal list.
+    relog_oracle_client(c1_slot, game_port, ACCOUNT_1, timeout)?;
+    let c1 = c1_slot.as_mut().ok_or_else(|| "missing c1 after relog".to_string())?;
+    talk_to_template_at(c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_SPOT.0, WAREHOUSE_SPOT.1, WAREHOUSE_SPOT.2, timeout)?;
+    let seq_wd_open = c1.next_seq();
+    c1.bypass("warehouse withdraw")?;
+    let wd_pkt = c1.wait_packet(seq_wd_open, timeout, |p| p.opcode == Some(0x42))?;
+    let wd_list = decode_warehouse_list(&wd_pkt.body, 0x42)
+        .map_err(|e| format!("decode 0x42 withdrawal list: {e:?}"))?;
+    if wd_list.wh_type != 1 {
+        return Err(format!("expected personal WH type 1, got {}", wd_list.wh_type));
+    }
+    let wh_shot_row = wd_list
+        .items
+        .iter()
+        .find(|it| it.item_id == SOULSHOT_NG_ID && it.amount >= 2)
+        .ok_or_else(|| format!("0x42 missing deposited Soulshots: {:?}", wd_list.items))?;
+    let wh_dagger_row = wd_list
+        .items
+        .iter()
+        .find(|it| it.item_id == 1 && it.amount == 1)
+        .ok_or_else(|| format!("0x42 missing deposited Dagger: {:?}", wd_list.items))?;
+    let (wh_shot_oid, wh_shot_amt) = (wh_shot_row.object_id, wh_shot_row.amount);
+    let wh_dagger_oid = wh_dagger_row.object_id;
+
+    // Negative control 3: withdrawing more than stored rejected.
+    drain_trailing_packets(c1);
+    let seq_over = c1.next_seq();
+    c1.warehouse_withdraw_items(&[(wh_shot_oid, wh_shot_amt + 1)])?;
+    c1.wait_packet(seq_over, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+        .map_err(|e| format!("over-withdraw did not emit ActionFailed (0x25): {e}"))?;
+    if query_account_wh_item_sum_ro(db_path, ACCOUNT_1, SOULSHOT_NG_ID)? != wh_shots1 {
+        return Err("over-withdraw mutated account_warehouse_items".to_string());
+    }
+
+    // Concurrent double-withdraw race: send two back-to-back 0x32 packets before reading.
+    drain_trailing_packets(c1);
+    let seq_race = c1.next_seq();
+    c1.warehouse_withdraw_items(&[(wh_dagger_oid, 1), (wh_shot_oid, 2)])?;
+    c1.warehouse_withdraw_items(&[(wh_dagger_oid, 1), (wh_shot_oid, 2)])?;
+    c1.wait_packet(seq_race, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("first withdraw in double-withdraw race did not emit 0x1b: {e}"))?;
+    c1.wait_packet(seq_race, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+        .map_err(|e| format!("second withdraw in double-withdraw race did not emit ActionFailed (0x25): {e}"))?;
+    c1.pump(Duration::from_millis(150));
+
+    let c1_shots2 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c1_daggers2 = query_item_amount_ro(db_path, CHAR_1, 1)?;
+    let wh_shots2 = query_account_wh_item_sum_ro(db_path, ACCOUNT_1, SOULSHOT_NG_ID)?;
+    let wh_daggers2 = query_account_wh_item_sum_ro(db_path, ACCOUNT_1, 1)?;
+    if c1_shots2 != c1_shots0
+        || c1_daggers2 != c1_daggers0
+        || wh_shots2 != wh_shots0
+        || wh_daggers2 != wh_daggers0
+    {
+        return Err(format!(
+            "double-withdraw conservation mismatch: shots {c1_shots0}->{c1_shots2}/wh {wh_shots0}->{wh_shots2} daggers {c1_daggers0}->{c1_daggers2}/wh {wh_daggers0}->{wh_daggers2}"
+        ));
+    }
+    Ok(format!(
+        "multi-line deposit fee=60 ok, equipped/low-adena/over-withdraw rejected, relog persisted, double-withdraw race conserved (shots={c1_shots2}, daggers={c1_daggers2})"
+    ))
+}
+
+fn run_private_store_buy_package(
+    game_port: u16,
+    c1_slot: &mut Option<C4WireClient>,
+    c2_slot: &mut Option<C4WireClient>,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
+    let c1 = c1_slot.as_mut().ok_or_else(|| "missing c1".to_string())?;
+    let c2 = c2_slot.as_mut().ok_or_else(|| "missing c2".to_string())?;
+    let id1 = c1.actor_id().ok_or_else(|| "missing c1 actor_id".to_string())?;
+    let id2 = c2.actor_id().ok_or_else(|| "missing c2 actor_id".to_string())?;
+
+    teleport_and_appear(c1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+    teleport_and_appear(c2, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+    admin_give_adena(c1, CHAR_1, 5_000, timeout)?;
+    admin_give_adena(c2, CHAR_2, 5_000, timeout)?;
+    admin_shop_buy(c1, "supply-soulshots", Some(SOULSHOT_NG_ID), 4, timeout)?;
+    admin_shop_buy(c1, "weapon-none", Some(1), 1, timeout)?;
+    admin_shop_buy(c2, "supply-soulshots", Some(SOULSHOT_NG_ID), 4, timeout)?;
+    admin_shop_buy(c2, "weapon-none", Some(1), 1, timeout)?;
+
+    let c2_shot_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+    let c2_dagger_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_2, 1)?;
+    let c1_adena0 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+    let c2_adena0 = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    let c1_shots0 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c2_shots0 = query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+
+    // Part A: Private Store Buy (0x90-0x96).
+    let seq_mb = c1.next_seq();
+    c1.private_store_manage_buy()?;
+    c1.wait_packet(seq_mb, Duration::from_secs(3), |p| p.opcode == Some(0xb7))
+        .map_err(|e| format!("0x90 did not emit PrivateStoreManageListBuy (0xb7): {e}"))?;
+    let seq_msg = c1.next_seq();
+    c1.set_private_store_msg_buy("Layer3a Buy")?;
+    c1.wait_packet(seq_msg, Duration::from_secs(3), |p| p.opcode == Some(0xb9))?;
+    let seq_pub = c1.next_seq();
+    let seq_ui = c1.next_seq();
+    c1.set_private_store_list_buy(&[(SOULSHOT_NG_ID, 0, 2, 150)])?;
+    c1.wait_packet(seq_pub, Duration::from_secs(3), |p| p.opcode == Some(0xb9))?;
+    wait_user_info_store_type(c1, seq_ui, id1, 3, Duration::from_secs(3))?;
+
+    let buy_part_res: Result<(i64, i64, i64, i64), String> = (|| {
+        let _ = c2.target_cancel();
+        c2.pump(Duration::from_millis(80));
+        select_target(c2, id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)
+            .map_err(|e| format!("select_target c1 for Buy store failed: {e}"))?;
+        let seq_list = c2.next_seq();
+        c2.action(id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, false)?;
+        let list_pkt = c2
+            .wait_packet(seq_list, Duration::from_secs(3), |p| p.opcode == Some(0xb8))
+            .map_err(|e| format!("expected PrivateStoreListBuy (0xb8): {e}"))?;
+        let bl = decode_private_store_list_buy(&list_pkt.body)
+            .map_err(|e| format!("decode PrivateStoreListBuy (0xb8): {e:?}"))?;
+        if bl.buyer_id != id1 || !bl.items.iter().any(|&(_, sid, amt, pr)| sid == SOULSHOT_NG_ID && amt == 2 && pr == 150) {
+            return Err(format!("unexpected 0xb8 payload: {bl:?}"));
+        }
+        drain_trailing_packets(c2);
+
+        // Negative control 1: selling unrequested item (Dagger 1).
+        let seq_neg1 = c2.next_seq();
+        c2.private_store_sell(id1, &[(c2_dagger_oid, 1, 1, 150)])?;
+        c2.wait_packet(seq_neg1, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+            .map_err(|e| format!("unrequested buy-store sell did not return 0x25: {e}"))?;
+        if query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)? != c1_adena0 {
+            return Err("unrequested buy-store sell mutated Adena".to_string());
+        }
+
+        // Negative control 2: exceeding requested count (3 > 2).
+        drain_trailing_packets(c2);
+        let seq_neg2 = c2.next_seq();
+        c2.private_store_sell(id1, &[(c2_shot_oid, SOULSHOT_NG_ID, 3, 150)])?;
+        c2.wait_packet(seq_neg2, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+            .map_err(|e| format!("excess-qty buy-store sell did not return 0x25: {e}"))?;
+        if query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)? != c1_adena0 {
+            return Err("excess-qty buy-store sell mutated Adena".to_string());
+        }
+
+        // Positive sell of 2 Soulshots @ 150 Adena.
+        let seq_inv1 = c1.next_seq();
+        let seq_inv2 = c2.next_seq();
+        c2.private_store_sell(id1, &[(c2_shot_oid, SOULSHOT_NG_ID, 2, 150)])?;
+        c1.wait_packet(seq_inv1, Duration::from_secs(3), |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("buy-store c1 missing 0x1b after 0x96: {e}"))?;
+        c2.wait_packet(seq_inv2, Duration::from_secs(3), |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("buy-store c2 missing 0x1b after 0x96: {e}"))?;
+
+        let c1_adena1 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+        let c2_adena1 = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+        let c1_shots1 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+        let c2_shots1 = query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+        if c1_adena0 - c1_adena1 != 300
+            || c2_adena1 - c2_adena0 != 300
+            || c1_shots1 - c1_shots0 != 2
+            || c2_shots0 - c2_shots1 != 2
+        {
+            return Err(format!(
+                "buy-store settlement mismatch: c1_adena {c1_adena0}->{c1_adena1} c2_adena {c2_adena0}->{c2_adena1} c1_shots {c1_shots0}->{c1_shots1} c2_shots {c2_shots0}->{c2_shots1}"
+            ));
+        }
+        Ok((c1_adena1, c2_adena1, c1_shots1, c2_shots1))
+    })();
+    if buy_part_res.is_err() {
+        let _ = c1.private_store_quit_buy();
+        c1.pump(Duration::from_millis(150));
+    }
+    let (c1_adena1, _c2_adena1, c1_shots1, _c2_shots1) = buy_part_res?;
+
+    // Explicit quit-buy (0x93) must clear store_type AND unlock P2P trade.
+    let seq_mb2 = c1.next_seq();
+    c1.private_store_manage_buy()?;
+    c1.wait_packet(seq_mb2, Duration::from_secs(3), |p| p.opcode == Some(0xb7))?;
+    c1.set_private_store_list_buy(&[(SOULSHOT_NG_ID, 0, 1, 100)])?;
+    c1.pump(Duration::from_millis(150));
+    let seq_qb = c1.next_seq();
+    c1.private_store_quit_buy()?;
+    wait_user_info_store_type(c1, seq_qb, id1, 0, Duration::from_secs(3))?;
+    let seq_tr = c2.next_seq();
+    c1.trade_request(id2)?;
+    c2.wait_packet(seq_tr, Duration::from_secs(3), |p| p.opcode == Some(0x5e))
+        .map_err(|e| format!("trade_request blocked after PrivateStoreQuitBuy (0x93): {e}"))?;
+    let seq_tr_d = c1.next_seq();
+    c2.answer_trade_request(0)?;
+    c1.wait_packet(seq_tr_d, Duration::from_secs(3), |p| p.opcode == Some(0x22))?;
+
+    // Relog c1 to verify buy-store settlement persisted across relog.
+    relog_oracle_client(c1_slot, game_port, ACCOUNT_1, timeout)?;
+    let c1 = c1_slot.as_mut().ok_or_else(|| "missing c1 after relog".to_string())?;
+    let seq_inv = c1.next_seq();
+    c1.send_packet(PacketWriter::new(0x0f))?;
+    let inv_pkt = c1.wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))?;
+    let inv_relog = decode_items_list(&inv_pkt.body)
+        .map_err(|e| format!("decode c1 relog ItemsList: {e:?}"))?;
+    let wire_shots: i64 = inv_relog
+        .items
+        .iter()
+        .filter(|it| it.item_id == SOULSHOT_NG_ID)
+        .map(|it| i64::from(it.amount))
+        .sum();
+    let wire_adena: i64 = inv_relog
+        .items
+        .iter()
+        .filter(|it| it.item_id == ADENA_ITEM_ID)
+        .map(|it| i64::from(it.amount))
+        .sum();
+    if wire_shots != c1_shots1 || wire_adena != c1_adena1 {
+        return Err(format!(
+            "c1 buy-store relog mismatch: wire adena={wire_adena} (exp {c1_adena1}) shots={wire_shots} (exp {c1_shots1})"
+        ));
+    }
+    teleport_and_appear(c1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+
+    // Part B: Package Sell (store_type = 8).
+    let c1_shot_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let c1_dagger_oid = query_unequipped_item_obj_id_ro(db_path, CHAR_1, 1)?;
+    let pk_c1_adena0 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+    let pk_c2_adena0 = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+    let pk_c1_shots0 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+    let pk_c2_shots0 = query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+    let pk_c1_daggers0 = query_item_amount_ro(db_path, CHAR_1, 1)?;
+    let pk_c2_daggers0 = query_item_amount_ro(db_path, CHAR_2, 1)?;
+
+    let seq_ms = c1.next_seq();
+    send_opcode_only(c1, 0x73)?;
+    c1.wait_packet(seq_ms, Duration::from_secs(3), |p| p.opcode == Some(0x9a))?;
+    let seq_mt = c1.next_seq();
+    c1.set_private_store_msg_sell("Layer3a Pkg")?;
+    c1.wait_packet(seq_mt, Duration::from_secs(3), |p| p.opcode == Some(0x9c))?;
+    let seq_pm = c1.next_seq();
+    let seq_pui = c1.next_seq();
+    c1.set_private_store_list_sell(true, &[(c1_shot_oid, 2, 100), (c1_dagger_oid, 1, 300)])?;
+    c1.wait_packet(seq_pm, Duration::from_secs(3), |p| p.opcode == Some(0x9c))?;
+
+    let pkg_res: Result<(), String> = (|| {
+        wait_user_info_store_type(c1, seq_pui, id1, 8, Duration::from_secs(3))
+            .map_err(|e| format!("Package Sell did not advertise UserInfo store_type=8: {e}"))?;
+
+        let _ = c2.target_cancel();
+        c2.pump(Duration::from_millis(80));
+        select_target(c2, id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)
+            .map_err(|e| format!("select_target c1 for Package Sell failed: {e}"))?;
+        let seq_pl = c2.next_seq();
+        c2.action(id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, false)?;
+        let pl_pkt = c2
+            .wait_packet(seq_pl, Duration::from_secs(3), |p| p.opcode == Some(0x9b))
+            .map_err(|e| format!("expected Package Sell PrivateStoreListSell (0x9b): {e}"))?;
+        let pl = decode_private_store_list_sell(&pl_pkt.body)
+            .map_err(|e| format!("decode Package Sell 0x9b: {e:?}"))?;
+        if !pl.package_sale || pl.items.len() != 2 {
+            return Err(format!("expected package_sale=true with 2 items, got {pl:?}"));
+        }
+        drain_trailing_packets(c2);
+
+        // Negative control 1: partial item subset.
+        let seq_pneg1 = c2.next_seq();
+        c2.private_store_buy(id1, &[(c1_shot_oid, 2, 100)])?;
+        c2.wait_packet(seq_pneg1, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+            .map_err(|e| format!("partial package buy (1/2 items) did not return 0x25: {e}"))?;
+        if query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)? != pk_c1_adena0 {
+            return Err("partial package buy (1/2 items) mutated Adena".to_string());
+        }
+
+        // Negative control 2: partial quantity inside bundle.
+        drain_trailing_packets(c2);
+        let seq_pneg2 = c2.next_seq();
+        c2.private_store_buy(id1, &[(c1_shot_oid, 1, 100), (c1_dagger_oid, 1, 300)])?;
+        c2.wait_packet(seq_pneg2, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+            .map_err(|e| format!("partial package buy (qty 1/2) did not return 0x25: {e}"))?;
+        if query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)? != pk_c1_adena0 {
+            return Err("partial package buy (qty 1/2) mutated Adena".to_string());
+        }
+
+        // Positive full atomic bundle buy (total = 500 Adena).
+        let seq_pb1 = c1.next_seq();
+        let seq_pb2 = c2.next_seq();
+        c2.private_store_buy(id1, &[(c1_shot_oid, 2, 100), (c1_dagger_oid, 1, 300)])?;
+        c1.wait_packet(seq_pb1, Duration::from_secs(3), |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("package sell c1 missing 0x1b after 0x79: {e}"))?;
+        c2.wait_packet(seq_pb2, Duration::from_secs(3), |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("package sell c2 missing 0x1b after 0x79: {e}"))?;
+        let pk_c1_adena1 = query_item_amount_ro(db_path, CHAR_1, ADENA_ITEM_ID)?;
+        let pk_c2_adena1 = query_item_amount_ro(db_path, CHAR_2, ADENA_ITEM_ID)?;
+        let pk_c1_shots1 = query_item_amount_ro(db_path, CHAR_1, SOULSHOT_NG_ID)?;
+        let pk_c2_shots1 = query_item_amount_ro(db_path, CHAR_2, SOULSHOT_NG_ID)?;
+        let pk_c1_daggers1 = query_item_amount_ro(db_path, CHAR_1, 1)?;
+        let pk_c2_daggers1 = query_item_amount_ro(db_path, CHAR_2, 1)?;
+        if pk_c1_adena1 - pk_c1_adena0 != 500
+            || pk_c2_adena0 - pk_c2_adena1 != 500
+            || pk_c1_shots0 - pk_c1_shots1 != 2
+            || pk_c2_shots1 - pk_c2_shots0 != 2
+            || pk_c1_daggers0 - pk_c1_daggers1 != 1
+            || pk_c2_daggers1 - pk_c2_daggers0 != 1
+        {
+            return Err(format!(
+                "package sell SQLite mismatch: adena c1 {pk_c1_adena0}->{pk_c1_adena1} c2 {pk_c2_adena0}->{pk_c2_adena1} shots c1 {pk_c1_shots0}->{pk_c1_shots1} c2 {pk_c2_shots0}->{pk_c2_shots1} daggers c1 {pk_c1_daggers0}->{pk_c1_daggers1} c2 {pk_c2_daggers0}->{pk_c2_daggers1}"
+            ));
+        }
+        Ok(())
+    })();
+    if pkg_res.is_err() {
+        let _ = send_opcode_only(c1, 0x76);
+        c1.pump(Duration::from_millis(150));
+    }
+    pkg_res?;
+
+    Ok("Buy store (0x90-0x96 + quit unlock + relog) and Package Sell (store_type=8, partial rejects, atomic bundle buy) passed".to_string())
+}
+
 fn talk_to_template_at(
     client: &mut C4WireClient,
     template_id: i32,
@@ -3878,7 +4774,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         login_and_read(game_port, ACCOUNT_1, true, 300, timeout),
         login_and_read(game_port, ACCOUNT_2, true, 300, timeout),
     ) {
-        (Ok((mut c1, _)), Ok((mut c2, _))) => {
+        (Ok((mut c1, _)), Ok((mut c2, _))) => 'session: {
             if let Err(err) = c1.say(".admin", 0, None).and_then(|()| c2.say(".admin", 0, None)) {
                 ctx.fail(
                     "clans_economy_endgame::admin_open",
@@ -4266,15 +5162,41 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             let trade_ids = (c1.actor_id(), c2.actor_id());
             match trade_ids {
                 (Some(id1), Some(id2)) => {
+                    drain_trailing_packets(&mut c1);
                     let seq_self = c1.next_seq();
-                    let self_res = c1
+                    let self_neg_ok = c1
                         .trade_request(id1)
-                        .and_then(|()| c1.wait_packet(seq_self, Duration::from_secs(3), |p| p.opcode == Some(0x25)).map(|_| ()));
-                    if self_res.is_ok() {
+                        .and_then(|()| c1.wait_packet(seq_self, Duration::from_secs(3), |p| p.opcode == Some(0x25)).map(|_| ()))
+                        .is_ok();
+                    let self_no_open = !c1.packets_from(seq_self).any(|p| p.opcode == Some(0x1e) || p.opcode == Some(0x5e));
+                    // Positive control on the same fixture: real request -> accept -> TradeStart -> clean cancel.
+                    let self_pos_res: Result<(), String> = (|| {
+                        let seq_p_req = c2.next_seq();
+                        c1.trade_request(id2)?;
+                        let req = decode_send_trade_request(
+                            &c2.wait_packet(seq_p_req, Duration::from_secs(3), |p| p.opcode == Some(0x5e))?.body,
+                        )
+                        .map_err(|e| format!("decode 0x5e: {e:?}"))?;
+                        if req.sender_id != id1 {
+                            return Err(format!("sender_id {} != {id1}", req.sender_id));
+                        }
+                        let seq_s1 = c1.next_seq();
+                        let seq_s2 = c2.next_seq();
+                        c2.answer_trade_request(1)?;
+                        c1.wait_packet(seq_s1, Duration::from_secs(3), |p| p.opcode == Some(0x1e))?;
+                        c2.wait_packet(seq_s2, Duration::from_secs(3), |p| p.opcode == Some(0x1e))?;
+                        let seq_d1 = c1.next_seq();
+                        let seq_d2 = c2.next_seq();
+                        c1.trade_done(0)?;
+                        c1.wait_packet(seq_d1, Duration::from_secs(3), |p| p.opcode == Some(0x22))?;
+                        c2.wait_packet(seq_d2, Duration::from_secs(3), |p| p.opcode == Some(0x22))?;
+                        Ok(())
+                    })();
+                    if self_neg_ok && self_no_open && self_pos_res.is_ok() {
                         ctx.pass(
                             "clans_economy_endgame::trade_self_rejected",
                             GROUP_ECON,
-                            "Self-trade request returned ActionFailed (0x25)",
+                            "Self-trade returned ActionFailed (0x25) paired with live positive trade-open control",
                         );
                     } else {
                         ctx.fail(
@@ -4282,8 +5204,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             GROUP_ECON,
                             None,
                             None,
-                            "Self-trade request did not return ActionFailed (0x25)",
-                            Some(format!("{self_res:?}")),
+                            "Self-trade refusal or positive trade-open control failed",
+                            Some(format!("neg_ok={self_neg_ok} no_open={self_no_open} pos={self_pos_res:?}")),
                         );
                     }
 
@@ -4315,22 +5237,43 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                                     decode_trade_done(&p.body)
                                         .map_err(|e| format!("decode TradeDone: {e}"))
                                 });
-                            match dec_res {
-                                Ok(done) if done.result == 0 => {
+                            // Follow-up re-request + accept confirms declining cleanly unlocked both players' trade state.
+                            let followup_res: Result<(), String> = (|| {
+                                let done = dec_res?;
+                                if done.result != 0 {
+                                    return Err(format!("expected TradeDone(0), got {}", done.result));
+                                }
+                                let seq_req2 = c2.next_seq();
+                                c1.trade_request(id2)?;
+                                c2.wait_packet(seq_req2, Duration::from_secs(3), |p| p.opcode == Some(0x5e))?;
+                                let seq_s1 = c1.next_seq();
+                                let seq_s2 = c2.next_seq();
+                                c2.answer_trade_request(1)?;
+                                c1.wait_packet(seq_s1, Duration::from_secs(3), |p| p.opcode == Some(0x1e))?;
+                                c2.wait_packet(seq_s2, Duration::from_secs(3), |p| p.opcode == Some(0x1e))?;
+                                let seq_d1 = c1.next_seq();
+                                let seq_d2 = c2.next_seq();
+                                c1.trade_done(0)?;
+                                c1.wait_packet(seq_d1, Duration::from_secs(3), |p| p.opcode == Some(0x22))?;
+                                c2.wait_packet(seq_d2, Duration::from_secs(3), |p| p.opcode == Some(0x22))?;
+                                Ok(())
+                            })();
+                            match followup_res {
+                                Ok(()) => {
                                     ctx.pass(
                                         "clans_economy_endgame::trade_request_decline",
                                         GROUP_ECON,
-                                        "Trade request (0x5e) + decline -> TradeDone(0) confirmed",
+                                        "Trade request (0x5e) + decline -> TradeDone(0) + follow-up accept unlocked cleanly",
                                     );
                                 }
-                                other => {
+                                Err(err) => {
                                     ctx.fail(
                                         "clans_economy_endgame::trade_request_decline",
                                         GROUP_ECON,
                                         None,
                                         None,
-                                        "Trade decline did not return TradeDone(0)",
-                                        Some(format!("{other:?}")),
+                                        "Trade decline or follow-up re-request/accept failed",
+                                        Some(err),
                                     );
                                 }
                             }
@@ -4356,6 +5299,33 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     );
                 }
             }
+
+            let mut c1_slot = Some(c1);
+            let mut c2_slot = Some(c2);
+            match run_p2p_trade_commit_cancel(game_port, &mut c1_slot, &mut c2_slot, &db_path, timeout) {
+                Ok(msg) => ctx.pass(
+                    "clans_economy_endgame::p2p_trade_commit_cancel",
+                    GROUP_ECON,
+                    msg,
+                ),
+                Err(err) => ctx.fail(
+                    "clans_economy_endgame::p2p_trade_commit_cancel",
+                    GROUP_ECON,
+                    Some("TON14/L2Solo#492"),
+                    None,
+                    "P2P trade commit/cancel/race/relog check failed",
+                    Some(err),
+                ),
+            }
+            let (Some(mut c1), Some(mut c2)) = (c1_slot.take(), c2_slot.take()) else {
+                if let Some(mut c) = c1_slot.take() {
+                    c.logout_graceful(Duration::from_secs(2));
+                }
+                if let Some(mut c) = c2_slot.take() {
+                    c.logout_graceful(Duration::from_secs(2));
+                }
+                break 'session;
+            };
 
             // Replaced gap: ground_drop_lifecycle (drop-instances.json + negative control + live 2-client drop debit / pickup race / conservation)
             let drop_lc_res: Result<String, String> = (|| {
@@ -4758,8 +5728,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 ),
             }
 
-            // Group 6: Warehouse negative (far-away deposit -> exact ActionFailed 0x25, no 0x41) + positive (Wilford 7005 opens 0x41)
-            // Executed on a clean session BEFORE private_store_manage_sell/quit so neither session.private_store nor stale 0x25 can interfere.
+            // Group 6: Warehouse negative (far-away deposit -> exact ActionFailed 0x25, no 0x41) + positive roundtrip
+            // + multi-line deposit/withdraw/30-Adena fee/relog/double-withdraw race.
+            let _ = admin_shop_buy(&mut c1, "supply-soulshots", Some(SOULSHOT_NG_ID), 2, timeout);
+            let _ = admin_give_adena(&mut c1, CHAR_1, 500, timeout);
+            drain_trailing_packets(&mut c1);
             let seq_wh_neg = c1.next_seq();
             let wh_neg_res = c1
                 .bypass("warehouse deposit")
@@ -4767,56 +5740,134 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             let wh_neg_opened = c1
                 .packets_from(seq_wh_neg)
                 .any(|p| p.opcode == Some(0x41));
-            if wh_neg_res.is_ok() && !wh_neg_opened {
-                ctx.pass(
-                    "clans_economy_endgame::warehouse_far_rejected",
-                    GROUP_ECON,
-                    "No-dialog warehouse deposit returned exact ActionFailed (0x25) with no 0x41",
-                );
-            } else {
-                ctx.fail(
-                    "clans_economy_endgame::warehouse_far_rejected",
-                    GROUP_ECON,
-                    None,
-                    None,
-                    "No-dialog warehouse deposit did not return ActionFailed (0x25) without 0x41",
-                    Some(format!("res={wh_neg_res:?} saw_0x41={wh_neg_opened}")),
-                );
-            }
 
-            let wh_pos_res = talk_to_template_at(
-                &mut c1,
-                WAREHOUSE_WILFORD_ID,
-                WAREHOUSE_SPOT.0,
-                WAREHOUSE_SPOT.1,
-                WAREHOUSE_SPOT.2,
-                timeout,
-            )
-            .and_then(|html| {
+            let wh_pos_res: Result<String, String> = (|| {
+                let html = talk_to_template_at(
+                    &mut c1,
+                    WAREHOUSE_WILFORD_ID,
+                    WAREHOUSE_SPOT.0,
+                    WAREHOUSE_SPOT.1,
+                    WAREHOUSE_SPOT.2,
+                    timeout,
+                )?;
                 if !html.to_ascii_lowercase().contains("warehouse") {
                     return Err(format!("unexpected Wilford HTML: {}", truncate_chars(&html, 120)));
                 }
                 let seq_open = c1.next_seq();
                 c1.bypass("warehouse deposit")?;
-                c1.wait_packet(seq_open, timeout, |p| p.opcode == Some(0x41))?;
-                Ok(())
-            });
-            if wh_pos_res.is_ok() {
+                let dep_pkt = c1.wait_packet(seq_open, timeout, |p| p.opcode == Some(0x41))?;
+                let dep_list = decode_warehouse_list(&dep_pkt.body, 0x41)
+                    .map_err(|e| format!("decode WareHouseDepositList (0x41): {e:?}"))?;
+                let shot_oid = query_unequipped_item_obj_id_ro(&db_path, CHAR_1, SOULSHOT_NG_ID)?;
+                if dep_list.wh_type != 1 || !dep_list.items.iter().any(|it| it.object_id == shot_oid && it.item_id == SOULSHOT_NG_ID) {
+                    return Err(format!("0x41 header/items mismatch: wh_type={} shot_oid={shot_oid}", dep_list.wh_type));
+                }
+                let adena0 = query_item_amount_ro(&db_path, CHAR_1, ADENA_ITEM_ID)?;
+                let shots0 = query_item_amount_ro(&db_path, CHAR_1, SOULSHOT_NG_ID)?;
+                let wh0 = query_account_wh_item_sum_ro(&db_path, ACCOUNT_1, SOULSHOT_NG_ID)?;
+                drain_trailing_packets(&mut c1);
+                let seq_dep = c1.next_seq();
+                c1.warehouse_deposit_items(&[(shot_oid, 1)])?;
+                c1.wait_packet(seq_dep, timeout, |p| p.opcode == Some(0x1b))?;
+                let adena1 = query_item_amount_ro(&db_path, CHAR_1, ADENA_ITEM_ID)?;
+                let shots1 = query_item_amount_ro(&db_path, CHAR_1, SOULSHOT_NG_ID)?;
+                let wh1 = query_account_wh_item_sum_ro(&db_path, ACCOUNT_1, SOULSHOT_NG_ID)?;
+                if adena0 - adena1 != 30 || shots0 - shots1 != 1 || wh1 - wh0 != 1 {
+                    return Err(format!(
+                        "warehouse_open_positive deposit delta mismatch: adena {adena0}->{adena1} shots {shots0}->{shots1} wh {wh0}->{wh1}"
+                    ));
+                }
+                let seq_wd_open = c1.next_seq();
+                c1.bypass("warehouse withdraw")?;
+                let wd_pkt = c1.wait_packet(seq_wd_open, timeout, |p| p.opcode == Some(0x42))?;
+                let wd_list = decode_warehouse_list(&wd_pkt.body, 0x42)
+                    .map_err(|e| format!("decode WareHouseWithdrawalList (0x42): {e:?}"))?;
+                let wh_shot = wd_list
+                    .items
+                    .iter()
+                    .find(|it| it.item_id == SOULSHOT_NG_ID && it.amount >= 1)
+                    .ok_or_else(|| format!("0x42 missing deposited Soulshot: {:?}", wd_list.items))?;
+                if wd_list.wh_type != 1 {
+                    return Err(format!("0x42 unexpected wh_type={}", wd_list.wh_type));
+                }
+                let seq_wd = c1.next_seq();
+                c1.warehouse_withdraw_items(&[(wh_shot.object_id, 1)])?;
+                c1.wait_packet(seq_wd, timeout, |p| p.opcode == Some(0x1b))?;
+                let adena2 = query_item_amount_ro(&db_path, CHAR_1, ADENA_ITEM_ID)?;
+                let shots2 = query_item_amount_ro(&db_path, CHAR_1, SOULSHOT_NG_ID)?;
+                let wh2 = query_account_wh_item_sum_ro(&db_path, ACCOUNT_1, SOULSHOT_NG_ID)?;
+                if adena2 != adena1 || shots2 != shots0 || wh2 != wh0 {
+                    return Err(format!(
+                        "warehouse_open_positive withdraw delta mismatch: adena {adena1}->{adena2} shots {shots0}->{shots2} wh {wh0}->{wh2}"
+                    ));
+                }
+                Ok(format!(
+                    "decoded 0x41/0x42 at Wilford (7005), deposit+withdraw roundtrip conserved (fee=30, shots={shots2})"
+                ))
+            })();
+
+            if wh_neg_res.is_ok() && !wh_neg_opened && wh_pos_res.is_ok() {
                 ctx.pass(
-                    "clans_economy_endgame::warehouse_open_positive",
+                    "clans_economy_endgame::warehouse_far_rejected",
                     GROUP_ECON,
-                    "Warehouse Keeper Wilford (7005) opened WareHouseDepositList (0x41)",
+                    "Far-away warehouse deposit returned ActionFailed (0x25) with no 0x41, paired with live in-range deposit/withdraw positive control",
                 );
             } else {
                 ctx.fail(
-                    "clans_economy_endgame::warehouse_open_positive",
+                    "clans_economy_endgame::warehouse_far_rejected",
                     GROUP_ECON,
                     None,
                     None,
-                    "Warehouse positive control failed at Wilford (7005)",
-                    Some(format!("{wh_pos_res:?}")),
+                    "Warehouse far refusal or in-range positive control failed",
+                    Some(format!("neg={wh_neg_res:?} saw_0x41={wh_neg_opened} pos={wh_pos_res:?}")),
                 );
             }
+            match wh_pos_res {
+                Ok(msg) => {
+                    ctx.pass(
+                        "clans_economy_endgame::warehouse_open_positive",
+                        GROUP_ECON,
+                        msg,
+                    );
+                }
+                Err(err) => {
+                    ctx.fail(
+                        "clans_economy_endgame::warehouse_open_positive",
+                        GROUP_ECON,
+                        None,
+                        None,
+                        "Warehouse deposit/withdraw positive roundtrip failed at Wilford (7005)",
+                        Some(err),
+                    );
+                }
+            }
+
+            let mut c1_slot = Some(c1);
+            let mut c2_slot = Some(c2);
+            match run_private_warehouse_deposit_withdraw(game_port, &mut c1_slot, &mut c2_slot, &db_path, timeout) {
+                Ok(msg) => ctx.pass(
+                    "clans_economy_endgame::private_warehouse_deposit_withdraw",
+                    GROUP_ECON,
+                    msg,
+                ),
+                Err(err) => ctx.fail(
+                    "clans_economy_endgame::private_warehouse_deposit_withdraw",
+                    GROUP_ECON,
+                    Some("TON14/L2Solo#492"),
+                    None,
+                    "Private warehouse deposit/withdraw/fee/relog/race check failed",
+                    Some(err),
+                ),
+            }
+            let (Some(mut c1), Some(mut c2)) = (c1_slot.take(), c2_slot.take()) else {
+                if let Some(mut c) = c1_slot.take() {
+                    c.logout_graceful(Duration::from_secs(2));
+                }
+                if let Some(mut c) = c2_slot.take() {
+                    c.logout_graceful(Duration::from_secs(2));
+                }
+                break 'session;
+            };
 
             // Group 7: Party invite + accept + dismiss (clean session)
             let seq_pinv = c2.next_seq();
@@ -6403,29 +7454,118 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 ),
             }
 
-            // Group 6 (isolated at the END of the session): PrivateStoreManageSell (0x73) + Quit (0x76)
-            // + regression pin for real server bug TON14/L2Solo#485 (quit_sell_store never clears session.private_store = None).
+            // Group 6 (isolated at the END of the session):
+            // 1) private_store_manage_sell: full live sell setup (0x73 -> 0x77 -> 0x74), buyer 0x9b/0x79, exact SQLite delta, clean quit (0x76).
+            let ps_manage_res: Result<String, String> = (|| {
+                let id1 = c1.actor_id().ok_or_else(|| "missing c1 actor_id".to_string())?;
+                teleport_and_appear(&mut c1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+                teleport_and_appear(&mut c2, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+                admin_give_adena(&mut c2, CHAR_2, 2_000, timeout)?;
+                admin_shop_buy(&mut c1, "supply-soulshots", Some(SOULSHOT_NG_ID), 3, timeout)?;
+                let shot_oid = query_unequipped_item_obj_id_ro(&db_path, CHAR_1, SOULSHOT_NG_ID)?;
+                let c1_adena0 = query_item_amount_ro(&db_path, CHAR_1, ADENA_ITEM_ID)?;
+                let c2_adena0 = query_item_amount_ro(&db_path, CHAR_2, ADENA_ITEM_ID)?;
+                let c1_shots0 = query_item_amount_ro(&db_path, CHAR_1, SOULSHOT_NG_ID)?;
+                let c2_shots0 = query_item_amount_ro(&db_path, CHAR_2, SOULSHOT_NG_ID)?;
+
+                let seq_ms = c1.next_seq();
+                send_opcode_only(&mut c1, 0x73)?;
+                c1.wait_packet(seq_ms, Duration::from_secs(3), |p| p.opcode == Some(0x9a))?;
+                let seq_mt = c1.next_seq();
+                c1.set_private_store_msg_sell("Layer3a Sell")?;
+                c1.wait_packet(seq_mt, Duration::from_secs(3), |p| p.opcode == Some(0x9c))?;
+                let seq_pub = c1.next_seq();
+                c1.set_private_store_list_sell(false, &[(shot_oid, 2, 120)])?;
+                c1.wait_packet(seq_pub, Duration::from_secs(3), |p| p.opcode == Some(0x9c))?;
+
+                let buy_res: Result<(), String> = (|| {
+                    select_target(&mut c2, id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, timeout)?;
+                    let seq_list = c2.next_seq();
+                    c2.action(id1, GIRAN_RENDEZVOUS.0, GIRAN_RENDEZVOUS.1, GIRAN_RENDEZVOUS.2, false)?;
+                    let list_pkt = c2.wait_packet(seq_list, Duration::from_secs(3), |p| p.opcode == Some(0x9b))?;
+                    let sl = decode_private_store_list_sell(&list_pkt.body)
+                        .map_err(|e| format!("decode 0x9b: {e:?}"))?;
+                    if sl.package_sale || !sl.items.iter().any(|&(oid, _, qty, pr)| oid == shot_oid && qty == 2 && pr == 120) {
+                        return Err(format!("unexpected 0x9b sell payload: {sl:?}"));
+                    }
+                    let seq_i1 = c1.next_seq();
+                    let seq_i2 = c2.next_seq();
+                    c2.private_store_buy(id1, &[(shot_oid, 1, 120)])?;
+                    c1.wait_packet(seq_i1, Duration::from_secs(3), |p| p.opcode == Some(0x1b))?;
+                    c2.wait_packet(seq_i2, Duration::from_secs(3), |p| p.opcode == Some(0x1b))?;
+                    let c1_adena1 = query_item_amount_ro(&db_path, CHAR_1, ADENA_ITEM_ID)?;
+                    let c2_adena1 = query_item_amount_ro(&db_path, CHAR_2, ADENA_ITEM_ID)?;
+                    let c1_shots1 = query_item_amount_ro(&db_path, CHAR_1, SOULSHOT_NG_ID)?;
+                    let c2_shots1 = query_item_amount_ro(&db_path, CHAR_2, SOULSHOT_NG_ID)?;
+                    if c1_adena1 - c1_adena0 != 120
+                        || c2_adena0 - c2_adena1 != 120
+                        || c1_shots0 - c1_shots1 != 1
+                        || c2_shots1 - c2_shots0 != 1
+                    {
+                        return Err(format!(
+                            "sell store SQLite mismatch: adena c1 {c1_adena0}->{c1_adena1} c2 {c2_adena0}->{c2_adena1} shots c1 {c1_shots0}->{c1_shots1} c2 {c2_shots0}->{c2_shots1}"
+                        ));
+                    }
+                    Ok(())
+                })();
+                let seq_q = c1.next_seq();
+                let quit_ok = send_opcode_only(&mut c1, 0x76);
+                let ui_q = wait_user_info_store_type(&mut c1, seq_q, id1, 0, Duration::from_secs(3));
+                buy_res?;
+                quit_ok?;
+                ui_q?;
+                Ok("Private sell store setup (0x73/0x77/0x74), buyer 0x9b/0x79 (+120/-120 adena, -1/+1 shot), and clean quit (0x76) passed".to_string())
+            })();
+            match ps_manage_res {
+                Ok(msg) => ctx.pass(
+                    "clans_economy_endgame::private_store_manage_sell",
+                    GROUP_ECON,
+                    msg,
+                ),
+                Err(err) => ctx.fail(
+                    "clans_economy_endgame::private_store_manage_sell",
+                    GROUP_ECON,
+                    Some("TON14/L2Solo#485"),
+                    None,
+                    "Private store live sell lifecycle failed",
+                    Some(err),
+                ),
+            }
+
+            // 2) private_store_buy_package: Buy store (0x90-0x96) + Package Sell (store_type=8).
+            let mut c1_slot = Some(c1);
+            let mut c2_slot = Some(c2);
+            match run_private_store_buy_package(game_port, &mut c1_slot, &mut c2_slot, &db_path, timeout) {
+                Ok(msg) => ctx.pass(
+                    "clans_economy_endgame::private_store_buy_package",
+                    GROUP_ECON,
+                    msg,
+                ),
+                Err(err) => ctx.fail(
+                    "clans_economy_endgame::private_store_buy_package",
+                    GROUP_ECON,
+                    Some("TON14/L2Solo#492"),
+                    None,
+                    "Private Store Buy or Package Sell check failed",
+                    Some(err),
+                ),
+            }
+            let (Some(mut c1), Some(mut c2)) = (c1_slot.take(), c2_slot.take()) else {
+                if let Some(mut c) = c1_slot.take() {
+                    c.logout_graceful(Duration::from_secs(2));
+                }
+                if let Some(mut c) = c2_slot.take() {
+                    c.logout_graceful(Duration::from_secs(2));
+                }
+                break 'session;
+            };
+
+            // 3) Regression pin for real server bug TON14/L2Solo#485 (quit_sell_store never clears session.private_store = None).
             let seq_ps = c1.next_seq();
             let ps_res = send_opcode_only(&mut c1, 0x73)
                 .and_then(|()| c1.wait_packet(seq_ps, Duration::from_secs(3), |p| p.opcode == Some(0x9a)).map(|_| ()));
             let quit_res = send_opcode_only(&mut c1, 0x76);
             c1.pump(Duration::from_millis(150));
-            if ps_res.is_ok() && quit_res.is_ok() {
-                ctx.pass(
-                    "clans_economy_endgame::private_store_manage_sell",
-                    GROUP_ECON,
-                    "PrivateStoreManageSell (0x73) emitted PrivateStoreManageListSell (0x9a) and quit (0x76) sent",
-                );
-            } else {
-                ctx.fail(
-                    "clans_economy_endgame::private_store_manage_sell",
-                    GROUP_ECON,
-                    Some("TON14/L2Solo#485"),
-                    None,
-                    "PrivateStoreManageSell (0x73) did not emit exact opcode 0x9a or quit failed",
-                    Some(format!("manage={ps_res:?} quit={quit_res:?}")),
-                );
-            }
 
             if ps_res.is_err() || quit_res.is_err() {
                 ctx.fail(
@@ -6702,20 +7842,18 @@ mod tests {
             .collect();
         failed_ids.sort_unstable();
         let mut expected_failed = vec![
-            "clans_economy_endgame::seven_signs_dungeon_access",
             "clans_economy_endgame::seven_signs_priest_blessing",
             "clans_economy_endgame::item_shop_numeric_audit",
             "clans_economy_endgame::party_lifecycle",
             "clans_economy_endgame::clan_war_lifecycle",
             "clans_economy_endgame::siege_artifacts_capture",
-            "clans_economy_endgame::private_store_quit_unlocks_trade",
         ];
         expected_failed.sort_unstable();
         assert_eq!(
             failed_ids, expected_failed,
             "unexpected failing checks: {failed_ids:?}"
         );
-        assert!(res.pass_count >= 35);
+        assert!(res.pass_count >= 41);
         assert!(res
             .checks
             .iter()

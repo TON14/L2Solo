@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 161
-//! normal-path oracle checks across the 8 verifier modules (157 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 164
+//! normal-path oracle checks across the 8 verifier modules (160 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 161/161 check bijection.
+/// but explicitly accounted for in the 164/164 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 161 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 164 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -351,7 +351,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "combat_ai_pets::servitor_lifecycle",
     "combat_ai_pets::sa_weapon_procs",
     "combat_ai_pets::clean_shutdown",
-    // clans_economy_endgame (43)
+    // clans_economy_endgame (46)
     "clans_economy_endgame::recipe_catalog_present",
     "clans_economy_endgame::clan_hall_catalog_present",
     "clans_economy_endgame::raid_boss_spawns_present",
@@ -364,12 +364,14 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "clans_economy_endgame::enchant_safe_plus_one_positive",
     "clans_economy_endgame::trade_self_rejected",
     "clans_economy_endgame::trade_request_decline",
+    "clans_economy_endgame::p2p_trade_commit_cancel",
     "clans_economy_endgame::ground_drop_lifecycle",
     "clans_economy_endgame::shop_castle_tax",
     "clans_economy_endgame::manor_order_and_trade",
     "clans_economy_endgame::recipe_catalog_audit",
     "clans_economy_endgame::warehouse_far_rejected",
     "clans_economy_endgame::warehouse_open_positive",
+    "clans_economy_endgame::private_warehouse_deposit_withdraw",
     "clans_economy_endgame::party_invite_accept_dismiss",
     "clans_economy_endgame::siege_herald_clanless_rejected",
     "clans_economy_endgame::siege_db_clean",
@@ -394,6 +396,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "clans_economy_endgame::seven_signs_priest_blessing",
     "clans_economy_endgame::private_store_partial_sell_revision",
     "clans_economy_endgame::private_store_manage_sell",
+    "clans_economy_endgame::private_store_buy_package",
     "clans_economy_endgame::private_store_quit_unlocks_trade",
     // c4_services_world (8)
     "c4_services_world::karma_npc_refusal",
@@ -542,18 +545,18 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d1.p2p_trade_commit_cancel",
         domain: DomainId::Domain1,
         title: "Positive P2P trade (accept, add item/adena, commit) & cancel rollback",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for completing a positive player-to-player trade and verifying atomic rollback on cancel.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["clans_economy_endgame::p2p_trade_commit_cancel"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.private_warehouse_deposit_withdraw",
         domain: DomainId::Domain1,
         title: "Private Warehouse deposit, withdraw, 30-Adena fee & relog persistence",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for Private Warehouse item deposit, withdrawal, 30-Adena per-item fee, and relog persistence.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["clans_economy_endgame::private_warehouse_deposit_withdraw"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -569,9 +572,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d1.private_store_buy_package",
         domain: DomainId::Domain1,
         title: "Private Store Buy (0x90-0x96) & Package Sell",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for Private Store Buy and Package Sell setup, execution, and settlement.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["clans_economy_endgame::private_store_buy_package"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -748,37 +751,37 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d1.trade_self_rejected",
         domain: DomainId::Domain1,
-        title: "Self-trade refusal check",
-        status: ContractStatus::SmokeOnly,
+        title: "Self-trade refusal paired with positive trade-open control",
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::trade_self_rejected"],
-        gap_reason: "Negative-refusal-only check without a positive P2P trade completion.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.trade_request_decline",
         domain: DomainId::Domain1,
-        title: "Trade request decline check",
-        status: ContractStatus::SmokeOnly,
+        title: "Trade request decline and unlocked follow-up accept",
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::trade_request_decline"],
-        gap_reason: "Decline-only trade smoke; never accepts, adds items/adena, or commits a trade.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.warehouse_far_rejected",
         domain: DomainId::Domain1,
-        title: "Warehouse out-of-range refusal check",
-        status: ContractStatus::SmokeOnly,
+        title: "Warehouse out-of-range refusal paired with in-range deposit/withdraw",
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::warehouse_far_rejected"],
-        gap_reason: "Negative-refusal-only distance check without live deposit/withdraw.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.warehouse_open_positive",
         domain: DomainId::Domain1,
-        title: "Warehouse dialog open smoke",
-        status: ContractStatus::SmokeOnly,
+        title: "Warehouse deposit/withdraw roundtrip with decoded 0x41/0x42 and 30-Adena fee",
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::warehouse_open_positive"],
-        gap_reason: "Menu-open smoke only; never deposits, withdraws, checks 30-Adena fee, or relogs.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -793,10 +796,10 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d1.private_store_manage_sell",
         domain: DomainId::Domain1,
-        title: "Private Store sell management smoke",
-        status: ContractStatus::SmokeOnly,
+        title: "Private Store sell setup, buyer settlement, DB conservation & quit",
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::private_store_manage_sell"],
-        gap_reason: "Opens sell management UI only without verifying buyer transaction or persistence.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -821,18 +824,18 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d1.clan_warehouse_cp_cl_view_privilege",
         domain: DomainId::Domain1,
         title: "Clan Warehouse CP_CL_VIEW_WAREHOUSE (0x04) privilege gating",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_endgame_systems::clan_warehouse_cp_cl_view_privilege"],
-        gap_reason: "Checks 0x42 packet arrival only for authorized member without decoding payload items, executing live withdrawal (0x32), verifying DB transfer, or testing insufficient-priv withdrawal rejection.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d1.private_store_quit_unlocks_trade",
         domain: DomainId::Domain1,
         title: "Private Store quit unlocks P2P trade",
-        status: ContractStatus::OracleReadyRed,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["clans_economy_endgame::private_store_quit_unlocks_trade"],
-        gap_reason: "Anti-stub live E2E check currently failing against the Layer-1 server.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2600,13 +2603,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 161/161 check bijection, and (when
+/// Validates structural invariants, exact 164/164 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 161 {
+    if ALL_ORACLE_CHECK_IDS.len() != 164 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 161 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 164 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }
