@@ -5346,6 +5346,8 @@ mod tests {
     fn kill_level_up_refreshes_vitals_awards_skills_and_emits_levelup_packets() {
         let (world_data, store, mut state, player_id, gremlin_id, _helper) =
             test_world_state_seeded(62.0, 1, 50, 0, 78);
+        // This test specifically verifies the autoLearnSkills=true level-up skill grant path.
+        state.sim.config.general.auto_learn_skills = true;
         let actor = player_id as i32;
         let mut out = Vec::new();
         let lethal = apply_damage_with_stats(
@@ -6017,6 +6019,8 @@ mod tests {
             .hot_world
             .set_vitals(player_id, vhp as f32, vhp as f32, vmp as f32, vmp as f32, vcp as f32, vcp as f32);
         // The live grade penalty is 1 before Expertise is learned.
+        // This test specifically exercises the autoLearnSkills=true level-up path.
+        state.sim.config.general.auto_learn_skills = true;
         state.sessions.get_mut(&1).unwrap().expertise_penalty = 1;
 
         // Turn the gremlin into a level-19 high-EXP mob so a single kill levels up.

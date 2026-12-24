@@ -3420,6 +3420,8 @@ mod tests {
             db.record_experience(char_id, 14, 253_500, 0, true).unwrap();
         }
         let mut state = runtime.state.lock().unwrap();
+        // This test verifies autoLearnSkills=true skill grants on quest level-up.
+        state.sim.config.general.auto_learn_skills = true;
         let step = QuestStepSpec {
             takes: Vec::new(),
             gives: Vec::new(),
@@ -3541,6 +3543,8 @@ mod tests {
             .self_id = 7029;
         state.sim.config.general.progression_preset = "x10".to_string();
         state.sim.config.general.quest_reward_rate = 3.0;
+        // This test verifies autoLearnSkills=true skill grants on quest level-up.
+        state.sim.config.general.auto_learn_skills = true;
         let mut start_out = Vec::new();
         runtime.on_html_link(&mut state, conn_id, "quest 303 start", &mut start_out);
         assert!(
