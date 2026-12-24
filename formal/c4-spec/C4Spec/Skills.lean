@@ -214,9 +214,9 @@ def cleanseRemoved (es : List CleanEffect) (entry : CleanseEntry) : List CleanEf
 def cleanseKept (es : List CleanEffect) (entry : CleanseEntry) : List CleanEffect :=
   es.filter (fun e => !cleanseMatches e entry)
 
-/-- Cancel rate clamp(150 / (1 + level), 25, 75). -/
+/-- Cancel rate clamp(100 - 5 * level, 25, 75). -/
 def cancelRate (level : Nat) : Rat :=
-  max 25 (min 75 (150 / (1 + (level : Rat))))
+  max 25 (min 75 (100 - 5 * (level : Rat)))
 
 /-- Bane rate clamp(180 / (1 + level), 40, 95). -/
 def baneRate (level : Nat) : Rat :=

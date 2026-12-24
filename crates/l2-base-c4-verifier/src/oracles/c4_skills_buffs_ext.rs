@@ -32,6 +32,9 @@ const GIRAN_SYMBOL_MAKER_SPOT: (i32, i32, i32) = (83_264, 150_176, -3_512);
 const ELVEN_FIGHTER_CLASS_ID: i32 = 18;
 const ELVEN_KNIGHT_CLASS_ID: i32 = 19;
 const SWORDSINGER_CLASS_ID: i32 = 21;
+const DARK_FIGHTER_CLASS_ID: i32 = 31;
+const PALUS_KNIGHT_CLASS_ID: i32 = 32;
+const BLADEDANCER_CLASS_ID: i32 = 34;
 
 const WARRIOR_CLASS_ID: i32 = 1;
 const GLADIATOR_CLASS_ID: i32 = 2;
@@ -40,6 +43,9 @@ const SONG_OF_EARTH: i32 = 264;
 const SONG_OF_WARDING: i32 = 267;
 const SONG_OF_WIND: i32 = 268;
 const SONG_OF_HUNTER: i32 = 269;
+const DANCE_OF_FIRE: i32 = 274;
+const DANCE_OF_WARRIOR: i32 = 271;
+const DUAL_SABER_ID: i32 = 2516;
 
 const SYMBOL_STR4_CON4: i32 = 169;
 const DYE_STR4_CON4: i32 = 4613;
@@ -294,8 +300,11 @@ fn check_dance_song_mp_stacking(
             (SONG_OF_WIND, 180i64, "3rd song (+200% = 180)"),
             (SONG_OF_HUNTER, 240i64, "4th song (+300% = 240)"),
         ];
+        // Measure Song 1 from full MP, then recast Song 1 (same skill ID -> base 60, no +100% stack)
+        // to measure the exact silent regen absorbed during one song cast window.
         let mut observed_costs = Vec::new();
-        for (sid, exp_cost, label) in expected_costs {
+        let mut measured_regen = 0i64;
+        for (i, (sid, exp_cost, label)) in expected_costs.into_iter().enumerate() {
             sws.pump(Duration::from_millis(200));
             let mp_before = latest_actor_mp(&sws, sws_id, 0)
                 .ok_or_else(|| format!("missing MP before {label}"))?;
@@ -311,27 +320,48 @@ fn check_dance_song_mp_stacking(
             sws.pump(Duration::from_millis(200));
             let spent = mp_drop_during_cast(&sws, sws_id, seq, mp_before)
                 .ok_or_else(|| format!("missing MP drop after {label}"))?;
-            observed_costs.push((sid, spent));
-            // Double-lock: exact pure-core formula + live TCP MP drops.
-            // Song 1 starts at full MP (zero regen headroom), while Songs 2-4 absorb ~26-28 MP of
-            // silent server regen ticks between 0x0e updates (e.g. 94 -> 153 -> 212, exact +59 steps).
-            let ok = if observed_costs.len() == 1 {
-                (spent - exp_cost).abs() <= 5
+            if i == 0 {
+                if (spent - exp_cost).abs() > 5 {
+                    gaps.push(format!(
+                        "{label}: spent={spent} MP (before={mp_before}, expected={exp_cost})"
+                    ));
+                }
+                observed_costs.push((sid, spent));
+                // Baseline silent regen probe: recast Song 1 immediately (same cast cadence as Songs 2-4) while MP < maxMP.
+                sws.pump(Duration::from_millis(200));
+                let mp_ref_b = latest_actor_mp(&sws, sws_id, 0)
+                    .ok_or("missing MP before Song 1 regen baseline recast")?;
+                let seq_ref = sws.next_seq();
+                sws.skill_use(SONG_OF_EARTH, false, false)?;
+                sws.wait_packet(seq_ref, Duration::from_secs(6), |p| {
+                    p.opcode == Some(0x48)
+                        && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == SONG_OF_EARTH)
+                })
+                .map_err(|e| format!("Song 1 regen baseline did not emit 0x48: {e}"))?;
+                let _ = sws.wait_packet(seq_ref, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+                let _ = wait_for_effect(&mut sws, seq_ref, SONG_OF_EARTH, Duration::from_secs(8))?;
+                sws.pump(Duration::from_millis(200));
+                let spent_ref = mp_drop_during_cast(&sws, sws_id, seq_ref, mp_ref_b)
+                    .ok_or("missing MP drop after Song 1 regen baseline recast")?;
+                measured_regen = (60 - spent_ref).clamp(0, 40);
+                // Store adjusted Song 1 baseline for step 1->2 comparison.
+                observed_costs[0] = (sid, spent_ref);
             } else {
-                spent >= exp_cost - 35 && spent <= exp_cost + 5
-            };
-            if !ok {
-                gaps.push(format!(
-                    "{label}: spent={spent} MP (before={mp_before}, expected={exp_cost})"
-                ));
+                observed_costs.push((sid, spent));
+                let eff_spent = spent + measured_regen;
+                if (eff_spent - exp_cost).abs() > 10 {
+                    gaps.push(format!(
+                        "{label}: spent={spent} + regen={measured_regen} => {eff_spent} MP (expected={exp_cost}±10)"
+                    ));
+                }
             }
         }
         if observed_costs.len() == 4 {
-            for idx in 2..4 {
+            for idx in 1..4 {
                 let step = observed_costs[idx].1 - observed_costs[idx - 1].1;
                 if (step - 60).abs() > 10 {
                     gaps.push(format!(
-                        "song_mp_stacking_step_mismatch(idx={idx}, prev={}, cur={}, step={step}, expected=+60)",
+                        "song_mp_stacking_step_mismatch(idx={idx}, prev={}, cur={}, step={step}, expected=+60±10)",
                         observed_costs[idx - 1].1, observed_costs[idx].1
                     ));
                 }
@@ -442,11 +472,76 @@ fn check_dance_song_mp_stacking(
             ));
         }
 
+        // Live Bladedancer (34, Lv60) Dance MP stacking check (Dance of Fire 274 -> Dance of Warrior 271).
+        let (mut bd, _) = login_or_create_char(
+            game_port,
+            "headless_bd",
+            "HeadlessBd",
+            DARK_FIGHTER_CLASS_ID,
+            timeout,
+        )?;
+        let bd_res: Result<(), String> = (|| {
+            let bd_id = bd.actor_id().ok_or("missing bd actor_id")?;
+            admin_set_level(&mut bd, 20, timeout)?;
+            admin_change_class(&mut bd, PALUS_KNIGHT_CLASS_ID, timeout)?;
+            admin_set_level(&mut bd, 60, timeout)?;
+            admin_change_class(&mut bd, BLADEDANCER_CLASS_ID, timeout)?;
+            admin_give_adena(&mut bd, "HeadlessBd", 5_000_000, timeout)?;
+            let dual = admin_shop_buy(&mut bd, "weapon-d", DUAL_SABER_ID, 1, timeout)?
+                .into_iter()
+                .find(|i| i.item_id == DUAL_SABER_ID)
+                .ok_or("Saber*Saber (2516) missing from weapon-d shop")?;
+            bd.use_item(dual.object_id)?;
+            admin_teleport_and_appear(&mut bd, OPEN_SPOT.0 + 80, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
+            bd.pump(Duration::from_millis(200));
+            let bd_mp0 = latest_actor_mp(&bd, bd_id, 0).ok_or("missing BD MP before Dance 1")?;
+            let seq_d1 = bd.next_seq();
+            bd.skill_use(DANCE_OF_FIRE, false, false)?;
+            bd.wait_packet(seq_d1, Duration::from_secs(6), |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == DANCE_OF_FIRE)
+            })
+            .map_err(|e| format!("Dance of Fire (274) did not emit 0x48: {e}"))?;
+            let _ = bd.wait_packet(seq_d1, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+            let _ = wait_for_effect(&mut bd, seq_d1, DANCE_OF_FIRE, Duration::from_secs(8))?;
+            bd.pump(Duration::from_millis(200));
+            let d1_spent = mp_drop_during_cast(&bd, bd_id, seq_d1, bd_mp0)
+                .ok_or("missing MP drop after Dance 1")?;
+            // Immediately cast Dance 2 (271, different skill ID -> no reuse wait) and assert +100% stacking.
+            bd.pump(Duration::from_millis(200));
+            let bd_mp2 = latest_actor_mp(&bd, bd_id, 0).ok_or("missing BD MP before Dance 2")?;
+            let seq_d2 = bd.next_seq();
+            bd.skill_use(DANCE_OF_WARRIOR, false, false)?;
+            bd.wait_packet(seq_d2, Duration::from_secs(6), |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == DANCE_OF_WARRIOR)
+            })
+            .map_err(|e| format!("Dance of Warrior (271) did not emit 0x48: {e}"))?;
+            let _ = bd.wait_packet(seq_d2, Duration::from_secs(8), |p| p.opcode == Some(0x76));
+            let _ = wait_for_effect(&mut bd, seq_d2, DANCE_OF_WARRIOR, Duration::from_secs(8))?;
+            bd.pump(Duration::from_millis(200));
+            let d2_spent = mp_drop_during_cast(&bd, bd_id, seq_d2, bd_mp2)
+                .ok_or("missing MP drop after Dance 2")?;
+            if (d1_spent - 60).abs() > 5 {
+                gaps.push(format!("BD Dance 1 MP mismatch: spent={d1_spent} (want 60±5)"));
+            }
+            if !(80..=125).contains(&d2_spent) || d2_spent <= d1_spent + 20 {
+                gaps.push(format!(
+                    "BD Dance 2 MP stacking mismatch: d1={d1_spent}, d2={d2_spent} (expected ~120 - regen, > d1+20)"
+                ));
+            }
+            Ok(())
+        })();
+        bd.logout_graceful(Duration::from_secs(2));
+        if let Err(e) = bd_res {
+            gaps.push(format!("live_bladedancer_dance_err: {e}"));
+        }
+
         if !gaps.is_empty() {
             return Err(gaps.join("; "));
         }
         Ok(format!(
-            "Swordsinger 4-song MP stacking verified: {observed_costs:?}, pDef {base_pdef}->{}, mDef {base_mdef}->{}, effRunSpd {base_run}->{eff_run_after}",
+            "Swordsinger 4-song & Bladedancer dance MP stacking verified: {observed_costs:?} (regen={measured_regen}), pDef {base_pdef}->{}, mDef {base_mdef}->{}, effRunSpd {base_run}->{eff_run_after}",
             ui_after.p_def, ui_after.m_def
         ))
     })();
@@ -769,15 +864,22 @@ fn check_henna_tattoos(
                     hr.stat_deltas, ui_rm.str_stat, ui_rm.dex
                 ));
             }
-            // Remove remaining 2 symbols and verify full stat restoration.
+            // Remove remaining 2 symbols and verify fees + full stat restoration.
             for (sym, fee) in [
                 (SYMBOL_STR4_CON4, PRICE_STR4_CON4 / 5),
                 (SYMBOL_INT3_WIT3, PRICE_INT3_WIT3 / 5),
             ] {
+                let adena_before = read_char_item_count_ro(db_path, "HeadlessHenna", ADENA_ITEM_ID)?;
                 let seq_x = c2.next_seq();
                 c2.henna_remove(sym)?;
                 let _ = c2.wait_packet(seq_x, timeout, |p| p.opcode == Some(0xe4))?;
-                let _ = fee;
+                let adena_after = read_char_item_count_ro(db_path, "HeadlessHenna", ADENA_ITEM_ID)?;
+                if adena_before - adena_after != fee {
+                    gaps.push(format!(
+                        "remove fee mismatch for symbol {sym}: spent={} expected={fee}",
+                        adena_before - adena_after
+                    ));
+                }
             }
             c2.pump(Duration::from_millis(150));
             let ui_final = latest_user_info_for(&c2, cid2, 0).ok_or("missing final UserInfo")?;
@@ -792,12 +894,15 @@ fn check_henna_tattoos(
                     ui_final.str_stat, ui_final.con, ui_final.dex, ui_final.int_stat, ui_final.wit
                 ));
             }
-            // Verify ItemsList packet was emitted during remove/refund.
-            let _ = c2
+            // Verify ItemsList (0x1b) packets were emitted during remove/refund.
+            let items_list_count = c2
                 .packets_from(seq_rm)
                 .filter(|p| p.opcode == Some(0x1b))
                 .filter_map(|p| decode_items_list(&p.body).ok())
                 .count();
+            if items_list_count == 0 {
+                gaps.push("missing ItemsList (0x1b) packet during henna removal/refund".to_string());
+            }
             Ok(())
         })();
         c2.logout_graceful(Duration::from_secs(2));

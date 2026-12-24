@@ -337,7 +337,17 @@ pub(super) fn equip_henna(
         };
         let adena = item_count_of(&ch.items, ADENA_ITEM_ID);
         let dye_count = item_count_of(&ch.items, sym.dye_item_id as u32);
-        let db_rows = st.list_character_hennas(char_id).unwrap_or_default();
+        let db_rows = match st.list_character_hennas(char_id) {
+            Ok(rows) => rows,
+            Err(_) => {
+                let msg = encode_console_text(SYS_MSG_CANT_DRAW_SYMBOL, &[]);
+                drop(st);
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+        };
         let db_ids: Vec<i32> = db_rows.iter().map(|&(_, s)| s).collect();
         let eq_syms = equipped_symbols(world_data, &db_ids);
         if let Err(err) = validate_henna_equip(
@@ -381,20 +391,21 @@ pub(super) fn equip_henna(
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
-        let refreshed_ids: Vec<i32> = st
-            .list_character_hennas(char_id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, s)| s)
-            .collect();
-        let refreshed_items = st
-            .character_by_id(char_id)
-            .map(|c| c.items)
-            .unwrap_or_default();
+        let refreshed_ids: Vec<i32> = match st.list_character_hennas(char_id) {
+            Ok(rows) => rows.into_iter().map(|(_, s)| s).collect(),
+            Err(_) => {
+                let mut ids = db_ids;
+                if !ids.contains(&sym.symbol_id) {
+                    ids.push(sym.symbol_id);
+                }
+                ids
+            }
+        };
+        let refreshed_items = st.character_by_id(char_id).map(|c| c.items);
         (refreshed_ids, refreshed_items)
     };
     let _ = equipped_ids;
-    let (new_symbol_ids, new_items) = updated_items;
+    let (new_symbol_ids, new_items_opt) = updated_items;
     let now_ms = state.wall_clock.now_ms();
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.henna_symbols = new_symbol_ids.clone();
@@ -404,10 +415,12 @@ pub(super) fn equip_henna(
         world_data, store, state, conn_id, now_ms, true, outbound,
     );
     let henna_pkt = build_henna_info_packet(world_data, class_id, &new_symbol_ids);
-    let items_pkt = build_items_list_sorted_packet(false, &new_items);
     let msg = encode_console_text(SYS_MSG_SYMBOL_ADDED, &[]);
     queue_send(&mut state.sessions, conn_id, &henna_pkt, outbound);
-    queue_send(&mut state.sessions, conn_id, &items_pkt, outbound);
+    if let Some(new_items) = new_items_opt {
+        let items_pkt = build_items_list_sorted_packet(false, &new_items);
+        queue_send(&mut state.sessions, conn_id, &items_pkt, outbound);
+    }
     queue_send(&mut state.sessions, conn_id, &msg, outbound);
 }
 
@@ -585,19 +598,27 @@ pub(super) fn remove_henna(
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
-        let refreshed_ids: Vec<i32> = st
+        let refreshed_ids: Option<Vec<i32>> = st
             .list_character_hennas(char_id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, s)| s)
-            .collect();
-        let refreshed_items = st
-            .character_by_id(char_id)
-            .map(|c| c.items)
-            .unwrap_or_default();
+            .ok()
+            .map(|rows| rows.into_iter().map(|(_, s)| s).collect());
+        let refreshed_items = st.character_by_id(char_id).map(|c| c.items);
         (refreshed_ids, refreshed_items)
     };
-    let (new_symbol_ids, new_items) = updated;
+    let (new_symbol_ids_opt, new_items_opt) = updated;
+    let new_symbol_ids = new_symbol_ids_opt.unwrap_or_else(|| {
+        state
+            .sessions
+            .get(&conn_id)
+            .map(|s| {
+                s.henna_symbols
+                    .iter()
+                    .copied()
+                    .filter(|&id| id != sym.symbol_id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
     let now_ms = state.wall_clock.now_ms();
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.henna_symbols = new_symbol_ids.clone();
@@ -607,10 +628,12 @@ pub(super) fn remove_henna(
         world_data, store, state, conn_id, now_ms, true, outbound,
     );
     let henna_pkt = build_henna_info_packet(world_data, class_id, &new_symbol_ids);
-    let items_pkt = build_items_list_sorted_packet(false, &new_items);
     let msg = encode_console_text(SYS_MSG_SYMBOL_DELETED, &[]);
     queue_send(&mut state.sessions, conn_id, &henna_pkt, outbound);
-    queue_send(&mut state.sessions, conn_id, &items_pkt, outbound);
+    if let Some(new_items) = new_items_opt {
+        let items_pkt = build_items_list_sorted_packet(false, &new_items);
+        queue_send(&mut state.sessions, conn_id, &items_pkt, outbound);
+    }
     queue_send(&mut state.sessions, conn_id, &msg, outbound);
 }
 

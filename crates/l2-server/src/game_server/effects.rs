@@ -324,7 +324,11 @@ pub(super) fn build_effect_from_semantic(
         category: category.to_string(),
         stack_family,
         stack_order,
-        dispellable: semantic.dispellable.unwrap_or(true),
+        dispellable: if is_toggle {
+            false
+        } else {
+            semantic.dispellable.unwrap_or(true)
+        },
         toggle: is_toggle,
         stats,
         conditional_stats,
@@ -588,6 +592,7 @@ fn roll_effect_land(
     target_id: u32,
     magic: bool,
     semantic: &SkillSemantic,
+    level_magic_level: Option<i32>,
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
@@ -641,7 +646,10 @@ fn roll_effect_land(
         shots.blessed_active(),
         attacker_level,
         target_info.level,
-        semantic.magic_level.unwrap_or(0.0),
+        level_magic_level
+            .map(f64::from)
+            .or(semantic.magic_level)
+            .unwrap_or(0.0),
         effect_depend,
         target_info.trait_resist_modifier,
         stat_code,
@@ -1495,7 +1503,15 @@ pub(super) fn apply_skill_effect_to_target(
     // resistance from trait resists/vulnerabilities and CON/MEN/WIT base stats,
     // magic M.Atk/M.Def scaling and the level/levelDepend modifier.
     if !roll_effect_land(
-        world_data, state, caster_id, target_id, magic, &semantic, now_ms, outbound,
+        world_data,
+        state,
+        caster_id,
+        target_id,
+        magic,
+        &semantic,
+        level_def.magic_level,
+        now_ms,
+        outbound,
     ) {
         return false;
     }

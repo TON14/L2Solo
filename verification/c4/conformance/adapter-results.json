@@ -706,10 +706,10 @@
       "executed": 16,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 14,
+      "pass": 16,
       "ruleId": "effect.expiry_persistence",
-      "supported": 14,
-      "unsupported": 2,
+      "supported": 16,
+      "unsupported": 0,
       "vectors": 16
     },
     {
@@ -3168,12 +3168,12 @@
   "totals": {
     "executed": 7333,
     "fail": 0,
-    "pass": 7204,
+    "pass": 7206,
     "rules": 316,
     "rulesWithAdapter": 304,
     "rulesWithAdapterExecution": 295,
-    "supported": 7204,
-    "unsupported": 129,
+    "supported": 7206,
+    "unsupported": 127,
     "vectors": 7440
   },
   "unsupported": [
@@ -3344,18 +3344,6 @@
       "message": "drop.ground_scatter_and_instances: RNG draw-order/geodata audit vector",
       "ruleId": "drop.ground_scatter_and_instances",
       "vectorId": "rng-draw-order-audit"
-    },
-    {
-      "file": "effects.json",
-      "message": "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)",
-      "ruleId": "effect.expiry_persistence",
-      "vectorId": "restore-persist-all-policy-audit"
-    },
-    {
-      "file": "effects.json",
-      "message": "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)",
-      "ruleId": "effect.expiry_persistence",
-      "vectorId": "restore-before-userinfo-order"
     },
     {
       "file": "effects.json",

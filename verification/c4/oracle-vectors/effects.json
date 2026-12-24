@@ -3309,7 +3309,7 @@
       }
     },
     {
-      "id": "restore-debuff-equal-stack-blocked",
+      "id": "restore-debuff-equal-stack-refreshes",
       "ruleId": "effect.expiry_persistence",
       "arithmetic": "integer+boolean",
       "inputs": {
@@ -5118,7 +5118,7 @@
         "bow": false
       },
       "expected": {
-        "outDamage": 190,
+        "outDamage": 200,
         "reflected": 10
       },
       "provenance": {
@@ -5147,7 +5147,7 @@
         "bow": false
       },
       "expected": {
-        "outDamage": 182,
+        "outDamage": 200,
         "reflected": 18
       },
       "provenance": {
@@ -5205,7 +5205,7 @@
         "bow": false
       },
       "expected": {
-        "outDamage": 0,
+        "outDamage": 2000,
         "reflected": 500
       },
       "provenance": {

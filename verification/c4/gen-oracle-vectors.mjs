@@ -10893,11 +10893,17 @@ function d3LethalOutcome(input) {
   if ((Number(input.halfKillChance) || 0) > 0 && input.halfKillChance >= input.roll * 100) return { kind: "half", hp: Math.max(1, Math.floor(maxHp / 2)) };
   return null;
 }
-function d3CastBreakChance(damage, men, cancelAdd = 0) {
-  let chance = 15 + Math.sqrt(13 * Math.max(0, Number(damage) || 0));
-  chance -= (d3BaseStatMod(5, Math.max(0, Number(men) || 0)) * 100) - 100;
-  chance += Number(cancelAdd) || 0;
-  return Math.max(1, Math.min(99, chance));
+function d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd = 0) {
+  const dmg = Number(damage);
+  const max = Number(maxHp);
+  if (!Number.isFinite(dmg) || !Number.isFinite(max) || dmg <= 0 || max <= 0) return 0;
+  const critAdj = isCrit ? 15 : 0;
+  const magicAdj = isMagic ? 5 : 0;
+  const cancel = Number.isFinite(Number(cancelAdd)) ? Number(cancelAdd) : 0;
+  if (dmg >= max * 0.5) return Math.max(0, Math.min(99, 95 + critAdj + magicAdj + cancel));
+  const base = (dmg / max) * 180;
+  const levelAdj = (Number(attackerLevel) - Number(targetLevel)) * 1.5;
+  return Math.max(0, Math.min(99, base + levelAdj + critAdj + magicAdj + cancel));
 }
 function buildHitLand() {
   const citations = ["l2solo-js-hit-rules", "l2solo-js-attack", "l2solo-js-formulas", "l2solo-js-game-time", "l2solo-js-c4-skill-effects", "l2solo-js-cold-combat-profile", "lisvus-formulas-combat"];
@@ -11221,19 +11227,33 @@ function buildHitLand() {
       input, { outcome: d3LethalOutcome(input) }, "f64+integer", citations, "reference_formula",
     ));
   }
-  // hit.cast_break
-  for (const [id, damage, men, cancelAdd] of [["d0-men20", 0, 20, 0], ["d1-men20", 1, 20, 0], ["d100-men20", 100, 20, 0], ["d1000-men20", 1000, 20, 0], ["d1-men10", 1, 10, 0], ["d1-men30", 1, 30, 0], ["cancel--20", 100, 20, -20], ["cancel-5", 100, 20, 5], ["men99-clamp1", 0, 99, -100], ["men1-high", 10000, 1, 100]]) {
-    const chance = d3CastBreakChance(damage, men, cancelAdd);
+  // hit.cast_break (C4 damage/maxHp + level delta + crit/magic + cancelAdd)
+  for (const [id, damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd] of [
+    ["d0-m1000", 0, 1000, 40, 40, false, false, 0],
+    ["d1-m1000", 1, 1000, 40, 40, false, false, 0],
+    ["d100-m1000", 100, 1000, 40, 40, false, false, 0],
+    ["d500-heavy", 500, 1000, 40, 40, false, false, 0],
+    ["d100-low-att", 100, 1000, 60, 1, false, false, 0],
+    ["d100-high-att", 100, 1000, 20, 60, false, false, 0],
+    ["d100-crit", 100, 1000, 40, 40, true, false, 0],
+    ["d100-magic", 100, 1000, 40, 40, false, true, 0],
+    ["cancel--20", 100, 1000, 40, 40, false, false, -20],
+    ["clamp-high", 600, 1000, 40, 40, true, true, 10],
+  ]) {
+    const chance = d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd);
     vectors.push(vec(
       "hit.cast_break", "cast-break-" + id,
-      { damage, men, cancelAdd }, { chancePct: chance }, "f64", citations, "reference_formula",
+      { damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd }, { chancePct: chance }, "f64", citations, "reference_formula",
     ));
   }
-  for (const [id, damage, men, cancelAdd, roll] of [["hit-below", 100, 20, 0, 0.1], ["hit-above", 100, 20, 0, 0.99]]) {
-    const chance = d3CastBreakChance(damage, men, cancelAdd);
+  for (const [id, damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd, roll] of [
+    ["hit-below", 100, 1000, 40, 40, false, false, 0, 10],
+    ["hit-above", 100, 1000, 40, 40, false, false, 0, 99],
+  ]) {
+    const chance = d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd);
     vectors.push(vec(
       "hit.cast_break", "cast-break-roll-" + id,
-      { damage, men, cancelAdd, roll }, { chancePct: chance, breaks: roll * 100 < chance }, "f64+boolean", citations, "reference_formula",
+      { damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd, roll }, { chancePct: chance, breaks: chance > 0 && roll < chance }, "f64+boolean", citations, "reference_formula",
     ));
   }
   addFile("hit-land.json", makeFile(
@@ -11317,9 +11337,10 @@ function d3PhysicalSkillResolve(input) {
   return { damage: Math.max(0, damage), critical, shield: shieldOutcome, effectivePDef, skillCritRate };
 }
 function d3ReflectionSplit(damage, percent, maxHp, bow) {
-  const redirected = (bow || !(percent > 0) || !(damage > 0)) ? 0 : Math.min(damage, Math.floor(damage * percent / 100));
-  const reflected = Math.min(redirected, Math.max(0, Number(maxHp) || 0));
-  return { outDamage: damage - redirected, reflected };
+  const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+  const rawReflected = (bow || !(pct > 0) || !(damage > 0)) ? 0 : Math.floor(damage * (pct / 100));
+  const reflected = Math.min(rawReflected, Math.max(0, Number(maxHp) || 0));
+  return { outDamage: damage, reflected };
 }
 function d3AbsorbedHp(percent, hpDamage, hp, maxHp) {
   if (!(percent > 0)) return 0;
@@ -12846,6 +12867,7 @@ function buildEffects() {
   const debuffOnly = [persistInput[2]];
   const persistedDebuff = d3PersistEffects(debuffOnly, 1000);
   vectors.push(vec("effect.expiry_persistence", "persist-debuff-schema", { effects: debuffOnly, nowMs: 1000 }, { persisted: persistedDebuff, fields: ["key", "id", "level", "type", "name", "category", "stackFamily", "stackOrder", "dispellable", "toggle", "toggleActive", "toggleMpDrain", "stats", "conditionalStats", "expiresAt", "periodic", "sequence"], dispellable: persistedDebuff[0].dispellable, stackFamily: persistedDebuff[0].stackFamily, stackOrder: persistedDebuff[0].stackOrder, expiresAt: persistedDebuff[0].expiresAt }, "integer+data", citations, "reference_formula"));
+  // Note: `dot1` (seq 5) refreshes equal-order `debuff1` (seq 3) in stack family `poison`.
   vectors.push(vec("effect.expiry_persistence", "restore-filter-expired", { serialized: d3PersistEffects(persistInput, 0), nowMs: 1000 }, { restoredKeys: d3RestoreEffects(d3PersistEffects(persistInput, 0), 1000).map((e) => e.key), expiredExcludedKeys: ["buff2"] }, "integer+data", citations, "reference_formula"));
   vectors.push(vec("effect.expiry_persistence", "restore-expired-boundary", { serialized: [{ key: "at-now", sequence: 1, expiresAt: 1000 }, { key: "future", sequence: 2, expiresAt: 1001 }], nowMs: 1000 }, { restoredKeys: d3RestoreEffects([{ key: "at-now", sequence: 1, expiresAt: 1000 }, { key: "future", sequence: 2, expiresAt: 1001 }], 1000).map((e) => e.key), boundaryExcluded: true }, "integer+boolean", citations, "reference_formula"));
   const stackSerialized = [
@@ -12859,7 +12881,7 @@ function buildEffects() {
     { key: "debuffB", id: 11, level: 1, type: "debuff", category: "mental", stackFamily: "mental", stackOrder: 2, dispellable: true, debuff: true, toggle: false, stats: {}, expiresAt: 5000, sequence: 2 },
   ];
   const restoredDebuffStack = d3RestoreEffects(debuffStackSerialized, 1000);
-  vectors.push(vec("effect.expiry_persistence", "restore-debuff-equal-stack-blocked", { serialized: debuffStackSerialized, nowMs: 1000 }, { restoredKeys: restoredDebuffStack.map((e) => e.key), blockedKeys: [] }, "integer+boolean", citations, "reference_formula"));
+  vectors.push(vec("effect.expiry_persistence", "restore-debuff-equal-stack-refreshes", { serialized: debuffStackSerialized, nowMs: 1000 }, { restoredKeys: restoredDebuffStack.map((e) => e.key), blockedKeys: [] }, "integer+boolean", citations, "reference_formula"));
   for (const [id, key, expectedKind, expectedTicks] of [["restore-periodic-dot-phase", "dot1", "dot", 2], ["restore-periodic-hot-phase", "hot1", "hot", 3], ["restore-periodic-mana-dot", "manadot1", "mana_dot", 1]]) {
     const serialized = d3PersistEffects([persistInput.find((e) => e.key === key)], 0);
     const restored = d3RestoreEffects(serialized, 1000);

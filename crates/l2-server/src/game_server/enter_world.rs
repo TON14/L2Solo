@@ -133,12 +133,13 @@ impl GameRuntime {
             let macros = st.fetch_macros(ch.id);
             let effects_json = st.fetch_character_effects(ch.id);
             let skill_cooldowns_json = st.fetch_character_skill_cooldowns(ch.id);
-            let henna_symbols: Vec<i32> = st
-                .list_character_hennas(ch.id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(_, sym)| sym)
-                .collect();
+            let Ok(henna_rows) = st.list_character_hennas(ch.id) else {
+                drop(st);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            let henna_symbols: Vec<i32> = henna_rows.into_iter().map(|(_, sym)| sym).collect();
             let expand_inv = skills
                 .iter()
                 .find(|&&(id, _, _)| id == EXPAND_INVENTORY_SKILL_ID)

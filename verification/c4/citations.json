@@ -7573,7 +7573,7 @@
       ]
     },
     "oracle-vectors/damage-formulas.json": {
-      "sha256": "cd3c4d06c1ecf06b4ca4ccb3fc0b683132d91638913441fd24363a54ed2d88ef",
+      "sha256": "525278b50e394b9aa5f480d1aa0aab96a36161bdfd7a66fd38d7c4ae2ed547c9",
       "rules": [
         "damage.physical_formula",
         "damage.physical_skill_resolution",
@@ -7726,7 +7726,7 @@
       ]
     },
     "oracle-vectors/effects.json": {
-      "sha256": "317a1faac2e5ccf565ee0d6d4745840b5470a12667b280d8af886b72249fe387",
+      "sha256": "bfb6cde1fed2d6ef3dbca6d5620db624391d68cac07991a9390f4230d48ea59c",
       "rules": [
         "effect.stack_displacement",
         "effect.buff_slot_limits",
@@ -7952,7 +7952,7 @@
       ]
     },
     "oracle-vectors/hit-land.json": {
-      "sha256": "35ba5aa44491e696619cc280a20608a7420435ebdb439722d2faa993dce505b8",
+      "sha256": "81701fe116618d66c86b9b69697ad967d841dc6eba3f9746caad1dc5dfd42fa4",
       "rules": [
         "hit.physical",
         "hit.attack_timing",

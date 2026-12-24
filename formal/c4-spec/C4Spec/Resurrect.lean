@@ -43,9 +43,12 @@ def clampBetween (x lo hi : Rat) : Rat :=
 def resurrectCap (base : Rat) : Rat :=
   if base + 20 ≤ 100 then base + 20 else 100
 
-/-- Resurrection EXP recovery percent with caster WIT modifier scaling. -/
+/-- Resurrection EXP recovery percent with caster WIT modifier scaling.
+When `witMod < 1` (`WIT < 20`), scales below `base` clamped to `[0, 100]`.
+When `1 ≤ witMod` (`WIT >= 20`), floors at `base` and caps at `min(base + 20, 100)`. -/
 def resurrectRestorePct (base witMod : Rat) : Rat :=
   if base ≤ 0 then 0
+  else if witMod < 1 then clampBetween (base * witMod) 0 100
   else if 100 ≤ base then 100
   else clampBetween (base * witMod) base (resurrectCap base)
 
@@ -57,7 +60,7 @@ def witScopedSkill (skillId : Nat) : Bool :=
 
 /-- Apply the WIT-scaling scope to a skill's base recovery percent. -/
 def skillRecoveryPct (skillId : Nat) (basePower witMod : Rat) : Rat :=
-  if witScopedSkill skillId then resurrectRestorePct basePower witMod else basePower
+  if witScopedSkill skillId || 0 < basePower then resurrectRestorePct basePower witMod else basePower
 
 /-- Caster view for mass resurrection target selection (`Attack.resolveSkillTargets`). -/
 structure MassResurrectCaster where

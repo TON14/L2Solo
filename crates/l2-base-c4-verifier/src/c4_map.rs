@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 161
-//! normal-path oracle checks across the 8 verifier modules (157 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 163
+//! normal-path oracle checks across the 8 verifier modules (159 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.

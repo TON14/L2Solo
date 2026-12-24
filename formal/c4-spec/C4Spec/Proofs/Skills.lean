@@ -359,8 +359,8 @@ theorem negate_requires_dispellable (e : CleanEffect) (stats : List String) (p :
   unfold negateMatches; simp [h]
 
 theorem cancelRate_known :
-    cancelRate 0 = 75 ∧ cancelRate 1 = 75 ∧ cancelRate 2 = 50 ∧
-      cancelRate 6 = 25 ∧ cancelRate 40 = 25 := by
+    cancelRate 0 = 75 ∧ cancelRate 1 = 75 ∧ cancelRate 5 = 75 ∧
+      cancelRate 10 = 50 ∧ cancelRate 15 = 25 ∧ cancelRate 40 = 25 := by
   unfold cancelRate; grind
 
 theorem cancelRate_bounds (level : Nat) :

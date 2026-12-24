@@ -12,7 +12,7 @@ use l2_hot_combat_core::{
     calc_skill_hit_time, calc_skill_mp_cost, calc_skill_reuse_ms, combat_point_damage,
     combat_point_heal, distance_2d, magic_critical_rate, mana_heal_amount, mana_heal_percent,
     mana_recharge_amount, movement_stop_radius, physical_skill_crit_rate,
-    resolve_damage_edge_rounding, resolve_magic_skill_hit, skill_reflects, DamageTrait,
+    resolve_damage_edge_rounding, resolve_magic_skill_hit, DamageTrait,
     MagicSkillAttacker, MagicSkillDefender, PlayerCombatStats,
 };
 use l2_cold_world_core::hit_rules::{calc_drain_heal, calc_heal_amount};
@@ -24,10 +24,10 @@ use l2_c4_rules_core::skills_buffs::{
 };
 use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
 use l2_skills_core::lifecycle::{
-    aggro_hate_for_skill, aggro_reduce_amount, apply_give_sp, calc_heal_clamped,
-    calc_heal_percent, calc_heal_with_gain_mul, is_cleanse_skill_type, select_bane_effects,
-    select_cancel_effects_with_prob, select_negate_effects, select_skill_targets, CleanEffectEntry,
-    TargetCandidate,
+    aggro_hate_for_skill, aggro_reduce_amount, apply_give_sp, c4_dispel_effect_chance,
+    calc_heal_clamped, calc_heal_percent, calc_heal_with_gain_mul, is_cleanse_skill_type,
+    select_bane_effects, select_cancel_effects_with_prob, select_negate_effects,
+    select_skill_targets, CleanEffectEntry, TargetCandidate,
 };
 use l2_skills_core::skill_rules::{resolve_rule, shot_boosts_heal, SkillSemantic};
 use l2_world_data::restart::{
@@ -948,7 +948,11 @@ fn begin_skill_cast(
     };
     let is_corpse_target =
         is_corpse_target_kind(&semantic.target) && semantic.target != "corpse_ally";
-    let magic_level = semantic.magic_level.unwrap_or(0.0);
+    let magic_level = level_def
+        .magic_level
+        .map(f64::from)
+        .or(semantic.magic_level)
+        .unwrap_or(0.0);
     let base_crit_rate = semantic.base_crit_rate.unwrap_or(0.0);
     let level_depend = semantic.level_depend.unwrap_or(0.0);
     let rolls_magic = rolls_magic_level(semantic, magic_skill);
@@ -2004,12 +2008,30 @@ pub(super) fn tick_player_skill_cast(
                     super::shots::clear_loaded_shot_for_cast(state, conn_id, cast.magic_skill);
                 }
                 if !reflected_to_caster && cast.is_enemy_target && cast.target_id != player_id {
-                    let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
-                    let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
-                    if refl_m > 0.0 || refl_p > 0.0 {
-                        let roll = state.npc_world.rng.next_f64() * 100.0;
-                        if c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll) {
-                            reflected_to_caster = true;
+                    let is_offensive_debuff = world_data
+                        .skill_def(cast.skill_id)
+                        .and_then(|d| {
+                            let lv = d.resolve_level_def(cast.skill_level)?;
+                            let sem = resolve_rule(
+                                cast.skill_id as i32,
+                                lv.level,
+                                &d.name,
+                                lv.power,
+                                f64::from(d.buff),
+                                d.spell,
+                                f64::from(d.distance),
+                            );
+                            Some(sem.effect_type.as_deref() == Some("debuff"))
+                        })
+                        .unwrap_or(false);
+                    if is_offensive_debuff {
+                        let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
+                        let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
+                        if refl_m > 0.0 || refl_p > 0.0 {
+                            let roll = state.npc_world.rng.next_f64() * 100.0;
+                            if c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll) {
+                                reflected_to_caster = true;
+                            }
                         }
                     }
                 }
@@ -2103,7 +2125,7 @@ fn compute_skill_damage(
     shots: l2_hot_combat_core::shots::LoadedShots,
     modifier: f64,
     rng: &mut l2_hot_combat_core::CombatRng,
-) -> i32 {
+) -> (i32, bool) {
     if cast.magic_skill {
         let m_crit_rate = magic_critical_rate(
             combat_stats.m_crit_rate_mul,
@@ -2130,7 +2152,7 @@ fn compute_skill_damage(
             modifier,
             rng,
         );
-        outcome.damage
+        (outcome.damage, outcome.critical)
     } else {
         let spread_roll = rng.next_f64();
         // Attack.prepareSkillDamage passes pCritDamageMul/Add into
@@ -2162,7 +2184,7 @@ fn compute_skill_damage(
             raw * eff_modifier * if critical { 2.0 } else { 1.0 },
             "truncTowardZero",
         );
-        f64_to_i32(rounded).max(0)
+        (f64_to_i32(rounded).max(0), critical)
     }
 }
 
@@ -2211,7 +2233,7 @@ fn apply_skill_damage(
         &combat_stats.damage_modifiers,
         &target_terms,
     );
-    let damage = compute_skill_damage(
+    let (damage, is_crit) = compute_skill_damage(
         attacker_level,
         combat_stats,
         target_level,
@@ -2224,14 +2246,21 @@ fn apply_skill_damage(
     );
 
     if damage > 0 {
-        let reflect_chance = if cast.target_id != player_id {
-            target_reflect_skill_chance(state, cast.target_id, cast.magic_skill, now_ms)
+        let reflected = if cast.is_enemy_target && cast.target_id != player_id {
+            let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
+            let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
+            if refl_m > 0.0 || refl_p > 0.0 {
+                let roll = state.npc_world.rng.next_f64() * 100.0;
+                c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
+            } else {
+                false
+            }
         } else {
-            0.0
+            false
         };
-        if reflect_chance > 0.0 && skill_reflects(reflect_chance, state.npc_world.rng.next_f64()) {
+        if reflected {
             *reflected_to_caster = true;
-            super::combat::apply_damage_with_stats_overhit(
+            super::combat::apply_damage_with_stats_overhit_flags(
                 world_data,
                 store,
                 state,
@@ -2240,6 +2269,8 @@ fn apply_skill_damage(
                 damage,
                 now_ms,
                 false,
+                is_crit,
+                cast.magic_skill,
                 outbound,
             );
             return true;
@@ -2252,7 +2283,7 @@ fn apply_skill_damage(
             }],
         );
         queue_send(&mut state.sessions, conn_id, &hit_msg, outbound);
-        super::combat::apply_damage_with_stats_overhit(
+        super::combat::apply_damage_with_stats_overhit_flags(
             world_data,
             store,
             state,
@@ -2261,6 +2292,8 @@ fn apply_skill_damage(
             damage,
             now_ms,
             cast.over_hit,
+            is_crit,
+            cast.magic_skill,
             outbound,
         );
         try_apply_lethal_strike(world_data, store, state, player_id, cast, outbound);
@@ -2316,6 +2349,7 @@ fn apply_skill_drain(
     };
     let mut target_hp_before = 0.0f64;
     let mut damage = 0i32;
+    let mut is_crit = false;
     let mut npc_attackable = false;
     if !cast.is_corpse_target {
         let Some((target_level, target_m_def, target_p_def, attackable)) =
@@ -2341,7 +2375,7 @@ fn apply_skill_drain(
             .map(|s| f64::from(s.hp))
             .unwrap_or(0.0);
         npc_attackable = attackable;
-        damage = compute_skill_damage(
+        let (dmg, crit) = compute_skill_damage(
             attacker_level,
             combat_stats,
             target_level,
@@ -2352,18 +2386,27 @@ fn apply_skill_drain(
             modifier,
             &mut state.npc_world.rng,
         );
+        damage = dmg;
+        is_crit = crit;
     }
 
     let mut hp_lost = 0i32;
     if damage > 0 {
-        let reflect_chance = if cast.target_id != player_id {
-            target_reflect_skill_chance(state, cast.target_id, cast.magic_skill, now_ms)
+        let reflected = if cast.is_enemy_target && cast.target_id != player_id {
+            let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
+            let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
+            if refl_m > 0.0 || refl_p > 0.0 {
+                let roll = state.npc_world.rng.next_f64() * 100.0;
+                c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
+            } else {
+                false
+            }
         } else {
-            0.0
+            false
         };
-        if reflect_chance > 0.0 && skill_reflects(reflect_chance, state.npc_world.rng.next_f64()) {
+        if reflected {
             *reflected_to_caster = true;
-            super::combat::apply_damage_with_stats_overhit(
+            super::combat::apply_damage_with_stats_overhit_flags(
                 world_data,
                 store,
                 state,
@@ -2372,6 +2415,8 @@ fn apply_skill_drain(
                 damage,
                 now_ms,
                 false,
+                is_crit,
+                cast.magic_skill,
                 outbound,
             );
             return;
@@ -2384,7 +2429,7 @@ fn apply_skill_drain(
             }],
         );
         queue_send(&mut state.sessions, conn_id, &hit_msg, outbound);
-        hp_lost = super::combat::apply_damage_with_stats(
+        hp_lost = super::combat::apply_damage_with_stats_flags(
             world_data,
             store,
             state,
@@ -2392,6 +2437,8 @@ fn apply_skill_drain(
             cast.target_id,
             damage,
             now_ms,
+            is_crit,
+            cast.magic_skill,
             outbound,
         );
     } else if cast.is_enemy_target {
@@ -2602,15 +2649,29 @@ fn target_reflect_skill_chance(
     let Some(effs) = effs else {
         return 0.0;
     };
+    let mods = super::effects::compute_modifiers(effs, now_ms);
     let key = if is_magic {
         "reflectSkillMagic"
     } else {
         "reflectSkillPhysic"
     };
+    let has_typed_key = effs
+        .iter()
+        .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+        .flat_map(|e| e.stats.iter())
+        .any(|(k, _)| k == key);
+    if has_typed_key {
+        let typed = if is_magic {
+            mods.reflect_skill_magic
+        } else {
+            mods.reflect_skill_physic
+        };
+        return typed.max(0.0);
+    }
     effs.iter()
         .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
         .flat_map(|e| e.stats.iter())
-        .filter(|(k, _)| k == key || k == "reflectSkill")
+        .filter(|(k, _)| k == "reflectSkill")
         .map(|(_, v)| *v)
         .last()
         .unwrap_or(0.0)
@@ -2644,19 +2705,35 @@ fn apply_skill_dispel(
         def.spell,
         f64::from(def.distance),
     );
-    let reflect_chance = if cast.target_id != caster_id {
-        target_reflect_skill_chance(state, cast.target_id, cast.magic_skill, now_ms)
-    } else {
-        0.0
-    };
-    let effect_target_id =
-        if reflect_chance > 0.0 && skill_reflects(reflect_chance, state.npc_world.rng.next_f64()) {
-            caster_id
+    let reflected_to_caster = if cast.is_enemy_target && cast.target_id != caster_id {
+        let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
+        let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
+        if refl_m > 0.0 || refl_p > 0.0 {
+            let roll = state.npc_world.rng.next_f64() * 100.0;
+            c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
         } else {
-            cast.target_id
-        };
+            false
+        }
+    } else {
+        false
+    };
+    let effect_target_id = if reflected_to_caster {
+        caster_id
+    } else {
+        cast.target_id
+    };
+    let has_negate_stats = semantic.negate_stats.is_some_and(|s| !s.is_empty());
+    let is_pure_cancel = cast.landing_kind != CastLandingKind::Bane
+        && cast.landing_kind != CastLandingKind::Negate
+        && !has_negate_stats;
+    let caster_ml = level_def
+        .magic_level
+        .map(i64::from)
+        .or_else(|| semantic.magic_level.map(|v| v.round() as i64));
     let landed = match semantic.base_land_rate {
-        Some(rate) if rate > 0.0 && rate < 100.0 => state.npc_world.rng.next_f64() * 100.0 < rate,
+        Some(rate) if !rate.is_finite() || rate <= 0.0 => false,
+        Some(_) if is_pure_cancel && caster_ml.is_some() => true,
+        Some(rate) if rate < 100.0 => state.npc_world.rng.next_f64() * 100.0 < rate,
         _ => true,
     };
     if !landed {
@@ -2682,16 +2759,18 @@ fn apply_skill_dispel(
                     .skill_def(e.id)
                     .and_then(|d| {
                         let lv = d.resolve_level_def(e.level)?;
-                        resolve_rule(
-                            e.id as i32,
-                            lv.level,
-                            &d.name,
-                            lv.power,
-                            f64::from(d.buff),
-                            d.spell,
-                            f64::from(d.distance),
-                        )
-                        .magic_level
+                        lv.magic_level.map(f64::from).or_else(|| {
+                            resolve_rule(
+                                e.id as i32,
+                                lv.level,
+                                &d.name,
+                                lv.power,
+                                f64::from(d.buff),
+                                d.spell,
+                                f64::from(d.distance),
+                            )
+                            .magic_level
+                        })
                     })
                     .map(|ml| ml.round() as i64)
                     .unwrap_or_else(|| i64::from(e.level) * 10);
@@ -2706,12 +2785,11 @@ fn apply_skill_dispel(
                     },
                     level: i64::from(e.level),
                     magic_level: real_ml,
-                    dispellable: e.dispellable,
+                    dispellable: e.dispellable && !e.toggle,
                     debuff: e.kind == l2_hot_combat_core::EffectKind::Debuff,
                 }
             })
             .collect();
-        let has_negate_stats = semantic.negate_stats.is_some_and(|s| !s.is_empty());
         if cast.landing_kind == CastLandingKind::Bane {
             let mut keys: Vec<String> = Vec::new();
             for fam in semantic.bane_stack_families.unwrap_or(&[]) {
@@ -2734,13 +2812,38 @@ fn apply_skill_dispel(
             );
             sel.removed.into_iter().map(str::to_string).collect()
         } else {
-            let rolls: Vec<f64> = (0..entries.len())
-                .map(|_| state.npc_world.rng.next_f64())
-                .collect();
             let max_c = semantic.max_cancelled.unwrap_or(0.0).max(0.0) as usize;
             let base_prob = semantic.base_land_rate.unwrap_or(0.0);
-            let sel = select_cancel_effects_with_prob(&entries, max_c, &rolls, landed, base_prob);
-            sel.removed.into_iter().map(str::to_string).collect()
+            let rem_secs: Vec<f64> = effs
+                .iter()
+                .map(|e| {
+                    e.expires_at_ms
+                        .map(|exp| exp.saturating_sub(now_ms) as f64 / 1000.0)
+                        .unwrap_or(0.0)
+                })
+                .collect();
+            if let Some(cml) = caster_ml.filter(|_| base_prob.is_finite() && base_prob > 0.0) {
+                let mut keys: Vec<String> = Vec::new();
+                for (entry, &rem_sec) in entries.iter().zip(rem_secs.iter()) {
+                    if entry.debuff || !entry.dispellable {
+                        continue;
+                    }
+                    let chance = c4_dispel_effect_chance(cml, entry.magic_level, base_prob, rem_sec);
+                    if chance > 0.0 && state.npc_world.rng.next_f64() * 100.0 < chance {
+                        keys.push(entry.key.to_string());
+                        if max_c > 0 && keys.len() >= max_c {
+                            break;
+                        }
+                    }
+                }
+                keys
+            } else {
+                let rolls: Vec<f64> = (0..entries.len())
+                    .map(|_| state.npc_world.rng.next_f64())
+                    .collect();
+                let sel = select_cancel_effects_with_prob(&entries, max_c, &rolls, landed, base_prob);
+                sel.removed.into_iter().map(str::to_string).collect()
+            }
         }
     };
     if removed_keys.is_empty() {
@@ -4092,6 +4195,8 @@ pub(super) fn maybe_interrupt_player_cast_on_damage(
     attacker_id: u32,
     target_conn: u64,
     hp_lost: i32,
+    is_crit: bool,
+    is_magic: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let info = state.sessions.get(&target_conn).and_then(|s| {
@@ -4125,8 +4230,8 @@ pub(super) fn maybe_interrupt_player_cast_on_damage(
         target_max_hp,
         target_level,
         attacker_level,
-        false,
-        false,
+        is_crit,
+        is_magic,
         cancel_add,
         roll,
     ) {
@@ -4227,7 +4332,7 @@ pub(super) fn on_dlg_answer(
             s.pending_resurrect = None;
             return None;
         }
-        if requester_id != 0 && cur.requester_id != requester_id {
+        if cur.requester_id != requester_id {
             return None;
         }
         let target_id = s.actor.as_ref()?.char_id as u32;
@@ -4983,6 +5088,7 @@ mod tests {
             hit_at_ms: now + 10,
             damage: 25,
             landed: true,
+            critical: false,
             critical_anger_hp_cost: 0.0,
             reflected: 0,
         });
@@ -4998,6 +5104,7 @@ mod tests {
             hit_at_ms: now + 30,
             damage: 25,
             landed: true,
+            critical: false,
             critical_anger_hp_cost: 0.0,
             reflected: 0,
         });
