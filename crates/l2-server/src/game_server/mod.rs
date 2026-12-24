@@ -368,7 +368,7 @@ struct ConnSession {
     spiritshot_loaded: bool,
     blessed_spiritshot_loaded: bool,
     /// Last wall-clock timestamp (ms) when a passive regen `StatusUpdate (0x0e)`
-    /// was sent to this session (throttled to ~1 Hz).
+    /// was sent to this session (C4 3-second regen tick).
     last_regen_broadcast_ms: u64,
     /// Last ring/earring paperdoll slot equipped in this session so equipping a 3rd
     /// paired accessory alternates slots instead of always replacing the canonical one.
