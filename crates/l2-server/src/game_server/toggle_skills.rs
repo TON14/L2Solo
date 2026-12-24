@@ -186,6 +186,61 @@ fn stop_fake_death(state: &mut WorldState, conn_id: u64, outbound: &mut Vec<Outb
     broadcast_to_player_and_viewers(state, conn_id, &revive, outbound);
 }
 
+/// Reconstructs `session.toggle_states` from restored toggle effects on login
+/// so persistent toggles keep draining MP/HP and preserving stat modifiers.
+pub(super) fn rebuild_toggle_states_from_effects(
+    world_data: &LoadedWorldData,
+    session: &mut ConnSession,
+    now_ms: u64,
+) {
+    session.toggle_states.clear();
+    for eff in &session.effects {
+        if !eff.toggle {
+            continue;
+        }
+        let Some(def) = world_data.skill_def(eff.id) else {
+            continue;
+        };
+        let Some(level_def) = def
+            .resolve_level_def(eff.level)
+            .or_else(|| def.level_defs.iter().max_by_key(|lv| lv.level))
+        else {
+            continue;
+        };
+        let semantic = resolve_rule(
+            eff.id as i32,
+            level_def.level,
+            &def.name,
+            level_def.power,
+            f64::from(def.buff),
+            def.spell,
+            f64::from(def.distance),
+        );
+        let interval_ms = semantic
+            .toggle_interval_ms
+            .filter(|v| v.is_finite())
+            .unwrap_or(DEFAULT_TOGGLE_INTERVAL_MS)
+            .max(1.0)
+            .round() as u64;
+        let relaxing = bool_stat(&semantic, "relaxing");
+        session.toggle_states.push(ToggleState {
+            skill_id: eff.id,
+            level: eff.level.max(1),
+            key: eff.key.clone(),
+            interval_ms,
+            next_tick_ms: now_ms.saturating_add(interval_ms),
+            mana_consume: semantic.toggle_mp_consume.unwrap_or(0.0).max(0.0),
+            health_consume: semantic.toggle_hp_consume.unwrap_or(0.0).max(0.0),
+            mana_per_level: semantic.toggle_mp_per_level,
+            requires_seated: relaxing,
+            stop_at_full_hp: semantic.stop_at_full_hp,
+            silent_moving: bool_stat(&semantic, "silentMoving"),
+            fake_death: bool_stat(&semantic, "fakeDeath"),
+            relaxing,
+        });
+    }
+}
+
 /// Drops toggle states whose effect left the store outside the toggle path
 /// (death, dispel, displacement), sending Fake Death stop packets when needed.
 fn reconcile_toggle_states(

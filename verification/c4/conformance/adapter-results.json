@@ -3347,13 +3347,13 @@
     },
     {
       "file": "effects.json",
-      "message": "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)",
+      "message": "effect.expiry_persistence: audit pending live schema/order verification",
       "ruleId": "effect.expiry_persistence",
       "vectorId": "restore-persist-all-policy-audit"
     },
     {
       "file": "effects.json",
-      "message": "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)",
+      "message": "effect.expiry_persistence: audit pending live schema/order verification",
       "ruleId": "effect.expiry_persistence",
       "vectorId": "restore-before-userinfo-order"
     },

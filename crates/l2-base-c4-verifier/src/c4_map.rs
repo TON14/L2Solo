@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 164
-//! normal-path oracle checks across the 8 verifier modules (160 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 169
+//! normal-path oracle checks across the 8 verifier modules (165 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -407,9 +407,10 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::skill_books_and_catalog",
     "c4_services_world::clan_hall_doors_and_catalog",
     "c4_services_world::environmental_zones_and_arenas",
-    // c4_combat_skills (24)
+    // c4_combat_skills (26)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
+    "c4_combat_skills::dance_song_mp_stacking",
     "c4_combat_skills::cast_interrupt_maxhp_and_level",
     "c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop",
     "c4_combat_skills::pvp_flag_duration_20s",
@@ -432,6 +433,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_combat_skills::live_shots_and_arrows",
     "c4_combat_skills::cp_combat_potions_regen",
     "c4_combat_skills::enchanting_beyond_plus_one",
+    "c4_combat_skills::henna_tattoos",
     // c4_party_pets_ai (21)
     "c4_party_pets_ai::party_individual_level_gap_penalty",
     "c4_party_pets_ai::party_remainder_random_distribution",
@@ -911,19 +913,19 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
     C4Contract {
         id: "d2.henna_tattoos",
         domain: DomainId::Domain2,
-        title: "Henna / Tattoos (0xba-0xbc, 0xe3-0xe5, +5 cap)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for dye equip/remove, class/slot restrictions, +5 stat cap, and cancel fee refunds.",
+        title: "Henna / Tattoos (0xba-0xbf, 0xe2-0xe6, +5 cap, 3 slots, 5-dye refund, relog)",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_combat_skills::henna_tattoos"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.dance_song_mp_stacking",
         domain: DomainId::Domain2,
-        title: "Dances & Songs live MP penalty stacking",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for cumulative Dance/Song MP cost stacking across active buff slots.",
+        title: "Dances & Songs live MP penalty stacking (+100% per active song/dance)",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_combat_skills::dance_song_mp_stacking"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1029,27 +1031,27 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.damage_shield_additive_no_bow",
         domain: DomainId::Domain2,
         title: "Additive Damage Shield (86) without bow reflection",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::damage_shield_additive_no_bow"],
-        gap_reason: "Setup-blocked by missing Layer-1 PvP damage/reflection flow; requires clean live melee reflect vs bow hit delta once PvP lands.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.effect_pool_20_and_debuff_refresh",
         domain: DomainId::Domain2,
         title: "Unified 20-slot effect pool & equal-level debuff refresh",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::effect_pool_20_and_debuff_refresh"],
-        gap_reason: "Live probe never overflows 20 slots; omits select_slot_evictions, song/dance slots, and stack_family None handling.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.cast_interrupt_maxhp_and_level",
         domain: DomainId::Domain2,
         title: "Cast interrupt scaling with maxHp & level difference",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::cast_interrupt_maxhp_and_level"],
-        gap_reason: "Calls a 3-arg pure function that does not take maxHp or level difference; a linear clamp passes without either.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1065,9 +1067,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.mp_consume_split_start_and_finish",
         domain: DomainId::Domain2,
         title: "Split MP consumption (start mpConsume1 vs finish mpConsume2)",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::mp_consume_split_start_and_finish"],
-        gap_reason: "Never verifies mpConsume2 deduction on cast completion or skipping mpConsume2 on mid-cast cancel.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1083,27 +1085,27 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.reflect_skill_debuff_and_overwrite",
         domain: DomainId::Domain2,
         title: "Skill reflect debuff-only & overwrite semantics",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::reflect_skill_debuff_and_overwrite"],
-        gap_reason: "A single unused reflect_skill_magic struct field passes; omits reflectSkillPhysic, debuff filtering, and live reflection.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.debuff_land_rate_range_0_to_95",
         domain: DomainId::Domain2,
         title: "Debuff land rate range [0%, 95%]",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::debuff_land_rate_range_0_to_95"],
-        gap_reason: "Missing lower bounds (returning 0.0 everywhere passes) and omits physical debuffs.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d2.dispel_cancel_bane_mass_rules",
         domain: DomainId::Domain2,
         title: "Dispel, Cancel, Bane & mass dispel rules",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::dispel_cancel_bane_mass_rules"],
-        gap_reason: "No positive control in select_cancel_effects (returning empty passes); omits prob=100 override and Bane/Mass Bane.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1119,9 +1121,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.resurrect_confirm_dlg_and_offer_guard",
         domain: DomainId::Domain2,
         title: "Resurrect ConfirmDlg (0xed) & better-offer guard",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::resurrect_confirm_dlg_and_offer_guard"],
-        gap_reason: "Never sends DlgAnswer (0xc5) to verify Revive (0x07) plus EXP restore, and omits better-offer guard.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1148,7 +1150,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Resurrection low-WIT scaling & pet/blessed scrolls",
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_combat_skills::resurrect_low_wit_and_scrolls"],
-        gap_reason: "Optional match silently passes on None, tests wrong function for pet scroll 2179, and lacks lower bound on low WIT.",
+        gap_reason: "Live Shillien Oracle WIT=19 bounded check green and pure-core/in-process death.rs tests verify raw 100% scrolls 2014/2049/2062/2179; live TCP RequestUseItem scroll dispatch awaits Stream A items.rs integration.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1191,9 +1193,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.buff_and_effect_relog_persistence",
         domain: DomainId::Domain2,
         title: "Buff and effect relog persistence",
-        status: ContractStatus::OracleReadyRed,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["lobby_relog::buff_and_effect_relog_persistence"],
-        gap_reason: "Anti-stub live E2E check currently failing against the Layer-1 server.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1218,9 +1220,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.curse_of_disease_heal_halving",
         domain: DomainId::Domain2,
         title: "Curse of Disease (1269) halves active heal without halving passive regen",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_combat_skills::curse_of_disease_heal_halving"],
-        gap_reason: "Pure JSON and resolve_rule metadata check with zero live TCP execution; a 1-line metadata edit passes without server gainHpMul heal or passive-regen handling.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2615,13 +2617,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 164/164 check bijection, and (when
+/// Validates structural invariants, exact 169/169 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 164 {
+    if ALL_ORACLE_CHECK_IDS.len() != 169 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 164 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 169 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

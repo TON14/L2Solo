@@ -81,7 +81,10 @@ pub struct SkillLevelDef {
     pub level: i32,
     pub power: f64,
     pub mp: f64,
+    pub mp_consume1: f64,
+    pub mp_consume2: f64,
     pub hp: f64,
+    pub magic_level: Option<i32>,
     pub item_id: i32,
     pub item_count: i32,
     pub item_count_ot: i32,
@@ -602,6 +605,10 @@ pub struct LoadedWorldData {
     pub castle_services: CastleServicesCatalog,
     /// C4 pet stats and collision catalog (`data/Pets/c4-stats.json`, `c4-collision.json`).
     pub pet_catalog: PetCatalog,
+    /// C4 Henna symbol catalog (`data/Henna/c4-henna.json`).
+    pub henna_by_symbol: HashMap<i32, l2_c4_rules_core::henna::HennaSymbol>,
+    /// C4 Henna class equip trees (`data/Henna/c4-henna-trees.json`).
+    pub henna_trees_by_class: HashMap<i32, Vec<i32>>,
 }
 
 /// C4 castle support buff entry loaded from `data/World/c4_castle_services.json`.
@@ -709,6 +716,8 @@ impl fmt::Debug for LoadedWorldData {
             .field("weapon_sa_len", &self.weapon_sa.len())
             .field("water_zones_len", &self.water_zones.len())
             .field("pet_catalog_npcs_len", &self.pet_catalog.stats_by_npc.len())
+            .field("henna_symbols_len", &self.henna_by_symbol.len())
+            .field("henna_trees_len", &self.henna_trees_by_class.len())
             .finish_non_exhaustive()
     }
 }
@@ -794,6 +803,7 @@ impl LoadedWorldData {
         let diamond_exchanges = load_diamond_exchanges(data_dir)?;
         let weapon_sa = load_weapon_sa(data_dir)?;
         let pet_catalog = load_pet_catalog(data_dir)?;
+        let (henna_by_symbol, henna_trees_by_class) = load_henna_catalog(data_dir)?;
         let wolf_quiz_path = data_dir.join("Pets").join("c4-wolf-quiz.json");
         if wolf_quiz_path.exists() {
             let raw = std::fs::read_to_string(&wolf_quiz_path).map_err(|e| DataLoadError::Io {
@@ -868,6 +878,8 @@ impl LoadedWorldData {
             clan_halls,
             castle_services,
             pet_catalog,
+            henna_by_symbol,
+            henna_trees_by_class,
         })
     }
 
@@ -1390,6 +1402,8 @@ impl LoadedWorldData {
             clan_halls: Vec::new(),
             castle_services: CastleServicesCatalog::default(),
             pet_catalog: PetCatalog::default(),
+            henna_by_symbol: HashMap::new(),
+            henna_trees_by_class: HashMap::new(),
         }
     }
 
@@ -2163,7 +2177,10 @@ fn load_skill_defs(data_dir: &Path) -> Result<HashMap<u32, SkillDef>, DataLoadEr
                                 level,
                                 power: lv.get("power").and_then(JsonValue::as_f64).unwrap_or(0.0),
                                 mp: lv.get("mp").and_then(JsonValue::as_f64).unwrap_or(0.0),
+                                mp_consume1: lv.get("mpConsume1").and_then(JsonValue::as_f64).unwrap_or(0.0),
+                                mp_consume2: lv.get("mpConsume2").and_then(JsonValue::as_f64).unwrap_or(0.0),
                                 hp: lv.get("hp").and_then(JsonValue::as_f64).unwrap_or(0.0),
+                                magic_level: lv.get("magicLevel").and_then(JsonValue::as_i64).map(|v| v as i32),
                                 item_id: lv.get("itemId").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
                                 item_count: lv.get("itemCount").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
                                 item_count_ot: lv.get("itemCountOT").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
@@ -2224,13 +2241,13 @@ fn builtin_skills_and_shortcuts() -> (
         let level_defs = levels
             .iter()
             .map(|&lv| match (self_id, lv) {
-                (1177, 1) => SkillLevelDef { level: 1, power: 12.0, mp: 9.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                (1177, 2) => SkillLevelDef { level: 2, power: 13.0, mp: 9.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                (1177, 3) => SkillLevelDef { level: 3, power: 15.0, mp: 10.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                (1177, 4) => SkillLevelDef { level: 4, power: 18.0, mp: 14.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                (1177, 5) => SkillLevelDef { level: 5, power: 21.0, mp: 15.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                (1216, 1) => SkillLevelDef { level: 1, power: 42.0, mp: 10.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
-                _ => SkillLevelDef { level: lv, power: 1.0, mp: 0.0, hp: 0.0, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                (1177, 1) => SkillLevelDef { level: 1, power: 12.0, mp: 9.0, mp_consume1: 2.0, mp_consume2: 7.0, hp: 0.0, magic_level: Some(7), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                (1177, 2) => SkillLevelDef { level: 2, power: 13.0, mp: 9.0, mp_consume1: 2.0, mp_consume2: 7.0, hp: 0.0, magic_level: Some(7), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                (1177, 3) => SkillLevelDef { level: 3, power: 15.0, mp: 10.0, mp_consume1: 2.0, mp_consume2: 8.0, hp: 0.0, magic_level: Some(11), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                (1177, 4) => SkillLevelDef { level: 4, power: 18.0, mp: 14.0, mp_consume1: 3.0, mp_consume2: 11.0, hp: 0.0, magic_level: Some(14), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                (1177, 5) => SkillLevelDef { level: 5, power: 21.0, mp: 15.0, mp_consume1: 3.0, mp_consume2: 12.0, hp: 0.0, magic_level: Some(17), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                (1216, 1) => SkillLevelDef { level: 1, power: 42.0, mp: 10.0, mp_consume1: 2.0, mp_consume2: 8.0, hp: 0.0, magic_level: Some(1), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
+                _ => SkillLevelDef { level: lv, power: 1.0, mp: 0.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
             })
             .collect();
         skill_defs.insert(
@@ -2615,6 +2632,66 @@ fn load_extractable_items(
         }
     }
     Ok(by_item_id)
+}
+
+fn load_henna_catalog(
+    data_dir: &Path,
+) -> Result<
+    (
+        HashMap<i32, l2_c4_rules_core::henna::HennaSymbol>,
+        HashMap<i32, Vec<i32>>,
+    ),
+    DataLoadError,
+> {
+    let mut by_symbol = HashMap::new();
+    let mut trees_by_class = HashMap::new();
+    let henna_path = data_dir.join("Henna").join("c4-henna.json");
+    if henna_path.exists() {
+        let root = read_json_file(&henna_path)?;
+        if let Some(symbols) = root.get("symbols").and_then(JsonValue::as_array) {
+            for s in symbols {
+                let (Some(id), Some(dye_id), Some(price)) = (
+                    s.get("id").and_then(JsonValue::as_i64),
+                    s.get("dyeSelfId").and_then(JsonValue::as_i64),
+                    s.get("price").and_then(JsonValue::as_i64),
+                ) else {
+                    continue;
+                };
+                let symbol = l2_c4_rules_core::henna::HennaSymbol {
+                    symbol_id: id as i32,
+                    dye_item_id: dye_id as i32,
+                    price,
+                    stat_int: s.get("INT").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
+                    stat_str: s.get("STR").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
+                    stat_con: s.get("CON").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
+                    stat_men: s.get("MEN").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
+                    stat_dex: s.get("DEX").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
+                    stat_wit: s.get("WIT").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
+                };
+                by_symbol.insert(symbol.symbol_id, symbol);
+            }
+        }
+    }
+    let trees_path = data_dir.join("Henna").join("c4-henna-trees.json");
+    if trees_path.exists() {
+        let root = read_json_file(&trees_path)?;
+        if let Some(trees) = root.get("trees").and_then(JsonValue::as_object) {
+            for (class_str, arr) in trees {
+                let Ok(class_id) = class_str.parse::<i32>() else {
+                    continue;
+                };
+                if let Some(items) = arr.as_array() {
+                    let ids: Vec<i32> = items
+                        .iter()
+                        .filter_map(JsonValue::as_i64)
+                        .map(|v| v as i32)
+                        .collect();
+                    trees_by_class.insert(class_id, ids);
+                }
+            }
+        }
+    }
+    Ok((by_symbol, trees_by_class))
 }
 
 fn load_pet_catalog(data_dir: &Path) -> Result<PetCatalog, DataLoadError> {

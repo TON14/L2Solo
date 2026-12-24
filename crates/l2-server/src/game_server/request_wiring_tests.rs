@@ -1798,9 +1798,10 @@ fn live_unimplemented_request_families_return_correct_guards_over_tcp() {
     failed.push(ddd_packet(0xb6, 1, 50, 0)); // RecipeShopMakeItem
     failed.push(packet(0xb7, &[])); // RecipeShopManagePrev (no viewed crafter)
     failed.push(d_packet(0xb9, 123)); // Recommend
-    failed.push(packet(0xba, &[])); // HennaList
-    failed.push(d_packet(0xbb, 1)); // HennaItemInfo
-    failed.push(d_packet(0xbc, 1)); // HennaEquip
+    // HennaList (0xba) / HennaRemoveList (0xbd) are now live; invalid symbol IDs return ActionFailed.
+    failed.push(d_packet(0xbb, 999_999)); // HennaItemInfo (unknown symbol)
+    failed.push(d_packet(0xbe, 999_999)); // HennaItemRemoveInfo (unknown symbol)
+    failed.push(d_packet(0xbf, 999_999)); // HennaRemove (unknown symbol)
     // ActionUse (0x45) actions whose native domains are unimplemented or fail precondition guards.
     for action_id in [0x10, 0x13, 0x16, 0x25, 0x26, 0x28, 0x33] {
         let mut basic = vec![0x45];

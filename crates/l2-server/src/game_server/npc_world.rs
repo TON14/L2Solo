@@ -51,6 +51,7 @@ pub(super) struct NpcPendingHit {
     pub hit_at_ms: u64,
     pub damage: i32,
     pub landed: bool,
+    pub critical: bool,
     pub reflected: i32,
 }
 
@@ -3311,6 +3312,7 @@ mod tests {
             hit_at_ms: 0,
             damage: 10,
             landed: true,
+            critical: false,
             critical_anger_hp_cost: 0.0,
             reflected: 0,
         });

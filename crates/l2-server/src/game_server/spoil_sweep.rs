@@ -618,7 +618,10 @@ mod tests {
                 level: 1,
                 power: 5.0,
                 mp: 10.0,
+                mp_consume1: 0.0,
+                mp_consume2: 0.0,
                 hp: 0.0,
+                magic_level: None,
                 item_id: 0,
                 item_count: 0,
                 item_count_ot: 0,
@@ -964,13 +967,13 @@ mod tests {
         assert_eq!(ops, vec![0x25], "Sweep must refuse a living target");
         assert!(f.state.sessions.get(&1).unwrap().combat.active_cast.is_none());
 
-        // Spoil cast starts and lands: target marked, ConsoleText 612, MP spent.
+        // Spoil cast starts and lands: target marked, ConsoleText 612, total MP (mp1 + mp2) spent.
         out.clear();
+        let mp_before = f.state.hot_world.get_entity(player_id).unwrap().mp;
         handle_skill_use_request(&f.world_data, &f.store, &mut f.state, 1, 254, false, &mut out);
         let ops: Vec<u8> = packets_of(&out).iter().map(|p| p[0]).collect();
-        assert_eq!(ops, vec![0x48, 0x6d, 0x64], "SkillStarted, bar, used-skill text");
+        assert_eq!(ops, vec![0x48, 0x0e, 0x6d, 0x64], "SkillStarted, StatusUpdate (mp1), bar, used-skill text");
         let land_at = active_cast_land_at(&f.state);
-        let mp_before = f.state.hot_world.get_entity(player_id).unwrap().mp;
         out.clear();
         tick_combat(&f.world_data, &f.store, &mut f.state, land_at, &mut out);
         let pkts = packets_of(&out);

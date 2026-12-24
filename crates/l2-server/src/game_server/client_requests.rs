@@ -747,35 +747,129 @@ impl GameRuntime {
         send_action_failed_in_world(state, conn_id, outbound);
     }
 
-    /// Handles `HennaList` (`0xba`): henna has no native domain yet.
+    /// Handles `HennaList` (`0xba`).
     pub(super) fn on_henna_list(
         &self,
         state: &mut WorldState,
         conn_id: u64,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        send_action_failed_in_world(state, conn_id, outbound);
+        super::henna::send_henna_equip_list(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            outbound,
+        );
     }
 
-    /// Handles `HennaItemInfo` (`0xbb`): henna has no native domain yet.
+    /// Handles `HennaItemInfo` (`0xbb`).
     pub(super) fn on_henna_item_info(
         &self,
         state: &mut WorldState,
         conn_id: u64,
-        _symbol_id: i32,
+        symbol_id: i32,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        send_action_failed_in_world(state, conn_id, outbound);
+        super::henna::send_henna_item_info(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            symbol_id,
+            outbound,
+        );
     }
 
-    /// Handles `HennaEquip` (`0xbc`): henna has no native domain yet.
+    /// Handles `HennaEquip` (`0xbc`).
     pub(super) fn on_henna_equip(
         &self,
         state: &mut WorldState,
         conn_id: u64,
-        _symbol_id: i32,
+        symbol_id: i32,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        send_action_failed_in_world(state, conn_id, outbound);
+        super::henna::equip_henna(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            symbol_id,
+            outbound,
+        );
+    }
+
+    /// Handles `HennaRemoveList` (`0xbd`).
+    pub(super) fn on_henna_remove_list(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        super::henna::send_henna_remove_list(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            outbound,
+        );
+    }
+
+    /// Handles `HennaItemRemoveInfo` (`0xbe`).
+    pub(super) fn on_henna_item_remove_info(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        symbol_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        super::henna::send_henna_item_remove_info(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            symbol_id,
+            outbound,
+        );
+    }
+
+    /// Handles `HennaRemove` (`0xbf`).
+    pub(super) fn on_henna_remove(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        symbol_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        super::henna::remove_henna(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            symbol_id,
+            outbound,
+        );
+    }
+
+    /// Handles `DlgAnswer` (`0xc5`).
+    pub(super) fn on_dlg_answer(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        message_id: i32,
+        answer: i32,
+        requester_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        super::skills::on_dlg_answer(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            message_id,
+            answer,
+            requester_id,
+            outbound,
+        );
     }
 }

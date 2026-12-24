@@ -7573,7 +7573,7 @@
       ]
     },
     "oracle-vectors/damage-formulas.json": {
-      "sha256": "cd3c4d06c1ecf06b4ca4ccb3fc0b683132d91638913441fd24363a54ed2d88ef",
+      "sha256": "525278b50e394b9aa5f480d1aa0aab96a36161bdfd7a66fd38d7c4ae2ed547c9",
       "rules": [
         "damage.physical_formula",
         "damage.physical_skill_resolution",
@@ -7726,7 +7726,7 @@
       ]
     },
     "oracle-vectors/effects.json": {
-      "sha256": "cda509c9a89f6b392319a5df84d4b21f661b5d21cdf9e91f8a22ae9b7e179a6a",
+      "sha256": "bfb6cde1fed2d6ef3dbca6d5620db624391d68cac07991a9390f4230d48ea59c",
       "rules": [
         "effect.stack_displacement",
         "effect.buff_slot_limits",
@@ -7827,7 +7827,7 @@
       ]
     },
     "oracle-vectors/exp-level-gap.json": {
-      "sha256": "7757963e0ac121e426c8c08a9cea1c7b2d90b694149f3f58077fc31fe786b552",
+      "sha256": "ccffeb882cf3bdc7aa49bd708fea5d52cf2933bbf4dde88ee800f30d42084d0a",
       "rules": [
         "exp.level_gap_factor"
       ],
@@ -7952,7 +7952,7 @@
       ]
     },
     "oracle-vectors/hit-land.json": {
-      "sha256": "d2f03ba50549096a61f806dd30fdf1e50008c86ef629718d847f379fa87ff3e8",
+      "sha256": "81701fe116618d66c86b9b69697ad967d841dc6eba3f9746caad1dc5dfd42fa4",
       "rules": [
         "hit.physical",
         "hit.attack_timing",
@@ -8788,7 +8788,7 @@
       ]
     },
     "oracle-vectors/resurrect-mass-pet.json": {
-      "sha256": "91458ea532a072453624ad34f18fc6b9302c9bfb2d6a0ac0584da9b83a36d959",
+      "sha256": "6387871e6422eee6b144c308d1a8017f6e069c9a5d25dd41adfab953e67b12ae",
       "rules": [
         "resurrect.skill_recovery",
         "resurrect.mass",
@@ -8816,7 +8816,7 @@
       ]
     },
     "oracle-vectors/resurrect-restore.json": {
-      "sha256": "42955401723fa079b44958b9254ac8ddb0765e9ec145f7d738dda8628dab303c",
+      "sha256": "e3d996d1bdfb1d5bdb20a9cbaf4f6a51824c8d208c2b17298db00bca1b2522b6",
       "rules": [
         "resurrect.restore_percent"
       ],
@@ -9027,7 +9027,7 @@
       ]
     },
     "oracle-vectors/skill-restore.json": {
-      "sha256": "de0dd9f1b599a92a6bd3c6bc667f9c9c90a7500a516a84788babb6639256a07d",
+      "sha256": "331ed59455188816e36dbe043cb6d8dcc46abdee84a45494be60ca03f886aa31",
       "rules": [
         "skill.cast_timeline",
         "skill.heal",
@@ -9054,7 +9054,7 @@
       ]
     },
     "oracle-vectors/skill-targets-summon.json": {
-      "sha256": "cf83d5d7c4954bba762f41a48797fdc4e5bf62114a78a1c84356bfbf84d6437f",
+      "sha256": "142a0f98adec2a636fb5f58ad887f92daf8f98d354926c1df55d513165601554",
       "rules": [
         "skill.area_and_party_targets",
         "skill.aggro_effects",

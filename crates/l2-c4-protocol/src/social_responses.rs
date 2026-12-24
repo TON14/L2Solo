@@ -52,9 +52,23 @@ pub fn encode_etc_status_update(
 
 /// `rows`: flat `[owned, symbol_id, dye_self_id, dye_amount, price, ...]`.
 pub fn encode_henna_equip_list(adena: i32, rows: &[i32]) -> Vec<u8> {
+    encode_henna_equip_list_with_slots(adena, 3, rows)
+}
+
+/// `HennaEquipList` (`0xe2`) with explicit slot count for class tier.
+pub fn encode_henna_equip_list_with_slots(adena: i32, slots: i32, rows: &[i32]) -> Vec<u8> {
+    encode_henna_list_packet(0xe2, adena, slots, rows)
+}
+
+/// `HennaUnequipList` (`0xe5`) with explicit slot count for class tier.
+pub fn encode_henna_unequip_list(adena: i32, slots: i32, rows: &[i32]) -> Vec<u8> {
+    encode_henna_list_packet(0xe5, adena, slots, rows)
+}
+
+fn encode_henna_list_packet(opcode: u8, adena: i32, slots: i32, rows: &[i32]) -> Vec<u8> {
     let count = rows.len() / 5;
-    let mut w = PacketWriter::with_capacity(0xe2, 24 + count * 20);
-    w.write_d(adena).write_d(3).write_d(count as i32);
+    let mut w = PacketWriter::with_capacity(opcode, 24 + count * 20);
+    w.write_d(adena).write_d(slots).write_d(count as i32);
     for row in rows.as_chunks::<5>().0 {
         if row[0] != 0 {
             w.write_d(row[1])
@@ -71,11 +85,16 @@ pub fn encode_henna_equip_list(adena: i32, rows: &[i32]) -> Vec<u8> {
 
 /// `stats`: `[INT, STR, CON, MEN, DEX, WIT]` low bytes.
 pub fn encode_henna_info(stats: [u8; 6], drawn: &[i32]) -> Vec<u8> {
+    encode_henna_info_with_slots(stats, 3, drawn)
+}
+
+/// `HennaInfo` (`0xe4`) with explicit slot count for class tier.
+pub fn encode_henna_info_with_slots(stats: [u8; 6], slots: i32, drawn: &[i32]) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xe4, 24 + drawn.len() * 8);
     for b in stats {
         w.write_c(b);
     }
-    w.write_d(3).write_d(drawn.len() as i32);
+    w.write_d(slots).write_d(drawn.len() as i32);
     for &symbol_id in drawn {
         w.write_d(symbol_id).write_d(symbol_id);
     }
@@ -92,12 +111,85 @@ pub fn encode_henna_item_info(
     current_stats: [i32; 6],
     projected_bytes: [u8; 6],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xe3, 64);
+    encode_henna_item_info_common(
+        0xe3,
+        symbol_id,
+        dye_self_id,
+        dye_amount,
+        price,
+        1,
+        adena,
+        current_stats,
+        projected_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_henna_item_info_with_able(
+    symbol_id: i32,
+    dye_self_id: i32,
+    dye_amount: i32,
+    price: i32,
+    able: i32,
+    adena: i32,
+    current_stats: [i32; 6],
+    projected_bytes: [u8; 6],
+) -> Vec<u8> {
+    encode_henna_item_info_common(
+        0xe3,
+        symbol_id,
+        dye_self_id,
+        dye_amount,
+        price,
+        able,
+        adena,
+        current_stats,
+        projected_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_henna_item_remove_info(
+    symbol_id: i32,
+    dye_self_id: i32,
+    dye_amount: i32,
+    cancel_fee: i32,
+    able: i32,
+    adena: i32,
+    current_stats: [i32; 6],
+    projected_bytes: [u8; 6],
+) -> Vec<u8> {
+    encode_henna_item_info_common(
+        0xe6,
+        symbol_id,
+        dye_self_id,
+        dye_amount,
+        cancel_fee,
+        able,
+        adena,
+        current_stats,
+        projected_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_henna_item_info_common(
+    opcode: u8,
+    symbol_id: i32,
+    dye_self_id: i32,
+    dye_amount: i32,
+    price: i32,
+    able: i32,
+    adena: i32,
+    current_stats: [i32; 6],
+    projected_bytes: [u8; 6],
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(opcode, 64);
     w.write_d(symbol_id)
         .write_d(dye_self_id)
         .write_d(dye_amount)
         .write_d(price)
-        .write_d(1)
+        .write_d(able)
         .write_d(adena);
     for i in 0..6 {
         w.write_d(current_stats[i]).write_c(projected_bytes[i]);

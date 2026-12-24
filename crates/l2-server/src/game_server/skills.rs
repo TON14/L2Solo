@@ -2,7 +2,7 @@
 //! `MagicSkillLaunched`, MP consumption, and magic damage execution.
 
 use l2_c4_protocol::game_responses::{
-    encode_action_failed, encode_console_text, encode_magic_skill_canceld,
+    encode_action_failed, encode_confirm_dlg, encode_console_text, encode_magic_skill_canceld,
     encode_magic_skill_launched, encode_move_to_pawn, encode_revive, encode_skill_duration_bar,
     encode_skill_started, encode_social_action, encode_stop_move, ConsoleParam,
 };
@@ -12,18 +12,22 @@ use l2_hot_combat_core::{
     calc_skill_hit_time, calc_skill_mp_cost, calc_skill_reuse_ms, combat_point_damage,
     combat_point_heal, distance_2d, magic_critical_rate, mana_heal_amount, mana_heal_percent,
     mana_recharge_amount, movement_stop_radius, physical_skill_crit_rate,
-    resolve_damage_edge_rounding, resolve_magic_skill_hit, skill_reflects, DamageTrait,
+    resolve_damage_edge_rounding, resolve_magic_skill_hit, DamageTrait,
     MagicSkillAttacker, MagicSkillDefender, PlayerCombatStats,
 };
 use l2_cold_world_core::hit_rules::{calc_drain_heal, calc_heal_amount};
 use l2_hot_world_core::{FLAG_ALIVE, FLAG_MOVING};
 use l2_c4_rules_core::calc_resurrect_restore_pct;
+use l2_c4_rules_core::skills_buffs::{
+    c4_cast_break_rolls, c4_dance_song_mp_cost, c4_skill_reflect_applies, c4_split_mp_consume,
+    music_group_for_skill, should_replace_resurrect_offer, PendingResurrectOffer,
+};
 use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
 use l2_skills_core::lifecycle::{
-    aggro_hate_for_skill, aggro_reduce_amount, apply_give_sp, calc_heal_clamped,
-    calc_heal_percent, calc_heal_with_gain_mul, is_cleanse_skill_type, select_bane_effects,
-    select_cancel_effects, select_negate_effects, select_skill_targets, CleanEffectEntry,
-    TargetCandidate,
+    aggro_hate_for_skill, aggro_reduce_amount, apply_give_sp, c4_dispel_effect_chance,
+    calc_heal_clamped, calc_heal_percent, calc_heal_with_gain_mul, is_cleanse_skill_type,
+    select_bane_effects, select_cancel_effects_with_prob, select_negate_effects,
+    select_skill_targets, CleanEffectEntry, TargetCandidate,
 };
 use l2_skills_core::skill_rules::{resolve_rule, shot_boosts_heal, SkillSemantic};
 use l2_world_data::restart::{
@@ -682,8 +686,43 @@ fn begin_skill_cast(
     } else {
         mods.physical_mp_consume_mul
     };
-    let mp_cost = calc_skill_mp_cost(base_mp, mp_mul, 1.0);
-    if f64::from(psnap.mp) < mp_cost {
+    let stacked_mp = if let Some(group) = music_group_for_skill(skill_id as i32) {
+        let active_same_group = state
+            .sessions
+            .get(&conn_id)
+            .map(|s| {
+                s.effects
+                    .iter()
+                    .filter(|e| {
+                        e.expires_at_ms.is_none_or(|exp| exp > now_ms)
+                            && e.id != skill_id
+                            && music_group_for_skill(e.id as i32) == Some(group)
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        c4_dance_song_mp_cost(base_mp, active_same_group, mods.dance_mp_consume_mul)
+    } else {
+        base_mp
+    };
+    let total_mp_cost = calc_skill_mp_cost(stacked_mp, mp_mul, 1.0);
+    let (raw_mp1, raw_mp2) = c4_split_mp_consume(
+        level_def.mp_consume1,
+        level_def.mp_consume2,
+        stacked_mp,
+        magic_skill,
+    );
+    let mp_consume1 = if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
+        calc_skill_mp_cost(raw_mp1, mp_mul, 1.0)
+    } else {
+        0.0
+    };
+    let mp_consume2 = if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
+        calc_skill_mp_cost(raw_mp2, mp_mul, 1.0)
+    } else {
+        total_mp_cost
+    };
+    if f64::from(psnap.mp) < mp_consume1 + mp_consume2 {
         let msg = encode_console_text(CONSOLE_DEPLETED_MP, &[]);
         queue_send(&mut state.sessions, conn_id, &msg, outbound);
         return;
@@ -787,6 +826,31 @@ fn begin_skill_cast(
     );
     broadcast_to_player_and_viewers(state, conn_id, &started_pkt, outbound);
 
+    // C4 split MP consumption: deduct mpConsume1 immediately on cast start (0x48);
+    // mpConsume2 is stored on PlayerActiveCast.mp_cost and deducted only on completion.
+    if mp_consume1 > 0.0 {
+        let new_mp = (f64::from(psnap.mp) - mp_consume1).max(0.0) as f32;
+        let _ = state.hot_world.set_vitals(
+            player_id,
+            psnap.hp,
+            psnap.max_hp,
+            new_mp,
+            psnap.max_mp,
+            psnap.cp,
+            psnap.max_cp,
+        );
+        let status_pkt = build_vitals_status_update(
+            player_id as i32,
+            f64::from(psnap.hp),
+            f64::from(psnap.max_hp),
+            f64::from(new_mp),
+            f64::from(psnap.max_mp),
+            f64::from(psnap.cp),
+            f64::from(psnap.max_cp),
+        );
+        queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+    }
+
     let bar_pkt = encode_skill_duration_bar(hit_time_wire, 0, hit_time_wire);
     queue_send(&mut state.sessions, conn_id, &bar_pkt, outbound);
 
@@ -884,7 +948,11 @@ fn begin_skill_cast(
     };
     let is_corpse_target =
         is_corpse_target_kind(&semantic.target) && semantic.target != "corpse_ally";
-    let magic_level = semantic.magic_level.unwrap_or(0.0);
+    let magic_level = level_def
+        .magic_level
+        .map(f64::from)
+        .or(semantic.magic_level)
+        .unwrap_or(0.0);
     let base_crit_rate = semantic.base_crit_rate.unwrap_or(0.0);
     let level_depend = semantic.level_depend.unwrap_or(0.0);
     let rolls_magic = rolls_magic_level(semantic, magic_skill);
@@ -901,7 +969,7 @@ fn begin_skill_cast(
             target_id,
             magic_skill,
             trait_kind: DamageTrait::from_trait_name(&semantic.trait_name),
-            mp_cost,
+            mp_cost: mp_consume2,
             hp_cost,
             power,
             base_crit_rate,
@@ -1950,6 +2018,34 @@ pub(super) fn tick_player_skill_cast(
                 if cast.is_damage_skill {
                     super::shots::clear_loaded_shot_for_cast(state, conn_id, cast.magic_skill);
                 }
+                if !reflected_to_caster && cast.is_enemy_target && cast.target_id != player_id {
+                    let is_offensive_debuff = world_data
+                        .skill_def(cast.skill_id)
+                        .and_then(|d| {
+                            let lv = d.resolve_level_def(cast.skill_level)?;
+                            let sem = resolve_rule(
+                                cast.skill_id as i32,
+                                lv.level,
+                                &d.name,
+                                lv.power,
+                                f64::from(d.buff),
+                                d.spell,
+                                f64::from(d.distance),
+                            );
+                            Some(sem.effect_type.as_deref() == Some("debuff"))
+                        })
+                        .unwrap_or(false);
+                    if is_offensive_debuff {
+                        let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
+                        let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
+                        if refl_m > 0.0 || refl_p > 0.0 {
+                            let roll = state.npc_world.rng.next_f64() * 100.0;
+                            if c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll) {
+                                reflected_to_caster = true;
+                            }
+                        }
+                    }
+                }
                 super::effects::apply_skill_effect_to_target(
                     world_data,
                     store,
@@ -2040,7 +2136,7 @@ fn compute_skill_damage(
     shots: l2_hot_combat_core::shots::LoadedShots,
     modifier: f64,
     rng: &mut l2_hot_combat_core::CombatRng,
-) -> i32 {
+) -> (i32, bool) {
     if cast.magic_skill {
         let m_crit_rate = magic_critical_rate(
             combat_stats.m_crit_rate_mul,
@@ -2067,7 +2163,7 @@ fn compute_skill_damage(
             modifier,
             rng,
         );
-        outcome.damage
+        (outcome.damage, outcome.critical)
     } else {
         let spread_roll = rng.next_f64();
         // Attack.prepareSkillDamage passes pCritDamageMul/Add into
@@ -2099,7 +2195,7 @@ fn compute_skill_damage(
             raw * eff_modifier * if critical { 2.0 } else { 1.0 },
             "truncTowardZero",
         );
-        f64_to_i32(rounded).max(0)
+        (f64_to_i32(rounded).max(0), critical)
     }
 }
 
@@ -2148,7 +2244,7 @@ fn apply_skill_damage(
         &combat_stats.damage_modifiers,
         &target_terms,
     );
-    let damage = compute_skill_damage(
+    let (damage, is_crit) = compute_skill_damage(
         attacker_level,
         combat_stats,
         target_level,
@@ -2161,14 +2257,21 @@ fn apply_skill_damage(
     );
 
     if damage > 0 {
-        let reflect_chance = if cast.target_id != player_id {
-            target_reflect_skill_chance(state, cast.target_id, cast.magic_skill, now_ms)
+        let reflected = if cast.is_enemy_target && cast.target_id != player_id {
+            let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
+            let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
+            if refl_m > 0.0 || refl_p > 0.0 {
+                let roll = state.npc_world.rng.next_f64() * 100.0;
+                c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
+            } else {
+                false
+            }
         } else {
-            0.0
+            false
         };
-        if reflect_chance > 0.0 && skill_reflects(reflect_chance, state.npc_world.rng.next_f64()) {
+        if reflected {
             *reflected_to_caster = true;
-            super::combat::apply_damage_with_stats_overhit(
+            super::combat::apply_damage_with_stats_overhit_flags(
                 world_data,
                 store,
                 state,
@@ -2177,6 +2280,8 @@ fn apply_skill_damage(
                 damage,
                 now_ms,
                 false,
+                is_crit,
+                cast.magic_skill,
                 outbound,
             );
             return true;
@@ -2189,7 +2294,7 @@ fn apply_skill_damage(
             }],
         );
         queue_send(&mut state.sessions, conn_id, &hit_msg, outbound);
-        super::combat::apply_damage_with_stats_overhit(
+        super::combat::apply_damage_with_stats_overhit_flags(
             world_data,
             store,
             state,
@@ -2198,6 +2303,8 @@ fn apply_skill_damage(
             damage,
             now_ms,
             cast.over_hit,
+            is_crit,
+            cast.magic_skill,
             outbound,
         );
         try_apply_lethal_strike(world_data, store, state, player_id, cast, outbound);
@@ -2253,6 +2360,7 @@ fn apply_skill_drain(
     };
     let mut target_hp_before = 0.0f64;
     let mut damage = 0i32;
+    let mut is_crit = false;
     let mut npc_attackable = false;
     if !cast.is_corpse_target {
         let Some((target_level, target_m_def, target_p_def, attackable)) =
@@ -2278,7 +2386,7 @@ fn apply_skill_drain(
             .map(|s| f64::from(s.hp))
             .unwrap_or(0.0);
         npc_attackable = attackable;
-        damage = compute_skill_damage(
+        let (dmg, crit) = compute_skill_damage(
             attacker_level,
             combat_stats,
             target_level,
@@ -2289,18 +2397,27 @@ fn apply_skill_drain(
             modifier,
             &mut state.npc_world.rng,
         );
+        damage = dmg;
+        is_crit = crit;
     }
 
     let mut hp_lost = 0i32;
     if damage > 0 {
-        let reflect_chance = if cast.target_id != player_id {
-            target_reflect_skill_chance(state, cast.target_id, cast.magic_skill, now_ms)
+        let reflected = if cast.is_enemy_target && cast.target_id != player_id {
+            let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
+            let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
+            if refl_m > 0.0 || refl_p > 0.0 {
+                let roll = state.npc_world.rng.next_f64() * 100.0;
+                c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
+            } else {
+                false
+            }
         } else {
-            0.0
+            false
         };
-        if reflect_chance > 0.0 && skill_reflects(reflect_chance, state.npc_world.rng.next_f64()) {
+        if reflected {
             *reflected_to_caster = true;
-            super::combat::apply_damage_with_stats_overhit(
+            super::combat::apply_damage_with_stats_overhit_flags(
                 world_data,
                 store,
                 state,
@@ -2309,6 +2426,8 @@ fn apply_skill_drain(
                 damage,
                 now_ms,
                 false,
+                is_crit,
+                cast.magic_skill,
                 outbound,
             );
             return;
@@ -2321,7 +2440,7 @@ fn apply_skill_drain(
             }],
         );
         queue_send(&mut state.sessions, conn_id, &hit_msg, outbound);
-        hp_lost = super::combat::apply_damage_with_stats(
+        hp_lost = super::combat::apply_damage_with_stats_flags(
             world_data,
             store,
             state,
@@ -2329,6 +2448,8 @@ fn apply_skill_drain(
             cast.target_id,
             damage,
             now_ms,
+            is_crit,
+            cast.magic_skill,
             outbound,
         );
     } else if cast.is_enemy_target {
@@ -2539,17 +2660,32 @@ fn target_reflect_skill_chance(
     let Some(effs) = effs else {
         return 0.0;
     };
+    let mods = super::effects::compute_modifiers(effs, now_ms);
     let key = if is_magic {
         "reflectSkillMagic"
     } else {
         "reflectSkillPhysic"
     };
+    let has_typed_key = effs
+        .iter()
+        .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+        .flat_map(|e| e.stats.iter())
+        .any(|(k, _)| k == key);
+    if has_typed_key {
+        let typed = if is_magic {
+            mods.reflect_skill_magic
+        } else {
+            mods.reflect_skill_physic
+        };
+        return typed.max(0.0);
+    }
     effs.iter()
         .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
         .flat_map(|e| e.stats.iter())
-        .filter(|(k, _)| k == key || k == "reflectSkill")
+        .filter(|(k, _)| k == "reflectSkill")
         .map(|(_, v)| *v)
-        .sum::<f64>()
+        .last()
+        .unwrap_or(0.0)
         .max(0.0)
 }
 
@@ -2580,165 +2716,333 @@ fn apply_skill_dispel(
         def.spell,
         f64::from(def.distance),
     );
-    let reflect_chance = if cast.target_id != caster_id {
-        target_reflect_skill_chance(state, cast.target_id, cast.magic_skill, now_ms)
-    } else {
-        0.0
-    };
-    let effect_target_id =
-        if reflect_chance > 0.0 && skill_reflects(reflect_chance, state.npc_world.rng.next_f64()) {
+    let target_ids: Vec<u32> =
+        if semantic.source_target.as_deref() == Some("aura") && semantic.target == "enemy" {
+            let radius = if cast.area_radius > 0.0 {
+                cast.area_radius
+            } else {
+                300.0
+            };
+            let Some(csnap) = state.hot_world.get_entity(caster_id) else {
+                return 0;
+            };
+            let (caster_party_id, caster_clan_id, caster_ally_id, known_npcs) = state
+                .char_to_conn
+                .get(&i64::from(caster_id))
+                .and_then(|conn| state.sessions.get(conn))
+                .map(|s| {
+                    let (clan_id, ally_id) = s
+                        .actor
+                        .as_ref()
+                        .map(|a| (a.clan_id, a.clan_ally_id))
+                        .unwrap_or((0, 0));
+                    (
+                        s.party_id,
+                        clan_id,
+                        ally_id,
+                        s.known_npcs.iter().copied().collect::<Vec<u32>>(),
+                    )
+                })
+                .unwrap_or((None, 0, 0, Vec::new()));
+            let attacker_pos = (
+                f64::from(csnap.x),
+                f64::from(csnap.y),
+                f64::from(csnap.z),
+            );
+            let mut ids: Vec<u32> = Vec::new();
+            for s in state.sessions.values() {
+                let Some(actor) = s.actor.as_ref() else {
+                    continue;
+                };
+                let tid = actor.char_id as u32;
+                if tid == caster_id {
+                    continue;
+                }
+                if caster_party_id.is_some() && s.party_id == caster_party_id {
+                    continue;
+                }
+                if caster_clan_id != 0 && actor.clan_id == caster_clan_id {
+                    continue;
+                }
+                if caster_ally_id != 0 && actor.clan_ally_id == caster_ally_id {
+                    continue;
+                }
+                if !super::arena::check_arena_interaction(state, caster_id, tid).0
+                    || super::olympiad::check_olympiad_interaction(state, caster_id, tid)
+                        .is_some_and(|(can_interact, _)| !can_interact)
+                {
+                    continue;
+                }
+                let Some(tsnap) = state.hot_world.get_entity(tid) else {
+                    continue;
+                };
+                if tsnap.flags & FLAG_ALIVE == 0 {
+                    continue;
+                }
+                let target_pos = (
+                    f64::from(tsnap.x),
+                    f64::from(tsnap.y),
+                    f64::from(tsnap.z),
+                );
+                if super::pvp::is_peace_zone_blocked(world_data, attacker_pos, target_pos) {
+                    continue;
+                }
+                if distance_2d(attacker_pos.0, attacker_pos.1, target_pos.0, target_pos.1) <= radius
+                {
+                    ids.push(tid);
+                }
+            }
+            for nid in known_npcs {
+                if !super::arena::check_arena_interaction(state, caster_id, nid).0
+                    || super::olympiad::check_olympiad_interaction(state, caster_id, nid)
+                        .is_some_and(|(can_interact, _)| !can_interact)
+                {
+                    continue;
+                }
+                let Some(npc) = state.npc_world.npcs.get(&nid) else {
+                    continue;
+                };
+                if npc.dead || !npc.template.is_attackable() {
+                    continue;
+                }
+                let Some(tsnap) = state.hot_world.get_entity(nid) else {
+                    continue;
+                };
+                if tsnap.flags & FLAG_ALIVE == 0 {
+                    continue;
+                }
+                if distance_2d(
+                    attacker_pos.0,
+                    attacker_pos.1,
+                    f64::from(tsnap.x),
+                    f64::from(tsnap.y),
+                ) <= radius
+                {
+                    ids.push(nid);
+                }
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        } else {
+            vec![cast.target_id]
+        };
+    if target_ids.is_empty() {
+        return 0;
+    }
+    let has_negate_stats = semantic.negate_stats.is_some_and(|s| !s.is_empty());
+    let is_pure_cancel = cast.landing_kind != CastLandingKind::Bane
+        && cast.landing_kind != CastLandingKind::Negate
+        && !has_negate_stats;
+    let caster_ml = level_def
+        .magic_level
+        .map(i64::from)
+        .or_else(|| semantic.magic_level.map(|v| v.round() as i64));
+    let mut total_removed = 0usize;
+    for raw_target_id in target_ids {
+        let reflected_to_caster = if cast.is_enemy_target && raw_target_id != caster_id {
+            let refl_m = target_reflect_skill_chance(state, raw_target_id, true, now_ms);
+            let refl_p = target_reflect_skill_chance(state, raw_target_id, false, now_ms);
+            if refl_m > 0.0 || refl_p > 0.0 {
+                let roll = state.npc_world.rng.next_f64() * 100.0;
+                c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let effect_target_id = if reflected_to_caster {
             caster_id
         } else {
-            cast.target_id
+            raw_target_id
         };
-    let landed = match semantic.base_land_rate {
-        Some(rate) if rate > 0.0 && rate < 100.0 => state.npc_world.rng.next_f64() * 100.0 < rate,
-        _ => true,
-    };
-    if !landed {
-        return 0;
-    }
-    let target_conn_opt = state.char_to_conn.get(&i64::from(effect_target_id)).copied();
-    let removed_keys = {
-        let effs: &[super::effects::ActiveEffect] = if let Some(tconn) = target_conn_opt {
-            match state.sessions.get(&tconn) {
-                Some(s) => &s.effects,
-                None => return 0,
-            }
-        } else {
-            match state.npc_world.npc_effects.get(&effect_target_id) {
-                Some(v) => v.as_slice(),
-                None => return 0,
-            }
+        let landed = match semantic.base_land_rate {
+            Some(rate) if !rate.is_finite() || rate <= 0.0 => false,
+            Some(_) if is_pure_cancel && caster_ml.is_some() => true,
+            Some(rate) if rate < 100.0 => state.npc_world.rng.next_f64() * 100.0 < rate,
+            _ => true,
         };
-        let entries: Vec<CleanEffectEntry<'_>> = effs
-            .iter()
-            .map(|e| {
-                let real_ml = world_data
-                    .skill_def(e.id)
-                    .and_then(|d| {
-                        let lv = d.resolve_level_def(e.level)?;
-                        resolve_rule(
-                            e.id as i32,
-                            lv.level,
-                            &d.name,
-                            lv.power,
-                            f64::from(d.buff),
-                            d.spell,
-                            f64::from(d.distance),
-                        )
-                        .magic_level
-                    })
-                    .map(|ml| ml.round() as i64)
-                    .unwrap_or_else(|| i64::from(e.level) * 10);
-                CleanEffectEntry {
-                    key: &e.key,
-                    category: &e.category,
-                    stack_family: e.stack_family.as_deref(),
-                    kind_type: if e.kind == l2_hot_combat_core::EffectKind::Debuff {
-                        "debuff"
-                    } else {
-                        "buff"
-                    },
-                    level: i64::from(e.level),
-                    magic_level: real_ml,
-                    dispellable: e.dispellable,
-                    debuff: e.kind == l2_hot_combat_core::EffectKind::Debuff,
+        if !landed {
+            continue;
+        }
+        let target_conn_opt = state.char_to_conn.get(&i64::from(effect_target_id)).copied();
+        let removed_keys = {
+            let effs: &[super::effects::ActiveEffect] = if let Some(tconn) = target_conn_opt {
+                match state.sessions.get(&tconn) {
+                    Some(s) => &s.effects,
+                    None => continue,
                 }
-            })
-            .collect();
-        let has_negate_stats = semantic.negate_stats.is_some_and(|s| !s.is_empty());
-        if cast.landing_kind == CastLandingKind::Bane {
-            let mut keys: Vec<String> = Vec::new();
-            for fam in semantic.bane_stack_families.unwrap_or(&[]) {
-                let roll = state.npc_world.rng.next_f64();
-                let sel = select_bane_effects(&entries, fam, i64::from(level_def.level), roll);
-                for k in sel.removed {
-                    if !keys.iter().any(|existing| existing == k) {
-                        keys.push(k.to_string());
+            } else {
+                match state.npc_world.npc_effects.get(&effect_target_id) {
+                    Some(v) => v.as_slice(),
+                    None => continue,
+                }
+            };
+            let active_effs: Vec<&super::effects::ActiveEffect> = effs
+                .iter()
+                .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+                .collect();
+            let entries: Vec<CleanEffectEntry<'_>> = active_effs
+                .iter()
+                .map(|e| {
+                    let real_ml = world_data
+                        .skill_def(e.id)
+                        .and_then(|d| {
+                            let lv = d.resolve_level_def(e.level)?;
+                            lv.magic_level.map(f64::from).or_else(|| {
+                                resolve_rule(
+                                    e.id as i32,
+                                    lv.level,
+                                    &d.name,
+                                    lv.power,
+                                    f64::from(d.buff),
+                                    d.spell,
+                                    f64::from(d.distance),
+                                )
+                                .magic_level
+                            })
+                        })
+                        .map(|ml| ml.round() as i64)
+                        .unwrap_or_else(|| i64::from(e.level) * 10);
+                    CleanEffectEntry {
+                        key: &e.key,
+                        category: &e.category,
+                        stack_family: e.stack_family.as_deref(),
+                        kind_type: if e.kind == l2_hot_combat_core::EffectKind::Debuff {
+                            "debuff"
+                        } else {
+                            "buff"
+                        },
+                        level: i64::from(e.level),
+                        magic_level: real_ml,
+                        dispellable: e.dispellable && !e.toggle,
+                        debuff: e.kind == l2_hot_combat_core::EffectKind::Debuff,
+                    }
+                })
+                .collect();
+            if cast.landing_kind == CastLandingKind::Bane {
+                let mut keys: Vec<String> = Vec::new();
+                for fam in semantic.bane_stack_families.unwrap_or(&[]) {
+                    let roll = state.npc_world.rng.next_f64();
+                    let sel = select_bane_effects(&entries, fam, i64::from(level_def.level), roll);
+                    for k in sel.removed {
+                        if !keys.iter().any(|existing| existing == k) {
+                            keys.push(k.to_string());
+                        }
                     }
                 }
-            }
-            keys
-        } else if cast.landing_kind == CastLandingKind::Negate || has_negate_stats {
-            let stats: &[&str] = semantic.negate_stats.unwrap_or(&[]);
-            let sel = select_negate_effects(
-                &entries,
-                stats,
-                semantic.negate_power.unwrap_or(0.0).max(0.0) as i64,
-                landed,
-            );
-            sel.removed.into_iter().map(str::to_string).collect()
-        } else {
-            let rolls: Vec<f64> = (0..entries.len())
-                .map(|_| state.npc_world.rng.next_f64())
-                .collect();
-            let max_c = semantic.max_cancelled.unwrap_or(0.0).max(0.0) as usize;
-            let sel = select_cancel_effects(&entries, max_c, &rolls, landed);
-            sel.removed.into_iter().map(str::to_string).collect()
-        }
-    };
-    if removed_keys.is_empty() {
-        return 0;
-    }
-    if let Some(tconn) = target_conn_opt {
-        let removed = state
-            .sessions
-            .get_mut(&tconn)
-            .map(|s| {
-                let before = s.effects.len();
-                s.effects
-                    .retain(|e| !removed_keys.iter().any(|k| k == &e.key));
-                let count = before - s.effects.len();
-                if count > 0 {
-                    s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+                keys
+            } else if cast.landing_kind == CastLandingKind::Negate || has_negate_stats {
+                let stats: &[&str] = semantic.negate_stats.unwrap_or(&[]);
+                let sel = select_negate_effects(
+                    &entries,
+                    stats,
+                    semantic.negate_power.unwrap_or(0.0).max(0.0) as i64,
+                    landed,
+                );
+                sel.removed.into_iter().map(str::to_string).collect()
+            } else {
+                let max_c = semantic.max_cancelled.unwrap_or(0.0).max(0.0) as usize;
+                let base_prob = semantic.base_land_rate.unwrap_or(0.0);
+                let rem_secs: Vec<f64> = active_effs
+                    .iter()
+                    .map(|e| {
+                        e.expires_at_ms
+                            .map(|exp| exp.saturating_sub(now_ms) as f64 / 1000.0)
+                            .unwrap_or(0.0)
+                    })
+                    .collect();
+                if let Some(cml) = caster_ml.filter(|_| base_prob.is_finite() && base_prob > 0.0) {
+                    let mut keys: Vec<String> = Vec::new();
+                    for (entry, &rem_sec) in entries.iter().zip(rem_secs.iter()) {
+                        if entry.debuff || !entry.dispellable {
+                            continue;
+                        }
+                        let chance =
+                            c4_dispel_effect_chance(cml, entry.magic_level, base_prob, rem_sec);
+                        if chance > 0.0 && state.npc_world.rng.next_f64() * 100.0 < chance {
+                            keys.push(entry.key.to_string());
+                            if max_c > 0 && keys.len() >= max_c {
+                                break;
+                            }
+                        }
+                    }
+                    keys
+                } else {
+                    let rolls: Vec<f64> = (0..entries.len())
+                        .map(|_| state.npc_world.rng.next_f64())
+                        .collect();
+                    let sel =
+                        select_cancel_effects_with_prob(&entries, max_c, &rolls, landed, base_prob);
+                    sel.removed.into_iter().map(str::to_string).collect()
                 }
-                count
-            })
-            .unwrap_or(0);
-        if removed > 0 {
-            super::effects::refresh_player_after_effect_change(
-                world_data, store, state, tconn, now_ms, true, outbound,
-            );
+            }
+        };
+        if removed_keys.is_empty() {
+            continue;
         }
-        removed
-    } else {
-        let mut removed = 0usize;
-        let mut next_ms = None;
-        let mut became_empty = false;
-        if let Some(effs) = state.npc_world.npc_effects.get_mut(&effect_target_id) {
-            let before = effs.len();
-            effs.retain(|e| !removed_keys.iter().any(|k| k == &e.key));
-            removed = before - effs.len();
+        if let Some(tconn) = target_conn_opt {
+            let removed = state
+                .sessions
+                .get_mut(&tconn)
+                .map(|s| {
+                    let before = s.effects.len();
+                    s.effects
+                        .retain(|e| !removed_keys.iter().any(|k| k == &e.key));
+                    let count = before - s.effects.len();
+                    if count > 0 {
+                        s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+                    }
+                    count
+                })
+                .unwrap_or(0);
             if removed > 0 {
-                next_ms = super::effects::next_expiry_ms(effs);
-                became_empty = effs.is_empty();
+                super::effects::refresh_player_after_effect_change(
+                    world_data, store, state, tconn, now_ms, true, outbound,
+                );
+                total_removed += removed;
             }
-        }
-        if removed > 0 {
-            if became_empty {
-                state.npc_world.npc_effects.remove(&effect_target_id);
+        } else {
+            let mut removed = 0usize;
+            let mut next_ms = None;
+            let mut became_empty = false;
+            if let Some(effs) = state.npc_world.npc_effects.get_mut(&effect_target_id) {
+                let before = effs.len();
+                effs.retain(|e| !removed_keys.iter().any(|k| k == &e.key));
+                removed = before - effs.len();
+                if removed > 0 {
+                    next_ms = super::effects::next_expiry_ms(effs);
+                    became_empty = effs.is_empty();
+                }
             }
-            state
-                .npc_world
-                .schedule_effect_expiry(effect_target_id, next_ms);
-            let show = state.npc_world.show_monster_level;
-            if let (Some(npc), Some(snap)) = (
-                state.npc_world.npcs.get(&effect_target_id),
-                state.hot_world.get_entity(effect_target_id),
-            ) {
-                let effs = state
+            if removed > 0 {
+                if became_empty {
+                    state.npc_world.npc_effects.remove(&effect_target_id);
+                }
+                state
                     .npc_world
-                    .npc_effects
-                    .get(&effect_target_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let npc_pkt = build_npc_info_packet_with_effects(npc, &snap, show, effs, now_ms);
-                broadcast_to_npc_viewers(state, effect_target_id, None, &npc_pkt, outbound);
+                    .schedule_effect_expiry(effect_target_id, next_ms);
+                let show = state.npc_world.show_monster_level;
+                if let (Some(npc), Some(snap)) = (
+                    state.npc_world.npcs.get(&effect_target_id),
+                    state.hot_world.get_entity(effect_target_id),
+                ) {
+                    let effs = state
+                        .npc_world
+                        .npc_effects
+                        .get(&effect_target_id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let npc_pkt =
+                        build_npc_info_packet_with_effects(npc, &snap, show, effs, now_ms);
+                    broadcast_to_npc_viewers(state, effect_target_id, None, &npc_pkt, outbound);
+                }
+                total_removed += removed;
             }
         }
-        removed
     }
+    total_removed
 }
 
 /// Applies C4 hate generation (`aggro_hate_for_skill`) or full aggro clear
@@ -3996,18 +4300,193 @@ fn apply_resurrection_skill(
             l2_cold_world_core::resurrect::MASS_RESURRECTION_RADIUS,
         );
         for target_id in targets {
-            revive_connected_player(world_data, store, state, target_id, restore_percent, outbound);
+            offer_resurrection_confirm_dlg(
+                state,
+                player_id,
+                target_id,
+                restore_percent,
+                now_ms,
+                outbound,
+            );
         }
         return;
     }
-    revive_connected_player(
-        world_data,
-        store,
+    offer_resurrection_confirm_dlg(
         state,
+        player_id,
         cast.target_id,
         restore_percent,
+        now_ms,
         outbound,
     );
+}
+
+const CONFIRM_DLG_RESURRECT_MSG_ID: i32 = 1510;
+const CONFIRM_DLG_RESURRECT_TTL_MS: u64 = 60_000;
+
+/// Checks C4 cast-interrupt chance using `damage / maxHp`, level difference,
+/// crit/magic flags, and `cancel_add`, interrupting the active cast on hit.
+pub(super) fn maybe_interrupt_player_cast_on_damage(
+    state: &mut WorldState,
+    attacker_id: u32,
+    target_conn: u64,
+    hp_lost: i32,
+    is_crit: bool,
+    is_magic: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let info = state.sessions.get(&target_conn).and_then(|s| {
+        // C4 `tryBreakCast` applies only to active, un-landed magic casts.
+        let cast = s.combat.active_cast?;
+        if !cast.magic_skill || cast.landed {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        let tsnap = state.hot_world.get_entity(actor.char_id as u32)?;
+        Some((f64::from(tsnap.max_hp), actor.level, actor.combat.cancel_add))
+    });
+    let Some((target_max_hp, target_level, cancel_add)) = info else {
+        return;
+    };
+    let attacker_level = state
+        .char_to_conn
+        .get(&i64::from(attacker_id))
+        .and_then(|&aconn| state.sessions.get(&aconn)?.actor.as_ref().map(|a| a.level))
+        .or_else(|| {
+            state
+                .npc_world
+                .npcs
+                .get(&attacker_id)
+                .map(|n| n.template.level)
+        })
+        .unwrap_or(target_level);
+    let roll = state.npc_world.rng.next_f64() * 100.0;
+    if c4_cast_break_rolls(
+        f64::from(hp_lost),
+        target_max_hp,
+        target_level,
+        attacker_level,
+        is_crit,
+        is_magic,
+        cancel_add,
+        roll,
+    ) {
+        let _ = interrupt_player_cast(state, target_conn, outbound);
+    }
+}
+
+/// Emits `ConfirmDlg (0xed)` for a resurrection offer when allowed by the better-offer guard.
+fn offer_resurrection_confirm_dlg(
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    restore_percent: f64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(&target_conn) = state.char_to_conn.get(&i64::from(target_id)) else {
+        return;
+    };
+    let is_dead = state
+        .hot_world
+        .get_entity(target_id)
+        .is_some_and(|s| (s.flags & FLAG_ALIVE) == 0);
+    if !is_dead {
+        return;
+    }
+    let caster_name = state
+        .char_to_conn
+        .get(&i64::from(caster_id))
+        .and_then(|&cconn| {
+            state
+                .sessions
+                .get(&cconn)?
+                .actor
+                .as_ref()
+                .map(|a| a.name.clone())
+        })
+        .unwrap_or_default();
+    let accepted = {
+        let Some(target) = state.sessions.get_mut(&target_conn) else {
+            return;
+        };
+        if !should_replace_resurrect_offer(
+            target.pending_resurrect.as_ref(),
+            restore_percent,
+            now_ms as i64,
+        ) {
+            false
+        } else {
+            target.pending_resurrect = Some(PendingResurrectOffer {
+                requester_id: caster_id as i32,
+                restore_pct: restore_percent,
+                expires_at_ms: now_ms.saturating_add(CONFIRM_DLG_RESURRECT_TTL_MS) as i64,
+            });
+            true
+        }
+    };
+    if !accepted {
+        if let Some(&caster_conn) = state.char_to_conn.get(&i64::from(caster_id)) {
+            let msg = encode_console_text(
+                SYSMSG_S1_S2,
+                &[ConsoleParam::Text(
+                    "Resurrection has already been proposed.",
+                )],
+            );
+            queue_send(&mut state.sessions, caster_conn, &msg, outbound);
+        }
+        return;
+    }
+    let pct_str = format!("{}%", restore_percent.round() as i32);
+    let dlg = encode_confirm_dlg(
+        CONFIRM_DLG_RESURRECT_MSG_ID,
+        &[ConsoleParam::Text(&caster_name), ConsoleParam::Text(&pct_str)],
+        CONFIRM_DLG_RESURRECT_TTL_MS as i32,
+        caster_id as i32,
+    );
+    queue_send(&mut state.sessions, target_conn, &dlg, outbound);
+}
+
+/// Handles `DlgAnswer (0xc5)` responses for resurrection confirmation dialogs (`1510`).
+pub(super) fn on_dlg_answer(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    message_id: i32,
+    answer: i32,
+    requester_id: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if message_id != CONFIRM_DLG_RESURRECT_MSG_ID {
+        return;
+    }
+    let now_ms = state.wall_clock.now_ms() as i64;
+    let Some((target_id, offer)) = state.sessions.get_mut(&conn_id).and_then(|s| {
+        let cur = s.pending_resurrect?;
+        if cur.expires_at_ms <= now_ms {
+            s.pending_resurrect = None;
+            return None;
+        }
+        if cur.requester_id != requester_id {
+            return None;
+        }
+        let target_id = s.actor.as_ref()?.char_id as u32;
+        s.pending_resurrect = None;
+        Some((target_id, cur))
+    }) else {
+        return;
+    };
+    if answer == 1 {
+        revive_connected_player(
+            world_data,
+            store,
+            state,
+            target_id,
+            offer.restore_pct,
+            outbound,
+        );
+    }
 }
 
 fn finish_skill_cast(
@@ -4339,7 +4818,7 @@ mod tests {
             .land_at_ms;
         let pkts = packets_of(&out);
         let ops: Vec<u8> = pkts.iter().map(|p| p[0]).collect();
-        assert_eq!(ops, vec![0x48, 0x6d, 0x64]);
+        assert_eq!(ops, vec![0x48, 0x0e, 0x6d, 0x64]);
         let mut sr = PacketReader::new(&pkts[0]);
         assert_eq!(sr.read_d().unwrap(), player_id as i32);
         assert_eq!(sr.read_d().unwrap(), mob_id as i32);
@@ -4490,7 +4969,10 @@ mod tests {
                 level: 1,
                 power,
                 mp: 10.0,
+                mp_consume1: 0.0,
+                mp_consume2: 0.0,
                 hp: 0.0,
+                magic_level: None,
                 item_id: item.0,
                 item_count: item.1,
                 item_count_ot: 0,
@@ -4742,6 +5224,7 @@ mod tests {
             hit_at_ms: now + 10,
             damage: 25,
             landed: true,
+            critical: false,
             critical_anger_hp_cost: 0.0,
             reflected: 0,
         });
@@ -4757,6 +5240,7 @@ mod tests {
             hit_at_ms: now + 30,
             damage: 25,
             landed: true,
+            critical: false,
             critical_anger_hp_cost: 0.0,
             reflected: 0,
         });
@@ -6071,6 +6555,23 @@ mod tests {
         let land_ms = cast.land_at_ms;
         out.clear();
         tick_player_skill_cast(&real_world, &store, &mut state, 1, caster_id, true, land_ms, &mut out);
+        // Accept ConfirmDlg (0xed) on eligible dead allies so the test verifies target selection.
+        for pid in [same_party, same_clan, same_ally, stranger, far_party] {
+            if let Some(&tconn) = state.char_to_conn.get(&i64::from(pid)) {
+                if let Some(offer) = state.sessions.get(&tconn).and_then(|s| s.pending_resurrect) {
+                    on_dlg_answer(
+                        &real_world,
+                        &store,
+                        &mut state,
+                        tconn,
+                        CONFIRM_DLG_RESURRECT_MSG_ID,
+                        1,
+                        offer.requester_id,
+                        &mut out,
+                    );
+                }
+            }
+        }
 
         for (label, pid) in [
             ("same_party", same_party),
@@ -6513,5 +7014,108 @@ mod tests {
         assert!(dmg_reflected, "reflected_to_caster flag must be set");
         assert_eq!(state.hot_world.get_entity(ally).unwrap().hp, 1000.0, "reflected spell must deal 0 damage to target");
         assert!(state.hot_world.get_entity(player_id).unwrap().hp < 1000.0, "reflected spell must damage caster");
+
+        // 7a. Peace-zone negative control: Mass Warrior Bane (1344) inside Giran peace zone
+        // MUST NOT dispel a nearby bystander player's buffs.
+        state.sessions.get_mut(&1).unwrap().party_id = None;
+        state.sessions.get_mut(&ally_conn).unwrap().party_id = None;
+        if let Some(a) = state.sessions.get_mut(&1).unwrap().actor.as_mut() {
+            a.clan_id = 0;
+            a.clan_ally_id = 0;
+        }
+        if let Some(a) = state.sessions.get_mut(&ally_conn).unwrap().actor.as_mut() {
+            a.clan_id = 0;
+            a.clan_ally_id = 0;
+        }
+        let make_haste = |seq: u64, exp: u64| super::super::effects::ActiveEffect {
+            key: "haste_test".to_string(),
+            id: 1086,
+            level: 2,
+            name: "Haste".to_string(),
+            kind: l2_hot_combat_core::EffectKind::Buff,
+            category: "buff".to_string(),
+            stack_family: Some("pAtkSpeedUp".to_string()),
+            stack_order: 2.0,
+            dispellable: true,
+            toggle: false,
+            stats: vec![("pAtkSpdMul".to_string(), 1.33)],
+            conditional_stats: Vec::new(),
+            bool_stats: Vec::new(),
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: player_id,
+            expires_at_ms: Some(exp),
+            sequence: seq,
+        };
+        let mut mass_bane = heal_cast.clone();
+        mass_bane.skill_id = 1344;
+        mass_bane.skill_level = 1;
+        mass_bane.magic_skill = true;
+        mass_bane.is_enemy_target = true;
+        mass_bane.target_id = player_id; // self-centered aura!
+        mass_bane.area_radius = 300.0;
+        mass_bane.landing_kind = CastLandingKind::Bane;
+        state.sessions.get_mut(&ally_conn).unwrap().effects.retain(|e| e.key != "mirror_100");
+        state.sessions.get_mut(&ally_conn).unwrap().effects.push(make_haste(9, now + 60_000));
+        let _ = state.hot_world.set_position(player_id, 83400.0, 147943.0, -3404.0);
+        let _ = state.hot_world.set_position(ally, 83440.0, 147943.0, -3404.0);
+        assert!(
+            super::pvp::is_peace_zone_blocked(
+                &world_data,
+                (83400.0, 147943.0, -3404.0),
+                (83440.0, 147943.0, -3404.0),
+            ),
+            "Giran town coordinates must be inside a peace zone"
+        );
+        assert_eq!(
+            apply_skill_dispel(&world_data, &store, &mut state, player_id, &mass_bane, now, &mut out),
+            0,
+            "Mass Warrior Bane must NOT dispel bystanders inside a peace zone"
+        );
+        assert!(
+            state.sessions.get(&ally_conn).unwrap().effects.iter().any(|e| e.key == "haste_test"),
+            "peace-zone bystander must keep pAtkSpeedUp"
+        );
+        state.sessions.get_mut(&ally_conn).unwrap().effects.retain(|e| e.key != "haste_test");
+
+        // 7b. Mass Warrior Bane (1344) aura dispel removes pAtkSpeedUp from nearby enemy
+        // outside peace zones without dispelling the caster (or counting expired effects).
+        let _ = state.hot_world.set_position(player_id, 100_000.0, 100_000.0, -3500.0);
+        let _ = state.hot_world.set_position(ally, 100_040.0, 100_000.0, -3500.0);
+        assert!(
+            !super::pvp::is_peace_zone_blocked(
+                &world_data,
+                (100_000.0, 100_000.0, -3500.0),
+                (100_040.0, 100_000.0, -3500.0),
+            ),
+            "wilderness coordinates must be outside peace zones"
+        );
+        state.sessions.get_mut(&1).unwrap().effects.push(make_haste(10, now + 60_000));
+        state.sessions.get_mut(&ally_conn).unwrap().effects.push(make_haste(11, now + 60_000));
+        // Also attach an already-expired buff to verify expired filtering.
+        let mut expired_buff = make_haste(12, now.saturating_sub(1));
+        expired_buff.key = "expired_dummy".to_string();
+        expired_buff.stack_family = Some("SpeedUp".to_string());
+        state.sessions.get_mut(&ally_conn).unwrap().effects.push(expired_buff);
+        let mut bane_removed = 0usize;
+        for _ in 0..32 {
+            bane_removed = apply_skill_dispel(
+                &world_data, &store, &mut state, player_id, &mass_bane, now, &mut out,
+            );
+            if bane_removed > 0 {
+                break;
+            }
+        }
+        assert_eq!(bane_removed, 1, "Mass Warrior Bane must remove exactly the 1 active pAtkSpeedUp (ignoring expired buff)");
+        assert!(
+            state.sessions.get(&1).unwrap().effects.iter().any(|e| e.key == "haste_test"),
+            "Mass Warrior Bane must NOT dispel the caster"
+        );
+        assert!(
+            !state.sessions.get(&ally_conn).unwrap().effects.iter().any(|e| e.key == "haste_test"),
+            "Mass Warrior Bane must dispel nearby enemy pAtkSpeedUp"
+        );
     }
 }

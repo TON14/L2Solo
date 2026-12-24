@@ -9,6 +9,7 @@
 
 mod ast_wiring;
 pub mod c4_combat_skills;
+pub(crate) mod c4_skills_buffs_ext;
 pub mod c4_endgame_systems;
 pub mod c4_party_pets_ai;
 pub mod c4_services_world;

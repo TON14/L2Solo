@@ -779,7 +779,13 @@ impl WorldStore {
                 head INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS character_saved_locations_owner
-                ON character_saved_locations(characterId, id);",
+                ON character_saved_locations(characterId, id);
+            CREATE TABLE IF NOT EXISTS character_hennas (
+                characterId INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                slot INTEGER NOT NULL,
+                symbolId INTEGER NOT NULL,
+                PRIMARY KEY (characterId, slot)
+            ) WITHOUT ROWID;",
         )
         .map_err(sql_err)?;
         // Castle residence finance and 24h tax-income buckets. The JS server
@@ -6936,6 +6942,132 @@ impl WorldStore {
         tx.commit().map_err(sql_err)?;
         self.pending.remove(&character_id);
         Ok(outcome)
+    }
+
+    /// Lists equipped Henna `(slot, symbol_id)` rows ordered by slot ascending.
+    pub fn list_character_hennas(&self, character_id: i64) -> io::Result<Vec<(i32, i32)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT slot, symbolId FROM character_hennas \
+                 WHERE characterId = ?1 ORDER BY slot ASC",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![character_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(sql_err)?);
+        }
+        Ok(out)
+    }
+
+    /// Atomically debits `dye_count` dyes and `adena_cost` adena and inserts `(character_id, slot, symbol_id)`.
+    #[must_use = "check the returned mutation result; discarding it risks silent C4 economy dupes"]
+    pub fn equip_character_henna(
+        &mut self,
+        character_id: i64,
+        slot: i32,
+        symbol_id: i32,
+        dye_item_id: u32,
+        dye_count: i64,
+        adena_cost: i64,
+    ) -> io::Result<()> {
+        if dye_count <= 0 || adena_cost < 0 || slot < 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid henna equip parameters",
+            ));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        tx_require_character(&tx, character_id)?;
+        tx_debit_by_self_id(&tx, character_id, dye_item_id, dye_count)?;
+        if adena_cost > 0 {
+            tx_debit_by_self_id(&tx, character_id, l2_world_data::ADENA_ITEM_ID, adena_cost)?;
+        }
+        tx.execute(
+            "INSERT INTO character_hennas (characterId, slot, symbolId) VALUES (?1, ?2, ?3)",
+            params![character_id, slot, symbol_id],
+        )
+        .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(())
+    }
+
+    /// Atomically debits `cancel_fee` adena, deletes the first matching `symbol_id` henna row,
+    /// and refunds `refund_count` dyes into player inventory.
+    #[must_use = "check the returned mutation result; discarding it risks silent C4 economy dupes"]
+    pub fn remove_character_henna(
+        &mut self,
+        character_id: i64,
+        symbol_id: i32,
+        dye_item_id: u32,
+        dye_name: &str,
+        refund_count: i64,
+        cancel_fee: i64,
+    ) -> io::Result<Vec<ItemRecord>> {
+        if refund_count < 0 || cancel_fee < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid henna remove parameters",
+            ));
+        }
+        let world_data = self.world_data.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        tx_require_character(&tx, character_id)?;
+        let slot: Option<i32> = tx
+            .query_row(
+                "SELECT slot FROM character_hennas \
+                 WHERE characterId = ?1 AND symbolId = ?2 ORDER BY slot ASC LIMIT 1",
+                params![character_id, symbol_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some(slot) = slot else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "henna symbol not equipped",
+            ));
+        };
+        if cancel_fee > 0 {
+            tx_debit_by_self_id(&tx, character_id, l2_world_data::ADENA_ITEM_ID, cancel_fee)?;
+        }
+        tx.execute(
+            "DELETE FROM character_hennas WHERE characterId = ?1 AND slot = ?2",
+            params![character_id, slot],
+        )
+        .map_err(sql_err)?;
+        let refunded = if refund_count > 0 {
+            tx_add_item(
+                &tx,
+                world_data.as_deref(),
+                character_id,
+                AddItemSpec {
+                    self_id: dye_item_id,
+                    name: dye_name.to_string(),
+                    amount: refund_count,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )?
+        } else {
+            Vec::new()
+        };
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(refunded)
     }
 
     /// Atomically debits unequipped `take` `(self_id, amount)` entries and grants
@@ -19945,5 +20077,119 @@ mod native_persistence_tests {
             ..base
         };
         assert_eq!(store.settle_cold_bot_afk_sell_line(&buy_settle).unwrap(), None);
+    }
+
+    #[test]
+    fn henna_equip_list_remove_roundtrip_and_rollback() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db_path = std::env::temp_dir().join(format!(
+            "l2_henna_persist_{}_{nanos}.sqlite",
+            std::process::id()
+        ));
+        let (mut store, _) = WorldStore::open(&db_path).unwrap();
+        store.ensure_account("headless_henna", "pw").unwrap();
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless_henna".to_string(),
+                name: "HeadlessHenna".to_string(),
+                race: 0,
+                sex: 0,
+                class_id: 2,
+                level: 40,
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                hp: 100.0,
+                max_hp: 100.0,
+                mp: 100.0,
+                max_mp: 100.0,
+                cp: 50.0,
+                max_cp: 50.0,
+                hair: 0,
+                hair_color: 0,
+                face: 0,
+                starter_items: vec![
+                    NewItemSpec {
+                        self_id: 57,
+                        name: "Adena".to_string(),
+                        amount: 700_000,
+                        equipped: false,
+                        slot: 0,
+                        class1: 0,
+                        class2: 0,
+                    },
+                    NewItemSpec {
+                        self_id: 4613,
+                        name: "Greater Dye of STR".to_string(),
+                        amount: 10,
+                        equipped: false,
+                        slot: 0,
+                        class1: 0,
+                        class2: 0,
+                    },
+                ],
+                starter_skills: Vec::new(),
+                starter_shortcuts: Vec::new(),
+            })
+            .unwrap();
+        assert!(store.list_character_hennas(ch.id).unwrap().is_empty());
+
+        // Insufficient adena rolls back cleanly (keeps dyes and zero rows).
+        assert!(store
+            .equip_character_henna(ch.id, 1, 169, 4613, 10, 900_000)
+            .is_err());
+        assert!(store.list_character_hennas(ch.id).unwrap().is_empty());
+        assert_eq!(
+            store
+                .character_by_id(ch.id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| i.self_id == 4613)
+                .map(|i| i.amount)
+                .sum::<i64>(),
+            10
+        );
+
+        // Equip symbol 169 (10 dyes + 628,000 adena -> 72,000 adena left).
+        store
+            .equip_character_henna(ch.id, 1, 169, 4613, 10, 628_000)
+            .unwrap();
+        assert_eq!(store.list_character_hennas(ch.id).unwrap(), vec![(1, 169)]);
+
+        // Removal fee exceeds remaining adena -> rolls back cleanly.
+        assert!(store
+            .remove_character_henna(ch.id, 169, 4613, "Greater Dye of STR", 5, 125_600)
+            .is_err());
+        assert_eq!(store.list_character_hennas(ch.id).unwrap(), vec![(1, 169)]);
+
+        // Valid removal refunds 5 dyes and charges fee.
+        store
+            .remove_character_henna(ch.id, 169, 4613, "Greater Dye of STR", 5, 50_000)
+            .unwrap();
+        assert!(store.list_character_hennas(ch.id).unwrap().is_empty());
+        let after = store.character_by_id(ch.id).unwrap();
+        assert_eq!(
+            after
+                .items
+                .iter()
+                .filter(|i| i.self_id == 4613)
+                .map(|i| i.amount)
+                .sum::<i64>(),
+            5
+        );
+        assert_eq!(
+            after
+                .items
+                .iter()
+                .filter(|i| i.self_id == 57)
+                .map(|i| i.amount)
+                .sum::<i64>(),
+            22_000
+        );
+        let _ = std::fs::remove_file(&db_path);
     }
 }

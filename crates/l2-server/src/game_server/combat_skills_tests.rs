@@ -1063,6 +1063,7 @@ fn fake_death_ends_npc_fight_and_blocks_npc_damage() {
                 hit_at_ms: hit_at,
                 damage: 50,
                 landed: true,
+                critical: false,
                 reflected: 0,
             });
         }
@@ -1127,6 +1128,7 @@ fn fake_death_ends_npc_fight_and_blocks_npc_damage() {
                 hit_at_ms: now_forced + 1_500,
                 damage: 50,
                 landed: true,
+                critical: false,
                 reflected: 0,
             }),
         });
@@ -1162,6 +1164,7 @@ fn fake_death_ends_npc_fight_and_blocks_npc_damage() {
                 hit_at_ms: now_off + 1_500,
                 damage: 50,
                 landed: true,
+                critical: false,
                 reflected: 0,
             });
         }
@@ -2406,22 +2409,23 @@ fn toggle_state_is_dropped_on_logout_and_relogin_like_js() {
     );
     let now = w.state.wall_clock.now_ms();
     let effects_json = super::effects::serialize_effects_json(&w.session().effects, now);
-    assert_eq!(
-        effects_json, "[]",
-        "CharacterStatus.serializeEffects drops toggles"
+    assert!(
+        effects_json.contains("silent_move") && effects_json.contains("relax"),
+        "CharacterStatus.serializeEffects persists active toggles: {effects_json}"
     );
     let mut seq = 0u64;
-    let restored = super::effects::restore_effects_from_json("[]", now, &mut seq);
-    assert!(restored.is_empty(), "CharacterStatus.restoreEffects restores no toggles");
+    let restored = super::effects::restore_effects_from_json(&effects_json, now, &mut seq);
+    assert_eq!(restored.len(), 2, "CharacterStatus.restoreEffects restores active toggles");
+    assert!(restored.iter().all(|e| e.toggle && e.expires_at_ms.is_none()));
 
-    // Pin the real logout save: the persisted effects row carries no toggle.
+    // Pin the real logout save: the persisted effects row carries both toggles.
     let char_id = w.player_id as i64;
     let mut out = Vec::new();
     despawn_session_actor(&mut w.state, &w.store, 1, &mut out);
     let persisted = w.store.lock().unwrap().fetch_character_effects(char_id);
     assert!(
-        !persisted.contains("silent_move") && !persisted.contains("relax"),
-        "persisted effects drop toggles: {persisted}"
+        persisted.contains("silent_move") && persisted.contains("relax"),
+        "persisted effects retain active toggles: {persisted}"
     );
     assert!(w.state.sessions.get(&1).unwrap().effects.is_empty());
     let fresh = ConnSession::new([0x11; 8]);

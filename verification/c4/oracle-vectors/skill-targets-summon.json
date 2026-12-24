@@ -1557,7 +1557,7 @@
         "targetBaseStat": 43
       },
       "expected": {
-        "chance": 66.20208353606105
+        "chance": 75.07599518371539
       },
       "provenance": {
         "method": "reference_formula",

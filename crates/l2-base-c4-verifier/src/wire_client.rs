@@ -1478,6 +1478,44 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
+    /// Sends `HennaList (0xba)`.
+    pub fn henna_list(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0xba))
+    }
+
+    /// Sends `HennaItemInfo (0xbb)`.
+    pub fn henna_item_info(&mut self, symbol_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xbb);
+        w.write_d(symbol_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `HennaEquip (0xbc)`.
+    pub fn henna_equip(&mut self, symbol_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xbc);
+        w.write_d(symbol_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `HennaRemoveList (0xbd)`.
+    pub fn henna_remove_list(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0xbd))
+    }
+
+    /// Sends `HennaItemRemoveInfo (0xbe)`.
+    pub fn henna_item_remove_info(&mut self, symbol_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xbe);
+        w.write_d(symbol_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `HennaRemove (0xbf)`.
+    pub fn henna_remove(&mut self, symbol_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xbf);
+        w.write_d(symbol_id);
+        self.send_packet(w)
+    }
+
     /// Sends `WarehouseDeposit (0x31)` exact-length frame (`5 + count * 8`).
     pub fn warehouse_deposit_items(&mut self, pairs: &[(i32, i32)]) -> Result<(), String> {
         let count = i32::try_from(pairs.len())
@@ -3130,6 +3168,136 @@ pub fn decode_confirm_dlg(buf: &[u8]) -> Result<ConfirmDlgPacket, DecodeError> {
         message_id,
         requester_id,
         params,
+    })
+}
+
+/// One row of `HennaEquipList` (`0xe2`) or `HennaUnequipList` (`0xe5`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HennaListRow {
+    pub symbol_id: i32,
+    pub dye_id: i32,
+    pub amount: i32,
+    pub price: i32,
+    pub equipped_flag: i32,
+}
+
+/// Decoded `HennaEquipList` (`0xe2`) or `HennaUnequipList` (`0xe5`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HennaListPacket {
+    pub adena: i32,
+    pub slots: i32,
+    pub rows: Vec<HennaListRow>,
+}
+
+/// Decodes `HennaEquipList` (`0xe2`).
+pub fn decode_henna_equip_list(buf: &[u8]) -> Result<HennaListPacket, DecodeError> {
+    decode_henna_list_common(buf, 0xe2)
+}
+
+/// Decodes `HennaUnequipList` (`0xe5`).
+pub fn decode_henna_unequip_list(buf: &[u8]) -> Result<HennaListPacket, DecodeError> {
+    decode_henna_list_common(buf, 0xe5)
+}
+
+fn decode_henna_list_common(buf: &[u8], opcode: u8) -> Result<HennaListPacket, DecodeError> {
+    let mut r = begin_decode(buf, opcode)?;
+    let adena = r.read_d()?;
+    let slots = r.read_d()?;
+    let raw_count = r.read_d()?;
+    let count = checked_count(raw_count, "henna_list.rows", r.remaining(), 20)?;
+    let mut rows = Vec::with_capacity(count);
+    for _ in 0..count {
+        rows.push(HennaListRow {
+            symbol_id: r.read_d()?,
+            dye_id: r.read_d()?,
+            amount: r.read_d()?,
+            price: r.read_d()?,
+            equipped_flag: r.read_d()?,
+        });
+    }
+    Ok(HennaListPacket { adena, slots, rows })
+}
+
+/// Decoded `HennaItemInfo` (`0xe3`) or `HennaItemRemoveInfo` (`0xe6`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HennaItemInfoPacket {
+    pub symbol_id: i32,
+    pub dye_id: i32,
+    pub amount: i32,
+    pub price: i32,
+    pub able: i32,
+    pub adena: i32,
+    /// `[INT, STR, CON, MEN, DEX, WIT]` current values.
+    pub current_stats: [i32; 6],
+    /// `[INT, STR, CON, MEN, DEX, WIT]` projected values after equip/remove (signed i8 byte).
+    pub projected_stats: [i8; 6],
+}
+
+/// Decodes `HennaItemInfo` (`0xe3`).
+pub fn decode_henna_item_info(buf: &[u8]) -> Result<HennaItemInfoPacket, DecodeError> {
+    decode_henna_item_info_common(buf, 0xe3)
+}
+
+/// Decodes `HennaItemRemoveInfo` (`0xe6`).
+pub fn decode_henna_item_remove_info(buf: &[u8]) -> Result<HennaItemInfoPacket, DecodeError> {
+    decode_henna_item_info_common(buf, 0xe6)
+}
+
+fn decode_henna_item_info_common(buf: &[u8], opcode: u8) -> Result<HennaItemInfoPacket, DecodeError> {
+    let mut r = begin_decode(buf, opcode)?;
+    let symbol_id = r.read_d()?;
+    let dye_id = r.read_d()?;
+    let amount = r.read_d()?;
+    let price = r.read_d()?;
+    let able = r.read_d()?;
+    let adena = r.read_d()?;
+    let mut current_stats = [0i32; 6];
+    let mut projected_stats = [0i8; 6];
+    for i in 0..6 {
+        current_stats[i] = r.read_d()?;
+        projected_stats[i] = r.read_c()? as i8;
+    }
+    Ok(HennaItemInfoPacket {
+        symbol_id,
+        dye_id,
+        amount,
+        price,
+        able,
+        adena,
+        current_stats,
+        projected_stats,
+    })
+}
+
+/// Decoded `HennaInfo` (`0xe4`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HennaInfoPacket {
+    /// `[INT, STR, CON, MEN, DEX, WIT]` net henna stat deltas (signed i8 bytes).
+    pub stat_deltas: [i8; 6],
+    pub slots: i32,
+    pub drawn_symbol_ids: Vec<i32>,
+}
+
+/// Decodes `HennaInfo` (`0xe4`).
+pub fn decode_henna_info(buf: &[u8]) -> Result<HennaInfoPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xe4)?;
+    let mut stat_deltas = [0i8; 6];
+    for slot in &mut stat_deltas {
+        *slot = r.read_c()? as i8;
+    }
+    let slots = r.read_d()?;
+    let raw_count = r.read_d()?;
+    let count = checked_count(raw_count, "henna_info.drawn", r.remaining(), 8)?;
+    let mut drawn_symbol_ids = Vec::with_capacity(count);
+    for _ in 0..count {
+        let sym = r.read_d()?;
+        let _sym2 = r.read_d()?;
+        drawn_symbol_ids.push(sym);
+    }
+    Ok(HennaInfoPacket {
+        stat_deltas,
+        slots,
+        drawn_symbol_ids,
     })
 }
 

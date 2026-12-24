@@ -29,7 +29,7 @@ use l2_c4_rules_verified::{
 use l2_cold_world_core::hit_rules::{
     absorbed_hp, blow_land_chance, blow_lands, calc_blow_damage as cold_calc_blow_damage,
     calc_heal_amount, calc_lethal_strike_chance, dot_tick_damage, effect_land_chance,
-    lethal_strike, lethal_strike_with_cp, magic_level_lands, melee_reflection,
+    lethal_strike, lethal_strike_with_cp, magic_level_lands,
     physical_skill_crit_rate as cold_physical_skill_crit_rate, roll_shield_use,
     shield_block_rate, shield_chances, CombatView, SHIELD_DEFENSE_PERFECT_BLOCK,
     SHIELD_DEFENSE_SUCCEED,
@@ -953,9 +953,13 @@ fn crit_physical_skill(vector: &Value) -> Outcome {
 // ---------------------------------------------------------------------------
 
 fn compare_reflection(exp: &Value, damage: f64, percent: f64, max_hp: f64, bow: bool, diffs: &mut Vec<String>) {
-    let out = melee_reflection(damage, percent, max_hp, bow);
-    compare_f(exp, "outDamage", out.damage, diffs);
-    compare_f(exp, "reflected", out.reflected, diffs);
+    let raw_dmg = damage.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+    let (out_damage, raw_reflected) =
+        l2_hot_combat_core::c4_additive_melee_reflection(raw_dmg, percent, bow);
+    let max_cap = max_hp.max(0.0).min(f64::from(i32::MAX)) as i32;
+    let reflected = raw_reflected.min(max_cap);
+    compare_f(exp, "outDamage", f64::from(out_damage), diffs);
+    compare_f(exp, "reflected", f64::from(reflected), diffs);
 }
 
 fn damage_reflection(vector: &Value) -> Outcome {
@@ -5357,21 +5361,46 @@ fn skill_toggle_lifecycle(vector: &Value) -> Outcome {
 }
 
 fn hit_cast_break(vector: &Value) -> Outcome {
-    use l2_hot_combat_core::{cast_break_chance_pct, cast_break_rolls};
+    use l2_c4_rules_core::skills_buffs::{c4_cast_break_chance_pct, c4_cast_break_rolls};
     let (Some(inputs), Some(exp)) = (inputs_of(vector), expected_of(vector)) else {
         return Outcome::Unsupported("hit.cast_break: missing inputs/expected".into());
     };
-    let (Some(damage), Some(men_i), Some(cancel_add)) = (
+    let (
+        Some(damage),
+        Some(max_hp),
+        Some(target_lv_i),
+        Some(attacker_lv_i),
+        Some(is_crit),
+        Some(is_magic),
+        Some(cancel_add),
+    ) = (
         opt_f(inputs, "damage"),
-        i(inputs, "men"),
+        opt_f(inputs, "maxHp"),
+        i(inputs, "targetLevel"),
+        i(inputs, "attackerLevel"),
+        b(inputs, "isCrit"),
+        b(inputs, "isMagic"),
         opt_f(inputs, "cancelAdd"),
     ) else {
-        return Outcome::Unsupported("hit.cast_break: missing damage/men/cancelAdd".into());
+        return Outcome::Unsupported(
+            "hit.cast_break: missing damage/maxHp/targetLevel/attackerLevel/isCrit/isMagic/cancelAdd"
+                .into(),
+        );
     };
-    let Ok(men) = i32::try_from(men_i) else {
-        return Outcome::Unsupported("hit.cast_break: men out of i32".into());
+    let (Ok(target_level), Ok(attacker_level)) =
+        (i32::try_from(target_lv_i), i32::try_from(attacker_lv_i))
+    else {
+        return Outcome::Unsupported("hit.cast_break: level out of i32".into());
     };
-    let chance = cast_break_chance_pct(damage, men, cancel_add);
+    let chance = c4_cast_break_chance_pct(
+        damage,
+        max_hp,
+        target_level,
+        attacker_level,
+        is_crit,
+        is_magic,
+        cancel_add,
+    );
     let mut diffs = Vec::new();
     let Some(exp_chance) = opt_f(exp, "chancePct") else {
         return Outcome::Unsupported("hit.cast_break: missing expected.chancePct".into());
@@ -5381,7 +5410,21 @@ fn hit_cast_break(vector: &Value) -> Outcome {
         let (Some(roll), Some(exp_breaks)) = (opt_f(inputs, "roll"), b(exp, "breaks")) else {
             return Outcome::Unsupported("hit.cast_break: incomplete roll/breaks".into());
         };
-        cmp_b("breaks", exp_breaks, cast_break_rolls(damage, men, cancel_add, roll), &mut diffs);
+        cmp_b(
+            "breaks",
+            exp_breaks,
+            c4_cast_break_rolls(
+                damage,
+                max_hp,
+                target_level,
+                attacker_level,
+                is_crit,
+                is_magic,
+                cancel_add,
+                roll,
+            ),
+            &mut diffs,
+        );
     }
     finish(diffs)
 }
@@ -5932,7 +5975,7 @@ fn effect_expiry_persistence(vector: &Value) -> Outcome {
     }
     if inputs.get("audit").is_some() {
         return Outcome::Unsupported(
-            "effect.expiry_persistence: live l2-server serialize/restore is still buffs-only (audit pending)".into(),
+            "effect.expiry_persistence: audit pending live schema/order verification".into(),
         );
     }
     if let (Some(exp_at), Some(now_ms)) = (
@@ -6341,10 +6384,10 @@ mod reflect_audit_tests {
         });
         assert!(matches!(effect_damage_reflection(&empty), Outcome::Unsupported(_)));
 
-        // Positive control: melee reflection vector executes and passes (80 + 20 = 100).
+        // Positive control: additive C4 melee reflection keeps full target damage (100) and reflects 20.
         let melee = json!({
             "inputs": { "damage": 100, "percent": 20, "maxHp": 500, "bow": false },
-            "expected": { "outDamage": 80, "reflected": 20 }
+            "expected": { "outDamage": 100, "reflected": 20 }
         });
         assert_eq!(effect_damage_reflection(&melee), Outcome::Pass);
     }

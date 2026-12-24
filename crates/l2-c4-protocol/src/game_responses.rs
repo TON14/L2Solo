@@ -88,6 +88,32 @@ pub fn encode_action_failed() -> Vec<u8> {
     encode_empty(0x25)
 }
 
+/// Encodes `ConfirmDlg` (`0xed`) matching C4 client and verifier decoder layout.
+pub fn encode_confirm_dlg(
+    message_id: i32,
+    params: &[ConsoleParam<'_>],
+    time_ms: i32,
+    requester_id: i32,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0xed, 32 + params.len() * 16);
+    w.write_d(message_id).write_d(params.len() as i32);
+    for p in params {
+        match *p {
+            ConsoleParam::Text(s) => {
+                w.write_d(0).write_s(s);
+            }
+            ConsoleParam::Int { kind, value } => {
+                w.write_d(kind).write_d(value);
+            }
+            ConsoleParam::Skill { id, level } => {
+                w.write_d(4).write_d(id).write_d(level);
+            }
+        }
+    }
+    w.write_d(time_ms).write_d(requester_id);
+    w.finish(true)
+}
+
 pub fn encode_add_shortcut(kind: i32, slot: i32, id: i32, level: i32, unknown: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x44, 32);
     w.write_d(kind).write_d(slot).write_d(id);

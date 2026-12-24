@@ -7,7 +7,7 @@
 use crate::js_round;
 
 pub const BUFF_LIMIT: usize = 20;
-pub const DEBUFF_RESERVED_SLOTS: usize = 10;
+pub const DEBUFF_RESERVED_SLOTS: usize = 0;
 pub const SELF_PACKET_LIMIT: usize = 30;
 pub const PARTY_PACKET_LIMIT: usize = 20;
 
@@ -150,6 +150,11 @@ pub struct EffectStatModifiers {
     pub s_def_add: f64,
     pub r_shld_mul: f64,
     pub reflect_dam: f64,
+    /// Skill reflection chance (overwrite semantics, NOT additive).
+    pub reflect_skill_magic: f64,
+    pub reflect_skill_physic: f64,
+    /// Dance/Song MP consumption multiplier (multiplicative `*=`).
+    pub dance_mp_consume_mul: f64,
     pub absorb_dam: f64,
     pub absorb_dam_mul: f64,
     pub m_reuse_mul: f64,
@@ -259,6 +264,9 @@ impl Default for EffectStatModifiers {
             s_def_add: 0.0,
             r_shld_mul: 1.0,
             reflect_dam: 0.0,
+            reflect_skill_magic: 0.0,
+            reflect_skill_physic: 0.0,
+            dance_mp_consume_mul: 1.0,
             absorb_dam: 0.0,
             absorb_dam_mul: 1.0,
             m_reuse_mul: 1.0,
@@ -369,6 +377,9 @@ impl EffectStatModifiers {
             "sDefAdd" => self.s_def_add += value,
             "rShldMul" => self.r_shld_mul *= value,
             "reflectDam" => self.reflect_dam += value,
+            "reflectSkillMagic" => self.reflect_skill_magic = value,
+            "reflectSkillPhysic" => self.reflect_skill_physic = value,
+            "danceMpConsumeMul" | "danceMpConsume" => self.dance_mp_consume_mul *= value,
             "absorbDam" => self.absorb_dam += value,
             "absorbDamMul" => self.absorb_dam_mul *= value,
             "mReuseMul" => self.m_reuse_mul *= value,
@@ -624,8 +635,8 @@ pub fn resolve_effect_stack_order(
 
 /// Checks C4 stack displacement (`EffectStore.js::displacedBy`).
 ///
-/// Returns `None` if `incoming` is blocked by a stronger (or equal debuff) existing effect.
-/// Returns `Some(indices)` of existing effects displaced by `incoming`.
+/// Returns `None` if `incoming` is blocked by a strictly stronger existing effect.
+/// Equal-level debuffs refresh (return `Some(displaced)`) per C4 unified pool rules.
 pub fn check_effect_displacement(
     existing: &[EffectStackMeta<'_>],
     incoming: &EffectStackMeta<'_>,
@@ -639,12 +650,6 @@ pub fn check_effect_displacement(
             if entry.stack_order > incoming.stack_order {
                 return None;
             }
-            if incoming.kind == EffectKind::Debuff
-                && entry.kind == EffectKind::Debuff
-                && entry.stack_order == incoming.stack_order
-            {
-                return None;
-            }
             displaced.push(idx);
         }
         return Some(displaced);
@@ -652,10 +657,7 @@ pub fn check_effect_displacement(
 
     for (idx, entry) in existing.iter().enumerate() {
         if entry.key == incoming.key {
-            if incoming.kind == EffectKind::Debuff && entry.level >= incoming.level {
-                return None;
-            }
-            if incoming.kind != EffectKind::Debuff && entry.level > incoming.level {
+            if entry.level > incoming.level {
                 return None;
             }
             return Some(vec![idx]);
@@ -799,6 +801,45 @@ mod tests {
         assert_eq!(check_effect_displacement(&[m1.clone()], &m3), Some(vec![0]));
         // Negative control: weaker cannot displace stronger
         assert_eq!(check_effect_displacement(&[m3.clone()], &m1), None);
+        // Equal stack_order refreshes (family match)
+        assert_eq!(check_effect_displacement(&[m1.clone()], &m1), Some(vec![0]));
+        // Non-matching family does not displace
+        let other_fam = EffectStackMeta {
+            key: "shield",
+            id: 1040,
+            level: 1,
+            kind: EffectKind::Buff,
+            toggle: false,
+            stack_family: Some("pDef"),
+            stack_order: 1.08,
+            sequence: 3,
+        };
+        assert_eq!(check_effect_displacement(&[m1.clone()], &other_fam), Some(vec![]));
+
+        // Equal-order debuff refreshes; strictly higher order blocks
+        let d1 = EffectStackMeta {
+            key: "slow",
+            id: 1160,
+            level: 1,
+            kind: EffectKind::Debuff,
+            toggle: false,
+            stack_family: Some("SpeedDown"),
+            stack_order: 1.0,
+            sequence: 4,
+        };
+        let d2 = EffectStackMeta { level: 2, stack_order: 2.0, sequence: 5, ..d1.clone() };
+        assert_eq!(check_effect_displacement(&[d1.clone()], &d1), Some(vec![0]));
+        assert_eq!(check_effect_displacement(&[d2.clone()], &d1), None);
+        assert_eq!(check_effect_displacement(&[d1.clone()], &d2), Some(vec![0]));
+
+        // No stack_family: matches by key; lower blocks, equal refreshes, higher replaces, mismatch keeps.
+        let k1 = EffectStackMeta { key: "poison", stack_family: None, level: 1, ..d1.clone() };
+        let k2 = EffectStackMeta { key: "poison", stack_family: None, level: 2, ..d1.clone() };
+        let k_other = EffectStackMeta { key: "bleed", stack_family: None, level: 1, ..d1.clone() };
+        assert_eq!(check_effect_displacement(&[k2.clone()], &k1), None);
+        assert_eq!(check_effect_displacement(&[k1.clone()], &k1), Some(vec![0]));
+        assert_eq!(check_effect_displacement(&[k1.clone()], &k2), Some(vec![0]));
+        assert_eq!(check_effect_displacement(&[k1.clone()], &k_other), Some(vec![]));
 
         // Slot limit: 21 counted buffs evicts oldest (index 0)
         let mut buffs = Vec::new();

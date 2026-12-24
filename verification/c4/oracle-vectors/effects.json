@@ -143,11 +143,11 @@
         }
       },
       "expected": {
-        "blocked": true,
-        "removedKeys": [],
-        "keptKeys": [
+        "blocked": false,
+        "removedKeys": [
           "a"
-        ]
+        ],
+        "keptKeys": []
       },
       "provenance": {
         "method": "reference_formula",
@@ -231,11 +231,11 @@
         }
       },
       "expected": {
-        "blocked": true,
-        "removedKeys": [],
-        "keptKeys": [
+        "blocked": false,
+        "removedKeys": [
           "k"
-        ]
+        ],
+        "keptKeys": []
       },
       "provenance": {
         "method": "reference_formula",
@@ -537,11 +537,11 @@
         }
       },
       "expected": {
-        "blocked": true,
-        "removedKeys": [],
-        "keptKeys": [
+        "blocked": false,
+        "removedKeys": [
           "k"
-        ]
+        ],
+        "keptKeys": []
       },
       "provenance": {
         "method": "reference_formula",
@@ -1570,9 +1570,20 @@
         ]
       },
       "expected": {
-        "allowed": 20,
-        "evictedKeys": [],
-        "remainingCount": 30
+        "allowed": 10,
+        "evictedKeys": [
+          "b1",
+          "b2",
+          "b3",
+          "b4",
+          "b5",
+          "b6",
+          "b7",
+          "b8",
+          "b9",
+          "b10"
+        ],
+        "remainingCount": 20
       },
       "provenance": {
         "method": "reference_formula",
@@ -1813,11 +1824,21 @@
         ]
       },
       "expected": {
-        "allowed": 19,
+        "allowed": 9,
         "evictedKeys": [
-          "b1"
+          "b1",
+          "b2",
+          "b3",
+          "b4",
+          "b5",
+          "b6",
+          "b7",
+          "b8",
+          "b9",
+          "b10",
+          "b11"
         ],
-        "remainingCount": 30
+        "remainingCount": 20
       },
       "provenance": {
         "method": "reference_formula",
@@ -2078,15 +2099,25 @@
         ]
       },
       "expected": {
-        "allowed": 15,
+        "allowed": 5,
         "evictedKeys": [
           "b1",
           "b2",
           "b3",
           "b4",
-          "b5"
+          "b5",
+          "b6",
+          "b7",
+          "b8",
+          "b9",
+          "b10",
+          "b11",
+          "b12",
+          "b13",
+          "b14",
+          "b15"
         ],
-        "remainingCount": 30
+        "remainingCount": 20
       },
       "provenance": {
         "method": "reference_formula",
@@ -2535,7 +2566,7 @@
       },
       "expected": {
         "buffLimit": 20,
-        "debuffReservedSlots": 10,
+        "debuffReservedSlots": 0,
         "selfPacketLimit": 30,
         "partyPacketLimit": 20
       },
@@ -3146,8 +3177,8 @@
       "expected": {
         "restoredKeys": [
           "buff1",
-          "debuff1",
           "toggle1",
+          "dot1",
           "hot1",
           "manadot1"
         ],
@@ -3278,7 +3309,7 @@
       }
     },
     {
-      "id": "restore-debuff-equal-stack-blocked",
+      "id": "restore-debuff-equal-stack-refreshes",
       "ruleId": "effect.expiry_persistence",
       "arithmetic": "integer+boolean",
       "inputs": {
@@ -3318,11 +3349,9 @@
       },
       "expected": {
         "restoredKeys": [
-          "debuffA"
-        ],
-        "blockedKeys": [
           "debuffB"
-        ]
+        ],
+        "blockedKeys": []
       },
       "provenance": {
         "method": "reference_formula",
@@ -5089,7 +5118,7 @@
         "bow": false
       },
       "expected": {
-        "outDamage": 190,
+        "outDamage": 200,
         "reflected": 10
       },
       "provenance": {
@@ -5118,7 +5147,7 @@
         "bow": false
       },
       "expected": {
-        "outDamage": 182,
+        "outDamage": 200,
         "reflected": 18
       },
       "provenance": {
@@ -5176,7 +5205,7 @@
         "bow": false
       },
       "expected": {
-        "outDamage": 0,
+        "outDamage": 2000,
         "reflected": 500
       },
       "provenance": {

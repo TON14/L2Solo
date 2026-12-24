@@ -12,7 +12,7 @@ use l2_c4_rules_core::{
     MAGIC_OUTCOME_HALF, MAGIC_OUTCOME_RESISTED, MAX_CRIT_RATE, MAX_MAGIC_CRIT_PERMILLE,
     MAX_RUN_SPD, STAT_DEX, STAT_MEN, STAT_STR, STAT_WIT,
 };
-use l2_combat_verified::{clamp_hit_chance_permille, melee_reflection_split};
+use l2_combat_verified::clamp_hit_chance_permille;
 
 pub mod effects;
 pub mod shots;
@@ -1153,20 +1153,8 @@ pub fn resolve_melee_hit(
         js_round_i32(raw).max(0)
     };
 
-    let (damage, reflected) = if !attacker.bow && raw_damage > 0 && defender.reflect_pct > 0.0 {
-        let split = melee_reflection_split(
-            raw_damage as u64,
-            js_round_i32(defender.reflect_pct).max(0) as u64,
-            js_round_i32(defender.max_hp).max(0) as u64,
-            false,
-        );
-        (
-            split.out_damage.min(i32::MAX as u64) as i32,
-            split.reflected.min(i32::MAX as u64) as i32,
-        )
-    } else {
-        (raw_damage, 0)
-    };
+    let (damage, reflected) =
+        c4_additive_melee_reflection(raw_damage, defender.reflect_pct, attacker.bow);
 
     let mut flags = if attacker.soulshot {
         HITFLAG_USESS | attacker.soulshot_grade_flag
@@ -1188,6 +1176,18 @@ pub fn resolve_melee_hit(
         shield,
         flags,
     }
+}
+
+/// Chronicle 4 additive melee Damage Shield reflection (bow attacks never reflect).
+/// Returns `(target_damage, reflected_damage)` where `target_damage == raw_damage`.
+#[inline]
+pub fn c4_additive_melee_reflection(raw_damage: i32, reflect_pct: f64, is_bow: bool) -> (i32, i32) {
+    if is_bow || raw_damage <= 0 || !reflect_pct.is_finite() || reflect_pct <= 0.0 {
+        return (raw_damage, 0);
+    }
+    let pct = reflect_pct.clamp(0.0, 100.0);
+    let reflected = ((f64::from(raw_damage) * (pct / 100.0)).floor()).clamp(0.0, f64::from(i32::MAX)) as i32;
+    (raw_damage, reflected)
 }
 
 /// Raw skill cast time scaling (`Formulas.calcRemoteAtkTime`).
@@ -2780,5 +2780,19 @@ mod blow_tests {
         );
         close(calc_critical_with_mods(30, f64::NAN, 1.0, 0.0), 0.0, "NaN returns 0");
         close(calc_critical_with_mods(30, 80.0, f64::INFINITY, 0.0), 0.0, "Inf returns 0");
+    }
+
+    #[test]
+    fn c4_additive_melee_reflection_guards_and_math() {
+        assert_eq!(c4_additive_melee_reflection(100, 20.0, true), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(0, 20.0, false), (0, 0));
+        assert_eq!(c4_additive_melee_reflection(-15, 20.0, false), (-15, 0));
+        assert_eq!(c4_additive_melee_reflection(100, 0.0, false), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(100, -10.0, false), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(100, f64::NAN, false), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(100, f64::INFINITY, false), (100, 0));
+        assert_eq!(c4_additive_melee_reflection(105, 20.0, false), (105, 21));
+        assert_eq!(c4_additive_melee_reflection(99, 10.0, false), (99, 9));
+        assert_eq!(c4_additive_melee_reflection(100, 150.0, false), (100, 100));
     }
 }

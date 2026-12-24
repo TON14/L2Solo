@@ -1480,6 +1480,21 @@ mod tests {
             land.saturating_add(10),
             &mut land_out,
         );
+        // Accept the emitted ConfirmDlg (0xed) on the victim session.
+        if let Some(&vconn) = state.char_to_conn.get(&victim_id) {
+            if let Some(offer) = state.sessions.get(&vconn).and_then(|s| s.pending_resurrect) {
+                super::super::skills::on_dlg_answer(
+                    world_data,
+                    store,
+                    state,
+                    vconn,
+                    1510,
+                    1,
+                    offer.requester_id,
+                    &mut land_out,
+                );
+            }
+        }
         land_out
     }
 
@@ -1735,19 +1750,20 @@ mod tests {
             .wit;
         assert_eq!(wit, 19, "Shillien Oracle (class 42) effective WIT");
         let percent = l2_c4_rules_core::calc_resurrect_restore_pct(70.0, wit);
+        let expected_pct = 70.0 * l2_c4_rules_core::base_stat_mod(l2_c4_rules_core::STAT_WIT, wit);
         assert!(
-            (percent - 70.0).abs() < 1e-9,
-            "power 70 / WIT 19 must be floored at the 70% base recovery, got {percent}"
+            (percent - expected_pct).abs() < 1e-9,
+            "power 70 / WIT 19 must scale by WIT below base recovery ({expected_pct}), got {percent}"
         );
         let _ = kill_and_cast_resurrect(&world_data, &store, &mut state, victim_id, caster_conn, 1016);
         drop(state);
 
         let restored = expected_restored_exp(2_038, percent);
-        assert_eq!(restored, 1_427, "2038 * 70% rounds to 1427");
+        assert_eq!(restored, 1_355, "2038 * 66.5% rounds to 1355");
         let expected_total = 55_000i64.min(55_000 - 2_038 + restored);
-        assert_eq!(expected_total, 54_389);
+        assert_eq!(expected_total, 54_317);
         let ch = store.lock().unwrap().character_by_id(victim_id).unwrap();
-        assert_eq!((ch.level, ch.exp), (10, 54_389));
+        assert_eq!((ch.level, ch.exp), (10, 54_317));
         let row = store
             .lock()
             .unwrap()

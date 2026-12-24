@@ -735,6 +735,7 @@ impl GameRuntime {
             session.player_approach = None;
             session.skill_approach = None;
             session.pickup_approach = None;
+            session.pending_resurrect = None;
             session.combat.reset();
             // `falling_until_ms` is deliberately not reset here: JS
             // `actor.fallingUntil` survives RestartPoint/Revive/TeleportTo and

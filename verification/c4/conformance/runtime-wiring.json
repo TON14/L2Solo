@@ -1091,8 +1091,8 @@
       "status": "runtime-wired",
       "calls": [
         {
-          "file": "crates/l2-server/src/game_server/combat.rs",
-          "symbol": "cast_break_rolls"
+          "file": "crates/l2-server/src/game_server/skills.rs",
+          "symbol": "c4_cast_break_rolls"
         }
       ]
     },
@@ -2546,7 +2546,7 @@
         },
         {
           "file": "crates/l2-server/src/game_server/skills.rs",
-          "symbol": "select_cancel_effects"
+          "symbol": "select_cancel_effects_with_prob"
         },
         {
           "file": "crates/l2-server/src/game_server/skills.rs",

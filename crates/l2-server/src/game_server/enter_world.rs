@@ -3,7 +3,7 @@
 use l2_c4_protocol::game_responses::{
     encode_console_text, encode_party_small_window_delete_all, encode_sunrise, encode_sunset,
 };
-use l2_c4_protocol::social_responses::{encode_etc_status_update, encode_henna_info};
+use l2_c4_protocol::social_responses::encode_etc_status_update;
 
 use super::clan::{broadcast_relation_changed_for, build_clan_login_packets};
 use super::*;
@@ -112,6 +112,7 @@ impl GameRuntime {
             effects_json,
             skill_cooldowns_json,
             macros,
+            henna_symbols,
         ) = {
             let Ok(mut st) = self.store.lock() else {
                 return;
@@ -132,6 +133,13 @@ impl GameRuntime {
             let macros = st.fetch_macros(ch.id);
             let effects_json = st.fetch_character_effects(ch.id);
             let skill_cooldowns_json = st.fetch_character_skill_cooldowns(ch.id);
+            let Ok(henna_rows) = st.list_character_hennas(ch.id) else {
+                drop(st);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            let henna_symbols: Vec<i32> = henna_rows.into_iter().map(|(_, sym)| sym).collect();
             let expand_inv = skills
                 .iter()
                 .find(|&&(id, _, _)| id == EXPAND_INVENTORY_SKILL_ID)
@@ -148,13 +156,19 @@ impl GameRuntime {
                 effects_json,
                 skill_cooldowns_json,
                 macros,
+                henna_symbols,
             )
         };
 
         let now_ms = state.wall_clock.now_ms();
         let mut next_seq = state.npc_world.next_effect_seq;
-        let restored_effects =
+        let mut restored_effects =
             super::effects::restore_effects_from_json(&effects_json, now_ms, &mut next_seq);
+        super::henna::sync_henna_passive_effect(
+            &self.world_data,
+            &mut restored_effects,
+            &henna_symbols,
+        );
         state.npc_world.next_effect_seq = next_seq;
         let mods = super::effects::compute_modifiers(&restored_effects, now_ms);
         let abnormal_mask = super::effects::compute_abnormal_mask(&restored_effects, now_ms);
@@ -299,6 +313,12 @@ impl GameRuntime {
             session.pickup_approach = None;
             session.next_effect_expiry_ms = super::effects::next_expiry_ms(&restored_effects);
             session.effects = restored_effects;
+            session.henna_symbols = henna_symbols.clone();
+            super::toggle_skills::rebuild_toggle_states_from_effects(
+                &self.world_data,
+                session,
+                now_ms,
+            );
             session.expertise_penalty = expertise_penalty;
             session.weight_penalty = weight_penalty;
             session.pending_death_effect_recompute = false;
@@ -341,7 +361,11 @@ impl GameRuntime {
         } else {
             encode_sunrise()
         };
-        let henna_pkt = encode_henna_info([0; 6], &[]);
+        let henna_pkt = super::henna::build_henna_info_packet(
+            &self.world_data,
+            ch.class_id,
+            &henna_symbols,
+        );
         // Emit the observed login EtcStatusUpdate position with the Expertise
         // grade-penalty flag that matches the stats computed above. Residual
         // (Low, documented): the reference only sends EtcStatusUpdate at login
