@@ -7842,20 +7842,18 @@ mod tests {
             .collect();
         failed_ids.sort_unstable();
         let mut expected_failed = vec![
-            "clans_economy_endgame::seven_signs_dungeon_access",
             "clans_economy_endgame::seven_signs_priest_blessing",
             "clans_economy_endgame::item_shop_numeric_audit",
             "clans_economy_endgame::party_lifecycle",
             "clans_economy_endgame::clan_war_lifecycle",
             "clans_economy_endgame::siege_artifacts_capture",
-            "clans_economy_endgame::private_store_quit_unlocks_trade",
         ];
         expected_failed.sort_unstable();
         assert_eq!(
             failed_ids, expected_failed,
             "unexpected failing checks: {failed_ids:?}"
         );
-        assert!(res.pass_count >= 35);
+        assert!(res.pass_count >= 41);
         assert!(res
             .checks
             .iter()

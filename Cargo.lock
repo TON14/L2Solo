@@ -877,6 +877,9 @@ version = "0.1.0"
 [[package]]
 name = "l2-trade-core"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "l2-wish-core"

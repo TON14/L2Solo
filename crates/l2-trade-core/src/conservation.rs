@@ -53,7 +53,7 @@ pub const fn package_sell_request_valid(
 /// `unit_price`, and signed 32-bit C4 wire bounds (`<= MAX_ADENA`).
 #[inline]
 pub fn checked_line_total(amount: i64, unit_price: i64) -> Option<i64> {
-    if amount <= 0 || unit_price < 0 || amount > MAX_STACK || unit_price > MAX_ADENA {
+    if amount <= 0 || unit_price < 0 || amount > MAX_STACK {
         return None;
     }
     amount.checked_mul(unit_price).filter(|&v| v <= MAX_ADENA)
@@ -62,7 +62,7 @@ pub fn checked_line_total(amount: i64, unit_price: i64) -> Option<i64> {
 /// Computes `current + delta` enforcing non-negative operands and `<= MAX_ADENA`.
 #[inline]
 pub fn checked_adena_sum(current: i64, delta: i64) -> Option<i64> {
-    if current < 0 || delta < 0 || current > MAX_ADENA || delta > MAX_ADENA {
+    if current < 0 || delta < 0 {
         return None;
     }
     current.checked_add(delta).filter(|&v| v <= MAX_ADENA)
@@ -104,7 +104,6 @@ pub fn checked_stack_delta(
         || source_amount < transfer_amount
         || source_amount > MAX_STACK
         || dest_amount < 0
-        || dest_amount > MAX_STACK
     {
         return None;
     }
@@ -175,6 +174,8 @@ mod tests {
     #[test]
     fn checked_warehouse_deposit_fee_and_access() {
         assert_eq!(checked_warehouse_deposit_fee(0, 30), Some(0));
+        assert_eq!(checked_warehouse_deposit_fee(0, MAX_ADENA), Some(0));
+        assert_eq!(checked_warehouse_deposit_fee(0, MAX_ADENA + 1), None);
         assert_eq!(checked_warehouse_deposit_fee(1, 30), Some(30));
         assert_eq!(checked_warehouse_deposit_fee(2, 30), Some(60));
         assert_eq!(checked_warehouse_deposit_fee(2, 0), Some(0));
@@ -207,6 +208,7 @@ mod tests {
         assert_eq!(checked_stack_delta(10, 1, MAX_STACK), None);
 
         assert_eq!(checked_stack_delta(10, 10, 0), Some((0, 10)));
+        assert_eq!(checked_stack_delta(MAX_STACK, 1, 0), Some((MAX_STACK - 1, 1)));
         assert_eq!(checked_stack_delta(10, 3, 7), Some((7, 10)));
         assert_eq!(checked_stack_delta(100, 1, MAX_STACK - 1), Some((99, MAX_STACK)));
     }
