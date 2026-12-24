@@ -1284,30 +1284,6 @@ fn is_first_profession_target(current_class_id: i32, target_class_id: i32) -> bo
 /// the actor snapshot, vitals, shortcuts, `SkillsList`, `UserInfo`, `CharInfo`,
 /// and broadcasts the promotion `SocialAction(15)`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn promote_character_class(
-    world_data: &LoadedWorldData,
-    store: &Arc<Mutex<WorldStore>>,
-    state: &mut WorldState,
-    conn_id: u64,
-    char_id: i64,
-    target_class_id: i32,
-    current_level: i32,
-    outbound: &mut Vec<OutboundCmd>,
-) -> Result<(), &'static str> {
-    promote_character_class_with_skill_policy(
-        world_data,
-        store,
-        state,
-        conn_id,
-        char_id,
-        target_class_id,
-        current_level,
-        true,
-        outbound,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn promote_character_class_with_skill_policy(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -1570,6 +1546,21 @@ pub(super) fn handle_bypass_change_class(
         return;
     }
 
+    let is_temple_priest_host = priest.is_some_and(|(_, sid)| TEMPLE_PRIEST_IDS.contains(&sid));
+    let can_direct_transfer = using_admin
+        || is_temple_priest_host
+        || (priest.is_some() && state.sim.config.general.auto_class_master);
+    if !can_direct_transfer {
+        send_npc_html(
+            &mut state.sessions,
+            conn_id,
+            host_obj_id,
+            "<html><body>Class Transfer:<br>Class transfer at this master requires completing your profession quest (or enabling General.autoClassMaster).</body></html>",
+            outbound,
+        );
+        return;
+    }
+
     let Ok(target_class_id) = sub.parse::<i32>() else {
         return;
     };
@@ -1631,7 +1622,8 @@ pub(super) fn handle_bypass_change_class(
         }
     }
 
-    if promote_character_class(
+    let auto_learn_on_transfer = using_admin || state.sim.config.general.auto_learn_skills;
+    if promote_character_class_with_skill_policy(
         &runtime.world_data,
         &runtime.store,
         state,
@@ -1639,6 +1631,7 @@ pub(super) fn handle_bypass_change_class(
         char_id,
         target_class_id,
         current_level,
+        auto_learn_on_transfer,
         outbound,
     )
     .is_err()
@@ -4282,6 +4275,84 @@ mod tests {
         handle_bypass_change_class(&runtime, &mut state, 1, &["change-class", "1", "Warrior"], &mut out);
         assert_eq!(runtime.store.lock().unwrap().character_by_id(p1).unwrap().class_id, 1);
         assert!(packets_for(&out, 1).iter().any(|p| p[0] == 0x04), "UserInfo refreshed");
+    }
+
+    #[test]
+    fn change_class_blocks_guild_master_without_auto_class_master_and_respects_auto_learn() {
+        let (_temp, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        state.sim.config.general.auto_class_master = false;
+        state.sim.config.general.auto_learn_skills = false;
+        let p1 = spawn_player(&runtime, &mut state, 1, "headless_1", "CanonHero", 0, 20, 85_655, 146_471, -3_399);
+
+        // Talk to Grand Master Hannavalt (7109) without admin panel.
+        let gm_obj = super::super::teleport::tests::spawn_npc_in_world(
+            &runtime.world_data,
+            &mut state,
+            7109,
+            85_655,
+            146_471,
+            -3_399,
+        );
+        let (gx, gy, gz) = {
+            let s = state.hot_world.get_entity(gm_obj).expect("7109 entity");
+            (s.x, s.y, s.z)
+        };
+        let _ = state.hot_world.set_position(p1 as u32, gx, gy, gz);
+        state.sessions.get_mut(&1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+            self_id: 7109,
+            object_id: gm_obj,
+            name: "Hannavalt".to_string(),
+            title: "Grand Master".to_string(),
+        });
+
+        // Menu viewing remains available at Guild/Grand Masters.
+        let mut menu_out = Vec::new();
+        handle_bypass_change_class(&runtime, &mut state, 1, &["change-class", "menu"], &mut menu_out);
+        assert!(
+            packets_for(&menu_out, 1).iter().any(|p| p[0] == 0x0f),
+            "Grand Master 7109 should serve view-only change-class menu"
+        );
+
+        // Direct transfer at 7109 must be REFUSED when autoClassMaster=false.
+        let mut gm_out = Vec::new();
+        handle_bypass_change_class(&runtime, &mut state, 1, &["change-class", "1"], &mut gm_out);
+        assert_eq!(
+            runtime.store.lock().unwrap().character_by_id(p1).unwrap().class_id,
+            0,
+            "Grand Master 7109 must refuse questless change-class when autoClassMaster=false"
+        );
+
+        // At a Temple Priest with autoLearnSkills=false, transfer succeeds WITHOUT granting skills.
+        let tp_id = TEMPLE_PRIEST_IDS[0];
+        let tp_obj = super::super::teleport::tests::spawn_npc_in_world(
+            &runtime.world_data,
+            &mut state,
+            tp_id,
+            85_655,
+            146_471,
+            -3_399,
+        );
+        let (tx, ty, tz) = {
+            let s = state.hot_world.get_entity(tp_obj).expect("temple priest entity");
+            (s.x, s.y, s.z)
+        };
+        let _ = state.hot_world.set_position(p1 as u32, tx, ty, tz);
+        state.sessions.get_mut(&1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+            self_id: tp_id,
+            object_id: tp_obj,
+            name: "Priest".to_string(),
+            title: String::new(),
+        });
+        let skills_before = runtime.store.lock().unwrap().skills_for_character(p1).len();
+        let mut tp_out = Vec::new();
+        handle_bypass_change_class(&runtime, &mut state, 1, &["change-class", "1"], &mut tp_out);
+        assert_eq!(runtime.store.lock().unwrap().character_by_id(p1).unwrap().class_id, 1);
+        let skills_after = runtime.store.lock().unwrap().skills_for_character(p1).len();
+        assert_eq!(
+            skills_after, skills_before,
+            "Temple Priest transfer must not auto-grant skills when autoLearnSkills=false"
+        );
     }
 
 }

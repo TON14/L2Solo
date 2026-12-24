@@ -934,7 +934,43 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
         return;
     };
 
-    if talk.self_id == 12_250 && raw_dest == "antharas" {
+    let is_antharas_entry = talk.self_id == 12_250 && raw_dest == "antharas";
+    let opt_dest = if is_antharas_entry {
+        None
+    } else {
+        let Some(dest) = raw_dest
+            .parse::<u32>()
+            .ok()
+            .and_then(|id| gatekeeper_destination(talk.self_id, id))
+        else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        Some(dest)
+    };
+
+    if has_nearby_talk_npc(state, conn_id) != Some((talk.object_id, talk.self_id)) {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+
+    if refuse_karma_teleport(state, conn_id, outbound) {
+        return;
+    }
+
+    let is_alive = state
+        .hot_world
+        .get_entity(char_id as u32)
+        .is_some_and(|s| (s.flags & FLAG_ALIVE) != 0);
+    if !is_alive || super::olympiad::is_in_active_olympiad_match(state, char_id) {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+
+    if is_antharas_entry {
         const PORTAL_STONE_ID: u32 = 3865;
         let has_stone = runtime
             .store
@@ -969,29 +1005,9 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
         return;
     }
 
-    let Some(dest) = raw_dest
-        .parse::<u32>()
-        .ok()
-        .and_then(|id| gatekeeper_destination(talk.self_id, id))
-    else {
-        let fail = encode_action_failed();
-        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+    let Some(dest) = opt_dest else {
         return;
     };
-
-    if refuse_karma_teleport(state, conn_id, outbound) {
-        return;
-    }
-
-    let is_alive = state
-        .hot_world
-        .get_entity(char_id as u32)
-        .is_some_and(|s| (s.flags & FLAG_ALIVE) != 0);
-    if !is_alive || super::olympiad::is_in_active_olympiad_match(state, char_id) {
-        let fail = encode_action_failed();
-        queue_send(&mut state.sessions, conn_id, &fail, outbound);
-        return;
-    }
 
     if dest.price > 0 {
         let charged = {
@@ -1504,7 +1520,7 @@ pub(super) fn handle_bypass_seven_signs_dungeon_teleport(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1555,7 +1571,7 @@ mod tests {
         }
     }
 
-    fn spawn_npc_in_world(
+    pub(in crate::game_server) fn spawn_npc_in_world(
         world_data: &LoadedWorldData,
         state: &mut WorldState,
         self_id: u32,
@@ -2410,5 +2426,102 @@ mod tests {
         runtime.on_html_link(&mut state, 1, "diamond-exchange 7117", &mut out);
         assert!(html_of(&packets_for(&out, 1)).contains("cannot complete that exchange"));
         assert_eq!(item_amount(char_id, 7117), 1);
+    }
+
+    #[test]
+    fn heart_of_warding_enforces_portal_stone_proximity_karma_and_alive_guards() {
+        let (_temp, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let (hx, hy, hz) = (154_662, 121_129, -3_812);
+        let how_obj = state
+            .npc_world
+            .npcs
+            .values()
+            .find(|n| n.template.self_id == 12_250)
+            .map(|n| n.id)
+            .unwrap_or_else(|| spawn_npc_in_world(&runtime.world_data, &mut state, 12_250, hx, hy, hz));
+        let (hx, hy, hz) = {
+            let s = state.hot_world.get_entity(how_obj).expect("12250 entity");
+            (s.x.round() as i32, s.y.round() as i32, s.z.round() as i32)
+        };
+        let char_id = add_player_in_world(&runtime, &mut state, 1, "headless_1", "AntharasHero", hx, hy, hz, 0);
+        state.sessions.get_mut(&1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+            self_id: 12_250,
+            object_id: how_obj,
+            name: "Heart of Warding".to_string(),
+            title: String::new(),
+        });
+        let html_of = |pkts: &[Vec<u8>]| -> String {
+            pkts.iter().find_map(|p| {
+                if p.first() == Some(&0x0f) {
+                    let mut r = PacketReader::new(p);
+                    let _ = r.read_d();
+                    r.read_s().ok()
+                } else {
+                    None
+                }
+            }).unwrap_or_default()
+        };
+        let has_action_failed = |pkts: &[Vec<u8>]| pkts.iter().any(|p| p.first() == Some(&0x25));
+
+        // 1. Negative: missing Portal Stone (3865).
+        let mut out = Vec::new();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport antharas", &mut out);
+        let pkts = packets_for(&out, 1);
+        assert!(html_of(&pkts).contains("Portal Stone"), "expected Portal Stone refusal");
+        assert!(pkts.iter().all(|p| p[0] != 0x28));
+
+        // Grant Portal Stone (3865) for subsequent checks.
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 3865,
+                    name: "Portal Stone".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+
+        // 2. Negative: too far away (> 250 units).
+        let _ = state.hot_world.set_position(char_id as u32, (hx + 1000) as f32, hy as f32, hz as f32);
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport antharas", &mut out);
+        assert!(has_action_failed(&packets_for(&out, 1)));
+        assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28));
+        let _ = state.hot_world.set_position(char_id as u32, hx as f32, hy as f32, hz as f32);
+
+        // 3. Negative: karma > 0.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().karma = 100;
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport antharas", &mut out);
+        assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "karma must block Antharas teleport");
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().karma = 0;
+
+        // 4. Negative: dead player.
+        let prev_flags = state.hot_world.get_entity(char_id as u32).unwrap().flags;
+        let _ = state.hot_world.set_flags(char_id as u32, prev_flags & !FLAG_ALIVE);
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport antharas", &mut out);
+        assert!(has_action_failed(&packets_for(&out, 1)));
+        assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28));
+        let _ = state.hot_world.set_flags(char_id as u32, prev_flags | FLAG_ALIVE);
+
+        // 5. Positive control: alive, 0 karma, nearby 12250, holding Portal Stone -> teleports to Antharas' Lair.
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport antharas", &mut out);
+        let tp = packets_for(&out, 1)
+            .into_iter()
+            .find(|p| p[0] == 0x28)
+            .expect("expected TeleportToLocation (0x28) into Antharas' Lair");
+        let mut r = PacketReader::new(&tp);
+        let _oid = r.read_d().unwrap();
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (173_826, 115_333, -7_708));
     }
 }
