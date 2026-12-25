@@ -3263,6 +3263,17 @@ fn check_d9_shortcut_execution(
         )
         .map_err(fail_msg)?;
         let (_, mac_entries) = wait_macro_batch(&mut c, s_mac, 1, timeout).map_err(fail_msg)?;
+        if mac_entries.len() != 1 {
+            return Err(fail_ev("expected 1 created macro", format!("{mac_entries:?}")));
+        }
+        let created_cmds: Vec<(u8, &str)> = mac_entries[0]
+            .commands
+            .iter()
+            .map(|cm| (cm.cmd_type, cm.command.as_str()))
+            .collect();
+        if created_cmds != vec![(3, "macro-exec-ping"), (1, "/sit")] {
+            return Err(fail_ev("created macro commands mismatch", format!("{created_cmds:?}")));
+        }
         let macro_id = mac_entries[0].id;
 
         // Register item (slot 0), skill (slot 1), and macro (slot 2) shortcuts.
@@ -3394,7 +3405,20 @@ fn check_d9_shortcut_execution(
         let cast_wait_ms = u64::try_from(msu.hit_time_ms.max(0)).unwrap_or(4_000).saturating_add(800);
         c.pump(Duration::from_millis(cast_wait_ms));
 
-        // Execute 3: Macro shortcut (dispatch commands stored in the relogged MacroList entry).
+        // Execute 3: Macro shortcut (assert exact persisted commands and run BOTH live).
+        let restored_cmds: Vec<(u8, &str)> = restored_macro
+            .commands
+            .iter()
+            .map(|cm| (cm.cmd_type, cm.command.as_str()))
+            .collect();
+        if restored_cmds != vec![(3, "macro-exec-ping"), (1, "/sit")] {
+            return Err(fail_ev(
+                "relogged macro commands mismatch (expected chat + /sit)",
+                format!("{restored_cmds:?}"),
+            ));
+        }
+        let mut ran_macro_chat = false;
+        let mut ran_macro_sit = false;
         for cmd in &restored_macro.commands {
             match cmd.cmd_type {
                 3 => {
@@ -3403,9 +3427,10 @@ fn check_d9_shortcut_execution(
                     let _ = c
                         .wait_packet(s_say, timeout, |p| {
                             p.opcode == Some(0x4a)
-                                && decode_speak(&p.body).is_ok_and(|sp| sp.text == cmd.command)
+                                && decode_speak(&p.body).is_ok_and(|sp| sp.text == "macro-exec-ping")
                         })
-                        .map_err(|e| fail_ev("macro chat command did not broadcast", e))?;
+                        .map_err(|e| fail_ev("macro chat command did not broadcast exact text", e))?;
+                    ran_macro_chat = true;
                 }
                 1 if cmd.command == "/sit" => {
                     let s_sit = c.next_seq();
@@ -3426,11 +3451,18 @@ fn check_d9_shortcut_execution(
                                     .is_ok_and(|(oid, wt)| oid == actor_id && wt == 1)
                         })
                         .map_err(|e| fail_ev("standing back up after macro /sit failed", e))?;
+                    ran_macro_sit = true;
                 }
                 other => {
                     return Err(fail_ev("unexpected macro command in restored entry", format!("type={other} cmd={}", cmd.command)));
                 }
             }
+        }
+        if !ran_macro_chat || !ran_macro_sit {
+            return Err(fail_ev(
+                "macro shortcut did not execute both stored commands",
+                format!("ran_chat={ran_macro_chat}, ran_sit={ran_macro_sit}"),
+            ));
         }
 
         // Remove slot 0 and delete macro -> verify slot 0 and kind=4 slot 2 vanish across relog while slot 1 stays.
@@ -3585,12 +3617,63 @@ fn check_d9_community_board(
         if !loc.html.contains("Region List") || !loc.html.contains("HeadlessCbOne") || !loc.html.contains("HeadlessCbTwo") {
             return Err(fail_ev("_bbsloc missing online players", loc.html));
         }
-        let s_mail = a.next_seq();
+        // Real persistent BBS mail E2E: invalid recipient guard, send, inbox [New], view + escape + [Read], ACL, relog, delete.
+        let s_mail0 = a.next_seq();
         a.bypass("_bbsmail").map_err(fail_msg)?;
-        let mail = wait_show_board(&mut a, s_mail, timeout).map_err(fail_msg)?;
-        if !mail.html.contains("Mail") {
-            return Err(fail_ev("_bbsmail missing header", mail.html));
+        let mail0 = wait_show_board(&mut a, s_mail0, timeout).map_err(fail_msg)?;
+        if !mail0.html.contains("Mail Inbox") {
+            return Err(fail_ev("_bbsmail missing inbox header", mail0.html));
         }
+        let s_mbad = a.next_seq();
+        a.bypass("_bbsmail send MissingTarget Hi|Body").map_err(fail_msg)?;
+        let _ = a
+            .wait_packet(s_mbad, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("mail to missing recipient did not emit ActionFailed", e))?;
+        let s_msend = a.next_seq();
+        let sb_mnotify = b.next_seq();
+        a.bypass("_bbsmail send HeadlessCbTwo HelloMail|<img src=x>").map_err(fail_msg)?;
+        let msent = wait_show_board(&mut a, s_msend, timeout).map_err(fail_msg)?;
+        let mm_mail = "Mail #";
+        let mail_idx = msent
+            .html
+            .find(mm_mail)
+            .ok_or_else(|| fail_ev("mail send confirmation missing Mail #", msent.html.clone()))?;
+        let mail_id_str: String = msent.html[mail_idx + mm_mail.len()..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        let mail_id: i64 = mail_id_str
+            .parse()
+            .map_err(|e| fail_ev("invalid mail id", format!("{e}")))?;
+        let _ = b
+            .wait_packet(sb_mnotify, timeout, |p| {
+                p.opcode == Some(0x4a)
+                    && decode_speak(&p.body).is_ok_and(|sp| sp.text.contains("new Community Board mail"))
+            })
+            .map_err(|e| fail_ev("recipient did not receive live mail alert", e))?;
+        let sb_inbox = b.next_seq();
+        b.bypass("_bbsmail").map_err(fail_msg)?;
+        let binbox = wait_show_board(&mut b, sb_inbox, timeout).map_err(fail_msg)?;
+        if !binbox.html.contains("[New]") || !binbox.html.contains("HelloMail") {
+            return Err(fail_ev("recipient inbox missing [New] mail", binbox.html));
+        }
+        let sb_mview = b.next_seq();
+        b.bypass(&format!("_bbsmail view {mail_id}")).map_err(fail_msg)?;
+        let bmview = wait_show_board(&mut b, sb_mview, timeout).map_err(fail_msg)?;
+        if bmview.html.contains("<img") || !bmview.html.contains("&lt;img src=x&gt;") {
+            return Err(fail_ev("mail view failed HTML escaping", bmview.html));
+        }
+        let sb_inbox_read = b.next_seq();
+        b.bypass("_bbsmail").map_err(fail_msg)?;
+        let binbox_read = wait_show_board(&mut b, sb_inbox_read, timeout).map_err(fail_msg)?;
+        if !binbox_read.html.contains("[Read]") {
+            return Err(fail_ev("reading mail did not flip [New] -> [Read]", binbox_read.html));
+        }
+        let sa_mdel_deny = a.next_seq();
+        a.bypass(&format!("_bbsmail del {mail_id}")).map_err(fail_msg)?;
+        let _ = a
+            .wait_packet(sa_mdel_deny, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("sender deleting recipient mail copy was not refused", e))?;
 
         // 3. Friends tab (_bbsfriends) reflects live mutual friend online status.
         let s_inv = b.next_seq();
@@ -3614,11 +3697,20 @@ fn check_d9_community_board(
         a.bypass("clan create ParityCbClan").map_err(fail_msg)?;
         a.pump(Duration::from_millis(350));
         admin_teleport_and_appear(&mut b, -83_296, 242_964, -3_718, timeout).map_err(fail_msg)?;
+        let sa_joined = a.next_seq();
         let sb_join = b.next_seq();
         a.request_join_pledge(ui_b.actor_id).map_err(fail_msg)?;
         let _ = b.wait_packet(sb_join, timeout, |p| p.opcode == Some(0x32)).map_err(fail_msg)?;
         b.request_answer_join_pledge(1).map_err(fail_msg)?;
-        a.pump(Duration::from_millis(300));
+        let _ = a
+            .wait_packet(sa_joined, timeout, |p| p.opcode == Some(0x55))
+            .map_err(|e| fail_ev("clan leader did not receive PledgeShowMemberListAdd (0x55) for HeadlessCbTwo", e))?;
+        let sb_member_notice = b.next_seq();
+        b.bypass("_bbsclan notice").map_err(fail_msg)?;
+        let member_notice = wait_show_board(&mut b, sb_member_notice, timeout).map_err(fail_msg)?;
+        if !member_notice.html.contains("Clan Notice - ParityCbClan") {
+            return Err(fail_ev("HeadlessCbTwo did not actually join ParityCbClan", member_notice.html));
+        }
 
         let s_clan = a.next_seq();
         a.bypass("_bbsclan").map_err(fail_msg)?;
@@ -3640,8 +3732,8 @@ fn check_d9_community_board(
         let clan_id: i64 = cid_str
             .parse()
             .map_err(|e| fail_ev("invalid clan id in _bbsclan link", format!("{e}")))?;
-        if !clan_html.html.contains("ParityCbClan") {
-            return Err(fail_ev("_bbsclan missing ParityCbClan", clan_html.html));
+        if !clan_html.html.contains("ParityCbClan</a> (Lv.0, 2 members)") {
+            return Err(fail_ev("_bbsclan missing ParityCbClan with 2 members", clan_html.html));
         }
         let s_setn = a.next_seq();
         a.bypass("_bbsclan setnotice 1 Raid <script>x</script>").map_err(fail_msg)?;
@@ -3692,6 +3784,16 @@ fn check_d9_community_board(
         if added_m.html.contains("<sword>") || !added_m.html.contains("&lt;sword&gt;") {
             return Err(fail_ev("memo body failed HTML escaping", added_m.html));
         }
+        let sa_mview = a.next_seq();
+        a.bypass(&format!("_bbsmemo view {memo_id}")).map_err(fail_msg)?;
+        let amview = wait_show_board(&mut a, sa_mview, timeout).map_err(fail_msg)?;
+        if !amview.html.contains("TradeNote")
+            || !amview.html.contains(&format!("Memo #{memo_id}"))
+            || amview.html.contains("<sword>")
+            || !amview.html.contains("&lt;sword&gt;")
+        {
+            return Err(fail_ev("owner _bbsmemo view positive control failed", amview.html));
+        }
         let sb_mview = b.next_seq();
         b.bypass(&format!("_bbsmemo view {memo_id}")).map_err(fail_msg)?;
         let _ = b
@@ -3724,6 +3826,33 @@ fn check_d9_community_board(
         let rmemo = wait_show_board(&mut a, s_rmemo, timeout).map_err(fail_msg)?;
         if !rmemo.html.contains("TradeNote") {
             return Err(fail_ev("memo did not persist across relog", rmemo.html));
+        }
+        let s_rmemo_view = a.next_seq();
+        a.bypass(&format!("_bbsmemo view {memo_id}")).map_err(fail_msg)?;
+        let rmview = wait_show_board(&mut a, s_rmemo_view, timeout).map_err(fail_msg)?;
+        if !rmview.html.contains("TradeNote") || !rmview.html.contains("&lt;sword&gt;") {
+            return Err(fail_ev("owner _bbsmemo view after relog failed", rmview.html));
+        }
+        // Relog recipient b: verify BBS mail persists and delete cleans it up.
+        b.restart_to_lobby(timeout).map_err(fail_msg)?;
+        let _ = b.enter_world(0, timeout).map_err(fail_msg)?;
+        let sb_rmail = b.next_seq();
+        b.bypass(&format!("_bbsmail view {mail_id}")).map_err(fail_msg)?;
+        let brmail = wait_show_board(&mut b, sb_rmail, timeout).map_err(fail_msg)?;
+        if !brmail.html.contains("HelloMail") || !brmail.html.contains("&lt;img src=x&gt;") {
+            return Err(fail_ev("BBS mail did not persist across relog", brmail.html));
+        }
+        let sb_delmail = b.next_seq();
+        b.bypass(&format!("_bbsmail del {mail_id}")).map_err(fail_msg)?;
+        let bdelmail = wait_show_board(&mut b, sb_delmail, timeout).map_err(fail_msg)?;
+        if !bdelmail.html.contains("Mail Deleted") {
+            return Err(fail_ev("BBS mail delete confirmation missing", bdelmail.html));
+        }
+        let sb_inbox2 = b.next_seq();
+        b.bypass("_bbsmail").map_err(fail_msg)?;
+        let binbox2 = wait_show_board(&mut b, sb_inbox2, timeout).map_err(fail_msg)?;
+        if binbox2.html.contains("HelloMail") {
+            return Err(fail_ev("deleted BBS mail still listed", binbox2.html));
         }
         let s_rfav = a.next_seq();
         a.bypass("_bbsgetfav").map_err(fail_msg)?;
@@ -3799,6 +3928,26 @@ fn check_d9_petitions_gm(
         let _ = p1
             .wait_packet(s_noadm, timeout, |p| p.opcode == Some(0x25))
             .map_err(|e| fail_ev("non-GM petition-gm list was not denied", e))?;
+        p1.pump(Duration::from_millis(150));
+        if p1.packets_from(s_noadm).any(|p| p.opcode == Some(0x0f)) {
+            return Err(fail_msg("non-GM petition-gm list leaked NpcHtml (0x0f)"));
+        }
+        let s_noduty = p1.next_seq();
+        p1.bypass("admin-gm-duty on").map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_noduty, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("non-GM admin-gm-duty on was not denied", e))?;
+        p1.pump(Duration::from_millis(150));
+        if p1.packets_from(s_noduty).any(|p| {
+            p.opcode == Some(0x4a)
+                && decode_speak(&p.body).is_ok_and(|sp| sp.text.contains("GM duty enabled"))
+        }) {
+            return Err(fail_msg("non-GM admin-gm-duty on unexpectedly enabled GM duty"));
+        }
+        let s_gm_still_empty = p1.next_seq();
+        p1.request_gm_list().map_err(fail_msg)?;
+        let _ = wait_sysmsg_id(&mut p1, s_gm_still_empty, 702, timeout)
+            .map_err(|e| fail_ev("GMList not empty after denied non-GM admin-gm-duty", e))?;
 
         // 3. GM goes on duty via .admin -> GMList (0x81) emits 703 + 704(HeadlessPtTwo).
         let s_adm = gm.next_seq();
@@ -3852,13 +4001,32 @@ fn check_d9_petitions_gm(
             .map_err(|e| fail_ev("duplicate active petition missing SystemMessage 390", e))?;
 
         // 5. GM inspects queue (escaped HTML) & accepts petition -> petitioner notified.
+        // Non-GM cannot accept or close an active petition.
+        let s_noacc = p1.next_seq();
+        let s_gm_noacc = gm.next_seq();
+        p1.bypass(&format!("petition-gm accept {pet_id}")).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_noacc, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("non-GM petition-gm accept was not denied", e))?;
+        let s_nocls = p1.next_seq();
+        p1.bypass(&format!("petition-gm close {pet_id}")).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_nocls, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("non-GM petition-gm close was not denied", e))?;
+        p1.pump(Duration::from_millis(150));
+        gm.pump(Duration::from_millis(150));
+        if p1.packets_from(s_noacc).any(|p| p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|sp| sp.text.contains("accepted petition") || sp.text.contains("closed petition")))
+            || gm.packets_from(s_gm_noacc).any(|p| p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|sp| sp.text.contains("in_progress") || sp.text.contains("closed")))
+        {
+            return Err(fail_msg("non-GM petition-gm accept/close mutated petition state"));
+        }
         let s_q = gm.next_seq();
-        gm.bypass("petition-gm list").map_err(fail_msg)?;
+        gm.bypass("petition-gm list 0").map_err(fail_msg)?;
         let q_pkt = gm
             .wait_packet(s_q, timeout, |p| p.opcode == Some(0x0f))
             .map_err(|e| fail_ev("petition-gm list HTML missing", e))?;
         let q_html = decode_npc_html_message(&q_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-        if !q_html.html.contains(&format!("#{pet_id}"))
+        if !q_html.html.contains(&format!("#{pet_id} [pending]"))
             || q_html.html.contains("<here>")
             || !q_html.html.contains("Stuck &lt;here&gt;")
         {

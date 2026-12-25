@@ -1636,6 +1636,240 @@ fn render_bbs_friends(runtime: &GameRuntime, state: &WorldState, char_id: i64) -
     html
 }
 
+
+const MAX_BBS_MAIL_TITLE_UTF16: usize = 64;
+const MAX_BBS_MAIL_BODY_UTF16: usize = 512;
+const MAX_PETITION_PREVIEW_CHARS: usize = 80;
+const MAX_PETITION_QUEUE_FETCH: usize = 200;
+
+fn render_bbs_mail(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    char_name: &str,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let sub = parts.get(1).copied().unwrap_or("");
+    let now_ms = state.epoch_now_ms();
+    match sub {
+        "" => {
+            let inbox = runtime
+                .store
+                .lock()
+                .ok()
+                .and_then(|st| st.fetch_bbs_mail_inbox(char_id).ok())
+                .unwrap_or_default();
+            let mut html = String::from(
+                "<html><body><center><font color=\"LEVEL\">Mail Inbox</font></center><br>",
+            );
+            if inbox.is_empty() {
+                html.push_str("Your mailbox is empty.<br>");
+            } else {
+                for m in &inbox {
+                    let tag = if m.is_read { "[Read]" } else { "[New]" };
+                    html.push_str(&format!(
+                        "{tag} <a action=\"bypass _bbsmail view {}\">{}</a> from {} [<a action=\"bypass _bbsmail del {}\">Delete</a>]<br>",
+                        m.id,
+                        html_esc(&m.title),
+                        html_esc(&m.sender_name),
+                        m.id
+                    ));
+                }
+            }
+            html.push_str("</body></html>");
+            send_show_board(state, conn_id, &html, outbound);
+        }
+        "send" => {
+            let Some(recipient_name) = parts.get(2).copied().map(str::trim).filter(|s| !s.is_empty()) else {
+                send_action_failed_in_world(state, conn_id, outbound);
+                return;
+            };
+            let joined = parts.get(3..).map(|r| r.join(" ")).unwrap_or_default();
+            let Some((raw_title, raw_body)) = joined.split_once('|') else {
+                send_action_failed_in_world(state, conn_id, outbound);
+                return;
+            };
+            let title = raw_title.trim();
+            let body = raw_body.trim();
+            let tlen = utf16_count(title);
+            let blen = utf16_count(body);
+            if tlen == 0 || tlen > MAX_BBS_MAIL_TITLE_UTF16 || blen == 0 || blen > MAX_BBS_MAIL_BODY_UTF16 {
+                send_action_failed_in_world(state, conn_id, outbound);
+                return;
+            }
+            let sent = {
+                let Ok(mut st) = runtime.store.lock() else {
+                    send_action_failed_in_world(state, conn_id, outbound);
+                    return;
+                };
+                st.send_bbs_mail_atomic(char_id, char_name, recipient_name, title, body, now_ms)
+            };
+            let Ok((mail_id, recipient_id, canonical_name)) = sent else {
+                send_action_failed_in_world(state, conn_id, outbound);
+                return;
+            };
+            let html = format!(
+                "<html><body><center><font color=\"LEVEL\">Mail Sent</font></center><br>\
+                 Mail #{mail_id} sent to {}: {}<br>{}<br>\
+                 <a action=\"bypass _bbsmail\">Back to Inbox</a></body></html>",
+                html_esc(&canonical_name),
+                html_esc(title),
+                html_esc(body)
+            );
+            send_show_board(state, conn_id, &html, outbound);
+            if let Some(&target_conn) = state.char_to_conn.get(&recipient_id)
+                && recipient_id != char_id
+            {
+                let note = encode_speak(
+                    char_id as i32,
+                    CHAT_SYSTEM,
+                    char_name,
+                    &format!("You received new Community Board mail from {char_name}."),
+                );
+                queue_send(&mut state.sessions, target_conn, &note, outbound);
+            }
+        }
+        "view" => {
+            let Some(mail_id) = parts.get(2).and_then(|s| s.parse::<i64>().ok()).filter(|&id| id > 0) else {
+                send_action_failed_in_world(state, conn_id, outbound);
+                return;
+            };
+            let mail = runtime
+                .store
+                .lock()
+                .ok()
+                .and_then(|mut st| st.get_bbs_mail_and_mark_read(char_id, mail_id).ok())
+                .flatten();
+            let Some(m) = mail else {
+                send_action_failed_in_world(state, conn_id, outbound);
+                return;
+            };
+            let del_link = if m.recipient_id == char_id {
+                format!("<a action=\"bypass _bbsmail del {}\">Delete</a> | ", m.id)
+            } else {
+                String::new()
+            };
+            let html = format!(
+                "<html><body><center><font color=\"LEVEL\">{}</font></center><br>\
+                 Mail #{} | From: {} | To: {}<br>{}<br><br>\
+                 {del_link}<a action=\"bypass _bbsmail\">Back to Inbox</a></body></html>",
+                html_esc(&m.title),
+                m.id,
+                html_esc(&m.sender_name),
+                html_esc(&m.recipient_name),
+                html_esc(&m.body)
+            );
+            send_show_board(state, conn_id, &html, outbound);
+        }
+        "del" => {
+            let Some(mail_id) = parts.get(2).and_then(|s| s.parse::<i64>().ok()).filter(|&id| id > 0) else {
+                send_action_failed_in_world(state, conn_id, outbound);
+                return;
+            };
+            let deleted = runtime
+                .store
+                .lock()
+                .ok()
+                .and_then(|mut st| st.delete_bbs_mail(char_id, mail_id).ok())
+                .unwrap_or(false);
+            if !deleted {
+                send_action_failed_in_world(state, conn_id, outbound);
+                return;
+            }
+            let html = String::from(
+                "<html><body><center><font color=\"LEVEL\">Mail Deleted</font></center><br>\
+                 <a action=\"bypass _bbsmail\">Back to Inbox</a></body></html>",
+            );
+            send_show_board(state, conn_id, &html, outbound);
+        }
+        _ => send_action_failed_in_world(state, conn_id, outbound),
+    }
+}
+
+fn petition_preview(content: &str) -> String {
+    let mut chars = content.chars();
+    let snippet: String = chars.by_ref().take(MAX_PETITION_PREVIEW_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{snippet}...")
+    } else {
+        snippet
+    }
+}
+
+fn render_petition_queue_page(
+    rows: &[crate::persistence::PetitionRecord],
+    requested_page: usize,
+) -> String {
+    let page_budget = super::npc_dialog::MAX_NPC_HTML_CHARS.saturating_sub(256);
+    if rows.is_empty() {
+        return "<html><body><center><font color=\"LEVEL\">GM Petition Queue (0)</font></center><br>No active petitions.<br></body></html>".to_string();
+    }
+    let formatted: Vec<String> = rows
+        .iter()
+        .map(|p| {
+            let preview = petition_preview(&p.content);
+            format!(
+                "#{} [{}] {} (type {}): {} \
+                 <a action=\"bypass petition-gm accept {}\">Accept</a> \
+                 <a action=\"bypass petition-gm close {}\">Close</a><br>",
+                p.id,
+                html_esc(&p.status),
+                html_esc(&p.char_name),
+                p.kind,
+                html_esc(&preview),
+                p.id,
+                p.id
+            )
+        })
+        .collect();
+    let mut pages: Vec<Vec<&str>> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut cur_units: usize = 128;
+    for row in &formatted {
+        let row_units = utf16_count(row);
+        if !cur.is_empty() && cur_units.saturating_add(row_units) > page_budget {
+            pages.push(cur);
+            cur = Vec::new();
+            cur_units = 128;
+        }
+        cur.push(row.as_str());
+        cur_units = cur_units.saturating_add(row_units);
+    }
+    if !cur.is_empty() {
+        pages.push(cur);
+    }
+    let total_pages = pages.len();
+    let page_idx = requested_page.min(total_pages.saturating_sub(1));
+    let mut html = format!(
+        "<html><body><center><font color=\"LEVEL\">GM Petition Queue ({}) - Page {}/{total_pages}</font></center><br>",
+        rows.len(),
+        page_idx + 1,
+    );
+    for row in &pages[page_idx] {
+        html.push_str(row);
+    }
+    if total_pages > 1 {
+        html.push_str("<br>");
+        if page_idx > 0 {
+            html.push_str(&format!(
+                "<a action=\"bypass petition-gm list {}\">Previous</a> ",
+                page_idx - 1
+            ));
+        }
+        if page_idx + 1 < total_pages {
+            html.push_str(&format!(
+                "<a action=\"bypass petition-gm list {}\">Next</a>",
+                page_idx + 1
+            ));
+        }
+        html.push_str("<br>");
+    }
+    html.push_str("</body></html>");
+    html
+}
+
 /// Handles Community Board bypass tabs (`_bbshome`, `_bbsgetfav`, `_bbsaddfav`,
 /// `_bbsloc`, `_bbsclan`, `_bbsmemo`, `_bbsmail`, `_bbsfriends`).
 pub(super) fn handle_bypass_bbs(
@@ -1645,7 +1879,7 @@ pub(super) fn handle_bypass_bbs(
     parts: &[&str],
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let Some((char_id, _)) = actor_in_world(state, conn_id) else {
+    let Some((char_id, char_name)) = actor_in_world(state, conn_id) else {
         return;
     };
     let cmd = parts.first().copied().unwrap_or("");
@@ -1694,10 +1928,7 @@ pub(super) fn handle_bypass_bbs(
         }
         "_bbsclan" => render_bbs_clan(runtime, state, conn_id, char_id, parts, outbound),
         "_bbsmemo" => render_bbs_memo(runtime, state, conn_id, char_id, parts, outbound),
-        "_bbsmail" => {
-            let html = "<html><body><center><font color=\"LEVEL\">Mail</font></center><br>Your mailbox is empty.</body></html>";
-            send_show_board(state, conn_id, html, outbound);
-        }
+        "_bbsmail" => render_bbs_mail(runtime, state, conn_id, char_id, &char_name, parts, outbound),
         "_bbsfriends" => {
             let html = render_bbs_friends(runtime, state, char_id);
             send_show_board(state, conn_id, &html, outbound);
@@ -1776,35 +2007,23 @@ pub(super) fn handle_bypass_petition_gm(
     let now_ms = state.epoch_now_ms();
     match action {
         "list" => {
+            let page = match parts.get(2) {
+                None => 0,
+                Some(raw) => match raw.parse::<usize>() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        send_action_failed_in_world(state, conn_id, outbound);
+                        return;
+                    }
+                },
+            };
             let rows = runtime
                 .store
                 .lock()
                 .ok()
-                .and_then(|st| st.list_active_petitions(32).ok())
+                .and_then(|st| st.list_active_petitions(MAX_PETITION_QUEUE_FETCH).ok())
                 .unwrap_or_default();
-            let mut html = format!(
-                "<html><body><center><font color=\"LEVEL\">GM Petition Queue ({})</font></center><br>",
-                rows.len()
-            );
-            if rows.is_empty() {
-                html.push_str("No active petitions.<br>");
-            } else {
-                for p in &rows {
-                    html.push_str(&format!(
-                        "#{} [{}] {} (type {}): {} \
-                         <a action=\"bypass petition-gm accept {}\">Accept</a> \
-                         <a action=\"bypass petition-gm close {}\">Close</a><br>",
-                        p.id,
-                        html_esc(&p.status),
-                        html_esc(&p.char_name),
-                        p.kind,
-                        html_esc(&p.content),
-                        p.id,
-                        p.id
-                    ));
-                }
-            }
-            html.push_str("</body></html>");
+            let html = render_petition_queue_page(&rows, page);
             super::npc_dialog::send_npc_html(
                 &mut state.sessions,
                 conn_id,
@@ -1848,5 +2067,47 @@ pub(super) fn handle_bypass_petition_gm(
             }
         }
         _ => send_action_failed_in_world(state, conn_id, outbound),
+    }
+}
+
+#[cfg(test)]
+mod d9_social_tests {
+    use super::*;
+    use crate::persistence::PetitionRecord;
+
+    #[test]
+    fn petition_queue_html_stays_within_npc_html_limit_with_escaped_max_rows() {
+        let rows: Vec<PetitionRecord> = (1..=32)
+            .map(|id| PetitionRecord {
+                id,
+                char_id: i64::from(id),
+                char_name: format!("Player{id}"),
+                kind: 3,
+                content: "\"".repeat(MAX_PETITION_UTF16),
+                status: "pending".to_string(),
+                day: 1,
+                handler_char_id: None,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .collect();
+        let page0 = render_petition_queue_page(&rows, 0);
+        assert!(utf16_count(&page0) <= super::super::npc_dialog::MAX_NPC_HTML_CHARS);
+        assert!(page0.contains("#1 [pending]"));
+        assert!(!page0.contains("Page is too large"));
+        let mut seen_32 = false;
+        for p in 0..8 {
+            let html = render_petition_queue_page(&rows, p);
+            assert!(
+                utf16_count(&html) <= super::super::npc_dialog::MAX_NPC_HTML_CHARS,
+                "page {p} overflowed MAX_NPC_HTML_CHARS: {}",
+                utf16_count(&html)
+            );
+            if html.contains("#32 [pending]") {
+                seen_32 = true;
+            }
+        }
+        assert!(seen_32, "pagination must expose petition #32");
+        assert!(page0.contains("petition-gm list 1"), "page 0 must link to Next page");
     }
 }

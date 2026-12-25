@@ -359,6 +359,33 @@ pub const MAX_BBS_FAVORITES_PER_CHAR: usize = 12;
 /// Maximum petitions a character may submit per UTC day (C4 limit).
 pub const MAX_PETITIONS_PER_DAY: i32 = 5;
 
+
+/// Maximum Community Board inbox mail messages stored per recipient.
+pub const MAX_BBS_MAIL_INBOX: usize = 50;
+
+/// One row of the `bbs_mail` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BbsMailRecord {
+    pub id: i64,
+    pub sender_id: i64,
+    pub sender_name: String,
+    pub recipient_id: i64,
+    pub recipient_name: String,
+    pub title: String,
+    pub body: String,
+    pub is_read: bool,
+    pub created_at: i64,
+}
+
+/// Typed failure reasons for Community Board mail sending.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BbsMailError {
+    InvalidInput,
+    RecipientNotFound,
+    InboxFull,
+    Io(String),
+}
+
 /// One row of the `bbs_memos` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BbsMemoRecord {
@@ -1085,6 +1112,19 @@ impl WorldStore {
             );
             CREATE INDEX IF NOT EXISTS bbs_memos_owner
                 ON bbs_memos(char_id, id DESC);
+            CREATE TABLE IF NOT EXISTS bbs_mail (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sender_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                sender_name TEXT NOT NULL,
+                recipient_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                recipient_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS bbs_mail_recipient
+                ON bbs_mail(recipient_id, id DESC);
             CREATE TABLE IF NOT EXISTS bbs_clan_notices (
                 clan_id INTEGER PRIMARY KEY REFERENCES clans(id) ON DELETE CASCADE,
                 notice TEXT NOT NULL,
@@ -15521,6 +15561,154 @@ impl WorldStore {
         Ok(deleted > 0)
     }
 
+
+    /// Atomically sends a Community Board mail to `recipient_name` (enforcing inbox cap).
+    pub fn send_bbs_mail_atomic(
+        &mut self,
+        sender_id: i64,
+        sender_name: &str,
+        recipient_name: &str,
+        title: &str,
+        body: &str,
+        now_ms: i64,
+    ) -> Result<(i64, i64, String), BbsMailError> {
+        if sender_id <= 0
+            || sender_name.is_empty()
+            || recipient_name.is_empty()
+            || title.is_empty()
+            || body.is_empty()
+        {
+            return Err(BbsMailError::InvalidInput);
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| BbsMailError::Io(e.to_string()))?;
+        let recipient: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT id, name FROM characters WHERE name = ?1 LIMIT 1",
+                params![recipient_name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| BbsMailError::Io(e.to_string()))?;
+        let Some((recipient_id, canonical_name)) = recipient else {
+            return Err(BbsMailError::RecipientNotFound);
+        };
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM bbs_mail WHERE recipient_id = ?1",
+                params![recipient_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| BbsMailError::Io(e.to_string()))?;
+        if count >= MAX_BBS_MAIL_INBOX as i64 {
+            return Err(BbsMailError::InboxFull);
+        }
+        tx.execute(
+            "INSERT INTO bbs_mail \
+             (sender_id, sender_name, recipient_id, recipient_name, title, body, is_read, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+            params![sender_id, sender_name, recipient_id, canonical_name, title, body, now_ms],
+        )
+        .map_err(|e| BbsMailError::Io(e.to_string()))?;
+        let mail_id = tx.last_insert_rowid();
+        tx.commit().map_err(|e| BbsMailError::Io(e.to_string()))?;
+        self.finish_sqlite_write(t0);
+        Ok((mail_id, recipient_id, canonical_name))
+    }
+
+    /// Lists inbox mail rows owned by `char_id`, newest first.
+    pub fn fetch_bbs_mail_inbox(&self, char_id: i64) -> io::Result<Vec<BbsMailRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, sender_id, sender_name, recipient_id, recipient_name, title, body, is_read, created_at \
+                 FROM bbs_mail WHERE recipient_id = ?1 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![char_id, MAX_BBS_MAIL_INBOX as i64], |r| {
+                Ok(BbsMailRecord {
+                    id: r.get(0)?,
+                    sender_id: r.get(1)?,
+                    sender_name: r.get(2)?,
+                    recipient_id: r.get(3)?,
+                    recipient_name: r.get(4)?,
+                    title: r.get(5)?,
+                    body: r.get(6)?,
+                    is_read: r.get::<_, i64>(7)? != 0,
+                    created_at: r.get(8)?,
+                })
+            })
+            .map_err(sql_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
+    }
+
+    /// Reads one Community Board mail visible to `char_id` (recipient or sender),
+    /// atomically marking it read when opened by the recipient.
+    pub fn get_bbs_mail_and_mark_read(
+        &mut self,
+        char_id: i64,
+        mail_id: i64,
+    ) -> io::Result<Option<BbsMailRecord>> {
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let row = tx
+            .query_row(
+                "SELECT id, sender_id, sender_name, recipient_id, recipient_name, title, body, is_read, created_at \
+                 FROM bbs_mail WHERE id = ?1 AND (recipient_id = ?2 OR sender_id = ?2)",
+                params![mail_id, char_id],
+                |r| {
+                    Ok(BbsMailRecord {
+                        id: r.get(0)?,
+                        sender_id: r.get(1)?,
+                        sender_name: r.get(2)?,
+                        recipient_id: r.get(3)?,
+                        recipient_name: r.get(4)?,
+                        title: r.get(5)?,
+                        body: r.get(6)?,
+                        is_read: r.get::<_, i64>(7)? != 0,
+                        created_at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some(mut mail) = row else {
+            return Ok(None);
+        };
+        if mail.recipient_id == char_id && !mail.is_read {
+            tx.execute(
+                "UPDATE bbs_mail SET is_read = 1 WHERE id = ?1 AND recipient_id = ?2",
+                params![mail_id, char_id],
+            )
+            .map_err(sql_err)?;
+            mail.is_read = true;
+            tx.commit().map_err(sql_err)?;
+            self.finish_sqlite_write(t0);
+        }
+        Ok(Some(mail))
+    }
+
+    /// Deletes one mail strictly scoped to its recipient inbox.
+    pub fn delete_bbs_mail(&mut self, char_id: i64, mail_id: i64) -> io::Result<bool> {
+        let t0 = self.sqlite_write_start();
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM bbs_mail WHERE id = ?1 AND recipient_id = ?2",
+                params![mail_id, char_id],
+            )
+            .map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(deleted > 0)
+    }
+
     /// Loads the Community Board notice for `clan_id`, if any.
     pub fn get_clan_notice(&self, clan_id: i64) -> io::Result<Option<BbsClanNoticeRecord>> {
         self.conn
@@ -16141,6 +16329,31 @@ mod tests {
             assert!(s.create_bbs_memo(alice.id, &format!("M{i}"), "B", 200).unwrap().is_some());
         }
         assert!(s.create_bbs_memo(alice.id, "Over", "B", 200).unwrap().is_none());
+
+
+        // BBS mail: missing recipient, inbox cap 50, read flag, sender vs recipient delete ACL.
+        assert_eq!(
+            s.send_bbs_mail_atomic(alice.id, "AliceBbs", "GhostChar", "Hi", "B", 400),
+            Err(BbsMailError::RecipientNotFound)
+        );
+        let (mail_id, rec_id, rec_name) = s
+            .send_bbs_mail_atomic(alice.id, "AliceBbs", "BobBbs", "Meet", "At Giran", 400)
+            .unwrap();
+        assert_eq!((rec_id, rec_name.as_str()), (bob.id, "BobBbs"));
+        assert!(!s.fetch_bbs_mail_inbox(bob.id).unwrap()[0].is_read);
+        assert!(s.get_bbs_mail_and_mark_read(alice.id, mail_id).unwrap().is_some());
+        assert!(!s.fetch_bbs_mail_inbox(bob.id).unwrap()[0].is_read, "sender view must not mark read");
+        assert!(s.get_bbs_mail_and_mark_read(bob.id, mail_id).unwrap().unwrap().is_read);
+        assert!(s.fetch_bbs_mail_inbox(bob.id).unwrap()[0].is_read);
+        assert!(!s.delete_bbs_mail(alice.id, mail_id).unwrap(), "sender cannot delete recipient copy");
+        assert!(s.delete_bbs_mail(bob.id, mail_id).unwrap());
+        for i in 0..MAX_BBS_MAIL_INBOX {
+            s.send_bbs_mail_atomic(alice.id, "AliceBbs", "BobBbs", &format!("S{i}"), "Body", 500).unwrap();
+        }
+        assert_eq!(
+            s.send_bbs_mail_atomic(alice.id, "AliceBbs", "BobBbs", "Over", "Body", 500),
+            Err(BbsMailError::InboxFull)
+        );
 
         // Clan notice upsert.
         s.set_clan_notice(clan.id, "Raid 20:00", true, 300).unwrap();
