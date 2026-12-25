@@ -139,6 +139,7 @@ impl SkillDef {
 pub struct SkillTreeLevel {
     pub level: i32,
     pub p_level: i32,
+    pub sp: i64,
 }
 
 /// Skill entry for a class in `data/Skills/Tree/tree.json`.
@@ -552,6 +553,7 @@ pub struct LoadedWorldData {
     pub starter_items: HashMap<u32, Vec<StarterItemSpec>>,
     pub starter_shortcuts: HashMap<u32, Vec<ShortcutTemplate>>,
     pub skill_trees: HashMap<u32, Vec<SkillTreeEntry>>,
+    pub skill_books: HashMap<u32, u32>,
     pub skill_defs: HashMap<u32, SkillDef>,
     pub class_motion: HashMap<u32, ClassMotionMeta>,
     pub item_wire: HashMap<u32, ItemWireMeta>,
@@ -710,6 +712,7 @@ impl fmt::Debug for LoadedWorldData {
             .field("starter_items_len", &self.starter_items.len())
             .field("starter_shortcuts_len", &self.starter_shortcuts.len())
             .field("skill_trees_len", &self.skill_trees.len())
+            .field("skill_books_len", &self.skill_books.len())
             .field("skill_defs_len", &self.skill_defs.len())
             .field("npc_templates_len", &self.npc_templates.len())
             .field("npc_spawns_len", &self.npc_spawns.len())
@@ -843,12 +846,15 @@ impl LoadedWorldData {
             HashMap::new(),
         ));
 
+        let skill_books = load_skill_books(&data_dir.join("Skills").join("c4-skill-books.json"));
+
         Ok(Self {
             static_world,
             class_spawns,
             starter_items,
             starter_shortcuts,
             skill_trees,
+            skill_books,
             skill_defs,
             class_motion,
             item_wire,
@@ -1373,6 +1379,7 @@ impl LoadedWorldData {
             starter_items,
             starter_shortcuts,
             skill_trees,
+            skill_books: HashMap::new(),
             skill_defs,
             class_motion,
             item_wire,
@@ -2065,7 +2072,8 @@ fn load_skill_trees(path: &Path) -> Result<HashMap<u32, Vec<SkillTreeEntry>>, Da
                         .filter_map(|lv| {
                             let level = lv.get("level").and_then(JsonValue::as_i64)? as i32;
                             let p_level = lv.get("pLevel").and_then(JsonValue::as_i64)? as i32;
-                            Some(SkillTreeLevel { level, p_level })
+                            let sp = lv.get("sp").and_then(JsonValue::as_i64).unwrap_or(0).max(0);
+                            Some(SkillTreeLevel { level, p_level, sp })
                         })
                         .collect()
                 })
@@ -2079,6 +2087,34 @@ fn load_skill_trees(path: &Path) -> Result<HashMap<u32, Vec<SkillTreeEntry>>, Da
         out.entry(class_id).or_insert(skills);
     }
     Ok(out)
+}
+
+fn load_skill_books(path: &Path) -> HashMap<u32, u32> {
+    let mut out = HashMap::new();
+    let Ok(root) = read_json_file(path) else {
+        return out;
+    };
+    let Some(arr) = root.get("skills").and_then(JsonValue::as_array) else {
+        return out;
+    };
+    for pair in arr {
+        let Some(items) = pair.as_array() else {
+            continue;
+        };
+        if items.len() < 2 {
+            continue;
+        }
+        let Some(skill_id) = items[0].as_u32() else {
+            continue;
+        };
+        let Some(book_item_id) = items[1].as_u32() else {
+            continue;
+        };
+        if skill_id > 0 && book_item_id > 0 {
+            out.entry(skill_id).or_insert(book_item_id);
+        }
+    }
+    out
 }
 
 fn load_skill_defs(data_dir: &Path) -> Result<HashMap<u32, SkillDef>, DataLoadError> {
@@ -2276,7 +2312,7 @@ fn builtin_skills_and_shortcuts() -> (
     let tree_entry = |self_id: u32, name: &str| SkillTreeEntry {
         self_id,
         name: name.to_string(),
-        levels: vec![SkillTreeLevel { level: 1, p_level: 1 }],
+        levels: vec![SkillTreeLevel { level: 1, p_level: 1, sp: 0 }],
     };
 
     let fighter_base = vec![

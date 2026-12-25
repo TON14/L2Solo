@@ -61,6 +61,8 @@ const SERVICE_BYPASS_PREFIXES: &[&str] = &[
     "warehouse",
     "clan",
     "change-class",
+    "skill-learn",
+    "subclass",
     "gatekeeper-",
     "diamond-exchange",
     "cruma-tower-teleport",
@@ -255,6 +257,8 @@ pub(super) enum BypassCommand {
     BbsFriends,
     AdminGmDuty,
     PetitionGm,
+    SkillLearn,
+    Subclass,
 }
 
 impl BypassCommand {
@@ -303,6 +307,8 @@ impl BypassCommand {
         Self::BbsFriends,
         Self::AdminGmDuty,
         Self::PetitionGm,
+        Self::SkillLearn,
+        Self::Subclass,
     ];
 
     #[inline]
@@ -352,6 +358,8 @@ impl BypassCommand {
             "_bbsfriends" => Some(Self::BbsFriends),
             "admin-gm-duty" => Some(Self::AdminGmDuty),
             "petition-gm" => Some(Self::PetitionGm),
+            "skill-learn" => Some(Self::SkillLearn),
+            "subclass" => Some(Self::Subclass),
             _ => None,
         }
     }
@@ -404,6 +412,8 @@ impl BypassCommand {
             Self::BbsFriends => "_bbsfriends",
             Self::AdminGmDuty => "admin-gm-duty",
             Self::PetitionGm => "petition-gm",
+            Self::SkillLearn => "skill-learn",
+            Self::Subclass => "subclass",
         }
     }
 
@@ -456,6 +466,8 @@ impl BypassCommand {
             | Self::BbsFriends => super::client_requests::handle_bypass_bbs,
             Self::AdminGmDuty => super::client_requests::handle_bypass_admin_gm_duty,
             Self::PetitionGm => super::client_requests::handle_bypass_petition_gm,
+            Self::SkillLearn => super::skills_list::handle_bypass_skill_learn,
+            Self::Subclass => super::subclass::handle_bypass_subclass,
         }
     }
 }
@@ -663,6 +675,7 @@ pub(super) fn send_npc_html(
 }
 
 fn clear_active_windows(session: &mut ConnSession) {
+    session.active_skill_trainer = None;
     session.active_admin_panel = false;
     session.active_npc_shop = None;
     session.active_npc_sell_shop = None;
@@ -999,6 +1012,23 @@ fn show_default_talk(
         html = inject_before_body_end(
             &html,
             r#"<br><a action="bypass -h change-class menu">Listen to information about class transfer</a><br><a action="bypass -h clan menu">Clan</a><br></body>"#,
+        );
+    }
+
+    let is_trainer = super::admin::is_skill_trainer_npc(npc_kind, npc_title)
+        || super::admin::is_temple_priest(npc_self_id);
+    if is_trainer && !html.to_ascii_lowercase().contains("bypass -h skill-learn") {
+        html = inject_before_body_end(
+            &html,
+            r#"<br><a action="bypass -h skill-learn">Learn skills</a><br></body>"#,
+        );
+    }
+
+    let is_sub_master = super::admin::is_subclass_master_npc(npc_self_id, npc_kind, npc_title);
+    if is_sub_master && !html.to_ascii_lowercase().contains("bypass -h subclass") {
+        html = inject_before_body_end(
+            &html,
+            r#"<br><a action="bypass -h subclass menu">Sub Class</a><br></body>"#,
         );
     }
 
@@ -1528,7 +1558,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 44);
+        assert_eq!(BypassCommand::ALL.len(), 46);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");

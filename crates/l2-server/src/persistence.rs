@@ -295,6 +295,43 @@ pub struct NewSkillSpec {
     pub level: i32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubclassRecord {
+    pub class_index: i32,
+    pub class_id: i32,
+    pub level: i32,
+    pub exp: i64,
+    pub sp: i64,
+    pub hp: f64,
+    pub mp: f64,
+    pub cp: f64,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AcquireSkillError {
+    InsufficientSp,
+    MissingItem,
+    InvalidInput(&'static str),
+    Io(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcquireSkillOutcome {
+    pub new_sp: i64,
+    pub consumed_book: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubclassError {
+    LevelTooLow,
+    MaxSubclasses,
+    SlotNotFound,
+    AlreadyActive,
+    InvalidSlot,
+    Io(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedLocationRecord {
     pub id: i64,
@@ -1153,7 +1190,29 @@ impl WorldStore {
             CREATE INDEX IF NOT EXISTS petitions_char_day
                 ON petitions(char_id, day);
             CREATE INDEX IF NOT EXISTS petitions_status_id
-                ON petitions(status, id ASC);",
+                ON petitions(status, id ASC);
+            CREATE TABLE IF NOT EXISTS character_subclasses (
+                characterId INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                classIndex INTEGER NOT NULL,
+                classId INTEGER NOT NULL,
+                level INTEGER NOT NULL,
+                exp INTEGER NOT NULL,
+                sp INTEGER NOT NULL,
+                hp REAL NOT NULL,
+                mp REAL NOT NULL,
+                cp REAL NOT NULL,
+                active INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(characterId, classIndex)
+            );
+            CREATE TABLE IF NOT EXISTS character_subclass_skills (
+                characterId INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                classIndex INTEGER NOT NULL,
+                selfId INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                passive INTEGER NOT NULL,
+                level INTEGER NOT NULL,
+                PRIMARY KEY(characterId, classIndex, selfId)
+            );",
         )
         .map_err(sql_err)?;
         // Idempotent column migrations for older saves.
@@ -1696,6 +1755,489 @@ impl WorldStore {
         tx.commit().map_err(sql_err)?;
         self.pending.remove(&character_id);
         Ok(new_sp)
+    }
+
+    /// Atomically debits `sp_cost`, optionally consumes 1 unequipped non-pet spellbook,
+    /// and upserts `skill` inside a single `IMMEDIATE` transaction.
+    /// Rolls back completely on insufficient SP, missing spellbook, or any SQLite error.
+    #[must_use = "check the returned acquire result; discarding it risks silent SP/book desync"]
+    pub fn acquire_skill_atomic(
+        &mut self,
+        character_id: i64,
+        sp_cost: i64,
+        book_item_id: Option<u32>,
+        skill: &NewSkillSpec,
+    ) -> Result<AcquireSkillOutcome, AcquireSkillError> {
+        if sp_cost < 0 {
+            return Err(AcquireSkillError::InvalidInput("negative_sp_cost"));
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])
+            .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+        tx_require_character(&tx, character_id)
+            .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+        let updated = tx
+            .execute(
+                "UPDATE characters SET sp = sp - ?1 WHERE id = ?2 AND sp >= ?1",
+                params![sp_cost, character_id],
+            )
+            .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+        if updated != 1 {
+            return Err(AcquireSkillError::InsufficientSp);
+        }
+        let mut consumed_book = false;
+        if let Some(book_self_id) = book_item_id {
+            let row: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT id, amount FROM items                      WHERE characterId = ?1 AND selfId = ?2 AND equipped = 0 AND petData IS NULL AND amount > 0                      ORDER BY id LIMIT 1",
+                    params![character_id, i64::from(book_self_id)],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+            let Some((row_id, amount)) = row else {
+                return Err(AcquireSkillError::MissingItem);
+            };
+            if amount == 1 {
+                tx.execute(
+                    "DELETE FROM items WHERE id = ?1 AND characterId = ?2 AND amount = 1",
+                    params![row_id, character_id],
+                )
+                .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+            } else {
+                let changed = tx
+                    .execute(
+                        "UPDATE items SET amount = amount - 1 WHERE id = ?1 AND characterId = ?2 AND amount >= 1",
+                        params![row_id, character_id],
+                    )
+                    .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+                if changed != 1 {
+                    return Err(AcquireSkillError::MissingItem);
+                }
+            }
+            consumed_book = true;
+        }
+        tx.execute(
+            "INSERT INTO skills (selfId, name, passive, level, characterId) VALUES (?1, ?2, ?3, ?4, ?5)              ON CONFLICT(characterId, selfId) DO UPDATE SET name = excluded.name, passive = excluded.passive, level = excluded.level",
+            params![
+                i64::from(skill.self_id),
+                skill.name,
+                i64::from(skill.passive),
+                skill.level,
+                character_id
+            ],
+        )
+        .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+        let new_sp: i64 = tx
+            .query_row(
+                "SELECT sp FROM characters WHERE id = ?1",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+        tx.commit().map_err(|e| AcquireSkillError::Io(e.to_string()))?;
+        self.pending.remove(&character_id);
+        self.finish_sqlite_write(t0);
+        Ok(AcquireSkillOutcome {
+            new_sp,
+            consumed_book,
+        })
+    }
+
+    /// Returns all subclass rows (including base class `classIndex = 0` once initialized), ordered by slot.
+    pub fn fetch_subclasses(&self, character_id: i64) -> Vec<SubclassRecord> {
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT classIndex, classId, level, exp, sp, hp, mp, cp, active              FROM character_subclasses WHERE characterId = ?1 ORDER BY classIndex",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![character_id], |r| {
+            Ok(SubclassRecord {
+                class_index: r.get(0)?,
+                class_id: r.get(1)?,
+                level: r.get(2)?,
+                exp: r.get(3)?,
+                sp: r.get(4)?,
+                hp: r.get(5)?,
+                mp: r.get(6)?,
+                cp: r.get(7)?,
+                active: r.get::<_, i64>(8)? != 0,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    /// Active subclass slot index (`0` = base class, `1..=3` = subclass).
+    pub fn active_subclass_index(&self, character_id: i64) -> i32 {
+        self.conn
+            .query_row(
+                "SELECT classIndex FROM character_subclasses WHERE characterId = ?1 AND active != 0 LIMIT 1",
+                params![character_id],
+                |r| r.get::<_, i32>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+    }
+
+    /// Atomically snapshots the currently active class + skills, inserts a new subclass row
+    /// in the lowest free slot `1..=max_subclasses`, and activates it on `characters` + `skills`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_subclass_atomic(
+        &mut self,
+        character_id: i64,
+        min_level: i32,
+        max_subclasses: usize,
+        new_class_id: i32,
+        start_level: i32,
+        start_exp: i64,
+        start_hp: f64,
+        start_mp: f64,
+        start_cp: f64,
+        effects_json: &str,
+        initial_skills: &[NewSkillSpec],
+    ) -> Result<i32, SubclassError> {
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx_require_character(&tx, character_id)
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        let (cur_class, cur_level, cur_exp, cur_sp, cur_hp, cur_mp, cur_cp): (
+            i32,
+            i32,
+            i64,
+            i64,
+            f64,
+            f64,
+            f64,
+        ) = tx
+            .query_row(
+                "SELECT classId, level, exp, sp, hp, mp, COALESCE(cp, 0.0)                  FROM characters WHERE id = ?1",
+                params![character_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        if cur_level < min_level {
+            return Err(SubclassError::LevelTooLow);
+        }
+        let existing_slots: Vec<(i32, i32, bool)> = {
+            let mut stmt = tx
+                .prepare("SELECT classIndex, level, active FROM character_subclasses WHERE characterId = ?1 ORDER BY classIndex")
+                .map_err(|e| SubclassError::Io(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![character_id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))
+                .map_err(|e| SubclassError::Io(e.to_string()))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| SubclassError::Io(e.to_string()))?
+        };
+        let cur_idx = existing_slots
+            .iter()
+            .find(|(_, _, active)| *active)
+            .map_or(0, |(idx, _, _)| *idx);
+        // C4 rule: every existing subclass must also have reached min_level (75) before adding another.
+        if existing_slots
+            .iter()
+            .filter(|(idx, _, _)| *idx > 0)
+            .any(|(_, lv, active)| (if *active { cur_level } else { *lv }) < min_level)
+        {
+            return Err(SubclassError::LevelTooLow);
+        }
+        let sub_count = existing_slots.iter().filter(|(idx, _, _)| *idx > 0).count();
+        if sub_count >= max_subclasses {
+            return Err(SubclassError::MaxSubclasses);
+        }
+        let mut new_slot = None;
+        for cand in 1..=(max_subclasses as i32) {
+            if !existing_slots.iter().any(|(idx, _, _)| *idx == cand) {
+                new_slot = Some(cand);
+                break;
+            }
+        }
+        let Some(new_slot) = new_slot else {
+            return Err(SubclassError::MaxSubclasses);
+        };
+        // Snapshot currently active class (creates base slot 0 row on first subclass add).
+        tx.execute(
+            "INSERT INTO character_subclasses (characterId, classIndex, classId, level, exp, sp, hp, mp, cp, active)              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)              ON CONFLICT(characterId, classIndex) DO UPDATE SET                classId = excluded.classId, level = excluded.level, exp = excluded.exp, sp = excluded.sp,                hp = excluded.hp, mp = excluded.mp, cp = excluded.cp, active = 0",
+            params![character_id, cur_idx, cur_class, cur_level, cur_exp, cur_sp, cur_hp, cur_mp, cur_cp],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "UPDATE character_subclasses SET active = 0 WHERE characterId = ?1",
+            params![character_id],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM character_subclass_skills WHERE characterId = ?1 AND classIndex = ?2",
+            params![character_id, cur_idx],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO character_subclass_skills (characterId, classIndex, selfId, name, passive, level)              SELECT characterId, ?2, selfId, name, passive, level FROM skills WHERE characterId = ?1",
+            params![character_id, cur_idx],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        // Insert and activate new subclass slot.
+        tx.execute(
+            "INSERT INTO character_subclasses (characterId, classIndex, classId, level, exp, sp, hp, mp, cp, active)              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, 1)",
+            params![character_id, new_slot, new_class_id, start_level, start_exp, start_hp, start_mp, start_cp],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM character_subclass_skills WHERE characterId = ?1 AND classIndex = ?2",
+            params![character_id, new_slot],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute("DELETE FROM skills WHERE characterId = ?1", params![character_id])
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        for sk in initial_skills {
+            tx.execute(
+                "INSERT INTO skills (selfId, name, passive, level, characterId) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![i64::from(sk.self_id), sk.name, i64::from(sk.passive), sk.level, character_id],
+            )
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+            tx.execute(
+                "INSERT INTO character_subclass_skills (characterId, classIndex, selfId, name, passive, level)                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![character_id, new_slot, i64::from(sk.self_id), sk.name, i64::from(sk.passive), sk.level],
+            )
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        }
+        tx.execute(
+            "UPDATE characters SET classId = ?1, level = ?2, exp = ?3, sp = 0,              hp = ?4, maxHp = ?4, mp = ?5, maxMp = ?5, cp = ?6, effects = ?7 WHERE id = ?8",
+            params![new_class_id, start_level, start_exp, start_hp, start_mp, start_cp, effects_json, character_id],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.commit().map_err(|e| SubclassError::Io(e.to_string()))?;
+        self.pending.remove(&character_id);
+        self.finish_sqlite_write(t0);
+        Ok(new_slot)
+    }
+
+    /// Atomically swaps active class + skills between the current slot and `target_index`.
+    pub fn switch_subclass_atomic(
+        &mut self,
+        character_id: i64,
+        target_index: i32,
+        effects_json: &str,
+    ) -> Result<SubclassRecord, SubclassError> {
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx_require_character(&tx, character_id)
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        let cur_idx: Option<i32> = tx
+            .query_row(
+                "SELECT classIndex FROM character_subclasses WHERE characterId = ?1 AND active != 0 LIMIT 1",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        let Some(cur_idx) = cur_idx else {
+            return Err(SubclassError::SlotNotFound);
+        };
+        if cur_idx == target_index {
+            return Err(SubclassError::AlreadyActive);
+        }
+        let target: Option<SubclassRecord> = tx
+            .query_row(
+                "SELECT classIndex, classId, level, exp, sp, hp, mp, cp, active                  FROM character_subclasses WHERE characterId = ?1 AND classIndex = ?2",
+                params![character_id, target_index],
+                |r| {
+                    Ok(SubclassRecord {
+                        class_index: r.get(0)?,
+                        class_id: r.get(1)?,
+                        level: r.get(2)?,
+                        exp: r.get(3)?,
+                        sp: r.get(4)?,
+                        hp: r.get(5)?,
+                        mp: r.get(6)?,
+                        cp: r.get(7)?,
+                        active: r.get::<_, i64>(8)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        let Some(mut target) = target else {
+            return Err(SubclassError::SlotNotFound);
+        };
+        let (cur_class, cur_level, cur_exp, cur_sp, cur_hp, cur_mp, cur_cp): (
+            i32,
+            i32,
+            i64,
+            i64,
+            f64,
+            f64,
+            f64,
+        ) = tx
+            .query_row(
+                "SELECT classId, level, exp, sp, hp, mp, COALESCE(cp, 0.0)                  FROM characters WHERE id = ?1",
+                params![character_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "UPDATE character_subclasses SET classId = ?1, level = ?2, exp = ?3, sp = ?4,              hp = ?5, mp = ?6, cp = ?7, active = 0 WHERE characterId = ?8 AND classIndex = ?9",
+            params![cur_class, cur_level, cur_exp, cur_sp, cur_hp, cur_mp, cur_cp, character_id, cur_idx],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM character_subclass_skills WHERE characterId = ?1 AND classIndex = ?2",
+            params![character_id, cur_idx],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO character_subclass_skills (characterId, classIndex, selfId, name, passive, level)              SELECT characterId, ?2, selfId, name, passive, level FROM skills WHERE characterId = ?1",
+            params![character_id, cur_idx],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "UPDATE character_subclasses SET active = 1 WHERE characterId = ?1 AND classIndex = ?2",
+            params![character_id, target_index],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "UPDATE characters SET classId = ?1, level = ?2, exp = ?3, sp = ?4,              hp = ?5, maxHp = ?5, mp = ?6, maxMp = ?6, cp = ?7, effects = ?8 WHERE id = ?9",
+            params![
+                target.class_id,
+                target.level,
+                target.exp,
+                target.sp,
+                target.hp,
+                target.mp,
+                target.cp,
+                effects_json,
+                character_id
+            ],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute("DELETE FROM skills WHERE characterId = ?1", params![character_id])
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO skills (selfId, name, passive, level, characterId)              SELECT selfId, name, passive, level, characterId FROM character_subclass_skills              WHERE characterId = ?1 AND classIndex = ?2",
+            params![character_id, target_index],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.commit().map_err(|e| SubclassError::Io(e.to_string()))?;
+        self.pending.remove(&character_id);
+        self.finish_sqlite_write(t0);
+        target.active = true;
+        Ok(target)
+    }
+
+    /// Atomically replaces subclass slot `target_index` (must be `>= 1`) with a fresh Lv40 class.
+    /// If `target_index` is currently active, updates `characters`, `skills`, and `effects` in lockstep.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cancel_and_replace_subclass_atomic(
+        &mut self,
+        character_id: i64,
+        target_index: i32,
+        new_class_id: i32,
+        start_level: i32,
+        start_exp: i64,
+        start_hp: f64,
+        start_mp: f64,
+        start_cp: f64,
+        effects_json: &str,
+        initial_skills: &[NewSkillSpec],
+    ) -> Result<bool, SubclassError> {
+        if target_index <= 0 {
+            return Err(SubclassError::InvalidSlot);
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx_require_character(&tx, character_id)
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        let active_flag: Option<i64> = tx
+            .query_row(
+                "SELECT active FROM character_subclasses WHERE characterId = ?1 AND classIndex = ?2",
+                params![character_id, target_index],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        let Some(active_flag) = active_flag else {
+            return Err(SubclassError::SlotNotFound);
+        };
+        let was_active = active_flag != 0;
+        tx.execute(
+            "UPDATE character_subclasses SET classId = ?1, level = ?2, exp = ?3, sp = 0,              hp = ?4, mp = ?5, cp = ?6 WHERE characterId = ?7 AND classIndex = ?8",
+            params![new_class_id, start_level, start_exp, start_hp, start_mp, start_cp, character_id, target_index],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM character_subclass_skills WHERE characterId = ?1 AND classIndex = ?2",
+            params![character_id, target_index],
+        )
+        .map_err(|e| SubclassError::Io(e.to_string()))?;
+        for sk in initial_skills {
+            tx.execute(
+                "INSERT INTO character_subclass_skills (characterId, classIndex, selfId, name, passive, level)                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![character_id, target_index, i64::from(sk.self_id), sk.name, i64::from(sk.passive), sk.level],
+            )
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        }
+        if was_active {
+            tx.execute("DELETE FROM skills WHERE characterId = ?1", params![character_id])
+                .map_err(|e| SubclassError::Io(e.to_string()))?;
+            for sk in initial_skills {
+                tx.execute(
+                    "INSERT INTO skills (selfId, name, passive, level, characterId) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![i64::from(sk.self_id), sk.name, i64::from(sk.passive), sk.level, character_id],
+                )
+                .map_err(|e| SubclassError::Io(e.to_string()))?;
+            }
+            tx.execute(
+                "UPDATE characters SET classId = ?1, level = ?2, exp = ?3, sp = 0,                  hp = ?4, maxHp = ?4, mp = ?5, maxMp = ?5, cp = ?6, effects = ?7 WHERE id = ?8",
+                params![new_class_id, start_level, start_exp, start_hp, start_mp, start_cp, effects_json, character_id],
+            )
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
+        }
+        tx.commit().map_err(|e| SubclassError::Io(e.to_string()))?;
+        self.pending.remove(&character_id);
+        self.finish_sqlite_write(t0);
+        Ok(was_active)
     }
 
     /// Shortcut rows of the `shortcuts` table for `character_id`, ordered by slot.
@@ -4195,6 +4737,12 @@ impl WorldStore {
             "UPDATE characters SET classId = ?1, hp = ?2, maxHp = ?3, mp = ?4, maxMp = ?5 \
              WHERE id = ?6",
             params![class_id, hp, max_hp, mp, max_mp, character_id],
+        )
+        .map_err(sql_err)?;
+        tx.execute(
+            "UPDATE character_subclasses SET classId = ?1, hp = ?2, mp = ?3 \
+             WHERE characterId = ?4 AND active != 0",
+            params![class_id, hp, mp, character_id],
         )
         .map_err(sql_err)?;
         tx.commit().map_err(sql_err)?;

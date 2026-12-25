@@ -2072,33 +2072,33 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if full.summary.domains.len() != 11 {
             return Err(format!("expected 11 domains, got {}", full.summary.domains.len()));
         }
-        if full.summary.mapped_oracle_checks != 183 {
+        if full.summary.mapped_oracle_checks != 186 {
             return Err(format!(
-                "expected 183 mapped oracle checks (incl. 4 harness infra), got {}",
+                "expected 186 mapped oracle checks (incl. 4 harness infra), got {}",
                 full.summary.mapped_oracle_checks
             ));
         }
         if full.summary.c4_parity_complete {
             return Err("c4ParityComplete must be false while non-green contracts or JS debt remain".to_string());
         }
-        if full.summary.verified_e2e_green != 79 {
+        if full.summary.verified_e2e_green != 81 {
             return Err(format!(
-                "expected exactly 79 VerifiedE2eGreen checks, got {}",
+                "expected exactly 81 VerifiedE2eGreen checks, got {}",
                 full.summary.verified_e2e_green
             ));
         }
         let d6 = build_completeness_map_report(repo_root, Some(DomainId::Domain6));
-        for (cid, needle) in [
-            ("d6.skill_trainer_learning", "autoLearnSkills"),
-            ("d6.class_transfers_1_2_3", "autoClassMaster"),
+        for (cid, expected_status, needle) in [
+            ("d6.skill_trainer_learning", crate::c4_map::ContractStatus::VerifiedE2eGreen, "autoLearnSkills"),
+            ("d6.class_transfers_1_2_3", crate::c4_map::ContractStatus::SmokeOnly, "autoClassMaster"),
         ] {
             let c = d6
                 .contracts
                 .iter()
                 .find(|c| c.id == cid)
                 .ok_or_else(|| format!("missing {cid} in D6 map"))?;
-            if c.status != crate::c4_map::ContractStatus::Blind {
-                return Err(format!("{cid} must remain Blind until canonical C4 oracle passes"));
+            if c.status != expected_status {
+                return Err(format!("{cid} expected {expected_status:?}, got {:?}", c.status));
             }
             if !c.temporary_shortcut.as_deref().is_some_and(|s| s.contains(needle)) {
                 return Err(format!("{cid} missing temporary_shortcut mentioning {needle}"));

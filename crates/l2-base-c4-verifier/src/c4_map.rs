@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 183
-//! normal-path oracle checks across the 8 verifier modules (179 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 186
+//! normal-path oracle checks across the 8 verifier modules (182 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 183/183 check bijection.
+/// but explicitly accounted for in the 186/186 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 183 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 186 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -398,7 +398,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "clans_economy_endgame::private_store_manage_sell",
     "clans_economy_endgame::private_store_buy_package",
     "clans_economy_endgame::private_store_quit_unlocks_trade",
-    // c4_services_world (22)
+    // c4_services_world (25)
     "c4_services_world::karma_npc_refusal",
     "c4_services_world::multisell_list_tax_enchant",
     "c4_services_world::quest_limit_16",
@@ -421,6 +421,9 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::weight_penalties",
     "c4_services_world::grade_penalties",
     "c4_services_world::inventory_warehouse_slot_limits",
+    "c4_services_world::class_transfers_1_2_3",
+    "c4_services_world::skill_trainer_learning",
+    "c4_services_world::subclass_system",
     // c4_combat_skills (26)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
@@ -1835,27 +1838,27 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d6.class_transfers_1_2_3",
         domain: DomainId::Domain6,
         title: "Live 1st, 2nd & 3rd Class Transfers across all 5 races",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for real 1st, 2nd, and 3rd class-transfer quests and NPC promotions across all 5 races.",
+        status: ContractStatus::SmokeOnly,
+        linked_checks: &["c4_services_world::class_transfers_1_2_3"],
+        gap_reason: "Live E2E covers Lv20/40/76 NPC promotions across 5 Fighter branches at Temple Priest 7070, GM questless refusal, and relog persistence; does not execute real 1st-profession (Q401-Q418), 2nd-profession (Q211-Q233), or 3rd-profession (Q1001) quests, mark-gated Grand Master promotions, or Mystic branches.",
         temporary_shortcut: Some("autoClassMaster (opt-in, default false)"),
     },
     C4Contract {
         id: "d6.skill_trainer_learning",
         domain: DomainId::Domain6,
         title: "C4 Skill Trainer learning (0x6b/0x6c, SP deduction & Spellbooks)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage verifying full trainer list, SP deduction, spellbook consumption, and learned skill usability.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::skill_trainer_learning"],
+        gap_reason: "",
         temporary_shortcut: Some("autoLearnSkills (opt-in, default false)"),
     },
     C4Contract {
         id: "d6.subclass_system",
         domain: DomainId::Domain6,
         title: "Subclass system (75+ -> 40 add & switching)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for subclass eligibility, addition, switching, separate skills/items, and stat recomputation.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::subclass_system"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2631,13 +2634,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 183/183 check bijection, and (when
+/// Validates structural invariants, exact 186/186 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 183 {
+    if ALL_ORACLE_CHECK_IDS.len() != 186 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 183 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 186 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }
