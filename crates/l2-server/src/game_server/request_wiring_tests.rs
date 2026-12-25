@@ -279,7 +279,7 @@ fn is_ambient_other_move(pkt: &[u8], self_char_id: i32) -> bool {
 fn recv_ignoring_ambient_move(client: &mut RawClient, self_char_id: i32) -> Vec<u8> {
     loop {
         let pkt = client.recv_packet();
-        if !is_ambient_other_move(&pkt, self_char_id) {
+        if !is_ambient_other_move(&pkt, self_char_id) && !is_ambient_vitals_regen(&pkt) {
             return pkt;
         }
     }
@@ -310,12 +310,7 @@ fn send_expect_action_failed_ignoring_ambient(
     body: Vec<u8>,
 ) {
     client.send_packet(body);
-    let reply = loop {
-        let pkt = recv_ignoring_ambient_move(client, self_char_id);
-        if !is_ambient_vitals_regen(&pkt) {
-            break pkt;
-        }
-    };
+    let reply = recv_ignoring_ambient_move(client, self_char_id);
     assert_eq!(
         reply[0], 0x25,
         "expected ActionFailed (0x25), got 0x{:02x}",
