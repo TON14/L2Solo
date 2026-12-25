@@ -3583,6 +3583,11 @@ fn check_new_1_9_resurrect_low_wit(
             ));
         }
 
+        // Move victim and Shillien Oracle out of Gora Werewolf aggro immediately so round 2
+        // has zero premature deaths or stale mob aggro while fighter shops in Giran.
+        admin_teleport_and_appear(&mut victim, GIRAN_PEACE_SPOT.0, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut so, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
+
         // Live TCP RequestUseItem dispatch for Scroll of Resurrection (737 -> skill 2014, 0% restore):
         // buy 2x 737 from Merchant Helvetia (7081), verify negative control on living victim leaves
         // count=2, then kill victim and use 737 over TCP with low-WIT fighter (WIT=11) -> single consume
@@ -3616,8 +3621,8 @@ fn check_new_1_9_resurrect_low_wit(
             .ok_or("bought scroll 737 missing from inventory")?;
 
         // Negative control: scroll 737 on LIVING victim emits ActionFailed and does not consume.
-        admin_teleport_and_appear(&mut fighter, mob.x + 60, mob.y, mob.z, timeout)?;
-        select_target(&mut fighter, victim_id, mob.x + 30, mob.y, mob.z, timeout)?;
+        admin_teleport_and_appear(&mut fighter, GIRAN_PEACE_SPOT.0 + 40, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
+        select_target(&mut fighter, victim_id, GIRAN_PEACE_SPOT.0, GIRAN_PEACE_SPOT.1, GIRAN_PEACE_SPOT.2, timeout)?;
         let seq_neg = fighter.next_seq();
         fighter.use_item(scroll_obj)?;
         fighter
@@ -3629,23 +3634,54 @@ fn check_new_1_9_resurrect_low_wit(
             gaps.push(format!("scroll_737_living_neg_consumed(count={count_neg})"));
         }
 
-        // Re-locate a live Gora Werewolf and teleport victim right beside it so round 2
-        // does not miss a mob that wandered while fighter bought scrolls in Giran.
+        // Round 2: teleport victim and fighter beside a fresh live Gora Werewolf (preferring one
+        // distinct from round 1). Record seq_die2 BEFORE moving next to the aggressive mob so an
+        // instant aggro kill cannot be missed, wait for combat engagement before cancelling
+        // victim's target, and allow up to 40s for the Lv10 victim to die.
+        // Level fighter to 40 (still class 0, base WIT=11) and keep it 350u from victim
+        // (within scroll 2014 cast_range=400, outside mob aggro) so the 15s static scroll
+        // cast cannot be interrupted by Gora Werewolf after victim dies.
+        admin_set_level(&mut fighter, 40, timeout)?;
+        let mut excl = std::collections::HashSet::new();
+        excl.insert(mob.object_id);
         admin_teleport_and_appear(&mut victim, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
-        let mob2 = wait_for_mob(&mut victim, GORA_WEREWOLF_ID, true, &std::collections::HashSet::new(), 2500.0, timeout)?;
-        admin_teleport_and_appear(&mut victim, mob2.x + 30, mob2.y, mob2.z, timeout)?;
-        admin_teleport_and_appear(&mut fighter, mob2.x + 60, mob2.y, mob2.z, timeout)?;
+        let mob2 = wait_for_mob(&mut victim, GORA_WEREWOLF_ID, true, &excl, 2500.0, timeout)
+            .or_else(|_| wait_for_mob(&mut victim, GORA_WEREWOLF_ID, true, &std::collections::HashSet::new(), 2500.0, timeout))?;
         let seq_die2 = victim.next_seq();
-        select_target(&mut victim, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout)?;
-        victim.attack(mob2.object_id, mob2.x, mob2.y, mob2.z, false)?;
-        let _ = stop_auto_attack(&mut victim, (mob2.x + 30, mob2.y, mob2.z));
-        victim
-            .wait_packet(seq_die2, Duration::from_secs(25), |p| {
-                p.opcode == Some(0x06)
-                    && p.body.len() >= 5
-                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == victim_id
-            })
-            .map_err(|_| "lw_gora_werewolf_did_not_kill_victim_round2".to_string())?;
+        admin_teleport_and_appear(&mut victim, mob2.x + 30, mob2.y, mob2.z, timeout)?;
+        admin_teleport_and_appear(&mut fighter, mob2.x + 380, mob2.y, mob2.z, timeout)?;
+        let is_victim_die = |p: &crate::wire_client::LoggedPacket| {
+            p.opcode == Some(0x06)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == victim_id
+        };
+        if !victim.packets_from(seq_die2).any(is_victim_die) {
+            select_target(&mut victim, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout)?;
+            victim.attack(mob2.object_id, mob2.x, mob2.y, mob2.z, false)?;
+            // Wait until the mob actually hits back (Attack 0x05) or victim dies (0x06) before
+            // clearing target — avoids cancelling the attack before aggro is established.
+            let _ = victim.wait_packet(seq_die2, Duration::from_secs(5), |p| {
+                is_victim_die(p)
+                    || (p.opcode == Some(0x05)
+                        && p.body.len() >= 9
+                        && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mob2.object_id)
+            });
+            if !victim.packets_from(seq_die2).any(is_victim_die) {
+                let _ = victim.target_cancel();
+            }
+        }
+        let die2_deadline = Instant::now() + Duration::from_secs(40);
+        let mut saw_die2 = victim.packets_from(seq_die2).any(is_victim_die);
+        while !saw_die2 && Instant::now() < die2_deadline {
+            let _ = victim.poll_packet(Duration::from_millis(120));
+            let _ = fighter.poll_packet(Duration::from_millis(40));
+            let _ = so.poll_packet(Duration::from_millis(10));
+            saw_die2 = victim.packets_from(seq_die2).any(is_victim_die);
+        }
+        if !saw_die2 {
+            let saw_atk = victim.packets_from(seq_die2).filter(|p| p.opcode == Some(0x05)).count();
+            return Err(format!("lw_gora_werewolf_did_not_kill_victim_round2(mob2_id={}, atk_pkts={saw_atk})", mob2.object_id));
+        }
         victim.pump(Duration::from_millis(250));
         let (exp_dead2, pending_dead2, lost_exp2, _) = read_char_exp_and_pending_res_ro(db_path, "HeadlessLwV")?;
         if pending_dead2 == 0 || lost_exp2 <= 0 {
@@ -3662,9 +3698,25 @@ fn check_new_1_9_resurrect_low_wit(
         if msu.skill_id != 2014 {
             gaps.push(format!("scroll_737_wrong_skill_id({})", msu.skill_id));
         }
-        let dlg2_pkt = victim
-            .wait_packet(seq_sc_v, Duration::from_secs(22), |p| p.opcode == Some(0xed))
-            .map_err(|e| format!("scroll 737 missing ConfirmDlg (0xed): {e}"))?;
+        let dlg2_deadline = Instant::now() + Duration::from_secs(22);
+        let mut dlg2_pkt = None;
+        while Instant::now() < dlg2_deadline {
+            let _ = victim.poll_packet(Duration::from_millis(120));
+            let _ = fighter.poll_packet(Duration::from_millis(40));
+            if let Some(p) = victim.packets_from(seq_sc_v).find(|p| p.opcode == Some(0xed)) {
+                dlg2_pkt = Some(p.clone());
+                break;
+            }
+            if fighter.packets_from(seq_sc).any(|p| p.opcode == Some(0x49)) {
+                return Err("scroll_737_cast_interrupted_0x49".to_string());
+            }
+        }
+        let dlg2_pkt = dlg2_pkt.ok_or_else(|| {
+            format!(
+                "scroll 737 missing ConfirmDlg (0xed) within 22s (fighter_hp={:?})",
+                latest_actor_hp(&fighter, fighter.actor_id().unwrap_or(0), seq_sc)
+            )
+        })?;
         let dlg2 = decode_confirm_dlg(&dlg2_pkt.body).map_err(|e| format!("decode scroll 0xed: {e}"))?;
         let seq_acc2 = victim.next_seq();
         victim.confirm_dlg_answer(dlg2.message_id, 1, dlg2.requester_id.unwrap_or(0))?;
