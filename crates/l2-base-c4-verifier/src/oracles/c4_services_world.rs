@@ -5504,6 +5504,17 @@ fn read_clan_id_ro(db_path: &Path, clan_name: &str) -> Result<i64, String> {
     .map_err(|e| format!("read_clan_id_ro({clan_name}): {e}"))
 }
 
+fn wait_trailing_action_failed(
+    cli: &mut C4WireClient,
+    after_seq: u64,
+    timeout: Duration,
+    ctx: &str,
+) -> Result<(), (String, Option<String>)> {
+    cli.wait_packet(after_seq.saturating_add(1), timeout, |p| p.opcode == Some(0x25))
+        .map(|_| ())
+        .map_err(|e| fail_ev(format!("{ctx} missing trailing ActionFailed (0x25)"), e))
+}
+
 fn check_d1_freight_delivery(
     game_port: u16,
     db_path: &Path,
@@ -5538,9 +5549,17 @@ fn check_d1_freight_delivery(
     let mut c1b_opt: Option<C4WireClient> = None;
     let res: Result<String, (String, Option<String>)> = (|| {
         // 1. Non-Freightman Warehouse Keeper Wilford (7005) refuses freight UI & opcodes.
+        let sq_wilford = c1.next_seq();
         let (_, wilford_html) =
             talk_to_npc_at(&mut c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout)
                 .map_err(fail_msg)?;
+        let wilford_html_seq = c1
+            .packets_from(sq_wilford)
+            .filter(|p| p.opcode == Some(0x0f))
+            .map(|p| p.seq)
+            .last()
+            .ok_or_else(|| fail_msg("Wilford talk did not log NpcHtmlMessage (0x0f)"))?;
+        wait_trailing_action_failed(&mut c1, wilford_html_seq, timeout, "Wilford talk 0x0f")?;
         if wilford_html.contains("freight-deposit") || wilford_html.contains("freight-withdraw") {
             return Err(fail_msg("Wilford (non-Freightman) unexpectedly exposed freight links"));
         }
@@ -5573,6 +5592,7 @@ fn check_d1_freight_delivery(
         let p_to0 = c1
             .wait_packet(sq, timeout, |p| p.opcode == Some(0xc2))
             .map_err(|e| fail_ev("single-char freight-deposit missing PackageToList (0xc2)", e))?;
+        wait_trailing_action_failed(&mut c1, p_to0.seq, timeout, "single-char freight-deposit 0xc2")?;
         let to0 = decode_package_to_list(&p_to0.body)
             .map_err(|e| fail_ev("decode empty 0xc2 failed", e.to_string()))?;
         if !to0.recipients.is_empty() {
@@ -5663,6 +5683,7 @@ fn check_d1_freight_delivery(
         let p_to = c1
             .wait_packet(sq, timeout, |p| p.opcode == Some(0xc2))
             .map_err(|e| fail_ev("missing 0xc2 with CHAR_1B", e))?;
+        wait_trailing_action_failed(&mut c1, p_to.seq, timeout, "freight-deposit 0xc2")?;
         let to = decode_package_to_list(&p_to.body)
             .map_err(|e| fail_ev("decode 0xc2 failed", e.to_string()))?;
         if to.recipients != vec![(char_1b_i32, CHAR_1B.to_string())] {
@@ -5677,6 +5698,7 @@ fn check_d1_freight_delivery(
         let p_send = c1
             .wait_packet(sq, timeout, |p| p.opcode == Some(0xc3))
             .map_err(|e| fail_ev("missing PackageSendableList (0xc3)", e))?;
+        wait_trailing_action_failed(&mut c1, p_send.seq, timeout, "freight 0x9e -> 0xc3")?;
         let send_list = decode_package_sendable_list(&p_send.body)
             .map_err(|e| fail_ev("decode 0xc3 failed", e.to_string()))?;
         if send_list.target_char_id != char_1b_i32 || i64::from(send_list.adena) != adena_pre_neg {
@@ -5714,11 +5736,13 @@ fn check_d1_freight_delivery(
             .map_err(|e| fail_ev("0x31 during freight session not refused with 0x25", e))?;
         let sq = c1.next_seq();
         c1.request_package_send(char_1b_i32, &[(ss_obj, 1), (hp_obj, 5)]).map_err(fail_msg)?;
-        let _ = wait_sysmsg_id(&mut c1, sq, 279, timeout)
+        let p_msg = c1
+            .wait_packet(sq, timeout, |p| {
+                p.opcode == Some(0x64)
+                    && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 279)
+            })
             .map_err(|e| fail_ev("insufficient fee 0x9f missing SYSMSG_NOT_ENOUGH_ADENA(279)", e))?;
-        let _ = c1
-            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
-            .map_err(|e| fail_ev("insufficient fee 0x9f not refused with 0x25", e))?;
+        wait_trailing_action_failed(&mut c1, p_msg.seq, timeout, "insufficient fee 0x9f")?;
         if !read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.is_empty()
             || read_char_adena_ro(db_path, CHAR_1A).map_err(fail_msg)? != adena_pre_neg
         {
@@ -5731,10 +5755,12 @@ fn check_d1_freight_delivery(
         let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
         let sq = c1.next_seq();
         c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
-        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        let p_to = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        wait_trailing_action_failed(&mut c1, p_to.seq, timeout, "positive freight-deposit 0xc2")?;
         let sq = c1.next_seq();
         c1.request_package_sendable_item_list(char_1b_i32).map_err(fail_msg)?;
-        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        let p_send = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        wait_trailing_action_failed(&mut c1, p_send.seq, timeout, "positive freight 0x9e -> 0xc3")?;
         let sq = c1.next_seq();
         c1.request_package_send(char_1b_i32, &[(ss_obj, 1), (hp_obj, 5)]).map_err(fail_msg)?;
         let p_inv = c1
@@ -5806,10 +5832,12 @@ fn check_d1_freight_delivery(
         let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
         let sq = c1.next_seq();
         c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
-        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        let p_to = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        wait_trailing_action_failed(&mut c1, p_to.seq, timeout, "fill freight-deposit 0xc2")?;
         let sq = c1.next_seq();
         c1.request_package_sendable_item_list(char_1b_i32).map_err(fail_msg)?;
-        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        let p_send = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        wait_trailing_action_failed(&mut c1, p_send.seq, timeout, "fill freight 0x9e -> 0xc3")?;
         let fill_18: Vec<(i32, i32)> = d_objs[..18].iter().map(|&oid| (oid, 1)).collect();
         let sq = c1.next_seq();
         c1.request_package_send(char_1b_i32, &fill_18).map_err(fail_msg)?;
@@ -5824,10 +5852,12 @@ fn check_d1_freight_delivery(
         let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
         let sq = c1.next_seq();
         c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
-        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        let p_to = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        wait_trailing_action_failed(&mut c1, p_to.seq, timeout, "cap freight-deposit 0xc2")?;
         let sq = c1.next_seq();
         c1.request_package_sendable_item_list(char_1b_i32).map_err(fail_msg)?;
-        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        let p_send = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        wait_trailing_action_failed(&mut c1, p_send.seq, timeout, "cap freight 0x9e -> 0xc3")?;
         let sq = c1.next_seq();
         c1.request_package_send(char_1b_i32, &[(d_objs[18], 1)]).map_err(fail_msg)?;
         let _ = c1
@@ -5857,6 +5887,7 @@ fn check_d1_freight_delivery(
         let p_s_wd = c1
             .wait_packet(sq, timeout, |p| p.opcode == Some(0x42))
             .map_err(|e| fail_ev("sender freight-withdraw missing 0x42", e))?;
+        wait_trailing_action_failed(&mut c1, p_s_wd.seq, timeout, "sender freight-withdraw 0x42")?;
         let s_wd = decode_warehouse_list(&p_s_wd.body, 0x42)
             .map_err(|e| fail_ev("decode sender 0x42 failed", e.to_string()))?;
         if s_wd.wh_type != 4 || !s_wd.items.is_empty() {
@@ -5885,6 +5916,7 @@ fn check_d1_freight_delivery(
         let p_b_wd = c1b
             .wait_packet(sq, timeout, |p| p.opcode == Some(0x42))
             .map_err(|e| fail_ev("recipient freight-withdraw missing 0x42", e))?;
+        wait_trailing_action_failed(c1b, p_b_wd.seq, timeout, "recipient freight-withdraw 0x42")?;
         let b_wd = decode_warehouse_list(&p_b_wd.body, 0x42)
             .map_err(|e| fail_ev("decode recipient 0x42 failed", e.to_string()))?;
         if b_wd.wh_type != 4 || b_wd.items.len() != 20 {
@@ -5916,11 +5948,11 @@ fn check_d1_freight_delivery(
         // Partial withdraw 2 of 6 Healing Potions -> 4 left in freight.
         let sq = c1b.next_seq();
         c1b.warehouse_withdraw_items(&[(f_hp_id, 2)]).map_err(fail_msg)?;
-        let _ = c1b
+        let p_b_inv = c1b
             .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
             .map_err(|e| fail_ev("partial freight withdraw missing 0x1b", e))?;
         let p_b_wd2 = c1b
-            .wait_packet(sq, timeout, |p| p.opcode == Some(0x42))
+            .wait_packet(p_b_inv.seq.saturating_add(1), timeout, |p| p.opcode == Some(0x42))
             .map_err(|e| fail_ev("partial freight withdraw missing 0x42", e))?;
         let b_wd2 = decode_warehouse_list(&p_b_wd2.body, 0x42)
             .map_err(|e| fail_ev("decode 0x42 after partial withdraw", e.to_string()))?;
@@ -6017,6 +6049,7 @@ fn check_d1_castle_shop_tax_live(
             let p_list0 = c1
                 .wait_packet(sq, timeout, |p| p.opcode == Some(0x11))
                 .map_err(|e| fail_ev("Simplon ownerless 0x11 failed", e))?;
+            wait_trailing_action_failed(&mut c1, p_list0.seq, timeout, "Simplon ownerless 0x11")?;
             let list0 = decode_purchase_list(&p_list0.body)
                 .map_err(|e| fail_ev("decode Simplon 0x11 failed", e.to_string()))?;
             let p0 = list0
@@ -6136,6 +6169,7 @@ fn check_d1_castle_shop_tax_live(
             let p_list15 = c2
                 .wait_packet(sq, timeout, |p| p.opcode == Some(0x11))
                 .map_err(|e| fail_ev("Simplon 15% 0x11 failed", e))?;
+            wait_trailing_action_failed(&mut c2, p_list15.seq, timeout, "Simplon 15% 0x11")?;
             let list15 = decode_purchase_list(&p_list15.body)
                 .map_err(|e| fail_ev("decode Simplon 15% 0x11", e.to_string()))?;
             let p15 = list15
@@ -6164,16 +6198,14 @@ fn check_d1_castle_shop_tax_live(
             let sq = c2.next_seq();
             send_purchase_many_raw(&mut c2, list15.list_id, &[(ROUND_SHIELD_ID, 1)])
                 .map_err(fail_msg)?;
-            let _ = c2
+            let p_speak = c2
                 .wait_packet(sq, timeout, |p| {
                     p.opcode == Some(0x4a)
                         && decode_speak(&p.body)
                             .is_ok_and(|sp| sp.text.contains("shop quote has changed"))
                 })
                 .map_err(|e| fail_ev("stale quote purchase missing Speak warning", e))?;
-            let _ = c2
-                .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
-                .map_err(|e| fail_ev("stale quote purchase missing ActionFailed (0x25)", e))?;
+            wait_trailing_action_failed(&mut c2, p_speak.seq, timeout, "stale quote purchase 0x4a")?;
             let (_, _, tr_stale, inc_stale) =
                 read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
             if read_char_adena_ro(&db_path, CHAR_2).map_err(fail_msg)? != c2_adena_pre_stale
@@ -6190,6 +6222,7 @@ fn check_d1_castle_shop_tax_live(
             let p_list10 = c2
                 .wait_packet(sq, timeout, |p| p.opcode == Some(0x11))
                 .map_err(|e| fail_ev("Simplon 10% 0x11 failed", e))?;
+            wait_trailing_action_failed(&mut c2, p_list10.seq, timeout, "Simplon 10% 0x11")?;
             let list10 = decode_purchase_list(&p_list10.body)
                 .map_err(|e| fail_ev("decode Simplon 10% 0x11", e.to_string()))?;
             let p10 = list10
@@ -6249,6 +6282,7 @@ fn check_d1_castle_shop_tax_live(
             let p_list_trib = c1
                 .wait_packet(sq, timeout, |p| p.opcode == Some(0x11))
                 .map_err(|e| fail_ev("Simplon tribute buy 0x11 failed", e))?;
+            wait_trailing_action_failed(&mut c1, p_list_trib.seq, timeout, "Simplon tribute 0x11")?;
             let list_trib = decode_purchase_list(&p_list_trib.body)
                 .map_err(|e| fail_ev("decode tribute 0x11", e.to_string()))?;
             let sq = c1.next_seq();
