@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 186
-//! normal-path oracle checks across the 8 verifier modules (182 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 188
+//! normal-path oracle checks across the 8 verifier modules (184 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 186/186 check bijection.
+/// but explicitly accounted for in the 188/188 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 186 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 188 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -473,8 +473,10 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_party_pets_ai::mob_social_assist_clan_attacked",
     "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset",
     "c4_party_pets_ai::geodata_los_diagonal_slope_and_closed_doors",
-    // c4_endgame_systems (15)
+    // c4_endgame_systems (17)
     "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
+    "c4_endgame_systems::crystallize_live",
+    "c4_endgame_systems::dwarven_craft_live",
     "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
     "c4_endgame_systems::clan_penalties_5d_7d_10d",
     "c4_endgame_systems::alliance_oust_24h_penalty",
@@ -1304,9 +1306,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d3.dwarven_craft_live",
         domain: DomainId::Domain3,
         title: "Dwarven Craft live (0xaf Create Item, recipe register, MP/ingredients, 60%/70%/100% RNG)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for recipe registration, ingredient/MP deduction, and crafted output across success rates.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_endgame_systems::dwarven_craft_live"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1322,9 +1324,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d3.crystallize_live",
         domain: DomainId::Domain3,
         title: "Item Crystallize (0x72)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for crystallizing grade equipment into exact crystal counts and enforcing Crystallize skill level.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_endgame_systems::crystallize_live"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1376,9 +1378,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d3.fishing_wire_packets_ex_13_to_16",
         domain: DomainId::Domain3,
         title: "Fishing extended packets (0xfe:0x13..0x16)",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_endgame_systems::fishing_wire_packets_ex_13_to_16"],
-        gap_reason: "Tests 0xfe 0x13 only; omits 0x14, 0x15, 0x16 and full catch completion.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
 
@@ -2634,13 +2636,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 186/186 check bijection, and (when
+/// Validates structural invariants, exact 188/188 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 186 {
+    if ALL_ORACLE_CHECK_IDS.len() != 188 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 186 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 188 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

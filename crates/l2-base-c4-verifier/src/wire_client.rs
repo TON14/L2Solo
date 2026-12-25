@@ -1736,6 +1736,27 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
+    /// Sends `RecipeItemMakeInfo (0xae)`.
+    pub fn recipe_item_make_info(&mut self, recipe_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xae);
+        w.write_d(recipe_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `RecipeItemMakeSelf (0xaf)`.
+    pub fn recipe_item_make_self(&mut self, recipe_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xaf);
+        w.write_d(recipe_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `CrystallizeItem (0x72)`.
+    pub fn crystallize_item(&mut self, object_id: i32, count: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x72);
+        w.write_d(object_id).write_d(count);
+        self.send_packet(w)
+    }
+
     /// Best-effort graceful `Logout (0x09)` and socket close.
     pub fn logout_graceful(&mut self, timeout: Duration) {
         if self.actor_id.is_some() {
@@ -3725,9 +3746,10 @@ pub struct ExFishingStartPacket {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    pub is_night_lure: bool,
 }
 
-/// Decodes `ExFishingStart` (`0xfe 0x13`).
+/// Decodes `ExFishingStart` (`0xfe 0x13`, 24 bytes `(ch)dddddc`).
 pub fn decode_ex_fishing_start(buf: &[u8]) -> Result<ExFishingStartPacket, DecodeError> {
     let mut r = begin_decode(buf, 0xfe)?;
     let sub = r.read_h()?;
@@ -3743,6 +3765,157 @@ pub fn decode_ex_fishing_start(buf: &[u8]) -> Result<ExFishingStartPacket, Decod
         x: r.read_d()?,
         y: r.read_d()?,
         z: r.read_d()?,
+        is_night_lure: r.read_c()? != 0,
+    })
+}
+
+/// Decoded `ExFishingEnd` (`0xfe 0x14`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExFishingEndPacket {
+    pub object_id: i32,
+    pub is_win: bool,
+}
+
+/// Decodes `ExFishingEnd` (`0xfe 0x14`).
+pub fn decode_ex_fishing_end(buf: &[u8]) -> Result<ExFishingEndPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xfe)?;
+    let sub = r.read_h()?;
+    if sub != 0x14 {
+        return Err(DecodeError::InvalidCount {
+            field: "ex_fishing_end.sub",
+            count: i64::from(sub),
+        });
+    }
+    Ok(ExFishingEndPacket {
+        object_id: r.read_d()?,
+        is_win: r.read_c()? != 0,
+    })
+}
+
+/// Decoded `ExFishingStartCombat` (`0xfe 0x15`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExFishingStartCombatPacket {
+    pub object_id: i32,
+    pub time_sec: i32,
+    pub hp: i32,
+    pub mode: u8,
+    pub lure_type: u8,
+    pub is_deceptive: bool,
+}
+
+/// Decodes `ExFishingStartCombat` (`0xfe 0x15`).
+pub fn decode_ex_fishing_start_combat(
+    buf: &[u8],
+) -> Result<ExFishingStartCombatPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xfe)?;
+    let sub = r.read_h()?;
+    if sub != 0x15 {
+        return Err(DecodeError::InvalidCount {
+            field: "ex_fishing_start_combat.sub",
+            count: i64::from(sub),
+        });
+    }
+    Ok(ExFishingStartCombatPacket {
+        object_id: r.read_d()?,
+        time_sec: r.read_d()?,
+        hp: r.read_d()?,
+        mode: r.read_c()?,
+        lure_type: r.read_c()?,
+        is_deceptive: r.read_c()? != 0,
+    })
+}
+
+/// Decoded `ExFishingHpRegen` (`0xfe 0x16`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExFishingHpRegenPacket {
+    pub object_id: i32,
+    pub time_sec: i32,
+    pub fish_hp: i32,
+    pub hp_mode: u8,
+    pub good_use: u8,
+    pub anim: u8,
+    pub penalty: i32,
+    pub hp_bar_color: u8,
+}
+
+/// Decodes `ExFishingHpRegen` (`0xfe 0x16`).
+pub fn decode_ex_fishing_hp_regen(buf: &[u8]) -> Result<ExFishingHpRegenPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xfe)?;
+    let sub = r.read_h()?;
+    if sub != 0x16 {
+        return Err(DecodeError::InvalidCount {
+            field: "ex_fishing_hp_regen.sub",
+            count: i64::from(sub),
+        });
+    }
+    Ok(ExFishingHpRegenPacket {
+        object_id: r.read_d()?,
+        time_sec: r.read_d()?,
+        fish_hp: r.read_d()?,
+        hp_mode: r.read_c()?,
+        good_use: r.read_c()?,
+        anim: r.read_c()?,
+        penalty: r.read_d()?,
+        hp_bar_color: r.read_c()?,
+    })
+}
+
+/// Decoded `RecipeBookItemList` (`0xd6`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeBookItemListPacket {
+    pub dwarven: bool,
+    pub max_mp: i32,
+    pub recipe_ids: Vec<i32>,
+}
+
+/// Decodes `RecipeBookItemList` (`0xd6`).
+pub fn decode_recipe_book_item_list(
+    buf: &[u8],
+) -> Result<RecipeBookItemListPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xd6)?;
+    let dwarven = r.read_d()? == 0;
+    let max_mp = r.read_d()?;
+    let count = r.read_d()?;
+    if !(0..=2000).contains(&count) {
+        return Err(DecodeError::InvalidCount {
+            field: "recipe_book.count",
+            count: i64::from(count),
+        });
+    }
+    let mut recipe_ids = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+    for _ in 0..count {
+        let rid = r.read_d()?;
+        let _idx = r.read_d()?;
+        recipe_ids.push(rid);
+    }
+    Ok(RecipeBookItemListPacket {
+        dwarven,
+        max_mp,
+        recipe_ids,
+    })
+}
+
+/// Decoded `RecipeItemMakeInfo` (`0xd7`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeItemMakeInfoPacket {
+    pub recipe_id: i32,
+    pub dwarven: bool,
+    pub mp: i32,
+    pub max_mp: i32,
+    pub status: i32,
+}
+
+/// Decodes `RecipeItemMakeInfo` (`0xd7`).
+pub fn decode_recipe_item_make_info(
+    buf: &[u8],
+) -> Result<RecipeItemMakeInfoPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xd7)?;
+    Ok(RecipeItemMakeInfoPacket {
+        recipe_id: r.read_d()?,
+        dwarven: r.read_d()? == 0,
+        mp: r.read_d()?,
+        max_mp: r.read_d()?,
+        status: r.read_d()?,
     })
 }
 

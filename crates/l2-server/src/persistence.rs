@@ -9717,6 +9717,95 @@ impl WorldStore {
         })
     }
 
+    /// Atomically crystallizes a single unequipped inventory item row into `crystal_amount`
+    /// stackable crystals inside one `IMMEDIATE` transaction. Rolls back on any identity,
+    /// enchant, lock, ownership, or `i32::MAX` stack-overflow error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn crystallize_inventory_item(
+        &mut self,
+        character_id: i64,
+        source_id: i64,
+        source_self_id: u32,
+        expected_enchant: i32,
+        crystal_id: u32,
+        crystal_name: &str,
+        crystal_amount: i64,
+    ) -> io::Result<Vec<ItemRecord>> {
+        if crystal_amount <= 0 || crystal_amount > i64::from(i32::MAX) || expected_enchant < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid crystallize parameters",
+            ));
+        }
+        let world_data = self.world_data.clone();
+        let resolved_name = if crystal_name.is_empty() {
+            self.item_default_name(crystal_id)
+        } else {
+            crystal_name.to_string()
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        tx_require_character(&tx, character_id)?;
+
+        let row: Option<(i64, i64, i64, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT selfId, amount, equipped, enchant, petData \
+                 FROM items WHERE id = ?1 AND characterId = ?2",
+                params![source_id, character_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((db_self_id, db_amount, db_equipped, db_enchant, pet_data)) = row else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "crystallize source missing",
+            ));
+        };
+        if u32::try_from(db_self_id).ok() != Some(source_self_id)
+            || db_amount != 1
+            || db_equipped != 0
+            || db_enchant != i64::from(expected_enchant)
+            || pet_data.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "crystallize source changed",
+            ));
+        }
+        let deleted = tx
+            .execute(
+                "DELETE FROM items WHERE id = ?1 AND characterId = ?2",
+                params![source_id, character_id],
+            )
+            .map_err(sql_err)?;
+        if deleted != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "crystallize source delete failed",
+            ));
+        }
+        let created = tx_add_item(
+            &tx,
+            world_data.as_deref(),
+            character_id,
+            AddItemSpec {
+                self_id: crystal_id,
+                name: resolved_name,
+                amount: crystal_amount,
+                enchant: 0,
+                slot: 0,
+                stackable: true,
+            },
+        )?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(created)
+    }
+
     /// Atomically consumes one recipe scroll item and inserts `(character_id, recipe_id, recipe_type)`
     /// into `character_recipes`.
     pub fn register_recipe_from_item(

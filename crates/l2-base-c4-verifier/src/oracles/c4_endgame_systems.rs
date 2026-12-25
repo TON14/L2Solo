@@ -1,7 +1,9 @@
-//! C4 behavioral parity oracle module: `c4_endgame_systems` (15 checks).
+//! C4 behavioral parity oracle module: `c4_endgame_systems` (17 checks).
 //!
 //! Covers:
-//! - 4.14     Fishing extended wire packets (`ExFishing*` `0xfe 0x13..0x16`)
+//! - 4.14     Fishing extended wire packets (`ExFishing*` `0xfe 0x13..0x16`) + catch loop
+//! - 4.15     Item Crystallize (`0x72`) grade/skill/enchant/DB persistence & negative guards
+//! - 4.16     Dwarven Craft (`0xaf`) recipe register, MP/mats, 60%/70%/100% RNG & negative guards
 //! - NEW-3.1  Clan warehouse withdrawal privilege (`CP_CL_VIEW_WAREHOUSE = 0x04`)
 //! - NEW-3.2  Clan penalties: 5d leave/kick, 7d dissolve, 10d create
 //! - NEW-3.3  Alliance oust 24h penalty
@@ -30,7 +32,10 @@ use l2_clan_core::lifecycle::{
     ALLIANCE_OUST_DISMISS_PENALTY_HOURS, CLAN_JOIN_COOLDOWN_MS, CLAN_PRIV_VIEW_WAREHOUSE,
     MAX_CLAN_CREST_BYTES,
 };
-use l2_items_core::fishing::SKILL_FISHING;
+use l2_items_core::enchant_rules::crystal_count;
+use l2_items_core::fishing::{
+    is_extractable_fish_item, SKILL_FISHING, SKILL_PUMPING, SKILL_REELING,
+};
 use l2_siege_core::catalog_data::SIEGE_NPC_TEMPLATES;
 use l2_siege_core::manor::{
     evaluate_manor_reserve, evaluate_manor_settlement, evaluate_manor_trade,
@@ -48,9 +53,10 @@ use l2_siege_core::tax::{distribute_tax, CastleFinance};
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
-    count_table_rows_ro, fail_ev, fail_msg, finalize_harness, login_or_create_char, read_char_ro,
-    read_clan_ro, record_check, send_purchase_raw, table_columns_ro, talk_to_npc_at,
+    admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
+    admin_teleport_and_appear, count_table_rows_ro, fail_ev, fail_msg, finalize_harness,
+    login_or_create_char, read_char_ro, read_clan_ro, record_check, send_purchase_raw,
+    table_columns_ro, talk_to_npc_at,
 };
 use crate::oracles::{
     oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx, OracleModuleResult,
@@ -58,8 +64,10 @@ use crate::oracles::{
 use crate::server_harness::{HarnessOptions, ServerHarness};
 use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_items_list, decode_purchase_list, decode_skills_list, decode_speak, decode_ssq_status,
-    decode_warehouse_list, ex_sub_opcode, C4WireClient, SsqStatusDecoded,
+    decode_ex_fishing_end, decode_ex_fishing_hp_regen, decode_ex_fishing_start,
+    decode_ex_fishing_start_combat, decode_items_list, decode_purchase_list,
+    decode_recipe_book_item_list, decode_recipe_item_make_info, decode_skills_list, decode_speak,
+    decode_ssq_status, decode_warehouse_list, ex_sub_opcode, C4WireClient, SsqStatusDecoded,
 };
 
 pub(crate) const GROUP: &str = "c4_endgame_systems";
@@ -68,6 +76,10 @@ const ACCOUNT_1: &str = "headless_1";
 const CHAR_1: &str = "HeadlessChar1";
 const ACCOUNT_2: &str = "headless_2";
 const CHAR_2: &str = "HeadlessChar2";
+const ACCOUNT_3: &str = "headless_3";
+const CHAR_3: &str = "HeadlessChar3";
+const ACCOUNT_4: &str = "headless_4";
+const CHAR_4: &str = "HeadlessChar4";
 const PARITY_CLAN_NAME: &str = "ParityClanA";
 
 const GIRAN_SQUARE: (i32, i32, i32) = (83_400, 147_943, -3_404);
@@ -170,15 +182,20 @@ fn check_4_14_fishing_wire_packets(
     let sp_after_kill = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.sp;
     admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
 
-    // Positive control: visit Fisherman Klaus (8579), learn fishing skills, try buying & confirming
-    // rod+lure equip, move to water zone 15018, cast Fishing (1312), and wait for ExFishingStart (0xfe 0x13).
-    admin_give_adena(c1, CHAR_1, 50_000, timeout).map_err(fail_msg)?;
+    // Positive control: visit Fisherman Klaus (8579), learn fishing skills, buy & equip
+    // rod+lure+shots (including mismatched C-grade shot negative control), move to water zone
+    // 15018, cast Fishing (1312), decode 0xfe:0x13/0x15/0x16/0x14 through catch completion,
+    // verify real extractable fish persisted in DB, and verify cancel emits 0xfe:0x14 (is_win=0).
+    admin_give_adena(c1, CHAR_1, 500_000, timeout).map_err(fail_msg)?;
     let fisherman_ok = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout).is_ok();
     let mut learned_1312 = false;
     let mut shop_has_rod = false;
     let mut shop_has_lure = false;
     let mut rod_equipped = false;
     let mut lure_equipped = false;
+    let mut equipped_lure_id: Option<i32> = None;
+    let mut shot_mismatch_blocked = false;
+    let mut shot_d_charged = false;
     if fisherman_ok {
         let seq_learn = c1.next_seq();
         c1.bypass("fisherman learn").map_err(fail_msg)?;
@@ -196,7 +213,14 @@ fn check_4_14_fishing_wire_packets(
         if let Ok(pl_pkt) = c1.wait_packet(seq_buy, Duration::from_millis(1200), |p| p.opcode == Some(0x11))
             && let Ok(pl) = decode_purchase_list(&pl_pkt.body)
         {
-            if let Some(&(rod_id, _)) = pl.entries.iter().find(|(id, _)| (6529..=6534).contains(id)) {
+            // Buy D-grade Albatross Rod (6530) first so shot grade check is deterministic.
+            let target_rod_id = pl
+                .entries
+                .iter()
+                .find(|(id, _)| *id == 6530)
+                .or_else(|| pl.entries.iter().find(|(id, _)| (6529..=6534).contains(id)))
+                .map(|(id, _)| *id);
+            if let Some(rod_id) = target_rod_id {
                 shop_has_rod = true;
                 let seq_rod = c1.next_seq();
                 send_purchase_raw(c1, pl.list_id, rod_id, 1).map_err(fail_msg)?;
@@ -238,10 +262,60 @@ fn check_4_14_fishing_wire_packets(
                                 .is_ok_and(|s| s.text.contains("equipped for fishing."))
                     });
                     lure_equipped = saw_equipped_msg && !saw_fail;
+                    if lure_equipped {
+                        equipped_lure_id = Some(lure_id);
+                    }
+                }
+            }
+            // Mismatched C-grade fishing shot (6537) must fail on D-grade rod and stay retained.
+            if pl.entries.iter().any(|(id, _)| *id == 6537) {
+                let seq_sc = c1.next_seq();
+                send_purchase_raw(c1, pl.list_id, 6537, 1).map_err(fail_msg)?;
+                if let Ok(inv_pkt) = c1.wait_packet(seq_sc, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
+                    && let Ok(inv) = decode_items_list(&inv_pkt.body)
+                    && let Some(shot_c) = inv.items.iter().find(|i| i.item_id == 6537)
+                {
+                    let seq_bad = c1.next_seq();
+                    c1.use_item(shot_c.object_id).map_err(fail_msg)?;
+                    c1.pump(Duration::from_millis(250));
+                    let saw_fail = c1.packets_from(seq_bad).any(|p| p.opcode == Some(0x25));
+                    let kept = read_char_item_sum_ro(db_path, CHAR_1, 6537).unwrap_or(0) == 1;
+                    shot_mismatch_blocked = saw_fail && kept;
+                }
+            }
+            // Matching D-grade fishing shot (6536) must charge and consume 1.
+            if pl.entries.iter().any(|(id, _)| *id == 6536) {
+                let seq_sd = c1.next_seq();
+                send_purchase_raw(c1, pl.list_id, 6536, 1).map_err(fail_msg)?;
+                if let Ok(inv_pkt) = c1.wait_packet(seq_sd, Duration::from_millis(1200), |p| p.opcode == Some(0x1b))
+                    && let Ok(inv) = decode_items_list(&inv_pkt.body)
+                    && let Some(shot_d) = inv.items.iter().find(|i| i.item_id == 6536)
+                {
+                    let seq_ok = c1.next_seq();
+                    c1.use_item(shot_d.object_id).map_err(fail_msg)?;
+                    c1.pump(Duration::from_millis(250));
+                    let consumed = read_char_item_sum_ro(db_path, CHAR_1, 6536).unwrap_or(1) == 0;
+                    let saw_charged = c1.packets_from(seq_ok).any(|p| {
+                        p.opcode == Some(0x4a)
+                            && decode_speak(&p.body)
+                                .is_ok_and(|s| s.text.contains("now charged."))
+                    });
+                    shot_d_charged = consumed && saw_charged;
                 }
             }
         }
     }
+    if !learned_1312 || !rod_equipped || !lure_equipped || !shot_mismatch_blocked || !shot_d_charged {
+        return Err(fail_ev(
+            "fishing setup/shot check failed at Fisherman Klaus (8579)",
+            format!(
+                "fisherman_ok={fisherman_ok}, sp={sp_after_kill}, learned_1312={learned_1312}, shop_has_rod={shop_has_rod}, shop_has_lure={shop_has_lure}, rod_equipped={rod_equipped}, lure_equipped={lure_equipped}, shot_mismatch_blocked={shot_mismatch_blocked}, shot_d_charged={shot_d_charged}"
+            ),
+        ));
+    }
+
+    let c1_obj_id = c1.actor_id().unwrap_or(0);
+    let fish_count_before = count_extractable_fish_ro(db_path, CHAR_1).map_err(fail_msg)?;
     admin_teleport_and_appear(
         c1,
         WATER_HARBOR_SPOT.0,
@@ -250,22 +324,785 @@ fn check_4_14_fishing_wire_packets(
         timeout,
     )
     .map_err(fail_msg)?;
-    let seq_pos = c1.next_seq();
+
+    // 1. Cast Fishing (1312) -> decode ExFishingStart (0xfe:0x13).
+    let seq_cast = c1.next_seq();
     c1.skill_use(SKILL_FISHING, false, false).map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(1200));
-    let saw_fishing_start = c1
-        .packets_from(seq_pos)
-        .any(|p| ex_sub_opcode(&p.body) == Some(0x13));
-    if !learned_1312 || !rod_equipped || !lure_equipped || !saw_fishing_start {
+    let start_pkt = c1
+        .wait_packet(seq_cast, timeout, |p| ex_sub_opcode(&p.body) == Some(0x13))
+        .map_err(|e| fail_ev("live Fishing (1312) did not emit ExFishingStart (0xfe:0x13)", e))?;
+    let start_dec = decode_ex_fishing_start(&start_pkt.body)
+        .map_err(|e| fail_ev("invalid ExFishingStart (0xfe:0x13) payload", format!("{e}")))?;
+    if start_dec.object_id != c1_obj_id || start_dec.is_night_lure {
         return Err(fail_ev(
-            "live Fishing (1312) at water zone 15018 did not emit ExFishingStart (0xfe 0x13)",
+            "ExFishingStart fields invalid for C4",
+            format!("{start_dec:?} want_obj={c1_obj_id}, want_is_night_lure=false"),
+        ));
+    }
+
+    // 2. Wait up to 22s for real bite -> decode ExFishingStartCombat (0xfe:0x15).
+    let seq_bite = c1.next_seq();
+    let combat_pkt = c1
+        .wait_packet(seq_bite, Duration::from_secs(22), |p| {
+            ex_sub_opcode(&p.body) == Some(0x15)
+        })
+        .map_err(|e| fail_ev("live Fishing did not emit ExFishingStartCombat (0xfe:0x15)", e))?;
+    let combat_dec = decode_ex_fishing_start_combat(&combat_pkt.body).map_err(|e| {
+        fail_ev("invalid ExFishingStartCombat (0xfe:0x15) payload", format!("{e}"))
+    })?;
+    let want_lure_type = u8::from(!matches!(equipped_lure_id, Some(7807..=7809)));
+    if combat_dec.object_id != c1_obj_id
+        || combat_dec.hp <= 0
+        || combat_dec.time_sec <= 0
+        || combat_dec.mode > 1
+        || combat_dec.lure_type != want_lure_type
+        || combat_dec.is_deceptive
+    {
+        return Err(fail_ev(
+            "ExFishingStartCombat fields invalid for C4",
+            format!("{combat_dec:?} want_obj={c1_obj_id}, want_lure_type={want_lure_type}, lure={equipped_lure_id:?}"),
+        ));
+    }
+
+    // 3. Drive real Pump (1313) / Reel (1314) fight loop until ExFishingEnd (0xfe:0x14).
+    // Wait for a passive 1 Hz tick (good_use==0), land a good Hit so fish_hp < max_hp,
+    // then issue a wrong-phase move right after a fresh 1 Hz tick (retrying at most once
+    // if a server phase-flip tick races, so we never trigger a 3-strike line break).
+    let mut cur_mode = combat_dec.mode;
+    let mut prev_fish_hp = combat_dec.hp;
+    let mut wrong_move_attempts: u8 = 0;
+    let mut fresh_tick = false;
+    let mut saw_regen_tick = false;
+    let mut saw_regen_good = false;
+    let mut saw_regen_bad = false;
+    let mut saw_caught_zero_hp = false;
+    let mut win_end: Option<bool> = None;
+    let mut scan_seq = c1.next_seq();
+    let tick_deadline = Instant::now() + Duration::from_millis(2200);
+    while Instant::now() < tick_deadline && !saw_regen_tick {
+        c1.pump(Duration::from_millis(200));
+        let pkts: Vec<Vec<u8>> = c1.packets_from(scan_seq).map(|p| p.body.clone()).collect();
+        scan_seq = c1.next_seq();
+        for body in pkts {
+            if ex_sub_opcode(&body) == Some(0x16) {
+                let rg = decode_ex_fishing_hp_regen(&body).map_err(|e| {
+                    fail_ev("invalid passive ExFishingHpRegen (0xfe:0x16) payload", format!("{e}"))
+                })?;
+                if rg.object_id != c1_obj_id
+                    || rg.hp_mode > 1
+                    || rg.hp_bar_color != 0
+                    || rg.penalty != 0
+                {
+                    return Err(fail_ev(
+                        "passive ExFishingHpRegen fields invalid for non-deceptive C4 fish",
+                        format!("{rg:?} want_obj={c1_obj_id}"),
+                    ));
+                }
+                cur_mode = rg.hp_mode;
+                prev_fish_hp = rg.fish_hp;
+                if rg.good_use == 0 {
+                    saw_regen_tick = true;
+                    fresh_tick = true;
+                }
+            }
+        }
+    }
+    let fight_deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < fight_deadline && win_end.is_none() {
+        let skill_to_use = if saw_regen_good && !saw_regen_bad && wrong_move_attempts < 2 {
+            if fresh_tick {
+                wrong_move_attempts += 1;
+                fresh_tick = false;
+                Some(if cur_mode == 0 {
+                    SKILL_REELING
+                } else {
+                    SKILL_PUMPING
+                })
+            } else {
+                None
+            }
+        } else {
+            Some(if cur_mode == 0 {
+                SKILL_PUMPING
+            } else {
+                SKILL_REELING
+            })
+        };
+        if let Some(skill) = skill_to_use {
+            fresh_tick = false;
+            c1.skill_use(skill, false, false).map_err(fail_msg)?;
+            c1.pump(Duration::from_millis(320));
+        } else {
+            c1.pump(Duration::from_millis(120));
+        }
+        let pkts: Vec<Vec<u8>> = c1.packets_from(scan_seq).map(|p| p.body.clone()).collect();
+        scan_seq = c1.next_seq();
+        for body in pkts {
+            match ex_sub_opcode(&body) {
+                Some(0x16) => {
+                    let rg = decode_ex_fishing_hp_regen(&body).map_err(|e| {
+                        fail_ev("invalid ExFishingHpRegen (0xfe:0x16) payload", format!("{e}"))
+                    })?;
+                    if rg.object_id != c1_obj_id
+                        || rg.hp_mode > 1
+                        || rg.hp_bar_color != 0
+                        || rg.penalty != 0
+                    {
+                        return Err(fail_ev(
+                            "ExFishingHpRegen fields invalid for non-deceptive C4 fish",
+                            format!("{rg:?} want_obj={c1_obj_id}"),
+                        ));
+                    }
+                    cur_mode = rg.hp_mode;
+                    match rg.good_use {
+                        0 => {
+                            saw_regen_tick = true;
+                            fresh_tick = true;
+                        }
+                        1 => {
+                            if rg.fish_hp >= prev_fish_hp {
+                                return Err(fail_ev(
+                                    "ExFishingHpRegen good_use=1 did not lower fish_hp",
+                                    format!("prev={prev_fish_hp}, rg={rg:?}"),
+                                ));
+                            }
+                            saw_regen_good = true;
+                            if rg.fish_hp == 0 {
+                                saw_caught_zero_hp = true;
+                            }
+                        }
+                        2 => {
+                            let regen_ok = rg.fish_hp > prev_fish_hp
+                                || (prev_fish_hp == combat_dec.hp && rg.fish_hp == combat_dec.hp);
+                            if !regen_ok {
+                                return Err(fail_ev(
+                                    "ExFishingHpRegen good_use=2 did not regenerate fish_hp",
+                                    format!("prev={prev_fish_hp}, max={}, rg={rg:?}", combat_dec.hp),
+                                ));
+                            }
+                            saw_regen_bad = true;
+                        }
+                        _ => {}
+                    }
+                    prev_fish_hp = rg.fish_hp;
+                }
+                Some(0x14) => {
+                    let end = decode_ex_fishing_end(&body).map_err(|e| {
+                        fail_ev("invalid ExFishingEnd (0xfe:0x14) payload", format!("{e}"))
+                    })?;
+                    if end.object_id != c1_obj_id {
+                        return Err(fail_ev(
+                            "ExFishingEnd object_id mismatch",
+                            format!("got={}, want={c1_obj_id}", end.object_id),
+                        ));
+                    }
+                    if end.is_win && !saw_caught_zero_hp {
+                        return Err(fail_ev(
+                            "ExFishingEnd(is_win=true) arrived without preceding ExFishingHpRegen(fish_hp=0, good_use=1)",
+                            format!("prev_fish_hp={prev_fish_hp}"),
+                        ));
+                    }
+                    win_end = Some(end.is_win);
+                }
+                _ => {}
+            }
+        }
+    }
+    let fish_count_after = count_extractable_fish_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    if win_end != Some(true)
+        || !saw_regen_tick
+        || !saw_regen_good
+        || !saw_regen_bad
+        || !saw_caught_zero_hp
+        || fish_count_after <= fish_count_before
+    {
+        return Err(fail_ev(
+            "fishing combat/catch loop failed to complete with expected 0xfe:0x14/0x16 packets and fish reward",
             format!(
-                "fisherman_ok={fisherman_ok}, sp={sp_after_kill}, learned_1312={learned_1312}, shop_has_rod={shop_has_rod}, shop_has_lure={shop_has_lure}, rod_equipped={rod_equipped}, lure_equipped={lure_equipped}, water_spot={WATER_HARBOR_SPOT:?}, ex_0x13={saw_fishing_start}"
+                "win_end={win_end:?}, saw_regen_tick={saw_regen_tick}, saw_regen_good={saw_regen_good}, saw_regen_bad={saw_regen_bad}, saw_caught_zero_hp={saw_caught_zero_hp}, wrong_attempts={wrong_move_attempts}, fish_before={fish_count_before}, fish_after={fish_count_after}"
             ),
         ));
     }
+
+    // 4. Cancel negative control: cast again, wait 1.2s for passive tick or cancel, verify ExFishingEnd(is_win=false).
+    let seq_recast = c1.next_seq();
+    c1.skill_use(SKILL_FISHING, false, false).map_err(fail_msg)?;
+    let _ = c1
+        .wait_packet(seq_recast, timeout, |p| ex_sub_opcode(&p.body) == Some(0x13))
+        .map_err(|e| fail_ev("recast ExFishingStart (0xfe:0x13) failed", e))?;
+    let seq_cancel = c1.next_seq();
+    c1.skill_use(SKILL_FISHING, false, false).map_err(fail_msg)?;
+    let cancel_pkt = c1
+        .wait_packet(seq_cancel, timeout, |p| ex_sub_opcode(&p.body) == Some(0x14))
+        .map_err(|e| fail_ev("fishing cancel did not emit ExFishingEnd (0xfe:0x14)", e))?;
+    let cancel_dec = decode_ex_fishing_end(&cancel_pkt.body)
+        .map_err(|e| fail_ev("invalid cancel ExFishingEnd payload", format!("{e}")))?;
+    if cancel_dec.object_id != c1_obj_id || cancel_dec.is_win {
+        return Err(fail_ev(
+            "fishing cancel ExFishingEnd expected is_win=false",
+            format!("{cancel_dec:?}"),
+        ));
+    }
+
     Ok(format!(
-        "ExFishingStart (0xfe 0x13) emitted at water zone 15018 (sp={sp_after_kill}, learned_1312={learned_1312}, rod={rod_equipped}, lure={lure_equipped})"
+        "ExFishing* 0xfe:0x13..0x16 verified end-to-end (sp={sp_after_kill}, combat_hp={}, lure_type={}, good={saw_regen_good}, bad={saw_regen_bad}, tick={saw_regen_tick}, zero_hp={saw_caught_zero_hp}, fish={fish_count_before}->{fish_count_after}, cancel_win=false)",
+        combat_dec.lure_type, combat_dec.hp
+    ))
+}
+
+fn count_extractable_fish_ro(db_path: &Path, char_name: &str) -> Result<i64, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    let char_id: i64 = conn
+        .query_row(
+            "SELECT id FROM characters WHERE name = ?1",
+            rusqlite::params![char_name],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read-only lookup char '{char_name}': {e}"))?;
+    let mut stmt = conn
+        .prepare("SELECT selfId, amount FROM items WHERE characterId = ?1 AND amount > 0")
+        .map_err(|e| format!("prepare fish sum query: {e}"))?;
+    let rows = stmt
+        .query_map(rusqlite::params![char_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map_err(|e| format!("query fish items: {e}"))?;
+    let mut total = 0i64;
+    for row in rows {
+        let (sid, amt) = row.map_err(|e| format!("fish row: {e}"))?;
+        if let Ok(u) = u32::try_from(sid)
+            && is_extractable_fish_item(u)
+        {
+            total = total.saturating_add(amt);
+        }
+    }
+    Ok(total)
+}
+
+fn read_char_dwarven_recipes_ro(db_path: &Path, char_name: &str) -> Result<Vec<i32>, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    let char_id: i64 = conn
+        .query_row(
+            "SELECT id FROM characters WHERE name = ?1",
+            rusqlite::params![char_name],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read-only lookup char '{char_name}': {e}"))?;
+    let mut stmt = conn
+        .prepare("SELECT recipeId FROM character_recipes WHERE characterId = ?1 AND type = 'dwarven' ORDER BY recipeId")
+        .map_err(|e| format!("prepare recipe query: {e}"))?;
+    let rows = stmt
+        .query_map(rusqlite::params![char_id], |r| r.get::<_, i32>(0))
+        .map_err(|e| format!("query recipes: {e}"))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| format!("recipe row: {e}"))?);
+    }
+    Ok(out)
+}
+
+fn request_items_list(c: &mut C4WireClient, timeout: Duration) -> Result<crate::wire_client::ItemsListPacket, String> {
+    let seq = c.next_seq();
+    c.send_raw(&[0x0f]).map_err(|e| format!("send RequestItemList: {e}"))?;
+    let pkt = c
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("wait ItemsList (0x1b): {e}"))?;
+    decode_items_list(&pkt.body).map_err(|e| format!("decode ItemsList (0x1b): {e}"))
+}
+
+fn ensure_dwarf_class(
+    c: &mut C4WireClient,
+    level: i32,
+    target_class: i32,
+    timeout: Duration,
+) -> Result<(), String> {
+    admin_set_level(c, level, timeout)?;
+    if target_class == 56 || target_class == 57 {
+        let _ = admin_change_class(c, 56, timeout);
+    }
+    if target_class == 57 {
+        admin_set_level(c, level.max(40), timeout)?;
+        admin_change_class(c, 57, timeout)?;
+    }
+    Ok(())
+}
+
+fn check_crystallize_live(
+    game_port: u16,
+    c3_opt: &mut Option<C4WireClient>,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let c3 = c3_opt.as_mut().ok_or_else(|| fail_msg("missing dwarf client"))?;
+    admin_give_adena(c3, CHAR_3, 500_000, timeout).map_err(fail_msg)?;
+    ensure_dwarf_class(c3, 20, 56, timeout).map_err(fail_msg)?;
+    // Verify Crystallize (248) Lv1 learned on Artisan.
+    let seq_sk = c3.next_seq();
+    c3.send_raw(&[0x3f]).map_err(fail_msg)?;
+    let sk_pkt = c3
+        .wait_packet(seq_sk, timeout, |p| p.opcode == Some(0x58))
+        .map_err(fail_msg)?;
+    let sl = decode_skills_list(&sk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+    let cryst_lv1 = sl.skills.iter().find(|s| s.id == 248).map(|s| s.level).unwrap_or(0);
+    if cryst_lv1 != 1 {
+        return Err(fail_ev(
+            "Artisan Lv20 missing Crystallize (248) Lv1",
+            format!("got level {cryst_lv1}"),
+        ));
+    }
+
+    // Buy items for negative guards + D-grade crystallize.
+    let _ = admin_shop_buy(c3, "supply-potions", 1060, 1, timeout).map_err(fail_msg)?;
+    let _ = admin_shop_buy(c3, "weapon-none", 1, 1, timeout).map_err(fail_msg)?;
+    let _ = admin_shop_buy(c3, "weapon-d", 123, 2, timeout).map_err(fail_msg)?; // 2 Sabers (743 D cryst each)
+    let _ = admin_shop_buy(c3, "weapon-c", 75, 1, timeout).map_err(fail_msg)?; // Caliburs (1720 C cryst)
+    let _ = admin_shop_buy(c3, "enchant-weapon-normal", 955, 3, timeout).map_err(fail_msg)?;
+    let inv = request_items_list(c3, timeout).map_err(fail_msg)?;
+    let potion = inv.items.iter().find(|i| i.item_id == 1060).ok_or_else(|| fail_msg("missing potion 1060"))?.object_id;
+    let ng_sword = inv.items.iter().find(|i| i.item_id == 1).ok_or_else(|| fail_msg("missing short sword 1"))?.object_id;
+    let sabers: Vec<i32> = inv.items.iter().filter(|i| i.item_id == 123).map(|i| i.object_id).collect();
+    if sabers.len() < 2 {
+        return Err(fail_ev("expected 2 Sabers (123)", format!("got {}", sabers.len())));
+    }
+    let calibur = inv.items.iter().find(|i| i.item_id == 75).ok_or_else(|| fail_msg("missing Caliburs 75"))?.object_id;
+
+    // Equip first Saber for equipped-item negative guard.
+    let seq_eq = c3.next_seq();
+    c3.use_item(sabers[0]).map_err(fail_msg)?;
+    let eq_pkt = c3
+        .wait_packet(seq_eq, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(fail_msg)?;
+    let eq_inv = decode_items_list(&eq_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+    if !eq_inv.items.iter().any(|i| i.object_id == sabers[0] && i.equipped) {
+        return Err(fail_msg("failed to equip Saber for negative guard"));
+    }
+
+    // Negative guards at Lv20 Artisan (Crystallize Lv1).
+    let neg_cases = [
+        ("non_wearable_potion", potion, 1),
+        ("no_grade_weapon", ng_sword, 1),
+        ("equipped_saber", sabers[0], 1),
+        ("invalid_count_2", sabers[1], 2),
+        ("insufficient_skill_c_grade", calibur, 1),
+    ];
+    for (label, obj_id, cnt) in neg_cases {
+        let seq = c3.next_seq();
+        c3.crystallize_item(obj_id, cnt).map_err(fail_msg)?;
+        let ack = c3
+            .wait_packet(seq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev(format!("crystallize negative guard '{label}' missing ActionFailed"), e))?;
+        let _ = ack;
+    }
+    if read_char_item_sum_ro(db_path, CHAR_3, 1458).map_err(fail_msg)? != 0
+        || read_char_item_sum_ro(db_path, CHAR_3, 1459).map_err(fail_msg)? != 0
+    {
+        return Err(fail_msg("crystallize negative guards unexpectedly minted crystals"));
+    }
+
+    // Positive 1: D-grade Saber (+0) -> exact 743 D crystals (1458).
+    let seq_d = c3.next_seq();
+    c3.crystallize_item(sabers[1], 1).map_err(fail_msg)?;
+    let _ = c3
+        .wait_packet(seq_d, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| fail_ev("D-grade crystallize missing ItemsList (0x1b)", e))?;
+    let d_sum_1 = read_char_item_sum_ro(db_path, CHAR_3, 1458).map_err(fail_msg)?;
+    let sabers_left = read_char_item_sum_ro(db_path, CHAR_3, 123).map_err(fail_msg)?;
+    if d_sum_1 != 743 || sabers_left != 1 {
+        return Err(fail_ev(
+            "D-grade crystallize DB mismatch",
+            format!("crystals_1458={d_sum_1} (want 743), sabers_123={sabers_left} (want 1)"),
+        ));
+    }
+
+    // Unequip first Saber, enchant +1 using real scroll 955 (100% safe!), crystallize -> +833 D crystals merged into stack!
+    let seq_uneq = c3.next_seq();
+    c3.use_item(sabers[0]).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_uneq, timeout, |p| p.opcode == Some(0x1b)).map_err(|e| fail_ev("unequip saber wait 0x1b", e))?;
+    let inv2 = request_items_list(c3, timeout).map_err(fail_msg)?;
+    let scroll_d = inv2
+        .items
+        .iter()
+        .find(|i| i.item_id == 955)
+        .ok_or_else(|| fail_msg("missing D weapon enchant scroll 955"))?
+        .object_id;
+    let seq_sc = c3.next_seq();
+    c3.use_item(scroll_d).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_sc, timeout, |p| p.opcode == Some(0x6f)).map_err(|e| fail_ev("scroll 955 wait 0x6f", e))?;
+    let mut enc_pkt = l2_c4_protocol::wire::PacketWriter::new(0x58);
+    enc_pkt.write_d(sabers[0]);
+    c3.send_packet(enc_pkt).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_sc, timeout, |p| p.opcode == Some(0x81)).map_err(|e| fail_ev("enchant saber wait 0x81", e))?;
+    let inv3 = request_items_list(c3, timeout).map_err(fail_msg)?;
+    let saber_ench = inv3
+        .items
+        .iter()
+        .find(|i| i.object_id == sabers[0])
+        .map(|i| i.enchant)
+        .unwrap_or(0);
+    if saber_ench != 1 {
+        return Err(fail_ev("expected Saber +1 after safe scroll 955", format!("got +{saber_ench}")));
+    }
+    let expected_ench_yield = i64::from(crystal_count(743, "D", true, i32::from(saber_ench)));
+    let seq_de = c3.next_seq();
+    c3.crystallize_item(sabers[0], 1).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_de, timeout, |p| p.opcode == Some(0x1b)).map_err(|e| fail_ev("crystallize +1 saber wait 0x1b", e))?;
+    let d_sum_2 = read_char_item_sum_ro(db_path, CHAR_3, 1458).map_err(fail_msg)?;
+    if d_sum_2 != 743 + expected_ench_yield {
+        return Err(fail_ev(
+            "enchanted D-grade crystallize stack merge mismatch",
+            format!("got={d_sum_2}, want={}", 743 + expected_ench_yield),
+        ));
+    }
+
+    // Advance to Lv52 Warsmith (57) -> Crystallize Lv3 -> C-grade and B-grade succeed, A-grade blocked.
+    ensure_dwarf_class(c3, 52, 57, timeout).map_err(fail_msg)?;
+    let seq_c = c3.next_seq();
+    c3.crystallize_item(calibur, 1).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_c, timeout, |p| p.opcode == Some(0x1b)).map_err(|e| fail_ev("crystallize C-grade wait 0x1b", e))?;
+    let c_sum = read_char_item_sum_ro(db_path, CHAR_3, 1459).map_err(fail_msg)?;
+    if c_sum != 1720 {
+        return Err(fail_ev("C-grade crystallize mismatch", format!("got={c_sum}, want=1720")));
+    }
+    let _ = admin_shop_buy(c3, "weapon-b", 78, 1, timeout).map_err(fail_msg)?;
+    let inv_b = request_items_list(c3, timeout).map_err(fail_msg)?;
+    let great_sword = inv_b.items.iter().find(|i| i.item_id == 78).ok_or_else(|| fail_msg("missing Great Sword 78"))?.object_id;
+    let seq_b = c3.next_seq();
+    c3.crystallize_item(great_sword, 1).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_b, timeout, |p| p.opcode == Some(0x1b)).map_err(|e| fail_ev("crystallize B-grade wait 0x1b", e))?;
+    let b_sum = read_char_item_sum_ro(db_path, CHAR_3, 1460).map_err(fail_msg)?;
+    if b_sum != 1157 {
+        return Err(fail_ev("B-grade crystallize mismatch", format!("got={b_sum}, want=1157")));
+    }
+
+    // Negative guard at Lv3: A-grade Tallum Blade (80) rejected.
+    let _ = admin_shop_buy(c3, "weapon-a", 80, 1, timeout).map_err(fail_msg)?;
+    let inv4 = request_items_list(c3, timeout).map_err(fail_msg)?;
+    let tallum = inv4.items.iter().find(|i| i.item_id == 80).ok_or_else(|| fail_msg("missing Tallum Blade 80"))?.object_id;
+    let seq_an = c3.next_seq();
+    c3.crystallize_item(tallum, 1).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_an, timeout, |p| p.opcode == Some(0x25)).map_err(|e| {
+        fail_ev("Crystallize Lv3 must reject A-grade weapon", e)
+    })?;
+
+    // Advance to Lv60 -> Crystallize Lv4 -> A-grade succeeds, S-grade blocked.
+    admin_set_level(c3, 60, timeout).map_err(fail_msg)?;
+    let seq_a = c3.next_seq();
+    c3.crystallize_item(tallum, 1).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_a, timeout, |p| p.opcode == Some(0x1b)).map_err(|e| fail_ev("crystallize A-grade wait 0x1b", e))?;
+    let a_sum = read_char_item_sum_ro(db_path, CHAR_3, 1461).map_err(fail_msg)?;
+    if a_sum != 1464 {
+        return Err(fail_ev("A-grade crystallize mismatch", format!("got={a_sum}, want=1464")));
+    }
+
+    // Negative guard at Lv4: S-grade Basalt Battlehammer (6365) rejected.
+    let _ = admin_shop_buy(c3, "weapon-s", 6365, 1, timeout).map_err(fail_msg)?;
+    let inv5 = request_items_list(c3, timeout).map_err(fail_msg)?;
+    let basalt = inv5.items.iter().find(|i| i.item_id == 6365).ok_or_else(|| fail_msg("missing Basalt Battlehammer 6365"))?.object_id;
+    let seq_sn = c3.next_seq();
+    c3.crystallize_item(basalt, 1).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_sn, timeout, |p| p.opcode == Some(0x25)).map_err(|e| {
+        fail_ev("Crystallize Lv4 must reject S-grade weapon", e)
+    })?;
+
+    // Advance to Lv70 -> Crystallize Lv5 -> S-grade succeeds.
+    admin_set_level(c3, 70, timeout).map_err(fail_msg)?;
+    let seq_s = c3.next_seq();
+    c3.crystallize_item(basalt, 1).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_s, timeout, |p| p.opcode == Some(0x1b)).map_err(|e| fail_ev("crystallize S-grade wait 0x1b", e))?;
+    let s_sum = read_char_item_sum_ro(db_path, CHAR_3, 1462).map_err(fail_msg)?;
+    if s_sum != 2440 {
+        return Err(fail_ev("S-grade crystallize mismatch", format!("got={s_sum}, want=2440")));
+    }
+
+    // Relog persistence check.
+    let old = c3_opt.take().ok_or_else(|| fail_msg("missing c3 for relog"))?;
+    old.logout_and_close_ack(timeout).map_err(fail_msg)?;
+    let (relogged, _) = login_or_create_char(game_port, ACCOUNT_3, CHAR_3, 53, timeout).map_err(fail_msg)?;
+    *c3_opt = Some(relogged);
+    let d_relog = read_char_item_sum_ro(db_path, CHAR_3, 1458).map_err(fail_msg)?;
+    let s_relog = read_char_item_sum_ro(db_path, CHAR_3, 1462).map_err(fail_msg)?;
+    if d_relog != d_sum_2 || s_relog != 2440 {
+        return Err(fail_ev(
+            "crystallize relog persistence mismatch",
+            format!("d_relog={d_relog} (want {d_sum_2}), s_relog={s_relog} (want 2440)"),
+        ));
+    }
+
+    Ok(format!(
+        "Crystallize (0x72) verified live: D(+0=743, +1={expected_ench_yield}, merged={d_sum_2}), C=1720, B=1157, A=1464, S=2440, all negative guards & relog OK"
+    ))
+}
+
+fn buy_items_batch(
+    c: &mut C4WireClient,
+    category: &str,
+    items: &[(i32, i32)],
+    timeout: Duration,
+) -> Result<(), String> {
+    for &(item_id, count) in items {
+        let _ = admin_shop_buy(c, category, item_id, count, timeout)?;
+    }
+    Ok(())
+}
+
+fn check_dwarven_craft_live(
+    game_port: u16,
+    c4_opt: &mut Option<C4WireClient>,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let c3 = c4_opt.as_mut().ok_or_else(|| fail_msg("missing craft dwarf client"))?;
+    let craft_lvl = 60i32;
+    admin_give_adena(c3, CHAR_4, 500_000, timeout).map_err(fail_msg)?;
+    ensure_dwarf_class(c3, 20, 56, timeout).map_err(fail_msg)?;
+
+    // Buy recipe scrolls upfront: 1666 (100% Wooden Arrow, Lv1), 4937 (70% Adamantite Earring, Lv6), 5008 (60% Pata, Lv6).
+    buy_items_batch(c3, "craft-recipes", &[(1666, 1), (4937, 1), (5008, 1)], timeout).map_err(fail_msg)?;
+
+    // Negative guard 1: unregistered recipe info/make rejected.
+    let seq_unreg_info = c3.next_seq();
+    c3.recipe_item_make_info(1).map_err(fail_msg)?;
+    let _ = c3
+        .wait_packet(seq_unreg_info, timeout, |p| p.opcode == Some(0x25))
+        .map_err(|e| fail_ev("unregistered RecipeItemMakeInfo (0xae) missing ActionFailed", e))?;
+    let seq_unreg_make = c3.next_seq();
+    c3.recipe_item_make_self(1).map_err(fail_msg)?;
+    let _ = c3
+        .wait_packet(seq_unreg_make, timeout, |p| p.opcode == Some(0x25))
+        .map_err(|e| fail_ev("unregistered RecipeItemMakeSelf (0xaf) missing ActionFailed", e))?;
+
+    // Negative guard 2: Artisan Lv20 (Create Item Lv2) must NOT register Lv6 scroll 4937.
+    let inv_lv2 = request_items_list(c3, timeout).map_err(fail_msg)?;
+    let scroll_4937 = inv_lv2.items.iter().find(|i| i.item_id == 4937).ok_or_else(|| fail_msg("missing scroll 4937"))?.object_id;
+    c3.use_item(scroll_4937).map_err(fail_msg)?;
+    c3.pump(Duration::from_millis(250));
+    let recs_lv2 = read_char_dwarven_recipes_ro(db_path, CHAR_4).map_err(fail_msg)?;
+    if recs_lv2.contains(&328) || read_char_item_sum_ro(db_path, CHAR_4, 4937).map_err(fail_msg)? != 1 {
+        return Err(fail_ev("Artisan Lv20 must not register Lv6 recipe 328", format!("recs={recs_lv2:?}")));
+    }
+    ensure_dwarf_class(c3, craft_lvl, 57, timeout).map_err(fail_msg)?;
+
+    // Register all 3 Dwarven recipes via UseItem (0x14).
+    for (scroll_id, recipe_id) in [(1666, 1), (4937, 328), (5008, 138)] {
+        let inv = request_items_list(c3, timeout).map_err(fail_msg)?;
+        let obj = inv
+            .items
+            .iter()
+            .find(|i| i.item_id == scroll_id)
+            .ok_or_else(|| fail_msg(format!("missing scroll {scroll_id}")))?
+            .object_id;
+        let seq = c3.next_seq();
+        c3.use_item(obj).map_err(fail_msg)?;
+        let _ = c3.wait_packet(seq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        let recs = read_char_dwarven_recipes_ro(db_path, CHAR_4).map_err(fail_msg)?;
+        if !recs.contains(&recipe_id) {
+            return Err(fail_ev(
+                "recipe scroll UseItem did not persist in character_recipes",
+                format!("scroll={scroll_id}, recipe={recipe_id}, recs={recs:?}"),
+            ));
+        }
+    }
+
+    // Verify RecipeBookOpen (0xac, 0) decodes 0xd6 with all 3 recipes.
+    let seq_bk = c3.next_seq();
+    c3.recipe_book_open(0).map_err(fail_msg)?;
+    let bk_pkt = c3
+        .wait_packet(seq_bk, timeout, |p| p.opcode == Some(0xd6))
+        .map_err(|e| fail_ev("RecipeBookOpen (0xac) missing 0xd6", e))?;
+    let bk = decode_recipe_book_item_list(&bk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+    if !bk.dwarven || ![1, 328, 138].iter().all(|id| bk.recipe_ids.contains(id)) {
+        return Err(fail_ev("RecipeBookItemList (0xd6) missing registered recipes", format!("{bk:?}")));
+    }
+
+    // Open RecipeItemMakeInfo (0xae) for recipe 1 -> expect status -1.
+    let seq_mi = c3.next_seq();
+    c3.recipe_item_make_info(1).map_err(fail_msg)?;
+    let mi_pkt = c3
+        .wait_packet(seq_mi, timeout, |p| p.opcode == Some(0xd7))
+        .map_err(|e| fail_ev("RecipeItemMakeInfo (0xae) missing 0xd7", e))?;
+    let mi = decode_recipe_item_make_info(&mi_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+    if mi.recipe_id != 1 || !mi.dwarven || mi.status != -1 {
+        return Err(fail_ev("unexpected RecipeItemMakeInfo (0xd7) header", format!("{mi:?}")));
+    }
+
+    // Negative guard 3: craft recipe 1 with missing materials -> 0xd7(status=0) + 0x25, MP unchanged.
+    let seq_nomat = c3.next_seq();
+    c3.recipe_item_make_self(1).map_err(fail_msg)?;
+    let nomat_info = c3
+        .wait_packet(seq_nomat, timeout, |p| p.opcode == Some(0xd7))
+        .map_err(|e| fail_ev("missing-mats craft missing 0xd7", e))?;
+    let nomat_dec = decode_recipe_item_make_info(&nomat_info.body).map_err(|e| fail_msg(format!("{e}")))?;
+    let saw_nomat_fail = c3.packets_from(seq_nomat).any(|p| p.opcode == Some(0x25))
+        || c3.wait_packet(seq_nomat, Duration::from_millis(500), |p| p.opcode == Some(0x25)).is_ok();
+    if nomat_dec.status != 0 || !saw_nomat_fail || nomat_dec.mp < mi.mp - 1 {
+        return Err(fail_ev(
+            "missing-mats craft must fail without deducting MP",
+            format!("dec={nomat_dec:?}, fail={saw_nomat_fail}, prev_mp={}", mi.mp),
+        ));
+    }
+
+    // Positive 1: 100% recipe mk_wooden_arrow (1): 1864x4 + 1869x2, MP -30, product 17x500.
+    let arrows_before = read_char_item_sum_ro(db_path, CHAR_4, 17).map_err(fail_msg)?;
+    let stem_before = read_char_item_sum_ro(db_path, CHAR_4, 1864).map_err(fail_msg)?;
+    let iron_before = read_char_item_sum_ro(db_path, CHAR_4, 1869).map_err(fail_msg)?;
+    buy_items_batch(c3, "craft-materials", &[(1864, 4), (1869, 2)], timeout).map_err(fail_msg)?;
+    let seq_100 = c3.next_seq();
+    c3.recipe_item_make_self(1).map_err(fail_msg)?;
+    let r100_pkt = c3
+        .wait_packet(seq_100, timeout, |p| p.opcode == Some(0xd7))
+        .map_err(|e| fail_ev("100% craft missing 0xd7", e))?;
+    let r100 = decode_recipe_item_make_info(&r100_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+    let arrows_after = read_char_item_sum_ro(db_path, CHAR_4, 17).map_err(fail_msg)?;
+    let stem_after = read_char_item_sum_ro(db_path, CHAR_4, 1864).map_err(fail_msg)?;
+    let iron_after = read_char_item_sum_ro(db_path, CHAR_4, 1869).map_err(fail_msg)?;
+    if r100.status != 1 || arrows_after - arrows_before != 500 || stem_after != stem_before || iron_after != iron_before {
+        return Err(fail_ev(
+            "100% Dwarven craft outcome mismatch",
+            format!("r100={r100:?}, arrows={arrows_before}->{arrows_after}, stem={stem_before}->{stem_after}, iron={iron_before}->{iron_after}"),
+        ));
+    }
+    if r100.max_mp - r100.mp < 25 {
+        return Err(fail_ev("100% craft did not deduct MP=30", format!("r100={r100:?}")));
+    }
+
+    // Positive 2 & 3: 70% recipe mk_adamantite_earing_i (328) & 60% recipe mk_pata_i (138).
+    // Buy one craft's materials per attempt so weight never trips penalty, and assert exact
+    // MP drop, exact material delta (order-isolated even if prior checks left crystals!), and
+    // exact product delta (0 on fail, 1 on success).
+    let (mut ok_70, mut fail_70) = (0u32, 0u32);
+    let mats_328 = [(4049, 12), (1892, 1), (1895, 30), (1887, 6), (4044, 6), (1459, 28), (2132, 4)];
+    for attempt in 0..8 {
+        let mut before_328 = Vec::with_capacity(mats_328.len());
+        for &(mat_id, _) in &mats_328 {
+            before_328.push((mat_id, read_char_item_sum_ro(db_path, CHAR_4, mat_id).map_err(fail_msg)?));
+        }
+        let scroll_before = read_char_item_sum_ro(db_path, CHAR_4, 4937).map_err(fail_msg)?;
+        buy_items_batch(c3, "craft-recipes", &[(4937, 1)], timeout).map_err(fail_msg)?;
+        buy_items_batch(c3, "craft-materials", &mats_328, timeout).map_err(fail_msg)?;
+        let prod_before = read_char_item_sum_ro(db_path, CHAR_4, 856).map_err(fail_msg)?;
+        let seq_info = c3.next_seq();
+        c3.recipe_item_make_info(328).map_err(fail_msg)?;
+        let info_pkt = c3.wait_packet(seq_info, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
+        let mut info_before = decode_recipe_item_make_info(&info_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if info_before.mp < 200 {
+            admin_set_level(c3, craft_lvl, timeout).map_err(fail_msg)?;
+            let seq_info2 = c3.next_seq();
+            c3.recipe_item_make_info(328).map_err(fail_msg)?;
+            let info_pkt2 = c3.wait_packet(seq_info2, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
+            info_before = decode_recipe_item_make_info(&info_pkt2.body).map_err(|e| fail_msg(format!("{e}")))?;
+        }
+        let seq_mk = c3.next_seq();
+        c3.recipe_item_make_self(328).map_err(fail_msg)?;
+        let mk_pkt = c3.wait_packet(seq_mk, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
+        let mk = decode_recipe_item_make_info(&mk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        let prod_after = read_char_item_sum_ro(db_path, CHAR_4, 856).map_err(fail_msg)?;
+        let want_delta = i64::from(mk.status == 1);
+        if (mk.status != 0 && mk.status != 1) || prod_after - prod_before != want_delta {
+            return Err(fail_ev(
+                "70% craft product delta mismatch",
+                format!("attempt={attempt}, mk={mk:?}, prod={prod_before}->{prod_after}"),
+            ));
+        }
+        let mp_drop = info_before.mp - mk.mp;
+        if !(160..=180).contains(&mp_drop) {
+            return Err(fail_ev("70% craft MP deduction mismatch", format!("before={}, after={}", info_before.mp, mk.mp)));
+        }
+        for &(mat_id, pre) in &before_328 {
+            let post = read_char_item_sum_ro(db_path, CHAR_4, mat_id).map_err(fail_msg)?;
+            if post != pre {
+                return Err(fail_ev("70% craft did not consume exact material delta", format!("mat_id={mat_id}, pre={pre}, post={post}")));
+            }
+        }
+        let scroll_after = read_char_item_sum_ro(db_path, CHAR_4, 4937).map_err(fail_msg)?;
+        if scroll_after != scroll_before {
+            return Err(fail_ev("70% craft did not consume scroll material 4937", format!("pre={scroll_before}, post={scroll_after}")));
+        }
+        if mk.status == 1 {
+            ok_70 += 1;
+        } else {
+            fail_70 += 1;
+        }
+    }
+
+    let (mut ok_60, mut fail_60) = (0u32, 0u32);
+    let mats_138 = [(4103, 12), (1890, 70), (1888, 70), (1885, 35), (4042, 35), (1459, 310), (2132, 55)];
+    for attempt in 0..8 {
+        let mut before_138 = Vec::with_capacity(mats_138.len());
+        for &(mat_id, _) in &mats_138 {
+            before_138.push((mat_id, read_char_item_sum_ro(db_path, CHAR_4, mat_id).map_err(fail_msg)?));
+        }
+        let scroll_before = read_char_item_sum_ro(db_path, CHAR_4, 5008).map_err(fail_msg)?;
+        buy_items_batch(c3, "craft-recipes", &[(5008, 1)], timeout).map_err(fail_msg)?;
+        buy_items_batch(c3, "craft-materials", &mats_138, timeout).map_err(fail_msg)?;
+        let prod_before = read_char_item_sum_ro(db_path, CHAR_4, 264).map_err(fail_msg)?;
+        let seq_info = c3.next_seq();
+        c3.recipe_item_make_info(138).map_err(fail_msg)?;
+        let info_pkt = c3.wait_packet(seq_info, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
+        let mut info_before = decode_recipe_item_make_info(&info_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if info_before.mp < 200 {
+            admin_set_level(c3, craft_lvl, timeout).map_err(fail_msg)?;
+            let seq_info2 = c3.next_seq();
+            c3.recipe_item_make_info(138).map_err(fail_msg)?;
+            let info_pkt2 = c3.wait_packet(seq_info2, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
+            info_before = decode_recipe_item_make_info(&info_pkt2.body).map_err(|e| fail_msg(format!("{e}")))?;
+        }
+        let seq_mk = c3.next_seq();
+        c3.recipe_item_make_self(138).map_err(fail_msg)?;
+        let mk_pkt = c3.wait_packet(seq_mk, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
+        let mk = decode_recipe_item_make_info(&mk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        let prod_after = read_char_item_sum_ro(db_path, CHAR_4, 264).map_err(fail_msg)?;
+        let want_delta = i64::from(mk.status == 1);
+        if (mk.status != 0 && mk.status != 1) || prod_after - prod_before != want_delta {
+            return Err(fail_ev(
+                "60% craft product delta mismatch",
+                format!("attempt={attempt}, mk={mk:?}, prod={prod_before}->{prod_after}"),
+            ));
+        }
+        let mp_drop = info_before.mp - mk.mp;
+        if !(160..=180).contains(&mp_drop) {
+            return Err(fail_ev("60% craft MP deduction mismatch", format!("before={}, after={}", info_before.mp, mk.mp)));
+        }
+        for &(mat_id, pre) in &before_138 {
+            let post = read_char_item_sum_ro(db_path, CHAR_4, mat_id).map_err(fail_msg)?;
+            if post != pre {
+                return Err(fail_ev("60% craft did not consume exact material delta", format!("mat_id={mat_id}, pre={pre}, post={post}")));
+            }
+        }
+        let scroll_after = read_char_item_sum_ro(db_path, CHAR_4, 5008).map_err(fail_msg)?;
+        if scroll_after != scroll_before {
+            return Err(fail_ev("60% craft did not consume scroll material 5008", format!("pre={scroll_before}, post={scroll_after}")));
+        }
+        if mk.status == 1 {
+            ok_60 += 1;
+        } else {
+            fail_60 += 1;
+        }
+    }
+
+    if ok_70 + ok_60 == 0 || fail_70 + fail_60 == 0 {
+        return Err(fail_ev(
+            "expected both success and failure outcomes across 70%/60% RNG crafts",
+            format!("70%={ok_70}/{fail_70}, 60%={ok_60}/{fail_60}"),
+        ));
+    }
+
+    // Relog persistence check for registered recipes.
+    let old = c4_opt.take().ok_or_else(|| fail_msg("missing c4 for craft relog"))?;
+    old.logout_and_close_ack(timeout).map_err(fail_msg)?;
+    let (mut relogged, _) = login_or_create_char(game_port, ACCOUNT_4, CHAR_4, 53, timeout).map_err(fail_msg)?;
+    let seq_rb = relogged.next_seq();
+    relogged.recipe_book_open(0).map_err(fail_msg)?;
+    let rb_pkt = relogged
+        .wait_packet(seq_rb, timeout, |p| p.opcode == Some(0xd6))
+        .map_err(|e| fail_ev("post-relog RecipeBookOpen (0xac) missing 0xd6", e))?;
+    let rb = decode_recipe_book_item_list(&rb_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+    *c4_opt = Some(relogged);
+    if !rb.dwarven || ![1, 328, 138].iter().all(|id| rb.recipe_ids.contains(id)) {
+        return Err(fail_ev("post-relog RecipeBookItemList missing recipes", format!("{rb:?}")));
+    }
+
+    Ok(format!(
+        "Dwarven Craft (0xaf) verified live: 100%=+500 arrows, 70%={ok_70}ok/{fail_70}fail, 60%={ok_60}ok/{fail_60}fail, neg guards & relog OK"
     ))
 }
 
@@ -1282,6 +2119,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     let live_ids = [
         "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
+        "c4_endgame_systems::crystallize_live",
+        "c4_endgame_systems::dwarven_craft_live",
         "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
         "c4_endgame_systems::clan_penalties_5d_7d_10d",
         "c4_endgame_systems::alliance_oust_24h_penalty",
@@ -1336,6 +2175,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         record_check(&mut ctx, "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain", GROUP, check_new_3_11_siege_14d_cycle(&db_path));
     }
 
+    let want_crystallize = config.matches_check("c4_endgame_systems::crystallize_live");
+    let want_craft = config.matches_check("c4_endgame_systems::dwarven_craft_live");
     let need_clients = [
         "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
         "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
@@ -1347,6 +2188,47 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     ]
     .iter()
     .any(|id| config.matches_check(id));
+
+    if !need_clients && !want_crystallize && !want_craft {
+        finalize_harness(&mut ctx, harness);
+        let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return ctx.into_result(&[GROUP], elapsed);
+    }
+
+    // Isolated Dwarf client (`headless_3` / `HeadlessChar3`) for Crystallize.
+    if want_crystallize {
+        match login_or_create_char(game_port, ACCOUNT_3, CHAR_3, 53, timeout) {
+            Ok((c3, _)) => {
+                let mut c3_opt = Some(c3);
+                let res = check_crystallize_live(game_port, &mut c3_opt, &db_path, timeout);
+                record_check(&mut ctx, "c4_endgame_systems::crystallize_live", GROUP, res);
+                if let Some(mut c3_live) = c3_opt {
+                    c3_live.logout_graceful(Duration::from_secs(2));
+                }
+            }
+            Err(err) => {
+                record_check(&mut ctx, "c4_endgame_systems::crystallize_live", GROUP, Err(fail_msg(err)));
+            }
+        }
+    }
+
+    // Separate isolated Dwarf client (`headless_4` / `HeadlessChar4`) for Dwarven Craft so
+    // Crystallize level/skill upgrades never skip the Artisan Lv20 negative guard.
+    if want_craft {
+        match login_or_create_char(game_port, ACCOUNT_4, CHAR_4, 53, timeout) {
+            Ok((c4, _)) => {
+                let mut c4_opt = Some(c4);
+                let res = check_dwarven_craft_live(game_port, &mut c4_opt, &db_path, timeout);
+                record_check(&mut ctx, "c4_endgame_systems::dwarven_craft_live", GROUP, res);
+                if let Some(mut c4_live) = c4_opt {
+                    c4_live.logout_graceful(Duration::from_secs(2));
+                }
+            }
+            Err(err) => {
+                record_check(&mut ctx, "c4_endgame_systems::dwarven_craft_live", GROUP, Err(fail_msg(err)));
+            }
+        }
+    }
 
     if !need_clients {
         finalize_harness(&mut ctx, harness);
