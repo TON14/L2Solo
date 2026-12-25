@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const archiver = require('archiver');
 const { Controller } = require('../main/controller.cjs');
-const { RuntimeManager, prepareRuntime, targetFor } = require('../main/runtime.cjs');
+const { RuntimeManager, prepareRuntime, renameWithRetry, targetFor } = require('../main/runtime.cjs');
 const { ReleaseCatalog } = require('../main/release-catalog.cjs');
 const { LauncherUpdates, validateFeed } = require('../main/launcher-updates.cjs');
 const { platforms, requiredServerFiles, assetUrl, listReleases, selectRelease, latestRelease, launcherRelease, validateManifest, validateLauncherManifest, channelOf, newerVersion, ReleaseNotFoundError } = require('../main/releases.cjs');
@@ -445,6 +445,53 @@ test('private Node runtime survives application changes, repairs corruption and 
         return new Response(url.endsWith('SHASUMS256.txt') ? `${'0'.repeat(64)}  ${targetFor('22.23.0').archive}\n` : 'corrupt archive');
     } }), /checksum mismatch/);
     assert.equal(requests, 2);
+});
+
+test('renameWithRetry retries transient Windows rename races and fails fast on permanent errors', async () => {
+    let transientCalls = 0;
+    const seenArgs = [];
+    const transientCodes = ['EPERM', 'EBUSY', 'EACCES'];
+    await renameWithRetry('from', 'to', {
+        delayMs: 1,
+        attempts: 5,
+        rename: async (from, to) => {
+            seenArgs.push([from, to]);
+            transientCalls++;
+            if (transientCalls <= transientCodes.length) {
+                const err = new Error('transient lock');
+                err.code = transientCodes[transientCalls - 1];
+                throw err;
+            }
+        }
+    });
+    assert.equal(transientCalls, 4);
+    assert.deepEqual(seenArgs, [['from', 'to'], ['from', 'to'], ['from', 'to'], ['from', 'to']]);
+
+    let permanentCalls = 0;
+    await assert.rejects(renameWithRetry('from', 'to', {
+        delayMs: 1,
+        attempts: 5,
+        rename: async () => {
+            permanentCalls++;
+            const err = new Error('missing source');
+            err.code = 'ENOENT';
+            throw err;
+        }
+    }), { code: 'ENOENT' });
+    assert.equal(permanentCalls, 1);
+
+    let exhaustedCalls = 0;
+    await assert.rejects(renameWithRetry('from', 'to', {
+        delayMs: 1,
+        attempts: 3,
+        rename: async () => {
+            exhaustedCalls++;
+            const err = new Error('still locked');
+            err.code = 'EPERM';
+            throw err;
+        }
+    }), { code: 'EPERM' });
+    assert.equal(exhaustedCalls, 3);
 });
 
 test('launcher downloads in the background and installs only after graceful server shutdown', async () => {

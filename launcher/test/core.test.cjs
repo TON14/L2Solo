@@ -280,7 +280,7 @@ test('presentation hides the requested settings, groups related fields and prese
     assert.deepEqual(keys('BotPopulation'), ['maxPlayingPopulation','starterBotsPerRace','generatedColdBatchSize','generatedColdSeedDelayMs',
         'pvpAggression','knowledgeErrorsEnabled','speechLanguage','ambientScenesEnabled','ambientSceneCooldownMs','ambientPairCooldownMs','ambientSceneTtlMs','devLogPlayerChat']);
     assert.deepEqual(keys('General'), ['maxLevel','progressionPreset','expRate','spRate','adenaRate','dropChanceRate','epicDropChanceRate',
-        'spoilRate','newbieRewardPolicy','pkDeathDropChance','showMonsterLevel']);
+        'spoilRate','newbieRewardPolicy','pkDeathDropChance','showMonsterLevel','autoLearnSkills','autoClassMaster']);
     assert.deepEqual(keys('GameServer'), ['hostname','port','advertisedHostname','playerWarehouseSlots']);
     assert.deepEqual(keys('AuthServer'), ['hostname','port','autoCreate']);
     assert.deepEqual(keys('Database'), ['path']);
