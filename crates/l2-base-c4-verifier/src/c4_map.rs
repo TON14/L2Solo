@@ -2061,7 +2061,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Clan Hall function billing & regen multiplier",
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::clan_hall_function_billing_and_regen_mul"],
-        gap_reason: "HP/MP regen multipliers (1+level/100), bounds-gated hot-world regen scaling, Manager HTML, and CH EXP restore on restart are fixed and unit-tested; live unseeded TCP E2E requires winning a 24h+ auction and waiting for 7d billing without SQL writes.",
+        gap_reason: "HP/MP regen multipliers (1+level/100), lock-free hot-world regen refresh across movement/restart/auction-transfer, Manager HTML, and CH EXP restore (post-destination, non-arena, recomputed max vitals) are fixed and unit-tested; live unseeded TCP E2E requires winning a 24h+ auction and waiting for 7d billing without SQL writes.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2122,9 +2122,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d7.clan_penalties_5d_7d_10d",
         domain: DomainId::Domain7,
         title: "Clan leave/kick (5d), dissolve (7d) & create (10d) penalties",
-        status: ContractStatus::VerifiedE2eGreen,
+        status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::clan_penalties_5d_7d_10d"],
-        gap_reason: "",
+        gap_reason: "Live zero-SQL-write oracle verifies leave(5d, clan=0, cooldown HTML), oust(5d both, cooldown HTML), clean-clan pending dissolve(7d, invite refused with dissolving msg), and leader clanCreateExpiryTime(10d) bounds; live post-7d finalization and post-dissolve 10d create-cooldown refusal require waiting 7 days without SQL writes or a fake clock (covered by epoch unit tests in clan.rs).",
         temporary_shortcut: None,
     },
     C4Contract {

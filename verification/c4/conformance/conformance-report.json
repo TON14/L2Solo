@@ -7,8 +7,8 @@
     "timestamps": false,
     "inputs": {
       "mapping.json": {
-        "sha256": "1297a60d1dead19b5481b429c5c18a72ecc890f090aa20b3f9feb5f8640a0288",
-        "bytes": 629901
+        "sha256": "c523e57ed0eea4ef700e9112be2832cd2d324c90a6fbcb280b2c566f023305cb",
+        "bytes": 629903
       },
       "adapter-results.json": {
         "sha256": "93178a20ea75e6e0fbfdeccd7bd94ae181d9ef9799da576a87b54419b8c74704",
@@ -24242,7 +24242,7 @@
     {
       "ruleId": "clan.join_cooldown",
       "domain": "D6",
-      "title": "24h clan join cooldown on leave/oust",
+      "title": "5-day clan join cooldown on leave/oust",
       "conformanceClass": "vector-executable",
       "handoffPriority": "none",
       "classification": "modeled-invariant",

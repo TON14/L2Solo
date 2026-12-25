@@ -587,20 +587,25 @@ fn check_new_3_1_clan_wh_privilege_inner(
     ))
 }
 
-/// Live isolated TCP check for `NEW-3.2` (zero SQL writes, dedicated `headless_5..8`):
+/// Live isolated TCP check for `NEW-3.2` (zero SQL writes, dedicated `headless_5..9`):
 /// - Voluntary leave (`0x26`): member 5d join penalty (lower + upper bounds), clan penalty stays 0,
-///   reinvite (`0x24`) rejected (`0x25`, no `0x32`), and `clan create` rejected.
+///   reinvite (`0x24`) rejected (`0x25`, no `0x32`), and `clan create` rejected with cooldown HTML.
 /// - Positive control: unpenalized `HeadlessChar7` joins after voluntary leave.
 /// - Leader oust (`0x27`): member 5d join penalty + clan 5d invite penalty (lower + upper bounds),
-///   inviting fresh `HeadlessChar8` rejected (`0x25`), and `clan create` by ousted char rejected.
-/// - Dissolve: clan stays pending 7d + leader create expiry 10d (lower + upper bounds),
-///   second dissolve rejected (`0x25`), invite rejected (`0x25`), and leader `clan create` rejected.
+///   inviting fresh `HeadlessChar8` rejected (`0x25`), and `clan create` by ousted char rejected with cooldown HTML.
+/// - Dissolve (fresh clean clan `ParityClanDis` with `charPenaltyExpiryTime == 0` so dissolving
+///   is tested without masking by oust cooldown): clan stays pending 7d + leader create expiry 10d
+///   (lower + upper bounds), second dissolve rejected (`0x25` + pending HTML), and invite rejected
+///   (`0x25` + dissolving HTML, no `0x32`).
+/// Note: post-7d finalization and live post-dissolve 10d `clanCreateExpiryTime` refusal require
+/// waiting 7 days without SQL writes or a fake clock, so they remain honestly unit-tested in `clan.rs`.
 fn check_new_3_2_clan_penalties_5d_7d_10d(
     game_port: u16,
     db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     const PEN_CLAN: &str = "ParityClanPen";
+    const DIS_CLAN: &str = "ParityClanDis";
     const TOL_MS: i64 = 15_000;
     let mut gaps = Vec::new();
     let five_days_ms = 5 * DAY_MS;
@@ -630,11 +635,13 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
         .map_err(|e| fail_ev("login headless_7 failed", e))?;
     let (mut p4, p4_ui) = login_or_create_char(game_port, "headless_8", "HeadlessChar8", 0, timeout)
         .map_err(|e| fail_ev("login headless_8 failed", e))?;
+    let (mut p5, _p5_ui) = login_or_create_char(game_port, "headless_9", "HeadlessChar9", 0, timeout)
+        .map_err(|e| fail_ev("login headless_9 failed", e))?;
     let _ = p1_ui;
 
     let res = (|| -> Result<String, (String, Option<String>)> {
-        // Bring p1..p4 to Lv10 near Grand Master Bitz (7026).
-        for (client, dx) in [(&mut p1, 0), (&mut p2, 25), (&mut p3, 50), (&mut p4, 75)] {
+        // Bring p1..p5 to Lv10 near Grand Master Bitz (7026).
+        for (client, dx) in [(&mut p1, 0), (&mut p2, 25), (&mut p3, 50), (&mut p4, 75), (&mut p5, 100)] {
             admin_set_level(client, 10, timeout).map_err(fail_msg)?;
             admin_teleport_and_appear(
                 client,
@@ -702,10 +709,29 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
         }
         talk_to_npc_at(&mut p2, GRAND_MASTER_BITZ_ID, GRAND_MASTER_BITZ_SPOT, timeout)
             .map_err(|e| fail_ev("p2 talk to Bitz failed", e))?;
+        let seq_leave_create = p2.next_seq();
         p2.bypass("clan create LeaveBlock").map_err(fail_msg)?;
         p2.pump(Duration::from_millis(350));
-        if read_clan_ro(db_path, "LeaveBlock").map_err(fail_msg)?.is_some() {
-            gaps.push("leave_cooldown_failed_to_block_clan_create".to_string());
+        let leave_create_html = p2
+            .packets_from(seq_leave_create)
+            .filter(|p| p.opcode == Some(0x0f))
+            .map(|p| String::from_utf8_lossy(&p.body).to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let leave_has_cd_msg = p2
+            .packets_from(seq_leave_create)
+            .any(|p| p.opcode == Some(0x0f) && {
+                let mut r = l2_c4_protocol::wire::PacketReader::new(&p.body);
+                let _ = r.read_d();
+                r.read_s()
+                    .map(|s| s.to_lowercase().contains("cannot create a clan for another"))
+                    .unwrap_or(false)
+            });
+        if read_clan_ro(db_path, "LeaveBlock").map_err(fail_msg)?.is_some() || !leave_has_cd_msg {
+            gaps.push(format!(
+                "leave_cooldown_failed_to_block_clan_create_with_cd_html(len={})",
+                leave_create_html.len()
+            ));
         }
 
         // Positive control after voluntary leave: unpenalized p3 CAN join ParityClanPen.
@@ -760,18 +786,44 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
         }
         talk_to_npc_at(&mut p3, GRAND_MASTER_BITZ_ID, GRAND_MASTER_BITZ_SPOT, timeout)
             .map_err(|e| fail_ev("p3 talk to Bitz failed", e))?;
+        let seq_oust_create = p3.next_seq();
         p3.bypass("clan create OustBlock").map_err(fail_msg)?;
         p3.pump(Duration::from_millis(350));
-        if read_clan_ro(db_path, "OustBlock").map_err(fail_msg)?.is_some() {
-            gaps.push("oust_cooldown_failed_to_block_clan_create".to_string());
+        let oust_has_cd_msg = p3
+            .packets_from(seq_oust_create)
+            .any(|p| p.opcode == Some(0x0f) && {
+                let mut r = l2_c4_protocol::wire::PacketReader::new(&p.body);
+                let _ = r.read_d();
+                r.read_s()
+                    .map(|s| s.to_lowercase().contains("cannot create a clan for another"))
+                    .unwrap_or(false)
+            });
+        if read_clan_ro(db_path, "OustBlock").map_err(fail_msg)?.is_some() || !oust_has_cd_msg {
+            gaps.push("oust_cooldown_failed_to_block_clan_create_with_cd_html".to_string());
         }
 
-        // Dissolve ParityClanPen -> stays pending 7d, leader create expiry 10d (lower + upper bounds).
+        // Dissolve a FRESH clean clan (ParityClanDis, charPenaltyExpiryTime == 0) so the
+        // invite-while-dissolving guard cannot be masked by the 5d oust penalty on ParityClanPen.
+        talk_to_npc_at(&mut p5, GRAND_MASTER_BITZ_ID, GRAND_MASTER_BITZ_SPOT, timeout)
+            .map_err(|e| fail_ev("p5 talk to Bitz failed", e))?;
+        p5.bypass(&format!("clan create {DIS_CLAN}")).map_err(fail_msg)?;
+        p5.pump(Duration::from_millis(450));
+        let clean_clan = read_clan_ro(db_path, DIS_CLAN)
+            .map_err(fail_msg)?
+            .ok_or_else(|| fail_msg(format!("{DIS_CLAN} was not created live")))?;
+        if clean_clan.char_penalty_expiry != 0 {
+            return Err(fail_msg(format!(
+                "{DIS_CLAN} unexpectedly has non-zero charPenaltyExpiry={}",
+                clean_clan.char_penalty_expiry
+            )));
+        }
+
+        // Dissolve ParityClanDis -> stays pending 7d, leader create expiry 10d (lower + upper bounds).
         let dis_before = now_epoch_ms();
-        p1.bypass("clan dissolve").map_err(fail_msg)?;
-        p1.pump(Duration::from_millis(450));
+        p5.bypass("clan dissolve").map_err(fail_msg)?;
+        p5.pump(Duration::from_millis(450));
         let dis_after = now_epoch_ms();
-        let dis_row = read_clan_ro(db_path, PEN_CLAN).map_err(fail_msg)?;
+        let dis_row = read_clan_ro(db_path, DIS_CLAN).map_err(fail_msg)?;
         match dis_row {
             None => gaps.push("clan_immediately_deleted_instead_of_7d_pending_dissolve".to_string()),
             Some(c_row) => {
@@ -785,31 +837,57 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
                 }
             }
         }
-        let p1_after_dis = read_char_ro(db_path, "HeadlessChar5").map_err(fail_msg)?;
-        if p1_after_dis.clan_create_expiry < dis_before + 10 * DAY_MS - TOL_MS
-            || p1_after_dis.clan_create_expiry > dis_after + 10 * DAY_MS + TOL_MS
+        let p5_after_dis = read_char_ro(db_path, "HeadlessChar9").map_err(fail_msg)?;
+        if p5_after_dis.clan_create_expiry < dis_before + 10 * DAY_MS - TOL_MS
+            || p5_after_dis.clan_create_expiry > dis_after + 10 * DAY_MS + TOL_MS
         {
             gaps.push(format!(
-                "p1_create_expiry_out_of_10d_bounds(delta_h={:.2})",
-                p1_after_dis.clan_create_expiry.saturating_sub(dis_before) as f64 / 3_600_000.0
+                "p5_create_expiry_out_of_10d_bounds(delta_h={:.2})",
+                p5_after_dis.clan_create_expiry.saturating_sub(dis_before) as f64 / 3_600_000.0
             ));
         }
 
-        // Negative controls while dissolving: second dissolve refused (0x25), invite refused (0x25), recreate refused.
-        let seq_dis2 = p1.next_seq();
-        p1.bypass("clan dissolve").map_err(fail_msg)?;
-        if p1.wait_packet(seq_dis2, Duration::from_secs(3), |p| p.opcode == Some(0x25)).is_err() {
-            gaps.push("second_dissolve_while_pending_did_not_emit_0x25".to_string());
+        // Negative controls while dissolving on clean clan (charPenaltyExpiryTime == 0):
+        // second dissolve refused (0x25 + pending HTML) and invite refused (0x25 + dissolving HTML, no 0x32).
+        let seq_dis2 = p5.next_seq();
+        p5.bypass("clan dissolve").map_err(fail_msg)?;
+        let dis2_af = p5.wait_packet(seq_dis2, Duration::from_secs(3), |p| p.opcode == Some(0x25));
+        p5.pump(Duration::from_millis(200));
+        let dis2_html = p5.packets_from(seq_dis2).any(|p| p.opcode == Some(0x0f) && {
+            let mut r = l2_c4_protocol::wire::PacketReader::new(&p.body);
+            let _ = r.read_d();
+            r.read_s()
+                .map(|s| s.to_lowercase().contains("already pending"))
+                .unwrap_or(false)
+        });
+        if dis2_af.is_err() || !dis2_html {
+            gaps.push("second_dissolve_while_pending_missing_0x25_or_html".to_string());
         }
-        let seq_dis_inv = p1.next_seq();
-        p1.request_join_pledge(p4_ui.actor_id).map_err(fail_msg)?;
-        if p1.wait_packet(seq_dis_inv, Duration::from_secs(3), |p| p.opcode == Some(0x25)).is_err() {
-            gaps.push("invite_while_dissolving_did_not_emit_0x25".to_string());
-        }
-        p1.bypass("clan create DissolveBlock").map_err(fail_msg)?;
-        p1.pump(Duration::from_millis(350));
-        if read_clan_ro(db_path, "DissolveBlock").map_err(fail_msg)?.is_some() {
-            gaps.push("dissolving_leader_erroneously_created_new_clan".to_string());
+        let seq_dis_inv = p5.next_seq();
+        let seq_p4_dis = p4.next_seq();
+        p5.request_join_pledge(p4_ui.actor_id).map_err(fail_msg)?;
+        let dis_inv_af = p5.wait_packet(seq_dis_inv, Duration::from_secs(3), |p| p.opcode == Some(0x25));
+        p5.pump(Duration::from_millis(200));
+        p4.pump(Duration::from_millis(200));
+        let dis_inv_msg = p5.packets_from(seq_dis_inv).any(|p| p.opcode == Some(0x4a) && {
+            let mut r = l2_c4_protocol::wire::PacketReader::new(&p.body);
+            let _ = r.read_d();
+            let _ = r.read_d();
+            let _ = r.read_s();
+            r.read_s()
+                .map(|s| s.to_lowercase().contains("dissolving"))
+                .unwrap_or(false)
+        });
+        if dis_inv_af.is_err()
+            || !dis_inv_msg
+            || p4.packets_from(seq_p4_dis).any(|p| p.opcode == Some(0x32))
+        {
+            gaps.push(format!(
+                "invite_while_dissolving_failed(af_ok={},msg_ok={},got_0x32={})",
+                dis_inv_af.is_ok(),
+                dis_inv_msg,
+                p4.packets_from(seq_p4_dis).any(|p| p.opcode == Some(0x32))
+            ));
         }
 
         if !gaps.is_empty() {
@@ -818,9 +896,10 @@ fn check_new_3_2_clan_penalties_5d_7d_10d(
                 gaps.join("; "),
             ));
         }
-        Ok("live isolated clan penalties verified: leave=5d(clan=0), oust=5d(both), dissolve=7d pending, create=10d, all TCP refusals enforced".to_string())
+        Ok("live isolated clan penalties verified: leave=5d(clan=0+HTML), oust=5d(both+HTML), clean-clan dissolve=7d pending, createExpiry=10d bounds, dissolving invite refused (0x25+msg); post-7d live create refusal requires 7d wait".to_string())
     })();
 
+    p5.logout_graceful(Duration::from_secs(2));
     p4.logout_graceful(Duration::from_secs(2));
     p3.logout_graceful(Duration::from_secs(2));
     p2.logout_graceful(Duration::from_secs(2));

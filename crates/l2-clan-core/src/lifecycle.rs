@@ -334,13 +334,13 @@ pub fn check_clan_dissolve(
     Ok(())
 }
 
-/// Evaluates C4 clan dissolution eligibility and target post-dissolve member/name reset contract.
+/// Evaluates C4 clan dissolution eligibility and post-finalization member/name reset contract.
 ///
-/// Note: represents the canonical C4 post-dissolve reset contract (`clanId = 0`,
-/// `privileges = 0`, `title = ""`, join/create expiry `0`, name reusable). The
-/// `l2-server` SQLite `persistence::dissolve_clan` path resets `clanId`,
-/// `clanPrivileges`, and `title = ''`; `joinExpiry`/`createExpiry` columns are
-/// not yet persisted in SQLite.
+/// Note: in `l2-server`, initiating dissolution schedules a 7-day pending dissolve
+/// plus a 10-day leader clan-create cooldown (`clan_dissolve_expiries` /
+/// `persistence::schedule_clan_dissolve`); once the pending timer expires,
+/// `persistence::finalize_expired_dissolving_clans` releases members using this
+/// reset contract while preserving the leader's 10-day `clanCreateExpiryTime`.
 pub fn evaluate_clan_dissolve(
     in_clan: bool,
     is_leader: bool,

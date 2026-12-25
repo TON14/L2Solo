@@ -2994,7 +2994,7 @@ impl WorldStore {
         sp_cost: i64,
         adena_cost: i64,
         proof_item_self_id: Option<u32>,
-        now_ms: i64,
+        _now_ms: i64,
     ) -> io::Result<Result<(i64, i64), &'static str>> {
         if sp_cost < 0 || adena_cost < 0 {
             return Ok(Err("invalid_cost"));
@@ -3026,7 +3026,7 @@ impl WorldStore {
         if db_leader != leader_id {
             return Ok(Err("not_leader"));
         }
-        if dissolving_expiry > now_ms {
+        if dissolving_expiry > 0 {
             return Ok(Err("clan_dissolving"));
         }
         if db_level != expected_level {
@@ -3192,7 +3192,7 @@ impl WorldStore {
         &mut self,
         clan_id: i64,
         leader_id: i64,
-        now_ms: i64,
+        _now_ms: i64,
         dissolving_expiry: i64,
         create_expiry: i64,
     ) -> io::Result<Result<(), &'static str>> {
@@ -3214,7 +3214,7 @@ impl WorldStore {
         if db_leader != leader_id {
             return Ok(Err("not_leader"));
         }
-        if existing_expiry > now_ms {
+        if existing_expiry > 0 {
             return Ok(Err("already_dissolving"));
         }
         let owns_hall: bool = tx
@@ -3273,9 +3273,17 @@ impl WorldStore {
                 .map_err(sql_err)?;
             rows.filter_map(Result::ok).collect()
         };
+        let world_data = self.world_data.clone();
         let mut finalized = Vec::with_capacity(due_ids.len());
         for clan_id in due_ids {
-            let members = tx_finalize_clan_dissolve(&tx, clan_id, false)?;
+            let members = tx_finalize_clan_dissolve(
+                &tx,
+                &self.pending,
+                world_data.as_deref(),
+                clan_id,
+                now_ms,
+                false,
+            )?;
             finalized.push((clan_id, members));
         }
         tx.commit().map_err(sql_err)?;
@@ -3288,6 +3296,7 @@ impl WorldStore {
         clan_id: i64,
         leader_id: i64,
     ) -> io::Result<Option<Vec<i64>>> {
+        let world_data = self.world_data.clone();
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -3303,7 +3312,18 @@ impl WorldStore {
         if leader != Some(leader_id) {
             return Ok(None);
         }
-        let member_ids = tx_finalize_clan_dissolve(&tx, clan_id, true)?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let member_ids = tx_finalize_clan_dissolve(
+            &tx,
+            &self.pending,
+            world_data.as_deref(),
+            clan_id,
+            now_ms,
+            true,
+        )?;
         tx.commit().map_err(sql_err)?;
         Ok(Some(member_ids))
     }
@@ -5221,10 +5241,43 @@ fn tx_clan_hall_bids(tx: &Connection, hall_id: i64) -> io::Result<Vec<ClanHallBi
 }
 
 fn tx_finalize_clan_dissolve(
-    tx: &Connection,
+    tx: &Transaction<'_>,
+    pending: &HashMap<i64, PendingHot>,
+    world_data: Option<&LoadedWorldData>,
     clan_id: i64,
+    now_ms: i64,
     reset_create_expiry: bool,
 ) -> io::Result<Vec<i64>> {
+    // Defensively refund and clear any residual clan-hall bids before deleting
+    // the clan row so bid Adena can never be destroyed or orphaned.
+    let residual_bid_total: i64 = tx
+        .query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM clan_hall_bids WHERE clanId = ?1 AND amount > 0",
+            params![clan_id],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    if residual_bid_total > 0 {
+        if let Some(leader_id) = tx_clan_leader_id(tx, clan_id)? {
+            flush_pending_chars_in_tx(tx, pending, &[leader_id])?;
+            tx_credit_adena(tx, world_data, leader_id, residual_bid_total)?;
+        }
+    }
+    tx.execute(
+        "DELETE FROM clan_hall_bids WHERE clanId = ?1",
+        params![clan_id],
+    )
+    .map_err(sql_err)?;
+    // Defensively release any owned clan halls back to unowned open auction so
+    // no hall ever points at a deleted clan ID.
+    let auction_end_sec = (now_ms / 1000).saturating_add(7 * 86_400);
+    tx.execute(
+        "UPDATE clan_halls SET ownerClanId = 0, state = 1, auctionEndAt = ?2, \
+         deposit = 0, costFail = 0, hpLevel = 0, mpLevel = 0, expLevel = 0, \
+         supportLevel = 0, nextRentRetryAt = 0 WHERE ownerClanId = ?1",
+        params![clan_id, auction_end_sec],
+    )
+    .map_err(sql_err)?;
     let mut stmt = tx
         .prepare("SELECT id FROM characters WHERE clanId = ?1 ORDER BY id")
         .map_err(sql_err)?;

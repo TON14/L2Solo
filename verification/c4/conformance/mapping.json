@@ -13005,7 +13005,7 @@
     {
       "ruleId": "clan.join_cooldown",
       "domain": "D6",
-      "title": "24h clan join cooldown on leave/oust",
+      "title": "5-day clan join cooldown on leave/oust",
       "classification": "modeled-invariant",
       "leanStatus": "proven",
       "gapStatus": "partial",

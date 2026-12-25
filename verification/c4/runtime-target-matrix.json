@@ -18004,10 +18004,10 @@
     {
       "ruleId": "clan.join_cooldown",
       "domain": "D6",
-      "title": "24h clan join cooldown on leave/oust",
+      "title": "5-day clan join cooldown on leave/oust",
       "targetClass": "C4-canonical-public",
       "authorityLabel": "C4-public",
-      "canonicalRuleOrDefault": "24h clan join cooldown on leave/oust — Removing a member sets clanJoinExpiryTime = now + 86,400,000 ms; the character cannot join or create a clan while it is active; success clears it; create expiry is reset-only.",
+      "canonicalRuleOrDefault": "5-day clan join cooldown on leave/oust",
       "evidenceConfidence": "medium-high",
       "publicDivergence": {
         "status": "none-recorded",
@@ -18031,7 +18031,7 @@
         "gapStatus": "partial",
         "handoffPriority": "none"
       },
-      "runtimeExpectation": "Goal v15 one-pass clean-core runtime: align runtime behavior to the final reference target for this rule (24h clan join cooldown on leave/oust), update runtime conformance/oracle parity, and close the handoff. Tracked: https://github.com/TON14/L2Solo/issues/325.",
+      "runtimeExpectation": "Goal v15 one-pass clean-core runtime: align runtime behavior to the final reference target for this rule (5-day clan join cooldown on leave/oust), update runtime conformance/oracle parity, and close the handoff. Tracked: https://github.com/TON14/L2Solo/issues/325.",
       "handoffIssue": "https://github.com/TON14/L2Solo/issues/325",
       "openIssue": "https://github.com/TON14/L2Solo/issues/325",
       "issueRefs": [
