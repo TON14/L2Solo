@@ -1356,7 +1356,14 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
-    /// Sends `RequestAcquireSkill (0x6c)` raw (unhandled opcodes are sent cleanly for server checks).
+    /// Sends `RequestAcquireSkillInfo (0x6b)`.
+    pub fn acquire_skill_info(&mut self, skill_id: i32, level: i32, skill_type: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x6b);
+        w.write_d(skill_id).write_d(level).write_d(skill_type);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestAcquireSkill (0x6c)`.
     pub fn acquire_skill(&mut self, skill_id: i32, level: i32, skill_type: i32) -> Result<(), String> {
         let mut w = PacketWriter::new(0x6c);
         w.write_d(skill_id).write_d(level).write_d(skill_type);
@@ -2929,6 +2936,67 @@ pub fn decode_skills_list(buf: &[u8]) -> Result<SkillsListPacket, DecodeError> {
         });
     }
     Ok(SkillsListPacket { skills })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcquireSkillListEntry {
+    pub id: i32,
+    pub next_level: i32,
+    pub max_level: i32,
+    pub sp_cost: i32,
+    pub requirements: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcquireSkillListPacket {
+    pub skill_type: i32,
+    pub entries: Vec<AcquireSkillListEntry>,
+}
+
+pub fn decode_acquire_skill_list(buf: &[u8]) -> Result<AcquireSkillListPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x8a)?;
+    let skill_type = r.read_d()?;
+    let count = checked_count(r.read_d()?, "acquire_skill_list.entries", r.remaining(), 20)?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        entries.push(AcquireSkillListEntry {
+            id: r.read_d()?,
+            next_level: r.read_d()?,
+            max_level: r.read_d()?,
+            sp_cost: r.read_d()?,
+            requirements: r.read_d()?,
+        });
+    }
+    Ok(AcquireSkillListPacket { skill_type, entries })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcquireSkillInfoPacket {
+    pub id: i32,
+    pub level: i32,
+    pub sp_cost: i32,
+    pub mode: i32,
+    pub requirements: Vec<(i32, i32, i32, i32)>,
+}
+
+pub fn decode_acquire_skill_info(buf: &[u8]) -> Result<AcquireSkillInfoPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x8b)?;
+    let id = r.read_d()?;
+    let level = r.read_d()?;
+    let sp_cost = r.read_d()?;
+    let mode = r.read_d()?;
+    let count = checked_count(r.read_d()?, "acquire_skill_info.reqs", r.remaining(), 16)?;
+    let mut requirements = Vec::with_capacity(count);
+    for _ in 0..count {
+        requirements.push((r.read_d()?, r.read_d()?, r.read_d()?, r.read_d()?));
+    }
+    Ok(AcquireSkillInfoPacket {
+        id,
+        level,
+        sp_cost,
+        mode,
+        requirements,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

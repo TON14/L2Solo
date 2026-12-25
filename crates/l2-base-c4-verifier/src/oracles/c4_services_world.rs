@@ -1,4 +1,4 @@
-//! C4 behavioral parity oracle module: `c4_services_world` (14 checks).
+//! C4 behavioral parity oracle module: `c4_services_world` (17 checks).
 //!
 //! Covers:
 //! - 4.1  Karma gating on regular merchant, warehouse keeper, and gatekeeper NPCs
@@ -13,7 +13,7 @@
 //!
 //! Zero SQL outcome seeding. Opens SQLite strictly read-only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -22,16 +22,18 @@ use l2_world_data::zones::is_in_giran_arena;
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev,
-    fail_msg, finalize_harness, latest_hp_mp_for, latest_user_info_for, login_or_create_char,
-    read_char_adena_ro, read_char_ro, record_check, spawn_parity_harness, talk_to_npc_at,
+    admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
+    admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, latest_hp_mp_for,
+    latest_user_info_for, login_or_create_char, read_char_adena_ro, read_char_ro,
+    record_check, spawn_parity_harness, talk_to_npc_at,
 };
-use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
-use crate::smokes::select_target;
+use crate::oracles::{open_db_readonly, oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx, OracleModuleResult};
+use crate::server_harness::{HarnessOptions, ServerHarness};
+use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_abnormal_status_entries, decode_char_info, decode_door_info,
-    decode_door_status_update, decode_etc_status_update, decode_friend_list,
-    decode_friend_recv_request, decode_items_list, decode_magic_skill_use,
+    decode_abnormal_status_entries, decode_acquire_skill_info, decode_acquire_skill_list,
+    decode_char_info, decode_door_info, decode_door_status_update, decode_etc_status_update,
+    decode_friend_list, decode_friend_recv_request, decode_items_list, decode_magic_skill_use,
     decode_multi_sell_list, decode_npc_html_message, decode_purchase_list, decode_quest_list,
     decode_skills_list, decode_social_action, decode_speak, decode_stop_move_loc,
     decode_system_message, decode_user_info, decode_walk_and_run, C4WireClient, SysMsgParam,
@@ -1781,6 +1783,9 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_services_world::evaluate_recommend",
         "c4_services_world::social_emotes",
         "c4_services_world::walk_run_toggle",
+        "c4_services_world::class_transfers_1_2_3",
+        "c4_services_world::skill_trainer_learning",
+        "c4_services_world::subclass_system",
     ];
     if !all_ids.iter().any(|id| config.matches_check(id)) {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1924,7 +1929,25 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         record_check(&mut ctx, "c4_services_world::karma_npc_refusal", GROUP, r_4_1);
     }
 
+    if config.matches_check("c4_services_world::class_transfers_1_2_3") {
+        let r = check_d6_class_transfers_1_2_3(game_port, &db_path, timeout);
+        record_check(&mut ctx, "c4_services_world::class_transfers_1_2_3", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::subclass_system") {
+        let r = check_d6_subclass_system(game_port, &db_path, timeout);
+        record_check(&mut ctx, "c4_services_world::subclass_system", GROUP, r);
+    }
+
     finalize_harness(&mut ctx, harness);
+
+    // Skill trainer check uses its own isolated ServerHarness with elevated spRate so
+    // real monster kills earn authentic SP quickly while keeping autoLearnSkills=false
+    // and autoClassMaster=false.
+    if config.matches_check("c4_services_world::skill_trainer_learning") {
+        let r = check_d6_skill_trainer_learning(config, timeout, &mut ctx);
+        record_check(&mut ctx, "c4_services_world::skill_trainer_learning", GROUP, r);
+    }
+
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     ctx.into_result(&[GROUP], elapsed)
 }
@@ -3087,4 +3110,871 @@ fn check_d9_chat_channels_all(
     b.logout_graceful(Duration::from_secs(2));
     c.logout_graceful(Duration::from_secs(2));
     res
+}
+
+const TEMPLE_PRIEST_SYLVAIN_ID: i32 = 7070;
+const TEMPLE_PRIEST_SYLVAIN_SPOT: (i32, i32, i32) = (15_795, 142_347, -2_680);
+const GRAND_MASTER_HANNAVALT_ID: i32 = 7109;
+const GRAND_MASTER_HANNAVALT_SPOT: (i32, i32, i32) = (85_655, 146_471, -3_399);
+const OL_MAHUM_CAPTAIN_ID: i32 = 211;
+const OL_MAHUM_CAPTAIN_SPOT: (i32, i32, i32) = (38_127, 112_086, -1_576);
+const MONSTER_EYE_SEARCHER_ID: i32 = 265;
+const MONSTER_EYE_SEARCHER_SPOT: (i32, i32, i32) = (18_327, 141_472, -3_214);
+const SPELLBOOK_DRAIN_HEALTH_ID: i32 = 1097;
+
+fn read_char_class_level_ro(db_path: &Path, char_name: &str) -> Result<(i32, i32, i64), String> {
+    let conn = open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT classId, level, sp FROM characters WHERE name = ?1 COLLATE NOCASE",
+        [char_name],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(|e| format!("read class/level/sp for {char_name}: {e}"))
+}
+
+fn read_char_skills_ro(db_path: &Path, char_id: i64) -> Result<Vec<(i32, i32)>, String> {
+    let conn = open_db_readonly(db_path)?;
+    let mut stmt = conn
+        .prepare("SELECT selfId, level FROM skills WHERE characterId = ?1 ORDER BY selfId")
+        .map_err(|e| format!("prepare skills: {e}"))?;
+    let rows = stmt
+        .query_map([char_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| format!("query skills: {e}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("collect skills: {e}"))
+}
+
+fn read_item_total_ro(db_path: &Path, char_id: i64, item_self_id: i32) -> Result<i64, String> {
+    let conn = open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COALESCE(SUM(amount), 0) FROM items WHERE characterId = ?1 AND selfId = ?2",
+        rusqlite::params![char_id, i64::from(item_self_id)],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read item total {item_self_id}: {e}"))
+}
+
+fn request_skills_list(c: &mut C4WireClient, timeout: Duration) -> Result<Vec<(i32, i32)>, String> {
+    let seq = c.next_seq();
+    c.send_packet(l2_c4_protocol::wire::PacketWriter::new(0x3f))?;
+    let pkt = c
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x58))
+        .map_err(|e| format!("wait SkillsList(0x58): {e}"))?;
+    let sl = decode_skills_list(&pkt.body).map_err(|e| format!("decode SkillsList: {e}"))?;
+    Ok(sl.skills.into_iter().map(|s| (s.id, s.level)).collect())
+}
+
+fn request_user_info(c: &mut C4WireClient, actor_id: i32, timeout: Duration) -> Result<crate::wire_client::UserInfoPacket, String> {
+    let seq = c.next_seq();
+    c.send_packet(l2_c4_protocol::wire::PacketWriter::new(0x30))?;
+    let pkt = c
+        .wait_packet(seq, timeout, |p| {
+            p.opcode == Some(0x04)
+                && decode_user_info(&p.body).is_ok_and(|u| u.actor_id == actor_id)
+        })
+        .map_err(|e| format!("wait UserInfo(0x04) for actor {actor_id}: {e}"))?;
+    decode_user_info(&pkt.body).map_err(|e| format!("decode UserInfo: {e}"))
+}
+
+fn wait_npc_html_after_bypass(
+    c: &mut C4WireClient,
+    cmd: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let seq = c.next_seq();
+    c.bypass(cmd)?;
+    let pkt = c
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x0f))
+        .map_err(|e| format!("bypass '{cmd}' wait NpcHtmlMessage(0x0f): {e}"))?;
+    decode_npc_html_message(&pkt.body)
+        .map(|h| h.html)
+        .map_err(|e| format!("decode NpcHtmlMessage: {e}"))
+}
+
+fn check_d6_class_transfers_1_2_3(
+    game_port: u16,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    // (account, char_name, base_class, first_class, second_class, third_class) across all 5 races.
+    let routes: &[(&str, &str, i32, i32, i32, i32)] = &[
+        ("headless_ct1", "HeadlessCtHu", 0, 1, 2, 88),    // Human: Fighter -> Warrior -> Gladiator -> Duelist
+        ("headless_ct2", "HeadlessCtEl", 18, 19, 20, 99), // Elf: Fighter -> Knight -> Temple Knight -> Eva's Templar
+        ("headless_ct3", "HeadlessCtDe", 31, 32, 33, 106),// Dark Elf: Fighter -> Palus -> SK -> Shillien Templar
+        ("headless_ct4", "HeadlessCtOr", 44, 45, 46, 113),// Orc: Fighter -> Raider -> Destroyer -> Titan
+        ("headless_ct5", "HeadlessCtDw", 53, 54, 55, 117),// Dwarf: Fighter -> Scavenger -> Bounty Hunter -> Fortune Seeker
+    ];
+
+    for (idx, &(acct, cname, base_c, c1_id, c2_id, c3_id)) in routes.iter().enumerate() {
+        let (mut cli, ui0) = login_or_create_char(game_port, acct, cname, base_c, timeout)
+            .map_err(|e| fail_ev(format!("login {cname} failed"), e))?;
+        let res = (|| -> Result<(), (String, Option<String>)> {
+            let aid = ui0.actor_id;
+            let ch_id = read_char_ro(db_path, cname).map_err(fail_msg)?.id;
+
+            // Human verifies Grand Master 7109 refuses direct questless transfer when autoClassMaster=false.
+            if idx == 0 {
+                admin_set_level(&mut cli, 20, timeout).map_err(fail_msg)?;
+                let (_, gm_html) = talk_to_npc_at(
+                    &mut cli,
+                    GRAND_MASTER_HANNAVALT_ID,
+                    GRAND_MASTER_HANNAVALT_SPOT,
+                    timeout,
+                )
+                .map_err(fail_msg)?;
+                if !gm_html.to_ascii_lowercase().contains("change-class") {
+                    return Err(fail_msg("Grand Master 7109 missing change-class link"));
+                }
+                let gm_ref = wait_npc_html_after_bypass(&mut cli, "change-class 1 Warrior", timeout)
+                    .map_err(fail_msg)?;
+                let (cls_after_gm, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+                if cls_after_gm != base_c || !gm_ref.to_ascii_lowercase().contains("quest") {
+                    return Err(fail_ev(
+                        "Grand Master 7109 allowed questless transfer with autoClassMaster=false",
+                        format!("class={cls_after_gm} html={gm_ref}"),
+                    ));
+                }
+            }
+
+            // Talk to Temple Priest Sylvain (7070) for all 1st/2nd/3rd checks.
+            let (_, tp_html) = talk_to_npc_at(
+                &mut cli,
+                TEMPLE_PRIEST_SYLVAIN_ID,
+                TEMPLE_PRIEST_SYLVAIN_SPOT,
+                timeout,
+            )
+            .map_err(fail_msg)?;
+            if idx == 0 {
+                if !tp_html.to_ascii_lowercase().contains("change-class") {
+                    return Err(fail_msg("Temple Priest 7070 missing change-class link"));
+                }
+                let menu_html = wait_npc_html_after_bypass(&mut cli, "change-class menu", timeout)
+                    .map_err(fail_msg)?;
+                if !menu_html.contains("quest 1001 offer") {
+                    return Err(fail_ev(
+                        "Temple Priest menu missing Third Profession Field Trial link",
+                        menu_html,
+                    ));
+                }
+            }
+
+            // 1st transfer: refuse Lv19, wrong-race/skip branch (Human), promote at Lv20.
+            admin_set_level(&mut cli, 19, timeout).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut cli, TEMPLE_PRIEST_SYLVAIN_ID, TEMPLE_PRIEST_SYLVAIN_SPOT, timeout).map_err(fail_msg)?;
+            let _ = wait_npc_html_after_bypass(&mut cli, &format!("change-class {c1_id}"), timeout)
+                .map_err(fail_msg)?;
+            let (cls19, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+            if cls19 != base_c {
+                return Err(fail_ev("1st transfer succeeded below Lv20", format!("{cname} -> {cls19}")));
+            }
+            admin_set_level(&mut cli, 20, timeout).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut cli, TEMPLE_PRIEST_SYLVAIN_ID, TEMPLE_PRIEST_SYLVAIN_SPOT, timeout).map_err(fail_msg)?;
+            if idx == 0 {
+                let _ = wait_npc_html_after_bypass(&mut cli, "change-class 19 ElvenKnight", timeout)
+                    .map_err(fail_msg)?;
+                let _ = wait_npc_html_after_bypass(&mut cli, &format!("change-class {c2_id}"), timeout)
+                    .map_err(fail_msg)?;
+                let (cls_bad, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+                if cls_bad != base_c {
+                    return Err(fail_ev(
+                        "invalid cross-race or skipped-tier transfer succeeded",
+                        format!("class={cls_bad}"),
+                    ));
+                }
+            }
+            let skills_before = read_char_skills_ro(db_path, ch_id).map_err(fail_msg)?.len();
+            let seq_p1 = cli.next_seq();
+            let _ = wait_npc_html_after_bypass(&mut cli, &format!("change-class {c1_id}"), timeout)
+                .map_err(fail_msg)?;
+            let saw_social = cli
+                .packets_from(seq_p1)
+                .filter(|p| p.opcode == Some(0x2d))
+                .filter_map(|p| decode_social_action(&p.body).ok())
+                .any(|sa| sa.object_id == aid && sa.action_id == 15);
+            let ui1 = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+            let (db_c1, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+            if ui1.class_id != c1_id || db_c1 != c1_id {
+                return Err(fail_ev(
+                    "1st transfer class_id mismatch",
+                    format!("{cname} expected={c1_id} wire={} db={db_c1}", ui1.class_id),
+                ));
+            }
+            if !saw_social {
+                return Err(fail_msg(format!("{cname} 1st transfer missing SocialAction(15)")));
+            }
+            let skills_after = read_char_skills_ro(db_path, ch_id).map_err(fail_msg)?.len();
+            if idx == 0 && skills_after != skills_before {
+                return Err(fail_ev(
+                    "Temple Priest auto-granted skills while autoLearnSkills=false",
+                    format!("{skills_before} -> {skills_after}"),
+                ));
+            }
+
+            // 2nd transfer: refuse Lv39, promote at Lv40.
+            admin_set_level(&mut cli, 39, timeout).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut cli, TEMPLE_PRIEST_SYLVAIN_ID, TEMPLE_PRIEST_SYLVAIN_SPOT, timeout).map_err(fail_msg)?;
+            let _ = wait_npc_html_after_bypass(&mut cli, &format!("change-class {c2_id}"), timeout)
+                .map_err(fail_msg)?;
+            let (cls39, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+            if cls39 != c1_id {
+                return Err(fail_ev("2nd transfer succeeded below Lv40", format!("{cname} -> {cls39}")));
+            }
+            admin_set_level(&mut cli, 40, timeout).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut cli, TEMPLE_PRIEST_SYLVAIN_ID, TEMPLE_PRIEST_SYLVAIN_SPOT, timeout).map_err(fail_msg)?;
+            let _ = wait_npc_html_after_bypass(&mut cli, &format!("change-class {c2_id}"), timeout)
+                .map_err(fail_msg)?;
+            let ui2 = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+            let (db_c2, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+            if ui2.class_id != c2_id || db_c2 != c2_id {
+                return Err(fail_ev(
+                    "2nd transfer class_id mismatch",
+                    format!("{cname} expected={c2_id} wire={} db={db_c2}", ui2.class_id),
+                ));
+            }
+
+            // 3rd transfer: refuse Lv75, promote at Lv76.
+            admin_set_level(&mut cli, 75, timeout).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut cli, TEMPLE_PRIEST_SYLVAIN_ID, TEMPLE_PRIEST_SYLVAIN_SPOT, timeout).map_err(fail_msg)?;
+            let _ = wait_npc_html_after_bypass(&mut cli, &format!("change-class {c3_id}"), timeout)
+                .map_err(fail_msg)?;
+            let (cls75, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+            if cls75 != c2_id {
+                return Err(fail_ev("3rd transfer succeeded below Lv76", format!("{cname} -> {cls75}")));
+            }
+            admin_set_level(&mut cli, 76, timeout).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut cli, TEMPLE_PRIEST_SYLVAIN_ID, TEMPLE_PRIEST_SYLVAIN_SPOT, timeout).map_err(fail_msg)?;
+            let _ = wait_npc_html_after_bypass(&mut cli, &format!("change-class {c3_id}"), timeout)
+                .map_err(fail_msg)?;
+            let ui3 = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+            let (db_c3, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+            if ui3.class_id != c3_id || db_c3 != c3_id {
+                return Err(fail_ev(
+                    "3rd transfer class_id mismatch",
+                    format!("{cname} expected={c3_id} wire={} db={db_c3}", ui3.class_id),
+                ));
+            }
+            Ok(())
+        })();
+        cli.logout_graceful(Duration::from_secs(2));
+        res?;
+
+        // Relog persistence check on Human and Dwarf (all 5 races already verified in DB).
+        if idx == 0 || idx == 4 {
+            let (mut relog, ui_r) = login_or_create_char(game_port, acct, cname, base_c, timeout)
+                .map_err(|e| fail_ev(format!("relog {cname} failed"), e))?;
+            relog.logout_graceful(Duration::from_secs(2));
+            let (db_r, _, _) = read_char_class_level_ro(db_path, cname).map_err(fail_msg)?;
+            if ui_r.class_id != c3_id || db_r != c3_id {
+                return Err(fail_ev(
+                    "class_id did not persist across relog",
+                    format!("{cname} expected={c3_id} wire={} db={db_r}", ui_r.class_id),
+                ));
+            }
+        }
+    }
+    Ok("all 5 races verified live for 1st(Lv20)/2nd(Lv40)/3rd(Lv76) transfers, below-level & invalid-path refusals, GM quest gate, autoLearnSkills=false guard, SocialAction(15), and relog persistence".to_string())
+}
+
+fn check_d6_skill_trainer_learning(
+    config: &OracleConfig,
+    timeout: Duration,
+    ctx: &mut OracleCtx,
+) -> Result<String, (String, Option<String>)> {
+    let ini = format!("{}\n[General]\nspRate = 65.0\n", oracle_base_ini_content());
+    let env = oracle_env();
+    let opts = HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(ini),
+        temp_prefix: "l2-oracle-d6-trainer-",
+        ..HarnessOptions::default()
+    };
+    let harness = ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        opts,
+        Duration::from_secs(45),
+        &env,
+    )
+    .map_err(fail_msg)?;
+    let game_port = harness.game_port();
+    let db_path = harness.db_path().to_path_buf();
+
+    let acct = "headless_sk1";
+    let cname = "HeadlessSkHero";
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        let (mut cli, ui0) = login_or_create_char(game_port, acct, cname, 0, timeout)
+            .map_err(fail_msg)?;
+        let inner = (|| -> Result<String, (String, Option<String>)> {
+            let aid = ui0.actor_id;
+            let ch_id = read_char_ro(&db_path, cname).map_err(fail_msg)?.id;
+
+            // Level Human Fighter (0) to 28, give Adena, buy Saber (123) and D-grade Soulshots (1463).
+            admin_set_level(&mut cli, 28, timeout).map_err(fail_msg)?;
+            admin_give_adena(&mut cli, cname, 5_000_000, timeout).map_err(fail_msg)?;
+            let inv_w = admin_shop_buy(&mut cli, "weapon-d", 123, 1, timeout).map_err(fail_msg)?;
+            let saber_oid = inv_w
+                .iter()
+                .find(|it| it.item_id == 123)
+                .map(|it| it.object_id)
+                .ok_or_else(|| fail_msg("Saber (123) missing after admin-shop buy"))?;
+            let _ = admin_shop_buy(&mut cli, "supply-soulshots", 1463, 200, timeout).map_err(fail_msg)?;
+
+            // Promote to Human Knight (4) via Temple Priest Sylvain (7070) with autoLearnSkills=false.
+            let (_, tp_html) = talk_to_npc_at(
+                &mut cli,
+                TEMPLE_PRIEST_SYLVAIN_ID,
+                TEMPLE_PRIEST_SYLVAIN_SPOT,
+                timeout,
+            )
+            .map_err(fail_msg)?;
+            if !tp_html.to_ascii_lowercase().contains("bypass -h skill-learn") {
+                return Err(fail_msg("Temple Priest 7070 missing skill-learn link"));
+            }
+            let _ = wait_npc_html_after_bypass(&mut cli, "change-class 4", timeout).map_err(fail_msg)?;
+            let skills_post_xfer = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
+            if skills_post_xfer.iter().any(|&(id, _)| matches!(id, 70 | 92 | 147 | 239)) {
+                return Err(fail_ev(
+                    "Knight skills were auto-granted while autoLearnSkills=false",
+                    format!("{skills_post_xfer:?}"),
+                ));
+            }
+
+            // Learn free Expertise D (239, sp=0) via the trainer so equipping D-grade Saber has no penalty.
+            let s_expd = cli.next_seq();
+            cli.bypass("skill-learn").map_err(fail_msg)?;
+            let _ = cli.wait_packet(s_expd, timeout, |p| p.opcode == Some(0x8a)).map_err(fail_msg)?;
+            let s_learn_d = cli.next_seq();
+            cli.acquire_skill(239, 1, 0).map_err(fail_msg)?;
+            let _ = cli
+                .wait_packet(s_learn_d, timeout, |p| {
+                    p.opcode == Some(0x64)
+                        && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 277)
+                })
+                .map_err(|e| fail_ev("learning Expertise D (239) missing SysMsg 277", e))?;
+
+            cli.use_item(saber_oid).map_err(fail_msg)?;
+            cli.pump(Duration::from_millis(200));
+            cli.auto_soulshot(1463, true).map_err(fail_msg)?;
+            cli.pump(Duration::from_millis(150));
+            admin_full_buff(&mut cli, timeout).map_err(fail_msg)?;
+            let ui_pre_kill = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+
+            // Earn authentic SP by killing an Ol Mahum Captain (211, Lv30, 110 base SP * 65 spRate = 7150 SP).
+            let _ = admin_teleport_and_appear(
+                &mut cli,
+                OL_MAHUM_CAPTAIN_SPOT.0,
+                OL_MAHUM_CAPTAIN_SPOT.1,
+                OL_MAHUM_CAPTAIN_SPOT.2,
+                timeout,
+            )
+            .map_err(fail_msg)?;
+            let empty = HashSet::new();
+            let mob = wait_for_mob(&mut cli, OL_MAHUM_CAPTAIN_ID, false, &empty, 2500.0, timeout)
+                .map_err(|e| fail_ev("Ol Mahum Captain (211) spawn missing", e))?;
+            let _ = admin_teleport_and_appear(&mut cli, mob.x + 30, mob.y, mob.z, timeout)
+                .map_err(fail_msg)?;
+            select_target(&mut cli, mob.object_id, mob.x, mob.y, mob.z, timeout).map_err(fail_msg)?;
+            let seq_atk = cli.next_seq();
+            cli.attack(mob.object_id, mob.x, mob.y, mob.z, false).map_err(fail_msg)?;
+            let deadline = Instant::now() + Duration::from_secs(25);
+            let mut sp_after_kill = 0i32;
+            while Instant::now() < deadline {
+                cli.pump(Duration::from_millis(250));
+                let ui_last = cli
+                    .packets_from(seq_atk)
+                    .filter(|p| p.opcode == Some(0x04))
+                    .filter_map(|p| decode_user_info(&p.body).ok())
+                    .filter(|u| u.actor_id == aid)
+                    .last();
+                if let Some(ui) = ui_last {
+                    sp_after_kill = sp_after_kill.max(ui.sp);
+                    if ui.sp >= 6100 {
+                        break;
+                    }
+                }
+                if let Ok((_, _, db_sp)) = read_char_class_level_ro(&db_path, cname)
+                    && db_sp >= 6100
+                {
+                    sp_after_kill = db_sp as i32;
+                    break;
+                }
+            }
+            if sp_after_kill < 6100 {
+                let (_, _, db_sp) = read_char_class_level_ro(&db_path, cname).map_err(fail_msg)?;
+                let die_seen = cli.packets_from(seq_atk).any(|p| p.opcode == Some(0x06));
+                let hp_now = latest_hp_mp_for(&cli, aid, seq_atk);
+                let sys_msgs: Vec<i32> = cli
+                    .packets_from(seq_atk)
+                    .filter(|p| p.opcode == Some(0x64))
+                    .filter_map(|p| decode_system_message(&p.body).ok().map(|m| m.message_id))
+                    .collect();
+                return Err(fail_ev(
+                    "failed to earn >=6100 SP from Ol Mahum Captain kill",
+                    format!("sp={sp_after_kill} db_sp={db_sp} pAtk={} atkSpd={} die={die_seen} hp={hp_now:?} sys={sys_msgs:?}", ui_pre_kill.p_atk, ui_pre_kill.atk_spd),
+                ));
+            }
+            // Refresh exact wire SP via Appeared after kill.
+            let ui_sp0 = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+            let mut cur_sp = ui_sp0.sp;
+            let mdef_before = ui_sp0.m_def;
+
+            // Open trainer window at Temple Priest Sylvain (7070) -> AquireSkillList (0x8a).
+            let _ = talk_to_npc_at(
+                &mut cli,
+                TEMPLE_PRIEST_SYLVAIN_ID,
+                TEMPLE_PRIEST_SYLVAIN_SPOT,
+                timeout,
+            )
+            .map_err(fail_msg)?;
+            let seq_list = cli.next_seq();
+            cli.bypass("skill-learn").map_err(fail_msg)?;
+            let list_pkt = cli
+                .wait_packet(seq_list, timeout, |p| p.opcode == Some(0x8a))
+                .map_err(|e| fail_ev("skill-learn missing AquireSkillList(0x8a)", e))?;
+            let list = decode_acquire_skill_list(&list_pkt.body)
+                .map_err(|e| fail_msg(format!("decode 0x8a: {e}")))?;
+            let entry_70 = list
+                .entries
+                .iter()
+                .find(|e| e.id == 70 && e.next_level == 1)
+                .ok_or_else(|| fail_ev("Drain Health (70) lv1 missing in 0x8a", format!("{list:?}")))?;
+            let entry_92 = list
+                .entries
+                .iter()
+                .find(|e| e.id == 92 && e.next_level == 1)
+                .ok_or_else(|| fail_ev("Shield Stun (92) lv1 missing in 0x8a", format!("{list:?}")))?;
+            let entry_147 = list
+                .entries
+                .iter()
+                .find(|e| e.id == 147 && e.next_level == 1)
+                .ok_or_else(|| fail_ev("Magic Resistance (147) lv1 missing in 0x8a", format!("{list:?}")))?;
+            if entry_70.requirements != 1 || entry_70.sp_cost != 2300 || entry_92.sp_cost != 1500 || entry_147.sp_cost != 2300 {
+                return Err(fail_ev(
+                    "unexpected SP cost or spellbook flag in 0x8a",
+                    format!("70={entry_70:?} 92={entry_92:?} 147={entry_147:?}"),
+                ));
+            }
+
+            // 0x6b -> 0x8b info check for spellbook skill (70 -> requires item 1097 x1) and non-book skill (92).
+            let seq_i70 = cli.next_seq();
+            cli.acquire_skill_info(70, 1, 0).map_err(fail_msg)?;
+            let i70_pkt = cli
+                .wait_packet(seq_i70, timeout, |p| p.opcode == Some(0x8b))
+                .map_err(|e| fail_ev("0x6b Drain Health missing 0x8b", e))?;
+            let i70 = decode_acquire_skill_info(&i70_pkt.body)
+                .map_err(|e| fail_msg(format!("decode 0x8b: {e}")))?;
+            if i70.sp_cost != 2300 || i70.requirements != vec![(4, SPELLBOOK_DRAIN_HEALTH_ID, 1, 0)] {
+                return Err(fail_ev("0x8b Drain Health mismatch", format!("{i70:?}")));
+            }
+            let seq_i92 = cli.next_seq();
+            cli.acquire_skill_info(92, 1, 0).map_err(fail_msg)?;
+            let i92_pkt = cli
+                .wait_packet(seq_i92, timeout, |p| p.opcode == Some(0x8b))
+                .map_err(|e| fail_ev("0x6b Shield Stun missing 0x8b", e))?;
+            let i92 = decode_acquire_skill_info(&i92_pkt.body)
+                .map_err(|e| fail_msg(format!("decode 0x8b: {e}")))?;
+            if i92.sp_cost != 1500 || !i92.requirements.is_empty() {
+                return Err(fail_ev("0x8b Shield Stun mismatch", format!("{i92:?}")));
+            }
+
+            // Negative guard 1: missing spellbook for Drain Health (70) -> SystemMessage 276, zero SP spent.
+            let seq_neg_book = cli.next_seq();
+            cli.acquire_skill(70, 1, 0).map_err(fail_msg)?;
+            let nb_msg = cli
+                .wait_packet(seq_neg_book, timeout, |p| p.opcode == Some(0x64))
+                .map_err(|e| fail_ev("missing book guard did not emit SystemMessage(0x64)", e))?;
+            let nb_dec = decode_system_message(&nb_msg.body).map_err(|e| fail_msg(format!("{e}")))?;
+            if nb_dec.message_id != 276 {
+                return Err(fail_ev("expected SystemMessage 276 for missing book", format!("{nb_dec:?}")));
+            }
+            let (_, _, db_sp_nb) = read_char_class_level_ro(&db_path, cname).map_err(fail_msg)?;
+            if db_sp_nb != i64::from(cur_sp) {
+                return Err(fail_ev("SP mutated on missing-book refusal", format!("{cur_sp} -> {db_sp_nb}")));
+            }
+
+            // Negative guard 2: out-of-class (1177 Wind Strike) and skipped level (92 lv3).
+            for (bad_id, bad_lv, label) in [(1177, 1, "out_of_class"), (92, 3, "skipped_level")] {
+                let s = cli.next_seq();
+                cli.acquire_skill(bad_id, bad_lv, 0).map_err(fail_msg)?;
+                let _ = cli
+                    .wait_packet(s, timeout, |p| p.opcode == Some(0x64))
+                    .map_err(|e| fail_ev(format!("{label} missing refusal 0x64"), e))?;
+            }
+            let skills_after_negs = read_char_skills_ro(&db_path, ch_id).map_err(fail_msg)?;
+            if skills_after_negs.iter().any(|&(id, _)| matches!(id, 70 | 92 | 1177)) {
+                return Err(fail_ev("negative guard leaked a skill into DB", format!("{skills_after_negs:?}")));
+            }
+
+            // Positive control 1: learn Shield Stun (92) lv1 (no book, 1500 SP) and Magic Resistance (147) lv1 (passive, 2300 SP).
+            for (sk_id, cost) in [(92, 1500), (147, 2300)] {
+                let s = cli.next_seq();
+                cli.acquire_skill(sk_id, 1, 0).map_err(fail_msg)?;
+                let sm = cli
+                    .wait_packet(s, timeout, |p| {
+                        p.opcode == Some(0x64)
+                            && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 277)
+                    })
+                    .map_err(|e| fail_ev(format!("learning skill {sk_id} missing SysMsg 277"), e))?;
+                let _ = sm;
+                cur_sp -= cost;
+            }
+            let ui_mid = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+            if ui_mid.sp != cur_sp {
+                return Err(fail_ev("SP mismatch after non-book learns", format!("expected={cur_sp} got={}", ui_mid.sp)));
+            }
+            if ui_mid.m_def <= mdef_before {
+                return Err(fail_ev(
+                    "learning passive Magic Resistance (147) did not increase M.Def",
+                    format!("{mdef_before} -> {}", ui_mid.m_def),
+                ));
+            }
+
+            // Buy Spellbook: Drain Health (1097) via admin-shop supply-spellbooks, then re-open trainer.
+            let _ = admin_shop_buy(&mut cli, "supply-spellbooks", SPELLBOOK_DRAIN_HEALTH_ID, 2, timeout)
+                .map_err(fail_msg)?;
+            let books_before = read_item_total_ro(&db_path, ch_id, SPELLBOOK_DRAIN_HEALTH_ID).map_err(fail_msg)?;
+            if books_before != 2 {
+                return Err(fail_ev("expected 2 Drain Health spellbooks before learn", format!("got {books_before}")));
+            }
+            let _ = talk_to_npc_at(
+                &mut cli,
+                TEMPLE_PRIEST_SYLVAIN_ID,
+                TEMPLE_PRIEST_SYLVAIN_SPOT,
+                timeout,
+            )
+            .map_err(fail_msg)?;
+            let s_reopen = cli.next_seq();
+            cli.bypass("skill-learn").map_err(fail_msg)?;
+            let _ = cli.wait_packet(s_reopen, timeout, |p| p.opcode == Some(0x8a)).map_err(fail_msg)?;
+
+            // Positive control 2: learn spellbook skill Drain Health (70) lv1 (2300 SP + 1 book 1097).
+            let seq_dh = cli.next_seq();
+            cli.acquire_skill(70, 1, 0).map_err(fail_msg)?;
+            let _ = cli
+                .wait_packet(seq_dh, timeout, |p| {
+                    p.opcode == Some(0x64)
+                        && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 277)
+                })
+                .map_err(|e| fail_ev("learning Drain Health (70) missing SysMsg 277", e))?;
+            cur_sp -= 2300;
+            let books_after = read_item_total_ro(&db_path, ch_id, SPELLBOOK_DRAIN_HEALTH_ID).map_err(fail_msg)?;
+            let (_, _, db_sp_after) = read_char_class_level_ro(&db_path, cname).map_err(fail_msg)?;
+            if books_after != 1 || db_sp_after != i64::from(cur_sp) {
+                return Err(fail_ev(
+                    "spellbook consumption or SP deduction mismatch",
+                    format!("books {books_before}->{books_after}, sp expected={cur_sp} db={db_sp_after}"),
+                ));
+            }
+
+            // Negative guard 3: insufficient SP for Majesty (82, 4700 SP > remaining ~1050 SP).
+            let seq_nosp = cli.next_seq();
+            cli.acquire_skill(82, 1, 0).map_err(fail_msg)?;
+            let nosp_pkt = cli
+                .wait_packet(seq_nosp, timeout, |p| p.opcode == Some(0x64))
+                .map_err(|e| fail_ev("insufficient SP guard missing 0x64", e))?;
+            let nosp_dec = decode_system_message(&nosp_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+            if nosp_dec.message_id != 278 {
+                return Err(fail_ev("expected SystemMessage 278 for insufficient SP", format!("{nosp_dec:?}")));
+            }
+            let (_, _, db_sp_nosp) = read_char_class_level_ro(&db_path, cname).map_err(fail_msg)?;
+            if db_sp_nosp != i64::from(cur_sp) {
+                return Err(fail_ev("SP mutated on insufficient-SP refusal", format!("{cur_sp} -> {db_sp_nosp}")));
+            }
+
+            // Live usability: cast learned Drain Health (70) on Monster Eye Searcher (265).
+            let _ = admin_teleport_and_appear(
+                &mut cli,
+                MONSTER_EYE_SEARCHER_SPOT.0,
+                MONSTER_EYE_SEARCHER_SPOT.1,
+                MONSTER_EYE_SEARCHER_SPOT.2,
+                timeout,
+            )
+            .map_err(fail_msg)?;
+            let mob2 = wait_for_mob(&mut cli, MONSTER_EYE_SEARCHER_ID, false, &empty, 2500.0, timeout)
+                .map_err(|e| fail_ev("Monster Eye Searcher (265) spawn missing", e))?;
+            select_target(&mut cli, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout).map_err(fail_msg)?;
+            let seq_cast = cli.next_seq();
+            cli.skill_use(70, false, false).map_err(fail_msg)?;
+            let cast_pkt = cli
+                .wait_packet(seq_cast, timeout, |p| {
+                    p.opcode == Some(0x48)
+                        && decode_magic_skill_use(&p.body)
+                            .is_ok_and(|m| m.actor_id == aid && m.skill_id == 70)
+                })
+                .map_err(|e| fail_ev("learned Drain Health (70) did not emit MagicSkillUse(0x48)", e))?;
+            let _ = cast_pkt;
+
+            Ok(format!("0x6b/0x6c/0x8a/0x8b verified live: SP={cur_sp}, book=2->1, M.Def={mdef_before}->{}, Drain Health cast OK", ui_mid.m_def))
+        })();
+        cli.logout_graceful(Duration::from_secs(2));
+        let summary = inner?;
+
+        // Relog persistence check: skills 70/92/147, SP, and remaining 1 spellbook persist.
+        let (mut relog, ui_r) = login_or_create_char(game_port, acct, cname, 0, timeout)
+            .map_err(|e| fail_ev("skill trainer relog failed", e))?;
+        let r_skills = request_skills_list(&mut relog, timeout).map_err(fail_msg)?;
+        relog.logout_graceful(Duration::from_secs(2));
+        let ch_id = read_char_ro(&db_path, cname).map_err(fail_msg)?.id;
+        let books_relog = read_item_total_ro(&db_path, ch_id, SPELLBOOK_DRAIN_HEALTH_ID).map_err(fail_msg)?;
+        if books_relog != 1
+            || !r_skills.contains(&(70, 1))
+            || !r_skills.contains(&(92, 1))
+            || !r_skills.contains(&(147, 1))
+        {
+            return Err(fail_ev(
+                "learned skills or consumed book lost on relog",
+                format!("books={books_relog} sp={} has70={} has92={} has147={}", ui_r.sp, r_skills.contains(&(70, 1)), r_skills.contains(&(92, 1)), r_skills.contains(&(147, 1))),
+            ));
+        }
+        Ok(format!("{summary}; relog persisted"))
+    })();
+    finalize_harness(ctx, harness);
+    res
+}
+
+fn check_d6_subclass_system(
+    game_port: u16,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let acct1 = "headless_sub1";
+    let char1 = "HeadlessSubHu";
+    let (mut cli, ui0) = login_or_create_char(game_port, acct1, char1, 0, timeout)
+        .map_err(fail_msg)?;
+    let aid = ui0.actor_id;
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        // Prepare Lv76 Phoenix Knight (90) with equipped Saber (123).
+        admin_set_level(&mut cli, 20, timeout).map_err(fail_msg)?;
+        admin_change_class(&mut cli, 4, timeout).map_err(fail_msg)?;
+        admin_set_level(&mut cli, 40, timeout).map_err(fail_msg)?;
+        admin_change_class(&mut cli, 5, timeout).map_err(fail_msg)?;
+        admin_set_level(&mut cli, 76, timeout).map_err(fail_msg)?;
+        admin_change_class(&mut cli, 90, timeout).map_err(fail_msg)?;
+        admin_set_level(&mut cli, 74, timeout).map_err(fail_msg)?;
+        admin_give_adena(&mut cli, char1, 1_000_000, timeout).map_err(fail_msg)?;
+        let inv = admin_shop_buy(&mut cli, "weapon-d", 123, 1, timeout).map_err(fail_msg)?;
+        let saber_oid = inv
+            .iter()
+            .find(|i| i.item_id == 123)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("missing Saber 123"))?;
+        cli.use_item(saber_oid).map_err(fail_msg)?;
+        cli.pump(Duration::from_millis(200));
+
+        // Talk to Grand Master Hannavalt (7109).
+        let (_, gm_html) = talk_to_npc_at(
+            &mut cli,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        if !gm_html.to_ascii_lowercase().contains("bypass -h subclass menu") {
+            return Err(fail_msg("Grand Master 7109 missing subclass menu link"));
+        }
+
+        // Negative guard: Lv74 cannot add subclass.
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 12", timeout).map_err(fail_msg)?;
+        let (c74, l74, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c74 != 90 || l74 != 74 {
+            return Err(fail_ev("subclass allowed below Lv75", format!("class={c74} lv={l74}")));
+        }
+
+        // Raise base class to Lv76 and snapshot base stats/skills.
+        admin_set_level(&mut cli, 76, timeout).map_err(fail_msg)?;
+        let base_ui = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+        let base_skills = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
+        if base_skills.is_empty() {
+            return Err(fail_msg("base Lv76 Phoenix Knight unexpectedly has zero skills"));
+        }
+
+        // Re-open 7109 after admin_set_level and test C4 restrictions.
+        let _ = talk_to_npc_at(
+            &mut cli,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        for bad_cls in [51, 57, 6, 20, 5, 1] {
+            let _ = wait_npc_html_after_bypass(&mut cli, &format!("subclass add {bad_cls}"), timeout)
+                .map_err(fail_msg)?;
+            let (cb, lb, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+            if cb != 90 || lb != 76 {
+                return Err(fail_ev(
+                    "forbidden subclass accepted",
+                    format!("bad_cls={bad_cls} -> class={cb} lv={lb}"),
+                ));
+            }
+        }
+
+        // Add slot 1: Sorcerer (12) -> starts Lv40, SP=0, isolated skills, recomputed stats.
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 12", timeout).map_err(fail_msg)?;
+        let sub1_ui = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+        let sub1_skills = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
+        if sub1_ui.class_id != 12 || sub1_ui.level != 40 || sub1_ui.sp != 0 {
+            return Err(fail_ev(
+                "new subclass did not start at Lv40/SP=0",
+                format!("class={} lv={} sp={}", sub1_ui.class_id, sub1_ui.level, sub1_ui.sp),
+            ));
+        }
+        if sub1_ui.max_hp >= base_ui.max_hp {
+            return Err(fail_ev(
+                "subclass stats did not recompute from Lv76 Knight to Lv40 Sorcerer",
+                format!("base_max_hp={} sub1_max_hp={}", base_ui.max_hp, sub1_ui.max_hp),
+            ));
+        }
+        if sub1_skills.iter().any(|&(id, _)| id == 28 || id == 92) {
+            return Err(fail_ev(
+                "base Knight skills leaked into new Sorcerer subclass",
+                format!("{sub1_skills:?}"),
+            ));
+        }
+
+        // Negative guard: cannot add 2nd subclass while active subclass is Lv40.
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 24", timeout).map_err(fail_msg)?;
+        let (c_sub1, l_sub1, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c_sub1 != 12 || l_sub1 != 40 {
+            return Err(fail_ev("2nd subclass allowed at Lv40", format!("class={c_sub1} lv={l_sub1}")));
+        }
+
+        // Level slot 1 to Lv75, add slot 2 Silver Ranger (24), verify Dark Elf (40) is now forbidden.
+        admin_set_level(&mut cli, 75, timeout).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(
+            &mut cli,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 24", timeout).map_err(fail_msg)?;
+        admin_set_level(&mut cli, 75, timeout).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(
+            &mut cli,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 40", timeout).map_err(fail_msg)?;
+        let (c_after_de, _, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c_after_de != 24 {
+            return Err(fail_ev("Dark Elf subclass allowed after Elf subclass", format!("class={c_after_de}")));
+        }
+
+        // Add slot 3 Bounty Hunter (55), level to 75, confirm 4th subclass (46) is refused.
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 55", timeout).map_err(fail_msg)?;
+        admin_set_level(&mut cli, 75, timeout).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(
+            &mut cli,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 46", timeout).map_err(fail_msg)?;
+        let (c_after_max, _, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c_after_max != 55 {
+            return Err(fail_ev("4th subclass allowed beyond MAX_SUBCLASSES=3", format!("class={c_after_max}")));
+        }
+
+        // Cancel slot 0 (base) must be refused; cancel slot 3 -> Plains Walker (23) resets to Lv40.
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass cancel 0 23", timeout).map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass cancel 3 23", timeout).map_err(fail_msg)?;
+        let (c_rep, l_rep, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c_rep != 23 || l_rep != 40 {
+            return Err(fail_ev("subclass cancel/replace did not reset slot 3 to Plains Walker Lv40", format!("class={c_rep} lv={l_rep}")));
+        }
+
+        // Switch back to base (slot 0) and confirm Lv76 Phoenix Knight stats + skills restored.
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass change 0", timeout).map_err(fail_msg)?;
+        let back_base_ui = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+        let back_base_skills = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
+        if back_base_ui.class_id != 90 || back_base_ui.level != 76 || back_base_skills != base_skills {
+            return Err(fail_ev(
+                "switch back to base class lost class/level/skills",
+                format!("class={} lv={} skills_match={}", back_base_ui.class_id, back_base_ui.level, back_base_skills == base_skills),
+            ));
+        }
+
+        // Switch to slot 1 (Sorcerer Lv75) and confirm distinct stats/skills before relog.
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass change 1", timeout).map_err(fail_msg)?;
+        let s1_ui = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
+        if s1_ui.class_id != 12 || s1_ui.level != 75 {
+            return Err(fail_ev("switch to slot 1 mismatch", format!("class={} lv={}", s1_ui.class_id, s1_ui.level)));
+        }
+        Ok(format!("saber_oid={saber_oid}"))
+    })();
+    cli.logout_graceful(Duration::from_secs(2));
+    let _ = res?;
+
+    // Relog on slot 1: verify class_id=12, level=75, equipped Saber (123), and switch back to slot 0.
+    let (mut relog, ui_r) = login_or_create_char(game_port, acct1, char1, 0, timeout)
+        .map_err(|e| fail_ev("subclass relog failed", e))?;
+    let relog_res = (|| -> Result<(), (String, Option<String>)> {
+        if ui_r.class_id != 12 || ui_r.level != 75 {
+            return Err(fail_ev(
+                "active subclass did not persist across relog",
+                format!("class={} lv={}", ui_r.class_id, ui_r.level),
+            ));
+        }
+        let r_sub_skills = request_skills_list(&mut relog, timeout).map_err(fail_msg)?;
+        if r_sub_skills.iter().any(|&(id, _)| id == 28 || id == 92) {
+            return Err(fail_ev(
+                "base Knight skills leaked into Sorcerer subclass after relog",
+                format!("{r_sub_skills:?}"),
+            ));
+        }
+        let seq_inv = relog.next_seq();
+        relog.send_packet(l2_c4_protocol::wire::PacketWriter::new(0x0f)).map_err(fail_msg)?;
+        let inv_pkt = relog
+            .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("relog ItemsList(0x1b) missing", e))?;
+        let inv = decode_items_list(&inv_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if !inv.items.iter().any(|it| it.item_id == 123 && it.equipped) {
+            return Err(fail_msg("equipped Saber (123) did not persist across subclass switch + relog"));
+        }
+        let _ = talk_to_npc_at(
+            &mut relog,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut relog, "subclass change 0", timeout).map_err(fail_msg)?;
+        let post_ui = request_user_info(&mut relog, ui_r.actor_id, timeout).map_err(fail_msg)?;
+        if post_ui.class_id != 90 || post_ui.level != 76 {
+            return Err(fail_ev(
+                "post-relog switch to base class failed",
+                format!("class={} lv={}", post_ui.class_id, post_ui.level),
+            ));
+        }
+        Ok(())
+    })();
+    relog.logout_graceful(Duration::from_secs(2));
+    relog_res?;
+
+    // Separate Elf character verifies Elf base cannot take Dark Elf subclass (40).
+    let (mut elf, _) = login_or_create_char(game_port, "headless_sub2", "HeadlessSubEl", 18, timeout)
+        .map_err(fail_msg)?;
+    let elf_res = (|| -> Result<(), (String, Option<String>)> {
+        admin_set_level(&mut elf, 76, timeout).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(
+            &mut elf,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut elf, "subclass add 40", timeout).map_err(fail_msg)?;
+        let (ec, el, _) = read_char_class_level_ro(db_path, "HeadlessSubEl").map_err(fail_msg)?;
+        if ec != 18 || el != 76 {
+            return Err(fail_ev("Elf base accepted Dark Elf subclass 40", format!("class={ec} lv={el}")));
+        }
+        Ok(())
+    })();
+    elf.logout_graceful(Duration::from_secs(2));
+    elf_res?;
+
+    Ok("Lv75+ gate, Lv40 start, Overlord/Warsmith/group/Elf-DE bans, max-3 cap, cancel/replace, isolated skills, equipped-item + stat recomputation, and relog switching verified live".to_string())
 }

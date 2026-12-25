@@ -97,6 +97,7 @@ mod skills;
 mod skills_list;
 mod spoil_sweep;
 mod stat_sources;
+mod subclass;
 mod summon;
 mod teleport;
 mod timefmt;
@@ -330,6 +331,7 @@ struct ConnSession {
     selected_char_id: Option<i64>,
     target_id: Option<i32>,
     active_npc_talk: Option<ActiveNpcTalk>,
+    active_skill_trainer: Option<u32>,
     active_admin_panel: bool,
     active_npc_shop: Option<ActiveNpcShop>,
     active_npc_sell_shop: Option<ActiveNpcSellShop>,
@@ -459,6 +461,7 @@ impl ConnSession {
             selected_char_id: None,
             target_id: None,
             active_npc_talk: None,
+            active_skill_trainer: None,
             active_admin_panel: false,
             active_npc_shop: None,
             active_npc_sell_shop: None,
@@ -1104,6 +1107,20 @@ impl GameRuntime {
             }
             GameRequest::SkillsList => {
                 self.on_skills_list(state, conn_id, outbound);
+            }
+            GameRequest::RequestAcquireSkillInfo {
+                id,
+                level,
+                skill_type,
+            } => {
+                self.on_request_acquire_skill_info(state, conn_id, id, level, skill_type, outbound);
+            }
+            GameRequest::RequestAcquireSkill {
+                id,
+                level,
+                skill_type,
+            } => {
+                self.on_request_acquire_skill(state, conn_id, id, level, skill_type, outbound);
             }
             GameRequest::StartRotating => {
                 self.on_start_rotating();

@@ -59,6 +59,59 @@ pub(super) fn is_temple_priest(npc_self_id: u32) -> bool {
 }
 
 #[inline]
+pub(super) fn is_skill_trainer_npc(kind: &str, title: &str) -> bool {
+    is_guild_master_npc(kind, title)
+}
+
+#[inline]
+pub(super) fn is_subclass_master_npc(npc_self_id: u32, kind: &str, title: &str) -> bool {
+    if is_temple_priest(npc_self_id) {
+        return true;
+    }
+    let tl = title.to_ascii_lowercase();
+    matches!(kind, "Guild Master" | "VillageMaster")
+        || tl.contains("grand master")
+        || tl.contains("grand magister")
+        || tl.contains("high priest")
+        || tl.contains("high prefect")
+        || tl.contains("head blacksmith")
+        || tl.contains("warehouse chief")
+}
+
+/// Returns the Layer-1 C4 class lineage from starter class to `class_id` (root-to-leaf).
+pub(super) fn class_lineage(class_id: i32) -> Vec<i32> {
+    let mut chain = vec![class_id];
+    let mut cur = class_id;
+    for _ in 0..4 {
+        let parent = if let Some(r) = l2_quest_core::third_profession::by_third_class(cur) {
+            Some(r.parent_class_id)
+        } else if let Some(&(p, _)) = SECOND_PROF_MAP
+            .iter()
+            .find(|&&(_, children)| children.contains(&cur))
+        {
+            Some(p)
+        } else if let Some(&(p, _)) = FIRST_PROF_MAP
+            .iter()
+            .find(|&&(_, children)| children.contains(&cur))
+        {
+            Some(p)
+        } else {
+            None
+        };
+        let Some(parent) = parent else {
+            break;
+        };
+        if chain.contains(&parent) {
+            break;
+        }
+        chain.push(parent);
+        cur = parent;
+    }
+    chain.reverse();
+    chain
+}
+
+#[inline]
 pub(super) fn is_guild_master_npc(kind: &str, title: &str) -> bool {
     let tl = title.to_ascii_lowercase();
     matches!(
@@ -80,7 +133,7 @@ pub(super) fn is_guild_master_npc(kind: &str, title: &str) -> bool {
         || tl.contains("hierarch")
 }
 
-const FIRST_PROF_MAP: &[(i32, &[i32])] = &[
+pub(super) const FIRST_PROF_MAP: &[(i32, &[i32])] = &[
     (0, &[1, 4, 7]),
     (10, &[11, 15]),
     (18, &[19, 22]),
@@ -92,7 +145,7 @@ const FIRST_PROF_MAP: &[(i32, &[i32])] = &[
     (53, &[54, 56]),
 ];
 
-const SECOND_PROF_MAP: &[(i32, &[i32])] = &[
+pub(super) const SECOND_PROF_MAP: &[(i32, &[i32])] = &[
     (1, &[2, 3]),
     (4, &[5, 6]),
     (7, &[8, 9]),
@@ -194,7 +247,7 @@ pub(super) fn open_admin_panel(
     send_npc_html(&mut state.sessions, conn_id, char_id as u32, html, outbound);
 }
 
-fn broadcast_char_info_to_viewers(
+pub(super) fn broadcast_char_info_to_viewers(
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,

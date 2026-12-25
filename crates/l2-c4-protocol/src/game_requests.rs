@@ -549,6 +549,8 @@ pub enum GameRequest {
     QuestAbort { quest_id: i32 },
     RequestPledgeInfo { clan_id: i32 },
     RequestPledgeCrest { crest_id: i32, clan_id: i32 },
+    RequestAcquireSkillInfo { id: i32, level: i32, skill_type: i32 },
+    RequestAcquireSkill { id: i32, level: i32, skill_type: i32 },
     RestartPoint { location: i32 },
     CrystallizeItem { object_id: i32, count: i32 },
     PrivateStoreManageSell,
@@ -664,6 +666,8 @@ impl GameRequest {
             Self::QuestAbort { .. } => "QuestAbort",
             Self::RequestPledgeInfo { .. } => "RequestPledgeInfo",
             Self::RequestPledgeCrest { .. } => "RequestPledgeCrest",
+            Self::RequestAcquireSkillInfo { .. } => "RequestAcquireSkillInfo",
+            Self::RequestAcquireSkill { .. } => "RequestAcquireSkill",
             Self::RestartPoint { .. } => "RestartPoint",
             Self::CrystallizeItem { .. } => "CrystallizeItem",
             Self::PrivateStoreManageSell => "PrivateStoreManageSell",
@@ -887,6 +891,16 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             let (crest_id, clan_id) = decode_pledge_crest(buf)?;
             Ok(GameRequest::RequestPledgeCrest { crest_id, clan_id })
         }
+        0x6b => Ok(GameRequest::RequestAcquireSkillInfo {
+            id: r.read_d()?,
+            level: r.read_d()?,
+            skill_type: r.read_d()?,
+        }),
+        0x6c => Ok(GameRequest::RequestAcquireSkill {
+            id: r.read_d()?,
+            level: r.read_d()?,
+            skill_type: r.read_d()?,
+        }),
         0x6d => Ok(GameRequest::RestartPoint { location: r.read_d()? }),
         0x72 => Ok(GameRequest::CrystallizeItem {
             object_id: r.read_d()?,
@@ -1304,6 +1318,28 @@ mod tests {
                 "registered no-payload opcode 0x{op:02x} must decode cleanly"
             );
         }
+
+        // Skill trainer requests (0x6b, 0x6c).
+        let mut req_info = PacketWriter::new(0x6b);
+        req_info.write_d(70).write_d(1).write_d(0);
+        assert_eq!(
+            decode_game_request(&req_info.finish(false)).unwrap(),
+            GameRequest::RequestAcquireSkillInfo {
+                id: 70,
+                level: 1,
+                skill_type: 0,
+            }
+        );
+        let mut req_acq = PacketWriter::new(0x6c);
+        req_acq.write_d(70).write_d(1).write_d(0);
+        assert_eq!(
+            decode_game_request(&req_acq.finish(false)).unwrap(),
+            GameRequest::RequestAcquireSkill {
+                id: 70,
+                level: 1,
+                skill_type: 0,
+            }
+        );
 
         // Enchant & Craft single-dword requests (0x58, 0xac, 0xae, 0xaf).
         let mut ench = PacketWriter::new(0x58);

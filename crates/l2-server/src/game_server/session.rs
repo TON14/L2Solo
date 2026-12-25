@@ -71,6 +71,7 @@ pub(super) fn despawn_session_actor(
         session.outgoing_trade_request = None;
         session.active_trade = None;
         session.active_npc_talk = None;
+        session.active_skill_trainer = None;
         session.active_admin_panel = false;
         session.active_npc_shop = None;
         session.active_npc_sell_shop = None;
@@ -186,6 +187,7 @@ pub(super) fn despawn_session_actor(
     session.combat.reset();
     session.target_id = None;
     session.active_npc_talk = None;
+    session.active_skill_trainer = None;
     session.active_admin_panel = false;
     session.active_npc_shop = None;
     session.active_npc_sell_shop = None;

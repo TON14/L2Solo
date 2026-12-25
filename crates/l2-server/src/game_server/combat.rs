@@ -6093,6 +6093,7 @@ mod tests {
                 levels: vec![SkillTreeLevel {
                     level: 1,
                     p_level: 20,
+                    sp: 0,
                 }],
             }],
         );

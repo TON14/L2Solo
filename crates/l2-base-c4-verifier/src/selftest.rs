@@ -2072,18 +2072,18 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if full.summary.domains.len() != 11 {
             return Err(format!("expected 11 domains, got {}", full.summary.domains.len()));
         }
-        if full.summary.mapped_oracle_checks != 175 {
+        if full.summary.mapped_oracle_checks != 178 {
             return Err(format!(
-                "expected 175 mapped oracle checks (incl. 4 harness infra), got {}",
+                "expected 178 mapped oracle checks (incl. 4 harness infra), got {}",
                 full.summary.mapped_oracle_checks
             ));
         }
         if full.summary.c4_parity_complete {
             return Err("c4ParityComplete must be false while non-green contracts or JS debt remain".to_string());
         }
-        if full.summary.verified_e2e_green != 68 {
+        if full.summary.verified_e2e_green != 71 {
             return Err(format!(
-                "expected exactly 68 VerifiedE2eGreen checks, got {}",
+                "expected exactly 71 VerifiedE2eGreen checks, got {}",
                 full.summary.verified_e2e_green
             ));
         }
@@ -2097,8 +2097,8 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
                 .iter()
                 .find(|c| c.id == cid)
                 .ok_or_else(|| format!("missing {cid} in D6 map"))?;
-            if c.status != crate::c4_map::ContractStatus::Blind {
-                return Err(format!("{cid} must remain Blind until canonical C4 oracle passes"));
+            if c.status != crate::c4_map::ContractStatus::VerifiedE2eGreen {
+                return Err(format!("{cid} expected VerifiedE2eGreen after live D6 oracle promotion"));
             }
             if !c.temporary_shortcut.as_deref().is_some_and(|s| s.contains(needle)) {
                 return Err(format!("{cid} missing temporary_shortcut mentioning {needle}"));
