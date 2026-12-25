@@ -274,6 +274,63 @@ pub fn resolve_aeneas_lean_dir_from(env: &HashMap<String, String>, cwd: &Path) -
     toolchain_dir.join("backends").join("lean")
 }
 
+/// Resolves `LAKE_SHARED_PACKAGES_DIR` so `c4-refinement` and all 8 promoted
+/// Aeneas cores share one `.lake/packages` tree (single ~7.3 GiB Mathlib4
+/// checkout instead of 9 duplicates).
+///
+/// Explicit values are resolved against `cwd`; when unset or blank, defaults
+/// to `<repo_root>/formal/c4-refinement/.lake/packages` (already gitignored
+/// and populated by the preceding `c4-refinement` build).
+pub fn resolve_lake_shared_packages_dir_from(
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    repo_root: &Path,
+) -> PathBuf {
+    if let Some(raw) = env
+        .get("LAKE_SHARED_PACKAGES_DIR")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return resolve_against(cwd, raw);
+    }
+    repo_root
+        .join("formal")
+        .join("c4-refinement")
+        .join(".lake")
+        .join("packages")
+}
+
+/// Returns the working directory for Lean/Lake probing so `elan` shims pick up
+/// the pinned `formal/c4-spec/lean-toolchain` even without a global default toolchain.
+pub fn lean_probe_dir(repo_root: &Path) -> PathBuf {
+    let spec_dir = repo_root.join("formal").join("c4-spec");
+    if spec_dir.is_dir() {
+        spec_dir
+    } else {
+        repo_root.to_path_buf()
+    }
+}
+
+/// Probes `(has_lake, has_lean)` inside `probe_dir`, resolving `lean_bin` through
+/// `lake env` so `LAKE_BIN=/path/to/toolchain/bin/lake` overrides work even when
+/// `lean` is absent from the outer `PATH`/`~/.elan/bin`.
+pub fn probe_lean_toolchain_in_dir(
+    lake_bin: &str,
+    lean_bin: &str,
+    probe_dir: &Path,
+    env: &HashMap<String, String>,
+) -> (bool, bool) {
+    let has_lake = command_exists_in_env_dir(lake_bin, &["--version"], Some(probe_dir), env);
+    let has_lean = has_lake
+        && command_exists_in_env_dir(
+            lake_bin,
+            &["env", lean_bin, "--version"],
+            Some(probe_dir),
+            env,
+        );
+    (has_lake, has_lean)
+}
+
 /// Inputs to [`evaluate_lean_prereqs`].
 pub struct LeanPrereqInput<'a> {
     pub repo_root: &'a Path,
@@ -302,7 +359,10 @@ pub fn evaluate_lean_prereqs(input: &LeanPrereqInput<'_>) -> Option<FormalCheckR
         return Some(FormalCheckResult {
             name: input.name.to_string(),
             status: "SKIPPED/UNAVAILABLE".to_string(),
-            reason: format!("{} not found on PATH or ~/.elan/bin", input.lean_bin),
+            reason: format!(
+                "{} not found via `{} env {} --version`",
+                input.lean_bin, input.lake_bin, input.lean_bin
+            ),
             summary: None,
             exit_code: None,
         });
@@ -1036,16 +1096,28 @@ fn format_duration_secs(dur: Duration) -> String {
     }
 }
 
-fn command_exists_in_env(cmd: &str, args: &[&str], env: &HashMap<String, String>) -> bool {
-    Command::new(cmd)
+fn command_exists_in_env_dir(
+    cmd: &str,
+    args: &[&str],
+    dir: Option<&Path>,
+    env: &HashMap<String, String>,
+) -> bool {
+    let mut command = Command::new(cmd);
+    command
         .args(args)
         .env_clear()
         .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .stderr(Stdio::null());
+    if let Some(d) = dir {
+        command.current_dir(d);
+    }
+    command.status().is_ok_and(|s| s.success())
+}
+
+fn command_exists_in_env(cmd: &str, args: &[&str], env: &HashMap<String, String>) -> bool {
+    command_exists_in_env_dir(cmd, args, None, env)
 }
 
 static TIMEOUT_MARKER_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1619,6 +1691,8 @@ impl LeanToolchainContext {
         let lake_bin = resolve_lake_bin_from(&base_env, &cwd);
         let lean_bin = resolve_lean_bin_from(&base_env, &cwd);
         let aeneas_lean_dir = resolve_aeneas_lean_dir_from(&base_env, &cwd);
+        let lake_shared_packages_dir =
+            resolve_lake_shared_packages_dir_from(&base_env, &cwd, repo_root);
         let mut lean_env = base_env.clone();
         lean_env.insert("PATH".to_string(), build_augmented_elan_path_from(&base_env));
         lean_env.insert("LAKE_BIN".to_string(), lake_bin.clone());
@@ -1627,12 +1701,13 @@ impl LeanToolchainContext {
             "AENEAS_LEAN_DIR".to_string(),
             aeneas_lean_dir.to_string_lossy().into_owned(),
         );
-        let has_lake = command_exists(&lake_bin, &lean_env);
-        let has_lean = if has_lake {
-            command_exists(&lean_bin, &lean_env)
-        } else {
-            false
-        };
+        lean_env.insert(
+            "LAKE_SHARED_PACKAGES_DIR".to_string(),
+            lake_shared_packages_dir.to_string_lossy().into_owned(),
+        );
+        let probe_dir = lean_probe_dir(repo_root);
+        let (has_lake, has_lean) =
+            probe_lean_toolchain_in_dir(&lake_bin, &lean_bin, &probe_dir, &lean_env);
         Self {
             base_env,
             cwd,

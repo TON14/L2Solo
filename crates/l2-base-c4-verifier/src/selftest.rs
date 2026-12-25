@@ -12,13 +12,13 @@ use crate::c4_map::{
     validate_c4_map, DomainId,
 };
 use crate::checker::{
-    check_bot_crate_exclusion, evaluate_formal_status, evaluate_lean_prereqs,
-    parse_conformance_report, resolve_aeneas_lean_dir_from, resolve_default_tmp_base_from,
-    resolve_formal_skill_dir_from, resolve_lake_bin_from, resolve_lean_bin_from, run_pillar1,
+    check_bot_crate_exclusion, evaluate_formal_status, evaluate_lean_prereqs, lean_probe_dir,
+    parse_conformance_report, probe_lean_toolchain_in_dir, resolve_aeneas_lean_dir_from,
+    resolve_default_tmp_base_from, resolve_formal_skill_dir_from, resolve_lake_bin_from,
+    resolve_lake_shared_packages_dir_from, resolve_lean_bin_from, run_pillar1,
     BuildCheckResult, CommandOutcome, ConformanceReportResult, FormalCheckResult,
     FormalChecksResult, FormalDiscovered, FormalStatusInput, LeanPrereqInput, Pillar1Result,
-    RuntimeWiring,
-    AENEAS_PROMOTED_KEYS, BOT_CRATES,
+    RuntimeWiring, AENEAS_PROMOTED_KEYS, BOT_CRATES,
 };
 use crate::ci_guard::{
     check_crate_unused_dependencies, classify_clippy_diagnostic, classify_clippy_diagnostic_span,
@@ -326,6 +326,113 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         env_home.insert("AENEAS_LEAN_DIR".to_string(), "override/lean".to_string());
         if resolve_aeneas_lean_dir_from(&env_home, &cwd) != cwd.join("override/lean") {
             return Err("AENEAS_LEAN_DIR override mismatch".to_string());
+        }
+
+        // LAKE_SHARED_PACKAGES_DIR resolution: default reuses c4-refinement/.lake/packages;
+        // explicit relative values resolve against cwd (not repo_root).
+        let default_shared = repo_root
+            .join("formal")
+            .join("c4-refinement")
+            .join(".lake")
+            .join("packages");
+        if resolve_lake_shared_packages_dir_from(&empty, &cwd, repo_root) != default_shared {
+            return Err("default LAKE_SHARED_PACKAGES_DIR mismatch".to_string());
+        }
+        let mut env_shared = HashMap::new();
+        env_shared.insert("LAKE_SHARED_PACKAGES_DIR".to_string(), "   ".to_string());
+        if resolve_lake_shared_packages_dir_from(&env_shared, &cwd, repo_root) != default_shared {
+            return Err("blank LAKE_SHARED_PACKAGES_DIR must fall back to default".to_string());
+        }
+        let alt_cwd = repo_root.join("__alt_cwd__");
+        env_shared.insert("LAKE_SHARED_PACKAGES_DIR".to_string(), "rel/pkgs".to_string());
+        if resolve_lake_shared_packages_dir_from(&env_shared, &alt_cwd, repo_root)
+            != alt_cwd.join("rel/pkgs")
+        {
+            return Err("relative LAKE_SHARED_PACKAGES_DIR must resolve against cwd".to_string());
+        }
+        let abs_shared = std::env::temp_dir().join("l2-abs-lake-pkgs");
+        env_shared.insert(
+            "LAKE_SHARED_PACKAGES_DIR".to_string(),
+            abs_shared.to_string_lossy().into_owned(),
+        );
+        if resolve_lake_shared_packages_dir_from(&env_shared, &alt_cwd, repo_root) != abs_shared {
+            return Err("absolute LAKE_SHARED_PACKAGES_DIR mismatch".to_string());
+        }
+
+        // lean_probe_dir selects formal/c4-spec when present and falls back to repo_root.
+        let expected_spec_dir = repo_root.join("formal").join("c4-spec");
+        if expected_spec_dir.is_dir() && lean_probe_dir(repo_root) != expected_spec_dir {
+            return Err("lean_probe_dir must select formal/c4-spec when present".to_string());
+        }
+        let bare_root = std::env::temp_dir().join(format!(
+            "l2-verifier-bare-root-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&bare_root);
+        fs::create_dir_all(&bare_root).map_err(|e| e.to_string())?;
+        let bare_probe = lean_probe_dir(&bare_root);
+        let _ = fs::remove_dir_all(&bare_root);
+        if bare_probe != bare_root {
+            return Err("lean_probe_dir must fall back to repo_root when formal/c4-spec is absent".to_string());
+        }
+
+        // probe_lean_toolchain_in_dir: LAKE_BIN outside PATH must still detect lean via `lake env`
+        // inside probe_dir (positive + negative controls).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let probe_tmp = std::env::temp_dir().join(format!(
+                "l2-verifier-lake-probe-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&probe_tmp);
+            let spec_probe = probe_tmp.join("formal").join("c4-spec");
+            fs::create_dir_all(&spec_probe).map_err(|e| e.to_string())?;
+            fs::write(spec_probe.join("lean-toolchain"), "leanprover/lean4:v4.36.0\n")
+                .map_err(|e| e.to_string())?;
+            let fake_lake = probe_tmp.join("lake");
+            fs::write(
+                &fake_lake,
+                "#!/bin/sh\n\
+if [ \"$1\" = \"--version\" ]; then echo \"Lake version 5.0.0\"; exit 0; fi\n\
+if [ \"$1\" = \"env\" ] && [ \"$2\" = \"lean\" ] && [ \"$3\" = \"--version\" ]; then\n\
+  test -f ./lean-toolchain && echo \"Lean 4.36.0\" && exit 0\n\
+  exit 1\n\
+fi\n\
+exit 127\n",
+            )
+            .map_err(|e| e.to_string())?;
+            let mut perms = fs::metadata(&fake_lake)
+                .map_err(|e| e.to_string())?
+                .permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&fake_lake, perms).map_err(|e| e.to_string())?;
+            let mut stripped_env = HashMap::new();
+            stripped_env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+            let fake_lake_str = fake_lake.to_string_lossy();
+            let pos = probe_lean_toolchain_in_dir(&fake_lake_str, "lean", &spec_probe, &stripped_env);
+            let neg_cwd = probe_lean_toolchain_in_dir(&fake_lake_str, "lean", &probe_tmp, &stripped_env);
+            let neg_lean = probe_lean_toolchain_in_dir(&fake_lake_str, "missing-lean", &spec_probe, &stripped_env);
+            let missing_lake = probe_tmp.join("no-such-lake");
+            let neg_lake = probe_lean_toolchain_in_dir(
+                &missing_lake.to_string_lossy(),
+                "lean",
+                &spec_probe,
+                &stripped_env,
+            );
+            let _ = fs::remove_dir_all(&probe_tmp);
+            if pos != (true, true) {
+                return Err(format!("LAKE_BIN outside PATH must probe lean via lake env: got {pos:?}"));
+            }
+            if neg_cwd != (true, false) {
+                return Err(format!("probe_lean_toolchain_in_dir must run inside probe_dir: got {neg_cwd:?}"));
+            }
+            if neg_lean != (true, false) {
+                return Err(format!("missing lean inside lake env must return (true, false): got {neg_lean:?}"));
+            }
+            if neg_lake != (false, false) {
+                return Err(format!("missing lake must return (false, false): got {neg_lake:?}"));
+            }
         }
 
         // Lean/Aeneas prereq matrix (positive + negative controls, no subprocesses).
