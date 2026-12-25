@@ -3380,19 +3380,24 @@ pub(super) fn tick_summons(
                         }
                     }
                     if let Some((control_item_id, oc)) = starved_control {
-                        let left = encode_console_text(SYSMSG_PET_STARVED_AWAY, &[]);
-                        queue_send(&mut state.sessions, oc, &left, outbound);
-                        if let Ok(mut st) = store.lock() {
-                            let _ = st.consume_item_taking_pet_data(
-                                owner_char_id,
-                                control_item_id,
-                                1,
-                                false,
-                            );
+                        let consumed = match store.lock() {
+                            Ok(mut st) => st
+                                .consume_item_taking_pet_data(
+                                    owner_char_id,
+                                    control_item_id,
+                                    1,
+                                    false,
+                                )
+                                .is_ok(),
+                            Err(_) => false,
+                        };
+                        if consumed {
+                            let left = encode_console_text(SYSMSG_PET_STARVED_AWAY, &[]);
+                            queue_send(&mut state.sessions, oc, &left, outbound);
+                            sync_owner_inventory_and_load(world_data, store, state, oc, outbound);
+                            unsummon_by_id(state, npc_id, outbound);
+                            continue;
                         }
-                        sync_owner_inventory_and_load(world_data, store, state, oc, outbound);
-                        unsummon_by_id(state, npc_id, outbound);
-                        continue;
                     }
                     if persist_and_publish {
                         persist_pet_state(store, state, npc_id);
@@ -3431,6 +3436,23 @@ pub(super) fn tick_summons(
             ) else {
                 continue;
             };
+            let target_fake_dead = state
+                .char_to_conn
+                .get(&i64::from(target_id))
+                .and_then(|tc| state.sessions.get(tc))
+                .is_some_and(super::toggle_skills::is_fake_dead);
+            let in_peace = world_data.zones.is_in_peace_zone(
+                f64::from(tsnap.x),
+                f64::from(tsnap.y),
+                Some(tsnap.z.round() as i32),
+            );
+            if target_fake_dead || in_peace {
+                if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                    n.state_attack = false;
+                }
+                start_follow_owner(state, npc_id, now_ms, outbound);
+                continue;
+            }
             let atk_radius = f64::from(npc.template.atk_radius.max(40));
             let target_radius = state
                 .npc_world

@@ -523,7 +523,7 @@ fn apply_pk_death_drop(
         let stackable = wire
             .map(|w| w.stackable)
             .or_else(|| template.map(|t| t.is_stackable_strict()))
-            .unwrap_or(false);
+            .unwrap_or(item.amount > 1);
         let mass = wire
             .map(|w| w.mass)
             .or_else(|| template.map(|t| t.mass))
@@ -589,6 +589,16 @@ fn apply_npc_death_drop(
         .values()
         .flat_map(|items| items.iter().map(|spec| spec.self_id))
         .collect();
+    let pet_locked_ids: HashSet<i64> = {
+        let Ok(st) = store.lock() else {
+            return;
+        };
+        ch.items
+            .iter()
+            .filter(|item| super::summon::is_pet_control_item_locked(state, &st, ch.id, item.id))
+            .map(|item| item.id)
+            .collect()
+    };
     let mut rows: Vec<(&crate::persistence::ItemRecord, NpcDeathDropCandidate)> = Vec::new();
     for item in &ch.items {
         let meta = world_data.static_world.get_item_meta(item.self_id);
@@ -606,7 +616,7 @@ fn apply_npc_death_drop(
             is_starter: starter_ids.contains(&item.self_id),
             is_newbie: false,
             droppable: !super::olympiad::is_hero_weapon_undroppable(item.self_id),
-            pet_locked: false,
+            pet_locked: pet_locked_ids.contains(&item.id),
         };
         if !info.eligible() {
             continue;
@@ -667,13 +677,6 @@ fn apply_npc_death_drop(
         let Some((item, _)) = rows.iter().find(|(it, _)| it.id == item_obj_id) else {
             continue;
         };
-        let removed = match store.lock() {
-            Ok(mut st) => st.consume_item(ch.id, item.id, item.amount, true),
-            Err(_) => return,
-        };
-        if removed.is_err() {
-            continue;
-        }
         let wire = world_data.item_wire.get(&item.self_id);
         let meta = world_data.static_world.get_item_meta(item.self_id);
         let template = world_data.static_world.get_item(item.self_id);
@@ -684,13 +687,20 @@ fn apply_npc_death_drop(
         let stackable = wire
             .map(|w| w.stackable)
             .or_else(|| template.map(|t| t.is_stackable_strict()))
-            .unwrap_or(false);
+            .unwrap_or(item.amount > 1);
         let mass = wire
             .map(|w| w.mass)
             .or_else(|| template.map(|t| t.mass))
             .unwrap_or(0.0);
         let enchant = if stackable { 0 } else { item.enchant };
-        super::ground_items::spawn_ground_item_and_notify(
+        let taken_pet = match store.lock() {
+            Ok(mut st) => match st.consume_item_taking_pet_data(ch.id, item.id, item.amount, stackable) {
+                Ok((_, pet)) => pet,
+                Err(_) => continue,
+            },
+            Err(_) => return,
+        };
+        super::ground_items::spawn_ground_item_and_notify_with_pet(
             state,
             Some(conn_id),
             aoi_radius,
@@ -703,6 +713,7 @@ fn apply_npc_death_drop(
             x,
             y,
             z,
+            taken_pet,
             outbound,
         );
         dropped_any = true;

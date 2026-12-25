@@ -1069,10 +1069,10 @@ fn check_new_2_6_pet_hunger_autofeed(
             .map_err(fail_msg)?;
         let _ = admin_set_level(&mut c1, 20, timeout);
         let mut gaps = Vec::new();
-        let inv = admin_shop_buy(&mut c1, "pet-summons", WOLF_COLLAR_ID, 1, timeout)
+        let _ = admin_shop_buy(&mut c1, "pet-summons", WOLF_COLLAR_ID, 1, timeout)
             .map_err(|e| fail_ev("could not buy wolf collar from admin shop", e))?;
         let inv = admin_shop_buy(&mut c1, "pet-food", WOLF_FOOD_ID, 5, timeout)
-            .unwrap_or(inv);
+            .map_err(|e| fail_ev("could not buy wolf food from admin shop", e))?;
         let collar_oid = inv
             .iter()
             .find(|i| i.item_id == WOLF_COLLAR_ID)
@@ -1147,6 +1147,14 @@ fn check_new_2_6_pet_hunger_autofeed(
             .map_err(|e| fail_ev("resummon wolf did not emit PetInfo (0xb1)", e))?;
         let pi_re = decode_pet_info_full(&resummon_pkt.body)
             .ok_or_else(|| fail_msg("decode resummon PetInfo (0xb1) failed"))?;
+        if let Some(saved_fed) = persisted_fed {
+            if i64::from(pi_re.fed) != saved_fed {
+                gaps.push(format!(
+                    "relogin_fed_mismatch(persisted={saved_fed},resummoned={})",
+                    pi_re.fed
+                ));
+            }
+        }
         let live_pet_oid = pi_re.object_id;
 
         let seq_dep = c1.next_seq();
@@ -1171,9 +1179,9 @@ fn check_new_2_6_pet_hunger_autofeed(
         let mut premature_autofeed_fed: Option<i32> = None;
         let mut hungry_pi: Option<PetInfoFull> = None;
         let mut saw_walk_packet = false;
-        let mut saw_starve_warn = false;
-        let mut saw_starve_left = false;
-        let mut saw_pet_deleted = false;
+        let mut starve_warn_seq: Option<u64> = None;
+        let mut starve_left_seq: Option<u64> = None;
+        let mut pet_deleted_seq: Option<u64> = None;
         let mut cursor = seq_sim;
         while Instant::now() < deadline {
             let _ = c1.poll_packet(Duration::from_millis(120));
@@ -1188,9 +1196,9 @@ fn check_new_2_6_pet_hunger_autofeed(
                                 }
                                 saw_autofeed_msg = true;
                             } else if sm.message_id == SYSMSG_PET_STARVING_WARNING {
-                                saw_starve_warn = true;
+                                starve_warn_seq.get_or_insert(pkt.seq);
                             } else if sm.message_id == SYSMSG_PET_STARVED_AWAY {
-                                saw_starve_left = true;
+                                starve_left_seq.get_or_insert(pkt.seq);
                             }
                         }
                     }
@@ -1228,13 +1236,13 @@ fn check_new_2_6_pet_hunger_autofeed(
                     }
                     Some(0x12) => {
                         if decode_delete_object_id(&pkt.body).ok() == Some(live_pet_oid) {
-                            saw_pet_deleted = true;
+                            pet_deleted_seq.get_or_insert(pkt.seq);
                         }
                     }
                     _ => {}
                 }
             }
-            if saw_starve_left && saw_pet_deleted {
+            if starve_left_seq.is_some() && pet_deleted_seq.is_some() {
                 break;
             }
         }
@@ -1276,14 +1284,28 @@ fn check_new_2_6_pet_hunger_autofeed(
         if !saw_walk_packet {
             gaps.push("missing_WalkAndRun_0x2e_walk_state_on_hunger".to_string());
         }
-        if !saw_starve_warn || !saw_starve_left || !saw_pet_deleted {
+        let starvation_ordered = matches!(
+            (starve_warn_seq, starve_left_seq, pet_deleted_seq),
+            (Some(w), Some(l), Some(d)) if w < l && l < d
+        );
+        if !starvation_ordered {
             gaps.push(format!(
-                "starvation_incomplete(warn595={saw_starve_warn},left593={saw_starve_left},del={saw_pet_deleted},last_fed={last_fed})"
+                "starvation_incomplete_or_out_of_order(warn595={starve_warn_seq:?},left593={starve_left_seq:?},del={pet_deleted_seq:?},last_fed={last_fed})"
             ));
         }
         let after_items = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
         if after_items.iter().any(|i| i.object_id == collar_oid2) {
             gaps.push("starved_pet_collar_not_removed_from_inventory".to_string());
+        }
+        let owner_food_after = after_items
+            .iter()
+            .find(|i| i.item_id == WOLF_FOOD_ID)
+            .map(|i| i.amount)
+            .unwrap_or(0);
+        if owner_food_after != 4 {
+            gaps.push(format!(
+                "owner_food_unexpectedly_modified_by_autofeed(expected=4,got={owner_food_after})"
+            ));
         }
         c1.logout_graceful(Duration::from_secs(2));
         if !gaps.is_empty() {
@@ -1422,6 +1444,16 @@ fn check_new_2_7_pet_inventory_rename_pk(
                     .last()
             ));
         }
+        // Verify atomic deposit (zero duplication in owner bag) and restricted collar rejection.
+        let post_dep_items = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
+        if post_dep_items.iter().any(|i| i.object_id == food_oid || i.object_id == gear_oid) {
+            gaps.push("deposited_items_still_present_in_owner_inventory".to_string());
+        }
+        let seq_dep_collar = c1.next_seq();
+        c1.pet_deposit_item(collar_oid, 1).map_err(fail_msg)?;
+        if c1.wait_packet(seq_dep_collar, timeout, |p| p.opcode == Some(0x25)).is_err() {
+            gaps.push("deposit_own_pet_collar_not_rejected_0x25".to_string());
+        }
 
         // 3. Equip Iron Canine (0x8a), reject withdrawing equipped, then unequip.
         let seq_eq = c1.next_seq();
@@ -1462,6 +1494,24 @@ fn check_new_2_7_pet_inventory_rename_pk(
         if !uneq_items.iter().any(|i| i.object_id == pet_gear_oid && !i.equipped) {
             gaps.push("iron_canine_not_unequipped_in_0xb2".to_string());
         }
+        let uneq_pi = c1
+            .wait_packet(seq_uneq, timeout, |p| {
+                p.opcode == Some(0xb1)
+                    && decode_pet_info_full(&p.body)
+                        .is_some_and(|pi| pi.p_atk == base_pi.p_atk && pi.atk_spd == base_pi.atk_spd)
+            })
+            .ok()
+            .and_then(|p| decode_pet_info_full(&p.body));
+        if uneq_pi.is_none() {
+            gaps.push(format!(
+                "unequip_did_not_revert_stats(base=({},{}) got={:?})",
+                base_pi.p_atk,
+                base_pi.atk_spd,
+                c1.packets_from(seq_uneq)
+                    .filter_map(|p| decode_pet_info_full(&p.body))
+                    .last()
+            ));
+        }
 
         // 4. Withdraw wolf food x2 (0x8c) -> pet keeps 3, player gets 2.
         let seq_wd = c1.next_seq();
@@ -1484,38 +1534,84 @@ fn check_new_2_7_pet_inventory_rename_pk(
             return Err(fail_ev("pet inventory withdraw mismatch", gaps.join("; ")));
         };
 
-        // 5. Foreign-owner guard: c2 cannot rename, deposit, withdraw, or use c1's pet items.
+        // 5. Foreign-owner guard: reject rename without pet, then summon c2's OWN Wolf and
+        // prove c2 STILL cannot deposit c1's item or withdraw/use c1's pet items sequentially.
         let (mut c2, _) = login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout)
             .map_err(fail_msg)?;
         admin_teleport_and_appear(&mut c1, STONE_GIANT_SPOT.0, STONE_GIANT_SPOT.1, STONE_GIANT_SPOT.2, timeout)
             .map_err(fail_msg)?;
         admin_teleport_and_appear(&mut c2, STONE_GIANT_SPOT.0 + 30, STONE_GIANT_SPOT.1, STONE_GIANT_SPOT.2, timeout)
             .map_err(fail_msg)?;
-        for (label, send) in [
-            ("foreign_rename", {
-                let seq = c2.next_seq();
-                c2.pet_rename("Stolen").map_err(fail_msg)?;
-                seq
-            }),
-            ("foreign_deposit", {
-                let seq = c2.next_seq();
-                c2.pet_deposit_item(c1_food_oid, 1).map_err(fail_msg)?;
-                seq
-            }),
-            ("foreign_withdraw", {
-                let seq = c2.next_seq();
-                c2.pet_withdraw_item(pet_food_oid, 1).map_err(fail_msg)?;
-                seq
-            }),
-            ("foreign_use", {
-                let seq = c2.next_seq();
-                c2.pet_use_item(pet_gear_oid).map_err(fail_msg)?;
-                seq
-            }),
-        ] {
-            if c2.wait_packet(send, timeout, |p| p.opcode == Some(0x25)).is_err() {
-                gaps.push(format!("{label}_not_rejected_0x25"));
-            }
+        let seq_fren = c2.next_seq();
+        c2.pet_rename("Stolen").map_err(fail_msg)?;
+        if c2.wait_packet(seq_fren, timeout, |p| p.opcode == Some(0x25)).is_err() {
+            gaps.push("foreign_rename_not_rejected_0x25".to_string());
+        }
+        let c2_inv0 = admin_shop_buy(&mut c2, "pet-summons", WOLF_COLLAR_ID, 1, timeout)
+            .map_err(|e| fail_ev("buy c2 wolf collar failed", e))?;
+        let c2_collar_oid = c2_inv0
+            .iter()
+            .find(|i| i.item_id == WOLF_COLLAR_ID)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("c2 wolf collar missing"))?;
+        let seq_c2_sum = c2.next_seq();
+        c2.use_item(c2_collar_oid).map_err(fail_msg)?;
+        let c2_sum_pkt = c2
+            .wait_packet(seq_c2_sum, Duration::from_secs(10), |p| p.opcode == Some(0xb1))
+            .map_err(|e| fail_ev("c2 summon wolf failed", e))?;
+        let c2_wolf_oid = decode_pet_info_summary(&c2_sum_pkt.body)
+            .map_err(|e| fail_ev("decode c2 wolf 0xb1", e.to_string()))?
+            .object_id;
+        let seq_fdep = c2.next_seq();
+        c2.pet_deposit_item(c1_food_oid, 1).map_err(fail_msg)?;
+        if c2.wait_packet(seq_fdep, timeout, |p| p.opcode == Some(0x25)).is_err() {
+            gaps.push("foreign_deposit_with_own_pet_not_rejected_0x25".to_string());
+        }
+        let seq_fwd = c2.next_seq();
+        c2.pet_withdraw_item(pet_food_oid, 1).map_err(fail_msg)?;
+        if c2.wait_packet(seq_fwd, timeout, |p| p.opcode == Some(0x25)).is_err() {
+            gaps.push("foreign_withdraw_with_own_pet_not_rejected_0x25".to_string());
+        }
+        let seq_fuse = c2.next_seq();
+        c2.pet_use_item(pet_gear_oid).map_err(fail_msg)?;
+        if c2.wait_packet(seq_fuse, timeout, |p| p.opcode == Some(0x25)).is_err() {
+            gaps.push("foreign_use_with_own_pet_not_rejected_0x25".to_string());
+        }
+        // Verify c2 received nothing and c1's pet name & bag remain intact.
+        let c2_post_inv = request_inv_items(&mut c2, timeout).map_err(fail_msg)?;
+        if c2_post_inv.iter().any(|i| i.item_id == WOLF_FOOD_ID || i.item_id == WOLF_IRON_CANINE_ID) {
+            gaps.push("foreign_owner_received_c1_pet_items".to_string());
+        }
+        let seq_c2_uns = c2.next_seq();
+        c2.action_use(52, false, false).map_err(fail_msg)?;
+        c2.wait_packet(seq_c2_uns, timeout, |p| {
+            p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(c2_wolf_oid)
+        })
+        .map_err(|e| fail_ev("c2 wolf unsummon failed", e))?;
+        let seq_verify_c1 = c1.next_seq();
+        c1.pet_withdraw_item(pet_food_oid, 1).map_err(fail_msg)?;
+        let verify_bag_pkt = c1
+            .wait_packet(seq_verify_c1, timeout, |p| p.opcode == Some(0xb2))
+            .map_err(|e| fail_ev("post-foreign-guard c1 withdraw 0xb2 missing", e))?;
+        let verify_items = decode_pet_item_list(&verify_bag_pkt.body)
+            .map_err(|e| fail_ev("decode verify 0xb2", e.to_string()))?;
+        if !verify_items.iter().any(|i| i.object_id == pet_food_oid && i.amount == 2)
+            || !verify_items.iter().any(|i| i.object_id == pet_gear_oid && !i.equipped)
+        {
+            gaps.push(format!("c1_pet_bag_corrupted_after_foreign_attempts({verify_items:?})"));
+        }
+        if c1
+            .wait_packet(seq_verify_c1, timeout, |p| {
+                p.opcode == Some(0xb1)
+                    && decode_pet_info_full(&p.body).is_some_and(|pi| pi.name == "HeadlessWolf")
+            })
+            .is_err()
+        {
+            gaps.push("c1_pet_name_changed_after_foreign_attempts".to_string());
+        }
+        let c1_post_foreign = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
+        if !c1_post_foreign.iter().any(|i| i.object_id == c1_food_oid && i.amount == 3) {
+            gaps.push("c1_food_stack_mismatch_after_foreign_attempts".to_string());
         }
 
         // 6. PK>=6 death drop + summoned collar pet_locked guard (zero SQL writes!).
@@ -1731,8 +1827,16 @@ fn check_new_2_9_pet_shots(
             .ok_or_else(|| fail_msg("wolf collar missing"))?;
         let ss_start = inv.iter().find(|i| i.item_id == BEAST_SOULSHOT_ID).map(|i| i.amount).unwrap_or(0);
         let sps_start = inv.iter().find(|i| i.item_id == BEAST_SPIRITSHOT_ID).map(|i| i.amount).unwrap_or(0);
-        if ss_start < 10 || sps_start < 10 {
-            gaps.push(format!("beast_shot_purchase_incomplete(ss={ss_start},sps={sps_start})"));
+        let bsps_start_check = inv.iter().find(|i| i.item_id == BEAST_BLESSED_SPIRITSHOT_ID).map(|i| i.amount).unwrap_or(0);
+        if ss_start < 10 || sps_start < 10 || bsps_start_check < 10 {
+            gaps.push(format!("beast_shot_purchase_incomplete(ss={ss_start},sps={sps_start},bsps={bsps_start_check})"));
+        }
+        // Negative control: Beast Soulshot (6645) must not activate with no active pet/summon.
+        let seq_no_pet = c1.next_seq();
+        c1.auto_soulshot(BEAST_SOULSHOT_ID, true).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(300));
+        if c1.packets_from(seq_no_pet).any(|p| ex_sub_opcode(&p.body) == Some(0x12)) {
+            gaps.push("beast_soulshot_6645_activated_without_summon".to_string());
         }
 
         // 2. Pet (Wolf) Beast Soulshot (6645): unshot hit vs shot-boosted hit with HITFLAG_USESS (0x10).
@@ -1793,7 +1897,7 @@ fn check_new_2_9_pet_shots(
         let _ = c1.auto_soulshot(BEAST_SOULSHOT_ID, false);
         let inv_after_ss = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
         let ss_after = inv_after_ss.iter().find(|i| i.item_id == BEAST_SOULSHOT_ID).map(|i| i.amount).unwrap_or(0);
-        if !auto_ss_ok || !ss_charge_ok || ss_after >= ss_start || ss_dmg <= unshot_dmg {
+        if unshot_dmg <= 0 || !auto_ss_ok || !ss_charge_ok || ss_after >= ss_start || ss_dmg <= unshot_dmg {
             gaps.push(format!(
                 "wolf_beast_soulshot_failed(auto={auto_ss_ok},charge2033={ss_charge_ok},stock={ss_start}->{ss_after},dmg={unshot_dmg}->{ss_dmg})"
             ));
@@ -1911,9 +2015,10 @@ fn check_new_2_9_pet_shots(
         let _ = c1.auto_soulshot(BEAST_BLESSED_SPIRITSHOT_ID, false);
         let inv_after_bsps = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
         let bsps_after = inv_after_bsps.iter().find(|i| i.item_id == BEAST_BLESSED_SPIRITSHOT_ID).map(|i| i.amount).unwrap_or(0);
-        if !auto_bsps_ok || !bsps_charge_ok || bsps_after >= bsps_start || bsps_magic_dmg <= sps_magic_dmg {
+        let sps_after_bsps = inv_after_bsps.iter().find(|i| i.item_id == BEAST_SPIRITSHOT_ID).map(|i| i.amount).unwrap_or(0);
+        if !auto_bsps_ok || !bsps_charge_ok || bsps_after >= bsps_start || sps_after_bsps != sps_after || bsps_magic_dmg <= sps_magic_dmg {
             gaps.push(format!(
-                "mew_blessed_beast_spiritshot_failed(auto={auto_bsps_ok},charge2009={bsps_charge_ok},stock={bsps_start}->{bsps_after},dmg={sps_magic_dmg}->{bsps_magic_dmg})"
+                "mew_blessed_beast_spiritshot_failed(auto={auto_bsps_ok},charge2009={bsps_charge_ok},bsps={bsps_start}->{bsps_after},sps={sps_after}->{sps_after_bsps},dmg={sps_magic_dmg}->{bsps_magic_dmg})"
             ));
         }
 
