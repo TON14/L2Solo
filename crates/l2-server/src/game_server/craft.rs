@@ -1720,6 +1720,7 @@ mod tests {
                     "fishing" => s.fishing = Some(super::fishing::ActiveFishingSession {
                         fight: l2_items_core::fishing::FishingFightState::new_waiting(10, false, 0.5),
                         rod_grade: l2_items_core::fishing::FishingGrade::D,
+                        is_beginner_lure: false,
                         next_tick_ms: 1_000,
                     }),
                     "store" => s.actor.as_mut().unwrap().private_store_type = 1,
