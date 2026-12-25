@@ -224,6 +224,7 @@ pub(super) fn on_player_died(
     let char_id = ch_before.id;
     let epoch_ms = state.epoch_now_ms();
     super::fishing::on_player_died(state, conn_id, outbound);
+    super::vehicles::on_player_died(state, conn_id, outbound);
     super::rift::on_player_died(state, char_id);
 
     // 1. Derive the C4/JS death-penalty context from live state (`arena` uses

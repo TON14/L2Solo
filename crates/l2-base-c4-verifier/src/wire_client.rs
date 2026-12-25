@@ -1851,6 +1851,7 @@ pub struct UserInfoPacket {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    pub boat_id: i32,
     pub actor_id: i32,
     pub name: String,
     pub race: i32,
@@ -1898,7 +1899,7 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
     let x = r.read_d()?;
     let y = r.read_d()?;
     let z = r.read_d()?;
-    let _boat = r.read_d()?;
+    let boat_id = r.read_d()?;
     let actor_id = r.read_d()?;
     let name = r.read_s()?;
     let race = r.read_d()?;
@@ -1983,6 +1984,7 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
         x,
         y,
         z,
+        boat_id,
         actor_id,
         name,
         race,

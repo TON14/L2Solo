@@ -408,6 +408,13 @@ impl GameRuntime {
             return;
         };
 
+        // Land movement is blocked while aboard a scheduled boat; use 0x5c/0x5d.
+        if state.sim.vehicles.boat_id_for_char(char_id) != 0 {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+
         // C4 Weight Penalty Lv4 (skill 4270 immobile): movement is rejected
         // with ActionFailed, matching EffectRestrictions.canMove.
         if super::stat_sources::weight_penalty_blocks_move_for(state, conn_id) {
@@ -619,6 +626,16 @@ impl GameRuntime {
         if !coords_within_world_bounds(loc_x, loc_y, loc_z) {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+
+        if super::vehicles::validate_position_in_vehicle(
+            state,
+            conn_id,
+            char_id,
+            current_head,
+            outbound,
+        ) {
             return;
         }
 

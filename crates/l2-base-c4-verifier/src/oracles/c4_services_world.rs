@@ -1,4 +1,4 @@
-//! C4 behavioral parity oracle module: `c4_services_world` (18 checks).
+//! C4 behavioral parity oracle module: `c4_services_world` (19 checks).
 //!
 //! Covers:
 //! - 4.1  Karma gating on regular merchant, warehouse keeper, and gatekeeper NPCs
@@ -19,10 +19,17 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use l2_world_data::zones::is_in_giran_arena;
+use l2_c4_protocol::vehicle_packets::{
+    decode_get_off_vehicle, decode_get_on_vehicle, decode_move_to_location_in_vehicle,
+    decode_stop_move_in_vehicle, decode_validate_location_in_vehicle,
+    decode_vehicle_check_location, decode_vehicle_departure, decode_vehicle_info,
+};
+use l2_c4_protocol::PacketWriter;
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
     admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev,
+    open_admin_panel,
     fail_msg, finalize_harness, latest_hp_mp_for, latest_user_info_for, login_or_create_char,
     read_char_adena_ro, read_char_ro, record_check, spawn_parity_harness, talk_to_npc_at,
 };
@@ -1786,6 +1793,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_services_world::macro_overwrite_and_cap_48",
         "c4_services_world::community_board",
         "c4_services_world::petitions_gm",
+        "c4_services_world::boats_vehicles",
     ];
     if !all_ids.iter().any(|id| config.matches_check(id)) {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1921,6 +1929,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     if config.matches_check("c4_services_world::petitions_gm") {
         let r = check_d9_petitions_gm(game_port, timeout);
         record_check(&mut ctx, "c4_services_world::petitions_gm", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::boats_vehicles") {
+        let r = check_d4_boats_vehicles(game_port, timeout);
+        record_check(&mut ctx, "c4_services_world::boats_vehicles", GROUP, r);
     }
     // Run karma refusal on a dedicated fresh karma==0 pair (c5/c6) so full-module
     // execution is isolated from c1's arena/PK state in check_4_17.
@@ -4112,5 +4124,410 @@ fn check_d9_petitions_gm(
     })();
     p1.logout_graceful(Duration::from_secs(2));
     gm.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+
+fn item_count_in_items_list(client: &mut C4WireClient, since_seq: u64, item_id: i32, timeout: Duration) -> Result<i64, String> {
+    let pkt = client.wait_packet(since_seq, timeout, |p| p.opcode == Some(0x1b))?;
+    let items = decode_items_list(&pkt.body).map_err(|e| format!("decode ItemsList: {e}"))?;
+    let total = items
+        .items
+        .into_iter()
+        .filter(|it| it.item_id == item_id)
+        .fold(0i64, |acc, it| acc.saturating_add(i64::from(it.amount)));
+    Ok(total)
+}
+
+fn wait_user_info_boat_id(
+    client: &mut C4WireClient,
+    since_seq: u64,
+    expected_boat_id: i32,
+    timeout: Duration,
+) -> Result<(i32, i32, i32, i32), String> {
+    let pkt = client.wait_packet(since_seq, timeout, |p| {
+        p.opcode == Some(0x04)
+            && decode_user_info(&p.body).is_ok_and(|ui| ui.boat_id == expected_boat_id)
+    })?;
+    let ui = decode_user_info(&pkt.body).map_err(|e| format!("decode UserInfo: {e}"))?;
+    Ok((ui.boat_id, ui.x, ui.y, ui.z))
+}
+
+fn send_get_on_vehicle(client: &mut C4WireClient, vehicle_id: i32, x: i32, y: i32, z: i32) -> Result<(), String> {
+    let mut w = PacketWriter::new(0x5c);
+    w.write_d(vehicle_id).write_d(x).write_d(y).write_d(z);
+    client.send_packet(w)
+}
+
+fn send_get_off_vehicle(client: &mut C4WireClient, vehicle_id: i32, x: i32, y: i32, z: i32) -> Result<(), String> {
+    let mut w = PacketWriter::new(0x5d);
+    w.write_d(vehicle_id).write_d(x).write_d(y).write_d(z);
+    client.send_packet(w)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_move_in_vehicle(
+    client: &mut C4WireClient,
+    vehicle_id: i32,
+    dst_x: i32,
+    dst_y: i32,
+    dst_z: i32,
+    orig_x: i32,
+    orig_y: i32,
+    orig_z: i32,
+) -> Result<(), String> {
+    let mut w = PacketWriter::new(0x5c);
+    w.write_d(vehicle_id)
+        .write_d(dst_x)
+        .write_d(dst_y)
+        .write_d(dst_z)
+        .write_d(orig_x)
+        .write_d(orig_y)
+        .write_d(orig_z);
+    client.send_packet(w)
+}
+
+fn send_stop_in_vehicle(
+    client: &mut C4WireClient,
+    vehicle_id: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    head: i32,
+) -> Result<(), String> {
+    let mut w = PacketWriter::new(0x5d);
+    w.write_d(vehicle_id)
+        .write_d(x)
+        .write_d(y)
+        .write_d(z)
+        .write_d(head);
+    client.send_packet(w)
+}
+
+fn send_validate_position(client: &mut C4WireClient, x: i32, y: i32, z: i32, head: i32, vehicle_id: i32) -> Result<(), String> {
+    let mut w = PacketWriter::new(0x48);
+    w.write_d(x).write_d(y).write_d(z).write_d(head).write_d(vehicle_id);
+    client.send_packet(w)
+}
+
+fn check_d4_boats_vehicles(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    const BOAT_TI_GLUDIN: i32 = 600_001;
+    const BOAT_TI_GIRAN: i32 = 600_002;
+    const WHARF_FIRON_TI: i32 = 7047;
+    const FIRON_SPOT: (i32, i32, i32) = (-97_131, 258_946, -3_622);
+    const TI_DOCK_SPOT: (i32, i32, i32) = (-96_041, 261_133, -3_484);
+    const GLUDIN_DOCK: (i32, i32, i32) = (-95_686, 150_576, -3_610);
+    const GLUDIN_DISEMBARK: (i32, i32, i32) = (-95_000, 150_576, -3_610);
+    const TICKET_TI_GLUDIN: i32 = 1074;
+    const TICKET_GLUDIN_TI: i32 = 1075;
+    const ADENA_ID: i32 = 57;
+
+    let (mut p1, p1_ui) = login_or_create_char(game_port, "headless_bt1", "HeadlessBoatOne", 0, timeout)
+        .map_err(fail_msg)?;
+    let (mut p2, p2_ui) = login_or_create_char(game_port, "headless_bt2", "HeadlessBoatTwo", 0, timeout)
+        .map_err(|e| {
+            p1.logout_graceful(Duration::from_secs(2));
+            fail_msg(e)
+        })?;
+    let p1_id = p1_ui.actor_id;
+    let p2_id = p2_ui.actor_id;
+
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        // 1. Negative guards before talking/GM: non-GM admin-boat and ticket buy without NPC.
+        let s_noadm = p2.next_seq();
+        p2.bypass(&format!("admin-boat depart {BOAT_TI_GLUDIN}")).map_err(fail_msg)?;
+        let _ = p2
+            .wait_packet(s_noadm, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("non-GM admin-boat depart was not rejected with ActionFailed", e))?;
+        let s_notalk = p2.next_seq();
+        p2.bypass(&format!("boat-buy-ticket {TICKET_TI_GLUDIN}")).map_err(fail_msg)?;
+        let _ = p2
+            .wait_packet(s_notalk, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("boat-buy-ticket without Wharf Manager talk was not rejected", e))?;
+
+        // 2. Fund p1 and buy Boat Ticket 1074 from Wharf Manager Firon (7047) at Talking Island Harbor.
+        admin_give_adena(&mut p1, "HeadlessBoatOne", 50_000, timeout).map_err(fail_msg)?;
+        let (_, firon_html) = talk_to_npc_at(&mut p1, WHARF_FIRON_TI, FIRON_SPOT, timeout).map_err(fail_msg)?;
+        if !firon_html.contains("boat-buy-ticket 1074") || !firon_html.contains("boat-buy-ticket 3945") {
+            return Err(fail_ev("Firon Wharf Manager HTML missing expected ticket offers", firon_html));
+        }
+
+        // Wrong-harbor ticket negative control (Gludin->TI ticket 1075 cannot be bought from Firon).
+        let s_wrong_tkt = p1.next_seq();
+        p1.bypass(&format!("boat-buy-ticket {TICKET_GLUDIN_TI}")).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_wrong_tkt, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("wrong-harbor ticket buy at Firon was not rejected", e))?;
+
+        let s_buy = p1.next_seq();
+        p1.bypass(&format!("boat-buy-ticket {TICKET_TI_GLUDIN}")).map_err(fail_msg)?;
+        let buy_pkt = p1
+            .wait_packet(s_buy, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("ticket purchase missing ItemsList", e))?;
+        let inv_after_buy = decode_items_list(&buy_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        let ticket_qty: i64 = inv_after_buy
+            .items
+            .iter()
+            .filter(|it| it.item_id == TICKET_TI_GLUDIN)
+            .fold(0, |a, it| a + i64::from(it.amount));
+        let adena_after_buy: i64 = inv_after_buy
+            .items
+            .iter()
+            .filter(|it| it.item_id == ADENA_ID)
+            .fold(0, |a, it| a + i64::from(it.amount));
+        if ticket_qty != 1 || adena_after_buy != 48_000 {
+            return Err(fail_ev(
+                "unexpected ticket/adena balance after Firon ticket purchase",
+                format!("ticket_qty={ticket_qty} adena={adena_after_buy}"),
+            ));
+        }
+
+        // 3. Out-of-range boarding negative control (standing by Firon ~2761u from dock).
+        let s_oor = p1.next_seq();
+        send_get_on_vehicle(&mut p1, BOAT_TI_GLUDIN, 10, 20, 0).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_oor, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("out-of-range GetOnVehicle was not rejected", e))?;
+        p1.pump(Duration::from_millis(120));
+        if p1.packets_from(s_oor).any(|p| p.opcode == Some(0x5c)) {
+            return Err(fail_msg("out-of-range GetOnVehicle unexpectedly emitted S->C 0x5c"));
+        }
+
+        // 4. Teleport both players to TI dock and confirm VehicleInfo (0x59) for boat 600001.
+        let s_p1_tp = admin_teleport_and_appear(&mut p1, TI_DOCK_SPOT.0, TI_DOCK_SPOT.1, TI_DOCK_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+        let info_pkt = p1
+            .wait_packet(s_p1_tp, timeout, |p| {
+                p.opcode == Some(0x59)
+                    && decode_vehicle_info(&p.body).is_ok_and(|v| v.object_id == BOAT_TI_GLUDIN)
+            })
+            .map_err(|e| fail_ev("VehicleInfo (0x59) for boat 600001 missing at TI dock", e))?;
+        let vinfo = decode_vehicle_info(&info_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if (vinfo.x - (-96_622)).abs() > 10 || (vinfo.y - 261_660).abs() > 10 {
+            return Err(fail_ev("unexpected docked TI boat coordinates", format!("{vinfo:?}")));
+        }
+        let _ = admin_teleport_and_appear(&mut p2, TI_DOCK_SPOT.0, TI_DOCK_SPOT.1, TI_DOCK_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+
+        // 5. Invalid boat IDs, disembark-when-not-aboard, and move-in-vehicle-when-not-aboard guards.
+        for bad_id in [0, 699_999] {
+            let s_bad = p1.next_seq();
+            send_get_on_vehicle(&mut p1, bad_id, 0, 0, 0).map_err(fail_msg)?;
+            let _ = p1
+                .wait_packet(s_bad, timeout, |p| p.opcode == Some(0x25))
+                .map_err(|e| fail_ev("invalid boat GetOnVehicle not rejected", format!("id={bad_id}: {e}")))?;
+            p1.pump(Duration::from_millis(80));
+            if p1.packets_from(s_bad).any(|p| p.opcode == Some(0x5c)) {
+                return Err(fail_ev("invalid boat emitted S->C 0x5c", format!("id={bad_id}")));
+            }
+        }
+        let s_off0 = p1.next_seq();
+        send_get_off_vehicle(&mut p1, BOAT_TI_GLUDIN, TI_DOCK_SPOT.0, TI_DOCK_SPOT.1, TI_DOCK_SPOT.2).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_off0, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("GetOffVehicle while not aboard not rejected", e))?;
+        let s_mv0 = p1.next_seq();
+        send_move_in_vehicle(&mut p1, BOAT_TI_GLUDIN, 20, 20, 0, 0, 0, 0).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_mv0, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("MoveToLocationInVehicle while not aboard not rejected", e))?;
+
+        // 6. Positive boarding: p1 (with ticket) and p2 (without ticket); p2 sees p1's 0x5c broadcast.
+        let s_p1_on = p1.next_seq();
+        let s_p2_watch = p2.next_seq();
+        send_get_on_vehicle(&mut p1, BOAT_TI_GLUDIN, 12, -34, 5).map_err(fail_msg)?;
+        let on1_pkt = p1
+            .wait_packet(s_p1_on, timeout, |p| p.opcode == Some(0x5c))
+            .map_err(|e| fail_ev("p1 GetOnVehicle (0x5c) response missing", e))?;
+        let on1 = decode_get_on_vehicle(&on1_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if on1.char_id != p1_id || on1.vehicle_id != BOAT_TI_GLUDIN || on1.rel_x != 12 || on1.rel_y != -34 || on1.rel_z != 5 {
+            return Err(fail_ev("p1 GetOnVehicle payload mismatch", format!("{on1:?}")));
+        }
+        let _ = wait_user_info_boat_id(&mut p1, s_p1_on, BOAT_TI_GLUDIN, timeout)
+            .map_err(|e| fail_ev("p1 UserInfo boat_id not set after boarding", e))?;
+        let _watch_on1 = p2
+            .wait_packet(s_p2_watch, timeout, |p| {
+                p.opcode == Some(0x5c)
+                    && decode_get_on_vehicle(&p.body).is_ok_and(|m| m.char_id == p1_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
+            .map_err(|e| fail_ev("p2 did not observe p1 GetOnVehicle broadcast", e))?;
+
+        let s_p2_on = p2.next_seq();
+        send_get_on_vehicle(&mut p2, BOAT_TI_GLUDIN, -15, 25, 0).map_err(fail_msg)?;
+        let on2_pkt = p2
+            .wait_packet(s_p2_on, timeout, |p| p.opcode == Some(0x5c))
+            .map_err(|e| fail_ev("p2 GetOnVehicle (0x5c) response missing", e))?;
+        let on2 = decode_get_on_vehicle(&on2_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if on2.char_id != p2_id || on2.vehicle_id != BOAT_TI_GLUDIN {
+            return Err(fail_ev("p2 GetOnVehicle payload mismatch", format!("{on2:?}")));
+        }
+        let _ = wait_user_info_boat_id(&mut p2, s_p2_on, BOAT_TI_GLUDIN, timeout)
+            .map_err(|e| fail_ev("p2 UserInfo boat_id not set after boarding", e))?;
+
+        // 7. Duplicate board, wrong-boat disembark, and land move blocked while aboard.
+        let s_dup = p1.next_seq();
+        send_get_on_vehicle(&mut p1, BOAT_TI_GLUDIN, 0, 0, 0).map_err(fail_msg)?;
+        let _ = p1.wait_packet(s_dup, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("duplicate GetOnVehicle not rejected", e))?;
+        let s_wrong_off = p1.next_seq();
+        send_get_off_vehicle(&mut p1, BOAT_TI_GIRAN, TI_DOCK_SPOT.0, TI_DOCK_SPOT.1, TI_DOCK_SPOT.2).map_err(fail_msg)?;
+        let _ = p1.wait_packet(s_wrong_off, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("wrong-boat GetOffVehicle not rejected", e))?;
+        let s_land = p1.next_seq();
+        p1.move_to(TI_DOCK_SPOT.0 + 100, TI_DOCK_SPOT.1, TI_DOCK_SPOT.2, TI_DOCK_SPOT.0, TI_DOCK_SPOT.1, TI_DOCK_SPOT.2)
+            .map_err(fail_msg)?;
+        let _ = p1.wait_packet(s_land, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("land MoveToLocation while aboard boat not rejected", e))?;
+
+        // 8. In-vehicle movement (0x5c 29B -> 0x71 clamped + authoritative orig), stop (0x72), validate (0x73).
+        let s_mv = p1.next_seq();
+        let s_p2_mv = p2.next_seq();
+        send_move_in_vehicle(&mut p1, BOAT_TI_GLUDIN, 900, -25, 0, 0, 0, 0).map_err(fail_msg)?;
+        let mv_pkt = p1
+            .wait_packet(s_mv, timeout, |p| p.opcode == Some(0x71))
+            .map_err(|e| fail_ev("MoveToLocationInVehicle (0x71) missing", e))?;
+        let mv = decode_move_to_location_in_vehicle(&mv_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if mv.dst_x != 400 || mv.dst_y != -25 || mv.orig_x != 12 || mv.orig_y != -34 || mv.orig_z != 5 {
+            return Err(fail_ev("MoveToLocationInVehicle clamp/orig mismatch", format!("{mv:?}")));
+        }
+        let _ = p2
+            .wait_packet(s_p2_mv, timeout, |p| {
+                p.opcode == Some(0x71)
+                    && decode_move_to_location_in_vehicle(&p.body).is_ok_and(|m| m.char_id == p1_id && m.dst_x == 400)
+            })
+            .map_err(|e| fail_ev("p2 did not observe p1 MoveToLocationInVehicle broadcast", e))?;
+
+        let s_st = p1.next_seq();
+        send_stop_in_vehicle(&mut p1, BOAT_TI_GLUDIN, 80, -25, 0, 12_345).map_err(fail_msg)?;
+        let st_pkt = p1
+            .wait_packet(s_st, timeout, |p| p.opcode == Some(0x72))
+            .map_err(|e| fail_ev("StopMoveInVehicle (0x72) missing", e))?;
+        let st = decode_stop_move_in_vehicle(&st_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if st.x != 80 || st.y != -25 || st.z != 0 || st.heading != 12_345 {
+            return Err(fail_ev("StopMoveInVehicle payload mismatch", format!("{st:?}")));
+        }
+
+        let s_val = p1.next_seq();
+        send_validate_position(&mut p1, 0, 0, 0, 0, 0).map_err(fail_msg)?;
+        let val_pkt = p1
+            .wait_packet(s_val, timeout, |p| p.opcode == Some(0x73))
+            .map_err(|e| fail_ev("ValidateLocationInVehicle (0x73) missing", e))?;
+        let val = decode_validate_location_in_vehicle(&val_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if val.vehicle_id != BOAT_TI_GLUDIN || val.x != 80 || val.y != -25 || val.z != 0 {
+            return Err(fail_ev("ValidateLocationInVehicle did not return authoritative deck pos", format!("{val:?}")));
+        }
+
+        // 9. Departure: ticketless p2 kicked off to TI dock; ticketed p1 loses 1 ticket and sails.
+        open_admin_panel(&mut p1, timeout).map_err(fail_msg)?;
+        let s_p1_dep = p1.next_seq();
+        let s_p2_dep = p2.next_seq();
+        p1.bypass(&format!("admin-boat depart {BOAT_TI_GLUDIN}")).map_err(fail_msg)?;
+
+        let dep1_pkt = p1
+            .wait_packet(s_p1_dep, timeout, |p| p.opcode == Some(0x5a))
+            .map_err(|e| fail_ev("p1 VehicleDeparture (0x5a) missing", e))?;
+        let dep1 = decode_vehicle_departure(&dep1_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if dep1.object_id != BOAT_TI_GLUDIN || dep1.move_speed != 350 || dep1.dst_x != -113_580 || dep1.dst_y != 260_000 {
+            return Err(fail_ev("VehicleDeparture payload mismatch", format!("{dep1:?}")));
+        }
+        let tickets_after_dep = item_count_in_items_list(&mut p1, s_p1_dep, TICKET_TI_GLUDIN, timeout)
+            .map_err(|e| fail_ev("p1 post-departure ItemsList missing", e))?;
+        if tickets_after_dep != 0 {
+            return Err(fail_ev("p1 boat ticket 1074 was not consumed on departure", format!("qty={tickets_after_dep}")));
+        }
+        let _ = wait_user_info_boat_id(&mut p1, s_p1_dep, BOAT_TI_GLUDIN, timeout)
+            .map_err(|e| fail_ev("p1 lost boat_id after departure refresh", e))?;
+
+        let kick2_pkt = p2
+            .wait_packet(s_p2_dep, timeout, |p| {
+                p.opcode == Some(0x5d)
+                    && decode_get_off_vehicle(&p.body).is_ok_and(|m| m.char_id == p2_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
+            .map_err(|e| fail_ev("ticketless p2 was not kicked with GetOffVehicle (0x5d) on departure", e))?;
+        let kick2 = decode_get_off_vehicle(&kick2_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if kick2.x != TI_DOCK_SPOT.0 || kick2.y != TI_DOCK_SPOT.1 {
+            return Err(fail_ev("ticketless p2 kick coordinates mismatch", format!("{kick2:?}")));
+        }
+        let _ = wait_user_info_boat_id(&mut p2, s_p2_dep, 0, timeout)
+            .map_err(|e| fail_ev("ticketless p2 UserInfo boat_id not cleared", e))?;
+
+        // 10. Negative guards while sailing: cannot board or disembark mid-voyage.
+        let s_board_mv = p2.next_seq();
+        send_get_on_vehicle(&mut p2, BOAT_TI_GLUDIN, 0, 0, 0).map_err(fail_msg)?;
+        let _ = p2.wait_packet(s_board_mv, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("boarding moving boat was not rejected", e))?;
+        let s_off_mv = p1.next_seq();
+        send_get_off_vehicle(&mut p1, BOAT_TI_GLUDIN, TI_DOCK_SPOT.0, TI_DOCK_SPOT.1, TI_DOCK_SPOT.2).map_err(fail_msg)?;
+        let _ = p1.wait_packet(s_off_mv, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("disembarking moving boat mid-voyage was not rejected", e))?;
+
+        // 11. Observe real tick-driven VehicleCheckLocation (0x5b) advancing westward along sea leg.
+        let chk_pkt = p1
+            .wait_packet(s_p1_dep, Duration::from_secs(5), |p| {
+                p.opcode == Some(0x5b)
+                    && decode_vehicle_check_location(&p.body)
+                        .is_ok_and(|c| c.object_id == BOAT_TI_GLUDIN && c.x < -96_622)
+            })
+            .map_err(|e| fail_ev("tick-driven VehicleCheckLocation (0x5b) did not advance westward", e))?;
+        let chk = decode_vehicle_check_location(&chk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+
+        // 12. Arrive at Gludin Harbor, disembark, reject double disembark, and confirm relog persistence.
+        let s_arr = p1.next_seq();
+        p1.bypass(&format!("admin-boat arrive {BOAT_TI_GLUDIN}")).map_err(fail_msg)?;
+        let _arr_pkt = p1
+            .wait_packet(s_arr, timeout, |p| {
+                p.opcode == Some(0x5b)
+                    && decode_vehicle_check_location(&p.body)
+                        .is_ok_and(|c| c.object_id == BOAT_TI_GLUDIN && c.x == GLUDIN_DOCK.0 && c.y == GLUDIN_DOCK.1)
+            })
+            .map_err(|e| fail_ev("arrival VehicleCheckLocation at Gludin dock missing", e))?;
+
+        let s_dis = p1.next_seq();
+        send_get_off_vehicle(&mut p1, BOAT_TI_GLUDIN, GLUDIN_DISEMBARK.0, GLUDIN_DISEMBARK.1, GLUDIN_DISEMBARK.2)
+            .map_err(fail_msg)?;
+        let off1_pkt = p1
+            .wait_packet(s_dis, timeout, |p| p.opcode == Some(0x5d))
+            .map_err(|e| fail_ev("p1 GetOffVehicle (0x5d) at Gludin missing", e))?;
+        let off1 = decode_get_off_vehicle(&off1_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if off1.char_id != p1_id || off1.vehicle_id != BOAT_TI_GLUDIN || off1.x != GLUDIN_DISEMBARK.0 || off1.y != GLUDIN_DISEMBARK.1 {
+            return Err(fail_ev("p1 Gludin GetOffVehicle payload mismatch", format!("{off1:?}")));
+        }
+        let _ = wait_user_info_boat_id(&mut p1, s_dis, 0, timeout)
+            .map_err(|e| fail_ev("p1 UserInfo boat_id not cleared after disembark", e))?;
+
+        let s_dis2 = p1.next_seq();
+        send_get_off_vehicle(&mut p1, BOAT_TI_GLUDIN, GLUDIN_DISEMBARK.0, GLUDIN_DISEMBARK.1, GLUDIN_DISEMBARK.2)
+            .map_err(fail_msg)?;
+        let _ = p1.wait_packet(s_dis2, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("double GetOffVehicle not rejected", e))?;
+
+        p1.restart_to_lobby(timeout).map_err(fail_msg)?;
+        let s_relog = p1.next_seq();
+        let relog_ui = p1.enter_world(0, timeout).map_err(fail_msg)?;
+        if relog_ui.boat_id != 0
+            || (relog_ui.x - GLUDIN_DISEMBARK.0).abs() > 100
+            || (relog_ui.y - GLUDIN_DISEMBARK.1).abs() > 100
+        {
+            return Err(fail_ev(
+                "Gludin disembark position/boat_id did not persist across relog",
+                format!("boat_id={} pos=({}, {}, {})", relog_ui.boat_id, relog_ui.x, relog_ui.y, relog_ui.z),
+            ));
+        }
+        let tickets_relog = item_count_in_items_list(&mut p1, s_relog, TICKET_TI_GLUDIN, timeout)
+            .map_err(|e| fail_ev("relog ItemsList missing", e))?;
+        if tickets_relog != 0 {
+            return Err(fail_ev("consumed ticket 1074 reappeared after relog", format!("qty={tickets_relog}")));
+        }
+
+        Ok(format!(
+            "Boats & Vehicles 0x59-0x5d/0x71-0x73 verified (ticket buy/consume, ticketless kick, sea tick x={}, Gludin arrival/disembark/relog, all negative guards)",
+            chk.x
+        ))
+    })();
+    p1.logout_graceful(Duration::from_secs(2));
+    p2.logout_graceful(Duration::from_secs(2));
     res
 }

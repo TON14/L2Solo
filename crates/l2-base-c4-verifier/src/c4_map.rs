@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 179
-//! normal-path oracle checks across the 8 verifier modules (175 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 180
+//! normal-path oracle checks across the 8 verifier modules (176 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 179/179 check bijection.
+/// but explicitly accounted for in the 180/180 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 179 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 180 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -398,7 +398,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "clans_economy_endgame::private_store_manage_sell",
     "clans_economy_endgame::private_store_buy_package",
     "clans_economy_endgame::private_store_quit_unlocks_trade",
-    // c4_services_world (18)
+    // c4_services_world (19)
     "c4_services_world::karma_npc_refusal",
     "c4_services_world::multisell_list_tax_enchant",
     "c4_services_world::quest_limit_16",
@@ -417,6 +417,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::macro_overwrite_and_cap_48",
     "c4_services_world::community_board",
     "c4_services_world::petitions_gm",
+    "c4_services_world::boats_vehicles",
     // c4_combat_skills (26)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
@@ -1436,9 +1437,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d4.boats_vehicles",
         domain: DomainId::Domain4,
         title: "Boats & Vehicles (0x5c/0x5d)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for boarding, scheduled sea routes, tickets, and dock arrivals.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::boats_vehicles"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2627,13 +2628,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 179/179 check bijection, and (when
+/// Validates structural invariants, exact 180/180 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 179 {
+    if ALL_ORACLE_CHECK_IDS.len() != 180 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 179 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 180 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }
