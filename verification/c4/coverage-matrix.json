@@ -20120,8 +20120,8 @@
       "domain": "D6",
       "inScope": true,
       "title": "Clan member title and crest constraints",
-      "formula": "Title requires GIVE_TITLE=2, clan level >= 3, same-clan target, UTF-16 length <= 32; cleared on leave/oust/dissolve. Crest upload requires MANAGE_CREST=8, not dissolving, non-empty bytes <= 256 and level >= 3 (empty clears); stored crest id uses high range 0x10000000..=0x7fffffff; legacy 8x? BMP payloads are transcoded, other payloads pass through.",
-      "model": "Clean-room C4Spec title/crest model: ordered title gate (GIVE_TITLE, clan level>=3, same-clan target, 32-code-unit limit), title clearing on exit/dissolve, ordered crest gate (MANAGE_CREST, not dissolving, empty clear, <=256 bytes, level>=3), high-range crest id 0x10000000..0x7fffffff and legacy BMP (>=54 bytes, 'BM') transcode dispatch/pass-through; 23 audited theorems.",
+      "formula": "Title requires GIVE_TITLE=2, clan level >= 3, same-clan target, UTF-16 length <= 32; cleared on leave/oust/dissolve. Crest upload requires MANAGE_CREST=8, not dissolving, non-empty bytes <= 3072 and level >= 3 (empty clears); stored crest id uses high range 0x10000000..=0x7fffffff; legacy 8x? BMP payloads are transcoded, other payloads pass through.",
+      "model": "Clean-room C4Spec title/crest model: ordered title gate (GIVE_TITLE, clan level>=3, same-clan target, 32-code-unit limit), title clearing on exit/dissolve, ordered crest gate (MANAGE_CREST, not dissolving, empty clear, <=3072 bytes, level>=3), high-range crest id 0x10000000..0x7fffffff and legacy BMP (>=54 bytes, 'BM') transcode dispatch/pass-through; 23 audited theorems.",
       "c4Authority": "C4 client/public C4 (https://l2hub.info/c4/...) > public C4 reference emulators at pinned commits > pre-cutover L2Solo JS reference at commit b7df731ac2c00d773611f4e354ed4615398aa414",
       "semanticOwner": "l2-clan-core membership/privilege/war kernels and l2-server clan paths",
       "classification": "modeled-invariant",
@@ -20213,7 +20213,7 @@
           "note": "Packet/opcode label; module exports requestGiveNickName; current Rust handler on_request_give_nick_name."
         }
       ],
-      "description": "Clan member title and crest constraints. Title requires GIVE_TITLE=2, clan level >= 3, same-clan target, UTF-16 length <= 32; cleared on leave/oust/dissolve. Crest upload requires MANAGE_CREST=8, not dissolving, non-empty bytes <= 256 and level >= 3 (empty clears); stored crest id uses high range 0x10000000..=0x7fffffff; legacy 8x? BMP payloads are transcoded, other payloads pass through.",
+      "description": "Clan member title and crest constraints. Title requires GIVE_TITLE=2, clan level >= 3, same-clan target, UTF-16 length <= 32; cleared on leave/oust/dissolve. Crest upload requires MANAGE_CREST=8, not dissolving, non-empty bytes <= 3072 and level >= 3 (empty clears); stored crest id uses high range 0x10000000..=0x7fffffff; legacy 8x? BMP payloads are transcoded, other payloads pass through.",
       "leanSpec": {
         "crate": "formal/c4-spec",
         "module": "C4Spec/Clan.lean",

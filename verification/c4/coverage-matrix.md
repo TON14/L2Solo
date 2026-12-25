@@ -6197,8 +6197,8 @@ Goal scope: Clans/alliances, clan wars, sieges/castles/clan halls, Seven Signs, 
 - Rule mapping: registry rule `clan.title_and_crest`
 - Area: Clans and alliances
 - In scope: yes
-- Formula: Title requires GIVE_TITLE=2, clan level >= 3, same-clan target, UTF-16 length <= 32; cleared on leave/oust/dissolve. Crest upload requires MANAGE_CREST=8, not dissolving, non-empty bytes <= 256 and level >= 3 (empty clears); stored crest id uses high range 0x10000000..=0x7fffffff; legacy 8x? BMP payloads are transcoded, other payloads pass through.
-- Model: Clean-room C4Spec title/crest model: ordered title gate (GIVE_TITLE, clan level>=3, same-clan target, 32-code-unit limit), title clearing on exit/dissolve, ordered crest gate (MANAGE_CREST, not dissolving, empty clear, <=256 bytes, level>=3), high-range crest id 0x10000000..0x7fffffff and legacy BMP (>=54 bytes, 'BM') transcode dispatch/pass-through; 23 audited theorems.
+- Formula: Title requires GIVE_TITLE=2, clan level >= 3, same-clan target, UTF-16 length <= 32; cleared on leave/oust/dissolve. Crest upload requires MANAGE_CREST=8, not dissolving, non-empty bytes <= 3072 and level >= 3 (empty clears); stored crest id uses high range 0x10000000..=0x7fffffff; legacy 8x? BMP payloads are transcoded, other payloads pass through.
+- Model: Clean-room C4Spec title/crest model: ordered title gate (GIVE_TITLE, clan level>=3, same-clan target, 32-code-unit limit), title clearing on exit/dissolve, ordered crest gate (MANAGE_CREST, not dissolving, empty clear, <=3072 bytes, level>=3), high-range crest id 0x10000000..0x7fffffff and legacy BMP (>=54 bytes, 'BM') transcode dispatch/pass-through; 23 audited theorems.
 - C4 authority: C4 client/public C4 (https://l2hub.info/c4/...) > public C4 reference emulators at pinned commits > pre-cutover L2Solo JS reference at commit b7df731ac2c00d773611f4e354ed4615398aa414
 - Semantic owner: l2-clan-core membership/privilege/war kernels and l2-server clan paths; row owner: cov-d67
 - Public citations: `l2solo-js-clan-service`, `l2solo-js-clan-request-crest`, `l2solo-js-clan-request-title`, `l2solo-js-response-index`

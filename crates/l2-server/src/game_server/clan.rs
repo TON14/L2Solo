@@ -1480,25 +1480,6 @@ impl GameRuntime {
         };
         let has_priv = (privs & CLAN_PRIV_CL_CLAN_WAR) != 0;
         let now_ms = state.epoch_now_ms();
-        let now_wall_ms = state.wall_clock.now_ms();
-        let member_in_combat = state.sessions.values().any(|s| {
-            s.phase == ConnPhase::InWorld
-                && s.actor.as_ref().is_some_and(|a| a.clan_id == clan_id)
-                && (super::pvp::session_pvp_flag_wire(s, now_wall_ms) != 0
-                    || s.combat.swing_end_ms > now_wall_ms)
-        });
-        if member_in_combat {
-            system_to(
-                state,
-                conn_id,
-                char_id,
-                &char_name,
-                "Clan war: cannot withdraw while a clan member is in combat.",
-                outbound,
-            );
-            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
-            return;
-        }
         let result = {
             let Ok(mut store) = self.store.lock() else {
                 return;
@@ -3891,9 +3872,23 @@ pub(super) mod tests {
             runtime.store.lock().unwrap().clan_by_id(clan_a).unwrap().ally_crest_id
         ));
 
-        // War stop combat-flag guard: blocked while a member has an active PvP flag, allowed once cleared.
-        runtime.store.lock().unwrap().declare_clan_war(clan_a, clan_b, 1).unwrap();
-        state.sim.player_clan_wars.insert((clan_a, clan_b));
+        // War stop combat-flag guard: declaring war remains allowed while PvP-flagged,
+        // while withdrawing is blocked for both active PvP flag and active melee swing,
+        // and allowed once both are cleared.
+        for (clan_id, prefix, base_conn) in [(clan_a, "Wa", 100u64), (clan_b, "Wb", 200u64)] {
+            for i in 0..14 {
+                let m = spawn_clan_player(
+                    &runtime,
+                    &mut state,
+                    base_conn + i,
+                    &format!("headless_{}", base_conn + i),
+                    &format!("{prefix}Mem{i}"),
+                    20,
+                );
+                let mut st = runtime.store.lock().unwrap();
+                assert!(st.add_clan_member(m, clan_id, 0).unwrap());
+            }
+        }
         let now_wall = state.wall_clock.now_ms();
         {
             let s = state.sessions.get_mut(&1).unwrap();
@@ -3901,6 +3896,12 @@ pub(super) mod tests {
             s.pvp_flag_until_ms = now_wall + 20_000;
             s.pvp_flag_wire = 1;
         }
+        out.clear();
+        runtime.on_clan_war_declare(&mut state, 1, Some("GuardClanB"), &mut out);
+        assert!(
+            state.sim.player_clan_wars.contains(&(clan_a, clan_b)),
+            "declaring clan war must not be blocked by member PvP flag"
+        );
         out.clear();
         runtime.on_clan_war_withdraw(&mut state, 1, Some("GuardClanB"), &mut out);
         assert!(pkts_for(&out, 1).iter().any(|p| p.first() == Some(&0x25)));
@@ -3910,7 +3911,13 @@ pub(super) mod tests {
             s.pvp_flag_started_ms = 0;
             s.pvp_flag_until_ms = 0;
             s.pvp_flag_wire = 0;
+            s.combat.swing_end_ms = now_wall + 5_000;
         }
+        out.clear();
+        runtime.on_clan_war_withdraw(&mut state, 1, Some("GuardClanB"), &mut out);
+        assert!(pkts_for(&out, 1).iter().any(|p| p.first() == Some(&0x25)));
+        assert!(state.sim.player_clan_wars.contains(&(clan_a, clan_b)));
+        state.sessions.get_mut(&1).unwrap().combat.swing_end_ms = 0;
         out.clear();
         runtime.on_clan_war_withdraw(&mut state, 1, Some("GuardClanB"), &mut out);
         assert!(!state.sim.player_clan_wars.contains(&(clan_a, clan_b)));

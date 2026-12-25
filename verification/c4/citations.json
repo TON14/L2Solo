@@ -7423,7 +7423,7 @@
       ]
     },
     "oracle-vectors/clan-lifecycle.json": {
-      "sha256": "b65098142b52995edd83f6fbef9e41db97defc7cbc8a99e2f9b78f33225738ae",
+      "sha256": "388098f25d1c1a88c0cd2779070a4c393f479451327b2fcf8668a880ce11466e",
       "rules": [
         "clan.creation_requirements",
         "clan.name_validation",
