@@ -5726,7 +5726,7 @@ fn check_d1_freight_delivery(
         }
 
         // 6. Fund Adena, reopen freight-deposit -> 0x9e -> 0x9f positive 2-slot send (fee = 2000).
-        admin_give_adena(&mut c1, CHAR_1A, 5000, timeout).map_err(fail_msg)?;
+        admin_give_adena(&mut c1, CHAR_1A, 30_000, timeout).map_err(fail_msg)?;
         let adena_before_send = read_char_adena_ro(db_path, CHAR_1A).map_err(fail_msg)?;
         let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
         let sq = c1.next_seq();
@@ -5761,6 +5761,93 @@ fn check_d1_freight_delivery(
             || !f_rows.iter().any(|r| r.1 == HEALING_POTION_ID && r.2 == 5 && r.3 == char_1a_id)
         {
             return Err(fail_ev("freight_items rows mismatch after deposit", format!("{f_rows:?}")));
+        }
+
+        // Fill recipient freight from 2 -> 20 distinct slots, assert 21st refused (0x25),
+        // and assert merging 1 more Healing Potion (1060) succeeds at 20/20 (0 new slots).
+        let (_wd_list, wd_ids) =
+            fetch_admin_shop_ids(&mut c1, "weapon-d", timeout).map_err(fail_msg)?;
+        let mut distinct_d = Vec::new();
+        for sid in wd_ids {
+            if sid != SHORT_SWORD_ID && sid != LONG_SWORD_ID && !distinct_d.contains(&sid) {
+                distinct_d.push(sid);
+                if distinct_d.len() == 19 {
+                    break;
+                }
+            }
+        }
+        if distinct_d.len() != 19 {
+            return Err(fail_msg(format!(
+                "expected 19 distinct D-grade weapons for freight 20-slot test, got {}",
+                distinct_d.len()
+            )));
+        }
+        let d_lines: Vec<(i32, i32)> = distinct_d.iter().map(|&id| (id, 1)).collect();
+        let inv_with_d = admin_shop_buy_many(&mut c1, "weapon-d", &d_lines, timeout)
+            .map_err(fail_msg)?;
+        let mut d_objs = Vec::with_capacity(19);
+        for &sid in &distinct_d {
+            let obj = inv_with_d
+                .iter()
+                .find(|it| it.item_id == sid && !it.equipped)
+                .ok_or_else(|| fail_msg(format!("missing bought D-grade weapon {sid}")))?
+                .object_id;
+            d_objs.push(obj);
+        }
+        let _ = admin_shop_buy(&mut c1, "supply-potions", HEALING_POTION_ID, 1, timeout)
+            .map_err(fail_msg)?;
+        let inv_merge = request_items_list(&mut c1, timeout).map_err(fail_msg)?;
+        let hp_merge_obj = inv_merge
+            .iter()
+            .find(|it| it.item_id == HEALING_POTION_ID && !it.equipped)
+            .ok_or_else(|| fail_msg("missing extra Healing Potion for 20/20 merge"))?
+            .object_id;
+
+        let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
+        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.request_package_sendable_item_list(char_1b_i32).map_err(fail_msg)?;
+        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        let fill_18: Vec<(i32, i32)> = d_objs[..18].iter().map(|&oid| (oid, 1)).collect();
+        let sq = c1.next_seq();
+        c1.request_package_send(char_1b_i32, &fill_18).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("fill freight to 20 slots missing 0x1b", e))?;
+        if read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.len() != 20 {
+            return Err(fail_msg("freight did not reach exactly 20 slots"));
+        }
+
+        // Reopen freight-deposit -> 0x9e: 21st distinct item MUST fail with 0x25.
+        let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
+        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.request_package_sendable_item_list(char_1b_i32).map_err(fail_msg)?;
+        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.request_package_send(char_1b_i32, &[(d_objs[18], 1)]).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("21st distinct freight slot not refused with 0x25", e))?;
+        if read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.len() != 20 {
+            return Err(fail_msg("freight exceeded 20-slot C4 cap in DB"));
+        }
+
+        // Merging into existing Healing Potion stack at 20/20 MUST succeed (0 new slots).
+        let sq = c1.next_seq();
+        c1.request_package_send(char_1b_i32, &[(hp_merge_obj, 1)]).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("stack merge at 20/20 freight cap failed", e))?;
+        let f_rows_20 = read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?;
+        if f_rows_20.len() != 20
+            || !f_rows_20.iter().any(|r| r.1 == HEALING_POTION_ID && r.2 == 6)
+        {
+            return Err(fail_ev("20/20 freight merge mismatch", format!("{f_rows_20:?}")));
         }
 
         // Sender cannot see recipient's freight.
@@ -5800,8 +5887,8 @@ fn check_d1_freight_delivery(
             .map_err(|e| fail_ev("recipient freight-withdraw missing 0x42", e))?;
         let b_wd = decode_warehouse_list(&p_b_wd.body, 0x42)
             .map_err(|e| fail_ev("decode recipient 0x42 failed", e.to_string()))?;
-        if b_wd.wh_type != 4 || b_wd.items.len() != 2 {
-            return Err(fail_ev("recipient 0x42 freight list mismatch", format!("{b_wd:?}")));
+        if b_wd.wh_type != 4 || b_wd.items.len() != 20 {
+            return Err(fail_ev("recipient 0x42 freight list mismatch (expected 20 slots)", format!("{b_wd:?}")));
         }
         let f_ss_id = b_wd
             .items
@@ -5812,21 +5899,21 @@ fn check_d1_freight_delivery(
         let f_hp_id = b_wd
             .items
             .iter()
-            .find(|it| it.item_id == HEALING_POTION_ID && it.amount == 5)
-            .ok_or_else(|| fail_msg("recipient 0x42 missing Healing Potions"))?
+            .find(|it| it.item_id == HEALING_POTION_ID && it.amount == 6)
+            .ok_or_else(|| fail_msg("recipient 0x42 missing Healing Potions (6)"))?
             .object_id;
 
         // Negative over-withdraw control.
         let sq = c1b.next_seq();
-        c1b.warehouse_withdraw_items(&[(f_hp_id, 6)]).map_err(fail_msg)?;
+        c1b.warehouse_withdraw_items(&[(f_hp_id, 7)]).map_err(fail_msg)?;
         let _ = c1b
             .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
             .map_err(|e| fail_ev("freight over-withdraw not refused with 0x25", e))?;
-        if read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.len() != 2 {
+        if read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.len() != 20 {
             return Err(fail_msg("freight over-withdraw mutated DB"));
         }
 
-        // Partial withdraw 2 of 5 Healing Potions -> 3 left in freight.
+        // Partial withdraw 2 of 6 Healing Potions -> 4 left in freight.
         let sq = c1b.next_seq();
         c1b.warehouse_withdraw_items(&[(f_hp_id, 2)]).map_err(fail_msg)?;
         let _ = c1b
@@ -5841,14 +5928,14 @@ fn check_d1_freight_delivery(
             || !b_wd2
                 .items
                 .iter()
-                .any(|it| it.object_id == f_hp_id && it.amount == 3)
+                .any(|it| it.object_id == f_hp_id && it.amount == 4)
         {
             return Err(fail_ev("partial freight withdraw remaining mismatch", format!("{b_wd2:?}")));
         }
 
-        // Withdraw remaining 3 Healing Potions + 1 Short Sword.
+        // Withdraw remaining 4 Healing Potions + 1 Short Sword (18 D-grade items remain).
         let sq = c1b.next_seq();
-        c1b.warehouse_withdraw_items(&[(f_hp_id, 3), (f_ss_id, 1)]).map_err(fail_msg)?;
+        c1b.warehouse_withdraw_items(&[(f_hp_id, 4), (f_ss_id, 1)]).map_err(fail_msg)?;
         let p_b_inv = c1b
             .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
             .map_err(|e| fail_ev("final freight withdraw missing 0x1b", e))?;
@@ -5861,16 +5948,16 @@ fn check_d1_freight_delivery(
             || !b_inv
                 .items
                 .iter()
-                .any(|it| it.item_id == HEALING_POTION_ID && it.amount == 5)
+                .any(|it| it.item_id == HEALING_POTION_ID && it.amount == 6)
         {
             return Err(fail_ev("recipient inventory missing withdrawn freight items", format!("{b_inv:?}")));
         }
-        if !read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.is_empty() {
-            return Err(fail_msg("freight_items not empty after full pickup"));
+        if read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.len() != 18 {
+            return Err(fail_msg("expected 18 remaining freight rows after partial+full pickup"));
         }
 
         Ok(format!(
-            "Freight 0x9e/0x9f/0xc2/0xc3 + pickup 0x42(type=4)/0x32 across Ballin(7322)->Aldo(7057) with 2000 adena fee, cross-account/self/equipped/fee/over-withdraw guards verified (sender={char_1a_id}, recipient={char_1b_id}, outsider={char_2a_id})"
+            "Freight 0x9e/0x9f/0xc2/0xc3 + 20-slot cap + 20/20 merge + pickup 0x42(type=4)/0x32 across Ballin(7322)->Aldo(7057) with 2000 adena fee and guards verified (sender={char_1a_id}, recipient={char_1b_id}, outsider={char_2a_id})"
         ))
     })();
 
@@ -5970,8 +6057,16 @@ fn check_d1_castle_shop_tax_live(
             admin_set_level(&mut c1, 20, timeout).map_err(fail_msg)?;
             let _ = talk_to_npc_at(&mut c1, GRAND_MASTER_BITZ_ID, GRAND_MASTER_BITZ_SPOT, timeout)
                 .map_err(fail_msg)?;
+            let sq = c1.next_seq();
             c1.bypass("clan create TaxClanA").map_err(fail_msg)?;
-            c1.pump(Duration::from_millis(300));
+            let p_clan_a = c1
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x0f))
+                .map_err(|e| fail_ev("clan create TaxClanA missing 0x0f reply", e))?;
+            let h_clan_a = decode_npc_html_message(&p_clan_a.body)
+                .map_err(|e| fail_ev("decode TaxClanA html", e.to_string()))?;
+            if !h_clan_a.html.contains("TaxClanA") || !h_clan_a.html.contains("has been created") {
+                return Err(fail_ev("TaxClanA creation HTML unexpected", h_clan_a.html));
+            }
             let clan_a_id = read_clan_id_ro(&db_path, "TaxClanA").map_err(fail_msg)?;
             open_admin_panel(&mut c1, timeout).map_err(fail_msg)?;
             let sq = c1.next_seq();
@@ -5992,10 +6087,19 @@ fn check_d1_castle_shop_tax_live(
                 .map_err(fail_msg)?;
             let sq = c2.next_seq();
             c2.bypass("castle-chamberlain tax 10").map_err(fail_msg)?;
-            c2.pump(Duration::from_millis(200));
+            let p_out = c2
+                .wait_packet(sq, timeout, |p| {
+                    p.opcode == Some(0x0f)
+                        && decode_npc_html_message(&p.body)
+                            .is_ok_and(|h| h.html.contains("Only the castle owner clan"))
+                })
+                .map_err(|e| fail_ev("non-owner chamberlain tax 10 missing refusal HTML", e))?;
+            let _ = c2
+                .wait_packet(p_out.seq, timeout, |p| p.opcode == Some(0x25))
+                .map_err(|e| fail_ev("non-owner chamberlain tax 10 missing ActionFailed(0x25)", e))?;
             let (_, tax_after_outsider, _, _) =
                 read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
-            if tax_after_outsider != Some(15) || !c2.packets_from(sq).any(|p| p.opcode == Some(0x0f) || p.opcode == Some(0x25)) {
+            if tax_after_outsider != Some(15) {
                 return Err(fail_msg("non-owner changed Gludio tax rate"));
             }
             let (_, ch_html) =
@@ -6005,8 +6109,19 @@ fn check_d1_castle_shop_tax_live(
                 return Err(fail_ev("Chamberlain HTML missing 'Tax rate: 15%'", ch_html));
             }
             for bad_tax in ["16", "-1"] {
+                let sq_bad = c1.next_seq();
                 c1.bypass(&format!("castle-chamberlain tax {bad_tax}")).map_err(fail_msg)?;
-                c1.pump(Duration::from_millis(180));
+                let p_bad = c1
+                    .wait_packet(sq_bad, timeout, |p| {
+                        p.opcode == Some(0x0f)
+                            && decode_npc_html_message(&p.body).is_ok_and(|h| {
+                                h.html.contains("outside the allowed Seven Signs limit")
+                            })
+                    })
+                    .map_err(|e| fail_ev(format!("invalid tax {bad_tax} missing limit refusal HTML"), e))?;
+                let _ = c1
+                    .wait_packet(p_bad.seq, timeout, |p| p.opcode == Some(0x25))
+                    .map_err(|e| fail_ev(format!("invalid tax {bad_tax} missing ActionFailed(0x25)"), e))?;
                 let (_, tax_now, _, _) =
                     read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
                 if tax_now != Some(15) {
@@ -6109,8 +6224,16 @@ fn check_d1_castle_shop_tax_live(
             admin_set_level(&mut c2, 20, timeout).map_err(fail_msg)?;
             let _ = talk_to_npc_at(&mut c2, GRAND_MASTER_BITZ_ID, GRAND_MASTER_BITZ_SPOT, timeout)
                 .map_err(fail_msg)?;
+            let sq = c2.next_seq();
             c2.bypass("clan create TaxClanB").map_err(fail_msg)?;
-            c2.pump(Duration::from_millis(300));
+            let p_clan_b = c2
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x0f))
+                .map_err(|e| fail_ev("clan create TaxClanB missing 0x0f reply", e))?;
+            let h_clan_b = decode_npc_html_message(&p_clan_b.body)
+                .map_err(|e| fail_ev("decode TaxClanB html", e.to_string()))?;
+            if !h_clan_b.html.contains("TaxClanB") || !h_clan_b.html.contains("has been created") {
+                return Err(fail_ev("TaxClanB creation HTML unexpected", h_clan_b.html));
+            }
             let _clan_b_id = read_clan_id_ro(&db_path, "TaxClanB").map_err(fail_msg)?;
             open_admin_panel(&mut c2, timeout).map_err(fail_msg)?;
             let sq = c2.next_seq();
@@ -6163,7 +6286,19 @@ fn check_d1_castle_shop_tax_live(
         inner
     })();
 
-    ctx.server_log_tail = Some(harness.log_tail());
-    harness.shutdown();
+    let tax_status = harness.stop_keep_db();
+    if !tax_status.clean {
+        let merged = match ctx.server_log_tail.take() {
+            Some(prev) => format!("{prev}
+--- castle_shop_tax_live harness ---
+{}", tax_status.log_full),
+            None => tax_status.log_full.clone(),
+        };
+        ctx.server_log_tail = Some(merged);
+        return Err(fail_ev(
+            "castle_shop_tax_live harness did not shut down cleanly",
+            tax_status.log_full,
+        ));
+    }
     res
 }

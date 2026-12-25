@@ -212,6 +212,41 @@ fn sorted_deposit_items<'a>(
     out
 }
 
+/// C4 cross-character Freight eligibility: personal-warehouse predicate plus
+/// tradability checks excluding drop-restricted items (`5789`, `5790`, `3870`,
+/// castle regalia) and Hero weapons (`6611..=6621`).
+#[inline]
+fn can_freight_item(world_data: &LoadedWorldData, item: &ItemRecord) -> bool {
+    can_deposit_item(world_data, item)
+        && !l2_items_core::paperdoll::is_drop_restricted(item.self_id)
+        && !super::olympiad::is_hero_weapon_untradeable(item.self_id)
+}
+
+fn sorted_freight_items<'a>(
+    world_data: &LoadedWorldData,
+    state: &WorldState,
+    store: &WorldStore,
+    char_id: i64,
+    items: &'a [ItemRecord],
+    login_max_item_id: i64,
+) -> Vec<&'a ItemRecord> {
+    let mut out: Vec<&ItemRecord> = items
+        .iter()
+        .filter(|it| {
+            can_freight_item(world_data, it)
+                && !super::summon::is_pet_control_item_locked(state, store, char_id, it.id)
+        })
+        .collect();
+    out.sort_by_key(|it| {
+        if it.id <= login_max_item_id {
+            (0u8, it.self_id, it.id)
+        } else {
+            (1u8, 0u32, it.id)
+        }
+    });
+    out
+}
+
 /// Validates player state and distance to the active warehouse NPC (`PersonalWarehouse.js::isWarehouseNpc`).
 fn is_warehouse_npc(state: &WorldState, conn_id: u64) -> bool {
     let Some((player_id, active_talk)) = state.sessions.get(&conn_id).and_then(|s| {
@@ -1053,7 +1088,7 @@ impl GameRuntime {
             } else {
                 st.character_by_id(char_id).map(|ch| {
                     let adena = total_adena_of(&ch.items);
-                    let sorted = sorted_deposit_items(
+                    let sorted = sorted_freight_items(
                         &self.world_data,
                         state,
                         &st,
@@ -1100,7 +1135,6 @@ impl GameRuntime {
         parsed_opt: Option<(i32, Vec<i32>)>,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let legacy_warehouse_slots = state.sim.config.player_warehouse_slots;
         let Some((char_id, username, active_wh)) = state.sessions.get(&conn_id).and_then(|s| {
             if s.phase != ConnPhase::InWorld {
                 return None;
@@ -1179,10 +1213,9 @@ impl GameRuntime {
                     valid = false;
                     break;
                 };
-                if !can_deposit_item(&self.world_data, item)
+                if !can_freight_item(&self.world_data, item)
                     || amount > item.amount
                     || super::summon::is_pet_control_item_locked(state, &st, char_id, item_id)
-                    || super::olympiad::is_hero_weapon_untradeable(item.self_id)
                 {
                     valid = false;
                     break;
@@ -1208,7 +1241,6 @@ impl GameRuntime {
                     target_char_id,
                     &username,
                     &lines,
-                    legacy_warehouse_slots,
                     FREIGHT_DEPOSIT_FEE_PER_SLOT,
                     now_ms,
                 )
@@ -2337,5 +2369,172 @@ mod tests {
                 "slot 201 must be rejected at shared capacity 200"
             );
         }
+    }
+
+    #[test]
+    fn freight_list_and_send_exclude_drop_restricted_and_hero_weapons() {
+        let (_tmp, runtime, conn_id, sender_id, npc_obj) = setup_wilford_runtime();
+        let recipient_id = {
+            let mut st = runtime.store.lock().unwrap();
+            let ch = st
+                .create_character(NewCharacterSpec {
+                    username: "headless_1".to_string(),
+                    name: "FreightAlt".to_string(),
+                    class_id: 0,
+                    race: 0,
+                    sex: 0,
+                    face: 0,
+                    hair: 0,
+                    hair_color: 0,
+                    level: 10,
+                    hp: 100.0,
+                    max_hp: 100.0,
+                    mp: 50.0,
+                    max_mp: 50.0,
+                    cp: 50.0,
+                    max_cp: 50.0,
+                    loc_x: 0,
+                    loc_y: 0,
+                    loc_z: 0,
+                    starter_items: vec![],
+                    starter_skills: vec![],
+                    starter_shortcuts: vec![],
+                })
+                .unwrap();
+            ch.id
+        };
+        let mut restricted_ids = Vec::new();
+        let normal_id = {
+            let mut st = runtime.store.lock().unwrap();
+            for (sid, name, stackable) in [
+                (5789u32, "Beginner Soulshot", true),
+                (5790, "Beginner Spiritshot", true),
+                (3870, "Seal of Aspiration", false),
+                (6611, "Infinity Blade", false),
+            ] {
+                let row_id = st
+                    .add_item(
+                        sender_id,
+                        AddItemSpec {
+                            self_id: sid,
+                            name: name.to_string(),
+                            amount: 1,
+                            enchant: 0,
+                            slot: 0,
+                            stackable,
+                        },
+                    )
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.self_id == sid)
+                    .unwrap()
+                    .id;
+                restricted_ids.push(row_id);
+            }
+            st.add_item(
+                sender_id,
+                AddItemSpec {
+                    self_id: 57,
+                    name: "Adena".to_string(),
+                    amount: 10_000,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+            st.add_item(
+                sender_id,
+                AddItemSpec {
+                    self_id: 1,
+                    name: "Short Sword".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: false,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|r| r.self_id == 1)
+            .unwrap()
+            .id
+        };
+
+        let mut state = runtime.state.lock().unwrap();
+        state.npc_world.npcs.get_mut(&npc_obj).unwrap().template = {
+            let mut tmpl = (*state.npc_world.npcs[&npc_obj].template).clone();
+            tmpl.title = "Warehouse Freightman".to_string();
+            std::sync::Arc::new(tmpl)
+        };
+        state.sessions.get_mut(&conn_id).unwrap().active_npc_talk =
+            Some(super::super::npc_dialog::ActiveNpcTalk {
+                self_id: 7005,
+                object_id: npc_obj,
+                name: "Wilford".to_string(),
+                title: "Warehouse Freightman".to_string(),
+            });
+
+        let mut out = Vec::new();
+        handle_bypass_warehouse(
+            &runtime,
+            &mut state,
+            conn_id,
+            &["warehouse", "freight-deposit"],
+            &mut out,
+        );
+        out.clear();
+        runtime.on_request_package_sendable_item_list(
+            &mut state,
+            conn_id,
+            recipient_id as i32,
+            &mut out,
+        );
+        let pkts = extract_packets(&out);
+        let c3 = pkts.iter().find(|p| p.first() == Some(&0xc3)).expect("missing 0xc3");
+        let mut r = PacketReader::new(c3);
+        let _target = r.read_d().unwrap();
+        let _adena = r.read_d().unwrap();
+        let count = r.read_d().unwrap() as usize;
+        let mut advertised = Vec::with_capacity(count);
+        for _ in 0..count {
+            let _class1 = r.read_h().unwrap();
+            let obj_id = r.read_d().unwrap();
+            let item_id = r.read_d().unwrap();
+            let _amt = r.read_d().unwrap();
+            let _class2 = r.read_h().unwrap();
+            let _c1 = r.read_h().unwrap();
+            let _bp = r.read_d().unwrap();
+            let _ench = r.read_h().unwrap();
+            let _c2 = r.read_h().unwrap();
+            let _c3 = r.read_h().unwrap();
+            let _obj2 = r.read_d().unwrap();
+            advertised.push((i64::from(obj_id), item_id));
+        }
+        assert!(advertised.iter().any(|&(oid, sid)| oid == normal_id && sid == 1));
+        for bad_oid in &restricted_ids {
+            assert!(
+                !advertised.iter().any(|&(oid, _)| oid == *bad_oid),
+                "0xc3 must not advertise restricted item row {bad_oid}"
+            );
+            out.clear();
+            runtime.on_request_package_send(
+                &mut state,
+                conn_id,
+                Some((recipient_id as i32, vec![*bad_oid as i32, 1])),
+                &mut out,
+            );
+            assert!(
+                extract_packets(&out).iter().any(|p| p.first() == Some(&0x25)),
+                "0x9f must reject restricted item row {bad_oid}"
+            );
+        }
+        assert!(runtime
+            .store
+            .lock()
+            .unwrap()
+            .fetch_freight_items(recipient_id, "headless_1")
+            .unwrap()
+            .is_empty());
     }
 }
