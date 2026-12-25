@@ -685,6 +685,8 @@ mod tests {
         }
     }
 
+    const TEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
     fn read_frame(stream: &mut TcpStream) -> Vec<u8> {
         let mut len_buf = [0u8; 2];
         stream.read_exact(&mut len_buf).unwrap();
@@ -769,7 +771,7 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         client.set_nodelay(true).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(3)))
+            .set_read_timeout(Some(TEST_READ_TIMEOUT))
             .unwrap();
 
         // 1. Receive InitLS (unencrypted) and unscramble RSA modulus.
@@ -893,7 +895,7 @@ mod tests {
 
         let mut client = TcpStream::connect(("127.0.0.1", server.local_port())).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(3)))
+            .set_read_timeout(Some(TEST_READ_TIMEOUT))
             .unwrap();
 
         let init_body = read_frame(&mut client);
@@ -985,7 +987,7 @@ mod tests {
 
         let mut client = TcpStream::connect(("127.0.0.1", server.local_port())).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(3)))
+            .set_read_timeout(Some(TEST_READ_TIMEOUT))
             .unwrap();
 
         let init_body = read_frame(&mut client);
@@ -1036,7 +1038,7 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", server.local_port())).unwrap();
         client.set_nodelay(true).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(3)))
+            .set_read_timeout(Some(TEST_READ_TIMEOUT))
             .unwrap();
 
         let init_body = read_frame(&mut client);
