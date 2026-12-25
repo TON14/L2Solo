@@ -324,7 +324,13 @@ pub(super) fn handle_bypass_buy_shop(
     }) else {
         return;
     };
-    if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+    if super::teleport::refuse_karma_town_service(
+        &runtime.world_data,
+        state,
+        conn_id,
+        active_talk.as_ref().map_or(0, |t| t.object_id),
+        outbound,
+    ) {
         return;
     }
 
@@ -437,7 +443,13 @@ pub(super) fn handle_bypass_sell_shop(
     }) else {
         return;
     };
-    if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+    if super::teleport::refuse_karma_town_service(
+        &runtime.world_data,
+        state,
+        conn_id,
+        active_talk.as_ref().map_or(0, |t| t.object_id),
+        outbound,
+    ) {
         return;
     }
 
@@ -519,7 +531,15 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
-        if !shop.is_admin && super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+        if !shop.is_admin
+            && super::teleport::refuse_karma_town_service(
+                &self.world_data,
+                state,
+                conn_id,
+                shop.npc_object_id,
+                outbound,
+            )
+        {
             if let Some(s) = state.sessions.get_mut(&conn_id) {
                 s.active_npc_shop = None;
             }
@@ -933,7 +953,13 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
-        if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+        if super::teleport::refuse_karma_town_service(
+            &self.world_data,
+            state,
+            conn_id,
+            shop.npc_object_id,
+            outbound,
+        ) {
             if let Some(s) = state.sessions.get_mut(&conn_id) {
                 s.active_npc_sell_shop = None;
             }

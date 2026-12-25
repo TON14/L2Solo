@@ -201,9 +201,10 @@ pub fn town_blacksmith_dual_swords() -> Vec<MultiSellEntry> {
         .collect()
 }
 
-/// Encodes a C4 multi-sell wire entry ID as `(entry_idx + 1) * 100_000 + enchant`.
+/// Encodes a C4 multi-sell wire entry ID as `(entry_idx + 1) * 100_000 + enchant`,
+/// bounded to `0..=i16::MAX` to match the protocol `h` enchant field.
 pub fn encode_entry_id(entry_idx_zero_based: usize, enchant: i32) -> Option<i32> {
-    if !(0..MULTISELL_ENTRY_STRIDE).contains(&enchant) {
+    if !(0..=i32::from(i16::MAX)).contains(&enchant) {
         return None;
     }
     let slot = i32::try_from(entry_idx_zero_based.checked_add(1)?).ok()?;
@@ -211,14 +212,15 @@ pub fn encode_entry_id(entry_idx_zero_based: usize, enchant: i32) -> Option<i32>
 }
 
 /// Decodes a C4 multi-sell wire entry ID into `(entry_idx_zero_based, enchant)`.
-/// Rejects non-zero enchant offsets whenever `keep_enchanted` is `false`.
+/// Rejects non-zero enchant offsets whenever `keep_enchanted` is `false`, and
+/// rejects enchant offsets above `i16::MAX` to match the wire format.
 pub fn decode_entry_id(entry_id: i32, keep_enchanted: bool) -> Option<(usize, i32)> {
     if entry_id <= 0 {
         return None;
     }
     let slot = entry_id / MULTISELL_ENTRY_STRIDE;
     let enchant = entry_id % MULTISELL_ENTRY_STRIDE;
-    if slot < 1 || (!keep_enchanted && enchant != 0) {
+    if slot < 1 || enchant > i32::from(i16::MAX) || (!keep_enchanted && enchant != 0) {
         return None;
     }
     Some(((slot - 1) as usize, enchant))
@@ -228,6 +230,20 @@ pub fn decode_entry_id(entry_id: i32, keep_enchanted: bool) -> Option<(usize, i3
 #[inline]
 pub const fn is_taxable_ingredient(duty_free: bool, self_id: u32) -> bool {
     !duty_free && self_id == ADENA_ITEM_ID
+}
+
+/// Per-NPC multi-sell authorization allowlist preventing cross-town list spoofing
+/// and castle-tax arbitrage:
+/// - `BLACKSMITH_D_EXCHANGE_LIST_ID` (`1001`) is authorized on Blacksmith NPCs only
+///   (taxed against that blacksmith's local castle territory).
+/// - Every other catalog list (`7097`, `7098`, `12617`, dual-sword stations) is
+///   authorized only on its owning NPC `self_id`, and town blacksmiths may open
+///   their own `npc_self_id` fallback dual-sword list.
+pub fn npc_allows_list(npc_self_id: u32, is_blacksmith: bool, list_id: u32) -> bool {
+    if list_id == BLACKSMITH_D_EXCHANGE_LIST_ID {
+        return is_blacksmith;
+    }
+    list_id == npc_self_id && (!fetch_for_npc(npc_self_id).is_empty() || is_blacksmith)
 }
 
 /// Fetches a multi-sell list definition by independent `list_id`.
@@ -259,25 +275,15 @@ pub fn fetch_list(list_id: u32) -> Option<MultiSellListDef> {
     })
 }
 
-/// Returns every catalog multi-sell list with its tax and enchant-retention metadata.
-pub fn list_catalog() -> Vec<MultiSellListDef> {
-    let mut ids = vec![
-        GALLADUCCI_NPC_ID,
-        ALEXANDRIA_NPC_ID,
-        SANTA_NPC_ID,
-        BLACKSMITH_D_EXCHANGE_LIST_ID,
-    ];
-    for station in dual_swords::STATIONS {
-        ids.push(station.npc_id as u32);
-    }
-    ids.into_iter().filter_map(fetch_list).collect()
-}
-
-/// Resolves a C4 multi-sell entry ID (`(index + 1) * 100_000`, +0 only).
-pub fn resolve_entry(list_id: u32, entry_id: i32) -> Option<MultiSellEntry> {
+/// Resolves a C4 multi-sell entry ID (`(index + 1) * 100_000 + enchant`) for a
+/// catalog list, returning `(entry, enchant)`. Enforces `+0` only when the list
+/// has `keep_enchanted == false`, and caps enchant at `i16::MAX`.
+pub fn resolve_entry(list_id: u32, entry_id: i32) -> Option<(MultiSellEntry, i16)> {
     let list = fetch_list(list_id)?;
-    let (idx, _) = decode_entry_id(entry_id, list.keep_enchanted)?;
-    list.entries.into_iter().nth(idx)
+    let (idx, enchant) = decode_entry_id(entry_id, list.keep_enchanted)?;
+    let enchant_i16 = i16::try_from(enchant).ok()?;
+    let entry = list.entries.into_iter().nth(idx)?;
+    Some((entry, enchant_i16))
 }
 
 #[cfg(test)]
@@ -288,7 +294,8 @@ mod tests {
     fn luxury_and_dual_sword_multisell_catalogs_resolve_canonically() {
         assert_eq!(fetch_for_npc(GALLADUCCI_NPC_ID).len(), 15);
         assert_eq!(fetch_for_npc(ALEXANDRIA_NPC_ID).len(), 23);
-        let flamberge = resolve_entry(GALLADUCCI_NPC_ID, 100_000).expect("entry 1");
+        let (flamberge, ench0) = resolve_entry(GALLADUCCI_NPC_ID, 100_000).expect("entry 1");
+        assert_eq!(ench0, 0);
         assert_eq!(flamberge.result.self_id, 71);
         assert_eq!(
             flamberge.required,
@@ -309,8 +316,6 @@ mod tests {
         assert_eq!(fetch_for_npc(SANTA_NPC_ID).len(), 13);
 
         // Catalog metadata: 1001 is taxable + keep_enchanted; 7097/7098/7300/12617 are duty-free + +0 only.
-        let catalog = list_catalog();
-        assert!(catalog.len() >= 7);
         let exch = fetch_list(BLACKSMITH_D_EXCHANGE_LIST_ID).expect("list 1001");
         assert!(!exch.duty_free);
         assert!(exch.keep_enchanted);
@@ -319,18 +324,32 @@ mod tests {
             exch.entries[0].required,
             vec![item(123, 1), item(ADENA_ITEM_ID, D_GRADE_EXCHANGE_FEE)]
         );
+        let (exch_e3, ench3) = resolve_entry(BLACKSMITH_D_EXCHANGE_LIST_ID, 100_003).expect("1001 +3");
+        assert_eq!(exch_e3.result.self_id, 156);
+        assert_eq!(ench3, 3);
         let g = fetch_list(GALLADUCCI_NPC_ID).expect("list 7097");
         assert!(g.duty_free && !g.keep_enchanted);
         assert_eq!(encode_entry_id(0, 3), Some(100_003));
         assert_eq!(encode_entry_id(0, -1), None);
-        assert_eq!(encode_entry_id(0, MULTISELL_ENTRY_STRIDE), None);
+        assert_eq!(encode_entry_id(0, i32::from(i16::MAX) + 1), None);
         assert_eq!(decode_entry_id(100_003, true), Some((0, 3)));
         assert_eq!(decode_entry_id(100_003, false), None);
         assert_eq!(decode_entry_id(100_000, false), Some((0, 0)));
+        assert_eq!(decode_entry_id(100_000 + i32::from(i16::MAX) + 1, true), None);
         assert_eq!(decode_entry_id(99_999, true), None);
         assert!(is_taxable_ingredient(false, ADENA_ITEM_ID));
         assert!(!is_taxable_ingredient(true, ADENA_ITEM_ID));
         assert!(!is_taxable_ingredient(false, CRYSTAL_D_ID));
+        // Per-NPC authorization allowlist prevents cross-town spoofing and tax arbitrage.
+        assert!(npc_allows_list(GALLADUCCI_NPC_ID, false, GALLADUCCI_NPC_ID));
+        assert!(!npc_allows_list(GALLADUCCI_NPC_ID, false, ALEXANDRIA_NPC_ID));
+        assert!(!npc_allows_list(GALLADUCCI_NPC_ID, false, BLACKSMITH_D_EXCHANGE_LIST_ID));
+        assert!(npc_allows_list(7300, true, 7300));
+        assert!(npc_allows_list(7300, true, BLACKSMITH_D_EXCHANGE_LIST_ID));
+        assert!(!npc_allows_list(7300, true, GALLADUCCI_NPC_ID));
+        assert!(!npc_allows_list(7300, true, 7846));
+        assert!(npc_allows_list(7283, true, BLACKSMITH_D_EXCHANGE_LIST_ID));
+        assert!(!npc_allows_list(7283, true, GALLADUCCI_NPC_ID));
         // `fetch_for_npc(1001)` stays empty so NPC talk routing only marks real NPC IDs.
         assert!(fetch_for_npc(BLACKSMITH_D_EXCHANGE_LIST_ID).is_empty());
     }

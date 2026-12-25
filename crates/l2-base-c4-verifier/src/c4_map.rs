@@ -811,9 +811,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d1.multisell_list_tax_enchant",
         domain: DomainId::Domain1,
         title: "MultiSell list independence, castle tax & keep_enchanted",
-        status: ContractStatus::VerifiedE2eGreen,
+        status: ContractStatus::SmokeOnly,
         linked_checks: &["c4_services_world::multisell_list_tax_enchant"],
-        gap_reason: "",
+        gap_reason: "Live E2E proves per-NPC allowlist, list-id independence (7300->1001), duty-free exchange, keep_enchanted +2 swap, ownerless 0% fee, and non-vacuous 2x Saber+1 rejection; positive (>0%) castle tax and treasury credit are unit-tested only in multisell::tests because fresh-DB castles start ownerless without SQL seeding or a live siege.",
         temporary_shortcut: None,
     },
     C4Contract {

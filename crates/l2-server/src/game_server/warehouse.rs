@@ -247,7 +247,18 @@ pub(super) fn handle_bypass_warehouse(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
-    if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+    let wh_npc_obj = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.active_npc_talk.as_ref())
+        .map_or(0, |t| t.object_id);
+    if super::teleport::refuse_karma_town_service(
+        &runtime.world_data,
+        state,
+        conn_id,
+        wh_npc_obj,
+        outbound,
+    ) {
         if let Some(session) = state.sessions.get_mut(&conn_id) {
             session.active_warehouse = None;
         }
@@ -508,7 +519,18 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
-        if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+        let wh_npc_obj = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.active_npc_talk.as_ref())
+            .map_or(0, |t| t.object_id);
+        if super::teleport::refuse_karma_town_service(
+            &self.world_data,
+            state,
+            conn_id,
+            wh_npc_obj,
+            outbound,
+        ) {
             if let Some(session) = state.sessions.get_mut(&conn_id) {
                 session.active_warehouse = None;
             }
@@ -659,7 +681,18 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
-        if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+        let wh_npc_obj = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.active_npc_talk.as_ref())
+            .map_or(0, |t| t.object_id);
+        if super::teleport::refuse_karma_town_service(
+            &self.world_data,
+            state,
+            conn_id,
+            wh_npc_obj,
+            outbound,
+        ) {
             if let Some(session) = state.sessions.get_mut(&conn_id) {
                 session.active_warehouse = None;
             }

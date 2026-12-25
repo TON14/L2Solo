@@ -39,10 +39,14 @@ fn resolve_multisell_list(
     kind: &str,
     title: &str,
 ) -> Option<multisell::MultiSellListDef> {
+    let is_bs = is_blacksmith_npc(kind, title);
+    if !multisell::npc_allows_list(npc_self_id, is_bs, list_id) {
+        return None;
+    }
     if let Some(def) = multisell::fetch_list(list_id) {
         return Some(def);
     }
-    if list_id == npc_self_id && is_blacksmith_npc(kind, title) {
+    if list_id == npc_self_id && is_bs {
         let entries = multisell::town_blacksmith_dual_swords();
         if !entries.is_empty() {
             return Some(multisell::MultiSellListDef {
@@ -151,7 +155,13 @@ pub(super) fn handle_bypass_multisell(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     };
-    if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+    if super::teleport::refuse_karma_town_service(
+        &runtime.world_data,
+        state,
+        conn_id,
+        npc_obj_id,
+        outbound,
+    ) {
         if let Some(s) = state.sessions.get_mut(&conn_id) {
             s.active_multisell = None;
         }
@@ -310,7 +320,13 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
-        if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+        if super::teleport::refuse_karma_town_service(
+            &self.world_data,
+            state,
+            conn_id,
+            ctx.npc_object_id,
+            outbound,
+        ) {
             if let Some(s) = state.sessions.get_mut(&conn_id) {
                 s.active_multisell = None;
             }
@@ -334,20 +350,26 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
-        let Some(list_def) = resolve_multisell_list(ctx.list_id, npc_self_id, &npc_kind, &npc_title)
-        else {
+        if resolve_multisell_list(ctx.list_id, npc_self_id, &npc_kind, &npc_title).is_none() {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
-        };
-        let Some((idx, requested_enchant)) =
-            multisell::decode_entry_id(entry_id, ctx.keep_enchanted)
+        }
+        let Some((recipe, requested_enchant_i16)) =
+            multisell::resolve_entry(ctx.list_id, entry_id).or_else(|| {
+                if !ctx.keep_enchanted
+                    && ctx.list_id == npc_self_id
+                    && is_blacksmith_npc(&npc_kind, &npc_title)
+                {
+                    let (idx, ench) = multisell::decode_entry_id(entry_id, false)?;
+                    let ench_i16 = i16::try_from(ench).ok()?;
+                    let entry = multisell::town_blacksmith_dual_swords().into_iter().nth(idx)?;
+                    Some((entry, ench_i16))
+                } else {
+                    None
+                }
+            })
         else {
-            let fail = encode_action_failed();
-            queue_send(&mut state.sessions, conn_id, &fail, outbound);
-            return;
-        };
-        let Some(recipe) = list_def.entries.into_iter().nth(idx) else {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
@@ -358,12 +380,7 @@ impl GameRuntime {
             return;
         }
         let keep_enchant = if ctx.keep_enchanted {
-            let Ok(ench_i16) = i16::try_from(requested_enchant) else {
-                let fail = encode_action_failed();
-                queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                return;
-            };
-            Some(ench_i16)
+            Some(requested_enchant_i16)
         } else {
             None
         };
@@ -716,26 +733,22 @@ mod tests {
             "second purchase without crystals must fail"
         );
 
-        // List-id independence: open Alexandria (7098) while talking to Galladucci (7097).
-        out.clear();
-        handle_bypass_multisell(&runtime, &mut state, 1, &["multisell", "7098"], &mut out);
-        let ms_indep = out
-            .iter()
-            .find_map(|c| match c {
-                OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0xd0 => Some(f),
-                _ => None,
-            })
-            .expect("7098 list opened while talking to 7097");
-        let mut ir = PacketReader::new(&ms_indep[2..]);
-        assert_eq!(ir.read_d().unwrap(), 7098);
-        let _ = ir.read_d().unwrap();
-        let _ = ir.read_d().unwrap();
-        let _ = ir.read_d().unwrap();
-        assert_eq!(ir.read_d().unwrap(), 23);
+        // Cross-NPC allowlist: Galladucci (7097) refuses Alexandria's list (7098) and blacksmith list (1001).
+        for denied in ["7098", "1001"] {
+            out.clear();
+            handle_bypass_multisell(&runtime, &mut state, 1, &["multisell", denied], &mut out);
+            assert!(
+                out.iter().all(|c| !matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0xd0)),
+                "7097 must not serve unauthorized list {denied}"
+            );
+            assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+        }
 
-        // Mismatched list_id choose (7097 while active is 7098) must fail cleanly.
+        // Mismatched list_id choose (7098 while active is 7097) must fail cleanly.
         out.clear();
-        runtime.on_multi_sell_choose(&mut state, 1, 7097, 100_000, 1, &mut out);
+        handle_bypass_multisell(&runtime, &mut state, 1, &["multisell", "7097"], &mut out);
+        out.clear();
+        runtime.on_multi_sell_choose(&mut state, 1, 7098, 100_000, 1, &mut out);
         assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
 
         // Karma > 0 refuses both opening and choosing multisell.
@@ -1032,11 +1045,281 @@ mod tests {
         assert_eq!(income_24h.get(&giran_castle_id).copied(), Some(150));
         drop(st);
 
-        // Negative control: dual-sword smith 7300 (keep_enchanted=false) rejects +3 weapon.
+        // Cross-NPC allowlist: Pushkin (7300) refuses Galladucci (7097) and another smith's station (7846).
+        for denied in ["7097", "7846"] {
+            out.clear();
+            handle_bypass_multisell(&runtime, &mut state, 1, &["multisell", denied], &mut out);
+            assert!(
+                out.iter().all(|c| !matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0xd0)),
+                "7300 must not serve unauthorized list {denied}"
+            );
+            assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+        }
+
+        // Non-vacuous negative control: hold 2x Saber +3 so dual-sword smith 7300
+        // (keep_enchanted=false, require_zero_enchant=true) MUST reject purely due to enchant.
+        {
+            let mut st = store.lock().unwrap();
+            for _ in 0..2 {
+                st.add_item(
+                    ch.id,
+                    AddItemSpec {
+                        self_id: 123,
+                        name: "Saber".to_string(),
+                        amount: 1,
+                        enchant: 3,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap();
+            }
+        }
         out.clear();
         handle_bypass_multisell(&runtime, &mut state, 1, &["multisell", "7300"], &mut out);
+        for eid in [100_000, 100_003] {
+            out.clear();
+            runtime.on_multi_sell_choose(&mut state, 1, 7300, eid, 1, &mut out);
+            assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+        }
+        {
+            let st = store.lock().unwrap();
+            let check = st.character_by_id(ch.id).unwrap();
+            assert_eq!(
+                check.items.iter().filter(|i| i.self_id == 123 && i.enchant == 3).count(),
+                2,
+                "both +3 Sabers must remain intact"
+            );
+            assert!(!check.items.iter().any(|i| i.self_id == 2516), "no Saber*Saber crafted from +3 Sabers");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn floran_sanctuary_exempts_karma_while_giran_and_diamond_exchange_refuse() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load data"));
+        let wall_clock = WallClock::new();
+        let start_ms = wall_clock.now_ms();
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(start_ms),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(start_ms),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: start_ms,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let floran_npc = state.npc_world.allocate_id();
+        let giran_npc = state.npc_world.allocate_id();
+        for (oid, x, y, z) in [
+            (floran_npc, 16_970.0, 170_391.0, -3_496.0), // Grocer Pano in Floran Village
+            (giran_npc, 80_518.0, 147_922.0, -3_506.0),  // Merchant Helvetia in Giran
+        ] {
+            state
+                .hot_world
+                .upsert_entity(EntitySpec {
+                    entity_id: oid,
+                    flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+                    hp: 100.0,
+                    max_hp: 100.0,
+                    mp: 100.0,
+                    max_mp: 100.0,
+                    cp: 0.0,
+                    max_cp: 0.0,
+                    hp_regen: 1.0,
+                    mp_regen: 1.0,
+                    cp_regen: 0.0,
+                    x,
+                    y,
+                    z,
+                    move_speed: 80.0,
+                    aggro_radius: 0.0,
+                    aggro_eligible_at_ms: 0,
+                    lod_tier: 0,
+                })
+                .unwrap();
+        }
+        let seq = MS_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("l2_floran_test_{}_{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut store, _) = WorldStore::open(&dir.join("world.sqlite")).unwrap();
+        store.set_world_data(Arc::clone(&world_data));
+        store.ensure_account("headless_1", "test").unwrap();
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless_1".to_string(),
+                name: "ChaoticTest".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 40,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 200.0,
+                max_cp: 200.0,
+                loc_x: 83_396,
+                loc_y: 147_904,
+                loc_z: -3_404,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        store.update_character_pvp_pk_karma(ch.id, 0, 1, 240).unwrap();
+        let (_, mut view) = {
+            let ch_now = store.character_by_id(ch.id).unwrap();
+            build_user_info_and_view_with_stats(&ch_now, &world_data, 0, true)
+        };
+        view.karma = 240;
+        let store = Arc::new(Mutex::new(store));
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data: Arc::clone(&world_data),
+            store,
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(state),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        let mut state = runtime.state.lock().unwrap();
+        let gk_oid = state.npc_world.allocate_id();
+        state
+            .hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: ch.id as u32,
+                flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 200.0,
+                max_cp: 200.0,
+                hp_regen: 1.0,
+                mp_regen: 1.0,
+                cp_regen: 1.0,
+                x: 83_396.0,
+                y: 147_904.0,
+                z: -3_404.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        state
+            .hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: gk_oid,
+                flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+                hp: 100.0,
+                max_hp: 100.0,
+                mp: 100.0,
+                max_mp: 100.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                hp_regen: 1.0,
+                mp_regen: 1.0,
+                cp_regen: 0.0,
+                x: 83_396.0,
+                y: 147_904.0,
+                z: -3_404.0,
+                move_speed: 80.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        let gk_tmpl = Arc::clone(world_data.npc_templates.get(&7080).expect("7080"));
+        state.npc_world.npcs.insert(
+            gk_oid,
+            NpcInstance {
+                id: gk_oid,
+                template: gk_tmpl,
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                show_summon_animation: false,
+                state_attack: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: 83_396,
+                home_y: 147_904,
+                home_z: -3_404,
+            },
+        );
+        let mut s = ConnSession::new([0u8; 8]);
+        s.phase = ConnPhase::InWorld;
+        s.username = Some("headless_1".to_string());
+        s.selected_char_id = Some(ch.id);
+        s.actor = Some(view);
+        s.active_npc_talk = Some(ActiveNpcTalk {
+            self_id: 7080,
+            object_id: gk_oid,
+            name: "Clarissa".to_string(),
+            title: "Gatekeeper".to_string(),
+        });
+        state.sessions.insert(1, s);
+
+        let mut out = Vec::new();
+        assert!(!super::super::teleport::refuse_karma_town_service(
+            &world_data,
+            &mut state,
+            1,
+            floran_npc,
+            &mut out,
+        ));
+        assert!(out.is_empty());
+        assert!(super::super::teleport::refuse_karma_town_service(
+            &world_data,
+            &mut state,
+            1,
+            giran_npc,
+            &mut out,
+        ));
+        assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x4a)));
+        assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+
+        // Gatekeeper Clarissa (7080) diamond-exchange also refuses karma > 0.
         out.clear();
-        runtime.on_multi_sell_choose(&mut state, 1, 7300, 100_003, 1, &mut out);
+        super::super::teleport::handle_bypass_diamond_exchange(
+            &runtime,
+            &mut state,
+            1,
+            &["diamond-exchange"],
+            &mut out,
+        );
+        assert!(out.iter().all(|c| !matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x0f)));
+        assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x4a)));
         assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
         let _ = std::fs::remove_dir_all(&dir);
     }

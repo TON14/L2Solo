@@ -2081,9 +2081,9 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if full.summary.c4_parity_complete {
             return Err("c4ParityComplete must be false while non-green contracts or JS debt remain".to_string());
         }
-        if full.summary.verified_e2e_green != 58 {
+        if full.summary.verified_e2e_green != 57 {
             return Err(format!(
-                "expected exactly 58 VerifiedE2eGreen checks, got {}",
+                "expected exactly 57 VerifiedE2eGreen checks, got {}",
                 full.summary.verified_e2e_green
             ));
         }

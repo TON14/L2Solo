@@ -859,7 +859,13 @@ pub(super) fn handle_bypass_fisherman(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
-    if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+    if super::teleport::refuse_karma_town_service(
+        &runtime.world_data,
+        state,
+        conn_id,
+        talk.object_id,
+        outbound,
+    ) {
         return;
     }
 
