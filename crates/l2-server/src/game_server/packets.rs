@@ -269,6 +269,8 @@ pub(super) struct PlayerStatContext<'a> {
     /// C4 Noblesse and active Hero aura flags encoded into UserInfo/CharInfo.
     pub is_noble: bool,
     pub is_hero: bool,
+    /// Active cubic type ids (1..=8) serialized in UserInfo/CharInfo.
+    pub cubics: &'a [i16],
 }
 
 /// Backwards-compatible wrapper for static callers without active effects.
@@ -328,6 +330,7 @@ pub(super) fn build_user_info_and_view_with_effects_and_pvp(
         siege_relation: 0,
         is_noble: false,
         is_hero: false,
+        cubics: &[],
     };
     build_user_info_and_view_with_context(ch, world_data, &ctx)
 }
@@ -846,7 +849,7 @@ pub(super) fn build_user_info_and_view_with_context(
     ints[93] = i32::from(ctx.is_hero);
 
     let f64s: [f64; USER_INFO_F64S_LEN] = [total_load, max_load, move_mult, atk_spd_mult, radius, size];
-    let packet = encode_user_info(&ints, &f64s, &ch.name, &ch.title, &[]);
+    let packet = encode_user_info(&ints, &f64s, &ch.name, &ch.title, ctx.cubics);
 
     let view = PlayerActorView {
         char_id: ch.id,
@@ -906,6 +909,7 @@ pub(super) fn build_user_info_and_view_with_context(
         weight_penalty: additions.weight_penalty,
         is_noble: ctx.is_noble,
         is_hero: ctx.is_hero,
+        cubics: ctx.cubics.to_vec(),
     };
 
     (packet, view, calc_max_hp, calc_max_mp, eff_max_cp)
@@ -976,7 +980,7 @@ pub(super) fn build_char_info_packet(
         view.radius,
         view.size,
     ];
-    encode_char_info(&ints, &f64s, &view.name, &view.title, &[])
+    encode_char_info(&ints, &f64s, &view.name, &view.title, &view.cubics)
 }
 
 pub(super) fn item_body_part(item: &crate::persistence::ItemRecord) -> f64 {

@@ -1221,6 +1221,7 @@ fn teleport_olympiad_actor(
 
 #[allow(clippy::too_many_arguments)]
 fn start_match(
+    world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     fight_type: &'static str,
@@ -1264,6 +1265,15 @@ fn start_match(
         defeated_char_id: None,
         disconnected_char_id: None,
     });
+    for cid in [char_a_id, char_b_id] {
+        if super::summon::clear_cubics_for_char(Some(store), state, cid, false, now_ms) {
+            if let Some(&conn_id) = state.char_to_conn.get(&cid) {
+                let _ = super::items::refresh_actor_equipment_and_stats(
+                    world_data, store, state, conn_id, true, true, false, outbound,
+                );
+            }
+        }
+    }
     restore_full_vitals_and_revive(state, char_a_id, outbound);
     restore_full_vitals_and_revive(state, char_b_id, outbound);
     teleport_olympiad_actor(state, char_a_id, (ax, ay, az, 0), outbound);
@@ -1422,6 +1432,7 @@ pub(super) fn tick_olympiad(
         while let Some(stadium_idx) = first_free_stadium(&state.sim.olympiad.matches) {
             if let Some((a, b)) = pop_classed_pair(&mut state.sim.olympiad.classed_queue) {
                 start_match(
+                    world_data,
                     store,
                     state,
                     "classed",
@@ -1437,6 +1448,7 @@ pub(super) fn tick_olympiad(
                 let a = state.sim.olympiad.non_classed_queue.remove(0);
                 let b = state.sim.olympiad.non_classed_queue.remove(0);
                 start_match(
+                    world_data,
                     store,
                     state,
                     "non_classed",
@@ -1845,6 +1857,7 @@ mod tests {
             siege_relation: 0,
             is_noble: is_noblesse(state, ch.id),
             is_hero: is_active_hero(state, ch.id),
+            cubics: &[],
         };
         let (_, view, _, _, _) =
             super::super::packets::build_user_info_and_view_with_context(&ch, &runtime.world_data, &ctx);
@@ -2777,5 +2790,43 @@ mod tests {
         let st = runtime.store.lock().unwrap();
         let hr = st.hero_by_char(h1).unwrap().expect("still hero in standby");
         assert!(hr.stand_by && !hr.abilities_active && hr.weapon_item_id.is_none());
+    }
+
+    #[test]
+    fn start_match_cleanses_all_cubics_including_save_on_exit() {
+        let (_tmp, runtime, _mgr, _mon) = test_runtime("oly_cubics");
+        let mut state = runtime.state.lock().unwrap();
+        { let mut st = runtime.store.lock().unwrap(); st.ensure_account("oly_ca", "pw").unwrap(); st.ensure_account("oly_cb", "pw").unwrap(); }
+        let a = seed_player(&runtime, &mut state, 1, "oly_ca", "OlyCubA", 78, 10, 83400.0, 147943.0, -3404.0);
+        let b = seed_player(&runtime, &mut state, 2, "oly_cb", "OlyCubB", 78, 12, 83450.0, 147943.0, -3404.0);
+        let now_ms = state.wall_clock.now_ms();
+        let mut out = Vec::new();
+        let def67 = runtime.world_data.skill_def(67).unwrap();
+        let ld67 = def67.resolve_level_def(1).unwrap();
+        let def4338 = runtime.world_data.skill_def(4338).unwrap();
+        let ld4338 = def4338.resolve_level_def(1).unwrap();
+        assert!(super::super::summon::place_cubic(&runtime.world_data, &runtime.store, &mut state, 1, a, def67, ld67, 3, now_ms, &mut out));
+        assert!(super::super::summon::place_cubic(&runtime.world_data, &runtime.store, &mut state, 2, b, def4338, ld4338, 3, now_ms, &mut out));
+        assert_eq!(super::super::summon::active_cubic_ids(&state, 1), vec![3]);
+        assert_eq!(super::super::summon::active_cubic_ids(&state, 2), vec![3]);
+        out.clear();
+        start_match(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            "non_classed",
+            a,
+            b,
+            0,
+            now_ms + 1_000,
+            runtime.opts.aoi_radius,
+            runtime.opts.show_monster_level,
+            &mut out,
+        );
+        assert!(super::super::summon::active_cubic_ids(&state, 1).is_empty(), "regular cubic must be cleansed on Olympiad start");
+        assert!(super::super::summon::active_cubic_ids(&state, 2).is_empty(), "save_on_exit cubic must be cleansed on Olympiad start");
+        // Verify refreshed UserInfo (0x04) sent to both combatants.
+        assert!(!find_opcode_payloads(&out, 1, 0x04).is_empty());
+        assert!(!find_opcode_payloads(&out, 2, 0x04).is_empty());
     }
 }

@@ -287,6 +287,8 @@ struct PlayerActorView {
     /// C4 Noblesse and active Hero aura flags for UserInfo/CharInfo.
     is_noble: bool,
     is_hero: bool,
+    /// Active summoned cubic type ids (1..=8) serialized in UserInfo/CharInfo.
+    cubics: Vec<i16>,
 }
 
 impl PlayerActorView {
@@ -331,6 +333,8 @@ struct ConnSession {
     target_id: Option<i32>,
     active_npc_talk: Option<ActiveNpcTalk>,
     active_admin_panel: bool,
+    /// Active summoned cubics (C4 cap: up to 3 via Cubic Mastery skill 143).
+    cubics: Vec<summon::ActiveCubic>,
     active_npc_shop: Option<ActiveNpcShop>,
     active_npc_sell_shop: Option<ActiveNpcSellShop>,
     active_warehouse: Option<ActiveWarehouse>,
@@ -460,6 +464,7 @@ impl ConnSession {
             target_id: None,
             active_npc_talk: None,
             active_admin_panel: false,
+            cubics: Vec::new(),
             active_npc_shop: None,
             active_npc_sell_shop: None,
             active_warehouse: None,
@@ -1543,6 +1548,7 @@ impl GameRuntime {
         );
         let t_se = Instant::now();
         tick_summons(&self.world_data, &self.store, &mut state, now_ms, &mut outbound);
+        summon::tick_cubics(&self.world_data, &self.store, &mut state, now_ms, &mut outbound);
         tick_effects(
             &self.world_data,
             &self.store,

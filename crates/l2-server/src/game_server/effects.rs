@@ -1236,6 +1236,7 @@ pub(super) fn refresh_player_after_effect_change(
                 })
                 .unwrap_or(0);
             let (is_noble, is_hero) = super::olympiad::actor_noble_hero_flags(state, ch.id);
+            let cubics = super::summon::active_cubic_ids(state, conn_id);
             let ctx = PlayerStatContext {
                 expand_inventory_level: expand_inv_level,
                 use_computed_stats: true,
@@ -1251,6 +1252,7 @@ pub(super) fn refresh_player_after_effect_change(
                 siege_relation,
                 is_noble,
                 is_hero,
+                cubics: &cubics,
             };
             let (ui_pkt, view, max_hp, max_mp, max_cp) =
                 build_user_info_and_view_with_context(ch, world_data, &ctx);
@@ -1435,7 +1437,7 @@ fn interrupt_player_on_effect(
 /// C4 `EffectRestrictions.interruptOnApply` for an NPC target: control/root
 /// stops travel and drops the in-flight swing, but keeps the combat target/hate
 /// so the loop resumes when the effect is released.
-fn interrupt_npc_on_effect(
+pub(super) fn interrupt_npc_on_effect(
     state: &mut WorldState,
     npc_id: u32,
     caster_id: u32,
@@ -2232,6 +2234,9 @@ mod tests {
             summon_item_id_ot: 0,
             summon_item_consume_steps: 0,
             summon_is_cubic: false,
+                summon_activation_time_s: 0,
+                summon_activation_chance: 0,
+                summon_save_cubic_on_exit: false,
             levels: vec![1, 2, 3],
             level_defs: vec![
                 SkillLevelDef { level: 1, power: 1.0, mp: 10.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
@@ -2254,6 +2259,9 @@ mod tests {
             summon_item_id_ot: 0,
             summon_item_consume_steps: 0,
             summon_is_cubic: false,
+                summon_activation_time_s: 0,
+                summon_activation_chance: 0,
+                summon_save_cubic_on_exit: false,
             levels: vec![1, 2, 3],
             level_defs: vec![
                 SkillLevelDef { level: 1, power: 1.0, mp: 10.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0, magic_level: None, item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None },
