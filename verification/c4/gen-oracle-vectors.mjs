@@ -4,10 +4,90 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { collectD2Audit, parseRecipeCsv } from "./data-audit/check_item_inventory_integrity.mjs";
-import { collectD2Reconciliation } from "./data-audit/check_d2_reconciliation.mjs";
 import { buildD67Vectors, crossCheckD67 } from "./gen-d67-vectors.mjs";
 import { buildD45, crossCheckD45 } from "./gen-oracle-vectors-d45.mjs";
+
+function runVerifierJson(c4Flag) {
+  const envBin = process.env.L2_VERIFIER_BIN;
+  const resolvedEnvBin = envBin
+    ? (path.isAbsolute(envBin) ? envBin : path.resolve(REPO_ROOT, envBin))
+    : null;
+  const candidates = [
+    resolvedEnvBin,
+    path.join(REPO_ROOT, "target", "release", "l2-base-c4-verifier"),
+    path.join(REPO_ROOT, "target", "debug", "l2-base-c4-verifier"),
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) {
+      const out = execFileSync(bin, [c4Flag, "--json"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      return JSON.parse(out);
+    }
+  }
+  const out = execFileSync(
+    "cargo",
+    ["run", "-q", "--locked", "-p", "l2-base-c4-verifier", "--", c4Flag, "--json"],
+    {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  return JSON.parse(out);
+}
+
+function collectD2Audit() {
+  return runVerifierJson("--c4-item-integrity");
+}
+
+function collectD2Reconciliation() {
+  return runVerifierJson("--c4-d2-reconciliation");
+}
+
+function parseItemListStrict(raw) {
+  const items = [];
+  const re = /\[(\d+)\((\d+)\)\]/g;
+  let last = 0;
+  for (const m of raw.matchAll(re)) {
+    if (!/^[\s,]*$/.test(raw.slice(last, m.index))) {
+      throw new Error(`malformed recipe item list: ${raw}`);
+    }
+    items.push({ selfId: Number(m[1]), amount: Number(m[2]) });
+    last = m.index + m[0].length;
+  }
+  if (!/^[\s,]*$/.test(raw.slice(last))) {
+    throw new Error(`malformed recipe item list: ${raw}`);
+  }
+  return items;
+}
+
+function parseRecipeCsv() {
+  const text = fs.readFileSync(path.join(REPO_ROOT, "data/Recipes/recipes.csv"), "utf8");
+  const lines = text.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  const recipes = [];
+  for (const rawLine of lines) {
+    const parts = rawLine.trim().split(";");
+    if (parts.length < 11 || !parts[0]) continue;
+    recipes.push({
+      type: parts[0] === "dwarven" ? "dwarven" : "common",
+      name: parts[1] || "",
+      recipeId: Number(parts[2].trim()),
+      recipeItemId: Number(parts[3].trim()),
+      level: Number(parts[4].trim()),
+      materials: parseItemListStrict(parts[5] || ""),
+      productId: Number(parts[6].trim()),
+      productCount: Number(parts[7].trim()),
+      npcFee: parseItemListStrict(parts[8] || ""),
+      mpCost: Number(parts[9].trim()),
+      successRate: Number(parts[10].trim()),
+    });
+  }
+  return { recipes };
+}
 
 // Expected vector values come from independent reference formulas and public C4/L2Solo
 // references, never from calling Rust. crossCheck() replays the real pre-cutover JS
@@ -6608,7 +6688,7 @@ function crossCheckD2DataBaseline() {
     if (!reconBaseline || typeof reconBaseline !== "object" || typeof reconBaseline.expected !== "object" || typeof reconBaseline.referenceFiles !== "object") errors.push("D2 reconciliation baseline is malformed");
     else {
       compareHashes("reconciliation referenceFiles", reconBaseline.referenceFiles, d2ReconciliationAudit.referenceFiles);
-      if (JSON.stringify(reconBaseline.expected) !== JSON.stringify(d2ReconciliationAudit.expected)) errors.push("reconciliation expected snapshot differs from the computed audit snapshot (run check_d2_reconciliation.mjs --check for the detailed diff)");
+      if (JSON.stringify(reconBaseline.expected) !== JSON.stringify(d2ReconciliationAudit.expected)) errors.push("reconciliation expected snapshot differs from the computed audit snapshot (run l2-base-c4-verifier --c4-d2-reconciliation --check for the detailed diff)");
     }
   }
   if (errors.length) {
