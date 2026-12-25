@@ -3,7 +3,7 @@
 use l2_c4_protocol::game_responses::{
     encode_console_text, encode_party_small_window_delete_all, encode_sunrise, encode_sunset,
 };
-use l2_c4_protocol::social_responses::{encode_etc_status_update, encode_friend_status};
+use l2_c4_protocol::social_responses::encode_etc_status_update;
 
 use super::clan::{broadcast_relation_changed_for, build_clan_login_packets};
 use super::*;
@@ -516,16 +516,15 @@ impl GameRuntime {
         }
         queue_send(&mut state.sessions, conn_id, &welcome_pkt, outbound);
         // Notify online friends that this character entered the world.
-        if !friend_ids.is_empty() {
-            let status_pkt = encode_friend_status(true, &ch.name, ch.id as i32);
-            for fid in friend_ids {
-                if let Some(&f_conn) = state.char_to_conn.get(&fid)
-                    && f_conn != conn_id
-                {
-                    queue_send(&mut state.sessions, f_conn, &status_pkt, outbound);
-                }
-            }
-        }
+        super::interaction::notify_online_friends_presence(
+            &self.store,
+            state,
+            conn_id,
+            &ch.name,
+            true,
+            friend_ids,
+            outbound,
+        );
         if let Some(sky_pkt) = super::seven_signs::welcome_packet(state) {
             queue_send(&mut state.sessions, conn_id, &sky_pkt, outbound);
         }

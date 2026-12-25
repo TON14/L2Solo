@@ -14920,7 +14920,8 @@ impl WorldStore {
     }
 
     /// Atomically inserts both `(a, b)` and `(b, a)` friend rows in one transaction.
-    /// Returns `Ok(false)` if they are already friends or `a == b`.
+    /// Returns `Ok(false)` if either direction already exists or `a == b`.
+    /// Propagates constraint failures (e.g., missing character FK) and rolls back.
     pub fn add_friend_pair(&mut self, a: i64, b: i64) -> io::Result<bool> {
         if a <= 0 || b <= 0 || a == b {
             return Ok(false);
@@ -14932,7 +14933,9 @@ impl WorldStore {
             .map_err(sql_err)?;
         let exists: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM character_friends WHERE char_id = ?1 AND friend_id = ?2)",
+                "SELECT EXISTS(SELECT 1 FROM character_friends \
+                 WHERE (char_id = ?1 AND friend_id = ?2) \
+                    OR (char_id = ?2 AND friend_id = ?1))",
                 params![a, b],
                 |r| r.get(0),
             )
@@ -14940,16 +14943,23 @@ impl WorldStore {
         if exists {
             return Ok(false);
         }
-        tx.execute(
-            "INSERT OR IGNORE INTO character_friends (char_id, friend_id) VALUES (?1, ?2)",
-            params![a, b],
-        )
-        .map_err(sql_err)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO character_friends (char_id, friend_id) VALUES (?1, ?2)",
-            params![b, a],
-        )
-        .map_err(sql_err)?;
+        let r1 = tx
+            .execute(
+                "INSERT INTO character_friends (char_id, friend_id) VALUES (?1, ?2)",
+                params![a, b],
+            )
+            .map_err(sql_err)?;
+        let r2 = tx
+            .execute(
+                "INSERT INTO character_friends (char_id, friend_id) VALUES (?1, ?2)",
+                params![b, a],
+            )
+            .map_err(sql_err)?;
+        if r1 != 1 || r2 != 1 {
+            return Err(io::Error::other(
+                "friend pair insert affected unexpected row count",
+            ));
+        }
         tx.commit().map_err(sql_err)?;
         self.finish_sqlite_write(t0);
         Ok(true)
@@ -15057,6 +15067,7 @@ impl WorldStore {
     }
 
     /// Refreshes recommendation daily allowance and score decay inside one transaction.
+    /// Flushes buffered character stats (such as level-ups) before reading `characters.level`.
     /// Returns updated `(char_id, eval_score, rec_remain)` rows.
     pub fn refresh_recommendations(
         &mut self,
@@ -15066,29 +15077,35 @@ impl WorldStore {
         if char_ids.is_empty() {
             return Ok(Vec::new());
         }
+        let mut seen = HashSet::with_capacity(char_ids.len());
+        let unique_ids: Vec<i64> = char_ids
+            .iter()
+            .copied()
+            .filter(|&cid| seen.insert(cid))
+            .collect();
         let t0 = self.sqlite_write_start();
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_err)?;
-        let mut seen = HashSet::new();
-        let mut out = Vec::with_capacity(char_ids.len());
-        for &cid in char_ids {
-            if !seen.insert(cid) {
-                continue;
-            }
+        flush_pending_chars_in_tx(&tx, &self.pending, &unique_ids)?;
+        let mut out = Vec::with_capacity(unique_ids.len());
+        for &cid in &unique_ids {
             if let Some(row) = refresh_rec_in_tx(&tx, cid, epoch_now_ms)? {
                 out.push((row.id, row.eval_score, row.rec_remain));
             }
         }
         tx.commit().map_err(sql_err)?;
+        for cid in unique_ids {
+            self.pending.remove(&cid);
+        }
         self.finish_sqlite_write(t0);
         Ok(out)
     }
 
     /// Atomically grants one recommendation from `source_id` to `target_id`.
-    /// Both characters are refreshed for the current UTC day inside the same transaction
-    /// before enforcing self/level/duplicate/exhausted/cap guards.
+    /// Flushes buffered character stats and refreshes both characters for the current UTC day
+    /// inside the same transaction before enforcing self/level/duplicate/exhausted/cap guards.
     pub fn give_recommendation(
         &mut self,
         source_id: i64,
@@ -15098,11 +15115,18 @@ impl WorldStore {
         if source_id <= 0 || target_id <= 0 {
             return Err(RecommendError::InvalidTarget);
         }
+        let flush_ids_buf = [source_id, target_id];
+        let flush_ids: &[i64] = if source_id == target_id {
+            &flush_ids_buf[..1]
+        } else {
+            &flush_ids_buf[..]
+        };
         let t0 = self.sqlite_write_start();
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| RecommendError::Io(sql_err(e)))?;
+        flush_pending_chars_in_tx(&tx, &self.pending, flush_ids).map_err(RecommendError::Io)?;
         let Some(mut src) = refresh_rec_in_tx(&tx, source_id, epoch_now_ms)
             .map_err(RecommendError::Io)?
         else {
@@ -15118,38 +15142,36 @@ impl WorldStore {
             };
             t
         };
-        if source_id == target_id {
+        let guard_err = if source_id == target_id {
+            Some(RecommendError::SelfEval)
+        } else if src.level < 10 {
+            Some(RecommendError::LevelTooLow)
+        } else {
+            let dup: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM character_recommendations \
+                     WHERE day = ?1 AND sourceId = ?2 AND targetId = ?3)",
+                    params![src.rec_day, source_id, target_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| RecommendError::Io(sql_err(e)))?;
+            if dup {
+                Some(RecommendError::Duplicate)
+            } else if src.rec_remain <= 0 {
+                Some(RecommendError::Exhausted)
+            } else if tgt.eval_score >= REC_MAX_SCORE {
+                Some(RecommendError::TargetFull)
+            } else {
+                None
+            }
+        };
+        if let Some(err) = guard_err {
             tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
+            for &cid in flush_ids {
+                self.pending.remove(&cid);
+            }
             self.finish_sqlite_write(t0);
-            return Err(RecommendError::SelfEval);
-        }
-        if src.level < 10 {
-            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
-            self.finish_sqlite_write(t0);
-            return Err(RecommendError::LevelTooLow);
-        }
-        let dup: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM character_recommendations \
-                 WHERE day = ?1 AND sourceId = ?2 AND targetId = ?3)",
-                params![src.rec_day, source_id, target_id],
-                |r| r.get(0),
-            )
-            .map_err(|e| RecommendError::Io(sql_err(e)))?;
-        if dup {
-            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
-            self.finish_sqlite_write(t0);
-            return Err(RecommendError::Duplicate);
-        }
-        if src.rec_remain <= 0 {
-            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
-            self.finish_sqlite_write(t0);
-            return Err(RecommendError::Exhausted);
-        }
-        if tgt.eval_score >= REC_MAX_SCORE {
-            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
-            self.finish_sqlite_write(t0);
-            return Err(RecommendError::TargetFull);
+            return Err(err);
         }
         tx.execute(
             "INSERT INTO character_recommendations (day, sourceId, targetId, reason, createdAt) \
@@ -15171,6 +15193,9 @@ impl WorldStore {
         )
         .map_err(|e| RecommendError::Io(sql_err(e)))?;
         tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
+        for &cid in flush_ids {
+            self.pending.remove(&cid);
+        }
         self.finish_sqlite_write(t0);
         Ok(RecommendOutcome {
             source_name: src.name,
@@ -20716,8 +20741,19 @@ mod native_persistence_tests {
         let d = make(&mut store, "headless_4", "DeltaChar", 40);
         let e = make(&mut store, "headless_5", "EchoChar", 15);
 
-        // Friends: self rejected, bidirectional add/duplicate/remove.
+        // Friends: self rejected, missing FK rolls back with Err, reverse partial row rejected, bidirectional add/duplicate/remove.
         assert!(!store.add_friend_pair(a, a).unwrap());
+        assert!(store.add_friend_pair(a, 999_999).is_err());
+        assert!(store.list_friends(a).unwrap().is_empty());
+        store
+            .conn
+            .execute(
+                "INSERT INTO character_friends (char_id, friend_id) VALUES (?1, ?2)",
+                params![b, a],
+            )
+            .unwrap();
+        assert!(!store.add_friend_pair(a, b).unwrap());
+        assert!(store.remove_friend_pair(a, b).unwrap());
         assert!(store.add_friend_pair(a, b).unwrap());
         assert!(!store.add_friend_pair(a, b).unwrap());
         assert_eq!(
@@ -20794,6 +20830,22 @@ mod native_persistence_tests {
             store.give_recommendation(a, d, day1),
             Err(RecommendError::TargetFull)
         ));
+
+        // Buffered level-up in `pending` must be flushed before reading `characters.level`.
+        let f = make(&mut store, "headless_6", "FoxtrotChar", 1);
+        let g = make(&mut store, "headless_7", "GolfChar", 1);
+        store.record_experience(f, 10, 1_000, 100, false).unwrap();
+        assert!(store.pending.contains_key(&f));
+        let flushed = store.refresh_recommendations(&[f, f], day1).unwrap();
+        assert_eq!(flushed, vec![(f, 0, 3)]);
+        assert!(!store.pending.contains_key(&f));
+
+        store.record_experience(g, 10, 1_000, 100, false).unwrap();
+        assert!(store.pending.contains_key(&g));
+        let granted = store.give_recommendation(g, a, day1).unwrap();
+        assert_eq!((granted.source_rec_remain, granted.target_eval_score), (2, 1));
+        assert!(!store.pending.contains_key(&g));
+
         let _ = std::fs::remove_file(&db_path);
     }
 }

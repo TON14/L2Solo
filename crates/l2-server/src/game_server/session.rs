@@ -255,15 +255,13 @@ pub(super) fn despawn_session_actor(
             }
         }
     }
-    if !offline_friends.is_empty() {
-        let status_pkt =
-            l2_c4_protocol::social_responses::encode_friend_status(false, &actor.name, char_id as i32);
-        for fid in offline_friends {
-            if let Some(&f_conn) = state.char_to_conn.get(&fid)
-                && f_conn != conn_id
-            {
-                queue_send(&mut state.sessions, f_conn, &status_pkt, outbound);
-            }
-        }
-    }
+    super::interaction::notify_online_friends_presence(
+        store,
+        state,
+        conn_id,
+        &actor.name,
+        false,
+        offline_friends,
+        outbound,
+    );
 }

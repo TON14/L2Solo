@@ -2550,44 +2550,43 @@ pub fn decode_walk_and_run(buf: &[u8]) -> Result<(i32, i32), DecodeError> {
     Ok((r.read_d()?, r.read_d()?))
 }
 
-pub fn decode_friend_recv_request(buf: &[u8]) -> Result<String, DecodeError> {
+pub fn decode_friend_recv_request(buf: &[u8]) -> Result<(String, i32), DecodeError> {
     let mut r = begin_decode(buf, 0x7d)?;
-    Ok(r.read_s()?)
-}
-
-pub fn decode_friend_add_request_result(buf: &[u8]) -> Result<i32, DecodeError> {
-    let mut r = begin_decode(buf, 0x77)?;
-    Ok(r.read_d()?)
+    let name = r.read_s()?;
+    let trailing = r.read_d()?;
+    Ok((name, trailing))
 }
 
 pub fn decode_friend_list(buf: &[u8]) -> Result<Vec<(i32, String, bool)>, DecodeError> {
     let mut r = begin_decode(buf, 0xfa)?;
-    let count = checked_count(r.read_d()?, "friend_list.count", r.remaining(), 14)?;
+    if r.remaining() < 2 {
+        return Ok(Vec::new());
+    }
+    let raw_count = r.read_h()?;
+    if raw_count == 0 {
+        return Ok(Vec::new());
+    }
+    let count = checked_count(i32::from(raw_count), "friend_list.count", r.remaining(), 14)?;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
+        let pad0 = r.read_h()?;
+        if pad0 != 0 {
+            return Err(DecodeError::InvalidCount {
+                field: "friend_list.pad0",
+                count: i64::from(pad0),
+            });
+        }
         let id = r.read_d()?;
         let name = r.read_s()?;
         let online = r.read_d()? != 0;
-        let _online_id = r.read_d()?;
+        let pad1 = r.read_h()?;
+        if pad1 != 0 {
+            return Err(DecodeError::InvalidCount {
+                field: "friend_list.pad1",
+                count: i64::from(pad1),
+            });
+        }
         out.push((id, name, online));
-    }
-    Ok(out)
-}
-
-pub fn decode_friend_status(buf: &[u8]) -> Result<(bool, String, i32), DecodeError> {
-    let mut r = begin_decode(buf, 0xfc)?;
-    let online = r.read_d()? != 0;
-    let name = r.read_s()?;
-    let friend_id = r.read_d()?;
-    Ok((online, name, friend_id))
-}
-
-pub fn decode_block_list(buf: &[u8]) -> Result<Vec<String>, DecodeError> {
-    let mut r = begin_decode(buf, 0xd5)?;
-    let count = checked_count(r.read_d()?, "block_list.count", r.remaining(), 2)?;
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        out.push(r.read_s()?);
     }
     Ok(out)
 }
