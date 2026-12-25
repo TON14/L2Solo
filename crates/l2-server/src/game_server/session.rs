@@ -72,6 +72,7 @@ pub(super) fn despawn_session_actor(
         session.active_trade = None;
         session.active_npc_talk = None;
         session.active_admin_panel = false;
+        session.gm_duty = false;
         session.active_npc_shop = None;
         session.active_npc_sell_shop = None;
         session.active_warehouse = None;
@@ -187,6 +188,7 @@ pub(super) fn despawn_session_actor(
     session.target_id = None;
     session.active_npc_talk = None;
     session.active_admin_panel = false;
+    session.gm_duty = false;
     session.active_npc_shop = None;
     session.active_npc_sell_shop = None;
     session.active_warehouse = None;

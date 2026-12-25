@@ -331,6 +331,8 @@ struct ConnSession {
     target_id: Option<i32>,
     active_npc_talk: Option<ActiveNpcTalk>,
     active_admin_panel: bool,
+    /// Whether this session is currently marked on-duty as a visible GM for `0x81` / petitions.
+    gm_duty: bool,
     active_npc_shop: Option<ActiveNpcShop>,
     active_npc_sell_shop: Option<ActiveNpcSellShop>,
     active_warehouse: Option<ActiveWarehouse>,
@@ -460,6 +462,7 @@ impl ConnSession {
             target_id: None,
             active_npc_talk: None,
             active_admin_panel: false,
+            gm_duty: false,
             active_npc_shop: None,
             active_npc_sell_shop: None,
             active_warehouse: None,
@@ -1021,6 +1024,15 @@ impl GameRuntime {
             }
             GameRequest::PrivateStoreBuy { parsed } => {
                 self.on_private_store_buy(state, conn_id, parsed, outbound);
+            }
+            GameRequest::PetitionSubmit { content, kind } => {
+                self.on_petition_submit(state, conn_id, &content, kind, outbound);
+            }
+            GameRequest::PetitionCancel => {
+                self.on_petition_cancel(state, conn_id, outbound);
+            }
+            GameRequest::GmList => {
+                self.on_gm_list(state, conn_id, outbound);
             }
             GameRequest::Restart => {
                 self.on_restart(state, conn_id, outbound);
