@@ -1725,7 +1725,34 @@ pub(super) fn apply_step_with_extras_and_notify(
             max_level,
             extras,
         )
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+    };
+    let outcome = match outcome {
+        Ok(ok) => ok,
+        Err(err) => {
+            if err == "quest limit reached" {
+                let msg = format!(
+                    "You may only undertake up to {} quests at a time.",
+                    l2_quest_core::runtime_rules::MAX_ACTIVE_QUESTS
+                );
+                let name = state
+                    .sessions
+                    .get(&conn_id)
+                    .and_then(|s| s.actor.as_ref())
+                    .map(|a| a.name.clone())
+                    .unwrap_or_default();
+                let speak = l2_c4_protocol::game_responses::encode_speak(
+                    char_id as i32,
+                    CHAT_ALL,
+                    &name,
+                    &msg,
+                );
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &speak, outbound);
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            }
+            return Err(err);
+        }
     };
 
     if let Some(session) = state.sessions.get_mut(&conn_id) {

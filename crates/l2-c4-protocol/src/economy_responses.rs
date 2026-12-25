@@ -218,6 +218,22 @@ pub fn encode_multi_sell_list(
     entries: &[i32],
     ingredients: &[i32],
 ) -> Vec<u8> {
+    encode_multi_sell_list_with_enchants(list_id, page, finished, page_size, entries, &[], ingredients, &[])
+}
+
+/// Encodes `MultiSellList` (`0xd0`) preserving per-product and per-ingredient enchant levels
+/// for `maintainEnchantment` (`keep_enchanted`) lists. Missing trailing enchant entries default to `0`.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_multi_sell_list_with_enchants(
+    list_id: i32,
+    page: i32,
+    finished: bool,
+    page_size: i32,
+    entries: &[i32],
+    product_enchants: &[i16],
+    ingredients: &[i32],
+    ingredient_enchants: &[i16],
+) -> Vec<u8> {
     let entry_count = entries.len() / MULTISELL_ENTRY_I32_STRIDE;
     let ing_count = ingredients.len() / MULTISELL_ING_I32_STRIDE;
     let mut w = PacketWriter::with_capacity(0xd0, 32 + entry_count * 24 + ing_count * 10);
@@ -229,10 +245,16 @@ pub fn encode_multi_sell_list(
 
     let ing_chunks = ingredients.as_chunks::<MULTISELL_ING_I32_STRIDE>().0;
     let mut ing_pos = 0usize;
-    for entry in entries.as_chunks::<MULTISELL_ENTRY_I32_STRIDE>().0 {
+    for (entry_idx, entry) in entries
+        .as_chunks::<MULTISELL_ENTRY_I32_STRIDE>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let req_len = (entry[5].max(0) as usize)
             .min(i16::MAX as usize)
             .min(ing_chunks.len().saturating_sub(ing_pos));
+        let prod_enchant = product_enchants.get(entry_idx).copied().unwrap_or(0);
         w.write_d(entry[0])
             .write_c(1)
             .write_h(1)
@@ -241,12 +263,16 @@ pub fn encode_multi_sell_list(
             .write_d(entry[2])
             .write_h(entry[3] as i16)
             .write_d(entry[4])
-            .write_h(0);
-        for ing in &ing_chunks[ing_pos..ing_pos + req_len] {
+            .write_h(prod_enchant);
+        for (offset, ing) in ing_chunks[ing_pos..ing_pos + req_len].iter().enumerate() {
+            let ing_enchant = ingredient_enchants
+                .get(ing_pos + offset)
+                .copied()
+                .unwrap_or(0);
             w.write_h(ing[0] as i16)
                 .write_h(ing[1] as i16)
                 .write_d(ing[2])
-                .write_h(0);
+                .write_h(ing_enchant);
         }
         ing_pos += req_len;
     }
@@ -541,6 +567,41 @@ mod tests {
         assert_eq!(mr.read_d().unwrap(), 1);
         assert_eq!(mr.read_d().unwrap(), 40);
         assert_eq!(mr.read_d().unwrap(), 1);
+
+        let ms_ench = encode_multi_sell_list_with_enchants(
+            1001,
+            1,
+            true,
+            40,
+            &[100_003, 156, 128, 0, 1, 2],
+            &[3],
+            &[123, 0, 1, 57, 5, 1150],
+            &[3, 0],
+        );
+        let mut er = PacketReader::new(&ms_ench);
+        assert_eq!(er.opcode(), Some(0xd0));
+        assert_eq!(er.read_d().unwrap(), 1001);
+        assert_eq!(er.read_d().unwrap(), 1);
+        assert_eq!(er.read_d().unwrap(), 1);
+        assert_eq!(er.read_d().unwrap(), 40);
+        assert_eq!(er.read_d().unwrap(), 1);
+        assert_eq!(er.read_d().unwrap(), 100_003);
+        assert_eq!(er.read_c().unwrap(), 1);
+        assert_eq!(er.read_h().unwrap(), 1);
+        assert_eq!(er.read_h().unwrap(), 2);
+        assert_eq!(er.read_h().unwrap(), 156);
+        let _ = er.read_d().unwrap();
+        let _ = er.read_h().unwrap();
+        assert_eq!(er.read_d().unwrap(), 1);
+        assert_eq!(er.read_h().unwrap(), 3);
+        assert_eq!(er.read_h().unwrap(), 123);
+        let _ = er.read_h().unwrap();
+        assert_eq!(er.read_d().unwrap(), 1);
+        assert_eq!(er.read_h().unwrap(), 3);
+        assert_eq!(er.read_h().unwrap(), 57);
+        let _ = er.read_h().unwrap();
+        assert_eq!(er.read_d().unwrap(), 1150);
+        assert_eq!(er.read_h().unwrap(), 0);
     }
 
     #[test]

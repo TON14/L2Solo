@@ -31,8 +31,8 @@ use crate::smokes::select_target;
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_door_info, decode_door_status_update,
     decode_items_list, decode_magic_skill_use, decode_multi_sell_list, decode_npc_html_message,
-    decode_purchase_list, decode_quest_list, decode_skills_list, decode_system_message,
-    decode_user_info, C4WireClient,
+    decode_purchase_list, decode_quest_list, decode_skills_list, decode_speak,
+    decode_system_message, decode_user_info, C4WireClient,
 };
 
 pub(crate) const GROUP: &str = "c4_services_world";
@@ -56,7 +56,8 @@ const GATEKEEPER_CLARISSA_SPOT: (i32, i32, i32) = (83_396, 147_904, -3_404);
 const GALLADUCCI_ID: i32 = 7097;
 const GALLADUCCI_SPOT: (i32, i32, i32) = (79_599, 145_522, -3_494);
 const ALEXANDRIA_ID: i32 = 7098;
-const ALEXANDRIA_SPOT: (i32, i32, i32) = (79_599, 145_457, -3_494);
+const PUSHKIN_ID: i32 = 7300;
+const PUSHKIN_SPOT: (i32, i32, i32) = (77_458, 148_169, -3_595);
 const FISHERMAN_KLAUS_ID: i32 = 8579;
 const FISHERMAN_KLAUS_SPOT: (i32, i32, i32) = (149_278, -57_653, -2_968);
 const OPEN_FIELD_SPOT: (i32, i32, i32) = (80_000, 140_000, -3_500);
@@ -142,6 +143,98 @@ fn extract_first_gatekeeper_dest(html: &str) -> Option<String> {
     (!dest.is_empty()).then(|| dest.to_string())
 }
 
+fn read_item_counts_and_enchants_ro(
+    db_path: &Path,
+    char_name: &str,
+    self_id: i32,
+) -> Result<Vec<(i64, i64, i64)>, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT i.id, i.amount, i.enchant FROM items i \
+             JOIN characters c ON c.id = i.characterId \
+             WHERE c.name = ?1 AND i.selfId = ?2 AND i.amount > 0 \
+             ORDER BY i.id",
+        )
+        .map_err(|e| format!("prepare ro item query '{char_name}'/{self_id}: {e}"))?;
+    let rows = stmt
+        .query_map(rusqlite::params![char_name, self_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| format!("run ro item query '{char_name}'/{self_id}: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("collect ro item query '{char_name}'/{self_id}: {e}"))?;
+    Ok(rows)
+}
+
+fn drain_trailing_action_failed(client: &mut C4WireClient, after_seq: u64) {
+    let _ = client.wait_packet(
+        after_seq.saturating_add(1),
+        Duration::from_millis(350),
+        |p| p.opcode == Some(0x25),
+    );
+}
+
+fn enchant_item_live(
+    client: &mut C4WireClient,
+    scroll_obj_id: i32,
+    target_obj_id: i32,
+    timeout: Duration,
+) -> Result<(), String> {
+    let seq_arm = client.next_seq();
+    client.use_item(scroll_obj_id)?;
+    let _ = client
+        .wait_packet(seq_arm, timeout, |p| p.opcode == Some(0x6f))
+        .map_err(|e| format!("enchant scroll use did not emit ChooseInventoryItem (0x6f): {e}"))?;
+    let seq_ench = client.next_seq();
+    client.enchant_item(target_obj_id)?;
+    let res_pkt = client
+        .wait_packet(seq_ench, timeout, |p| p.opcode == Some(0x81))
+        .map_err(|e| format!("enchant_item did not emit EnchantResult (0x81): {e}"))?;
+    if res_pkt.body.len() < 5 {
+        return Err(format!("EnchantResult (0x81) truncated: len={}", res_pkt.body.len()));
+    }
+    let code = i32::from_le_bytes([
+        res_pkt.body[1],
+        res_pkt.body[2],
+        res_pkt.body[3],
+        res_pkt.body[4],
+    ]);
+    if code != 0 {
+        return Err(format!("EnchantResult expected 0 (success), got {code}"));
+    }
+    client.pump(Duration::from_millis(120));
+    Ok(())
+}
+
+fn assert_karma_refused(
+    c1: &mut C4WireClient,
+    label: &str,
+    bypass_cmd: &str,
+    forbidden_opcode: u8,
+    violations: &mut Vec<String>,
+) -> Result<(), (String, Option<String>)> {
+    let seq = c1.next_seq();
+    c1.bypass(bypass_cmd).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(350));
+    let saw_forbidden = c1.packets_from(seq).any(|p| p.opcode == Some(forbidden_opcode));
+    let saw_refusal_speak = c1.packets_from(seq).any(|p| {
+        p.opcode == Some(0x4a)
+            && decode_speak(&p.body)
+                .is_ok_and(|s| s.text.to_ascii_lowercase().contains("not welcome"))
+    });
+    let saw_action_failed = c1.packets_from(seq).any(|p| p.opcode == Some(0x25));
+    if saw_forbidden {
+        violations.push(format!("{label}_emitted_0x{forbidden_opcode:02x}_for_karma_player"));
+    }
+    if !saw_refusal_speak || !saw_action_failed {
+        violations.push(format!(
+            "{label}_missing_refusal(speak={saw_refusal_speak},action_failed={saw_action_failed})"
+        ));
+    }
+    Ok(())
+}
+
 fn kill_char_for_pk(
     killer: &mut C4WireClient,
     killer_name: &str,
@@ -156,25 +249,32 @@ fn kill_char_for_pk(
     admin_teleport_and_appear(killer, spot.0, spot.1, spot.2, timeout)?;
     admin_teleport_and_appear(victim, spot.0 + 30, spot.1, spot.2, timeout)?;
     select_target(killer, victim_id, spot.0 + 30, spot.1, spot.2, timeout)?;
+    // Note: send attack once; server auto-attack continues swings. Re-send only if no 0x05 seen.
     let seq_atk = killer.next_seq();
     let seq_victim = victim.next_seq();
     let mut last_send = Instant::now() - Duration::from_secs(2);
-    let mut last_sysmsg: Option<String> = None;
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut last_msg: Option<String> = None;
+    let deadline = Instant::now() + Duration::from_secs(15);
     let mut killed = false;
     while Instant::now() < deadline {
-        // Send attack periodically without spamming mid-swing.
-        if last_send.elapsed() >= Duration::from_millis(900) {
+        if last_send.elapsed() >= Duration::from_millis(1200) {
             killer.attack(victim_id, spot.0 + 30, spot.1, spot.2, true)?;
             last_send = Instant::now();
         }
         let _ = killer.poll_packet(Duration::from_millis(160)); // best-effort poll during combat
         let _ = victim.poll_packet(Duration::from_millis(80)); // best-effort poll during combat
-        if let Some(txt) = killer.packets_from(seq_atk).filter_map(|p| {
-            (p.opcode == Some(0x4a) && p.body.len() >= 10)
-                .then(|| format!("0x4a(len={})", p.body.len()))
-        }).last() {
-            last_sysmsg = Some(txt);
+        if let Some(txt) = killer
+            .packets_from(seq_atk)
+            .filter_map(|p| match p.opcode {
+                Some(0x4a) => decode_speak(&p.body).ok().map(|s| format!("speak:{}", s.text)),
+                Some(0x64) => decode_system_message(&p.body)
+                    .ok()
+                    .map(|m| format!("sysmsg:{}", m.message_id)),
+                _ => None,
+            })
+            .last()
+        {
+            last_msg = Some(txt);
         }
         if killer.packets_from(seq_atk).chain(victim.packets_from(seq_victim)).any(|p| {
             p.opcode == Some(0x06)
@@ -188,8 +288,13 @@ fn kill_char_for_pk(
     if !killed {
         let v_hp = latest_hp_mp_for(victim, victim_id, 0).0;
         let v_db_karma = read_char_ro(db_path, CHAR_2).ok().map(|r| r.karma); // best-effort diagnostic
+        let ops: Vec<String> = killer
+            .packets_from(seq_atk)
+            .filter_map(|p| p.opcode.map(|op| format!("0x{op:02x}")))
+            .take(24)
+            .collect();
         return Err(format!(
-            "killer failed to kill victim within 3s (victim_hp={v_hp:?}, db_karma={v_db_karma:?}, last_msg={last_sysmsg:?})"
+            "killer failed to kill victim within 15s (victim_hp={v_hp:?}, db_karma={v_db_karma:?}, last_msg={last_msg:?}, ops={ops:?})"
         ));
     }
     killer.pump(Duration::from_millis(250));
@@ -213,20 +318,45 @@ fn check_4_1_karma_npc_refusal(
     db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    // Positive control: karma == 0 character is served by merchant, warehouse, and gatekeeper.
+    let initial = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    if initial.karma != 0 {
+        return Err(fail_ev(
+            "karma_npc_refusal precondition violated: CHAR_1 must start with karma == 0",
+            format!("karma={}", initial.karma),
+        ));
+    }
+
+    // Positive controls: karma == 0 character is served by merchant (buy+sell),
+    // warehouse (deposit+withdraw), gatekeeper, fisherman (buy+sell+guild), and multisell.
     let (_, _html_m) = talk_to_npc_at(c1, MERCHANT_HELVETIA_ID, MERCHANT_HELVETIA_SPOT, timeout)
         .map_err(|e| fail_ev("positive merchant talk failed", e))?;
     let seq = c1.next_seq();
     c1.bypass("buy-shop npc").map_err(fail_msg)?;
-    c1.wait_packet(seq, timeout, |p| p.opcode == Some(0x11))
+    let p_m = c1
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x11))
         .map_err(|e| fail_ev("positive merchant buy-shop did not open BuyList (0x11)", e))?;
+    drain_trailing_action_failed(c1, p_m.seq);
+    let seq_msell = c1.next_seq();
+    c1.bypass("sell-shop").map_err(fail_msg)?;
+    let p_ms = c1
+        .wait_packet(seq_msell, timeout, |p| p.opcode == Some(0x10))
+        .map_err(|e| fail_ev("positive merchant sell-shop did not open SellList (0x10)", e))?;
+    drain_trailing_action_failed(c1, p_ms.seq);
 
     let (_, _html_w) = talk_to_npc_at(c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout)
         .map_err(|e| fail_ev("positive warehouse talk failed", e))?;
     let seq = c1.next_seq();
     c1.bypass("warehouse deposit").map_err(fail_msg)?;
-    c1.wait_packet(seq, timeout, |p| p.opcode == Some(0x41))
+    let p_wd = c1
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x41))
         .map_err(|e| fail_ev("positive warehouse did not open WareHouseDepositList (0x41)", e))?;
+    drain_trailing_action_failed(c1, p_wd.seq);
+    let seq_ww = c1.next_seq();
+    c1.bypass("warehouse withdraw").map_err(fail_msg)?;
+    let p_ww = c1
+        .wait_packet(seq_ww, timeout, |p| p.opcode == Some(0x42))
+        .map_err(|e| fail_ev("positive warehouse did not open WareHouseWithdrawalList (0x42)", e))?;
+    drain_trailing_action_failed(c1, p_ww.seq);
 
     let (_, _html_g) = talk_to_npc_at(c1, GATEKEEPER_CLARISSA_ID, GATEKEEPER_CLARISSA_SPOT, timeout)
         .map_err(|e| fail_ev("positive gatekeeper talk failed", e))?;
@@ -251,19 +381,41 @@ fn check_4_1_karma_npc_refusal(
         .map_err(|e| fail_ev("positive fisherman talk failed", e))?;
     let seq_f = c1.next_seq();
     c1.bypass("buy-shop npc").map_err(fail_msg)?;
-    c1.wait_packet(seq_f, timeout, |p| p.opcode == Some(0x11))
+    let p_fb = c1
+        .wait_packet(seq_f, timeout, |p| p.opcode == Some(0x11))
         .map_err(|e| fail_ev("positive fisherman buy-shop did not open BuyList (0x11)", e))?;
+    drain_trailing_action_failed(c1, p_fb.seq);
+    let seq_fs = c1.next_seq();
+    c1.bypass("sell-shop").map_err(fail_msg)?;
+    let p_fs = c1
+        .wait_packet(seq_fs, timeout, |p| p.opcode == Some(0x10))
+        .map_err(|e| fail_ev("positive fisherman sell-shop did not open SellList (0x10)", e))?;
+    drain_trailing_action_failed(c1, p_fs.seq);
+    let seq_fi = c1.next_seq();
+    c1.bypass("fisherman info").map_err(fail_msg)?;
+    let p_fi = c1
+        .wait_packet(seq_fi, timeout, |p| p.opcode == Some(0x0f))
+        .map_err(|e| fail_ev("positive fisherman info did not emit NpcHtml (0x0f)", e))?;
+    drain_trailing_action_failed(c1, p_fi.seq);
 
     let (_, _) = talk_to_npc_at(c1, GALLADUCCI_ID, GALLADUCCI_SPOT, timeout)
         .map_err(|e| fail_ev("positive multisell NPC talk failed", e))?;
     let seq_ms = c1.next_seq();
     c1.bypass(&format!("multisell {GALLADUCCI_ID}")).map_err(fail_msg)?;
-    c1.wait_packet(seq_ms, timeout, |p| p.opcode == Some(0xd0))
+    let p_msl = c1
+        .wait_packet(seq_ms, timeout, |p| p.opcode == Some(0xd0))
         .map_err(|e| fail_ev("positive multisell did not emit 0xd0", e))?;
+    drain_trailing_action_failed(c1, p_msl.seq);
 
     // Legitimately gain positive karma by PKing unflagged HeadlessChar2 outside peace zone.
     admin_set_level(c1, 60, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 1, timeout).map_err(fail_msg)?;
+    if let Ok(items) = admin_shop_buy(c1, "weapon-c", 71, 1, timeout)
+        && let Some(wpn) = items.iter().find(|i| i.item_id == 71)
+    {
+        let _ = c1.use_item(wpn.object_id); // equip C-grade Flamberge for reliable PK kill
+        c1.pump(Duration::from_millis(120));
+    }
     let (karma, pk) = kill_char_for_pk(c1, CHAR_1, c2, db_path, OPEN_FIELD_SPOT, timeout)
         .map_err(|e| fail_ev("PK setup failed", e))?;
     if karma <= 0 || pk <= 0 {
@@ -273,61 +425,61 @@ fn check_4_1_karma_npc_refusal(
         ));
     }
 
-    // Negative control: merchant, warehouse, gatekeeper, fisherman, and multisell must ALL refuse karma > 0.
+    let adena_before = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+
+    // Negative controls: merchant (buy+sell), warehouse (deposit+withdraw), gatekeeper,
+    // fisherman (buy+sell+learn), and multisell must ALL refuse karma > 0 with Speak (0x4a)
+    // + ActionFailed (0x25) and emit zero service/teleport packets.
     let mut violations = Vec::new();
     let (_, _) = talk_to_npc_at(c1, MERCHANT_HELVETIA_ID, MERCHANT_HELVETIA_SPOT, timeout)
         .map_err(fail_msg)?;
-    let seq = c1.next_seq();
-    c1.bypass("buy-shop npc").map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(350));
-    if c1.packets_from(seq).any(|p| p.opcode == Some(0x11)) {
-        violations.push("merchant_7081_opened_buy_list_for_karma_player".to_string());
-    }
+    assert_karma_refused(c1, "merchant_7081_buy", "buy-shop npc", 0x11, &mut violations)?;
+    assert_karma_refused(c1, "merchant_7081_sell", "sell-shop", 0x10, &mut violations)?;
 
     let (_, _) = talk_to_npc_at(c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout)
         .map_err(fail_msg)?;
-    let seq = c1.next_seq();
-    c1.bypass("warehouse deposit").map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(350));
-    if c1.packets_from(seq).any(|p| p.opcode == Some(0x41)) {
-        violations.push("warehouse_7005_opened_deposit_list_for_karma_player".to_string());
-    }
+    assert_karma_refused(c1, "warehouse_7005_deposit", "warehouse deposit", 0x41, &mut violations)?;
+    assert_karma_refused(c1, "warehouse_7005_withdraw", "warehouse withdraw", 0x42, &mut violations)?;
 
     let (_, _) = talk_to_npc_at(c1, GATEKEEPER_CLARISSA_ID, GATEKEEPER_CLARISSA_SPOT, timeout)
         .map_err(fail_msg)?;
-    let seq = c1.next_seq();
-    c1.bypass(&format!("gatekeeper-teleport {dest_bypass}")).map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(350));
-    if c1.packets_from(seq).any(|p| p.opcode == Some(0x28)) {
-        violations.push("gatekeeper_7080_teleported_karma_player".to_string());
-    }
+    assert_karma_refused(
+        c1,
+        "gatekeeper_7080_teleport",
+        &format!("gatekeeper-teleport {dest_bypass}"),
+        0x28,
+        &mut violations,
+    )?;
 
     let (_, _) = talk_to_npc_at(c1, FISHERMAN_KLAUS_ID, FISHERMAN_KLAUS_SPOT, timeout)
         .map_err(fail_msg)?;
-    let seq = c1.next_seq();
-    c1.bypass("buy-shop npc").map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(350));
-    if c1.packets_from(seq).any(|p| p.opcode == Some(0x11)) {
-        violations.push("fisherman_8579_opened_buy_list_for_karma_player".to_string());
-    }
+    assert_karma_refused(c1, "fisherman_8579_buy", "buy-shop npc", 0x11, &mut violations)?;
+    assert_karma_refused(c1, "fisherman_8579_sell", "sell-shop", 0x10, &mut violations)?;
+    assert_karma_refused(c1, "fisherman_8579_learn", "fisherman learn", 0x0f, &mut violations)?;
 
     let (_, _) = talk_to_npc_at(c1, GALLADUCCI_ID, GALLADUCCI_SPOT, timeout)
         .map_err(fail_msg)?;
-    let seq = c1.next_seq();
-    c1.bypass(&format!("multisell {GALLADUCCI_ID}")).map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(350));
-    if c1.packets_from(seq).any(|p| p.opcode == Some(0xd0)) {
-        violations.push("multisell_7097_opened_for_karma_player".to_string());
+    assert_karma_refused(
+        c1,
+        "multisell_7097",
+        &format!("multisell {GALLADUCCI_ID}"),
+        0xd0,
+        &mut violations,
+    )?;
+
+    let adena_after = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    if adena_after != adena_before {
+        violations.push(format!("adena_changed_during_karma_refusal({adena_before}->{adena_after})"));
     }
 
     if !violations.is_empty() {
         return Err(fail_ev(
-            format!("regular service NPC(s) served karma={karma} pk={pk} player"),
+            format!("regular service NPC(s) served or mis-refused karma={karma} pk={pk} player"),
             violations.join("; "),
         ));
     }
     Ok(format!(
-        "karma={karma} pk={pk}: merchant/warehouse/gatekeeper all refused while karma==0 positive controls passed"
+        "karma={karma} pk={pk}: merchant(buy/sell), warehouse(deposit/withdraw), gatekeeper, fisherman(buy/sell/learn), and multisell all refused with 0x4a+0x25 while karma==0 positive controls passed"
     ))
 }
 
@@ -336,66 +488,240 @@ fn check_4_2_multisell_list_tax_enchant(
     db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    // Positive control: talk to Galladucci (7097), open his own multisell list (7097), decode 0xd0.
+    let mut gaps = Vec::new();
+
+    // 1. Positive control: talk to Galladucci (7097), open his own multisell list (7097), decode 0xd0.
     let (_, _) = talk_to_npc_at(c1, GALLADUCCI_ID, GALLADUCCI_SPOT, timeout).map_err(fail_msg)?;
     let seq = c1.next_seq();
     c1.bypass(&format!("multisell {GALLADUCCI_ID}")).map_err(fail_msg)?;
     let ms_pkt = c1
         .wait_packet(seq, timeout, |p| p.opcode == Some(0xd0))
         .map_err(|e| fail_ev("positive Galladucci multisell 7097 failed to send MultiSellList (0xd0)", e))?;
+    drain_trailing_action_failed(c1, ms_pkt.seq);
     let ms = decode_multi_sell_list(&ms_pkt.body)
         .map_err(|e| fail_ev("decode MultiSellList (0xd0) failed", e.to_string()))?;
-    let mut gaps = Vec::new();
-    if ms.entries.is_empty() {
-        gaps.push("galladucci_7097_decoded_0xd0_empty".to_string());
-    }
-
-    // Negative control: multisell_choose with bogus entry / insufficient ingredients must not debit adena.
-    let adena_before = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
-    if let Some(first_entry) = ms.entries.first() {
-        c1.multisell_choose(GALLADUCCI_ID, first_entry.entry_id, 1).map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(250));
-        let adena_after = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
-        if adena_after != adena_before {
-            gaps.push(format!(
-                "multisell_choose_without_ingredients_changed_adena({adena_before}->{adena_after})"
-            ));
-        }
-    }
-
-    // Check list-id independence: requesting Alexandria's list (7098) while speaking to Galladucci (7097).
-    let seq_indep = c1.next_seq();
-    c1.bypass(&format!("multisell {ALEXANDRIA_ID}")).map_err(fail_msg)?;
-    c1.pump(Duration::from_millis(350));
-    if !c1.packets_from(seq_indep).any(|p| p.opcode == Some(0xd0)) {
+    if ms.list_id != GALLADUCCI_ID || ms.entries.len() != 15 {
         gaps.push(format!(
-            "list_id_coupled_to_npc_self_id: bypass multisell {ALEXANDRIA_ID} while talking to {GALLADUCCI_ID} did not emit 0xd0"
+            "galladucci_7097_unexpected_list(id={},entries={})",
+            ms.list_id,
+            ms.entries.len()
         ));
     }
-    let _ = talk_to_npc_at(c1, ALEXANDRIA_ID, ALEXANDRIA_SPOT, timeout);
-    let seq_alex = c1.next_seq();
+
+    // 2. List-id independence: requesting Alexandria's list (7098) while speaking to Galladucci (7097)
+    // must emit list_id == 7098 with 23 armor entries, while bogus list 999999 must be rejected.
+    let seq_indep = c1.next_seq();
     c1.bypass(&format!("multisell {ALEXANDRIA_ID}")).map_err(fail_msg)?;
-    if c1.wait_packet(seq_alex, timeout, |p| p.opcode == Some(0xd0)).is_err() {
-        gaps.push("alexandria_7098_own_list_failed".to_string());
+    match c1.wait_packet(seq_indep, timeout, |p| p.opcode == Some(0xd0)) {
+        Ok(pkt) => {
+            drain_trailing_action_failed(c1, pkt.seq);
+            let alex = decode_multi_sell_list(&pkt.body)
+                .map_err(|e| fail_ev("decode Alexandria 7098 failed", e.to_string()))?;
+            if alex.list_id != ALEXANDRIA_ID || alex.entries.len() != 23 {
+                gaps.push(format!(
+                    "list_id_independence_wrong_payload(id={},entries={})",
+                    alex.list_id,
+                    alex.entries.len()
+                ));
+            }
+        }
+        Err(_) => gaps.push(format!(
+            "list_id_coupled_to_npc_self_id: bypass multisell {ALEXANDRIA_ID} while talking to {GALLADUCCI_ID} did not emit 0xd0"
+        )),
     }
 
-    // Vanilla C4 multisell catalog completeness (71 lists in retail C4; check >= 60 distinct lists)
-    // and dutyfree/keep_enchanted metadata check on core entries.
-    let entries = multisell::fetch_for_npc(u32::try_from(GALLADUCCI_ID).unwrap_or(0));
-    if entries.is_empty() {
-        gaps.push("multisell_fetch_for_npc_7097_empty".to_string());
+    // Negative controls: mismatched list_id (7097 while active is 7098), missing ingredients, bogus list 999999.
+    let adena_before = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    let seq_mismatch = c1.next_seq();
+    c1.multisell_choose(GALLADUCCI_ID, 100_000, 1).map_err(fail_msg)?;
+    if c1.wait_packet(seq_mismatch, timeout, |p| p.opcode == Some(0x25)).is_err() {
+        gaps.push("mismatched_list_id_choose_not_rejected_0x25".to_string());
     }
-    let entry_debug = entries.first().map(|e| format!("{e:?}")).unwrap_or_default();
-    if !entry_debug.contains("duty") && !entry_debug.contains("keep_enchant") {
-        gaps.push("multisell_entry_lacks_dutyfree_tax_and_keep_enchanted_metadata".to_string());
+    let seq_short = c1.next_seq();
+    c1.multisell_choose(ALEXANDRIA_ID, 100_000, 1).map_err(fail_msg)?;
+    if c1.wait_packet(seq_short, timeout, |p| p.opcode == Some(0x25)).is_err() {
+        gaps.push("insufficient_ingredients_choose_not_rejected_0x25".to_string());
     }
+    let adena_after = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    if adena_after != adena_before {
+        gaps.push(format!(
+            "multisell_choose_without_ingredients_changed_adena({adena_before}->{adena_after})"
+        ));
+    }
+    let seq_bogus = c1.next_seq();
+    c1.bypass("multisell 999999").map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(250));
+    if c1.packets_from(seq_bogus).any(|p| p.opcode == Some(0xd0))
+        || !c1.packets_from(seq_bogus).any(|p| p.opcode == Some(0x25))
+    {
+        gaps.push("bogus_multisell_999999_not_cleanly_rejected".to_string());
+    }
+
+    // 3. Live duty-free exchange at Galladucci (7097): buy exact crystals via admin-shop, forge Flamberge (71).
+    let _ = admin_shop_buy(c1, "supply-crystals", multisell::CRYSTAL_C_ID as i32, 573, timeout)
+        .map_err(|e| fail_ev("admin-shop buy C crystals failed", e))?;
+    let _ = admin_shop_buy(c1, "supply-crystals", multisell::CRYSTAL_D_ID as i32, 2865, timeout)
+        .map_err(|e| fail_ev("admin-shop buy D crystals failed", e))?;
+    let (_, _) = talk_to_npc_at(c1, GALLADUCCI_ID, GALLADUCCI_SPOT, timeout).map_err(fail_msg)?;
+    let seq_g2 = c1.next_seq();
+    c1.bypass(&format!("multisell {GALLADUCCI_ID}")).map_err(fail_msg)?;
+    let g2_pkt = c1
+        .wait_packet(seq_g2, timeout, |p| p.opcode == Some(0xd0))
+        .map_err(|e| fail_ev("Galladucci reopen 0xd0 failed", e))?;
+    drain_trailing_action_failed(c1, g2_pkt.seq);
+    let seq_buy71 = c1.next_seq();
+    c1.multisell_choose(GALLADUCCI_ID, 100_000, 1).map_err(fail_msg)?;
+    let inv71_pkt = c1
+        .wait_packet(seq_buy71, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| fail_ev("duty_free multisell 7097 exchange did not emit ItemsList (0x1b)", e))?;
+    let inv71 = decode_items_list(&inv71_pkt.body)
+        .map_err(|e| fail_ev("decode ItemsList after 7097 exchange", e.to_string()))?;
+    if !inv71.items.iter().any(|it| it.item_id == 71) {
+        gaps.push("galladucci_7097_exchange_missing_flamberge_71".to_string());
+    }
+    let db_c = read_item_counts_and_enchants_ro(db_path, CHAR_1, multisell::CRYSTAL_C_ID as i32)
+        .map_err(fail_msg)?;
+    let db_d = read_item_counts_and_enchants_ro(db_path, CHAR_1, multisell::CRYSTAL_D_ID as i32)
+        .map_err(fail_msg)?;
+    if !db_c.is_empty() || !db_d.is_empty() {
+        gaps.push(format!("galladucci_7097_did_not_consume_crystals(c={db_c:?},d={db_d:?})"));
+    }
+    let seq_dup = c1.next_seq();
+    c1.multisell_choose(GALLADUCCI_ID, 100_000, 1).map_err(fail_msg)?;
+    if c1.wait_packet(seq_dup, timeout, |p| p.opcode == Some(0x25)).is_err() {
+        gaps.push("galladucci_7097_repeat_without_crystals_not_rejected".to_string());
+    }
+
+    // 4. Live keep_enchanted + ownerless-0%-tax exchange on list 1001:
+    // buy Saber (123) + 2x D-grade weapon enchant scrolls (955), enchant to +2 live via TCP,
+    // exchange Saber +2 + 1000 Adena -> Hand Axe +2, then verify negative controls (+5 mismatch & 7300 +0-only).
+    let inv_saber = admin_shop_buy(c1, "weapon-d", 123, 1, timeout)
+        .map_err(|e| fail_ev("admin-shop buy Saber (123) failed", e))?;
+    let saber_obj_id = inv_saber
+        .iter()
+        .find(|it| it.item_id == 123 && it.enchant == 0)
+        .map(|it| it.object_id)
+        .ok_or_else(|| fail_msg("missing purchased Saber (123)"))?;
+    for step in 1..=2 {
+        let inv_scr = admin_shop_buy(c1, "enchant-weapon-normal", 955, 1, timeout)
+            .map_err(|e| fail_ev(format!("admin-shop buy scroll 955 step {step}"), e))?;
+        let scr_obj_id = inv_scr
+            .iter()
+            .find(|it| it.item_id == 955)
+            .map(|it| it.object_id)
+            .ok_or_else(|| fail_msg("missing purchased enchant scroll 955"))?;
+        enchant_item_live(c1, scr_obj_id, saber_obj_id, timeout)
+            .map_err(|e| fail_ev(format!("live enchant Saber to +{step} failed"), e))?;
+    }
+    let db_saber = read_item_counts_and_enchants_ro(db_path, CHAR_1, 123).map_err(fail_msg)?;
+    if db_saber.first().map(|r| r.2) != Some(2) {
+        return Err(fail_ev(
+            "pre-exchange Saber DB enchant != 2",
+            format!("{db_saber:?}"),
+        ));
+    }
+
+    let (_, _) = talk_to_npc_at(c1, PUSHKIN_ID, PUSHKIN_SPOT, timeout).map_err(fail_msg)?;
+    let list_1001 = multisell::BLACKSMITH_D_EXCHANGE_LIST_ID as i32;
+    let seq_1001 = c1.next_seq();
+    c1.bypass(&format!("multisell {list_1001}")).map_err(fail_msg)?;
+    let pkt_1001 = c1
+        .wait_packet(seq_1001, timeout, |p| p.opcode == Some(0xd0))
+        .map_err(|e| fail_ev("multisell 1001 did not emit MultiSellList (0xd0)", e))?;
+    drain_trailing_action_failed(c1, pkt_1001.seq);
+    let ms_1001 = decode_multi_sell_list(&pkt_1001.body)
+        .map_err(|e| fail_ev("decode multisell 1001 failed", e.to_string()))?;
+    let entry_100_002 = ms_1001
+        .entries
+        .iter()
+        .find(|e| e.entry_id == 100_002)
+        .ok_or_else(|| fail_ev("multisell 1001 missing +2 Saber entry 100_002", format!("{:?}", ms_1001.entries.first())))?;
+    if entry_100_002.product_id != 156
+        || entry_100_002.product_enchant != 2
+        || entry_100_002.ingredient_enchants.first().copied() != Some(2)
+        || entry_100_002.ingredients.get(1).copied() != Some((57, 1_000))
+    {
+        gaps.push(format!("multisell_1001_entry_mismatch({entry_100_002:?})"));
+    }
+
+    // Negative: wrong enchant (+5) must be rejected without mutation.
+    let adena_pre_exch = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    let seq_bad_ench = c1.next_seq();
+    c1.multisell_choose(list_1001, 100_005, 1).map_err(fail_msg)?;
+    if c1.wait_packet(seq_bad_ench, timeout, |p| p.opcode == Some(0x25)).is_err() {
+        gaps.push("multisell_1001_wrong_enchant_not_rejected".to_string());
+    }
+
+    // Positive: exchange Saber +2 + 1000 Adena -> Hand Axe +2.
+    let seq_exch = c1.next_seq();
+    c1.multisell_choose(list_1001, 100_002, 1).map_err(fail_msg)?;
+    let exch_inv_pkt = c1
+        .wait_packet(seq_exch, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| fail_ev("keep_enchanted multisell 1001 exchange failed", e))?;
+    let exch_inv = decode_items_list(&exch_inv_pkt.body)
+        .map_err(|e| fail_ev("decode ItemsList after 1001 exchange", e.to_string()))?;
+    if !exch_inv.items.iter().any(|it| it.item_id == 156 && it.enchant == 2) {
+        gaps.push("multisell_1001_hand_axe_did_not_preserve_plus_2".to_string());
+    }
+    let db_axe = read_item_counts_and_enchants_ro(db_path, CHAR_1, 156).map_err(fail_msg)?;
+    let db_saber_after = read_item_counts_and_enchants_ro(db_path, CHAR_1, 123).map_err(fail_msg)?;
+    let adena_post_exch = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    if db_axe.first().map(|r| r.2) != Some(2) || !db_saber_after.is_empty() {
+        gaps.push(format!("multisell_1001_db_mismatch(axe={db_axe:?},saber={db_saber_after:?})"));
+    }
+    if adena_post_exch != adena_pre_exch - 1_000 {
+        gaps.push(format!(
+            "multisell_1001_ownerless_fee_mismatch({adena_pre_exch}->{adena_post_exch})"
+        ));
+    }
+
+    // Negative: dual-sword smith 7300 (keep_enchanted=false) rejects enchanted entry_id.
+    let seq_7300 = c1.next_seq();
+    c1.bypass(&format!("multisell {PUSHKIN_ID}")).map_err(fail_msg)?;
+    let p_7300 = c1
+        .wait_packet(seq_7300, timeout, |p| p.opcode == Some(0xd0))
+        .map_err(|e| fail_ev("Pushkin 7300 multisell open failed", e))?;
+    drain_trailing_action_failed(c1, p_7300.seq);
+    let seq_7300_neg = c1.next_seq();
+    c1.multisell_choose(PUSHKIN_ID, 100_002, 1).map_err(fail_msg)?;
+    if c1.wait_packet(seq_7300_neg, timeout, |p| p.opcode == Some(0x25)).is_err() {
+        gaps.push("dual_sword_7300_did_not_reject_enchanted_entry".to_string());
+    }
+
+    // 5. Typed catalog metadata check (replaces previous Debug-string OR check).
+    let catalog = multisell::list_catalog();
+    let has_taxed_keep = catalog.iter().any(|l| {
+        l.list_id == multisell::BLACKSMITH_D_EXCHANGE_LIST_ID && !l.duty_free && l.keep_enchanted
+    });
+    let has_duty_free_7097 = catalog
+        .iter()
+        .any(|l| l.list_id == multisell::GALLADUCCI_NPC_ID && l.duty_free && !l.keep_enchanted);
+    let has_duty_free_7098 = catalog
+        .iter()
+        .any(|l| l.list_id == multisell::ALEXANDRIA_NPC_ID && l.duty_free && !l.keep_enchanted);
+    if catalog.len() < 7
+        || !has_taxed_keep
+        || !has_duty_free_7097
+        || !has_duty_free_7098
+        || multisell::decode_entry_id(100_002, true) != Some((0, 2))
+        || multisell::decode_entry_id(100_002, false).is_some()
+    {
+        gaps.push(format!(
+            "multisell_catalog_metadata_incomplete(count={},taxed_keep={has_taxed_keep},g7097={has_duty_free_7097},a7098={has_duty_free_7098})",
+            catalog.len()
+        ));
+    }
+
     if !gaps.is_empty() {
         return Err(fail_ev(
             "multisell missing list-id independence, castle tax, or keep_enchanted parity",
             gaps.join("; "),
         ));
     }
-    Ok("multisell list independence, castle tax, and keep_enchanted verified".to_string())
+    Ok(format!(
+        "multisell list independence (7097->7098), duty-free luxury exchange (71), live keep_enchanted +2 exchange (1001: Saber+2->HandAxe+2, fee=1000 ownerless 0%), catalog={} lists, and negative controls verified",
+        catalog.len()
+    ))
 }
 
 fn check_4_3_quest_limit_16(

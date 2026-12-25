@@ -644,8 +644,10 @@ pub(super) fn has_nearby_talk_npc(state: &WorldState, conn_id: u64) -> Option<(u
     }
 }
 
-/// Mirrors `TeleporterKarmaRefusal.js`: refuses karma > 0 before taking Adena.
-fn refuse_karma_teleport(
+/// Refuses regular NPC services (merchant, warehouse, gatekeeper, fisherman,
+/// multisell) when actor karma > 0, emitting Speak + ActionFailed before any
+/// Adena or item transfer.
+pub(super) fn refuse_karma_npc_service(
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
@@ -672,6 +674,16 @@ fn refuse_karma_teleport(
     queue_send(&mut state.sessions, conn_id, &speak, outbound);
     queue_send(&mut state.sessions, conn_id, &fail, outbound);
     true
+}
+
+/// Mirrors `TeleporterKarmaRefusal.js`: refuses karma > 0 before taking Adena.
+#[inline]
+fn refuse_karma_teleport(
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    refuse_karma_npc_service(state, conn_id, outbound)
 }
 
 /// Teleports `conn_id` to `(loc_x, loc_y, loc_z, head)` mirroring `Actor/Generics/TeleportTo.js`,

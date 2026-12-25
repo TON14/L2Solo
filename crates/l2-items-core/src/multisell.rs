@@ -10,6 +10,12 @@ pub const CRYSTAL_C_ID: u32 = 1459;
 pub const GALLADUCCI_NPC_ID: u32 = 7097;
 pub const ALEXANDRIA_NPC_ID: u32 = 7098;
 pub const SANTA_NPC_ID: u32 = 12617;
+/// Canonical C4 town-blacksmith equal-tier D-grade weapon exchange list:
+/// taxable (`duty_free = false`, Adena fee) and preserves enchantment (`keep_enchanted = true`).
+pub const BLACKSMITH_D_EXCHANGE_LIST_ID: u32 = 1001;
+pub const ADENA_ITEM_ID: u32 = 57;
+/// Entry ID stride encoding `(index + 1) * 100_000 + enchant` on C4 protocol 656.
+pub const MULTISELL_ENTRY_STRIDE: i32 = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MultiSellItem {
@@ -22,6 +28,28 @@ pub struct MultiSellEntry {
     pub result: MultiSellItem,
     pub required: Vec<MultiSellItem>,
 }
+
+/// Complete C4 multi-sell list metadata (`applyTaxes` = `!duty_free`, `maintainEnchantment` = `keep_enchanted`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiSellListDef {
+    pub list_id: u32,
+    pub duty_free: bool,
+    pub keep_enchanted: bool,
+    pub entries: Vec<MultiSellEntry>,
+}
+
+/// Equal-tier D-grade weapon swaps (409,000 Adena tier) with a 1,000 Adena blacksmith fee.
+/// Because the fee is Adena and `duty_free` is `false`, castle residence tax applies.
+const D_GRADE_EXCHANGE_FEE: i64 = 1_000;
+const D_GRADE_EXCHANGE_1001: &[(u32, u32)] = &[
+    (123, 156), // Saber -> Hand Axe
+    (156, 220), // Hand Axe -> Crafted Dagger
+    (220, 221), // Crafted Dagger -> Assassin Knife
+    (221, 123), // Assassin Knife -> Saber
+    (69, 125),  // Bastard Sword -> Spinebone Sword (644,000 tier)
+    (125, 128), // Spinebone Sword -> Knight's Sword
+    (128, 69),  // Knight's Sword -> Bastard Sword
+];
 
 const fn item(self_id: u32, amount: i64) -> MultiSellItem {
     MultiSellItem { self_id, amount }
@@ -173,13 +201,83 @@ pub fn town_blacksmith_dual_swords() -> Vec<MultiSellEntry> {
         .collect()
 }
 
-/// Resolves a C4 multi-sell entry ID (`(index + 1) * 100_000`, +0 only).
-pub fn resolve_entry(list_id: u32, entry_id: i32) -> Option<MultiSellEntry> {
-    if entry_id <= 0 || entry_id % 100_000 != 0 {
+/// Encodes a C4 multi-sell wire entry ID as `(entry_idx + 1) * 100_000 + enchant`.
+pub fn encode_entry_id(entry_idx_zero_based: usize, enchant: i32) -> Option<i32> {
+    if !(0..MULTISELL_ENTRY_STRIDE).contains(&enchant) {
         return None;
     }
-    let idx = (entry_id / 100_000).checked_sub(1)? as usize;
-    fetch_for_npc(list_id).into_iter().nth(idx)
+    let slot = i32::try_from(entry_idx_zero_based.checked_add(1)?).ok()?;
+    slot.checked_mul(MULTISELL_ENTRY_STRIDE)?.checked_add(enchant)
+}
+
+/// Decodes a C4 multi-sell wire entry ID into `(entry_idx_zero_based, enchant)`.
+/// Rejects non-zero enchant offsets whenever `keep_enchanted` is `false`.
+pub fn decode_entry_id(entry_id: i32, keep_enchanted: bool) -> Option<(usize, i32)> {
+    if entry_id <= 0 {
+        return None;
+    }
+    let slot = entry_id / MULTISELL_ENTRY_STRIDE;
+    let enchant = entry_id % MULTISELL_ENTRY_STRIDE;
+    if slot < 1 || (!keep_enchanted && enchant != 0) {
+        return None;
+    }
+    Some(((slot - 1) as usize, enchant))
+}
+
+/// Returns `true` when castle residence tax applies to an ingredient line.
+#[inline]
+pub const fn is_taxable_ingredient(duty_free: bool, self_id: u32) -> bool {
+    !duty_free && self_id == ADENA_ITEM_ID
+}
+
+/// Fetches a multi-sell list definition by independent `list_id`.
+pub fn fetch_list(list_id: u32) -> Option<MultiSellListDef> {
+    if list_id == BLACKSMITH_D_EXCHANGE_LIST_ID {
+        let entries = D_GRADE_EXCHANGE_1001
+            .iter()
+            .map(|&(src, dst)| MultiSellEntry {
+                result: item(dst, 1),
+                required: vec![item(src, 1), item(ADENA_ITEM_ID, D_GRADE_EXCHANGE_FEE)],
+            })
+            .collect();
+        return Some(MultiSellListDef {
+            list_id,
+            duty_free: false,
+            keep_enchanted: true,
+            entries,
+        });
+    }
+    let entries = fetch_for_npc(list_id);
+    if entries.is_empty() {
+        return None;
+    }
+    Some(MultiSellListDef {
+        list_id,
+        duty_free: true,
+        keep_enchanted: false,
+        entries,
+    })
+}
+
+/// Returns every catalog multi-sell list with its tax and enchant-retention metadata.
+pub fn list_catalog() -> Vec<MultiSellListDef> {
+    let mut ids = vec![
+        GALLADUCCI_NPC_ID,
+        ALEXANDRIA_NPC_ID,
+        SANTA_NPC_ID,
+        BLACKSMITH_D_EXCHANGE_LIST_ID,
+    ];
+    for station in dual_swords::STATIONS {
+        ids.push(station.npc_id as u32);
+    }
+    ids.into_iter().filter_map(fetch_list).collect()
+}
+
+/// Resolves a C4 multi-sell entry ID (`(index + 1) * 100_000`, +0 only).
+pub fn resolve_entry(list_id: u32, entry_id: i32) -> Option<MultiSellEntry> {
+    let list = fetch_list(list_id)?;
+    let (idx, _) = decode_entry_id(entry_id, list.keep_enchanted)?;
+    list.entries.into_iter().nth(idx)
 }
 
 #[cfg(test)]
@@ -209,5 +307,31 @@ mod tests {
         assert_eq!(pushkin[0].result.self_id, 2516);
         assert_eq!(pushkin[0].required, vec![item(123, 2)]);
         assert_eq!(fetch_for_npc(SANTA_NPC_ID).len(), 13);
+
+        // Catalog metadata: 1001 is taxable + keep_enchanted; 7097/7098/7300/12617 are duty-free + +0 only.
+        let catalog = list_catalog();
+        assert!(catalog.len() >= 7);
+        let exch = fetch_list(BLACKSMITH_D_EXCHANGE_LIST_ID).expect("list 1001");
+        assert!(!exch.duty_free);
+        assert!(exch.keep_enchanted);
+        assert_eq!(exch.entries[0].result.self_id, 156);
+        assert_eq!(
+            exch.entries[0].required,
+            vec![item(123, 1), item(ADENA_ITEM_ID, D_GRADE_EXCHANGE_FEE)]
+        );
+        let g = fetch_list(GALLADUCCI_NPC_ID).expect("list 7097");
+        assert!(g.duty_free && !g.keep_enchanted);
+        assert_eq!(encode_entry_id(0, 3), Some(100_003));
+        assert_eq!(encode_entry_id(0, -1), None);
+        assert_eq!(encode_entry_id(0, MULTISELL_ENTRY_STRIDE), None);
+        assert_eq!(decode_entry_id(100_003, true), Some((0, 3)));
+        assert_eq!(decode_entry_id(100_003, false), None);
+        assert_eq!(decode_entry_id(100_000, false), Some((0, 0)));
+        assert_eq!(decode_entry_id(99_999, true), None);
+        assert!(is_taxable_ingredient(false, ADENA_ITEM_ID));
+        assert!(!is_taxable_ingredient(true, ADENA_ITEM_ID));
+        assert!(!is_taxable_ingredient(false, CRYSTAL_D_ID));
+        // `fetch_for_npc(1001)` stays empty so NPC talk routing only marks real NPC IDs.
+        assert!(fetch_for_npc(BLACKSMITH_D_EXCHANGE_LIST_ID).is_empty());
     }
 }

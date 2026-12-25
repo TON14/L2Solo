@@ -247,6 +247,12 @@ pub(super) fn handle_bypass_warehouse(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
+    if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+        if let Some(session) = state.sessions.get_mut(&conn_id) {
+            session.active_warehouse = None;
+        }
+        return;
+    }
 
     let Some((char_id, username, login_max_item_id)) =
         state.sessions.get_mut(&conn_id).and_then(|s| {
@@ -502,6 +508,12 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
+        if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+            if let Some(session) = state.sessions.get_mut(&conn_id) {
+                session.active_warehouse = None;
+            }
+            return;
+        }
 
         let count = pairs_flat.len() / 2;
         let outcome: Result<(), WarehouseError> = {
@@ -645,6 +657,12 @@ impl GameRuntime {
         {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+            if let Some(session) = state.sessions.get_mut(&conn_id) {
+                session.active_warehouse = None;
+            }
             return;
         }
 

@@ -859,6 +859,9 @@ pub(super) fn handle_bypass_fisherman(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
+    if super::teleport::refuse_karma_npc_service(state, conn_id, outbound) {
+        return;
+    }
 
     let sub = parts.get(1).copied().unwrap_or("info");
     let notice = match sub {
