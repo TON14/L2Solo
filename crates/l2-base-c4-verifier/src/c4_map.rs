@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 175
-//! normal-path oracle checks across the 8 verifier modules (171 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 176
+//! normal-path oracle checks across the 8 verifier modules (172 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 175/175 check bijection.
+/// but explicitly accounted for in the 176/176 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 175 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 176 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -398,11 +398,12 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "clans_economy_endgame::private_store_manage_sell",
     "clans_economy_endgame::private_store_buy_package",
     "clans_economy_endgame::private_store_quit_unlocks_trade",
-    // c4_services_world (14)
+    // c4_services_world (15)
     "c4_services_world::karma_npc_refusal",
     "c4_services_world::multisell_list_tax_enchant",
     "c4_services_world::quest_limit_16",
     "c4_services_world::quest_registry_completeness",
+    "c4_services_world::quest_playthroughs_e2e",
     "c4_services_world::consumable_skill_integrity",
     "c4_services_world::skill_books_and_catalog",
     "c4_services_world::clan_hall_doors_and_catalog",
@@ -1028,9 +1029,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.skill_books_and_catalog",
         domain: DomainId::Domain2,
         title: "Spellbook requirements & core C4 skill catalog",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::OracleReadyRed,
         linked_checks: &["c4_services_world::skill_books_and_catalog"],
-        gap_reason: "Zero positive control for AcquireSkill (0x6c) so a stub SystemMessage passes, plus JSON ID presence only.",
+        gap_reason: "RequestAcquireSkill (0x6c) is unimplemented (tracked under d6.skill_trainer_learning); data/Skills catalog has 758/1800 unique C4 skill IDs (19/31 mandatory IDs missing) and 5 c4-skill-books.json entries reference missing skills/items.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1818,9 +1819,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d6.quest_playthroughs_e2e",
         domain: DomainId::Domain6,
         title: "Live E2E quest playthroughs (accept -> kill -> drop -> turn-in -> reward)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero of ~305 C4 quests are played end-to-end live from accept through kill drop to reward turn-in.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::quest_playthroughs_e2e"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1899,9 +1900,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d6.quest_registry_completeness",
         domain: DomainId::Domain6,
         title: "Quest registry completeness",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::OracleReadyRed,
         linked_checks: &["c4_services_world::quest_registry_completeness"],
-        gap_reason: "Checks Vec::len() count only; dummy unplayable rows pass.",
+        gap_reason: "Only 2 of 34 C4 600-699 repeatable quests (Q634, Q635) exist; most 600-series NPC templates/spawns are absent from data/Npcs/.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2623,13 +2624,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 175/175 check bijection, and (when
+/// Validates structural invariants, exact 176/176 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 175 {
+    if ALL_ORACLE_CHECK_IDS.len() != 176 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 175 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 176 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }
