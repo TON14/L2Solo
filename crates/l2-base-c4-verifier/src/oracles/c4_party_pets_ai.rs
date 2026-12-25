@@ -2413,7 +2413,8 @@ fn check_new_2_13_cubics_limit_3(
         if !tk_cubics.contains(&3) || !tk_cubics.contains(&1) {
             return Err(format!("temple_knight_cubics_mismatch={tk_cubics:?}_expected_[3,1]"));
         }
-        let spot = (8574, 109733, -3531);
+        // Use passive Lv1 Young Keltir field for the PvP damage setup (not Ant Nest, where aggressive mobs cast 4002).
+        let spot = YOUNG_KELTIR_SPOT;
         admin_teleport_and_appear(&mut tk, spot.0, spot.1, spot.2, timeout)?;
         admin_teleport_and_appear(&mut sk, spot.0 + 40, spot.1, spot.2, timeout)?;
         tk.pump(Duration::from_millis(300));
@@ -2435,8 +2436,10 @@ fn check_new_2_13_cubics_limit_3(
             }
         }
         let _ = stop_auto_attack(&mut sk, (spot.0 + 40, spot.1, spot.2));
-        // Move SK beyond WORLD_CLIENT_VIEW_RADIUS (6000) so no queued/in-flight swing can land on TK.
+        // Move SK beyond WORLD_CLIENT_VIEW_RADIUS (6000) and move TK to Giran town peace zone
+        // so neither queued swings nor roaming mobs can damage or kill TK while waiting for 4051.
         admin_teleport_and_appear(&mut sk, spot.0 + 10_000, spot.1, spot.2, timeout)?;
+        admin_teleport_and_appear(&mut tk, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2, timeout)?;
         // Drain any in-flight swing StatusUpdate BEFORE snapshotting baseline HP.
         tk.pump(Duration::from_millis(1200));
         sk.pump(Duration::from_millis(200));
