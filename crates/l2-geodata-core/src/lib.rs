@@ -438,6 +438,75 @@ pub struct CastleBarriers {
     pub doors: Vec<CastleDoorPlane>,
 }
 
+/// Builds a `CastleDoorPlane` from a door's anchor, axis-aligned bounds, and
+/// optional 4-corner horizontal footprint `[x0, y0, x1, y1, x2, y2, x3, y3]`.
+pub fn castle_door_plane_from_geometry(
+    pos_x: f64,
+    pos_y: f64,
+    pos_z: f64,
+    bounds: [f64; 6],
+    footprint: Option<[f64; 8]>,
+) -> Option<CastleDoorPlane> {
+    let [min_x, min_y, min_z, max_x, max_y, max_z] = bounds;
+    let corners: [[f64; 2]; 4] = match footprint {
+        Some([x0, y0, x1, y1, x2, y2, x3, y3]) => [[x0, y0], [x1, y1], [x2, y2], [x3, y3]],
+        None => [
+            [min_x, min_y],
+            [max_x, min_y],
+            [max_x, max_y],
+            [min_x, max_y],
+        ],
+    };
+    let mut best_len_sq = -1.0_f64;
+    let mut best_dx = 1.0_f64;
+    let mut best_dy = 0.0_f64;
+    for i in 0..4 {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let len_sq = dx * dx + dy * dy;
+        if len_sq > best_len_sq {
+            best_len_sq = len_sq;
+            best_dx = dx;
+            best_dy = dy;
+        }
+    }
+    let len = best_len_sq.sqrt();
+    if !len.is_finite() || len <= 1e-9 {
+        return None;
+    }
+    let tx = best_dx / len;
+    let ty = best_dy / len;
+    let nx = -ty;
+    let ny = tx;
+    let mut min_along = f64::INFINITY;
+    let mut max_along = f64::NEG_INFINITY;
+    for &[cx, cy] in &corners {
+        let along = cx * tx + cy * ty;
+        min_along = min_along.min(along);
+        max_along = max_along.max(along);
+    }
+    let plane = pos_x * nx + pos_y * ny;
+    if !min_along.is_finite() || !max_along.is_finite() || !plane.is_finite() {
+        return None;
+    }
+    Some(CastleDoorPlane {
+        pos_x,
+        pos_y,
+        pos_z,
+        tx,
+        ty,
+        nx,
+        ny,
+        min_z,
+        max_z,
+        min_along,
+        max_along,
+        plane,
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DynamicBarriers<'a> {
     pub garden_closed: bool,
@@ -2505,6 +2574,24 @@ mod tests {
             }
             other => panic!("expected detour Found, got {other:?}"),
         }
+
+        // Door plane builder handles both axis-aligned bounds and 4-corner footprints.
+        let axis_plane = castle_door_plane_from_geometry(
+            1080.0, 1000.0, -3000.0,
+            [1075.0, 900.0, -3200.0, 1085.0, 1100.0, -2800.0],
+            None,
+        ).expect("axis-aligned door plane");
+        assert!((axis_plane.tx.abs()) < 1e-9 && (axis_plane.ty.abs() - 1.0).abs() < 1e-9);
+        assert!((axis_plane.max_along - axis_plane.min_along - 200.0).abs() < 1e-6);
+        let fp_plane = castle_door_plane_from_geometry(
+            100.0, 100.0, 0.0,
+            [0.0, 0.0, -100.0, 200.0, 200.0, 100.0],
+            Some([0.0, 0.0, 100.0, 100.0, 90.0, 110.0, -10.0, 10.0]),
+        ).expect("rotated footprint door plane");
+        assert!((fp_plane.tx - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((fp_plane.ty - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!(castle_door_plane_from_geometry(0.0, 0.0, 0.0, [0.0; 6], None).is_none());
+
     }
 
     #[test]

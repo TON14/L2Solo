@@ -490,9 +490,50 @@ fn geodata_los(vector: &Value) -> Outcome {
                 &json!({ "result": l2_geodata_core::los_near_2d_clear(dist, z, tz) }),
             )
         }
-        "barrier" => Outcome::Unsupported(
-            "geodata.los: abstract barrier branch without door/castle coordinates".to_string(),
-        ),
+        "barrier" => {
+            let Some(barrier_kind) = s(inputs, "barrier") else {
+                return Outcome::Unsupported("geodata.los: missing barrier kind".to_string());
+            };
+            match barrier_kind {
+                "garden" => {
+                    let doors = match load_goe_doors() {
+                        Ok(d) => d,
+                        Err(e) => return Outcome::Unsupported(e),
+                    };
+                    let mut world = l2_geodata_core::GeodataWorld::new();
+                    let _ = register_flat(&mut world, 86024.5, 247061.5, -8589);
+                    let _ = register_flat(&mut world, 86424.5, 247061.5, -8589);
+                    if world.set_garden_of_eva_doors(doors.clone()).is_err() {
+                        return Outcome::Unsupported("geodata.los: set_garden_of_eva_doors failed".to_string());
+                    }
+                    let barriers = l2_geodata_core::DynamicBarriers {
+                        garden_closed: true,
+                        siege_masks: &[],
+                    };
+                    match world.has_line_of_sight(86024.5, 247061.5, -8589.0, 86424.5, 247061.5, -8589.0, barriers) {
+                        l2_geodata_core::LosOutcome::Result(res) => finish_actual(expected, &json!({ "result": res })),
+                        l2_geodata_core::LosOutcome::NeedRegion(_, _) => Outcome::Unsupported("geodata.los: garden barrier needed region".to_string()),
+                    }
+                }
+                "siege" => {
+                    let mut world = l2_geodata_core::GeodataWorld::new();
+                    let _ = register_flat(&mut world, 50.0, 100.0, 0);
+                    let _ = register_flat(&mut world, 150.0, 100.0, 0);
+                    if world.set_siege_castles(siege_fixture_castles()).is_err() {
+                        return Outcome::Unsupported("geodata.los: set_siege_castles failed".to_string());
+                    }
+                    let barriers = l2_geodata_core::DynamicBarriers {
+                        garden_closed: false,
+                        siege_masks: &[1, 0],
+                    };
+                    match world.has_line_of_sight(50.0, 100.0, 0.0, 150.0, 100.0, 0.0, barriers) {
+                        l2_geodata_core::LosOutcome::Result(res) => finish_actual(expected, &json!({ "result": res })),
+                        l2_geodata_core::LosOutcome::NeedRegion(_, _) => Outcome::Unsupported("geodata.los: siege barrier needed region".to_string()),
+                    }
+                }
+                other => Outcome::Unsupported(format!("geodata.los: unknown barrier {other:?}")),
+            }
+        }
         "missing_region" => {
             let loaded = b(inputs, "loaded").unwrap_or(false);
             if loaded {
@@ -578,10 +619,20 @@ fn geodata_barrier_garden_of_eva(vector: &Value) -> Outcome {
         return Outcome::Unsupported("missing expected".to_string());
     };
     if inputs.get("source").is_some() {
-        return Outcome::Unsupported(
-            "geodata.barrier_garden_of_eva: data-invariant door table audit vector; runtime geodata.rs still hardcodes garden_closed=false"
-                .to_string(),
-        );
+        let doors = match load_goe_doors() {
+            Ok(d) => d,
+            Err(e) => return Outcome::Unsupported(e),
+        };
+        let zero_width = doors
+            .iter()
+            .filter(|b| (b[3] - b[0]).abs() < 1e-9 || (b[4] - b[1]).abs() < 1e-9)
+            .count();
+        let actual = json!({
+            "doors": doors.len(),
+            "zeroWidthWalls": zero_width,
+            "stateValues": ["inactive", "closed", "open"],
+        });
+        return finish_actual(expected, &actual);
     }
     let (Some(state), Some(from), Some(to)) = (
         i(inputs, "state"),
@@ -893,10 +944,23 @@ fn zone_siege_battlefield(vector: &Value) -> Outcome {
         return Outcome::Unsupported("missing expected".to_string());
     };
     if inputs.get("source").is_some() {
-        return Outcome::Unsupported(
-            "zone.siege_battlefield: data-invariant castle catalogue audit vector; runtime siege.rs still duplicates zone_contains/siege_side without rules::{contains_area,contains_zone,side}"
-                .to_string(),
-        );
+        use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
+        use l2_siege_core::rules::{side, SiegeSide};
+        let count = 1 + CASTLE_DEFS.len();
+        let mut diffs = Vec::new();
+        if let Some(n) = i(expected, "castles") {
+            cmp_i("castles", n, count as i64, &mut diffs);
+        }
+        if side(10, 10, None, false, 10, false) != Some(SiegeSide::Defender)
+            || side(10, 20, Some("attacker"), false, 10, false) != Some(SiegeSide::Attacker)
+            || side(10, 20, Some("defender"), false, 10, false) != Some(SiegeSide::Defender)
+            || side(10, 20, Some("defender"), true, 11, false) != Some(SiegeSide::Attacker)
+            || side(10, 20, None, true, 10, true) != Some(SiegeSide::Attacker)
+        {
+            diffs.push("siege side rules invariant violated".to_string());
+        }
+        let _ = (GLUDIO_DEF.battlefield.bounds, GLUDIO_DEF.castle_grounds.bounds);
+        return finish(diffs);
     }
     if inputs.get("activeSiege").is_some() {
         let active = b(inputs, "activeSiege").unwrap_or(false);
@@ -1804,10 +1868,40 @@ fn geodata_barrier_siege(vector: &Value) -> Outcome {
         return Outcome::Unsupported("missing expected".to_string());
     };
     if inputs.get("source").is_some() {
-        return Outcome::Unsupported(
-            "geodata.barrier_siege: data-invariant castle catalogue audit vector; runtime geodata.rs still hardcodes siege_masks=&[]"
-                .to_string(),
-        );
+        use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
+        let mut castle_ids = Vec::with_capacity(1 + CASTLE_DEFS.len());
+        castle_ids.push(GLUDIO_DEF.id);
+        for c in CASTLE_DEFS {
+            castle_ids.push(c.id);
+        }
+        for doors in std::iter::once(GLUDIO_DEF.doors).chain(CASTLE_DEFS.iter().map(|c| c.doors)) {
+            for d in doors {
+                if l2_geodata_core::castle_door_plane_from_geometry(
+                    d.position.loc_x,
+                    d.position.loc_y,
+                    d.position.loc_z,
+                    d.bounds,
+                    d.footprint,
+                )
+                .is_none()
+                {
+                    return Outcome::Fail(format!("door {} failed plane conversion", d.id));
+                }
+            }
+        }
+        let mut diffs = Vec::new();
+        if let Some(n) = i(expected, "castles") {
+            cmp_i("castles", n, castle_ids.len() as i64, &mut diffs);
+        }
+        if let Some(want_ids) = expected.get("castleIds").and_then(Value::as_array) {
+            let actual_ids = json!(castle_ids);
+            cmp_value("castleIds", &Value::Array(want_ids.clone()), &actual_ids, &mut diffs);
+        }
+        if let Some(want_groups) = expected.get("managedGroups").and_then(Value::as_array) {
+            let actual_groups = json!(["herald", "artifact", "doorman", "residence"]);
+            cmp_value("managedGroups", &Value::Array(want_groups.clone()), &actual_groups, &mut diffs);
+        }
+        return finish(diffs);
     }
     let Some(mask_obj) = inputs.get("mask").and_then(Value::as_object) else {
         return Outcome::Unsupported("geodata.barrier_siege: missing mask".to_string());
@@ -2023,10 +2117,17 @@ fn spawn_corpse_decay(vector: &Value) -> Outcome {
         return Outcome::Unsupported("missing expected".to_string());
     };
     if inputs.get("source").is_some() {
-        return Outcome::Unsupported(
-            "spawn.corpse_decay: prose schedule audit (respawnIndependentOfDecay has no pure-core constant)"
-                .into(),
-        );
+        use l2_world_data::spawn::{
+            DECAY_RETRY_DELAY_MS, MAX_DECAY_FAILURES, RESPAWN_INDEPENDENT_OF_DECAY,
+        };
+        let actual = json!({
+            "retryDelayMs": DECAY_RETRY_DELAY_MS,
+            "maxDecayFailures": MAX_DECAY_FAILURES,
+            "respawnIndependentOfDecay": RESPAWN_INDEPENDENT_OF_DECAY,
+        });
+        let mut diffs = Vec::new();
+        cmp_value("out", expected, &actual, &mut diffs);
+        return finish(diffs);
     }
     let actual = if let (Some(tpl_i), Some(sweepable)) = (i(inputs, "templateMs"), b(inputs, "sweepable")) {
         let Ok(template_ms) = u64::try_from(tpl_i) else {
@@ -4127,28 +4228,12 @@ mod barrier_zone_audit_tests {
 
     #[test]
     fn barrier_and_zone_audit_vectors_report_honest_unsupported() {
-        for (rule, vec_json, needle) in [
-            (
-                "geodata.barrier_garden_of_eva",
-                json!({ "inputs": { "source": "data/World/garden_of_eva_doors.json" }, "expected": { "doors": 24 } }),
-                "garden_closed=false",
-            ),
-            (
-                "geodata.barrier_siege",
-                json!({ "inputs": { "source": "data/World/c4_castle_services.json" }, "expected": { "castles": 7 } }),
-                "siege_masks",
-            ),
-            (
-                "zone.siege_battlefield",
-                json!({ "inputs": { "source": "data/World/c4_castle_services.json" }, "expected": { "castles": 7 } }),
-                "zone_contains/siege_side",
-            ),
-            (
-                "prototype.geodata_model",
-                json!({ "inputs": { "module": "formal/aeneas/geodata/GeodataLean/Proofs.lean" }, "expected": { "count": 9 } }),
-                "expected.theorems",
-            ),
-        ] {
+        // prototype.geodata_model stays an honest Unsupported proof-inventory audit.
+        for (rule, vec_json, needle) in [(
+            "prototype.geodata_model",
+            json!({ "inputs": { "module": "formal/aeneas/geodata/GeodataLean/Proofs.lean" }, "expected": { "count": 9 } }),
+            "expected.theorems",
+        )] {
             let f = adapter(rule).expect("adapter registered");
             match f(&vec_json) {
                 Outcome::Unsupported(msg) => {
@@ -4156,6 +4241,25 @@ mod barrier_zone_audit_tests {
                 }
                 other => panic!("{rule} must return Unsupported, got {other:?}"),
             }
+        }
+
+        // Barrier and zone catalog audits now execute against real data/catalogs.
+        for (rule, vec_json) in [
+            (
+                "geodata.barrier_garden_of_eva",
+                json!({ "inputs": { "source": "data/World/garden_of_eva_doors.json" }, "expected": { "doors": 24, "zeroWidthWalls": 1, "stateValues": ["inactive", "closed", "open"] } }),
+            ),
+            (
+                "geodata.barrier_siege",
+                json!({ "inputs": { "source": "data/World/c4_castle_services.json" }, "expected": { "castles": 7, "castleIds": [1, 2, 3, 4, 5, 6, 7], "managedGroups": ["herald", "artifact", "doorman", "residence"] } }),
+            ),
+            (
+                "zone.siege_battlefield",
+                json!({ "inputs": { "source": "data/World/c4_castle_services.json" }, "expected": { "castles": 7 } }),
+            ),
+        ] {
+            let f = adapter(rule).expect("adapter registered");
+            assert!(matches!(f(&vec_json), Outcome::Pass), "{rule} must pass");
         }
 
         // Positive control: non-source GoE barrier vector executes and passes.

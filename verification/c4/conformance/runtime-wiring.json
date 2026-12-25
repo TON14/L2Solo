@@ -673,6 +673,25 @@
         }
       ]
     },
+    "death.npc_kill_item_drop": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/death.rs",
+          "symbol": "plan_npc_death_drop"
+        },
+        {
+          "file": "crates/l2-server/src/config.rs",
+          "symbol": "NPC_DEATH_DROP_RATE_PCT",
+          "kind": "const"
+        },
+        {
+          "file": "crates/l2-server/src/config.rs",
+          "symbol": "NPC_DEATH_DROP_LIMIT",
+          "kind": "const"
+        }
+      ]
+    },
     "death.penalty_context_derivation": {
       "status": "runtime-wired",
       "calls": [
@@ -754,6 +773,37 @@
         {
           "file": "crates/l2-server/src/game_server/effects.rs",
           "symbol": "select_slot_evictions"
+        }
+      ]
+    },
+    "effect.damage_reflection": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/combat.rs",
+          "symbol": "reflect_dam_for_entity"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/skills.rs",
+          "symbol": "skill_reflect_allowed"
+        }
+      ]
+    },
+    "effect.expiry_persistence": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/effects.rs",
+          "symbol": "EFFECT_PERSIST_ALL",
+          "kind": "const"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/enter_world.rs",
+          "symbol": "restore_effects_from_json"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/enter_world.rs",
+          "symbol": "rebuild_toggle_states_from_effects"
         }
       ]
     },
@@ -877,6 +927,19 @@
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
           "symbol": "calc_acquired_exp"
+        }
+      ]
+    },
+    "exp.exp_mul_application": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/party_rewards.rs",
+          "symbol": "actor_exp_mul"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/quests.rs",
+          "symbol": "actor_exp_mul"
         }
       ]
     },
@@ -1043,6 +1106,36 @@
         }
       ]
     },
+    "geodata.barrier_garden_of_eva": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/geodata.rs",
+          "symbol": "set_garden_of_eva_doors"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/mod.rs",
+          "symbol": "set_garden_of_eva_doors"
+        }
+      ]
+    },
+    "geodata.barrier_siege": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/geodata.rs",
+          "symbol": "castle_door_plane_from_geometry"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/geodata.rs",
+          "symbol": "set_siege_castles"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/siege.rs",
+          "symbol": "sync_castle_door_geodata_mask"
+        }
+      ]
+    },
     "geodata.cell_decode": {
       "status": "runtime-wired",
       "calls": [
@@ -1062,6 +1155,19 @@
         {
           "file": "crates/l2-server/src/game_server/geodata.rs",
           "symbol": "find_path"
+        }
+      ]
+    },
+    "geodata.los": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/combat.rs",
+          "symbol": "has_line_of_sight"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/siege.rs",
+          "symbol": "has_line_of_sight"
         }
       ]
     },
@@ -2013,6 +2119,23 @@
         }
       ]
     },
+    "restart.arena_death": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/combat.rs",
+          "symbol": "on_player_death"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/death.rs",
+          "symbol": "is_arena_death"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/interaction.rs",
+          "symbol": "is_arena_death"
+        }
+      ]
+    },
     "restart.chaotic_point": {
       "status": "runtime-wired",
       "calls": [
@@ -2719,6 +2842,20 @@
         }
       ]
     },
+    "spawn.corpse_decay": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/npc_world.rs",
+          "symbol": "decay_failure_policy"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/npc_world.rs",
+          "symbol": "DECAY_RETRY_DELAY_MS",
+          "kind": "const"
+        }
+      ]
+    },
     "spawn.day_night_period": {
       "status": "runtime-wired",
       "calls": [
@@ -3042,6 +3179,23 @@
         {
           "file": "crates/l2-server/src/game_server/pvp.rs",
           "symbol": "is_in_peace_zone"
+        }
+      ]
+    },
+    "zone.siege_battlefield": {
+      "status": "runtime-wired",
+      "calls": [
+        {
+          "file": "crates/l2-server/src/game_server/siege.rs",
+          "symbol": "contains_area"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/siege.rs",
+          "symbol": "contains_zone"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/siege.rs",
+          "symbol": "side"
         }
       ]
     },

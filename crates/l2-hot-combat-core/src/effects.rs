@@ -746,6 +746,25 @@ pub const STACK_FAMILY_ORDER_STATS: [(&str, &str); 6] = [
     ("mAtk", "mAtkMul"),
 ];
 
+/// Persist-all policy flag for active effects across logout/relogin (`effect.expiry_persistence`).
+pub const EFFECT_PERSIST_ALL: bool = true;
+
+/// Canonical effect restore phase order (`effect.expiry_persistence`).
+pub const EFFECT_RESTORE_ORDER: [&str; 6] = [
+    "parse",
+    "filterExpired",
+    "reapplyStackDisplacement",
+    "restorePeriodicPhase",
+    "restoreBeforeUserInfo",
+    "refreshStatsAndPackets",
+];
+
+/// Whether a target may reflect incoming skills (`effect.damage_reflection`): raid bosses never reflect skills.
+#[inline]
+pub fn skill_reflect_allowed(is_raid_boss: bool) -> bool {
+    !is_raid_boss
+}
+
 /// Pure C4 skill-reflection probability check (`effect.damage_reflection`).
 #[inline]
 pub fn skill_reflects(chance_pct: f64, roll: f64) -> bool {

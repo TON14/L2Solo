@@ -1927,6 +1927,10 @@ impl GameServer {
         }
         let geodata_dir = sim_config.geodata_dir.clone();
         let mut geodata = geodata::NativeGeodata::new(geodata_dir);
+        geodata.set_garden_of_eva_doors(
+            world_data.garden_of_eva_doors.clone(),
+            !world_data.garden_of_eva_doors.is_empty(),
+        );
         geodata.set_perf_collector(Arc::clone(&perf));
         let mut sim = WorldSim::new(sim_config, wall_clock.now_ms());
         bots::set_geodata_cache(&mut sim.living, geodata.shared_cache());

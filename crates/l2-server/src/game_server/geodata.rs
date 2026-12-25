@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use l2_geodata_core::{
-    DynamicBarriers, FindPathOutcome, FindPathOptions, GeodataWorld, ObstacleShape, RegionData,
+    castle_door_plane_from_geometry, CastleBarriers, CastleDoorPlane, DynamicBarriers,
+    FindPathOutcome, FindPathOptions, GeodataWorld, ObstacleShape, RegionData,
 };
+use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
 
 use super::perf::{elapsed_us, SharedPerfCollector};
 
@@ -66,6 +68,73 @@ pub(super) fn register_default_virtual_obstacles(world: &mut GeodataWorld) {
     let _ = world.set_region_obstacles(17, 25, vec![talking_island_obelisk_shape()]);
 }
 
+pub(super) const SIEGE_CASTLE_COUNT: usize = 7;
+
+fn build_siege_castle_barriers() -> (Vec<CastleBarriers>, [i32; SIEGE_CASTLE_COUNT]) {
+    let mut castles = Vec::with_capacity(SIEGE_CASTLE_COUNT);
+    let mut default_masks = [0i32; SIEGE_CASTLE_COUNT];
+    let defs = [
+        GLUDIO_DEF.doors,
+        CASTLE_DEFS[0].doors,
+        CASTLE_DEFS[1].doors,
+        CASTLE_DEFS[2].doors,
+        CASTLE_DEFS[3].doors,
+        CASTLE_DEFS[4].doors,
+        CASTLE_DEFS[5].doors,
+    ];
+    for (idx, door_defs) in defs.iter().enumerate() {
+        let mut bounds = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut doors = Vec::with_capacity(door_defs.len());
+        let mut mask = 0i32;
+        for (bit, def) in door_defs.iter().enumerate() {
+            bounds[0] = bounds[0].min(def.bounds[0]);
+            bounds[1] = bounds[1].min(def.bounds[1]);
+            bounds[2] = bounds[2].min(def.bounds[2]);
+            bounds[3] = bounds[3].max(def.bounds[3]);
+            bounds[4] = bounds[4].max(def.bounds[4]);
+            bounds[5] = bounds[5].max(def.bounds[5]);
+            let plane = castle_door_plane_from_geometry(
+                def.position.loc_x,
+                def.position.loc_y,
+                def.position.loc_z,
+                def.bounds,
+                def.footprint,
+            )
+            .unwrap_or(CastleDoorPlane {
+                pos_x: def.position.loc_x,
+                pos_y: def.position.loc_y,
+                pos_z: def.position.loc_z,
+                tx: 1.0,
+                ty: 0.0,
+                nx: 0.0,
+                ny: 1.0,
+                min_z: def.bounds[2],
+                max_z: def.bounds[5],
+                min_along: 0.0,
+                max_along: 0.0,
+                plane: def.position.loc_y,
+            });
+            doors.push(plane);
+            if !def.default_open && bit < 31 {
+                mask |= 1i32 << bit;
+            }
+        }
+        if door_defs.is_empty() {
+            bounds = [0.0; 6];
+        }
+        castles.push(CastleBarriers { bounds, doors });
+        default_masks[idx] = mask;
+    }
+    (castles, default_masks)
+}
+
 pub(super) struct NativeGeodata {
     dir: PathBuf,
     world: GeodataWorld,
@@ -73,6 +142,8 @@ pub(super) struct NativeGeodata {
     missing: HashSet<(i32, i32)>,
     cache: SharedRegionCache,
     perf: Option<SharedPerfCollector>,
+    garden_closed: bool,
+    siege_masks: [i32; SIEGE_CASTLE_COUNT],
 }
 
 impl std::fmt::Debug for NativeGeodata {
@@ -125,6 +196,10 @@ impl NativeGeodata {
         world
             .set_region_obstacles(17, 25, vec![talking_island_obelisk_shape()])
             .expect("register static Talking Island obelisk obstacle");
+        let (siege_castles, siege_masks) = build_siege_castle_barriers();
+        world
+            .set_siege_castles(siege_castles)
+            .expect("register static castle door barriers");
         Self {
             dir,
             world,
@@ -132,11 +207,34 @@ impl NativeGeodata {
             missing: HashSet::new(),
             cache,
             perf: None,
+            garden_closed: false,
+            siege_masks,
         }
     }
 
     pub(super) fn set_perf_collector(&mut self, perf: SharedPerfCollector) {
         self.perf = Some(perf);
+    }
+
+    pub(super) fn set_garden_of_eva_doors(&mut self, doors: Vec<[f64; 6]>, closed: bool) {
+        let has_doors = !doors.is_empty();
+        if self.world.set_garden_of_eva_doors(doors).is_ok() {
+            self.garden_closed = closed && has_doors;
+        }
+    }
+
+    pub(super) fn set_siege_mask(&mut self, castle_id: u32, mask: i32) {
+        if let Some(slot) = castle_id
+            .checked_sub(1)
+            .and_then(|i| self.siege_masks.get_mut(i as usize))
+        {
+            *slot = mask;
+        }
+    }
+
+    #[inline]
+    fn barrier_snapshot(&self) -> (bool, [i32; SIEGE_CASTLE_COUNT]) {
+        (self.garden_closed, self.siege_masks)
     }
 
     #[inline]
@@ -368,10 +466,8 @@ impl NativeGeodata {
         to: (i32, i32, i32),
     ) -> bool {
         let t0 = self.perf_start();
-        let barriers = DynamicBarriers {
-            garden_closed: false,
-            siege_masks: &[],
-        };
+        let (garden_closed, siege_masks) = self.barrier_snapshot();
+        let barriers = DynamicBarriers { garden_closed, siege_masks: &siege_masks };
         let start_rx = l2_geodata_core::region_x_of(from.0);
         let start_ry = l2_geodata_core::region_y_of(from.1);
         let end_rx = l2_geodata_core::region_x_of(to.0);
@@ -415,10 +511,8 @@ impl NativeGeodata {
         to: (i32, i32, i32),
     ) -> bool {
         let t0 = self.perf_start();
-        let barriers = DynamicBarriers {
-            garden_closed: false,
-            siege_masks: &[],
-        };
+        let (garden_closed, siege_masks) = self.barrier_snapshot();
+        let barriers = DynamicBarriers { garden_closed, siege_masks: &siege_masks };
         let start_rx = l2_geodata_core::region_x_of(from.0);
         let start_ry = l2_geodata_core::region_y_of(from.1);
         let end_rx = l2_geodata_core::region_x_of(to.0);
@@ -499,10 +593,8 @@ impl NativeGeodata {
             heuristic_weight: 1.25,
             preserve_turns: false,
         };
-        let barriers = DynamicBarriers {
-            garden_closed: false,
-            siege_masks: &[],
-        };
+        let (garden_closed, siege_masks) = self.barrier_snapshot();
+        let barriers = DynamicBarriers { garden_closed, siege_masks: &siege_masks };
         // The start/end regions must be present before A* can seed cells.
         let start_rx = (from.0 >> 15) + 20;
         let start_ry = (from.1 >> 15) + 18;
@@ -746,4 +838,29 @@ mod tests {
             .expect("unloaded virtual-obstacle point should nudge outside");
         assert!(!geo.world.is_in_virtual_obstacle(escaped.0, escaped.1));
     }
+
+    #[test]
+    fn siege_and_goe_dynamic_barriers_block_and_unblock_los() {
+        let mut geo = NativeGeodata::new(PathBuf::from("/nonexistent-geodata-dir"));
+        // Gludio outer door 19210001 sits near (-18416, 113065, -2787), default closed.
+        let (idx, bytes) = flat_region(-2787);
+        geo.register_test_region(19, 21, idx, bytes).unwrap();
+        // Positive control: closed default Gludio door blocks LOS crossing y=113065.
+        assert!(!geo.has_line_of_sight((-18416, 112965, -2787), (-18416, 113165, -2787)));
+        // Negative control: clearing siege mask opens LOS through the same door.
+        geo.set_siege_mask(1, 0);
+        assert!(geo.has_line_of_sight((-18416, 112965, -2787), (-18416, 113165, -2787)));
+
+        // GoE door 22250001 sits across (86085..=86364, 246961..=247162, -8845..=-8333).
+        let (gidx, gbytes) = flat_region(-8589);
+        let grx = l2_geodata_core::region_x_of(86024);
+        let gry = l2_geodata_core::region_y_of(247061);
+        geo.register_test_region(grx, gry, gidx, gbytes).unwrap();
+        let door = vec![[86085.0, 246961.0, -8845.0, 86364.0, 247162.0, -8333.0]];
+        geo.set_garden_of_eva_doors(door.clone(), true);
+        assert!(!geo.has_line_of_sight((86024, 247061, -8589), (86424, 247061, -8589)));
+        geo.set_garden_of_eva_doors(door, false);
+        assert!(geo.has_line_of_sight((86024, 247061, -8589), (86424, 247061, -8589)));
+    }
+
 }

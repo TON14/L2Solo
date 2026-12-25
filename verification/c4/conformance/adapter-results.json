@@ -596,10 +596,10 @@
       "executed": 19,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 18,
+      "pass": 19,
       "ruleId": "death.npc_kill_item_drop",
-      "supported": 18,
-      "unsupported": 1,
+      "supported": 19,
+      "unsupported": 0,
       "vectors": 19
     },
     {
@@ -696,20 +696,20 @@
       "executed": 9,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 8,
+      "pass": 9,
       "ruleId": "effect.damage_reflection",
-      "supported": 8,
-      "unsupported": 1,
+      "supported": 9,
+      "unsupported": 0,
       "vectors": 9
     },
     {
       "executed": 16,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 14,
+      "pass": 16,
       "ruleId": "effect.expiry_persistence",
-      "supported": 14,
-      "unsupported": 2,
+      "supported": 16,
+      "unsupported": 0,
       "vectors": 16
     },
     {
@@ -956,20 +956,20 @@
       "executed": 8,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 7,
+      "pass": 8,
       "ruleId": "geodata.barrier_garden_of_eva",
-      "supported": 7,
-      "unsupported": 1,
+      "supported": 8,
+      "unsupported": 0,
       "vectors": 8
     },
     {
       "executed": 9,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 8,
+      "pass": 9,
       "ruleId": "geodata.barrier_siege",
-      "supported": 8,
-      "unsupported": 1,
+      "supported": 9,
+      "unsupported": 0,
       "vectors": 9
     },
     {
@@ -996,10 +996,10 @@
       "executed": 18,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 16,
+      "pass": 18,
       "ruleId": "geodata.los",
-      "supported": 16,
-      "unsupported": 2,
+      "supported": 18,
+      "unsupported": 0,
       "vectors": 18
     },
     {
@@ -2806,10 +2806,10 @@
       "executed": 11,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 10,
+      "pass": 11,
       "ruleId": "spawn.corpse_decay",
-      "supported": 10,
-      "unsupported": 1,
+      "supported": 11,
+      "unsupported": 0,
       "vectors": 11
     },
     {
@@ -3136,10 +3136,10 @@
       "executed": 20,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 19,
+      "pass": 20,
       "ruleId": "zone.siege_battlefield",
-      "supported": 19,
-      "unsupported": 1,
+      "supported": 20,
+      "unsupported": 0,
       "vectors": 20
     },
     {
@@ -3168,12 +3168,12 @@
   "totals": {
     "executed": 7333,
     "fail": 0,
-    "pass": 7204,
+    "pass": 7214,
     "rules": 316,
     "rulesWithAdapter": 304,
     "rulesWithAdapterExecution": 295,
-    "supported": 7204,
-    "unsupported": 129,
+    "supported": 7214,
+    "unsupported": 119,
     "vectors": 7440
   },
   "unsupported": [
@@ -3346,48 +3346,6 @@
       "vectorId": "rng-draw-order-audit"
     },
     {
-      "file": "effects.json",
-      "message": "effect.expiry_persistence: audit pending live schema/order verification",
-      "ruleId": "effect.expiry_persistence",
-      "vectorId": "restore-persist-all-policy-audit"
-    },
-    {
-      "file": "effects.json",
-      "message": "effect.expiry_persistence: audit pending live schema/order verification",
-      "ruleId": "effect.expiry_persistence",
-      "vectorId": "restore-before-userinfo-order"
-    },
-    {
-      "file": "effects.json",
-      "message": "effect.damage_reflection: armorSet3551ReflectDam/infinityReflectDam/infinityReflectSkill checked; equipmentReflectSkillEntryCount=5 vs expected Some(6) (TON14/L2Solo#486, verified dynamically in l2-base-c4-verifier) and raidBossExcluded remain unsupported",
-      "ruleId": "effect.damage_reflection",
-      "vectorId": "reflect-source-audit"
-    },
-    {
-      "file": "geodata-barriers.json",
-      "message": "geodata.barrier_garden_of_eva: data-invariant door table audit vector; runtime geodata.rs still hardcodes garden_closed=false",
-      "ruleId": "geodata.barrier_garden_of_eva",
-      "vectorId": "garden-door-table-audit"
-    },
-    {
-      "file": "geodata-barriers.json",
-      "message": "geodata.barrier_siege: data-invariant castle catalogue audit vector; runtime geodata.rs still hardcodes siege_masks=&[]",
-      "ruleId": "geodata.barrier_siege",
-      "vectorId": "castle-catalog-audit"
-    },
-    {
-      "file": "geodata-codec-step.json",
-      "message": "geodata.los: abstract barrier branch without door/castle coordinates",
-      "ruleId": "geodata.los",
-      "vectorId": "garden-barrier-blocks"
-    },
-    {
-      "file": "geodata-codec-step.json",
-      "message": "geodata.los: abstract barrier branch without door/castle coordinates",
-      "ruleId": "geodata.los",
-      "vectorId": "siege-barrier-blocks"
-    },
-    {
       "file": "karma-pk.json",
       "message": "persistence/behaviour audit vector (characters pvp/pk/karma columns; no pure function)",
       "ruleId": "karma.pk_state",
@@ -3494,12 +3452,6 @@
       "message": "npc.dynamic_service_npcs: 'service-overlay-census' requires synthetic runtime overlay totals (zigguratSynthetic, nativeTotal) from data_loader.rs",
       "ruleId": "npc.dynamic_service_npcs",
       "vectorId": "service-overlay-census"
-    },
-    {
-      "file": "npc-death-drop.json",
-      "message": "death.npc_kill_item_drop: static config-defaults audit vector",
-      "ruleId": "death.npc_kill_item_drop",
-      "vectorId": "lisvus-config-defaults"
     },
     {
       "file": "npc-template-content.json",
@@ -3935,21 +3887,9 @@
     },
     {
       "file": "spawn-respawn.json",
-      "message": "spawn.corpse_decay: prose schedule audit (respawnIndependentOfDecay has no pure-core constant)",
-      "ruleId": "spawn.corpse_decay",
-      "vectorId": "decay-schedule-audit"
-    },
-    {
-      "file": "spawn-respawn.json",
       "message": "spawn.managed_spawns: prose questExclusiveHandling audit",
       "ruleId": "spawn.managed_spawns",
       "vectorId": "special-groups-audit"
-    },
-    {
-      "file": "zones-water.json",
-      "message": "zone.siege_battlefield: data-invariant castle catalogue audit vector; runtime siege.rs still duplicates zone_contains/siege_side without rules::{contains_area,contains_zone,side}",
-      "ruleId": "zone.siege_battlefield",
-      "vectorId": "castle-catalog-audit"
     }
   ],
   "vectorsDir": "verification/c4/oracle-vectors"

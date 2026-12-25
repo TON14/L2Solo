@@ -603,6 +603,8 @@ pub struct LoadedWorldData {
     pub clan_halls: Vec<ClanHallDef>,
     /// C4 castle services catalog (`data/World/c4_castle_services.json`).
     pub castle_services: CastleServicesCatalog,
+    /// Garden of Eva door barrier AABBs (`data/World/garden_of_eva_doors.json`).
+    pub garden_of_eva_doors: Vec<[f64; 6]>,
     /// C4 pet stats and collision catalog (`data/Pets/c4-stats.json`, `c4-collision.json`).
     pub pet_catalog: PetCatalog,
     /// C4 Henna symbol catalog (`data/Henna/c4-henna.json`).
@@ -820,6 +822,7 @@ impl LoadedWorldData {
         let npc_rewards = load_npc_rewards(data_dir)?;
         let clan_halls = load_clan_halls(data_dir)?;
         let castle_services = load_castle_services(data_dir)?;
+        let garden_of_eva_doors = load_garden_of_eva_doors(data_dir)?;
 
         let fingerprint = compute_fingerprint(
             items.len(),
@@ -877,6 +880,7 @@ impl LoadedWorldData {
             water_zones,
             clan_halls,
             castle_services,
+            garden_of_eva_doors,
             pet_catalog,
             henna_by_symbol,
             henna_trees_by_class,
@@ -1401,6 +1405,7 @@ impl LoadedWorldData {
             water_zones: Vec::new(),
             clan_halls: Vec::new(),
             castle_services: CastleServicesCatalog::default(),
+            garden_of_eva_doors: Vec::new(),
             pet_catalog: PetCatalog::default(),
             henna_by_symbol: HashMap::new(),
             henna_trees_by_class: HashMap::new(),
@@ -3299,6 +3304,50 @@ fn load_clan_halls(data_dir: &Path) -> Result<Vec<ClanHallDef>, DataLoadError> {
             manager_ids,
             doorman_ids,
         });
+    }
+    Ok(out)
+}
+
+
+fn load_garden_of_eva_doors(data_dir: &Path) -> Result<Vec<[f64; 6]>, DataLoadError> {
+    let path = data_dir.join("World").join("garden_of_eva_doors.json");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let val = read_json_file(&path)?;
+    let doors = val
+        .get("doors")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| DataLoadError::InvalidSchema {
+            path: path.clone(),
+            message: "expected doors[] array".to_string(),
+        })?;
+    let mut out = Vec::with_capacity(doors.len());
+    for (idx, row) in doors.iter().enumerate() {
+        let Some(bounds) = row.get("bounds").and_then(JsonValue::as_object) else {
+            return Err(DataLoadError::InvalidSchema {
+                path: path.clone(),
+                message: format!("doors[{idx}] missing bounds object"),
+            });
+        };
+        let get = |k: &str| -> Result<f64, DataLoadError> {
+            bounds
+                .get(k)
+                .and_then(JsonValue::as_f64)
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| DataLoadError::InvalidSchema {
+                    path: path.clone(),
+                    message: format!("doors[{idx}].bounds.{k} missing or non-finite"),
+                })
+        };
+        out.push([
+            get("minX")?,
+            get("minY")?,
+            get("minZ")?,
+            get("maxX")?,
+            get("maxY")?,
+            get("maxZ")?,
+        ]);
     }
     Ok(out)
 }

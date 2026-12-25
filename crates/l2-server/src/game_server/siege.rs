@@ -774,56 +774,60 @@ fn battlefield_for_castle(castle_id: u32) -> Option<&'static l2_siege_core::cata
 }
 
 fn bounds_contain(bounds: &[f64; 6], x: f64, y: f64, z: f64) -> bool {
-    x >= bounds[0]
-        && x <= bounds[3]
-        && y >= bounds[1]
-        && y <= bounds[4]
-        && z >= bounds[2]
-        && z <= bounds[5]
+    let point = l2_siege_core::profiles_data::Point3 {
+        loc_x: x,
+        loc_y: y,
+        loc_z: z,
+    };
+    let area = l2_siege_core::rules::ZoneArea {
+        bounds: *bounds,
+        points: Vec::new(),
+    };
+    l2_siege_core::rules::contains_area(point, &area)
 }
 
-/// `Siege/Rules.contains(coords, zone)`: polygon/bounds/area containment.
+/// `Siege/Rules.contains(coords, zone)`: delegates to `l2_siege_core::rules`.
 fn zone_contains(zone: &l2_siege_core::catalog_data::ZoneAreaDef, x: f64, y: f64, z: f64) -> bool {
+    let point = l2_siege_core::profiles_data::Point3 {
+        loc_x: x,
+        loc_y: y,
+        loc_z: z,
+    };
     if !zone.areas.is_empty() {
-        return zone.areas.iter().any(|area| bounds_contain(area, x, y, z));
+        let areas: Vec<l2_siege_core::rules::ZoneArea> = zone
+            .areas
+            .iter()
+            .map(|&bounds| l2_siege_core::rules::ZoneArea {
+                bounds,
+                points: Vec::new(),
+            })
+            .collect();
+        return l2_siege_core::rules::contains_zone(point, &areas);
     }
-    if !bounds_contain(&zone.bounds, x, y, z) {
-        return false;
-    }
-    if zone.points.is_empty() {
-        return true;
-    }
-    let mut inside = false;
-    let mut j = zone.points.len() - 1;
-    for i in 0..zone.points.len() {
-        let (ax, ay) = (zone.points[j][0], zone.points[j][1]);
-        let (bx, by) = (zone.points[i][0], zone.points[i][1]);
-        if (ay > y) != (by > y) && x < ax + (bx - ax) * (y - ay) / (by - ay) {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
+    let area = l2_siege_core::rules::ZoneArea {
+        bounds: zone.bounds,
+        points: zone.points.to_vec(),
+    };
+    l2_siege_core::rules::contains_area(point, &area)
 }
 
-/// `Siege/Rules.side`: owner clan defends; registered attacker/defender sides
-/// come from the castle registrations.
+/// `Siege/Rules.side`: delegates to `l2_siege_core::rules::side`.
 fn siege_side(castle: &CastleState, clan_id: i64) -> Option<SiegeFaction> {
-    if clan_id == 0 {
-        return None;
-    }
-    if castle.owner_clan_id == Some(clan_id) {
-        return Some(SiegeFaction::Defender);
-    }
-    castle
+    let clan = i32::try_from(clan_id).ok()?;
+    let owner = castle
+        .owner_clan_id
+        .and_then(|id| i32::try_from(id).ok())
+        .unwrap_or(0);
+    let reg = castle
         .registrations
         .iter()
         .find(|(registered, _)| *registered == clan_id)
-        .and_then(|(_, side)| match side.as_str() {
-            "attacker" => Some(SiegeFaction::Attacker),
-            "defender" => Some(SiegeFaction::Defender),
-            _ => None,
-        })
+        .map(|(_, side)| side.as_str());
+    match l2_siege_core::rules::side(owner, clan, reg, castle.active, owner, false) {
+        Some(l2_siege_core::rules::SiegeSide::Defender) => Some(SiegeFaction::Defender),
+        Some(l2_siege_core::rules::SiegeSide::Attacker) => Some(SiegeFaction::Attacker),
+        None => None,
+    }
 }
 
 /// Active-siege participant for a character at `(x, y, z)`: inside an active
@@ -1444,6 +1448,7 @@ pub(super) fn ensure_castle_structures(
         .siege_runtime
         .artifacts
         .insert(castle_id, art_states);
+    sync_castle_door_geodata_mask(state, castle_id);
 }
 
 /// Spawns up to `limit` siege guards for `castle_id` with `FLAG_SIEGE_GUARD`.
@@ -1496,12 +1501,34 @@ pub(super) fn is_castle_door_id(state: &WorldState, object_id: u32) -> bool {
 
 /// Broadcasts `DoorStatusUpdate` (0x4d) to every viewer who knows `door.object_id`
 /// plus optional `extra_player_id`.
+pub(super) fn sync_castle_door_geodata_mask(state: &mut WorldState, castle_id: u32) {
+    let mut mask = 0i32;
+    for (bit, def) in castle_doors_def(castle_id).iter().enumerate() {
+        if bit >= 31 {
+            break;
+        }
+        let open = state
+            .npc_world
+            .siege_runtime
+            .door_by_catalog_id
+            .get(&def.id)
+            .and_then(|oid| state.npc_world.siege_runtime.doors.get(oid))
+            .map(|d| d.open || d.is_destroyed())
+            .unwrap_or(def.default_open);
+        if !open {
+            mask |= 1i32 << bit;
+        }
+    }
+    state.geodata.set_siege_mask(castle_id, mask);
+}
+
 fn broadcast_door_status(
     state: &mut WorldState,
     door: &CastleDoorState,
     extra_player_id: Option<u32>,
     outbound: &mut Vec<OutboundCmd>,
 ) {
+    sync_castle_door_geodata_mask(state, door.castle_id);
     let attackable = is_castle_siege_active(state, door.castle_id)
         && !door.invulnerable
         && !door.is_destroyed();

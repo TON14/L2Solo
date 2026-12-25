@@ -8,6 +8,8 @@ pub const SPOILED_CORPSE_TIME_MS: u64 = 30_000;
 pub const DECAY_RETRY_DELAY_MS: i64 = 1_000;
 /// Maximum consecutive decay failures before discarding the decay entry.
 pub const MAX_DECAY_FAILURES: i64 = 3;
+/// Respawn timers are scheduled independently of corpse decay retries/discard.
+pub const RESPAWN_INDEPENDENT_OF_DECAY: bool = true;
 
 /// Grand Boss NPC template ids with discrete integer-hour respawn schedules.
 pub const QUEEN_ANT_SELF_ID: u32 = 12001;

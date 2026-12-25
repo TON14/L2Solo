@@ -2807,11 +2807,11 @@ fn target_reflect_skill_chance(
     is_magic: bool,
     now_ms: u64,
 ) -> f64 {
-    if state
+    let is_raid_boss = state
         .hot_world
         .get_entity(target_id)
-        .is_some_and(|s| (s.flags & l2_hot_world_core::FLAG_RAID_BOSS) != 0)
-    {
+        .is_some_and(|s| (s.flags & l2_hot_world_core::FLAG_RAID_BOSS) != 0);
+    if !l2_hot_combat_core::skill_reflect_allowed(is_raid_boss) {
         return 0.0;
     }
     let effs = if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
