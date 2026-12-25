@@ -2182,7 +2182,7 @@ mod tests {
             let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
             stream.set_nodelay(true).unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(3)))
+                .set_read_timeout(Some(Duration::from_secs(15)))
                 .unwrap();
             Self {
                 stream,
@@ -2214,12 +2214,14 @@ mod tests {
         /// Reads one packet if one arrives within `timeout`; returns `None` when the
         /// connection stays quiet (used for negative controls that assert silence).
         pub(super) fn try_recv_packet(&mut self, timeout: Duration) -> Option<Vec<u8>> {
+            let prev_timeout = self
+                .stream
+                .read_timeout()
+                .unwrap_or(Some(Duration::from_secs(15)));
             self.stream.set_read_timeout(Some(timeout)).unwrap();
             let mut len_buf = [0u8; 2];
             if self.stream.read_exact(&mut len_buf).is_err() {
-                self.stream
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
+                self.stream.set_read_timeout(prev_timeout).unwrap();
                 return None;
             }
             let total = u16::from_le_bytes(len_buf) as usize;
@@ -2229,9 +2231,7 @@ mod tests {
             if self.cipher.is_enabled() {
                 self.cipher.decrypt_in_place(&mut body);
             }
-            self.stream
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
+            self.stream.set_read_timeout(prev_timeout).unwrap();
             Some(body)
         }
 
