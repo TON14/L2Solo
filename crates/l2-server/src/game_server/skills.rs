@@ -664,6 +664,7 @@ fn begin_skill_cast(
     def: &crate::data_loader::SkillDef,
     level_def: &crate::data_loader::SkillLevelDef,
     semantic: &SkillSemantic,
+    consume_reagent_at_landing: bool,
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
@@ -956,11 +957,12 @@ fn begin_skill_cast(
     let base_crit_rate = semantic.base_crit_rate.unwrap_or(0.0);
     let level_depend = semantic.level_depend.unwrap_or(0.0);
     let rolls_magic = rolls_magic_level(semantic, magic_skill);
-    let (consume_item_id, consume_item_count) = if should_consume_skill_items(&semantic.skill_type) {
-        skill_item_requirement(semantic, level_def)
-    } else {
-        (0, 0)
-    };
+    let (consume_item_id, consume_item_count) =
+        if consume_reagent_at_landing && should_consume_skill_items(&semantic.skill_type) {
+            skill_item_requirement(semantic, level_def)
+        } else {
+            (0, 0)
+        };
 
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.combat.active_cast = Some(PlayerActiveCast {
@@ -1398,6 +1400,161 @@ pub(super) fn handle_skill_use_request(
         def,
         level_def,
         &semantic,
+        true,
+        now_ms,
+        outbound,
+    );
+}
+
+/// Dispatches a resurrection scroll (`737`/`3936`/`3959`/`6387` -> skills
+/// `2014`/`2049`/`2062`/`2179`) used via `RequestUseItem (0x14)`.
+///
+/// Matches C4 `Backpack.useResurrectionItem`: validate caster state, target
+/// corpse domain, and cast range BEFORE consuming the scroll at cast start,
+/// and suppress landing-time reagent consumption so skills with `ItemConsumeId`
+/// (`2062`/`2179`) are never double-consumed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_resurrection_item_use(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    item_obj_id: i64,
+    item_skill: &l2_items_core::item_skills::ItemSkillDef,
+    semantic: &SkillSemantic,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Ok(skill_id) = u32::try_from(item_skill.skill_id) else {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    };
+    if !is_supported_resurrect_skill(skill_id) {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    let Some(def) = world_data.skill_def(skill_id) else {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    };
+    let Some(level_def) = def.resolve_level_def(item_skill.level) else {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    };
+    let now_ms = state.wall_clock.now_ms();
+    let Some((player_id, is_alive, is_moving, target_sel, is_blocked, is_seated, reuse_until)) =
+        state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| {
+                let actor = s.actor.as_ref()?;
+                let pid = u32::try_from(char_id).ok()?;
+                let psnap = state.hot_world.get_entity(pid)?;
+                let alive = (psnap.flags & FLAG_ALIVE) != 0;
+                let moving = (psnap.flags & FLAG_MOVING) != 0;
+                let blocked = s.combat.active_cast.is_some() || s.combat.swing_end_ms > now_ms;
+                let reuse_until = s.skill_reuse_until.get(&skill_id).copied().unwrap_or(0);
+                Some((pid, alive, moving, s.target_id, blocked, actor.seated, reuse_until))
+            })
+    else {
+        return;
+    };
+    if !is_alive || is_seated || is_blocked || reuse_until > now_ms {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    if super::stat_sources::weight_penalty_blocks_combat_for(state, conn_id) {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    let magic_skill = semantic.is_magic.unwrap_or(def.spell);
+    let impairments = state
+        .sessions
+        .get(&conn_id)
+        .map(|s| super::effects::player_impairments(s, now_ms))
+        .unwrap_or_default();
+    if !l2_hot_combat_core::can_use_basic_action(&impairments)
+        || !l2_hot_combat_core::can_cast(&impairments, magic_skill)
+    {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    let Some(target_u32) = target_sel.and_then(|id| u32::try_from(id).ok()) else {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    };
+    let (tx, ty, _tz, _target_radius) =
+        match target_is_valid(state, conn_id, player_id, target_u32, semantic, false) {
+            Ok(coords) => coords,
+            Err(Some(caption_id)) => {
+                let msg = encode_console_text(caption_id, &[]);
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            }
+            Err(None) => {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                return;
+            }
+        };
+    let Some(psnap) = state.hot_world.get_entity(player_id) else {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    };
+    let cast_range = semantic
+        .cast_range
+        .unwrap_or(f64::from(def.distance))
+        .max(0.0);
+    if distance_2d(f64::from(psnap.x), f64::from(psnap.y), tx, ty) > cast_range {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    if item_skill.consume {
+        let updated_items = store.lock().ok().and_then(|mut st| {
+            st.consume_item(char_id, item_obj_id, 1, true).ok()?;
+            st.character_by_id(char_id).map(|ch| ch.items)
+        });
+        let Some(items) = updated_items else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
+        let list_pkt = super::packets::build_items_list_sorted_packet(false, &items);
+        queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
+    }
+    cancel_player_attack_and_approach(state, conn_id);
+    if is_moving {
+        let _ = state.hot_world.stop_movement(player_id);
+        if let (Some(psnap), Some(head)) = (
+            state.hot_world.get_entity(player_id),
+            state
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| s.actor.as_ref().map(|a| a.head)),
+        ) {
+            let stop_pkt = encode_stop_move(
+                player_id as i32,
+                f64_to_i32(f64::from(psnap.x)),
+                f64_to_i32(f64::from(psnap.y)),
+                f64_to_i32(f64::from(psnap.z)),
+                head,
+            );
+            broadcast_to_player_and_viewers(state, conn_id, &stop_pkt, outbound);
+        }
+    }
+    begin_skill_cast(
+        world_data,
+        store,
+        state,
+        conn_id,
+        player_id,
+        skill_id,
+        level_def.level,
+        target_u32,
+        def,
+        level_def,
+        semantic,
+        false,
         now_ms,
         outbound,
     );
@@ -1512,6 +1669,7 @@ pub(super) fn tick_player_skill_approach(
             def,
             level_def,
             &semantic,
+            true,
             now_ms,
             outbound,
         );
@@ -5847,6 +6005,7 @@ mod tests {
             def,
             level_def,
             &semantic,
+            true,
             now_ms,
             &mut out,
         );
@@ -5875,6 +6034,7 @@ mod tests {
             def,
             level_def,
             &semantic,
+            true,
             now_ms,
             &mut out,
         );

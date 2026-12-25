@@ -1145,7 +1145,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/blow_skills.rs",
-          "symbol": "shield_block_rate"
+          "symbol": "c4_blow_roll_shield"
         },
         {
           "file": "crates/l2-server/src/game_server/bots/bot_visibility.rs",

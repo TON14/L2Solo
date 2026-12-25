@@ -3648,6 +3648,162 @@ mod tests {
     }
 
     #[test]
+    fn request_use_item_pet_resurrection_scroll_6387_single_consume_and_neg_control() {
+        let (world_data, store, mut state, player_id) = pet_test_world();
+        let char_id = i64::from(player_id);
+        let now_ms = state.wall_clock.now_ms();
+        let aoi_radius = state.npc_world.aoi_radius;
+        let mut out = Vec::new();
+        let collar = give_item(&store, char_id, 2375, 1);
+        let scroll_obj = give_item(&store, char_id, 6387, 2);
+
+        // Do NOT learn skill 2179: item-use dispatch runs via item_skills + semantic.
+        let p_old = state.hot_world.get_entity(player_id).unwrap();
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: player_id,
+            flags: p_old.flags,
+            hp: p_old.hp,
+            max_hp: p_old.max_hp,
+            mp: p_old.mp,
+            max_mp: p_old.max_mp,
+            cp: p_old.cp,
+            max_cp: p_old.max_cp,
+            hp_regen: 1.0,
+            mp_regen: 1.0,
+            cp_regen: 0.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            move_speed: p_old.move_speed,
+            aggro_radius: p_old.aggro_radius,
+            aggro_eligible_at_ms: 0,
+            lod_tier: p_old.lod_tier,
+        });
+        let wolf_id = on_use_pet_control_item(
+            &world_data,
+            &store,
+            &mut state,
+            1,
+            char_id,
+            collar,
+            12077,
+            now_ms,
+            aoi_radius,
+            &mut out,
+        )
+        .unwrap();
+        super::super::combat::apply_damage_with_stats(
+            &world_data,
+            &store,
+            &mut state,
+            999_999,
+            wolf_id,
+            9999,
+            now_ms + 50,
+            &mut out,
+        );
+        assert!(state.npc_world.summons.get(&wolf_id).unwrap().pet_dead);
+
+        let item_skill = l2_items_core::item_skills::resolve(6387).expect("item skill 6387");
+        let def = world_data.skill_def(2179).expect("skill 2179");
+        let level_def = def.resolve_level_def(item_skill.level).expect("level 1");
+        let semantic = l2_skills_core::skill_rules::resolve_rule(
+            item_skill.skill_id,
+            level_def.level,
+            &def.name,
+            level_def.power,
+            f64::from(def.buff),
+            def.spell,
+            f64::from(def.distance),
+        );
+
+        // Negative control: dead non-pet mob target rejects without consuming 6387.
+        let dead_mob = insert_test_monster(&mut state, 20003, 10, 50.0, 5.0, 1, 10, 0, 0);
+        super::super::combat::apply_damage_with_stats(
+            &world_data,
+            &store,
+            &mut state,
+            player_id,
+            dead_mob,
+            999,
+            now_ms + 60,
+            &mut out,
+        );
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.target_id = Some(dead_mob as i32);
+        }
+        out.clear();
+        super::super::skills::handle_resurrection_item_use(
+            &world_data,
+            &store,
+            &mut state,
+            1,
+            char_id,
+            scroll_obj,
+            &item_skill,
+            &semantic,
+            &mut out,
+        );
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x25));
+        let count_after_neg: i64 = store
+            .lock()
+            .unwrap()
+            .character_by_id(char_id)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.self_id == 6387)
+            .map(|i| i.amount)
+            .sum();
+        assert_eq!(count_after_neg, 2);
+
+        // Positive control: dead wolf target consumes exactly 1 scroll (2 -> 1) and revives.
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.target_id = Some(wolf_id as i32);
+        }
+        out.clear();
+        super::super::skills::handle_resurrection_item_use(
+            &world_data,
+            &store,
+            &mut state,
+            1,
+            char_id,
+            scroll_obj,
+            &item_skill,
+            &semantic,
+            &mut out,
+        );
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x48));
+        let end_at = {
+            let cast = state
+                .sessions
+                .get(&1)
+                .unwrap()
+                .combat
+                .active_cast
+                .as_ref()
+                .expect("2179 active cast");
+            assert_eq!(cast.consume_item_id, 0);
+            cast.land_at_ms
+        };
+        out.clear();
+        tick_combat(&world_data, &store, &mut state, end_at + 1, &mut out);
+        assert!(!state.npc_world.npcs.get(&wolf_id).unwrap().dead);
+        assert!(!state.npc_world.summons.get(&wolf_id).unwrap().pet_dead);
+        let count_after_pos: i64 = store
+            .lock()
+            .unwrap()
+            .character_by_id(char_id)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.self_id == 6387)
+            .map(|i| i.amount)
+            .sum();
+        assert_eq!(count_after_pos, 1, "6387 must not double-consume at landing");
+    }
+
+    #[test]
     fn pet_death_loss_retains_corpse_and_skill_2179_resurrects_consuming_6387() {
         let (world_data, store, mut state, player_id) = pet_test_world();
         let char_id = i64::from(player_id);

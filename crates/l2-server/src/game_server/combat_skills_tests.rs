@@ -693,11 +693,13 @@ fn blow_skills_require_a_dagger_and_land_by_position() {
     );
 
     // --- 2. Dagger equipped, behind the target: Backstab (30) lands for blow damage. ---
+    let backstab_land_seed = seed_with_first_roll(|roll| roll < 0.70);
     let mut w = build_world(
         "blow_backstab_behind",
         WorldSpec {
             equipped: &[(DAGGER_ID, 7)],
             skills: &[(30, 6), (16, 6)],
+            seed: backstab_land_seed,
             ..base_spec()
         },
     );
@@ -728,13 +730,15 @@ fn blow_skills_require_a_dagger_and_land_by_position() {
     );
     assert!(w.entity_mp(w.player_id) < mp_before, "Backstab spends MP at landing");
 
-    // --- 3. Dagger equipped, in front of the target: Backstab requires the rear, so it misses. ---
+    // --- 3. Dagger equipped, in front of the target: Backstab caps at 3% (miss at >=0.03, land at <0.03). ---
+    let front_miss_seed = seed_with_first_roll(|roll| roll >= 0.03);
     let mut w = build_world(
         "blow_backstab_front",
         WorldSpec {
             equipped: &[(DAGGER_ID, 7)],
             skills: &[(30, 6)],
             player_x: MOB_X + 30,
+            seed: front_miss_seed,
             ..base_spec()
         },
     );
@@ -744,7 +748,7 @@ fn blow_skills_require_a_dagger_and_land_by_position() {
     assert!(opcodes(&pkts).contains(&0x48), "Backstab cast still starts in front");
     let hit_ms = skill_started_hit_time(&pkts);
     let pkts = land_skill(&mut w, hit_ms);
-    assert_eq!(w.entity_hp(w.mob_id), hp_before, "Backstab cannot land from the front");
+    assert_eq!(w.entity_hp(w.mob_id), hp_before, "Backstab front misses when roll >= 0.03");
     assert!(
         console_captions(&pkts).contains(&CONSOLE_MISSED_HIT),
         "missed blow must send missed-hit console text 43: {:?}",
@@ -753,6 +757,61 @@ fn blow_skills_require_a_dagger_and_land_by_position() {
     assert!(!console_captions(&pkts).contains(&CONSOLE_ACTOR_HIT));
     assert!(w.entity_mp(w.player_id) < mp_before, "a missed blow still spends its MP");
     assert!(w.state.npc_world.npcs.get(&w.mob_id).is_some_and(|n| !n.dead));
+
+    // --- 3b. 90-degree rear sector boundary: 38° off back lands, 52° off back misses at roll >= 0.03. ---
+    let mut w_in = build_world(
+        "blow_backstab_38deg",
+        WorldSpec {
+            equipped: &[(DAGGER_ID, 7)],
+            skills: &[(30, 6)],
+            player_x: MOB_X - 30,
+            seed: seed_with_first_roll(|roll| roll < 0.70),
+            ..base_spec()
+        },
+    );
+    let _ = w_in
+        .state
+        .hot_world
+        .set_position(w_in.player_id, (MOB_X - 30) as f32, (WORLD_Y + 23) as f32, WORLD_Z as f32);
+    let hp_in = w_in.entity_hp(w_in.mob_id);
+    let pkts = request_skill(&mut w_in, 30);
+    let _ = land_skill(&mut w_in, skill_started_hit_time(&pkts));
+    assert!(w_in.entity_hp(w_in.mob_id) < hp_in, "38° off back axis must count as behind");
+
+    let mut w_out = build_world(
+        "blow_backstab_52deg",
+        WorldSpec {
+            equipped: &[(DAGGER_ID, 7)],
+            skills: &[(30, 6)],
+            player_x: MOB_X - 23,
+            seed: seed_with_first_roll(|roll| roll >= 0.03),
+            ..base_spec()
+        },
+    );
+    let _ = w_out
+        .state
+        .hot_world
+        .set_position(w_out.player_id, (MOB_X - 23) as f32, (WORLD_Y - 30) as f32, WORLD_Z as f32);
+    let hp_out = w_out.entity_hp(w_out.mob_id);
+    let pkts = request_skill(&mut w_out, 30);
+    let _ = land_skill(&mut w_out, skill_started_hit_time(&pkts));
+    assert_eq!(w_out.entity_hp(w_out.mob_id), hp_out, "52° off back axis must count as side (<=3% cap)");
+
+    // --- 3c. Backstab front positive control: low roll (< 0.02) CAN land on the 3% cap. ---
+    let mut w_low = build_world(
+        "blow_backstab_front_3pct",
+        WorldSpec {
+            equipped: &[(DAGGER_ID, 7)],
+            skills: &[(30, 6)],
+            player_x: MOB_X + 30,
+            seed: seed_with_first_roll(|roll| roll < 0.02),
+            ..base_spec()
+        },
+    );
+    let hp_low = w_low.entity_hp(w_low.mob_id);
+    let pkts = request_skill(&mut w_low, 30);
+    let _ = land_skill(&mut w_low, skill_started_hit_time(&pkts));
+    assert!(w_low.entity_hp(w_low.mob_id) < hp_low, "Backstab front roll < 0.02 must land on 3% cap");
 
     // --- 4. Mortal Blow (16) with a dagger rolls by DEX/position (condition bit 0x10). ---
     let land_seed = seed_with_first_roll(|roll| roll < 0.5);

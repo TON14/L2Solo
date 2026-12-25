@@ -5,8 +5,9 @@
 use l2_c4_protocol::game_responses::{encode_action_failed, encode_console_text, ConsoleParam};
 use l2_c4_rules_core::{base_stat_mod, STAT_DEX};
 use l2_hot_combat_core::{
-    blow_lands, c4_blow_raw_damage, c4_calc_melee_damage, c4_roll_shield, is_behind_target,
-    is_facing, js_round, physical_skill_crit_rate, shield_block_rate, PvpDamageKind,
+    blow_lands, c4_blow_crit_rolls, c4_blow_raw_damage, c4_blow_roll_shield,
+    c4_blow_shield_chances, c4_calc_melee_damage, is_facing, js_round,
+    physical_skill_crit_rate, position_context, PvpDamageKind,
     DEFAULT_SHIELD_DEFENCE_ANGLE, SHIELD_DEFENSE_PERFECT_BLOCK, SHIELD_DEFENSE_SUCCEED,
 };
 use l2_skills_core::skill_rules::{resolve_rule, SkillSemantic};
@@ -261,8 +262,8 @@ fn apply_blow_damage(
     let py = f64::from(psnap.y);
     let tx = f64::from(tsnap.x);
     let ty = f64::from(tsnap.y);
-    let behind = is_behind_target(px, py, tx, ty, target.head);
-    let front = !behind && is_facing(tx, ty, target.head, px, py, 120.0);
+    let pos = position_context(px, py, tx, ty, target.head, false);
+    let (behind, front) = (pos.behind, pos.front);
     let condition = semantic
         .requires
         .as_ref()
@@ -298,13 +299,10 @@ fn apply_blow_damage(
         py,
         DEFAULT_SHIELD_DEFENCE_ANGLE,
     );
-    let (roll_block, roll_perfect) = if shield_block_rate(
-        target.shield_rate,
-        target.shield_dex,
-        facing,
-        bow,
-    ) > 0.0
-    {
+    let dex_factor = base_stat_mod(STAT_DEX, target.shield_dex.clamp(1, 99));
+    let (perfect_chance, succeed_chance) =
+        c4_blow_shield_chances(target.shield_rate, dex_factor, facing, bow);
+    let (roll_block, roll_perfect) = if perfect_chance + succeed_chance > 0.0 {
         (
             state.npc_world.rng.next_f64(),
             state.npc_world.rng.next_f64(),
@@ -312,8 +310,7 @@ fn apply_blow_damage(
     } else {
         (0.0, 0.0)
     };
-    let dex_factor = base_stat_mod(STAT_DEX, target.shield_dex.clamp(1, 99));
-    let shield = c4_roll_shield(
+    let shield = c4_blow_roll_shield(
         target.shield_rate,
         dex_factor,
         facing,
@@ -375,9 +372,13 @@ fn apply_blow_damage(
         false,
         false,
     );
-    let skill_crit_rate =
-        physical_skill_crit_rate(cast.base_crit_rate, f64::from(combat_stats.str));
-    let critical = skill_crit_rate > 0.0 && state.npc_world.rng.next_f64() * 1000.0 < skill_crit_rate;
+    let attacker_dex_factor = base_stat_mod(STAT_DEX, combat_stats.dex.clamp(1, 99));
+    let critical = cast.base_crit_rate > 0.0
+        && c4_blow_crit_rolls(
+            attacker_dex_factor,
+            cast.base_crit_rate,
+            state.npc_world.rng.next_f64(),
+        );
     let damage = f64_to_i32((raw * eff_modifier * if critical { 2.0 } else { 1.0 }).trunc()).max(0);
     apply_cast_hit(
         world_data, store, state, conn_id, player_id, cast, damage, target.npc_attackable,
@@ -468,7 +469,8 @@ fn apply_charge_spender_damage(
     );
     let skill_crit_rate =
         physical_skill_crit_rate(cast.base_crit_rate, f64::from(combat_stats.str));
-    let critical = skill_crit_rate > 0.0 && state.npc_world.rng.next_f64() * 1000.0 < skill_crit_rate;
+    let critical =
+        skill_crit_rate > 0.0 && state.npc_world.rng.next_f64() * 1000.0 < skill_crit_rate;
     let base = f64_to_i32((raw * eff_modifier * if critical { 2.0 } else { 1.0 }).trunc()).max(0);
     let damage = f64_to_i32(js_round(
         f64::from(base) * super::skill_requirements::charge_damage_multiplier(charge_count),

@@ -47,10 +47,11 @@ use l2_hot_combat_core::effects::{
     check_effect_displacement, EffectKind, EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
 };
 use l2_hot_combat_core::{
-    blow_lands, c4_additive_melee_reflection, c4_blow_crit_chance_pct, c4_blow_land_chance,
-    c4_roll_shield, c4_shield_chances, is_behind_target, resolve_melee_hit, CombatRng,
-    MeleeAttacker, MeleeDefender, PositionContext, SHIELD_DEFENSE_PERFECT_BLOCK,
-    SHIELD_DEFENSE_SUCCEED,
+    blow_land_chance, blow_lands, c4_additive_melee_reflection, c4_blow_crit_chance_pct,
+    c4_blow_crit_rolls, c4_blow_land_chance_with_mode, c4_blow_roll_shield,
+    c4_blow_shield_chances, c4_roll_shield, c4_shield_chances, is_behind_target, position_context,
+    resolve_melee_hit, CombatRng, MeleeAttacker, MeleeDefender, PositionContext, BLOW_COND_BEHIND,
+    BLOW_COND_CRIT, SHIELD_DEFENSE_FAILED, SHIELD_DEFENSE_PERFECT_BLOCK, SHIELD_DEFENSE_SUCCEED,
 };
 use l2_skills_core::lifecycle::{
     c4_dispel_effect_chance, cancel_rate, select_bane_effects, select_cancel_effects,
@@ -67,15 +68,16 @@ use crate::oracles::parity_helpers::{
     admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
     admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, latest_actor_hp,
     latest_user_info_for, login_or_create_char, open_admin_panel, record_check,
-    spawn_parity_harness, stop_auto_attack,
+    send_purchase_raw, spawn_parity_harness, stop_auto_attack, talk_to_npc_at,
 };
 use crate::oracles::{
     strip_rust_comments_strings_tests_and_bots, OracleConfig, OracleCtx, OracleModuleResult,
 };
 use crate::smokes::{dist_2d, select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_abnormal_status_entries, decode_confirm_dlg, decode_magic_skill_use, decode_skills_list,
-    decode_status_update, decode_system_message, decode_user_info, C4WireClient,
+    decode_abnormal_status_entries, decode_confirm_dlg, decode_items_list, decode_magic_skill_use,
+    decode_purchase_list, decode_skills_list, decode_status_update, decode_system_message,
+    decode_user_info, C4WireClient, SysMsgParam,
 };
 
 pub(crate) const GROUP: &str = "c4_combat_skills";
@@ -2660,46 +2662,197 @@ fn check_new_1_3_dispel_cancel_bane_mass(
     Ok("Cancel, Warrior Bane (1350), Mage Bane (1351) formulas, controls, and live stat recalc verified".to_string())
 }
 
-fn check_new_1_4_blow_backstab_caps_shield_dex_crit() -> Result<String, (String, Option<String>)> {
+fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Positive: Fatal Blow behind <= 80% cap.
-    let fb_behind = c4_blow_land_chance(1.25, 1.0, 100.0, 1.5, 25.0, true, false);
-    if fb_behind > 80.0 {
-        gaps.push(format!("fatal_blow_behind={fb_behind:.2}% > 80%"));
+    // 1. Fatal Blow behind cap: exact upper bound 80% AND positive lower bound (< 80% when low).
+    let fb_behind_cap = c4_blow_land_chance_with_mode(1.25, 1.0, 7300.0, 1.5, 25.0, true, false, false);
+    if (fb_behind_cap - 80.0).abs() > 1e-6 {
+        gaps.push(format!("fatal_blow_behind_cap={fb_behind_cap:.4}% (expected 80.0%)"));
     }
-    // Check DEX crit scaling (positive control: higher DEX => higher 2x blow crit chance).
+    let fb_behind_low = c4_blow_land_chance_with_mode(1.01, 1.0, 73.0, 1.0, 0.0, true, false, false);
+    if !(1.0..10.0).contains(&fb_behind_low) {
+        gaps.push(format!("fatal_blow_behind_low={fb_behind_low:.4}% out of (1, 10)"));
+    }
+    // 2. DEX-scaled 2x blow crit exact values & roll boundaries.
     let low_dex_crit = c4_blow_crit_chance_pct(0.9, 25.0);
     let high_dex_crit = c4_blow_crit_chance_pct(1.2, 25.0);
-    if high_dex_crit <= low_dex_crit {
-        gaps.push(format!("blow_crit_not_scaling_with_dex: {low_dex_crit} vs {high_dex_crit}"));
+    if (low_dex_crit - 0.225).abs() > 1e-9 || (high_dex_crit - 0.30).abs() > 1e-9 {
+        gaps.push(format!("blow_crit_exact_mismatch: low={low_dex_crit} high={high_dex_crit}"));
     }
-    // Non-vacuous check: Backstab front/side must cap at 3% (and NOT 0%!) even with high blow_chance_param & DEX.
-    let front_cap = c4_blow_land_chance(1.25, 1.5, 40.0, 1.5, 0.0, false, true);
-    if front_cap > 3.0 {
-        gaps.push(format!(
-            "c4_blow_land_chance_lacks_backstab_mode(front={front_cap:.2}%, expected <=3% for Backstab)"
-        ));
+    if !c4_blow_crit_rolls(1.2, 25.0, 0.0029) || c4_blow_crit_rolls(1.2, 25.0, 0.0031) {
+        gaps.push("blow_crit_roll_boundary_invalid".to_string());
     }
-    // Check ACTUAL wired `blow_lands` used by `blow_skills.rs`: Backstab front must NOT be hard-0%.
-    if blow_lands(
-        l2_hot_combat_core::BLOW_COND_BEHIND | l2_hot_combat_core::BLOW_COND_CRIT,
-        40.0,
-        1.0,
-        false,
-        true,
-        0.01,
-    ) {
-        // positive ok
-    } else {
-        gaps.push("wired_blow_lands_rejects_front_backstab_with_0pct_instead_of_3pct_cap".to_string());
+    // 3. Backstab front/side cap: strictly in (0%, 3%] (neither 0% nor uncapped!).
+    let c4_bs_front = c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, true, true);
+    if !(c4_bs_front > 0.0 && c4_bs_front <= 3.0) {
+        gaps.push(format!("c4_backstab_front={c4_bs_front:.4}% out of (0, 3]"));
     }
+    let wired_bs_front = blow_land_chance(BLOW_COND_BEHIND | BLOW_COND_CRIT, 40.0, 1.0, false, true);
+    if !(wired_bs_front > 0.0 && wired_bs_front <= 3.0) {
+        gaps.push(format!("wired_backstab_front={wired_bs_front:.4}% out of (0, 3]"));
+    }
+    if !blow_lands(BLOW_COND_BEHIND | BLOW_COND_CRIT, 40.0, 1.0, false, true, 0.01)
+        || blow_lands(BLOW_COND_BEHIND | BLOW_COND_CRIT, 40.0, 1.0, false, true, 0.04)
+    {
+        gaps.push("wired_blow_lands_backstab_front_roll_mismatch".to_string());
+    }
+    // 4. 3x shield block rate against blows (facing) and 0% from behind.
+    let (p1, s1) = c4_shield_chances(20.0, 1.01, true, false);
+    let (pb, sb) = c4_blow_shield_chances(20.0, 1.01, true, false);
+    if ((pb + sb) - (p1 + s1) * 3.0).abs() > 1e-9 {
+        gaps.push(format!("blow_shield_not_3x: base={}, blow={}", p1 + s1, pb + sb));
+    }
+    if c4_blow_roll_shield(20.0, 1.01, true, false, 0.50, 0.50) != SHIELD_DEFENSE_SUCCEED
+        || c4_roll_shield(20.0, 1.01, true, false, 0.50, 0.50) != SHIELD_DEFENSE_FAILED
+        || c4_blow_roll_shield(20.0, 1.01, false, false, 0.01, 0.50) != SHIELD_DEFENSE_FAILED
+    {
+        gaps.push("blow_shield_3x_roll_control_failed".to_string());
+    }
+
+    // 5. Live GameServer TCP E2E: frontal Mortal Blow (16) against Paladin Lv60 with Square Shield (630)
+    // vs unshielded control proves live blow shield blocking dramatically reduces damage.
+    const PALADIN_CLASS_ID: i32 = 5;
+    const TREASURE_HUNTER_CLASS_ID: i32 = 8;
+    const SQUARE_SHIELD_ID: i32 = 630;
+    const DAGGER_ID: i32 = 10;
+    let live_res: Result<(Vec<i32>, Vec<i32>), String> = (|| {
+        let (mut tank, _) = login_or_create_char(game_port, "headless_bs_t", "HeadlessBsT", 0, timeout)?;
+        admin_set_level(&mut tank, 20, timeout)?;
+        admin_change_class(&mut tank, KNIGHT_CLASS_ID, timeout)?;
+        admin_set_level(&mut tank, 40, timeout)?;
+        admin_change_class(&mut tank, PALADIN_CLASS_ID, timeout)?;
+        admin_set_level(&mut tank, 60, timeout)?;
+        admin_give_adena(&mut tank, "HeadlessBsT", 500_000, timeout)?;
+        let inv_sh = admin_shop_buy(&mut tank, "armor-d", SQUARE_SHIELD_ID, 1, timeout)?;
+        let shield_obj = inv_sh
+            .iter()
+            .find(|i| i.item_id == SQUARE_SHIELD_ID)
+            .map(|i| i.object_id)
+            .ok_or("Square Shield 630 missing")?;
+        tank.use_item(shield_obj)?;
+        tank.pump(Duration::from_millis(250));
+        // Locate a passive Young Keltir for exact geodata floor Z, then walk +40 along +X
+        // and verify MoveToLocation (0x01) so heading settles at +X (head = 0).
+        let (tx, ty, tz) = {
+            admin_teleport_and_appear(&mut tank, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
+            let keltir = wait_for_mob(&mut tank, YOUNG_KELTIR_ID, true, &std::collections::HashSet::new(), 2500.0, timeout)?;
+            admin_teleport_and_appear(&mut tank, keltir.x, keltir.y, keltir.z, timeout)?;
+            let seq_w = tank.next_seq();
+            tank.walk(keltir.x + 40, keltir.y, keltir.z, keltir.x, keltir.y, keltir.z)?;
+            let mv_pkt = tank
+                .wait_packet(seq_w, timeout, |p| matches!(p.opcode, Some(0x01 | 0x25)))
+                .map_err(|e| format!("tank walk +X wait 0x01: {e}"))?;
+            if mv_pkt.opcode != Some(0x01) || mv_pkt.body.len() < 17 {
+                return Err(format!("tank walk +X rejected or malformed (op={:?}, len={})", mv_pkt.opcode, mv_pkt.body.len()));
+            }
+            let dx = i32::from_le_bytes([mv_pkt.body[5], mv_pkt.body[6], mv_pkt.body[7], mv_pkt.body[8]]);
+            let dy = i32::from_le_bytes([mv_pkt.body[9], mv_pkt.body[10], mv_pkt.body[11], mv_pkt.body[12]]);
+            let dz = i32::from_le_bytes([mv_pkt.body[13], mv_pkt.body[14], mv_pkt.body[15], mv_pkt.body[16]]);
+            tank.pump(Duration::from_millis(900));
+            (dx, dy, dz)
+        };
+        let tank_id = tank.actor_id().ok_or("missing tank actor_id")?;
+
+        let mut attackers = Vec::new();
+        for i in 0..4 {
+            let acc = format!("headless_bm{i}");
+            let name = format!("HeadlessBm{i}");
+            let (mut c, _) = login_or_create_char(game_port, &acc, &name, 0, timeout)?;
+            admin_set_level(&mut c, 20, timeout)?;
+            admin_change_class(&mut c, ROGUE_CLASS_ID, timeout)?;
+            admin_set_level(&mut c, 40, timeout)?;
+            admin_change_class(&mut c, TREASURE_HUNTER_CLASS_ID, timeout)?;
+            admin_give_adena(&mut c, &name, 50_000, timeout)?;
+            let inv_w = admin_shop_buy(&mut c, "weapon-none", DAGGER_ID, 1, timeout)?;
+            let w_obj = inv_w
+                .iter()
+                .find(|it| it.item_id == DAGGER_ID)
+                .map(|it| it.object_id)
+                .ok_or("Dagger 10 missing")?;
+            c.use_item(w_obj)?;
+            c.pump(Duration::from_millis(180));
+            admin_teleport_and_appear(&mut c, tx + 30, ty, tz, timeout)?;
+            select_target(&mut c, tank_id, tx, ty, tz, timeout)?;
+            attackers.push(c);
+        }
+
+        let collect_hits = |tank_c: &mut C4WireClient,
+                            atks: &mut [C4WireClient],
+                            rounds: usize|
+         -> Result<Vec<i32>, String> {
+            let mut dmgs = Vec::new();
+            for r in 0..rounds {
+                let seqs: Vec<u64> = atks.iter().map(|c| c.next_seq()).collect();
+                for c in atks.iter_mut() {
+                    c.skill_use(16, true, false)?;
+                }
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    for c in atks.iter_mut() {
+                        let _ = c.poll_packet(Duration::from_millis(50));
+                    }
+                    let _ = tank_c.poll_packet(Duration::from_millis(20));
+                }
+                for (c, &sq) in atks.iter().zip(seqs.iter()) {
+                    for pkt in c.packets_from(sq) {
+                        if pkt.opcode == Some(0x64)
+                            && let Ok(sm) = decode_system_message(&pkt.body)
+                            && sm.message_id == 35
+                            && let Some(SysMsgParam::Int { value, .. }) = sm.params.first()
+                        {
+                            dmgs.push(*value);
+                        }
+                    }
+                }
+                if r + 1 < rounds {
+                    std::thread::sleep(Duration::from_secs(11));
+                }
+            }
+            Ok(dmgs)
+        };
+
+        let shielded_dmgs = collect_hits(&mut tank, &mut attackers, 2)?;
+        // Unequip shield for negative control (same front angle, same attackers).
+        tank.use_item(shield_obj)?;
+        tank.pump(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_secs(11));
+        let unshielded_dmgs = collect_hits(&mut tank, &mut attackers, 2)?;
+
+        tank.logout_graceful(Duration::from_secs(1));
+        for mut c in attackers {
+            c.logout_graceful(Duration::from_secs(1));
+        }
+        Ok((shielded_dmgs, unshielded_dmgs))
+    })();
+    let mut live_summary = String::new();
+    match live_res {
+        Ok((sh, un)) => {
+            if sh.is_empty() || un.is_empty() {
+                gaps.push(format!("live_blow_shield_no_hits(shielded={sh:?}, unshielded={un:?})"));
+            } else {
+                let sh_avg = sh.iter().map(|&d| d as f64).sum::<f64>() / sh.len() as f64;
+                let un_avg = un.iter().map(|&d| d as f64).sum::<f64>() / un.len() as f64;
+                live_summary = format!("shielded_avg={sh_avg:.1} (n={}) vs unshielded_avg={un_avg:.1} (n={})", sh.len(), un.len());
+                if sh_avg >= un_avg {
+                    gaps.push(format!(
+                        "live_blow_shield_did_not_reduce_damage(sh_avg={sh_avg:.1}, un_avg={un_avg:.1}, sh={sh:?}, un={un:?})"
+                    ));
+                }
+            }
+        }
+        Err(e) => gaps.push(format!("live_blow_shield_err: {e}")),
+    }
+
     if !gaps.is_empty() {
         return Err(fail_ev(
             "Fatal Blow / Backstab caps or shield-3x / DEX-crit parity gap",
             gaps.join("; "),
         ));
     }
-    Ok("blow/backstab caps, 3x shield, and DEX crit scaling verified".to_string())
+    Ok(format!("blow/backstab caps, live 3x shield block ({live_summary}), and DEX crit scaling verified"))
 }
 
 fn check_new_1_5_resurrect_confirm_dlg(
@@ -3429,6 +3582,108 @@ fn check_new_1_9_resurrect_low_wit(
                 "lw_wit19_resurrect_exp_mismatch(restored={restored}, expected={expected_restore}, pct={expected_pct:.2}%, lost={lost_exp})"
             ));
         }
+
+        // Live TCP RequestUseItem dispatch for Scroll of Resurrection (737 -> skill 2014, 0% restore):
+        // buy 2x 737 from Merchant Helvetia (7081), verify negative control on living victim leaves
+        // count=2, then kill victim and use 737 over TCP with low-WIT fighter (WIT=11) -> single consume
+        // (2->1), ConfirmDlg (0xed), accept (0xc5) -> Revive (0x07), restored EXP == 0.
+        const HELVETIA_ID: i32 = 7081;
+        const HELVETIA_SPOT: (i32, i32, i32) = (80_518, 147_922, -3_506);
+        const SCROLL_RES_ID: i32 = 737;
+        let (mut fighter, _) = login_or_create_char(game_port, "headless_lw_f", "HeadlessLwF", 0, timeout)?;
+        admin_give_adena(&mut fighter, "HeadlessLwF", 50_000, timeout)?;
+        let _ = talk_to_npc_at(&mut fighter, HELVETIA_ID, HELVETIA_SPOT, timeout)?;
+        let seq_pl = fighter.next_seq();
+        fighter.bypass("buy-shop npc")?;
+        let pl_pkt = fighter
+            .wait_packet(seq_pl, timeout, |p| p.opcode == Some(0x11))
+            .map_err(|e| format!("helvetia 7081 buy list: {e}"))?;
+        let pl = decode_purchase_list(&pl_pkt.body).map_err(|e| format!("decode 0x11: {e}"))?;
+        if !pl.entries.iter().any(|(id, _)| *id == SCROLL_RES_ID) {
+            return Err("helvetia_7081_missing_scroll_737".to_string());
+        }
+        let seq_buy = fighter.next_seq();
+        send_purchase_raw(&mut fighter, pl.list_id, SCROLL_RES_ID, 2)?;
+        let inv_pkt = fighter
+            .wait_packet(seq_buy, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("buy 737 wait 0x1b: {e}"))?;
+        let inv = decode_items_list(&inv_pkt.body).map_err(|e| format!("decode 0x1b: {e}"))?;
+        let scroll_obj = inv
+            .items
+            .iter()
+            .find(|i| i.item_id == SCROLL_RES_ID)
+            .map(|i| i.object_id)
+            .ok_or("bought scroll 737 missing from inventory")?;
+
+        // Negative control: scroll 737 on LIVING victim emits ActionFailed and does not consume.
+        admin_teleport_and_appear(&mut fighter, mob.x + 60, mob.y, mob.z, timeout)?;
+        select_target(&mut fighter, victim_id, mob.x + 30, mob.y, mob.z, timeout)?;
+        let seq_neg = fighter.next_seq();
+        fighter.use_item(scroll_obj)?;
+        fighter
+            .wait_packet(seq_neg, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| format!("scroll 737 on living victim missing ActionFailed: {e}"))?;
+        fighter.pump(Duration::from_millis(150));
+        let count_neg = read_item_amount_ro(db_path, "HeadlessLwF", SCROLL_RES_ID)?;
+        if count_neg != 2 {
+            gaps.push(format!("scroll_737_living_neg_consumed(count={count_neg})"));
+        }
+
+        // Re-locate a live Gora Werewolf and teleport victim right beside it so round 2
+        // does not miss a mob that wandered while fighter bought scrolls in Giran.
+        admin_teleport_and_appear(&mut victim, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
+        let mob2 = wait_for_mob(&mut victim, GORA_WEREWOLF_ID, true, &std::collections::HashSet::new(), 2500.0, timeout)?;
+        admin_teleport_and_appear(&mut victim, mob2.x + 30, mob2.y, mob2.z, timeout)?;
+        admin_teleport_and_appear(&mut fighter, mob2.x + 60, mob2.y, mob2.z, timeout)?;
+        let seq_die2 = victim.next_seq();
+        select_target(&mut victim, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout)?;
+        victim.attack(mob2.object_id, mob2.x, mob2.y, mob2.z, false)?;
+        let _ = stop_auto_attack(&mut victim, (mob2.x + 30, mob2.y, mob2.z));
+        victim
+            .wait_packet(seq_die2, Duration::from_secs(25), |p| {
+                p.opcode == Some(0x06)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == victim_id
+            })
+            .map_err(|_| "lw_gora_werewolf_did_not_kill_victim_round2".to_string())?;
+        victim.pump(Duration::from_millis(250));
+        let (exp_dead2, pending_dead2, lost_exp2, _) = read_char_exp_and_pending_res_ro(db_path, "HeadlessLwV")?;
+        if pending_dead2 == 0 || lost_exp2 <= 0 {
+            return Err(format!("lw_death2_missing_pending_exp(pending={pending_dead2}, lost={lost_exp2})"));
+        }
+        select_target(&mut fighter, victim_id, mob2.x + 30, mob2.y, mob2.z, timeout)?;
+        let seq_sc = fighter.next_seq();
+        let seq_sc_v = victim.next_seq();
+        fighter.use_item(scroll_obj)?;
+        let msu_pkt = fighter
+            .wait_packet(seq_sc, timeout, |p| p.opcode == Some(0x48))
+            .map_err(|e| format!("scroll 737 RequestUseItem missing MagicSkillUse (0x48): {e}"))?;
+        let msu = decode_magic_skill_use(&msu_pkt.body).map_err(|e| format!("decode 0x48: {e}"))?;
+        if msu.skill_id != 2014 {
+            gaps.push(format!("scroll_737_wrong_skill_id({})", msu.skill_id));
+        }
+        let dlg2_pkt = victim
+            .wait_packet(seq_sc_v, Duration::from_secs(22), |p| p.opcode == Some(0xed))
+            .map_err(|e| format!("scroll 737 missing ConfirmDlg (0xed): {e}"))?;
+        let dlg2 = decode_confirm_dlg(&dlg2_pkt.body).map_err(|e| format!("decode scroll 0xed: {e}"))?;
+        let seq_acc2 = victim.next_seq();
+        victim.confirm_dlg_answer(dlg2.message_id, 1, dlg2.requester_id.unwrap_or(0))?;
+        victim
+            .wait_packet(seq_acc2, timeout, |p| p.opcode == Some(0x07))
+            .map_err(|e| format!("scroll 737 accept ConfirmDlg missing Revive (0x07): {e}"))?;
+        victim.pump(Duration::from_millis(300));
+        let count_after = read_item_amount_ro(db_path, "HeadlessLwF", SCROLL_RES_ID)?;
+        let (exp_after2, pending_after2, _, _) = read_char_exp_and_pending_res_ro(db_path, "HeadlessLwV")?;
+        if count_after != 1 {
+            gaps.push(format!("scroll_737_consume_count_mismatch(got={count_after}, want=1)"));
+        }
+        if pending_after2 != 0 || exp_after2 != exp_dead2 {
+            gaps.push(format!(
+                "scroll_737_restore_mismatch(pending={pending_after2}, restored={})",
+                exp_after2 - exp_dead2
+            ));
+        }
+        fighter.logout_graceful(Duration::from_secs(2));
         Ok(())
     })();
     victim.logout_graceful(Duration::from_secs(2));
@@ -3442,24 +3697,168 @@ fn check_new_1_9_resurrect_low_wit(
             gaps.join("; "),
         ));
     }
-    Ok(format!("resurrect WIT scaling verified pure-core + live Shillien Oracle WIT=19: low={low_wit:.2}%, high={high_wit:.2}%"))
+    Ok(format!("resurrect WIT scaling + live RequestUseItem scroll 737 verified: low={low_wit:.2}%, high={high_wit:.2}%"))
 }
 
-fn check_new_1_10_positional_90_deg_sectors() -> Result<String, (String, Option<String>)> {
-    // Target faces +X (head = 0), so pure back axis is -X (dx=-100, dy=0).
-    // 40 deg off back axis => behind (within +/-45 deg = 90 deg sector).
+fn check_new_1_10_positional_90_deg_sectors(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    // 1. Pure-core 90-degree front/side/behind checks on both `is_behind_target` and `position_context`.
+    // Target faces +X (head = 0).
     let rad40 = 40.0_f64.to_radians();
-    let behind_40 = is_behind_target(-100.0 * rad40.cos(), 100.0 * rad40.sin(), 0.0, 0.0, 0);
-    // 50 deg off back axis => side (outside +/-45 deg = 90 deg sector).
     let rad50 = 50.0_f64.to_radians();
+    let behind_40 = is_behind_target(-100.0 * rad40.cos(), 100.0 * rad40.sin(), 0.0, 0.0, 0);
     let behind_50 = is_behind_target(-100.0 * rad50.cos(), 100.0 * rad50.sin(), 0.0, 0.0, 0);
-    if !behind_40 || behind_50 {
-        return Err(fail_ev(
-            "behind sector does not match C4 90-degree (+/-45 deg) geometry",
-            format!("is_behind(40deg)={behind_40} (want true), is_behind(50deg)={behind_50} (want false)"),
+    let p_back_40 = position_context(-100.0 * rad40.cos(), 100.0 * rad40.sin(), 0.0, 0.0, 0, false);
+    let p_back_50 = position_context(-100.0 * rad50.cos(), 100.0 * rad50.sin(), 0.0, 0.0, 0, false);
+    let p_front_40 = position_context(100.0 * rad40.cos(), 100.0 * rad40.sin(), 0.0, 0.0, 0, false);
+    let p_front_50 = position_context(100.0 * rad50.cos(), 100.0 * rad50.sin(), 0.0, 0.0, 0, false);
+    let mut gaps = Vec::new();
+    if !behind_40 || behind_50 || !p_back_40.behind || p_back_40.front || p_back_50.behind || p_back_50.front {
+        gaps.push(format!(
+            "rear_sector_mismatch(is_behind40={behind_40}, is_behind50={behind_50}, ctx40={p_back_40:?}, ctx50={p_back_50:?})"
         ));
     }
-    Ok("90-degree positional back sector (40°=behind, 50°=side) verified".to_string())
+    if !p_front_40.front || p_front_40.behind || p_front_50.front || p_front_50.behind {
+        gaps.push(format!(
+            "front_sector_mismatch(ctx40={p_front_40:?}, ctx50={p_front_50:?})"
+        ));
+    }
+
+    // 2. Live GameServer TCP E2E: stationary Paladin Lv74 facing +X (head = 0); 4 TH attackers at
+    // ~38° off back axis (behind) vs 4 TH attackers at ~52° off back axis (side) cast Backstab (30)
+    // across 3 parallel rounds (12 behind casts, 12 side casts).
+    const PALADIN_CLASS_ID: i32 = 5;
+    const TREASURE_HUNTER_CLASS_ID: i32 = 8;
+    const DAGGER_ID: i32 = 10;
+    let live_res: Result<(usize, usize, usize, usize), String> = (|| {
+        let (mut target, _) = login_or_create_char(game_port, "headless_pa_t", "HeadlessPaT", 0, timeout)?;
+        admin_set_level(&mut target, 20, timeout)?;
+        admin_change_class(&mut target, KNIGHT_CLASS_ID, timeout)?;
+        admin_set_level(&mut target, 40, timeout)?;
+        admin_change_class(&mut target, PALADIN_CLASS_ID, timeout)?;
+        admin_set_level(&mut target, 74, timeout)?;
+        let (tx, ty, tz) = {
+            admin_teleport_and_appear(&mut target, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
+            let keltir = wait_for_mob(&mut target, YOUNG_KELTIR_ID, true, &std::collections::HashSet::new(), 2500.0, timeout)?;
+            admin_teleport_and_appear(&mut target, keltir.x, keltir.y, keltir.z, timeout)?;
+            let seq_w = target.next_seq();
+            target.walk(keltir.x + 40, keltir.y, keltir.z, keltir.x, keltir.y, keltir.z)?;
+            let mv_pkt = target
+                .wait_packet(seq_w, timeout, |p| matches!(p.opcode, Some(0x01 | 0x25)))
+                .map_err(|e| format!("target walk +X wait 0x01: {e}"))?;
+            if mv_pkt.opcode != Some(0x01) || mv_pkt.body.len() < 17 {
+                return Err(format!("target walk +X rejected or malformed (op={:?}, len={})", mv_pkt.opcode, mv_pkt.body.len()));
+            }
+            let dx = i32::from_le_bytes([mv_pkt.body[5], mv_pkt.body[6], mv_pkt.body[7], mv_pkt.body[8]]);
+            let dy = i32::from_le_bytes([mv_pkt.body[9], mv_pkt.body[10], mv_pkt.body[11], mv_pkt.body[12]]);
+            let dz = i32::from_le_bytes([mv_pkt.body[13], mv_pkt.body[14], mv_pkt.body[15], mv_pkt.body[16]]);
+            target.pump(Duration::from_millis(900));
+            (dx, dy, dz)
+        };
+        let target_id = target.actor_id().ok_or("missing positional target actor_id")?;
+
+        let spawn_th = |idx: usize, tag: &str, dx: i32, dy: i32| -> Result<C4WireClient, String> {
+            let acc = format!("headless_p{tag}{idx}");
+            let name = format!("HeadlessP{tag}{idx}");
+            let (mut c, _) = login_or_create_char(game_port, &acc, &name, 0, timeout)?;
+            admin_set_level(&mut c, 20, timeout)?;
+            admin_change_class(&mut c, ROGUE_CLASS_ID, timeout)?;
+            admin_set_level(&mut c, 40, timeout)?;
+            admin_change_class(&mut c, TREASURE_HUNTER_CLASS_ID, timeout)?;
+            admin_give_adena(&mut c, &name, 50_000, timeout)?;
+            let inv_w = admin_shop_buy(&mut c, "weapon-none", DAGGER_ID, 1, timeout)?;
+            let w_obj = inv_w
+                .iter()
+                .find(|it| it.item_id == DAGGER_ID)
+                .map(|it| it.object_id)
+                .ok_or("Dagger 10 missing")?;
+            c.use_item(w_obj)?;
+            c.pump(Duration::from_millis(160));
+            admin_teleport_and_appear(&mut c, tx + dx, ty + dy, tz, timeout)?;
+            select_target(&mut c, target_id, tx, ty, tz, timeout)?;
+            Ok(c)
+        };
+
+        let mut behind_atks = Vec::new();
+        let mut side_atks = Vec::new();
+        for i in 0..4 {
+            // 37.5° off back axis (|offset|=142.5°, dist=37.8 <= 40) -> BEHIND
+            behind_atks.push(spawn_th(i, "b", -30, 23)?);
+            // 52.5° off back axis (|offset|=127.5°, dist=37.8 <= 40) -> SIDE (old 120° sector called this behind!)
+            side_atks.push(spawn_th(i, "s", -23, -30)?);
+        }
+
+        let (mut b_hits, mut b_misses, mut s_hits, mut s_misses) = (0usize, 0usize, 0usize, 0usize);
+        for round in 0..3 {
+            let b_seqs: Vec<u64> = behind_atks.iter().map(|c| c.next_seq()).collect();
+            let s_seqs: Vec<u64> = side_atks.iter().map(|c| c.next_seq()).collect();
+            for c in behind_atks.iter_mut().chain(side_atks.iter_mut()) {
+                c.skill_use(30, true, false)?;
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                for c in behind_atks.iter_mut().chain(side_atks.iter_mut()) {
+                    let _ = c.poll_packet(Duration::from_millis(40));
+                }
+                let _ = target.poll_packet(Duration::from_millis(20));
+            }
+            for (c, &sq) in behind_atks.iter().zip(b_seqs.iter()) {
+                for pkt in c.packets_from(sq) {
+                    if pkt.opcode == Some(0x64)
+                        && let Ok(sm) = decode_system_message(&pkt.body)
+                    {
+                        if sm.message_id == 35 {
+                            b_hits += 1;
+                        } else if sm.message_id == 43 {
+                            b_misses += 1;
+                        }
+                    }
+                }
+            }
+            for (c, &sq) in side_atks.iter().zip(s_seqs.iter()) {
+                for pkt in c.packets_from(sq) {
+                    if pkt.opcode == Some(0x64)
+                        && let Ok(sm) = decode_system_message(&pkt.body)
+                    {
+                        if sm.message_id == 35 {
+                            s_hits += 1;
+                        } else if sm.message_id == 43 {
+                            s_misses += 1;
+                        }
+                    }
+                }
+            }
+            if round < 2 {
+                std::thread::sleep(Duration::from_secs(11));
+            }
+        }
+        target.logout_graceful(Duration::from_secs(1));
+        for mut c in behind_atks.into_iter().chain(side_atks.into_iter()) {
+            c.logout_graceful(Duration::from_secs(1));
+        }
+        Ok((b_hits, b_misses, s_hits, s_misses))
+    })();
+    let mut live_summary = String::new();
+    match live_res {
+        Ok((bh, bm, sh, sm)) => {
+            live_summary = format!("behind={bh}/{}, side={sh}/{}", bh + bm, sh + sm);
+            if bh + bm < 10 || sh + sm < 10 {
+                gaps.push(format!("incomplete_backstab_samples(behind={bh}+{bm}, side={sh}+{sm})"));
+            } else if bh < 5 || sh > 3 || bh <= sh {
+                gaps.push(format!("live_90deg_sector_failed(behind_hits={bh}/{}, side_hits={sh}/{})", bh + bm, sh + sm));
+            }
+        }
+        Err(e) => gaps.push(format!("live_90deg_sector_err: {e}")),
+    }
+    if !gaps.is_empty() {
+        return Err(fail_ev(
+            "positional 90-degree sectors (behind/side/front) parity gap",
+            gaps.join("; "),
+        ));
+    }
+    Ok(format!("90-degree positional sectors verified ({live_summary})"))
 }
 
 fn check_new_1_11_overhit_shield_order_negate() -> Result<String, (String, Option<String>)> {
@@ -3553,12 +3952,6 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     if config.matches_check("c4_combat_skills::one_sided_clan_war_exp_quarter") {
         record_check(&mut ctx, "c4_combat_skills::one_sided_clan_war_exp_quarter", GROUP, check_4_11_one_sided_clan_war_exp_quarter(&config.repo_root));
     }
-    if config.matches_check("c4_combat_skills::blow_backstab_caps_shield_and_dex_crit") {
-        record_check(&mut ctx, "c4_combat_skills::blow_backstab_caps_shield_and_dex_crit", GROUP, check_new_1_4_blow_backstab_caps_shield_dex_crit());
-    }
-    if config.matches_check("c4_combat_skills::positional_angle_sectors_90_deg") {
-        record_check(&mut ctx, "c4_combat_skills::positional_angle_sectors_90_deg", GROUP, check_new_1_10_positional_90_deg_sectors());
-    }
     if config.matches_check("c4_combat_skills::blow_overhit_shield_order_and_negate_level") {
         record_check(&mut ctx, "c4_combat_skills::blow_overhit_shield_order_and_negate_level", GROUP, check_new_1_11_overhit_shield_order_negate());
     }
@@ -3568,7 +3961,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     // 6 balanced parallel shards (each with an isolated 0-bot server gated by `config.server_slots`)
     // eliminate cross-check state leakage and cut full-module wall time ~6x (~15.5m -> ~2.5m).
-    let shard1_ids = ["c4_combat_skills::dispel_cancel_bane_mass_rules"];
+    let shard1_ids = [
+        "c4_combat_skills::dispel_cancel_bane_mass_rules",
+        "c4_combat_skills::blow_backstab_caps_shield_and_dex_crit",
+    ];
     let shard2_ids = [
         "c4_combat_skills::live_shots_and_arrows",
         "c4_combat_skills::enchanting_beyond_plus_one",
@@ -3576,6 +3972,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let shard3_ids = [
         "c4_combat_skills::effect_pool_20_and_debuff_refresh",
         "c4_combat_skills::curse_of_disease_heal_halving",
+        "c4_combat_skills::positional_angle_sectors_90_deg",
     ];
     let shard4_ids = [
         "c4_combat_skills::cp_combat_potions_regen",
@@ -3624,6 +4021,14 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     "c4_combat_skills::dispel_cancel_bane_mass_rules",
                     GROUP,
                     check_new_1_3_dispel_cancel_bane_mass(game_port, &config.data_dir, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::blow_backstab_caps_shield_and_dex_crit") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::blow_backstab_caps_shield_and_dex_crit",
+                    GROUP,
+                    check_new_1_4_blow_backstab_caps_shield_dex_crit(game_port, timeout),
                 );
             }
             finalize_harness(&mut sub, harness);
@@ -3688,6 +4093,14 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     "c4_combat_skills::curse_of_disease_heal_halving",
                     GROUP,
                     check_new_1_7_curse_of_disease(game_port, &config.data_dir, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::positional_angle_sectors_90_deg") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::positional_angle_sectors_90_deg",
+                    GROUP,
+                    check_new_1_10_positional_90_deg_sectors(game_port, timeout),
                 );
             }
             finalize_harness(&mut sub, harness);
