@@ -12,11 +12,13 @@ use crate::c4_map::{
     validate_c4_map, DomainId,
 };
 use crate::checker::{
-    check_bot_crate_exclusion, evaluate_formal_status, parse_conformance_report,
-    resolve_default_tmp_base_from, resolve_formal_skill_dir_from, resolve_lake_bin_from,
+    check_bot_crate_exclusion, evaluate_formal_status, evaluate_lean_prereqs,
+    parse_conformance_report, resolve_aeneas_lean_dir_from, resolve_default_tmp_base_from,
+    resolve_formal_skill_dir_from, resolve_lake_bin_from, resolve_lean_bin_from, run_pillar1,
     BuildCheckResult, CommandOutcome, ConformanceReportResult, FormalCheckResult,
-    FormalChecksResult, FormalDiscovered, FormalStatusInput, Pillar1Result, RuntimeWiring,
-    BOT_CRATES,
+    FormalChecksResult, FormalDiscovered, FormalStatusInput, LeanPrereqInput, Pillar1Result,
+    RuntimeWiring,
+    AENEAS_PROMOTED_KEYS, BOT_CRATES,
 };
 use crate::ci_guard::{
     check_crate_unused_dependencies, classify_clippy_diagnostic, classify_clippy_diagnostic_span,
@@ -302,6 +304,137 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if resolve_lake_bin_from(&env_lake, &cwd) != cwd.join("bin/lake").to_string_lossy() {
             return Err("relative LAKE_BIN mismatch".to_string());
         }
+        if resolve_lean_bin_from(&empty, &cwd) != "lean" {
+            return Err("default LEAN_BIN must be 'lean'".to_string());
+        }
+        let mut env_lean = HashMap::new();
+        env_lean.insert("LEAN_BIN".to_string(), "bin/lean".to_string());
+        if resolve_lean_bin_from(&env_lean, &cwd) != cwd.join("bin/lean").to_string_lossy() {
+            return Err("relative LEAN_BIN mismatch".to_string());
+        }
+        let mut env_home = HashMap::new();
+        env_home.insert("HOME".to_string(), "/opt/test-home".to_string());
+        let expected_default_aeneas = Path::new("/opt/test-home")
+            .join(".local/opt/aeneas-toolchain/aeneas/backends/lean");
+        if resolve_aeneas_lean_dir_from(&env_home, &cwd) != expected_default_aeneas {
+            return Err("default AENEAS_LEAN_DIR mismatch".to_string());
+        }
+        env_home.insert("AENEAS_TOOLCHAIN_DIR".to_string(), "rel/aeneas".to_string());
+        if resolve_aeneas_lean_dir_from(&env_home, &cwd) != cwd.join("rel/aeneas/backends/lean") {
+            return Err("AENEAS_TOOLCHAIN_DIR fallback mismatch".to_string());
+        }
+        env_home.insert("AENEAS_LEAN_DIR".to_string(), "override/lean".to_string());
+        if resolve_aeneas_lean_dir_from(&env_home, &cwd) != cwd.join("override/lean") {
+            return Err("AENEAS_LEAN_DIR override mismatch".to_string());
+        }
+
+        // Lean/Aeneas prereq matrix (positive + negative controls, no subprocesses).
+        let missing_aeneas_dir = cwd.join("__nonexistent_aeneas_lean_dir__");
+        if let Some(res) = evaluate_lean_prereqs(&LeanPrereqInput {
+            repo_root,
+            name: "lean-c4-spec",
+            requires_aeneas: false,
+            lake_bin: "lake",
+            has_lake: false,
+            lean_bin: "lean",
+            has_lean: true,
+            aeneas_lean_dir: &missing_aeneas_dir,
+        }) {
+            if res.status != "SKIPPED/UNAVAILABLE" || !res.reason.contains("lake") {
+                return Err(format!("missing lake prereq mismatch: {res:?}"));
+            }
+        } else {
+            return Err("missing lake must return SKIPPED/UNAVAILABLE".to_string());
+        }
+        if let Some(res) = evaluate_lean_prereqs(&LeanPrereqInput {
+            repo_root,
+            name: "lean-c4-spec",
+            requires_aeneas: false,
+            lake_bin: "lake",
+            has_lake: true,
+            lean_bin: "lean",
+            has_lean: false,
+            aeneas_lean_dir: &missing_aeneas_dir,
+        }) {
+            if res.status != "SKIPPED/UNAVAILABLE" || !res.reason.contains("lean") {
+                return Err(format!("missing lean prereq mismatch: {res:?}"));
+            }
+        } else {
+            return Err("missing lean must return SKIPPED/UNAVAILABLE".to_string());
+        }
+        if evaluate_lean_prereqs(&LeanPrereqInput {
+            repo_root,
+            name: "lean-c4-spec",
+            requires_aeneas: false,
+            lake_bin: "lake",
+            has_lake: true,
+            lean_bin: "lean",
+            has_lean: true,
+            aeneas_lean_dir: &missing_aeneas_dir,
+        })
+        .is_some()
+        {
+            return Err("c4-spec must not require Aeneas Lean backend".to_string());
+        }
+        if let Some(res) = evaluate_lean_prereqs(&LeanPrereqInput {
+            repo_root,
+            name: "lean-c4-refinement",
+            requires_aeneas: true,
+            lake_bin: "lake",
+            has_lake: true,
+            lean_bin: "lean",
+            has_lean: true,
+            aeneas_lean_dir: &missing_aeneas_dir,
+        }) {
+            if res.status != "SKIPPED/UNAVAILABLE" || !res.reason.contains("Aeneas") {
+                return Err(format!("missing Aeneas prereq mismatch: {res:?}"));
+            }
+        } else {
+            return Err("c4-refinement must return SKIPPED/UNAVAILABLE when Aeneas/ is missing".to_string());
+        }
+        let tmp_aeneas = std::env::temp_dir().join(format!(
+            "l2-verifier-aeneas-prereq-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_aeneas);
+        fs::create_dir_all(tmp_aeneas.join("Aeneas")).map_err(|e| e.to_string())?;
+        let prereq_ok = evaluate_lean_prereqs(&LeanPrereqInput {
+            repo_root,
+            name: "lean-c4-refinement",
+            requires_aeneas: true,
+            lake_bin: "lake",
+            has_lake: true,
+            lean_bin: "lean",
+            has_lean: true,
+            aeneas_lean_dir: &tmp_aeneas,
+        });
+        let missing_script_root = tmp_aeneas.join("empty-repo");
+        fs::create_dir_all(&missing_script_root).map_err(|e| e.to_string())?;
+        let prereq_no_script = evaluate_lean_prereqs(&LeanPrereqInput {
+            repo_root: &missing_script_root,
+            name: "lean-c4-refinement",
+            requires_aeneas: true,
+            lake_bin: "lake",
+            has_lake: true,
+            lean_bin: "lean",
+            has_lean: true,
+            aeneas_lean_dir: &tmp_aeneas,
+        });
+        let _ = fs::remove_dir_all(&tmp_aeneas);
+        if prereq_ok.is_some() {
+            return Err(format!("expected None when lake/lean/Aeneas/script exist, got {prereq_ok:?}"));
+        }
+        if !matches!(prereq_no_script, Some(ref r) if r.status == "SKIPPED/UNAVAILABLE" && r.reason.contains("check-proofs.sh")) {
+            return Err(format!("missing check-proofs.sh prereq mismatch: {prereq_no_script:?}"));
+        }
+        let skipped_p1 = run_pillar1(repo_root, true);
+        if skipped_p1.lean.status != "SKIPPED/UNAVAILABLE"
+            || skipped_p1.refinement.status != "SKIPPED/UNAVAILABLE"
+            || skipped_p1.aeneas.len() != AENEAS_PROMOTED_KEYS.len()
+            || !skipped_p1.aeneas.iter().all(|c| c.status == "SKIPPED/UNAVAILABLE")
+        {
+            return Err(format!("run_pillar1(skip_formal=true) must skip c4-spec, c4-refinement, and all 8 Aeneas cores: {skipped_p1:?}"));
+        }
 
         let missing = evaluate_formal_status(&FormalStatusInput {
             name: "kani",
@@ -555,6 +688,23 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
                         summary: None,
                         exit_code: None,
                     },
+                    refinement: FormalCheckResult {
+                        name: "lean-c4-refinement".to_string(),
+                        status: "SKIPPED/UNAVAILABLE".to_string(),
+                        reason: "Skipped via --skip-formal".to_string(),
+                        summary: None,
+                        exit_code: None,
+                    },
+                    aeneas: AENEAS_PROMOTED_KEYS
+                        .iter()
+                        .map(|key| FormalCheckResult {
+                            name: format!("lean-aeneas-{key}"),
+                            status: "SKIPPED/UNAVAILABLE".to_string(),
+                            reason: "Skipped via --skip-formal".to_string(),
+                            summary: None,
+                            exit_code: None,
+                        })
+                        .collect(),
                 },
                 formal: FormalChecksResult {
                     status: "SKIPPED/UNAVAILABLE".to_string(),
@@ -1700,6 +1850,10 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             summary: None,
             exit_code: None,
         };
+        let green_aeneas: Vec<FormalCheckResult> = AENEAS_PROMOTED_KEYS
+            .iter()
+            .map(|key| green_formal(&format!("lean-aeneas-{key}")))
+            .collect();
         let green_p1 = Pillar1Result {
             status: "PASS".to_string(),
             conformance: ConformanceReportResult {
@@ -1707,6 +1861,8 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
                 ..ConformanceReportResult::default()
             },
             lean: green_formal("lean-c4-spec"),
+            refinement: green_formal("lean-c4-refinement"),
+            aeneas: green_aeneas,
         };
         let green_cov = RuleCoverageAuditResult {
             ok: true,
@@ -1797,9 +1953,11 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             return Err(format!("expected strict PASS/0/0, got {st}/{rc}/{}", bugs.len()));
         }
 
-        // Negative control: SKIPPED Lean/Kani/TLA+ + p95 > 25ms + 1 oracle gap all reported together.
+        // Negative control: SKIPPED Lean (c4-spec/c4-refinement/Aeneas)/Kani/TLA+ + p95 > 25ms + 1 oracle gap all reported together.
         let mut red_p1 = green_p1.clone();
         red_p1.lean = skipped_formal("lean-c4-spec");
+        red_p1.refinement = skipped_formal("lean-c4-refinement");
+        red_p1.aeneas[0] = skipped_formal(&format!("lean-aeneas-{}", AENEAS_PROMOTED_KEYS[0]));
         let red_formal = FormalChecksResult {
             status: "SKIPPED/UNAVAILABLE".to_string(),
             runner_configured: false,
@@ -1835,11 +1993,45 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             &red_perf,
             &green_reg,
         );
-        if st2 != "FAIL" || rc2 != 1 || bugs2.len() != 5 {
+        if st2 != "FAIL" || rc2 != 1 || bugs2.len() != 7 {
             return Err(format!(
-                "expected strict FAIL/1/5 red bugs (no short-circuit), got {st2}/{rc2}/{} ({bugs2:?})",
+                "expected strict FAIL/1/7 red bugs (no short-circuit), got {st2}/{rc2}/{} ({bugs2:?})",
                 bugs2.len()
             ));
+        }
+        if !bugs2.iter().any(|b| b.id == "formal::lean-c4-refinement")
+            || !bugs2.iter().any(|b| b.id == format!("formal::lean-aeneas-{}", AENEAS_PROMOTED_KEYS[0]))
+        {
+            return Err(format!("missing refinement/aeneas red bugs in {bugs2:?}"));
+        }
+
+        // Negative control: empty or partial Aeneas list and FAIL refinement/Aeneas core must fail --strict.
+        let mut empty_aeneas_p1 = green_p1.clone();
+        empty_aeneas_p1.aeneas.clear();
+        let (_, rc_ea, bugs_ea) = evaluate_strict_outcome(
+            &clean_build, &empty_aeneas_p1, &green_cov, &green_wiring, &green_formal_suite, Some(&green_oracles), &green_perf, &green_reg,
+        );
+        if rc_ea != 1 || !bugs_ea.iter().any(|b| b.id == "formal::aeneas_empty") {
+            return Err(format!("expected formal::aeneas_empty failure, got {bugs_ea:?}"));
+        }
+        let mut partial_aeneas_p1 = green_p1.clone();
+        partial_aeneas_p1.aeneas.truncate(1);
+        partial_aeneas_p1.refinement = FormalCheckResult {
+            name: "lean-c4-refinement".to_string(),
+            status: "FAIL".to_string(),
+            reason: "axiom audit failed".to_string(),
+            summary: None,
+            exit_code: Some(1),
+        };
+        let (_, rc_pa, bugs_pa) = evaluate_strict_outcome(
+            &clean_build, &partial_aeneas_p1, &green_cov, &green_wiring, &green_formal_suite, Some(&green_oracles), &green_perf, &green_reg,
+        );
+        if rc_pa != 1
+            || !bugs_pa.iter().any(|b| b.id == "formal::lean-c4-refinement")
+            || !bugs_pa.iter().any(|b| b.id == format!("formal::lean-aeneas-{}_missing", AENEAS_PROMOTED_KEYS[1]))
+            || bugs_pa.iter().filter(|b| b.id.ends_with("_missing")).count() != AENEAS_PROMOTED_KEYS.len() - 1
+        {
+            return Err(format!("expected refinement FAIL + 7 missing Aeneas cores, got {bugs_pa:?}"));
         }
 
         // Negative control: live_perf PASS with metrics == None must fail.

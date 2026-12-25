@@ -2506,7 +2506,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Enforce Lean c4-refinement and Aeneas proofs in --strict",
         status: ContractStatus::Blind,
         linked_checks: &[],
-        gap_reason: "Strict judge does not yet execute formal/c4-refinement and formal/aeneas equivalence proofs.",
+        gap_reason: "Wired into --strict (lean-c4-refinement + 8 lean-aeneas-* cores via verification/check-proofs.sh); all 10 Lean projects pass with standard axioms only, but Charon extraction drift (verification/aeneas/verify.sh) requires Rust nightly and full --strict (with Kani/TLA+) has not yet run green.",
         temporary_shortcut: None,
     },
     C4Contract {
