@@ -259,10 +259,19 @@ pub(super) fn refresh_actor_equipment_and_stats(
             clamped_cp as f32,
             max_cp as f32,
         );
+        let (ch_hp_regen, ch_mp_regen) = super::clan_hall::scaled_regen_with_clan_hall(
+            world_data,
+            store,
+            state,
+            char_id,
+            view.clan_id,
+            view.hp_regen_per_s,
+            view.mp_regen_per_s,
+        );
         let _ = state.hot_world.set_regen(
             entity_id,
-            view.hp_regen_per_s as f32,
-            view.mp_regen_per_s as f32,
+            ch_hp_regen as f32,
+            ch_mp_regen as f32,
             view.cp_regen_per_s as f32,
         );
     }
@@ -465,10 +474,19 @@ pub(super) fn refresh_player_conditional_stats_after_hp_change(
         clamped_cp as f32,
         max_cp as f32,
     );
+    let (ch_hp_regen, ch_mp_regen) = super::clan_hall::scaled_regen_with_clan_hall(
+        world_data,
+        store,
+        state,
+        char_id,
+        view.clan_id,
+        view.hp_regen_per_s,
+        view.mp_regen_per_s,
+    );
     let _ = state.hot_world.set_regen(
         char_id as u32,
-        view.hp_regen_per_s as f32,
-        view.mp_regen_per_s as f32,
+        ch_hp_regen as f32,
+        ch_mp_regen as f32,
         view.cp_regen_per_s as f32,
     );
     if let Some(session) = state.sessions.get_mut(&conn_id) {

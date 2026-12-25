@@ -593,6 +593,21 @@ impl GameRuntime {
             now_ms,
             outbound,
         );
+        if let Some((clan_id, hp_r, mp_r, cp_r)) = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref())
+            .map(|a| (a.clan_id, a.hp_regen_per_s, a.mp_regen_per_s, a.cp_regen_per_s))
+        {
+            super::clan_hall::sync_actor_clan_hall_regen_from_cache(
+                state,
+                char_id,
+                clan_id,
+                hp_r,
+                mp_r,
+                cp_r,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -873,6 +888,21 @@ impl GameRuntime {
             now_ms,
             outbound,
         );
+        if let Some((clan_id, hp_r, mp_r, cp_r)) = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref())
+            .map(|a| (a.clan_id, a.hp_regen_per_s, a.mp_regen_per_s, a.cp_regen_per_s))
+        {
+            super::clan_hall::sync_actor_clan_hall_regen_from_cache(
+                state,
+                char_id,
+                clan_id,
+                hp_r,
+                mp_r,
+                cp_r,
+            );
+        }
     }
 }
 

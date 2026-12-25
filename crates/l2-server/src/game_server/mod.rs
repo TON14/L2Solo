@@ -1367,6 +1367,7 @@ impl GameRuntime {
         }
         let arrived = state.hot_world.step_movement(dt_sec, false);
         let arrived_set: HashSet<u32> = arrived.into_iter().collect();
+        clan_hall::refresh_online_clan_hall_regen_from_cache(&mut state);
         let movement_changed: Vec<u64> = movement_tracked
             .iter()
             .filter_map(|&(conn_id, char_id, was_moving)| {
@@ -1743,7 +1744,15 @@ impl GameRuntime {
             );
         }
 
-        clan_hall::tick_clan_halls(&self.world_data, &self.store, &mut state, epoch_now_i64);
+        if clan_hall::tick_clan_halls(&self.world_data, &self.store, &mut state, epoch_now_i64) {
+            clan::tick_clans(
+                &self.world_data,
+                &self.store,
+                &mut state,
+                epoch_now_i64,
+                &mut outbound,
+            );
+        }
         siege::tick_siege_structures(&self.world_data, &self.store, &mut state, now_ms, &mut outbound);
         if self.opts.checkpoint_interval_ms > 0 {
             if now_ms.saturating_sub(state.last_checkpoint_ms) >= self.opts.checkpoint_interval_ms {
@@ -1972,6 +1981,11 @@ impl GameServer {
                 }
             }
         }
+        clan_hall::hydrate_clan_hall_regen_zones(
+            &world_data,
+            &store,
+            &mut sim.clan_hall_regen_zones,
+        );
         let runtime = Arc::new(GameRuntime {
             opts: normalized_opts.clone(),
             world_data,

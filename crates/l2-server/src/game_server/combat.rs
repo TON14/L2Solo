@@ -4153,7 +4153,7 @@ fn tick_single_npc_combat(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::data_loader::{
         NpcSpawnCoord, NpcSpawnDef, NpcTemplate, NpcTerritoryBound, SkillDef, SkillLevelDef,
@@ -6892,7 +6892,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         );
     }
 
-    fn test_active_cast(target_id: u32) -> super::super::skills::PlayerActiveCast {
+    pub(in crate::game_server) fn test_active_cast(target_id: u32) -> super::super::skills::PlayerActiveCast {
         super::super::skills::PlayerActiveCast {
             skill_id: 1177,
             skill_level: 1,
