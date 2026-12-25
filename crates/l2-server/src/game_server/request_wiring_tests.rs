@@ -3149,7 +3149,7 @@ fn live_bot_peace_zone_refusal_and_pvp_flag_karma_over_tcp() {
         let mut c = login_and_enter(env.port, "headless_1", 0);
         // Drain observer's initial packets until it knows the attacker.
         let mut obs_saw_player = false;
-        let obs_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let obs_deadline = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < obs_deadline {
             if let Some(pkt) = obs.try_recv_packet(Duration::from_millis(150)) {
                 if pkt.first().copied() == Some(0x03) {
@@ -3165,7 +3165,7 @@ fn live_bot_peace_zone_refusal_and_pvp_flag_karma_over_tcp() {
         assert!(obs_saw_player, "observer must receive attacker CharInfo (0x03) over TCP");
         // Wait for live hot bot CharInfo (0x03) over TCP.
         let mut saw_bot = false;
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while std::time::Instant::now() < deadline {
             if let Some(pkt) = c.try_recv_packet(Duration::from_millis(250)) {
                 if pkt.first().copied() == Some(0x03) {

@@ -1724,15 +1724,6 @@
         }
       ]
     },
-    "quest.abort_cleanup": {
-      "status": "runtime-wired",
-      "calls": [
-        {
-          "file": "crates/l2-server/src/game_server/quests.rs",
-          "symbol": "abort_dispatch_decision"
-        }
-      ]
-    },
     "quest.adena_scaling": {
       "status": "runtime-wired",
       "calls": [

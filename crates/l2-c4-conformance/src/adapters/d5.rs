@@ -516,6 +516,11 @@ fn party_membership_invariants(vector: &Value) -> Outcome {
                     }
                 },
             };
+            if answer == 1 {
+                return Outcome::Unsupported(
+                    "party.membership_invariants: answer=1 is accept, not decline".to_string(),
+                );
+            }
             let outcome = l2_party_core::roster::evaluate_party_decline(answer);
             finish_actual(
                 expected,

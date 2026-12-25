@@ -3287,11 +3287,6 @@ pub(super) fn send_record_status(
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
-    let cfg = state.sim.config.seven_signs.clone();
-    let now = now_ms(state);
-    state.sim.seven_signs.initialize(&cfg, now);
-    state.sim.seven_signs.hydrate_from_store(store);
-    state.sim.seven_signs.flush_pending_prizes(store);
     let Some(actor_id) = state
         .sessions
         .get(&conn_id)
@@ -3322,6 +3317,11 @@ pub(super) fn send_record_status(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return false;
     };
+    let cfg = state.sim.config.seven_signs.clone();
+    let now = now_ms(state);
+    state.sim.seven_signs.initialize(&cfg, now);
+    state.sim.seven_signs.hydrate_from_store(store);
+    state.sim.seven_signs.flush_pending_prizes(store);
     let pkt = state.sim.seven_signs.status_packet(actor_id, page, now);
     queue_send(&mut state.sessions, conn_id, &pkt, outbound);
     true
@@ -3834,6 +3834,10 @@ mod tests {
             OutboundCmd::Send(_, frame) => unframe_body(frame).is_ok_and(|b| b.first() == Some(&0x25)),
             _ => false,
         }));
+        assert!(!out.iter().any(|cmd| match cmd {
+            OutboundCmd::Send(_, frame) => unframe_body(frame).is_ok_and(|b| b.first() == Some(&0xf5)),
+            _ => false,
+        }));
 
         // Positive: buy Record of Seven Signs (500 Adena -> item 5707).
         out.clear();
@@ -3842,9 +3846,15 @@ mod tests {
         assert_eq!(item_count(&rt, char_id, ssq_core::ADENA), 140);
         assert_eq!(item_count(&rt, char_id, ssq_core::RECORD_OF_SEVEN_SIGNS), 1);
 
-        // Positive: using Record of Seven Signs while holding item 5707 emits status (page 1).
+        // Positive: using Record of Seven Signs while holding item 5707 emits SsqStatus (0xf5, page 1).
         out.clear();
         assert!(send_record_status(&rt.store, &mut state, conn_id, &mut out));
+        assert!(out.iter().any(|cmd| match cmd {
+            OutboundCmd::Send(_, frame) => {
+                unframe_body(frame).is_ok_and(|b| b.first() == Some(&0xf5) && b.get(1) == Some(&1))
+            }
+            _ => false,
+        }));
         assert!(!out.iter().any(|cmd| match cmd {
             OutboundCmd::Send(_, frame) => unframe_body(frame).is_ok_and(|b| b.first() == Some(&0x25)),
             _ => false,
