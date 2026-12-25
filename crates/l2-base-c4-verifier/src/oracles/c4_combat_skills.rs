@@ -47,11 +47,11 @@ use l2_hot_combat_core::effects::{
     check_effect_displacement, EffectKind, EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
 };
 use l2_hot_combat_core::{
-    blow_land_chance, blow_lands, c4_additive_melee_reflection, c4_blow_crit_chance_pct,
-    c4_blow_crit_rolls, c4_blow_land_chance_with_mode, c4_blow_roll_shield,
-    c4_blow_shield_chances, c4_roll_shield, c4_shield_chances, is_behind_target, position_context,
-    resolve_melee_hit, CombatRng, MeleeAttacker, MeleeDefender, PositionContext, BLOW_COND_BEHIND,
-    BLOW_COND_CRIT, SHIELD_DEFENSE_FAILED, SHIELD_DEFENSE_PERFECT_BLOCK, SHIELD_DEFENSE_SUCCEED,
+    c4_additive_melee_reflection, c4_blow_crit_chance_pct, c4_blow_crit_rolls,
+    c4_blow_land_chance_with_mode, c4_blow_roll_shield, c4_blow_shield_chances, c4_roll_shield,
+    c4_shield_chances, hit_chance, is_behind_target, position_context, resolve_melee_hit,
+    CombatRng, MeleeAttacker, MeleeDefender, PositionContext, SHIELD_DEFENSE_FAILED,
+    SHIELD_DEFENSE_PERFECT_BLOCK, SHIELD_DEFENSE_SUCCEED,
 };
 use l2_skills_core::lifecycle::{
     c4_dispel_effect_chance, cancel_rate, select_bane_effects, select_cancel_effects,
@@ -2663,6 +2663,7 @@ fn check_new_1_3_dispel_cancel_bane_mass(
 }
 
 fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
+    repo_root: &Path,
     game_port: u16,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
@@ -2676,6 +2677,11 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
     if !(1.0..10.0).contains(&fb_behind_low) {
         gaps.push(format!("fatal_blow_behind_low={fb_behind_low:.4}% out of (1, 10)"));
     }
+    // Overflow product * 0.0 must never produce NaN.
+    let inf_zero = c4_blow_land_chance_with_mode(1e200, 1e200, 0.0, 0.0, 0.0, true, false, false);
+    if !inf_zero.is_finite() || inf_zero != 0.0 {
+        gaps.push(format!("c4_blow_inf_zero_not_guarded({inf_zero})"));
+    }
     // 2. DEX-scaled 2x blow crit exact values & roll boundaries.
     let low_dex_crit = c4_blow_crit_chance_pct(0.9, 25.0);
     let high_dex_crit = c4_blow_crit_chance_pct(1.2, 25.0);
@@ -2685,19 +2691,17 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
     if !c4_blow_crit_rolls(1.2, 25.0, 0.0029) || c4_blow_crit_rolls(1.2, 25.0, 0.0031) {
         gaps.push("blow_crit_roll_boundary_invalid".to_string());
     }
-    // 3. Backstab front/side cap: strictly in (0%, 3%] (neither 0% nor uncapped!).
+    // 3. Backstab front/side cap in Layer-1-wired `c4_blow_land_chance_with_mode`: strictly in (0%, 3%]
+    //    when `require_behind && !behind`, 80% behind cap, and > 3% for non-backstab frontal blows.
     let c4_bs_front = c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, true, true);
-    if !(c4_bs_front > 0.0 && c4_bs_front <= 3.0) {
-        gaps.push(format!("c4_backstab_front={c4_bs_front:.4}% out of (0, 3]"));
+    let c4_bs_side = c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, false, true);
+    let c4_bs_behind = c4_blow_land_chance_with_mode(1.25, 1.0, 7300.0, 1.5, 25.0, true, false, true);
+    let c4_non_bs_front = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, false, true, false);
+    if !(c4_bs_front > 0.0 && c4_bs_front <= 3.0) || !(c4_bs_side > 0.0 && c4_bs_side <= 3.0) {
+        gaps.push(format!("c4_backstab_front_side_out_of_range(front={c4_bs_front:.4}%, side={c4_bs_side:.4}%)"));
     }
-    let wired_bs_front = blow_land_chance(BLOW_COND_BEHIND | BLOW_COND_CRIT, 40.0, 1.0, false, true);
-    if !(wired_bs_front > 0.0 && wired_bs_front <= 3.0) {
-        gaps.push(format!("wired_backstab_front={wired_bs_front:.4}% out of (0, 3]"));
-    }
-    if !blow_lands(BLOW_COND_BEHIND | BLOW_COND_CRIT, 40.0, 1.0, false, true, 0.01)
-        || blow_lands(BLOW_COND_BEHIND | BLOW_COND_CRIT, 40.0, 1.0, false, true, 0.04)
-    {
-        gaps.push("wired_blow_lands_backstab_front_roll_mismatch".to_string());
+    if (c4_bs_behind - 80.0).abs() > 1e-6 || c4_non_bs_front <= 3.0 {
+        gaps.push(format!("c4_blow_mode_mismatch(bs_behind={c4_bs_behind:.4}%, non_bs_front={c4_non_bs_front:.4}%)"));
     }
     // 4. 3x shield block rate against blows (facing) and 0% from behind.
     let (p1, s1) = c4_shield_chances(20.0, 1.01, true, false);
@@ -2712,17 +2716,75 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
         gaps.push("blow_shield_3x_roll_control_failed".to_string());
     }
 
+    // 4b. Strict non-comment/non-test Layer-1 source wiring audit of `blow_skills.rs::apply_blow_damage`:
+    //     verifies 3% Backstab front/side cap (`BLOW_COND_BEHIND` -> `c4_blow_land_chance_with_mode`),
+    //     3x shield block (`c4_blow_shield_chances` + `c4_blow_roll_shield`, no 1x `c4_roll_shield`),
+    //     and unconditional DEX blow crit (`DEFAULT_BLOW_CRIT_PARAM` + `c4_blow_crit_rolls` + 2x doubling).
+    let blow_rs = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server")
+        .join("blow_skills.rs");
+    match fs::read_to_string(&blow_rs) {
+        Ok(raw) => {
+            let cleaned = strip_rust_comments_strings_tests_and_bots(&raw);
+            let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some(start) = compact.find("fn apply_blow_damage(") {
+                let end = compact[start..]
+                    .find("fn apply_charge_spender_damage(")
+                    .map(|off| start + off)
+                    .unwrap_or(compact.len());
+                let body = &compact[start..end];
+                if !body.contains("BLOW_COND_BEHIND")
+                    || !body.contains("require_behind")
+                    || !body.contains("c4_blow_land_chance_with_mode(")
+                {
+                    gaps.push("blow_skills_apply_blow_damage_missing_c4_blow_land_mode_wiring".to_string());
+                }
+                if !body.contains("c4_blow_shield_chances(")
+                    || !body.contains("c4_blow_roll_shield(")
+                    || body.contains("c4_roll_shield(")
+                {
+                    gaps.push("blow_skills_apply_blow_damage_missing_3x_shield_wiring".to_string());
+                }
+                if !body.contains("DEFAULT_BLOW_CRIT_PARAM")
+                    || !body.contains("c4_blow_crit_rolls(")
+                    || !body.contains("if critical { 2.0 }")
+                    || body.contains("cast.base_crit_rate > 0.0 && c4_blow_crit_rolls")
+                {
+                    gaps.push("blow_skills_apply_blow_damage_missing_dex_blow_crit_wiring".to_string());
+                }
+            } else {
+                gaps.push("blow_skills_apply_blow_damage_not_found".to_string());
+            }
+        }
+        Err(e) => gaps.push(format!("read_blow_skills_rs_failed: {e}")),
+    }
+
     // 5. Live GameServer TCP E2E:
-    //    - Frontal Mortal Blow (16) against Lv74 Paladin with Square Shield (630) vs unshielded control (3x shield block).
-    //    - Behind Backstab (30) across 10 Treasure Hunters x 3 rounds (30 casts) proving the 80% hard cap live
-    //      (uncapped behind Backstab is >100%; at 80% cap, hits land reliably AND at least one cast misses).
-    //    - Note: C4 blow DEX crit (`DEFAULT_BLOW_CRIT_PARAM = 45.0`) is ~0.49% per landed hit (~930 hits for 99% live sample);
-    //      it is wired unconditionally in `blow_skills.rs` and verified deterministically in `combat_skills_tests.rs`.
+    //    - Phase 1a/1c: Frontal Mortal Blow (16) across 10 THs against Lv74 Paladin with Shield Mastery Lv4
+    //      (rShldMul 2.0 -> 40% base, DEX 30 factor 1.10 -> 1x = 44% vs 3x = 132% -> 100% block) and
+    //      Shield of Nightmare (2498, A-grade, pDef=256 so even a 0.495% 2x blow crit on a blocked hit
+    //      stays <= 0.71 * un_med < 0.80 * un_med). Collect >= 10 shielded hits + >= 8 unshielded hits
+    //      and assert EVERY shielded hit is blocked (`max(sh) <= un_med * 0.80`): reverting 3x -> 1x fails >99.97%.
+    //    - Phase 1b: Frontal Backstab (30) across all 10 THs proves live frontal Backstab is capped (<= 3/10).
+    //    - Phase 2: Behind Backstab (30) across 10 THs x 4 rounds (40 casts) proves the 80% hard cap live
+    //      (`P(0 misses in 40) = 0.80^40 = 0.013%`).
     const PALADIN_CLASS_ID: i32 = 5;
     const TREASURE_HUNTER_CLASS_ID: i32 = 8;
-    const SQUARE_SHIELD_ID: i32 = 630;
+    const NIGHTMARE_SHIELD_ID: i32 = 2498;
     const DAGGER_ID: i32 = 10;
-    let live_res: Result<(Vec<i32>, Vec<i32>, usize, usize, usize), String> = (|| {
+    struct BlowLiveStats {
+        shielded: Vec<i32>,
+        unshielded: Vec<i32>,
+        front_bs_hits: usize,
+        front_bs_misses: usize,
+        cap_hits: usize,
+        cap_misses: usize,
+        cap_rejects: usize,
+    }
+    let live_res: Result<BlowLiveStats, String> = (|| {
         let (mut tank, _) = login_or_create_char(game_port, "headless_bs_t", "HeadlessBsT", 0, timeout)?;
         admin_set_level(&mut tank, 20, timeout)?;
         admin_change_class(&mut tank, KNIGHT_CLASS_ID, timeout)?;
@@ -2730,13 +2792,13 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
         admin_change_class(&mut tank, PALADIN_CLASS_ID, timeout)?;
         admin_set_level(&mut tank, 74, timeout)?;
         let tank_id = tank.actor_id().ok_or("missing tank actor_id")?;
-        admin_give_adena(&mut tank, "HeadlessBsT", 500_000, timeout)?;
-        let inv_sh = admin_shop_buy(&mut tank, "armor-d", SQUARE_SHIELD_ID, 1, timeout)?;
+        admin_give_adena(&mut tank, "HeadlessBsT", 5_000_000, timeout)?;
+        let inv_sh = admin_shop_buy(&mut tank, "armor-a", NIGHTMARE_SHIELD_ID, 1, timeout)?;
         let shield_obj = inv_sh
             .iter()
-            .find(|i| i.item_id == SQUARE_SHIELD_ID)
+            .find(|i| i.item_id == NIGHTMARE_SHIELD_ID)
             .map(|i| i.object_id)
-            .ok_or("Square Shield 630 missing")?;
+            .ok_or("Shield of Nightmare 2498 missing")?;
         tank.use_item(shield_obj)?;
         tank.pump(Duration::from_millis(250));
         // Locate a passive Young Keltir for exact geodata floor Z, then walk +40 along +X
@@ -2787,25 +2849,27 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
             Ok(c)
         };
 
+        // Spawn all 10 Treasure Hunters up front at (+30, 0) for Phase 1a/1b/1c, then reuse behind for Phase 2.
         let mut attackers = Vec::new();
-        for i in 0..4 {
+        for i in 0..10 {
             attackers.push(spawn_th_at(i, 30, 0)?);
         }
 
-        let collect_hits = |tank_c: &mut C4WireClient,
-                            atks: &mut [C4WireClient],
-                            skill_id: i32,
-                            rounds: usize,
-                            heal_each_round: bool|
-         -> Result<(Vec<i32>, usize, usize), String> {
+        let collect_hits_until = |tank_c: &mut C4WireClient,
+                                  atks: &mut [C4WireClient],
+                                  skill_id: i32,
+                                  min_hits: usize,
+                                  min_rounds: usize,
+                                  max_rounds: usize|
+         -> Result<(Vec<i32>, usize, usize, Instant), String> {
             let mut dmgs = Vec::new();
             let mut misses = 0usize;
             let mut rejects = 0usize;
-            for r in 0..rounds {
-                if heal_each_round && r > 0 {
-                    admin_set_level(tank_c, 74, timeout)?;
-                }
+            let mut last_cast_at = Instant::now();
+            for r in 0..max_rounds {
+                admin_set_level(tank_c, 74, timeout)?;
                 let seqs: Vec<u64> = atks.iter().map(|c| c.next_seq()).collect();
+                last_cast_at = Instant::now();
                 for c in atks.iter_mut() {
                     c.skill_use(skill_id, true, false)?;
                 }
@@ -2841,62 +2905,111 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
                     }
                     let _ = tank_c.poll_packet(Duration::from_millis(15));
                 }
-                if r + 1 < rounds {
-                    std::thread::sleep(Duration::from_secs(12));
+                if r + 1 >= min_rounds && dmgs.len() >= min_hits {
+                    break;
+                }
+                if r + 1 < max_rounds {
+                    let elapsed = last_cast_at.elapsed();
+                    if elapsed < Duration::from_secs(12) {
+                        std::thread::sleep(Duration::from_secs(12) - elapsed);
+                    }
                 }
             }
-            Ok((dmgs, misses, rejects))
+            Ok((dmgs, misses, rejects, last_cast_at))
         };
 
-        let (shielded_dmgs, _, _) = collect_hits(&mut tank, &mut attackers, 16, 2, true)?;
-        // Unequip shield and restore tank HP/CP for negative control (same front angle, same attackers).
+        // Phase 1a: Shielded frontal Mortal Blow (16) -> collect >= 12 landed hits (all must be blocked).
+        let (shielded_dmgs, _, _, last_mb_cast) = collect_hits_until(&mut tank, &mut attackers, 16, 12, 2, 5)?;
+
+        // Wait for Mortal Blow's post-hit coolTime (720ms) to finish before casting Backstab (30).
+        std::thread::sleep(Duration::from_millis(1500));
+
+        // Phase 1b: Frontal Backstab (30) while attackers are in front -> proves 3% front cap live (<= 3/10).
+        let (front_bs_dmgs, front_bs_misses, front_bs_rejects, last_front_bs_cast) =
+            collect_hits_until(&mut tank, &mut attackers, 30, 0, 1, 1)?;
+        if front_bs_rejects > 2 {
+            return Err(format!("front_bs_excessive_rejects({front_bs_rejects})"));
+        }
+
+        // Phase 1c: Unequip shield for unshielded frontal Mortal Blow (16) negative control (>= 10 hits).
         tank.use_item(shield_obj)?;
         tank.pump(Duration::from_millis(250));
-        admin_set_level(&mut tank, 74, timeout)?;
-        std::thread::sleep(Duration::from_secs(12));
-        let (unshielded_dmgs, _, _) = collect_hits(&mut tank, &mut attackers, 16, 2, true)?;
+        if last_mb_cast.elapsed() < Duration::from_secs(12) {
+            std::thread::sleep(Duration::from_secs(12) - last_mb_cast.elapsed());
+        }
+        let (unshielded_dmgs, _, _, _) = collect_hits_until(&mut tank, &mut attackers, 16, 10, 2, 5)?;
 
-        // Phase 2: 80% cap live check — move the 4 attackers behind tank and add 6 more (10 THs x 3 rounds = 30 Backstabs).
-        admin_set_level(&mut tank, 74, timeout)?;
+        // Phase 2: 80% cap live check — move all 10 THs behind tank (-30, 0) and run 4 rounds (40 casts).
         for c in attackers.iter_mut() {
             admin_teleport_and_appear(c, tx - 30, ty, tz, timeout)?;
             select_target(c, tank_id, tx, ty, tz, timeout)?;
         }
-        for i in 4..10 {
-            attackers.push(spawn_th_at(i, -30, 0)?);
+        if last_front_bs_cast.elapsed() < Duration::from_secs(12) {
+            std::thread::sleep(Duration::from_secs(12) - last_front_bs_cast.elapsed());
         }
-        let (cap_dmgs, cap_misses, cap_rejects) = collect_hits(&mut tank, &mut attackers, 30, 3, true)?;
+        let (cap_dmgs, cap_misses, cap_rejects, _) =
+            collect_hits_until(&mut tank, &mut attackers, 30, usize::MAX, 4, 4)?;
 
         tank.logout_graceful(Duration::from_secs(1));
         for mut c in attackers {
             c.logout_graceful(Duration::from_secs(1));
         }
-        Ok((shielded_dmgs, unshielded_dmgs, cap_dmgs.len(), cap_misses, cap_rejects))
+        Ok(BlowLiveStats {
+            shielded: shielded_dmgs,
+            unshielded: unshielded_dmgs,
+            front_bs_hits: front_bs_dmgs.len(),
+            front_bs_misses,
+            cap_hits: cap_dmgs.len(),
+            cap_misses,
+            cap_rejects,
+        })
     })();
     let mut live_summary = String::new();
     match live_res {
-        Ok((sh, un, cap_hits, cap_misses, cap_rejects)) => {
-            if sh.is_empty() || un.is_empty() {
-                gaps.push(format!("live_blow_shield_no_hits(shielded={sh:?}, unshielded={un:?})"));
+        Ok(stats) => {
+            let sh = &stats.shielded;
+            let un = &stats.unshielded;
+            if sh.len() < 10 || un.len() < 8 {
+                gaps.push(format!(
+                    "live_blow_shield_insufficient_hits(shielded_n={} want>=10, unshielded_n={} want>=8)",
+                    sh.len(),
+                    un.len()
+                ));
             } else {
                 let sh_avg = sh.iter().map(|&d| d as f64).sum::<f64>() / sh.len() as f64;
                 let un_avg = un.iter().map(|&d| d as f64).sum::<f64>() / un.len() as f64;
+                let sh_max = *sh.iter().max().unwrap_or(&0);
+                let mut un_sorted = un.clone();
+                un_sorted.sort_unstable();
+                let un_med = un_sorted[un_sorted.len() / 2] as f64;
                 live_summary = format!(
-                    "shielded_avg={sh_avg:.1} (n={}) vs unshielded_avg={un_avg:.1} (n={}), cap80={cap_hits}/{}, rejects={cap_rejects}",
+                    "shielded_max={sh_max}/avg={sh_avg:.1}(n={}) vs unshielded_med={un_med:.0}/avg={un_avg:.1}(n={}), front_bs={}/{}, cap80={}/{}, rejects={}",
                     sh.len(),
                     un.len(),
-                    cap_hits + cap_misses
+                    stats.front_bs_hits,
+                    stats.front_bs_hits + stats.front_bs_misses,
+                    stats.cap_hits,
+                    stats.cap_hits + stats.cap_misses,
+                    stats.cap_rejects
                 );
-                if sh_avg >= un_avg {
+                if (sh_max as f64) > un_med * 0.80 || sh_avg >= un_avg * 0.60 {
                     gaps.push(format!(
-                        "live_blow_shield_did_not_reduce_damage(sh_avg={sh_avg:.1}, un_avg={un_avg:.1}, sh={sh:?}, un={un:?})"
+                        "live_blow_3x_shield_missed_block(sh_max={sh_max}, un_med={un_med:.1}, sh_avg={sh_avg:.1}, un_avg={un_avg:.1}, sh={sh:?}, un={un:?})"
                     ));
                 }
             }
-            let cap_total = cap_hits + cap_misses;
-            if cap_total < 24 || cap_hits < 12 || cap_misses < 1 {
+            let front_bs_total = stats.front_bs_hits + stats.front_bs_misses;
+            if front_bs_total < 8 || stats.front_bs_hits > 3 {
                 gaps.push(format!(
-                    "live_blow_80_cap_failed(hits={cap_hits}, misses={cap_misses}, rejects={cap_rejects}, total={cap_total})"
+                    "live_backstab_front_3pct_cap_failed(hits={}, misses={}, total={front_bs_total})",
+                    stats.front_bs_hits, stats.front_bs_misses
+                ));
+            }
+            let cap_total = stats.cap_hits + stats.cap_misses;
+            if cap_total < 34 || stats.cap_hits < 20 || stats.cap_misses < 1 {
+                gaps.push(format!(
+                    "live_blow_80_cap_failed(hits={}, misses={}, rejects={}, total={cap_total})",
+                    stats.cap_hits, stats.cap_misses, stats.cap_rejects
                 ));
             }
         }
@@ -3573,8 +3686,15 @@ fn check_new_1_9_resurrect_low_wit(
         }
     }
     let pet_wit11 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(100.0, 11);
-    if !(30.0..100.0).contains(&pet_wit11) {
-        gaps.push(format!("pet_wit11_formula_out_of_range({pet_wit11:.2}%)"));
+    let pet_200_wit4 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(200.0, 4);
+    let pet_200_wit19 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(200.0, 19);
+    if !(30.0..100.0).contains(&pet_wit11)
+        || (pet_200_wit4 - 92.0).abs() > 1e-6
+        || (pet_200_wit19 - 100.0).abs() > 1e-6
+    {
+        gaps.push(format!(
+            "pet_resurrect_formula_mismatch(p100_wit11={pet_wit11:.2}%, p200_wit4={pet_200_wit4:.2}%, p200_wit19={pet_200_wit19:.2}%)"
+        ));
     }
 
     // Live TCP: fresh Lv10 victim dies to Gora Werewolf -> Lv40 Shillien Oracle (38->42, base WIT=19 < 20)
@@ -3913,13 +4033,16 @@ fn check_new_1_9_resurrect_low_wit(
             ));
         }
         so.pump(Duration::from_millis(250));
-        let (pdead_before, _, _) = read_pet_state_ro(db_path, collar_obj)?;
+        let (pdead_before, _, pexp_dead, plost_before) = read_pet_state_ro(db_path, collar_obj)?;
         if pdead_before != 1 {
             gaps.push(format!("pet_6387_not_dead_in_db(dead={pdead_before})"));
         }
+        if plost_before <= 0 {
+            gaps.push(format!("pet_6387_missing_death_exp_loss(exp={pexp_dead}, lost_exp={plost_before})"));
+        }
 
-        // Cast 6387 via RequestUseItem on dead wolf corpse -> MagicSkillUse(2179) -> revived!
-        // `so` already had `pet_obj_id` selected from the alive negative control; cancel first
+        // Cast 6387 via RequestUseItem on dead wolf corpse -> MagicSkillUse(2179) -> revived with 100% EXP!
+        // `so` (WIT=19) already had `pet_obj_id` selected from the alive negative control; cancel first
         // so selecting the dead corpse re-emits MyTargetSelected (0xa6).
         let _ = so.target_cancel();
         so.pump(Duration::from_millis(100));
@@ -3941,7 +4064,7 @@ fn check_new_1_9_resurrect_low_wit(
             if so.packets_from(seq_pr).any(|p| p.opcode == Some(0x49)) {
                 return Err("pet_6387_cast_interrupted_0x49".to_string());
             }
-            if let Ok((dead, hp, _)) = read_pet_state_ro(db_path, collar_obj)
+            if let Ok((dead, hp, _, _)) = read_pet_state_ro(db_path, collar_obj)
                 && dead == 0
                 && hp > 0.0
             {
@@ -3949,11 +4072,17 @@ fn check_new_1_9_resurrect_low_wit(
                 break;
             }
         }
-        let (pdead_after, php_after, plost_after) = read_pet_state_ro(db_path, collar_obj)?;
+        let (pdead_after, php_after, pexp_after, plost_after) = read_pet_state_ro(db_path, collar_obj)?;
         let pet_cnt_after = read_item_amount_ro(db_path, "HeadlessLwC", PET_RES_ID)?;
+        let expected_pexp_after = pexp_dead.saturating_add(plost_before);
         if !pet_revived || pdead_after != 0 || php_after <= 0.0 || plost_after != 0 {
             gaps.push(format!(
                 "pet_6387_did_not_revive(revived={pet_revived}, dead={pdead_after}, hp={php_after}, lost_exp={plost_after})"
+            ));
+        }
+        if plost_before > 0 && pexp_after != expected_pexp_after {
+            gaps.push(format!(
+                "pet_6387_exp_not_100pct_restored(exp_dead={pexp_dead}, lost_exp={plost_before}, exp_after={pexp_after}, expected={expected_pexp_after})"
             ));
         }
         if pet_cnt_after != 1 {
@@ -3978,11 +4107,13 @@ fn check_new_1_9_resurrect_low_wit(
 }
 
 fn check_new_1_10_positional_90_deg_sectors(
+    repo_root: &Path,
     game_port: u16,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    // 1. Pure-core 90-degree front/side/behind checks on both `is_behind_target` and `position_context`.
-    // Target faces +X (head = 0).
+    // 1. Pure-core 90-degree front/side/behind checks on `is_behind_target`, `position_context`,
+    //    melee `hit_chance`, and `c4_blow_land_chance_with_mode` across both ±45° boundaries.
+    //    Target faces +X (head = 0).
     let rad40 = 40.0_f64.to_radians();
     let rad50 = 50.0_f64.to_radians();
     let behind_40 = is_behind_target(-100.0 * rad40.cos(), 100.0 * rad40.sin(), 0.0, 0.0, 0);
@@ -4002,14 +4133,104 @@ fn check_new_1_10_positional_90_deg_sectors(
             "front_sector_mismatch(ctx40={p_front_40:?}, ctx50={p_front_50:?})"
         ));
     }
+    // Diverging combat formulas across ±45° front/side and ±45° rear/side boundaries:
+    let h_f40 = hit_chance(20.0, 20.0, p_front_40, 0.0);
+    let h_f50 = hit_chance(20.0, 20.0, p_front_50, 0.0);
+    let h_b50 = hit_chance(20.0, 20.0, p_back_50, 0.0);
+    let h_b40 = hit_chance(20.0, 20.0, p_back_40, 0.0);
+    if !(h_f40 < h_f50 && (h_f50 - h_b50).abs() < 1e-9 && h_b50 < h_b40) {
+        gaps.push(format!(
+            "melee_hit_chance_sector_divergence_failed(f40={h_f40:.4}, f50={h_f50:.4}, b50={h_b50:.4}, b40={h_b40:.4})"
+        ));
+    }
+    let mb_f40 = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, p_front_40.behind, p_front_40.front, false);
+    let mb_f50 = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, p_front_50.behind, p_front_50.front, false);
+    let mb_b50 = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, p_back_50.behind, p_back_50.front, false);
+    let mb_b40 = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, p_back_40.behind, p_back_40.front, false);
+    if !(mb_f40 < mb_f50 && (mb_f50 - mb_b50).abs() < 1e-9 && mb_b50 < mb_b40) {
+        gaps.push(format!(
+            "blow_land_sector_divergence_failed(f40={mb_f40:.4}, f50={mb_f50:.4}, b50={mb_b50:.4}, b40={mb_b40:.4})"
+        ));
+    }
 
-    // 2. Live GameServer TCP E2E: stationary Paladin Lv74 facing +X (head = 0); 4 TH attackers behind
-    // (~37.5° off back axis) vs 4 TH attackers side (~52.5° off back axis) vs 4 TH attackers front
-    // (~37.5° off front axis) cast Backstab (30) across 3 parallel rounds (12 casts per sector).
+    // 1b. Strict non-comment/non-test Layer-1 source wiring audit of `blow_skills.rs` and `combat.rs`:
+    //     both MUST classify front/behind via `position_context(` with NO hardcoded `120.0` front-sector
+    //     override or `front = false` stub (reverting `blow_skills.rs:269` to 120° or `front = false` fails immediately).
+    let blow_rs = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server")
+        .join("blow_skills.rs");
+    match fs::read_to_string(&blow_rs) {
+        Ok(raw) => {
+            let cleaned = strip_rust_comments_strings_tests_and_bots(&raw);
+            let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+            if let Some(start) = compact.find("fn apply_blow_damage(") {
+                let end = compact[start..]
+                    .find("fn apply_charge_spender_damage(")
+                    .map(|off| start + off)
+                    .unwrap_or(compact.len());
+                let body = &compact[start..end];
+                if !body.contains("position_context(")
+                    || !body.contains(".behind")
+                    || !body.contains(".front")
+                    || body.contains("120.0")
+                    || body.contains("front = false")
+                    || body.contains("front: false")
+                    || body.contains("let front = is_facing")
+                {
+                    gaps.push("blow_skills_apply_blow_damage_positional_wiring_violation".to_string());
+                }
+            } else {
+                gaps.push("blow_skills_apply_blow_damage_not_found".to_string());
+            }
+        }
+        Err(e) => gaps.push(format!("read_blow_skills_rs_failed: {e}")),
+    }
+    let combat_rs = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server")
+        .join("combat.rs");
+    match fs::read_to_string(&combat_rs) {
+        Ok(raw) => {
+            let cleaned = strip_rust_comments_strings_tests_and_bots(&raw);
+            let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+            let pos_calls = compact.matches("position_context(").count();
+            if pos_calls < 3
+                || compact.contains("120.0")
+                || compact.contains("front = false")
+                || compact.contains("front: false")
+            {
+                gaps.push(format!(
+                    "combat_rs_positional_wiring_violation(position_context_calls={pos_calls})"
+                ));
+            }
+        }
+        Err(e) => gaps.push(format!("read_combat_rs_failed: {e}")),
+    }
+
+    // 2. Live GameServer TCP E2E: stationary Paladin Lv74 facing +X (head = 0); HP/CP reset every round.
+    //    - Rear ±45° boundary via Backstab (30): 4 THs at (-30, +23) (37.5° off back -> BEHIND ~80%)
+    //      vs 4 THs at (-23, -30) (52.5° off back -> SIDE 3%; old 120° rear sector called this BEHIND!).
+    //    - Front ±45° boundary via Mortal Blow (16, non-backstab so front/side do NOT collapse to 3%):
+    //      4 THs at (+30, +23) (37.5° off front -> FRONT ~55%) and 4 THs at (+23, +30) (52.5° off front -> SIDE ~60.5%).
     const PALADIN_CLASS_ID: i32 = 5;
     const TREASURE_HUNTER_CLASS_ID: i32 = 8;
     const DAGGER_ID: i32 = 10;
-    let live_res: Result<(usize, usize, usize, usize, usize, usize), String> = (|| {
+    struct SectorLiveStats {
+        bh: usize,
+        bm: usize,
+        srh: usize,
+        srm: usize,
+        fh: usize,
+        fm: usize,
+        fsh: usize,
+        fsm: usize,
+    }
+    let live_res: Result<SectorLiveStats, String> = (|| {
         let (mut target, _) = login_or_create_char(game_port, "headless_pa_t", "HeadlessPaT", 0, timeout)?;
         admin_set_level(&mut target, 20, timeout)?;
         admin_change_class(&mut target, KNIGHT_CLASS_ID, timeout)?;
@@ -4064,109 +4285,115 @@ fn check_new_1_10_positional_90_deg_sectors(
         };
 
         let mut behind_atks = Vec::new();
-        let mut side_atks = Vec::new();
+        let mut side_rear_atks = Vec::new();
         let mut front_atks = Vec::new();
+        let mut front_side_atks = Vec::new();
         for i in 0..4 {
             // 37.5° off back axis (|offset|=142.5°, dist=37.8 <= 40) -> BEHIND
             behind_atks.push(spawn_th(i, "b", -30, 23)?);
-            // 52.5° off back axis (|offset|=127.5°, dist=37.8 <= 40) -> SIDE (old 120° sector called this behind!)
-            side_atks.push(spawn_th(i, "s", -23, -30)?);
+            // 52.5° off back axis (|offset|=127.5°, dist=37.8 <= 40) -> SIDE (old 120° sector called this BEHIND!)
+            side_rear_atks.push(spawn_th(i, "s", -23, -30)?);
             // 37.5° off front axis (|offset|=37.5°, dist=37.8 <= 40) -> FRONT
             front_atks.push(spawn_th(i, "f", 30, 23)?);
+            // 52.5° off front axis (|offset|=52.5°, dist=37.8 <= 40) -> SIDE (old 120° sector called this FRONT!)
+            front_side_atks.push(spawn_th(i, "q", 23, 30)?);
         }
 
-        let (mut b_hits, mut b_misses, mut s_hits, mut s_misses, mut f_hits, mut f_misses) =
-            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        let mut stats = SectorLiveStats {
+            bh: 0,
+            bm: 0,
+            srh: 0,
+            srm: 0,
+            fh: 0,
+            fm: 0,
+            fsh: 0,
+            fsm: 0,
+        };
         for round in 0..3 {
+            // Restore target HP/CP before every round so the Paladin never dies mid-sample.
+            admin_set_level(&mut target, 74, timeout)?;
             let b_seqs: Vec<u64> = behind_atks.iter().map(|c| c.next_seq()).collect();
-            let s_seqs: Vec<u64> = side_atks.iter().map(|c| c.next_seq()).collect();
+            let sr_seqs: Vec<u64> = side_rear_atks.iter().map(|c| c.next_seq()).collect();
             let f_seqs: Vec<u64> = front_atks.iter().map(|c| c.next_seq()).collect();
-            for c in behind_atks
-                .iter_mut()
-                .chain(side_atks.iter_mut())
-                .chain(front_atks.iter_mut())
-            {
+            let fs_seqs: Vec<u64> = front_side_atks.iter().map(|c| c.next_seq()).collect();
+            let cast_at = Instant::now();
+            for c in behind_atks.iter_mut().chain(side_rear_atks.iter_mut()) {
                 c.skill_use(30, true, false)?;
             }
-            let deadline = Instant::now() + Duration::from_secs(3);
+            for c in front_atks.iter_mut().chain(front_side_atks.iter_mut()) {
+                c.skill_use(16, true, false)?;
+            }
+            let deadline = Instant::now() + Duration::from_secs(4);
             while Instant::now() < deadline {
                 for c in behind_atks
                     .iter_mut()
-                    .chain(side_atks.iter_mut())
+                    .chain(side_rear_atks.iter_mut())
                     .chain(front_atks.iter_mut())
+                    .chain(front_side_atks.iter_mut())
                 {
-                    let _ = c.poll_packet(Duration::from_millis(30));
+                    let _ = c.poll_packet(Duration::from_millis(25));
                 }
                 let _ = target.poll_packet(Duration::from_millis(20));
             }
-            for (c, &sq) in behind_atks.iter().zip(b_seqs.iter()) {
-                for pkt in c.packets_from(sq) {
-                    if pkt.opcode == Some(0x64)
-                        && let Ok(sm) = decode_system_message(&pkt.body)
-                    {
-                        if sm.message_id == 35 {
-                            b_hits += 1;
-                        } else if sm.message_id == 43 {
-                            b_misses += 1;
+            let tally = |atks: &[C4WireClient], seqs: &[u64], hits: &mut usize, misses: &mut usize| {
+                for (c, &sq) in atks.iter().zip(seqs.iter()) {
+                    for pkt in c.packets_from(sq) {
+                        if pkt.opcode == Some(0x64)
+                            && let Ok(sm) = decode_system_message(&pkt.body)
+                        {
+                            if sm.message_id == 35 {
+                                *hits += 1;
+                                break;
+                            } else if sm.message_id == 43 {
+                                *misses += 1;
+                                break;
+                            }
                         }
                     }
                 }
-            }
-            for (c, &sq) in side_atks.iter().zip(s_seqs.iter()) {
-                for pkt in c.packets_from(sq) {
-                    if pkt.opcode == Some(0x64)
-                        && let Ok(sm) = decode_system_message(&pkt.body)
-                    {
-                        if sm.message_id == 35 {
-                            s_hits += 1;
-                        } else if sm.message_id == 43 {
-                            s_misses += 1;
-                        }
-                    }
-                }
-            }
-            for (c, &sq) in front_atks.iter().zip(f_seqs.iter()) {
-                for pkt in c.packets_from(sq) {
-                    if pkt.opcode == Some(0x64)
-                        && let Ok(sm) = decode_system_message(&pkt.body)
-                    {
-                        if sm.message_id == 35 {
-                            f_hits += 1;
-                        } else if sm.message_id == 43 {
-                            f_misses += 1;
-                        }
-                    }
-                }
-            }
+            };
+            tally(&behind_atks, &b_seqs, &mut stats.bh, &mut stats.bm);
+            tally(&side_rear_atks, &sr_seqs, &mut stats.srh, &mut stats.srm);
+            tally(&front_atks, &f_seqs, &mut stats.fh, &mut stats.fm);
+            tally(&front_side_atks, &fs_seqs, &mut stats.fsh, &mut stats.fsm);
             if round < 2 {
-                std::thread::sleep(Duration::from_secs(11));
+                let elapsed = cast_at.elapsed();
+                if elapsed < Duration::from_secs(12) {
+                    std::thread::sleep(Duration::from_secs(12) - elapsed);
+                }
             }
         }
         target.logout_graceful(Duration::from_secs(1));
         for mut c in behind_atks
             .into_iter()
-            .chain(side_atks.into_iter())
+            .chain(side_rear_atks.into_iter())
             .chain(front_atks.into_iter())
+            .chain(front_side_atks.into_iter())
         {
             c.logout_graceful(Duration::from_secs(1));
         }
-        Ok((b_hits, b_misses, s_hits, s_misses, f_hits, f_misses))
+        Ok(stats)
     })();
     let mut live_summary = String::new();
     match live_res {
-        Ok((bh, bm, sh, sm, fh, fm)) => {
-            live_summary = format!("behind={bh}/{}, side={sh}/{}, front={fh}/{}", bh + bm, sh + sm, fh + fm);
-            if bh + bm < 10 || sh + sm < 10 || fh + fm < 10 {
-                gaps.push(format!(
-                    "incomplete_backstab_samples(behind={bh}+{bm}, side={sh}+{sm}, front={fh}+{fm})"
-                ));
-            } else if bh < 5 || sh > 3 || fh > 3 || bh <= sh || bh <= fh {
-                gaps.push(format!(
-                    "live_90deg_sector_failed(behind_hits={bh}/{}, side_hits={sh}/{}, front_hits={fh}/{})",
-                    bh + bm,
-                    sh + sm,
-                    fh + fm
-                ));
+        Ok(st) => {
+            live_summary = format!(
+                "bs_behind={}/{}, bs_side52={}/{}, mb_front37={}/{}, mb_side52={}/{}",
+                st.bh,
+                st.bh + st.bm,
+                st.srh,
+                st.srh + st.srm,
+                st.fh,
+                st.fh + st.fm,
+                st.fsh,
+                st.fsh + st.fsm
+            );
+            if st.bh + st.bm < 10 || st.srh + st.srm < 10 || st.fh + st.fm < 10 || st.fsh + st.fsm < 10 {
+                gaps.push(format!("incomplete_sector_samples({live_summary})"));
+            } else if st.bh < 5 || st.srh > 3 || st.bh <= st.srh {
+                gaps.push(format!("live_90deg_rear_sector_failed({live_summary})"));
+            } else if st.fh < 2 || st.fsh < 2 || (st.fm + st.fsm) < 1 {
+                gaps.push(format!("live_front_side_mortal_blow_band_failed({live_summary})"));
             }
         }
         Err(e) => gaps.push(format!("live_90deg_sector_err: {e}")),
@@ -4347,7 +4574,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     &mut sub,
                     "c4_combat_skills::blow_backstab_caps_shield_and_dex_crit",
                     GROUP,
-                    check_new_1_4_blow_backstab_caps_shield_dex_crit(game_port, timeout),
+                    check_new_1_4_blow_backstab_caps_shield_dex_crit(&config.repo_root, game_port, timeout),
                 );
             }
             finalize_harness(&mut sub, harness);
@@ -4419,7 +4646,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     &mut sub,
                     "c4_combat_skills::positional_angle_sectors_90_deg",
                     GROUP,
-                    check_new_1_10_positional_90_deg_sectors(game_port, timeout),
+                    check_new_1_10_positional_90_deg_sectors(&config.repo_root, game_port, timeout),
                 );
             }
             finalize_harness(&mut sub, harness);
@@ -4697,12 +4924,12 @@ fn read_item_amount_ro(db_path: &Path, char_name: &str, self_id: i32) -> Result<
     .map_err(|e| format!("read-only item amount '{char_name}' selfId={self_id}: {e}"))
 }
 
-fn read_pet_state_ro(db_path: &Path, collar_obj_id: i32) -> Result<(i64, f64, i64), String> {
+fn read_pet_state_ro(db_path: &Path, collar_obj_id: i32) -> Result<(i64, f64, i64, i64), String> {
     let conn = crate::oracles::open_db_readonly(db_path)?;
     conn.query_row(
-        "SELECT dead, hp, lost_exp FROM pet_data WHERE object_id = ?1",
+        "SELECT dead, hp, exp, lost_exp FROM pet_data WHERE object_id = ?1",
         rusqlite::params![i64::from(collar_obj_id)],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )
     .map_err(|e| format!("read-only pet_data state collar={collar_obj_id}: {e}"))
 }

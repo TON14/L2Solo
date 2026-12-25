@@ -953,57 +953,6 @@ pub fn calc_melee_damage(
     damage * p_atk_rnd_mul
 }
 
-/// C4 blow land chance in percent with positional caps:
-/// - Rear-required blows (`BLOW_COND_BEHIND`, e.g., Backstab 30) from front/side
-///   cap at `BLOW_BACKSTAB_FRONT_SIDE_CAP_PCT` (`3%`, non-zero when `rate_mul > 0`).
-/// - Other conditional blows (`BLOW_COND_CRIT` or rear-required from behind) use
-///   `70%` behind / `60%` side / `50%` front scaled by DEX and `rate_mul`,
-///   capped at `BLOW_MAX_LAND_CHANCE_PCT` (`80%`).
-/// - Unconditional blows (`cond == 0`) land at `100%`.
-#[inline]
-pub fn blow_land_chance(cond: u32, dex: f64, rate_mul: f64, behind: bool, front: bool) -> f64 {
-    let dex = if dex.is_finite() { dex } else { 20.0 };
-    let rate = if rate_mul.is_finite() { rate_mul } else { 1.0 };
-    if (cond & BLOW_COND_BEHIND) != 0 && !behind {
-        if rate <= 0.0 {
-            return 0.0;
-        }
-        return (BLOW_BACKSTAB_FRONT_SIDE_CAP_PCT * (1.0 + (dex - 20.0) / 100.0) * rate)
-            .clamp(0.0, BLOW_BACKSTAB_FRONT_SIDE_CAP_PCT);
-    }
-    if (cond & (BLOW_COND_CRIT | BLOW_COND_BEHIND)) == 0 {
-        return 100.0;
-    }
-    let base = if behind {
-        70.0
-    } else if front {
-        50.0
-    } else {
-        60.0
-    };
-    (base * (1.0 + (dex - 20.0) / 100.0) * rate).clamp(0.0, BLOW_MAX_LAND_CHANCE_PCT)
-}
-
-/// C4 blow land roll (`HitRules.blowLands`). `roll` is a uniform `[0, 1)` sample.
-#[inline]
-pub fn blow_lands(
-    cond: u32,
-    dex: f64,
-    rate_mul: f64,
-    behind: bool,
-    front: bool,
-    roll: f64,
-) -> bool {
-    let chance = blow_land_chance(cond, dex, rate_mul, behind, front);
-    if chance <= 0.0 || !roll.is_finite() {
-        return false;
-    }
-    if (cond & (BLOW_COND_CRIT | BLOW_COND_BEHIND)) == 0 {
-        return true;
-    }
-    roll * 100.0 < chance
-}
-
 /// Raw blow damage formula (`Formulas.calcBlowDamage`, latest pre-cutover JS),
 /// before rounding. Mirrors `l2_cold_world_core::hit_rules::calc_blow_damage`.
 #[inline]
@@ -1428,7 +1377,8 @@ pub fn c4_blow_land_chance_with_mode(
     } else {
         BLOW_MAX_LAND_CHANCE_PCT
     };
-    (loc_bonus * height_bonus * df * brf * ((bcp + 100.0) / 100.0) * cbm).clamp(0.0, cap)
+    finite_or_zero(loc_bonus * height_bonus * df * brf * ((bcp + 100.0) / 100.0) * cbm)
+        .clamp(0.0, cap)
 }
 
 /// Canonical C4 blow land chance in percent (`C4Spec.Combat.blowLandChance`).
@@ -1476,7 +1426,7 @@ pub fn c4_blow_lands(
         behind,
         front,
     );
-    finite_or_zero(roll) * 100.0 < chance
+    roll.is_finite() && chance > 0.0 && roll * 100.0 < chance
 }
 
 /// Canonical C4 blow raw damage (`C4Spec.Combat.blowRawDamage`), before rounding.
@@ -2466,29 +2416,17 @@ mod blow_tests {
 
     #[test]
     fn blow_land_chance_matches_c4_formula() {
-        // Critical blow (Mortal Blow 16 / Deadly Blow 263 / Blinding Blow 321):
-        // 70% behind, 60% side, 50% front, +1% per DEX above 20, x blowRateMul, capped at 80%.
-        close(blow_land_chance(BLOW_COND_CRIT, 30.0, 1.0, true, false), 77.0, "behind DEX30");
-        close(blow_land_chance(BLOW_COND_CRIT, 30.0, 1.0, false, false), 66.0, "side DEX30");
-        close(blow_land_chance(BLOW_COND_CRIT, 30.0, 1.0, false, true), 55.0, "front DEX30");
-        close(blow_land_chance(BLOW_COND_CRIT, 20.0, 1.0, true, false), 70.0, "behind DEX20");
-        close(blow_land_chance(BLOW_COND_CRIT, 20.0, 1.6, true, false), 80.0, "Dagger Focus capped 80%");
-        close(blow_land_chance(BLOW_COND_CRIT, 30.0, 0.0, true, false), 0.0, "rateMul 0");
-        // Backstab 30 (condition 0x08): rear capped at 80%, front/side capped at 3%.
-        close(blow_land_chance(BLOW_COND_BEHIND, 30.0, 1.0, true, false), 77.0, "backstab behind");
-        close(blow_land_chance(BLOW_COND_BEHIND, 40.0, 1.0, true, false), 80.0, "backstab behind cap");
-        close(blow_land_chance(BLOW_COND_BEHIND, 30.0, 1.0, false, true), 3.0, "backstab front 3% cap");
-        close(blow_land_chance(BLOW_COND_BEHIND, 10.0, 1.0, false, true), 2.7, "backstab front low dex");
-        close(blow_land_chance(BLOW_COND_BEHIND, 30.0, 0.0, false, true), 0.0, "backstab rateMul 0");
+        // C4 positional ordering (behind 1.3 > side 1.1 > front 1.0) on flat ground (height_bonus 1.1).
+        let behind = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, true, false, false);
+        let side = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, false, false, false);
+        let front = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, false, true, false);
+        close(behind, 71.5, "behind DEX30");
+        close(side, 60.5, "side DEX30");
+        close(front, 55.0, "front DEX30");
         close(
-            blow_land_chance(BLOW_COND_BEHIND | BLOW_COND_CRIT, 30.0, 1.0, true, false),
-            77.0,
-            "behind+crit behind",
-        );
-        close(
-            blow_land_chance(BLOW_COND_BEHIND | BLOW_COND_CRIT, 30.0, 1.0, false, false),
-            3.0,
-            "behind+crit side 3% cap",
+            c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 0.0, 0.0, true, false, false),
+            0.0,
+            "casterBlowMult 0",
         );
         // C4 backstab mode caps front/side at 3% while leaving rear/non-backstab at 80%.
         close(
@@ -2497,14 +2435,27 @@ mod blow_tests {
             "c4 backstab front capped 3%",
         );
         close(
+            c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, false, true),
+            3.0,
+            "c4 backstab side capped 3%",
+        );
+        close(
             c4_blow_land_chance_with_mode(1.25, 1.0, 7300.0, 1.5, 25.0, true, false, true),
             80.0,
             "c4 backstab behind capped 80%",
+        );
+        close(
+            c4_blow_land_chance_with_mode(1.25, 1.0, 7300.0, 1.5, 25.0, true, false, false),
+            80.0,
+            "c4 general behind capped 80%",
         );
         assert!(
             c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, true, false) > 3.0,
             "non-backstab blow keeps standard cap"
         );
+        // Overflow product * 0.0 must never yield NaN.
+        let inf_zero = c4_blow_land_chance_with_mode(1e200, 1e200, 0.0, 0.0, 0.0, true, false, false);
+        assert!(inf_zero.is_finite() && inf_zero == 0.0, "Infinity * 0.0 guarded to 0.0, got {inf_zero}");
         // 3x shield block on blow skills (facing) and 0% from behind.
         let (p1, s1) = c4_shield_chances(20.0, 1.01, true, false);
         let (pb, sb) = c4_blow_shield_chances(20.0, 1.01, true, false);
@@ -2512,25 +2463,14 @@ mod blow_tests {
         assert_eq!(c4_blow_roll_shield(20.0, 1.01, true, false, 0.50, 0.50), SHIELD_DEFENSE_SUCCEED);
         assert_eq!(c4_roll_shield(20.0, 1.01, true, false, 0.50, 0.50), SHIELD_DEFENSE_FAILED);
         assert_eq!(c4_blow_roll_shield(20.0, 1.01, false, false, 0.01, 0.50), SHIELD_DEFENSE_FAILED);
-        // 344 Lethal Blow / 4732-4733 have no land condition: always 100%.
-        close(blow_land_chance(0, 20.0, 1.0, false, true), 100.0, "unconditional blow");
     }
 
     #[test]
-    fn blow_lands_rolls_only_for_critical_blows() {
-        assert!(blow_lands(BLOW_COND_CRIT, 30.0, 1.0, true, false, 0.769));
-        assert!(!blow_lands(BLOW_COND_CRIT, 30.0, 1.0, true, false, 0.771));
-        // Backstab rolls against 77% behind (DEX 30) and 3% front/side cap.
-        assert!(blow_lands(BLOW_COND_BEHIND, 30.0, 1.0, true, false, 0.76));
-        assert!(!blow_lands(BLOW_COND_BEHIND, 30.0, 1.0, true, false, 0.78));
-        assert!(blow_lands(BLOW_COND_BEHIND, 30.0, 1.0, false, true, 0.01));
-        assert!(!blow_lands(BLOW_COND_BEHIND, 30.0, 1.0, false, true, 0.04));
-        // No land condition: lands without rolling.
-        assert!(blow_lands(0, 20.0, 1.0, false, true, 0.999));
-        // Backstab+crit from side uses 3% cap.
-        assert!(blow_lands(BLOW_COND_BEHIND | BLOW_COND_CRIT, 30.0, 1.0, false, false, 0.01));
-        assert!(!blow_lands(BLOW_COND_BEHIND | BLOW_COND_CRIT, 30.0, 1.0, false, false, 0.04));
-        assert!(!blow_lands(BLOW_COND_BEHIND | BLOW_COND_CRIT, 30.0, 0.0, false, false, 0.0));
+    fn blow_lands_uses_strict_less_than_and_rejects_nan_rolls() {
+        assert!(c4_blow_lands(1.01, 1.0, 7300.0, 1.0, 0.0, true, false, 0.7999));
+        assert!(!c4_blow_lands(1.01, 1.0, 7300.0, 1.0, 0.0, true, false, 0.80));
+        assert!(!c4_blow_lands(1.01, 1.0, 7300.0, 1.0, 0.0, true, false, f64::NAN));
+        assert!(!c4_blow_lands(1.01, 1.0, 7300.0, 0.0, 0.0, true, false, 0.0));
     }
 
     #[test]

@@ -926,12 +926,16 @@ fn begin_skill_cast(
     // C4SkillEffects: skills 1016 (Resurrection) and 1254 (Mass Resurrection)
     // scale their base recovery by the caster's effective WIT (baseStat WIT
     // including gear/passive/buff modifiers); 2014/2049/2062 use base power
-    // unchanged; 2179 uses `pet_resurrect_recovery_percent`.
+    // unchanged; 2179 uses `pet_resurrect_recovery_percent` with canonical C4
+    // effect power 200 (100% recovery for all WIT >= 6, scaling down to 80%..96%
+    // for WIT 1..5).
+    const PET_RESURRECT_2179_EFFECT_POWER: f64 = 200.0;
     let resurrect_percent = if is_resurrect_skill {
         if skill_id == 2179 {
-            let base = l2_cold_world_core::resurrect::resurrect_base_power(2179, 1)
-                .unwrap_or(power.max(0.0));
-            l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(base, caster_wit)
+            l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(
+                PET_RESURRECT_2179_EFFECT_POWER,
+                caster_wit,
+            )
         } else {
             let resolved = l2_cold_world_core::resurrect::resurrect_recovery_percent(
                 skill_id,

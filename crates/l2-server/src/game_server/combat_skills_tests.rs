@@ -1038,6 +1038,66 @@ fn blow_dex_crit_80_cap_and_90_deg_front_side_behind_sectors() {
     assert!(test_pos("sec_side_50", 23, 30, seed_front_vs_side), "side 52.5° hits 51.5-54.5% roll");
     assert!(!test_pos("sec_side_50_hi", 23, 30, seed_side_vs_behind), "side 52.5° misses 57.5-64% roll");
     assert!(test_pos("sec_behind_40", -30, 23, seed_side_vs_behind), "behind 37.5° hits 57.5-64% roll");
+
+    // 4. 90-degree front vs side vs behind boundary in `combat.rs` normal melee hit resolution
+    // (`start_player_melee_swing` -> `position_context` -> `hit_chance`).
+    // With equal accuracy/evasion (50 vs 50): front = 0.80 (night 0.72), side = 0.84 (night 0.76),
+    // behind = 0.88 (night 0.80). Reverting front 90° -> 120° makes (+23, +30) miss!
+    let night_now = super::stat_sources::is_game_night_now();
+    let melee_front_ch = hit_chance(
+        50.0,
+        50.0,
+        PositionContext { behind: false, front: true, night: night_now },
+        0.0,
+    );
+    let melee_side_ch = hit_chance(
+        50.0,
+        50.0,
+        PositionContext { behind: false, front: false, night: night_now },
+        0.0,
+    );
+    let melee_behind_ch = hit_chance(
+        50.0,
+        50.0,
+        PositionContext { behind: true, front: false, night: night_now },
+        0.0,
+    );
+    let melee_seed_fs = find_seed_land(melee_front_ch + 0.005, melee_side_ch - 0.005);
+    let melee_seed_sb = find_seed_land(melee_side_ch + 0.005, melee_behind_ch - 0.005);
+    let test_melee_pos = |tag: &str, dx: i32, dy: i32, seed: u64| -> bool {
+        let mut w = build_world(
+            tag,
+            WorldSpec {
+                equipped: &[(DAGGER_ID, 7)],
+                player_x: MOB_X + dx,
+                mob_evasion: 50.0,
+                seed,
+                ..base_spec()
+            },
+        );
+        let mob_eff_evasion = l2_hot_combat_core::npc_collective_evasion(1.0, 30, 50.0);
+        if let Some(s) = w.state.sessions.get_mut(&1)
+            && let Some(actor) = s.actor.as_mut()
+        {
+            actor.combat.accur = mob_eff_evasion;
+        }
+        let _ = w.state.hot_world.set_position(
+            w.player_id,
+            (MOB_X + dx) as f32,
+            (WORLD_Y + dy) as f32,
+            WORLD_Z as f32,
+        );
+        let hp0 = w.entity_hp(w.mob_id);
+        w.state.npc_world.rng = CombatRng::new(seed);
+        let (_, hit_at, _) = start_melee_swing(&mut w);
+        let mut out = Vec::new();
+        tick_combat(&w.world_data, &w.store, &mut w.state, hit_at + 1, &mut out);
+        w.entity_hp(w.mob_id) < hp0
+    };
+    assert!(!test_melee_pos("melee_front_37", 30, 23, melee_seed_fs), "melee front 37.5° misses");
+    assert!(test_melee_pos("melee_side_52", 23, 30, melee_seed_fs), "melee side 52.5° hits");
+    assert!(!test_melee_pos("melee_side_rear_52", -23, -30, melee_seed_sb), "melee rear-side 52.5° misses");
+    assert!(test_melee_pos("melee_behind_37", -30, 23, melee_seed_sb), "melee behind 37.5° hits");
 }
 
 #[test]

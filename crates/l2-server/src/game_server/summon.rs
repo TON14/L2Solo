@@ -3757,7 +3757,15 @@ mod tests {
             .sum();
         assert_eq!(count_after_neg, 2);
 
-        // Positive control: dead wolf target consumes exactly 1 scroll (2 -> 1) and revives.
+        // Positive control: low-WIT caster (WIT=11, e.g. Fighter; Shillien Oracle has WIT=19)
+        // using Blessed Pet Resurrection Scroll 6387 (skill 2179, C4 effect power 200 -> 100%
+        // for all WIT >= 6) consumes exactly 1 scroll (2 -> 1) and restores 100% of lost EXP.
+        if let Some(actor) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+            actor.combat.wit = 11;
+        }
+        let dead_rec = store.lock().unwrap().load_pet_data(collar).unwrap().unwrap();
+        assert!(dead_rec.dead, "wolf must be dead in pet_data before 6387");
+        assert!(dead_rec.lost_exp > 0, "wolf death must record non-zero lost_exp");
         if let Some(s) = state.sessions.get_mut(&1) {
             s.target_id = Some(wolf_id as i32);
         }
@@ -3790,6 +3798,14 @@ mod tests {
         tick_combat(&world_data, &store, &mut state, end_at + 1, &mut out);
         assert!(!state.npc_world.npcs.get(&wolf_id).unwrap().dead);
         assert!(!state.npc_world.summons.get(&wolf_id).unwrap().pet_dead);
+        let revived_rec = store.lock().unwrap().load_pet_data(collar).unwrap().unwrap();
+        assert!(!revived_rec.dead);
+        assert_eq!(revived_rec.lost_exp, 0);
+        assert_eq!(
+            revived_rec.exp,
+            dead_rec.exp.saturating_add(dead_rec.lost_exp),
+            "6387/2179 must restore 100% of lost EXP even for low-WIT (WIT=11) caster"
+        );
         let count_after_pos: i64 = store
             .lock()
             .unwrap()
