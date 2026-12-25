@@ -1351,6 +1351,10 @@ fn lint_lexed_rust_file(
     violations
 }
 
+fn is_sqlite_conflict_action(tok: &str) -> bool {
+    matches!(tok, "ABORT" | "FAIL" | "IGNORE" | "REPLACE" | "ROLLBACK")
+}
+
 fn looks_like_sql_mutation(raw: &str) -> bool {
     let tokens: Vec<String> = raw
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -1359,11 +1363,17 @@ fn looks_like_sql_mutation(raw: &str) -> bool {
         .collect();
     for i in 0..tokens.len() {
         let t = tokens[i].as_str();
-        if (t == "INSERT" || t == "REPLACE")
-            && tokens.get(i + 1).is_some_and(|n| n == "INTO")
-            && tokens.get(i + 2).is_some()
-        {
-            return true;
+        if t == "INSERT" || t == "REPLACE" {
+            let mut j = i + 1;
+            if t == "INSERT"
+                && tokens.get(j).is_some_and(|n| n == "OR")
+                && tokens.get(j + 1).is_some_and(|n| is_sqlite_conflict_action(n))
+            {
+                j += 2;
+            }
+            if tokens.get(j).is_some_and(|n| n == "INTO") && tokens.get(j + 1).is_some() {
+                return true;
+            }
         }
         if t == "DELETE"
             && tokens.get(i + 1).is_some_and(|n| n == "FROM")
@@ -1371,11 +1381,21 @@ fn looks_like_sql_mutation(raw: &str) -> bool {
         {
             return true;
         }
-        if t == "UPDATE"
-            && tokens.get(i + 1).is_some()
-            && tokens.get(i + 2).is_some_and(|n| n == "SET")
-        {
-            return true;
+        if t == "UPDATE" {
+            let mut j = i + 1;
+            if tokens.get(j).is_some_and(|n| n == "OR")
+                && tokens.get(j + 1).is_some_and(|n| is_sqlite_conflict_action(n))
+            {
+                j += 2;
+            }
+            // Match `UPDATE tbl SET` OR schema-qualified `UPDATE main.tbl SET` (1 or 2 ident tokens before SET).
+            if tokens.get(j).is_some()
+                && (tokens.get(j + 1).is_some_and(|n| n == "SET")
+                    || (tokens.get(j + 1).is_some()
+                        && tokens.get(j + 2).is_some_and(|n| n == "SET")))
+            {
+                return true;
+            }
         }
     }
     false
@@ -1388,20 +1408,48 @@ fn find_rw_sqlite_in_oracle(
     non_prod_ranges: &[(usize, usize)],
 ) -> Vec<StaticLintViolation> {
     let mut violations = Vec::new();
-    for (idx, scrubbed_line) in lexed.scrubbed.lines().enumerate() {
-        let line_no = idx + 1;
-        if line_in_ranges(line_no, non_prod_ranges) {
+    // Build a whitespace-free token stream mapped back to 1-based line numbers so multiline/spaced
+    // `Connection::\nopen (p)` and `Connection::open_with_flags_and_vfs(...)` cannot bypass Rule 7.
+    let mut compact = String::with_capacity(lexed.scrubbed.len());
+    let mut byte_lines: Vec<usize> = Vec::with_capacity(lexed.scrubbed.len());
+    let mut cur_line = 1usize;
+    for ch in lexed.scrubbed.chars() {
+        if ch == '\n' {
+            cur_line += 1;
             continue;
         }
-        for needle in [
-            "Connection::open(",
-            "Connection::open_with_flags(",
-            "SQLITE_OPEN_READ_WRITE",
-            "SQLITE_OPEN_CREATE",
-        ] {
-            if scrubbed_line.contains(needle) {
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        if !line_in_ranges(cur_line, non_prod_ranges) {
+            let start_len = compact.len();
+            compact.push(ch);
+            for _ in start_len..compact.len() {
+                byte_lines.push(cur_line);
+            }
+        }
+    }
+    let mut seen_lines = BTreeSet::new();
+    for needle in [
+        "Connection::open(",
+        "Connection::open_with_flags(",
+        "Connection::open_with_flags_and_vfs(",
+        "Connection::open_in_memory(",
+        "SQLITE_OPEN_READ_WRITE",
+        "SQLITE_OPEN_CREATE",
+        "smokes::open_db(",
+        "smokes::ensure_account(",
+        "smokes::set_char_state(",
+        "smokes::set_char_location(",
+        "smokes::insert_item(",
+    ] {
+        let mut search_from = 0usize;
+        while let Some(rel) = compact[search_from..].find(needle) {
+            let pos = search_from + rel;
+            let line_no = byte_lines.get(pos).copied().unwrap_or(1);
+            if seen_lines.insert(line_no) {
                 let snippet = raw_lines
-                    .get(idx)
+                    .get(line_no.saturating_sub(1))
                     .copied()
                     .unwrap_or("")
                     .trim()
@@ -1417,8 +1465,8 @@ fn find_rw_sqlite_in_oracle(
                     ),
                     snippet,
                 });
-                break;
             }
+            search_from = pos + needle.len();
         }
     }
     for lit in &lexed.strings {
@@ -1438,7 +1486,7 @@ fn find_rw_sqlite_in_oracle(
                 rule: "no-rw-sqlite-in-oracles".to_string(),
                 file: norm_rel_path.to_string(),
                 line: lit.line,
-                message: "Oracle string literal contains SQL mutation (`INSERT INTO`/`UPDATE ... SET`/`DELETE FROM`/`REPLACE INTO`); oracles must never SQL-seed runtime outcomes.".to_string(),
+                message: "Oracle string literal contains SQL mutation (`INSERT [OR ...] INTO`/`UPDATE [OR ...] ... SET`/`DELETE FROM`/`REPLACE INTO`); oracles must never SQL-seed runtime outcomes.".to_string(),
                 snippet,
             });
         }

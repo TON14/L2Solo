@@ -1993,15 +1993,22 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             };
             let db_path = harness.db_path().to_path_buf();
             let _ = admin_set_level(&mut c1, 20, timeout);
-            if config.matches_check("c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout") {
-                record_check(
-                    &mut sub,
-                    "c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout",
-                    GROUP,
-                    check_new_2_6_pet_hunger_autofeed(&mut c1, &db_path, timeout),
-                );
+            let want_hunger = config.matches_check("c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout");
+            let want_pet_inv = config.matches_check("c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop");
+            let want_pet_shots = config.matches_check("c4_party_pets_ai::pet_summon_soulshot_spiritshot");
+            if want_hunger || want_pet_inv {
+                // `check_new_2_6` summons the Wolf and buys WOLF_FOOD_ID (2515) needed by `check_new_2_7`.
+                let hunger_res = check_new_2_6_pet_hunger_autofeed(&mut c1, &db_path, timeout);
+                if want_hunger {
+                    record_check(
+                        &mut sub,
+                        "c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout",
+                        GROUP,
+                        hunger_res,
+                    );
+                }
             }
-            if config.matches_check("c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop") {
+            if want_pet_inv {
                 record_check(
                     &mut sub,
                     "c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop",
@@ -2009,7 +2016,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     check_new_2_7_pet_inventory_rename_pk(&mut c1, timeout),
                 );
             }
-            if config.matches_check("c4_party_pets_ai::pet_summon_soulshot_spiritshot") {
+            if want_pet_shots {
                 record_check(
                     &mut sub,
                     "c4_party_pets_ai::pet_summon_soulshot_spiritshot",
@@ -2151,12 +2158,21 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             };
             let _ = admin_set_level(&mut c1, 20, timeout);
             let _ = admin_set_level(&mut c2, 20, timeout);
+            // Equip starter weapon on c1 so raid engage/leash probes keep full melee cadence.
+            let _ = admin_give_adena(&mut c1, CHAR_1, 50_000, timeout);
+            if let Ok(items) = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)
+                && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+            {
+                let _ = c1.use_item(wpn.object_id);
+                c1.pump(Duration::from_millis(120));
+            }
 
             let want_cubics = config.matches_check("c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean");
             let want_aggro = config.matches_check("c4_party_pets_ai::mob_aggro_scaling_and_hate_skills");
             if want_cubics || want_aggro {
                 match login_or_create_char(game_port, "headless_4", "HeadlessChar4", 0, timeout) {
                     Ok((mut c4, _)) => {
+                        let mut aggro_ready = want_cubics;
                         if want_cubics {
                             record_check(
                                 &mut sub,
@@ -2166,27 +2182,25 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             );
                         } else if want_aggro {
                             // Promote c4 to Lv43 Dark Avenger (6) so Aggression (28) is available standalone.
-                            if let Err(err) = (|| -> Result<(), String> {
+                            match (|| -> Result<(), String> {
                                 admin_set_level(&mut c4, 20, timeout)?;
                                 admin_change_class(&mut c4, KNIGHT_CLASS_ID, timeout)?;
                                 admin_set_level(&mut c4, 43, timeout)?;
                                 admin_change_class(&mut c4, DARK_AVENGER_CLASS_ID, timeout)?;
                                 Ok(())
                             })() {
-                                record_check(
-                                    &mut sub,
-                                    "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
-                                    GROUP,
-                                    Err(fail_msg(format!("standalone DA promotion failed: {err}"))),
-                                );
-                                c4.logout_graceful(Duration::from_secs(2));
-                                c1.logout_graceful(Duration::from_secs(3));
-                                c2.logout_graceful(Duration::from_secs(3));
-                                finalize_harness(&mut sub, harness);
-                                return sub;
+                                Ok(()) => aggro_ready = true,
+                                Err(err) => {
+                                    record_check(
+                                        &mut sub,
+                                        "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
+                                        GROUP,
+                                        Err(fail_msg(format!("standalone DA promotion failed: {err}"))),
+                                    );
+                                }
                             }
                         }
-                        if want_aggro {
+                        if want_aggro && aggro_ready {
                             record_check(
                                 &mut sub,
                                 "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
@@ -2255,8 +2269,14 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         match res {
             Ok(mut sub) => {
                 ctx.checks.append(&mut sub.checks);
-                if ctx.server_log_tail.is_none() {
-                    ctx.server_log_tail = sub.server_log_tail;
+                if let Some(tail) = sub.server_log_tail {
+                    match &mut ctx.server_log_tail {
+                        Some(existing) => {
+                            existing.push_str("\n---\n");
+                            existing.push_str(&tail);
+                        }
+                        None => ctx.server_log_tail = Some(tail),
+                    }
                 }
             }
             Err(()) => {

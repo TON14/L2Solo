@@ -2524,7 +2524,9 @@ fn check_new_1_3_dispel_cancel_bane_mass(
                 }
             };
             // Interleave 1344 & 1345 casts because they have independent 30s reuse timers:
-            // firing 1345 immediately during 1344's cooldown halves wall time while keeping full assertions.
+            // firing 1345 immediately during 1344's cooldown halves wall time while requiring a
+            // fresh post-cast 0x7f (never falling back to seq=0) and verifying mutual buff isolation
+            // (1344 must not remove Acumen 1085; 1345 must not remove Haste 1086).
             let mut mwb_ok = false;
             let mut mmb_ok = false;
             for _round in 0..10 {
@@ -2532,15 +2534,16 @@ fn check_new_1_3_dispel_cancel_bane_mass(
                     let seq_mw = tgt.next_seq();
                     cast_mass_bane_once(&mut staker, 1344)?;
                     tgt.pump(Duration::from_millis(900));
-                    let icons = if tgt.packets_from(seq_mw).any(|p| p.opcode == Some(0x7f)) {
-                        latest_abnormal_entries(&tgt, seq_mw)
-                    } else {
-                        latest_abnormal_entries(&tgt, 0)
-                    };
-                    if !icons.iter().any(|(sid, _, _)| *sid == 1086) {
-                        mwb_ok = true;
-                        if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
-                            gaps.push(format!("mass_warrior_bane_1344_removed_unrelated_buffs(icons={icons:?})"));
+                    if tgt.packets_from(seq_mw).any(|p| p.opcode == Some(0x7f)) {
+                        let icons = latest_abnormal_entries(&tgt, seq_mw);
+                        if !mmb_ok && !icons.iter().any(|(sid, _, _)| *sid == 1085) {
+                            gaps.push(format!("mass_warrior_bane_1344_removed_mage_buff_1085(icons={icons:?})"));
+                        }
+                        if !icons.iter().any(|(sid, _, _)| *sid == 1086) {
+                            mwb_ok = true;
+                            if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
+                                gaps.push(format!("mass_warrior_bane_1344_removed_unrelated_buffs(icons={icons:?})"));
+                            }
                         }
                     }
                 }
@@ -2548,15 +2551,16 @@ fn check_new_1_3_dispel_cancel_bane_mass(
                     let seq_mm = tgt.next_seq();
                     cast_mass_bane_once(&mut staker, 1345)?;
                     tgt.pump(Duration::from_millis(900));
-                    let icons = if tgt.packets_from(seq_mm).any(|p| p.opcode == Some(0x7f)) {
-                        latest_abnormal_entries(&tgt, seq_mm)
-                    } else {
-                        latest_abnormal_entries(&tgt, 0)
-                    };
-                    if !icons.iter().any(|(sid, _, _)| *sid == 1085) {
-                        mmb_ok = true;
-                        if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
-                            gaps.push(format!("mass_mage_bane_1345_removed_unrelated_buffs(icons={icons:?})"));
+                    if tgt.packets_from(seq_mm).any(|p| p.opcode == Some(0x7f)) {
+                        let icons = latest_abnormal_entries(&tgt, seq_mm);
+                        if !mwb_ok && !icons.iter().any(|(sid, _, _)| *sid == 1086) {
+                            gaps.push(format!("mass_mage_bane_1345_removed_warrior_buff_1086(icons={icons:?})"));
+                        }
+                        if !icons.iter().any(|(sid, _, _)| *sid == 1085) {
+                            mmb_ok = true;
+                            if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
+                                gaps.push(format!("mass_mage_bane_1345_removed_unrelated_buffs(icons={icons:?})"));
+                            }
                         }
                     }
                 }
@@ -3920,8 +3924,14 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         match res {
             Ok(mut sub) => {
                 ctx.checks.append(&mut sub.checks);
-                if ctx.server_log_tail.is_none() {
-                    ctx.server_log_tail = sub.server_log_tail;
+                if let Some(tail) = sub.server_log_tail {
+                    match &mut ctx.server_log_tail {
+                        Some(existing) => {
+                            existing.push_str("\n---\n");
+                            existing.push_str(&tail);
+                        }
+                        None => ctx.server_log_tail = Some(tail),
+                    }
                 }
             }
             Err(()) => {

@@ -695,11 +695,11 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             return Err("conditional if/else, unparenthesized/nested header if/match, expression-position match/else, enum/struct headers, foo.ctx.fail, and match-arm ctx.fail() must pass no-unconditional-oracle-fail".to_string());
         }
 
-        // Rule 7: `no-rw-sqlite-in-oracles` (paired positive + negative controls for anti-SQL-seeding)
-        let bad_sql_oracle = "pub fn seed(p: &std::path::Path) {\n    let conn = rusqlite::Connection::open(p).unwrap();\n    let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE);\n    let _ = conn.execute(\"INSERT INTO items (id) VALUES (1)\", []);\n    let _ = conn.execute(\"UPDATE characters SET level = 74 WHERE id = 1\", []);\n    let _ = conn.execute(\"DELETE FROM items WHERE id = 1\", []);\n}\n#[cfg(test)]\nmod tests { fn t(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); let _ = \"INSERT INTO items VALUES (1)\"; } }\n";
+        // Rule 7: `no-rw-sqlite-in-oracles` (paired positive + negative controls incl. multiline/spaced, VFS, conflict/schema SQL clauses, and smokes:: RW bypass)
+        let bad_sql_oracle = "pub fn seed(p: &std::path::Path) {\n    let conn = rusqlite::Connection::\n        open (p).unwrap();\n    let _ = rusqlite::Connection::open_with_flags_and_vfs(p, rusqlite::OpenFlags::default(), \"unix\");\n    let _ = crate::smokes::open_db(p);\n    let _ = conn.execute(\"INSERT OR IGNORE INTO items (id) VALUES (1)\", []);\n    let _ = conn.execute(\"UPDATE OR REPLACE main.characters SET level = 74 WHERE id = 1\", []);\n    let _ = conn.execute(\"UPDATE main.characters SET level = 74 WHERE id = 1\", []);\n    let _ = conn.execute(\"DELETE FROM items WHERE id = 1\", []);\n}\n#[cfg(test)]\nmod tests { fn t(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); let _ = \"INSERT OR IGNORE INTO items VALUES (1)\"; } }\n";
         let v7 = lint_rust_file_source("crates/l2-base-c4-verifier/src/oracles/sample.rs", bad_sql_oracle);
-        if v7.len() != 5 || v7.iter().any(|v| v.rule != "no-rw-sqlite-in-oracles") {
-            return Err(format!("expected 5 no-rw-sqlite-in-oracles violations, got {v7:?}"));
+        if v7.len() != 7 || v7.iter().any(|v| v.rule != "no-rw-sqlite-in-oracles") {
+            return Err(format!("expected 7 no-rw-sqlite-in-oracles violations, got {v7:?}"));
         }
         if !lint_rust_file_source("crates/l2-base-c4-verifier/src/oracles/mod.rs", bad_sql_oracle).is_empty() {
             return Err("oracles/mod.rs must be excluded from no-rw-sqlite-in-oracles".to_string());
@@ -1005,31 +1005,52 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if !zero_match.is_empty() {
             return Err(format!("expected 0 matches for typo filter, got {zero_match:?}"));
         }
-        // Verify ServerSlotGate strictly enforces max concurrency across concurrent threads.
+        // Verify ServerSlotGate clamps 0 -> 1, truly allows 2 concurrent holders (positive control via Barrier),
+        // never exceeds cap=2 (negative control), and completes all 6 workers cleanly.
         {
             use std::sync::atomic::{AtomicUsize, Ordering};
+            if crate::oracles::ServerSlotGate::new(0).max_slots() != 1 {
+                return Err("ServerSlotGate::new(0) must clamp max_slots to 1".to_string());
+            }
             let gate = crate::oracles::ServerSlotGate::new(2);
+            if gate.max_slots() != 2 {
+                return Err(format!("expected max_slots=2, got {}", gate.max_slots()));
+            }
             let current = AtomicUsize::new(0);
             let peak = AtomicUsize::new(0);
+            let completed = AtomicUsize::new(0);
+            let barrier = std::sync::Barrier::new(2);
             std::thread::scope(|s| {
-                for _ in 0..6 {
+                for idx in 0..6usize {
                     let g = std::sync::Arc::clone(&gate);
                     let cur = &current;
                     let pk = &peak;
+                    let done = &completed;
+                    let bar = &barrier;
                     s.spawn(move || {
                         let _guard = g.acquire();
                         let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
                         pk.fetch_max(now, Ordering::SeqCst);
-                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        if idx < 2 {
+                            // Proves 2 holders truly execute concurrently (would deadlock if serialized to 1).
+                            bar.wait();
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
                         cur.fetch_sub(1, Ordering::SeqCst);
+                        done.fetch_add(1, Ordering::SeqCst);
                     });
                 }
             });
-            if peak.load(Ordering::SeqCst) > 2 || current.load(Ordering::SeqCst) != 0 {
+            if peak.load(Ordering::SeqCst) != 2
+                || current.load(Ordering::SeqCst) != 0
+                || completed.load(Ordering::SeqCst) != 6
+            {
                 return Err(format!(
-                    "ServerSlotGate violated cap=2 (peak={}, final_active={})",
+                    "ServerSlotGate check failed (peak={}, final_active={}, completed={})",
                     peak.load(Ordering::SeqCst),
-                    current.load(Ordering::SeqCst)
+                    current.load(Ordering::SeqCst),
+                    completed.load(Ordering::SeqCst)
                 ));
             }
         }

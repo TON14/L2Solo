@@ -203,7 +203,7 @@ pub fn with_tail(err: impl Into<String>, harness: &crate::server_harness::Server
 
 // --- SQLite helpers (rusqlite bundled, already in Cargo.lock) ---
 
-pub fn open_db(db_path: &Path) -> Result<Connection, String> {
+pub(in crate::smokes) fn open_db(db_path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(db_path)
         .map_err(|e| format!("Failed opening SQLite DB {}: {e}", db_path.display()))?;
     conn.busy_timeout(Duration::from_secs(5))
@@ -369,7 +369,7 @@ where
     ))
 }
 
-pub fn ensure_account(db_path: &Path, username: &str) -> Result<(), String> {
+pub(in crate::smokes) fn ensure_account(db_path: &Path, username: &str) -> Result<(), String> {
     let conn = open_db(db_path)?;
     conn.execute(
         "INSERT OR IGNORE INTO accounts(username, password) VALUES (?1, 'test')",
@@ -380,7 +380,7 @@ pub fn ensure_account(db_path: &Path, username: &str) -> Result<(), String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn set_char_state(
+pub(in crate::smokes) fn set_char_state(
     db_path: &Path,
     char_id: i64,
     x: i32,
@@ -403,7 +403,7 @@ pub fn set_char_state(
     Ok(())
 }
 
-pub fn set_char_location(db_path: &Path, char_id: i64, x: i32, y: i32, z: i32) -> Result<(), String> {
+pub(in crate::smokes) fn set_char_location(db_path: &Path, char_id: i64, x: i32, y: i32, z: i32) -> Result<(), String> {
     let conn = open_db(db_path)?;
     conn.execute(
         "UPDATE characters SET locX = ?1, locY = ?2, locZ = ?3 WHERE id = ?4",
@@ -413,7 +413,7 @@ pub fn set_char_location(db_path: &Path, char_id: i64, x: i32, y: i32, z: i32) -
     Ok(())
 }
 
-pub fn insert_item(
+pub(in crate::smokes) fn insert_item(
     db_path: &Path,
     char_id: i64,
     self_id: i64,
