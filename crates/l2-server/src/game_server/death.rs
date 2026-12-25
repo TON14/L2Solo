@@ -3351,4 +3351,140 @@ mod tests {
         }
         assert!(dropped_bone, "Lv5 non-karma player with playerRateDrop=100 must drop eligible item");
     }
+
+    #[test]
+    fn pk_and_npc_death_drops_lock_summoned_and_dead_collars_and_preserve_unsummoned_pet_data() {
+        let (_dir, runtime, conn_id, char_id) = setup_runtime(20, 50_000, 1_500, 6, false);
+        let mut state = runtime.state.lock().unwrap();
+        state.sim.config.general.pk_death_drop_chance = 1.0;
+        state.sim.config.general.player_rate_drop = 100.0;
+        state.sim.config.general.player_drop_limit = 3;
+        let sample_inv = vec![crate::persistence::PetInventoryItemRecord {
+            id: 777,
+            self_id: 2515,
+            name: "Food For Wolves".to_string(),
+            amount: 3,
+            enchant: 0,
+            equipped: false,
+        }];
+        let (summoned_collar, dead_collar, unsummoned_collar) = {
+            let mut st = runtime.store.lock().unwrap();
+            let add_collar = |s: &mut WorldStore| {
+                let items = s.add_item(
+                    char_id,
+                    crate::persistence::AddItemSpec {
+                        self_id: 2375,
+                        name: "Wolf Collar".to_string(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                ).unwrap();
+                items.into_iter().rev().find(|i| i.self_id == 2375).unwrap().id
+            };
+            let sc = add_collar(&mut st);
+            let dc = add_collar(&mut st);
+            let uc = add_collar(&mut st);
+            st.save_pet_data(&crate::persistence::PetDataRecord {
+                object_id: sc, npc_id: 12077, level: 15, exp: 0, sp: 0,
+                hp: 195.0, mp: 95.0, fed: 100, dead: false, lost_exp: 0,
+                name: "LiveWolf".to_string(), inventory: Vec::new(),
+            }).unwrap();
+            st.save_pet_data(&crate::persistence::PetDataRecord {
+                object_id: dc, npc_id: 12077, level: 15, exp: 0, sp: 0,
+                hp: 0.0, mp: 95.0, fed: 100, dead: true, lost_exp: 100,
+                name: "DeadWolf".to_string(), inventory: Vec::new(),
+            }).unwrap();
+            st.save_pet_data(&crate::persistence::PetDataRecord {
+                object_id: uc, npc_id: 12077, level: 15, exp: 0, sp: 0,
+                hp: 195.0, mp: 95.0, fed: 100, dead: false, lost_exp: 0,
+                name: "BagWolf".to_string(), inventory: sample_inv.clone(),
+            }).unwrap();
+            (sc, dc, uc)
+        };
+        // Mark `summoned_collar` as actively summoned.
+        let wolf_oid = 9_999_201u32;
+        state.npc_world.owner_to_summon.insert(char_id, wolf_oid);
+        state.npc_world.summons.insert(
+            wolf_oid,
+            super::super::summon::SummonState::new_servitor(
+                char_id,
+                2046,
+                super::super::summon::SummonControlMode::Idle,
+                false,
+                0, 0, 0, 0, 0, 0, 0, -1, 0, 0,
+            ),
+        );
+        if let Some(s) = state.npc_world.summons.get_mut(&wolf_oid) {
+            s.is_pet = true;
+            s.control_item_id = Some(summoned_collar);
+        }
+        let guards = PkDeathDropContext {
+            siege_or_arena: false,
+            pvp_zone_with_playable_killer: false,
+            clan_war_either_direction: false,
+        };
+        let mut out = Vec::new();
+        let mut unsummoned_dropped_with_inv = false;
+        for seed in 1..64u64 {
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            let ch = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+            apply_pk_death_drop(&runtime.world_data, &runtime.store, &mut state, conn_id, &ch, guards, &mut out);
+            let after = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+            assert!(after.items.iter().any(|i| i.id == summoned_collar), "PK>=6 must never drop summoned collar (seed {seed})");
+            assert!(after.items.iter().any(|i| i.id == dead_collar), "PK>=6 must never drop dead collar (seed {seed})");
+            if !after.items.iter().any(|i| i.id == unsummoned_collar) {
+                unsummoned_dropped_with_inv = state.ground_items.values().any(|g| {
+                    g.self_id == 2375
+                        && g.pet_data.as_ref().is_some_and(|p| p.name == "BagWolf" && p.inventory == sample_inv)
+                });
+                break;
+            }
+        }
+        assert!(unsummoned_dropped_with_inv, "PK>=6 must drop unsummoned alive collar preserving pet_data.inventory");
+
+        // Same deterministic check for non-karma NPC death drop!
+        let unsummoned_collar2 = {
+            let mut st = runtime.store.lock().unwrap();
+            let items = st.add_item(
+                char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 2375, name: "Wolf Collar".to_string(),
+                    amount: 1, enchant: 0, slot: 0, stackable: false,
+                },
+            ).unwrap();
+            let uc2 = items.into_iter().rev().find(|i| i.self_id == 2375).unwrap().id;
+            st.save_pet_data(&crate::persistence::PetDataRecord {
+                object_id: uc2, npc_id: 12077, level: 15, exp: 0, sp: 0,
+                hp: 195.0, mp: 95.0, fed: 100, dead: false, lost_exp: 0,
+                name: "NpcDropWolf".to_string(), inventory: sample_inv.clone(),
+            }).unwrap();
+            uc2
+        };
+        state.ground_items.clear();
+        let ctx = l2_cold_world_core::death::DeathPenaltyContext {
+            killer_playable: false,
+            ..Default::default()
+        };
+        let mut npc_dropped_with_inv = false;
+        for seed in 1..64u64 {
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            let mut ch = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+            ch.karma = 0;
+            ch.pk = 0;
+            apply_npc_death_drop(&runtime.world_data, &runtime.store, &mut state, conn_id, 9_999_099, &ch, &ctx, guards, &mut out);
+            let after = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+            assert!(after.items.iter().any(|i| i.id == summoned_collar), "NPC drop must never drop summoned collar (seed {seed})");
+            assert!(after.items.iter().any(|i| i.id == dead_collar), "NPC drop must never drop dead collar (seed {seed})");
+            if !after.items.iter().any(|i| i.id == unsummoned_collar2) {
+                npc_dropped_with_inv = state.ground_items.values().any(|g| {
+                    g.self_id == 2375
+                        && g.pet_data.as_ref().is_some_and(|p| p.name == "NpcDropWolf" && p.inventory == sample_inv)
+                });
+                break;
+            }
+        }
+        assert!(npc_dropped_with_inv, "NPC drop must preserve pet_data.inventory on unsummoned collar");
+    }
 }

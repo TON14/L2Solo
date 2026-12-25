@@ -1156,6 +1156,9 @@ fn check_new_2_6_pet_hunger_autofeed(
             }
         }
         let live_pet_oid = pi_re.object_id;
+        let _re_bag = c1
+            .wait_packet(seq_re, timeout, |p| p.opcode == Some(0xb2))
+            .map_err(|e| fail_ev("resummon wolf did not emit initial PetItemList (0xb2)", e))?;
 
         let seq_dep = c1.next_seq();
         c1.pet_deposit_item(food_oid, 1).map_err(fail_msg)?;
@@ -1372,6 +1375,14 @@ fn check_new_2_7_pet_inventory_rename_pk(
             .map_err(|e| fail_ev("summon wolf failed", e))?;
         let base_pi = decode_pet_info_full(&sum_pkt.body)
             .ok_or_else(|| fail_msg("decode base PetInfo (0xb1) failed"))?;
+        let init_bag_pkt = c1
+            .wait_packet(seq_sum, timeout, |p| p.opcode == Some(0xb2))
+            .map_err(|e| fail_ev("initial wolf summon did not emit PetItemList (0xb2)", e))?;
+        let init_bag = decode_pet_item_list(&init_bag_pkt.body)
+            .map_err(|e| fail_ev("decode initial 0xb2", e.to_string()))?;
+        if !init_bag.is_empty() {
+            gaps.push(format!("expected_empty_initial_pet_bag({init_bag:?})"));
+        }
 
         // 1. Rename validation: reject invalid, accept valid once, reject second rename.
         let seq_bad = c1.next_seq();
@@ -1453,6 +1464,25 @@ fn check_new_2_7_pet_inventory_rename_pk(
         c1.pet_deposit_item(collar_oid, 1).map_err(fail_msg)?;
         if c1.wait_packet(seq_dep_collar, timeout, |p| p.opcode == Some(0x25)).is_err() {
             gaps.push("deposit_own_pet_collar_not_rejected_0x25".to_string());
+        }
+        // Recall and resummon Wolf -> server must emit PetItemList (0xb2) with persisted items automatically.
+        let seq_recall = c1.next_seq();
+        c1.action_use(52, false, false).map_err(fail_msg)?;
+        c1.wait_packet(seq_recall, timeout, |p| {
+            p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(base_pi.object_id)
+        })
+        .map_err(|e| fail_ev("recall wolf for 0xb2 resummon check failed", e))?;
+        let seq_resum = c1.next_seq();
+        c1.use_item(collar_oid).map_err(fail_msg)?;
+        let resum_bag_pkt = c1
+            .wait_packet(seq_resum, Duration::from_secs(10), |p| p.opcode == Some(0xb2))
+            .map_err(|e| fail_ev("resummon did not automatically emit PetItemList (0xb2)", e))?;
+        let resum_items = decode_pet_item_list(&resum_bag_pkt.body)
+            .map_err(|e| fail_ev("decode resummon 0xb2", e.to_string()))?;
+        if !resum_items.iter().any(|i| i.object_id == pet_food_oid && i.amount == 5)
+            || !resum_items.iter().any(|i| i.object_id == pet_gear_oid && i.amount == 1)
+        {
+            gaps.push(format!("resummon_0xb2_missing_persisted_items({resum_items:?})"));
         }
 
         // 3. Equip Iron Canine (0x8a), reject withdrawing equipped, then unequip.
@@ -1562,6 +1592,9 @@ fn check_new_2_7_pet_inventory_rename_pk(
         let c2_wolf_oid = decode_pet_info_summary(&c2_sum_pkt.body)
             .map_err(|e| fail_ev("decode c2 wolf 0xb1", e.to_string()))?
             .object_id;
+        let _ = c2
+            .wait_packet(seq_c2_sum, timeout, |p| p.opcode == Some(0xb2))
+            .map_err(|e| fail_ev("c2 wolf summon did not emit PetItemList (0xb2)", e))?;
         let seq_fdep = c2.next_seq();
         c2.pet_deposit_item(c1_food_oid, 1).map_err(fail_msg)?;
         if c2.wait_packet(seq_fdep, timeout, |p| p.opcode == Some(0x25)).is_err() {
@@ -1636,9 +1669,17 @@ fn check_new_2_7_pet_inventory_rename_pk(
         if c1_row.pk < 6 || c1_row.karma <= 0 {
             gaps.push(format!("expected_pk>=6_karma>0_got(pk={},karma={})", c1_row.pk, c1_row.karma));
         }
-        // Buy several eligible bag items so with pkDeathDropChance=1.0 and 50% bag roll, drops occur deterministically.
-        for _ in 0..10 {
-            let _ = admin_shop_buy(&mut c1, "pet-equipment", WOLF_IRON_CANINE_ID, 1, timeout);
+        // Buy a second Wolf Collar (unsummoned alive positive control) + 10 Iron Canines (propagate errors!).
+        let inv_uc = admin_shop_buy(&mut c1, "pet-summons", WOLF_COLLAR_ID, 1, timeout)
+            .map_err(|e| fail_ev("buy unsummoned control wolf collar failed", e))?;
+        let unsummoned_collar_oid = inv_uc
+            .iter()
+            .find(|i| i.item_id == WOLF_COLLAR_ID && i.object_id != collar_oid)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("unsummoned control wolf collar missing"))?;
+        for idx in 0..10 {
+            admin_shop_buy(&mut c1, "pet-equipment", WOLF_IRON_CANINE_ID, 1, timeout)
+                .map_err(|e| fail_ev(format!("buy canine #{idx} failed"), e))?;
         }
         let before_drop_items = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
         let eligible_before = before_drop_items
@@ -1656,27 +1697,66 @@ fn check_new_2_7_pet_inventory_rename_pk(
         c2.use_item(c2_wpn_oid).map_err(fail_msg)?;
         c2.pump(Duration::from_millis(250));
         const SOULSHOT_D_ID: i32 = 1463;
-        let _ = admin_shop_buy(&mut c2, "supply-soulshots", SOULSHOT_D_ID, 25, timeout)
+        admin_shop_buy(&mut c2, "supply-soulshots", SOULSHOT_D_ID, 100, timeout)
             .map_err(|e| fail_ev("buy c2 D soulshots failed", e))?;
         c2.auto_soulshot(SOULSHOT_D_ID, true).map_err(fail_msg)?;
         c2.pump(Duration::from_millis(200));
-        let seq_death = c1.next_seq();
-        live_pk_kill("c2_kill_c1", &mut c2, &mut c1, YOUNG_KELTIR_SPOT, timeout).map_err(fail_msg)?;
-        let saw_spawn_item = c1
-            .packets_from(seq_death)
-            .any(|p| p.opcode == Some(0x0b) && decode_spawn_item(&p.body).is_ok());
-        let after_drop_items = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
-        let eligible_after = after_drop_items
-            .iter()
-            .filter(|i| i.item_id == WOLF_IRON_CANINE_ID || i.item_id == WOLF_FOOD_ID)
-            .count();
-        let summoned_collar_preserved = after_drop_items.iter().any(|i| i.object_id == collar_oid);
+        let mut saw_spawn_item = false;
+        let mut eligible_after = eligible_before;
+        let mut summoned_collar_preserved = true;
+        let mut unsummoned_collar_dropped = false;
+        let mut pk_deaths = 0usize;
+        for attempt in 0..10 {
+            let cur_row = read_char_ro(&db_path, CHAR_1).map_err(fail_msg)?;
+            if cur_row.pk < 6 || cur_row.karma <= 0 {
+                break;
+            }
+            // Owner death unsummons the pet, so re-summon `collar_oid` before each subsequent PK>=6 death.
+            if attempt > 0 {
+                let seq_rs = c1.next_seq();
+                c1.use_item(collar_oid).map_err(fail_msg)?;
+                c1.wait_packet(seq_rs, Duration::from_secs(10), |p| p.opcode == Some(0xb1))
+                    .map_err(|e| fail_ev(format!("re-summon wolf before pk death #{attempt} failed"), e))?;
+                c1.wait_packet(seq_rs, timeout, |p| p.opcode == Some(0xb2))
+                    .map_err(|e| fail_ev(format!("re-summon 0xb2 before pk death #{attempt} missing"), e))?;
+            }
+            let seq_death = c1.next_seq();
+            live_pk_kill(&format!("c2_kill_c1_{attempt}"), &mut c2, &mut c1, YOUNG_KELTIR_SPOT, timeout)
+                .map_err(fail_msg)?;
+            pk_deaths += 1;
+            if c1
+                .packets_from(seq_death)
+                .any(|p| p.opcode == Some(0x0b) && decode_spawn_item(&p.body).is_ok())
+            {
+                saw_spawn_item = true;
+            }
+            let after_drop_items = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
+            if attempt == 0 {
+                eligible_after = after_drop_items
+                    .iter()
+                    .filter(|i| i.item_id == WOLF_IRON_CANINE_ID || i.item_id == WOLF_FOOD_ID)
+                    .count();
+            }
+            if !after_drop_items.iter().any(|i| i.object_id == collar_oid) {
+                summoned_collar_preserved = false;
+                break;
+            }
+            if !after_drop_items.iter().any(|i| i.object_id == unsummoned_collar_oid) {
+                unsummoned_collar_dropped = true;
+            }
+            if pk_deaths >= 6 && unsummoned_collar_dropped {
+                break;
+            }
+        }
         if !summoned_collar_preserved {
             gaps.push("summoned_pet_collar_dropped_on_pk_death".to_string());
         }
-        if !saw_spawn_item || eligible_after >= eligible_before {
+        if !unsummoned_collar_dropped {
+            gaps.push(format!("unsummoned_control_collar_never_dropped_in_{pk_deaths}_pk_deaths"));
+        }
+        if !saw_spawn_item || eligible_after >= eligible_before || pk_deaths < 6 {
             gaps.push(format!(
-                "pk6_drop_did_not_drop_bag_items(spawn_0x0b={saw_spawn_item},before={eligible_before},after={eligible_after})"
+                "pk6_drop_incomplete(deaths={pk_deaths},spawn_0x0b={saw_spawn_item},before={eligible_before},after={eligible_after})"
             ));
         }
 
@@ -1853,21 +1933,30 @@ fn check_new_2_9_pet_shots(
         let mob1 = wait_for_mob(&mut c1, STONE_GIANT_ID, true, &HashSet::new(), 1500.0, Duration::from_secs(8))
             .map_err(|e| fail_ev("wait Stone Giant failed", e))?;
         select_target(&mut c1, mob1.object_id, mob1.x, mob1.y, mob1.z, timeout).map_err(fail_msg)?;
+        const SAMPLE_SWINGS: usize = 5;
         let seq_unshot = c1.next_seq();
         c1.action_use(16, false, false).map_err(fail_msg)?;
-        let unshot_pkt = c1
-            .wait_packet(seq_unshot, Duration::from_secs(10), |p| {
-                p.opcode == Some(0x05)
-                    && decode_attack_packet(&p.body)
-                        .is_some_and(|(src, dst, _, _)| src == wolf_oid && dst == mob1.object_id)
-            })
-            .map_err(|e| fail_ev("wolf unshot melee Attack (0x05) missing", e))?;
-        let (_, _, unshot_dmg, unshot_flags) = decode_attack_packet(&unshot_pkt.body)
-            .ok_or_else(|| fail_msg("decode wolf unshot Attack (0x05) failed"))?;
-        if (unshot_flags & 0x10) != 0 {
-            gaps.push(format!("unshot_wolf_swing_unexpectedly_had_USESS(flags=0x{unshot_flags:02x})"));
+        let mut unshot_hits = Vec::with_capacity(SAMPLE_SWINGS);
+        let mut cursor_un = seq_unshot;
+        let deadline_un = Instant::now() + Duration::from_secs(20);
+        while unshot_hits.len() < SAMPLE_SWINGS && Instant::now() < deadline_un {
+            let _ = c1.poll_packet(Duration::from_millis(120));
+            for p in c1.packets_from(cursor_un) {
+                cursor_un = p.seq + 1;
+                if p.opcode == Some(0x05) {
+                    if let Some((src, dst, dmg, fl)) = decode_attack_packet(&p.body) {
+                        if src == wolf_oid && dst == mob1.object_id {
+                            if (fl & 0x10) != 0 {
+                                gaps.push(format!("unshot_wolf_swing_unexpectedly_had_USESS(flags=0x{fl:02x})"));
+                            } else {
+                                unshot_hits.push(dmg);
+                            }
+                        }
+                    }
+                }
+            }
         }
-        // Enable auto Beast Soulshot (6645) while Wolf continues swinging.
+        // Enable auto Beast Soulshot (6645) while Wolf continues swinging for 5 boosted hits.
         let seq_auto_ss = c1.next_seq();
         c1.auto_soulshot(BEAST_SOULSHOT_ID, true).map_err(fail_msg)?;
         let auto_ss_ok = c1
@@ -1880,26 +1969,40 @@ fn check_new_2_9_pet_shots(
                         .is_ok_and(|msu| msu.actor_id == wolf_oid && msu.skill_id == BEAST_SOULSHOT_SKILL_ID)
             })
             .is_ok();
-        let ss_atk_pkt = c1
-            .wait_packet(seq_auto_ss, Duration::from_secs(8), |p| {
-                p.opcode == Some(0x05)
-                    && decode_attack_packet(&p.body).is_some_and(|(src, dst, _, fl)| {
-                        src == wolf_oid && dst == mob1.object_id && (fl & 0x10) != 0
-                    })
-            })
-            .ok();
-        let ss_dmg = ss_atk_pkt
-            .as_ref()
-            .and_then(|p| decode_attack_packet(&p.body))
-            .map(|t| t.2)
-            .unwrap_or(0);
+        let mut ss_hits = Vec::with_capacity(SAMPLE_SWINGS);
+        let mut cursor_ss = seq_auto_ss;
+        let deadline_ss = Instant::now() + Duration::from_secs(20);
+        while ss_hits.len() < SAMPLE_SWINGS && Instant::now() < deadline_ss {
+            let _ = c1.poll_packet(Duration::from_millis(120));
+            for p in c1.packets_from(cursor_ss) {
+                cursor_ss = p.seq + 1;
+                if p.opcode == Some(0x05) {
+                    if let Some((src, dst, dmg, fl)) = decode_attack_packet(&p.body) {
+                        if src == wolf_oid && dst == mob1.object_id && (fl & 0x10) != 0 {
+                            ss_hits.push(dmg);
+                        }
+                    }
+                }
+            }
+        }
         let _ = c1.action_use(17, false, false);
         let _ = c1.auto_soulshot(BEAST_SOULSHOT_ID, false);
         let inv_after_ss = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
         let ss_after = inv_after_ss.iter().find(|i| i.item_id == BEAST_SOULSHOT_ID).map(|i| i.amount).unwrap_or(0);
-        if unshot_dmg <= 0 || !auto_ss_ok || !ss_charge_ok || ss_after >= ss_start || ss_dmg <= unshot_dmg {
+        let sum_un: i64 = unshot_hits.iter().map(|&d| i64::from(d)).sum();
+        let sum_ss: i64 = ss_hits.iter().map(|&d| i64::from(d)).sum();
+        let unshot_dmg = if unshot_hits.is_empty() { 0 } else { (sum_un as f64 / unshot_hits.len() as f64).round() as i32 };
+        let ss_dmg = if ss_hits.is_empty() { 0 } else { (sum_ss as f64 / ss_hits.len() as f64).round() as i32 };
+        let ss_ratio = if sum_un > 0 { sum_ss as f64 / sum_un as f64 } else { 0.0 };
+        if unshot_hits.len() < SAMPLE_SWINGS
+            || ss_hits.len() < SAMPLE_SWINGS
+            || !auto_ss_ok
+            || !ss_charge_ok
+            || ss_start.saturating_sub(ss_after) < SAMPLE_SWINGS as u32
+            || !(1.75..=2.25).contains(&ss_ratio)
+        {
             gaps.push(format!(
-                "wolf_beast_soulshot_failed(auto={auto_ss_ok},charge2033={ss_charge_ok},stock={ss_start}->{ss_after},dmg={unshot_dmg}->{ss_dmg})"
+                "wolf_beast_soulshot_failed(auto={auto_ss_ok},charge2033={ss_charge_ok},stock={ss_start}->{ss_after},unshot={unshot_hits:?},ss={ss_hits:?},ratio={ss_ratio:.3})"
             ));
         }
 
@@ -1956,16 +2059,37 @@ fn check_new_2_9_pet_shots(
         // Target an isolated passive Unicorn Phantasm (5106, maxHp 1527, mDef 164) so unshot, 6646, and 6647 never overkill.
         let mob2 = wait_for_mob(&mut c1, UNICORN_PHANTASM_ID, true, &HashSet::new(), 2000.0, Duration::from_secs(8))
             .map_err(|e| fail_ev("wait Unicorn Phantasm (5106) for Mew failed", e))?;
-        let mob2_hp_before = latest_actor_hp(&c1, mob2.object_id, 0).unwrap_or(1527) as i32;
-        select_target(&mut c1, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout).map_err(fail_msg)?;
-        let seq_m_un = c1.next_seq();
-        c1.action_use(46, false, false).map_err(fail_msg)?;
-        let unshot_magic_dmg = wait_mob_hp_delta(&mut c1, mob2.object_id, seq_m_un, mob2_hp_before, Duration::from_secs(6))
-            .unwrap_or(0);
+        let measure_live_4261 = |c: &mut C4WireClient, label: &str| -> Result<i32, String> {
+            c.target_cancel()?;
+            c.pump(Duration::from_millis(120));
+            let seq_sel = c.next_seq();
+            select_target(c, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout)?;
+            let su_pkt = c
+                .wait_packet(seq_sel, timeout, |p| {
+                    p.opcode == Some(0x0e)
+                        && decode_status_update(&p.body).is_ok_and(|su| {
+                            su.object_id == mob2.object_id
+                                && su.attrs.iter().any(|&(k, _)| k == ATTR_CUR_HP)
+                        })
+                })
+                .map_err(|e| format!("{label}: fresh pre-cast StatusUpdate missing: {e}"))?;
+            let hp_before = decode_status_update(&su_pkt.body)
+                .map_err(|e| e.to_string())?
+                .attrs
+                .iter()
+                .find(|&&(k, _)| k == ATTR_CUR_HP)
+                .map(|&(_, v)| v as i32)
+                .ok_or_else(|| format!("{label}: ATTR_CUR_HP missing in StatusUpdate"))?;
+            let seq_cast = c.next_seq();
+            c.action_use(46, false, false)?;
+            wait_mob_hp_delta(c, mob2.object_id, seq_cast, hp_before, Duration::from_secs(6))
+                .ok_or_else(|| format!("{label}: 4261 damage StatusUpdate missing (hp_before={hp_before})"))
+        };
+        let unshot_magic_dmg = measure_live_4261(&mut c1, "unshot").unwrap_or(0);
         if unshot_magic_dmg <= 0 {
             gaps.push("mew_unshot_4261_magic_damage_missing".to_string());
         }
-        // Enable Beast Spiritshot (6646), wait for 8s skill reuse, cast 4261 again!
+        // Enable Beast Spiritshot (6646), wait for 8s skill reuse, re-select fresh HP, cast 4261 again!
         let seq_auto_sps = c1.next_seq();
         c1.auto_soulshot(BEAST_SPIRITSHOT_ID, true).map_err(fail_msg)?;
         let auto_sps_ok = c1
@@ -1979,21 +2103,22 @@ fn check_new_2_9_pet_shots(
             })
             .is_ok();
         c1.pump(Duration::from_millis(8_500));
-        let mob2_hp_mid = latest_actor_hp(&c1, mob2.object_id, 0).map(|v| v as i32).unwrap_or(mob2_hp_before - unshot_magic_dmg);
-        let seq_m_sps = c1.next_seq();
-        c1.action_use(46, false, false).map_err(fail_msg)?;
-        let sps_magic_dmg = wait_mob_hp_delta(&mut c1, mob2.object_id, seq_m_sps, mob2_hp_mid, Duration::from_secs(6))
-            .unwrap_or(0);
+        let sps_magic_dmg = measure_live_4261(&mut c1, "sps6646").unwrap_or(0);
         let _ = c1.auto_soulshot(BEAST_SPIRITSHOT_ID, false);
         let inv_after_sps = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
         let sps_after = inv_after_sps.iter().find(|i| i.item_id == BEAST_SPIRITSHOT_ID).map(|i| i.amount).unwrap_or(0);
-        if !auto_sps_ok || !sps_charge_ok || sps_after >= sps_start || sps_magic_dmg <= unshot_magic_dmg {
+        let sps_ratio = if unshot_magic_dmg > 0 { sps_magic_dmg as f64 / unshot_magic_dmg as f64 } else { 0.0 };
+        if !auto_sps_ok
+            || !sps_charge_ok
+            || sps_after >= sps_start
+            || !(1.36..=1.47).contains(&sps_ratio)
+        {
             gaps.push(format!(
-                "mew_beast_spiritshot_failed(auto={auto_sps_ok},charge2008={sps_charge_ok},stock={sps_start}->{sps_after},dmg={unshot_magic_dmg}->{sps_magic_dmg})"
+                "mew_beast_spiritshot_failed(auto={auto_sps_ok},charge2008={sps_charge_ok},stock={sps_start}->{sps_after},dmg={unshot_magic_dmg}->{sps_magic_dmg},ratio={sps_ratio:.3})"
             ));
         }
 
-        // Disable 6646, enable Blessed Beast Spiritshot (6647, skill 2009), wait for 8s reuse, cast 4261 again!
+        // Disable 6646, enable Blessed Beast Spiritshot (6647, skill 2009), wait for 8s reuse, re-select fresh HP, cast 4261 again!
         let seq_auto_bsps = c1.next_seq();
         c1.auto_soulshot(BEAST_BLESSED_SPIRITSHOT_ID, true).map_err(fail_msg)?;
         let auto_bsps_ok = c1
@@ -2007,18 +2132,20 @@ fn check_new_2_9_pet_shots(
             })
             .is_ok();
         c1.pump(Duration::from_millis(8_500));
-        let mob2_hp_pre_bsps = latest_actor_hp(&c1, mob2.object_id, 0).map(|v| v as i32).unwrap_or(mob2_hp_mid - sps_magic_dmg);
-        let seq_m_bsps = c1.next_seq();
-        c1.action_use(46, false, false).map_err(fail_msg)?;
-        let bsps_magic_dmg = wait_mob_hp_delta(&mut c1, mob2.object_id, seq_m_bsps, mob2_hp_pre_bsps, Duration::from_secs(6))
-            .unwrap_or(0);
+        let bsps_magic_dmg = measure_live_4261(&mut c1, "bsps6647").unwrap_or(0);
         let _ = c1.auto_soulshot(BEAST_BLESSED_SPIRITSHOT_ID, false);
         let inv_after_bsps = request_inv_items(&mut c1, timeout).map_err(fail_msg)?;
         let bsps_after = inv_after_bsps.iter().find(|i| i.item_id == BEAST_BLESSED_SPIRITSHOT_ID).map(|i| i.amount).unwrap_or(0);
         let sps_after_bsps = inv_after_bsps.iter().find(|i| i.item_id == BEAST_SPIRITSHOT_ID).map(|i| i.amount).unwrap_or(0);
-        if !auto_bsps_ok || !bsps_charge_ok || bsps_after >= bsps_start || sps_after_bsps != sps_after || bsps_magic_dmg <= sps_magic_dmg {
+        let bsps_ratio = if unshot_magic_dmg > 0 { bsps_magic_dmg as f64 / unshot_magic_dmg as f64 } else { 0.0 };
+        if !auto_bsps_ok
+            || !bsps_charge_ok
+            || bsps_after >= bsps_start
+            || sps_after_bsps != sps_after
+            || !(1.92..=2.08).contains(&bsps_ratio)
+        {
             gaps.push(format!(
-                "mew_blessed_beast_spiritshot_failed(auto={auto_bsps_ok},charge2009={bsps_charge_ok},bsps={bsps_start}->{bsps_after},sps={sps_after}->{sps_after_bsps},dmg={sps_magic_dmg}->{bsps_magic_dmg})"
+                "mew_blessed_beast_spiritshot_failed(auto={auto_bsps_ok},charge2009={bsps_charge_ok},bsps={bsps_start}->{bsps_after},sps={sps_after}->{sps_after_bsps},dmg={unshot_magic_dmg}->{bsps_magic_dmg},ratio={bsps_ratio:.3})"
             ));
         }
 

@@ -15214,10 +15214,28 @@ impl WorldStore {
                 lost_exp: 0,
                 name: old_pet
                     .as_ref()
-                    .map(|p| p.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "Strider".to_string()),
-                inventory: old_pet.map(|p| p.inventory).unwrap_or_default(),
+                    .map(|p| p.name.trim())
+                    .filter(|n| {
+                        !n.is_empty()
+                            && !n.eq_ignore_ascii_case("Hatchling")
+                            && !n.eq_ignore_ascii_case("Hatchling of Wind")
+                            && !n.eq_ignore_ascii_case("Hatchling of Star")
+                            && !n.eq_ignore_ascii_case("Hatchling of Twilight")
+                            && !n.eq_ignore_ascii_case("Strider")
+                    })
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+                inventory: old_pet
+                    .map(|p| {
+                        p.inventory
+                            .into_iter()
+                            .map(|mut it| {
+                                it.equipped = false;
+                                it
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             };
             tx_save_pet_data(&tx, &evolved_pet)?;
             items_changed = true;

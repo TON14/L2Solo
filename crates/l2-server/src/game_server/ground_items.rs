@@ -101,6 +101,11 @@ impl GroundItemWorld {
         self.items.len()
     }
 
+    #[cfg(test)]
+    pub(super) fn values(&self) -> impl Iterator<Item = &GroundItem> {
+        self.items.values()
+    }
+
     fn alloc_id(&mut self) -> u32 {
         loop {
             let id = self.next_id;

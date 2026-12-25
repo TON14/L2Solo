@@ -127,6 +127,7 @@ impl GameRuntime {
         state: &mut WorldState,
         conn_id: u64,
         action_id: i32,
+        ctrl: bool,
         outbound: &mut Vec<OutboundCmd>,
     ) {
         // JS `actor.isDead()` emits `ActionFailed` before `BasicAction` returns,
@@ -184,6 +185,7 @@ impl GameRuntime {
                 state,
                 conn_id,
                 action_id,
+                ctrl,
                 Some(&self.store),
                 outbound,
             ),

@@ -14,9 +14,9 @@ use l2_c4_protocol::game_responses::{
     encode_speak, encode_status_update, encode_stop_move, encode_walk_and_run, ConsoleParam,
 };
 use l2_hot_combat_core::{
-    action_stop_coords, calc_fatal_power, calc_magic_damage, calc_melee_damage, can_cast,
-    can_move, distance_2d, mana_recharge_amount, npc_collective_accur, npc_collective_evasion,
-    npc_effect_adjusted, HITFLAG_USESS,
+    action_stop_coords, calc_fatal_power, calc_magic_damage, calc_melee_damage, can_attack,
+    can_cast, can_move, distance_2d, mana_recharge_amount, npc_collective_accur,
+    npc_collective_evasion, npc_effect_adjusted, HITFLAG_USESS,
 };
 use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_MOVING, FLAG_NPC};
 use l2_items_core::paperdoll::{is_castle_regalia, is_drop_restricted};
@@ -157,6 +157,7 @@ fn is_pet_deposit_restricted(world_data: &LoadedWorldData, self_id: u32) -> bool
         || is_pet_control_item_id(self_id)
         || is_castle_regalia(self_id)
         || is_drop_restricted(self_id)
+        || super::olympiad::is_hero_weapon_undroppable(self_id)
 }
 
 #[inline]
@@ -194,7 +195,7 @@ fn compute_pet_load(world_data: &LoadedWorldData, inv: &[PetInventoryItemRecord]
     total.round().clamp(0.0, f64::from(i32::MAX)) as i32
 }
 
-fn apply_equipped_pet_gear_to_template(
+pub(super) fn apply_equipped_pet_gear_to_template(
     tmpl: &mut NpcTemplate,
     pet_npc_id: u32,
     inv: &[PetInventoryItemRecord],
@@ -272,6 +273,7 @@ pub(super) struct SummonState {
     pub next_feed_tick_ms: u64,
     pub starving_since_ms: Option<u64>,
     pub attack_target_id: Option<u32>,
+    pub attack_force: bool,
     pub next_attack_ms: u64,
     pub soulshot_loaded: bool,
     pub spiritshot_loaded: bool,
@@ -329,6 +331,7 @@ impl SummonState {
             next_feed_tick_ms: 0,
             starving_since_ms: None,
             attack_target_id: None,
+            attack_force: false,
             next_attack_ms: 0,
             soulshot_loaded: false,
             spiritshot_loaded: false,
@@ -960,6 +963,7 @@ pub(super) fn on_use_pet_control_item(
             next_feed_tick_ms: now_ms.saturating_add(feed_interval_ms),
             starving_since_ms: None,
             attack_target_id: None,
+            attack_force: false,
             next_attack_ms: 0,
             soulshot_loaded: false,
             spiritshot_loaded: false,
@@ -998,6 +1002,7 @@ pub(super) fn on_use_pet_control_item(
     }
     let show = encode_pet_status_show(if is_dead { 0 } else { 2 });
     queue_send(&mut state.sessions, conn_id, &show, outbound);
+    send_pet_item_list(world_data, state, conn_id, npc_id, outbound);
     Some(npc_id)
 }
 
@@ -1465,6 +1470,7 @@ pub(super) fn build_pet_status_update_packet(
 }
 
 pub(super) fn show_status_window(
+    world_data: &LoadedWorldData,
     state: &mut WorldState,
     conn_id: u64,
     npc_id: u32,
@@ -1505,9 +1511,17 @@ pub(super) fn show_status_window(
     if let Some(pet_status) = build_pet_status_update_packet(state, npc_id, now_ms) {
         queue_send(&mut state.sessions, conn_id, &pet_status, outbound);
     }
-    let show_pkt = encode_pet_status_show(1);
-    let fail_pkt = encode_action_failed();
+    let is_pet = state
+        .npc_world
+        .summons
+        .get(&npc_id)
+        .is_some_and(|s| s.is_pet);
+    let show_pkt = encode_pet_status_show(if is_pet { 2 } else { 1 });
     queue_send(&mut state.sessions, conn_id, &show_pkt, outbound);
+    if is_pet {
+        send_pet_item_list(world_data, state, conn_id, npc_id, outbound);
+    }
+    let fail_pkt = encode_action_failed();
     queue_send(&mut state.sessions, conn_id, &fail_pkt, outbound);
 }
 
@@ -1546,6 +1560,7 @@ pub(super) fn stop_summon(
         s.control_mode = SummonControlMode::Idle;
         s.follow_owner = false;
         s.attack_target_id = None;
+        s.attack_force = false;
     }
     if let (Some(npc), Some(snap)) = (
         state.npc_world.npcs.get(&npc_id),
@@ -1581,6 +1596,7 @@ pub(super) fn start_follow_owner(
         s.control_mode = SummonControlMode::Follow;
         s.follow_owner = true;
         s.attack_target_id = None;
+        s.attack_force = false;
         s.next_follow_tick_ms = now_ms;
     }
     if was_running != should_run {
@@ -1935,6 +1951,41 @@ fn pet_default_name(world_data: &LoadedWorldData, pet_self_id: u32) -> String {
         .unwrap_or_else(|| default_pet_name(pet_self_id).to_string())
 }
 
+pub(super) fn is_default_pet_name(
+    world_data: &LoadedWorldData,
+    pet_self_id: u32,
+    name: &str,
+) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let tmpl_name = pet_default_name(world_data, pet_self_id);
+    if trimmed.eq_ignore_ascii_case(tmpl_name.trim())
+        || trimmed.eq_ignore_ascii_case(default_pet_name(pet_self_id))
+    {
+        return true;
+    }
+    match pet_self_id {
+        12077 => trimmed.eq_ignore_ascii_case("Wolf"),
+        12564 => trimmed.eq_ignore_ascii_case("Sin Eater"),
+        12311..=12313 => {
+            trimmed.eq_ignore_ascii_case("Hatchling")
+                || trimmed.eq_ignore_ascii_case("Hatchling of Wind")
+                || trimmed.eq_ignore_ascii_case("Hatchling of Star")
+                || trimmed.eq_ignore_ascii_case("Hatchling of Twilight")
+        }
+        12526..=12528 => {
+            trimmed.eq_ignore_ascii_case("Strider")
+                || trimmed.eq_ignore_ascii_case("Hatchling")
+                || trimmed.eq_ignore_ascii_case("Hatchling of Wind")
+                || trimmed.eq_ignore_ascii_case("Hatchling of Star")
+                || trimmed.eq_ignore_ascii_case("Hatchling of Twilight")
+        }
+        _ => false,
+    }
+}
+
 /// Handles `PetRename (0x89)`: alphanumeric 2..=16 chars, allowed once on own living pet.
 pub(super) fn on_pet_rename(
     world_data: &LoadedWorldData,
@@ -1958,12 +2009,11 @@ pub(super) fn on_pet_rename(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
-    let default_name = pet_default_name(world_data, pet_self_id);
     let already_named = state
         .npc_world
         .summons
         .get(&npc_id)
-        .is_some_and(|s| !s.pet_name.is_empty() && s.pet_name != default_name);
+        .is_some_and(|s| !is_default_pet_name(world_data, pet_self_id, &s.pet_name));
     if already_named {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -2378,6 +2428,7 @@ pub(super) fn on_action_use_with_store(
     state: &mut WorldState,
     conn_id: u64,
     action_id: i32,
+    ctrl: bool,
     store: Option<&Arc<Mutex<WorldStore>>>,
     outbound: &mut Vec<OutboundCmd>,
 ) {
@@ -2484,6 +2535,7 @@ pub(super) fn on_action_use_with_store(
                 s.control_mode = SummonControlMode::Move;
                 s.follow_owner = false;
                 s.attack_target_id = None;
+                s.attack_force = false;
             }
             if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
                 n.state_attack = false;
@@ -2524,10 +2576,14 @@ pub(super) fn on_action_use_with_store(
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             }
-            let (Some(ssnap), Some(tsnap), Some(npc)) = (
+            let (Some(ssnap), Some(tsnap), Some((atk_radius, npc_run_spd))) = (
                 state.hot_world.get_entity(npc_id),
                 state.hot_world.get_entity(target_u32),
-                state.npc_world.npcs.get(&npc_id),
+                state
+                    .npc_world
+                    .npcs
+                    .get(&npc_id)
+                    .map(|n| (f64::from(n.template.atk_radius.max(40)), f64::from(n.template.run_spd))),
             ) else {
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -2551,6 +2607,12 @@ pub(super) fn on_action_use_with_store(
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             }
+            let imp = super::effects::npc_impairments(state, npc_id, now_ms);
+            if !can_attack(&imp) {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
             let owner_id = char_id as u32;
             let effective_target_id = state
                 .npc_world
@@ -2558,6 +2620,26 @@ pub(super) fn on_action_use_with_store(
                 .get(&target_u32)
                 .map(|s| s.owner_char_id as u32)
                 .unwrap_or(target_u32);
+            if effective_target_id == owner_id {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            let target_player_conn = state.char_to_conn.get(&i64::from(effective_target_id)).copied();
+            let target_is_bot = target_player_conn.is_none()
+                && super::bots::is_bot_id(state, effective_target_id);
+            let target_is_playable = target_player_conn.is_some() || target_is_bot;
+            if target_is_playable
+                && super::pvp::refuse_same_cc_attack(
+                    state,
+                    conn_id,
+                    char_id,
+                    i64::from(effective_target_id),
+                    outbound,
+                )
+            {
+                return;
+            }
             if !super::arena::check_arena_interaction(state, owner_id, effective_target_id).0
                 || super::olympiad::check_olympiad_interaction(state, owner_id, effective_target_id)
                     .is_some_and(|(can_interact, _)| !can_interact)
@@ -2576,7 +2658,7 @@ pub(super) fn on_action_use_with_store(
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             }
-            if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_u32)) {
+            if let Some(tconn) = target_player_conn {
                 if state
                     .sessions
                     .get(&tconn)
@@ -2586,8 +2668,31 @@ pub(super) fn on_action_use_with_store(
                     queue_send(&mut state.sessions, conn_id, &fail, outbound);
                     return;
                 }
+                if !ctrl
+                    && !super::pvp::is_player_auto_attackable(
+                        world_data, state, conn_id, tconn, now_ms,
+                    )
+                {
+                    let fail = encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                }
+            } else if target_is_bot && !ctrl {
+                let viewer_clan = state
+                    .sessions
+                    .get(&conn_id)
+                    .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
+                    .unwrap_or(0);
+                if !super::bots::bot_relation_attackable(
+                    state,
+                    viewer_clan,
+                    i64::from(effective_target_id),
+                ) {
+                    let fail = encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                }
             }
-            let atk_radius = f64::from(npc.template.atk_radius.max(40));
             let target_radius = state
                 .npc_world
                 .npcs
@@ -2606,11 +2711,12 @@ pub(super) fn on_action_use_with_store(
             } else {
                 1.0
             };
-            let run_spd = (npc.template.run_spd as f64 * hungry_mul).max(1.0) as f32;
+            let run_spd = (npc_run_spd * hungry_mul).max(1.0) as f32;
             if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
                 s.control_mode = SummonControlMode::Attack;
                 s.follow_owner = false;
                 s.attack_target_id = Some(target_u32);
+                s.attack_force = ctrl;
             }
             if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
                 n.state_attack = true;
@@ -2621,7 +2727,7 @@ pub(super) fn on_action_use_with_store(
                 f64::from(tsnap.x),
                 f64::from(tsnap.y),
             );
-            if dist > atk_radius + target_radius + 10.0 {
+            if dist > atk_radius + target_radius + 10.0 && can_move(&imp) {
                 let (dx, dy, dz) = action_stop_coords(
                     f64::from(ssnap.x),
                     f64::from(ssnap.y),
@@ -3175,7 +3281,7 @@ pub(super) fn on_action_use(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let wd = LoadedWorldData::minimal_builtin();
-    on_action_use_with_store(&wd, state, conn_id, action_id, None, outbound);
+    on_action_use_with_store(&wd, state, conn_id, action_id, false, None, outbound);
 }
 
 pub(super) fn tick_summons(
@@ -3436,23 +3542,51 @@ pub(super) fn tick_summons(
             ) else {
                 continue;
             };
+            let owner_id = owner_char_id as u32;
+            let effective_target_id = state
+                .npc_world
+                .summons
+                .get(&target_id)
+                .map(|s| s.owner_char_id as u32)
+                .unwrap_or(target_id);
             let target_fake_dead = state
                 .char_to_conn
-                .get(&i64::from(target_id))
+                .get(&i64::from(effective_target_id))
                 .and_then(|tc| state.sessions.get(tc))
                 .is_some_and(super::toggle_skills::is_fake_dead);
             let in_peace = world_data.zones.is_in_peace_zone(
+                f64::from(ssnap.x),
+                f64::from(ssnap.y),
+                Some(ssnap.z.round() as i32),
+            ) || world_data.zones.is_in_peace_zone(
                 f64::from(tsnap.x),
                 f64::from(tsnap.y),
                 Some(tsnap.z.round() as i32),
             );
-            if target_fake_dead || in_peace {
+            let interaction_blocked = !super::arena::check_arena_interaction(
+                state,
+                owner_id,
+                effective_target_id,
+            )
+            .0 || super::olympiad::check_olympiad_interaction(
+                state,
+                owner_id,
+                effective_target_id,
+            )
+            .is_some_and(|(can_interact, _)| !can_interact)
+                || super::pvp::actors_in_same_command_channel(
+                    state,
+                    owner_char_id,
+                    i64::from(effective_target_id),
+                );
+            if target_fake_dead || in_peace || interaction_blocked {
                 if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
                     n.state_attack = false;
                 }
                 start_follow_owner(state, npc_id, now_ms, outbound);
                 continue;
             }
+            let imp = super::effects::npc_impairments(state, npc_id, now_ms);
             let atk_radius = f64::from(npc.template.atk_radius.max(40));
             let target_radius = state
                 .npc_world
@@ -3479,6 +3613,12 @@ pub(super) fn tick_summons(
                 1.0
             };
             if dist > atk_radius + target_radius + 10.0 {
+                if !can_move(&imp) {
+                    if (ssnap.flags & FLAG_MOVING) != 0 {
+                        let _ = state.hot_world.stop_movement(npc_id);
+                    }
+                    continue;
+                }
                 if (ssnap.flags & FLAG_MOVING) == 0 {
                     let run_spd = (npc.template.run_spd as f64 * hungry_mul).max(1.0) as f32;
                     let (dx, dy, dz) = action_stop_coords(
@@ -3505,7 +3645,13 @@ pub(super) fn tick_summons(
                         f64_to_i32(f64::from(tsnap.y)),
                         f64_to_i32(f64::from(tsnap.z)),
                     );
-                    broadcast_to_npc_viewers(state, npc_id, Some(owner_char_id as u32), &pkt, outbound);
+                    broadcast_to_npc_viewers(state, npc_id, Some(owner_id), &pkt, outbound);
+                }
+                continue;
+            }
+            if !can_attack(&imp) {
+                if (ssnap.flags & FLAG_MOVING) != 0 {
+                    let _ = state.hot_world.stop_movement(npc_id);
                 }
                 continue;
             }
@@ -3578,10 +3724,43 @@ pub(super) fn tick_summons(
             )
             .max(1.0)
             .round() as i32;
+            let dealt = super::combat::apply_damage_with_stats_flags(
+                world_data,
+                store,
+                state,
+                npc_id,
+                target_id,
+                dmg,
+                now_ms,
+                false,
+                false,
+                outbound,
+            );
+            if dealt <= 0 {
+                if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                    n.state_attack = false;
+                }
+                start_follow_owner(state, npc_id, now_ms, outbound);
+                continue;
+            }
             if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
                 s.soulshot_loaded = false;
                 let interval_ms = (500_000.0 / atk_spd).round().clamp(300.0, 5_000.0) as u64;
                 s.next_attack_ms = now_ms.saturating_add(interval_ms);
+            }
+            if effective_target_id != owner_id {
+                if let Some(&owner_conn) = state.char_to_conn.get(&owner_char_id) {
+                    super::pvp::mark_attack_on_playable(
+                        world_data,
+                        store,
+                        state,
+                        owner_conn,
+                        owner_id,
+                        effective_target_id,
+                        now_ms,
+                        outbound,
+                    );
+                }
             }
             let flags = if used_ss { HITFLAG_USESS } else { 0 };
             let atk_pkt = encode_attack(
@@ -3594,19 +3773,7 @@ pub(super) fn tick_summons(
                 f64_to_i32(f64::from(ssnap.z)),
                 &[],
             );
-            broadcast_to_npc_viewers(state, npc_id, Some(owner_char_id as u32), &atk_pkt, outbound);
-            super::combat::apply_damage_with_stats_flags(
-                world_data,
-                store,
-                state,
-                npc_id,
-                target_id,
-                dmg,
-                now_ms,
-                false,
-                false,
-                outbound,
-            );
+            broadcast_to_npc_viewers(state, npc_id, Some(owner_id), &atk_pkt, outbound);
             send_summon_status_to_owner(state, npc_id, now_ms, outbound);
             continue;
         }
@@ -4046,7 +4213,7 @@ mod tests {
 
         // 3. Status window (PetInfo + PetStatusUpdate + PetStatusShow) & Might (1068) buff on summon
         out.clear();
-        show_status_window(&mut state, 1, summon_id, &mut out);
+        show_status_window(&world_data, &mut state, 1, summon_id, &mut out);
         let win_ops: Vec<u8> = packets_of(&out).iter().map(|p| p[0]).collect();
         assert_eq!(win_ops, vec![0x60, 0xb1, 0xb5, 0xb0, 0x25]);
 
@@ -6015,7 +6182,7 @@ mod tests {
         state.npc_world.owner_to_summon.insert(owner_id, kat_oid);
 
         let mut out = Vec::new();
-        on_action_use_with_store(&wd, &mut state, 1, 0x2d, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 0x2d, false, Some(&store), &mut out);
         let owner_mp_base = state.hot_world.get_entity(owner_u32).unwrap().mp;
         let kat_mp_after = state.hot_world.get_entity(kat_oid).unwrap().mp;
         assert!(owner_mp_base > 100.0, "Kat L18 Master Recharge must restore > 0 MP to Lv 78 owner, got {owner_mp_base}");
@@ -6050,7 +6217,7 @@ mod tests {
             a.combat.gain_mp = 50.0;
         }
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 0x2d, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 0x2d, false, Some(&store), &mut out);
         let boosted_gain = state.hot_world.get_entity(owner_u32).unwrap().mp - 100.0;
         assert!(
             boosted_gain > base_gain,
@@ -6074,7 +6241,7 @@ mod tests {
             x: 10_060.0, y: 10_000.0, z: -3000.0, move_speed: 50.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
         });
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "summon without 4709 must emit ActionFailed");
         assert_eq!(state.hot_world.get_entity(mob_oid).unwrap().hp, 50_000.0);
 
@@ -6096,7 +6263,7 @@ mod tests {
         );
         state.npc_world.owner_to_summon.insert(owner_id, cm_oid);
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         let dmg_full_hp = 50_000.0 - state.hot_world.get_entity(mob_oid).unwrap().hp;
         assert!(dmg_full_hp > 0.0, "Cursed Man 1016 (4709) must deal damage");
         assert!(packets_of(&out).iter().any(|p| p[0] == 0x48), "Cursed Man 1016 must emit SkillStarted (0x48)");
@@ -6106,7 +6273,7 @@ mod tests {
         let _ = state.hot_world.set_vitals(cm_oid, 200.0, 2000.0, 1500.0, 1500.0, 0.0, 0.0);
         state.npc_world.npc_skill_cooldowns.clear();
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         let dmg_low_hp = 50_000.0 - state.hot_world.get_entity(mob_oid).unwrap().hp;
         assert!(
             dmg_low_hp > dmg_full_hp * 2.0,
@@ -6122,7 +6289,7 @@ mod tests {
             state.npc_world.npc_effects.remove(&mob_oid);
             let hp_before = state.hot_world.get_entity(mob_oid).unwrap().hp;
             out.clear();
-            on_action_use_with_store(&wd, &mut state, 1, 1017, Some(&store), &mut out);
+            on_action_use_with_store(&wd, &mut state, 1, 1017, false, Some(&store), &mut out);
             assert!(state.hot_world.get_entity(mob_oid).unwrap().hp < hp_before);
             assert!(packets_of(&out).iter().any(|p| p[0] == 0x48));
             if state
@@ -6168,7 +6335,7 @@ mod tests {
         state.npc_world.npc_skill_cooldowns.clear();
         let hp_pre_imp = state.hot_world.get_entity(mob_oid).unwrap().hp;
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "stunned servitor must emit ActionFailed");
         assert_eq!(state.hot_world.get_entity(mob_oid).unwrap().hp, hp_pre_imp);
 
@@ -6250,7 +6417,7 @@ mod tests {
 
         state.sessions.get_mut(&1).unwrap().target_id = Some(mob_oid as i32);
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         assert!(
             packets_of(&out).iter().any(|p| p[0] == 0x25),
             "owner in arena duel must not hit outsider via servitor"
@@ -6258,7 +6425,7 @@ mod tests {
         assert_eq!(state.hot_world.get_entity(mob_oid).unwrap().hp, hp_pre_imp);
         state.sessions.get_mut(&1).unwrap().target_id = Some(outsider_summon_oid as i32);
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         assert!(
             packets_of(&out).iter().any(|p| p[0] == 0x25),
             "owner in arena duel must not hit outsider's summon via servitor"
@@ -6284,7 +6451,7 @@ mod tests {
         state.npc_world.npc_skill_cooldowns.clear();
         state.sessions.get_mut(&1).unwrap().target_id = Some(opp_summon_oid as i32);
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         assert!(
             state.hot_world.get_entity(opp_summon_oid).unwrap().hp < 50_000.0,
             "owner in arena duel must hit opponent's summon via servitor"
@@ -6297,7 +6464,7 @@ mod tests {
         state.sessions.get_mut(&1).unwrap().target_id = Some(opponent_id as i32);
         state.npc_world.npc_skill_cooldowns.clear();
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         assert!(
             state.hot_world.get_entity(opponent_id).unwrap().hp < 50_000.0,
             "owner in arena duel must hit valid opponent via servitor"
@@ -6346,14 +6513,14 @@ mod tests {
         state.npc_world.npc_skill_cooldowns.clear();
         state.sessions.get_mut(&1).unwrap().target_id = Some(mob_oid as i32);
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         assert!(packets_of(&out).iter().any(|p| p[0] == 0x25));
         // Positive: participant's servitor hits Olympiad opponent and credits owner_id damage_a.
         state.npc_world.npc_skill_cooldowns.clear();
         let _ = state.hot_world.set_vitals(cm_oid, 1500.0, 2000.0, 1500.0, 1500.0, 0.0, 0.0);
         state.sessions.get_mut(&1).unwrap().target_id = Some(opp_player_id as i32);
         out.clear();
-        on_action_use_with_store(&wd, &mut state, 1, 1016, Some(&store), &mut out);
+        on_action_use_with_store(&wd, &mut state, 1, 1016, false, Some(&store), &mut out);
         assert!(
             state.hot_world.get_entity(opp_player_id).unwrap().hp < 50_000.0,
             "Olympiad participant's servitor must hit match opponent"
@@ -6362,5 +6529,243 @@ mod tests {
             state.sim.olympiad.matches[0].damage_a > 0.0,
             "Olympiad servitor damage must be attributed to owner_char_id"
         );
+    }
+
+    #[test]
+    fn default_pet_names_and_q419_strider_first_rename_allowed() {
+        let (world_data, _old_store, mut state, player_id) = pet_test_world();
+        let world_data = Arc::new(world_data);
+        let db_path = temp_pet_db_path("rename_defaults");
+        let (raw_store, _) = WorldStore::open(&db_path).unwrap();
+        let store = Arc::new(Mutex::new(raw_store));
+        let real_char_id = {
+            let mut st = store.lock().unwrap();
+            st.ensure_account("headless_rn1", "pw").unwrap();
+            st.create_character(crate::persistence::NewCharacterSpec {
+                username: "headless_rn1".to_string(),
+                name: "HeadlessRn".to_string(),
+                class_id: 0, race: 0, sex: 0, face: 0, hair: 0, hair_color: 0,
+                level: 20, hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0,
+                cp: 0.0, max_cp: 0.0, loc_x: 0, loc_y: 0, loc_z: 0,
+                starter_items: vec![], starter_skills: vec![], starter_shortcuts: vec![],
+            })
+            .unwrap()
+            .id
+        };
+        assert!(is_default_pet_name(&world_data, 12077, ""));
+        assert!(is_default_pet_name(&world_data, 12077, "Wolf"));
+        assert!(is_default_pet_name(&world_data, 12077, "Pet Wolf A"));
+        assert!(is_default_pet_name(&world_data, 12526, "Strider"));
+        assert!(is_default_pet_name(&world_data, 12526, "Hatchling Of Wind"));
+        assert!(!is_default_pet_name(&world_data, 12077, "HeadlessWolf"));
+
+        // Live handler path: Q419-style legacy "Wolf" name can be renamed once, then rejects second rename.
+        if let Some(s) = state.sessions.get_mut(&1) {
+            if let Some(a) = s.actor.as_mut() {
+                a.char_id = real_char_id;
+            }
+        }
+        state.char_to_conn.remove(&i64::from(player_id));
+        state.char_to_conn.insert(real_char_id, 1);
+        let snap = state.hot_world.get_entity(player_id).unwrap();
+        state.hot_world.remove_entity(player_id);
+        state.hot_world.upsert_entity(EntitySpec {
+            entity_id: real_char_id as u32,
+            flags: FLAG_ALIVE,
+            hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+            x: snap.x, y: snap.y, z: snap.z, move_speed: 120.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        }).unwrap();
+        let collar = give_item(&store, real_char_id, 2375, 1);
+        {
+            let mut st = store.lock().unwrap();
+            st.save_pet_data(&PetDataRecord {
+                object_id: collar, npc_id: 12077, level: 15, exp: 0, sp: 0,
+                hp: 195.0, mp: 95.0, fed: 100, dead: false, lost_exp: 0,
+                name: "Wolf".to_string(), inventory: Vec::new(),
+            }).unwrap();
+        }
+        let mut out = Vec::new();
+        let now_ms = state.wall_clock.now_ms();
+        let aoi_radius = state.npc_world.aoi_radius;
+        let wolf_id = on_use_pet_control_item(
+            &world_data, &store, &mut state, 1, real_char_id, collar, 12077, now_ms, aoi_radius, &mut out,
+        ).unwrap();
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0xb2), "summoning pet must emit PetItemList (0xb2)");
+        out.clear();
+        on_pet_rename(&world_data, &store, &mut state, 1, "Q419Wolf", &mut out);
+        assert_eq!(state.npc_world.summons.get(&wolf_id).unwrap().pet_name, "Q419Wolf");
+        out.clear();
+        on_pet_rename(&world_data, &store, &mut state, 1, "Renamed2", &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "second rename must emit ActionFailed (0x25)");
+        assert_eq!(state.npc_world.summons.get(&wolf_id).unwrap().pet_name, "Q419Wolf");
+
+        // show_status_window on pet emits PetStatusShow(2) and PetItemList (0xb2).
+        out.clear();
+        show_status_window(&world_data, &mut state, 1, wolf_id, &mut out);
+        let pkts = packets_of(&out);
+        assert!(pkts.iter().any(|p| p[0] == 0xb0 && p.len() >= 5 && i32::from_le_bytes([p[1], p[2], p[3], p[4]]) == 2));
+        assert!(pkts.iter().any(|p| p[0] == 0xb2));
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn hero_weapon_deposit_blocked_and_gear_survives_template_rebuild() {
+        let (world_data, _store, _state, _pid) = pet_test_world();
+        for hero_id in 6611..=6621u32 {
+            assert!(is_pet_deposit_restricted(&world_data, hero_id), "hero weapon {hero_id} must be blocked from pet deposit");
+        }
+        assert!(!is_pet_deposit_restricted(&world_data, 2505), "wolf iron canine must be depositable");
+
+        let stats = world_data.pet_catalog.stats_for(12077, 15).unwrap();
+        let collision = world_data.pet_catalog.collision_for(12077);
+        let mut tmpl = world_data.npc_templates.get(&12077).unwrap().as_ref().clone();
+        apply_pet_stats_to_template(&mut tmpl, stats, collision);
+        let base_patk = tmpl.p_atk;
+        let inv = vec![PetInventoryItemRecord {
+            id: 1, self_id: 2505, name: "Iron Canine".to_string(), amount: 1, enchant: 0, equipped: true,
+        }];
+        apply_equipped_pet_gear_to_template(&mut tmpl, 12077, &inv);
+        assert_eq!(tmpl.p_atk, base_patk + 4.0);
+        assert_eq!(tmpl.atk_spd, 304);
+        // Simulate revive / death de-level calling apply_pet_stats_to_template then restoring gear.
+        apply_pet_stats_to_template(&mut tmpl, stats, collision);
+        assert_eq!(tmpl.p_atk, base_patk);
+        apply_equipped_pet_gear_to_template(&mut tmpl, 12077, &inv);
+        assert_eq!(tmpl.p_atk, base_patk + 4.0);
+        assert_eq!(tmpl.atk_spd, 304);
+    }
+
+    #[test]
+    fn pet_melee_attack_enforces_impairments_peace_cc_ctrl_and_pvp_flag() {
+        let (world_data, _old_store, mut state, player_id) = pet_test_world();
+        let world_data = Arc::new(world_data);
+        let db_path = temp_pet_db_path("pet_attack_guards");
+        let (raw_store, _) = WorldStore::open(&db_path).unwrap();
+        let store = Arc::new(Mutex::new(raw_store));
+        let (p1_id, p2_id) = {
+            let mut st = store.lock().unwrap();
+            st.ensure_account("headless_pa1", "pw").unwrap();
+            st.ensure_account("headless_pa2", "pw").unwrap();
+            let c1 = st.create_character(crate::persistence::NewCharacterSpec {
+                username: "headless_pa1".to_string(), name: "HeadlessPa1".to_string(),
+                class_id: 0, race: 0, sex: 0, face: 0, hair: 0, hair_color: 0,
+                level: 20, hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0,
+                cp: 0.0, max_cp: 0.0, loc_x: 0, loc_y: 0, loc_z: 0,
+                starter_items: vec![], starter_skills: vec![], starter_shortcuts: vec![],
+            }).unwrap().id;
+            let c2 = st.create_character(crate::persistence::NewCharacterSpec {
+                username: "headless_pa2".to_string(), name: "HeadlessPa2".to_string(),
+                class_id: 0, race: 0, sex: 0, face: 0, hair: 0, hair_color: 0,
+                level: 20, hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0,
+                cp: 0.0, max_cp: 0.0, loc_x: 20, loc_y: 0, loc_z: 0,
+                starter_items: vec![], starter_skills: vec![], starter_shortcuts: vec![],
+            }).unwrap().id;
+            (c1, c2)
+        };
+        if let Some(s) = state.sessions.get_mut(&1) {
+            if let Some(a) = s.actor.as_mut() { a.char_id = p1_id; }
+        }
+        state.char_to_conn.remove(&i64::from(player_id));
+        state.char_to_conn.insert(p1_id, 1);
+        state.hot_world.remove_entity(player_id);
+        for (cid, conn, x) in [(p1_id, 1u64, 0.0f32), (p2_id, 2u64, 20.0f32)] {
+            state.hot_world.upsert_entity(EntitySpec {
+                entity_id: cid as u32, flags: FLAG_ALIVE,
+                hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0, cp: 0.0, max_cp: 0.0,
+                hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+                x, y: 0.0, z: 0.0, move_speed: 120.0,
+                aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+            }).unwrap();
+            if conn == 2 {
+                let mut view = state.sessions.get(&1).unwrap().actor.as_ref().unwrap().clone();
+                view.char_id = p2_id;
+                view.name = "HeadlessPa2".to_string();
+                view.karma = 0;
+                view.clan_id = 0;
+                let mut sess = ConnSession::new([0u8; 8]);
+                sess.phase = ConnPhase::InWorld;
+                sess.actor = Some(view);
+                state.sessions.insert(2, sess);
+                state.char_to_conn.insert(p2_id, 2);
+            }
+        }
+        let collar = give_item(&store, p1_id, 2375, 1);
+        let now_ms = state.wall_clock.now_ms();
+        let aoi_radius = state.npc_world.aoi_radius;
+        let mut out = Vec::new();
+        let wolf_id = on_use_pet_control_item(
+            &world_data, &store, &mut state, 1, p1_id, collar, 12077, now_ms, aoi_radius, &mut out,
+        ).unwrap();
+
+        // 1. Neutral player rejected without ctrl (force attack).
+        state.sessions.get_mut(&1).unwrap().target_id = Some(p2_id as i32);
+        out.clear();
+        on_action_use_with_store(&world_data, &mut state, 1, 0x16, false, Some(&store), &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "neutral player must be refused without ctrl");
+
+        // 2. Neutral player accepted with ctrl -> hit flags owner PvP!
+        out.clear();
+        on_action_use_with_store(&world_data, &mut state, 1, 0x16, true, Some(&store), &mut out);
+        if let Some(s) = state.npc_world.summons.get_mut(&wolf_id) {
+            s.soulshot_loaded = true;
+            s.next_attack_ms = 0;
+        }
+        // Stunned pet must NOT swing or discharge soulshot!
+        state.npc_world.npc_effects.insert(wolf_id, vec![super::effects::ActiveEffect {
+            key: "stun".to_string(), id: 9999, level: 1, name: "Stun".to_string(),
+            kind: l2_hot_combat_core::EffectKind::Debuff, category: "stun".to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle: false,
+            stats: Vec::new(), conditional_stats: Vec::new(), bool_stats: Vec::new(),
+            dot: None, hot: None, mana_dot: None, mana_hot: None, source_id: p2_id as u32,
+            expires_at_ms: Some(now_ms + 60_000), sequence: 1,
+        }]);
+        out.clear();
+        tick_summons(&world_data, &store, &mut state, now_ms + 100, &mut out);
+        assert!(!packets_of(&out).iter().any(|p| p[0] == 0x05), "stunned pet must not swing");
+        assert!(state.npc_world.summons.get(&wolf_id).unwrap().soulshot_loaded, "stunned pet must not discharge soulshot");
+
+        // Remove stun -> pet hits p2 and flags owner p1 PvP!
+        state.npc_world.npc_effects.remove(&wolf_id);
+        out.clear();
+        tick_summons(&world_data, &store, &mut state, now_ms + 200, &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x05), "unstunned pet must swing");
+        assert!(!state.npc_world.summons.get(&wolf_id).unwrap().soulshot_loaded, "landed hit discharges soulshot");
+        assert!(state.sessions.get(&1).unwrap().pvp_flag_wire != 0, "hitting neutral player via pet must flag owner PvP");
+
+        // Rooted pet out of range must NOT chase!
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: p2_id as u32, flags: FLAG_ALIVE,
+            hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+            x: 300.0, y: 0.0, z: 0.0, move_speed: 120.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        });
+        state.npc_world.npc_effects.insert(wolf_id, vec![super::effects::ActiveEffect {
+            key: "root".to_string(), id: 9998, level: 1, name: "Root".to_string(),
+            kind: l2_hot_combat_core::EffectKind::Debuff, category: "root".to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle: false,
+            stats: Vec::new(), conditional_stats: Vec::new(), bool_stats: Vec::new(),
+            dot: None, hot: None, mana_dot: None, mana_hot: None, source_id: p2_id as u32,
+            expires_at_ms: Some(now_ms + 60_000), sequence: 2,
+        }]);
+        out.clear();
+        tick_summons(&world_data, &store, &mut state, now_ms + 500, &mut out);
+        assert!(!packets_of(&out).iter().any(|p| p[0] == 0x60), "rooted pet must not emit MoveToPawn");
+
+        // Peace zone (pet standing in Gludio peace zone) aborts pursuit even when target is outside.
+        state.npc_world.npc_effects.remove(&wolf_id);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: wolf_id, flags: FLAG_ALIVE | FLAG_NPC,
+            hp: 195.0, max_hp: 195.0, mp: 95.0, max_mp: 95.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+            x: -14_200.0, y: 123_600.0, z: -3_120.0, move_speed: 137.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        });
+        assert!(world_data.zones.is_in_peace_zone(-14_200.0, 123_600.0, Some(-3_120)));
+        tick_summons(&world_data, &store, &mut state, now_ms + 600, &mut out);
+        assert_eq!(state.npc_world.summons.get(&wolf_id).unwrap().attack_target_id, None, "pet in peace zone must abort attack");
+        let _ = std::fs::remove_file(db_path);
     }
 }
