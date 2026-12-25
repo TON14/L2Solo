@@ -408,15 +408,38 @@ fn build_view(
     conn_id: u64,
 ) -> HeraldView {
     let castle = state.sim.sieges.iter().find(|c| c.id == castle_id).cloned();
+    // Snapshot player clans from SQLite at most once per view to avoid O(N) table scans.
+    let viewer_actor = state.sessions.get(&conn_id).and_then(|s| s.actor.as_ref());
+    let need_db_clans = castle.as_ref().is_some_and(|c| {
+        c.owner_clan_id
+            .is_some_and(|id| id > 0 && super::bots::clan_name(&state.sim.living, id).is_none())
+            || c.registrations.iter().any(|(id, side)| {
+                (side == "attacker" || side == "defender_pending")
+                    && super::bots::clan_name(&state.sim.living, *id).is_none()
+            })
+    }) || viewer_actor.is_some_and(|actor| {
+        actor.clan_id > 0
+            && super::bots::clan_leader_and_level(&state.sim.living, actor.clan_id, actor.char_id)
+                .is_none()
+    });
+    let db_clans: HashMap<i64, crate::persistence::ClanRecord> = if need_db_clans {
+        store
+            .lock()
+            .ok()
+            .map(|st| {
+                st.fetch_clans()
+                    .into_iter()
+                    .map(|c| (c.id, c))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
     let owner_name = castle.as_ref().and_then(|c| {
         c.owner_clan_id.and_then(|owner_id| {
-            super::bots::clan_name(&state.sim.living, owner_id).or_else(|| {
-                store
-                    .lock()
-                    .ok()
-                    .and_then(|st| st.clan_by_id(owner_id))
-                    .map(|clan| clan.name)
-            })
+            super::bots::clan_name(&state.sim.living, owner_id)
+                .or_else(|| db_clans.get(&owner_id).map(|clan| clan.name.clone()))
         })
     });
     let mut attackers = castle
@@ -426,14 +449,8 @@ fn build_view(
                 .iter()
                 .filter(|(_, side)| side == "attacker")
                 .filter_map(|(id, _)| {
-                    if let Some(name) = super::bots::clan_name(&state.sim.living, *id) {
-                        return Some(name);
-                    }
-                    store
-                        .lock()
-                        .ok()
-                        .and_then(|st| st.clan_by_id(*id))
-                        .map(|clan| clan.name)
+                    super::bots::clan_name(&state.sim.living, *id)
+                        .or_else(|| db_clans.get(id).map(|clan| clan.name.clone()))
                 })
                 .collect::<Vec<_>>()
         })
@@ -447,23 +464,14 @@ fn build_view(
                 .filter(|(_, side)| side == "defender_pending")
                 .map(|(id, _)| {
                     let name = super::bots::clan_name(&state.sim.living, *id)
-                        .or_else(|| {
-                            store
-                                .lock()
-                                .ok()
-                                .and_then(|st| st.clan_by_id(*id))
-                                .map(|clan| clan.name)
-                        })
+                        .or_else(|| db_clans.get(id).map(|clan| clan.name.clone()))
                         .unwrap_or_else(|| format!("Clan {id}"));
                     (*id, name)
                 })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let (viewer_clan_id, viewer_is_leader, viewer_clan_level) = state
-        .sessions
-        .get(&conn_id)
-        .and_then(|s| s.actor.as_ref())
+    let (viewer_clan_id, viewer_is_leader, viewer_clan_level) = viewer_actor
         .map(|actor| {
             let clan_id = actor.clan_id;
             if let Some((is_leader, level)) =
@@ -471,18 +479,9 @@ fn build_view(
             {
                 (clan_id, is_leader, level)
             } else if clan_id > 0 {
-                // Player-managed clans live only in the shared database.
-                store
-                    .lock()
-                    .ok()
-                    .and_then(|st| st.clan_by_id(clan_id))
-                    .map(|clan| {
-                        (
-                            clan_id,
-                            clan.leader_id == actor.char_id,
-                            clan.level,
-                        )
-                    })
+                db_clans
+                    .get(&clan_id)
+                    .map(|clan| (clan_id, clan.leader_id == actor.char_id, clan.level))
                     .unwrap_or((clan_id, false, 0))
             } else {
                 (0, false, 0)
@@ -540,10 +539,25 @@ pub(super) fn siege_bypass(
     if !cfg.enabled {
         return;
     }
-    let Some((npc_obj, npc_self)) = state
+    let ready = check_actor_ready_for_castle_service(state, conn_id, |self_id| {
+        herald_castle_id(self_id).is_some()
+    });
+    let (_char_id, _clan_id, npc_obj) = match ready {
+        Ok(vals) => vals,
+        Err(msg) => {
+            let obj = state
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| s.active_npc_talk.as_ref().map(|t| t.object_id))
+                .unwrap_or(0);
+            castle_service_fail(state, conn_id, obj, msg, outbound);
+            return;
+        }
+    };
+    let Some(npc_self) = state
         .sessions
         .get(&conn_id)
-        .and_then(|s| s.active_npc_talk.as_ref().map(|t| (t.object_id, t.self_id)))
+        .and_then(|s| s.active_npc_talk.as_ref().map(|t| t.self_id))
     else {
         return;
     };
@@ -4944,6 +4958,34 @@ mod tests {
         .expect("leader places advanced HQ 326");
         let adv_ent = state.hot_world.get_entity(adv_oid).unwrap();
         assert_eq!(f64::from(adv_ent.max_hp), 316_000.0, "Advanced HQ 326 must have 2x NPC 12024 HP");
+
+        // Skill 326 resolves as siegeFlag (not damage), so live casting reaches apply_siege_skill_landing without soulshot charge.
+        let sem326 = l2_skills_core::skill_rules::resolve_rule(
+            ADVANCED_HEADQUARTERS,
+            1,
+            "Build Advanced Headquarters",
+            1.0,
+            0.0,
+            false,
+            -1.0,
+        );
+        assert_eq!(sem326.skill_type, "siegeFlag");
+        assert_eq!(sem326.ss_boost, Some(0.0));
+        assert_eq!(sem326.item_consume_id, Some(2131.0));
+        assert_eq!(sem326.item_consume_count, Some(300.0));
+
+        // Remote and dead clan leaders cannot mutate siege registrations via stale active_npc_talk.
+        state.sim.sieges[0].active = false;
+        state.sim.sieges[0].registrations.clear();
+        let _ = state.hot_world.set_position(atk_id as u32, 5_000.0, 5_000.0, 0.0);
+        out.clear();
+        siege_bypass(&runtime, &mut state, 3, &["castle-siege", "attack"], &mut out);
+        assert!(state.sim.sieges[0].registrations.is_empty(), "remote leader must not register");
+        let _ = state.hot_world.set_position(atk_id as u32, 0.0, 0.0, 0.0);
+        let _ = state.hot_world.set_flags(atk_id as u32, 0);
+        out.clear();
+        siege_bypass(&runtime, &mut state, 3, &["castle-siege", "attack"], &mut out);
+        assert!(state.sim.sieges[0].registrations.is_empty(), "dead leader must not register");
     }
 
     #[test]

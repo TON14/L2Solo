@@ -270,7 +270,7 @@ pub fn residence_reporter_split(
     }
 }
 
-/// C4 residence tax-complement (`tax_sysget_rate`) and parent tribute rate per castle.
+/// C4 residence tax-complement and parent tribute rate per castle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CastleTaxSchedule {
     pub castle_id: u32,

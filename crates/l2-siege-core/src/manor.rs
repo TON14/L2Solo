@@ -159,7 +159,9 @@ mod tests {
         assert!(!is_manor_config_window_open(21_600_000));
         assert_eq!(evaluate_manor_turnover(72_001_000, 86_400_000, 72_360_000), (-86_400_000, 0));
         assert_eq!(evaluate_manor_turnover(72_360_000, 86_400_000, 72_360_000), (0, 86_400_000));
-        assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).1, 1);
+        assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).1, 0);
+        assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).2, 1);
+        assert_eq!(evaluate_manor_settlement(1000, 0, 0, 2).1, 1);
         assert_eq!(evaluate_manor_settlement(1000, 0, 0, 0).1, 0);
         assert_eq!(evaluate_manor_settlement(1000, 0, 0, 101).1, 90);
         assert!(is_manor_lockout_window(72_000_000));
@@ -354,11 +356,7 @@ pub fn evaluate_manor_settlement(
 ) -> (i64, i64, i64, i64, i64) {
     let refund = reserved.max(0).saturating_sub(spent.max(0)).max(0);
     let harvest = mature_harvest.max(0);
-    let transferred = if harvest > 0 {
-        (((harvest as i128) * (MANOR_MATURE_TRANSFER_PCT as i128)) / 100).max(1) as i64
-    } else {
-        0
-    };
+    let transferred = ((harvest as i128) * (MANOR_MATURE_TRANSFER_PCT as i128) / 100) as i64;
     let retained = harvest.saturating_sub(transferred);
     (
         treasury.saturating_add(refund),

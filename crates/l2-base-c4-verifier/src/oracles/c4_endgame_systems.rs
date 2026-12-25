@@ -6,7 +6,7 @@
 //! - NEW-3.2  Clan penalties: 5d leave/kick, 7d dissolve, 10d create
 //! - NEW-3.3  Alliance oust 24h penalty
 //! - NEW-3.4  Clan hall function billing period and regen multiplier (1.2x..5.0x)
-//! - NEW-3.5  Castle sales tax system cut (`tax_sysget_rate`) and Aden tribute
+//! - NEW-3.5  Castle sales tax system cut (residence tax-complement) and Aden tribute
 //! - NEW-3.6  Chamberlain teleport pricing and siege HQ HP (247=50k, 326=100k)
 //! - NEW-3.7  Manor 5% seller commission and lord setting packets (`0xfe 0x1f`/`0x20`)
 //! - NEW-3.8  Seven Signs Festival 50/50 weighting cap
@@ -66,9 +66,9 @@ use crate::oracles::{
 use crate::server_harness::{HarnessOptions, ServerHarness};
 use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_ex_show_crop_setting, decode_ex_show_seed_setting, decode_items_list,
-    decode_npc_html_message, decode_purchase_list, decode_skills_list, decode_speak,
-    decode_ssq_status, decode_warehouse_list, ex_sub_opcode, C4WireClient, SsqStatusDecoded,
+    decode_items_list, decode_npc_html_message, decode_purchase_list, decode_skills_list,
+    decode_speak, decode_ssq_status, decode_warehouse_list, ex_sub_opcode, C4WireClient,
+    SsqStatusDecoded,
 };
 
 pub(crate) const GROUP: &str = "c4_endgame_systems";
@@ -1160,69 +1160,35 @@ fn check_new_3_7_manor_5pct_seller_fee(
         gaps.push(format!("seed_over_max_adena_erroneously_accepted({seed_over_cap:?})"));
     }
 
-    // Live check: Goddard Manor Manager (8402) emits fully decoded 0xfe:0x1f & 0xfe:0x20 packets.
+    // Live check: Goddard Manor Manager (8402) keeps lord-only 0xfe:0x1f/0x20 strictly off
+    // public seed_info/crop_info AND refuses non-lord seed_setting/crop_setting with exact [0x25, 0x0f, 0x25].
     talk_to_npc_at(c1, MANOR_MANAGER_GODDARD_ID, MANOR_MANAGER_GODDARD_SPOT, timeout)
         .map_err(|e| fail_ev("talk to manor manager 8402 failed", e))?;
-    let seq_s = c1.next_seq();
-    c1.bypass("manor seed_info").map_err(fail_msg)?;
-    let seed_pkt = c1
-        .wait_packet(seq_s, timeout, |p| ex_sub_opcode(&p.body) == Some(0x1f))
-        .map_err(|e| fail_ev("manor_8402 did not emit ExShowSeedSetting 0xfe:0x1f", e))?;
-    let seed_dec = decode_ex_show_seed_setting(&seed_pkt.body)
-        .map_err(|e| fail_ev("decode ExShowSeedSetting 0xfe:0x1f", e.to_string()))?;
-    if seed_dec.manor_id != 7 || seed_dec.entries.is_empty() {
-        gaps.push(format!("bad_seed_setting(manor={},len={})", seed_dec.manor_id, seed_dec.entries.len()));
-    }
-    let mut seen_seeds = std::collections::HashSet::new();
-    for e in &seed_dec.entries {
-        let base = i128::from(e.base_price);
-        let exp_min = ((base * 60 + 99) / 100).clamp(1, 1_000_000) as i64;
-        let exp_max = (base * 10).clamp(i128::from(exp_min), 1_000_000) as i64;
-        if e.seed_id <= 0 || !seen_seeds.insert(e.seed_id) || e.level <= 0 || e.base_price <= 0
-            || e.reward1_id <= 0 || e.reward2_id <= 0 || e.sales_limit <= 0
-            || e.today_sales < 0 || e.next_sales != 0
-            || i64::from(e.min_price) != exp_min || i64::from(e.max_price) != exp_max
-            || e.today_price < e.min_price || e.today_price > e.max_price
-            || e.next_price != e.base_price
+    for (cmd, forbidden_sub, title_needle) in [
+        ("manor seed_info", 0x1f_u16, "Goddard Seeds"),
+        ("manor crop_info", 0x20_u16, "Goddard Crops"),
+    ] {
+        let seq_i = c1.next_seq();
+        c1.bypass(cmd).map_err(fail_msg)?;
+        let html_pkt = c1
+            .wait_packet(seq_i, timeout, |p| p.opcode == Some(0x0f))
+            .map_err(|e| fail_ev("manor public info did not send 0x0f", e))?;
+        let html = decode_npc_html_message(&html_pkt.body)
+            .map_err(|e| fail_ev("decode manor info html", e.to_string()))?
+            .html;
+        if !html.contains(title_needle) {
+            gaps.push(format!("public_{cmd}_unexpected_html({html})"));
+        }
+        // Drain trailing 0x25 appended by send_npc_html before issuing the next bypass.
+        c1.wait_packet(html_pkt.seq + 1, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("manor public info missing trailing 0x25", e))?;
+        if c1
+            .packets_from(seq_i)
+            .any(|p| ex_sub_opcode(&p.body) == Some(forbidden_sub))
         {
-            gaps.push(format!("bad_seed_entry({e:?})"));
-            break;
+            gaps.push(format!("public_{cmd}_leaked_lord_opcode_0xfe_{forbidden_sub:x}"));
         }
     }
-    let seq_c = c1.next_seq();
-    c1.bypass("manor crop_info").map_err(fail_msg)?;
-    let crop_pkt = c1
-        .wait_packet(seq_c, timeout, |p| ex_sub_opcode(&p.body) == Some(0x20))
-        .map_err(|e| fail_ev("manor_8402 did not emit ExShowCropSetting 0xfe:0x20", e))?;
-    let crop_dec = decode_ex_show_crop_setting(&crop_pkt.body)
-        .map_err(|e| fail_ev("decode ExShowCropSetting 0xfe:0x20", e.to_string()))?;
-    if crop_dec.manor_id != 7 || crop_dec.entries.len() != seed_dec.entries.len() {
-        gaps.push(format!(
-            "bad_crop_setting(manor={},len={},seed_len={})",
-            crop_dec.manor_id,
-            crop_dec.entries.len(),
-            seed_dec.entries.len()
-        ));
-    }
-    let mut seen_crops = std::collections::HashSet::new();
-    for e in &crop_dec.entries {
-        let base = i128::from(e.base_price);
-        let exp_min = ((base * 60 + 99) / 100).clamp(1, 1_000_000) as i64;
-        let exp_max = (base * 10).clamp(i128::from(exp_min), 1_000_000) as i64;
-        if e.crop_id <= 0 || !seen_crops.insert(e.crop_id) || e.level <= 0 || e.base_price <= 0
-            || e.reward1_id <= 0 || e.reward2_id <= 0 || e.buy_limit <= 0
-            || e.today_buy < 0 || e.next_buy != 0
-            || !matches!(e.today_reward_type, 1 | 2)
-            || e.next_reward_type != 1
-            || i64::from(e.min_price) != exp_min || i64::from(e.max_price) != exp_max
-            || e.today_price < e.min_price || e.today_price > e.max_price
-            || e.next_price != e.base_price
-        {
-            gaps.push(format!("bad_crop_entry({e:?})"));
-            break;
-        }
-    }
-    // Negative control: non-lord cannot request lord-only seed_setting / crop_setting bypasses.
     for (cmd, forbidden_sub) in [("manor seed_setting", 0x1f_u16), ("manor crop_setting", 0x20_u16)] {
         let seq_nl = c1.next_seq();
         c1.bypass(cmd).map_err(fail_msg)?;
@@ -1235,6 +1201,9 @@ fn check_new_3_7_manor_5pct_seller_fee(
         let nl_html = decode_npc_html_message(&nl_html_pkt.body)
             .map_err(|e| fail_ev("decode non-lord manor setting refusal", e.to_string()))?
             .html;
+        // Drain trailing 0x25 from send_npc_html so the next iteration cannot match a stale 0x25.
+        c1.wait_packet(nl_html_pkt.seq + 1, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("non-lord manor setting missing trailing 0x25", e))?;
         if !nl_html.contains("Only the castle lord") {
             gaps.push(format!("non_lord_{cmd}_unexpected_html({nl_html})"));
         }
@@ -1246,12 +1215,9 @@ fn check_new_3_7_manor_5pct_seller_fee(
         }
     }
     if !gaps.is_empty() {
-        return Err(fail_ev("manor 5% commission / ExShowSetting packet gap", gaps.join("; ")));
+        return Err(fail_ev("manor 5% commission / lord-gated ExShowSetting gap", gaps.join("; ")));
     }
-    Ok(format!(
-        "manor 5% fee (canonical -1050/10) and live decoded 0xfe:0x1f/0x20 ({} entries) verified",
-        seed_dec.entries.len()
-    ))
+    Ok("manor 5% fee (canonical -1050/10), public info non-leak, and drained [0x25,0x0f,0x25] non-lord setting refusals verified".to_string())
 }
 
 fn check_new_3_8_seven_signs_festival_50_50() -> Result<String, (String, Option<String>)> {
@@ -1594,11 +1560,12 @@ fn check_new_3_12_manor_lockout_and_reserve(
     {
         gaps.push(format!("manor_reward_type2_mismatch(rt2={rt2:?},rt2_floor={rt2_floor:?},rt_zero={rt_zero:?},rt_bad={rt_bad:?})"));
     }
-    // 5. Rollover reserve & refund + mature transfer (harvest=1 -> 1, harvest=0 -> 0 negative control).
+    // 5. Rollover reserve & refund + mature transfer matching C4Spec/Manor.lean (floor(90%) -> harvest=1 transfers 0, retains 1).
     let (res_bad, _, _) = evaluate_manor_reserve(100, 200, 200);
     let (res_ok, res_after, res_amt) = evaluate_manor_reserve(1000, 100, 200);
     let (res_ovf, _, _) = evaluate_manor_reserve(i64::MAX, i64::MAX, 1);
     let (after_refund, tr_100, ret_100, refund, _) = evaluate_manor_settlement(500, 1000, 600, 100);
+    let (_, tr_2, ret_2, _, _) = evaluate_manor_settlement(1000, 0, 0, 2);
     let (_, tr_1, ret_1, _, _) = evaluate_manor_settlement(1000, 0, 0, 1);
     let (_, tr_0, ret_0, _, _) = evaluate_manor_settlement(1000, 0, 0, 0);
     if res_bad || !res_ok || res_after != Some(700) || res_amt != Some(300) || res_ovf {
@@ -1607,33 +1574,26 @@ fn check_new_3_12_manor_lockout_and_reserve(
     if after_refund != 900 || refund != 400 || tr_100 != 90 || ret_100 != 10 {
         gaps.push("manor_settlement_refund_or_90pct_mismatch".to_string());
     }
-    if tr_1 != 1 || ret_1 != 0 || tr_0 != 0 || ret_0 != 0 {
-        gaps.push(format!("manor_harvest_edge_mismatch(h1=({tr_1},{ret_1}),h0=({tr_0},{ret_0}))"));
+    if tr_2 != 1 || ret_2 != 1 || tr_1 != 0 || ret_1 != 1 || tr_0 != 0 || ret_0 != 0 {
+        gaps.push(format!("manor_harvest_edge_mismatch(h2=({tr_2},{ret_2}),h1=({tr_1},{ret_1}),h0=({tr_0},{ret_0}))"));
     }
-    // 6. Live check: Goddard Manor Manager (8402) wire packets enforce 0.6x..10x bounds.
+    // 6. Live check: Goddard Manor Manager (8402) does not leak lord-only 0xfe:0x20 on public crop_info.
     talk_to_npc_at(c1, MANOR_MANAGER_GODDARD_ID, MANOR_MANAGER_GODDARD_SPOT, timeout)
         .map_err(|e| fail_ev("talk to manor manager 8402 failed", e))?;
     let seq_c = c1.next_seq();
     c1.bypass("manor crop_info").map_err(fail_msg)?;
-    let crop_pkt = c1
-        .wait_packet(seq_c, timeout, |p| ex_sub_opcode(&p.body) == Some(0x20))
-        .map_err(|e| fail_ev("manor_8402 missing 0xfe:0x20", e))?;
-    let crop_dec = decode_ex_show_crop_setting(&crop_pkt.body)
-        .map_err(|e| fail_ev("decode 0xfe:0x20", e.to_string()))?;
-    if crop_dec.entries.is_empty()
-        || crop_dec.entries.iter().any(|e| {
-            let base = i128::from(e.base_price);
-            let min_p = ((base * 60 + 99) / 100).clamp(1, 1_000_000) as i64;
-            let max_p = (base * 10).clamp(i128::from(min_p), 1_000_000) as i64;
-            e.base_price <= 0 || i64::from(e.min_price) != min_p || i64::from(e.max_price) != max_p
-        })
-    {
-        gaps.push("live_crop_setting_price_bounds_mismatch".to_string());
+    let crop_html_pkt = c1
+        .wait_packet(seq_c, timeout, |p| p.opcode == Some(0x0f))
+        .map_err(|e| fail_ev("manor_8402 crop_info missing 0x0f", e))?;
+    c1.wait_packet(crop_html_pkt.seq + 1, timeout, |p| p.opcode == Some(0x25))
+        .map_err(|e| fail_ev("manor_8402 crop_info missing trailing 0x25", e))?;
+    if c1.packets_from(seq_c).any(|p| ex_sub_opcode(&p.body) == Some(0x20)) {
+        gaps.push("public_crop_info_leaked_lord_0xfe_20".to_string());
     }
     if !gaps.is_empty() {
         return Err(fail_ev("manor lockout/bounds/prob/reward2/reserve gap", gaps.join("; ")));
     }
-    Ok("manor 6-min lockout, 0.6x..10x bounds (live + core), harvest prob, reward type 2, reserve, and harvest=0/1 verified".to_string())
+    Ok("manor 6-min lockout, 0.6x..10x bounds, harvest prob, reward type 2, reserve, floor(90%) harvest=0/1/2, and non-lord crop_info non-leak verified".to_string())
 }
 
 fn check_new_3_13_ssq_0xf5_and_rounding(
