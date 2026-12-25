@@ -2302,13 +2302,25 @@ fn summon_cubic_and_wait_userinfo(
     if !started {
         return Err(format!("skill_{skill_id}_did_not_emit_0x48_for_{actor_id}"));
     }
+    // Base hitTime is 6000 ms at 333 castSpd; an unbuffed Dark Elf (WIT=12) casts in ~8.3s+,
+    // so leave ample headroom beyond 9s for normal CPU scheduling jitter after 0x48 starts.
     let ui_pkt = client
-        .wait_packet(seq, timeout.max(Duration::from_secs(9)), |p| {
+        .wait_packet(seq, timeout.max(Duration::from_secs(18)), |p| {
             p.opcode == Some(0x04)
                 && decode_user_info(&p.body)
                     .is_ok_and(|ui| ui.actor_id == actor_id && ui.cubics.contains(&expected_cubic_id))
         })
-        .map_err(|e| format!("UserInfo(0x04) missing cubic {expected_cubic_id} after skill {skill_id}: {e}"))?;
+        .map_err(|e| {
+            let seen_cubics: Vec<Vec<i16>> = client
+                .packets_from(seq)
+                .filter(|p| p.opcode == Some(0x04))
+                .filter_map(|p| decode_user_info(&p.body).ok())
+                .filter(|ui| ui.actor_id == actor_id)
+                .map(|ui| ui.cubics)
+                .collect();
+            let canceled = client.packets_from(seq).filter(|p| p.opcode == Some(0x49)).count();
+            format!("UserInfo(0x04) missing cubic {expected_cubic_id} after skill {skill_id} (seen={seen_cubics:?}, canceled={canceled}): {e}")
+        })?;
     let ui = decode_user_info(&ui_pkt.body).map_err(|e| format!("decode UserInfo: {e}"))?;
     Ok(ui.cubics)
 }
