@@ -141,7 +141,6 @@ pub(super) struct WorldSim {
     pub last_siege_tick_ms: i64,
     pub cleared_siege_registrations: Vec<u32>,
     pub living: BotsRuntime,
-    pub last_observer_publish_ms: i64,
     pub last_status_write_ms: i64,
     pub last_manor_tick_ms: i64,
     /// Epoch milliseconds at simulation start; `WallClock` is monotonic, so
@@ -172,7 +171,6 @@ impl WorldSim {
             last_siege_tick_ms: 0,
             cleared_siege_registrations: Vec::new(),
             living: BotsRuntime::default(),
-            last_observer_publish_ms: 0,
             last_status_write_ms: 0,
             last_manor_tick_ms: 0,
             epoch_origin_ms,
