@@ -255,6 +255,27 @@ impl TcpServerHandle {
         sink: EventSink,
         drain_timeout: Duration,
     ) -> io::Result<Self> {
+        Self::bind_inner(hostname, port, sink, drain_timeout, None)
+    }
+
+    #[cfg(test)]
+    fn bind_with_drain_timeout_and_send_buf(
+        hostname: &str,
+        port: u16,
+        sink: EventSink,
+        drain_timeout: Duration,
+        send_buf_size: u32,
+    ) -> io::Result<Self> {
+        Self::bind_inner(hostname, port, sink, drain_timeout, Some(send_buf_size))
+    }
+
+    fn bind_inner(
+        hostname: &str,
+        port: u16,
+        sink: EventSink,
+        drain_timeout: Duration,
+        send_buf_size: Option<u32>,
+    ) -> io::Result<Self> {
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("l2-tokio-net")
@@ -267,7 +288,22 @@ impl TcpServerHandle {
             hostname.trim()
         };
 
-        let listener = runtime.block_on(TcpListener::bind((bind_host, port)))?;
+        let listener = runtime.block_on(async {
+            if let Some(buf_size) = send_buf_size {
+                let addr: std::net::SocketAddr = format!("{bind_host}:{port}")
+                    .parse()
+                    .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+                let sock = match addr {
+                    std::net::SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+                    std::net::SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+                };
+                sock.set_send_buffer_size(buf_size)?;
+                sock.bind(addr)?;
+                sock.listen(128)
+            } else {
+                TcpListener::bind((bind_host, port)).await
+            }
+        })?;
         let local_port = listener.local_addr()?.port();
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -866,7 +902,7 @@ mod tests {
         let sid = Arc::clone(&stalled_id);
         let sc = Arc::clone(&stalled_closed);
         let se = Arc::clone(&stalled_err);
-        let mut drain_server = TcpServerHandle::bind_with_drain_timeout(
+        let mut drain_server = TcpServerHandle::bind_with_drain_timeout_and_send_buf(
             "127.0.0.1",
             0,
             Arc::new(move |ev| match ev {
@@ -876,16 +912,29 @@ mod tests {
                 _ => {}
             }),
             Duration::from_millis(200),
+            4096,
         )
         .unwrap();
-        let _stalled_client = TcpStream::connect(("127.0.0.1", drain_server.local_port())).unwrap();
+        let drain_addr: std::net::SocketAddr =
+            format!("127.0.0.1:{}", drain_server.local_port()).parse().unwrap();
+        let _stalled_client = drain_server
+            .runtime
+            .as_ref()
+            .unwrap()
+            .block_on(async {
+                let sock = tokio::net::TcpSocket::new_v4()?;
+                sock.set_recv_buffer_size(4096)?;
+                sock.connect(drain_addr).await
+            })
+            .unwrap();
         let deadline_open = std::time::Instant::now() + Duration::from_secs(3);
         while stalled_id.load(Ordering::Acquire) == 0 {
             assert!(std::time::Instant::now() < deadline_open);
             std::thread::sleep(Duration::from_millis(5));
         }
         let cid = stalled_id.load(Ordering::Acquire);
-        // Queue 8 MiB (< 16 MiB MAX_QUEUED_BYTES), exceeding kernel loopback TCP send/recv buffers.
+        // Queue 8 MiB (< 16 MiB MAX_QUEUED_BYTES), exceeding bounded loopback TCP send/recv buffers
+        // on both Linux and Windows so the stalled peer deterministically hits drain_timeout.
         assert!(drain_server.send(cid, vec![0x5Au8; 8 * 1024 * 1024]));
         assert!(drain_server.end_connection(cid, Some(b"tail".to_vec())));
         let deadline_drain = std::time::Instant::now() + Duration::from_secs(3);
@@ -898,6 +947,7 @@ mod tests {
         }
         assert!(stalled_err.load(Ordering::Acquire));
         assert_eq!(drain_server.connection_count(), 0);
+        drop(_stalled_client);
 
         // Stalled client exceeding MAX_QUEUED_BYTES triggers immediate backpressure disconnect.
         let bp_id = Arc::new(AtomicU64::new(0));

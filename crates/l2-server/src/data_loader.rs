@@ -5391,7 +5391,13 @@ fn collect_html_dir(
                     path: real_path,
                     message: err.to_string(),
                 })?;
-                out.insert(key, contents);
+                // Normalize Windows CRLF checkouts so NpcHtml UTF-16LE wire packets match LF golden fixtures.
+                let normalized = if contents.contains("\r\n") {
+                    contents.replace("\r\n", "\n")
+                } else {
+                    contents
+                };
+                out.insert(key, normalized);
             }
         }
     }
@@ -5430,6 +5436,33 @@ fn compute_fingerprint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_html_pages_normalizes_crlf_to_lf() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("l2-html-crlf-{unique}"));
+        let html_dir = dir.join("Html");
+        fs::create_dir_all(&html_dir).expect("create temp Html dir");
+        fs::write(html_dir.join("crlf.html"), b"<html>\r\n<body>Hello\r\n</body>\r\n</html>")
+            .expect("write crlf fixture");
+        fs::write(html_dir.join("lf.html"), b"<html>\n<body>World\n</body>\n</html>")
+            .expect("write lf fixture");
+
+        let pages = load_html_pages(&dir).expect("load_html_pages");
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            pages.get("crlf").map(String::as_str),
+            Some("<html>\n<body>Hello\n</body>\n</html>")
+        );
+        assert_eq!(
+            pages.get("lf").map(String::as_str),
+            Some("<html>\n<body>World\n</body>\n</html>")
+        );
+    }
 
     #[test]
     fn loads_real_worktree_data_directory() {
