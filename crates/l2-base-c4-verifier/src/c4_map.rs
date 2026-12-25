@@ -1342,7 +1342,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Recipe catalog file present",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::recipe_catalog_present"],
-        gap_reason: "Static file presence check only; no crafting executed.",
+        gap_reason: "Verifies full 782-row recipes.csv parse (681 dwarven/101 common), duplicate scroll 5008->[138,436], data/Items closure, and Layer-1 wiring; live recipe execution remains unverified without unseeded recipe/material acquisition (see d3.dwarven_craft_live).",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1351,7 +1351,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Static recipe catalog audit",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::recipe_catalog_audit"],
-        gap_reason: "Static JSON schema/content audit only; no live recipe execution.",
+        gap_reason: "Verifies 782-row snapshot parity plus live non-crafter 0xac/0xae/0xaf ActionFailed(0x25) controls with DB unchanged; no recipe scroll registration or item craft executes unseeded because no NPC/admin shop sells recipe scrolls or raw materials (see d3.dwarven_craft_live).",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1360,7 +1360,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Recipe book open smoke",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::recipe_book_open_positive"],
-        gap_reason: "Menu-open smoke only; never registers a recipe or crafts an item.",
+        gap_reason: "Verifies level-10 common 0xac(1)->0xd6 exact max_mp/count=0, non-dwarf 0xac(0) refusal, and unlearned/unknown 0xae/0xaf ActionFailed(0x25) controls; never registers a recipe or crafts an item unseeded because no NPC/admin shop sells recipe scrolls or raw materials.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1369,7 +1369,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Fishing start/cancel smoke",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::fishing_activity"],
-        gap_reason: "Narrow fishing activity smoke without full bite/pump/reel/catch completion.",
+        gap_reason: "Verifies 25 fishing vectors, 9 wired kernels, Klaus (8579) learn 1312..=1315 (-400 SP)/idempotent re-learn/info/unknown/out-of-range (walk >250u with active dialog), and pre-learn/dry-land/idle-pump-reel/water-no-rod/no-active-dialog ActionFailed(0x25) controls; live rod+lure cast/cancel and bite/pump/reel/catch remain blocked because rod/lure/shot templates (6529..=6534, 7560, 6519..=6528, 6535..=6540) are absent from data/Items/, Fisherman NPCs have no shop, and ExFishing* (0xfe:0x13..0x16) are unimplemented.",
         temporary_shortcut: None,
     },
     C4Contract {
