@@ -334,18 +334,24 @@ impl ObserverShared {
     /// Marks that a live `GameRuntime` tick thread is attached and will satisfy
     /// on-demand publish wakeups.
     pub fn attach_publisher(&self) {
+        let _sync = match self.live_sync.0.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         self.publisher_attached.store(true, Ordering::Release);
     }
 
     /// Marks the attached `GameRuntime` publisher detached and wakes any HTTP
     /// readers waiting for a snapshot so shutdown completes promptly.
+    /// Stores happen under `live_sync.0` so an in-flight `live_snapshot_for_request`
+    /// cannot set `publish_requested = true` after `detach_publisher` returns.
     pub fn detach_publisher(&self) {
-        self.publisher_attached.store(false, Ordering::Release);
-        self.publish_requested.store(false, Ordering::Release);
         let mut sync = match self.live_sync.0.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        self.publisher_attached.store(false, Ordering::Release);
+        self.publish_requested.store(false, Ordering::Release);
         sync.publish_seq = sync.publish_seq.wrapping_add(1);
         self.live_sync.1.notify_all();
     }
@@ -464,6 +470,16 @@ impl ObserverShared {
     #[cfg(test)]
     pub(crate) fn advance_mono_ms_for_test(&self, delta_ms: u64) {
         self.mono_offset_ms.fetch_add(delta_ms, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_publisher_attached_for_test(&self) -> bool {
+        self.publisher_attached.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_publish_requested_for_test(&self) -> bool {
+        self.publish_requested.load(Ordering::Acquire)
     }
 
     /// The configured observer settings.

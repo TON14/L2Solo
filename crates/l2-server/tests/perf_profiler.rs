@@ -281,7 +281,16 @@ fn isolated_server_exposes_live_perf_metrics_and_zero_bots() {
         Some(1),
         "connected observer must receive live player projection: {snap_json}"
     );
-    let (next_status, next_json) = http_get_json(observer_port, "/observer/api/perf");
+    let perf_deadline = Instant::now() + Duration::from_secs(1);
+    let (mut next_status, mut next_json) = http_get_json(observer_port, "/observer/api/perf");
+    while Instant::now() < perf_deadline
+        && next_json["subsystems"]["observer"]["count"].as_u64().unwrap_or(0) == 0
+    {
+        std::thread::sleep(Duration::from_millis(20));
+        let next = http_get_json(observer_port, "/observer/api/perf");
+        next_status = next.0;
+        next_json = next.1;
+    }
     status = next_status;
     json = next_json;
     drop(client);
@@ -451,7 +460,14 @@ fn accelerated_100x_observer_idle_skips_and_throttles_real_time() {
     let (ws_status, ws_json) = http_get_json(observer_port, "/observer/api/world/status");
     assert_eq!(ws_status, 200);
     assert_eq!(ws_json["runtime"]["native"], true, "got {ws_json}");
-    let (_, after_wake) = http_get_json(observer_port, "/observer/api/perf");
+    let wake_deadline = Instant::now() + Duration::from_secs(1);
+    let (_, mut after_wake) = http_get_json(observer_port, "/observer/api/perf");
+    while Instant::now() < wake_deadline
+        && after_wake["subsystems"]["observer"]["count"].as_u64().unwrap_or(0) == 0
+    {
+        std::thread::sleep(Duration::from_millis(20));
+        after_wake = http_get_json(observer_port, "/observer/api/perf").1;
+    }
     let count_after_wake = after_wake["subsystems"]["observer"]["count"]
         .as_u64()
         .unwrap_or(0);

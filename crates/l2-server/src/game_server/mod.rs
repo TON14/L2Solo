@@ -1676,8 +1676,13 @@ impl GameRuntime {
                     epoch_now_i64 as u64,
                     &self.store,
                 );
+                // Record before `set_live` wakes waiting HTTP handlers so
+                // `/observer/api/perf` observes this publish without racing
+                // later tick work (e.g. SQLite WAL checkpoints).
+                let us = perf::elapsed_us(t_obs);
+                self.perf.record_observer_us(us);
                 observer.set_live(live);
-                observer_us = Some(perf::elapsed_us(t_obs));
+                observer_us = Some(us);
             }
         }
         if let Some(status_path) = state.sim.config.status_file.clone() {
@@ -1732,9 +1737,6 @@ impl GameRuntime {
         self.perf.record_npc_wander_us(npc_wander_us);
         if bots_enabled {
             self.perf.record_bots_us(bots_us);
-        }
-        if let Some(us) = observer_us {
-            self.perf.record_observer_us(us);
         }
         let phases = [
             ("combat_skills_effects", combat_skills_effects_us),
@@ -1921,9 +1923,9 @@ impl GameServer {
         if let Ok(mut st) = store.lock() {
             st.set_perf_collector(Arc::clone(&perf));
         }
-        if let Some(observer) = sim_config.observer.as_ref() {
+        let observer_to_attach = sim_config.observer.clone();
+        if let Some(observer) = observer_to_attach.as_ref() {
             observer.set_perf_collector(Arc::clone(&perf), bots_enabled, tick_hz);
-            observer.attach_publisher();
         }
         let geodata_dir = sim_config.geodata_dir.clone();
         let mut geodata = geodata::NativeGeodata::new(geodata_dir);
@@ -2044,11 +2046,6 @@ impl GameServer {
             }) {
             Ok(jh) => jh,
             Err(err) => {
-                if let Ok(state) = runtime.state.lock() {
-                    if let Some(observer) = state.sim.config.observer.as_ref() {
-                        observer.detach_publisher();
-                    }
-                }
                 // Close and drop TcpServerHandle outside `state`/`tcp` locks to break the Arc cycle.
                 let handle = runtime.tcp.lock().ok().and_then(|mut g| g.take());
                 if let Some(mut h) = handle {
@@ -2057,6 +2054,12 @@ impl GameServer {
                 return Err(err);
             }
         };
+
+        // Attach only after TCP bind and tick-thread spawn have both succeeded
+        // so early error returns never leave `publisher_attached` stuck `true`.
+        if let Some(observer) = observer_to_attach.as_ref() {
+            observer.attach_publisher();
+        }
 
         Ok(Self {
             runtime,
