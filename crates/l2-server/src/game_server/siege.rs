@@ -961,8 +961,8 @@ use l2_economy_verified::siege_mass_teleporter_delay_ms;
 use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_NPC, FLAG_SIEGE_GUARD};
 use l2_siege_core::catalog_data::{CatalogArtifactDef, CatalogDoorDef, CatalogTowerDef};
 use l2_siege_core::rules::{
-    check_hq_placement, check_seal_of_ruler, evaluate_artifact_capture,
-    evaluate_siege_guard_respawn, HEADQUARTERS, SEAL,
+    check_hq_placement, check_seal_of_ruler, check_single_castle_owner, evaluate_artifact_capture,
+    evaluate_hq_placement_contract, evaluate_siege_guard_respawn, HEADQUARTERS, SEAL,
 };
 
 use crate::data_loader::{CastleServiceDef, LoadedWorldData, NpcTemplate};
@@ -2169,7 +2169,8 @@ pub(super) fn place_siege_hq(
         castle_grounds_zone(castle_id).is_some_and(|z| zone_contains(z, px, py, pz));
     let existing_hq = has_alive_hq_for_clan(state, castle_id, clan_id);
 
-    if !check_hq_placement(
+    let hq_template_present = world_data.npc_templates.contains_key(&SIEGE_HQ_NPC_ID);
+    let contract = evaluate_hq_placement_contract(
         active,
         attacker,
         is_leader,
@@ -2179,11 +2180,13 @@ pub(super) fn place_siege_hq(
         in_castle_grounds,
         on_dry_ground,
         existing_hq,
-    ) {
+        hq_template_present,
+    );
+    if !contract.ok {
         return Err("Siege Headquarters cannot be placed here.");
     }
 
-    let override_hp = if world_data.npc_templates.contains_key(&SIEGE_HQ_NPC_ID) {
+    let override_hp = if contract.flag_hp_template_driven {
         None
     } else {
         Some(SIEGE_HQ_MAX_HP)
@@ -2332,6 +2335,16 @@ pub(super) fn cast_seal_of_ruler(
         .get(&castle_id)
         .cloned()
         .unwrap_or_default();
+    let castle_owners: Vec<i64> = state
+        .sim
+        .sieges
+        .iter()
+        .filter(|c| c.id == castle_id)
+        .filter_map(|c| c.owner_clan_id)
+        .collect();
+    if !check_single_castle_owner(&castle_owners) {
+        return Err("Castle ownership invariant violation.");
+    }
     let outcome = evaluate_artifact_capture(&seals, clan_id, previous_owner, &former_owners);
     if outcome.ownership_transferred {
         let updated_former = outcome.former_owners_include_previous;

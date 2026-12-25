@@ -404,6 +404,65 @@ pub fn check_hq_placement(
         && !existing_hq
 }
 
+/// Full runtime contract outcome for Build Headquarters (skill 247).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HqPlacementContract {
+    pub ok: bool,
+    pub consumes_skill_item: bool,
+    pub flag_hp_template_driven: bool,
+}
+
+/// Evaluates HQ placement eligibility together with skill-item consumption and
+/// NPC template-driven flag HP (`siege.headquarters_and_siege_skills`).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_hq_placement_contract(
+    active: bool,
+    attacker: bool,
+    leader: bool,
+    level: i32,
+    in_hq_field: bool,
+    in_no_hq_area: bool,
+    in_castle_grounds: bool,
+    on_dry_ground: bool,
+    existing_hq: bool,
+    hq_template_present: bool,
+) -> HqPlacementContract {
+    let ok = check_hq_placement(
+        active,
+        attacker,
+        leader,
+        level,
+        in_hq_field,
+        in_no_hq_area,
+        in_castle_grounds,
+        on_dry_ground,
+        existing_hq,
+    );
+    let (_, _, consumes) = classify_siege_skill(HEADQUARTERS, active, attacker, leader, level);
+    HqPlacementContract {
+        ok,
+        consumes_skill_item: ok && consumes,
+        flag_hp_template_driven: ok && hq_template_present,
+    }
+}
+
+/// Checks the single-castle ownership invariant: at most one distinct positive
+/// owner clan may be recorded for a given castle (`siege.artifacts_and_capture`).
+pub fn check_single_castle_owner(active_owners: &[i64]) -> bool {
+    let mut owner: Option<i64> = None;
+    for &clan_id in active_owners {
+        if clan_id <= 0 {
+            continue;
+        }
+        match owner {
+            None => owner = Some(clan_id),
+            Some(prev) if prev == clan_id => {}
+            Some(_) => return false,
+        }
+    }
+    true
+}
+
 /// Classifies a siege skill id (`246`, `247`, `13`, `299`, `4079`, `4230`).
 /// Returns `(usable, door_only, consumes_item)`.
 pub fn classify_siege_skill(
@@ -598,6 +657,35 @@ mod tests {
         assert!(cap.remaining_seals.is_empty() && cap.new_owner == 1);
         assert_eq!(cap.former_owners_include_previous, vec![9, 3]);
 
+        let hq_ok = evaluate_hq_placement_contract(
+            true, true, true, 4, true, false, false, true, false, true,
+        );
+        assert_eq!(
+            hq_ok,
+            HqPlacementContract {
+                ok: true,
+                consumes_skill_item: true,
+                flag_hp_template_driven: true,
+            }
+        );
+        let hq_no_tpl = evaluate_hq_placement_contract(
+            true, true, true, 4, true, false, false, true, false, false,
+        );
+        assert!(hq_no_tpl.ok && hq_no_tpl.consumes_skill_item && !hq_no_tpl.flag_hp_template_driven);
+        let hq_dup = evaluate_hq_placement_contract(
+            true, true, true, 4, true, false, false, true, true, true,
+        );
+        assert_eq!(
+            hq_dup,
+            HqPlacementContract {
+                ok: false,
+                consumes_skill_item: false,
+                flag_hp_template_driven: false,
+            }
+        );
+        assert!(check_single_castle_owner(&[]));
+        assert!(check_single_castle_owner(&[0, 3, 3]));
+        assert!(!check_single_castle_owner(&[1, 2]));
         assert!(check_seal_of_ruler(true, true, 4, 0, true, true, true, false));
         assert!(check_seal_of_ruler(true, true, 4, 120, true, true, true, false));
         assert!(!check_seal_of_ruler(true, true, 4, 121, true, true, true, false));
