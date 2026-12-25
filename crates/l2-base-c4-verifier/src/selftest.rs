@@ -3010,7 +3010,7 @@ mod tests {
 
         let res = run_command_sync_with_options(
             "sh",
-            &["-c".to_string(), "printf partial_err >&2; sleep 10".to_string()],
+            &["-c".to_string(), "printf partial_err >&2; exec sleep 10".to_string()],
             &cwd,
             &env,
             Duration::from_millis(1200),
