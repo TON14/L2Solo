@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 169
-//! normal-path oracle checks across the 8 verifier modules (165 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 171
+//! normal-path oracle checks across the 8 verifier modules (167 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 169/169 check bijection.
+/// but explicitly accounted for in the 171/171 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 169 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 171 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -398,7 +398,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "clans_economy_endgame::private_store_manage_sell",
     "clans_economy_endgame::private_store_buy_package",
     "clans_economy_endgame::private_store_quit_unlocks_trade",
-    // c4_services_world (8)
+    // c4_services_world (10)
     "c4_services_world::karma_npc_refusal",
     "c4_services_world::multisell_list_tax_enchant",
     "c4_services_world::quest_limit_16",
@@ -407,6 +407,8 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::skill_books_and_catalog",
     "c4_services_world::clan_hall_doors_and_catalog",
     "c4_services_world::environmental_zones_and_arenas",
+    "c4_services_world::gatekeeper_teleport_execution",
+    "c4_services_world::escape_soe_bsoe_unstuck",
     // c4_combat_skills (26)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
@@ -1395,22 +1397,24 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         gap_reason: "Zero live E2E coverage for vertical drop height fall damage and safe-height threshold.",
         temporary_shortcut: None,
     },
+    // Official C4 (Scions of Destiny) charges standard Adena fees at all levels;
+    // free Gatekeeper teleport below Lv40 was introduced in Gracia Part 1.
     C4Contract {
         id: "d4.gatekeeper_teleport_execution",
         domain: DomainId::Domain4,
-        title: "Live Gatekeeper teleport execution (coords, Adena fee, free <=Lv40)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage confirming Gatekeeper destination coordinates, Adena fee deduction, and free newbie teleport up to Lv40.",
+        title: "Live Gatekeeper teleport execution (coords, C4 Adena fee at all levels, free routes, guards)",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::gatekeeper_teleport_execution"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.escape_soe_bsoe_unstuck",
         domain: DomainId::Domain4,
         title: "SoE, BSoE & Unstuck (i_escape) live execution",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for Scroll of Escape, Blessed SoE, and Unstuck cast times, item consumption, and nearest-town destination.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::escape_soe_bsoe_unstuck"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1482,7 +1486,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Clan Hall door wire packets (0x4c/0x4d) & catalog",
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::clan_hall_doors_and_catalog"],
-        gap_reason: "Zero owner open-door positive control and filename-only catalog check passable by 0-byte files.",
+        gap_reason: "Live TCP DoorInfo (0x4c) for Giran CH door 22220012, non-owner doorman guard, and JSON schema validation pass (with unit test covering owner 0x4d open/close); still lacks live-TCP owner open-door path and cruma/sepulcher/colosseum/valakas door catalogs.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1491,7 +1495,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Environmental zones (damage/poison/swamp/mother_tree) & 4 combat arenas",
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_services_world::environmental_zones_and_arenas"],
-        gap_reason: "Filename-only zone catalog check is passable by 0-byte files and poison zone has no live TCP probe.",
+        gap_reason: "All 4 combat arenas (Giran, Gludin, Monster Derby, Colosseum) now enforce karma/PK suppression and zone JSON checks validate schema; environmental zone catalogs and runtime ticks (damage/poison/swamp/mother_tree) remain unimplemented.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2617,13 +2621,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 169/169 check bijection, and (when
+/// Validates structural invariants, exact 171/171 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 169 {
+    if ALL_ORACLE_CHECK_IDS.len() != 171 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 169 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 171 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

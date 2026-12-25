@@ -387,16 +387,79 @@ pub const GIRAN_ARENA_MANAGER_SPAWN_GROUP: &str = "giran_arena_manager";
 /// Non-finite coordinates always return `false`.
 #[inline]
 pub fn is_in_giran_arena(x: f64, y: f64, z: f64) -> bool {
+    arena_bounds_contains(GIRAN_ARENA_BOUNDS, x, y, z)
+}
+
+/// Gludin Arena combat zone bounds (`data/zones/arenaZones.xml` id 11011).
+const GLUDIN_ARENA_BOUNDS: ArenaBounds = ArenaBounds {
+    min_x: -88_416,
+    max_x: -87_440,
+    min_y: 141_728,
+    max_y: 142_704,
+    min_z: -3_700,
+    max_z: -3_500,
+};
+
+/// Monster Derby Track arena bounds (`data/zones/arenaZones.xml` id 11013).
+const MONSTER_DERBY_ARENA_BOUNDS: ArenaBounds = ArenaBounds {
+    min_x: 11_948,
+    max_x: 12_939,
+    min_y: 183_015,
+    max_y: 184_015,
+    min_z: -3_600,
+    max_z: -3_500,
+};
+
+/// Colosseum arena NPoly bounds (`data/zones/arenaZones.xml` id 11012).
+const COLOSSEUM_ARENA_MIN_Z: i32 = -3_500;
+const COLOSSEUM_ARENA_MAX_Z: i32 = -3_300;
+const COLOSSEUM_ARENA_OUTLINE: &[ZonePoint] = &[
+    ZonePoint { x: 147_784, y: 45_100 },
+    ZonePoint { x: 151_220, y: 45_100 },
+    ZonePoint { x: 151_220, y: 46_200 },
+    ZonePoint { x: 150_960, y: 46_500 },
+    ZonePoint { x: 150_960, y: 46_940 },
+    ZonePoint { x: 151_220, y: 47_240 },
+    ZonePoint { x: 151_220, y: 48_200 },
+    ZonePoint { x: 147_784, y: 48_200 },
+    ZonePoint { x: 147_784, y: 47_240 },
+    ZonePoint { x: 148_040, y: 46_940 },
+    ZonePoint { x: 148_040, y: 46_500 },
+    ZonePoint { x: 147_784, y: 46_200 },
+];
+
+#[inline]
+fn arena_bounds_contains(b: ArenaBounds, x: f64, y: f64, z: f64) -> bool {
     if !x.is_finite() || !y.is_finite() || !z.is_finite() {
         return false;
     }
-    let b = GIRAN_ARENA_BOUNDS;
     x >= b.min_x as f64
         && x <= b.max_x as f64
         && y >= b.min_y as f64
         && y <= b.max_y as f64
         && z >= b.min_z as f64
         && z <= b.max_z as f64
+}
+
+#[inline]
+fn is_in_colosseum_arena(x: f64, y: f64, z: f64) -> bool {
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return false;
+    }
+    if z < COLOSSEUM_ARENA_MIN_Z as f64 || z > COLOSSEUM_ARENA_MAX_Z as f64 {
+        return false;
+    }
+    inside_outline(COLOSSEUM_ARENA_OUTLINE, x, y)
+}
+
+/// Returns whether `(x, y, z)` lies inside any of the 4 C4 combat arenas:
+/// Giran Arena, Gludin Arena, Monster Derby Track arena, or Colosseum.
+#[inline]
+pub fn is_in_any_arena(x: f64, y: f64, z: f64) -> bool {
+    arena_bounds_contains(GIRAN_ARENA_BOUNDS, x, y, z)
+        || arena_bounds_contains(GLUDIN_ARENA_BOUNDS, x, y, z)
+        || arena_bounds_contains(MONSTER_DERBY_ARENA_BOUNDS, x, y, z)
+        || is_in_colosseum_arena(x, y, z)
 }
 
 #[cfg(test)]
@@ -417,5 +480,26 @@ mod arena_tests {
         let (rx, ry, rz) = crate::restart::GIRAN_ARENA_RESTART;
         assert!(!is_in_giran_arena(rx as f64, ry as f64, rz as f64));
         assert!(!is_in_giran_arena(73_579.0, 142_709.0, -3_768.0));
+    }
+
+    #[test]
+    fn all_four_c4_arenas_match_bounds_and_exclude_outside() {
+        // Inside all 4 arenas.
+        assert!(is_in_any_arena(73_000.0, 142_760.0, -3_768.0));
+        assert!(is_in_any_arena(-88_000.0, 142_000.0, -3_640.0));
+        assert!(is_in_any_arena(12_661.0, 183_400.0, -3_560.0));
+        assert!(is_in_any_arena(149_460.0, 46_725.0, -3_413.0));
+        // Outside each arena (including Colosseum peace-box notch).
+        assert!(!is_in_any_arena(73_890.0, 142_656.0, -3_778.0));
+        assert!(!is_in_any_arena(-86_800.0, 142_500.0, -3_640.0));
+        assert!(!is_in_any_arena(14_500.0, 183_400.0, -3_560.0));
+        assert!(!is_in_any_arena(146_900.0, 46_725.0, -3_413.0));
+        assert!(!is_in_any_arena(147_900.0, 46_725.0, -3_413.0));
+        assert!(!is_in_any_arena(151_100.0, 46_725.0, -3_413.0));
+        assert!(!is_in_any_arena(f64::NAN, 46_725.0, -3_413.0));
+        // Giran-only predicate remains strictly scoped to Giran Arena.
+        assert!(!is_in_giran_arena(-88_000.0, 142_000.0, -3_640.0));
+        assert!(!is_in_giran_arena(12_661.0, 183_400.0, -3_560.0));
+        assert!(!is_in_giran_arena(149_460.0, 46_725.0, -3_413.0));
     }
 }

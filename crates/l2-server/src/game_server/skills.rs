@@ -1021,6 +1021,116 @@ fn begin_skill_cast(
     }
 }
 
+/// Validates recall/escape preconditions and starts a cast for an item scroll
+/// (`736`/`1538`/`1829`/`1830`/`5858`/`5859`) or `/unstuck` (`2099`).
+/// Runs `pre_consume` only after every guard succeeds; if it returns `false`,
+/// no cast begins and no packets are sent.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn start_recall_cast(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    skill_id: u32,
+    skill_level: i32,
+    pre_consume: impl FnOnce() -> bool,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let now_ms = state.wall_clock.now_ms();
+    let Some((player_id, private_store_type)) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let a = s.actor.as_ref()?;
+        let imp = super::effects::player_impairments(s, now_ms);
+        if !l2_hot_combat_core::can_use_basic_action(&imp)
+            || s.combat.active_cast.is_some()
+            || s.combat.swing_end_ms > now_ms
+            || s.skill_approach.is_some()
+            || s.skill_reuse_until
+                .get(&skill_id)
+                .is_some_and(|&until| now_ms < until)
+        {
+            return None;
+        }
+        Some((a.char_id as u32, a.private_store_type))
+    }) else {
+        return false;
+    };
+    let Some(snap) = state.hot_world.get_entity(player_id) else {
+        return false;
+    };
+    if (snap.flags & FLAG_ALIVE) == 0
+        || private_store_type != 0
+        || super::olympiad::is_in_active_olympiad_match(state, i64::from(player_id))
+    {
+        return false;
+    }
+    let Some(def) = world_data.skill_def(skill_id) else {
+        return false;
+    };
+    let Some(level_def) = def.resolve_level_def(skill_level) else {
+        return false;
+    };
+    let semantic = resolve_rule(
+        skill_id as i32,
+        level_def.level,
+        &def.name,
+        level_def.power,
+        f64::from(def.buff),
+        def.spell,
+        f64::from(def.distance),
+    );
+    if semantic.skill_type != "recall"
+        || RecallWhere::from_semantic(semantic.teleport_where_type.as_deref()) == RecallWhere::Unknown
+    {
+        return false;
+    }
+    let mp_req = semantic.mp_consume.unwrap_or(level_def.mp).max(0.0);
+    if f64::from(snap.mp) < mp_req {
+        return false;
+    }
+    if !pre_consume() {
+        return false;
+    }
+    cancel_player_attack_and_approach(state, conn_id);
+    if (snap.flags & FLAG_MOVING) != 0 {
+        let _ = state.hot_world.stop_movement(player_id);
+        if let (Some(psnap), Some(head)) = (
+            state.hot_world.get_entity(player_id),
+            state
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| s.actor.as_ref().map(|a| a.head)),
+        ) {
+            let stop_pkt = encode_stop_move(
+                player_id as i32,
+                f64_to_i32(f64::from(psnap.x)),
+                f64_to_i32(f64::from(psnap.y)),
+                f64_to_i32(f64::from(psnap.z)),
+                head,
+            );
+            broadcast_to_player_and_viewers(state, conn_id, &stop_pkt, outbound);
+        }
+    }
+    begin_skill_cast(
+        world_data,
+        store,
+        state,
+        conn_id,
+        player_id,
+        skill_id,
+        level_def.level,
+        player_id,
+        def,
+        level_def,
+        &semantic,
+        now_ms,
+        outbound,
+    );
+    true
+}
+
 /// Interrupts an in-flight cast (JS `Attack.abortCast`): clears the cast and
 /// queued action state, broadcasts `MagicSkillCanceled` (0x49) and sends
 /// `ActionFailed` to the caster. Returns `true` when a cast was in flight.
@@ -4047,6 +4157,14 @@ fn apply_skill_recall(
         } else {
             0
         };
+        let clan_hall_coords = if clan_id > 0 {
+            store
+                .lock()
+                .ok()
+                .and_then(|st| super::clan_hall::clan_hall_restart_coords(world_data, &st, clan_id))
+        } else {
+            None
+        };
         let outcome = evaluate_recall_escape(
             cast.recall_where.as_str(),
             RecallEscapeState {
@@ -4054,7 +4172,7 @@ fn apply_skill_recall(
                 alive,
                 private_store: private_store_type != 0,
                 olympiad: super::olympiad::is_in_active_olympiad_match(state, i64::from(tid)),
-                has_clan_hall: false,
+                has_clan_hall: clan_hall_coords.is_some(),
                 has_castle: castle_id > 0,
                 karma: i64::from(karma),
             },
@@ -4071,7 +4189,14 @@ fn apply_skill_recall(
         let y = f64_to_i32(f64::from(snap.y));
         let z = f64_to_i32(f64::from(snap.z));
         let dest = match outcome.destination {
-            Some("town") | Some("clan_hall") => respawn_coords(x, y, Some(z)),
+            Some("town") => respawn_coords(x, y, Some(z)),
+            Some("clan_hall") => clan_hall_coords
+                .map(|(loc_x, loc_y, loc_z)| RestartDestination {
+                    loc_x,
+                    loc_y,
+                    loc_z,
+                })
+                .unwrap_or_else(|| respawn_coords(x, y, Some(z))),
             Some("pk_point") => {
                 let roll = state.npc_world.rng.next_f64();
                 chaotic_respawn_coords(x, y, Some(z), roll)

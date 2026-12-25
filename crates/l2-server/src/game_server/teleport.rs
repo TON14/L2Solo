@@ -1009,6 +1009,12 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
         return;
     };
 
+    if !coords_within_world_bounds(dest.loc_x, dest.loc_y, dest.loc_z) {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+
     if dest.price > 0 {
         let charged = {
             let Ok(mut st) = runtime.store.lock() else {
@@ -1059,6 +1065,36 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
         false,
         outbound,
     ) {
+        if dest.price > 0 {
+            match runtime.store.lock() {
+                Ok(mut st) => {
+                    let refund = crate::persistence::AddItemSpec {
+                        self_id: ADENA_ITEM_ID,
+                        name: "Adena".to_string(),
+                        amount: dest.price,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    };
+                    if let Err(err) = st.add_item(char_id, refund) {
+                        eprintln!("gatekeeper teleport refund failed for char {char_id} ({} adena): {err}", dest.price);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("gatekeeper teleport refund lock poisoned for char {char_id} ({} adena): {err}", dest.price);
+                }
+            }
+            refresh_actor_equipment_and_stats(
+                &runtime.world_data,
+                &runtime.store,
+                state,
+                conn_id,
+                false,
+                false,
+                true,
+                outbound,
+            );
+        }
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
     }

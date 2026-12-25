@@ -897,6 +897,41 @@ impl GameRuntime {
             def.spell,
             f64::from(def.distance),
         );
+        if semantic.skill_type == "recall" {
+            let mut consumed_items: Option<Vec<crate::persistence::ItemRecord>> = None;
+            let started = super::skills::start_recall_cast(
+                &self.world_data,
+                &self.store,
+                state,
+                conn_id,
+                skill_id,
+                level_def.level,
+                || {
+                    if !item_skill.consume {
+                        return true;
+                    }
+                    let ok = self.store.lock().ok().and_then(|mut st| {
+                        st.consume_item(char_id, item_obj_id, 1, true).ok()?;
+                        st.character_by_id(char_id).map(|ch| ch.items)
+                    });
+                    if let Some(items) = ok {
+                        consumed_items = Some(items);
+                        true
+                    } else {
+                        false
+                    }
+                },
+                outbound,
+            );
+            if let Some(items) = consumed_items {
+                let list_pkt = build_items_list_sorted_packet(false, &items);
+                queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
+            }
+            if !started {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            }
+            return;
+        }
         if !matches!(
             semantic.skill_type.as_str(),
             "combatPointHeal"

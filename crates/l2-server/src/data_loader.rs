@@ -601,6 +601,8 @@ pub struct LoadedWorldData {
     pub water_zones: Vec<l2_world_data::zones::WaterZone>,
     /// C4 clan hall catalog (`data/ClanHalls/catalog.json`).
     pub clan_halls: Vec<ClanHallDef>,
+    /// C4 clan hall doors catalog (`data/ClanHalls/doors.json`).
+    pub clan_hall_doors: Vec<ClanHallDoorDef>,
     /// C4 castle services catalog (`data/World/c4_castle_services.json`).
     pub castle_services: CastleServicesCatalog,
     /// C4 pet stats and collision catalog (`data/Pets/c4-stats.json`, `c4-collision.json`).
@@ -684,6 +686,17 @@ impl CastleServicesCatalog {
             })
             .map(|c| c.id)
     }
+}
+
+/// C4 Clan Hall door catalog entry loaded from `data/ClanHalls/doors.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClanHallDoorDef {
+    pub id: u32,
+    pub hall_id: i64,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub loc_z: i32,
+    pub max_hp: i64,
 }
 
 /// C4 Clan Hall catalog entry loaded from `data/ClanHalls/catalog.json`.
@@ -819,6 +832,7 @@ impl LoadedWorldData {
         }
         let npc_rewards = load_npc_rewards(data_dir)?;
         let clan_halls = load_clan_halls(data_dir)?;
+        let clan_hall_doors = load_clan_hall_doors(data_dir)?;
         let castle_services = load_castle_services(data_dir)?;
 
         let fingerprint = compute_fingerprint(
@@ -876,6 +890,7 @@ impl LoadedWorldData {
             zones,
             water_zones,
             clan_halls,
+            clan_hall_doors,
             castle_services,
             pet_catalog,
             henna_by_symbol,
@@ -1400,6 +1415,7 @@ impl LoadedWorldData {
             zones: l2_world_data::zones::ZoneIndex::default(),
             water_zones: Vec::new(),
             clan_halls: Vec::new(),
+            clan_hall_doors: Vec::new(),
             castle_services: CastleServicesCatalog::default(),
             pet_catalog: PetCatalog::default(),
             henna_by_symbol: HashMap::new(),
@@ -3298,6 +3314,67 @@ fn load_clan_halls(data_dir: &Path) -> Result<Vec<ClanHallDef>, DataLoadError> {
             spawn,
             manager_ids,
             doorman_ids,
+        });
+    }
+    Ok(out)
+}
+
+fn load_clan_hall_doors(data_dir: &Path) -> Result<Vec<ClanHallDoorDef>, DataLoadError> {
+    let path = data_dir.join("ClanHalls").join("doors.json");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let root = read_json_file(&path)?;
+    let Some(rows) = root.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path,
+            message: "expected top-level JSON array of clan hall doors".to_string(),
+        });
+    };
+    let mut out = Vec::with_capacity(rows.len());
+    for raw in rows {
+        let Some(id_i64) = raw.get("id").and_then(JsonValue::as_i64) else {
+            return Err(DataLoadError::InvalidSchema {
+                path,
+                message: "clan hall door missing integer id".to_string(),
+            });
+        };
+        let Ok(id) = u32::try_from(id_i64) else {
+            return Err(DataLoadError::InvalidSchema {
+                path,
+                message: format!("clan hall door id out of range: {id_i64}"),
+            });
+        };
+        let Some(hall_id) = raw.get("hallId").and_then(JsonValue::as_i64) else {
+            return Err(DataLoadError::InvalidSchema {
+                path,
+                message: format!("clan hall door {id} missing integer hallId"),
+            });
+        };
+        let (Some(loc_x), Some(loc_y), Some(loc_z), Some(max_hp)) = (
+            raw.get("locX").and_then(JsonValue::as_i64),
+            raw.get("locY").and_then(JsonValue::as_i64),
+            raw.get("locZ").and_then(JsonValue::as_i64),
+            raw.get("maxHp").and_then(JsonValue::as_i64),
+        ) else {
+            return Err(DataLoadError::InvalidSchema {
+                path,
+                message: format!("clan hall door {id} missing coords or maxHp"),
+            });
+        };
+        if max_hp <= 0 {
+            return Err(DataLoadError::InvalidSchema {
+                path,
+                message: format!("clan hall door {id} maxHp must be > 0"),
+            });
+        }
+        out.push(ClanHallDoorDef {
+            id,
+            hall_id,
+            loc_x: loc_x as i32,
+            loc_y: loc_y as i32,
+            loc_z: loc_z as i32,
+            max_hp,
         });
     }
     Ok(out)

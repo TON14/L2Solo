@@ -357,6 +357,7 @@ struct ConnSession {
     known_bots: HashSet<i64>,
     known_npcs: HashSet<u32>,
     known_doors: HashSet<u32>,
+    known_ch_doors: HashSet<u32>,
     known_ground_items: HashSet<u32>,
     known_skills: HashMap<i32, (i32, bool)>,
     /// Last `MacroList` revision sent on this connection (increments per send).
@@ -468,6 +469,7 @@ impl ConnSession {
             known_bots: HashSet::new(),
             known_npcs: HashSet::new(),
             known_doors: HashSet::new(),
+            known_ch_doors: HashSet::new(),
             known_ground_items: HashSet::new(),
             known_skills: HashMap::new(),
             macro_revision: 0,
@@ -1888,6 +1890,7 @@ impl GameServer {
         let mut sim = WorldSim::new(sim_config, wall_clock.now_ms());
         bots::set_geodata_cache(&mut sim.living, geodata.shared_cache());
         siege::hydrate_castle_ownership_into_runtime(&store, &mut npc_world.siege_runtime);
+        clan_hall::hydrate_clan_hall_doors(&world_data, &store, &mut npc_world);
         if let Ok(st) = store.lock() {
             match st.fetch_all_clan_wars() {
                 Ok(wars) => {
