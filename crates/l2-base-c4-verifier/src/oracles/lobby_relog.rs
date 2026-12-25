@@ -1282,7 +1282,64 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new("lobby_relog");
     ctx.set_progress(config.progress);
+    let all_ids = [
+        "lobby_relog::login_server_auth",
+        "lobby_relog::races_starter_classes_lobby",
+        "lobby_relog::enter_world",
+        "lobby_relog::shortcut_invalid_slot_rejected",
+        "lobby_relog::shortcut_register",
+        "lobby_relog::macro_invalid_rejected",
+        "lobby_relog::macro_create",
+        "lobby_relog::shortcut_relog_persist",
+        "lobby_relog::macro_relog_persist",
+        "lobby_relog::cleanup_persisted",
+        "lobby_relog::admin_buff_persisted",
+        "lobby_relog::rapid_relog_3x",
+        "lobby_relog::buff_expiry_relog_parity",
+        "lobby_relog::skill_cooldown_relog_cycle",
+        "lobby_relog::buff_and_effect_relog_persistence",
+        "lobby_relog::concurrent_logout_race",
+        "lobby_relog::clean_shutdown",
+    ];
+    if !all_ids.iter().any(|id| config.matches_check(id)) {
+        return ctx.into_result(
+            &[GROUP],
+            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
+    }
+    let need_shortcut_macro = [
+        "lobby_relog::shortcut_invalid_slot_rejected",
+        "lobby_relog::shortcut_register",
+        "lobby_relog::shortcut_relog_persist",
+        "lobby_relog::cleanup_persisted",
+        "lobby_relog::macro_invalid_rejected",
+        "lobby_relog::macro_create",
+        "lobby_relog::macro_relog_persist",
+    ]
+    .iter()
+    .any(|id| config.matches_check(id));
+    let need_buff_expiry = config.matches_check("lobby_relog::buff_expiry_relog_parity");
+    let need_cooldown = config.matches_check("lobby_relog::skill_cooldown_relog_cycle");
+    let need_toggle = config.matches_check("lobby_relog::buff_and_effect_relog_persistence");
+    let need_race = config.matches_check("lobby_relog::concurrent_logout_race");
+    let need_rapid = config.matches_check("lobby_relog::rapid_relog_3x")
+        || config.matches_check("lobby_relog::admin_buff_persisted")
+        || need_buff_expiry;
+    let need_admin_buff = need_rapid;
+    let need_auth_races = config.matches_check("lobby_relog::login_server_auth")
+        || config.matches_check("lobby_relog::races_starter_classes_lobby");
+    let need_main_server = need_shortcut_macro
+        || need_admin_buff
+        || need_rapid
+        || need_buff_expiry
+        || need_cooldown
+        || need_toggle
+        || need_race
+        || config.matches_check("lobby_relog::enter_world")
+        || config.matches_check("lobby_relog::clean_shutdown");
+    let timeout = config.timeout;
     let _slot = config.acquire_server_slot();
+    if need_main_server {
     let env = oracle_env();
     let opts = HarnessOptions {
         data_dir: Some(config.data_dir.clone()),
@@ -1319,8 +1376,6 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let auth_port = harness.auth_port();
     let game_port = harness.game_port();
     let db_path = harness.db_path().to_path_buf();
-    let timeout = config.timeout;
-
     // 1. Real LoginServer PlayOk -> Game -> Create char -> EnterWorld (full C4 initial state check)
     let enter_res = (|| -> Result<(C4WireClient, crate::wire_client::UserInfoPacket, usize), String> {
         let mut c = C4WireClient::authenticate(
@@ -1402,6 +1457,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         ),
     );
 
+    if need_shortcut_macro {
     // 2. Shortcut bar negative controls + register + overwrite + live basic-action execution.
     let seq_sc = client.next_seq();
     let sc_pos_res = send_add_shortcut(&mut client, 3, 120, 0, 0)
@@ -1486,7 +1542,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let cmd_128a = "a".repeat(128);
     let cmd_128b = "b".repeat(128);
     let thirteen_cmds: Vec<(u8, u8, i32, u8, &str)> =
-        (1..=13).map(|i| (i as u8, 3u8, 0i32, 0u8, "/x")).collect();
+        (1u8..=13).map(|i| (i, 3u8, 0i32, 0u8, "/x")).collect();
     let seq_mac = client.next_seq();
     let mac_neg_send = send_macro_make(&mut client, -1, "BadId", "", "", 0, &[])
         .and_then(|()| send_macro_make(&mut client, 0, "", "empty name", "EMP", 0, &[]))
@@ -1918,22 +1974,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     }
     client.pump(Duration::from_millis(200));
 
-    // 4. Buff persistence via real `.admin` -> `admin-full-buff` -> logout -> inspect `characters.effects` -> relogin `0x7f`
-    let pre_buff_effects = read_char_effects_ro(&db_path, CHAR_NAME)
-        .and_then(|raw| count_effects_json_entries(&raw).map(|n| (raw, n)));
-    let s_adm = client.next_seq();
-    let buff_send = client
-        .say(".admin", 0, None)
-        .and_then(|()| {
-            let html_pkt = client.wait_packet(s_adm, timeout, |p| p.opcode == Some(0x0f))?;
-            let _ = client.wait_packet(html_pkt.seq.saturating_add(1), timeout, |p| p.opcode == Some(0x25))?;
-            let s_buff = client.next_seq();
-            client.bypass("admin-full-buff")?;
-            let _ = client.wait_packet(s_buff, timeout, |p| p.opcode == Some(0x7f))?;
-            Ok(())
-        });
-    let buff_logout_res = client.logout_and_close_ack(timeout);
-    if let Err(err) = buff_logout_res {
+    // Flush shortcut/macro deletes via logout before read-only SQLite checks.
+    if let Err(err) = client.logout_and_close_ack(timeout) {
         cleanup_errors.push(format!("logout_and_close_ack before DB read failed: {err}"));
     }
 
@@ -1977,14 +2019,38 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             Some(cleanup_errors.join("; ")),
         );
     }
+    } else {
+        let _ = client.logout_and_close_ack(timeout);
+    }
 
-    let post_buff_effects = read_char_effects_ro(&db_path, CHAR_NAME)
-        .and_then(|raw| count_effects_json_entries(&raw).map(|n| (raw, n)));
+    // 4. Buff persistence via real `.admin` -> `admin-full-buff` -> logout -> inspect `characters.effects` -> relogin `0x7f`
+    let (pre_buff_effects, buff_send, post_buff_effects) = if need_admin_buff {
+        let pre = read_char_effects_ro(&db_path, CHAR_NAME)
+            .and_then(|raw| count_effects_json_entries(&raw).map(|n| (raw, n)));
+        let send = login_and_read(game_port, ACCOUNT, true, 200, timeout).and_then(|(mut bc, _)| {
+            let s_adm = bc.next_seq();
+            let res = bc.say(".admin", 0, None).and_then(|()| {
+                let html_pkt = bc.wait_packet(s_adm, timeout, |p| p.opcode == Some(0x0f))?;
+                let _ = bc.wait_packet(html_pkt.seq.saturating_add(1), timeout, |p| p.opcode == Some(0x25))?;
+                let s_buff = bc.next_seq();
+                bc.bypass("admin-full-buff")?;
+                let _ = bc.wait_packet(s_buff, timeout, |p| p.opcode == Some(0x7f))?;
+                Ok(())
+            });
+            let logout_res = bc.logout_and_close_ack(timeout);
+            res.and(logout_res)
+        });
+        let post = read_char_effects_ro(&db_path, CHAR_NAME)
+            .and_then(|raw| count_effects_json_entries(&raw).map(|n| (raw, n)));
+        (Some(pre), Some(send), Some(post))
+    } else {
+        (None, None, None)
+    };
 
     // 5. Upgraded rapid 3-cycle relog conservation check: verifies adena, arrow stack (25),
     //    weapon enchant (+1), active buffs (0x7f), HP/MP/CP, EXP/SP, walked (x,y,z), and DB parity.
     let mut relogin_abn_count: Option<usize> = None;
-    let rapid_res = (|| -> Result<String, String> {
+    let rapid_res = if need_rapid { Some((|| -> Result<String, String> {
         let (mut prep, prep_ui) = login_and_read(game_port, ACCOUNT, true, 200, timeout)?;
         // Raise to Lv 2 so EXP/level conservation proves non-trivial values (not hardcoded 0/1).
         admin_set_level(&mut prep, 2, timeout)?;
@@ -2184,8 +2250,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             "3-cycle authenticated relog conserved adena={exp_adena}, arrows={arrow_qty}, +1 SwordOfRev, {} buffs, EXP/SP=({exp_xp},{exp_sp}), HP/MP/CP={last_ui_hp_mp_cp:?}, walked loc={exp_loc:?}, rows={exp_rows}, 0 server errors",
             prep_abn_ids.len()
         ))
-    })();
+    })()) } else { None };
 
+    if let (Some(pre_buff_effects), Some(buff_send), Some(post_buff_effects)) =
+        (pre_buff_effects, buff_send, post_buff_effects)
+    {
     match (pre_buff_effects, buff_send, post_buff_effects, relogin_abn_count) {
         (Err(err), _, _, _) => {
             ctx.fail(
@@ -2250,104 +2319,116 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     }
 
-    match rapid_res {
-        Ok(msg) => ctx.pass("lobby_relog::rapid_relog_3x", GROUP, msg),
-        Err(err) => ctx.fail(
-            "lobby_relog::rapid_relog_3x",
-            GROUP,
-            Some("TON14/L2Solo#485"),
-            None,
-            "Rapid 3-cycle relog persistence check failed",
-            Some(err),
-        ),
     }
 
-    match check_buff_expiry_relog_parity(game_port, &db_path, relogin_abn_count, timeout) {
-        Ok(msg) => {
-            ctx.pass_with_rule(
-                "lobby_relog::buff_expiry_relog_parity",
-                GROUP,
-                "effect.expiry_persistence",
-                msg,
-            );
-        }
-        Err(err) => {
-            ctx.fail(
-                "lobby_relog::buff_expiry_relog_parity",
-                GROUP,
-                Some("TON14/L2Solo#293"),
-                Some("effect.expiry_persistence"),
-                "Buff expiry/count parity failed across relogin",
-                Some(err),
-            );
-        }
-    }
-
-    match run_cooldown_relog_cycle_probe(game_port, &db_path, timeout) {
-        Ok(msg) => {
-            ctx.pass_with_rule(
-                "lobby_relog::skill_cooldown_relog_cycle",
-                GROUP,
-                "effect.expiry_persistence",
-                msg,
-            );
-        }
-        Err(err) => {
-            ctx.fail(
-                "lobby_relog::skill_cooldown_relog_cycle",
-                GROUP,
-                Some("TON14/L2Solo#293"),
-                Some("effect.expiry_persistence"),
-                "Skill cooldown persistence/expiry cycle failed across relogin",
-                Some(err),
-            );
-        }
-    }
-
-    match run_toggle_relog_persistence_probe(game_port, &db_path, timeout) {
-        Ok(msg) => {
-            ctx.pass_with_rule(
-                "lobby_relog::buff_and_effect_relog_persistence",
-                GROUP,
-                "effect.expiry_persistence",
-                msg,
-            );
-        }
-        Err(err) => {
-            ctx.fail(
-                "lobby_relog::buff_and_effect_relog_persistence",
-                GROUP,
-                Some("TON14/L2Solo#293"),
-                Some("effect.expiry_persistence"),
-                "Toggle persistence across logout/relogin failed",
-                Some(err),
-            );
-        }
-    }
-
-    match run_concurrent_logout_race_probe(game_port, &db_path, timeout) {
-        Ok(msg) if harness.first_error_line().is_none() => {
-            ctx.pass("lobby_relog::concurrent_logout_race", GROUP, msg);
-        }
-        Ok(msg) => {
-            ctx.fail(
-                "lobby_relog::concurrent_logout_race",
+    if let Some(rapid_res) = rapid_res {
+        match rapid_res {
+            Ok(msg) => ctx.pass("lobby_relog::rapid_relog_3x", GROUP, msg),
+            Err(err) => ctx.fail(
+                "lobby_relog::rapid_relog_3x",
                 GROUP,
                 Some("TON14/L2Solo#485"),
                 None,
-                "Concurrent Logout-vs-AuthLogin race saw server error line",
-                Some(format!("{msg}; server_err={:?}", harness.first_error_line())),
-            );
+                "Rapid 3-cycle relog persistence check failed",
+                Some(err),
+            ),
         }
-        Err(err) => {
-            ctx.fail(
-                "lobby_relog::concurrent_logout_race",
-                GROUP,
-                Some("TON14/L2Solo#485"),
-                None,
-                "Concurrent Logout-vs-AuthLogin persistence race check failed",
-                Some(format!("{err}; server_err={:?}", harness.first_error_line())),
-            );
+    }
+
+    if need_buff_expiry {
+        match check_buff_expiry_relog_parity(game_port, &db_path, relogin_abn_count, timeout) {
+            Ok(msg) => {
+                ctx.pass_with_rule(
+                    "lobby_relog::buff_expiry_relog_parity",
+                    GROUP,
+                    "effect.expiry_persistence",
+                    msg,
+                );
+            }
+            Err(err) => {
+                ctx.fail(
+                    "lobby_relog::buff_expiry_relog_parity",
+                    GROUP,
+                    Some("TON14/L2Solo#293"),
+                    Some("effect.expiry_persistence"),
+                    "Buff expiry/count parity failed across relogin",
+                    Some(err),
+                );
+            }
+        }
+    }
+
+    if need_cooldown {
+        match run_cooldown_relog_cycle_probe(game_port, &db_path, timeout) {
+            Ok(msg) => {
+                ctx.pass_with_rule(
+                    "lobby_relog::skill_cooldown_relog_cycle",
+                    GROUP,
+                    "effect.expiry_persistence",
+                    msg,
+                );
+            }
+            Err(err) => {
+                ctx.fail(
+                    "lobby_relog::skill_cooldown_relog_cycle",
+                    GROUP,
+                    Some("TON14/L2Solo#293"),
+                    Some("effect.expiry_persistence"),
+                    "Skill cooldown persistence/expiry cycle failed across relogin",
+                    Some(err),
+                );
+            }
+        }
+    }
+
+    if need_toggle {
+        match run_toggle_relog_persistence_probe(game_port, &db_path, timeout) {
+            Ok(msg) => {
+                ctx.pass_with_rule(
+                    "lobby_relog::buff_and_effect_relog_persistence",
+                    GROUP,
+                    "effect.expiry_persistence",
+                    msg,
+                );
+            }
+            Err(err) => {
+                ctx.fail(
+                    "lobby_relog::buff_and_effect_relog_persistence",
+                    GROUP,
+                    Some("TON14/L2Solo#293"),
+                    Some("effect.expiry_persistence"),
+                    "Toggle persistence across logout/relogin failed",
+                    Some(err),
+                );
+            }
+        }
+    }
+
+    if need_race {
+        match run_concurrent_logout_race_probe(game_port, &db_path, timeout) {
+            Ok(msg) if harness.first_error_line().is_none() => {
+                ctx.pass("lobby_relog::concurrent_logout_race", GROUP, msg);
+            }
+            Ok(msg) => {
+                ctx.fail(
+                    "lobby_relog::concurrent_logout_race",
+                    GROUP,
+                    Some("TON14/L2Solo#485"),
+                    None,
+                    "Concurrent Logout-vs-AuthLogin race saw server error line",
+                    Some(format!("{msg}; server_err={:?}", harness.first_error_line())),
+                );
+            }
+            Err(err) => {
+                ctx.fail(
+                    "lobby_relog::concurrent_logout_race",
+                    GROUP,
+                    Some("TON14/L2Solo#485"),
+                    None,
+                    "Concurrent Logout-vs-AuthLogin persistence race check failed",
+                    Some(format!("{err}; server_err={:?}", harness.first_error_line())),
+                );
+            }
         }
     }
 
@@ -2373,9 +2454,18 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         );
     }
     harness.shutdown();
+    }
 
     // Isolated allowDirectZeroAuth=false server for LoginServer auth + 5-race/9-class lobby contracts.
-    run_login_server_auth_and_races_lobby(config, &mut ctx, timeout);
+    if need_auth_races {
+        run_login_server_auth_and_races_lobby(config, &mut ctx, timeout);
+    }
+
+    if config.check_filter.is_some() {
+        ctx.checks.retain(|c| {
+            c.status == crate::oracles::OracleStatus::Fail || config.matches_check(&c.id)
+        });
+    }
 
     ctx.into_result(
         &[GROUP],
