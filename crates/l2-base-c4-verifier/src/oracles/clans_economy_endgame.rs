@@ -107,6 +107,44 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+const PHASE1_STATIC_CHECKS: &[&str] = &[
+    "clans_economy_endgame::recipe_catalog_present",
+    "clans_economy_endgame::clan_hall_catalog_present",
+    "clans_economy_endgame::raid_boss_spawns_present",
+    "clans_economy_endgame::grand_boss_catalog_audit",
+    "clans_economy_endgame::item_shop_numeric_audit",
+];
+
+fn matches_only_phase1_checks(config: &OracleConfig) -> bool {
+    let Some(needle) = config.check_filter.as_deref() else {
+        return false;
+    };
+    let matched = crate::oracles::matching_checks_in_module(
+        crate::cli::OracleModuleName::ClansEconomyEndgame,
+        needle,
+    );
+    !matched.is_empty() && matched.iter().all(|id| PHASE1_STATIC_CHECKS.contains(id))
+}
+
+fn finalize_result(
+    mut ctx: OracleCtx,
+    config: &OracleConfig,
+    start: Instant,
+) -> OracleModuleResult {
+    if config.check_filter.is_some() {
+        ctx.checks.retain(|c| {
+            config.matches_check(&c.id)
+                || c.id.ends_with("::server_boot")
+                || c.id.ends_with("::char_setup")
+                || c.id.ends_with("::clean_shutdown")
+        });
+    }
+    ctx.into_result(
+        &[GROUP_ECON, GROUP_CLAN, GROUP_ENDGAME],
+        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+    )
+}
+
 const GROUP_ECON: &str = "economy_shops_wh_trade_craft_manor";
 const GROUP_CLAN: &str = "clans_wars_alliances_kh_sieges";
 const GROUP_ENDGAME: &str = "arena_olympiad_ssq_rift_fishing_epics";
@@ -4917,6 +4955,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         ),
     }
 
+    if matches_only_phase1_checks(config) {
+        return finalize_result(ctx, config, start);
+    }
+
     // 2. Spawn isolated zero-bot server for live TCP checks across Groups 6, 7, 8
     // Enable high spRate solely in the isolated test .ini so 2 real Gremlin kills yield enough SP for
     // live clan level-up 0->1 (30k SP) and 1->2 (150k SP) positive controls with ZERO SQL seeding.
@@ -4952,10 +4994,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 "Failed to spawn isolated base-game l2-server",
                 Some(err),
             );
-            return ctx.into_result(
-                &[GROUP_ECON, GROUP_CLAN, GROUP_ENDGAME],
-                u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-            );
+            return finalize_result(ctx, config, start);
         }
     };
 
@@ -4976,10 +5015,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         );
         ctx.server_log_tail = Some(harness.log_tail());
         harness.shutdown();
-        return ctx.into_result(
-            &[GROUP_ECON, GROUP_CLAN, GROUP_ENDGAME],
-            u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-        );
+        return finalize_result(ctx, config, start);
     }
 
     match (
@@ -8083,10 +8119,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     }
     harness.shutdown();
 
-    ctx.into_result(
-        &[GROUP_ECON, GROUP_CLAN, GROUP_ENDGAME],
-        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-    )
+    finalize_result(ctx, config, start)
 }
 
 #[cfg(test)]
