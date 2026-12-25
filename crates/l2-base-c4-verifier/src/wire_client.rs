@@ -3497,9 +3497,10 @@ pub struct ExFishingStartPacket {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    pub is_night_lure: bool,
 }
 
-/// Decodes `ExFishingStart` (`0xfe 0x13`).
+/// Decodes `ExFishingStart` (`0xfe 0x13`, 24 bytes `(ch)dddddc`).
 pub fn decode_ex_fishing_start(buf: &[u8]) -> Result<ExFishingStartPacket, DecodeError> {
     let mut r = begin_decode(buf, 0xfe)?;
     let sub = r.read_h()?;
@@ -3515,6 +3516,7 @@ pub fn decode_ex_fishing_start(buf: &[u8]) -> Result<ExFishingStartPacket, Decod
         x: r.read_d()?,
         y: r.read_d()?,
         z: r.read_d()?,
+        is_night_lure: r.read_c()? != 0,
     })
 }
 

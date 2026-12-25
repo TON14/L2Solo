@@ -193,6 +193,7 @@ fn check_4_14_fishing_wire_packets(
     let mut shop_has_lure = false;
     let mut rod_equipped = false;
     let mut lure_equipped = false;
+    let mut equipped_lure_id: Option<i32> = None;
     let mut shot_mismatch_blocked = false;
     let mut shot_d_charged = false;
     if fisherman_ok {
@@ -261,6 +262,9 @@ fn check_4_14_fishing_wire_packets(
                                 .is_ok_and(|s| s.text.contains("equipped for fishing."))
                     });
                     lure_equipped = saw_equipped_msg && !saw_fail;
+                    if lure_equipped {
+                        equipped_lure_id = Some(lure_id);
+                    }
                 }
             }
             // Mismatched C-grade fishing shot (6537) must fail on D-grade rod and stay retained.
@@ -329,10 +333,10 @@ fn check_4_14_fishing_wire_packets(
         .map_err(|e| fail_ev("live Fishing (1312) did not emit ExFishingStart (0xfe:0x13)", e))?;
     let start_dec = decode_ex_fishing_start(&start_pkt.body)
         .map_err(|e| fail_ev("invalid ExFishingStart (0xfe:0x13) payload", format!("{e}")))?;
-    if start_dec.object_id != c1_obj_id {
+    if start_dec.object_id != c1_obj_id || start_dec.is_night_lure {
         return Err(fail_ev(
-            "ExFishingStart object_id mismatch",
-            format!("got={}, want={c1_obj_id}", start_dec.object_id),
+            "ExFishingStart fields invalid for C4",
+            format!("{start_dec:?} want_obj={c1_obj_id}, want_is_night_lure=false"),
         ));
     }
 
@@ -346,21 +350,32 @@ fn check_4_14_fishing_wire_packets(
     let combat_dec = decode_ex_fishing_start_combat(&combat_pkt.body).map_err(|e| {
         fail_ev("invalid ExFishingStartCombat (0xfe:0x15) payload", format!("{e}"))
     })?;
-    if combat_dec.object_id != c1_obj_id || combat_dec.hp <= 0 || combat_dec.time_sec <= 0 || combat_dec.mode > 1 {
+    let want_lure_type = u8::from(!matches!(equipped_lure_id, Some(7807..=7809)));
+    if combat_dec.object_id != c1_obj_id
+        || combat_dec.hp <= 0
+        || combat_dec.time_sec <= 0
+        || combat_dec.mode > 1
+        || combat_dec.lure_type != want_lure_type
+        || combat_dec.is_deceptive
+    {
         return Err(fail_ev(
-            "ExFishingStartCombat fields out of range",
-            format!("{combat_dec:?} want_obj={c1_obj_id}"),
+            "ExFishingStartCombat fields invalid for C4",
+            format!("{combat_dec:?} want_obj={c1_obj_id}, want_lure_type={want_lure_type}, lure={equipped_lure_id:?}"),
         ));
     }
 
     // 3. Drive real Pump (1313) / Reel (1314) fight loop until ExFishingEnd (0xfe:0x14).
-    // Wait briefly so at least one passive 1 Hz ExFishingHpRegen tick (good_use==0) arrives,
-    // then deliberately issue one wrong-phase move so good_use==2 & penalty>0 also execute live.
+    // Wait for a passive 1 Hz tick (good_use==0), land a good Hit so fish_hp < max_hp,
+    // then issue a wrong-phase move right after a fresh 1 Hz tick (retrying at most once
+    // if a server phase-flip tick races, so we never trigger a 3-strike line break).
     let mut cur_mode = combat_dec.mode;
-    let mut sent_wrong_move = false;
+    let mut prev_fish_hp = combat_dec.hp;
+    let mut wrong_move_attempts: u8 = 0;
+    let mut fresh_tick = false;
     let mut saw_regen_tick = false;
     let mut saw_regen_good = false;
     let mut saw_regen_bad = false;
+    let mut saw_caught_zero_hp = false;
     let mut win_end: Option<bool> = None;
     let mut scan_seq = c1.next_seq();
     let tick_deadline = Instant::now() + Duration::from_millis(2200);
@@ -373,35 +388,53 @@ fn check_4_14_fishing_wire_packets(
                 let rg = decode_ex_fishing_hp_regen(&body).map_err(|e| {
                     fail_ev("invalid passive ExFishingHpRegen (0xfe:0x16) payload", format!("{e}"))
                 })?;
-                if rg.object_id != c1_obj_id || rg.hp_mode > 1 || rg.hp_bar_color > 1 {
+                if rg.object_id != c1_obj_id
+                    || rg.hp_mode > 1
+                    || rg.hp_bar_color != 0
+                    || rg.penalty != 0
+                {
                     return Err(fail_ev(
-                        "passive ExFishingHpRegen fields invalid",
+                        "passive ExFishingHpRegen fields invalid for non-deceptive C4 fish",
                         format!("{rg:?} want_obj={c1_obj_id}"),
                     ));
                 }
                 cur_mode = rg.hp_mode;
+                prev_fish_hp = rg.fish_hp;
                 if rg.good_use == 0 {
                     saw_regen_tick = true;
+                    fresh_tick = true;
                 }
             }
         }
     }
     let fight_deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < fight_deadline && win_end.is_none() {
-        let skill_to_use = if !sent_wrong_move {
-            sent_wrong_move = true;
-            if cur_mode == 0 {
-                SKILL_REELING
+        let skill_to_use = if saw_regen_good && !saw_regen_bad && wrong_move_attempts < 2 {
+            if fresh_tick {
+                wrong_move_attempts += 1;
+                fresh_tick = false;
+                Some(if cur_mode == 0 {
+                    SKILL_REELING
+                } else {
+                    SKILL_PUMPING
+                })
             } else {
-                SKILL_PUMPING
+                None
             }
-        } else if cur_mode == 0 {
-            SKILL_PUMPING
         } else {
-            SKILL_REELING
+            Some(if cur_mode == 0 {
+                SKILL_PUMPING
+            } else {
+                SKILL_REELING
+            })
         };
-        c1.skill_use(skill_to_use, false, false).map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(320));
+        if let Some(skill) = skill_to_use {
+            fresh_tick = false;
+            c1.skill_use(skill, false, false).map_err(fail_msg)?;
+            c1.pump(Duration::from_millis(320));
+        } else {
+            c1.pump(Duration::from_millis(120));
+        }
         let pkts: Vec<Vec<u8>> = c1.packets_from(scan_seq).map(|p| p.body.clone()).collect();
         scan_seq = c1.next_seq();
         for body in pkts {
@@ -410,19 +443,48 @@ fn check_4_14_fishing_wire_packets(
                     let rg = decode_ex_fishing_hp_regen(&body).map_err(|e| {
                         fail_ev("invalid ExFishingHpRegen (0xfe:0x16) payload", format!("{e}"))
                     })?;
-                    if rg.object_id != c1_obj_id || rg.hp_mode > 1 || rg.hp_bar_color > 1 {
+                    if rg.object_id != c1_obj_id
+                        || rg.hp_mode > 1
+                        || rg.hp_bar_color != 0
+                        || rg.penalty != 0
+                    {
                         return Err(fail_ev(
-                            "ExFishingHpRegen fields invalid",
+                            "ExFishingHpRegen fields invalid for non-deceptive C4 fish",
                             format!("{rg:?} want_obj={c1_obj_id}"),
                         ));
                     }
                     cur_mode = rg.hp_mode;
                     match rg.good_use {
-                        0 => saw_regen_tick = true,
-                        1 if rg.penalty > 0 => saw_regen_good = true,
-                        2 if rg.penalty > 0 => saw_regen_bad = true,
+                        0 => {
+                            saw_regen_tick = true;
+                            fresh_tick = true;
+                        }
+                        1 => {
+                            if rg.fish_hp >= prev_fish_hp {
+                                return Err(fail_ev(
+                                    "ExFishingHpRegen good_use=1 did not lower fish_hp",
+                                    format!("prev={prev_fish_hp}, rg={rg:?}"),
+                                ));
+                            }
+                            saw_regen_good = true;
+                            if rg.fish_hp == 0 {
+                                saw_caught_zero_hp = true;
+                            }
+                        }
+                        2 => {
+                            let regen_ok = rg.fish_hp > prev_fish_hp
+                                || (prev_fish_hp == combat_dec.hp && rg.fish_hp == combat_dec.hp);
+                            if !regen_ok {
+                                return Err(fail_ev(
+                                    "ExFishingHpRegen good_use=2 did not regenerate fish_hp",
+                                    format!("prev={prev_fish_hp}, max={}, rg={rg:?}", combat_dec.hp),
+                                ));
+                            }
+                            saw_regen_bad = true;
+                        }
                         _ => {}
                     }
+                    prev_fish_hp = rg.fish_hp;
                 }
                 Some(0x14) => {
                     let end = decode_ex_fishing_end(&body).map_err(|e| {
@@ -434,6 +496,12 @@ fn check_4_14_fishing_wire_packets(
                             format!("got={}, want={c1_obj_id}", end.object_id),
                         ));
                     }
+                    if end.is_win && !saw_caught_zero_hp {
+                        return Err(fail_ev(
+                            "ExFishingEnd(is_win=true) arrived without preceding ExFishingHpRegen(fish_hp=0, good_use=1)",
+                            format!("prev_fish_hp={prev_fish_hp}"),
+                        ));
+                    }
                     win_end = Some(end.is_win);
                 }
                 _ => {}
@@ -441,11 +509,17 @@ fn check_4_14_fishing_wire_packets(
         }
     }
     let fish_count_after = count_extractable_fish_ro(db_path, CHAR_1).map_err(fail_msg)?;
-    if win_end != Some(true) || !saw_regen_tick || !saw_regen_good || !saw_regen_bad || fish_count_after <= fish_count_before {
+    if win_end != Some(true)
+        || !saw_regen_tick
+        || !saw_regen_good
+        || !saw_regen_bad
+        || !saw_caught_zero_hp
+        || fish_count_after <= fish_count_before
+    {
         return Err(fail_ev(
             "fishing combat/catch loop failed to complete with expected 0xfe:0x14/0x16 packets and fish reward",
             format!(
-                "win_end={win_end:?}, saw_regen_tick={saw_regen_tick}, saw_regen_good={saw_regen_good}, saw_regen_bad={saw_regen_bad}, fish_before={fish_count_before}, fish_after={fish_count_after}"
+                "win_end={win_end:?}, saw_regen_tick={saw_regen_tick}, saw_regen_good={saw_regen_good}, saw_regen_bad={saw_regen_bad}, saw_caught_zero_hp={saw_caught_zero_hp}, wrong_attempts={wrong_move_attempts}, fish_before={fish_count_before}, fish_after={fish_count_after}"
             ),
         ));
     }
@@ -471,8 +545,8 @@ fn check_4_14_fishing_wire_packets(
     }
 
     Ok(format!(
-        "ExFishing* 0xfe:0x13..0x16 verified end-to-end (sp={sp_after_kill}, combat_hp={}, good={saw_regen_good}, bad={saw_regen_bad}, tick={saw_regen_tick}, fish={fish_count_before}->{fish_count_after}, cancel_win=false)",
-        combat_dec.hp
+        "ExFishing* 0xfe:0x13..0x16 verified end-to-end (sp={sp_after_kill}, combat_hp={}, lure_type={}, good={saw_regen_good}, bad={saw_regen_bad}, tick={saw_regen_tick}, zero_hp={saw_caught_zero_hp}, fish={fish_count_before}->{fish_count_after}, cancel_win=false)",
+        combat_dec.lure_type, combat_dec.hp
     ))
 }
 
