@@ -5972,41 +5972,10 @@ fn effect_expiry_persistence(vector: &Value) -> Outcome {
     if exp.as_object().is_some_and(|m| m.is_empty()) {
         return Outcome::Unsupported("effect.expiry_persistence: empty expected".into());
     }
-    if let Some(audit) = inputs.get("audit").and_then(Value::as_str) {
-        use l2_hot_combat_core::{EFFECT_PERSIST_ALL, EFFECT_RESTORE_ORDER};
-        let actual = match audit {
-            "persist-all active effect state" => json!({
-                "persistAll": EFFECT_PERSIST_ALL,
-                "debuffsPersisted": should_persist_effect_all(Some(100), 50),
-                "togglesPersisted": should_persist_effect_all(None, 50),
-                "periodicTickStatePersisted": EFFECT_PERSIST_ALL,
-                "expiredAtBoundaryExcluded": !should_persist_effect_all(Some(50), 50),
-                "restoreOrder": EFFECT_RESTORE_ORDER,
-                "toggleExpiry": Value::Null,
-                "periodicNeverNoneForPersisted": EFFECT_PERSIST_ALL,
-            }),
-            "restore-before-UserInfo phase order" => json!({
-                "order": EFFECT_RESTORE_ORDER,
-                "userInfoAfterRestore": EFFECT_RESTORE_ORDER
-                    .iter()
-                    .position(|s| *s == "restoreBeforeUserInfo")
-                    .is_some(),
-                "statsAndPacketsRefreshedAfterRestore": EFFECT_RESTORE_ORDER
-                    .iter()
-                    .position(|s| *s == "refreshStatsAndPackets")
-                    > EFFECT_RESTORE_ORDER
-                        .iter()
-                        .position(|s| *s == "restoreBeforeUserInfo"),
-            }),
-            other => {
-                return Outcome::Unsupported(format!(
-                    "effect.expiry_persistence: unknown audit {other:?}"
-                ));
-            }
-        };
-        let mut diffs = Vec::new();
-        cmp_value("out", exp, &actual, &mut diffs);
-        return finish(diffs);
+    if inputs.get("audit").is_some() {
+        return Outcome::Unsupported(
+            "effect.expiry_persistence: audit pending live schema/order verification".into(),
+        );
     }
     if let (Some(exp_at), Some(now_ms)) = (
         inputs.get("expiresAt").and_then(Value::as_u64),

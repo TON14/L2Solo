@@ -927,9 +927,6 @@ fn parse_periodic_tick_json(val: Option<&JsonValue>, now_ms: u64, unix_ms: u64) 
 }
 
 pub(super) fn serialize_effects_json(effects: &[ActiveEffect], now_ms: u64) -> String {
-    if !l2_hot_combat_core::EFFECT_PERSIST_ALL {
-        return "[]".to_string();
-    }
     let unix_ms = unix_now_ms();
     let mut rows = Vec::new();
     for eff in effects {

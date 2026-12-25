@@ -2814,13 +2814,23 @@ fn target_reflect_skill_chance(
     if !l2_hot_combat_core::skill_reflect_allowed(is_raid_boss) {
         return 0.0;
     }
-    let effs = if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
-        state.sessions.get(&tconn).map(|s| s.effects.as_slice())
+    let (base_from_gear, effs) = if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
+        let Some(session) = state.sessions.get(&tconn) else {
+            return 0.0;
+        };
+        let gear = session.actor.as_ref().map_or(0.0, |a| {
+            if is_magic {
+                a.combat.reflect_skill_magic
+            } else {
+                a.combat.reflect_skill_physic
+            }
+        });
+        (gear.max(0.0), session.effects.as_slice())
     } else {
-        state.npc_world.npc_effects.get(&target_id).map(Vec::as_slice)
-    };
-    let Some(effs) = effs else {
-        return 0.0;
+        let Some(npc_effs) = state.npc_world.npc_effects.get(&target_id) else {
+            return 0.0;
+        };
+        (0.0, npc_effs.as_slice())
     };
     let mods = super::effects::compute_modifiers(effs, now_ms);
     let key = if is_magic {
@@ -2833,22 +2843,22 @@ fn target_reflect_skill_chance(
         .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
         .flat_map(|e| e.stats.iter())
         .any(|(k, _)| k == key);
-    if has_typed_key {
-        let typed = if is_magic {
+    let from_effects = if has_typed_key {
+        if is_magic {
             mods.reflect_skill_magic
         } else {
             mods.reflect_skill_physic
-        };
-        return typed.max(0.0);
-    }
-    effs.iter()
-        .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
-        .flat_map(|e| e.stats.iter())
-        .filter(|(k, _)| k == "reflectSkill")
-        .map(|(_, v)| *v)
-        .last()
-        .unwrap_or(0.0)
-        .max(0.0)
+        }
+    } else {
+        effs.iter()
+            .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
+            .flat_map(|e| e.stats.iter())
+            .filter(|(k, _)| k == "reflectSkill")
+            .map(|(_, v)| *v)
+            .last()
+            .unwrap_or(0.0)
+    };
+    base_from_gear.max(from_effects).max(0.0)
 }
 
 /// Dispel runtime handler wired to `l2_skills_core::lifecycle` cancel/bane/negate selectors.
@@ -7282,4 +7292,36 @@ mod tests {
             "Mass Warrior Bane must dispel nearby enemy pAtkSpeedUp"
         );
     }
+
+    #[test]
+    fn infinity_weapon_reflect_skill_applies_to_players_and_excludes_raid_bosses() {
+        use l2_hot_combat_core::effects::EffectStatModifiers;
+        let (_world_data, _store, mut state, player_id, _mob_id) = mystic_test_world(10_000.0, -90400);
+        let mut mods = EffectStatModifiers::default();
+        // Infinity Cleaver (6612 -> skill 3582) grants 10% reflectSkillPhysic & reflectSkillMagic.
+        let sk = l2_items_core::equipment_skills::resolve_item(6612).expect("Infinity Cleaver");
+        let eval = l2_items_core::equipment_skills::EvalContext {
+            hp: Some(1000.0),
+            max_hp: Some(1000.0),
+            behind_target: None,
+        };
+        let res = l2_items_core::equipment_skills::stats_for(sk.skill_id, sk.level, eval).expect("3582 stats");
+        for (k, v) in res.stats {
+            mods.apply_stat(k, v);
+        }
+        {
+            let a = state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap();
+            a.combat.reflect_skill_magic = mods.reflect_skill_magic;
+            a.combat.reflect_skill_physic = mods.reflect_skill_physic;
+        }
+        let now = state.wall_clock.now_ms();
+        assert!((target_reflect_skill_chance(&state, player_id, true, now) - 10.0).abs() < 1e-9);
+        assert!((target_reflect_skill_chance(&state, player_id, false, now) - 10.0).abs() < 1e-9);
+        // Negative control: raid boss flag suppresses reflection even with equipped/active reflect.
+        let prev_flags = state.hot_world.get_entity(player_id).unwrap().flags;
+        let _ = state.hot_world.set_flags(player_id, prev_flags | l2_hot_world_core::FLAG_RAID_BOSS);
+        assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 0.0);
+        assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 0.0);
+    }
+
 }

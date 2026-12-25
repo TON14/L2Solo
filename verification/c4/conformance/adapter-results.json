@@ -706,10 +706,10 @@
       "executed": 16,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 16,
+      "pass": 14,
       "ruleId": "effect.expiry_persistence",
-      "supported": 16,
-      "unsupported": 0,
+      "supported": 14,
+      "unsupported": 2,
       "vectors": 16
     },
     {
@@ -956,20 +956,20 @@
       "executed": 8,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 8,
+      "pass": 7,
       "ruleId": "geodata.barrier_garden_of_eva",
-      "supported": 8,
-      "unsupported": 0,
+      "supported": 7,
+      "unsupported": 1,
       "vectors": 8
     },
     {
       "executed": 9,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 9,
+      "pass": 8,
       "ruleId": "geodata.barrier_siege",
-      "supported": 9,
-      "unsupported": 0,
+      "supported": 8,
+      "unsupported": 1,
       "vectors": 9
     },
     {
@@ -996,10 +996,10 @@
       "executed": 18,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 18,
+      "pass": 17,
       "ruleId": "geodata.los",
-      "supported": 18,
-      "unsupported": 0,
+      "supported": 17,
+      "unsupported": 1,
       "vectors": 18
     },
     {
@@ -2806,10 +2806,10 @@
       "executed": 11,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 11,
+      "pass": 10,
       "ruleId": "spawn.corpse_decay",
-      "supported": 11,
-      "unsupported": 0,
+      "supported": 10,
+      "unsupported": 1,
       "vectors": 11
     },
     {
@@ -3136,10 +3136,10 @@
       "executed": 20,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 20,
+      "pass": 19,
       "ruleId": "zone.siege_battlefield",
-      "supported": 20,
-      "unsupported": 0,
+      "supported": 19,
+      "unsupported": 1,
       "vectors": 20
     },
     {
@@ -3168,12 +3168,12 @@
   "totals": {
     "executed": 7333,
     "fail": 0,
-    "pass": 7214,
+    "pass": 7207,
     "rules": 316,
     "rulesWithAdapter": 304,
     "rulesWithAdapterExecution": 295,
-    "supported": 7214,
-    "unsupported": 119,
+    "supported": 7207,
+    "unsupported": 126,
     "vectors": 7440
   },
   "unsupported": [
@@ -3344,6 +3344,36 @@
       "message": "drop.ground_scatter_and_instances: RNG draw-order/geodata audit vector",
       "ruleId": "drop.ground_scatter_and_instances",
       "vectorId": "rng-draw-order-audit"
+    },
+    {
+      "file": "effects.json",
+      "message": "effect.expiry_persistence: audit pending live schema/order verification",
+      "ruleId": "effect.expiry_persistence",
+      "vectorId": "restore-persist-all-policy-audit"
+    },
+    {
+      "file": "effects.json",
+      "message": "effect.expiry_persistence: audit pending live schema/order verification",
+      "ruleId": "effect.expiry_persistence",
+      "vectorId": "restore-before-userinfo-order"
+    },
+    {
+      "file": "geodata-barriers.json",
+      "message": "geodata.barrier_garden_of_eva: data-invariant door table audit vector; Garden of Eva 420s open/close state machine and DoorStatusUpdate broadcasts are not yet wired in l2-server",
+      "ruleId": "geodata.barrier_garden_of_eva",
+      "vectorId": "garden-door-table-audit"
+    },
+    {
+      "file": "geodata-barriers.json",
+      "message": "geodata.barrier_siege: castle catalog audit vector mixes managedGroups/prose doorMasks not exposed by a pure API (live siege door barriers are wired via SharedDynamicBarriers)",
+      "ruleId": "geodata.barrier_siege",
+      "vectorId": "castle-catalog-audit"
+    },
+    {
+      "file": "geodata-codec-step.json",
+      "message": "geodata.los: Garden of Eva 420s open/close door cycle is not yet wired in l2-server",
+      "ruleId": "geodata.los",
+      "vectorId": "garden-barrier-blocks"
     },
     {
       "file": "karma-pk.json",
@@ -3887,9 +3917,21 @@
     },
     {
       "file": "spawn-respawn.json",
+      "message": "spawn.corpse_decay: prose schedule audit (respawnIndependentOfDecay has no pure-core constant)",
+      "ruleId": "spawn.corpse_decay",
+      "vectorId": "decay-schedule-audit"
+    },
+    {
+      "file": "spawn-respawn.json",
       "message": "spawn.managed_spawns: prose questExclusiveHandling audit",
       "ruleId": "spawn.managed_spawns",
       "vectorId": "special-groups-audit"
+    },
+    {
+      "file": "zones-water.json",
+      "message": "zone.siege_battlefield: castle catalog audit vector contains prose battlefieldFields/sideRules/dataAuthority fields (live siege_side and zero-alloc zone_contains are wired via l2_siege_core::rules)",
+      "ruleId": "zone.siege_battlefield",
+      "vectorId": "castle-catalog-audit"
     }
   ],
   "vectorsDir": "verification/c4/oracle-vectors"

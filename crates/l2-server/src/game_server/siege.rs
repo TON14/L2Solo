@@ -779,14 +779,10 @@ fn bounds_contain(bounds: &[f64; 6], x: f64, y: f64, z: f64) -> bool {
         loc_y: y,
         loc_z: z,
     };
-    let area = l2_siege_core::rules::ZoneArea {
-        bounds: *bounds,
-        points: Vec::new(),
-    };
-    l2_siege_core::rules::contains_area(point, &area)
+    l2_siege_core::rules::contains_area_slice(point, *bounds, &[])
 }
 
-/// `Siege/Rules.contains(coords, zone)`: delegates to `l2_siege_core::rules`.
+/// `Siege/Rules.contains(coords, zone)`: zero-allocation delegation to `l2_siege_core::rules`.
 fn zone_contains(zone: &l2_siege_core::catalog_data::ZoneAreaDef, x: f64, y: f64, z: f64) -> bool {
     let point = l2_siege_core::profiles_data::Point3 {
         loc_x: x,
@@ -794,36 +790,40 @@ fn zone_contains(zone: &l2_siege_core::catalog_data::ZoneAreaDef, x: f64, y: f64
         loc_z: z,
     };
     if !zone.areas.is_empty() {
-        let areas: Vec<l2_siege_core::rules::ZoneArea> = zone
-            .areas
-            .iter()
-            .map(|&bounds| l2_siege_core::rules::ZoneArea {
-                bounds,
-                points: Vec::new(),
-            })
-            .collect();
-        return l2_siege_core::rules::contains_zone(point, &areas);
+        return l2_siege_core::rules::contains_areas_slice(point, zone.areas);
     }
-    let area = l2_siege_core::rules::ZoneArea {
-        bounds: zone.bounds,
-        points: zone.points.to_vec(),
-    };
-    l2_siege_core::rules::contains_area(point, &area)
+    l2_siege_core::rules::contains_area_slice(point, zone.bounds, zone.points)
 }
 
-/// `Siege/Rules.side`: delegates to `l2_siege_core::rules::side`.
-fn siege_side(castle: &CastleState, clan_id: i64) -> Option<SiegeFaction> {
+/// `Siege/Rules.side`: delegates to `l2_siege_core::rules::side` with live
+/// `original_owners` and `former_owners` from `SiegeRuntimeState`.
+fn siege_side(
+    castle: &CastleState,
+    runtime: &SiegeRuntimeState,
+    clan_id: i64,
+) -> Option<SiegeFaction> {
     let clan = i32::try_from(clan_id).ok()?;
     let owner = castle
         .owner_clan_id
         .and_then(|id| i32::try_from(id).ok())
         .unwrap_or(0);
+    let original_owner = runtime
+        .original_owners
+        .get(&castle.id)
+        .copied()
+        .or(castle.owner_clan_id)
+        .and_then(|id| i32::try_from(id).ok())
+        .unwrap_or(0);
+    let is_former_owner = runtime
+        .former_owners
+        .get(&castle.id)
+        .is_some_and(|list| list.contains(&clan_id));
     let reg = castle
         .registrations
         .iter()
         .find(|(registered, _)| *registered == clan_id)
         .map(|(_, side)| side.as_str());
-    match l2_siege_core::rules::side(owner, clan, reg, castle.active, owner, false) {
+    match l2_siege_core::rules::side(owner, clan, reg, castle.active, original_owner, is_former_owner) {
         Some(l2_siege_core::rules::SiegeSide::Defender) => Some(SiegeFaction::Defender),
         Some(l2_siege_core::rules::SiegeSide::Attacker) => Some(SiegeFaction::Attacker),
         None => None,
@@ -854,7 +854,7 @@ pub(super) fn active_siege_participant(
         if !zone_contains(zone, x, y, z) {
             continue;
         }
-        let Some(faction) = siege_side(castle, clan_id) else {
+        let Some(faction) = siege_side(castle, &state.npc_world.siege_runtime, clan_id) else {
             continue;
         };
         let side_str = match faction {
@@ -1080,6 +1080,7 @@ pub(super) struct SiegeRuntimeState {
     pub guards: Vec<SiegeGuardEntry>,
     pub guard_by_object_id: HashMap<u32, usize>,
     pub former_owners: HashMap<u32, Vec<i64>>,
+    pub original_owners: HashMap<u32, i64>,
     pub initialized_castles: HashMap<u32, bool>,
     pub active_castles: HashSet<u32>,
     pub pending_mass_teleports: HashMap<u32, PendingMassTeleport>,
@@ -1100,6 +1101,7 @@ impl Default for SiegeRuntimeState {
             guards: Vec::new(),
             guard_by_object_id: HashMap::new(),
             former_owners: HashMap::new(),
+            original_owners: HashMap::new(),
             initialized_castles: HashMap::new(),
             active_castles: HashSet::new(),
             pending_mass_teleports: HashMap::new(),
@@ -1703,6 +1705,11 @@ fn cleanup_castle_on_siege_end(
     state
         .npc_world
         .siege_runtime
+        .original_owners
+        .remove(&castle_id);
+    state
+        .npc_world
+        .siege_runtime
         .initialized_castles
         .remove(&castle_id);
     reset_castle_doors(state, castle_id, outbound);
@@ -1732,7 +1739,7 @@ fn is_castle_attacker(
         .find(|c| c.id == castle_id && c.active)
         .is_some_and(|c| {
             c.owner_clan_id != Some(clan_id)
-                && matches!(siege_side(c, clan_id), Some(SiegeFaction::Attacker))
+                && matches!(siege_side(c, &state.npc_world.siege_runtime, clan_id), Some(SiegeFaction::Attacker))
         })
 }
 
@@ -1764,7 +1771,7 @@ fn is_castle_defender_or_owner(
         .sieges
         .iter()
         .find(|c| c.id == castle_id && c.active)
-        .is_some_and(|c| matches!(siege_side(c, clan_id), Some(SiegeFaction::Defender)))
+        .is_some_and(|c| matches!(siege_side(c, &state.npc_world.siege_runtime, clan_id), Some(SiegeFaction::Defender)))
 }
 
 fn func_is_active(row: &CastleFunctionRow, now_epoch_ms: i64) -> bool {
@@ -2384,6 +2391,12 @@ pub(super) fn cast_seal_of_ruler(
             eprintln!("l2-server: failed to persist castle {castle_id} ownership transfer: {err}");
             return Err("Failed to persist castle ownership transfer.");
         }
+        state
+            .npc_world
+            .siege_runtime
+            .original_owners
+            .entry(castle_id)
+            .or_insert(previous_owner);
         state
             .npc_world
             .siege_runtime
@@ -4572,4 +4585,43 @@ mod tests {
         assert!(sim.sieges[1].starts_at > 20_000);
         assert!(sim.cleared_siege_registrations.is_empty());
     }
+
+    #[test]
+    fn mid_siege_capture_flips_former_owner_and_original_defenders_to_attackers() {
+        let mut runtime = SiegeRuntimeState::default();
+        let mut castle = CastleState {
+            id: 1,
+            name: "Gludio".to_string(),
+            starts_at: 0,
+            ends_at: 1000,
+            active: true,
+            owner_clan_id: Some(100),
+            attacker_clan_id: None,
+            tax_percent: 15,
+            treasury: 0,
+            registrations: vec![(200, "defender".to_string()), (300, "attacker".to_string())],
+            score: 0.0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            interval_ms: 1000,
+            lead_ms: 100,
+            duration_ms: 1000,
+            route: None,
+            route_requested: false,
+        };
+        assert_eq!(siege_side(&castle, &runtime, 100), Some(SiegeFaction::Defender));
+        assert_eq!(siege_side(&castle, &runtime, 200), Some(SiegeFaction::Defender));
+        assert_eq!(siege_side(&castle, &runtime, 300), Some(SiegeFaction::Attacker));
+        // Simulate mid-siege Seal of Ruler capture by clan 300.
+        runtime.original_owners.entry(1).or_insert(100);
+        runtime.former_owners.insert(1, vec![100]);
+        castle.owner_clan_id = Some(300);
+        castle.registrations.retain(|(id, _)| *id != 300);
+        assert_eq!(siege_side(&castle, &runtime, 300), Some(SiegeFaction::Defender));
+        assert_eq!(siege_side(&castle, &runtime, 100), Some(SiegeFaction::Attacker));
+        assert_eq!(siege_side(&castle, &runtime, 200), Some(SiegeFaction::Attacker));
+        assert_eq!(siege_side(&castle, &runtime, 999), None);
+    }
+
 }
