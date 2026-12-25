@@ -152,15 +152,16 @@ fn bounded_nonneg_i64(value: f64) -> i64 {
     }
 }
 
-/// Canonical C4 share allocation with `party_exprate` and deterministic
-/// remainder rolls (`rolls[k] % levels.len()`, defaulting to `0` when omitted).
-pub fn shares_for_levels_with_rate_and_rolls(
+/// Canonical C4 share allocation with `party_exprate` and an arbitrary
+/// remainder picker callback (`pick(member_count)` called once per EXP
+/// remainder unit, then once per SP remainder unit; result taken modulo
+/// `levels.len()`).
+pub fn shares_for_levels_with_rate_and_rng(
     levels: &[f64],
     exp: f64,
     sp: f64,
     party_exprate: f64,
-    rolls_exp: &[usize],
-    rolls_sp: &[usize],
+    mut pick: impl FnMut(usize) -> usize,
 ) -> Vec<PartyShare> {
     if levels.is_empty() {
         return Vec::new();
@@ -191,13 +192,13 @@ pub fn shares_for_levels_with_rate_and_rolls(
     let rem_sp = bounded_nonneg_i64(sp_base.floor())
         .saturating_sub(sp_vals.iter().copied().fold(0_i64, i64::saturating_add));
     let n = levels.len();
-    for k in 0..(rem_exp.max(0) as usize) {
-        let pick = rolls_exp.get(k).copied().unwrap_or(0) % n;
-        exp_vals[pick] = exp_vals[pick].saturating_add(1);
+    for _ in 0..(rem_exp.max(0) as usize) {
+        let chosen = pick(n) % n;
+        exp_vals[chosen] = exp_vals[chosen].saturating_add(1);
     }
-    for k in 0..(rem_sp.max(0) as usize) {
-        let pick = rolls_sp.get(k).copied().unwrap_or(0) % n;
-        sp_vals[pick] = sp_vals[pick].saturating_add(1);
+    for _ in 0..(rem_sp.max(0) as usize) {
+        let chosen = pick(n) % n;
+        sp_vals[chosen] = sp_vals[chosen].saturating_add(1);
     }
     (0..n)
         .map(|index| PartyShare {
@@ -206,6 +207,49 @@ pub fn shares_for_levels_with_rate_and_rolls(
             sp: sp_vals[index],
         })
         .collect()
+}
+
+/// Canonical C4 share allocation with `party_exprate` and deterministic
+/// remainder rolls (`rolls[k] % levels.len()`, defaulting to `0` when omitted).
+pub fn shares_for_levels_with_rate_and_rolls(
+    levels: &[f64],
+    exp: f64,
+    sp: f64,
+    party_exprate: f64,
+    rolls_exp: &[usize],
+    rolls_sp: &[usize],
+) -> Vec<PartyShare> {
+    if levels.is_empty() {
+        return Vec::new();
+    }
+    let total_weight: f64 = levels
+        .iter()
+        .map(|&level| {
+            let n = normalized_level(level);
+            n * n
+        })
+        .sum();
+    let rate = finite_nonneg(party_exprate);
+    let bonus = party_bonus_for_levels(levels, rate);
+    let exp_base = finite_nonneg(exp);
+    let mut exp_sum = 0_i64;
+    for &level in levels {
+        let n = normalized_level(level);
+        let weight = (n * n) / total_weight;
+        let raw_exp = (exp_base * bonus) * weight;
+        exp_sum = exp_sum.saturating_add(bounded_nonneg_i64(raw_exp.floor()));
+    }
+    let rem_exp = bounded_nonneg_i64(exp_base.floor()).saturating_sub(exp_sum).max(0) as usize;
+    let mut call_idx = 0_usize;
+    shares_for_levels_with_rate_and_rng(levels, exp, sp, party_exprate, |_n| {
+        let pick = if call_idx < rem_exp {
+            rolls_exp.get(call_idx).copied().unwrap_or(0)
+        } else {
+            rolls_sp.get(call_idx - rem_exp).copied().unwrap_or(0)
+        };
+        call_idx = call_idx.saturating_add(1);
+        pick
+    })
 }
 
 /// Canonical C4 `sharesForLevels(levels, exp, sp)` with `party_exprate = 1.0`
@@ -357,6 +401,27 @@ mod tests {
         );
         let s3 = shares_for_levels(&[40.0, 40.0], 101.0, 20.0);
         assert_eq!(s3, vec![PartyShare { index: 0, exp: 65, sp: 13 }, PartyShare { index: 1, exp: 65, sp: 13 }]);
+    }
+
+    #[test]
+    fn remainder_picker_distributes_exp_then_sp_independently() {
+        let mut seq = [2usize, 1, 0, 2].into_iter();
+        let out = shares_for_levels_with_rate_and_rng(
+            &[20.0, 20.0, 20.0],
+            101.0,
+            10.0,
+            1.0 / 1.39,
+            |_n| seq.next().unwrap_or(0),
+        );
+        // 101 / 3 = 33 rem 2 (picks 2, 1); 10 / 3 = 3 rem 1 (pick 0).
+        assert_eq!(
+            out,
+            vec![
+                PartyShare { index: 0, exp: 33, sp: 4 },
+                PartyShare { index: 1, exp: 34, sp: 3 },
+                PartyShare { index: 2, exp: 34, sp: 3 },
+            ]
+        );
     }
 
     #[test]

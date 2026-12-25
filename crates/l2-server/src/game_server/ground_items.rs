@@ -14,7 +14,7 @@ use l2_items_core::paperdoll::{
     can_pickup_merge_stack, check_drop_item_allowed, is_drop_restricted, is_valid_item_row_amount,
     pickup_capacity_refusal, plan_item_spawn, stacks_merge_compatible, PickupRefusal,
 };
-use l2_party_core::PARTY_REWARD_RADIUS;
+use l2_party_core::{split_party_adena, PARTY_REWARD_RADIUS};
 
 use crate::persistence::AddItemSpec;
 
@@ -793,8 +793,228 @@ fn execute_pickup_now(
         }
         Some((pid, dist, eligible))
     });
+    // C4 party Adena distribution: regardless of the party's item loot mode,
+    // picked-up Adena is split evenly across all eligible living party members
+    // strictly within 3D `PARTY_REWARD_RADIUS` (remainder stays with the picker
+    // when eligible so zero Adena is lost) without advancing `loot_cursor`.
+    if g_self_id == ADENA_SELF_ID {
+        if let Some((_pid, _dist, eligible)) = party_alloc.as_ref() {
+            if eligible.len() > 1 {
+                let mut candidates: Vec<(u64, i64, i32, i32, f64)> = eligible
+                    .iter()
+                    .filter_map(|&member_id| {
+                        let &mconn = state.char_to_conn.get(&member_id)?;
+                        state
+                            .sessions
+                            .get(&mconn)
+                            .filter(|s| s.phase == ConnPhase::InWorld)
+                            .and_then(|s| {
+                                s.actor.as_ref().map(|a| {
+                                    (mconn, a.char_id, a.race, a.expand_inventory_level, a.max_load)
+                                })
+                            })
+                    })
+                    .collect();
+                if candidates.len() > 1 {
+                    let g_name = state
+                        .ground_items
+                        .get(ground_id)
+                        .map(|g| g.name.clone())
+                        .unwrap_or_else(|| "Adena".to_string());
+                    enum AdenaPickupError {
+                        Refusal(PickupRefusal),
+                        Persist,
+                    }
+                    let adena_result: Result<Vec<(u64, i64, i64)>, AdenaPickupError> = {
+                        let Ok(mut st) = store.lock() else {
+                            return;
+                        };
+                        let mut first_refusal: Option<PickupRefusal> = None;
+                        let shares: Vec<(u64, i64, i64)> = loop {
+                            if candidates.is_empty() {
+                                break Vec::new();
+                            }
+                            let ids: Vec<i64> = candidates.iter().map(|c| c.1).collect();
+                            let plan = split_party_adena(g_amount, &ids, char_id);
+                            let mut blocked = None;
+                            for (idx, &(_mconn, mchar, mrace, mexp_lv, mmax_load)) in
+                                candidates.iter().enumerate()
+                            {
+                                let share = plan
+                                    .iter()
+                                    .find(|&&(id, _)| id == mchar)
+                                    .map(|&(_, amt)| amt)
+                                    .unwrap_or(0);
+                                if share <= 0 {
+                                    continue;
+                                }
+                                let Some(ch) = st.character_by_id(mchar) else {
+                                    blocked = Some((idx, PickupRefusal::Slots));
+                                    break;
+                                };
+                                let mut slots: usize = 0;
+                                let mut load = 0.0f64;
+                                let mut held_stack = false;
+                                let mut stack_overflow = false;
+                                for item in &ch.items {
+                                    if item.amount <= 0 {
+                                        continue;
+                                    }
+                                    let (it_stack, it_mass) =
+                                        item_wire_props(world_data, item.self_id);
+                                    if it_stack {
+                                        slots = slots.saturating_add(1);
+                                        let row_has_pet =
+                                            st.item_has_pet_data(item.id).unwrap_or(true);
+                                        if stacks_merge_compatible(
+                                            item.self_id,
+                                            i32::from(item.enchant),
+                                            row_has_pet,
+                                            ADENA_SELF_ID,
+                                            0,
+                                            false,
+                                        ) && !held_stack
+                                        {
+                                            held_stack = true;
+                                            if !can_pickup_merge_stack(item.amount, share) {
+                                                stack_overflow = true;
+                                            }
+                                        }
+                                    } else {
+                                        slots = slots.saturating_add(
+                                            usize::try_from(item.amount).unwrap_or(1),
+                                        );
+                                    }
+                                    if it_mass > 0.0 {
+                                        load += (item.amount as f64) * it_mass;
+                                    }
+                                }
+                                if !held_stack && !can_pickup_merge_stack(0, share) {
+                                    stack_overflow = true;
+                                }
+                                let refusal = if stack_overflow {
+                                    Some(PickupRefusal::Slots)
+                                } else {
+                                    let limit = inventory_limit(mrace, mexp_lv).max(0) as usize;
+                                    pickup_capacity_refusal(
+                                        slots,
+                                        load,
+                                        limit,
+                                        mmax_load,
+                                        held_stack,
+                                        true,
+                                        g_mass,
+                                        share,
+                                    )
+                                };
+                                if let Some(r) = refusal {
+                                    if mchar == char_id || first_refusal.is_none() {
+                                        first_refusal = Some(r);
+                                    }
+                                    blocked = Some((idx, r));
+                                    break;
+                                }
+                            }
+                            if let Some((bad_idx, _)) = blocked {
+                                candidates.remove(bad_idx);
+                                continue;
+                            }
+                            break plan
+                                .into_iter()
+                                .filter_map(|(mchar, amt)| {
+                                    let &(mconn, _, _, _, _) =
+                                        candidates.iter().find(|c| c.1 == mchar)?;
+                                    Some((mconn, mchar, amt))
+                                })
+                                .collect();
+                        };
+                        if shares.is_empty() {
+                            Err(AdenaPickupError::Refusal(
+                                first_refusal.unwrap_or(PickupRefusal::Slots),
+                            ))
+                        } else {
+                            let batch: Vec<(i64, AddItemSpec)> = shares
+                                .iter()
+                                .map(|&(_mconn, mchar, share)| {
+                                    (
+                                        mchar,
+                                        AddItemSpec {
+                                            self_id: ADENA_SELF_ID,
+                                            name: g_name.clone(),
+                                            amount: share,
+                                            enchant: 0,
+                                            slot: 0,
+                                            stackable: true,
+                                        },
+                                    )
+                                })
+                                .collect();
+                            st.add_items_atomic(&batch)
+                                .map(|()| shares)
+                                .map_err(|_| AdenaPickupError::Persist)
+                        }
+                    };
+                    match adena_result {
+                        Err(AdenaPickupError::Refusal(reason)) => {
+                            let fail = encode_action_failed();
+                            let msg_id = match reason {
+                                PickupRefusal::Slots => CONSOLE_INVENTORY_FULL,
+                                PickupRefusal::Weight => CONSOLE_LOAD_LIMIT_EXCEEDED,
+                            };
+                            let txt = encode_console_text(msg_id, &[]);
+                            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            queue_send(&mut state.sessions, conn_id, &txt, outbound);
+                            return;
+                        }
+                        Err(AdenaPickupError::Persist) => {
+                            let fail = encode_action_failed();
+                            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            return;
+                        }
+                        Ok(awarded) => {
+                            let fail_clear = encode_action_failed();
+                            queue_send(&mut state.sessions, conn_id, &fail_clear, outbound);
+                            let px = f64_to_i32(f64::from(psnap.x));
+                            let py = f64_to_i32(f64::from(psnap.y));
+                            let pz = f64_to_i32(f64::from(psnap.z));
+                            let stop_pkt = encode_stop_move(char_id as i32, px, py, pz, head);
+                            broadcast_to_player_and_viewers(state, conn_id, &stop_pkt, outbound);
+                            let pickup_pkt =
+                                encode_pickup_item(char_id as i32, ground_id as i32, gx, gy, gz);
+                            broadcast_to_player_and_viewers(state, conn_id, &pickup_pkt, outbound);
+                            let _ = state.ground_items.take(ground_id);
+                            delete_ground_item_for_viewers(state, ground_id, outbound);
+                            for (rconn, _rchar, rshare) in awarded {
+                                refresh_actor_equipment_and_stats(
+                                    world_data,
+                                    store,
+                                    state,
+                                    rconn,
+                                    true,
+                                    false,
+                                    true,
+                                    outbound,
+                                );
+                                transmit_pickup_console_text(
+                                    state,
+                                    rconn,
+                                    ADENA_SELF_ID,
+                                    rshare,
+                                    outbound,
+                                );
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let (recipient_conn_id, recipient_char_id, rec_race, rec_expand_inv_level, rec_max_load, commit_cursor) =
-        if let Some((pid, dist, eligible)) = party_alloc {
+        if g_self_id == ADENA_SELF_ID {
+            (conn_id, char_id, race, expand_inv_level, max_load, None)
+        } else if let Some((pid, dist, eligible)) = party_alloc {
             let roll = if matches!(dist, 1 | 2) && eligible.len() > 1 {
                 let raw = state.npc_world.rng.next_f64();
                 let scaled = (raw.clamp(0.0, 1.0 - f64::EPSILON) * (eligible.len() as f64)).floor();
@@ -1056,7 +1276,18 @@ mod tests {
         i32,
     ) {
         let dir = LocalTempDir::new(tag);
-        let world_data = Arc::new(LoadedWorldData::minimal_builtin());
+        let mut wd = LoadedWorldData::minimal_builtin();
+        wd.add_test_item_wire(crate::data_loader::ItemWireMeta {
+            self_id: 1864,
+            name: "Stem".to_string(),
+            class1: 4,
+            class2: 0,
+            slot: 0,
+            stackable: true,
+            mass: 0.0,
+            price: 1.0,
+        });
+        let world_data = Arc::new(wd);
         let (mut store, _) = WorldStore::open(&dir.path.join("world.sqlite")).unwrap();
         store.set_world_data(Arc::clone(&world_data));
         store.ensure_account("headless_1", "").unwrap();
@@ -1590,19 +1821,19 @@ mod tests {
                 .sum()
         };
 
-        // Positive control: two pickups by ch1 in mode 3 alternate ch1 -> ch2 (cursor 0 -> 1 -> 2).
+        // Positive control: two non-Adena pickups by ch1 in mode 3 alternate ch1 -> ch2 (cursor 0 -> 1 -> 2).
         let mut out = Vec::new();
         for _ in 0..2 {
             let (gid, _) =
                 state
                     .ground_items
-                    .spawn(57, "Adena".to_string(), 100, 0, true, 0.0, x, y, z);
+                    .spawn(1864, "Stem".to_string(), 100, 0, true, 0.0, x, y, z);
             state.sessions.get_mut(&1).unwrap().known_ground_items.insert(gid);
             out.clear();
             rt.on_action(&mut state, 1, gid as i32, &mut out);
         }
-        assert_eq!(count_item(&store, ch1_id, 57), 100);
-        assert_eq!(count_item(&store, ch2_id, 57), 100);
+        assert_eq!(count_item(&store, ch1_id, 1864), 100);
+        assert_eq!(count_item(&store, ch2_id, 1864), 100);
         assert_eq!(state.sim.parties.group_for_char(ch1_id).unwrap().1.loot_cursor, 2);
 
         // Capacity refusal on next turn recipient (ch1) must not consume ground item or advance cursor.
@@ -1643,12 +1874,12 @@ mod tests {
         let (gid_z, _) =
             state
                 .ground_items
-                .spawn(57, "Adena".to_string(), 10, 0, true, 0.0, x, y, z);
+                .spawn(1864, "Stem".to_string(), 10, 0, true, 0.0, x, y, z);
         state.sessions.get_mut(&1).unwrap().known_ground_items.insert(gid_z);
         out.clear();
         rt.on_action(&mut state, 1, gid_z as i32, &mut out);
-        assert_eq!(count_item(&store, ch1_id, 57), 110);
-        assert_eq!(count_item(&store, ch2_id, 57), 100);
+        assert_eq!(count_item(&store, ch1_id, 1864), 110);
+        assert_eq!(count_item(&store, ch2_id, 1864), 100);
         assert_eq!(state.sim.parties.group_for_char(ch1_id).unwrap().1.loot_cursor, 4);
 
         // Horizontally out-of-range member (ch2) is excluded from eligible recipients; ch1 gets the drop.
@@ -1660,15 +1891,15 @@ mod tests {
         let (gid_far, _) =
             state
                 .ground_items
-                .spawn(57, "Adena".to_string(), 50, 0, true, 0.0, x, y, z);
+                .spawn(1864, "Stem".to_string(), 50, 0, true, 0.0, x, y, z);
         state.sessions.get_mut(&1).unwrap().known_ground_items.insert(gid_far);
         out.clear();
         rt.on_action(&mut state, 1, gid_far as i32, &mut out);
-        assert_eq!(count_item(&store, ch1_id, 57), 160);
-        assert_eq!(count_item(&store, ch2_id, 57), 100);
+        assert_eq!(count_item(&store, ch1_id, 1864), 160);
+        assert_eq!(count_item(&store, ch2_id, 1864), 100);
         assert_eq!(state.sim.parties.group_for_char(ch1_id).unwrap().1.loot_cursor, 4);
 
-        // Negative control: Finder's Keepers (mode 0) keeps loot on picker and leaves cursor unchanged.
+        // Negative control: Finder's Keepers (mode 0) keeps non-Adena loot on picker and leaves cursor unchanged.
         let _ = state
             .hot_world
             .set_position(ch2_id as u32, x as f32, y as f32, z as f32);
@@ -1676,11 +1907,155 @@ mod tests {
         let (gid_fk, _) =
             state
                 .ground_items
-                .spawn(57, "Adena".to_string(), 25, 0, true, 0.0, x, y, z);
+                .spawn(1864, "Stem".to_string(), 25, 0, true, 0.0, x, y, z);
         state.sessions.get_mut(&2).unwrap().known_ground_items.insert(gid_fk);
         out.clear();
         rt.on_action(&mut state, 2, gid_fk as i32, &mut out);
-        assert_eq!(count_item(&store, ch2_id, 57), 125);
+        assert_eq!(count_item(&store, ch2_id, 1864), 125);
         assert_eq!(state.sim.parties.group_for_char(ch1_id).unwrap().1.loot_cursor, 0);
+
+        // C4 Adena even split: mode 0 and mode 3 both split evenly in strict 3D < 1500
+        // without advancing `loot_cursor`; remainder stays with the picker; dZ>=1500 excludes.
+        let (gid_a1, _) =
+            state
+                .ground_items
+                .spawn(57, "Adena".to_string(), 100, 0, true, 0.0, x, y, z);
+        state.sessions.get_mut(&1).unwrap().known_ground_items.insert(gid_a1);
+        out.clear();
+        rt.on_action(&mut state, 1, gid_a1 as i32, &mut out);
+        assert_eq!(count_item(&store, ch1_id, 57), 50);
+        assert_eq!(count_item(&store, ch2_id, 57), 50);
+        assert_eq!(state.sim.parties.group_for_char(ch1_id).unwrap().1.loot_cursor, 0);
+
+        state.sim.parties.groups_mut_for_test(pid, 3, 2);
+        let (gid_a2, _) =
+            state
+                .ground_items
+                .spawn(57, "Adena".to_string(), 101, 0, true, 0.0, x, y, z);
+        state.sessions.get_mut(&2).unwrap().known_ground_items.insert(gid_a2);
+        out.clear();
+        rt.on_action(&mut state, 2, gid_a2 as i32, &mut out);
+        assert_eq!(count_item(&store, ch1_id, 57), 100);
+        assert_eq!(count_item(&store, ch2_id, 57), 101);
+        assert_eq!(state.sim.parties.group_for_char(ch1_id).unwrap().1.loot_cursor, 2);
+
+        let _ = state
+            .hot_world
+            .set_position(ch2_id as u32, x as f32, y as f32, (z + 1500) as f32);
+        let (gid_a3, _) =
+            state
+                .ground_items
+                .spawn(57, "Adena".to_string(), 100, 0, true, 0.0, x, y, z);
+        state.sessions.get_mut(&1).unwrap().known_ground_items.insert(gid_a3);
+        out.clear();
+        rt.on_action(&mut state, 1, gid_a3 as i32, &mut out);
+        assert_eq!(count_item(&store, ch1_id, 57), 200);
+        assert_eq!(count_item(&store, ch2_id, 57), 101);
+        assert_eq!(state.sim.parties.group_for_char(ch1_id).unwrap().1.loot_cursor, 2);
+    }
+
+    #[test]
+    fn party_adena_split_enforces_i32_cap_and_atomic_rollback() {
+        let (_dir, store, rt, mut state, ch1_id, ch2_id, x, y, z) =
+            setup_drop_world("party_adena_atomic");
+        let _ = state
+            .hot_world
+            .set_position(ch2_id as u32, x as f32, y as f32, z as f32);
+        let _pid = state.sim.parties.insert_test_party(
+            ch1_id,
+            0,
+            &[(ch1_id, "Alpha"), (ch2_id, "Beta")],
+        );
+        let count_item = |st: &Arc<Mutex<WorldStore>>, char_id: i64, self_id: u32| -> i64 {
+            st.lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| i.self_id == self_id)
+                .map(|i| i.amount)
+                .sum()
+        };
+
+        // 1) Zero-I/O-fault cap regression: 2 * i32::MAX + 1 drop with both players at 0 Adena.
+        // Neither share fits in i32::MAX when re-split; pickup MUST refuse cleanly and preserve
+        // the full ground drop without destroying any Adena.
+        let huge = i64::from(i32::MAX) * 2 + 1;
+        let (gid_huge, _) =
+            state
+                .ground_items
+                .spawn(57, "Adena".to_string(), huge, 0, true, 0.0, x, y, z);
+        state
+            .sessions
+            .get_mut(&1)
+            .unwrap()
+            .known_ground_items
+            .insert(gid_huge);
+        let mut out = Vec::new();
+        rt.on_action(&mut state, 1, gid_huge as i32, &mut out);
+        assert_eq!(
+            state.ground_items.get(gid_huge).map(|g| g.amount),
+            Some(huge),
+            "ground drop must remain intact when split shares exceed i32::MAX"
+        );
+        assert_eq!(count_item(&store, ch1_id, 57), 0);
+        assert_eq!(count_item(&store, ch2_id, 57), 0);
+        assert!(packets_for(&out).iter().any(|(c, op, _)| *c == 1 && *op == 0x25));
+        let _ = state.ground_items.take(gid_huge);
+
+        // 2) Atomicity rollback: valid ch1 award followed by missing character must roll back ch1.
+        {
+            let mut st = store.lock().unwrap();
+            let spec = AddItemSpec {
+                self_id: 57,
+                name: "Adena".to_string(),
+                amount: 50,
+                enchant: 0,
+                slot: 0,
+                stackable: true,
+            };
+            let res = st.add_items_atomic(&[(ch1_id, spec.clone()), (999_999_999, spec)]);
+            assert!(res.is_err(), "add_items_atomic must fail on missing recipient");
+        }
+        assert_eq!(
+            count_item(&store, ch1_id, 57),
+            0,
+            "add_items_atomic must roll back earlier recipient writes on error"
+        );
+
+        // 3) Overflow exclusion: ch1 near i32::MAX cannot take 50 more; ch2 receives all 100.
+        let near_cap = i64::from(i32::MAX) - 40;
+        store
+            .lock()
+            .unwrap()
+            .add_item_with_pet_data(
+                ch1_id,
+                AddItemSpec {
+                    self_id: 57,
+                    name: "Adena".to_string(),
+                    amount: near_cap,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+                None,
+            )
+            .unwrap();
+        let (gid_cap, _) =
+            state
+                .ground_items
+                .spawn(57, "Adena".to_string(), 100, 0, true, 0.0, x, y, z);
+        state
+            .sessions
+            .get_mut(&1)
+            .unwrap()
+            .known_ground_items
+            .insert(gid_cap);
+        out.clear();
+        rt.on_action(&mut state, 1, gid_cap as i32, &mut out);
+        assert!(!state.ground_items.contains(gid_cap));
+        assert_eq!(count_item(&store, ch1_id, 57), near_cap);
+        assert_eq!(count_item(&store, ch2_id, 57), 100);
     }
 }

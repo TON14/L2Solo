@@ -6849,6 +6849,33 @@ impl WorldStore {
         Ok(created)
     }
 
+    /// Atomically awards items to multiple characters inside ONE `IMMEDIATE`
+    /// transaction. Any error rolls back all writes so economy totals remain
+    /// strictly conserved (`TON14/L2Solo#338`).
+    pub fn add_items_atomic(&mut self, awards: &[(i64, AddItemSpec)]) -> io::Result<()> {
+        if awards.is_empty() {
+            return Ok(());
+        }
+        let world_data = self.world_data.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let mut char_ids: Vec<i64> = awards.iter().map(|(cid, _)| *cid).collect();
+        char_ids.sort_unstable();
+        char_ids.dedup();
+        flush_pending_chars_in_tx(&tx, &self.pending, &char_ids)?;
+        for (character_id, spec) in awards {
+            tx_require_character(&tx, *character_id)?;
+            let _ = tx_add_item(&tx, world_data.as_deref(), *character_id, spec.clone())?;
+        }
+        tx.commit().map_err(sql_err)?;
+        for character_id in char_ids {
+            self.pending.remove(&character_id);
+        }
+        Ok(())
+    }
+
     /// Atomically consumes an item and, when non-stackable and deleted, takes & deletes
     /// its `pet_data` row inside ONE `IMMEDIATE` transaction.
     #[must_use = "check the returned debit/mutation result; discarding it risks silent C4 economy dupes"]

@@ -898,7 +898,11 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "kill_base_rewards"
+          "symbol": "mob_experience_rewards"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/party_rewards.rs",
+          "symbol": "c4_scale_kill_reward_trunc"
         }
       ]
     },
@@ -931,7 +935,8 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "kill_base_rewards"
+          "symbol": "OVERHIT_MAX_BONUS_RATIO",
+          "kind": "const"
         },
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
@@ -944,7 +949,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "shares_for_levels"
+          "symbol": "shares_for_levels_with_rate_and_rng"
         },
         {
           "file": "crates/l2-server/src/game_server/combat.rs",
@@ -957,7 +962,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "shares_for_levels"
+          "symbol": "shares_for_levels_with_rate_and_rng"
         }
       ]
     },
@@ -966,7 +971,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "shares_for_levels"
+          "symbol": "shares_for_levels_with_rate_and_rng"
         },
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
@@ -1480,7 +1485,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/party_rewards.rs",
-          "symbol": "shares_for_levels"
+          "symbol": "shares_for_levels_with_rate_and_rng"
         }
       ]
     },

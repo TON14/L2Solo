@@ -39,9 +39,10 @@ use l2_geodata_core::{
 };
 use l2_hot_combat_core::effects::cubic_slots;
 use l2_hot_world_core::npc_ai::{is_npc_wander_eligible, WanderEligibilityInput, NPC_CHASE_GIVEUP_RANGE};
-use l2_party_core::roster::allocate_party_loot;
+use l2_party_core::roster::{allocate_party_loot, split_party_adena};
 use l2_party_core::shares::{
-    party_kill_rewards, shares_for_levels_with_rate_and_rolls, PARTY_REWARD_RADIUS,
+    party_kill_rewards, shares_for_levels_with_rate_and_rng, shares_for_levels_with_rate_and_rolls,
+    PARTY_REWARD_RADIUS,
 };
 use l2_skills_core::lifecycle::aggro_hate_for_skill;
 
@@ -69,6 +70,8 @@ const ACCOUNT_2: &str = "headless_2";
 const CHAR_2: &str = "HeadlessChar2";
 const ACCOUNT_3: &str = "headless_3";
 const CHAR_3: &str = "HeadlessChar3";
+const ACCOUNT_5: &str = "headless_5";
+const CHAR_5: &str = "HeadlessChar5";
 const PARTY_SPOT: (i32, i32, i32) = (83_400, 147_943, -3_404);
 const YOUNG_KELTIR_ID: i32 = 545;
 const YOUNG_KELTIR_SPOT: (i32, i32, i32) = (-87_140, 251_482, -3_608);
@@ -165,9 +168,34 @@ fn find_dropped_item_oid(client: &C4WireClient, since_seq: u64, item_id: i32) ->
     None
 }
 
+fn load_npc_exp_sp(data_dir: &Path, self_id: i32) -> Result<(f64, f64), String> {
+    let path = data_dir.join("Npcs/c4_legacy_monsters.json");
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&raw)
+        .map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let entry = rows
+        .iter()
+        .find(|v| v.get("selfId").and_then(serde_json::Value::as_i64) == Some(i64::from(self_id)))
+        .ok_or_else(|| format!("npc {self_id} missing from {}", path.display()))?;
+    let rewards = entry
+        .get("rewards")
+        .ok_or_else(|| format!("npc {self_id} missing rewards"))?;
+    let exp = rewards
+        .get("exp")
+        .and_then(serde_json::Value::as_f64)
+        .ok_or_else(|| format!("npc {self_id} missing rewards.exp"))?;
+    let sp = rewards
+        .get("sp")
+        .and_then(serde_json::Value::as_f64)
+        .ok_or_else(|| format!("npc {self_id} missing rewards.sp"))?;
+    Ok((exp, sp))
+}
+
 fn check_new_2_1_individual_level_gap(
     c1: &mut C4WireClient,
     c2: &mut C4WireClient,
+    data_dir: &Path,
     db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
@@ -210,8 +238,8 @@ fn check_new_2_1_individual_level_gap(
     admin_teleport_and_appear(c2, mob.x - 25, mob.y, mob.z, timeout).map_err(fail_msg)?;
     let _ = admin_full_buff(c1, timeout);
 
-    let exp1_before = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.exp;
-    let exp2_before = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?.exp;
+    let exp1_before = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    let exp2_before = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
     let killed = kill_mob_with_client(c1, mob.object_id, mob.x, mob.y, mob.z, 12, timeout)
         .map_err(fail_msg)?;
     c1.pump(Duration::from_millis(400));
@@ -224,31 +252,61 @@ fn check_new_2_1_individual_level_gap(
         ));
     }
 
-    let exp1_after = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.exp;
-    let exp2_after = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?.exp;
-    let d1 = exp1_after - exp1_before;
-    let d2 = exp2_after - exp2_before;
-    // Under C4 per-member mob-level-gap penalties, Lv13 (gap 0) MUST earn >0 EXP even when paired
-    // with Lv28 (+15 gap), while Lv28 receives 0 / penalized EXP.
-    if d1 <= 0 || d2 > d1 {
+    let exp1_after = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    let exp2_after = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+    let d1 = exp1_after.exp - exp1_before.exp;
+    let d2 = exp2_after.exp - exp2_before.exp;
+    let sp1 = exp1_after.sp - exp1_before.sp;
+    let sp2 = exp2_after.sp - exp2_before.sp;
+    // Canonical C4 v2.1 (`C4Spec.Party`): share FIRST (bonus 1.3 since 28-13=15<20,
+    // squared-level weights 169/953 and 784/953 over Stone Giant 378 base EXP/SP
+    // loaded from `data/Npcs/c4_legacy_monsters.json`), THEN per-member gap divisor
+    // 1.2^(gap - 5) with truncation:
+    // - Lv13 (gap 0): unpenalized share (125 EXP / 4 SP, NOT ~26 from max-level pool bug).
+    // - Lv28 (gap 15, divisor 1.2^10): individually penalized share (93 EXP / 3 SP, NOT 582).
+    let (sg_exp_mod, base_sp) = load_npc_exp_sp(data_dir, STONE_GIANT_ID).map_err(fail_msg)?;
+    let base_exp = 13.0_f64 * 13.0 * sg_exp_mod;
+    let w_sum = 13.0_f64 * 13.0 + 28.0 * 28.0;
+    let s1_exp = (base_exp * 1.3 * (13.0 * 13.0 / w_sum)).floor();
+    let s2_exp = (base_exp * 1.3 * (28.0 * 28.0 / w_sum)).floor();
+    let s1_sp = (base_sp * 1.3 * (13.0 * 13.0 / w_sum)).floor();
+    let s2_sp = (base_sp * 1.3 * (28.0 * 28.0 / w_sum)).floor();
+    let gap2 = (5.0_f64 / 6.0).powf(10.0);
+    let expected_d1 = s1_exp.trunc() as i64;
+    let expected_d2 = (s2_exp * gap2).trunc() as i64;
+    let expected_sp1 = s1_sp.trunc() as i64;
+    let expected_sp2 = (s2_sp * gap2).trunc() as i64;
+    if d1 != expected_d1 || d2 != expected_d2 || sp1 != expected_sp1 || sp2 != expected_sp2 {
         return Err(fail_ev(
-            "party EXP penalty was applied collectively instead of per-member level gap",
-            format!("lv13_delta={d1}, lv28_delta={d2}, core_lv20_ratio={ratio:.4}"),
+            "party individual level-gap EXP/SP did not match C4 v2.1 per-member post-share formula",
+            format!(
+                "lv13_exp={d1} (exp {expected_d1}), lv28_exp={d2} (exp {expected_d2}), \
+                 lv13_sp={sp1} (exp {expected_sp1}), lv28_sp={sp2} (exp {expected_sp2}), \
+                 core_lv20_ratio={ratio:.4}"
+            ),
         ));
     }
-    Ok(format!("per-member level-gap verified live: lv13_delta={d1}, lv28_delta={d2}"))
+    Ok(format!(
+        "per-member level-gap verified live: lv13=+{d1}exp/+{sp1}sp, lv28=+{d2}exp/+{sp2}sp"
+    ))
 }
 
-fn check_new_2_2_remainder_distribution() -> Result<String, (String, Option<String>)> {
-    // Positive control: divisible-by-3 pool with standard party_exprate=1.0 (300*1.39 = 417 => 139 each).
+fn check_new_2_2_remainder_distribution(
+    game_port: u16,
+    c1: &mut C4WireClient,
+    c2: &mut C4WireClient,
+    data_dir: &Path,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    // Pure positive & negative controls:
+    // Divisible-by-3 pool with bonus=1.39 (300 * 1.39 = 417 => 139 each).
     let even = shares_for_levels_with_rate_and_rolls(&[20.0, 20.0, 20.0], 300.0, 30.0, 1.0, &[], &[]);
     if even.len() != 3 || even[0].exp != even[1].exp || even[1].exp != even[2].exp || even[0].exp == 0 {
         return Err(fail_ev("divisible pool was not equal", format!("{even:?}")));
     }
-    // Non-divisible pool: neutralize 3-member bonus (1.0 / 1.39) so pool is 101 => 33 each, remainder = 2.
+    // Non-divisible pool with neutralized bonus (101 / 3 = 33 rem 2; 10 / 3 = 3 rem 1).
     let unit_rate = 1.0 / 1.39;
-    let default_rem =
-        shares_for_levels_with_rate_and_rolls(&[20.0, 20.0, 20.0], 101.0, 10.0, unit_rate, &[], &[]);
     let rolled = shares_for_levels_with_rate_and_rolls(
         &[20.0, 20.0, 20.0],
         101.0,
@@ -257,27 +315,189 @@ fn check_new_2_2_remainder_distribution() -> Result<String, (String, Option<Stri
         &[1, 2],
         &[2],
     );
-    if default_rem.len() != 3 || rolled.len() != 3 {
+    if rolled != vec![
+        l2_party_core::PartyShare { index: 0, exp: 33, sp: 3 },
+        l2_party_core::PartyShare { index: 1, exp: 34, sp: 3 },
+        l2_party_core::PartyShare { index: 2, exp: 34, sp: 4 },
+    ] {
+        return Err(fail_ev("explicit remainder roll mismatch", format!("{rolled:?}")));
+    }
+    let mut seq = [2usize, 0, 1].into_iter();
+    let picked = shares_for_levels_with_rate_and_rng(
+        &[20.0, 20.0, 20.0],
+        101.0,
+        10.0,
+        unit_rate,
+        |_n| seq.next().unwrap_or(0),
+    );
+    if picked[0].exp != 34 || picked[2].exp != 34 || picked[1].sp != 4 {
+        return Err(fail_ev("rng callback remainder mismatch", format!("{picked:?}")));
+    }
+
+    // Live TCP E2E: 3 equal Lv1 characters kill Young Keltir (545, loaded from
+    // `data/Npcs/c4_legacy_monsters.json`: exp=35, sp=2). With bonus=1.39:
+    // - EXP per member per kill: floor(35 * 1.39 / 3) = 16 (proves all 3 members participated).
+    // - SP base per member: floor(2 * 1.39 / 3) = 0, remainder = 2 SP units per kill.
+    // Checking per-kill [d_exp1, d_exp2, d_exp5] and [d_sp1, d_sp2, d_sp5] rules out:
+    // (a) 2-member / zero-remainder silent bypasses (bonus 1.3 gives SP [1,1,0], rem=0),
+    // (b) deterministic zero-RNG index stubs (e.g. [1,1,0] every kill), and
+    // (c) 2-member starvation stubs (requiring all 3 members to receive >0 SP over 12 kills).
+    let (keltir_exp, keltir_sp) = load_npc_exp_sp(data_dir, YOUNG_KELTIR_ID).map_err(fail_msg)?;
+    let expected_member_exp = (keltir_exp * 1.39 / 3.0).floor() as i64;
+    let expected_member_base_sp = (keltir_sp * 1.39 / 3.0).floor() as i64;
+    let expected_rem_sp = (keltir_sp.floor() as i64) - expected_member_base_sp * 3;
+    if expected_member_exp <= 0 || expected_rem_sp != 2 {
         return Err(fail_ev(
-            "unexpected share vector length in remainder distribution check",
-            format!("default_len={}, rolled_len={}", default_rem.len(), rolled.len()),
+            "unexpected Young Keltir (545) base EXP/SP for 3-member remainder test",
+            format!("exp={keltir_exp}, sp={keltir_sp}, member_exp={expected_member_exp}, rem_sp={expected_rem_sp}"),
         ));
     }
-    if default_rem[0].exp == 35 && default_rem[1].exp == 33 && default_rem[2].exp == 33 {
-        if rolled[1].exp == 34 && rolled[2].exp == 34 && rolled[0].exp == 33 {
-            return Err(fail_ev(
-                "omitted remainder rolls default 100% to leader index 0 instead of random distribution",
-                format!("default_rem={default_rem:?}, explicit_rolled={rolled:?}"),
+
+    let (mut c5, _) = login_or_create_char(game_port, ACCOUNT_5, CHAR_5, 0, timeout)
+        .map_err(fail_msg)?;
+    let run_res: Result<String, (String, Option<String>)> = (|| {
+        admin_set_level(c1, 1, timeout).map_err(fail_msg)?;
+        admin_set_level(c2, 1, timeout).map_err(fail_msg)?;
+        admin_set_level(&mut c5, 1, timeout).map_err(fail_msg)?;
+        let _ = admin_give_adena(c1, CHAR_1, 5_000, timeout);
+        if let Ok(items) = admin_shop_buy(c1, "weapon-none", 1, 1, timeout)
+            && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+        {
+            let _ = c1.use_item(wpn.object_id);
+            c1.pump(Duration::from_millis(120));
+        }
+        admin_teleport_and_appear(
+            c1,
+            YOUNG_KELTIR_SPOT.0,
+            YOUNG_KELTIR_SPOT.1,
+            YOUNG_KELTIR_SPOT.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        admin_teleport_and_appear(
+            c2,
+            YOUNG_KELTIR_SPOT.0 + 30,
+            YOUNG_KELTIR_SPOT.1,
+            YOUNG_KELTIR_SPOT.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        admin_teleport_and_appear(
+            &mut c5,
+            YOUNG_KELTIR_SPOT.0 - 30,
+            YOUNG_KELTIR_SPOT.1,
+            YOUNG_KELTIR_SPOT.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        form_party(c1, c2, CHAR_2, 0, timeout)
+            .map_err(|e| fail_ev("form_party c1+c2 failed for remainder check", e))?;
+        let seq_inv = c5.next_seq();
+        let seq_req = c1.next_seq();
+        c1.ask_for_team_up(CHAR_5, 0)
+            .map_err(|e| fail_ev("ask_for_team_up c5 failed", e))?;
+        c5.wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x39))
+            .map_err(|e| fail_ev("c5 did not receive AskJoinParty (0x39)", e))?;
+        c5.answer_for_team_up(1)
+            .map_err(|e| fail_ev("c5 answer_for_team_up failed", e))?;
+        c1.wait_packet(seq_req, timeout, |p| p.opcode == Some(0x4f))
+            .map_err(|e| fail_ev("c1 did not receive PartySmallWindowAdd (0x4f) for c5", e))?;
+
+        let mut prev1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+        let mut prev2 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+        let mut prev5 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
+        let mut kills_done = 0usize;
+        let mut seen = HashSet::new();
+        let mut per_kill_sp: Vec<[i64; 3]> = Vec::new();
+        let mut distinct_vectors: HashSet<[i64; 3]> = HashSet::new();
+        let mut total_d_sp = [0_i64; 3];
+        let mut gaps = Vec::new();
+        let target_kills = 12usize;
+        for attempt in 0..20 {
+            if kills_done >= target_kills {
+                break;
+            }
+            let mob = match wait_for_mob(c1, YOUNG_KELTIR_ID, false, &seen, 2500.0, timeout) {
+                Ok(m) => m,
+                Err(_) if attempt < 19 => {
+                    seen.clear();
+                    c1.pump(Duration::from_millis(600));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            seen.insert(mob.object_id);
+            admin_teleport_and_appear(c1, mob.x + 20, mob.y, mob.z, timeout).map_err(fail_msg)?;
+            admin_teleport_and_appear(c2, mob.x - 20, mob.y, mob.z, timeout).map_err(fail_msg)?;
+            admin_teleport_and_appear(&mut c5, mob.x, mob.y + 20, mob.z, timeout).map_err(fail_msg)?;
+            if kill_mob_with_client(c1, mob.object_id, mob.x, mob.y, mob.z, 8, timeout).unwrap_or(false)
+            {
+                c1.pump(Duration::from_millis(250));
+                let cur1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+                let cur2 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+                let cur5 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
+                let d_exp = [
+                    cur1.exp - prev1.exp,
+                    cur2.exp - prev2.exp,
+                    cur5.exp - prev5.exp,
+                ];
+                let d_sp = [
+                    cur1.sp - prev1.sp,
+                    cur2.sp - prev2.sp,
+                    cur5.sp - prev5.sp,
+                ];
+                kills_done += 1;
+                if d_exp != [expected_member_exp, expected_member_exp, expected_member_exp] {
+                    gaps.push(format!(
+                        "kill_{kills_done}_exp_mismatch(actual={d_exp:?},expected=[{expected_member_exp},{expected_member_exp},{expected_member_exp}])"
+                    ));
+                }
+                let kill_sp_sum: i64 = d_sp.iter().sum();
+                if kill_sp_sum != expected_rem_sp || d_sp.iter().any(|&v| v < 0) {
+                    gaps.push(format!(
+                        "kill_{kills_done}_sp_conservation_failed(actual={d_sp:?},sum={kill_sp_sum},expected={expected_rem_sp})"
+                    ));
+                }
+                per_kill_sp.push(d_sp);
+                distinct_vectors.insert(d_sp);
+                for idx in 0..3 {
+                    total_d_sp[idx] += d_sp[idx];
+                }
+                prev1 = cur1;
+                prev2 = cur2;
+                prev5 = cur5;
+            }
+        }
+        if kills_done < 10 {
+            gaps.push(format!("too_few_keltir_kills({kills_done}<10)"));
+        }
+        if distinct_vectors.len() < 2 {
+            gaps.push(format!(
+                "sp_remainder_not_randomized_constant_vector(per_kill={per_kill_sp:?})"
             ));
         }
-    }
-    if rolled[1].exp == 34 && rolled[2].exp == 34 {
-        return Ok(format!("remainder rolls distribute evenly ({rolled:?})"));
-    }
-    Err(fail_ev(
-        "remainder distribution mismatch",
-        format!("even={even:?}, default_rem={default_rem:?}, rolled={rolled:?}"),
-    ))
+        let nonzero_members = total_d_sp.iter().filter(|&&d| d > 0).count();
+        if nonzero_members < 3 {
+            gaps.push(format!(
+                "sp_remainder_starved_member(total_d_sp={total_d_sp:?},per_kill={per_kill_sp:?})"
+            ));
+        }
+        if !gaps.is_empty() {
+            return Err(fail_ev(
+                "party remainder random distribution failed live",
+                gaps.join("; "),
+            ));
+        }
+        Ok(format!(
+            "live 3-member SP remainder randomized and conserved per kill across {kills_done} kills (total_d_sp={total_d_sp:?}, distinct_vectors={}, sample={:?})",
+            distinct_vectors.len(),
+            &per_kill_sp[..per_kill_sp.len().min(6)]
+        ))
+    })();
+    let _ = c1.dismiss_party();
+    c1.pump(Duration::from_millis(200));
+    c5.logout_graceful(Duration::from_secs(2));
+    run_res
 }
 
 fn check_new_2_3_strict_3d_radius_1500(
@@ -382,22 +602,31 @@ fn check_new_2_4_adena_even_split(
     if r0 != 10 || r1 != 20 || turn0 != 10 || turn1 != 20 || cur1 != 2 || turn2 != 10 {
         gaps.push(format!("allocate_party_loot_mismatch(r0={r0},r1={r1},turn={turn0}->{turn1}->{turn2})"));
     }
+    if split_party_adena(100, &[10, 20], 10) != vec![(10, 50), (20, 50)]
+        || split_party_adena(101, &[10, 20], 20) != vec![(10, 50), (20, 51)]
+        || split_party_adena(100, &[], 10) != vec![(10, 100)]
+    {
+        gaps.push("split_party_adena_core_mismatch".to_string());
+    }
 
-    // Live TCP: form party (mode 0), drop 100 Adena on c1, pick it up, assert c2 gained 50 Adena.
+    // Live TCP: form party (mode 0 = Finder's Keepers), verify Adena still splits evenly!
     admin_give_adena(c1, CHAR_1, 1000, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(c1, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(c2, PARTY_SPOT.0 + 30, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
     form_party(c1, c2, CHAR_2, 0, timeout).map_err(fail_msg)?;
 
-    let seq_inv = c1.next_seq();
-    c1.send_raw(&[0x0f]).map_err(fail_msg)?; // RequestItemList
-    let adena_oid = c1
-        .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
-        .ok()
-        .and_then(|p| decode_items_list(&p.body).ok())
-        .and_then(|inv| inv.items.into_iter().find(|i| i.item_id == 57).map(|i| i.object_id));
+    let find_adena_oid = |client: &mut C4WireClient| -> Option<i32> {
+        let seq_inv = client.next_seq();
+        client.send_raw(&[0x0f]).ok()?; // RequestItemList
+        client
+            .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
+            .ok()
+            .and_then(|p| decode_items_list(&p.body).ok())
+            .and_then(|inv| inv.items.into_iter().find(|i| i.item_id == 57).map(|i| i.object_id))
+    };
 
-    if let Some(oid) = adena_oid {
+    if let Some(oid) = find_adena_oid(c1) {
+        // 1) Positive control: 100 Adena at dZ=0 splits 50/50 with strict conservation.
         let c1_before = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
         let c2_before = read_char_adena_ro(db_path, CHAR_2).map_err(fail_msg)?;
         let seq_drop = c1.next_seq();
@@ -408,25 +637,80 @@ fn check_new_2_4_adena_even_split(
             c1.pump(Duration::from_millis(450));
             let c1_after = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
             let c2_after = read_char_adena_ro(db_path, CHAR_2).map_err(fail_msg)?;
+            let d1_spent = c1_before - c1_after;
             let d2 = c2_after - c2_before;
-            if d2 != 50 {
+            if d2 != 50 || d1_spent != 50 {
                 gaps.push(format!(
-                    "live_party_adena_not_split_50_50(c1:{c1_before}->{c1_after}, c2:{c2_before}->{c2_after}, c2_delta={d2})"
+                    "live_party_adena_not_conserved_50_50(c1:{c1_before}->{c1_after} spent={d1_spent}, c2:{c2_before}->{c2_after} delta={d2})"
                 ));
             }
         } else {
-            gaps.push("dropped_adena_57_not_seen_on_ground".to_string());
+            gaps.push("dropped_adena_57_not_seen_on_ground_even".to_string());
         }
     } else {
-        gaps.push("adena_item_oid_not_found_for_drop".to_string());
+        gaps.push("adena_item_oid_not_found_for_even_drop".to_string());
     }
+
+    if let Some(oid) = find_adena_oid(c1) {
+        // 2) Odd-amount conservation: 101 Adena at dZ=0 gives 50 to c2 and 51 back to picker c1.
+        let c1_before = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+        let c2_before = read_char_adena_ro(db_path, CHAR_2).map_err(fail_msg)?;
+        let seq_drop = c1.next_seq();
+        c1.drop_item(oid, 101, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(350));
+        if let Some((drop_oid, dx, dy, dz)) = find_dropped_item_oid(c1, seq_drop, 57) {
+            let _ = c1.action(drop_oid, dx, dy, dz, false);
+            c1.pump(Duration::from_millis(450));
+            let c1_after = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+            let c2_after = read_char_adena_ro(db_path, CHAR_2).map_err(fail_msg)?;
+            let d1_spent = c1_before - c1_after;
+            let d2 = c2_after - c2_before;
+            if d2 != 50 || d1_spent != 50 {
+                gaps.push(format!(
+                    "live_party_adena_101_not_conserved(c1:{c1_before}->{c1_after} spent={d1_spent}, c2:{c2_before}->{c2_after} delta={d2})"
+                ));
+            }
+        } else {
+            gaps.push("dropped_adena_57_not_seen_on_ground_odd".to_string());
+        }
+    } else {
+        gaps.push("adena_item_oid_not_found_for_odd_drop".to_string());
+    }
+
+    // 3) Negative control: c2 at exact same X/Y, dZ=+1700 (> 1500) must be excluded;
+    // c1 keeps all 100 Adena (c1_after == c1_before, c2_after == c2_before).
+    admin_teleport_and_appear(c2, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2 + 1700, timeout)
+        .map_err(fail_msg)?;
+    if let Some(oid) = find_adena_oid(c1) {
+        let c1_before = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+        let c2_before = read_char_adena_ro(db_path, CHAR_2).map_err(fail_msg)?;
+        let seq_drop = c1.next_seq();
+        c1.drop_item(oid, 100, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(350));
+        if let Some((drop_oid, dx, dy, dz)) = find_dropped_item_oid(c1, seq_drop, 57) {
+            let _ = c1.action(drop_oid, dx, dy, dz, false);
+            c1.pump(Duration::from_millis(450));
+            let c1_after = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+            let c2_after = read_char_adena_ro(db_path, CHAR_2).map_err(fail_msg)?;
+            if c2_after != c2_before || c1_after != c1_before {
+                gaps.push(format!(
+                    "live_party_adena_dZ_1700_exclusion_failed(c1:{c1_before}->{c1_after}, c2:{c2_before}->{c2_after})"
+                ));
+            }
+        } else {
+            gaps.push("dropped_adena_57_not_seen_on_ground_dz_far".to_string());
+        }
+    } else {
+        gaps.push("adena_item_oid_not_found_for_dz_far_drop".to_string());
+    }
+
     let _ = c1.dismiss_party();
     c1.pump(Duration::from_millis(150));
 
     if !gaps.is_empty() {
         return Err(fail_ev("party adena even split failed", gaps.join("; ")));
     }
-    Ok("party adena even 50/50 split verified live".to_string())
+    Ok("party adena even 50/50 split, 101 remainder conservation, and dZ>1500 exclusion verified live".to_string())
 }
 
 fn check_new_2_5_spoil_loot_modes(
@@ -1922,9 +2206,6 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let timeout = config.timeout.max(Duration::from_secs(6));
 
     // Pure core & catalog checks run immediately.
-    if config.matches_check("c4_party_pets_ai::party_remainder_random_distribution") {
-        record_check(&mut ctx, "c4_party_pets_ai::party_remainder_random_distribution", GROUP, check_new_2_2_remainder_distribution());
-    }
     if config.matches_check("c4_party_pets_ai::pet_death_exp_penalty_war_or_siege_only") {
         record_check(&mut ctx, "c4_party_pets_ai::pet_death_exp_penalty_war_or_siege_only", GROUP, check_new_2_8_pet_death_exp_penalty());
     }
@@ -1950,6 +2231,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let party_ids = [
         "c4_party_pets_ai::party_position_cadence_and_sysmsgs",
         "c4_party_pets_ai::party_strict_3d_radius_1500",
+        "c4_party_pets_ai::party_remainder_random_distribution",
         "c4_party_pets_ai::party_adena_even_split",
         "c4_party_pets_ai::party_spoil_loot_modes",
         "c4_party_pets_ai::party_full_inventory_skip_and_quest_item_owner",
@@ -2083,6 +2365,14 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     check_new_2_3_strict_3d_radius_1500(&mut c1, &mut c2, &db_path, timeout),
                 );
             }
+            if config.matches_check("c4_party_pets_ai::party_remainder_random_distribution") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::party_remainder_random_distribution",
+                    GROUP,
+                    check_new_2_2_remainder_distribution(game_port, &mut c1, &mut c2, &config.data_dir, &db_path, timeout),
+                );
+            }
             if config.matches_check("c4_party_pets_ai::party_adena_even_split") {
                 record_check(
                     &mut sub,
@@ -2112,7 +2402,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     &mut sub,
                     "c4_party_pets_ai::party_individual_level_gap_penalty",
                     GROUP,
-                    check_new_2_1_individual_level_gap(&mut c1, &mut c2, &db_path, timeout),
+                    check_new_2_1_individual_level_gap(&mut c1, &mut c2, &config.data_dir, &db_path, timeout),
                 );
             }
             c1.logout_graceful(Duration::from_secs(3));

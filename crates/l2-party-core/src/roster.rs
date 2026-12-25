@@ -474,6 +474,17 @@ mod tests {
     }
 
     #[test]
+    fn split_party_adena_conserves_total_and_handles_remainder_and_empty() {
+        assert_eq!(split_party_adena(100, &[10, 20], 10), vec![(10, 50), (20, 50)]);
+        assert_eq!(split_party_adena(101, &[10, 20], 20), vec![(10, 50), (20, 51)]);
+        assert_eq!(split_party_adena(101, &[10, 20], 99), vec![(10, 51), (20, 50)]);
+        assert_eq!(split_party_adena(1, &[10, 20, 30], 20), vec![(20, 1)]);
+        assert_eq!(split_party_adena(100, &[], 10), vec![(10, 100)]);
+        assert!(split_party_adena(0, &[10, 20], 10).is_empty());
+        assert!(split_party_adena(-5, &[10, 20], 10).is_empty());
+    }
+
+    #[test]
     fn loot_allocation_and_non_hostility_match_c4() {
         let elig = [10, 20, 30];
         assert_eq!(allocate_party_loot(0, false, &elig, 0, 0, 99), (99, 0));
@@ -503,6 +514,42 @@ mod tests {
             (true, false)
         );
     }
+}
+
+/// Splits a picked-up Adena stack evenly across all eligible party members
+/// within strict 3D reward range, independent of the party item loot mode.
+///
+/// Any remainder (`amount % eligible.len()`) goes to `picker` when eligible
+/// (otherwise to `eligible[0]`) so total Adena is always strictly conserved.
+/// Entries whose computed share is zero are omitted.
+pub fn split_party_adena(amount: i64, eligible: &[i64], picker: i64) -> Vec<(i64, i64)> {
+    if amount <= 0 {
+        return Vec::new();
+    }
+    if eligible.is_empty() {
+        return vec![(picker, amount)];
+    }
+    let count = eligible.len() as i64;
+    let base = amount / count;
+    let rem = amount % count;
+    let rem_recipient = if eligible.contains(&picker) {
+        picker
+    } else {
+        eligible[0]
+    };
+    let mut out = Vec::with_capacity(eligible.len());
+    let mut rem_assigned = false;
+    for &char_id in eligible {
+        let mut share = base;
+        if !rem_assigned && char_id == rem_recipient {
+            share = share.saturating_add(rem);
+            rem_assigned = true;
+        }
+        if share > 0 {
+            out.push((char_id, share));
+        }
+    }
+    out
 }
 
 /// Allocates a single dropped item among eligible party members (`party.loot_allocation`).
