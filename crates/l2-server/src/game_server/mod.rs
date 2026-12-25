@@ -778,20 +778,22 @@ impl GameRuntime {
                 state.sessions.remove(&conn_id);
             }
         }
-        // Refresh the observer player projection only when the online set
-        // changed (enter-world / logout / connection loss); ordinary packets
-        // must not allocate JSON on the hot path.
+        // Refresh the observer player projection only when an observer client is
+        // active and the online set changed (enter-world / logout / connection loss);
+        // ordinary packets and idle servers must not allocate JSON on the hot path.
         let mut observer_us: Option<u64> = None;
         if !is_packet_event || online_before != state.char_to_conn.len() {
-            if let Some(observer) = state.sim.config.observer.clone() {
-                let t_obs = Instant::now();
-                let players = observer_bridge::build_players(
-                    &state,
-                    &self.world_data,
-                    state.epoch_now_ms() as u64,
-                );
-                observer.update_players(players);
-                observer_us = Some(perf::elapsed_us(t_obs));
+            if let Some(observer) = state.sim.config.observer.as_ref() {
+                if observer.is_live_active() {
+                    let t_obs = Instant::now();
+                    let players = observer_bridge::build_players(
+                        &state,
+                        &self.world_data,
+                        state.epoch_now_ms() as u64,
+                    );
+                    observer.update_players(players);
+                    observer_us = Some(perf::elapsed_us(t_obs));
+                }
             }
         }
         // Dispatch while holding `state` (global lock order `state -> tcp`) so concurrent
@@ -1595,7 +1597,6 @@ impl GameRuntime {
 
         // Base castle/siege/manor/seven-signs tick runs unconditionally;
         // autonomous bot simulation runs inside `bots::tick_living_world`.
-        let now_i64 = now_ms as i64;
         let epoch_now_i64 = state.epoch_now_ms();
         let base_due = !state.sim.sieges_initialized
             || epoch_now_i64.saturating_sub(state.sim.last_siege_tick_ms) >= 1_000;
@@ -1666,9 +1667,8 @@ impl GameRuntime {
                 &mut outbound,
             );
         }
-        let observer_due = now_i64.saturating_sub(state.sim.last_observer_publish_ms) >= 500;
-        if observer_due {
-            if let Some(observer) = state.sim.config.observer.clone() {
+        if let Some(observer) = state.sim.config.observer.as_ref() {
+            if observer.should_publish() {
                 let t_obs = Instant::now();
                 let live = observer_bridge::build_live(
                     &state,
@@ -1679,7 +1679,6 @@ impl GameRuntime {
                 observer.set_live(live);
                 observer_us = Some(perf::elapsed_us(t_obs));
             }
-            state.sim.last_observer_publish_ms = now_i64;
         }
         if let Some(status_path) = state.sim.config.status_file.clone() {
             if epoch_now_i64.saturating_sub(state.sim.last_status_write_ms) >= 2_000 {
@@ -1924,6 +1923,7 @@ impl GameServer {
         }
         if let Some(observer) = sim_config.observer.as_ref() {
             observer.set_perf_collector(Arc::clone(&perf), bots_enabled, tick_hz);
+            observer.attach_publisher();
         }
         let geodata_dir = sim_config.geodata_dir.clone();
         let mut geodata = geodata::NativeGeodata::new(geodata_dir);
@@ -2044,6 +2044,11 @@ impl GameServer {
             }) {
             Ok(jh) => jh,
             Err(err) => {
+                if let Ok(state) = runtime.state.lock() {
+                    if let Some(observer) = state.sim.config.observer.as_ref() {
+                        observer.detach_publisher();
+                    }
+                }
                 // Close and drop TcpServerHandle outside `state`/`tcp` locks to break the Arc cycle.
                 let handle = runtime.tcp.lock().ok().and_then(|mut g| g.take());
                 if let Some(mut h) = handle {
@@ -2087,6 +2092,11 @@ impl GameServer {
         }
         if let Some(jh) = self.tick_thread.take() {
             let _ = jh.join();
+        }
+        if let Ok(state) = self.runtime.state.lock() {
+            if let Some(observer) = state.sim.config.observer.as_ref() {
+                observer.detach_publisher();
+            }
         }
 
         // Take and drop `tcp` lock BEFORE calling `TcpServerHandle::close()` so Tokio

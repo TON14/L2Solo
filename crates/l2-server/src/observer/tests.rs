@@ -658,3 +658,109 @@ fn disabled_bot_population_hides_static_observer_fallbacks() {
         Some(0.0)
     );
 }
+
+#[test]
+fn idle_observer_skips_publish_until_live_http_request_and_expires() {
+    let shared = new_empty_shared();
+    shared.attach_publisher();
+    assert!(!shared.is_live_active());
+    assert!(!shared.should_publish());
+
+    let mut server = ObserverServer::start(Arc::clone(&shared)).expect("start observer");
+    let port = server.local_port();
+
+    // Non-live endpoints must never mark the observer active or wake publishing.
+    let perf = http_request(port, "GET", "/observer/api/perf");
+    assert_eq!(perf.status, 200);
+    let kb = http_request(port, "GET", "/observer/api/knowledge/meta");
+    assert!(kb.status == 200 || kb.status == 500);
+    let missing = http_request(port, "GET", "/observer/api/does-not-exist");
+    assert_eq!(missing.status, 404);
+    assert!(!shared.is_live_active(), "non-live routes must stay idle");
+    assert!(!shared.should_publish(), "non-live routes must not trigger publish");
+
+    // Simulate the game tick publishing on demand when `should_publish()` flips true.
+    let pub_shared = Arc::clone(&shared);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let publishes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let publishes_bg = Arc::clone(&publishes);
+    let publisher = std::thread::spawn(move || {
+        while !stop_bg.load(std::sync::atomic::Ordering::Acquire) {
+            if pub_shared.should_publish() {
+                let n = publishes_bg.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+                let mut live = ObserverLive::default();
+                live.revision = n as u64;
+                live.runtime = json!({ "native": true, "publishCount": n });
+                pub_shared.set_live(live);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+
+    // First live request wakes the publisher and receives the fresh state.
+    let resp = http_request(port, "GET", "/observer/api/world/status");
+    assert_eq!(resp.status, 200);
+    let body: Value = serde_json::from_str(&resp.body).expect("status json");
+    assert_eq!(body["runtime"]["native"], true);
+    assert_eq!(body["runtime"]["publishCount"], 1);
+    assert!(shared.is_live_active());
+    assert!(
+        !shared.should_publish(),
+        "must throttle within OBSERVER_PUBLISH_INTERVAL right after publish"
+    );
+
+    // After publish interval elapses while still within active window -> publishes again.
+    shared.advance_mono_ms_for_test(super::OBSERVER_PUBLISH_INTERVAL.as_millis() as u64 + 25);
+    assert!(shared.is_live_active());
+    assert!(shared.should_publish());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    while publishes.load(std::sync::atomic::Ordering::Acquire) < 2
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(publishes.load(std::sync::atomic::Ordering::Acquire), 2);
+    assert!(!shared.should_publish());
+
+    // After active window expires -> drops cleanly back to idle.
+    shared.advance_mono_ms_for_test(super::OBSERVER_ACTIVE_WINDOW.as_millis() as u64 + 100);
+    assert!(!shared.is_live_active());
+    assert!(!shared.should_publish());
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    assert_eq!(
+        publishes.load(std::sync::atomic::Ordering::Acquire),
+        2,
+        "expired idle observer must not publish"
+    );
+
+    // Reconnecting after idle wakes publishing again and returns fresh revision 3.
+    let resp2 = http_request(port, "GET", "/observer/api/world/status");
+    assert_eq!(resp2.status, 200);
+    let body2: Value = serde_json::from_str(&resp2.body).expect("status json 2");
+    assert_eq!(body2["runtime"]["publishCount"], 3);
+
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    let _ = publisher.join();
+    shared.detach_publisher();
+    server.close();
+}
+
+#[test]
+fn detach_publisher_wakes_waiting_live_request_promptly() {
+    let shared = new_empty_shared();
+    shared.attach_publisher();
+    let waiter_shared = Arc::clone(&shared);
+    let start = std::time::Instant::now();
+    let waiter = std::thread::spawn(move || {
+        let _ = waiter_shared.live_snapshot_for_request();
+        start.elapsed()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    shared.detach_publisher();
+    let elapsed = waiter.join().expect("waiter join");
+    assert!(
+        elapsed < std::time::Duration::from_millis(250),
+        "detach_publisher must wake waiting request promptly, took {elapsed:?}"
+    );
+}
