@@ -358,7 +358,8 @@ pub fn run_runtime_target_selftest(src_root: &Path) -> Result<usize, String> {
             let mut d = self.base_dec.clone();
             f(&mut d);
             let dt = format_js_json(&d);
-            let errs = check_matrix_in_memory(self.base_sources, &d, &dt, self.base_lc, Some(self.base_mat), self.base_mat_txt, Some(self.base_md));
+            // Pass None for committed so validate_lc_metadata errors are never masked by first_diff against base_mat.
+            let errs = check_matrix_in_memory(self.base_sources, &d, &dt, self.base_lc, None, "", None);
             self.total += 1;
             if !errs.iter().any(|e| e.contains(expected_substr)) {
                 self.failed += 1;
@@ -622,8 +623,8 @@ pub fn run_runtime_target_selftest(src_root: &Path) -> Result<usize, String> {
     runner.dec("negative: decisions leanCompleteness p3Closed not 3", &mut |d| { if let Some(l) = d.get_mut("leanCompleteness") { l.set("p3Closed", OVal::Int(2)); } });
     runner.dec("negative: decisions leanCompleteness fakeBridges non-zero", &mut |d| { if let Some(l) = d.get_mut("leanCompleteness") { l.set("fakeBridges", OVal::Int(1)); } });
     runner.dec("negative: decisions leanCompleteness rtoCoverage wrong", &mut |d| { if let Some(r) = d.get_mut("leanCompleteness").and_then(|l| l.get_mut("rtoCoverage")) { r.set("ruleIds", OVal::Int(272)); } });
-    runner.dec_expect("negative: decisions leanCompleteness modelProofCoverage mismatch", "modelProofCoverage", &mut |d| { if let Some(l) = d.get_mut("leanCompleteness") { l.set("modelProofCoverage", OVal::obj_from(vec![("rules", OVal::Int(1)), ("total", OVal::Int(316)), ("pct", OVal::Int(0))])); } });
-    runner.dec_expect("negative: decisions leanCompleteness bridgeCoverage mismatch", "bridgeCoverage", &mut |d| { if let Some(l) = d.get_mut("leanCompleteness") { l.set("bridgeCoverage", OVal::obj_from(vec![("rules", OVal::Int(999)), ("total", OVal::Int(316)), ("pct", OVal::Int(100))])); } });
+    runner.dec_expect("negative: decisions leanCompleteness modelProofCoverage mismatch", "runtime-target-decisions.json: leanCompleteness.modelProofCoverage", &mut |d| { if let Some(l) = d.get_mut("leanCompleteness") { l.set("modelProofCoverage", OVal::obj_from(vec![("rules", OVal::Int(1)), ("total", OVal::Int(316)), ("pct", OVal::Int(0))])); } });
+    runner.dec_expect("negative: decisions leanCompleteness bridgeCoverage mismatch", "runtime-target-decisions.json: leanCompleteness.bridgeCoverage", &mut |d| { if let Some(l) = d.get_mut("leanCompleteness") { l.set("bridgeCoverage", OVal::obj_from(vec![("rules", OVal::Int(999)), ("total", OVal::Int(316)), ("pct", OVal::Int(100))])); } });
     runner.dec("negative: root goal missing Goal v15 runtime", &mut |d| d.set("goal", OVal::str("GIGA GOAL v14 — Lean Reference Completeness & Aeneas Bridge Maximization")));
     runner.dec("negative: root title missing Goal v14 Lean completeness", &mut |d| d.set("title", OVal::str("C4 Runtime Target Decisions — Goal v15 one-pass clean-core runtime")));
     runner.dec("negative: root notes contain Goal v14 clean-core runtime", &mut |d| { let t = format!("{} Goal v14 clean-core runtime.", gs(d, "notes")); d.set("notes", OVal::str(t)); });

@@ -8,8 +8,12 @@ import { buildD67Vectors, crossCheckD67 } from "./gen-d67-vectors.mjs";
 import { buildD45, crossCheckD45 } from "./gen-oracle-vectors-d45.mjs";
 
 function runVerifierJson(c4Flag) {
+  const envBin = process.env.L2_VERIFIER_BIN;
+  const resolvedEnvBin = envBin
+    ? (path.isAbsolute(envBin) ? envBin : path.resolve(REPO_ROOT, envBin))
+    : null;
   const candidates = [
-    process.env.L2_VERIFIER_BIN,
+    resolvedEnvBin,
     path.join(REPO_ROOT, "target", "release", "l2-base-c4-verifier"),
     path.join(REPO_ROOT, "target", "debug", "l2-base-c4-verifier"),
   ].filter(Boolean);

@@ -1358,7 +1358,23 @@ fn coverage_core(v: &OVal) -> Option<i64> {
     None
 }
 
-fn compare_coverage_object(got: &OVal, exp: &OVal, where_label: &str, errors: &mut Vec<String>) {
+const BRIDGE_COVERAGE_MATRIX_ONLY_KEYS: [&str; 7] = [
+    "bridgeClaimAccounting",
+    "c4RefinementAuditsAdded",
+    "refinementClaimAttachments",
+    "refinementClaimAttachmentsBase",
+    "uniqueClaimedRefinementTheorems",
+    "uniqueClaimedRefinementTheoremsAdded",
+    "uniqueClaimedRefinementTheoremsBase",
+];
+
+fn compare_coverage_object(
+    got: &OVal,
+    exp: &OVal,
+    allowed_omitted: &[&str],
+    where_label: &str,
+    errors: &mut Vec<String>,
+) {
     match (got.is_obj(), exp.is_obj()) {
         (true, true) => {
             let g_entries = got.as_obj().unwrap_or(&[]);
@@ -1367,20 +1383,19 @@ fn compare_coverage_object(got: &OVal, exp: &OVal, where_label: &str, errors: &m
                 errors.push(format!("{where_label} must not be empty"));
                 return;
             }
-            let mut matched = 0usize;
-            for (k, gv) in g_entries {
-                match exp.get(k) {
-                    None => errors.push(format!("{where_label}.{k} unexpected key not in lean-completeness-matrix")),
-                    Some(ev) => {
-                        matched += 1;
-                        if !oval_stable_equal(gv, ev) {
-                            errors.push(format!("{where_label}.{k}={} disagrees with lean-completeness-matrix {}", format_js_json_compact(gv), format_js_json_compact(ev)));
-                        }
+            for (k, ev) in e_entries {
+                if let Some(gv) = got.get(k) {
+                    if !oval_stable_equal(gv, ev) {
+                        errors.push(format!("{where_label}.{k}={} disagrees with lean-completeness-matrix {}", format_js_json_compact(gv), format_js_json_compact(ev)));
                     }
+                } else if !allowed_omitted.contains(&k.as_str()) {
+                    errors.push(format!("{where_label}.{k} missing required key from lean-completeness-matrix"));
                 }
             }
-            if matched == 0 && !e_entries.is_empty() {
-                errors.push(format!("{where_label} has no overlapping keys with lean-completeness-matrix"));
+            for (k, _) in g_entries {
+                if exp.get(k).is_none() {
+                    errors.push(format!("{where_label}.{k} unexpected key not in lean-completeness-matrix"));
+                }
             }
         }
         (false, false) => match (coverage_core(got), coverage_core(exp)) {
@@ -2176,10 +2191,10 @@ pub fn validate_lc_metadata(lc: Option<&OVal>, counts: &OVal, lc_sum: Option<&Lc
     if lc.get("totalRules").and_then(OVal::as_i64) != Some(tot_rules) { errors.push(format!("{w}.totalRules mismatch")); }
     if lc.get("readyForGoalV15").and_then(OVal::as_bool) != Some(true) { errors.push(format!("{w}.readyForGoalV15 must be true")); }
     if let Some(cls) = lc.get("classification").filter(|v| v.is_obj()) {
-        let mut sum = 0i64;
+        let mut sum: i128 = 0;
         for &k in &LEAN_CLASSIFICATIONS {
             let v = cls.get(k).and_then(OVal::as_i64).unwrap_or(-1);
-            if v < 0 { errors.push(format!("{w}.classification.{k} invalid")); } else { sum += v; }
+            if v < 0 { errors.push(format!("{w}.classification.{k} invalid")); } else { sum += i128::from(v); }
             if let Some(ls) = lc_sum {
                 if v != ls.classification[k] { errors.push(format!("{w}.classification.{k} disagrees with matrix")); }
             }
@@ -2189,7 +2204,7 @@ pub fn validate_lc_metadata(lc: Option<&OVal>, counts: &OVal, lc_sum: Option<&Lc
                 errors.push(format!("{w}.classification contains unsupported key {k}"));
             }
         }
-        if sum != tot_rules { errors.push(format!("{w}.classification sum {sum} != {tot_rules}")); }
+        if sum != i128::from(tot_rules) { errors.push(format!("{w}.classification sum {sum} != {tot_rules}")); }
         for (f, k) in [
             ("leanModelComplete", "lean-model-complete"),
             ("bridgeableNow", "bridgeable-now"),
@@ -2203,13 +2218,18 @@ pub fn validate_lc_metadata(lc: Option<&OVal>, counts: &OVal, lc_sum: Option<&Lc
     } else {
         errors.push(format!("{w}.classification must be an object"));
     }
+    let bnb_opt = lc.get("bridgeableNowBridged").and_then(OVal::as_i64).filter(|&v| v >= 0);
+    if bnb_opt.is_none() {
+        errors.push(format!("{w}.bridgeableNowBridged must be a non-negative integer"));
+    }
     if let (Some(bnb), Some(ubn), Some(bn)) = (
-        lc.get("bridgeableNowBridged").and_then(OVal::as_i64),
+        bnb_opt,
         lc.get("unbridgedBridgeableNow").and_then(OVal::as_i64),
         lc.get("bridgeableNow").and_then(OVal::as_i64),
     ) {
-        if bnb + ubn != bn {
-            errors.push(format!("{w}.bridgeableNowBridged + unbridgedBridgeableNow must equal bridgeableNow ({bn})"));
+        match bnb.checked_add(ubn) {
+            Some(total) if total == bn => {}
+            _ => errors.push(format!("{w}.bridgeableNowBridged + unbridgedBridgeableNow must equal bridgeableNow ({bn})")),
         }
     }
     if lc.get("unbridgedBridgeableNow").and_then(OVal::as_i64) != Some(0) { errors.push(format!("{w}.unbridgedBridgeableNow must be 0")); }
@@ -2271,14 +2291,14 @@ pub fn validate_lc_metadata(lc: Option<&OVal>, counts: &OVal, lc_sum: Option<&Lc
             }
         }
     }
-    for (field, exp_opt) in [
-        ("modelProofCoverage", lc_sum.and_then(|x| x.model_cov.as_ref())),
-        ("bridgeCoverage", lc_sum.and_then(|x| x.bridge_cov.as_ref())),
+    for (field, exp_opt, allowed_omitted) in [
+        ("modelProofCoverage", lc_sum.and_then(|x| x.model_cov.as_ref()), &[][..]),
+        ("bridgeCoverage", lc_sum.and_then(|x| x.bridge_cov.as_ref()), &BRIDGE_COVERAGE_MATRIX_ONLY_KEYS[..]),
     ] {
         match lc.get(field).filter(|v| !matches!(v, OVal::Null)) {
             None => errors.push(format!("{w}.{field} is required")),
             Some(got) => match exp_opt {
-                Some(exp) => compare_coverage_object(got, exp, &format!("{w}.{field}"), errors),
+                Some(exp) => compare_coverage_object(got, exp, allowed_omitted, &format!("{w}.{field}"), errors),
                 None => {
                     if coverage_core(got).is_none() {
                         errors.push(format!("{w}.{field} must be a number or object with rules/count"));
@@ -4078,33 +4098,50 @@ mod tests {
     #[test]
     fn compare_coverage_object_strict_bidirectional_and_int_uint_parity() {
         let exp = OVal::obj_from(vec![
-            ("rules", OVal::UInt(316)),
-            ("total", OVal::UInt(316)),
+            ("totalRules", OVal::UInt(316)),
             ("pct", OVal::Int(100)),
+            ("bridgeClaimAccounting", OVal::Int(7)),
         ]);
         let same_int = OVal::obj_from(vec![
-            ("rules", OVal::Int(316)),
-            ("total", OVal::Int(316)),
+            ("totalRules", OVal::Int(316)),
             ("pct", OVal::UInt(100)),
+            ("bridgeClaimAccounting", OVal::UInt(7)),
         ]);
         let mut errs = Vec::new();
-        compare_coverage_object(&same_int, &exp, "cov", &mut errs);
+        compare_coverage_object(&same_int, &exp, &[], "cov", &mut errs);
         assert!(errs.is_empty(), "Int/UInt parity should pass: {errs:?}");
 
-        // Valid subset (decisions.bridgeCoverage omits 7 matrix-only accounting keys).
-        let subset = OVal::obj_from(vec![("rules", OVal::Int(316)), ("total", OVal::Int(316))]);
-        let mut sub_errs = Vec::new();
-        compare_coverage_object(&subset, &exp, "cov", &mut sub_errs);
-        assert!(sub_errs.is_empty(), "valid subset should pass: {sub_errs:?}");
+        // Allowed matrix-only omission passes for bridgeCoverage, fails for modelProofCoverage.
+        let without_matrix_only = OVal::obj_from(vec![
+            ("totalRules", OVal::Int(316)),
+            ("pct", OVal::Int(100)),
+        ]);
+        let mut bc_errs = Vec::new();
+        compare_coverage_object(&without_matrix_only, &exp, &BRIDGE_COVERAGE_MATRIX_ONLY_KEYS, "bridgeCoverage", &mut bc_errs);
+        assert!(bc_errs.is_empty(), "allowed omission should pass: {bc_errs:?}");
+        let mut mp_errs = Vec::new();
+        compare_coverage_object(&without_matrix_only, &exp, &[], "modelProofCoverage", &mut mp_errs);
+        assert!(mp_errs.iter().any(|e| e.contains("missing required key")), "expected rejection for modelProofCoverage: {mp_errs:?}");
+
+        // 1-key stub {"totalRules": 316} must be rejected for BOTH modelProofCoverage and bridgeCoverage.
+        let stub = OVal::obj_from(vec![("totalRules", OVal::Int(316))]);
+        for (label, omitted) in [
+            ("modelProofCoverage", &[][..]),
+            ("bridgeCoverage", &BRIDGE_COVERAGE_MATRIX_ONLY_KEYS[..]),
+        ] {
+            let mut s_errs = Vec::new();
+            compare_coverage_object(&stub, &exp, omitted, label, &mut s_errs);
+            assert!(s_errs.iter().any(|e| e.contains("pct missing required key")), "{label} must reject 1-key stub: {s_errs:?}");
+        }
 
         for bad in [
             OVal::obj(),
             OVal::Null,
             OVal::obj_from(vec![("other", OVal::Int(1))]),
-            OVal::obj_from(vec![("rules", OVal::Int(316)), ("total", OVal::Int(316)), ("pct", OVal::Int(100)), ("extra", OVal::Int(1))]),
+            OVal::obj_from(vec![("totalRules", OVal::Int(316)), ("pct", OVal::Int(100)), ("bridgeClaimAccounting", OVal::Int(7)), ("extra", OVal::Int(1))]),
         ] {
             let mut e = Vec::new();
-            compare_coverage_object(&bad, &exp, "cov", &mut e);
+            compare_coverage_object(&bad, &exp, &[], "cov", &mut e);
             assert!(!e.is_empty(), "expected rejection for {bad:?}");
         }
     }
@@ -4128,14 +4165,14 @@ mod tests {
             rto_groups: 10,
             rule_ids: (0..273).map(|i| format!("r.{i}")).collect(),
         };
-        let lc = OVal::obj_from(vec![
+        let make_lc = |bnb: OVal| OVal::obj_from(vec![
             ("status", OVal::str("lean-complete")),
             ("matrix", OVal::str(LEAN_COMPLETENESS_MATRIX)),
             ("handoffPack", OVal::str(HANDOFF_PACK)),
             ("totalRules", OVal::Int(316)),
-            ("leanModelComplete", OVal::Int(299)), // disagrees with classification.lean-model-complete=300
+            ("leanModelComplete", OVal::Int(299)),
             ("bridgeableNow", OVal::Int(6)),
-            ("bridgeableNowBridged", OVal::Int(5)), // 5 + 0 != 6
+            ("bridgeableNowBridged", bnb),
             ("unbridgedBridgeableNow", OVal::Int(0)),
             ("runtimeDependentBridge", OVal::Int(5)),
             ("policy", OVal::Int(5)),
@@ -4166,7 +4203,7 @@ mod tests {
             ("readyForGoalV15", OVal::Bool(true)),
         ]);
         let mut errs = Vec::new();
-        validate_lc_metadata(Some(&lc), &counts, None, &rto_cov, &mut errs);
+        validate_lc_metadata(Some(&make_lc(OVal::Int(5))), &counts, None, &rto_cov, &mut errs);
         for needle in [
             "unsupported key bogus-extra",
             "leanModelComplete disagrees",
@@ -4180,15 +4217,64 @@ mod tests {
         ] {
             assert!(errs.iter().any(|e| e.contains(needle)), "missing '{needle}' in {errs:?}");
         }
+        // Null and string bridgeableNowBridged must be explicitly rejected, not skipped.
+        for bad_bnb in [OVal::Null, OVal::str("0")] {
+            let mut be = Vec::new();
+            validate_lc_metadata(Some(&make_lc(bad_bnb.clone())), &counts, None, &rto_cov, &mut be);
+            assert!(
+                be.iter().any(|e| e.contains("bridgeableNowBridged must be a non-negative integer")),
+                "missing non-negative integer error for {bad_bnb:?}: {be:?}"
+            );
+        }
+        // Overflow guard: i64::MAX + 1 in classification sum must not panic.
+        let mut ov_lc = make_lc(OVal::Int(i64::MAX));
+        ov_lc.set("unbridgedBridgeableNow", OVal::Int(1));
+        ov_lc.set("classification", OVal::obj_from(vec![
+            ("lean-model-complete", OVal::Int(i64::MAX)),
+            ("bridgeable-now", OVal::Int(10)),
+            ("runtime-dependent-bridge", OVal::Int(0)),
+            ("policy", OVal::Int(0)),
+        ]));
+        let mut ov_errs = Vec::new();
+        validate_lc_metadata(Some(&ov_lc), &counts, None, &rto_cov, &mut ov_errs);
+        assert!(ov_errs.iter().any(|e| e.contains("classification sum")), "expected sum error: {ov_errs:?}");
+        assert!(ov_errs.iter().any(|e| e.contains("bridgeableNowBridged + unbridgedBridgeableNow")), "expected checked_add error: {ov_errs:?}");
     }
 
     #[test]
     fn run_write_and_check_report_corrupt_decisions_json() {
         let dir = crate::c4_checks::create_temp_dir("rtm-corrupt").expect("temp dir");
-        let w = run_write(&dir);
-        assert!(!w.ok && !w.errors.is_empty());
-        let c = run_check(&dir);
-        assert!(!c.ok && !c.errors.is_empty());
+        for rel in [
+            "verification/c4/rule-registry.json",
+            "verification/c4/reference-divergences.json",
+            "verification/c4/citations.json",
+            "verification/c4/lean-depth-matrix.json",
+            "verification/c4/coverage-matrix.json",
+            "verification/c4/conformance/mapping.json",
+            "verification/c4/conformance/model-corrections.json",
+            "verification/c4/conformance/conformance-report.json",
+            "verification/c4/conformance/adapter-results.json",
+            "verification/c4/conformance/divergence-crosswalk.json",
+            "verification/c4/conformance/blocking-rules.json",
+            "verification/c4/conformance/existing-test-results.json",
+        ] {
+            write_text(&dir.join(rel), "{}").expect("seed json");
+        }
+        write_text(&dir.join("verification/c4/lean-assets.md"), "").expect("seed lean-assets");
+
+        // Missing DECISIONS_JSON must fail explicitly naming DECISIONS_JSON.
+        let wm = run_write(&dir);
+        assert!(!wm.ok && wm.errors.iter().any(|e| e.contains(DECISIONS_JSON)), "missing write errs: {:?}", wm.errors);
+        let cm = run_check(&dir);
+        assert!(!cm.ok && cm.errors.iter().any(|e| e.contains(DECISIONS_JSON)), "missing check errs: {:?}", cm.errors);
+
+        // Corrupt JSON DECISIONS_JSON must fail with explicit invalid JSON diagnostic.
+        write_text(&dir.join(DECISIONS_JSON), "{not-valid-json").expect("write corrupt decisions");
+        let wc = run_write(&dir);
+        assert!(!wc.ok && wc.errors.iter().any(|e| e.contains(DECISIONS_JSON) && e.contains("invalid JSON")), "corrupt write errs: {:?}", wc.errors);
+        let cc = run_check(&dir);
+        assert!(!cc.ok && cc.errors.iter().any(|e| e.contains(DECISIONS_JSON) && e.contains("invalid JSON")), "corrupt check errs: {:?}", cc.errors);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
