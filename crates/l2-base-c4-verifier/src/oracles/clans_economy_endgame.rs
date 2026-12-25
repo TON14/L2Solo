@@ -126,17 +126,39 @@ fn matches_only_phase1_checks(config: &OracleConfig) -> bool {
     !matched.is_empty() && matched.iter().all(|id| PHASE1_STATIC_CHECKS.contains(id))
 }
 
+fn is_fail_only_harness_guard(id: &str) -> bool {
+    crate::c4_map::FAIL_ONLY_HARNESS_GUARD_IDS.contains(&id)
+}
+
 fn finalize_result(
     mut ctx: OracleCtx,
     config: &OracleConfig,
+    aborted_check: Option<&str>,
     start: Instant,
 ) -> OracleModuleResult {
-    if config.check_filter.is_some() {
+    if let Some(needle) = config.check_filter.as_deref() {
+        let expected = crate::oracles::matching_checks_in_module(
+            crate::cli::OracleModuleName::ClansEconomyEndgame,
+            needle,
+        );
+        let seen: HashSet<String> = ctx.checks.iter().map(|c| c.id.clone()).collect();
+        for exp_id in expected {
+            if !seen.contains(exp_id) {
+                ctx.fail(
+                    exp_id,
+                    GROUP_ECON,
+                    None,
+                    None,
+                    format!("Matched check '{exp_id}' did not execute under --check '{needle}'"),
+                    Some("oracle aborted early before reaching this check".to_string()),
+                );
+            }
+        }
         ctx.checks.retain(|c| {
             config.matches_check(&c.id)
-                || c.id.ends_with("::server_boot")
-                || c.id.ends_with("::char_setup")
-                || c.id.ends_with("::clean_shutdown")
+                || (c.status == crate::oracles::OracleStatus::Fail
+                    && (is_fail_only_harness_guard(&c.id)
+                        || aborted_check == Some(c.id.as_str())))
         });
     }
     ctx.into_result(
@@ -4956,7 +4978,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     }
 
     if matches_only_phase1_checks(config) {
-        return finalize_result(ctx, config, start);
+        return finalize_result(ctx, config, None, start);
     }
 
     // 2. Spawn isolated zero-bot server for live TCP checks across Groups 6, 7, 8
@@ -4994,7 +5016,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 "Failed to spawn isolated base-game l2-server",
                 Some(err),
             );
-            return finalize_result(ctx, config, start);
+            return finalize_result(ctx, config, None, start);
         }
     };
 
@@ -5015,9 +5037,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         );
         ctx.server_log_tail = Some(harness.log_tail());
         harness.shutdown();
-        return finalize_result(ctx, config, start);
+        return finalize_result(ctx, config, None, start);
     }
 
+    let mut aborted_check: Option<&str> = None;
     match (
         login_and_read(game_port, ACCOUNT_1, true, 300, timeout),
         login_and_read(game_port, ACCOUNT_2, true, 300, timeout),
@@ -5566,6 +5589,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 ),
             }
             let (Some(mut c1), Some(mut c2)) = (c1_slot.take(), c2_slot.take()) else {
+                aborted_check = Some("clans_economy_endgame::p2p_trade_commit_cancel");
                 if let Some(mut c) = c1_slot.take() {
                     c.logout_graceful(Duration::from_secs(2));
                 }
@@ -5952,27 +5976,34 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     return Err(format!("setup drift: expected non-crafter level < 5, got {lvl_before}"));
                 }
                 let rec_rows_before = count_char_recipes_ro(&db_path, CHAR_1)?;
+                // Drain trailing companion ActionFailed(0x25) emitted by send_npc_html in preceding manor_order_and_trade.
                 for (book_type, label) in [(0, "dwarven"), (1, "common")] {
+                    drain_trailing_packets(&mut c1);
                     let seq = c1.next_seq();
                     c1.recipe_book_open(book_type)?;
                     c1.wait_packet(seq, Duration::from_secs(3), |p| p.opcode == Some(0x25))
                         .map_err(|e| format!("non-crafter RecipeBookOpen(0xac,{book_type} {label}) expected ActionFailed(0x25): {e}"))?;
+                    c1.pump(Duration::from_millis(120));
                     if c1.packets_from(seq).any(|p| p.opcode == Some(0xd6)) {
                         return Err(format!("non-crafter RecipeBookOpen(0xac,{book_type} {label}) unexpectedly emitted 0xd6"));
                     }
                 }
                 for (rid, label) in [(1, "valid unlearned #1"), (999_999, "unknown #999999")] {
+                    drain_trailing_packets(&mut c1);
                     let seq_i = c1.next_seq();
                     send_recipe_item_make_info(&mut c1, rid)?;
                     c1.wait_packet(seq_i, Duration::from_secs(3), |p| p.opcode == Some(0x25))
                         .map_err(|e| format!("non-crafter RecipeItemMakeInfo(0xae,{label}) expected ActionFailed(0x25): {e}"))?;
+                    c1.pump(Duration::from_millis(120));
                     if c1.packets_from(seq_i).any(|p| p.opcode == Some(0xd7)) {
                         return Err(format!("non-crafter RecipeItemMakeInfo(0xae,{label}) unexpectedly emitted 0xd7"));
                     }
+                    drain_trailing_packets(&mut c1);
                     let seq_m = c1.next_seq();
                     send_recipe_item_make_self(&mut c1, rid)?;
                     c1.wait_packet(seq_m, Duration::from_secs(3), |p| p.opcode == Some(0x25))
                         .map_err(|e| format!("non-crafter RecipeItemMakeSelf(0xaf,{label}) expected ActionFailed(0x25): {e}"))?;
+                    c1.pump(Duration::from_millis(120));
                     if c1.packets_from(seq_m).any(|p| p.opcode == Some(0xd7)) {
                         return Err(format!("non-crafter RecipeItemMakeSelf(0xaf,{label}) unexpectedly emitted 0xd7"));
                     }
@@ -6137,6 +6168,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 ),
             }
             let (Some(mut c1), Some(mut c2)) = (c1_slot.take(), c2_slot.take()) else {
+                aborted_check = Some("clans_economy_endgame::private_warehouse_deposit_withdraw");
                 if let Some(mut c) = c1_slot.take() {
                     c.logout_graceful(Duration::from_secs(2));
                 }
@@ -6837,15 +6869,19 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 if rec_rows != 0 {
                     return Err(format!("setup drift: expected 0 registered recipes, got {rec_rows}"));
                 }
+                // Drain trailing companion ActionFailed(0x25) emitted by send_npc_html in preceding siege_artifacts_capture.
+                drain_trailing_packets(&mut c1);
                 // Negative control: non-dwarf still cannot open Dwarven recipe book (0xac, 0).
                 let seq_d = c1.next_seq();
                 c1.recipe_book_open(0)?;
                 c1.wait_packet(seq_d, Duration::from_secs(3), |p| p.opcode == Some(0x25))
                     .map_err(|e| format!("level-{lvl} non-dwarf RecipeBookOpen(0xac,0) expected ActionFailed(0x25): {e}"))?;
+                c1.pump(Duration::from_millis(120));
                 if c1.packets_from(seq_d).any(|p| p.opcode == Some(0xd6)) {
                     return Err("level-10 non-dwarf RecipeBookOpen(0xac,0) unexpectedly emitted 0xd6".to_string());
                 }
                 // Positive control: Common book (0xac, 1 -> 0xd6).
+                drain_trailing_packets(&mut c1);
                 let seq_c = c1.next_seq();
                 c1.recipe_book_open(1)?;
                 let pkt = c1
@@ -6877,17 +6913,21 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 }
                 // Unlearned common recipe (686 mk_lesser_healing_potion) and unknown recipe (999999) reject 0xae & 0xaf.
                 for (rid, label) in [(686, "common unlearned #686"), (999_999, "unknown #999999")] {
+                    drain_trailing_packets(&mut c1);
                     let seq_i = c1.next_seq();
                     send_recipe_item_make_info(&mut c1, rid)?;
                     c1.wait_packet(seq_i, Duration::from_secs(3), |p| p.opcode == Some(0x25))
                         .map_err(|e| format!("level-{lvl} RecipeItemMakeInfo(0xae,{label}) expected 0x25: {e}"))?;
+                    c1.pump(Duration::from_millis(120));
                     if c1.packets_from(seq_i).any(|p| p.opcode == Some(0xd7)) {
                         return Err(format!("level-{lvl} RecipeItemMakeInfo(0xae,{label}) unexpectedly emitted 0xd7"));
                     }
+                    drain_trailing_packets(&mut c1);
                     let seq_m = c1.next_seq();
                     send_recipe_item_make_self(&mut c1, rid)?;
                     c1.wait_packet(seq_m, Duration::from_secs(3), |p| p.opcode == Some(0x25))
                         .map_err(|e| format!("level-{lvl} RecipeItemMakeSelf(0xaf,{label}) expected 0x25: {e}"))?;
+                    c1.pump(Duration::from_millis(120));
                     if c1.packets_from(seq_m).any(|p| p.opcode == Some(0xd7)) {
                         return Err(format!("level-{lvl} RecipeItemMakeSelf(0xaf,{label}) unexpectedly emitted 0xd7"));
                     }
@@ -7454,6 +7494,56 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     "You are not currently fishing.",
                     "idle Reeling(1314)",
                 )?;
+                // Confirm active_npc_talk is still bound to Klaus before walking >250u away (movement preserves active_npc_talk).
+                drain_trailing_packets(&mut c1);
+                let seq_still = c1.next_seq();
+                c1.bypass("fisherman info")?;
+                let still_pkt = c1.wait_packet(seq_still, timeout, |p| p.opcode == Some(0x0f))?;
+                let still_html = decode_npc_html_message(&still_pkt.body)
+                    .map_err(|e| format!("decode pre-walk fisherman info HTML: {e:?}"))?
+                    .html;
+                if !still_html.contains("Status: Idle.") {
+                    return Err(format!("expected active Klaus dialog before walk: {}", truncate_chars(&still_html, 160)));
+                }
+                let c1_oid = c1
+                    .actor_id()
+                    .ok_or_else(|| "missing c1 actor_id before out-of-range walk".to_string())?;
+                let (cur_x, cur_y, cur_z) = c1.actor_loc();
+                // Walk 400 units toward Goddard Priest of Dawn (148256, -55504, -2776), exceeding NPC_INTERACT_RANGE_3D (250).
+                let (walk_x, walk_y, walk_z) = (cur_x - 172, cur_y + 361, cur_z);
+                drain_trailing_packets(&mut c1);
+                let seq_walk = c1.next_seq();
+                c1.walk(walk_x, walk_y, walk_z, cur_x, cur_y, cur_z)?;
+                let move_pkt = c1
+                    .wait_packet(seq_walk, Duration::from_secs(3), |p| {
+                        p.opcode == Some(0x01)
+                            && p.body.len() >= 13
+                            && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == c1_oid
+                    })
+                    .map_err(|e| format!("out-of-range walk MoveToLocation(0x01) for obj={c1_oid}: {e}"))?;
+                let got_dst_x = i32::from_le_bytes([move_pkt.body[5], move_pkt.body[6], move_pkt.body[7], move_pkt.body[8]]);
+                let got_dst_y = i32::from_le_bytes([move_pkt.body[9], move_pkt.body[10], move_pkt.body[11], move_pkt.body[12]]);
+                let walk_dist = dist_2d(
+                    got_dst_x,
+                    got_dst_y,
+                    GODDARD_FISHERMAN_KLAUS_SPOT.0,
+                    GODDARD_FISHERMAN_KLAUS_SPOT.1,
+                );
+                if walk_dist <= 300.0 {
+                    return Err(format!("walk destination too close to Klaus: dist={walk_dist:.1}"));
+                }
+                // Let hot_world advance movement past 250 units (4.2s * >=100 u/s > 250u).
+                c1.pump(Duration::from_millis(4200));
+                drain_trailing_packets(&mut c1);
+                let seq_far = c1.next_seq();
+                c1.bypass("fisherman learn")?;
+                c1.wait_packet(seq_far, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+                    .map_err(|e| format!("out-of-range fisherman learn (dist={walk_dist:.1}) expected ActionFailed(0x25): {e}"))?;
+                c1.pump(Duration::from_millis(120));
+                if c1.packets_from(seq_far).any(|p| p.opcode == Some(0x0f)) {
+                    return Err("out-of-range fisherman learn unexpectedly emitted 0x0f HTML".to_string());
+                }
+                // Teleport clears active_npc_talk = None; verify water-zone no-rod cast and no-active-dialog bypass refusal.
                 teleport_and_appear(
                     &mut c1,
                     WATER_HARBOR_SPOT.0,
@@ -7467,19 +7557,21 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     "You need to equip a fishing rod to fish.",
                     "water-zone no-rod Fishing(1312)",
                 )?;
-                let seq_far = c1.next_seq();
+                drain_trailing_packets(&mut c1);
+                let seq_nodlg = c1.next_seq();
                 c1.bypass("fisherman learn")?;
-                c1.wait_packet(seq_far, Duration::from_secs(3), |p| p.opcode == Some(0x25))
-                    .map_err(|e| format!("out-of-range fisherman learn expected ActionFailed(0x25): {e}"))?;
-                if c1.packets_from(seq_far).any(|p| p.opcode == Some(0x0f)) {
-                    return Err("out-of-range fisherman learn unexpectedly emitted 0x0f HTML".to_string());
+                c1.wait_packet(seq_nodlg, Duration::from_secs(3), |p| p.opcode == Some(0x25))
+                    .map_err(|e| format!("no-active-dialog fisherman learn expected ActionFailed(0x25): {e}"))?;
+                c1.pump(Duration::from_millis(120));
+                if c1.packets_from(seq_nodlg).any(|p| p.opcode == Some(0x0f)) {
+                    return Err("no-active-dialog fisherman learn unexpectedly emitted 0x0f HTML".to_string());
                 }
                 let (_, sp_final) = read_char_exp_sp_ro(&db_path, CHAR_1)?;
                 if sp_final != sp_after {
                     return Err(format!("fishing negative controls mutated SP: {sp_after}->{sp_final}"));
                 }
                 Ok(format!(
-                    "fishing_vecs={fish_n}; wired={}/{} kernels; Klaus ({GODDARD_FISHERMAN_KLAUS_ID}) info/unknown/learn 1312..=1315 (-400 SP)/re-learn(0 SP); pre-learn/dry-land/idle-pump-reel/water-no-rod/out-of-range controls passed",
+                    "fishing_vecs={fish_n}; wired={}/{} kernels; Klaus ({GODDARD_FISHERMAN_KLAUS_ID}) info/unknown/learn 1312..=1315 (-400 SP)/re-learn(0 SP); pre-learn/dry-land/idle-pump-reel/out-of-range(dist={walk_dist:.0})/water-no-rod/no-active-dialog controls passed",
                     wired.len(),
                     syms.len()
                 ))
@@ -7948,6 +8040,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                 ),
             }
             let (Some(mut c1), Some(mut c2)) = (c1_slot.take(), c2_slot.take()) else {
+                aborted_check = Some("clans_economy_endgame::private_store_buy_package");
                 if let Some(mut c) = c1_slot.take() {
                     c.logout_graceful(Duration::from_secs(2));
                 }
@@ -8119,7 +8212,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     }
     harness.shutdown();
 
-    finalize_result(ctx, config, start)
+    finalize_result(ctx, config, aborted_check, start)
 }
 
 #[cfg(test)]
@@ -8205,6 +8298,53 @@ mod tests {
         assert_eq!(lid, 1);
         assert_eq!(entries, vec![(42, 3_000_000_000)]);
         assert!(decode_purchase_list_entries(&pl[..20]).is_err());
+
+        // Verify finalize_result retains fail-only guards, aborted_check failures, and fails unexecuted matched checks.
+        let make_cfg = |filter: &str| OracleConfig {
+            data_dir: cfg.data_dir.clone(),
+            repo_root: cfg.repo_root.clone(),
+            binary_path: std::path::PathBuf::from("unused"),
+            timeout: Duration::from_secs(1),
+            check_filter: Some(filter.to_string()),
+            progress: false,
+            server_slots: OracleConfig::default_server_slots(),
+        };
+        let mut ctx_mixed_login = OracleCtx::new("clans_economy_endgame");
+        ctx_mixed_login.pass("clans_economy_endgame::recipe_catalog_present", GROUP_ECON, "ok");
+        ctx_mixed_login.fail("clans_economy_endgame::login", GROUP_ECON, None, None, "login failed", None);
+        let res_login = finalize_result(ctx_mixed_login, &make_cfg("recipe"), None, Instant::now());
+        assert!(res_login.fail_count >= 3, "expected login + 2 unexecuted recipe checks to fail: {res_login:?}");
+        assert!(res_login.checks.iter().any(|c| c.id == "clans_economy_endgame::login" && c.status == crate::oracles::OracleStatus::Fail));
+        assert!(res_login.checks.iter().any(|c| c.id == "clans_economy_endgame::recipe_catalog_audit" && c.status == crate::oracles::OracleStatus::Fail));
+        assert!(res_login.checks.iter().any(|c| c.id == "clans_economy_endgame::recipe_book_open_positive" && c.status == crate::oracles::OracleStatus::Fail));
+
+        let mut ctx_logout = OracleCtx::new("clans_economy_endgame");
+        ctx_logout.pass("clans_economy_endgame::fishing_activity", GROUP_ENDGAME, "ok");
+        ctx_logout.fail("clans_economy_endgame::c1_logout_ack", GROUP_ECON, None, None, "logout failed", None);
+        let res_logout = finalize_result(ctx_logout, &make_cfg("fishing_activity"), None, Instant::now());
+        assert_eq!(res_logout.pass_count, 1);
+        assert_eq!(res_logout.fail_count, 1);
+        assert!(res_logout.checks.iter().any(|c| c.id == "clans_economy_endgame::c1_logout_ack" && c.status == crate::oracles::OracleStatus::Fail));
+
+        let mut ctx_abort = OracleCtx::new("clans_economy_endgame");
+        ctx_abort.pass("clans_economy_endgame::recipe_catalog_present", GROUP_ECON, "ok");
+        ctx_abort.fail("clans_economy_endgame::p2p_trade_commit_cancel", GROUP_ECON, None, None, "relog aborted", None);
+        let res_abort = finalize_result(
+            ctx_abort,
+            &make_cfg("recipe_catalog"),
+            Some("clans_economy_endgame::p2p_trade_commit_cancel"),
+            Instant::now(),
+        );
+        assert_eq!(res_abort.pass_count, 1);
+        assert_eq!(res_abort.fail_count, 2);
+        assert!(res_abort.checks.iter().any(|c| c.id == "clans_economy_endgame::p2p_trade_commit_cancel" && c.status == crate::oracles::OracleStatus::Fail));
+        assert!(res_abort.checks.iter().any(|c| c.id == "clans_economy_endgame::recipe_catalog_audit" && c.status == crate::oracles::OracleStatus::Fail));
+
+        let mut ctx_ok = OracleCtx::new("clans_economy_endgame");
+        ctx_ok.pass("clans_economy_endgame::recipe_catalog_present", GROUP_ECON, "ok");
+        let res_ok = finalize_result(ctx_ok, &make_cfg("recipe_catalog_present"), None, Instant::now());
+        assert_eq!(res_ok.pass_count, 1);
+        assert_eq!(res_ok.fail_count, 0);
     }
 
     #[test]
