@@ -4215,7 +4215,8 @@ fn apply_skill_recall(
                 has_session: true,
                 alive,
                 private_store: private_store_type != 0,
-                olympiad: super::olympiad::is_in_active_olympiad_match(state, i64::from(tid)),
+                olympiad: super::olympiad::is_in_active_olympiad_match(state, i64::from(tid))
+                    || super::olympiad::is_spectating(state, i64::from(tid)),
                 has_clan_hall: false,
                 has_castle: castle_id > 0,
                 karma: i64::from(karma),

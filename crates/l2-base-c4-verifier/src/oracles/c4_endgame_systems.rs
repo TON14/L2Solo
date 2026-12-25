@@ -62,10 +62,11 @@ use crate::oracles::{
 use crate::server_harness::{HarnessOptions, ServerHarness};
 use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_abnormal_status_entries, decode_ex_olympiad_match_end, decode_ex_olympiad_mode,
-    decode_ex_olympiad_spelled_info, decode_ex_olympiad_user_info, decode_items_list,
-    decode_npc_html_message, decode_purchase_list, decode_skills_list, decode_speak,
-    decode_ssq_status, decode_system_message, decode_warehouse_list, ex_sub_opcode, C4WireClient,
+    decode_abnormal_status_entries, decode_drop_item, decode_ex_olympiad_match_end,
+    decode_ex_olympiad_mode, decode_ex_olympiad_spelled_info, decode_ex_olympiad_user_info,
+    decode_items_list, decode_npc_html_message, decode_npc_info_header, decode_purchase_list,
+    decode_skills_list, decode_spawn_item, decode_speak, decode_ssq_status, decode_system_message,
+    decode_teleport_to_location, decode_warehouse_list, ex_sub_opcode, C4WireClient,
     SsqStatusDecoded, SysMsgParam,
 };
 
@@ -94,6 +95,18 @@ const PRIEST_OF_DUSK_GODDARD_ID: i32 = 8693;
 const PRIEST_OF_DUSK_GODDARD_SPOT: (i32, i32, i32) = (149_888, -56_624, -2_976);
 const FESTIVAL_GUIDE_DAWN_0_ID: i32 = 8127;
 const FESTIVAL_GUIDE_DAWN_0_SPOT: (i32, i32, i32) = (-79_201, 111_960, -4_896);
+const FESTIVAL_GUIDE_DUSK_0_ID: i32 = 8137;
+const FESTIVAL_GUIDE_DUSK_0_SPOT: (i32, i32, i32) = (-77_192, 87_754, -5_152);
+const DAWN_FESTIVAL_WAVE_0_SPOT: (i32, i32, i32) = (-78_537, 113_839, -4_895);
+const LITH_SCOUT_ID: i32 = 1166;
+const LITH_SCOUT_SPOT_1: (i32, i32, i32) = (-43_005, 210_862, -5_046);
+const LITH_SCOUT_SPOT_2: (i32, i32, i32) = (-41_862, 213_494, -5_048);
+const SEAL_STONE_BLUE_ID: i32 = 6360;
+const SEAL_STONE_RED_ID: i32 = 6362;
+const BLOOD_OFFERING_ID: i32 = 5901;
+const D_GRADE_CLAYMORE_ID: i32 = 70;
+const SOULSHOT_D_ID: i32 = 1463;
+const FESTIVAL_WAVE_0_MOB_IDS: &[i32] = &[12_623, 12_624, 12_625, 12_626];
 const RUNE_TOWN_SPOT: (i32, i32) = (36_048, -48_208);
 const YOUNG_KELTIR_ID: i32 = 545;
 const YOUNG_KELTIR_SPOT: (i32, i32, i32) = (-87_140, 251_482, -3_608);
@@ -910,7 +923,7 @@ fn read_olympiad_meta_ro(db_path: &Path, key: &str) -> Result<Option<i64>, Strin
 fn read_olympiad_noble_ro(db_path: &Path, char_name: &str) -> Result<Option<(i64, i64, i64, i64)>, String> {
     let conn = crate::oracles::open_db_readonly(db_path)?;
     conn.query_row(
-        "SELECT olympiad_points, competitions_done, competitions_won, competitions_lost          FROM olympiad_nobles WHERE char_name = ?1",
+        "SELECT olympiad_points, competitions_done, competitions_won, competitions_lost FROM olympiad_nobles WHERE char_name = ?1",
         [char_name],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )
@@ -919,6 +932,347 @@ fn read_olympiad_noble_ro(db_path: &Path, char_name: &str) -> Result<Option<(i64
         rusqlite::Error::QueryReturnedNoRows => Ok(None),
         other => Err(format!("query olympiad_nobles({char_name}): {other}")),
     })
+}
+
+fn read_char_pos_ro(db_path: &Path, char_name: &str) -> Result<(i32, i32, i32), String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT locX, locY, locZ FROM characters WHERE name = ?1",
+        [char_name],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(|e| format!("query char pos({char_name}): {e}"))
+}
+
+fn read_item_total_ro(db_path: &Path, char_name: &str, item_id: i32) -> Result<i64, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COALESCE(SUM(i.amount), 0) FROM items i JOIN characters c ON c.id = i.characterId WHERE c.name = ?1 AND i.selfId = ?2",
+        rusqlite::params![char_name, item_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .map_err(|e| format!("query item total({char_name}, {item_id}): {e}"))
+}
+
+fn read_festival_pot_ro(db_path: &Path, cycle: i32, bracket: i32) -> Result<Option<i64>, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT pot FROM seven_signs_festival_pots WHERE cycle = ?1 AND bracket = ?2",
+        rusqlite::params![cycle, bracket],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(Some)
+    .or_else(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        other => Err(format!("query festival pot({cycle},{bracket}): {other}")),
+    })
+}
+
+fn read_festival_score_ro(db_path: &Path, cycle: i32, bracket: i32, side: i32) -> Result<Option<i64>, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT score FROM seven_signs_festival_scores WHERE cycle = ?1 AND bracket = ?2 AND side = ?3",
+        rusqlite::params![cycle, bracket, side],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(Some)
+    .or_else(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        other => Err(format!("query festival score({cycle},{bracket},{side}): {other}")),
+    })
+}
+
+fn read_festival_prizes_ro(db_path: &Path, cycle: i32, bracket: i32) -> Result<Vec<(i64, i64)>, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    let mut stmt = conn
+        .prepare("SELECT characterId, amount FROM seven_signs_festival_prizes WHERE cycle = ?1 AND bracket = ?2 ORDER BY characterId")
+        .map_err(|e| format!("prepare festival prizes: {e}"))?;
+    let rows = stmt
+        .query_map(rusqlite::params![cycle, bracket], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| format!("query festival prizes: {e}"))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| format!("row festival prizes: {e}"))?);
+    }
+    Ok(out)
+}
+
+fn equip_festival_fighter(c: &mut C4WireClient, timeout: Duration) -> Result<(), String> {
+    admin_set_level(c, 29, timeout)?;
+    let items = admin_shop_buy(c, "weapon-d", D_GRADE_CLAYMORE_ID, 1, timeout)?;
+    if let Some(wpn) = items.iter().find(|i| i.item_id == D_GRADE_CLAYMORE_ID) {
+        c.use_item(wpn.object_id)?;
+        c.pump(Duration::from_millis(120));
+    }
+    if let Ok(arm) = admin_shop_buy(c, "armor-d", 352, 1, timeout)
+        && let Some(it) = arm.iter().find(|i| i.item_id == 352)
+    {
+        let _ = c.use_item(it.object_id);
+        c.pump(Duration::from_millis(80));
+    }
+    for aid in [2378, 2411, 609, 2428] {
+        if let Ok(arm) = admin_shop_buy(c, "armor-d", aid, 1, timeout)
+            && let Some(it) = arm.iter().find(|i| i.item_id == aid)
+        {
+            let _ = c.use_item(it.object_id);
+            c.pump(Duration::from_millis(60));
+        }
+    }
+    let _ = admin_shop_buy(c, "supply-potions", 1539, 10, timeout);
+    let _ = admin_shop_buy(c, "supply-potions", 5592, 10, timeout);
+    if admin_shop_buy(c, "supply-soulshots", SOULSHOT_D_ID, 200, timeout).is_ok() {
+        let _ = c.auto_soulshot(SOULSHOT_D_ID, true);
+        c.pump(Duration::from_millis(100));
+    }
+    admin_full_buff(c, timeout)?;
+    Ok(())
+}
+
+fn kill_target_and_collect_drops(
+    c: &mut C4WireClient,
+    mob_obj_id: i32,
+    mx: i32,
+    my: i32,
+    mz: i32,
+    pickup_item_ids: &[i32],
+    timeout: Duration,
+) -> Result<(), String> {
+    // Move into the same catacomb/festival room beside the target so walls cannot block melee/loot.
+    let _ = admin_teleport_and_appear(c, mx + 25, my, mz, timeout);
+    let seq_kill = c.next_seq();
+    select_target(c, mob_obj_id, mx, my, mz, timeout)?;
+    c.attack(mob_obj_id, mx, my, mz, false)?;
+    let mut last_send = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut killed = false;
+    while Instant::now() < deadline {
+        if last_send.elapsed() >= Duration::from_millis(1_800) {
+            c.attack(mob_obj_id, mx, my, mz, false)?;
+            last_send = Instant::now();
+        }
+        let _ = c.poll_packet(Duration::from_millis(150));
+        if c.packets_from(seq_kill).any(|p| {
+            p.opcode == Some(0x06)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mob_obj_id
+        }) {
+            killed = true;
+            break;
+        }
+    }
+    if !killed {
+        let atk_samples: Vec<(i32, i32, i32, u8)> = c
+            .packets_from(seq_kill)
+            .filter(|p| p.opcode == Some(0x05) && p.body.len() >= 18)
+            .map(|p| {
+                let b = &p.body;
+                (
+                    i32::from_le_bytes([b[1], b[2], b[3], b[4]]),
+                    i32::from_le_bytes([b[5], b[6], b[7], b[8]]),
+                    i32::from_le_bytes([b[9], b[10], b[11], b[12]]),
+                    b[13],
+                )
+            })
+            .take(8)
+            .collect();
+        let atk_cnt = c.packets_from(seq_kill).filter(|p| p.opcode == Some(0x05)).count();
+        let die_cnt = c.packets_from(seq_kill).filter(|p| p.opcode == Some(0x06)).count();
+        let fail_cnt = c.packets_from(seq_kill).filter(|p| p.opcode == Some(0x25)).count();
+        let msgs: Vec<String> = c
+            .packets_from(seq_kill)
+            .filter(|p| p.opcode == Some(0x64))
+            .filter_map(|p| decode_system_message(&p.body).ok())
+            .map(|m| format!("{}:{:?}", m.message_id, m.params))
+            .take(8)
+            .collect();
+        let (to_mob_cnt, to_mob_dmg) = c
+            .packets_from(seq_kill)
+            .filter(|p| p.opcode == Some(0x05) && p.body.len() >= 18)
+            .fold((0usize, 0i64), |(cnt, sum), p| {
+                let b = &p.body;
+                let dst = i32::from_le_bytes([b[5], b[6], b[7], b[8]]);
+                let dmg = i32::from_le_bytes([b[9], b[10], b[11], b[12]]);
+                if dst == mob_obj_id { (cnt + 1, sum + i64::from(dmg)) } else { (cnt, sum) }
+            });
+        return Err(format!(
+            "failed to kill target mob object_id={mob_obj_id} at ({mx},{my},{mz}) (to_mob={to_mob_cnt}x={to_mob_dmg}dmg,atk={atk_cnt},samples={atk_samples:?},die={die_cnt},fail={fail_cnt},msgs={msgs:?})"
+        ));
+    }
+    if !pickup_item_ids.is_empty() {
+        // Wait for swing_end_ms to clear so on_pickup_request does not reject with ActionFailed.
+        c.pump(Duration::from_millis(1_100));
+        let mut drops: Vec<(i32, i32, i32, i32, i32)> = Vec::new();
+        for p in c.packets_from(seq_kill) {
+            if p.opcode == Some(0x0b)
+                && let Ok(s) = decode_spawn_item(&p.body)
+                && pickup_item_ids.contains(&s.item_id)
+            {
+                drops.push((s.object_id, s.item_id, s.x, s.y, s.z));
+            } else if p.opcode == Some(0x0c)
+                && let Ok(d) = decode_drop_item(&p.body)
+                && pickup_item_ids.contains(&d.item_id)
+            {
+                drops.push((d.object_id, d.item_id, d.x, d.y, d.z));
+            }
+        }
+
+        for (oid, _iid, dx, dy, dz) in drops {
+            let seq_pk = c.next_seq();
+            c.action(oid, dx, dy, dz, false)?;
+            c.pump(Duration::from_millis(500));
+            if c.packets_from(seq_pk).any(|p| p.opcode == Some(0x25)) {
+                c.pump(Duration::from_millis(600));
+                c.action(oid, dx, dy, dz, false)?;
+                c.pump(Duration::from_millis(500));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn loot_seal_stones_from_lith_scout(
+    c: &mut C4WireClient,
+    db_path: &Path,
+    char_name: &str,
+    spot: (i32, i32, i32),
+    min_blue: i64,
+    min_red: i64,
+    timeout: Duration,
+) -> Result<(i64, i64), String> {
+    admin_teleport_and_appear(c, spot.0, spot.1, spot.2, timeout)?;
+    let mut excluded = HashSet::new();
+    for _attempt in 0..4 {
+        let blue = read_item_total_ro(db_path, char_name, SEAL_STONE_BLUE_ID)?;
+        let red = read_item_total_ro(db_path, char_name, SEAL_STONE_RED_ID)?;
+        if blue >= min_blue && red >= min_red {
+            return Ok((blue, red));
+        }
+        let mob = wait_for_mob(c, LITH_SCOUT_ID, false, &excluded, 3_500.0, timeout)?;
+        excluded.insert(mob.object_id);
+        kill_target_and_collect_drops(
+            c,
+            mob.object_id,
+            mob.x,
+            mob.y,
+            mob.z,
+            &[SEAL_STONE_BLUE_ID, SEAL_STONE_RED_ID],
+            timeout,
+        )?;
+    }
+    let blue = read_item_total_ro(db_path, char_name, SEAL_STONE_BLUE_ID)?;
+    let red = read_item_total_ro(db_path, char_name, SEAL_STONE_RED_ID)?;
+    if blue >= min_blue && red >= min_red {
+        Ok((blue, red))
+    } else {
+        Err(format!(
+            "insufficient seal stones looted by {char_name}: blue={blue} (need {min_blue}), red={red} (need {min_red})"
+        ))
+    }
+}
+
+fn wait_for_festival_window_register(
+    c: &mut C4WireClient,
+    guide_id: i32,
+    guide_spot: (i32, i32, i32),
+    stone_id: i32,
+    timeout: Duration,
+) -> Result<(), String> {
+    talk_to_npc_at(c, guide_id, guide_spot, timeout)?;
+    // Negative control: before the festival window opens (or on closed state), verify server rejects cleanly.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        let seq = c.next_seq();
+        c.bypass(&format!("seven-signs festival register {stone_id}"))?;
+        let pkt = c.wait_packet(seq, timeout, |p| p.opcode == Some(0x0f))?;
+        let html = decode_npc_html_message(&pkt.body)
+            .map_err(|e| format!("decode festival register html: {e}"))?
+            .html;
+        if html.contains("Party registered! The Festival wave has spawned.") {
+            return Ok(());
+        }
+        if !html.contains("window is currently closed") {
+            return Err(format!("unexpected festival register reply: {html}"));
+        }
+        c.pump(Duration::from_millis(750));
+    }
+    Err(format!("timed out waiting for festival window to accept register at guide {guide_id}"))
+}
+
+fn wait_for_festival_wave_mob(
+    c: &mut C4WireClient,
+    excluded: &HashSet<i32>,
+    timeout: Duration,
+) -> Result<(i32, i32, i32, i32), String> {
+    let deadline = Instant::now() + timeout;
+    let seq0 = 0;
+    while Instant::now() < deadline {
+        let dead_ids: HashSet<i32> = c
+            .packets_from(seq0)
+            .filter(|p| p.opcode == Some(0x06) && p.body.len() >= 5)
+            .map(|p| i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]))
+            .collect();
+        for p in c.packets_from(seq0) {
+            if p.opcode == Some(0x16)
+                && let Ok(h) = decode_npc_info_header(&p.body)
+                && FESTIVAL_WAVE_0_MOB_IDS.contains(&h.template_id)
+                && !excluded.contains(&h.object_id)
+                && !dead_ids.contains(&h.object_id)
+            {
+                return Ok((h.object_id, h.x, h.y, h.z));
+            }
+        }
+        let _ = c.poll_packet(Duration::from_millis(120));
+    }
+    Err("no live Festival wave 0 mob (12622..=12626) seen in AOI".to_string())
+}
+
+fn score_live_dawn_festival_kills(
+    leader: &mut C4WireClient,
+    db_path: &Path,
+    leader_name: &str,
+    target_kills: i64,
+    timeout: Duration,
+) -> Result<i64, String> {
+    admin_teleport_and_appear(
+        leader,
+        DAWN_FESTIVAL_WAVE_0_SPOT.0,
+        DAWN_FESTIVAL_WAVE_0_SPOT.1,
+        DAWN_FESTIVAL_WAVE_0_SPOT.2,
+        timeout,
+    )?;
+    let mut excluded = HashSet::new();
+    for _kill_idx in 0..target_kills {
+        let (oid, mx, my, mz) = wait_for_festival_wave_mob(leader, &excluded, timeout)?;
+        excluded.insert(oid);
+        kill_target_and_collect_drops(leader, oid, mx, my, mz, &[], timeout)?;
+        let hp_pot = leader
+            .packets_from(0)
+            .filter(|p| p.opcode == Some(0x1b))
+            .filter_map(|p| decode_items_list(&p.body).ok())
+            .last()
+            .and_then(|inv| inv.items.into_iter().find(|i| i.item_id == 1539))
+            .map(|i| i.object_id);
+        if let Some(pot_oid) = hp_pot {
+            let _ = leader.use_item(pot_oid);
+        }
+    }
+    let offerings = read_item_total_ro(db_path, leader_name, BLOOD_OFFERING_ID)?;
+    if offerings < target_kills {
+        return Err(format!(
+            "festival kills yielded {offerings} Blood Offerings (expected >= {target_kills})"
+        ));
+    }
+    talk_to_npc_at(leader, FESTIVAL_GUIDE_DAWN_0_ID, FESTIVAL_GUIDE_DAWN_0_SPOT, timeout)?;
+    let seq_sub = leader.next_seq();
+    leader.bypass("seven-signs festival submit-score")?;
+    let pkt = leader.wait_packet(seq_sub, timeout, |p| p.opcode == Some(0x0f))?;
+    let html = decode_npc_html_message(&pkt.body)
+        .map_err(|e| format!("decode festival submit html: {e}"))?
+        .html;
+    if !html.contains("Submitted ") {
+        return Err(format!("festival submit-score failed: {html}"));
+    }
+    Ok(offerings)
 }
 
 fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Duration) -> Result<String, (String, Option<String>)> {
@@ -1008,12 +1362,15 @@ fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Dura
         ));
     }
 
-    // Live E2E check on isolated server: verify SSQStatus (0xf5) page 2 emits canonical
-    // bracket weights [60, 70, 100, 120, 150] (sum 500), page 1 emits 0/0 zero-state %,
-    // and Dawn Festival Guide (8127) responds with Festival HTML.
+    // Live E2E check on isolated server (zero SQL seeding):
+    // 1. Verify SSQStatus (0xf5) page 2 emits [60,70,100,120,150] and zero-state page 1 is (0,0,0,0).
+    // 2. Kill real Lith Scout (1166) to loot Seal Stones, wait for SSQ Competition + Festival window,
+    //    register Dawn Bracket 0 party (2700 pot), kill 2 real spawned Festival mobs for >=2 Blood
+    //    Offerings (5901), submit score at Guide 8127, and verify live 0xf5 p1 emits weighted score 60
+    //    (NOT 0 and NOT raw 2) and p2 emits bracket 0 Dawn winning score >= 2!
     let _slot = config.acquire_server_slot();
     let ini = format!(
-        "{}\n[SevenSigns]\nphaseMinutes = 1\ndawnFee = 0\nfestivalMinPlayers = 1\n",
+        "{}\n[General]\ndropChanceRate = 50\n\n[SevenSigns]\nphaseMinutes = 2\ndawnFee = 0\nfestivalMinPlayers = 1\n",
         oracle_base_ini_content()
     );
     let opts = HarnessOptions {
@@ -1032,8 +1389,37 @@ fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Dura
     )
     .map_err(fail_msg)?;
     let game_port = harness.game_port();
+    let db_path = harness.db_path().to_path_buf();
     let res = (|| -> Result<(), String> {
-        let (mut c1, _) = login_or_create_char(game_port, "headless_1", "HeadlessChar1", 0, timeout)?;
+        let (mut c1, _) = login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout)?;
+        let (mut c2, _) = login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout)?;
+        equip_festival_fighter(&mut c1, timeout)?;
+        admin_set_level(&mut c2, 29, timeout)?;
+
+        // Wait for Competition phase (SSQ_PREPARE lasts 3s when phaseMinutes=1).
+        let comp_deadline = Instant::now() + Duration::from_secs(15);
+        let mut comp_ready = false;
+        while Instant::now() < comp_deadline {
+            let seq_p = c1.next_seq();
+            c1.request_ssq_status(1)?;
+            let pkt = c1.wait_packet(seq_p, timeout, |p| p.opcode == Some(0xf5))?;
+            if let SsqStatusDecoded::Page1 { period: 1, dusk_festival_score, dawn_festival_score, dusk_percent, dawn_percent, .. } =
+                decode_ssq_status(&pkt.body).map_err(|e| format!("decode 0xf5 p1: {e}"))?
+            {
+                if dusk_festival_score != 0 || dawn_festival_score != 0 || dusk_percent != 0 || dawn_percent != 0 {
+                    gaps.push(format!(
+                        "live_0xf5_p1_zero_state_mismatch(df={dusk_festival_score},wf={dawn_festival_score},dp={dusk_percent},wp={dawn_percent})"
+                    ));
+                }
+                comp_ready = true;
+                break;
+            }
+            c1.pump(Duration::from_millis(300));
+        }
+        if !comp_ready {
+            return Err("Seven Signs did not enter Competition period (period=1)".to_string());
+        }
+
         let seq2 = c1.next_seq();
         c1.request_ssq_status(2)?;
         let p2 = c1.wait_packet(seq2, timeout, |p| p.opcode == Some(0xf5))?;
@@ -1047,27 +1433,95 @@ fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Dura
             other => gaps.push(format!("unexpected_0xf5_p2={other:?}")),
         }
 
-        let seq1 = c1.next_seq();
+        // Join Dawn Seal 1 on both party members.
+        talk_to_npc_at(&mut c1, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)?;
+        c1.bypass("seven-signs join 1")?;
+        c1.pump(Duration::from_millis(250));
+        talk_to_npc_at(&mut c2, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)?;
+        c2.bypass("seven-signs join 1")?;
+        c2.pump(Duration::from_millis(250));
+
+        // Negative control: solo registration before forming a party must be denied.
+        talk_to_npc_at(&mut c1, FESTIVAL_GUIDE_DAWN_0_ID, FESTIVAL_GUIDE_DAWN_0_SPOT, timeout)?;
+        let seq_neg = c1.next_seq();
+        c1.bypass("seven-signs festival register 6360")?;
+        let neg_pkt = c1.wait_packet(seq_neg, timeout, |p| p.opcode == Some(0x0f))?;
+        let neg_html = decode_npc_html_message(&neg_pkt.body)
+            .map_err(|e| format!("decode neg festival html: {e}"))?
+            .html;
+        if neg_html.contains("Party registered!") {
+            gaps.push("festival_solo_without_stones_erroneously_registered".to_string());
+        }
+
+        // Loot real Seal Stones from Lith Scout (1166) with zero SQL seeding.
+        loot_seal_stones_from_lith_scout(&mut c1, &db_path, CHAR_1, LITH_SCOUT_SPOT_1, 900, 270, timeout)?;
+        admin_teleport_and_appear(&mut c2, FESTIVAL_GUIDE_DAWN_0_SPOT.0, FESTIVAL_GUIDE_DAWN_0_SPOT.1, FESTIVAL_GUIDE_DAWN_0_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut c1, FESTIVAL_GUIDE_DAWN_0_SPOT.0, FESTIVAL_GUIDE_DAWN_0_SPOT.1, FESTIVAL_GUIDE_DAWN_0_SPOT.2, timeout)?;
+        form_party(&mut c1, &mut c2, CHAR_2, 0, timeout)?;
+
+        // Register real Dawn Bracket 0 round, kill 2 spawned mobs, submit >=2 Blood Offerings.
+        admin_set_level(&mut c1, 31, timeout)?;
+        let _ = admin_full_buff(&mut c1, timeout);
+        wait_for_festival_window_register(&mut c1, FESTIVAL_GUIDE_DAWN_0_ID, FESTIVAL_GUIDE_DAWN_0_SPOT, SEAL_STONE_BLUE_ID, timeout)?;
+        let pot_after = read_festival_pot_ro(&db_path, 1, 0)?.unwrap_or(0);
+        if pot_after != 2_700 {
+            gaps.push(format!("live_festival_pot_after_register={pot_after}_expected_2700"));
+        }
+        let offerings = score_live_dawn_festival_kills(&mut c1, &db_path, CHAR_1, 2, timeout)?;
+        let db_score = read_festival_score_ro(&db_path, 1, 0, i32::from(SIDE_DAWN))?.unwrap_or(0);
+        if db_score < 2 {
+            gaps.push(format!("live_festival_db_score={db_score}_expected_>=2(offerings={offerings})"));
+        }
+
+        // Verify live SSQStatus (0xf5) p1 shows bracket-weighted score 60 (NOT raw offerings >=2)
+        // and p2 shows bracket 0 Dawn winning score >= 2!
+        let seq1_after = c1.next_seq();
         c1.request_ssq_status(1)?;
-        let p1 = c1.wait_packet(seq1, timeout, |p| p.opcode == Some(0xf5))?;
-        match decode_ssq_status(&p1.body).map_err(|e| format!("decode 0xf5 p1: {e}"))? {
+        let p1_after = c1.wait_packet(seq1_after, timeout, |p| p.opcode == Some(0xf5))?;
+        match decode_ssq_status(&p1_after.body).map_err(|e| format!("decode 0xf5 p1 after: {e}"))? {
             SsqStatusDecoded::Page1 {
+                dusk_stone_score,
                 dusk_festival_score,
-                dawn_festival_score,
+                dusk_total_score,
                 dusk_percent,
+                dawn_stone_score,
+                dawn_festival_score,
+                dawn_total_score,
                 dawn_percent,
                 ..
             } => {
-                if dusk_festival_score != 0 || dawn_festival_score != 0 || dusk_percent != 0 || dawn_percent != 0 {
+                if dawn_festival_score != 60
+                    || dawn_stone_score != 0
+                    || dawn_total_score != 60
+                    || dawn_percent != 100
+                    || dusk_stone_score != 0
+                    || dusk_festival_score != 0
+                    || dusk_total_score != 0
+                    || dusk_percent != 0
+                {
                     gaps.push(format!(
-                        "live_0xf5_p1_zero_state_mismatch(df={dusk_festival_score},wf={dawn_festival_score},dp={dusk_percent},wp={dawn_percent})"
+                        "live_0xf5_p1_festival_weighted_mismatch(dawn=({dawn_stone_score},{dawn_festival_score},{dawn_total_score},{dawn_percent}%),dusk=({dusk_stone_score},{dusk_festival_score},{dusk_total_score},{dusk_percent}%))"
                     ));
                 }
             }
-            other => gaps.push(format!("unexpected_0xf5_p1={other:?}")),
+            other => gaps.push(format!("unexpected_0xf5_p1_after={other:?}")),
         }
 
-        talk_to_npc_at(&mut c1, FESTIVAL_GUIDE_DAWN_0_ID, FESTIVAL_GUIDE_DAWN_0_SPOT, timeout)?;
+        let seq2_after = c1.next_seq();
+        c1.request_ssq_status(2)?;
+        let p2_after = c1.wait_packet(seq2_after, timeout, |p| p.opcode == Some(0xf5))?;
+        match decode_ssq_status(&p2_after.body).map_err(|e| format!("decode 0xf5 p2 after: {e}"))? {
+            SsqStatusDecoded::Page2 { brackets, .. } => {
+                let b0 = brackets.first().copied();
+                match b0 {
+                    Some((1, 60, 0, dawn_s)) if dawn_s >= 2 => {}
+                    other => gaps.push(format!("live_0xf5_p2_b0_positive_score_mismatch(got={other:?})")),
+                }
+            }
+            other => gaps.push(format!("unexpected_0xf5_p2_after={other:?}")),
+        }
+
+        c2.logout_graceful(Duration::from_secs(2));
         c1.logout_graceful(Duration::from_secs(2));
         Ok(())
     })();
@@ -1077,7 +1531,7 @@ fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Dura
     if !gaps.is_empty() {
         return Err(fail_ev("Seven Signs 50/50 festival weighting gap", gaps.join("; ")));
     }
-    Ok("SSQ 50/50 festival weighting (neg/pos/tie) and live 0xf5 p1/p2 + Guide 8127 verified".to_string())
+    Ok("SSQ 50/50 festival weighting (neg/pos/tie) and live Festival round (pot=2700, raw>=2 -> weighted=60) on 0xf5 p1/p2 verified".to_string())
 }
 
 fn grant_noblesse_via_admin(c: &mut C4WireClient, timeout: Duration) -> Result<(), String> {
@@ -1345,6 +1799,20 @@ fn check_new_3_9_olympiad_min5_and_bonus(
         if sp_mode != Some(3) {
             gaps.push(format!("spectator_missing_ExOlympiadMode_3(got={sp_mode:?})"));
         }
+        // Negative control: spectator must NOT be able to escape Stadium 1 via admin-teleport.
+        open_admin_panel(&mut clients[5], timeout)?;
+        let seq_sp_tp = clients[5].next_seq();
+        clients[5].bypass(&format!("admin-teleport {} {} {}", GIRAN_SQUARE.0, GIRAN_SQUARE.1, GIRAN_SQUARE.2))?;
+        clients[5].pump(Duration::from_millis(300));
+        let sp_escaped = clients[5]
+            .packets_from(seq_sp_tp)
+            .filter(|p| p.opcode == Some(0x28))
+            .filter_map(|p| decode_teleport_to_location(&p.body).ok())
+            .any(|tp| (tp.x - GIRAN_SQUARE.0).abs() < 200 && (tp.y - GIRAN_SQUARE.1).abs() < 200);
+        if sp_escaped {
+            gaps.push("spectator_escaped_stadium_1_via_admin_teleport".to_string());
+        }
+
         let sp_uinfos: Vec<_> = clients[5]
             .packets_from(seq_sp)
             .filter(|p| matches!(ex_sub_opcode(&p.body), Some(0x29)))
@@ -1695,9 +2163,20 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         gaps.push(format!("festival_pool_paid_without_winning_bracket({none_pool:?})"));
     }
 
-    // 6. Live E2E: isolated server, c1 joins Dawn Seal 1, c2 joins Dusk Seal 2; verify SSQStatus (0xf5) p1/p3.
+    // 6. Live E2E (zero SQL seeding):
+    //    - Dawn (c1, c3) Seal 1; Dusk (c2, c4) Seal 2.
+    //    - c1 & c2 kill real Lith Scouts (1166) to loot Seal Stones; c1 contributes 100 Blue (300 pts),
+    //      c2 contributes 10 Red (100 pts) -> live stones 375 vs 125.
+    //    - Dawn registers & scores Bracket 0 (+60, pot=2700); Dusk registers Bracket 0 (0 score, pot=5400).
+    //    - Live 0xf5 p1 asserts floor rounding: Dawn 435 -> 77%, Dusk 125 -> 22% (sum 99%, NOT 100%).
+    //    - Live 0xf5 p3 asserts Seal 1 Dawn 100% / Dusk 0% and Seal 2 Dusk 100% / Dawn 0%.
+    //    - Wait for SSQ_RESULTS (period=2) and assert read-only SQLite festival prizes conserved the
+    //      full pooled 5400 fee (2700 each to Dawn winners c1 & c3) with 0 residual pot!
     let _slot = config.acquire_server_slot();
-    let ini = format!("{}\n[SevenSigns]\ndawnFee = 0\n", oracle_base_ini_content());
+    let ini = format!(
+        "{}\n[General]\ndropChanceRate = 50\n\n[SevenSigns]\nphaseMinutes = 2\ndawnFee = 0\nfestivalMinPlayers = 1\n",
+        oracle_base_ini_content()
+    );
     let opts = HarnessOptions {
         data_dir: Some(config.data_dir.clone()),
         ini_content: Some(ini),
@@ -1714,17 +2193,82 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
     )
     .map_err(fail_msg)?;
     let game_port = harness.game_port();
+    let db_path = harness.db_path().to_path_buf();
     let live_res = (|| -> Result<(), String> {
         let (mut c1, _) = login_or_create_char(game_port, "headless_1", "HeadlessChar1", 0, timeout)?;
         let (mut c2, _) = login_or_create_char(game_port, "headless_2", "HeadlessChar2", 0, timeout)?;
+        let (mut c3, _) = login_or_create_char(game_port, "headless_3", "HeadlessChar3", 0, timeout)?;
+        let (mut c4, _) = login_or_create_char(game_port, "headless_4", "HeadlessChar4", 0, timeout)?;
+        equip_festival_fighter(&mut c1, timeout)?;
+        equip_festival_fighter(&mut c2, timeout)?;
+        admin_set_level(&mut c3, 29, timeout)?;
+        admin_set_level(&mut c4, 29, timeout)?;
 
+        // Wait for Competition period (period=1).
+        let comp_deadline = Instant::now() + Duration::from_secs(15);
+        let mut comp_ready = false;
+        while Instant::now() < comp_deadline {
+            let seq_p = c1.next_seq();
+            c1.request_ssq_status(1)?;
+            let pkt = c1.wait_packet(seq_p, timeout, |p| p.opcode == Some(0xf5))?;
+            if let SsqStatusDecoded::Page1 { period: 1, .. } =
+                decode_ssq_status(&pkt.body).map_err(|e| format!("decode 0xf5 p1: {e}"))?
+            {
+                comp_ready = true;
+                break;
+            }
+            c1.pump(Duration::from_millis(300));
+        }
+        if !comp_ready {
+            return Err("Seven Signs did not enter Competition period (period=1)".to_string());
+        }
+
+        // Join Dawn Seal 1 (c1, c3) and Dusk Seal 2 (c2, c4).
         talk_to_npc_at(&mut c1, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)?;
         c1.bypass("seven-signs join 1")?;
-        c1.pump(Duration::from_millis(300));
-
+        c1.pump(Duration::from_millis(200));
+        talk_to_npc_at(&mut c3, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)?;
+        c3.bypass("seven-signs join 1")?;
+        c3.pump(Duration::from_millis(200));
         talk_to_npc_at(&mut c2, PRIEST_OF_DUSK_GODDARD_ID, PRIEST_OF_DUSK_GODDARD_SPOT, timeout)?;
         c2.bypass("seven-signs join 2")?;
-        c2.pump(Duration::from_millis(300));
+        c2.pump(Duration::from_millis(200));
+        talk_to_npc_at(&mut c4, PRIEST_OF_DUSK_GODDARD_ID, PRIEST_OF_DUSK_GODDARD_SPOT, timeout)?;
+        c4.bypass("seven-signs join 2")?;
+        c4.pump(Duration::from_millis(200));
+
+        // Loot real Seal Stones on c1 and c2 from distinct Lith Scout spawns.
+        loot_seal_stones_from_lith_scout(&mut c1, &db_path, "HeadlessChar1", LITH_SCOUT_SPOT_1, 1_000, 0, timeout)?;
+        loot_seal_stones_from_lith_scout(&mut c2, &db_path, "HeadlessChar2", LITH_SCOUT_SPOT_2, 900, 10, timeout)?;
+
+        // Contribute real stones: Dawn 100 Blue (300 pts), Dusk 10 Red (100 pts) -> 375 vs 125.
+        talk_to_npc_at(&mut c1, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)?;
+        c1.bypass("seven-signs contribute 6360 100")?;
+        c1.pump(Duration::from_millis(250));
+        talk_to_npc_at(&mut c2, PRIEST_OF_DUSK_GODDARD_ID, PRIEST_OF_DUSK_GODDARD_SPOT, timeout)?;
+        c2.bypass("seven-signs contribute 6362 10")?;
+        c2.pump(Duration::from_millis(250));
+
+        // Form Dawn & Dusk parties and register both sides in Bracket 0 (pooled pot = 5400).
+        admin_teleport_and_appear(&mut c3, FESTIVAL_GUIDE_DAWN_0_SPOT.0, FESTIVAL_GUIDE_DAWN_0_SPOT.1, FESTIVAL_GUIDE_DAWN_0_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut c1, FESTIVAL_GUIDE_DAWN_0_SPOT.0, FESTIVAL_GUIDE_DAWN_0_SPOT.1, FESTIVAL_GUIDE_DAWN_0_SPOT.2, timeout)?;
+        form_party(&mut c1, &mut c3, "HeadlessChar3", 0, timeout)?;
+
+        admin_teleport_and_appear(&mut c4, FESTIVAL_GUIDE_DUSK_0_SPOT.0, FESTIVAL_GUIDE_DUSK_0_SPOT.1, FESTIVAL_GUIDE_DUSK_0_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut c2, FESTIVAL_GUIDE_DUSK_0_SPOT.0, FESTIVAL_GUIDE_DUSK_0_SPOT.1, FESTIVAL_GUIDE_DUSK_0_SPOT.2, timeout)?;
+        form_party(&mut c2, &mut c4, "HeadlessChar4", 0, timeout)?;
+
+        admin_set_level(&mut c1, 31, timeout)?;
+        let _ = admin_full_buff(&mut c1, timeout);
+        wait_for_festival_window_register(&mut c1, FESTIVAL_GUIDE_DAWN_0_ID, FESTIVAL_GUIDE_DAWN_0_SPOT, SEAL_STONE_BLUE_ID, timeout)?;
+        wait_for_festival_window_register(&mut c2, FESTIVAL_GUIDE_DUSK_0_ID, FESTIVAL_GUIDE_DUSK_0_SPOT, SEAL_STONE_BLUE_ID, timeout)?;
+        let combined_pot = read_festival_pot_ro(&db_path, 1, 0)?.unwrap_or(0);
+        if combined_pot != 5_400 {
+            gaps.push(format!("live_combined_festival_pot={combined_pot}_expected_5400"));
+        }
+
+        // Dawn scores >= 1 Blood Offering (Dusk leaves score = 0).
+        let _offerings = score_live_dawn_festival_kills(&mut c1, &db_path, "HeadlessChar1", 1, timeout)?;
 
         let seq1 = c1.next_seq();
         c1.request_ssq_status(1)?;
@@ -1738,11 +2282,34 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
 
         match (dec1, dec3) {
             (
-                SsqStatusDecoded::Page1 { period, dusk_percent, dawn_percent, .. },
+                SsqStatusDecoded::Page1 {
+                    period,
+                    dusk_stone_score,
+                    dusk_festival_score,
+                    dusk_total_score,
+                    dusk_percent,
+                    dawn_stone_score,
+                    dawn_festival_score,
+                    dawn_total_score,
+                    dawn_percent,
+                    ..
+                },
                 SsqStatusDecoded::Page3 { seals, .. },
-            ) if seals.len() == 3 && period <= 3 => {
-                if dusk_percent != 0 || dawn_percent != 0 {
-                    gaps.push(format!("live_0xf5_p1_nonzero_empty_pct(dusk={dusk_percent},dawn={dawn_percent})"));
+            ) if seals.len() == 3 && period == 1 => {
+                // Dawn: 375 + 60 = 435 -> floor(435*100/560) = 77%
+                // Dusk: 125 + 0  = 125 -> floor(125*100/560) = 22%  (77 + 22 = 99, proves floor!)
+                if dusk_stone_score != 125
+                    || dusk_festival_score != 0
+                    || dusk_total_score != 125
+                    || dusk_percent != 22
+                    || dawn_stone_score != 375
+                    || dawn_festival_score != 60
+                    || dawn_total_score != 435
+                    || dawn_percent != 77
+                {
+                    gaps.push(format!(
+                        "live_0xf5_p1_positive_floor_mismatch(dawn=({dawn_stone_score},{dawn_festival_score},{dawn_total_score},{dawn_percent}%),dusk=({dusk_stone_score},{dusk_festival_score},{dusk_total_score},{dusk_percent}%))"
+                    ));
                 }
                 if seals[0].3 != 100 || seals[1].2 != 100 || seals[0].2 != 0 || seals[1].3 != 0 {
                     gaps.push(format!("live_0xf5_p3_both_sides_pct_mismatch(seals={seals:?})"));
@@ -1751,8 +2318,50 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
             (d1, d3) => gaps.push(format!("unexpected_0xf5_payload(p1={d1:?},p3={d3:?})")),
         }
 
-        c2.logout_graceful(Duration::from_secs(2));
-        c1.logout_graceful(Duration::from_secs(2));
+        // Wait for SSQ_RESULTS (period >= 2) and verify live pooled payout conservation (5400 -> 2700+2700, residual 0).
+        let res_deadline = Instant::now() + Duration::from_secs(115);
+        let mut saw_results = false;
+        while Instant::now() < res_deadline {
+            let seq_r = c1.next_seq();
+            c1.request_ssq_status(1)?;
+            let pr = c1.wait_packet(seq_r, timeout, |p| p.opcode == Some(0xf5))?;
+            if let SsqStatusDecoded::Page1 { period, .. } =
+                decode_ssq_status(&pr.body).map_err(|e| format!("decode 0xf5 results: {e}"))?
+                && period >= 2
+            {
+                saw_results = true;
+                break;
+            }
+            c2.pump(Duration::from_millis(200));
+            c3.pump(Duration::from_millis(200));
+            c4.pump(Duration::from_millis(200));
+            c1.pump(Duration::from_millis(400));
+        }
+        if !saw_results {
+            gaps.push("ssq_did_not_advance_to_results_for_pool_payout".to_string());
+        } else {
+            let prize_deadline = Instant::now() + Duration::from_secs(5);
+            let mut prizes = Vec::new();
+            while Instant::now() < prize_deadline {
+                prizes = read_festival_prizes_ro(&db_path, 1, 0)?;
+                if prizes.len() == 2 {
+                    break;
+                }
+                c1.pump(Duration::from_millis(250));
+            }
+            let paid_sum: i64 = prizes.iter().map(|p| p.1).sum();
+            let residual = read_festival_pot_ro(&db_path, 1, 0)?.unwrap_or(-1);
+            if prizes.len() != 2 || paid_sum != 5_400 || prizes.iter().any(|p| p.1 != 2_700) || residual != 0 {
+                gaps.push(format!(
+                    "live_festival_pool_payout_mismatch(prizes={prizes:?},paid={paid_sum},residual={residual})"
+                ));
+            }
+        }
+
+        c4.logout_graceful(Duration::from_secs(1));
+        c3.logout_graceful(Duration::from_secs(1));
+        c2.logout_graceful(Duration::from_secs(1));
+        c1.logout_graceful(Duration::from_secs(1));
         Ok(())
     })();
     drop(harness);
@@ -1761,7 +2370,7 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
     if !gaps.is_empty() {
         return Err(fail_ev("Seven Signs rounding / festival pool / 0xf5 gap", gaps.join("; ")));
     }
-    Ok("SSQ floor/narrow-lead, 35%/10% neg+pos, seal=0 excl, festival pool conservation, and live 0xf5 p1/p3 verified".to_string())
+    Ok("SSQ floor/narrow-lead, 35%/10% neg+pos, seal=0 excl, live stones+Festival (435=77% vs 125=22%), 0xf5 p1/p3, and live pool payout (5400 -> 2700x2) verified".to_string())
 }
 
 fn check_new_3_14_olympiad_ceil_points_and_timings(
@@ -1882,6 +2491,7 @@ fn check_new_3_14_olympiad_ceil_points_and_timings(
             }
         }
 
+        let orig_pos = read_char_pos_ro(&db_path, "HeadlessChar1")?;
         let seq_in = c1.next_seq();
         c1.bypass("olympiad spectate 22")?;
         c1.pump(Duration::from_millis(400));
@@ -1892,6 +2502,20 @@ fn check_new_3_14_olympiad_ceil_points_and_timings(
             .any(|m| m == 3);
         if !entered {
             gaps.push("spectate_22_missing_ExOlympiadMode_3".to_string());
+        }
+
+        // Negative control: spectator cannot escape Stadium 22 via admin-teleport.
+        open_admin_panel(&mut c1, timeout)?;
+        let seq_tp = c1.next_seq();
+        c1.bypass(&format!("admin-teleport {} {} {}", GIRAN_SQUARE.0, GIRAN_SQUARE.1, GIRAN_SQUARE.2))?;
+        c1.pump(Duration::from_millis(300));
+        let escaped = c1
+            .packets_from(seq_tp)
+            .filter(|p| p.opcode == Some(0x28))
+            .filter_map(|p| decode_teleport_to_location(&p.body).ok())
+            .any(|tp| (tp.x - GIRAN_SQUARE.0).abs() < 200 && (tp.y - GIRAN_SQUARE.1).abs() < 200);
+        if escaped {
+            gaps.push("spectate_22_escaped_via_admin_teleport".to_string());
         }
 
         let seq_out = c1.next_seq();
@@ -1907,7 +2531,23 @@ fn check_new_3_14_olympiad_ceil_points_and_timings(
             gaps.push(format!("leave_spectate_missing_packets(end={left_end},m0={left_m0})"));
         }
 
-        c1.logout_graceful(Duration::from_secs(2));
+        // Re-enter spectator mode and disconnect without leave-spectate; verify original coords restored in SQLite.
+        talk_to_npc_at(&mut c1, OLYMPIAD_MANAGER_GODDARD_ID, OLYMPIAD_MANAGER_GODDARD_SPOT, timeout)?;
+        c1.bypass("olympiad spectate 22")?;
+        c1.pump(Duration::from_millis(400));
+        c1.close_now();
+        let dc_deadline = Instant::now() + Duration::from_secs(6);
+        let mut after_dc_pos = (0, 0, 0);
+        while Instant::now() < dc_deadline {
+            std::thread::sleep(Duration::from_millis(200));
+            after_dc_pos = read_char_pos_ro(&db_path, "HeadlessChar1")?;
+            if (after_dc_pos.0 - orig_pos.0).abs() <= 5 && (after_dc_pos.1 - orig_pos.1).abs() <= 5 {
+                break;
+            }
+        }
+        if (after_dc_pos.0 - orig_pos.0).abs() > 5 || (after_dc_pos.1 - orig_pos.1).abs() > 5 || (after_dc_pos.2 - orig_pos.2).abs() > 20 {
+            gaps.push(format!("spectator_disconnect_did_not_restore_coords(orig={orig_pos:?},after={after_dc_pos:?})"));
+        }
         Ok(())
     })();
     drop(harness);

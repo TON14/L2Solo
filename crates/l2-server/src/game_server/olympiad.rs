@@ -261,7 +261,7 @@ pub(super) fn is_noblesse(state: &WorldState, char_id: i64) -> bool {
     state.sim.olympiad.noblesse_chars.contains(&char_id)
 }
 
-/// Returns `true` when `char_id` is currently inside an active Olympiad match.
+/// Returns `true` when `char_id` is currently inside an active stadium Olympiad match (`Prep` or `Fighting`).
 #[inline]
 pub(super) fn is_in_active_olympiad_match(state: &WorldState, char_id: i64) -> bool {
     state
@@ -270,6 +270,30 @@ pub(super) fn is_in_active_olympiad_match(state: &WorldState, char_id: i64) -> b
         .matches
         .iter()
         .any(|m| m.phase != OlympiadMatchPhase::PreNotice && (m.char_a_id == char_id || m.char_b_id == char_id))
+}
+
+/// Returns `true` when `char_id` is assigned to any Olympiad match, including `PreNotice`.
+#[inline]
+pub(super) fn is_assigned_to_olympiad_match(state: &WorldState, char_id: i64) -> bool {
+    state
+        .sim
+        .olympiad
+        .matches
+        .iter()
+        .any(|m| m.char_a_id == char_id || m.char_b_id == char_id)
+}
+
+/// Clears active-matching hysteresis flags when queue depth drops below pairable count.
+fn reconcile_queue_flags(oly: &mut OlympiadState) {
+    if oly.non_classed_queue.len() < 2 {
+        oly.non_classed_matching_active = false;
+    }
+    let mut counts: HashMap<i32, usize> = HashMap::new();
+    for &(_, cid) in &oly.classed_queue {
+        *counts.entry(cid).or_insert(0) += 1;
+    }
+    oly.classed_matching_active
+        .retain(|cid| counts.get(cid).copied().unwrap_or(0) >= 2);
 }
 
 #[inline]
@@ -392,7 +416,23 @@ pub(super) fn on_session_removed(state: &mut WorldState, conn_id: u64) {
         .olympiad
         .non_classed_queue
         .retain(|&id| id != char_id);
-    state.sim.olympiad.spectators.remove(&char_id);
+    reconcile_queue_flags(&mut state.sim.olympiad);
+    if let Some((_, ret)) = state.sim.olympiad.spectators.remove(&char_id) {
+        let entity_id = char_id as u32;
+        let _ = state
+            .hot_world
+            .set_position(entity_id, ret.0 as f32, ret.1 as f32, ret.2 as f32);
+        state
+            .aoi_grid
+            .upsert(entity_id, f64::from(ret.0), f64::from(ret.1));
+        if let Some(actor) = state
+            .sessions
+            .get_mut(&conn_id)
+            .and_then(|s| s.actor.as_mut())
+        {
+            actor.head = ret.3;
+        }
+    }
     for m in &mut state.sim.olympiad.matches {
         if m.disconnected_char_id.is_none() && (m.char_a_id == char_id || m.char_b_id == char_id) {
             m.disconnected_char_id = Some(char_id);
@@ -922,6 +962,7 @@ pub(super) fn handle_bypass_olympiad(
                 .olympiad
                 .non_classed_queue
                 .retain(|&id| id != char_id);
+            reconcile_queue_flags(&mut state.sim.olympiad);
             if before {
                 Ok("You have been removed from the Grand Olympiad queue.".to_string())
             } else {
@@ -1167,8 +1208,8 @@ pub(super) fn handle_bypass_olympiad(
                 fail_olympiad(state, conn_id, npc_obj, "Stadium ID must be between 1 and 22.", outbound);
                 return;
             }
-            if is_queued(state, char_id) || is_in_active_olympiad_match(state, char_id) || is_spectating(state, char_id) {
-                fail_olympiad(state, conn_id, npc_obj, "Cannot spectate while queued, fighting, or already spectating.", outbound);
+            if is_queued(state, char_id) || is_assigned_to_olympiad_match(state, char_id) || is_spectating(state, char_id) {
+                fail_olympiad(state, conn_id, npc_obj, "Cannot spectate while queued, assigned to a match, or already spectating.", outbound);
                 return;
             }
             let stadium_idx = stadium_num - 1;
@@ -1234,8 +1275,11 @@ fn handle_register(
     if !is_window_open(state) {
         return Err("The Grand Olympiad competition window is currently closed.".to_string());
     }
-    if is_in_active_olympiad_match(state, char_id) {
-        return Err("You are already in an Olympiad match.".to_string());
+    if is_assigned_to_olympiad_match(state, char_id) {
+        return Err("You are already assigned to an Olympiad match.".to_string());
+    }
+    if is_spectating(state, char_id) {
+        return Err("You cannot register while spectating an Olympiad match.".to_string());
     }
     if is_queued(state, char_id) {
         return Err("You are already registered for the Grand Olympiad.".to_string());
@@ -1495,10 +1539,14 @@ fn begin_stadium_prep(
     show_monster_level: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    if let Some(ra) = player_pos_and_head(state, m.char_a_id) {
+    if let Some((_, spec_ret)) = state.sim.olympiad.spectators.remove(&m.char_a_id) {
+        m.return_a = spec_ret;
+    } else if let Some(ra) = player_pos_and_head(state, m.char_a_id) {
         m.return_a = ra;
     }
-    if let Some(rb) = player_pos_and_head(state, m.char_b_id) {
+    if let Some((_, spec_ret)) = state.sim.olympiad.spectators.remove(&m.char_b_id) {
+        m.return_b = spec_ret;
+    } else if let Some(rb) = player_pos_and_head(state, m.char_b_id) {
         m.return_b = rb;
     }
     let (ax, ay, az, bx, by, bz, _, _, _) = OLYMPIAD_STADIUMS[m.stadium_idx];
@@ -1689,6 +1737,23 @@ fn settle_and_return_matches(
     }
 }
 
+fn pop_non_classed_pair(
+    queue: &mut Vec<i64>,
+    matching_active: &mut bool,
+    min_participants: usize,
+) -> Option<(i64, i64)> {
+    if !olympiad_queue_can_start(queue.len(), *matching_active, min_participants) {
+        return None;
+    }
+    *matching_active = true;
+    let a = queue.remove(0);
+    let b = queue.remove(0);
+    if queue.len() < 2 {
+        *matching_active = false;
+    }
+    Some((a, b))
+}
+
 fn pop_classed_pair(
     queue: &mut Vec<(i64, i32)>,
     active_classes: &mut HashSet<i32>,
@@ -1826,6 +1891,7 @@ pub(super) fn tick_olympiad(
         .olympiad
         .non_classed_queue
         .retain(|id| online.contains(&id));
+    reconcile_queue_flags(&mut state.sim.olympiad);
 
     let min_p = cfg.min_participants.max(2);
     if is_window_open(state) {
@@ -1849,25 +1915,27 @@ pub(super) fn tick_olympiad(
             if active_nc < OLYMPIAD_NON_CLASSED_PRIORITY_CAP
                 && olympiad_queue_can_start(nc_len, nc_active, min_p)
             {
-                state.sim.olympiad.non_classed_matching_active = true;
-                let a = state.sim.olympiad.non_classed_queue.remove(0);
-                let b = state.sim.olympiad.non_classed_queue.remove(0);
-                if state.sim.olympiad.non_classed_queue.len() < 2 {
-                    state.sim.olympiad.non_classed_matching_active = false;
+                if let Some((a, b)) = pop_non_classed_pair(
+                    &mut state.sim.olympiad.non_classed_queue,
+                    &mut state.sim.olympiad.non_classed_matching_active,
+                    min_p,
+                ) {
+                    start_match(
+                        world_data,
+                        store,
+                        state,
+                        "non_classed",
+                        a,
+                        b,
+                        stadium_idx,
+                        now_ms,
+                        aoi_radius,
+                        show_monster_level,
+                        outbound,
+                    );
+                } else {
+                    break;
                 }
-                start_match(
-                    world_data,
-                    store,
-                    state,
-                    "non_classed",
-                    a,
-                    b,
-                    stadium_idx,
-                    now_ms,
-                    aoi_radius,
-                    show_monster_level,
-                    outbound,
-                );
             } else if active_c < OLYMPIAD_CLASSED_PRIORITY_CAP {
                 if let Some((a, b)) = pop_classed_pair(
                     &mut state.sim.olympiad.classed_queue,
@@ -1887,9 +1955,45 @@ pub(super) fn tick_olympiad(
                         show_monster_level,
                         outbound,
                     );
+                } else if let Some((a, b)) = pop_non_classed_pair(
+                    &mut state.sim.olympiad.non_classed_queue,
+                    &mut state.sim.olympiad.non_classed_matching_active,
+                    min_p,
+                ) {
+                    start_match(
+                        world_data,
+                        store,
+                        state,
+                        "non_classed",
+                        a,
+                        b,
+                        stadium_idx,
+                        now_ms,
+                        aoi_radius,
+                        show_monster_level,
+                        outbound,
+                    );
                 } else {
                     break;
                 }
+            } else if let Some((a, b)) = pop_non_classed_pair(
+                &mut state.sim.olympiad.non_classed_queue,
+                &mut state.sim.olympiad.non_classed_matching_active,
+                min_p,
+            ) {
+                start_match(
+                    world_data,
+                    store,
+                    state,
+                    "non_classed",
+                    a,
+                    b,
+                    stadium_idx,
+                    now_ms,
+                    aoi_radius,
+                    show_monster_level,
+                    outbound,
+                );
             } else if let Some((a, b)) = pop_classed_pair(
                 &mut state.sim.olympiad.classed_queue,
                 &mut state.sim.olympiad.classed_matching_active,
@@ -2095,6 +2199,33 @@ pub(super) fn settle_olympiad_cycle(
     };
     state.sim.olympiad.classed_queue.clear();
     state.sim.olympiad.non_classed_queue.clear();
+    state.sim.olympiad.non_classed_matching_active = false;
+    state.sim.olympiad.classed_matching_active.clear();
+    let leftover_spectators: Vec<(i64, (i32, i32, i32, i32))> = state
+        .sim
+        .olympiad
+        .spectators
+        .drain()
+        .map(|(cid, (_, ret))| (cid, ret))
+        .collect();
+    if !leftover_spectators.is_empty() {
+        let end_pkt = encode_ex_olympiad_match_end();
+        let mode0_pkt = encode_ex_olympiad_mode(0);
+        for (spec_cid, spec_ret) in leftover_spectators {
+            if let Some(&conn_id) = state.char_to_conn.get(&spec_cid) {
+                queue_send(&mut state.sessions, conn_id, &end_pkt, outbound);
+                queue_send(&mut state.sessions, conn_id, &mode0_pkt, outbound);
+                send_system_text(
+                    state,
+                    conn_id,
+                    "Olympiad cycle ended. Returning from spectator mode.",
+                    outbound,
+                );
+            }
+            teleport_olympiad_actor(state, spec_cid, spec_ret, outbound);
+        }
+        refresh_all_aoi(state, aoi_radius, show_monster_level, outbound);
+    }
     for cid in &settlement.cleared_hero_ids {
         state.sim.olympiad.active_heroes.remove(cid);
     }
@@ -3307,5 +3438,299 @@ mod tests {
         let st = runtime.store.lock().unwrap();
         let hr = st.hero_by_char(h1).unwrap().expect("still hero in standby");
         assert!(hr.stand_by && !hr.abilities_active && hr.weapon_item_id.is_none());
+    }
+
+    #[test]
+    fn r1_prenotice_spectator_guards_queue_flags_and_nc_overflow() {
+        let (tmp, runtime, manager_obj, _mon_obj) = test_runtime("r1_hardening");
+        let mut state = runtime.state.lock().unwrap();
+        let mut out = Vec::new();
+        let aoi_r = runtime.opts.aoi_radius;
+        let show_lvl = runtime.opts.show_monster_level;
+        state.sim.olympiad.window_minute_override = Some(21 * 60);
+        state.sim.config.olympiad.pre_notice_seconds = 30;
+        state.sim.config.olympiad.prep_seconds = 50;
+        state.sim.config.olympiad.match_seconds = 180;
+        state.sim.config.olympiad.min_participants = 5;
+
+        let mut cids = Vec::new();
+        for idx in 1..=11_u64 {
+            let acc = format!("headless_{idx}");
+            let name = format!("HeadlessChar{idx}");
+            runtime.store.lock().unwrap().ensure_account(&acc, "test").unwrap();
+            let cid = seed_player(
+                &runtime,
+                &mut state,
+                idx,
+                &acc,
+                &name,
+                76,
+                88,
+                147_472.0,
+                -55_232.0,
+                -2_728.0,
+            );
+            let now = state.epoch_now_ms();
+            runtime
+                .store
+                .lock()
+                .unwrap()
+                .grant_noblesse_atomic(
+                    &state.sim.olympiad.noblesse_params,
+                    cid,
+                    88,
+                    &name,
+                    76,
+                    true,
+                    true,
+                    &[],
+                    now,
+                )
+                .unwrap();
+            state.sim.olympiad.noblesse_chars.insert(cid);
+            set_talk(
+                &mut state,
+                idx,
+                manager_obj,
+                GRAND_OLYMPIAD_MANAGER_NPC_ID,
+                "Grand Olympiad Manager",
+            );
+            cids.push(cid);
+        }
+
+        // 1. PreNotice phase rejects concurrent re-registration AND spectate.
+        let now_ms = state.wall_clock.now_ms();
+        let epoch_now = state.epoch_now_ms();
+        state.sim.olympiad.matches.push(OlympiadMatch {
+            id: 900,
+            cycle: 1,
+            fight_type: "non_classed",
+            stadium_idx: 0,
+            char_a_id: cids[0],
+            char_b_id: cids[1],
+            return_a: (147_472, -55_232, -2_728, 0),
+            return_b: (147_472, -55_232, -2_728, 0),
+            damage_a: 0.0,
+            damage_b: 0.0,
+            started_at_ms: now_ms,
+            started_epoch_ms: epoch_now,
+            phase: OlympiadMatchPhase::PreNotice,
+            defeated_char_id: None,
+            disconnected_char_id: None,
+            last_vitals_a: (0, 0, 0, 0),
+            last_vitals_b: (0, 0, 0, 0),
+        });
+        assert!(is_assigned_to_olympiad_match(&state, cids[0]));
+        assert!(handle_register(&runtime.store, &mut state, cids[0], 76, 88, false).is_err());
+        out.clear();
+        handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "spectate", "1"], &mut out);
+        assert!(has_action_failed(&out), "PreNotice contestant must not enter spectate");
+        assert!(!is_spectating(&state, cids[0]));
+
+        // Positive control: unassigned noble CAN enter spectate.
+        out.clear();
+        handle_bypass_olympiad(&runtime, &mut state, 3, &["olympiad", "spectate", "1"], &mut out);
+        assert!(is_spectating(&state, cids[2]), "unassigned noble must enter spectate");
+        assert!(handle_register(&runtime.store, &mut state, cids[2], 76, 88, false).is_err());
+        assert_eq!(
+            check_olympiad_interaction(&state, cids[2] as u32, cids[3] as u32),
+            Some((false, true)),
+            "spectator must retain full immunity"
+        );
+        out.clear();
+        let escaped = super::super::teleport::teleport_to_with_deps(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            3,
+            83_400,
+            147_943,
+            -3_404,
+            0,
+            false,
+            aoi_r,
+            show_lvl,
+            &mut out,
+        );
+        assert!(!escaped, "teleport_to_with_deps must reject spectating player");
+        assert!(is_spectating(&state, cids[2]));
+
+        // Defensive check: begin_stadium_prep preserves saved spectator return coords if ever paired.
+        let mut fake_m = OlympiadMatch {
+            id: 901,
+            cycle: 1,
+            fight_type: "non_classed",
+            stadium_idx: 1,
+            char_a_id: cids[2],
+            char_b_id: cids[3],
+            return_a: (0, 0, 0, 0),
+            return_b: (0, 0, 0, 0),
+            damage_a: 0.0,
+            damage_b: 0.0,
+            started_at_ms: now_ms,
+            started_epoch_ms: state.epoch_now_ms(),
+            phase: OlympiadMatchPhase::PreNotice,
+            defeated_char_id: None,
+            disconnected_char_id: None,
+            last_vitals_a: (0, 0, 0, 0),
+            last_vitals_b: (0, 0, 0, 0),
+        };
+        begin_stadium_prep(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            &mut fake_m,
+            50,
+            aoi_r,
+            show_lvl,
+            &mut out,
+        );
+        assert_eq!(
+            (fake_m.return_a.0, fake_m.return_a.1, fake_m.return_a.2),
+            (147_472, -55_232, -2_728),
+            "begin_stadium_prep must recover original pre-spectate coords instead of stadium coords"
+        );
+
+        // 2. Spectator disconnect restores original pre-spectate coordinates in SQLite.
+        state.sim.olympiad.matches.clear();
+        teleport_olympiad_actor(&mut state, cids[2], (147_472, -55_232, -2_728, 0), &mut out);
+        out.clear();
+        handle_bypass_olympiad(&runtime, &mut state, 3, &["olympiad", "spectate", "2"], &mut out);
+        assert!(is_spectating(&state, cids[2]));
+        super::super::session::despawn_session_actor(&mut state, &runtime.store, 3, &mut out);
+        {
+            let conn = rusqlite::Connection::open(tmp.path.join("world.sqlite")).unwrap();
+            let (lx, ly, lz): (i32, i32, i32) = conn
+                .query_row(
+                    "SELECT locX, locY, locZ FROM characters WHERE id = ?1",
+                    [cids[2]],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                (lx, ly, lz),
+                (147_472, -55_232, -2_728),
+                "spectator disconnect must persist original town coords, not stadium coords"
+            );
+        }
+        assert!(!is_spectating(&state, cids[2]));
+
+        // 3. Queue hysteresis flags clear on unregister, disconnect, and cycle rollover.
+        state.sim.olympiad.matches.clear();
+        teleport_olympiad_actor(&mut state, cids[3], (147_472, -55_232, -2_728, 0), &mut out);
+        state.sim.olympiad.non_classed_queue = vec![cids[3], cids[4]];
+        state.sim.olympiad.non_classed_matching_active = true;
+        state.sim.olympiad.classed_queue = vec![(cids[3], 88), (cids[4], 88)];
+        state.sim.olympiad.classed_matching_active.insert(88);
+        out.clear();
+        handle_bypass_olympiad(&runtime, &mut state, 4, &["olympiad", "unregister"], &mut out);
+        assert!(!state.sim.olympiad.non_classed_matching_active);
+        assert!(!state.sim.olympiad.classed_matching_active.contains(&88));
+
+        state.sim.olympiad.non_classed_queue = vec![cids[4], cids[5]];
+        state.sim.olympiad.non_classed_matching_active = true;
+        state.sim.olympiad.classed_queue = vec![(cids[4], 88), (cids[5], 88)];
+        state.sim.olympiad.classed_matching_active.insert(88);
+        on_session_removed(&mut state, 5);
+        assert!(!state.sim.olympiad.non_classed_matching_active);
+        assert!(!state.sim.olympiad.classed_matching_active.contains(&88));
+
+        state.sim.olympiad.non_classed_matching_active = true;
+        state.sim.olympiad.classed_matching_active.insert(88);
+        settle_olympiad_cycle(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            aoi_r,
+            show_lvl,
+            &mut out,
+        )
+        .unwrap();
+        assert!(!state.sim.olympiad.non_classed_matching_active);
+        assert!(state.sim.olympiad.classed_matching_active.is_empty());
+
+        // 4. Non-classed arena overflow past cap 8 when classed queue has no ready pair,
+        //    plus positive control that ready classed queue retains priority under cap 6.
+        let seed_nc_cap = |st: &mut WorldState| {
+            st.sim.olympiad.matches.clear();
+            for sidx in 0..OLYMPIAD_NON_CLASSED_PRIORITY_CAP {
+                st.sim.olympiad.matches.push(OlympiadMatch {
+                    id: 1000 + sidx as u64,
+                    cycle: 1,
+                    fight_type: "non_classed",
+                    stadium_idx: sidx,
+                    char_a_id: 90_000 + (sidx as i64) * 2,
+                    char_b_id: 90_001 + (sidx as i64) * 2,
+                    return_a: (0, 0, 0, 0),
+                    return_b: (0, 0, 0, 0),
+                    damage_a: 0.0,
+                    damage_b: 0.0,
+                    started_at_ms: now_ms,
+                    started_epoch_ms: epoch_now,
+                    phase: OlympiadMatchPhase::Fighting,
+                    defeated_char_id: None,
+                    disconnected_char_id: None,
+                    last_vitals_a: (0, 0, 0, 0),
+                    last_vitals_b: (0, 0, 0, 0),
+                });
+            }
+        };
+
+        seed_nc_cap(&mut state);
+        state.sim.olympiad.classed_queue = vec![
+            (cids[3], 88),
+            (cids[4], 88),
+            (cids[5], 88),
+            (cids[6], 88),
+            (cids[7], 88),
+        ];
+        state.sim.olympiad.non_classed_queue = vec![cids[8], cids[9], cids[10]];
+        state.sim.olympiad.classed_matching_active.clear();
+        state.sim.olympiad.non_classed_matching_active = true;
+        out.clear();
+        tick_olympiad(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            now_ms + 1_000,
+            aoi_r,
+            show_lvl,
+            &mut out,
+        );
+        let c_after = state
+            .sim
+            .olympiad
+            .matches
+            .iter()
+            .filter(|m| m.fight_type == "classed")
+            .count();
+        assert!(c_after >= 1, "ready classed queue must take priority over non-classed overflow");
+
+        seed_nc_cap(&mut state);
+        state.sim.olympiad.classed_queue.clear();
+        state.sim.olympiad.classed_matching_active.clear();
+        state.sim.olympiad.non_classed_queue = vec![cids[5], cids[6], cids[7], cids[8], cids[9]];
+        state.sim.olympiad.non_classed_matching_active = false;
+        out.clear();
+        tick_olympiad(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            now_ms + 2_000,
+            aoi_r,
+            show_lvl,
+            &mut out,
+        );
+        let nc_after = state
+            .sim
+            .olympiad
+            .matches
+            .iter()
+            .filter(|m| m.fight_type == "non_classed")
+            .count();
+        assert!(
+            nc_after > OLYMPIAD_NON_CLASSED_PRIORITY_CAP,
+            "non-classed must overflow past cap 8 when classed queue is empty (got {nc_after})"
+        );
     }
 }
