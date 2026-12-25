@@ -1953,30 +1953,52 @@ fn run_raid_minion_lifecycle_on_port(
             ));
         }
 
-        // 5. Lower boss 10375 to <= 20% HP, kill respawned minion 10376 so a 3s entry is LIVE
-        //    in pending_respawns, then finish boss 10375 within <2.5s so Stage 6 genuinely tests
+        // 5. Lower boss 10375 to <= 12% HP, kill respawned minion 10376 so a 5s entry is LIVE
+        //    in pending_respawns, then finish boss 10375 within <4.4s so Stage 6 genuinely tests
         //    the leader-alive guard in npc_world.rs while surviving minions immediately despawn.
+        let refresh_wiz = |wiz: &mut C4WireClient, tx: i32, ty: i32, tz: i32, since: u64| -> Result<(), String> {
+            let wid = wiz.actor_id().unwrap_or(0);
+            let died = wiz.packets_from(since).any(|p| {
+                p.opcode == Some(0x06)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == wid
+            });
+            if died {
+                wiz.restart_point(0)?;
+                wiz.pump(Duration::from_millis(250));
+            }
+            admin_teleport_and_appear(wiz, tx, ty, tz, timeout)?;
+            // Restores 100% HP/MP/CP in DB, hot_world, and client packets so wizards never stall on 0 MP.
+            admin_set_level(wiz, 28, timeout)?;
+            Ok(())
+        };
+        let w1_seq0 = w1.next_seq();
+        let w2_seq0 = w2.next_seq();
         admin_teleport_and_appear(&mut c1, bx, by, bz, timeout).map_err(fail_msg)?;
-        admin_teleport_and_appear(&mut w1, bx + 50, by, bz, timeout).map_err(fail_msg)?;
-        admin_teleport_and_appear(&mut w2, bx - 50, by, bz, timeout).map_err(fail_msg)?;
+        refresh_wiz(&mut w1, bx + 50, by, bz, w1_seq0).map_err(fail_msg)?;
+        refresh_wiz(&mut w2, bx - 50, by, bz, w2_seq0).map_err(fail_msg)?;
         select_target(&mut w1, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
         select_target(&mut w2, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
         let seq_prep_kill = c1.next_seq();
+        let w1_pk_seq = w1.next_seq();
+        let w2_pk_seq = w2.next_seq();
         let mut boss_hp: Option<u32> = None;
         let mut boss_max_hp: Option<u32> = None;
         let mut pk_cur = seq_prep_kill;
         let pk_deadline = Instant::now() + Duration::from_secs(45);
         while Instant::now() < pk_deadline {
-            if last_cast.elapsed() >= Duration::from_millis(850) {
+            if last_cast.elapsed() >= Duration::from_millis(1050) {
                 let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
                 spell_idx = spell_idx.saturating_add(1);
                 let _ = w1.skill_use(spell, false, false);
-                if boss_hp.zip(boss_max_hp).is_none_or(|(h, m)| m > 0 && u64::from(h) * 100 > u64::from(m) * 18) {
+                if boss_hp.zip(boss_max_hp).is_none_or(|(h, m)| m > 0 && u64::from(h) * 100 > u64::from(m) * 30) {
                     let _ = w2.skill_use(spell, false, false);
                 }
                 last_cast = Instant::now();
             }
-            let _ = c1.poll_packet(Duration::from_millis(100));
+            let _ = w1.poll_packet(Duration::from_millis(10));
+            let _ = w2.poll_packet(Duration::from_millis(10));
+            let _ = c1.poll_packet(Duration::from_millis(80));
             for p in c1.packets_from(pk_cur) {
                 pk_cur = p.seq.saturating_add(1);
                 if p.opcode == Some(0x0e)
@@ -1992,7 +2014,7 @@ fn run_raid_minion_lifecycle_on_port(
                     }
                 }
             }
-            if boss_hp.zip(boss_max_hp).is_some_and(|(h, m)| m > 0 && u64::from(h) * 100 <= u64::from(m) * 10) {
+            if boss_hp.zip(boss_max_hp).is_some_and(|(h, m)| m > 0 && u64::from(h) * 100 <= u64::from(m) * 12) {
                 break;
             }
         }
@@ -2002,13 +2024,19 @@ fn run_raid_minion_lifecycle_on_port(
                 format!("boss_hp={boss_hp:?}/{boss_max_hp:?}"),
             ));
         }
-        // Kill new_minion_oid right before finishing the boss (queues pending_respawns for 3s later).
+        // Restore both wizards to full HP/MP/CP (keeping c1 at spawn) before killing new_minion_oid
+        // so depleted MP or wizard death from lowering the boss never stalls pending_respawns arming.
+        refresh_wiz(&mut w1, bx + 50, by, bz, w1_pk_seq).map_err(fail_msg)?;
+        refresh_wiz(&mut w2, bx - 50, by, bz, w2_pk_seq).map_err(fail_msg)?;
         let seq_pending_m = c1.next_seq();
+        let w1_pm_seq = w1.next_seq();
+        let w2_pm_seq = w2.next_seq();
         select_target(&mut w1, new_minion_oid, bx + 60, by, bz, timeout).map_err(fail_msg)?;
         select_target(&mut w2, new_minion_oid, bx + 60, by, bz, timeout).map_err(fail_msg)?;
         let mut pending_m_died_at: Option<Instant> = None;
+        let mut new_minion_hp: Option<u32> = None;
         let mut pm_cur = seq_pending_m;
-        let pm_deadline = Instant::now() + Duration::from_secs(15);
+        let pm_deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < pm_deadline && pending_m_died_at.is_none() {
             if last_cast.elapsed() >= Duration::from_millis(800) {
                 let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
@@ -2017,9 +2045,18 @@ fn run_raid_minion_lifecycle_on_port(
                 let _ = w2.skill_use(spell, false, false);
                 last_cast = Instant::now();
             }
-            let _ = c1.poll_packet(Duration::from_millis(80));
+            let _ = w1.poll_packet(Duration::from_millis(10));
+            let _ = w2.poll_packet(Duration::from_millis(10));
+            let _ = c1.poll_packet(Duration::from_millis(60));
             for p in c1.packets_from(pm_cur) {
                 pm_cur = p.seq.saturating_add(1);
+                if p.opcode == Some(0x0e)
+                    && let Ok(su) = decode_status_update(&p.body)
+                    && su.object_id == new_minion_oid
+                    && let Some(&(_, v)) = su.attrs.iter().find(|(a, _)| *a == ATTR_CUR_HP)
+                {
+                    new_minion_hp = Some(v);
+                }
                 if p.opcode == Some(0x06)
                     && p.body.len() >= 5
                     && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == new_minion_oid
@@ -2029,9 +2066,13 @@ fn run_raid_minion_lifecycle_on_port(
             }
         }
         let Some(m_died_at) = pending_m_died_at else {
+            let w1_id = w1.actor_id().unwrap_or(0);
+            let w2_id = w2.actor_id().unwrap_or(0);
+            let w1_died = w1.packets_from(w1_pm_seq).any(|p| p.opcode == Some(0x06) && p.body.len() >= 5 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == w1_id);
+            let w2_died = w2.packets_from(w2_pm_seq).any(|p| p.opcode == Some(0x06) && p.body.len() >= 5 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == w2_id);
             return Err(fail_ev(
                 "failed to slay respawned minion 10376 immediately before boss death to arm pending_respawns",
-                format!("new_minion_oid={new_minion_oid}, boss_hp={boss_hp:?}/{boss_max_hp:?}"),
+                format!("new_minion_oid={new_minion_oid}, minion_hp={new_minion_hp:?}, boss_hp={boss_hp:?}/{boss_max_hp:?}, w1_died={w1_died}, w2_died={w2_died}"),
             ));
         };
         let surviving_minions: Vec<(i32, i32)> = live_minions
