@@ -523,7 +523,12 @@ impl GameRuntime {
                             .get(&item.self_id)
                             .is_some_and(|wire| wire.stackable);
                         store
-                            .consume_item(char_id, item_id, i64::from(count), stackable)
+                            .consume_item_taking_pet_data(
+                                char_id,
+                                item_id,
+                                i64::from(count),
+                                stackable,
+                            )
                             .is_ok()
                     }
                 }

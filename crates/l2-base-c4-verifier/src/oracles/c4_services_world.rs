@@ -3136,6 +3136,7 @@ const HUMAN_MYSTIC_CLASS_ID: i32 = 10;
 const HUMAN_WIZARD_CLASS_ID: i32 = 11;
 const DWARVEN_FIGHTER_CLASS_ID: i32 = 53;
 const SELF_HEAL_SKILL_ID: i32 = 1216;
+const GROUP_HEAL_SKILL_ID: i32 = 1027;
 const SYSMSG_INVENTORY_FULL_ID: i32 = 129;
 const SYSMSG_WEIGHT_LIMIT_ID: i32 = 422;
 
@@ -3514,51 +3515,100 @@ fn check_d1_item_destroy(
     res
 }
 
-fn measure_mp_regen_delta(
+fn set_wait_type(
     cli: &mut C4WireClient,
     actor_id: i32,
+    wait_type: i32,
     timeout: Duration,
-) -> Result<i32, (String, Option<String>)> {
-    // Cast Self Heal (1216, hitTime 5s, reuse 10s, total 9 MP) to drop MP below max_mp.
-    // Wait out any remaining reuse cooldown from a prior sample before giving up.
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let msu = loop {
+) -> Result<(), (String, Option<String>)> {
+    let seq = cli.next_seq();
+    let mut pkt = vec![0x1d];
+    pkt.extend_from_slice(&wait_type.to_le_bytes());
+    cli.send_raw(&pkt).map_err(fail_msg)?;
+    let _ = cli
+        .wait_packet(seq, timeout, |p| {
+            p.opcode == Some(0x2f)
+                && p.body.len() >= 9
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id
+                && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == wait_type
+        })
+        .map_err(|e| fail_ev(format!("wait ChangeWaitType(0x2f, wait_type={wait_type})"), e))?;
+    Ok(())
+}
+
+fn cast_skill_wait_start(
+    cli: &mut C4WireClient,
+    actor_id: i32,
+    skill_id: i32,
+    label: &str,
+    timeout: Duration,
+) -> Result<crate::wire_client::MagicSkillUsePacket, (String, Option<String>)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
         let seq_cast = cli.next_seq();
-        cli.skill_use(SELF_HEAL_SKILL_ID, false, false).map_err(fail_msg)?;
-        match cli.wait_packet(seq_cast, Duration::from_secs(2), |p| {
+        cli.skill_use(skill_id, false, false).map_err(fail_msg)?;
+        match cli.wait_packet(seq_cast, timeout.min(Duration::from_secs(2)), |p| {
             (p.opcode == Some(0x48)
                 && decode_magic_skill_use(&p.body).is_ok_and(|m| m.actor_id == actor_id))
                 || p.opcode == Some(0x25)
         }) {
             Ok(pkt) if pkt.opcode == Some(0x48) => {
-                break decode_magic_skill_use(&pkt.body)
-                    .map_err(|e| fail_msg(format!("decode MagicSkillUse: {e}")))?;
+                return decode_magic_skill_use(&pkt.body)
+                    .map_err(|e| fail_msg(format!("{label}: decode MagicSkillUse: {e}")));
             }
             Ok(_) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(750));
             }
             Ok(_) => {
-                return Err(fail_msg("Self Heal stayed blocked/on cooldown past 20s deadline"));
+                return Err(fail_msg(format!("{label}: skill {skill_id} stayed blocked/on cooldown past 30s")));
             }
             Err(e) => {
                 let ops: Vec<String> = cli.packets_from(seq_cast).map(|p| format!("{:?}", p.opcode)).collect();
-                return Err(fail_ev("Self Heal cast failed before regen measurement", format!("{e} ops={ops:?}")));
+                return Err(fail_ev(format!("{label}: skill {skill_id} cast failed"), format!("{e} ops={ops:?}")));
             }
         }
-    };
-    // Wait for the actual scaled hit_time_ms so mpConsume2 (7 MP) is deducted too,
-    // then sample MP twice 6.4s apart (~2 regen ticks).
-    let wait_ms = u64::try_from(msu.hit_time_ms.max(0)).unwrap_or(5000).saturating_add(500);
-    std::thread::sleep(Duration::from_millis(wait_ms));
+    }
+}
+
+/// Samples seated MP regeneration over 10.0s on Lv 19 Human Mystic (MEN 39, rev_mp 1.2,
+/// level_mod 1.08, seated 1.5x => 0.9590 MP/s): grade 0 yields {9,10}, grades 1 & 3
+/// yield {4,5}, grade 4 yields {0,1} — strictly disjoint truncated integer ranges.
+fn measure_seated_mp_regen_delta(
+    cli: &mut C4WireClient,
+    actor_id: i32,
+    seated: &mut bool,
+    label: &str,
+    timeout: Duration,
+) -> Result<i32, (String, Option<String>)> {
+    let cur = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+    if cur.mp + 18 >= cur.max_mp {
+        if *seated {
+            set_wait_type(cli, actor_id, 1, timeout)?;
+            *seated = false;
+        }
+        let msu = cast_skill_wait_start(cli, actor_id, GROUP_HEAL_SKILL_ID, label, timeout)?;
+        let wait_ms = u64::try_from(msu.hit_time_ms.max(0)).unwrap_or(7000).saturating_add(500);
+        std::thread::sleep(Duration::from_millis(wait_ms));
+    }
+    if !*seated {
+        set_wait_type(cli, actor_id, 0, timeout)?;
+        *seated = true;
+    }
     let u_start = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
-    if u_start.mp >= u_start.max_mp {
+    if u_start.mp + 15 >= u_start.max_mp {
         return Err(fail_msg(format!(
-            "Self Heal (hit_time={}ms reuse={}ms) did not reduce MP below max ({}/{}) after {}ms",
-            msu.hit_time_ms, msu.reuse_ms, u_start.mp, u_start.max_mp, wait_ms
+            "{label}: insufficient MP headroom before seated regen sampling ({}/{})",
+            u_start.mp, u_start.max_mp
         )));
     }
-    std::thread::sleep(Duration::from_millis(6400));
+    std::thread::sleep(Duration::from_millis(10_000));
     let u_end = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+    if label == "grade 0" && u_end.mp - u_start.mp < 8 {
+        return Err(fail_msg(format!(
+            "{label}: mp {}->{} (max {}), lvl={}, men={}, con={}, sit={}",
+            u_start.mp, u_end.mp, u_end.max_mp, u_end.level, u_end.men, u_end.con, *seated
+        )));
+    }
     Ok(u_end.mp - u_start.mp)
 }
 
@@ -3571,9 +3621,9 @@ fn check_d1_weight_penalties(
         .map_err(fail_msg)?;
     let res = (|| -> Result<String, (String, Option<String>)> {
         let actor_id = ui0.actor_id;
-        // Set level 2 to ensure class 10 has learned Self Heal (1216) for live MP regen checks;
-        // CON remains 27 so max_load is still exactly 67620 (11270 Wooden Arrows).
-        admin_set_level(&mut cli, 2, timeout).map_err(fail_msg)?;
+        // Lv 19 Human Mystic has Group Heal (1027, 43 MP) + Self Heal (1216) and keeps
+        // CON 27 (max_load = 67620 = exact 11270 Wooden Arrows) with 0.959 MP/s seated regen.
+        admin_set_level(&mut cli, 19, timeout).map_err(fail_msg)?;
         // Clear starter items so arrow counts map to exact 0%..100% load ratios.
         let starter_items = request_items_list(&mut cli, timeout).map_err(fail_msg)?;
         for it in starter_items {
@@ -3591,7 +3641,11 @@ fn check_d1_weight_penalties(
             let _ = cli.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
         }
         let ui_base = request_live_user_info(&mut cli, actor_id, timeout).map_err(fail_msg)?;
+        if ui_base.con != 27 {
+            return Err(fail_msg(format!("expected CON 27 at Lv 19, got {}", ui_base.con)));
+        }
         let base_eff_spd = eff_run_spd(&ui_base);
+        let mut seated = false;
 
         let buy_expect_grade_unchanged = |cli: &mut C4WireClient, add_arrows: i32, current_grade: i32, label: &str| -> Result<(crate::wire_client::UserInfoPacket, i32), (String, Option<String>)> {
             let seq = cli.next_seq();
@@ -3642,37 +3696,50 @@ fn check_d1_weight_penalties(
         if (eff_run_spd(&ui_g0) - base_eff_spd).abs() > 1.0 {
             return Err(fail_msg(format!("49.99% altered eff_run_spd: {:.1} vs {base_eff_spd:.1}", eff_run_spd(&ui_g0))));
         }
-        let mp_g0 = measure_mp_regen_delta(&mut cli, actor_id, timeout)?;
+        let mp_g0 = measure_seated_mp_regen_delta(&mut cli, actor_id, &mut seated, "grade 0", timeout)?;
+        if mp_g0 < 8 {
+            return Err(fail_msg(format!("grade 0 seated MP regen ({mp_g0}) below expected 9..=10")));
+        }
 
-        // Exact 50.000%: 5635 arrows = 33810 / 67620 -> grade 1 (full speed, ~50% regen).
+        // Exact 50.000%: 5635 arrows = 33810 / 67620 -> grade 1 (full speed, 50% regen).
         let (ui_g1, _) = buy_expect_grade_shift(&mut cli, 1, 1, "50.00% (grade 1)")?;
         if (eff_run_spd(&ui_g1) - base_eff_spd).abs() > 1.0 {
             return Err(fail_msg(format!("grade 1 altered eff_run_spd: {:.1} vs {base_eff_spd:.1}", eff_run_spd(&ui_g1))));
         }
-        let mp_g1 = measure_mp_regen_delta(&mut cli, actor_id, timeout)?;
-        if mp_g0 <= 0 || mp_g1 >= mp_g0 {
-            return Err(fail_msg(format!("grade 1 MP regen ({mp_g1}) did not drop below grade 0 ({mp_g0})")));
+        let mp_g1 = measure_seated_mp_regen_delta(&mut cli, actor_id, &mut seated, "grade 1", timeout)?;
+        if mp_g1 >= mp_g0 || mp_g1 * 100 < mp_g0 * 35 || mp_g1 * 100 > mp_g0 * 65 {
+            return Err(fail_msg(format!("grade 1 MP regen ({mp_g1}) not ~50% of grade 0 ({mp_g0})")));
         }
 
-        // Just below 66.666%: 7513 arrows = 45078 / 67620 (66.663%) -> stays grade 1.
-        let _ = buy_expect_grade_unchanged(&mut cli, 1878, 1, "66.663% (stays grade 1)")?;
+        // Just below canonical 66.6% (333/500): 7505 arrows = 45030 / 67620 (66.593%) -> stays grade 1.
+        let _ = buy_expect_grade_unchanged(&mut cli, 1870, 1, "66.593% (7505 arrows, stays grade 1)")?;
 
-        // Over 66.666%: 7514 arrows = 45084 / 67620 (66.672%) -> grade 2 (~50% run_spd).
-        let (ui_g2, _) = buy_expect_grade_shift(&mut cli, 1, 2, "66.67% (grade 2)")?;
+        // At/above canonical 66.6% (333/500): 7506 arrows = 45036 / 67620 (66.602%) -> grade 2 (~50% run_spd).
+        let (ui_g2, _) = buy_expect_grade_shift(&mut cli, 1, 2, "66.602% (7506 arrows, grade 2)")?;
         let g2_eff = eff_run_spd(&ui_g2);
         if g2_eff >= base_eff_spd || (g2_eff * 2.0 - base_eff_spd).abs() > 2.5 {
             return Err(fail_msg(format!("grade 2 eff_run_spd {g2_eff:.1} not ~half of {base_eff_spd:.1}")));
         }
 
         // Just below 80%: 9015 arrows = 54090 / 67620 (79.991%) -> stays grade 2.
-        let _ = buy_expect_grade_unchanged(&mut cli, 1501, 2, "79.991% (stays grade 2)")?;
+        let _ = buy_expect_grade_unchanged(&mut cli, 1509, 2, "79.991% (stays grade 2)")?;
 
-        // Exact 80.000%: 9016 arrows = 54096 / 67620 -> grade 3 (~50% run_spd).
+        // Exact 80.000%: 9016 arrows = 54096 / 67620 -> grade 3 (~50% run_spd, canonical 50% regen).
         let (ui_g3, _) = buy_expect_grade_shift(&mut cli, 1, 3, "80.00% (grade 3)")?;
         if (eff_run_spd(&ui_g3) - g2_eff).abs() > 1.0 {
             return Err(fail_msg(format!("grade 3 eff_run_spd {:.1} != grade 2 {g2_eff:.1}", eff_run_spd(&ui_g3))));
         }
+        // Canonical C4 v2.1 keeps 50% regen at grade 3 (distinguishing it from frozen-parity 10%).
+        let mp_g3 = measure_seated_mp_regen_delta(&mut cli, actor_id, &mut seated, "grade 3", timeout)?;
+        if mp_g3 >= mp_g0 || mp_g3 * 100 < mp_g0 * 35 || mp_g3 * 100 > mp_g0 * 65 {
+            return Err(fail_msg(format!("grade 3 MP regen ({mp_g3}) not ~50% of grade 0 ({mp_g0})")));
+        }
 
+        // Stand back up before testing mobility at grade 3 (99.991%) and immobility at grade 4 (100%).
+        if seated {
+            set_wait_type(&mut cli, actor_id, 1, timeout)?;
+            seated = false;
+        }
         // Just below 100%: 11269 arrows = 67614 / 67620 (99.991%) -> stays grade 3 (still mobile!).
         let (ui_g3_hi, _) = buy_expect_grade_unchanged(&mut cli, 2253, 3, "99.991% (stays grade 3)")?;
         let seq_mv_g3 = cli.next_seq();
@@ -3685,13 +3752,11 @@ fn check_d1_weight_penalties(
             })
             .map_err(|e| fail_ev("grade 3 (99.99%) unexpectedly blocked move_to", e))?;
 
-        // Exact 100.000%: 11270 arrows = 67620 / 67620 -> grade 4 (move blocked, ~10% regen, cast allowed).
+        // Exact 100.000%: 11270 arrows = 67620 / 67620 -> grade 4 (zero wire run speed, move blocked, 10% regen, cast allowed).
         let (ui_g4, _) = buy_expect_grade_shift(&mut cli, 1, 4, "100.00% (grade 4)")?;
-        // On the C4 wire UserInfo falls back move_speed_mul to 1.0 when run_speed_raw==0
-        // to avoid swim_speed division by zero; grade 4 immobility is enforced via ActionFailed on move_to below.
-        if (ui_g4.move_speed_mul - 1.0).abs() > 1e-6 || ui_g4.run_spd <= 0 {
+        if ui_g4.move_speed_mul.abs() > 1e-6 || eff_run_spd(&ui_g4).abs() > 1e-6 {
             return Err(fail_msg(format!(
-                "grade 4 UserInfo unexpected wire speed fields: run_spd={} move_speed_mul={}",
+                "grade 4 UserInfo expected wire move_speed_mul=0.0, got run_spd={} move_speed_mul={}",
                 ui_g4.run_spd, ui_g4.move_speed_mul
             )));
         }
@@ -3703,11 +3768,19 @@ fn check_d1_weight_penalties(
         if cli.packets_from(seq_mv).any(|p| p.opcode == Some(0x01) && p.body.len() >= 5 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id) {
             return Err(fail_msg("grade 4 unexpectedly emitted MoveToLocation(0x01)"));
         }
-        // C4 v2.1: skill cast remains allowed at grade 4 (and lets us measure 10% MP regen).
-        let mp_g4 = measure_mp_regen_delta(&mut cli, actor_id, timeout)?;
-        if mp_g4 >= mp_g1 {
-            return Err(fail_msg(format!("grade 4 MP regen ({mp_g4}) did not drop below grade 1 ({mp_g1})")));
+        let mp_g4 = measure_seated_mp_regen_delta(&mut cli, actor_id, &mut seated, "grade 4", timeout)?;
+        if mp_g4 >= mp_g1 || mp_g4 >= mp_g3 || mp_g4 * 100 > mp_g0 * 25 {
+            return Err(fail_msg(format!("grade 4 MP regen ({mp_g4}) not ~10% of grade 0 ({mp_g0}) (g1={mp_g1}, g3={mp_g3})")));
         }
+        if seated {
+            set_wait_type(&mut cli, actor_id, 1, timeout)?;
+            seated = false;
+        }
+        let _ = seated;
+        // C4 v2.1: skill cast remains allowed at grade 4.
+        let msu_g4 = cast_skill_wait_start(&mut cli, actor_id, SELF_HEAL_SKILL_ID, "grade 4 cast allowed", timeout)?;
+        let wait_g4_ms = u64::try_from(msu_g4.hit_time_ms.max(0)).unwrap_or(5000).saturating_add(400);
+        std::thread::sleep(Duration::from_millis(wait_g4_ms));
 
         // Shop buy over max_load refused.
         let (list_id, _) = fetch_admin_shop_ids(&mut cli, "supply-arrows", timeout).map_err(fail_msg)?;
@@ -3790,7 +3863,7 @@ fn check_d1_weight_penalties(
             .map_err(|e| fail_ev("pickup after clearing weight failed", e))?;
 
         Ok(format!(
-            "thresholds 49.99%/50%/66.66%/66.67%/79.99%/80%/99.99%/100% verified; mp_delta g0={mp_g0} g1={mp_g1} g4={mp_g4}; eff_run_spd base={base_eff_spd:.1} g2={g2_eff:.1} g4=immobile; move/shop/pickup blocked & restored"
+            "thresholds 49.99%/50%/66.59%/66.60%/79.99%/80%/99.99%/100% verified; seated_mp_10s g0={mp_g0} g1={mp_g1} g3={mp_g3} g4={mp_g4}; eff_run_spd base={base_eff_spd:.1} g2={g2_eff:.1} g4=0.0; move/shop/pickup blocked & restored"
         ))
     })();
     cli.logout_graceful(Duration::from_secs(2));

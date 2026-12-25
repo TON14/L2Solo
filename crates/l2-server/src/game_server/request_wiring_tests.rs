@@ -292,7 +292,7 @@ fn expect_silence_ignoring_ambient_move(client: &mut RawClient, self_char_id: i3
             break;
         }
         if let Some(pkt) = client.try_recv_packet(remaining) {
-            if is_ambient_other_move(&pkt, self_char_id) {
+            if is_ambient_other_move(&pkt, self_char_id) || is_ambient_vitals_regen(&pkt) {
                 continue;
             }
             let op = pkt.first().copied().unwrap_or(0);
@@ -302,6 +302,25 @@ fn expect_silence_ignoring_ambient_move(client: &mut RawClient, self_char_id: i3
             );
         }
     }
+}
+
+fn send_expect_action_failed_ignoring_ambient(
+    client: &mut RawClient,
+    self_char_id: i32,
+    body: Vec<u8>,
+) {
+    client.send_packet(body);
+    let reply = loop {
+        let pkt = recv_ignoring_ambient_move(client, self_char_id);
+        if !is_ambient_vitals_regen(&pkt) {
+            break pkt;
+        }
+    };
+    assert_eq!(
+        reply[0], 0x25,
+        "expected ActionFailed (0x25), got 0x{:02x}",
+        reply[0]
+    );
 }
 
 /// Returns true only for a pure passive vitals regen `StatusUpdate (0x0e)`
@@ -1436,13 +1455,13 @@ fn live_simple_wired_requests_over_tcp() {
         assert_eq!(ch.items.iter().find(|i| i.id == potion_id).unwrap().amount, 7);
     }
     // Negative trash controls.
-    send_expect_action_failed(&mut c, dd_packet(0x59, potion_id as i32, 0));
-    send_expect_action_failed(&mut c, dd_packet(0x59, 999_999, 1));
-    send_expect_action_failed(&mut c, dd_packet(0x59, potion_id as i32, 100));
+    send_expect_action_failed_ignoring_ambient(&mut c, char_id as i32, dd_packet(0x59, potion_id as i32, 0));
+    send_expect_action_failed_ignoring_ambient(&mut c, char_id as i32, dd_packet(0x59, 999_999, 1));
+    send_expect_action_failed_ignoring_ambient(&mut c, char_id as i32, dd_packet(0x59, potion_id as i32, 100));
 
     // C4 RequestDestroyItem (0x59) refuses equipped items, preserving armor-set passives.
     let chest_id = env.item_id(char_id, 58);
-    send_expect_action_failed(&mut c, dd_packet(0x59, chest_id as i32, 1));
+    send_expect_action_failed_ignoring_ambient(&mut c, char_id as i32, dd_packet(0x59, chest_id as i32, 1));
     {
         let store = env.store.lock().unwrap();
         let ch = store.character_by_id(char_id).unwrap();
@@ -1475,9 +1494,9 @@ fn live_simple_wired_requests_over_tcp() {
     drain_until_quiet(&mut c);
     c.send_packet(d_packet(0x1b, 9));
     expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
-    send_expect_action_failed(&mut c, d_packet(0x1d, 0));
+    send_expect_action_failed_ignoring_ambient(&mut c, char_id as i32, d_packet(0x1d, 0));
     // ActionUse sit/stand while a cast is active rejects cleanly too.
-    send_expect_action_failed(&mut c, packet(0x45, &{
+    send_expect_action_failed_ignoring_ambient(&mut c, char_id as i32, packet(0x45, &{
         let mut b = Vec::new();
         push_d(&mut b, 0);
         push_d(&mut b, 0);
@@ -1499,6 +1518,89 @@ fn live_simple_wired_requests_over_tcp() {
         "duration={duration} remaining={remaining}"
     );
 
+    send_logout(&mut c);
+    assert_eq!(c.recv_until_opcode(0x7e)[0], 0x7e);
+}
+
+#[test]
+fn trash_item_deletes_unsummoned_alive_pet_data_and_refuses_dead_pet_collar() {
+    use crate::persistence::PetDataRecord;
+
+    let env = TestEnv::start("trash_pet_data");
+    let char_id = env.seed_character(
+        "headless_1",
+        "PetTrasher",
+        0,
+        0,
+        vec![
+            env.make_item(2375, 1, false, 0), // alive Wolf Collar
+            env.make_item(3500, 1, false, 0), // dead Hatchling Flute
+        ],
+        vec![],
+    );
+    let (alive_collar_id, dead_flute_id) = {
+        let mut store = env.store.lock().unwrap();
+        let ch = store.character_by_id(char_id).unwrap();
+        let alive = ch.items.iter().find(|i| i.self_id == 2375).unwrap().id;
+        let dead = ch.items.iter().find(|i| i.self_id == 3500).unwrap().id;
+        store
+            .save_pet_data(&PetDataRecord {
+                object_id: alive,
+                npc_id: 12077,
+                level: 15,
+                exp: 0,
+                sp: 0,
+                hp: 100.0,
+                mp: 50.0,
+                fed: 100,
+                dead: false,
+                lost_exp: 0,
+                name: "AliveWolf".to_string(),
+            })
+            .unwrap();
+        store
+            .save_pet_data(&PetDataRecord {
+                object_id: dead,
+                npc_id: 12311,
+                level: 35,
+                exp: 0,
+                sp: 0,
+                hp: 0.0,
+                mp: 50.0,
+                fed: 100,
+                dead: true,
+                lost_exp: 0,
+                name: "DeadHatch".to_string(),
+            })
+            .unwrap();
+        (alive, dead)
+    };
+    let mut c = login_and_enter(env.port, "headless_1", 0);
+    drain_until_quiet(&mut c);
+
+    // Negative control: dead pet collar is refused and both items + pet_data remain.
+    send_expect_action_failed(&mut c, dd_packet(0x59, dead_flute_id as i32, 1));
+    {
+        let store = env.store.lock().unwrap();
+        let ch = store.character_by_id(char_id).unwrap();
+        assert!(ch.items.iter().any(|i| i.id == dead_flute_id));
+        assert!(store.load_pet_data(dead_flute_id).unwrap().is_some());
+    }
+
+    // Positive control: unsummoned alive pet collar deletes both items and pet_data atomically.
+    c.send_packet(dd_packet(0x59, alive_collar_id as i32, 1));
+    assert_eq!(c.recv_packet()[0], 0x1b);
+    assert_eq!(c.recv_packet()[0], 0x0e);
+    expect_silence(&mut c);
+    {
+        let store = env.store.lock().unwrap();
+        let ch = store.character_by_id(char_id).unwrap();
+        assert!(ch.items.iter().all(|i| i.id != alive_collar_id));
+        assert!(
+            store.load_pet_data(alive_collar_id).unwrap().is_none(),
+            "pet_data row must be deleted atomically with the destroyed collar"
+        );
+    }
     send_logout(&mut c);
     assert_eq!(c.recv_until_opcode(0x7e)[0], 0x7e);
 }
