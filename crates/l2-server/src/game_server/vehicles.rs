@@ -655,17 +655,27 @@ pub(super) fn stop_move_in_vehicle_at_current(
     let Some((boat_id, rel_x, rel_y, rel_z)) = state.sim.vehicles.passenger_rel_pos(char_id) else {
         return false;
     };
-    let norm_head = head.rem_euclid(65_536);
-    if let Some(actor) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
-        actor.head = norm_head;
-    }
+    let now_ms = state.wall_clock.now_ms();
+    let reply_head = if is_player_move_blocked(state, conn_id, now_ms) {
+        state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref().map(|a| a.head))
+            .unwrap_or(0)
+    } else {
+        let norm_head = head.rem_euclid(65_536);
+        if let Some(actor) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
+            actor.head = norm_head;
+        }
+        norm_head
+    };
     let pkt = encode_stop_move_in_vehicle(
         char_wire_id(char_id),
         boat_id,
         rel_x,
         rel_y,
         rel_z,
-        norm_head,
+        reply_head,
     );
     broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
     true
@@ -1061,6 +1071,7 @@ pub(super) fn handle_bypass_boat_buy_ticket(
                 f64::from(npc.home_x),
                 f64::from(npc.home_y),
             ) <= WHARF_TALK_RADIUS
+                && (f64::from(snap.z) - f64::from(npc.home_z)).abs() <= WHARF_TALK_RADIUS
         }
         _ => false,
     };

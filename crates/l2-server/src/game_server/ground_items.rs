@@ -921,6 +921,14 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
+        if state.sim.vehicles.boat_id_for_char(char_id) != 0 {
+            if let Some(session) = state.sessions.get_mut(&conn_id) {
+                session.pickup_approach = None;
+            }
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
         if already_picking {
             return;
         }
@@ -955,14 +963,6 @@ impl GameRuntime {
             return;
         }
 
-        if state.sim.vehicles.boat_id_for_char(char_id) != 0 {
-            if let Some(session) = state.sessions.get_mut(&conn_id) {
-                session.pickup_approach = None;
-            }
-            let fail = l2_c4_protocol::game_responses::encode_action_failed();
-            queue_send(&mut state.sessions, conn_id, &fail, outbound);
-            return;
-        }
         let ratio = (dist - PICKUP_APPROACH_SHORT_STOP).max(0.0) / dist;
         let stop_x = (px + dx * ratio).round() as i32;
         let stop_y = (py + dy * ratio).round() as i32;

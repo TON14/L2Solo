@@ -4209,8 +4209,10 @@ fn check_d4_boats_vehicles(
     const BOAT_TI_GLUDIN: i32 = 600_001;
     const BOAT_TI_GIRAN: i32 = 600_002;
     const WHARF_FIRON_TI: i32 = 7047;
+    const WHARF_CLANCY_GLUDIN: i32 = 7387;
     const WHARF_FELTON_GIRAN: i32 = 7879;
     const FIRON_SPOT: (i32, i32, i32) = (-97_131, 258_946, -3_622);
+    const CLANCY_SPOT: (i32, i32, i32) = (-91_792, 149_968, -3_629);
     const FELTON_SPOT: (i32, i32, i32) = (48_564, 186_548, -3_445);
     const TI_DOCK_SPOT: (i32, i32, i32) = (-96_041, 261_133, -3_484);
     const GLUDIN_DOCK: (i32, i32, i32) = (-95_686, 150_576, -3_610);
@@ -4350,7 +4352,11 @@ fn check_d4_boats_vehicles(
         let s_p2_watch = p2.next_seq();
         send_get_on_vehicle(&mut p1, BOAT_TI_GLUDIN, 12, -34, 5).map_err(fail_msg)?;
         let on1_pkt = p1
-            .wait_packet(s_p1_on, timeout, |p| p.opcode == Some(0x5c))
+            .wait_packet(s_p1_on, timeout, |p| {
+                p.opcode == Some(0x5c)
+                    && decode_get_on_vehicle(&p.body)
+                        .is_ok_and(|m| m.char_id == p1_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
             .map_err(|e| fail_ev("p1 GetOnVehicle (0x5c) response missing", e))?;
         let on1 = decode_get_on_vehicle(&on1_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
         if on1.char_id != p1_id || on1.vehicle_id != BOAT_TI_GLUDIN || on1.rel_x != 12 || on1.rel_y != -34 || on1.rel_z != 5 {
@@ -4368,7 +4374,11 @@ fn check_d4_boats_vehicles(
         let s_p2_on = p2.next_seq();
         send_get_on_vehicle(&mut p2, BOAT_TI_GLUDIN, -15, 25, 0).map_err(fail_msg)?;
         let on2_pkt = p2
-            .wait_packet(s_p2_on, timeout, |p| p.opcode == Some(0x5c))
+            .wait_packet(s_p2_on, timeout, |p| {
+                p.opcode == Some(0x5c)
+                    && decode_get_on_vehicle(&p.body)
+                        .is_ok_and(|m| m.char_id == p2_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
             .map_err(|e| fail_ev("p2 GetOnVehicle (0x5c) response missing", e))?;
         let on2 = decode_get_on_vehicle(&on2_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
         if on2.char_id != p2_id || on2.vehicle_id != BOAT_TI_GLUDIN {
@@ -4408,7 +4418,11 @@ fn check_d4_boats_vehicles(
         let s_p2_mv = p2.next_seq();
         send_move_in_vehicle(&mut p1, BOAT_TI_GLUDIN, 900, -25, 0, 0, 0, 0).map_err(fail_msg)?;
         let mv_pkt = p1
-            .wait_packet(s_mv, timeout, |p| p.opcode == Some(0x71))
+            .wait_packet(s_mv, timeout, |p| {
+                p.opcode == Some(0x71)
+                    && decode_move_to_location_in_vehicle(&p.body)
+                        .is_ok_and(|m| m.char_id == p1_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
             .map_err(|e| fail_ev("MoveToLocationInVehicle (0x71) missing", e))?;
         let mv = decode_move_to_location_in_vehicle(&mv_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
         if mv.dst_x != 400 || mv.dst_y != -25 || mv.orig_x != 12 || mv.orig_y != -34 || mv.orig_z != 5 {
@@ -4424,7 +4438,11 @@ fn check_d4_boats_vehicles(
         let s_st = p1.next_seq();
         send_stop_in_vehicle(&mut p1, BOAT_TI_GLUDIN, 80, -25, 0, 12_345).map_err(fail_msg)?;
         let st_pkt = p1
-            .wait_packet(s_st, timeout, |p| p.opcode == Some(0x72))
+            .wait_packet(s_st, timeout, |p| {
+                p.opcode == Some(0x72)
+                    && decode_stop_move_in_vehicle(&p.body)
+                        .is_ok_and(|m| m.char_id == p1_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
             .map_err(|e| fail_ev("StopMoveInVehicle (0x72) missing", e))?;
         let st = decode_stop_move_in_vehicle(&st_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
         if st.x != 80 || st.y != -25 || st.z != 0 || st.heading != 12_345 {
@@ -4434,7 +4452,11 @@ fn check_d4_boats_vehicles(
         let s_val = p1.next_seq();
         send_validate_position(&mut p1, 0, 0, 0, 0, 0).map_err(fail_msg)?;
         let val_pkt = p1
-            .wait_packet(s_val, timeout, |p| p.opcode == Some(0x73))
+            .wait_packet(s_val, timeout, |p| {
+                p.opcode == Some(0x73)
+                    && decode_validate_location_in_vehicle(&p.body)
+                        .is_ok_and(|m| m.char_id == p1_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
             .map_err(|e| fail_ev("ValidateLocationInVehicle (0x73) missing", e))?;
         let val = decode_validate_location_in_vehicle(&val_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
         if val.vehicle_id != BOAT_TI_GLUDIN || val.x != 80 || val.y != -25 || val.z != 0 {
@@ -4448,7 +4470,11 @@ fn check_d4_boats_vehicles(
         p1.bypass(&format!("admin-boat depart {BOAT_TI_GLUDIN}")).map_err(fail_msg)?;
 
         let dep1_pkt = p1
-            .wait_packet(s_p1_dep, timeout, |p| p.opcode == Some(0x5a))
+            .wait_packet(s_p1_dep, timeout, |p| {
+                p.opcode == Some(0x5a)
+                    && decode_vehicle_departure(&p.body)
+                        .is_ok_and(|m| m.object_id == BOAT_TI_GLUDIN)
+            })
             .map_err(|e| fail_ev("p1 VehicleDeparture (0x5a) missing", e))?;
         let dep1 = decode_vehicle_departure(&dep1_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
         if dep1.object_id != BOAT_TI_GLUDIN || dep1.move_speed != 350 || dep1.dst_x != -113_580 || dep1.dst_y != 260_000 {
@@ -4499,7 +4525,11 @@ fn check_d4_boats_vehicles(
         let s_stop_sea = p1.next_seq();
         p1.stop_move(chk.x + 80, chk.y - 25, -3_850, 5_000).map_err(fail_msg)?;
         let sea_stop_pkt = p1
-            .wait_packet(s_stop_sea, timeout, |p| p.opcode == Some(0x72))
+            .wait_packet(s_stop_sea, timeout, |p| {
+                p.opcode == Some(0x72)
+                    && decode_stop_move_in_vehicle(&p.body)
+                        .is_ok_and(|m| m.char_id == p1_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
             .map_err(|e| fail_ev("mid-voyage StopMove (0x36) did not return StopMoveInVehicle (0x72)", e))?;
         let sea_stop = decode_stop_move_in_vehicle(&sea_stop_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
         if sea_stop.vehicle_id != BOAT_TI_GLUDIN || sea_stop.x != 80 || sea_stop.y != -25 || sea_stop.z != 0 {
@@ -4525,8 +4555,14 @@ fn check_d4_boats_vehicles(
             ));
         }
 
-        // 12. Arrive at Gludin Harbor, disembark, reject double disembark, and confirm relog persistence.
+        // 12. Position p2 at Gludin pier (within 2000u AOI radius; Clancy sits 3941u away),
+        //     arrive at Gludin Harbor, confirm AOI + CharInfo(boat_id), disembark + viewer broadcast,
+        //     reject double disembark, confirm relog persistence, and verify Clancy (7387) return offer.
+        open_admin_panel(&mut p2, timeout).map_err(fail_msg)?;
+        let _ = admin_teleport_and_appear(&mut p2, GLUDIN_DISEMBARK.0, GLUDIN_DISEMBARK.1, GLUDIN_DISEMBARK.2, timeout)
+            .map_err(fail_msg)?;
         let s_arr = p1.next_seq();
+        let s_p2_arr = p2.next_seq();
         p1.bypass(&format!("admin-boat arrive {BOAT_TI_GLUDIN}")).map_err(fail_msg)?;
         let _arr_pkt = p1
             .wait_packet(s_arr, timeout, |p| {
@@ -4535,19 +4571,31 @@ fn check_d4_boats_vehicles(
                         .is_ok_and(|c| c.object_id == BOAT_TI_GLUDIN && c.x == GLUDIN_DOCK.0 && c.y == GLUDIN_DOCK.1)
             })
             .map_err(|e| fail_ev("arrival VehicleCheckLocation at Gludin dock missing", e))?;
-        let _clancy_aoi = p1
+        let _p1_sees_p2 = p1
             .wait_packet(s_arr, timeout, |p| {
-                p.opcode == Some(0x16)
-                    && crate::wire_client::decode_npc_info(&p.body)
-                        .is_ok_and(|n| n.npc_id == 7387)
+                p.opcode == Some(0x03)
+                    && crate::wire_client::decode_char_info(&p.body)
+                        .is_ok_and(|ci| ci.actor_id == p2_id)
             })
-            .map_err(|e| fail_ev("Gludin Wharf Manager Clancy (7387) did not appear via AOI on arrival", e))?;
+            .map_err(|e| fail_ev("Gludin pier viewer p2 did not appear via AOI on arrival", e))?;
+        let _p2_sees_p1_boat = p2
+            .wait_packet(s_p2_arr, timeout, |p| {
+                p.opcode == Some(0x03)
+                    && crate::wire_client::decode_char_info(&p.body)
+                        .is_ok_and(|ci| ci.actor_id == p1_id && ci.boat_id == BOAT_TI_GLUDIN)
+            })
+            .map_err(|e| fail_ev("p2 CharInfo on arrival missing p1 boat_id == 600001", e))?;
 
         let s_dis = p1.next_seq();
+        let s_p2_dis = p2.next_seq();
         send_get_off_vehicle(&mut p1, BOAT_TI_GLUDIN, GLUDIN_DISEMBARK.0, GLUDIN_DISEMBARK.1, GLUDIN_DISEMBARK.2)
             .map_err(fail_msg)?;
         let off1_pkt = p1
-            .wait_packet(s_dis, timeout, |p| p.opcode == Some(0x5d))
+            .wait_packet(s_dis, timeout, |p| {
+                p.opcode == Some(0x5d)
+                    && decode_get_off_vehicle(&p.body)
+                        .is_ok_and(|m| m.char_id == p1_id && m.vehicle_id == BOAT_TI_GLUDIN)
+            })
             .map_err(|e| fail_ev("p1 GetOffVehicle (0x5d) at Gludin missing", e))?;
         let off1 = decode_get_off_vehicle(&off1_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
         if off1.char_id != p1_id || off1.vehicle_id != BOAT_TI_GLUDIN || off1.x != GLUDIN_DISEMBARK.0 || off1.y != GLUDIN_DISEMBARK.1 {
@@ -4555,6 +4603,13 @@ fn check_d4_boats_vehicles(
         }
         let _ = wait_user_info_boat_id(&mut p1, s_dis, 0, timeout)
             .map_err(|e| fail_ev("p1 UserInfo boat_id not cleared after disembark", e))?;
+        let _p2_saw_off1 = p2
+            .wait_packet(s_p2_dis, timeout, |p| {
+                p.opcode == Some(0x5d)
+                    && decode_get_off_vehicle(&p.body)
+                        .is_ok_and(|m| m.char_id == p1_id && m.vehicle_id == BOAT_TI_GLUDIN && m.x == GLUDIN_DISEMBARK.0)
+            })
+            .map_err(|e| fail_ev("p2 did not observe p1 GetOffVehicle broadcast at Gludin", e))?;
 
         let s_dis2 = p1.next_seq();
         send_get_off_vehicle(&mut p1, BOAT_TI_GLUDIN, GLUDIN_DISEMBARK.0, GLUDIN_DISEMBARK.1, GLUDIN_DISEMBARK.2)
@@ -4580,8 +4635,15 @@ fn check_d4_boats_vehicles(
             return Err(fail_ev("consumed ticket 1074 reappeared after relog", format!("qty={tickets_relog}")));
         }
 
+        // Confirm Gludin Wharf Manager Clancy (7387) serves the return ticket 1075 offer.
+        open_admin_panel(&mut p1, timeout).map_err(fail_msg)?;
+        let (_, clancy_html) = talk_to_npc_at(&mut p1, WHARF_CLANCY_GLUDIN, CLANCY_SPOT, timeout).map_err(fail_msg)?;
+        if !clancy_html.contains("boat-buy-ticket 1075") {
+            return Err(fail_ev("Clancy Wharf Manager HTML missing return ticket 1075 offer", clancy_html));
+        }
+
         Ok(format!(
-            "Boats & Vehicles 0x59-0x5d/0x71-0x73 verified (ticket buy/consume, ticketless kick, sea tick x={}, Gludin arrival/disembark/relog, all negative guards)",
+            "Boats & Vehicles 0x59-0x5d/0x71-0x73 verified (ticket buy/consume, ticketless kick, sea tick x={}, Gludin arrival AOI + CharInfo boat_id + disembark/relog + Clancy 1075, all negative guards)",
             chk.x
         ))
     })();
