@@ -2526,7 +2526,7 @@ pub(super) fn place_cubic(
         .get(&143)
         .map(|&(lv, _)| lv)
         .unwrap_or(0);
-    let max_slots = l2_hot_combat_core::cubic_slots_capped(mastery_143_level).max(1) as usize;
+    let max_slots = usize::try_from(l2_hot_combat_core::cubic_slots_capped(mastery_143_level).max(1)).unwrap_or(1);
     let lifetime_ms = if def.summon_total_life_time > 0 {
         def.summon_total_life_time
     } else {
@@ -2695,7 +2695,7 @@ fn apply_cubic_npc_debuff(
             vec![],
             Some(l2_hot_combat_core::effects::PeriodicTick {
                 interval_ms: 3_000,
-                remaining: (buff_ms / 3_000).max(1) as u32,
+                remaining: u32::try_from((buff_ms / 3_000).max(1)).unwrap_or(u32::MAX),
                 amount: 12.0 + f64::from(level.max(1)) * 4.0,
                 next_at_ms: now_ms.saturating_add(3_000),
             }),
@@ -2735,7 +2735,7 @@ fn apply_cubic_npc_debuff(
             vec![],
             Some(l2_hot_combat_core::effects::PeriodicTick {
                 interval_ms: 3_000,
-                remaining: (buff_ms / 3_000).max(1) as u32,
+                remaining: u32::try_from((buff_ms / 3_000).max(1)).unwrap_or(u32::MAX),
                 amount: 15.0 + f64::from(level.max(1)) * 5.0,
                 next_at_ms: now_ms.saturating_add(3_000),
             }),
@@ -2751,7 +2751,7 @@ fn apply_cubic_npc_debuff(
     };
     let eff = super::effects::ActiveEffect {
         key: key.to_string(),
-        id: skill_id.max(0) as u32,
+        id: u32::try_from(skill_id.max(0)).unwrap_or(0),
         level: level.max(1),
         name: name.to_string(),
         kind: l2_hot_combat_core::EffectKind::Debuff,
@@ -2807,6 +2807,14 @@ fn apply_cubic_npc_debuff(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::cast_possible_truncation)]
+fn bounded_hp_f32(hp: f64, max_hp: f32) -> f32 {
+    if !hp.is_finite() || !max_hp.is_finite() || max_hp <= 0.0 {
+        return 0.0;
+    }
+    hp.clamp(0.0, f64::from(max_hp)) as f32
+}
+
 fn try_fire_life_cubic(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -2817,7 +2825,9 @@ fn try_fire_life_cubic(
     power: f64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let owner_id = owner_char_id as u32;
+    let Ok(owner_id) = u32::try_from(owner_char_id) else {
+        return;
+    };
     let Some(owner_snap) = state.hot_world.get_entity(owner_id) else {
         return;
     };
@@ -2836,7 +2846,9 @@ fn try_fire_life_cubic(
         if !state.char_to_conn.contains_key(&cid) {
             continue;
         }
-        let eid = cid as u32;
+        let Ok(eid) = u32::try_from(cid) else {
+            continue;
+        };
         let Some(snap) = state.hot_world.get_entity(eid) else {
             continue;
         };
@@ -2867,7 +2879,7 @@ fn try_fire_life_cubic(
     let new_hp = (f64::from(hp) + power).min(f64::from(max_hp));
     if !state
         .hot_world
-        .set_vitals(target_id, new_hp as f32, max_hp, mp, max_mp, cp, max_cp)
+        .set_vitals(target_id, bounded_hp_f32(new_hp, max_hp), max_hp, mp, max_mp, cp, max_cp)
     {
         return;
     }
@@ -2878,9 +2890,9 @@ fn try_fire_life_cubic(
         target_id,
         CUBIC_HEAL_SKILL_ID,
         skill_level,
-        owner_snap.x.round() as i32,
-        owner_snap.y.round() as i32,
-        owner_snap.z.round() as i32,
+        super::f64_to_i32(f64::from(owner_snap.x)),
+        super::f64_to_i32(f64::from(owner_snap.y)),
+        super::f64_to_i32(f64::from(owner_snap.z)),
         outbound,
     );
     let su = encode_status_update(
@@ -2966,7 +2978,9 @@ pub(super) fn tick_cubics(
             if chance_pct == 0 {
                 continue;
             }
-            let owner_id = char_id as u32;
+            let Ok(owner_id) = u32::try_from(char_id) else {
+                continue;
+            };
             let Some(owner_snap) = state.hot_world.get_entity(owner_id) else {
                 continue;
             };
@@ -3008,7 +3022,7 @@ pub(super) fn tick_cubics(
             if world_data.zones.is_in_peace_zone(
                 f64::from(tsnap.x),
                 f64::from(tsnap.y),
-                Some(tsnap.z.round() as i32),
+                Some(super::f64_to_i32(f64::from(tsnap.z))),
             ) {
                 continue;
             }
@@ -3016,7 +3030,14 @@ pub(super) fn tick_cubics(
             if roll >= f64::from(chance_pct) {
                 continue;
             }
-            let roll_idx = (state.npc_world.rng.next_f64() * 3.0) as usize;
+            let spec_roll = state.npc_world.rng.next_f64();
+            let roll_idx = if spec_roll < 1.0 / 3.0 {
+                0
+            } else if spec_roll < 2.0 / 3.0 {
+                1
+            } else {
+                2
+            };
             let Some(spec) = l2_hot_combat_core::cubic_action_spec(cubic_id, skill_level, roll_idx)
             else {
                 continue;
@@ -3029,20 +3050,21 @@ pub(super) fn tick_cubics(
                 target_npc_id,
                 spec.action_skill_id,
                 skill_level,
-                owner_snap.x.round() as i32,
-                owner_snap.y.round() as i32,
-                owner_snap.z.round() as i32,
+                super::f64_to_i32(f64::from(owner_snap.x)),
+                super::f64_to_i32(f64::from(owner_snap.y)),
+                super::f64_to_i32(f64::from(owner_snap.z)),
                 outbound,
             );
             match cubic_id {
                 1 | 2 => {
-                    let dmg = l2_hot_combat_core::c4_magic_raw_damage(
-                        m_atk.max(1.0),
-                        eff_power,
-                        target_m_def,
-                    )
-                    .round()
-                    .max(1.0) as i32;
+                    let dmg = super::f64_to_i32(
+                        l2_hot_combat_core::c4_magic_raw_damage(
+                            m_atk.max(1.0),
+                            eff_power,
+                            target_m_def,
+                        )
+                        .max(1.0),
+                    );
                     let dealt = super::combat::apply_damage_with_stats_flags(
                         world_data,
                         store,
@@ -3066,7 +3088,7 @@ pub(super) fn tick_cubics(
                             let new_hp = (old_hp + heal).min(f64::from(osnap.max_hp));
                             let _ = state.hot_world.set_vitals(
                                 owner_id,
-                                new_hp as f32,
+                                bounded_hp_f32(new_hp, osnap.max_hp),
                                 osnap.max_hp,
                                 osnap.mp,
                                 osnap.max_mp,

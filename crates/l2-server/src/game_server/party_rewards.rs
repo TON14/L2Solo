@@ -275,8 +275,9 @@ pub(super) fn grant_party_kill_experience(
             participants
                 .iter()
                 .map(|(_, member_char, _)| {
-                    contrib
-                        .get(&(*member_char as u32))
+                    u32::try_from(*member_char)
+                        .ok()
+                        .and_then(|eid| contrib.get(&eid))
                         .map(|&(dmg, _)| dmg.max(0.0))
                         .unwrap_or(0.0)
                 })

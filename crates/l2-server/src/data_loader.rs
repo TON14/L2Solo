@@ -2168,16 +2168,22 @@ fn load_skill_defs(data_dir: &Path) -> Result<HashMap<u32, SkillDef>, DataLoadEr
                 .and_then(|s| s.get("isCubic"))
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(false);
-            let summon_activation_time_s = summon
-                .and_then(|s| s.get("activationTime"))
-                .and_then(JsonValue::as_i64)
-                .unwrap_or(0)
-                .max(0) as u32;
-            let summon_activation_chance = summon
-                .and_then(|s| s.get("activationChance"))
-                .and_then(JsonValue::as_i64)
-                .unwrap_or(0)
-                .clamp(0, 100) as u32;
+            let summon_activation_time_s = u32::try_from(
+                summon
+                    .and_then(|s| s.get("activationTime"))
+                    .and_then(JsonValue::as_i64)
+                    .unwrap_or(0)
+                    .max(0),
+            )
+            .unwrap_or(u32::MAX);
+            let summon_activation_chance = u32::try_from(
+                summon
+                    .and_then(|s| s.get("activationChance"))
+                    .and_then(JsonValue::as_i64)
+                    .unwrap_or(0)
+                    .clamp(0, 100),
+            )
+            .unwrap_or(0);
             let summon_save_cubic_on_exit = summon
                 .and_then(|s| s.get("saveCubicOnExit"))
                 .and_then(JsonValue::as_bool)

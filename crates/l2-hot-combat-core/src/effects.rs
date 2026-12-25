@@ -1166,7 +1166,7 @@ pub struct CubicActionSpec {
 /// cubic level (`1..`), and random index (used by Phantom Cubic `5`).
 #[inline]
 pub fn cubic_action_spec(cubic_id: i16, level: i32, roll_idx: usize) -> Option<CubicActionSpec> {
-    let idx = level.max(1).saturating_sub(1) as usize;
+    let idx = usize::try_from(level.max(1).saturating_sub(1)).unwrap_or(0);
     let pick = |arr: &[f64]| arr.get(idx).or_else(|| arr.last()).copied().unwrap_or(0.0);
     let (action_skill_id, power, buff_duration_ms) = match cubic_id {
         1 => (4049, pick(&[26.0, 31.0, 36.0, 41.0, 45.0, 48.0, 51.0, 54.0]), 0),

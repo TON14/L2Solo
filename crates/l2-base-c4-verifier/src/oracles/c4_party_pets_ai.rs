@@ -1342,14 +1342,15 @@ fn check_new_2_8_pet_death_exp_penalty(
         .map_err(|e| { pd1.close_now(); fail_msg(e) })?;
     let live_res = (|| -> Result<String, String> {
         admin_set_level(&mut pd1, 20, timeout)?;
-        admin_set_level(&mut pd2, 45, timeout)?;
-        admin_give_adena(&mut pd2, "HeadlessPd2", 100_000, timeout)?;
-        if let Ok(items) = admin_shop_buy(&mut pd2, "weapon-none", 1, 1, timeout)
-            && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+        admin_set_level(&mut pd2, 65, timeout)?;
+        admin_give_adena(&mut pd2, "HeadlessPd2", 500_000, timeout)?;
+        if let Ok(items) = admin_shop_buy(&mut pd2, "weapon-c", 73, 1, timeout)
+            && let Some(wpn) = items.iter().find(|i| i.item_id == 73)
         {
             let _ = pd2.use_item(wpn.object_id);
             pd2.pump(Duration::from_millis(120));
         }
+        let _ = admin_full_buff(&mut pd2, timeout);
         admin_teleport_and_appear(&mut pd1, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout)?;
         let inv = admin_shop_buy(&mut pd1, "pet-summons", WOLF_COLLAR_ID, 1, timeout)?;
         let collar_oid = inv
@@ -1405,7 +1406,8 @@ fn check_new_2_8_pet_death_exp_penalty(
 
         let seq_kill = pd1.next_seq();
         pd2.attack(pet_oid, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, true)?;
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut last_attack = Instant::now();
+        let deadline = Instant::now() + Duration::from_secs(20);
         let mut dead = false;
         while Instant::now() < deadline {
             let _ = pd1.poll_packet(Duration::from_millis(200));
@@ -1424,10 +1426,24 @@ fn check_new_2_8_pet_death_exp_penalty(
                 dead = true;
                 break;
             }
-            let _ = pd2.attack(pet_oid, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, true);
+            if last_attack.elapsed() >= Duration::from_millis(1500) {
+                let _ = pd2.attack(pet_oid, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, true);
+                last_attack = Instant::now();
+            }
         }
         if !dead {
-            return Err(format!("ordinary non-war player pd2 failed to kill wolf {pet_oid}"));
+            let db_after = read_pet_row_ro(db_path, 12_077).ok().flatten();
+            let pd2_hits: Vec<(i32, i32, i32)> = pd2
+                .packets_from(0)
+                .filter(|p| p.opcode == Some(0x05) && p.body.len() >= 13)
+                .map(|p| {
+                    let s = i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]);
+                    let tgt = i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]);
+                    let dmg = i32::from_le_bytes([p.body[9], p.body[10], p.body[11], p.body[12]]);
+                    (s, tgt, dmg)
+                })
+                .collect();
+            return Err(format!("ordinary non-war player pd2 failed to kill wolf {pet_oid} (db={db_after:?}, pd2_hits={pd2_hits:?})"));
         }
         pd1.pump(Duration::from_millis(250));
         let after = read_pet_row_ro(db_path, 12_077)?
@@ -2419,17 +2435,19 @@ fn check_new_2_13_cubics_limit_3(
             }
         }
         let _ = stop_auto_attack(&mut sk, (spot.0 + 40, spot.1, spot.2));
-        admin_teleport_and_appear(&mut sk, spot.0 + 3000, spot.1, spot.2, timeout)?;
+        // Move SK beyond WORLD_CLIENT_VIEW_RADIUS (6000) so no queued/in-flight swing can land on TK.
+        admin_teleport_and_appear(&mut sk, spot.0 + 10_000, spot.1, spot.2, timeout)?;
         // Drain any in-flight swing StatusUpdate BEFORE snapshotting baseline HP.
-        tk.pump(Duration::from_millis(600));
+        tk.pump(Duration::from_millis(1200));
         sk.pump(Duration::from_millis(200));
         let hp_before_wait = latest_actor_hp(&tk, tk_id, 0).unwrap_or(hp_before_wait);
-        if hp_before_wait >= max_hp || hp_before_wait <= 0 {
+        if hp_before_wait >= max_hp || hp_before_wait == 0 {
             return Err(format!("tk_not_damaged_for_life_cubic(hp={hp_before_wait}/{max_hp})"));
         }
         let seq_heal = tk.next_seq();
         let heal_deadline = Instant::now() + Duration::from_secs(105);
         let mut heal_msu_count = 0usize;
+        let mut hp_before_4051 = hp_before_wait;
         let mut healed_hp = hp_before_wait;
         let mut saw_4051 = false;
         while Instant::now() < heal_deadline {
@@ -2443,15 +2461,44 @@ fn check_new_2_13_cubics_limit_3(
                     saw_4051 = true;
                     // Drain briefly to detect any duplicate 0x48 from the same cubic tick.
                     tk.pump(Duration::from_millis(400));
-                    heal_msu_count = tk
-                        .packets_from(seq_heal)
-                        .filter(|p| {
-                            p.opcode == Some(0x48)
-                                && decode_magic_skill_use(&p.body)
-                                    .is_ok_and(|m| m.skill_id == 4051 && m.actor_id == tk_id)
-                        })
-                        .count();
-                    healed_hp = latest_actor_hp(&tk, tk_id, seq_heal).unwrap_or(hp_before_wait);
+                    let mut seen_4051_in_stream = false;
+                    let mut pre_hp = hp_before_wait;
+                    let mut post_hp = None;
+                    for p in tk.packets_from(seq_heal) {
+                        if p.opcode == Some(0x48)
+                            && decode_magic_skill_use(&p.body)
+                                .is_ok_and(|m| m.skill_id == 4051 && m.actor_id == tk_id)
+                        {
+                            heal_msu_count += 1;
+                            seen_4051_in_stream = true;
+                            continue;
+                        }
+                        let pkt_hp = if p.opcode == Some(0x04) {
+                            decode_user_info(&p.body)
+                                .ok()
+                                .filter(|u| u.actor_id == tk_id)
+                                .and_then(|u| u32::try_from(u.hp).ok())
+                        } else if p.opcode == Some(0x0e) {
+                            decode_status_update(&p.body)
+                                .ok()
+                                .filter(|s| s.object_id == tk_id)
+                                .and_then(|s| s.attrs.iter().find(|(a, _)| *a == ATTR_CUR_HP).map(|&(_, v)| v))
+                        } else {
+                            None
+                        };
+                        if let Some(hp) = pkt_hp {
+                            if seen_4051_in_stream {
+                                // Take the first HP update emitted right after 0x48 (the heal StatusUpdate itself).
+                                if post_hp.is_none() {
+                                    post_hp = Some(hp);
+                                }
+                            } else {
+                                pre_hp = hp;
+                            }
+                        }
+                    }
+                    hp_before_4051 = pre_hp;
+                    healed_hp = post_hp.unwrap_or(pre_hp);
                     break;
                 }
             }
@@ -2481,10 +2528,10 @@ fn check_new_2_13_cubics_limit_3(
         if heal_msu_count != 1 {
             return Err(format!("life_cubic_4051_emitted_duplicate_0x48(count={heal_msu_count})"));
         }
-        if healed_hp <= hp_before_wait {
-            return Err(format!("life_cubic_4051_hp_did_not_increase(before={hp_before_wait}, after={healed_hp})"));
+        if healed_hp <= hp_before_4051 {
+            return Err(format!("life_cubic_4051_hp_did_not_increase(wait_start={hp_before_wait}, before_4051={hp_before_4051}, after={healed_hp})"));
         }
-        Ok((tk_cubics, sk49_evicted, sk55_three, hp_before_wait, healed_hp))
+        Ok((tk_cubics, sk49_evicted, sk55_three, hp_before_4051, healed_hp))
     })();
     tk.logout_graceful(Duration::from_secs(2));
     sk.logout_graceful(Duration::from_secs(2));
