@@ -1645,6 +1645,7 @@ mod tests {
                 dead: true,
                 lost_exp: 0,
                 name: "DeadWolf".to_string(),
+                inventory: Vec::new(),
             })
             .unwrap();
             cid

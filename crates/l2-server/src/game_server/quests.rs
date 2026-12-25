@@ -4405,7 +4405,7 @@ mod tests {
             let manacles_id = db.character_by_id(charm).unwrap().items.iter().find(|it| it.self_id == 4425).unwrap().id;
             db.save_pet_data(&crate::persistence::PetDataRecord {
                 object_id: manacles_id,
-                npc_id: 12564, level: 42, exp: 0, sp: 0, hp: 500.0, mp: 100.0, fed: 100, dead: false, lost_exp: 0, name: "Sin Eater".to_string(),
+                npc_id: 12564, level: 42, exp: 0, sp: 0, hp: 500.0, mp: 100.0, fed: 100, dead: false, lost_exp: 0, name: "Sin Eater".to_string(), inventory: Vec::new(),
             }).unwrap();
         }
         {
@@ -4433,7 +4433,7 @@ mod tests {
             }).unwrap();
             let manacles_id = db.character_by_id(charm2).unwrap().items.iter().find(|it| it.self_id == 4425).unwrap().id;
             db.save_pet_data(&crate::persistence::PetDataRecord {
-                object_id: manacles_id, npc_id: 12564, level: 42, exp: 0, sp: 0, hp: 500.0, mp: 100.0, fed: 100, dead: false, lost_exp: 0, name: "Sin Eater".to_string(),
+                object_id: manacles_id, npc_id: 12564, level: 42, exp: 0, sp: 0, hp: 500.0, mp: 100.0, fed: 100, dead: false, lost_exp: 0, name: "Sin Eater".to_string(), inventory: Vec::new(),
             }).unwrap();
         }
         {
@@ -4718,7 +4718,7 @@ mod tests {
             }).unwrap();
             let hid = db.character_by_id(chare).unwrap().items.iter().find(|it| it.self_id == 3500).unwrap().id;
             db.save_pet_data(&crate::persistence::PetDataRecord {
-                object_id: hid, npc_id: 12311, level: 55, exp: 1234, sp: 55, hp: 900.0, mp: 200.0, fed: 100, dead: false, lost_exp: 0, name: "Draco".to_string(),
+                object_id: hid, npc_id: 12311, level: 55, exp: 1234, sp: 55, hp: 900.0, mp: 200.0, fed: 100, dead: false, lost_exp: 0, name: "Draco".to_string(), inventory: Vec::new(),
             }).unwrap();
             hid
         };
@@ -4794,7 +4794,7 @@ mod tests {
             }).unwrap();
             let hid = db.character_by_id(chare2).unwrap().items.iter().find(|it| it.self_id == 3500).unwrap().id;
             db.save_pet_data(&crate::persistence::PetDataRecord {
-                object_id: hid, npc_id: 12311, level: 55, exp: 1234, sp: 55, hp: 900.0, mp: 200.0, fed: 100, dead: false, lost_exp: 0, name: "KeepMe".to_string(),
+                object_id: hid, npc_id: 12311, level: 55, exp: 1234, sp: 55, hp: 900.0, mp: 200.0, fed: 100, dead: false, lost_exp: 0, name: "KeepMe".to_string(), inventory: Vec::new(),
             }).unwrap();
             hid
         };

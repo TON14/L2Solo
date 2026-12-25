@@ -443,6 +443,16 @@ fn apply_pk_death_drop(
         .flat_map(|items| items.iter().map(|spec| spec.self_id))
         .collect();
     let mut eligible: Vec<(&crate::persistence::ItemRecord, PkDropCandidate)> = Vec::new();
+    let pet_locked_ids: HashSet<i64> = {
+        let Ok(st) = store.lock() else {
+            return;
+        };
+        ch.items
+            .iter()
+            .filter(|item| super::summon::is_pet_control_item_locked(state, &st, ch.id, item.id))
+            .map(|item| item.id)
+            .collect()
+    };
     for item in &ch.items {
         let meta = world_data.static_world.get_item_meta(item.self_id);
         let template = world_data.static_world.get_item(item.self_id);
@@ -454,16 +464,14 @@ fn apply_pk_death_drop(
             kind,
             amount: item.amount,
             is_quest,
-            // Pre-existing limitation: runtime item metadata has no shadow/hero/
-            // newbie/pet-locked flags here, so those stay false and the exclusions
-            // rely on kind, id range and starter-catalog checks (D2 item-taxonomy
-            // gap; recorded in the registry and gap report).
+            // Runtime item metadata has no shadow/newbie flags yet; hero, starter,
+            // and summoned/dead pet-control locks are enforced live.
             is_shadow: false,
             is_hero: l2_siege_core::olympiad::is_hero_weapon_id(i64::from(item.self_id)),
             is_starter: starter_ids.contains(&item.self_id),
             is_newbie: false,
             droppable: !super::olympiad::is_hero_weapon_undroppable(item.self_id),
-            pet_locked: false,
+            pet_locked: pet_locked_ids.contains(&item.id),
         };
         if !info.eligible() {
             continue;
@@ -505,15 +513,6 @@ fn apply_pk_death_drop(
         let Some((item, _)) = eligible.get(index) else {
             continue;
         };
-        // Consume the full row (non-stackable rows hold one item; stackable drops
-        // move the whole stack, matching PkDeathDrop moving the inventory item).
-        let removed = match store.lock() {
-            Ok(mut st) => st.consume_item(ch.id, item.id, item.amount, true),
-            Err(_) => return,
-        };
-        if removed.is_err() {
-            continue;
-        }
         let wire = world_data.item_wire.get(&item.self_id);
         let meta = world_data.static_world.get_item_meta(item.self_id);
         let template = world_data.static_world.get_item(item.self_id);
@@ -530,7 +529,16 @@ fn apply_pk_death_drop(
             .or_else(|| template.map(|t| t.mass))
             .unwrap_or(0.0);
         let enchant = if stackable { 0 } else { item.enchant };
-        super::ground_items::spawn_ground_item_and_notify(
+        // Consume the full row atomically while taking any attached `pet_data`
+        // (and its inventory) so dropping an unsummoned pet collar never wipes it.
+        let taken_pet = match store.lock() {
+            Ok(mut st) => match st.consume_item_taking_pet_data(ch.id, item.id, item.amount, stackable) {
+                Ok((_, pet)) => pet,
+                Err(_) => continue,
+            },
+            Err(_) => return,
+        };
+        super::ground_items::spawn_ground_item_and_notify_with_pet(
             state,
             Some(conn_id),
             aoi_radius,
@@ -543,6 +551,7 @@ fn apply_pk_death_drop(
             x,
             y,
             z,
+            taken_pet,
             outbound,
         );
         dropped_any = true;
