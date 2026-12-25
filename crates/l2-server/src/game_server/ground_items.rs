@@ -821,7 +821,11 @@ fn execute_pickup_now(
                         .get(ground_id)
                         .map(|g| g.name.clone())
                         .unwrap_or_else(|| "Adena".to_string());
-                    let adena_result: Result<Vec<(u64, i64, i64)>, PickupRefusal> = {
+                    enum AdenaPickupError {
+                        Refusal(PickupRefusal),
+                        Persist,
+                    }
+                    let adena_result: Result<Vec<(u64, i64, i64)>, AdenaPickupError> = {
                         let Ok(mut st) = store.lock() else {
                             return;
                         };
@@ -885,6 +889,9 @@ fn execute_pickup_now(
                                         load += (item.amount as f64) * it_mass;
                                     }
                                 }
+                                if !held_stack && !can_pickup_merge_stack(0, share) {
+                                    stack_overflow = true;
+                                }
                                 let refusal = if stack_overflow {
                                     Some(PickupRefusal::Slots)
                                 } else {
@@ -922,60 +929,33 @@ fn execute_pickup_now(
                                 .collect();
                         };
                         if shares.is_empty() {
-                            Err(first_refusal.unwrap_or(PickupRefusal::Slots))
+                            Err(AdenaPickupError::Refusal(
+                                first_refusal.unwrap_or(PickupRefusal::Slots),
+                            ))
                         } else {
-                            let mut awarded: Vec<(u64, i64, i64)> =
-                                Vec::with_capacity(shares.len());
-                            let mut undistributed: i64 = 0;
-                            for (mconn, mchar, share) in shares {
-                                let res = st.add_item_with_pet_data(
-                                    mchar,
-                                    AddItemSpec {
-                                        self_id: ADENA_SELF_ID,
-                                        name: g_name.clone(),
-                                        amount: share,
-                                        enchant: 0,
-                                        slot: 0,
-                                        stackable: true,
-                                    },
-                                    None,
-                                );
-                                if res.is_ok() {
-                                    awarded.push((mconn, mchar, share));
-                                } else {
-                                    undistributed = undistributed.saturating_add(share);
-                                }
-                            }
-                            if awarded.is_empty() {
-                                Err(PickupRefusal::Slots)
-                            } else {
-                                if undistributed > 0 {
-                                    let (fb_conn, fb_char, fb_amt) = awarded[0];
-                                    if st
-                                        .add_item_with_pet_data(
-                                            fb_char,
-                                            AddItemSpec {
-                                                self_id: ADENA_SELF_ID,
-                                                name: g_name,
-                                                amount: undistributed,
-                                                enchant: 0,
-                                                slot: 0,
-                                                stackable: true,
-                                            },
-                                            None,
-                                        )
-                                        .is_ok()
-                                    {
-                                        awarded[0] =
-                                            (fb_conn, fb_char, fb_amt.saturating_add(undistributed));
-                                    }
-                                }
-                                Ok(awarded)
-                            }
+                            let batch: Vec<(i64, AddItemSpec)> = shares
+                                .iter()
+                                .map(|&(_mconn, mchar, share)| {
+                                    (
+                                        mchar,
+                                        AddItemSpec {
+                                            self_id: ADENA_SELF_ID,
+                                            name: g_name.clone(),
+                                            amount: share,
+                                            enchant: 0,
+                                            slot: 0,
+                                            stackable: true,
+                                        },
+                                    )
+                                })
+                                .collect();
+                            st.add_items_atomic(&batch)
+                                .map(|()| shares)
+                                .map_err(|_| AdenaPickupError::Persist)
                         }
                     };
                     match adena_result {
-                        Err(reason) => {
+                        Err(AdenaPickupError::Refusal(reason)) => {
                             let fail = encode_action_failed();
                             let msg_id = match reason {
                                 PickupRefusal::Slots => CONSOLE_INVENTORY_FULL,
@@ -984,6 +964,11 @@ fn execute_pickup_now(
                             let txt = encode_console_text(msg_id, &[]);
                             queue_send(&mut state.sessions, conn_id, &fail, outbound);
                             queue_send(&mut state.sessions, conn_id, &txt, outbound);
+                            return;
+                        }
+                        Err(AdenaPickupError::Persist) => {
+                            let fail = encode_action_failed();
+                            queue_send(&mut state.sessions, conn_id, &fail, outbound);
                             return;
                         }
                         Ok(awarded) => {
@@ -1967,5 +1952,110 @@ mod tests {
         assert_eq!(count_item(&store, ch1_id, 57), 200);
         assert_eq!(count_item(&store, ch2_id, 57), 101);
         assert_eq!(state.sim.parties.group_for_char(ch1_id).unwrap().1.loot_cursor, 2);
+    }
+
+    #[test]
+    fn party_adena_split_enforces_i32_cap_and_atomic_rollback() {
+        let (_dir, store, rt, mut state, ch1_id, ch2_id, x, y, z) =
+            setup_drop_world("party_adena_atomic");
+        let _ = state
+            .hot_world
+            .set_position(ch2_id as u32, x as f32, y as f32, z as f32);
+        let _pid = state.sim.parties.insert_test_party(
+            ch1_id,
+            0,
+            &[(ch1_id, "Alpha"), (ch2_id, "Beta")],
+        );
+        let count_item = |st: &Arc<Mutex<WorldStore>>, char_id: i64, self_id: u32| -> i64 {
+            st.lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| i.self_id == self_id)
+                .map(|i| i.amount)
+                .sum()
+        };
+
+        // 1) Zero-I/O-fault cap regression: 2 * i32::MAX + 1 drop with both players at 0 Adena.
+        // Neither share fits in i32::MAX when re-split; pickup MUST refuse cleanly and preserve
+        // the full ground drop without destroying any Adena.
+        let huge = i64::from(i32::MAX) * 2 + 1;
+        let (gid_huge, _) =
+            state
+                .ground_items
+                .spawn(57, "Adena".to_string(), huge, 0, true, 0.0, x, y, z);
+        state
+            .sessions
+            .get_mut(&1)
+            .unwrap()
+            .known_ground_items
+            .insert(gid_huge);
+        let mut out = Vec::new();
+        rt.on_action(&mut state, 1, gid_huge as i32, &mut out);
+        assert_eq!(
+            state.ground_items.get(gid_huge).map(|g| g.amount),
+            Some(huge),
+            "ground drop must remain intact when split shares exceed i32::MAX"
+        );
+        assert_eq!(count_item(&store, ch1_id, 57), 0);
+        assert_eq!(count_item(&store, ch2_id, 57), 0);
+        assert!(packets_for(&out).iter().any(|(c, op, _)| *c == 1 && *op == 0x25));
+        let _ = state.ground_items.take(gid_huge);
+
+        // 2) Atomicity rollback: valid ch1 award followed by missing character must roll back ch1.
+        {
+            let mut st = store.lock().unwrap();
+            let spec = AddItemSpec {
+                self_id: 57,
+                name: "Adena".to_string(),
+                amount: 50,
+                enchant: 0,
+                slot: 0,
+                stackable: true,
+            };
+            let res = st.add_items_atomic(&[(ch1_id, spec.clone()), (999_999_999, spec)]);
+            assert!(res.is_err(), "add_items_atomic must fail on missing recipient");
+        }
+        assert_eq!(
+            count_item(&store, ch1_id, 57),
+            0,
+            "add_items_atomic must roll back earlier recipient writes on error"
+        );
+
+        // 3) Overflow exclusion: ch1 near i32::MAX cannot take 50 more; ch2 receives all 100.
+        let near_cap = i64::from(i32::MAX) - 40;
+        store
+            .lock()
+            .unwrap()
+            .add_item_with_pet_data(
+                ch1_id,
+                AddItemSpec {
+                    self_id: 57,
+                    name: "Adena".to_string(),
+                    amount: near_cap,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+                None,
+            )
+            .unwrap();
+        let (gid_cap, _) =
+            state
+                .ground_items
+                .spawn(57, "Adena".to_string(), 100, 0, true, 0.0, x, y, z);
+        state
+            .sessions
+            .get_mut(&1)
+            .unwrap()
+            .known_ground_items
+            .insert(gid_cap);
+        out.clear();
+        rt.on_action(&mut state, 1, gid_cap as i32, &mut out);
+        assert!(!state.ground_items.contains(gid_cap));
+        assert_eq!(count_item(&store, ch1_id, 57), near_cap);
+        assert_eq!(count_item(&store, ch2_id, 57), 100);
     }
 }

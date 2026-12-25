@@ -295,6 +295,7 @@ fn check_new_2_2_remainder_distribution(
     game_port: u16,
     c1: &mut C4WireClient,
     c2: &mut C4WireClient,
+    data_dir: &Path,
     db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
@@ -333,129 +334,170 @@ fn check_new_2_2_remainder_distribution(
         return Err(fail_ev("rng callback remainder mismatch", format!("{picked:?}")));
     }
 
-    // Live TCP E2E: 3 equal Lv1 characters kill Young Keltir (545, exp=29.39, sp=2).
-    // With bonus=1.39: floor(2 * 1.39 / 3) = 0, remainder = 2 SP units per kill!
-    // Across 10 kills (20 independent draws over 3 members), exact SP conservation must
-    // hold (total == 2 * kills) AND at least 2 distinct members must receive SP
-    // (rules out hardcoded unwrap_or(0)/(1)/(2) and silent truncation loss).
-    let (mut c5, _) = login_or_create_char(game_port, ACCOUNT_5, CHAR_5, 0, timeout)
-        .map_err(fail_msg)?;
-    let _ = admin_set_level(c1, 1, timeout);
-    let _ = admin_set_level(c2, 1, timeout);
-    let _ = admin_set_level(&mut c5, 1, timeout);
-    let _ = admin_give_adena(c1, CHAR_1, 5_000, timeout);
-    if let Ok(items) = admin_shop_buy(c1, "weapon-none", 1, 1, timeout)
-        && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
-    {
-        let _ = c1.use_item(wpn.object_id);
-        c1.pump(Duration::from_millis(120));
-    }
-    let _ = admin_teleport_and_appear(
-        c1,
-        YOUNG_KELTIR_SPOT.0,
-        YOUNG_KELTIR_SPOT.1,
-        YOUNG_KELTIR_SPOT.2,
-        timeout,
-    );
-    let _ = admin_teleport_and_appear(
-        c2,
-        YOUNG_KELTIR_SPOT.0 + 30,
-        YOUNG_KELTIR_SPOT.1,
-        YOUNG_KELTIR_SPOT.2,
-        timeout,
-    );
-    let _ = admin_teleport_and_appear(
-        &mut c5,
-        YOUNG_KELTIR_SPOT.0 - 30,
-        YOUNG_KELTIR_SPOT.1,
-        YOUNG_KELTIR_SPOT.2,
-        timeout,
-    );
-    if let Err(e) = form_party(c1, c2, CHAR_2, 0, timeout) {
-        c5.logout_graceful(Duration::from_secs(2));
-        return Err(fail_ev("form_party c1+c2 failed for remainder check", e));
-    }
-    let seq_inv = c5.next_seq();
-    let seq_req = c1.next_seq();
-    if let Err(e) = c1.ask_for_team_up(CHAR_5, 0) {
-        let _ = c1.dismiss_party();
-        c5.logout_graceful(Duration::from_secs(2));
-        return Err(fail_ev("ask_for_team_up c5 failed", e));
-    }
-    if let Err(e) = c5.wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x39)) {
-        let _ = c1.dismiss_party();
-        c5.logout_graceful(Duration::from_secs(2));
-        return Err(fail_ev("c5 did not receive AskJoinParty (0x39)", e));
-    }
-    if let Err(e) = c5.answer_for_team_up(1) {
-        let _ = c1.dismiss_party();
-        c5.logout_graceful(Duration::from_secs(2));
-        return Err(fail_ev("c5 answer_for_team_up failed", e));
-    }
-    if let Err(e) = c1.wait_packet(seq_req, timeout, |p| p.opcode == Some(0x4f)) {
-        let _ = c1.dismiss_party();
-        c5.logout_graceful(Duration::from_secs(2));
-        return Err(fail_ev("c1 did not receive PartySmallWindowAdd (0x4f) for c5", e));
+    // Live TCP E2E: 3 equal Lv1 characters kill Young Keltir (545, loaded from
+    // `data/Npcs/c4_legacy_monsters.json`: exp=35, sp=2). With bonus=1.39:
+    // - EXP per member per kill: floor(35 * 1.39 / 3) = 16 (proves all 3 members participated).
+    // - SP base per member: floor(2 * 1.39 / 3) = 0, remainder = 2 SP units per kill.
+    // Checking per-kill [d_exp1, d_exp2, d_exp5] and [d_sp1, d_sp2, d_sp5] rules out:
+    // (a) 2-member / zero-remainder silent bypasses (bonus 1.3 gives SP [1,1,0], rem=0),
+    // (b) deterministic zero-RNG index stubs (e.g. [1,1,0] every kill), and
+    // (c) 2-member starvation stubs (requiring all 3 members to receive >0 SP over 12 kills).
+    let (keltir_exp, keltir_sp) = load_npc_exp_sp(data_dir, YOUNG_KELTIR_ID).map_err(fail_msg)?;
+    let expected_member_exp = (keltir_exp * 1.39 / 3.0).floor() as i64;
+    let expected_member_base_sp = (keltir_sp * 1.39 / 3.0).floor() as i64;
+    let expected_rem_sp = (keltir_sp.floor() as i64) - expected_member_base_sp * 3;
+    if expected_member_exp <= 0 || expected_rem_sp != 2 {
+        return Err(fail_ev(
+            "unexpected Young Keltir (545) base EXP/SP for 3-member remainder test",
+            format!("exp={keltir_exp}, sp={keltir_sp}, member_exp={expected_member_exp}, rem_sp={expected_rem_sp}"),
+        ));
     }
 
-    let r1_0 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
-    let r2_0 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
-    let r5_0 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
-    let mut kills_done = 0usize;
-    let mut seen = HashSet::new();
-    let target_kills = 10usize;
-    for attempt in 0..16 {
-        if kills_done >= target_kills {
-            break;
-        }
-        let mob = match wait_for_mob(c1, YOUNG_KELTIR_ID, false, &seen, 2500.0, timeout) {
-            Ok(m) => m,
-            Err(_) if attempt < 15 => {
-                seen.clear();
-                c1.pump(Duration::from_millis(600));
-                continue;
-            }
-            Err(_) => break,
-        };
-        seen.insert(mob.object_id);
-        let _ = admin_teleport_and_appear(c1, mob.x + 20, mob.y, mob.z, timeout);
-        let _ = admin_teleport_and_appear(c2, mob.x - 20, mob.y, mob.z, timeout);
-        let _ = admin_teleport_and_appear(&mut c5, mob.x, mob.y + 20, mob.z, timeout);
-        if kill_mob_with_client(c1, mob.object_id, mob.x, mob.y, mob.z, 8, timeout).unwrap_or(false)
+    let (mut c5, _) = login_or_create_char(game_port, ACCOUNT_5, CHAR_5, 0, timeout)
+        .map_err(fail_msg)?;
+    let run_res: Result<String, (String, Option<String>)> = (|| {
+        admin_set_level(c1, 1, timeout).map_err(fail_msg)?;
+        admin_set_level(c2, 1, timeout).map_err(fail_msg)?;
+        admin_set_level(&mut c5, 1, timeout).map_err(fail_msg)?;
+        let _ = admin_give_adena(c1, CHAR_1, 5_000, timeout);
+        if let Ok(items) = admin_shop_buy(c1, "weapon-none", 1, 1, timeout)
+            && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
         {
-            kills_done += 1;
-            c1.pump(Duration::from_millis(200));
+            let _ = c1.use_item(wpn.object_id);
+            c1.pump(Duration::from_millis(120));
         }
-    }
+        admin_teleport_and_appear(
+            c1,
+            YOUNG_KELTIR_SPOT.0,
+            YOUNG_KELTIR_SPOT.1,
+            YOUNG_KELTIR_SPOT.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        admin_teleport_and_appear(
+            c2,
+            YOUNG_KELTIR_SPOT.0 + 30,
+            YOUNG_KELTIR_SPOT.1,
+            YOUNG_KELTIR_SPOT.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        admin_teleport_and_appear(
+            &mut c5,
+            YOUNG_KELTIR_SPOT.0 - 30,
+            YOUNG_KELTIR_SPOT.1,
+            YOUNG_KELTIR_SPOT.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        form_party(c1, c2, CHAR_2, 0, timeout)
+            .map_err(|e| fail_ev("form_party c1+c2 failed for remainder check", e))?;
+        let seq_inv = c5.next_seq();
+        let seq_req = c1.next_seq();
+        c1.ask_for_team_up(CHAR_5, 0)
+            .map_err(|e| fail_ev("ask_for_team_up c5 failed", e))?;
+        c5.wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x39))
+            .map_err(|e| fail_ev("c5 did not receive AskJoinParty (0x39)", e))?;
+        c5.answer_for_team_up(1)
+            .map_err(|e| fail_ev("c5 answer_for_team_up failed", e))?;
+        c1.wait_packet(seq_req, timeout, |p| p.opcode == Some(0x4f))
+            .map_err(|e| fail_ev("c1 did not receive PartySmallWindowAdd (0x4f) for c5", e))?;
+
+        let mut prev1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+        let mut prev2 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+        let mut prev5 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
+        let mut kills_done = 0usize;
+        let mut seen = HashSet::new();
+        let mut per_kill_sp: Vec<[i64; 3]> = Vec::new();
+        let mut distinct_vectors: HashSet<[i64; 3]> = HashSet::new();
+        let mut total_d_sp = [0_i64; 3];
+        let mut gaps = Vec::new();
+        let target_kills = 12usize;
+        for attempt in 0..20 {
+            if kills_done >= target_kills {
+                break;
+            }
+            let mob = match wait_for_mob(c1, YOUNG_KELTIR_ID, false, &seen, 2500.0, timeout) {
+                Ok(m) => m,
+                Err(_) if attempt < 19 => {
+                    seen.clear();
+                    c1.pump(Duration::from_millis(600));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            seen.insert(mob.object_id);
+            admin_teleport_and_appear(c1, mob.x + 20, mob.y, mob.z, timeout).map_err(fail_msg)?;
+            admin_teleport_and_appear(c2, mob.x - 20, mob.y, mob.z, timeout).map_err(fail_msg)?;
+            admin_teleport_and_appear(&mut c5, mob.x, mob.y + 20, mob.z, timeout).map_err(fail_msg)?;
+            if kill_mob_with_client(c1, mob.object_id, mob.x, mob.y, mob.z, 8, timeout).unwrap_or(false)
+            {
+                c1.pump(Duration::from_millis(250));
+                let cur1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+                let cur2 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
+                let cur5 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
+                let d_exp = [
+                    cur1.exp - prev1.exp,
+                    cur2.exp - prev2.exp,
+                    cur5.exp - prev5.exp,
+                ];
+                let d_sp = [
+                    cur1.sp - prev1.sp,
+                    cur2.sp - prev2.sp,
+                    cur5.sp - prev5.sp,
+                ];
+                kills_done += 1;
+                if d_exp != [expected_member_exp, expected_member_exp, expected_member_exp] {
+                    gaps.push(format!(
+                        "kill_{kills_done}_exp_mismatch(actual={d_exp:?},expected=[{expected_member_exp},{expected_member_exp},{expected_member_exp}])"
+                    ));
+                }
+                let kill_sp_sum: i64 = d_sp.iter().sum();
+                if kill_sp_sum != expected_rem_sp || d_sp.iter().any(|&v| v < 0) {
+                    gaps.push(format!(
+                        "kill_{kills_done}_sp_conservation_failed(actual={d_sp:?},sum={kill_sp_sum},expected={expected_rem_sp})"
+                    ));
+                }
+                per_kill_sp.push(d_sp);
+                distinct_vectors.insert(d_sp);
+                for idx in 0..3 {
+                    total_d_sp[idx] += d_sp[idx];
+                }
+                prev1 = cur1;
+                prev2 = cur2;
+                prev5 = cur5;
+            }
+        }
+        if kills_done < 10 {
+            gaps.push(format!("too_few_keltir_kills({kills_done}<10)"));
+        }
+        if distinct_vectors.len() < 2 {
+            gaps.push(format!(
+                "sp_remainder_not_randomized_constant_vector(per_kill={per_kill_sp:?})"
+            ));
+        }
+        let nonzero_members = total_d_sp.iter().filter(|&&d| d > 0).count();
+        if nonzero_members < 3 {
+            gaps.push(format!(
+                "sp_remainder_starved_member(total_d_sp={total_d_sp:?},per_kill={per_kill_sp:?})"
+            ));
+        }
+        if !gaps.is_empty() {
+            return Err(fail_ev(
+                "party remainder random distribution failed live",
+                gaps.join("; "),
+            ));
+        }
+        Ok(format!(
+            "live 3-member SP remainder randomized and conserved per kill across {kills_done} kills (total_d_sp={total_d_sp:?}, distinct_vectors={}, sample={:?})",
+            distinct_vectors.len(),
+            &per_kill_sp[..per_kill_sp.len().min(6)]
+        ))
+    })();
     let _ = c1.dismiss_party();
     c1.pump(Duration::from_millis(200));
     c5.logout_graceful(Duration::from_secs(2));
-
-    let r1_1 = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
-    let r2_1 = read_char_ro(db_path, CHAR_2).map_err(fail_msg)?;
-    let r5_1 = read_char_ro(db_path, CHAR_5).map_err(fail_msg)?;
-    let d_sp = [r1_1.sp - r1_0.sp, r2_1.sp - r2_0.sp, r5_1.sp - r5_0.sp];
-    let total_sp: i64 = d_sp.iter().sum();
-    let expected_sp = (kills_done as i64) * 2;
-    let nonzero_members = d_sp.iter().filter(|&&d| d > 0).count();
-    let mut gaps = Vec::new();
-    if kills_done < 8 {
-        gaps.push(format!("too_few_keltir_kills({kills_done}<8)"));
-    }
-    if total_sp != expected_sp {
-        gaps.push(format!("sp_remainder_not_conserved(actual={total_sp},expected={expected_sp},d_sp={d_sp:?})"));
-    }
-    if nonzero_members < 2 {
-        gaps.push(format!(
-            "sp_remainder_concentrated_on_single_member(d_sp={d_sp:?},kills={kills_done})"
-        ));
-    }
-    if !gaps.is_empty() {
-        return Err(fail_ev("party remainder random distribution failed live", gaps.join("; ")));
-    }
-    Ok(format!(
-        "live 3-member SP remainder distributed randomly and conserved across {kills_done} kills (d_sp={d_sp:?}, total={total_sp})"
-    ))
+    run_res
 }
 
 fn check_new_2_3_strict_3d_radius_1500(
@@ -2328,7 +2370,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     &mut sub,
                     "c4_party_pets_ai::party_remainder_random_distribution",
                     GROUP,
-                    check_new_2_2_remainder_distribution(game_port, &mut c1, &mut c2, &db_path, timeout),
+                    check_new_2_2_remainder_distribution(game_port, &mut c1, &mut c2, &config.data_dir, &db_path, timeout),
                 );
             }
             if config.matches_check("c4_party_pets_ai::party_adena_even_split") {
