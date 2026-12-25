@@ -1782,8 +1782,15 @@ fn audit_fishing_and_rift_vectors(config: &OracleConfig) -> Result<((usize, usiz
                 .iter()
                 .map(|x| x.as_i64().ok_or_else(|| format!("{id}: bad missingRodItemTemplates entry")))
                 .collect::<Result<_, _>>()?;
-            if missing_ids != [6529, 6530, 6531, 6532, 6533, 6534, 7560] {
-                return Err(format!("{id}: missingRodItemTemplates={missing_ids:?} mismatch"));
+            if !missing_ids.is_empty() {
+                return Err(format!("{id}: missingRodItemTemplates={missing_ids:?} expected empty"));
+            }
+            let present_ids: Vec<i64> = req_arr(inp, "itemTemplatesPresent", id)?
+                .iter()
+                .map(|x| x.as_i64().ok_or_else(|| format!("{id}: bad itemTemplatesPresent entry")))
+                .collect::<Result<_, _>>()?;
+            if present_ids != [6529, 6530, 6531, 6532, 6533, 6534, 7560] {
+                return Err(format!("{id}: itemTemplatesPresent={present_ids:?} mismatch"));
             }
             if grades.is_empty() {
                 return Err(format!("{id}: empty expected.grades"));
