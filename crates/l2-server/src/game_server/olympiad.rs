@@ -417,7 +417,27 @@ pub(super) fn on_session_removed(state: &mut WorldState, conn_id: u64) {
         .non_classed_queue
         .retain(|&id| id != char_id);
     reconcile_queue_flags(&mut state.sim.olympiad);
-    if let Some((_, ret)) = state.sim.olympiad.spectators.remove(&char_id) {
+    let mut restore_pos_and_head = state
+        .sim
+        .olympiad
+        .spectators
+        .remove(&char_id)
+        .map(|(_, ret)| ret);
+    for m in &mut state.sim.olympiad.matches {
+        if m.char_a_id == char_id || m.char_b_id == char_id {
+            if m.disconnected_char_id.is_none() {
+                m.disconnected_char_id = Some(char_id);
+            }
+            if m.phase != OlympiadMatchPhase::PreNotice {
+                restore_pos_and_head = Some(if m.char_a_id == char_id {
+                    m.return_a
+                } else {
+                    m.return_b
+                });
+            }
+        }
+    }
+    if let Some(ret) = restore_pos_and_head {
         if let Ok(entity_id) = u32::try_from(char_id) {
             let _ = state
                 .hot_world
@@ -432,11 +452,6 @@ pub(super) fn on_session_removed(state: &mut WorldState, conn_id: u64) {
             .and_then(|s| s.actor.as_mut())
         {
             actor.head = ret.3;
-        }
-    }
-    for m in &mut state.sim.olympiad.matches {
-        if m.disconnected_char_id.is_none() && (m.char_a_id == char_id || m.char_b_id == char_id) {
-            m.disconnected_char_id = Some(char_id);
         }
     }
 }

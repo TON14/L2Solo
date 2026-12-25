@@ -1466,6 +1466,7 @@ impl GameRuntime {
                 any_moved = true;
             }
             if !olympiad::is_spectating(&state, char_id)
+                && !olympiad::is_in_active_olympiad_match(&state, char_id)
                 && ((just_arrived && prev != Some((ix, iy, iz))) || dist_sq >= DURABLE_MOVE_STEP_SQ)
             {
                 to_commit.push((char_id, ix, iy, iz, head));

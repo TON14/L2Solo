@@ -561,6 +561,7 @@ impl GameRuntime {
         };
 
         if !super::olympiad::is_spectating(state, char_id)
+            && !super::olympiad::is_in_active_olympiad_match(state, char_id)
             && state.last_committed_pos.get(&char_id).copied() != Some((stop_x, stop_y, stop_z))
         {
             if let Ok(mut st) = self.store.lock() {
@@ -770,7 +771,10 @@ impl GameRuntime {
                 }
                 None => true,
             };
-            if moved_far && !super::olympiad::is_spectating(state, char_id) {
+            if moved_far
+                && !super::olympiad::is_spectating(state, char_id)
+                && !super::olympiad::is_in_active_olympiad_match(state, char_id)
+            {
                 if let Ok(mut st) = self.store.lock() {
                     let _ = st.record_location(char_id, loc_x, loc_y, target_z, head, false);
                 }

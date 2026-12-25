@@ -95,8 +95,8 @@ const PRIEST_OF_DUSK_GODDARD_ID: i32 = 8693;
 const PRIEST_OF_DUSK_GODDARD_SPOT: (i32, i32, i32) = (149_888, -56_624, -2_976);
 const FESTIVAL_GUIDE_DAWN_0_ID: i32 = 8127;
 const FESTIVAL_GUIDE_DAWN_0_SPOT: (i32, i32, i32) = (-79_201, 111_960, -4_896);
-const FESTIVAL_GUIDE_DUSK_0_ID: i32 = 8137;
-const FESTIVAL_GUIDE_DUSK_0_SPOT: (i32, i32, i32) = (-77_192, 87_754, -5_152);
+const FESTIVAL_GUIDE_DUSK_1_ID: i32 = 8138;
+const FESTIVAL_GUIDE_DUSK_1_SPOT: (i32, i32, i32) = (-76_940, 86_522, -5_152);
 const DAWN_FESTIVAL_WAVE_0_SPOT: (i32, i32, i32) = (-79_190, 113_660, -4_895);
 const LITH_SCOUT_ID: i32 = 1166;
 const LITH_SCOUT_SPOT_1: (i32, i32, i32) = (-43_005, 210_862, -5_046);
@@ -1189,7 +1189,7 @@ fn loot_seal_stones_from_lith_scout(
 ) -> Result<(i64, i64), String> {
     admin_teleport_and_appear(c, spot.0, spot.1, spot.2, timeout)?;
     let mut excluded = HashSet::new();
-    for _attempt in 0..4 {
+    for _attempt in 0..8 {
         let blue = read_item_total_ro(db_path, char_name, SEAL_STONE_BLUE_ID)?;
         let red = read_item_total_ro(db_path, char_name, SEAL_STONE_RED_ID)?;
         if blue >= min_blue && red >= min_red {
@@ -1642,7 +1642,7 @@ fn check_new_3_9_olympiad_min5_and_bonus(
     // Live E2E: isolated 0-bot server with 6 real TCP clients (5 queued Duelists + 1 spectator).
     let _slot = config.acquire_server_slot();
     let ini = format!(
-        "{}\n[General]\nautoClassMaster = true\n\n[Olympiad]\nwindowStartHour = 0\nwindowEndHour = 24\npreNoticeSeconds = 1\nprepSeconds = 2\nmatchSeconds = 60\nminParticipants = 5\nweekSeconds = 20\n",
+        "{}\n[General]\nautoClassMaster = true\n\n[Olympiad]\nwindowStartHour = 0\nwindowEndHour = 24\npreNoticeSeconds = 1\nprepSeconds = 2\nmatchSeconds = 60\nminParticipants = 5\nweekSeconds = 30\n",
         oracle_base_ini_content()
     );
     let opts = HarnessOptions {
@@ -1829,6 +1829,18 @@ fn check_new_3_9_olympiad_min5_and_bonus(
             } else if spelled.iter().any(|sp| !sp.effects.is_empty()) {
                 gaps.push(format!("char{}_buffs_not_cleansed_on_entry({spelled:?})", i + 1));
             }
+            // Also verify the combatant's own AbnormalStatusUpdate (0x7f) was cleared to empty (defeats stub 0xfe:0x2a).
+            let abn_after: Vec<_> = clients[i]
+                .packets_from(seq_before_reg[i])
+                .filter(|p| p.opcode == Some(0x7f))
+                .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+                .collect();
+            if abn_after.is_empty() || !abn_after.last().is_some_and(Vec::is_empty) {
+                gaps.push(format!(
+                    "char{}_abnormal_status_0x7f_not_cleared_on_entry({abn_after:?})",
+                    i + 1
+                ));
+            }
         }
         if !saw_pre_notice {
             gaps.push("missing_live_PreNotice_sysmsg_614".to_string());
@@ -1904,6 +1916,15 @@ fn check_new_3_9_olympiad_min5_and_bonus(
             gaps.push("spectator_uinfo_object_id_mismatch".to_string());
         }
 
+        // Snapshot pre-disconnect points and bonus step so settlement validation is exact even if a weekly tick fires.
+        let ia_pts_before = read_olympiad_noble_ro(&db_path, names[ia])?
+            .map(|r| r.0)
+            .ok_or_else(|| "combatant A noble row missing before disconnect".to_string())?;
+        let ib_pts_before = read_olympiad_noble_ro(&db_path, names[ib])?
+            .map(|r| r.0)
+            .ok_or_else(|| "combatant B noble row missing before disconnect".to_string())?;
+        let step_before_dc = read_olympiad_meta_ro(&db_path, "weekly_bonus_step")?.unwrap_or(0);
+
         // Disconnect combatant A to settle Stadium 1 authentically; assert BOTH surviving B and spectator
         // receive strictly decoded ExOlympiadMatchEnd (0xfe 0x2c) AND ExOlympiadMode(0).
         let seq_b_end = clients[ib].next_seq();
@@ -1931,21 +1952,56 @@ fn check_new_3_9_olympiad_min5_and_bonus(
             gaps.push(format!("match_end_packets_missing(b_end={b_end},b_m0={b_m0},sp_end={sp_end},sp_m0={sp_m0})"));
         }
 
-        // Verify read-only SQLite settled Stadium 1 match with C4 ceil point transfer.
+        // Verify disconnected combatant A's saved SQLite location was restored to pre-match town coords
+        // (OLYMPIAD_MANAGER_GODDARD_SPOT, where all 5 contenders registered — NOT Stadium 1).
+        let orig_a = OLYMPIAD_MANAGER_GODDARD_SPOT;
+        let pos_deadline = Instant::now() + Duration::from_secs(6);
+        let mut after_dc_a = (0, 0, 0);
+        while Instant::now() < pos_deadline {
+            after_dc_a = read_char_pos_ro(&db_path, names[ia])?;
+            if (after_dc_a.0 - orig_a.0).abs() <= 25 && (after_dc_a.1 - orig_a.1).abs() <= 25 {
+                break;
+            }
+            clients[5].pump(Duration::from_millis(150));
+        }
+        if (after_dc_a.0 - orig_a.0).abs() > 25
+            || (after_dc_a.1 - orig_a.1).abs() > 25
+            || (after_dc_a.2 - orig_a.2).abs() > 20
+        {
+            gaps.push(format!(
+                "contestant_disconnect_stranded_pos(orig={orig_a:?},after={after_dc_a:?})"
+            ));
+        }
+
+        // Verify read-only SQLite settled Stadium 1 match with exact C4 ceil point transfer.
+        let step_after_dc = read_olympiad_meta_ro(&db_path, "weekly_bonus_step")?.unwrap_or(0);
+        let step_delta = (step_after_dc - step_before_dc).max(0);
         let win_row = read_olympiad_noble_ro(&db_path, names[ib])?;
         let lose_row = read_olympiad_noble_ro(&db_path, names[ia])?;
         match (win_row, lose_row) {
             (Some((wp, wd, ww, _)), Some((lp, ld, _, ll))) => {
-                // Initial points 18 (or 18+bonus if a week tick coincided); winner delta == loser delta == ceil(min/3) == 6.
-                if wd < 1 || ww < 1 || ld < 1 || ll < 1 || wp - lp != 12 {
-                    gaps.push(format!("settled_points_unexpected(win=({wp},{wd},{ww}),lose=({lp},{ld},{ll}))"));
+                let mut matched_transfer = false;
+                for k in 0..=step_delta {
+                    let pre_bonus = k * 3;
+                    let post_bonus = (step_delta - k) * 3;
+                    let (_, exp_w, exp_l) =
+                        olympiad_point_transfer(ib_pts_before + pre_bonus, ia_pts_before + pre_bonus, 3);
+                    if wp == exp_w + post_bonus && lp == exp_l + post_bonus {
+                        matched_transfer = true;
+                        break;
+                    }
+                }
+                if wd < 1 || ww < 1 || ld < 1 || ll < 1 || !matched_transfer {
+                    gaps.push(format!(
+                        "settled_points_unexpected(pre=({ib_pts_before},{ia_pts_before}),step_delta={step_delta},win=({wp},{wd},{ww}),lose=({lp},{ld},{ll}))"
+                    ));
                 }
             }
             other => gaps.push(format!("settled_noble_rows_missing({other:?})")),
         }
 
         // Wait for live weekly +3 bonus step to advance and verify spectator gained exactly +3 * steps.
-        let bonus_deadline = Instant::now() + Duration::from_secs(26);
+        let bonus_deadline = Instant::now() + Duration::from_secs(38);
         let mut step_after = step_before;
         while Instant::now() < bonus_deadline && step_after <= step_before {
             clients[5].pump(Duration::from_millis(250));
@@ -2226,11 +2282,11 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
     //    - Dawn (c1, c3) Seal 1; Dusk (c2, c4) Seal 2.
     //    - c1 & c2 kill real Lith Scouts (1166) to loot Seal Stones; c1 contributes 100 Blue (300 pts),
     //      c2 contributes 10 Red (100 pts) -> live stones 375 vs 125.
-    //    - Dawn registers & scores Bracket 0 (+60, pot=2700); Dusk registers Bracket 0 (0 score, pot=5400).
+    //    - Dawn registers & scores Bracket 0 (+60, pot=2700); Dusk registers Bracket 1 (0 score, pot=4500).
     //    - Live 0xf5 p1 asserts floor rounding: Dawn 435 -> 77%, Dusk 125 -> 22% (sum 99%, NOT 100%).
     //    - Live 0xf5 p3 asserts Seal 1 Dawn 100% / Dusk 0% and Seal 2 Dusk 100% / Dawn 0%.
     //    - Wait for SSQ_RESULTS (period=2) and assert read-only SQLite festival prizes conserved the
-    //      full pooled 5400 fee (2700 each to Dawn winners c1 & c3) with 0 residual pot!
+    //      full cross-bracket pooled 7200 fee (3600 each to Dawn winners c1 & c3) with 0 residual in b0 & b1!
     let _slot = config.acquire_server_slot();
     let ini = format!(
         "{}\n[General]\ndropChanceRate = 50\n\n[SevenSigns]\nphaseMinutes = 2\ndawnFee = 0\nfestivalMinPlayers = 1\n",
@@ -2296,9 +2352,9 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         c4.bypass("seven-signs join 2")?;
         c4.pump(Duration::from_millis(200));
 
-        // Loot real Seal Stones on c1 and c2 from distinct Lith Scout spawns.
+        // Loot real Seal Stones on c1 (Dawn b0 needs 900) and c2 (Dusk b1 needs 1500 + 10 Red) from distinct Lith Scout spawns.
         loot_seal_stones_from_lith_scout(&mut c1, ui1.actor_id, &db_path, "HeadlessChar1", LITH_SCOUT_SPOT_1, 1_000, 0, timeout)?;
-        loot_seal_stones_from_lith_scout(&mut c2, ui2.actor_id, &db_path, "HeadlessChar2", LITH_SCOUT_SPOT_2, 900, 10, timeout)?;
+        loot_seal_stones_from_lith_scout(&mut c2, ui2.actor_id, &db_path, "HeadlessChar2", LITH_SCOUT_SPOT_2, 1_500, 10, timeout)?;
 
         // Contribute real stones: Dawn 100 Blue (300 pts), Dusk 10 Red (100 pts) -> 375 vs 125.
         talk_to_npc_at(&mut c1, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)?;
@@ -2308,22 +2364,24 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         c2.bypass("seven-signs contribute 6362 10")?;
         c2.pump(Duration::from_millis(250));
 
-        // Form Dawn & Dusk parties and register both sides in Bracket 0 (pooled pot = 5400).
+        // Form Dawn (Bracket 0, pot=2700) & Dusk (Bracket 1, pot=4500) parties so cross-bracket
+        // pooling MUST transfer losing Bracket 1 fees into winning Bracket 0 (total 7200 -> 3600x2).
         admin_teleport_and_appear(&mut c3, FESTIVAL_GUIDE_DAWN_0_SPOT.0, FESTIVAL_GUIDE_DAWN_0_SPOT.1, FESTIVAL_GUIDE_DAWN_0_SPOT.2, timeout)?;
         admin_teleport_and_appear(&mut c1, FESTIVAL_GUIDE_DAWN_0_SPOT.0, FESTIVAL_GUIDE_DAWN_0_SPOT.1, FESTIVAL_GUIDE_DAWN_0_SPOT.2, timeout)?;
         form_party(&mut c1, &mut c3, "HeadlessChar3", 0, timeout)?;
 
-        admin_teleport_and_appear(&mut c4, FESTIVAL_GUIDE_DUSK_0_SPOT.0, FESTIVAL_GUIDE_DUSK_0_SPOT.1, FESTIVAL_GUIDE_DUSK_0_SPOT.2, timeout)?;
-        admin_teleport_and_appear(&mut c2, FESTIVAL_GUIDE_DUSK_0_SPOT.0, FESTIVAL_GUIDE_DUSK_0_SPOT.1, FESTIVAL_GUIDE_DUSK_0_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut c4, FESTIVAL_GUIDE_DUSK_1_SPOT.0, FESTIVAL_GUIDE_DUSK_1_SPOT.1, FESTIVAL_GUIDE_DUSK_1_SPOT.2, timeout)?;
+        admin_teleport_and_appear(&mut c2, FESTIVAL_GUIDE_DUSK_1_SPOT.0, FESTIVAL_GUIDE_DUSK_1_SPOT.1, FESTIVAL_GUIDE_DUSK_1_SPOT.2, timeout)?;
         form_party(&mut c2, &mut c4, "HeadlessChar4", 0, timeout)?;
 
         admin_set_level(&mut c1, 31, timeout)?;
         let _ = admin_full_buff(&mut c1, timeout);
         wait_for_festival_window_register(&mut c1, FESTIVAL_GUIDE_DAWN_0_ID, FESTIVAL_GUIDE_DAWN_0_SPOT, SEAL_STONE_BLUE_ID, timeout)?;
-        wait_for_festival_window_register(&mut c2, FESTIVAL_GUIDE_DUSK_0_ID, FESTIVAL_GUIDE_DUSK_0_SPOT, SEAL_STONE_BLUE_ID, timeout)?;
-        let combined_pot = read_festival_pot_ro(&db_path, 1, 0)?.unwrap_or(0);
-        if combined_pot != 5_400 {
-            gaps.push(format!("live_combined_festival_pot={combined_pot}_expected_5400"));
+        wait_for_festival_window_register(&mut c2, FESTIVAL_GUIDE_DUSK_1_ID, FESTIVAL_GUIDE_DUSK_1_SPOT, SEAL_STONE_BLUE_ID, timeout)?;
+        let pot_b0 = read_festival_pot_ro(&db_path, 1, 0)?.unwrap_or(0);
+        let pot_b1 = read_festival_pot_ro(&db_path, 1, 1)?.unwrap_or(0);
+        if pot_b0 != 2_700 || pot_b1 != 4_500 {
+            gaps.push(format!("live_festival_pots_mismatch(b0={pot_b0}_exp_2700,b1={pot_b1}_exp_4500)"));
         }
 
         // Dawn scores >= 1 Blood Offering (Dusk leaves score = 0).
@@ -2377,7 +2435,8 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
             (d1, d3) => gaps.push(format!("unexpected_0xf5_payload(p1={d1:?},p3={d3:?})")),
         }
 
-        // Wait for SSQ_RESULTS (period >= 2) and verify live pooled payout conservation (5400 -> 2700+2700, residual 0).
+        // Wait for SSQ_RESULTS (period >= 2) and verify live cross-bracket pooled payout conservation
+        // (Dawn b0=2700 + Dusk losing b1=4500 => 7200 -> 3600x2, both residual pots = 0).
         let res_deadline = Instant::now() + Duration::from_secs(115);
         let mut saw_results = false;
         while Instant::now() < res_deadline {
@@ -2409,10 +2468,16 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
                 c1.pump(Duration::from_millis(250));
             }
             let paid_sum: i64 = prizes.iter().map(|p| p.1).sum();
-            let residual = read_festival_pot_ro(&db_path, 1, 0)?.unwrap_or(-1);
-            if prizes.len() != 2 || paid_sum != 5_400 || prizes.iter().any(|p| p.1 != 2_700) || residual != 0 {
+            let residual_b0 = read_festival_pot_ro(&db_path, 1, 0)?.unwrap_or(-1);
+            let residual_b1 = read_festival_pot_ro(&db_path, 1, 1)?.unwrap_or(-1);
+            if prizes.len() != 2
+                || paid_sum != 7_200
+                || prizes.iter().any(|p| p.1 != 3_600)
+                || residual_b0 != 0
+                || residual_b1 != 0
+            {
                 gaps.push(format!(
-                    "live_festival_pool_payout_mismatch(prizes={prizes:?},paid={paid_sum},residual={residual})"
+                    "live_festival_pool_payout_mismatch(prizes={prizes:?},paid={paid_sum},residual_b0={residual_b0},residual_b1={residual_b1})"
                 ));
             }
         }
@@ -2429,7 +2494,7 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
     if !gaps.is_empty() {
         return Err(fail_ev("Seven Signs rounding / festival pool / 0xf5 gap", gaps.join("; ")));
     }
-    Ok("SSQ floor/narrow-lead, 35%/10% neg+pos, seal=0 excl, live stones+Festival (435=77% vs 125=22%), 0xf5 p1/p3, and live pool payout (5400 -> 2700x2) verified".to_string())
+    Ok("SSQ floor/narrow-lead, 35%/10% neg+pos, seal=0 excl, live stones+Festival (435=77% vs 125=22%), 0xf5 p1/p3, and live cross-bracket pool payout (b0=2700 + b1=4500 -> 3600x2, res=0/0) verified".to_string())
 }
 
 fn check_new_3_14_olympiad_ceil_points_and_timings(
