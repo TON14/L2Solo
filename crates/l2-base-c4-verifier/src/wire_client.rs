@@ -3697,7 +3697,7 @@ pub fn decode_ex_olympiad_spelled_info(buf: &[u8]) -> Result<ExOlympiadSpelledIn
     let count = checked_count(r.read_d()?, "ex_olympiad_spelled_info.effects", r.remaining(), 10)?;
     let mut effects = Vec::with_capacity(count);
     for _ in 0..count {
-        effects.push((r.read_d()?, r.read_h()? as u16, r.read_d()?));
+        effects.push((r.read_d()?, u16::from_le_bytes(r.read_h()?.to_le_bytes()), r.read_d()?));
     }
     if r.remaining() > 11 {
         return Err(DecodeError::InvalidCount {

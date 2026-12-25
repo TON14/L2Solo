@@ -217,7 +217,10 @@ pub fn compute_festival_pool_payouts(
     let mut winning_brackets: Vec<(u8, i128)> = Vec::new();
     let mut losing_brackets: Vec<u8> = Vec::new();
 
-    for bracket in 0..FESTIVAL_POINTS.len() as u8 {
+    for (idx, &weight_i32) in FESTIVAL_POINTS.iter().enumerate() {
+        let Ok(bracket) = u8::try_from(idx) else {
+            break;
+        };
         let win_rec = records_by_bracket_side.get(&(bracket, winner));
         let lose_score = records_by_bracket_side
             .get(&(bracket, loser))
@@ -225,7 +228,7 @@ pub fn compute_festival_pool_payouts(
         let win_score = win_rec.map_or(0, |r| r.score.max(0));
         let pot = pots.get(&bracket).copied().unwrap_or(0).max(0);
         if win_score > lose_score && win_rec.is_some_and(|r| !r.members.is_empty()) {
-            let weight = i128::from(FESTIVAL_POINTS[usize::from(bracket)]);
+            let weight = i128::from(weight_i32);
             win_weight_sum += weight;
             winning_brackets.push((bracket, weight));
         } else if pot > 0 {
@@ -256,18 +259,19 @@ pub fn compute_festival_pool_payouts(
         let Some(rec) = records_by_bracket_side.get(&(bracket, winner)) else {
             continue;
         };
-        let member_count = i128::from(rec.members.len() as i64);
+        let member_count = i128::from(rec.members.len() as u64);
         if member_count <= 0 || total_pot <= 0 {
-            let clamped = total_pot.clamp(0, i128::from(i64::MAX)) as i64;
+            let clamped = i64::try_from(total_pot.clamp(0, i128::from(i64::MAX))).unwrap_or(i64::MAX);
             out.residual_pots.insert(bracket, clamped);
             continue;
         }
         let per_member_i128 = (total_pot / member_count).clamp(0, i128::from(i64::MAX));
-        let per_member = per_member_i128 as i64;
+        let per_member = i64::try_from(per_member_i128).unwrap_or(i64::MAX);
         let residual_i128 = total_pot - per_member_i128 * member_count;
-        let residual = residual_i128.clamp(0, i128::from(i64::MAX)) as i64;
+        let residual = i64::try_from(residual_i128.clamp(0, i128::from(i64::MAX))).unwrap_or(i64::MAX);
+        let own_pot_i64 = i64::try_from(own_pot.clamp(0, i128::from(i64::MAX))).unwrap_or(i64::MAX);
         let shares: Vec<(i64, i64)> = rec.members.iter().map(|&m| (m, per_member)).collect();
-        if per_member > 0 || residual != (own_pot.clamp(0, i128::from(i64::MAX)) as i64) {
+        if per_member > 0 || residual != own_pot_i64 {
             out.winning_payouts.insert(bracket, (shares, residual));
             out.residual_pots.insert(bracket, residual);
         }
@@ -329,12 +333,12 @@ pub fn compute_standings(
     let dusk_stones = if total_raw_i128 == 0 {
         0
     } else {
-        ((500_i128 * i128::from(dusk.raw)) / denom_i128) as i64
+        i64::try_from((500_i128 * i128::from(dusk.raw)) / denom_i128).unwrap_or(i64::MAX)
     };
     let dawn_stones = if total_raw_i128 == 0 {
         0
     } else {
-        ((500_i128 * i128::from(dawn.raw)) / denom_i128) as i64
+        i64::try_from((500_i128 * i128::from(dawn.raw)) / denom_i128).unwrap_or(i64::MAX)
     };
     for (team, stones) in [(&mut dusk, dusk_stones), (&mut dawn, dawn_stones)] {
         team.stones = stones;
@@ -344,8 +348,10 @@ pub fn compute_standings(
             .saturating_add(team.votes[3]);
         if voted_total > 0 {
             for seal in 1..=3usize {
-                team.percent[seal] =
-                    ((i128::from(team.votes[seal]) * 100) / i128::from(voted_total)) as i64;
+                team.percent[seal] = i64::try_from(
+                    (i128::from(team.votes[seal]) * 100) / i128::from(voted_total),
+                )
+                .unwrap_or(i64::MAX);
             }
         }
     }

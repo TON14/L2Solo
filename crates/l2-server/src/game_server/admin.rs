@@ -1284,7 +1284,7 @@ pub(super) fn handle_bypass_admin_grant_noblesse(
         Ok((_, false)) => "Admin: Character must be level 75+ for Noblesse.".to_string(),
         Err(err) => format!("Admin: failed to grant Noblesse: {err}"),
     };
-    let speak = encode_speak(char_id as i32, CHAT_ALL, &actor_name, &msg);
+    let speak = encode_speak(i32::try_from(char_id).unwrap_or(i32::MAX), CHAT_ALL, &actor_name, &msg);
     queue_send(&mut state.sessions, conn_id, &speak, outbound);
 }
 

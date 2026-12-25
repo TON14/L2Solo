@@ -39,8 +39,8 @@ use l2_siege_core::manor::{
 use l2_siege_core::olympiad::{
     olympiad_month_bounds_utc, olympiad_point_transfer, olympiad_points_at_day,
     olympiad_queue_can_start, OlympiadParams, OLYMPIAD_ARENA_COUNT, OLYMPIAD_CLASSED_PRIORITY_CAP,
-    OLYMPIAD_MIN_PARTICIPANTS, OLYMPIAD_NON_CLASSED_PRIORITY_CAP, OLYMPIAD_PREP_SECONDS,
-    OLYMPIAD_PRE_NOTICE_SECONDS,
+    OLYMPIAD_MATCH_SECONDS, OLYMPIAD_MIN_PARTICIPANTS, OLYMPIAD_NON_CLASSED_PRIORITY_CAP,
+    OLYMPIAD_PREP_SECONDS, OLYMPIAD_PRE_NOTICE_SECONDS,
 };
 use l2_siege_core::rules::{settings, territory_castle_id, SiegeSettingsInput, HEADQUARTERS};
 use l2_siege_core::seven_signs::{
@@ -104,7 +104,8 @@ const LITH_SCOUT_SPOT_2: (i32, i32, i32) = (-41_862, 213_494, -5_048);
 const SEAL_STONE_BLUE_ID: i32 = 6360;
 const SEAL_STONE_RED_ID: i32 = 6362;
 const BLOOD_OFFERING_ID: i32 = 5901;
-const D_GRADE_CLAYMORE_ID: i32 = 70;
+const D_GRADE_ELVEN_LONG_SWORD_ID: i32 = 2499;
+const BRIGANDINE_SHIELD_ID: i32 = 2493;
 const SOULSHOT_D_ID: i32 = 1463;
 const FESTIVAL_WAVE_0_MOB_IDS: &[i32] = &[12_624, 12_625, 12_626, 12_623];
 const RUNE_TOWN_SPOT: (i32, i32) = (36_048, -48_208);
@@ -999,28 +1000,27 @@ fn read_festival_prizes_ro(db_path: &Path, cycle: i32, bracket: i32) -> Result<V
 
 fn equip_festival_fighter(c: &mut C4WireClient, timeout: Duration) -> Result<(), String> {
     admin_set_level(c, 29, timeout)?;
-    let items = admin_shop_buy(c, "weapon-d", D_GRADE_CLAYMORE_ID, 1, timeout)?;
-    if let Some(wpn) = items.iter().find(|i| i.item_id == D_GRADE_CLAYMORE_ID) {
-        c.use_item(wpn.object_id)?;
-        c.pump(Duration::from_millis(120));
-    }
-    if let Ok(arm) = admin_shop_buy(c, "armor-d", 352, 1, timeout)
-        && let Some(it) = arm.iter().find(|i| i.item_id == 352)
-    {
-        let _ = c.use_item(it.object_id);
+    let items = admin_shop_buy(c, "weapon-d", D_GRADE_ELVEN_LONG_SWORD_ID, 1, timeout)?;
+    let wpn = items
+        .iter()
+        .find(|i| i.item_id == D_GRADE_ELVEN_LONG_SWORD_ID)
+        .ok_or_else(|| format!("missing bought weapon {D_GRADE_ELVEN_LONG_SWORD_ID}"))?;
+    c.use_item(wpn.object_id)?;
+    c.pump(Duration::from_millis(120));
+    // Equip complete D-grade Brigandine heavy set + shield (replaces prior C-grade 609 gloves).
+    for aid in [352, 2378, 2411, 2449, 2425, BRIGANDINE_SHIELD_ID] {
+        let arm = admin_shop_buy(c, "armor-d", aid, 1, timeout)?;
+        let it = arm
+            .iter()
+            .find(|i| i.item_id == aid)
+            .ok_or_else(|| format!("missing bought armor-d item {aid}"))?;
+        c.use_item(it.object_id)?;
         c.pump(Duration::from_millis(80));
     }
-    for aid in [2378, 2411, 609, 2428] {
-        if let Ok(arm) = admin_shop_buy(c, "armor-d", aid, 1, timeout)
-            && let Some(it) = arm.iter().find(|i| i.item_id == aid)
-        {
-            let _ = c.use_item(it.object_id);
-            c.pump(Duration::from_millis(60));
-        }
-    }
     let _ = admin_shop_buy(c, "supply-potions", 1539, 25, timeout);
-    let _ = admin_shop_buy(c, "supply-potions", 5592, 25, timeout);
-    if admin_shop_buy(c, "supply-soulshots", SOULSHOT_D_ID, 200, timeout).is_ok() {
+    // Greater CP Potion (5592) weighs 500 each; keep stack small to avoid overweight load.
+    let _ = admin_shop_buy(c, "supply-potions", 5592, 10, timeout);
+    if admin_shop_buy(c, "supply-soulshots", SOULSHOT_D_ID, 500, timeout).is_ok() {
         let _ = c.auto_soulshot(SOULSHOT_D_ID, true);
         c.pump(Duration::from_millis(100));
     }
@@ -1030,6 +1030,7 @@ fn equip_festival_fighter(c: &mut C4WireClient, timeout: Duration) -> Result<(),
 
 fn kill_target_and_collect_drops(
     c: &mut C4WireClient,
+    self_obj_id: i32,
     mob_obj_id: i32,
     mx: i32,
     my: i32,
@@ -1062,6 +1063,15 @@ fn kill_target_and_collect_drops(
             last_send = Instant::now();
         }
         let _ = c.poll_packet(Duration::from_millis(120));
+        if c.packets_from(seq_kill).any(|p| {
+            p.opcode == Some(0x06)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == self_obj_id
+        }) {
+            return Err(format!(
+                "player object_id={self_obj_id} died while killing target mob object_id={mob_obj_id} at ({mx},{my},{mz})"
+            ));
+        }
         if c.packets_from(seq_kill).any(|p| {
             p.opcode == Some(0x06)
                 && p.body.len() >= 5
@@ -1110,8 +1120,29 @@ fn kill_target_and_collect_drops(
             .filter(|p| p.opcode == Some(0x06) && p.body.len() >= 5)
             .map(|p| i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]))
             .collect();
+        let mob_deleted = c.packets_from(seq_kill).any(|p| {
+            p.opcode == Some(0x12)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mob_obj_id
+        });
+        let mob_moves = c
+            .packets_from(seq_kill)
+            .filter(|p| {
+                p.opcode == Some(0x01)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == mob_obj_id
+            })
+            .count();
+        let skill_cnt = c.packets_from(seq_kill).filter(|p| p.opcode == Some(0x48)).count();
+        let last_abn: Vec<i32> = c
+            .packets_from(seq_kill)
+            .filter(|p| p.opcode == Some(0x7f))
+            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+            .last()
+            .map(|es| es.into_iter().map(|e| e.0).collect())
+            .unwrap_or_default();
         return Err(format!(
-            "failed to kill target mob object_id={mob_obj_id} at ({mx},{my},{mz}) (to_mob={to_mob_cnt}x={to_mob_dmg}dmg,atk={atk_cnt},samples={atk_samples:?},die={die_cnt}:{die_ids:?},fail={fail_cnt},msgs={msgs:?})"
+            "failed to kill target mob object_id={mob_obj_id} at ({mx},{my},{mz}) (to_mob={to_mob_cnt}x={to_mob_dmg}dmg,atk={atk_cnt},samples={atk_samples:?},die={die_cnt}:{die_ids:?},del={mob_deleted},moves={mob_moves},skills={skill_cnt},abn={last_abn:?},fail={fail_cnt},msgs={msgs:?})"
         ));
     }
     if !pickup_item_ids.is_empty() {
@@ -1148,6 +1179,7 @@ fn kill_target_and_collect_drops(
 
 fn loot_seal_stones_from_lith_scout(
     c: &mut C4WireClient,
+    self_obj_id: i32,
     db_path: &Path,
     char_name: &str,
     spot: (i32, i32, i32),
@@ -1167,6 +1199,7 @@ fn loot_seal_stones_from_lith_scout(
         excluded.insert(mob.object_id);
         kill_target_and_collect_drops(
             c,
+            self_obj_id,
             mob.object_id,
             mob.x,
             mob.y,
@@ -1250,6 +1283,7 @@ fn wait_for_festival_wave_mob(
 
 fn score_live_dawn_festival_kills(
     leader: &mut C4WireClient,
+    leader_obj_id: i32,
     db_path: &Path,
     leader_name: &str,
     target_kills: i64,
@@ -1279,7 +1313,7 @@ fn score_live_dawn_festival_kills(
     for _kill_idx in 0..target_kills {
         let (oid, mx, my, mz) = wait_for_festival_wave_mob(leader, &excluded, timeout)?;
         excluded.insert(oid);
-        kill_target_and_collect_drops(leader, oid, mx, my, mz, &[], &potion_oids, timeout)?;
+        kill_target_and_collect_drops(leader, leader_obj_id, oid, mx, my, mz, &[], &potion_oids, timeout)?;
     }
     let offerings = read_item_total_ro(db_path, leader_name, BLOOD_OFFERING_ID)?;
     if offerings < target_kills {
@@ -1416,7 +1450,7 @@ fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Dura
     let game_port = harness.game_port();
     let db_path = harness.db_path().to_path_buf();
     let res = (|| -> Result<(), String> {
-        let (mut c1, _) = login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout)?;
+        let (mut c1, ui1) = login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout)?;
         let (mut c2, _) = login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout)?;
         equip_festival_fighter(&mut c1, timeout)?;
         admin_set_level(&mut c2, 29, timeout)?;
@@ -1479,7 +1513,7 @@ fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Dura
         }
 
         // Loot real Seal Stones from Lith Scout (1166) with zero SQL seeding.
-        loot_seal_stones_from_lith_scout(&mut c1, &db_path, CHAR_1, LITH_SCOUT_SPOT_1, 900, 270, timeout)?;
+        loot_seal_stones_from_lith_scout(&mut c1, ui1.actor_id, &db_path, CHAR_1, LITH_SCOUT_SPOT_1, 900, 270, timeout)?;
         admin_teleport_and_appear(&mut c2, FESTIVAL_GUIDE_DAWN_0_SPOT.0, FESTIVAL_GUIDE_DAWN_0_SPOT.1, FESTIVAL_GUIDE_DAWN_0_SPOT.2, timeout)?;
         admin_teleport_and_appear(&mut c1, FESTIVAL_GUIDE_DAWN_0_SPOT.0, FESTIVAL_GUIDE_DAWN_0_SPOT.1, FESTIVAL_GUIDE_DAWN_0_SPOT.2, timeout)?;
         form_party(&mut c1, &mut c2, CHAR_2, 0, timeout)?;
@@ -1492,7 +1526,7 @@ fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Dura
         if pot_after != 2_700 {
             gaps.push(format!("live_festival_pot_after_register={pot_after}_expected_2700"));
         }
-        let offerings = score_live_dawn_festival_kills(&mut c1, &db_path, CHAR_1, 2, timeout)?;
+        let offerings = score_live_dawn_festival_kills(&mut c1, ui1.actor_id, &db_path, CHAR_1, 2, timeout)?;
         let db_score = read_festival_score_ro(&db_path, 1, 0, i32::from(SIDE_DAWN))?.unwrap_or(0);
         if db_score < 2 {
             gaps.push(format!("live_festival_db_score={db_score}_expected_>=2(offerings={offerings})"));
@@ -2220,8 +2254,8 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
     let game_port = harness.game_port();
     let db_path = harness.db_path().to_path_buf();
     let live_res = (|| -> Result<(), String> {
-        let (mut c1, _) = login_or_create_char(game_port, "headless_1", "HeadlessChar1", 0, timeout)?;
-        let (mut c2, _) = login_or_create_char(game_port, "headless_2", "HeadlessChar2", 0, timeout)?;
+        let (mut c1, ui1) = login_or_create_char(game_port, "headless_1", "HeadlessChar1", 0, timeout)?;
+        let (mut c2, ui2) = login_or_create_char(game_port, "headless_2", "HeadlessChar2", 0, timeout)?;
         let (mut c3, _) = login_or_create_char(game_port, "headless_3", "HeadlessChar3", 0, timeout)?;
         let (mut c4, _) = login_or_create_char(game_port, "headless_4", "HeadlessChar4", 0, timeout)?;
         equip_festival_fighter(&mut c1, timeout)?;
@@ -2263,8 +2297,8 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         c4.pump(Duration::from_millis(200));
 
         // Loot real Seal Stones on c1 and c2 from distinct Lith Scout spawns.
-        loot_seal_stones_from_lith_scout(&mut c1, &db_path, "HeadlessChar1", LITH_SCOUT_SPOT_1, 1_000, 0, timeout)?;
-        loot_seal_stones_from_lith_scout(&mut c2, &db_path, "HeadlessChar2", LITH_SCOUT_SPOT_2, 900, 10, timeout)?;
+        loot_seal_stones_from_lith_scout(&mut c1, ui1.actor_id, &db_path, "HeadlessChar1", LITH_SCOUT_SPOT_1, 1_000, 0, timeout)?;
+        loot_seal_stones_from_lith_scout(&mut c2, ui2.actor_id, &db_path, "HeadlessChar2", LITH_SCOUT_SPOT_2, 900, 10, timeout)?;
 
         // Contribute real stones: Dawn 100 Blue (300 pts), Dusk 10 Red (100 pts) -> 375 vs 125.
         talk_to_npc_at(&mut c1, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)?;
@@ -2293,7 +2327,7 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         }
 
         // Dawn scores >= 1 Blood Offering (Dusk leaves score = 0).
-        let _offerings = score_live_dawn_festival_kills(&mut c1, &db_path, "HeadlessChar1", 1, timeout)?;
+        let _offerings = score_live_dawn_festival_kills(&mut c1, ui1.actor_id, &db_path, "HeadlessChar1", 1, timeout)?;
 
         let seq1 = c1.next_seq();
         c1.request_ssq_status(1)?;
@@ -2423,13 +2457,14 @@ fn check_new_3_14_olympiad_ceil_points_and_timings(
     // 2. Canonical constants and queue gate thresholds.
     if OLYMPIAD_PRE_NOTICE_SECONDS != 30
         || OLYMPIAD_PREP_SECONDS != 50
+        || OLYMPIAD_MATCH_SECONDS != 180
         || OLYMPIAD_ARENA_COUNT != 22
         || OLYMPIAD_MIN_PARTICIPANTS != 5
         || OLYMPIAD_NON_CLASSED_PRIORITY_CAP != 8
         || OLYMPIAD_CLASSED_PRIORITY_CAP != 6
     {
         gaps.push(format!(
-            "olympiad_constants_mismatch(pre={OLYMPIAD_PRE_NOTICE_SECONDS},prep={OLYMPIAD_PREP_SECONDS},arenas={OLYMPIAD_ARENA_COUNT},min={OLYMPIAD_MIN_PARTICIPANTS},nc={OLYMPIAD_NON_CLASSED_PRIORITY_CAP},cl={OLYMPIAD_CLASSED_PRIORITY_CAP})"
+            "olympiad_constants_mismatch(pre={OLYMPIAD_PRE_NOTICE_SECONDS},prep={OLYMPIAD_PREP_SECONDS},match={OLYMPIAD_MATCH_SECONDS},arenas={OLYMPIAD_ARENA_COUNT},min={OLYMPIAD_MIN_PARTICIPANTS},nc={OLYMPIAD_NON_CLASSED_PRIORITY_CAP},cl={OLYMPIAD_CLASSED_PRIORITY_CAP})"
         ));
     }
     if olympiad_queue_can_start(4, false, OLYMPIAD_MIN_PARTICIPANTS)
@@ -2482,7 +2517,8 @@ fn check_new_3_14_olympiad_ceil_points_and_timings(
         // Wait briefly for first Olympiad tick to persist cycle bounds.
         let now_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
         let (exp_start, exp_end) = olympiad_month_bounds_utc(now_epoch);
         let deadline = Instant::now() + Duration::from_secs(6);

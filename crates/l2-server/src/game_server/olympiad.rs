@@ -418,13 +418,14 @@ pub(super) fn on_session_removed(state: &mut WorldState, conn_id: u64) {
         .retain(|&id| id != char_id);
     reconcile_queue_flags(&mut state.sim.olympiad);
     if let Some((_, ret)) = state.sim.olympiad.spectators.remove(&char_id) {
-        let entity_id = char_id as u32;
-        let _ = state
-            .hot_world
-            .set_position(entity_id, ret.0 as f32, ret.1 as f32, ret.2 as f32);
-        state
-            .aoi_grid
-            .upsert(entity_id, f64::from(ret.0), f64::from(ret.1));
+        if let Ok(entity_id) = u32::try_from(char_id) {
+            let _ = state
+                .hot_world
+                .set_position(entity_id, ret.0 as f32, ret.1 as f32, ret.2 as f32);
+            state
+                .aoi_grid
+                .upsert(entity_id, f64::from(ret.0), f64::from(ret.1));
+        }
         if let Some(actor) = state
             .sessions
             .get_mut(&conn_id)
@@ -1404,11 +1405,27 @@ fn teleport_olympiad_actor(
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]
+#[inline]
+fn round_f32_to_i32(v: f32) -> i32 {
+    if !v.is_finite() {
+        return 0;
+    }
+    v.round().clamp(i32::MIN as f32, i32::MAX as f32) as i32
+}
+
 fn actor_vitals_tuple(state: &WorldState, char_id: i64) -> (i32, i32, i32, i32) {
-    state
-        .hot_world
-        .get_entity(char_id as u32)
-        .map(|s| (s.hp.round() as i32, s.max_hp.round() as i32, s.cp.round() as i32, s.max_cp.round() as i32))
+    u32::try_from(char_id)
+        .ok()
+        .and_then(|eid| state.hot_world.get_entity(eid))
+        .map(|s| {
+            (
+                round_f32_to_i32(s.hp),
+                round_f32_to_i32(s.max_hp),
+                round_f32_to_i32(s.cp),
+                round_f32_to_i32(s.max_cp),
+            )
+        })
         .unwrap_or((0, 0, 0, 0))
 }
 
@@ -1419,6 +1436,9 @@ fn send_olympiad_user_info(
     subject_char_id: i64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
+    let Ok(subject_oid) = i32::try_from(subject_char_id) else {
+        return;
+    };
     let Some(subject_conn) = state.char_to_conn.get(&subject_char_id).copied() else {
         return;
     };
@@ -1432,7 +1452,7 @@ fn send_olympiad_user_info(
     let (cur_hp, max_hp, cur_cp, max_cp) = actor_vitals_tuple(state, subject_char_id);
     let pkt = encode_ex_olympiad_user_info(
         side,
-        subject_char_id as i32,
+        subject_oid,
         &name,
         class_id,
         cur_hp,
@@ -1449,6 +1469,9 @@ fn send_olympiad_spelled_info(
     subject_char_id: i64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
+    let Ok(subject_oid) = i32::try_from(subject_char_id) else {
+        return;
+    };
     let Some(subject_conn) = state.char_to_conn.get(&subject_char_id).copied() else {
         return;
     };
@@ -1459,11 +1482,14 @@ fn send_olympiad_spelled_info(
         .map(|s| {
             let flat = super::effects::collect_packet_effect_triples(&s.effects, now_wall, false, 20);
             flat.chunks_exact(3)
-                .map(|c| (c[0], c[1].clamp(0, i32::from(u16::MAX)) as u16, c[2]))
+                .map(|c| {
+                    let dat = u16::try_from(c[1].clamp(0, i32::from(u16::MAX))).unwrap_or(u16::MAX);
+                    (c[0], dat, c[2])
+                })
                 .collect()
         })
         .unwrap_or_default();
-    let pkt = encode_ex_olympiad_spelled_info(subject_char_id as i32, &entries);
+    let pkt = encode_ex_olympiad_spelled_info(subject_oid, &entries);
     queue_send(&mut state.sessions, recipient_conn, &pkt, outbound);
 }
 
@@ -2021,11 +2047,15 @@ pub(super) fn tick_olympiad(
         state.sim.olympiad.classed_matching_active.clear();
     }
 
-    let pre_ms = (cfg.pre_notice_seconds.max(0) as u64).saturating_mul(1000);
-    let prep_ms = (cfg.prep_seconds.max(0) as u64).saturating_mul(1000);
+    let pre_ms = u64::try_from(cfg.pre_notice_seconds.max(0))
+        .unwrap_or(0)
+        .saturating_mul(1000);
+    let prep_ms = u64::try_from(cfg.prep_seconds.max(0))
+        .unwrap_or(0)
+        .saturating_mul(1000);
     let total_ms = pre_ms
         .saturating_add(prep_ms)
-        .saturating_add((cfg.match_seconds.max(1) as u64).saturating_mul(1000));
+        .saturating_add(u64::try_from(cfg.match_seconds.max(1)).unwrap_or(1).saturating_mul(1000));
     let divisor = state.sim.olympiad.divisor;
 
     let mut finished: Vec<(OlympiadMatch, Option<i64>, &'static str)> = Vec::new();

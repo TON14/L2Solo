@@ -269,7 +269,10 @@ impl SevenSignsState {
         let mut best: std::collections::BTreeMap<u8, FestivalRecord> =
             std::collections::BTreeMap::new();
         let by_side = self.core_festival_records_by_side();
-        for bracket in 0..FESTIVAL_POINTS.len() as u8 {
+        for idx in 0..FESTIVAL_POINTS.len() {
+            let Ok(bracket) = u8::try_from(idx) else {
+                break;
+            };
             let dusk = by_side.get(&(bracket, SIDE_DUSK));
             let dawn = by_side.get(&(bracket, SIDE_DAWN));
             let ds = dusk.map_or(0, |r| r.score);
@@ -370,8 +373,8 @@ impl SevenSignsState {
         let total = i64::from(dusk_total) + i64::from(dawn_total);
         let (dusk_percent, dawn_percent) = if total > 0 {
             (
-                ((i64::from(dusk_total) * 100) / total).clamp(0, 100) as u8,
-                ((i64::from(dawn_total) * 100) / total).clamp(0, 100) as u8,
+                u8::try_from(((i64::from(dusk_total) * 100) / total).clamp(0, 100)).unwrap_or(0),
+                u8::try_from(((i64::from(dawn_total) * 100) / total).clamp(0, 100)).unwrap_or(0),
             )
         } else {
             (0, 0)
@@ -422,14 +425,14 @@ impl SevenSignsState {
         let (dusk_team, dawn_team) = self.team_standings();
         let owners = [self.owners[1], self.owners[2], self.owners[3]];
         let dusk_pct = [
-            dusk_team.percent[1].clamp(0, 100) as u8,
-            dusk_team.percent[2].clamp(0, 100) as u8,
-            dusk_team.percent[3].clamp(0, 100) as u8,
+            u8::try_from(dusk_team.percent[1].clamp(0, 100)).unwrap_or(0),
+            u8::try_from(dusk_team.percent[2].clamp(0, 100)).unwrap_or(0),
+            u8::try_from(dusk_team.percent[3].clamp(0, 100)).unwrap_or(0),
         ];
         let dawn_pct = [
-            dawn_team.percent[1].clamp(0, 100) as u8,
-            dawn_team.percent[2].clamp(0, 100) as u8,
-            dawn_team.percent[3].clamp(0, 100) as u8,
+            u8::try_from(dawn_team.percent[1].clamp(0, 100)).unwrap_or(0),
+            u8::try_from(dawn_team.percent[2].clamp(0, 100)).unwrap_or(0),
+            u8::try_from(dawn_team.percent[3].clamp(0, 100)).unwrap_or(0),
         ];
         encode_ssq_status_page3(self.period, owners, dusk_pct, dawn_pct)
     }
