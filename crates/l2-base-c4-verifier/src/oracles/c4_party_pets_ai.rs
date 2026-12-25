@@ -1992,7 +1992,7 @@ fn run_raid_minion_lifecycle_on_port(
                 let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
                 spell_idx = spell_idx.saturating_add(1);
                 let _ = w1.skill_use(spell, false, false);
-                if boss_hp.zip(boss_max_hp).is_none_or(|(h, m)| m > 0 && u64::from(h) * 100 > u64::from(m) * 30) {
+                if boss_hp.zip(boss_max_hp).is_none_or(|(h, m)| m > 0 && u64::from(h) * 100 > u64::from(m) * 25) {
                     let _ = w2.skill_use(spell, false, false);
                 }
                 last_cast = Instant::now();
@@ -2015,7 +2015,7 @@ fn run_raid_minion_lifecycle_on_port(
                     }
                 }
             }
-            if boss_hp.zip(boss_max_hp).is_some_and(|(h, m)| m > 0 && u64::from(h) * 100 <= u64::from(m) * 12) {
+            if boss_hp.zip(boss_max_hp).is_some_and(|(h, m)| m > 0 && u64::from(h) * 100 <= u64::from(m) * 8) {
                 break;
             }
         }
@@ -2029,20 +2029,23 @@ fn run_raid_minion_lifecycle_on_port(
         // so depleted MP or wizard death from lowering the boss never stalls pending_respawns arming.
         refresh_wiz(&mut w1, bx + 50, by, bz, w1_pk_seq).map_err(fail_msg)?;
         refresh_wiz(&mut w2, bx - 50, by, bz, w2_pk_seq).map_err(fail_msg)?;
+        // Keep w1 pre-targeted and completely idle on boss 10375 (all spells off cooldown)
+        // so it can nuke the boss immediately when new_minion_oid dies; w2 alone slays 10376.
+        select_target(&mut w1, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
+        select_target(&mut w2, new_minion_oid, bx + 60, by, bz, timeout).map_err(fail_msg)?;
         let seq_pending_m = c1.next_seq();
         let w1_pm_seq = w1.next_seq();
         let w2_pm_seq = w2.next_seq();
-        select_target(&mut w1, new_minion_oid, bx + 60, by, bz, timeout).map_err(fail_msg)?;
-        select_target(&mut w2, new_minion_oid, bx + 60, by, bz, timeout).map_err(fail_msg)?;
         let mut pending_m_died_at: Option<Instant> = None;
         let mut new_minion_hp: Option<u32> = None;
         let mut pm_cur = seq_pending_m;
+        let fast_spells = [SKILL_AURA_BURN, SKILL_ENERGY_BOLT];
+        let mut fast_idx = 0usize;
         let pm_deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < pm_deadline && pending_m_died_at.is_none() {
-            if last_cast.elapsed() >= Duration::from_millis(800) {
-                let spell = RAID_WIZARD_SPELLS[spell_idx % RAID_WIZARD_SPELLS.len()];
-                spell_idx = spell_idx.saturating_add(1);
-                let _ = w1.skill_use(spell, false, false);
+            if last_cast.elapsed() >= Duration::from_millis(700) {
+                let spell = fast_spells[fast_idx % fast_spells.len()];
+                fast_idx = fast_idx.saturating_add(1);
                 let _ = w2.skill_use(spell, false, false);
                 last_cast = Instant::now();
             }
@@ -2081,23 +2084,28 @@ fn run_raid_minion_lifecycle_on_port(
             .copied()
             .filter(|(oid, _)| *oid != new_minion_oid)
             .collect();
-        select_target(&mut w1, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
-        select_target(&mut w2, b_oid, bx, by, bz, timeout).map_err(fail_msg)?;
         let seq_kill = c1.next_seq();
         let _ = w1.skill_use(SKILL_AURA_BURN, false, false);
+        let _ = w2.action(b_oid, bx, by, bz, false);
         let _ = w2.skill_use(SKILL_AURA_BURN, false, false);
+        let _ = w2.skill_use(SKILL_ENERGY_BOLT, false, false);
         last_cast = Instant::now();
+        let mut kill_idx = 1usize;
         let mut boss_died = false;
         let mut boss_died_at: Option<Instant> = None;
         let mut kill_cur = seq_kill;
         let kill_deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < kill_deadline && !boss_died {
-            if last_cast.elapsed() >= Duration::from_millis(500) {
-                let _ = w1.skill_use(SKILL_AURA_BURN, false, false);
-                let _ = w2.skill_use(SKILL_AURA_BURN, false, false);
+            if last_cast.elapsed() >= Duration::from_millis(450) {
+                let spell = fast_spells[kill_idx % fast_spells.len()];
+                kill_idx = kill_idx.saturating_add(1);
+                let _ = w1.skill_use(spell, false, false);
+                let _ = w2.skill_use(spell, false, false);
                 last_cast = Instant::now();
             }
-            let _ = c1.poll_packet(Duration::from_millis(80));
+            let _ = w1.poll_packet(Duration::from_millis(5));
+            let _ = w2.poll_packet(Duration::from_millis(5));
+            c1.pump(Duration::from_millis(50));
             for p in c1.packets_from(kill_cur) {
                 kill_cur = p.seq.saturating_add(1);
                 if p.opcode == Some(0x0e)
@@ -2166,7 +2174,7 @@ fn run_raid_minion_lifecycle_on_port(
             ));
         }
         Ok(format!(
-            "raid boss 10375 minion lifecycle verified (alerted, 500u leash tp, respawned={new_minion_oid}, unreachable tp, {despawned}/{} immediate despawn, 0 queued post-death respawn)",
+            "raid boss 10375 minion lifecycle verified (alerted, 500u leash tp, respawned={new_minion_oid}, unreachable tp, death_gap_ms={death_gap_ms}, {despawned}/{} immediate despawn, 0 queued post-death respawn)",
             surviving_minions.len()
         ))
     })();
