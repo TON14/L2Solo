@@ -537,6 +537,16 @@ impl GameRuntime {
             return;
         }
 
+        if super::vehicles::stop_move_in_vehicle_at_current(
+            state,
+            conn_id,
+            char_id,
+            head,
+            outbound,
+        ) {
+            return;
+        }
+
         let entity_id = char_id as u32;
         let Some(snap) = state.hot_world.get_entity(entity_id) else {
             return;

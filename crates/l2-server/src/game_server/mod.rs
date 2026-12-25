@@ -1582,7 +1582,7 @@ impl GameRuntime {
         trade::tick_trades(&mut state, now_ms, &mut outbound);
         arena::tick_arena_duel(&mut state, now_ms, &mut outbound);
         fishing::tick_fishing(&mut state, now_ms, &mut outbound);
-        vehicles::tick_vehicles(&self.world_data, &self.store, &mut state, now_ms, dt_sec, &mut outbound);
+        any_moved |= vehicles::tick_vehicles(&self.world_data, &self.store, &mut state, now_ms, dt_sec, &mut outbound);
         let rift_now_ms = state.epoch_now_ms();
         rift::tick_rift(
             &mut state,

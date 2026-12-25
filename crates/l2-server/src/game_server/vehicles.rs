@@ -23,7 +23,7 @@ use l2_c4_protocol::vehicle_packets::{
 
 use l2_sim_clock::SimClock;
 
-use super::aoi::broadcast_to_player_and_viewers;
+use super::aoi::{broadcast_to_player_and_viewers, refresh_all_aoi};
 use super::items::refresh_actor_equipment_and_stats;
 use super::npc_dialog;
 use super::session::queue_send;
@@ -641,6 +641,36 @@ pub(super) fn validate_position_in_vehicle(
     true
 }
 
+/// Handles `StopMove (0x36)` while aboard a boat: replies with
+/// `StopMoveInVehicle (0x72)` at the authoritative deck offset without writing
+/// mid-ocean coordinates to SQLite, broadcasting land `StopMove`, or triggering
+/// `sync_water_state`.
+pub(super) fn stop_move_in_vehicle_at_current(
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    head: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some((boat_id, rel_x, rel_y, rel_z)) = state.sim.vehicles.passenger_rel_pos(char_id) else {
+        return false;
+    };
+    let norm_head = head.rem_euclid(65_536);
+    if let Some(actor) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
+        actor.head = norm_head;
+    }
+    let pkt = encode_stop_move_in_vehicle(
+        char_wire_id(char_id),
+        boat_id,
+        rel_x,
+        rel_y,
+        rel_z,
+        norm_head,
+    );
+    broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
+    true
+}
+
 impl GameRuntime {
     pub(super) fn on_get_on_vehicle(
         &self,
@@ -674,6 +704,7 @@ impl GameRuntime {
             return;
         };
         let (rel_x, rel_y, rel_z) = clamp_deck_offset(loc_x, loc_y, loc_z);
+        super::combat::cancel_player_attack_and_approach(state, conn_id);
         let _ = state.hot_world.stop_movement(char_entity_id(char_id));
         super::movement::clear_water_state(state, conn_id, outbound);
         if let Some(boat) = state.sim.vehicles.boats.get_mut(&vehicle_id) {
@@ -769,6 +800,12 @@ impl GameRuntime {
         );
         let pkt = encode_get_off_vehicle(char_wire_id(char_id), vehicle_id, loc_x, loc_y, loc_z);
         broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
+        refresh_all_aoi(
+            state,
+            self.opts.aoi_radius,
+            self.opts.show_monster_level,
+            outbound,
+        );
         emit_player_boat_identity_refresh(
             &self.world_data,
             &self.store,
@@ -1284,7 +1321,8 @@ pub(super) fn tick_vehicles(
     now_ms: u64,
     dt_sec: f32,
     outbound: &mut Vec<OutboundCmd>,
-) {
+) -> bool {
+    let mut any_passenger_moved = false;
     let boat_ids: Vec<i32> = state.sim.vehicles.boats.keys().copied().collect();
     let online_players: Vec<(u64, f64, f64)> = state
         .sessions
@@ -1340,7 +1378,9 @@ pub(super) fn tick_vehicles(
         match action {
             Some((BoatPhase::Docked, dock_until_ms)) => {
                 if now_ms >= dock_until_ms {
-                    let _ = depart_boat(world_data, store, state, boat_id, now_ms, outbound);
+                    if depart_boat(world_data, store, state, boat_id, now_ms, outbound) {
+                        any_passenger_moved = true;
+                    }
                 }
             }
             Some((BoatPhase::Moving, _)) => {
@@ -1417,6 +1457,9 @@ pub(super) fn tick_vehicles(
                         ));
                     }
                 }
+                if !moved_passengers.is_empty() {
+                    any_passenger_moved = true;
+                }
                 for (cid, x, y, z) in moved_passengers {
                     sync_passenger_world_pos(state, None, cid, x, y, z, false);
                 }
@@ -1427,12 +1470,15 @@ pub(super) fn tick_vehicles(
                     broadcast_to_boat(state, boat_id, &pkt, outbound);
                 }
                 if arrived_dock {
-                    let _ = arrive_boat(store, state, boat_id, now_ms, outbound);
+                    if arrive_boat(store, state, boat_id, now_ms, outbound) {
+                        any_passenger_moved = true;
+                    }
                 }
             }
             None => {}
         }
     }
+    any_passenger_moved
 }
 
 fn dock_boat(
@@ -1518,6 +1564,12 @@ pub(super) fn handle_bypass_admin_boat(
                 now_ms,
                 outbound,
             ) {
+                refresh_all_aoi(
+                    state,
+                    runtime.opts.aoi_radius,
+                    runtime.opts.show_monster_level,
+                    outbound,
+                );
                 send_system_speak(
                     state,
                     conn_id,
@@ -1534,6 +1586,12 @@ pub(super) fn handle_bypass_admin_boat(
                 return;
             };
             if arrive_boat(&runtime.store, state, boat_id, now_ms, outbound) {
+                refresh_all_aoi(
+                    state,
+                    runtime.opts.aoi_radius,
+                    runtime.opts.show_monster_level,
+                    outbound,
+                );
                 send_system_speak(
                     state,
                     conn_id,
@@ -1566,6 +1624,12 @@ pub(super) fn handle_bypass_admin_boat(
                 now_ms,
                 outbound,
             ) {
+                refresh_all_aoi(
+                    state,
+                    runtime.opts.aoi_radius,
+                    runtime.opts.show_monster_level,
+                    outbound,
+                );
                 send_system_speak(
                     state,
                     conn_id,

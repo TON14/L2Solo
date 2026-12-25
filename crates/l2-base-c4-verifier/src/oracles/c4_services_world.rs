@@ -4494,6 +4494,21 @@ fn check_d4_boats_vehicles(
             })
             .map_err(|e| fail_ev("tick-driven VehicleCheckLocation (0x5b) did not advance westward", e))?;
         let chk = decode_vehicle_check_location(&chk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        // Send StopMove (0x36) mid-voyage with underwater Z (-3850): must reply 0x72 (NOT land 0x47)
+        // and must NOT persist mid-ocean coordinates to SQLite.
+        let s_stop_sea = p1.next_seq();
+        p1.stop_move(chk.x + 80, chk.y - 25, -3_850, 5_000).map_err(fail_msg)?;
+        let sea_stop_pkt = p1
+            .wait_packet(s_stop_sea, timeout, |p| p.opcode == Some(0x72))
+            .map_err(|e| fail_ev("mid-voyage StopMove (0x36) did not return StopMoveInVehicle (0x72)", e))?;
+        let sea_stop = decode_stop_move_in_vehicle(&sea_stop_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if sea_stop.vehicle_id != BOAT_TI_GLUDIN || sea_stop.x != 80 || sea_stop.y != -25 || sea_stop.z != 0 {
+            return Err(fail_ev("mid-voyage StopMoveInVehicle offset mismatch", format!("{sea_stop:?}")));
+        }
+        p1.pump(Duration::from_millis(120));
+        if p1.packets_from(s_stop_sea).any(|p| p.opcode == Some(0x47)) {
+            return Err(fail_msg("mid-voyage StopMove (0x36) unexpectedly emitted land StopMove (0x47)"));
+        }
         let ro_conn = crate::oracles::open_db_readonly(db_path)
             .map_err(|e| fail_ev("open_db_readonly mid-voyage failed", e))?;
         let (db_x, db_y, db_z): (i64, i64, i64) = ro_conn
@@ -4503,10 +4518,10 @@ fn check_d4_boats_vehicles(
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(|e| fail_ev("query mid-voyage character position failed", format!("{e}")))?;
-        if db_x <= -98_000 {
+        if (db_x, db_y, db_z) != (i64::from(TI_DOCK_SPOT.0), i64::from(TI_DOCK_SPOT.1), i64::from(TI_DOCK_SPOT.2)) {
             return Err(fail_ev(
-                "mid-ocean coordinates leaked into SQLite during sea voyage",
-                format!("loc=({db_x}, {db_y}, {db_z})"),
+                "mid-voyage SQLite position deviated from dry-land TI dock",
+                format!("got=({db_x}, {db_y}, {db_z}) expected={TI_DOCK_SPOT:?}"),
             ));
         }
 
@@ -4520,6 +4535,13 @@ fn check_d4_boats_vehicles(
                         .is_ok_and(|c| c.object_id == BOAT_TI_GLUDIN && c.x == GLUDIN_DOCK.0 && c.y == GLUDIN_DOCK.1)
             })
             .map_err(|e| fail_ev("arrival VehicleCheckLocation at Gludin dock missing", e))?;
+        let _clancy_aoi = p1
+            .wait_packet(s_arr, timeout, |p| {
+                p.opcode == Some(0x16)
+                    && crate::wire_client::decode_npc_info(&p.body)
+                        .is_ok_and(|n| n.npc_id == 7387)
+            })
+            .map_err(|e| fail_ev("Gludin Wharf Manager Clancy (7387) did not appear via AOI on arrival", e))?;
 
         let s_dis = p1.next_seq();
         send_get_off_vehicle(&mut p1, BOAT_TI_GLUDIN, GLUDIN_DISEMBARK.0, GLUDIN_DISEMBARK.1, GLUDIN_DISEMBARK.2)
