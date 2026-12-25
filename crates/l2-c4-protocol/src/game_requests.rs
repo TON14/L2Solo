@@ -929,9 +929,11 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             }
         }
         0x5d => {
-            // Raw C4: GetOffVehicle=17B, CannotMoveAnymoreInVehicle=21B.
-            // Checksum-padded (`PacketWriter::finish(true)`): 24B vs 32B.
-            if buf.len() == 21 || buf.len() >= 29 {
+            // C4 GameServer wire (unpadded or `PacketWriter::finish(false)`):
+            // GetOffVehicle=17B raw / 20B finish(false);
+            // CannotMoveAnymoreInVehicle=21B raw / 24B finish(false) / 32B finish(true).
+            // Never pass `finish(true)` for GetOffVehicle (24B collides with 4-byte-padded stop).
+            if buf.len() >= 21 {
                 Ok(GameRequest::CannotMoveAnymoreInVehicle {
                     vehicle_id: r.read_d()?,
                     loc_x: r.read_d()?,
@@ -1414,7 +1416,7 @@ mod tests {
         let mut get_off = PacketWriter::new(0x5d);
         get_off.write_d(600_001).write_d(-95_000).write_d(150_576).write_d(-3_610);
         assert_eq!(
-            decode_game_request(&get_off.finish(true)).unwrap(),
+            decode_game_request(&get_off.finish(false)).unwrap(),
             GameRequest::GetOffVehicle {
                 vehicle_id: 600_001,
                 loc_x: -95_000,
@@ -1435,6 +1437,20 @@ mod tests {
                 loc_x: -95_000,
                 loc_y: 150_576,
                 loc_z: -3_610,
+            }
+        );
+        let mut stop_veh_false = PacketWriter::new(0x5d);
+        stop_veh_false.write_d(600_001).write_d(50).write_d(-60).write_d(0).write_d(0);
+        let stop_false_bytes = stop_veh_false.finish(false);
+        assert_eq!(stop_false_bytes.len(), 24);
+        assert_eq!(
+            decode_game_request(&stop_false_bytes).unwrap(),
+            GameRequest::CannotMoveAnymoreInVehicle {
+                vehicle_id: 600_001,
+                loc_x: 50,
+                loc_y: -60,
+                loc_z: 0,
+                head: 0,
             }
         );
         let mut stop_veh = PacketWriter::new(0x5d);

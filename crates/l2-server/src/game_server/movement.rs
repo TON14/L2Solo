@@ -74,14 +74,27 @@ pub(super) fn sync_water_state(
         let pkt = encode_skill_duration_bar(duration_i32, BREATH_GAUGE_COLOR, duration_i32);
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
     } else if !submerged && was_in_water {
-        if let Some(session) = state.sessions.get_mut(&conn_id) {
-            session.in_water = false;
-            session.drown_at_ms = None;
-            session.next_drown_tick_ms = None;
-        }
-        let pkt = encode_skill_duration_bar(0, BREATH_GAUGE_COLOR, 0);
-        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        clear_water_state(state, conn_id, outbound);
     }
+}
+
+/// Clears underwater drowning timers and dismisses the C4 breath gauge (`0x6d`).
+pub(super) fn clear_water_state(
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let was_in_water = state.sessions.get(&conn_id).is_some_and(|s| s.in_water);
+    if !was_in_water {
+        return;
+    }
+    if let Some(session) = state.sessions.get_mut(&conn_id) {
+        session.in_water = false;
+        session.drown_at_ms = None;
+        session.next_drown_tick_ms = None;
+    }
+    let pkt = encode_skill_duration_bar(0, BREATH_GAUGE_COLOR, 0);
+    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
 }
 
 /// Applies due 1 Hz drowning damage ticks to submerged `InWorld` players whose

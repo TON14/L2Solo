@@ -1489,6 +1489,10 @@ impl GameRuntime {
         let mut to_commit: Vec<(i64, i32, i32, i32, i32)> = Vec::new();
         let mut arrived_water_sync: Vec<(u64, i32, i32, i32)> = Vec::new();
         for (char_id, head) in online_chars {
+            // Never persist mid-ocean coordinates for passengers aboard a runtime-only boat.
+            if state.sim.vehicles.boat_id_for_char(char_id) != 0 {
+                continue;
+            }
             let entity_id = char_id as u32;
             let Some(snap) = state.hot_world.get_entity(entity_id) else {
                 continue;

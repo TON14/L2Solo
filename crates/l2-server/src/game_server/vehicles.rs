@@ -52,6 +52,7 @@ pub(super) const BOAT_ROTATION_SPEED: i32 = 800;
 const DOCK_WAIT_MS: u64 = 60_000;
 const CHECK_LOCATION_INTERVAL_MS: u64 = 2_000;
 const BOARDING_RADIUS: f64 = 1_000.0;
+const BOARDING_MAX_Z_DELTA: f64 = 300.0;
 const WHARF_TALK_RADIUS: f64 = 500.0;
 const VEHICLE_AOI_RADIUS: f64 = 6_000.0;
 const BOAT_DECK_MAX_XY: i32 = 400;
@@ -465,19 +466,42 @@ fn emit_player_boat_identity_refresh(
     );
 }
 
-fn is_player_eligible_to_board(state: &WorldState, conn_id: u64) -> Option<(i64, i32, i32, i32)> {
-    let session = state.sessions.get(&conn_id)?;
+fn is_player_move_blocked(state: &WorldState, conn_id: u64, now_ms: u64) -> bool {
+    let Some(session) = state.sessions.get(&conn_id) else {
+        return true;
+    };
     if session.phase != ConnPhase::InWorld {
-        return None;
+        return true;
     }
-    let actor = session.actor.as_ref()?;
-    let snap = state.hot_world.get_entity(char_entity_id(actor.char_id))?;
-    if (snap.flags & FLAG_ALIVE) == 0
+    let Some(actor) = session.actor.as_ref() else {
+        return true;
+    };
+    let alive = state
+        .hot_world
+        .get_entity(char_entity_id(actor.char_id))
+        .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0);
+    let effects_can_move =
+        l2_hot_combat_core::can_move(&super::effects::player_impairments(session, now_ms));
+    !alive
         || actor.seated
         || actor.private_store_type != 0
+        || session.combat.active_cast.is_some()
+        || session.combat.swing_end_ms > now_ms
+        || super::toggle_skills::is_fake_dead(session)
+        || !effects_can_move
+        || super::stat_sources::weight_penalty_blocks_move_for(state, conn_id)
+}
+
+fn is_player_eligible_to_board(state: &WorldState, conn_id: u64, now_ms: u64) -> Option<(i64, i32, i32, i32)> {
+    if is_player_move_blocked(state, conn_id, now_ms) {
+        return None;
+    }
+    let session = state.sessions.get(&conn_id)?;
+    let actor = session.actor.as_ref()?;
+    let snap = state.hot_world.get_entity(char_entity_id(actor.char_id))?;
+    if session.active_trade.is_some()
         || session.fishing.is_some()
         || session.in_rift
-        || super::toggle_skills::is_fake_dead(session)
         || state
             .arena_duel
             .as_ref()
@@ -529,21 +553,20 @@ pub(super) fn on_session_removed(
 }
 
 pub(super) fn on_player_died(
+    store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     conn_id: u64,
     outbound: &mut Vec<OutboundCmd>,
-) {
-    let Some(char_id) = state
+) -> Option<(i32, i32, i32)> {
+    let char_id = state
         .sessions
         .get(&conn_id)
-        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
-    else {
-        return;
-    };
-    if let Some((boat_id, kick)) = remove_passenger_internal(state, conn_id, char_id) {
-        let pkt = encode_get_off_vehicle(char_wire_id(char_id), boat_id, kick.x, kick.y, kick.z);
-        broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
-    }
+        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))?;
+    let (boat_id, kick) = remove_passenger_internal(state, conn_id, char_id)?;
+    sync_passenger_world_pos(state, Some(store), char_id, kick.x, kick.y, kick.z, true);
+    let pkt = encode_get_off_vehicle(char_wire_id(char_id), boat_id, kick.x, kick.y, kick.z);
+    broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
+    Some((kick.x, kick.y, kick.z))
 }
 
 pub(super) fn on_player_teleported(state: &mut WorldState, conn_id: u64) {
@@ -629,7 +652,8 @@ impl GameRuntime {
         loc_z: i32,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let Some((char_id, px, py, _pz)) = is_player_eligible_to_board(state, conn_id) else {
+        let now_ms = state.wall_clock.now_ms();
+        let Some((char_id, px, py, pz)) = is_player_eligible_to_board(state, conn_id, now_ms) else {
             if state.sessions.get(&conn_id).is_some_and(|s| s.phase == ConnPhase::InWorld) {
                 send_action_failed(state, conn_id, outbound);
             }
@@ -639,7 +663,9 @@ impl GameRuntime {
             if boat.phase != BoatPhase::Docked {
                 return None;
             }
-            if dist_2d(f64::from(px), f64::from(py), boat.x, boat.y) > BOARDING_RADIUS {
+            if dist_2d(f64::from(px), f64::from(py), boat.x, boat.y) > BOARDING_RADIUS
+                || (f64::from(pz) - boat.z).abs() > BOARDING_MAX_Z_DELTA
+            {
                 return None;
             }
             Some(boat.int_pos())
@@ -649,6 +675,7 @@ impl GameRuntime {
         };
         let (rel_x, rel_y, rel_z) = clamp_deck_offset(loc_x, loc_y, loc_z);
         let _ = state.hot_world.stop_movement(char_entity_id(char_id));
+        super::movement::clear_water_state(state, conn_id, outbound);
         if let Some(boat) = state.sim.vehicles.boats.get_mut(&vehicle_id) {
             boat.viewers.insert(conn_id);
             boat.passengers.insert(
@@ -705,8 +732,12 @@ impl GameRuntime {
         else {
             return;
         };
+        let now_ms = state.wall_clock.now_ms();
         let active_boat = state.sim.vehicles.boat_id_for_char(char_id);
-        if active_boat == 0 || active_boat != vehicle_id {
+        if active_boat == 0
+            || active_boat != vehicle_id
+            || is_player_move_blocked(state, conn_id, now_ms)
+        {
             send_action_failed(state, conn_id, outbound);
             return;
         }
@@ -717,6 +748,7 @@ impl GameRuntime {
         let docked_in_range = state.sim.vehicles.boats.get(&vehicle_id).is_some_and(|b| {
             b.phase == BoatPhase::Docked
                 && dist_2d(f64::from(loc_x), f64::from(loc_y), b.x, b.y) <= BOARDING_RADIUS
+                && (f64::from(loc_z) - b.z).abs() <= BOARDING_MAX_Z_DELTA
         });
         if !docked_in_range {
             send_action_failed(state, conn_id, outbound);
@@ -761,26 +793,19 @@ impl GameRuntime {
         _orig_z: i32,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let Some((char_id, blocked)) = state
+        let now_ms = state.wall_clock.now_ms();
+        let Some(char_id) = state
             .sessions
             .get(&conn_id)
             .filter(|s| s.phase == ConnPhase::InWorld)
-            .and_then(|s| {
-                let actor = s.actor.as_ref()?;
-                let alive = state
-                    .hot_world
-                    .get_entity(char_entity_id(actor.char_id))
-                    .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0);
-                let blocked = !alive
-                    || actor.seated
-                    || actor.private_store_type != 0
-                    || super::toggle_skills::is_fake_dead(s);
-                Some((actor.char_id, blocked))
-            })
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
         else {
             return;
         };
-        if blocked || state.sim.vehicles.boat_id_for_char(char_id) != vehicle_id || vehicle_id == 0 {
+        if is_player_move_blocked(state, conn_id, now_ms)
+            || state.sim.vehicles.boat_id_for_char(char_id) != vehicle_id
+            || vehicle_id == 0
+        {
             send_action_failed(state, conn_id, outbound);
             return;
         }
@@ -839,7 +864,11 @@ impl GameRuntime {
         else {
             return;
         };
-        if vehicle_id == 0 || state.sim.vehicles.boat_id_for_char(char_id) != vehicle_id {
+        let now_ms = state.wall_clock.now_ms();
+        if vehicle_id == 0
+            || state.sim.vehicles.boat_id_for_char(char_id) != vehicle_id
+            || is_player_move_blocked(state, conn_id, now_ms)
+        {
             send_action_failed(state, conn_id, outbound);
             return;
         }
@@ -876,23 +905,17 @@ impl GameRuntime {
     }
 }
 
-pub(super) fn on_npc_talk_wharf(
-    state: &mut WorldState,
-    conn_id: u64,
-    npc_object_id: u32,
+fn render_wharf_html(
+    vehicles: &VehicleManager,
     npc_self_id: u32,
-    outbound: &mut Vec<OutboundCmd>,
-) -> bool {
-    let Some(offers) = offers_for_wharf_npc(npc_self_id) else {
-        return false;
-    };
+    offers: &[TicketOffer],
+    has_quest: bool,
+) -> String {
     let mut html = String::from(
         "<html><body><font color=\"LEVEL\">Wharf Manager</font><br>Select a boat ticket to purchase:<br>",
     );
     for offer in offers {
-        let status = state
-            .sim
-            .vehicles
+        let status = vehicles
             .boats
             .get(&offer.boat_id)
             .map_or("unavailable", |b| match b.phase {
@@ -904,7 +927,31 @@ pub(super) fn on_npc_talk_wharf(
             offer.ticket_id, offer.route_label, offer.price, status
         ));
     }
+    if has_quest {
+        html.push_str(&format!(
+            "<br><a action=\"bypass -h html {npc_self_id}-quest\">Quest</a>"
+        ));
+    }
     html.push_str("</body></html>");
+    html
+}
+
+pub(super) fn on_npc_talk_wharf(
+    state: &mut WorldState,
+    conn_id: u64,
+    npc_object_id: u32,
+    npc_self_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(offers) = offers_for_wharf_npc(npc_self_id) else {
+        return false;
+    };
+    let html = render_wharf_html(
+        &state.sim.vehicles,
+        npc_self_id,
+        offers,
+        super::quests::handles_npc(npc_self_id),
+    );
     npc_dialog::send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
     true
 }
@@ -920,7 +967,7 @@ pub(super) fn handle_bypass_boat_buy_ticket(
         send_action_failed(state, conn_id, outbound);
         return;
     };
-    let Some((char_id, talk_self_id, talk_obj_id, expand_inv_level)) = state
+    let Some((char_id, talk_self_id, talk_obj_id, expand_inv_level, max_load)) = state
         .sessions
         .get(&conn_id)
         .filter(|s| s.phase == ConnPhase::InWorld)
@@ -931,7 +978,12 @@ pub(super) fn handle_bypass_boat_buy_ticket(
                 .hot_world
                 .get_entity(char_entity_id(actor.char_id))
                 .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0);
-            if !alive || actor.private_store_type != 0 {
+            if !alive
+                || actor.seated
+                || actor.private_store_type != 0
+                || s.active_trade.is_some()
+                || super::toggle_skills::is_fake_dead(s)
+            {
                 return None;
             }
             Some((
@@ -939,12 +991,22 @@ pub(super) fn handle_bypass_boat_buy_ticket(
                 talk.self_id,
                 talk.object_id,
                 actor.expand_inventory_level,
+                actor.max_load,
             ))
         })
     else {
         send_action_failed(state, conn_id, outbound);
         return;
     };
+    if super::teleport::refuse_karma_town_service(
+        &runtime.world_data,
+        state,
+        conn_id,
+        talk_obj_id,
+        outbound,
+    ) {
+        return;
+    }
     let Some(offer) = offers_for_wharf_npc(talk_self_id)
         .and_then(|offers| offers.iter().copied().find(|o| o.ticket_id == ticket_id))
     else {
@@ -956,8 +1018,12 @@ pub(super) fn handle_bypass_boat_buy_ticket(
         state.npc_world.npcs.get(&talk_obj_id),
     ) {
         (Some(snap), Some(npc)) if !npc.dead => {
-            dist_2d(f64::from(snap.x), f64::from(snap.y), f64::from(npc.home_x), f64::from(npc.home_y))
-                <= WHARF_TALK_RADIUS
+            dist_2d(
+                f64::from(snap.x),
+                f64::from(snap.y),
+                f64::from(npc.home_x),
+                f64::from(npc.home_y),
+            ) <= WHARF_TALK_RADIUS
         }
         _ => false,
     };
@@ -966,7 +1032,18 @@ pub(super) fn handle_bypass_boat_buy_ticket(
         return;
     }
 
-    let bought = {
+    let ticket_mass = runtime
+        .world_data
+        .item_wire
+        .get(&offer.ticket_id)
+        .map_or(0.0, |w| if w.mass.is_finite() && w.mass > 0.0 { w.mass } else { 0.0 });
+    enum BuyReject {
+        InsufficientAdena,
+        InventoryFull,
+        Overweight,
+        StorageError,
+    }
+    let outcome: Result<(), BuyReject> = {
         let Ok(mut st) = runtime.store.lock() else {
             return;
         };
@@ -978,60 +1055,56 @@ pub(super) fn handle_bypass_boat_buy_ticket(
             .iter()
             .filter(|it| it.self_id == ADENA_ITEM_ID && !it.equipped && it.amount > 0)
             .fold(0i64, |acc, it| acc.saturating_add(it.amount));
-        if total_adena < offer.price {
-            false
-        } else {
-            let has_ticket_stack = ch
-                .items
-                .iter()
-                .any(|it| it.self_id == offer.ticket_id && it.amount > 0);
-            let slot_limit = usize::try_from(super::inventory_limit(ch.race, expand_inv_level).max(0))
-                .unwrap_or(0);
-            if !has_ticket_stack && ch.items.len() >= slot_limit {
-                drop(st);
-                send_system_speak(state, conn_id, "Your inventory is full.", outbound);
-                send_action_failed(state, conn_id, outbound);
-                return;
+        let mut current_load = 0.0f64;
+        for item in &ch.items {
+            if item.amount <= 0 {
+                continue;
             }
-            let debited = st
-                .consume_item_across_stacks(char_id, ADENA_ITEM_ID, offer.price)
-                .is_ok();
-            if !debited {
-                false
-            } else if st
-                .add_item(
-                    char_id,
-                    AddItemSpec {
-                        self_id: offer.ticket_id,
-                        name: offer.name.to_string(),
-                        amount: 1,
-                        enchant: 0,
-                        slot: 0,
-                        stackable: true,
-                    },
-                )
-                .is_err()
+            if let Some(w) = runtime.world_data.item_wire.get(&item.self_id)
+                && w.mass.is_finite()
+                && w.mass > 0.0
             {
-                let _ = st.add_item(
-                    char_id,
-                    AddItemSpec {
-                        self_id: ADENA_ITEM_ID,
-                        name: "Adena".to_string(),
-                        amount: offer.price,
-                        enchant: 0,
-                        slot: 0,
-                        stackable: true,
-                    },
-                );
-                false
-            } else {
-                true
+                current_load += (item.amount as f64) * w.mass;
             }
+        }
+        let has_ticket_stack = ch
+            .items
+            .iter()
+            .any(|it| it.self_id == offer.ticket_id && it.amount > 0);
+        let slot_limit = usize::try_from(super::inventory_limit(ch.race, expand_inv_level).max(0))
+            .unwrap_or(0);
+        if total_adena < offer.price {
+            Err(BuyReject::InsufficientAdena)
+        } else if !has_ticket_stack && ch.items.len() >= slot_limit {
+            Err(BuyReject::InventoryFull)
+        } else if ticket_mass > 0.0 && max_load > 0.0 && current_load + ticket_mass > max_load {
+            Err(BuyReject::Overweight)
+        } else {
+            st.purchase_from_npc(
+                char_id,
+                offer.price,
+                &[AddItemSpec {
+                    self_id: offer.ticket_id,
+                    name: offer.name.to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                }],
+            )
+            .map(|_| ())
+            .map_err(|_| BuyReject::StorageError)
         }
     };
 
-    if !bought {
-        send_system_speak(state, conn_id, "You do not have enough Adena.", outbound);
+    if let Err(reason) = outcome {
+        let msg = match reason {
+            BuyReject::InsufficientAdena => "You do not have enough Adena.",
+            BuyReject::InventoryFull => "Your inventory is full.",
+            BuyReject::Overweight => "You have exceeded the weight limit.",
+            BuyReject::StorageError => "Unable to complete boat ticket purchase.",
+        };
+        send_system_speak(state, conn_id, msg, outbound);
         send_action_failed(state, conn_id, outbound);
         return;
     }
@@ -1151,7 +1224,7 @@ fn arrive_boat(
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
-    let Some((dest, next_heading, passengers)) =
+    let Some((dest, next_heading, next_kick, passengers)) =
         state.sim.vehicles.boats.get_mut(&boat_id).and_then(|boat| {
             if boat.phase != BoatPhase::Moving {
                 return None;
@@ -1162,29 +1235,41 @@ fn arrive_boat(
             boat.y = f64::from(last_wp.y);
             boat.z = f64::from(last_wp.z);
             boat.direction = boat.direction.flip();
-            let dock_head = boat.active_leg().dock_heading;
-            boat.heading = dock_head;
+            let next_leg = *boat.active_leg();
+            boat.heading = next_leg.dock_heading;
             boat.phase = BoatPhase::Docked;
             boat.next_wp_idx = 1;
             boat.dock_until_ms = now_ms.saturating_add(DOCK_WAIT_MS);
             boat.last_check_ms = now_ms;
             let ps: Vec<PassengerState> = boat.passengers.values().copied().collect();
-            Some((last_wp, dock_head, ps))
+            Some((last_wp, next_leg.dock_heading, next_leg.kick_pos, ps))
         })
     else {
         return false;
     };
 
+    // Keep live deck position at `dest + rel`, but persist dry-land `next_kick`
+    // so a crash/restart never reloads docked passengers over water.
     for p in passengers {
         sync_passenger_world_pos(
             state,
-            Some(store),
+            None,
             p.char_id,
             dest.x.saturating_add(p.rel_x),
             dest.y.saturating_add(p.rel_y),
             dest.z.saturating_add(p.rel_z),
-            true,
+            false,
         );
+        let head = state
+            .char_to_conn
+            .get(&p.char_id)
+            .and_then(|cid| state.sessions.get(cid))
+            .and_then(|s| s.actor.as_ref().map(|a| a.head))
+            .unwrap_or(0);
+        if let Ok(mut st) = store.lock() {
+            let _ = st.record_location(p.char_id, next_kick.x, next_kick.y, next_kick.z, head, true);
+        }
+        state.last_committed_pos.insert(p.char_id, (next_kick.x, next_kick.y, next_kick.z));
     }
 
     let chk_pkt = encode_vehicle_check_location(boat_id, dest.x, dest.y, dest.z, next_heading);
@@ -1350,7 +1435,48 @@ pub(super) fn tick_vehicles(
     }
 }
 
-/// Handles `bypass admin-boat status | depart <id> | arrive <id>` (GM-gated).
+fn dock_boat(
+    world_data: &super::LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    boat_id: i32,
+    direction: BoatDirection,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some((dock_wp, dock_head, kick, passengers)) =
+        state.sim.vehicles.boats.get_mut(&boat_id).map(|boat| {
+            boat.direction = direction;
+            let leg = *boat.active_leg();
+            let wp = leg.waypoints[0];
+            boat.x = f64::from(wp.x);
+            boat.y = f64::from(wp.y);
+            boat.z = f64::from(wp.z);
+            boat.heading = leg.dock_heading;
+            boat.phase = BoatPhase::Docked;
+            boat.next_wp_idx = 1;
+            boat.dock_until_ms = now_ms.saturating_add(DOCK_WAIT_MS);
+            boat.last_check_ms = now_ms;
+            let ps: Vec<PassengerState> = boat.passengers.values().copied().collect();
+            boat.passengers.clear();
+            (wp, leg.dock_heading, leg.kick_pos, ps)
+        })
+    else {
+        return false;
+    };
+    for p in passengers {
+        state.sim.vehicles.char_to_boat.remove(&p.char_id);
+        sync_passenger_world_pos(state, Some(store), p.char_id, kick.x, kick.y, kick.z, true);
+        let off_pkt = encode_get_off_vehicle(char_wire_id(p.char_id), boat_id, kick.x, kick.y, kick.z);
+        broadcast_to_player_and_viewers(state, p.conn_id, &off_pkt, outbound);
+        emit_player_boat_identity_refresh(world_data, store, state, p.conn_id, false, outbound);
+    }
+    let chk_pkt = encode_vehicle_check_location(boat_id, dock_wp.x, dock_wp.y, dock_wp.z, dock_head);
+    broadcast_to_boat(state, boat_id, &chk_pkt, outbound);
+    true
+}
+
+/// Handles `bypass admin-boat status | depart <id> | arrive <id> | dock <id> [ab|ba]` (GM-gated).
 pub(super) fn handle_bypass_admin_boat(
     runtime: &GameRuntime,
     state: &mut WorldState,
@@ -1412,6 +1538,38 @@ pub(super) fn handle_bypass_admin_boat(
                     state,
                     conn_id,
                     &format!("Boat {boat_id} arrived."),
+                    outbound,
+                );
+            } else {
+                send_action_failed(state, conn_id, outbound);
+            }
+        }
+        "dock" => {
+            let Some(boat_id) = parts.get(2).and_then(|v| v.trim().parse::<i32>().ok()) else {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            };
+            let target_dir = match parts.get(3).copied().unwrap_or("ab") {
+                "ab" => BoatDirection::Ab,
+                "ba" => BoatDirection::Ba,
+                _ => {
+                    send_action_failed(state, conn_id, outbound);
+                    return;
+                }
+            };
+            if dock_boat(
+                &runtime.world_data,
+                &runtime.store,
+                state,
+                boat_id,
+                target_dir,
+                now_ms,
+                outbound,
+            ) {
+                send_system_speak(
+                    state,
+                    conn_id,
+                    &format!("Boat {boat_id} docked."),
                     outbound,
                 );
             } else {
@@ -1489,5 +1647,17 @@ mod tests {
         assert_eq!(heading_towards(0.0, 0.0, 0.0, 100.0), 16_384);
         assert_eq!(heading_towards(0.0, 0.0, -100.0, 0.0), 32_768);
         assert_eq!(heading_towards(0.0, 0.0, 0.0, -100.0), 49_152);
+    }
+
+    #[test]
+    fn wharf_html_preserves_quest_link_when_npc_has_registered_quests() {
+        let mgr = VehicleManager::default();
+        let with_quest = render_wharf_html(&mgr, WHARF_FELTON_GIRAN_NPC_ID, FELTON_OFFERS, true);
+        assert!(with_quest.contains("boat-buy-ticket 3946"));
+        assert!(with_quest.contains("bypass -h html 7879-quest"));
+
+        let without_quest = render_wharf_html(&mgr, WHARF_FELTON_GIRAN_NPC_ID, FELTON_OFFERS, false);
+        assert!(without_quest.contains("boat-buy-ticket 3946"));
+        assert!(!without_quest.contains("7879-quest"));
     }
 }

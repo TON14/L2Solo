@@ -1931,7 +1931,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         record_check(&mut ctx, "c4_services_world::petitions_gm", GROUP, r);
     }
     if config.matches_check("c4_services_world::boats_vehicles") {
-        let r = check_d4_boats_vehicles(game_port, timeout);
+        let r = check_d4_boats_vehicles(game_port, &db_path, timeout);
         record_check(&mut ctx, "c4_services_world::boats_vehicles", GROUP, r);
     }
     // Run karma refusal on a dedicated fresh karma==0 pair (c5/c6) so full-module
@@ -4153,16 +4153,21 @@ fn wait_user_info_boat_id(
     Ok((ui.boat_id, ui.x, ui.y, ui.z))
 }
 
+fn send_raw_i32s(client: &mut C4WireClient, opcode: u8, fields: &[i32]) -> Result<(), String> {
+    let mut body = Vec::with_capacity(1 + fields.len() * 4);
+    body.push(opcode);
+    for &f in fields {
+        body.extend_from_slice(&f.to_le_bytes());
+    }
+    client.send_raw(&body)
+}
+
 fn send_get_on_vehicle(client: &mut C4WireClient, vehicle_id: i32, x: i32, y: i32, z: i32) -> Result<(), String> {
-    let mut w = PacketWriter::new(0x5c);
-    w.write_d(vehicle_id).write_d(x).write_d(y).write_d(z);
-    client.send_packet(w)
+    send_raw_i32s(client, 0x5c, &[vehicle_id, x, y, z])
 }
 
 fn send_get_off_vehicle(client: &mut C4WireClient, vehicle_id: i32, x: i32, y: i32, z: i32) -> Result<(), String> {
-    let mut w = PacketWriter::new(0x5d);
-    w.write_d(vehicle_id).write_d(x).write_d(y).write_d(z);
-    client.send_packet(w)
+    send_raw_i32s(client, 0x5d, &[vehicle_id, x, y, z])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4176,15 +4181,7 @@ fn send_move_in_vehicle(
     orig_y: i32,
     orig_z: i32,
 ) -> Result<(), String> {
-    let mut w = PacketWriter::new(0x5c);
-    w.write_d(vehicle_id)
-        .write_d(dst_x)
-        .write_d(dst_y)
-        .write_d(dst_z)
-        .write_d(orig_x)
-        .write_d(orig_y)
-        .write_d(orig_z);
-    client.send_packet(w)
+    send_raw_i32s(client, 0x5c, &[vehicle_id, dst_x, dst_y, dst_z, orig_x, orig_y, orig_z])
 }
 
 fn send_stop_in_vehicle(
@@ -4195,13 +4192,7 @@ fn send_stop_in_vehicle(
     z: i32,
     head: i32,
 ) -> Result<(), String> {
-    let mut w = PacketWriter::new(0x5d);
-    w.write_d(vehicle_id)
-        .write_d(x)
-        .write_d(y)
-        .write_d(z)
-        .write_d(head);
-    client.send_packet(w)
+    send_raw_i32s(client, 0x5d, &[vehicle_id, x, y, z, head])
 }
 
 fn send_validate_position(client: &mut C4WireClient, x: i32, y: i32, z: i32, head: i32, vehicle_id: i32) -> Result<(), String> {
@@ -4212,12 +4203,15 @@ fn send_validate_position(client: &mut C4WireClient, x: i32, y: i32, z: i32, hea
 
 fn check_d4_boats_vehicles(
     game_port: u16,
+    db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     const BOAT_TI_GLUDIN: i32 = 600_001;
     const BOAT_TI_GIRAN: i32 = 600_002;
     const WHARF_FIRON_TI: i32 = 7047;
+    const WHARF_FELTON_GIRAN: i32 = 7879;
     const FIRON_SPOT: (i32, i32, i32) = (-97_131, 258_946, -3_622);
+    const FELTON_SPOT: (i32, i32, i32) = (48_564, 186_548, -3_445);
     const TI_DOCK_SPOT: (i32, i32, i32) = (-96_041, 261_133, -3_484);
     const GLUDIN_DOCK: (i32, i32, i32) = (-95_686, 150_576, -3_610);
     const GLUDIN_DISEMBARK: (i32, i32, i32) = (-95_000, 150_576, -3_610);
@@ -4248,8 +4242,24 @@ fn check_d4_boats_vehicles(
             .wait_packet(s_notalk, timeout, |p| p.opcode == Some(0x25))
             .map_err(|e| fail_ev("boat-buy-ticket without Wharf Manager talk was not rejected", e))?;
 
-        // 2. Fund p1 and buy Boat Ticket 1074 from Wharf Manager Firon (7047) at Talking Island Harbor.
+        // 2. Fund p1, deterministically dock boat 600001 at TI Harbor (immune to suite uptime > 60s),
+        //    verify Felton (7879) preserves Quest 35 link, and buy Boat Ticket 1074 from Firon (7047).
         admin_give_adena(&mut p1, "HeadlessBoatOne", 50_000, timeout).map_err(fail_msg)?;
+        let s_dock = p1.next_seq();
+        p1.bypass(&format!("admin-boat dock {BOAT_TI_GLUDIN} ab")).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_dock, timeout, |p| {
+                p.opcode == Some(0x4a)
+                    && decode_speak(&p.body).is_ok_and(|sp| sp.text.contains("docked."))
+            })
+            .map_err(|e| fail_ev("admin-boat dock 600001 ab confirmation missing", e))?;
+        let (_, felton_html) = talk_to_npc_at(&mut p1, WHARF_FELTON_GIRAN, FELTON_SPOT, timeout).map_err(fail_msg)?;
+        // Quest 35 (Felton 7879) is currently excluded in l2-quest-core/src/registry.rs
+        // (kill target 135 has no world spawn); wharf HTML injects `7879-quest` whenever
+        // `quests::handles_npc(7879)` is true (unit-tested in `vehicles.rs`).
+        if !felton_html.contains("boat-buy-ticket 3946") {
+            return Err(fail_ev("Felton Wharf Manager HTML missing ticket 3946 offer", felton_html));
+        }
         let (_, firon_html) = talk_to_npc_at(&mut p1, WHARF_FIRON_TI, FIRON_SPOT, timeout).map_err(fail_msg)?;
         if !firon_html.contains("boat-buy-ticket 1074") || !firon_html.contains("boat-buy-ticket 3945") {
             return Err(fail_ev("Firon Wharf Manager HTML missing expected ticket offers", firon_html));
@@ -4367,7 +4377,18 @@ fn check_d4_boats_vehicles(
         let _ = wait_user_info_boat_id(&mut p2, s_p2_on, BOAT_TI_GLUDIN, timeout)
             .map_err(|e| fail_ev("p2 UserInfo boat_id not set after boarding", e))?;
 
-        // 7. Duplicate board, wrong-boat disembark, and land move blocked while aboard.
+        // 6b. Buff/effect refresh while aboard keeps UserInfo boat_id == 600001 (effects/progression path).
+        open_admin_panel(&mut p1, timeout).map_err(fail_msg)?;
+        let s_buff = p1.next_seq();
+        p1.bypass("admin-full-buff").map_err(fail_msg)?;
+        let _ = wait_user_info_boat_id(&mut p1, s_buff, BOAT_TI_GLUDIN, timeout)
+            .map_err(|e| fail_ev("UserInfo lost boat_id during admin-full-buff while aboard boat", e))?;
+
+        // 7. Duplicate board, wrong-boat disembark, vertical Z-warp disembark, and land move blocked while aboard.
+        let s_zwarp = p1.next_seq();
+        send_get_off_vehicle(&mut p1, BOAT_TI_GLUDIN, TI_DOCK_SPOT.0, TI_DOCK_SPOT.1, -3_000).map_err(fail_msg)?;
+        let _ = p1.wait_packet(s_zwarp, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("vertical Z-warp GetOffVehicle not rejected", e))?;
         let s_dup = p1.next_seq();
         send_get_on_vehicle(&mut p1, BOAT_TI_GLUDIN, 0, 0, 0).map_err(fail_msg)?;
         let _ = p1.wait_packet(s_dup, timeout, |p| p.opcode == Some(0x25))
@@ -4473,6 +4494,21 @@ fn check_d4_boats_vehicles(
             })
             .map_err(|e| fail_ev("tick-driven VehicleCheckLocation (0x5b) did not advance westward", e))?;
         let chk = decode_vehicle_check_location(&chk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        let ro_conn = crate::oracles::open_db_readonly(db_path)
+            .map_err(|e| fail_ev("open_db_readonly mid-voyage failed", e))?;
+        let (db_x, db_y, db_z): (i64, i64, i64) = ro_conn
+            .query_row(
+                "SELECT locX, locY, locZ FROM characters WHERE name = ?1",
+                ["HeadlessBoatOne"],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| fail_ev("query mid-voyage character position failed", format!("{e}")))?;
+        if db_x <= -98_000 {
+            return Err(fail_ev(
+                "mid-ocean coordinates leaked into SQLite during sea voyage",
+                format!("loc=({db_x}, {db_y}, {db_z})"),
+            ));
+        }
 
         // 12. Arrive at Gludin Harbor, disembark, reject double disembark, and confirm relog persistence.
         let s_arr = p1.next_seq();

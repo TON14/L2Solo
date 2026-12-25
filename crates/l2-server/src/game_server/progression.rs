@@ -953,7 +953,13 @@ pub(super) fn build_actor_user_info_with_effects(
         is_noble,
         is_hero,
     };
-    Some(super::packets::build_user_info_and_view_with_context(ch, world_data, &ctx))
+    let (mut ui_pkt, view, max_hp, max_mp, max_cp) =
+        super::packets::build_user_info_and_view_with_context(ch, world_data, &ctx);
+    let boat_id = state.sim.vehicles.boat_id_for_char(ch.id);
+    if boat_id != 0 {
+        super::vehicles::patch_entity_boat_id(&mut ui_pkt, boat_id);
+    }
+    Some((ui_pkt, view, max_hp, max_mp, max_cp))
 }
 
 /// Refreshes an actor after a level/class progression change: computes effective
