@@ -1081,8 +1081,8 @@
       },
       "conformanceStatus": {
         "not-executed": 9,
-        "pass": 257,
-        "unsupported": 50
+        "pass": 253,
+        "unsupported": 54
       },
       "handoffPriority": {
         "P0": 1,
@@ -1132,17 +1132,17 @@
         "rulesAtTarget": 316
       },
       "conformance": {
-        "pass": 257,
+        "pass": 253,
         "fail": 0,
-        "unsupported": 50,
+        "unsupported": 54,
         "notExecuted": 9
       },
       "adapter": {
         "handled": 7333,
-        "supported": 7229,
-        "pass": 7229,
+        "supported": 7205,
+        "pass": 7205,
         "fail": 0,
-        "unsupported": 104,
+        "unsupported": 128,
         "rulesWithAdapter": 304,
         "rulesWithAdapterExecution": 295,
         "rulesAllUnsupported": 9
@@ -1150,11 +1150,11 @@
       "existingOracle": {
         "executed": 549,
         "fileLevel": 626,
-        "unionLower": 7282,
-        "unionUpper": 7282,
+        "unionLower": 7258,
+        "unionUpper": 7258,
         "unionTotal": 7440,
-        "unionPct": 97.88,
-        "adapterSupportedPct": 97.16,
+        "unionPct": 97.55,
+        "adapterSupportedPct": 96.84,
         "adapterHandledPct": 98.56
       },
       "existingTests": {
@@ -1181,7 +1181,7 @@
         "unapplied": 0
       },
       "blocking": {
-        "rules": 255,
+        "rules": 251,
         "status": "pass",
         "violations": 0,
         "existingTestsPass": true
@@ -1263,15 +1263,15 @@
         },
         "conformanceStatus": {
           "not-executed": 9,
-          "pass": 257,
-          "unsupported": 50
+          "pass": 253,
+          "unsupported": 54
         },
         "adapter": {
           "handled": 7333,
-          "supported": 7229,
-          "pass": 7229,
+          "supported": 7205,
+          "pass": 7205,
           "fail": 0,
-          "unsupported": 104,
+          "unsupported": 128,
           "rulesWithAdapter": 304,
           "rulesWithAdapterExecution": 295,
           "rulesAllUnsupported": 9
@@ -1282,7 +1282,7 @@
           "explainedRuntimeLag": 1,
           "unsupported": 0
         },
-        "blocking": 255,
+        "blocking": 251,
         "existingTests": {
           "tests": 40,
           "pass": 40,
@@ -1292,11 +1292,11 @@
         "existingOracle": {
           "executed": 549,
           "fileLevel": 626,
-          "unionLower": 7282,
-          "unionUpper": 7282,
+          "unionLower": 7258,
+          "unionUpper": 7258,
           "unionTotal": 7440,
-          "unionPct": 97.88,
-          "adapterSupportedPct": 97.16,
+          "unionPct": 97.55,
+          "adapterSupportedPct": 96.84,
           "adapterHandledPct": 98.56
         }
       },
@@ -5835,21 +5835,21 @@
       },
       "conformanceStatus": {
         "not-executed": 9,
-        "pass": 257,
-        "unsupported": 50
+        "pass": 253,
+        "unsupported": 54
       },
       "conformance": {
-        "pass": 257,
+        "pass": 253,
         "fail": 0,
-        "unsupported": 50,
+        "unsupported": 54,
         "notExecuted": 9
       },
       "adapter": {
         "handled": 7333,
-        "supported": 7229,
-        "pass": 7229,
+        "supported": 7205,
+        "pass": 7205,
         "fail": 0,
-        "unsupported": 104,
+        "unsupported": 128,
         "rulesWithAdapter": 304,
         "rulesWithAdapterExecution": 295,
         "rulesAllUnsupported": 9
@@ -5860,7 +5860,7 @@
         "explainedRuntimeLag": 1,
         "unsupported": 0
       },
-      "blocking": 255,
+      "blocking": 251,
       "existingTests": {
         "tests": 40,
         "pass": 40,
@@ -5870,11 +5870,11 @@
       "existingOracle": {
         "executed": 549,
         "fileLevel": 626,
-        "unionLower": 7282,
-        "unionUpper": 7282,
+        "unionLower": 7258,
+        "unionUpper": 7258,
         "unionTotal": 7440,
-        "unionPct": 97.88,
-        "adapterSupportedPct": 97.16,
+        "unionPct": 97.55,
+        "adapterSupportedPct": 96.84,
         "adapterHandledPct": 98.56
       },
       "classes": {
@@ -5912,8 +5912,8 @@
     "statusBuckets": {
       "byStatus": {
         "not-executed": 9,
-        "pass": 257,
-        "unsupported": 50
+        "pass": 253,
+        "unsupported": 54
       },
       "failRuleIds": [],
       "mismatchRuleIds": [],
@@ -5936,7 +5936,6 @@
         "clan.invite_conditions",
         "clan.join_cooldown",
         "clan.level_requirements",
-        "clan.level_up_cost",
         "clan.member_limit",
         "clan.membership_exit",
         "clan.name_validation",
@@ -6108,7 +6107,6 @@
         "seven_signs.certificates",
         "seven_signs.claim_and_cash",
         "seven_signs.contribution_exchange",
-        "seven_signs.cycle_periods",
         "seven_signs.faction_join",
         "seven_signs.festival_round",
         "seven_signs.mammon_market_forge",
@@ -6120,10 +6118,8 @@
         "shot.damage_heal_multipliers",
         "shot.item_grade_compatibility",
         "shot.loading_consumption",
-        "siege.artifacts_and_capture",
         "siege.castle_services_and_recovery",
         "siege.death_and_restart",
-        "siege.headquarters_and_siege_skills",
         "siege.registration_eligibility",
         "siege.relation_bits",
         "siege.side_and_participant",
@@ -6178,8 +6174,8 @@
       ]
     },
     "unsupported": {
-      "vectors": 104,
-      "rules": 50,
+      "vectors": 128,
+      "rules": 54,
       "allUnsupportedRules": 9,
       "allUnsupportedVectors": 14
     },
@@ -6198,7 +6194,7 @@
     },
     "blocking": {
       "configured": true,
-      "rules": 255,
+      "rules": 251,
       "status": "pass",
       "violations": 0,
       "existingTestsPass": true,
@@ -6221,7 +6217,6 @@
         "clan.invite_conditions",
         "clan.join_cooldown",
         "clan.level_requirements",
-        "clan.level_up_cost",
         "clan.member_limit",
         "clan.membership_exit",
         "clan.name_validation",
@@ -6391,7 +6386,6 @@
         "seven_signs.certificates",
         "seven_signs.claim_and_cash",
         "seven_signs.contribution_exchange",
-        "seven_signs.cycle_periods",
         "seven_signs.faction_join",
         "seven_signs.festival_round",
         "seven_signs.mammon_market_forge",
@@ -6403,10 +6397,8 @@
         "shot.damage_heal_multipliers",
         "shot.item_grade_compatibility",
         "shot.loading_consumption",
-        "siege.artifacts_and_capture",
         "siege.castle_services_and_recovery",
         "siege.death_and_restart",
-        "siege.headquarters_and_siege_skills",
         "siege.registration_eligibility",
         "siege.relation_bits",
         "siege.side_and_participant",
@@ -18121,7 +18113,7 @@
         ],
         "oracleVectorCount": 13,
         "conformanceClass": "vector-executable",
-        "conformanceStatus": "pass",
+        "conformanceStatus": "unsupported",
         "gapStatus": "partial",
         "handoffPriority": "none"
       },
@@ -19376,7 +19368,7 @@
         ],
         "oracleVectorCount": 12,
         "conformanceClass": "vector-executable",
-        "conformanceStatus": "pass",
+        "conformanceStatus": "unsupported",
         "gapStatus": "partial",
         "handoffPriority": "none"
       },
@@ -19790,7 +19782,7 @@
         ],
         "oracleVectorCount": 15,
         "conformanceClass": "vector-executable",
-        "conformanceStatus": "pass",
+        "conformanceStatus": "unsupported",
         "gapStatus": "open",
         "handoffPriority": "none"
       },
@@ -19925,7 +19917,7 @@
         ],
         "oracleVectorCount": 17,
         "conformanceClass": "vector-executable",
-        "conformanceStatus": "pass",
+        "conformanceStatus": "unsupported",
         "gapStatus": "open",
         "handoffPriority": "none"
       },

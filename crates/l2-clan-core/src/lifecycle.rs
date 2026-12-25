@@ -507,81 +507,6 @@ pub struct ClanLevelUpOutcome {
     pub consumed_item_id: Option<u32>,
 }
 
-/// Atomic transition view of a clan level-up attempt (`clan.level_up_cost`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClanLevelUpTransition {
-    pub outcome: Result<ClanLevelUpOutcome, &'static str>,
-    pub rollback: bool,
-}
-
-/// Input snapshot for a single clan level-up transition attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClanLevelUpInput {
-    pub level: i32,
-    pub is_leader: bool,
-    pub dissolving: bool,
-    pub sp: i64,
-    pub adena: i64,
-    pub proof_item_id: Option<u32>,
-}
-
-/// Evaluates a single clan level-up attempt and records whether a rollback is required.
-pub fn evaluate_clan_level_up_tx(
-    level: i32,
-    is_leader: bool,
-    dissolving: bool,
-    sp: i64,
-    adena: i64,
-    proof_item_id: Option<u32>,
-) -> ClanLevelUpTransition {
-    let outcome = check_clan_level_up(level, is_leader, dissolving, sp, adena, proof_item_id);
-    let rollback = outcome.is_err();
-    ClanLevelUpTransition { outcome, rollback }
-}
-
-/// Evaluates two sequential clan level-up attempts against a single committed state.
-/// Returns `(first, second, atomic)` where `atomic` is true iff the second attempt
-/// observes the committed post-state of `first` (never re-spending stale resources).
-pub fn evaluate_clan_level_up_pair(
-    first: ClanLevelUpInput,
-    second: ClanLevelUpInput,
-) -> (ClanLevelUpTransition, ClanLevelUpTransition, bool) {
-    let first_tx = evaluate_clan_level_up_tx(
-        first.level,
-        first.is_leader,
-        first.dissolving,
-        first.sp,
-        first.adena,
-        first.proof_item_id,
-    );
-    let (post_level, post_sp, post_adena, post_proof) = match first_tx.outcome {
-        Ok(out) => {
-            let remaining_proof = if out.consumed_item_id.is_some()
-                && out.consumed_item_id == first.proof_item_id
-            {
-                None
-            } else {
-                second.proof_item_id
-            };
-            (out.next_level, out.sp_after, out.adena_after, remaining_proof)
-        }
-        Err(_) => (first.level, first.sp, first.adena, first.proof_item_id),
-    };
-    let second_matches_post = second.level == post_level
-        && second.sp == post_sp
-        && second.adena == post_adena
-        && second.proof_item_id == post_proof;
-    let second_tx = evaluate_clan_level_up_tx(
-        post_level,
-        second.is_leader,
-        second.dissolving,
-        post_sp,
-        post_adena,
-        post_proof,
-    );
-    (first_tx, second_tx, second_matches_post)
-}
-
 /// Evaluates a C4 clan level-up attempt atomically against SP, adena, and proof item.
 pub fn check_clan_level_up(
     level: i32,
@@ -758,26 +683,6 @@ mod tests {
         assert_eq!(clan_war_relation_bits(false, true), (0, false, false));
         assert_eq!(clan_war_relation_bits(true, false), (0x10000, true, false));
         assert_eq!(clan_war_relation_bits(true, true), (0x18000, true, false));
-        let ok_tx = evaluate_clan_level_up_tx(0, true, false, 30_000, 650_000, None);
-        assert!(ok_tx.outcome.is_ok() && !ok_tx.rollback);
-        let err_tx = evaluate_clan_level_up_tx(0, true, false, 29_999, 650_000, None);
-        assert_eq!(err_tx.outcome, Err("insufficient_sp"));
-        assert!(err_tx.rollback);
-        let first = ClanLevelUpInput {
-            level: 0, is_leader: true, dissolving: false,
-            sp: 30_000, adena: 650_000, proof_item_id: None,
-        };
-        let second_ok = ClanLevelUpInput {
-            level: 1, is_leader: true, dissolving: false,
-            sp: 0, adena: 0, proof_item_id: None,
-        };
-        let (t1, t2, atomic) = evaluate_clan_level_up_pair(first, second_ok);
-        assert!(t1.outcome.is_ok() && !t1.rollback && atomic);
-        assert_eq!(t2.outcome, Err("insufficient_sp"));
-        assert!(t2.rollback);
-        // Negative control: stale second snapshot must report atomic = false.
-        let (_, _, stale_atomic) = evaluate_clan_level_up_pair(first, first);
-        assert!(!stale_atomic);
     }
 
     #[test]

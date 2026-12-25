@@ -17,7 +17,7 @@ use super::items::refresh_actor_equipment_and_stats;
 use l2_clan_core::clan_rules_ext::{c4_war_declaration_with_privilege, WarClanRef};
 use l2_clan_core::lifecycle::{
     check_clan_creation, check_clan_exit, check_clan_invite, check_clan_invite_acceptance,
-    check_set_clan_crest, check_set_clan_privileges, check_set_clan_title, evaluate_clan_level_up_tx,
+    check_clan_level_up, check_set_clan_crest, check_set_clan_privileges, check_set_clan_title,
     clan_join_cooldown, clan_level_requirement, evaluate_alliance_cooldowns,
     evaluate_alliance_formation, evaluate_alliance_identity, evaluate_clan_dissolve,
     ALLIANCE_IDENTITY_FIELDS, CLAN_JOIN_COOLDOWN_MS, CLAN_MAX_LEVEL, CLAN_PRIV_CL_CLAN_WAR,
@@ -458,21 +458,16 @@ fn level_up_clan(
                     .iter()
                     .any(|it| it.self_id == pid && !it.equipped && it.amount > 0)
             });
-        let tx_eval = evaluate_clan_level_up_tx(
+        match check_clan_level_up(
             clan.level,
             clan.leader_id == char_id,
             clan.dissolving_expiry_time > now_ms,
             ch.sp,
             adena,
             proof_item_id,
-        );
-        match tx_eval.outcome {
-            Err(code) => {
-                debug_assert!(tx_eval.rollback);
-                Err(code)
-            }
+        ) {
+            Err(code) => Err(code),
             Ok(outcome) => {
-                debug_assert!(!tx_eval.rollback);
                 let req = clan_level_requirement(clan.level).expect("checked requirement");
                 match store.level_up_clan_atomic(
                     clan.id,

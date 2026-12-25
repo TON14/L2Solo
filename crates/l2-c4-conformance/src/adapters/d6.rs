@@ -1649,95 +1649,46 @@ fn clan_level_requirements(vector: &Value) -> Outcome {
 // ---------------------------------------------------------------------------
 
 fn clan_level_up_cost(vector: &Value) -> Outcome {
-    use l2_clan_core::lifecycle::{
-        evaluate_clan_level_up_pair, evaluate_clan_level_up_tx, ClanLevelUpInput,
-        ClanLevelUpTransition,
-    };
+    use l2_clan_core::lifecycle::check_clan_level_up;
     let Some((inputs, expected)) = parts(vector) else {
         return Outcome::Unsupported("missing inputs/expected object".into());
     };
-    let parse_input = |obj: &Value| -> Option<ClanLevelUpInput> {
-        let level = i32::try_from(i(obj, "level")?).ok()?;
+    let eval_one = |obj: &Value| -> Option<Value> {
+        let lvl = i32::try_from(i(obj, "level")?).ok()?;
         let is_leader = b(obj, "isLeader")?;
         let dissolving = b(obj, "dissolving")?;
         let sp = i(obj, "sp")?;
         let adena = i(obj, "adena")?;
-        let proof_item_id = match obj.get("proofItemId") {
+        let proof = match obj.get("proofItemId") {
             None | Some(Value::Null) => None,
             Some(v) => Some(u32::try_from(as_i64(v)?).ok()?),
         };
-        Some(ClanLevelUpInput {
-            level,
-            is_leader,
-            dissolving,
-            sp,
-            adena,
-            proof_item_id,
+        Some(match check_clan_level_up(lvl, is_leader, dissolving, sp, adena, proof) {
+            Ok(out) => json!({
+                "ok": true,
+                "code": Value::Null,
+                "nextLevel": out.next_level,
+                "spAfter": out.sp_after,
+                "adenaAfter": out.adena_after,
+                "consumedItemId": out.consumed_item_id,
+            }),
+            Err(code) => json!({ "ok": false, "code": code }),
         })
     };
-    let tx_to_json = |tx: ClanLevelUpTransition, include_rollback: bool| -> Value {
-        match tx.outcome {
-            Ok(out) => {
-                let mut obj = serde_json::Map::new();
-                obj.insert("ok".into(), json!(true));
-                obj.insert("code".into(), Value::Null);
-                obj.insert("nextLevel".into(), json!(out.next_level));
-                obj.insert("spAfter".into(), json!(out.sp_after));
-                obj.insert("adenaAfter".into(), json!(out.adena_after));
-                obj.insert("consumedItemId".into(), json!(out.consumed_item_id));
-                if include_rollback {
-                    obj.insert("rollback".into(), json!(tx.rollback));
-                }
-                Value::Object(obj)
-            }
-            Err(code) => {
-                let mut obj = serde_json::Map::new();
-                obj.insert("ok".into(), json!(false));
-                obj.insert("code".into(), json!(code));
-                if include_rollback {
-                    obj.insert("rollback".into(), json!(tx.rollback));
-                }
-                Value::Object(obj)
-            }
-        }
-    };
     if inputs.get("first").is_some() || inputs.get("second").is_some() {
-        let (Some(first_v), Some(second_v)) = (inputs.get("first"), inputs.get("second")) else {
-            return Outcome::Unsupported("clan.level_up_cost: incomplete pair inputs".into());
-        };
-        let (Some(first), Some(second)) = (parse_input(first_v), parse_input(second_v)) else {
-            return Outcome::Unsupported("clan.level_up_cost: invalid pair inputs".into());
-        };
-        let (first_tx, second_tx, atomic) = evaluate_clan_level_up_pair(first, second);
-        let first_rb = expected
-            .get("first")
-            .and_then(|v| v.get("rollback"))
-            .is_some();
-        let second_rb = expected
-            .get("second")
-            .and_then(|v| v.get("rollback"))
-            .is_some();
-        return strict_cmp(
-            expected,
-            &json!({
-                "first": tx_to_json(first_tx, first_rb),
-                "second": tx_to_json(second_tx, second_rb),
-                "atomic": atomic,
-            }),
+        return Outcome::Unsupported(
+            "clan.level_up_cost: sequential runtime atomicity/serialization not verified by pure check_clan_level_up".into(),
         );
     }
-    let Some(inp) = parse_input(inputs) else {
+    if expected.get("rollback").is_some() || expected.get("atomic").is_some() {
+        return Outcome::Unsupported(
+            "clan.level_up_cost: rollback/atomicity contract not computed by pure check_clan_level_up".into(),
+        );
+    }
+    let Some(res) = eval_one(inputs) else {
         return Outcome::Unsupported("clan.level_up_cost: incomplete inputs".into());
     };
-    let tx = evaluate_clan_level_up_tx(
-        inp.level,
-        inp.is_leader,
-        inp.dissolving,
-        inp.sp,
-        inp.adena,
-        inp.proof_item_id,
-    );
-    strict_cmp(expected, &tx_to_json(tx, expected.get("rollback").is_some()))
+    strict_cmp(expected, &res)
 }
 
 // ---------------------------------------------------------------------------
@@ -1767,29 +1718,8 @@ fn clan_war_relation_bits(vector: &Value) -> Outcome {
 // siege.headquarters_and_siege_skills
 // ---------------------------------------------------------------------------
 
-fn siege_hq_template_present() -> Result<bool, String> {
-    static CACHE: std::sync::OnceLock<Result<bool, String>> = std::sync::OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            let text = read_repo_text("data/Npcs/npcs.json")
-                .ok_or_else(|| "missing data/Npcs/npcs.json".to_string())?;
-            let rows: Vec<Value> = serde_json::from_str(&text)
-                .map_err(|err| format!("parse data/Npcs/npcs.json: {err}"))?;
-            let found = rows.iter().any(|row| {
-                row.get("selfId").and_then(Value::as_i64) == Some(12024)
-                    && row
-                        .get("vitals")
-                        .and_then(|v| v.get("maxHp"))
-                        .and_then(Value::as_f64)
-                        .is_some_and(|hp| hp.is_finite() && hp > 0.0)
-            });
-            Ok(found)
-        })
-        .clone()
-}
-
 fn siege_headquarters_and_siege_skills(vector: &Value) -> Outcome {
-    use l2_siege_core::rules::{classify_siege_skill, evaluate_hq_placement_contract};
+    use l2_siege_core::rules::{check_hq_placement, classify_siege_skill};
     let Some((inputs, expected)) = parts(vector) else {
         return Outcome::Unsupported("missing inputs/expected object".into());
     };
@@ -1801,6 +1731,13 @@ fn siege_headquarters_and_siege_skills(vector: &Value) -> Outcome {
             if skill_id != l2_siege_core::rules::HEADQUARTERS {
                 return Outcome::Unsupported("siege.hq: unexpected skillId for HQ branch".into());
             }
+        }
+        if expected.get("flagHpTemplateDriven").is_some()
+            || expected.get("consumesSkillItem").is_some()
+        {
+            return Outcome::Unsupported(
+                "siege.hq: consumesSkillItem/flagHpTemplateDriven runtime contract not yet implemented".into(),
+            );
         }
         let (
             Some(active),
@@ -1828,11 +1765,7 @@ fn siege_headquarters_and_siege_skills(vector: &Value) -> Outcome {
         let Ok(level) = i32::try_from(level_i) else {
             return Outcome::Unsupported("siege.hq: level out of i32".into());
         };
-        let hq_template_present = match siege_hq_template_present() {
-            Ok(present) => present,
-            Err(err) => return Outcome::Unsupported(format!("siege.hq: {err}")),
-        };
-        let contract = evaluate_hq_placement_contract(
+        let ok = check_hq_placement(
             active,
             attacker,
             leader,
@@ -1842,20 +1775,8 @@ fn siege_headquarters_and_siege_skills(vector: &Value) -> Outcome {
             in_castle_grounds,
             on_dry_ground,
             existing_hq,
-            hq_template_present,
         );
-        let mut obj = serde_json::Map::new();
-        obj.insert("ok".into(), json!(contract.ok));
-        if expected.get("consumesSkillItem").is_some() {
-            obj.insert("consumesSkillItem".into(), json!(contract.consumes_skill_item));
-        }
-        if expected.get("flagHpTemplateDriven").is_some() {
-            obj.insert(
-                "flagHpTemplateDriven".into(),
-                json!(contract.flag_hp_template_driven),
-            );
-        }
-        return strict_cmp(expected, &Value::Object(obj));
+        return strict_cmp(expected, &json!({ "ok": ok }));
     }
     let (Some(skill_i), Some(attacker), Some(leader), Some(level_i), Some(active)) = (
         i(inputs, "skillId"),
@@ -2147,25 +2068,10 @@ fn seven_signs_cycle_periods(vector: &Value) -> Outcome {
     let Some((inputs, expected)) = parts(vector) else {
         return Outcome::Unsupported("missing inputs/expected object".into());
     };
-    if expected.get("monday").is_some() && inputs.get("hour").is_some() {
-        let (Some(now), Some(hour_i)) = (i(inputs, "now"), i(inputs, "hour")) else {
-            return Outcome::Unsupported("seven_signs.cycle_periods: missing now/hour".into());
-        };
-        let Ok(hour) = u8::try_from(hour_i) else {
-            return Outcome::Unsupported("seven_signs.cycle_periods: hour out of u8".into());
-        };
-        let monday = l2_siege_core::seven_signs::monday_start_utc(now, hour);
-        let mut obj = serde_json::Map::new();
-        obj.insert("monday".into(), json!(monday));
-        if expected.get("timezone").is_some() {
-            obj.insert("timezone".into(), json!("UTC"));
-        }
-        // `localServerTimeDivergence` is a historical pre-cutover JS note, not a runtime field.
-        let mut exp_filtered = expected.clone();
-        if let Some(m) = exp_filtered.as_object_mut() {
-            m.remove("localServerTimeDivergence");
-        }
-        return strict_cmp(&exp_filtered, &Value::Object(obj));
+    if expected.get("localServerTimeDivergence").is_some() {
+        return Outcome::Unsupported(
+            "seven_signs.cycle_periods: historical JS local-timezone divergence note".into(),
+        );
     }
     if inputs.get("now").is_none() && inputs.get("phaseMinutes").is_some() {
         let Some(pm_i) = i(inputs, "phaseMinutes") else {
@@ -3012,48 +2918,15 @@ fn alliance_identity_and_relations(vector: &Value) -> Outcome {
 }
 
 fn siege_artifacts_and_capture(vector: &Value) -> Outcome {
-    use l2_siege_core::rules::{
-        check_seal_of_ruler, check_single_castle_owner, evaluate_artifact_capture,
-    };
+    use l2_siege_core::rules::check_seal_of_ruler;
     let Some((inputs, expected)) = parts(vector) else {
         return Outcome::Unsupported("missing inputs/expected object".into());
     };
-    if let Some(seals_arr) = inputs.get("seals").and_then(Value::as_array) {
-        let (Some(clan_id), Some(prev_owner), Some(former_arr)) = (
-            i(inputs, "clanId"),
-            i(inputs, "previousOwner"),
-            inputs.get("formerOwners").and_then(Value::as_array),
-        ) else {
-            return Outcome::Unsupported("siege.artifacts_and_capture: incomplete capture inputs".into());
-        };
-        let mut seals = Vec::with_capacity(seals_arr.len());
-        for v in seals_arr {
-            let Some(id) = as_i64(v) else {
-                return Outcome::Unsupported("siege.artifacts_and_capture: invalid seal owner".into());
-            };
-            seals.push(id);
-        }
-        let mut former = Vec::with_capacity(former_arr.len());
-        for v in former_arr {
-            let Some(id) = as_i64(v) else {
-                return Outcome::Unsupported("siege.artifacts_and_capture: invalid former owner".into());
-            };
-            former.push(id);
-        }
-        let out = evaluate_artifact_capture(&seals, clan_id, prev_owner, &former);
-        let at_most_one_owner = check_single_castle_owner(&[out.new_owner]);
-        let mut obj = serde_json::Map::new();
-        obj.insert("complete".into(), json!(out.complete));
-        obj.insert("ownershipTransferred".into(), json!(out.ownership_transferred));
-        obj.insert(
-            "formerOwnersIncludePrevious".into(),
-            json!(out.former_owners_include_previous),
+    if inputs.get("seals").is_some() && expected.get("atMostOneOwner").is_some() {
+        return Outcome::Unsupported(
+            "siege.artifacts_and_capture: atMostOneOwner castle-registry invariant not present in single-castle vector input"
+                .into(),
         );
-        obj.insert("sealsClearedOnCapture".into(), json!(out.seals_cleared_on_capture));
-        if expected.get("atMostOneOwner").is_some() {
-            obj.insert("atMostOneOwner".into(), json!(at_most_one_owner));
-        }
-        return strict_cmp(expected, &Value::Object(obj));
     }
     if let (
         Some(attacker),

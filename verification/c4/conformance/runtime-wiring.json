@@ -250,20 +250,7 @@
         },
         {
           "file": "crates/l2-server/src/game_server/clan.rs",
-          "symbol": "evaluate_clan_level_up_tx"
-        }
-      ]
-    },
-    "clan.level_up_cost": {
-      "status": "runtime-wired",
-      "calls": [
-        {
-          "file": "crates/l2-server/src/game_server/clan.rs",
-          "symbol": "evaluate_clan_level_up_tx"
-        },
-        {
-          "file": "crates/l2-server/src/game_server/clan.rs",
-          "symbol": "level_up_clan_atomic"
+          "symbol": "check_clan_level_up"
         }
       ]
     },
@@ -2292,15 +2279,6 @@
         }
       ]
     },
-    "seven_signs.cycle_periods": {
-      "status": "runtime-wired",
-      "calls": [
-        {
-          "file": "crates/l2-server/src/game_server/seven_signs.rs",
-          "symbol": "monday_start_utc"
-        }
-      ]
-    },
     "seven_signs.faction_join": {
       "status": "runtime-wired",
       "calls": [
@@ -2444,23 +2422,6 @@
         }
       ]
     },
-    "siege.artifacts_and_capture": {
-      "status": "runtime-wired",
-      "calls": [
-        {
-          "file": "crates/l2-server/src/game_server/siege.rs",
-          "symbol": "evaluate_artifact_capture"
-        },
-        {
-          "file": "crates/l2-server/src/game_server/siege.rs",
-          "symbol": "check_single_castle_owner"
-        },
-        {
-          "file": "crates/l2-server/src/game_server/siege.rs",
-          "symbol": "save_castle_ownership_atomic"
-        }
-      ]
-    },
     "siege.castle_services_and_recovery": {
       "status": "runtime-wired",
       "calls": [
@@ -2492,19 +2453,6 @@
         {
           "file": "crates/l2-server/src/game_server/combat.rs",
           "symbol": "can_restart_at_castle"
-        }
-      ]
-    },
-    "siege.headquarters_and_siege_skills": {
-      "status": "runtime-wired",
-      "calls": [
-        {
-          "file": "crates/l2-server/src/game_server/siege.rs",
-          "symbol": "evaluate_hq_placement_contract"
-        },
-        {
-          "file": "crates/l2-server/src/game_server/siege.rs",
-          "symbol": "classify_siege_skill"
         }
       ]
     },
