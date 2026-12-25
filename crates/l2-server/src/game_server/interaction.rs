@@ -1,6 +1,33 @@
-//! Chat, target selection, restart and logout handlers.
+//! Chat, friend list, block list, target selection, restart and logout handlers.
+
+use l2_c4_protocol::game_requests::BlockRequest;
+use l2_c4_protocol::social_responses::{
+    encode_block_list, encode_etc_status_update, encode_friend_add_request_result,
+    encode_friend_list, encode_friend_recv_request, encode_friend_status,
+};
 
 use super::*;
+
+const CHAT_FLOOD_WINDOW_MS: u64 = 2_000;
+const CHAT_FLOOD_MAX_MSGS: usize = 6;
+const HERO_VOICE_COOLDOWN_MS: u64 = 10_000;
+const FRIEND_INVITE_TIMEOUT_MS: u64 = 30_000;
+
+/// Returns `true` when `target_session` blocks messages or invites from `sender_char_id`.
+pub(super) fn is_blocked_from(target_session: &ConnSession, sender_char_id: i64) -> bool {
+    target_session.all_block || target_session.blocked_ids.contains(&sender_char_id)
+}
+
+fn check_and_record_chat_flood(session: &mut ConnSession, now_ms: u64) -> bool {
+    session
+        .recent_chat_ms
+        .retain(|&ts| now_ms.saturating_sub(ts) < CHAT_FLOOD_WINDOW_MS);
+    if session.recent_chat_ms.len() >= CHAT_FLOOD_MAX_MSGS {
+        return false;
+    }
+    session.recent_chat_ms.push(now_ms);
+    true
+}
 
 impl GameRuntime {
     pub(super) fn on_speak(
@@ -12,7 +39,7 @@ impl GameRuntime {
         target: Option<String>,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let Some((char_id, speaker_name, neighbors, clan_id)) = state
+        let Some((char_id, speaker_name, neighbors, clan_id, clan_ally_id)) = state
             .sessions
             .get(&conn_id)
             .filter(|s| s.phase == ConnPhase::InWorld)
@@ -23,6 +50,7 @@ impl GameRuntime {
                         a.name.clone(),
                         s.known_actors.iter().copied().collect::<Vec<_>>(),
                         a.clan_id,
+                        a.clan_ally_id,
                     )
                 })
             })
@@ -32,7 +60,15 @@ impl GameRuntime {
 
         if !matches!(
             kind,
-            CHAT_ALL | CHAT_SHOUT | CHAT_TELL | CHAT_CLAN | CHAT_TRADE | super::party::CHAT_PARTY
+            CHAT_ALL
+                | CHAT_SHOUT
+                | CHAT_TELL
+                | CHAT_CLAN
+                | CHAT_TRADE
+                | CHAT_ALLY
+                | CHAT_HERO_VOICE
+                | super::party::CHAT_PARTY
+                | super::party::CHAT_COMMAND_CHANNEL
         ) {
             return;
         }
@@ -51,9 +87,33 @@ impl GameRuntime {
             super::admin::send_auto_class_master_dialog(&self.world_data, state, conn_id, outbound);
             return;
         }
+        if kind == CHAT_ALL {
+            if text.trim() == ".cc" {
+                self.on_command_channel_command(state, conn_id, "", outbound);
+                return;
+            }
+            if let Some(rest) = text.strip_prefix(".cc ") {
+                self.on_command_channel_command(state, conn_id, rest, outbound);
+                return;
+            }
+        }
+
+        // Per-session sliding-window flood guard for non-command chat.
+        let now_ms = state.wall_clock.now_ms();
+        let flood_ok = state
+            .sessions
+            .get_mut(&conn_id)
+            .is_some_and(|s| check_and_record_chat_flood(s, now_ms));
+        if !flood_ok {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
 
         if kind == CHAT_CLAN {
             if clan_id == 0 {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             }
             let pkt = encode_speak(actor_id, CHAT_CLAN, &speaker_name, &text);
@@ -66,6 +126,53 @@ impl GameRuntime {
                 })
                 .collect();
             for dst_conn in clan_conns {
+                queue_send(&mut state.sessions, dst_conn, &pkt, outbound);
+            }
+            return;
+        }
+
+        if kind == CHAT_ALLY {
+            if clan_ally_id == 0 {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            let pkt = encode_speak(actor_id, CHAT_ALLY, &speaker_name, &text);
+            let ally_conns: Vec<u64> = state
+                .sessions
+                .iter()
+                .filter_map(|(&cid, s)| {
+                    let a = s.actor.as_ref()?;
+                    (s.phase == ConnPhase::InWorld && a.clan_ally_id == clan_ally_id).then_some(cid)
+                })
+                .collect();
+            for dst_conn in ally_conns {
+                queue_send(&mut state.sessions, dst_conn, &pkt, outbound);
+            }
+            return;
+        }
+
+        if kind == CHAT_HERO_VOICE {
+            if !super::olympiad::is_active_hero(state, char_id) {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            let ready = state
+                .sessions
+                .get(&conn_id)
+                .is_some_and(|s| now_ms >= s.hero_voice_next_ms);
+            if !ready {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.hero_voice_next_ms = now_ms.saturating_add(HERO_VOICE_COOLDOWN_MS);
+            }
+            let pkt = encode_speak(actor_id, CHAT_HERO_VOICE, &speaker_name, &text);
+            let all_conns: Vec<u64> = state.char_to_conn.values().copied().collect();
+            for dst_conn in all_conns {
                 queue_send(&mut state.sessions, dst_conn, &pkt, outbound);
             }
             return;
@@ -105,6 +212,16 @@ impl GameRuntime {
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             };
+            if dst_conn != conn_id
+                && state
+                    .sessions
+                    .get(&dst_conn)
+                    .is_some_and(|s| is_blocked_from(s, char_id))
+            {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
             let dst_name = state
                 .sessions
                 .get(&dst_conn)
@@ -129,20 +246,12 @@ impl GameRuntime {
             return;
         }
 
-        // Command-channel chat (`Say2` type 15) and `.cc` management commands.
+        // Command-channel chat (`Say2` type 15).
         if kind == super::party::CHAT_COMMAND_CHANNEL {
             if !super::party::relay_command_channel_speak(state, conn_id, &speaker_name, &text, outbound) {
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
             }
-            return;
-        }
-        if text.trim() == ".cc" {
-            self.on_command_channel_command(state, conn_id, "", outbound);
-            return;
-        }
-        if let Some(rest) = text.strip_prefix(".cc ") {
-            self.on_command_channel_command(state, conn_id, rest, outbound);
             return;
         }
 
@@ -158,6 +267,377 @@ impl GameRuntime {
                 if let Some(&other_conn) = state.char_to_conn.get(&other_id) {
                     queue_send(&mut state.sessions, other_conn, &pkt, outbound);
                 }
+            }
+        }
+    }
+
+    fn send_friend_list_for(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let rows = {
+            let Ok(st) = self.store.lock() else {
+                return;
+            };
+            st.list_friends(char_id).unwrap_or_default()
+        };
+        let entries: Vec<(i32, &str, bool)> = rows
+            .iter()
+            .map(|(fid, fname)| {
+                (
+                    *fid as i32,
+                    fname.as_str(),
+                    state.char_to_conn.contains_key(fid),
+                )
+            })
+            .collect();
+        let pkt = encode_friend_list(&entries);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
+
+    fn send_block_list_for(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let rows = {
+            let Ok(st) = self.store.lock() else {
+                return;
+            };
+            st.load_blocks(char_id).map(|(b, _)| b).unwrap_or_default()
+        };
+        let names: Vec<&str> = rows.iter().map(|(_, n)| n.as_str()).collect();
+        let pkt = encode_block_list(&names);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
+
+    /// Handles `RequestFriendInvite` (`0x5e`).
+    pub(super) fn on_friend_invite(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        raw_name: &str,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some((char_id, name)) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| (a.char_id, a.name.clone())))
+        else {
+            return;
+        };
+        let target_name = raw_name.trim();
+        if target_name.is_empty() || target_name.eq_ignore_ascii_case(&name) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        let target = state.sessions.iter().find_map(|(&cid, s)| {
+            let a = s.actor.as_ref()?;
+            (cid != conn_id
+                && s.phase == ConnPhase::InWorld
+                && a.name.eq_ignore_ascii_case(target_name))
+            .then_some((cid, a.char_id))
+        });
+        let Some((target_conn, target_char_id)) = target else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        let now_ms = state.wall_clock.now_ms();
+        let already_friend = state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.friend_ids.contains(&target_char_id));
+        let target_rejected = state.sessions.get(&target_conn).is_some_and(|s| {
+            is_blocked_from(s, char_id)
+                || s.pending_friend_invite
+                    .as_ref()
+                    .is_some_and(|inv| inv.expires_ms > now_ms)
+        });
+        if already_friend || target_rejected {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        if let Some(target_session) = state.sessions.get_mut(&target_conn) {
+            target_session.pending_friend_invite = Some(PendingFriendInvite {
+                requestor_char_id: char_id,
+                requestor_name: name.clone(),
+                expires_ms: now_ms.saturating_add(FRIEND_INVITE_TIMEOUT_MS),
+            });
+        }
+        let pkt = encode_friend_recv_request(&name);
+        queue_send(&mut state.sessions, target_conn, &pkt, outbound);
+    }
+
+    /// Handles `RequestAnswerFriendInvite` (`0x5f`).
+    pub(super) fn on_answer_friend_invite(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        response: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some((char_id, char_name)) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| (a.char_id, a.name.clone())))
+        else {
+            return;
+        };
+        let invite = state
+            .sessions
+            .get_mut(&conn_id)
+            .and_then(|s| s.pending_friend_invite.take());
+        let Some(invite) = invite else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        let now_ms = state.wall_clock.now_ms();
+        let req_conn_opt = state.char_to_conn.get(&invite.requestor_char_id).copied();
+        let Some(req_conn) = req_conn_opt.filter(|_| invite.expires_ms > now_ms) else {
+            if let Some(rc) = req_conn_opt {
+                let res = encode_friend_add_request_result(false);
+                queue_send(&mut state.sessions, rc, &res, outbound);
+            }
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        if response != 1 {
+            let res = encode_friend_add_request_result(false);
+            queue_send(&mut state.sessions, req_conn, &res, outbound);
+            return;
+        }
+        let added = {
+            let Ok(mut st) = self.store.lock() else {
+                return;
+            };
+            st.add_friend_pair(invite.requestor_char_id, char_id)
+        };
+        match added {
+            Ok(true) => {
+                if let Some(s) = state.sessions.get_mut(&conn_id) {
+                    s.friend_ids.insert(invite.requestor_char_id);
+                }
+                if let Some(s) = state.sessions.get_mut(&req_conn) {
+                    s.friend_ids.insert(char_id);
+                }
+                let ok = encode_friend_add_request_result(true);
+                queue_send(&mut state.sessions, req_conn, &ok, outbound);
+                queue_send(&mut state.sessions, conn_id, &ok, outbound);
+                let st_to_req = encode_friend_status(true, &char_name, char_id as i32);
+                let st_to_tgt =
+                    encode_friend_status(true, &invite.requestor_name, invite.requestor_char_id as i32);
+                queue_send(&mut state.sessions, req_conn, &st_to_req, outbound);
+                queue_send(&mut state.sessions, conn_id, &st_to_tgt, outbound);
+                self.send_friend_list_for(state, req_conn, invite.requestor_char_id, outbound);
+                self.send_friend_list_for(state, conn_id, char_id, outbound);
+            }
+            _ => {
+                let fail = encode_friend_add_request_result(false);
+                queue_send(&mut state.sessions, req_conn, &fail, outbound);
+                let af = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &af, outbound);
+            }
+        }
+    }
+
+    /// Handles `RequestFriendList` (`0x60`).
+    pub(super) fn on_friend_list(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some(char_id) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+        else {
+            return;
+        };
+        self.send_friend_list_for(state, conn_id, char_id, outbound);
+    }
+
+    /// Handles `RequestFriendDel` (`0x61`).
+    pub(super) fn on_friend_del(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        raw_name: &str,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some(char_id) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+        else {
+            return;
+        };
+        let target_name = raw_name.trim();
+        let removed_id = {
+            let Ok(mut st) = self.store.lock() else {
+                return;
+            };
+            let target_fid = st
+                .list_friends(char_id)
+                .ok()
+                .and_then(|rows| {
+                    rows.into_iter()
+                        .find(|(_, fname)| fname.eq_ignore_ascii_case(target_name))
+                        .map(|(fid, _)| fid)
+                });
+            match target_fid {
+                Some(fid) if st.remove_friend_pair(char_id, fid).unwrap_or(false) => Some(fid),
+                _ => None,
+            }
+        };
+        let Some(fid) = removed_id else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        if let Some(s) = state.sessions.get_mut(&conn_id) {
+            s.friend_ids.remove(&fid);
+        }
+        self.send_friend_list_for(state, conn_id, char_id, outbound);
+        if let Some(&f_conn) = state.char_to_conn.get(&fid) {
+            if let Some(s) = state.sessions.get_mut(&f_conn) {
+                s.friend_ids.remove(&char_id);
+            }
+            self.send_friend_list_for(state, f_conn, fid, outbound);
+        }
+    }
+
+    /// Handles `RequestBlock` (`0xa0`): block, unblock, list, all-block, all-unblock.
+    pub(super) fn on_request_block(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        action: Option<BlockRequest>,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some((char_id, self_name)) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| (a.char_id, a.name.clone())))
+        else {
+            return;
+        };
+        let Some(action) = action else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        match action {
+            BlockRequest::Block { name } => {
+                let target_name = name.trim();
+                if target_name.is_empty() || target_name.eq_ignore_ascii_case(&self_name) {
+                    let fail = encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                }
+                let blocked_id = {
+                    let Ok(mut st) = self.store.lock() else {
+                        return;
+                    };
+                    let Some(target) = st.character_by_name(target_name) else {
+                        drop(st);
+                        let fail = encode_action_failed();
+                        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                        return;
+                    };
+                    match st.add_block(char_id, target.id) {
+                        Ok(true) => Some(target.id),
+                        _ => None,
+                    }
+                };
+                let Some(bid) = blocked_id else {
+                    let fail = encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                };
+                if let Some(s) = state.sessions.get_mut(&conn_id) {
+                    s.blocked_ids.insert(bid);
+                }
+                self.send_block_list_for(state, conn_id, char_id, outbound);
+            }
+            BlockRequest::Unblock { name } => {
+                let target_name = name.trim();
+                let removed_id = {
+                    let Ok(mut st) = self.store.lock() else {
+                        return;
+                    };
+                    let Some(target) = st.character_by_name(target_name) else {
+                        drop(st);
+                        let fail = encode_action_failed();
+                        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                        return;
+                    };
+                    match st.remove_block(char_id, target.id) {
+                        Ok(true) => Some(target.id),
+                        _ => None,
+                    }
+                };
+                let Some(bid) = removed_id else {
+                    let fail = encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                };
+                if let Some(s) = state.sessions.get_mut(&conn_id) {
+                    s.blocked_ids.remove(&bid);
+                }
+                self.send_block_list_for(state, conn_id, char_id, outbound);
+            }
+            BlockRequest::BlockList => {
+                self.send_block_list_for(state, conn_id, char_id, outbound);
+            }
+            BlockRequest::AllBlock | BlockRequest::AllUnblock => {
+                let enabled = matches!(action, BlockRequest::AllBlock);
+                let ok = {
+                    let Ok(mut st) = self.store.lock() else {
+                        return;
+                    };
+                    st.set_all_block(char_id, enabled).is_ok()
+                };
+                if !ok {
+                    let fail = encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                }
+                let (charges, weight_penalty, expertise_penalty) =
+                    match state.sessions.get_mut(&conn_id) {
+                        Some(s) => {
+                            s.all_block = enabled;
+                            (
+                                s.charges.max(0),
+                                s.weight_penalty,
+                                i32::from(s.expertise_penalty > 0),
+                            )
+                        }
+                        None => return,
+                    };
+                let pkt = encode_etc_status_update(
+                    charges,
+                    weight_penalty,
+                    i32::from(enabled),
+                    0,
+                    expertise_penalty,
+                );
+                queue_send(&mut state.sessions, conn_id, &pkt, outbound);
             }
         }
     }
@@ -900,5 +1380,175 @@ impl GameRuntime {
         let pkt = encode_logout_success();
         queue_end(&mut state.sessions, conn_id, Some(&pkt), outbound);
         state.sessions.remove(&conn_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game_server::party::CHAT_COMMAND_CHANNEL;
+
+    fn insert_player(
+        state: &mut WorldState,
+        world_data: &LoadedWorldData,
+        conn_id: u64,
+        char_id: i64,
+        name: &str,
+        clan_id: i64,
+        ally_id: i64,
+    ) {
+        let ch = CharacterRecord {
+            id: char_id,
+            username: format!("headless_{char_id}"),
+            name: name.to_string(),
+            title: String::new(),
+            class_id: 0,
+            race: 0,
+            sex: 0,
+            face: 0,
+            hair: 0,
+            hair_color: 0,
+            level: 40,
+            exp: 0,
+            sp: 0,
+            hp: 500.0,
+            max_hp: 500.0,
+            mp: 200.0,
+            max_mp: 200.0,
+            cp: 100.0,
+            max_cp: 100.0,
+            loc_x: 0,
+            loc_y: 0,
+            loc_z: 0,
+            head: 0,
+            pvp: 0,
+            pk: 0,
+            karma: 0,
+            eval_score: 0,
+            rec_remain: 0,
+            clan_id,
+            clan_privileges: 0,
+            clan_crest_id: 0,
+            clan_large_crest_id: 0,
+            clan_ally_id: ally_id,
+            clan_ally_crest_id: 0,
+            clan_leader_id: 0,
+            clan_join_expiry_time: 0,
+            clan_create_expiry_time: 0,
+            items: Vec::new(),
+            passive_skills: Vec::new(),
+        };
+        let (_, view) = build_user_info_and_view_with_stats(&ch, world_data, 0, true);
+        let mut session = ConnSession::new([0u8; 8]);
+        session.phase = ConnPhase::InWorld;
+        session.actor = Some(view);
+        state.sessions.insert(conn_id, session);
+        state.char_to_conn.insert(char_id, conn_id);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: char_id as u32,
+            flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+            hp: 500.0,
+            max_hp: 500.0,
+            mp: 200.0,
+            max_mp: 200.0,
+            cp: 100.0,
+            max_cp: 100.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            move_speed: 115.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+    }
+
+    fn opcodes_for(out: &[OutboundCmd], conn_id: u64) -> Vec<u8> {
+        out.iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(cid, framed) if *cid == conn_id && framed.len() >= 3 => {
+                    Some(framed[2])
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ally_hero_command_channel_and_flood_guard_route_cleanly() {
+        let (_dir, runtime) = super::super::clan::tests::setup_clan_runtime("d9_chat");
+        let mut state = runtime.state.lock().unwrap();
+        insert_player(&mut state, &runtime.world_data, 1, 101, "HeroAlpha", 10, 50);
+        insert_player(&mut state, &runtime.world_data, 2, 102, "AllyBeta", 11, 50);
+        insert_player(&mut state, &runtime.world_data, 3, 103, "OtherGamma", 12, 99);
+        insert_player(&mut state, &runtime.world_data, 4, 104, "NoAllyDelta", 0, 0);
+        insert_player(&mut state, &runtime.world_data, 5, 105, "MateOne", 10, 50);
+        insert_player(&mut state, &runtime.world_data, 6, 106, "MateTwo", 11, 50);
+
+        // Ally (9): only same ally_id (1, 2, 5, 6) receives it; ally_id==0 gets ActionFailed (0x25).
+        let mut out = Vec::new();
+        runtime.on_speak(&mut state, 1, CHAT_ALLY, "ally msg".to_string(), None, &mut out);
+        assert_eq!(opcodes_for(&out, 1), vec![0x4a]);
+        assert_eq!(opcodes_for(&out, 2), vec![0x4a]);
+        assert!(opcodes_for(&out, 3).is_empty());
+        assert!(opcodes_for(&out, 4).is_empty());
+        out.clear();
+        runtime.on_speak(&mut state, 4, CHAT_ALLY, "no ally".to_string(), None, &mut out);
+        assert_eq!(opcodes_for(&out, 4), vec![0x25]);
+
+        // Hero Voice (17): non-hero rejected; active hero broadcasts globally with 10s cooldown.
+        out.clear();
+        runtime.on_speak(&mut state, 2, CHAT_HERO_VOICE, "fake hero".to_string(), None, &mut out);
+        assert_eq!(opcodes_for(&out, 2), vec![0x25]);
+        assert!(opcodes_for(&out, 1).is_empty());
+
+        state.sim.olympiad.active_heroes.insert(101);
+        out.clear();
+        runtime.on_speak(&mut state, 1, CHAT_HERO_VOICE, "hero shout".to_string(), None, &mut out);
+        for cid in [1, 2, 3, 4] {
+            assert_eq!(opcodes_for(&out, cid), vec![0x4a]);
+        }
+        out.clear();
+        runtime.on_speak(&mut state, 1, CHAT_HERO_VOICE, "hero spam".to_string(), None, &mut out);
+        assert_eq!(opcodes_for(&out, 1), vec![0x25]);
+
+        // Command Channel (15): two real parties joined into one CC receive it; outsider does not.
+        out.clear();
+        runtime.on_ask_for_team_up(&mut state, 1, "MateOne", 0, &mut out);
+        runtime.on_answer_for_team_up(&mut state, 5, 1, &mut out);
+        runtime.on_ask_for_team_up(&mut state, 2, "MateTwo", 0, &mut out);
+        runtime.on_answer_for_team_up(&mut state, 6, 1, &mut out);
+        state.sim.parties.create_command_channel(101, true, 5).unwrap();
+        state.sim.parties.add_party_to_command_channel(101, 102).unwrap();
+        out.clear();
+        runtime.on_speak(
+            &mut state,
+            1,
+            CHAT_COMMAND_CHANNEL,
+            "cc move".to_string(),
+            None,
+            &mut out,
+        );
+        assert_eq!(opcodes_for(&out, 1), vec![0x4a]);
+        assert_eq!(opcodes_for(&out, 2), vec![0x4a]);
+        assert_eq!(opcodes_for(&out, 5), vec![0x4a]);
+        assert_eq!(opcodes_for(&out, 6), vec![0x4a]);
+        assert!(opcodes_for(&out, 3).is_empty());
+
+        // Flood guard: 6 rapid messages allowed, 7th rejected with ActionFailed (0x25).
+        if let Some(s) = state.sessions.get_mut(&3) {
+            s.recent_chat_ms.clear();
+        }
+        for i in 0..CHAT_FLOOD_MAX_MSGS {
+            out.clear();
+            runtime.on_speak(&mut state, 3, CHAT_ALL, format!("ok {i}"), None, &mut out);
+            assert_eq!(opcodes_for(&out, 3), vec![0x4a], "msg {i} should pass");
+        }
+        out.clear();
+        runtime.on_speak(&mut state, 3, CHAT_ALL, "burst".to_string(), None, &mut out);
+        assert_eq!(opcodes_for(&out, 3), vec![0x25], "burst msg should fail");
     }
 }

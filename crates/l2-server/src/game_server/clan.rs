@@ -1666,6 +1666,14 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
+        if state
+            .sessions
+            .get(&target_conn)
+            .is_some_and(|s| super::interaction::is_blocked_from(s, requestor_id))
+        {
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
         let now_ms = state.epoch_now_ms();
         let (clan, invite_err, target_join_expiry) = {
             let Ok(store) = self.store.lock() else {

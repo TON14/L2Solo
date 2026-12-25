@@ -100,6 +100,8 @@ pub struct CharacterRecord {
     pub pvp: i32,
     pub pk: i32,
     pub karma: i32,
+    pub eval_score: i32,
+    pub rec_remain: i32,
     pub clan_id: i64,
     pub clan_privileges: i32,
     /// Clan display fields resolved from the `clans` row when the character is
@@ -981,6 +983,29 @@ impl WorldStore {
                 boss_id INTEGER PRIMARY KEY,
                 respawn_at_ms INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS character_friends (
+                char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                friend_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                PRIMARY KEY (char_id, friend_id)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS character_blocks (
+                char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                blocked_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                PRIMARY KEY (char_id, blocked_id)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS character_block_settings (
+                char_id INTEGER PRIMARY KEY REFERENCES characters(id) ON DELETE CASCADE,
+                all_block INTEGER NOT NULL DEFAULT 0
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS character_recommendations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                day INTEGER NOT NULL,
+                sourceId INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                targetId INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                reason TEXT NOT NULL,
+                createdAt INTEGER NOT NULL,
+                UNIQUE(day, sourceId, targetId)
             );",
         )
         .map_err(sql_err)?;
@@ -1025,6 +1050,18 @@ impl WorldStore {
             "lost_exp",
             "ALTER TABLE pet_data ADD COLUMN lost_exp INTEGER NOT NULL DEFAULT 0",
         )?;
+        for (col, fallback) in [
+            ("evalScore", 0),
+            ("recRemain", 0),
+            ("recDay", -1),
+            ("recSpent", 0),
+            ("recRevision", 0),
+        ] {
+            let ddl = format!(
+                "ALTER TABLE characters ADD COLUMN {col} INTEGER NOT NULL DEFAULT {fallback}"
+            );
+            ensure_column("characters", col, &ddl)?;
+        }
         let accounts: i64 = conn
             .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
             .map_err(sql_err)?;
@@ -1290,6 +1327,8 @@ impl WorldStore {
             pvp: r.get(22)?,
             pk: r.get(23)?,
             karma: r.get(24)?,
+            eval_score: r.get(29)?,
+            rec_remain: r.get(30)?,
             clan_id: r.get(25)?,
             clan_privileges: r.get(26)?,
             clan_crest_id: 0,
@@ -1337,7 +1376,8 @@ impl WorldStore {
 
     const CHARACTER_COLUMNS: &'static str = "id, username, name, title, classId, race, sex, face, \
         hair, hairColor, level, exp, sp, hp, maxHp, cp, mp, maxMp, locX, locY, locZ, head, pvp, \
-        pk, karma, clanId, clanPrivileges, clanJoinExpiryTime, clanCreateExpiryTime";
+        pk, karma, clanId, clanPrivileges, clanJoinExpiryTime, clanCreateExpiryTime, evalScore, \
+        recRemain";
 
     fn apply_pending(&self, ch: &mut CharacterRecord) {
         let Some(p) = self.pending.get(&ch.id) else {
@@ -3839,6 +3879,8 @@ impl WorldStore {
             pvp: 0,
             pk: 0,
             karma: 0,
+            eval_score: 0,
+            rec_remain: 0,
             clan_id: 0,
             clan_privileges: 0,
             clan_crest_id: 0,
@@ -14856,6 +14898,417 @@ impl WorldStore {
             &extras,
         )
     }
+
+    /// Lists all friends of `char_id` ordered by character name, resolving current names.
+    pub fn list_friends(&self, char_id: i64) -> io::Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT c.id, c.name FROM character_friends f \
+                 JOIN characters c ON c.id = f.friend_id \
+                 WHERE f.char_id = ?1 ORDER BY c.name COLLATE NOCASE, c.id",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![char_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(sql_err)?);
+        }
+        Ok(out)
+    }
+
+    /// Atomically inserts both `(a, b)` and `(b, a)` friend rows in one transaction.
+    /// Returns `Ok(false)` if they are already friends or `a == b`.
+    pub fn add_friend_pair(&mut self, a: i64, b: i64) -> io::Result<bool> {
+        if a <= 0 || b <= 0 || a == b {
+            return Ok(false);
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM character_friends WHERE char_id = ?1 AND friend_id = ?2)",
+                params![a, b],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        if exists {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO character_friends (char_id, friend_id) VALUES (?1, ?2)",
+            params![a, b],
+        )
+        .map_err(sql_err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO character_friends (char_id, friend_id) VALUES (?1, ?2)",
+            params![b, a],
+        )
+        .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(true)
+    }
+
+    /// Atomically removes both `(a, b)` and `(b, a)` friend rows in one transaction.
+    /// Returns `Ok(true)` if at least one row was deleted.
+    pub fn remove_friend_pair(&mut self, a: i64, b: i64) -> io::Result<bool> {
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let d1 = tx
+            .execute(
+                "DELETE FROM character_friends WHERE char_id = ?1 AND friend_id = ?2",
+                params![a, b],
+            )
+            .map_err(sql_err)?;
+        let d2 = tx
+            .execute(
+                "DELETE FROM character_friends WHERE char_id = ?1 AND friend_id = ?2",
+                params![b, a],
+            )
+            .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(d1 > 0 || d2 > 0)
+    }
+
+    /// Loads `(blocked_entries, all_block)` for `char_id`.
+    pub fn load_blocks(&self, char_id: i64) -> io::Result<(Vec<(i64, String)>, bool)> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT c.id, c.name FROM character_blocks b \
+                 JOIN characters c ON c.id = b.blocked_id \
+                 WHERE b.char_id = ?1 ORDER BY c.name COLLATE NOCASE, c.id",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![char_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql_err)?;
+        let mut blocked = Vec::new();
+        for row in rows {
+            blocked.push(row.map_err(sql_err)?);
+        }
+        let all_block = self
+            .conn
+            .query_row(
+                "SELECT all_block FROM character_block_settings WHERE char_id = ?1",
+                params![char_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(sql_err)?
+            .unwrap_or(0)
+            != 0;
+        Ok((blocked, all_block))
+    }
+
+    /// Adds `blocked_id` to `char_id`'s block list. Returns `Ok(false)` on duplicate or self.
+    pub fn add_block(&mut self, char_id: i64, blocked_id: i64) -> io::Result<bool> {
+        if char_id <= 0 || blocked_id <= 0 || char_id == blocked_id {
+            return Ok(false);
+        }
+        let t0 = self.sqlite_write_start();
+        let inserted = self
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO character_blocks (char_id, blocked_id) VALUES (?1, ?2)",
+                params![char_id, blocked_id],
+            )
+            .map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(inserted > 0)
+    }
+
+    /// Removes `blocked_id` from `char_id`'s block list. Returns `Ok(true)` if removed.
+    pub fn remove_block(&mut self, char_id: i64, blocked_id: i64) -> io::Result<bool> {
+        let t0 = self.sqlite_write_start();
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM character_blocks WHERE char_id = ?1 AND blocked_id = ?2",
+                params![char_id, blocked_id],
+            )
+            .map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(deleted > 0)
+    }
+
+    /// Persists the `all_block` (`msg_refusal`) toggle for `char_id`.
+    pub fn set_all_block(&mut self, char_id: i64, all_block: bool) -> io::Result<()> {
+        let t0 = self.sqlite_write_start();
+        self.conn
+            .execute(
+                "INSERT INTO character_block_settings (char_id, all_block) VALUES (?1, ?2) \
+                 ON CONFLICT(char_id) DO UPDATE SET all_block = excluded.all_block",
+                params![char_id, i64::from(all_block)],
+            )
+            .map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(())
+    }
+
+    /// Refreshes recommendation daily allowance and score decay inside one transaction.
+    /// Returns updated `(char_id, eval_score, rec_remain)` rows.
+    pub fn refresh_recommendations(
+        &mut self,
+        char_ids: &[i64],
+        epoch_now_ms: i64,
+    ) -> io::Result<Vec<(i64, i32, i32)>> {
+        if char_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let mut seen = HashSet::new();
+        let mut out = Vec::with_capacity(char_ids.len());
+        for &cid in char_ids {
+            if !seen.insert(cid) {
+                continue;
+            }
+            if let Some(row) = refresh_rec_in_tx(&tx, cid, epoch_now_ms)? {
+                out.push((row.id, row.eval_score, row.rec_remain));
+            }
+        }
+        tx.commit().map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(out)
+    }
+
+    /// Atomically grants one recommendation from `source_id` to `target_id`.
+    /// Both characters are refreshed for the current UTC day inside the same transaction
+    /// before enforcing self/level/duplicate/exhausted/cap guards.
+    pub fn give_recommendation(
+        &mut self,
+        source_id: i64,
+        target_id: i64,
+        epoch_now_ms: i64,
+    ) -> Result<RecommendOutcome, RecommendError> {
+        if source_id <= 0 || target_id <= 0 {
+            return Err(RecommendError::InvalidTarget);
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| RecommendError::Io(sql_err(e)))?;
+        let Some(mut src) = refresh_rec_in_tx(&tx, source_id, epoch_now_ms)
+            .map_err(RecommendError::Io)?
+        else {
+            return Err(RecommendError::InvalidTarget);
+        };
+        let mut tgt = if source_id == target_id {
+            src.clone()
+        } else {
+            let Some(t) = refresh_rec_in_tx(&tx, target_id, epoch_now_ms)
+                .map_err(RecommendError::Io)?
+            else {
+                return Err(RecommendError::InvalidTarget);
+            };
+            t
+        };
+        if source_id == target_id {
+            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
+            self.finish_sqlite_write(t0);
+            return Err(RecommendError::SelfEval);
+        }
+        if src.level < 10 {
+            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
+            self.finish_sqlite_write(t0);
+            return Err(RecommendError::LevelTooLow);
+        }
+        let dup: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM character_recommendations \
+                 WHERE day = ?1 AND sourceId = ?2 AND targetId = ?3)",
+                params![src.rec_day, source_id, target_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| RecommendError::Io(sql_err(e)))?;
+        if dup {
+            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
+            self.finish_sqlite_write(t0);
+            return Err(RecommendError::Duplicate);
+        }
+        if src.rec_remain <= 0 {
+            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
+            self.finish_sqlite_write(t0);
+            return Err(RecommendError::Exhausted);
+        }
+        if tgt.eval_score >= REC_MAX_SCORE {
+            tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
+            self.finish_sqlite_write(t0);
+            return Err(RecommendError::TargetFull);
+        }
+        tx.execute(
+            "INSERT INTO character_recommendations (day, sourceId, targetId, reason, createdAt) \
+             VALUES (?1, ?2, ?3, 'player', ?4)",
+            params![src.rec_day, source_id, target_id, epoch_now_ms],
+        )
+        .map_err(|e| RecommendError::Io(sql_err(e)))?;
+        src.rec_spent = src.rec_spent.saturating_add(1);
+        src.rec_remain = src.rec_remain.saturating_sub(1).max(0);
+        tgt.eval_score = tgt.eval_score.saturating_add(1).clamp(0, REC_MAX_SCORE);
+        tx.execute(
+            "UPDATE characters SET recSpent = ?1, recRemain = ?2, recRevision = recRevision + 1 WHERE id = ?3",
+            params![src.rec_spent, src.rec_remain, source_id],
+        )
+        .map_err(|e| RecommendError::Io(sql_err(e)))?;
+        tx.execute(
+            "UPDATE characters SET evalScore = ?1, recRevision = recRevision + 1 WHERE id = ?2",
+            params![tgt.eval_score, target_id],
+        )
+        .map_err(|e| RecommendError::Io(sql_err(e)))?;
+        tx.commit().map_err(|e| RecommendError::Io(sql_err(e)))?;
+        self.finish_sqlite_write(t0);
+        Ok(RecommendOutcome {
+            source_name: src.name,
+            source_eval_score: src.eval_score,
+            source_rec_remain: src.rec_remain,
+            target_name: tgt.name,
+            target_eval_score: tgt.eval_score,
+            target_rec_remain: tgt.rec_remain,
+        })
+    }
+}
+
+pub const REC_DAY_MS: i64 = 86_400_000;
+pub const REC_MAX_SCORE: i32 = 255;
+
+pub fn rec_day(epoch_ms: i64) -> i64 {
+    epoch_ms.div_euclid(REC_DAY_MS)
+}
+
+pub fn rec_allowance(level: i32) -> i32 {
+    if level < 10 {
+        0
+    } else if level < 20 {
+        3
+    } else if level < 40 {
+        6
+    } else {
+        9
+    }
+}
+
+pub fn rec_decay(level: i32) -> i32 {
+    if level < 20 {
+        1
+    } else if level < 40 {
+        2
+    } else {
+        3
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RecRow {
+    id: i64,
+    name: String,
+    level: i32,
+    eval_score: i32,
+    rec_remain: i32,
+    rec_day: i64,
+    rec_spent: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecommendOutcome {
+    pub source_name: String,
+    pub source_eval_score: i32,
+    pub source_rec_remain: i32,
+    pub target_name: String,
+    pub target_eval_score: i32,
+    pub target_rec_remain: i32,
+}
+
+#[derive(Debug)]
+pub enum RecommendError {
+    InvalidTarget,
+    SelfEval,
+    LevelTooLow,
+    Duplicate,
+    Exhausted,
+    TargetFull,
+    Io(io::Error),
+}
+
+fn refresh_rec_in_tx(
+    tx: &Transaction<'_>,
+    char_id: i64,
+    epoch_now_ms: i64,
+) -> io::Result<Option<RecRow>> {
+    let row = tx
+        .query_row(
+            "SELECT id, name, level, evalScore, recRemain, recDay, recSpent \
+             FROM characters WHERE id = ?1",
+            params![char_id],
+            |r| {
+                Ok(RecRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    level: r.get(2)?,
+                    eval_score: r.get(3)?,
+                    rec_remain: r.get(4)?,
+                    rec_day: r.get(5)?,
+                    rec_spent: r.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(sql_err)?;
+    let Some(mut rec) = row else {
+        return Ok(None);
+    };
+    let today = rec_day(epoch_now_ms);
+    let next_day = today.max(rec.rec_day);
+    let elapsed = if rec.rec_day < 0 {
+        0i64
+    } else {
+        next_day.saturating_sub(rec.rec_day)
+    };
+    let next_spent = if next_day != rec.rec_day {
+        0
+    } else {
+        rec.rec_spent.max(0)
+    };
+    let decay_total = elapsed
+        .saturating_mul(i64::from(rec_decay(rec.level)))
+        .min(i64::from(REC_MAX_SCORE)) as i32;
+    let next_score = rec
+        .eval_score
+        .clamp(0, REC_MAX_SCORE)
+        .saturating_sub(decay_total)
+        .max(0);
+    let next_remain = rec_allowance(rec.level).saturating_sub(next_spent).max(0);
+    if next_day != rec.rec_day
+        || next_score != rec.eval_score
+        || next_remain != rec.rec_remain
+        || next_spent != rec.rec_spent
+    {
+        tx.execute(
+            "UPDATE characters SET evalScore = ?1, recRemain = ?2, recDay = ?3, recSpent = ?4, \
+             recRevision = recRevision + 1 WHERE id = ?5",
+            params![next_score, next_remain, next_day, next_spent, char_id],
+        )
+        .map_err(sql_err)?;
+        rec.eval_score = next_score;
+        rec.rec_remain = next_remain;
+        rec.rec_day = next_day;
+        rec.rec_spent = next_spent;
+    }
+    Ok(Some(rec))
 }
 
 #[cfg(test)]
@@ -20217,6 +20670,130 @@ mod native_persistence_tests {
                 .sum::<i64>(),
             22_000
         );
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn friends_blocks_and_recommendations_persist_atomically() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let db_path = std::env::temp_dir().join(format!("l2_d9_social_{nanos}.sqlite"));
+        let (mut store, _) = WorldStore::open(&db_path).unwrap();
+        let make = |store: &mut WorldStore, acc: &str, name: &str, lvl: i32| {
+            store.ensure_account(acc, "pw").unwrap();
+            let ch = store
+                .create_character(NewCharacterSpec {
+                    username: acc.to_string(),
+                    name: name.to_string(),
+                    race: 0,
+                    sex: 0,
+                    class_id: 0,
+                    hair: 0,
+                    hair_color: 0,
+                    face: 0,
+                    level: lvl,
+                    hp: 100.0,
+                    max_hp: 100.0,
+                    mp: 50.0,
+                    max_mp: 50.0,
+                    cp: 40.0,
+                    max_cp: 40.0,
+                    loc_x: 0,
+                    loc_y: 0,
+                    loc_z: 0,
+                    starter_items: Vec::new(),
+                    starter_skills: Vec::new(),
+                    starter_shortcuts: Vec::new(),
+                })
+                .unwrap();
+            ch.id
+        };
+        let a = make(&mut store, "headless_1", "AlphaChar", 10);
+        let b = make(&mut store, "headless_2", "BravoChar", 5);
+        let c = make(&mut store, "headless_3", "CharlieChar", 20);
+        let d = make(&mut store, "headless_4", "DeltaChar", 40);
+        let e = make(&mut store, "headless_5", "EchoChar", 15);
+
+        // Friends: self rejected, bidirectional add/duplicate/remove.
+        assert!(!store.add_friend_pair(a, a).unwrap());
+        assert!(store.add_friend_pair(a, b).unwrap());
+        assert!(!store.add_friend_pair(a, b).unwrap());
+        assert_eq!(
+            store.list_friends(a).unwrap(),
+            vec![(b, "BravoChar".to_string())]
+        );
+        assert_eq!(
+            store.list_friends(b).unwrap(),
+            vec![(a, "AlphaChar".to_string())]
+        );
+        assert!(store.remove_friend_pair(a, b).unwrap());
+        assert!(!store.remove_friend_pair(a, b).unwrap());
+        assert!(store.list_friends(a).unwrap().is_empty());
+        assert!(store.list_friends(b).unwrap().is_empty());
+
+        // Blocks: self rejected, duplicate rejected, all_block toggle persists.
+        assert!(!store.add_block(a, a).unwrap());
+        assert!(store.add_block(a, b).unwrap());
+        assert!(!store.add_block(a, b).unwrap());
+        store.set_all_block(a, true).unwrap();
+        let (blks, all) = store.load_blocks(a).unwrap();
+        assert_eq!(blks, vec![(b, "BravoChar".to_string())]);
+        assert!(all);
+        assert!(store.remove_block(a, b).unwrap());
+        store.set_all_block(a, false).unwrap();
+        assert_eq!(store.load_blocks(a).unwrap(), (Vec::new(), false));
+
+        // Recommendations: allowance tiers, self, level<10, duplicate, exhaustion, rollover, decay, monotonic clock, 255 cap.
+        let day0 = 100 * REC_DAY_MS;
+        assert_eq!(rec_allowance(9), 0);
+        assert_eq!(rec_allowance(10), 3);
+        assert_eq!(rec_allowance(20), 6);
+        assert_eq!(rec_allowance(40), 9);
+        assert_eq!(rec_decay(19), 1);
+        assert_eq!(rec_decay(39), 2);
+        assert_eq!(rec_decay(40), 3);
+
+        assert!(matches!(
+            store.give_recommendation(b, a, day0),
+            Err(RecommendError::LevelTooLow)
+        ));
+        assert!(matches!(
+            store.give_recommendation(a, a, day0),
+            Err(RecommendError::SelfEval)
+        ));
+        let r1 = store.give_recommendation(a, b, day0).unwrap();
+        assert_eq!((r1.source_rec_remain, r1.target_eval_score), (2, 1));
+        assert!(matches!(
+            store.give_recommendation(a, b, day0),
+            Err(RecommendError::Duplicate)
+        ));
+        assert_eq!(store.give_recommendation(a, c, day0).unwrap().source_rec_remain, 1);
+        assert_eq!(store.give_recommendation(a, d, day0).unwrap().source_rec_remain, 0);
+        assert!(matches!(
+            store.give_recommendation(a, e, day0),
+            Err(RecommendError::Exhausted)
+        ));
+
+        // Backward clock must NOT reopen spent day0 allowance.
+        let back = store.refresh_recommendations(&[a], day0 - REC_DAY_MS).unwrap();
+        assert_eq!(back, vec![(a, 0, 0)]);
+
+        // Next UTC day resets recRemain -> 3 and decays target score (Lv5 decay=1 -> 0).
+        let day1 = day0 + REC_DAY_MS;
+        let rolled = store.refresh_recommendations(&[a, b], day1).unwrap();
+        assert_eq!(rolled, vec![(a, 0, 3), (b, 0, 0)]);
+
+        // Cap at REC_MAX_SCORE (255).
+        store
+            .conn
+            .execute("UPDATE characters SET evalScore = 255, recDay = ?1 WHERE id = ?2", params![rec_day(day1), d])
+            .unwrap();
+        assert!(matches!(
+            store.give_recommendation(a, d, day1),
+            Err(RecommendError::TargetFull)
+        ));
         let _ = std::fs::remove_file(&db_path);
     }
 }

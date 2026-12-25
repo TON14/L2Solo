@@ -834,7 +834,9 @@ pub(super) fn build_user_info_and_view_with_context(
         0
     };
     ints[83] = ch.clan_privileges; // clan privileges
-    ints[84..87].fill(0);
+    ints[84] = ch.rec_remain.clamp(0, i16::MAX as i32); // rec_remain
+    ints[85] = ch.eval_score.clamp(0, i16::MAX as i32); // eval_score
+    ints[86] = 0; // mount_npc_id
     ints[87] = inventory_limit(ch.race, expand_inventory_level);
     ints[88] = ui_max_cp;
     ints[89] = ui_cp;
@@ -855,6 +857,7 @@ pub(super) fn build_user_info_and_view_with_context(
         sex: ch.sex,
         level: ch.level,
         karma: ch.karma,
+        eval_score: ch.eval_score.clamp(0, i16::MAX as i32),
         pvp_flag,
         hair: ch.hair,
         hair_color: ch.hair_color,
@@ -959,7 +962,9 @@ pub(super) fn build_char_info_packet(
     ints[34] = 0; // mount_type
     ints[35] = i32::from(view.private_store_type); // private_store_type
     ints[36] = view.abnormal_mask as i32; // abnormal_mask
-    ints[37..40].fill(0);
+    ints[37] = 0; // swimming
+    ints[38] = view.eval_score.clamp(0, i16::MAX as i32); // eval_score
+    ints[39] = 0; // mount_npc_id
     ints[40] = weapon_enchant_effect(&view.paperdoll);
     ints[41] = view.clan_large_crest_id;
     ints[42] = i32::from(view.is_noble);
@@ -1286,6 +1291,8 @@ mod tests {
             pvp: 0,
             pk: 0,
             karma: 0,
+            eval_score: 0,
+            rec_remain: 0,
             clan_id: 0,
             clan_privileges: 0,
             clan_crest_id: 0,

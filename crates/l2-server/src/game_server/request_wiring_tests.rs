@@ -1797,13 +1797,17 @@ fn live_unimplemented_request_families_return_correct_guards_over_tcp() {
     failed.push(dd_packet(0xb5, 1, 50)); // RecipeShopMakeInfo
     failed.push(ddd_packet(0xb6, 1, 50, 0)); // RecipeShopMakeItem
     failed.push(packet(0xb7, &[])); // RecipeShopManagePrev (no viewed crafter)
-    failed.push(d_packet(0xb9, 123)); // Recommend
+    // Recommend (0xb9) with invalid target 123 emits ActionFailed (0x25) + SystemMessage(144).
+    send_expect_action_failed(&mut c, d_packet(0xb9, 123));
+    let rec_msg = c.recv_packet();
+    assert_eq!(rec_msg[0], 0x64, "invalid Recommend emits SystemMessage(144)");
+    assert_eq!(PacketReader::new(&rec_msg).read_d().unwrap(), 144);
     // HennaList (0xba) / HennaRemoveList (0xbd) are now live; invalid symbol IDs return ActionFailed.
     failed.push(d_packet(0xbb, 999_999)); // HennaItemInfo (unknown symbol)
     failed.push(d_packet(0xbe, 999_999)); // HennaItemRemoveInfo (unknown symbol)
     failed.push(d_packet(0xbf, 999_999)); // HennaRemove (unknown symbol)
     // ActionUse (0x45) actions whose native domains are unimplemented or fail precondition guards.
-    for action_id in [0x10, 0x13, 0x16, 0x25, 0x26, 0x28, 0x33] {
+    for action_id in [0x10, 0x13, 0x16, 0x25, 0x26, 0x33] {
         let mut basic = vec![0x45];
         push_d(&mut basic, action_id);
         push_d(&mut basic, 0);
@@ -1813,6 +1817,17 @@ fn live_unimplemented_request_families_return_correct_guards_over_tcp() {
 
     for body in failed {
         send_expect_action_failed(&mut c, body);
+    }
+    // ActionUse 0x28 (Recommend) without selection emits ActionFailed (0x25) + SystemMessage(144).
+    {
+        let mut basic = vec![0x45];
+        push_d(&mut basic, 0x28);
+        push_d(&mut basic, 0);
+        push_c(&mut basic, 0);
+        send_expect_action_failed(&mut c, basic);
+        let rec_msg = c.recv_packet();
+        assert_eq!(rec_msg[0], 0x64, "ActionUse 0x28 without target emits SystemMessage(144)");
+        assert_eq!(PacketReader::new(&rec_msg).read_d().unwrap(), 144);
     }
 
     // PrivateStoreManageBuy (0x90) is now live: opens ManageListBuy (0xb7), closes on 0x93 with UserInfo (0x04),

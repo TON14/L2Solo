@@ -61,6 +61,12 @@ pub(super) fn despawn_session_actor(
         session.party_id = None;
         session.pending_party_invite = None;
         session.outgoing_party_invite = None;
+        session.pending_friend_invite = None;
+        session.friend_ids.clear();
+        session.blocked_ids.clear();
+        session.all_block = false;
+        session.recent_chat_ms.clear();
+        session.hero_voice_next_ms = 0;
         session.pending_trade_request = None;
         session.outgoing_trade_request = None;
         session.active_trade = None;
@@ -128,6 +134,12 @@ pub(super) fn despawn_session_actor(
     let char_id = actor.char_id;
     let entity_id = char_id as u32;
     let neighbors: Vec<i64> = session.known_actors.drain().collect();
+    let offline_friends: Vec<i64> = session.friend_ids.drain().collect();
+    session.pending_friend_invite = None;
+    session.blocked_ids.clear();
+    session.all_block = false;
+    session.recent_chat_ms.clear();
+    session.hero_voice_next_ms = 0;
     session.known_bots.clear();
     let now_ms = state.wall_clock.now_ms();
     let effects_json = super::effects::serialize_effects_json(&session.effects, now_ms);
@@ -240,6 +252,17 @@ pub(super) fn despawn_session_actor(
                 if let Some(framed) = other.frame_outbound(&del_pkt) {
                     outbound.push(OutboundCmd::Send(other_conn_id, framed));
                 }
+            }
+        }
+    }
+    if !offline_friends.is_empty() {
+        let status_pkt =
+            l2_c4_protocol::social_responses::encode_friend_status(false, &actor.name, char_id as i32);
+        for fid in offline_friends {
+            if let Some(&f_conn) = state.char_to_conn.get(&fid)
+                && f_conn != conn_id
+            {
+                queue_send(&mut state.sessions, f_conn, &status_pkt, outbound);
             }
         }
     }

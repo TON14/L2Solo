@@ -980,8 +980,15 @@ pub(super) fn refresh_actor_after_progression_change(
     let (_, _, max_hp, max_mp, max_cp) =
         build_actor_user_info_with_effects(state, conn_id, world_data, &ch, now_ms)?;
 
+    let epoch_now_ms = state.epoch_now_ms();
     if let Ok(mut st) = store.lock() {
         let _ = st.record_vitals(char_id, max_hp, max_hp, max_mp, max_mp, max_cp, true);
+        if let Ok(rows) = st.refresh_recommendations(&[char_id], epoch_now_ms)
+            && let Some(&(_, eval_score, rec_remain)) = rows.first()
+        {
+            ch.eval_score = eval_score;
+            ch.rec_remain = rec_remain;
+        }
     }
     ch.hp = max_hp;
     ch.max_hp = max_hp;

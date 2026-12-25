@@ -450,6 +450,34 @@ pub fn decode_clan_war_name(buf: &[u8]) -> Result<Option<String>, RequestDecodeE
     Ok(Some(name))
 }
 
+/// Decodes `RequestBlock` (0xA0): `action (D)` (`0`=block, `1`=unblock, `2`=list,
+/// `3`=allblock, `4`=allunblock), plus `name (S)` when `action` is `0` or `1`.
+/// Returns `Ok(None)` for truncated or unknown action codes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockRequest {
+    Block { name: String },
+    Unblock { name: String },
+    BlockList,
+    AllBlock,
+    AllUnblock,
+}
+
+pub fn decode_block_request(buf: &[u8]) -> Result<Option<BlockRequest>, RequestDecodeError> {
+    if buf.len() < 5 {
+        return Ok(None);
+    }
+    let mut r = PacketReader::new_from_offset(buf, 1);
+    let kind = r.read_d()?;
+    match kind {
+        0 => Ok(r.read_s().ok().map(|name| BlockRequest::Block { name })),
+        1 => Ok(r.read_s().ok().map(|name| BlockRequest::Unblock { name })),
+        2 => Ok(Some(BlockRequest::BlockList)),
+        3 => Ok(Some(BlockRequest::AllBlock)),
+        4 => Ok(Some(BlockRequest::AllUnblock)),
+        _ => Ok(None),
+    }
+}
+
 /// Canonical typed pure-Rust representation of L2 C4 inbound GameServer requests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameRequest {
@@ -513,6 +541,10 @@ pub enum GameRequest {
     ShowBoard,
     EnchantItem { object_id: i32 },
     TrashItem { id: i32, count: i32 },
+    FriendInvite { name: String },
+    AnswerFriendInvite { response: i32 },
+    FriendList,
+    FriendDel { name: String },
     QuestList,
     QuestAbort { quest_id: i32 },
     RequestPledgeInfo { clan_id: i32 },
@@ -533,6 +565,7 @@ pub enum GameRequest {
     PrivateStoreQuitBuy,
     PrivateStoreSell { parsed: Option<(i32, Vec<i32>)> },
     RequestSkillCoolTime,
+    RequestBlock { action: Option<BlockRequest> },
     UserCommand { command: i32 },
     MultiSellChoose { list_id: i32, entry_id: i32, amount: i32 },
     RecipeBookOpen { book_type: i32 },
@@ -623,6 +656,10 @@ impl GameRequest {
             Self::ShowBoard => "ShowBoard",
             Self::EnchantItem { .. } => "EnchantItem",
             Self::TrashItem { .. } => "TrashItem",
+            Self::FriendInvite { .. } => "FriendInvite",
+            Self::AnswerFriendInvite { .. } => "AnswerFriendInvite",
+            Self::FriendList => "FriendList",
+            Self::FriendDel { .. } => "FriendDel",
             Self::QuestList => "QuestList",
             Self::QuestAbort { .. } => "QuestAbort",
             Self::RequestPledgeInfo { .. } => "RequestPledgeInfo",
@@ -643,6 +680,7 @@ impl GameRequest {
             Self::PrivateStoreQuitBuy => "PrivateStoreQuitBuy",
             Self::PrivateStoreSell { .. } => "PrivateStoreSell",
             Self::RequestSkillCoolTime => "RequestSkillCoolTime",
+            Self::RequestBlock { .. } => "RequestBlock",
             Self::UserCommand { .. } => "UserCommand",
             Self::MultiSellChoose { .. } => "MultiSellChoose",
             Self::RecipeBookOpen { .. } => "RecipeBookOpen",
@@ -838,6 +876,10 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             id: r.read_d()?,
             count: r.read_d()?,
         }),
+        0x5e => Ok(GameRequest::FriendInvite { name: r.read_s()? }),
+        0x5f => Ok(GameRequest::AnswerFriendInvite { response: r.read_d()? }),
+        0x60 => Ok(GameRequest::FriendList),
+        0x61 => Ok(GameRequest::FriendDel { name: r.read_s()? }),
         0x63 => Ok(GameRequest::QuestList),
         0x64 => Ok(GameRequest::QuestAbort { quest_id: r.read_d()? }),
         0x66 => Ok(GameRequest::RequestPledgeInfo { clan_id: r.read_d()? }),
@@ -934,6 +976,9 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             Ok(GameRequest::PrivateStoreSell { parsed })
         }
         0x9d => Ok(GameRequest::RequestSkillCoolTime),
+        0xa0 => Ok(GameRequest::RequestBlock {
+            action: decode_block_request(buf)?,
+        }),
         0xa7 => Ok(GameRequest::MultiSellChoose {
             list_id: r.read_d()?,
             entry_id: r.read_d()?,
@@ -1347,6 +1392,73 @@ mod tests {
         assert_eq!(
             decode_game_request(&w.finish(false)).unwrap(),
             GameRequest::AnswerForTeamUp { answer: 1 }
+        );
+
+        let mut w = PacketWriter::new(0x5e);
+        w.write_s("HeadlessTwo");
+        assert_eq!(
+            decode_game_request(&w.finish(false)).unwrap(),
+            GameRequest::FriendInvite {
+                name: "HeadlessTwo".to_string()
+            }
+        );
+        let mut w = PacketWriter::new(0x5f);
+        w.write_d(1);
+        assert_eq!(
+            decode_game_request(&w.finish(false)).unwrap(),
+            GameRequest::AnswerFriendInvite { response: 1 }
+        );
+        assert_eq!(decode_game_request(&[0x60]).unwrap(), GameRequest::FriendList);
+        let mut w = PacketWriter::new(0x61);
+        w.write_s("HeadlessTwo");
+        assert_eq!(
+            decode_game_request(&w.finish(false)).unwrap(),
+            GameRequest::FriendDel {
+                name: "HeadlessTwo".to_string()
+            }
+        );
+
+        let mut w = PacketWriter::new(0xa0);
+        w.write_d(0).write_s("Spammer");
+        assert_eq!(
+            decode_game_request(&w.finish(false)).unwrap(),
+            GameRequest::RequestBlock {
+                action: Some(BlockRequest::Block {
+                    name: "Spammer".to_string()
+                })
+            }
+        );
+        let mut w = PacketWriter::new(0xa0);
+        w.write_d(1).write_s("Spammer");
+        assert_eq!(
+            decode_game_request(&w.finish(false)).unwrap(),
+            GameRequest::RequestBlock {
+                action: Some(BlockRequest::Unblock {
+                    name: "Spammer".to_string()
+                })
+            }
+        );
+        for (code, expected) in [
+            (2, BlockRequest::BlockList),
+            (3, BlockRequest::AllBlock),
+            (4, BlockRequest::AllUnblock),
+        ] {
+            let mut w = PacketWriter::new(0xa0);
+            w.write_d(code);
+            assert_eq!(
+                decode_game_request(&w.finish(false)).unwrap(),
+                GameRequest::RequestBlock {
+                    action: Some(expected)
+                }
+            );
+        }
+        assert_eq!(
+            decode_game_request(&[0xa0, 99, 0, 0, 0]).unwrap(),
+            GameRequest::RequestBlock { action: None }
+        );
+        assert_eq!(
+            decode_game_request(&[0xa0, 0, 0, 0, 0]).unwrap(),
+            GameRequest::RequestBlock { action: None }
         );
         assert_eq!(decode_game_request(&[0x2b]).unwrap(), GameRequest::DismissParty);
         let mut w = PacketWriter::new(0x2c);

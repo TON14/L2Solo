@@ -15,13 +15,13 @@
 //! no-op, so no client request silently falls through the dispatcher.
 
 use l2_c4_protocol::game_responses::{
-    encode_action_failed, encode_auto_soul_shot, encode_show_map, encode_social_action, encode_speak,
-    encode_walk_and_run,
+    encode_action_failed, encode_auto_soul_shot, encode_console_text, encode_show_map,
+    encode_social_action, encode_speak, encode_walk_and_run, ConsoleParam,
 };
 use l2_hot_world_core::{FLAG_ALIVE, FLAG_MOVING};
 use l2_hot_combat_core::shots::{self as shot_rules, ShotKind};
 
-use crate::persistence::ConsumeItemOutcome;
+use crate::persistence::{ConsumeItemOutcome, RecommendError};
 
 use super::items::refresh_actor_equipment_and_stats;
 use super::skills_list::{armor_set_skill_ids_for_items, build_skills_list_packet};
@@ -29,6 +29,16 @@ use super::*;
 
 const SHOW_MAP_ID: i32 = 1665;
 const CHAT_SYSTEM: i32 = 10;
+const SOCIAL_ACTION_MIN_PLAYER_ID: i32 = 2;
+const SOCIAL_ACTION_MAX_PLAYER_ID: i32 = 14;
+const SYSMSG_INVALID_TARGET: i32 = 144;
+const SYSMSG_REC_SELF: i32 = 829;
+const SYSMSG_REC_GIVEN: i32 = 830;
+const SYSMSG_REC_RECEIVED: i32 = 831;
+const SYSMSG_REC_DUPLICATE: i32 = 832;
+const SYSMSG_REC_EXHAUSTED: i32 = 833;
+const SYSMSG_REC_LEVEL: i32 = 898;
+const SYSMSG_REC_TARGET_FULL: i32 = 1188;
 
 fn actor_in_world(state: &WorldState, conn_id: u64) -> Option<(i64, String)> {
     let session = state
@@ -166,8 +176,13 @@ impl GameRuntime {
                 self.on_recipe_shop_manage_list(state, conn_id, Some(false), outbound);
             }
             0x28 => {
-                // Recommend without selection: recommendations are not persisted yet.
-                send_action_failed_in_world(state, conn_id, outbound);
+                // Recommend currently selected target (falls back to ActionFailed when none selected).
+                let target_id = state
+                    .sessions
+                    .get(&conn_id)
+                    .and_then(|s| s.target_id)
+                    .unwrap_or(0);
+                self.on_recommend(state, conn_id, target_id, outbound);
             }
             _ => super::summon::on_action_use_with_store(
                 &self.world_data,
@@ -318,8 +333,9 @@ impl GameRuntime {
         );
     }
 
-    /// Handles `SocialAction` (`0x1b`): broadcasts `SocialAction` (`0x2d`) to the
-    /// actor and its viewers. Dead, moving or mid-action actors silently ignore it.
+    /// Handles `SocialAction` (`0x1b`): validates player emote ID (`2..=14`) and
+    /// posture/store/fishing restrictions, then broadcasts `SocialAction` (`0x2d`)
+    /// to the actor and its viewers. Dead, moving or mid-action actors silently ignore it.
     pub(super) fn on_social_action(
         &self,
         state: &mut WorldState,
@@ -330,13 +346,21 @@ impl GameRuntime {
         let Some((char_id, _)) = actor_in_world(state, conn_id) else {
             return;
         };
-        // SocialAction.js rejects control-impaired and fake-dead actors with ActionFailed.
+        if !(SOCIAL_ACTION_MIN_PLAYER_ID..=SOCIAL_ACTION_MAX_PLAYER_ID).contains(&action_id) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        // SocialAction.js rejects control-impaired, fake-dead, seated, store, and fishing actors.
         let now_ms = state.wall_clock.now_ms();
-        if state
-            .sessions
-            .get(&conn_id)
-            .is_some_and(|s| super::effects::basic_action_blocked(s, now_ms))
-        {
+        let posture_or_effect_blocked = state.sessions.get(&conn_id).is_some_and(|s| {
+            super::effects::basic_action_blocked(s, now_ms)
+                || s.fishing.is_some()
+                || s.actor
+                    .as_ref()
+                    .is_some_and(|a| a.seated || a.private_store_type != 0)
+        });
+        if posture_or_effect_blocked {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
@@ -677,16 +701,116 @@ impl GameRuntime {
         send_action_failed_in_world(state, conn_id, outbound);
     }
 
-    /// Handles `Recommend` (`0xb9`): recommendation state is not persisted in the
-    /// native schema yet, so an in-world request fails visibly.
+    /// Handles `Recommend` (`0xb9`): atomically increments the selected visible
+    /// player's `evalScore`, decrements the recommender's daily `recRemain`,
+    /// refreshes `UserInfo`/`CharInfo`, and emits C4 system messages (`829..=833`,
+    /// `898`, `1188`, `144`). Failures emit `ActionFailed (0x25)` before the message.
     pub(super) fn on_recommend(
         &self,
         state: &mut WorldState,
         conn_id: u64,
-        _target_id: i32,
+        target_id: i32,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        send_action_failed_in_world(state, conn_id, outbound);
+        let fail_with_msg =
+            |state: &mut WorldState, outbound: &mut Vec<OutboundCmd>, sys_msg_id: i32| {
+                let fail = encode_action_failed();
+                let msg = encode_console_text(sys_msg_id, &[]);
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+            };
+        let Some((source_char_id, selected_target, knows_target)) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| {
+                let actor = s.actor.as_ref()?;
+                let target_i64 = i64::from(target_id);
+                Some((
+                    actor.char_id,
+                    s.target_id,
+                    s.known_actors.contains(&target_i64),
+                ))
+            })
+        else {
+            return;
+        };
+        let target_char_id = i64::from(target_id);
+        if target_char_id <= 0 {
+            fail_with_msg(state, outbound, SYSMSG_INVALID_TARGET);
+            return;
+        }
+        if target_char_id == source_char_id {
+            fail_with_msg(state, outbound, SYSMSG_REC_SELF);
+            return;
+        }
+        let Some(target_conn) = state.char_to_conn.get(&target_char_id).copied() else {
+            fail_with_msg(state, outbound, SYSMSG_INVALID_TARGET);
+            return;
+        };
+        let target_in_world = state
+            .sessions
+            .get(&target_conn)
+            .is_some_and(|s| s.phase == ConnPhase::InWorld && s.actor.is_some());
+        if !target_in_world || selected_target != Some(target_id) || !knows_target {
+            fail_with_msg(state, outbound, SYSMSG_INVALID_TARGET);
+            return;
+        }
+        let epoch_now_ms = state.epoch_now_ms();
+        let outcome = {
+            let Ok(mut st) = self.store.lock() else {
+                return;
+            };
+            st.give_recommendation(source_char_id, target_char_id, epoch_now_ms)
+        };
+        match outcome {
+            Ok(res) => {
+                let _ = refresh_actor_equipment_and_stats(
+                    &self.world_data,
+                    &self.store,
+                    state,
+                    conn_id,
+                    true,
+                    true,
+                    false,
+                    outbound,
+                );
+                let _ = refresh_actor_equipment_and_stats(
+                    &self.world_data,
+                    &self.store,
+                    state,
+                    target_conn,
+                    true,
+                    true,
+                    false,
+                    outbound,
+                );
+                let sender_msg = encode_console_text(
+                    SYSMSG_REC_GIVEN,
+                    &[
+                        ConsoleParam::Text(&res.target_name),
+                        ConsoleParam::Int {
+                            kind: 1,
+                            value: res.source_rec_remain,
+                        },
+                    ],
+                );
+                let target_msg = encode_console_text(
+                    SYSMSG_REC_RECEIVED,
+                    &[ConsoleParam::Text(&res.source_name)],
+                );
+                queue_send(&mut state.sessions, conn_id, &sender_msg, outbound);
+                queue_send(&mut state.sessions, target_conn, &target_msg, outbound);
+            }
+            Err(RecommendError::SelfEval) => fail_with_msg(state, outbound, SYSMSG_REC_SELF),
+            Err(RecommendError::LevelTooLow) => fail_with_msg(state, outbound, SYSMSG_REC_LEVEL),
+            Err(RecommendError::Duplicate) => fail_with_msg(state, outbound, SYSMSG_REC_DUPLICATE),
+            Err(RecommendError::Exhausted) => fail_with_msg(state, outbound, SYSMSG_REC_EXHAUSTED),
+            Err(RecommendError::TargetFull) => fail_with_msg(state, outbound, SYSMSG_REC_TARGET_FULL),
+            Err(RecommendError::InvalidTarget | RecommendError::Io(_)) => {
+                fail_with_msg(state, outbound, SYSMSG_INVALID_TARGET)
+            }
+        }
     }
 
     /// Handles `CrystallizeItem` (`0x72`): crystallize has no native domain yet.

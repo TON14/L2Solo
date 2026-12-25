@@ -512,6 +512,52 @@ pub fn encode_skills_list(entries: &[i32]) -> Vec<u8> {
     w.finish(true)
 }
 
+/// C4 `FriendRecvRequest` (0x7d): requestor name prompting accept/decline.
+pub fn encode_friend_recv_request(requestor_name: &str) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0x7d, 16 + requestor_name.len() * 2);
+    w.write_s(requestor_name);
+    w.finish(true)
+}
+
+/// C4 `FriendAddRequestResult` (0x77): `1` accepted, `0` declined/failed.
+pub fn encode_friend_add_request_result(accepted: bool) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0x77, 12);
+    w.write_d(i32::from(accepted));
+    w.finish(true)
+}
+
+/// C4 `FriendList` (0xfa): `count (D)`, then `(id (D), name (S), online (D), online_id (D))` rows.
+pub fn encode_friend_list(entries: &[(i32, &str, bool)]) -> Vec<u8> {
+    let count = entries.len().min(i32::MAX as usize);
+    let mut w = PacketWriter::with_capacity(0xfa, 16 + count * 32);
+    w.write_d(count as i32);
+    for &(id, name, online) in &entries[..count] {
+        w.write_d(id)
+            .write_s(name)
+            .write_d(i32::from(online))
+            .write_d(if online { id } else { 0 });
+    }
+    w.finish(true)
+}
+
+/// C4 `FriendStatus` (0xfc): `online (D)`, `name (S)`, `friend_id (D)`.
+pub fn encode_friend_status(online: bool, name: &str, friend_id: i32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0xfc, 24 + name.len() * 2);
+    w.write_d(i32::from(online)).write_s(name).write_d(friend_id);
+    w.finish(true)
+}
+
+/// C4 `BlockList` (0xd5): `count (D)`, then `name (S)` entries.
+pub fn encode_block_list(names: &[&str]) -> Vec<u8> {
+    let count = names.len().min(i32::MAX as usize);
+    let mut w = PacketWriter::with_capacity(0xd5, 16 + count * 24);
+    w.write_d(count as i32);
+    for &name in &names[..count] {
+        w.write_s(name);
+    }
+    w.finish(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,5 +717,44 @@ mod tests {
         for expected in [10, 20, 30, 40, 50, 60, 7, 5] {
             assert_eq!(ur.read_d().unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn friend_and_block_packets_roundtrip() {
+        let req = encode_friend_recv_request("Alice");
+        let mut rr = PacketReader::new(&req);
+        assert_eq!(rr.opcode(), Some(0x7d));
+        assert_eq!(rr.read_s().unwrap(), "Alice");
+
+        let res = encode_friend_add_request_result(true);
+        let mut ar = PacketReader::new(&res);
+        assert_eq!(ar.opcode(), Some(0x77));
+        assert_eq!(ar.read_d().unwrap(), 1);
+
+        let list = encode_friend_list(&[(10, "Alice", true), (20, "Bob", false)]);
+        let mut lr = PacketReader::new(&list);
+        assert_eq!(lr.opcode(), Some(0xfa));
+        assert_eq!(lr.read_d().unwrap(), 2);
+        assert_eq!(lr.read_d().unwrap(), 10);
+        assert_eq!(lr.read_s().unwrap(), "Alice");
+        assert_eq!(lr.read_d().unwrap(), 1);
+        assert_eq!(lr.read_d().unwrap(), 10);
+        assert_eq!(lr.read_d().unwrap(), 20);
+        assert_eq!(lr.read_s().unwrap(), "Bob");
+        assert_eq!(lr.read_d().unwrap(), 0);
+        assert_eq!(lr.read_d().unwrap(), 0);
+
+        let st = encode_friend_status(false, "Bob", 20);
+        let mut sr = PacketReader::new(&st);
+        assert_eq!(sr.opcode(), Some(0xfc));
+        assert_eq!(sr.read_d().unwrap(), 0);
+        assert_eq!(sr.read_s().unwrap(), "Bob");
+        assert_eq!(sr.read_d().unwrap(), 20);
+
+        let blk = encode_block_list(&["Spammer"]);
+        let mut br = PacketReader::new(&blk);
+        assert_eq!(br.opcode(), Some(0xd5));
+        assert_eq!(br.read_d().unwrap(), 1);
+        assert_eq!(br.read_s().unwrap(), "Spammer");
     }
 }
