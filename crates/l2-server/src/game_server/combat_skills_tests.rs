@@ -4453,12 +4453,23 @@ fn pvp_multiplier_is_not_applied_to_npc_targets() {
         stats.damage_modifiers.pvp_phys_dmg_mul
     );
     let (damage, _flags, stats, spread) = melee_swing(&mut w, non_crit_hit);
+    let full = expected_target_melee_damage(&stats, spread, 39.0, 1.0);
+    let expected = if stats.weapon_kind.is_dual() {
+        (full / 2).max(1)
+    } else {
+        full
+    };
     assert_eq!(
         damage,
-        expected_target_melee_damage(&stats, spread, 39.0, 1.0),
-        "NPC target must not receive the 1.05 PvP melee multiplier"
+        expected,
+        "NPC target must not receive the 1.05 PvP melee multiplier (per-hit half on dual/dualfist)"
     );
-    let with_pvp = expected_target_melee_damage(&stats, spread, 39.0, 1.05);
+    let with_pvp_full = expected_target_melee_damage(&stats, spread, 39.0, 1.05);
+    let with_pvp = if stats.weapon_kind.is_dual() {
+        (with_pvp_full / 2).max(1)
+    } else {
+        with_pvp_full
+    };
     assert_ne!(damage, with_pvp, "1.05 PvP bonus would have changed the damage");
 }
 

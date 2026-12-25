@@ -3,7 +3,8 @@
 
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_attack, encode_auto_attack_start, encode_auto_attack_stop,
-    encode_die, encode_move_to_pawn, encode_skill_started, encode_stop_move, encode_walk_and_run,
+    encode_console_text, encode_die, encode_move_to_pawn, encode_skill_started, encode_stop_move,
+    encode_walk_and_run,
 };
 use l2_hot_combat_core::{
     action_stop_coords, attack_times, critical_anger_proc, distance_2d,
@@ -1709,16 +1710,63 @@ fn begin_player_approach(
     broadcast_to_player_and_viewers(state, conn_id, &move_pkt, outbound);
 }
 
-/// Consumes one grade-matched arrow for a bow attack (preferring an equipped stack).
-/// On failure (0 matching arrows), clears auto-attack/approach state and sends `ActionFailed`.
-fn consume_bow_arrow_or_reject(
+const BOW_CONSOLE_DEPLETED_MP: i32 = 24;
+
+/// Computes bow MP cost for the equipped weapon, applying Cheap Shot SA when present.
+fn resolve_bow_mp_cost(
+    world_data: &LoadedWorldData,
+    weapon_self_id: u32,
+    rng: &mut l2_hot_combat_core::CombatRng,
+) -> i64 {
+    let normal_mp = world_data
+        .static_world
+        .get_item(weapon_self_id)
+        .map(|tpl| i64::from(f64_to_i32(tpl.bow_mp.round().max(0.0))))
+        .unwrap_or(0);
+    if normal_mp <= 0 {
+        return 0;
+    }
+    if let Some((cheap_mp, chance_pct)) = world_data
+        .weapon_sa
+        .get(&weapon_self_id)
+        .and_then(|sa| sa.cheap_shot)
+    {
+        l2_hot_combat_core::shots::roll_cheap_shot_mp(normal_mp, cheap_mp, chance_pct, rng.next_f64())
+    } else {
+        normal_mp
+    }
+}
+
+/// Checks bow MP cost, consumes one grade-matched arrow, then deducts MP and refreshes vitals.
+/// Checks MP first so an out-of-MP refusal never burns an arrow; sends `ConsoleText(24)` +
+/// `ActionFailed` on insufficient MP and `ActionFailed` on missing arrows.
+fn consume_bow_resources_or_reject(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     conn_id: u64,
     player_id: u32,
+    weapon_self_id: u32,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
+    let mp_cost = resolve_bow_mp_cost(world_data, weapon_self_id, &mut state.npc_world.rng);
+    let psnap = state.hot_world.get_entity(player_id);
+    if mp_cost > 0 {
+        let cur_mp = psnap.map(|s| f64::from(s.mp)).unwrap_or(0.0);
+        if cur_mp + 1e-9 < mp_cost as f64 {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.combat.auto_target_id = None;
+                s.combat.repeat_target_id = None;
+                s.player_approach = None;
+            }
+            let msg = encode_console_text(BOW_CONSOLE_DEPLETED_MP, &[]);
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &msg, outbound);
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return false;
+        }
+    }
+
     let expected_arrow = state
         .sessions
         .get(&conn_id)
@@ -1756,6 +1804,31 @@ fn consume_bow_arrow_or_reject(
         return false;
     };
     queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+
+    if mp_cost > 0
+        && let Some(snap) = state.hot_world.get_entity(player_id)
+    {
+        let new_mp = (snap.mp - f32::from(u16::try_from(mp_cost).unwrap_or(u16::MAX))).max(0.0);
+        let _ = state.hot_world.set_vitals(
+            player_id,
+            snap.hp,
+            snap.max_hp,
+            new_mp,
+            snap.max_mp,
+            snap.cp,
+            snap.max_cp,
+        );
+        let status_pkt = build_vitals_status_update(
+            player_id as i32,
+            f64::from(snap.hp),
+            f64::from(snap.max_hp),
+            f64::from(new_mp),
+            f64::from(snap.max_mp),
+            f64::from(snap.cp),
+            f64::from(snap.max_cp),
+        );
+        queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+    }
     true
 }
 
@@ -1774,9 +1847,13 @@ pub(super) fn start_player_melee_swing(
         return;
     };
     if let Some(door) = state.npc_world.siege_runtime.doors.get(&target_id) {
-        let Some((combat_stats, prev_head, viewer_clan)) = state.sessions.get(&conn_id).and_then(|s| {
-            s.actor.as_ref().map(|a| (a.combat, a.head, a.clan_id))
-        }) else {
+        let Some((combat_stats, prev_head, weapon_self_id, viewer_clan)) =
+            state.sessions.get(&conn_id).and_then(|s| {
+                s.actor
+                    .as_ref()
+                    .map(|a| (a.combat, a.head, a.equipped_weapon_self_id(), a.clan_id))
+            })
+        else {
             return;
         };
         let px = f64::from(psnap.x);
@@ -1796,8 +1873,14 @@ pub(super) fn start_player_melee_swing(
         }
         let door_p_def = door.p_def;
         if combat_stats.weapon_kind.is_bow()
-            && !consume_bow_arrow_or_reject(
-                world_data, store, state, conn_id, player_id, outbound,
+            && !consume_bow_resources_or_reject(
+                world_data,
+                store,
+                state,
+                conn_id,
+                player_id,
+                weapon_self_id,
+                outbound,
             )
         {
             return;
@@ -1805,7 +1888,7 @@ pub(super) fn start_player_melee_swing(
         let timing = attack_times(
             f64::from(combat_stats.atk_spd),
             combat_stats.weapon_kind.is_bow(),
-            0.0,
+            combat_stats.reuse_delay,
             1.0,
         );
         let raw_dmg = ((combat_stats.p_atk * 70.0) / f64::from(door_p_def.max(1)))
@@ -1954,7 +2037,15 @@ pub(super) fn start_player_melee_swing(
         return;
     };
     if combat_stats.weapon_kind.is_bow()
-        && !consume_bow_arrow_or_reject(world_data, store, state, conn_id, player_id, outbound)
+        && !consume_bow_resources_or_reject(
+            world_data,
+            store,
+            state,
+            conn_id,
+            player_id,
+            weapon_self_id,
+            outbound,
+        )
     {
         return;
     }
@@ -2029,7 +2120,7 @@ pub(super) fn start_player_melee_swing(
         soulshot: swung_with_soulshot,
         soulshot_grade_flag,
     };
-    let outcome = resolve_melee_hit(
+    let mut outcome = resolve_melee_hit(
         &attacker,
         &defender,
         pos_ctx,
@@ -2045,7 +2136,45 @@ pub(super) fn start_player_melee_swing(
 
     let mut additional_hits: Vec<l2_c4_protocol::game_responses::AttackHit> = Vec::new();
     let mut extra_pending: Vec<PlayerPendingHit> = Vec::new();
-    if combat_stats.weapon_kind.is_polearm() {
+    if combat_stats.weapon_kind.is_dual() {
+        // C4 Dual Swords / Dual Fists strike twice per Attack packet, each dealing ~50% damage
+        // with independent hit/miss/crit/shield rolls and one soulshot charge per swing.
+        let mut outcome2 = resolve_melee_hit(
+            &attacker,
+            &defender,
+            pos_ctx,
+            pz - tz,
+            facing,
+            modifier,
+            &mut state.npc_world.rng,
+        );
+        if outcome.landed {
+            outcome.damage = (outcome.damage / 2).max(1);
+            outcome.reflected /= 2;
+        }
+        if outcome2.landed {
+            outcome2.damage = (outcome2.damage / 2).max(1);
+            outcome2.reflected /= 2;
+        }
+        additional_hits.push(l2_c4_protocol::game_responses::AttackHit {
+            target_id: target_id as i32,
+            damage: outcome2.damage,
+            flags: outcome2.flags,
+        });
+        extra_pending.push(PlayerPendingHit {
+            target_id,
+            hit_at_ms,
+            damage: outcome2.damage,
+            landed: outcome2.landed,
+            critical: outcome2.critical,
+            critical_anger_hp_cost: 0.0,
+            reflected: if outcome2.landed {
+                outcome2.reflected.max(0)
+            } else {
+                0
+            },
+        });
+    } else if combat_stats.weapon_kind.is_polearm() {
         let angle_deg = world_data
             .weapon_sa
             .get(&weapon_self_id)
@@ -7673,5 +7802,162 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             super::effects::caster_land_stats_for_test(&state, 999_999_999).is_none(),
             "unknown caster returns None"
         );
+    }
+
+    fn local_packets_of(outbound: &[OutboundCmd]) -> Vec<Vec<u8>> {
+        outbound
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(_, f) if f.len() >= 2 => Some(f[2..].to_vec()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bow_mp_cost_cheap_shot_and_out_of_mp_does_not_burn_arrow() {
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let real_wd = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        let (mut world_data, store, mut state, player_id, gremlin_id, _helper_id) =
+            test_world_state_seeded(5_000.0, 20, 0, 0, 78);
+        // Use real loaded Draconic Bow - Cheap Shot (7576) / The Bow (290, bow_mp=10) & S-grade arrow (1345).
+        let bow_id = 290u32;
+        world_data.static_world = Arc::clone(&real_wd.static_world);
+        world_data.weapon_sa = real_wd.weapon_sa;
+        world_data.weapon_sa.insert(
+            bow_id,
+            crate::data_loader::WeaponSaDef {
+                name: "Test Cheap Shot".to_string(),
+                cheap_shot: Some((1, 100.0)),
+                ..Default::default()
+            },
+        );
+        {
+            let mut st = store.lock().unwrap();
+            st.add_item(
+                i64::from(player_id),
+                crate::persistence::AddItemSpec {
+                    self_id: 1345,
+                    name: "Shining Arrow".to_string(),
+                    amount: 5,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        }
+        {
+            let a = state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap();
+            a.combat.weapon_kind = l2_hot_combat_core::WeaponKind::Bow;
+            a.combat.attack_range = 700.0;
+            a.combat.reuse_delay = 1500.0;
+            a.combat.atk_spd = 293;
+            a.paperdoll[7].self_id = bow_id as i32;
+        }
+        // Negative control: 0 MP must refuse with ConsoleText(24) + ActionFailed without burning arrow.
+        state.hot_world.set_vitals(player_id, 500.0, 500.0, 0.0, 100.0, 100.0, 100.0);
+        let mut out = Vec::new();
+        start_player_melee_swing(&world_data, &store, &mut state, 1, player_id, gremlin_id, 1_000, &mut out);
+        let pkts = local_packets_of(&out);
+        assert!(pkts.iter().any(|p| p[0] == 0x64 && PacketReader::new(p).read_d().ok() == Some(24)));
+        assert!(pkts.iter().any(|p| p[0] == 0x25));
+        let arrows_after_refusal: i64 = store
+            .lock()
+            .unwrap()
+            .character_by_id(i64::from(player_id))
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.self_id == 1345)
+            .map(|i| i.amount)
+            .sum();
+        assert_eq!(arrows_after_refusal, 5, "out-of-MP refusal must not burn arrows");
+
+        // Positive control: 100% Cheap Shot SA reduces 10 MP -> 1 MP and consumes 1 arrow.
+        state.hot_world.set_vitals(player_id, 500.0, 500.0, 10.0, 100.0, 100.0, 100.0);
+        out.clear();
+        start_player_melee_swing(&world_data, &store, &mut state, 1, player_id, gremlin_id, 2_000, &mut out);
+        let mp_after = state.hot_world.get_entity(player_id).unwrap().mp;
+        assert!((mp_after - 9.0).abs() < 1e-4, "Cheap Shot 100% must deduct 1 MP, got {mp_after}");
+        let arrows_after: i64 = store
+            .lock()
+            .unwrap()
+            .character_by_id(i64::from(player_id))
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.self_id == 1345)
+            .map(|i| i.amount)
+            .sum();
+        assert_eq!(arrows_after, 4);
+
+        // Plain bow (no Cheap Shot SA): deducts full 10 MP and includes reuse delay in swing_end_ms.
+        world_data.weapon_sa.clear();
+        state.sessions.get_mut(&1).unwrap().combat.reset();
+        state.hot_world.set_vitals(player_id, 500.0, 500.0, 10.0, 100.0, 100.0, 100.0);
+        out.clear();
+        start_player_melee_swing(&world_data, &store, &mut state, 1, player_id, gremlin_id, 10_000, &mut out);
+        assert!(state.hot_world.get_entity(player_id).unwrap().mp < 0.01);
+        let pending = state.sessions[&1].combat.pending_hit.unwrap();
+        assert!(state.sessions[&1].combat.swing_end_ms > pending.hit_at_ms);
+    }
+
+    #[test]
+    fn dual_and_dualfist_emit_two_hits_while_fist_and_dagger_emit_one() {
+        let (world_data, store, mut state, player_id, gremlin_id, _helper_id) =
+            test_world_state_seeded(5_000.0, 20, 0, 0, 78);
+        let parse_hit_targets = |out: &[OutboundCmd]| -> Vec<(i32, i32)> {
+            local_packets_of(out)
+                .into_iter()
+                .find(|p| p[0] == 0x05)
+                .map(|p| {
+                    let mut r = PacketReader::new(&p);
+                    let _atk = r.read_d().unwrap();
+                    let t1 = r.read_d().unwrap();
+                    let d1 = r.read_d().unwrap();
+                    let _fl = r.read_c().unwrap();
+                    let _x = r.read_d().unwrap();
+                    let _y = r.read_d().unwrap();
+                    let _z = r.read_d().unwrap();
+                    let extra = r.read_h().unwrap() as usize;
+                    let mut hits = vec![(t1, d1)];
+                    for _ in 0..extra {
+                        let t = r.read_d().unwrap();
+                        let d = r.read_d().unwrap();
+                        let _f = r.read_c().unwrap();
+                        hits.push((t, d));
+                    }
+                    hits
+                })
+                .expect("Attack packet must be emitted")
+        };
+
+        for (kind, expected_hits) in [
+            (l2_hot_combat_core::WeaponKind::Dual, 2usize),
+            (l2_hot_combat_core::WeaponKind::DualFist, 2usize),
+            (l2_hot_combat_core::WeaponKind::Fist, 1usize),
+            (l2_hot_combat_core::WeaponKind::Knife, 1usize),
+        ] {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.combat.reset();
+            let a = s.actor.as_mut().unwrap();
+            a.combat.weapon_kind = kind;
+            a.combat.p_atk = 120.0;
+            a.combat.accur = 200.0;
+            let mut out = Vec::new();
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let hp_before = state.hot_world.get_entity(gremlin_id).unwrap().hp;
+            start_player_melee_swing(&world_data, &store, &mut state, 1, player_id, gremlin_id, now_ms, &mut out);
+            let hits = parse_hit_targets(&out);
+            assert_eq!(hits.len(), expected_hits, "weapon {kind:?} hit count");
+            assert!(hits.iter().all(|&(tid, _)| tid == gremlin_id as i32));
+            let expected_dmg: i32 = hits.iter().map(|&(_, d)| d).sum();
+            let draw_ms = state.sessions[&1].combat.pending_hit.unwrap().hit_at_ms;
+            out.clear();
+            tick_player_combat(&world_data, &store, &mut state, 1, draw_ms, &mut out);
+            let hp_after = state.hot_world.get_entity(gremlin_id).unwrap().hp;
+            assert!(((hp_before - hp_after) - expected_dmg as f32).abs() < 1.0, "weapon {kind:?} total damage");
+        }
     }
 }

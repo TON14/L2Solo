@@ -520,6 +520,63 @@ pub(super) fn handle_bypass_admin_give_adena(
     }
 }
 
+/// Handles `bypass -h admin-give-sp <amount>`: grants SP to the calling character (capped at i32::MAX).
+pub(super) fn handle_bypass_admin_give_sp(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((char_id, actor_name)) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        Some((actor.char_id, actor.name.clone()))
+    }) else {
+        return;
+    };
+    let Some(amount) = parts.get(1).and_then(|v| v.parse::<i64>().ok()).filter(|&n| n > 0) else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let updated_sp = {
+        let Ok(mut st) = runtime.store.lock() else {
+            return;
+        };
+        let Some(existing) = st.character_by_id(char_id) else {
+            return;
+        };
+        let next_sp = existing.sp.saturating_add(amount).min(i64::from(i32::MAX));
+        if st
+            .record_experience(char_id, existing.level, existing.exp, next_sp, true)
+            .is_err()
+        {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        next_sp
+    };
+    if let Some(ch) = load_actor_record_for_refresh(&runtime.store, state, conn_id, char_id)
+        && let Some((_, _, user_info_pkt, _, _, _)) = refresh_actor_after_progression_change(
+            &runtime.world_data,
+            &runtime.store,
+            state,
+            conn_id,
+            ch,
+            outbound,
+        )
+    {
+        queue_send(&mut state.sessions, conn_id, &user_info_pkt, outbound);
+    }
+    let msg = format!("Successfully added {amount} SP (total {updated_sp}).");
+    let speak = encode_speak(i32::try_from(char_id).unwrap_or(0), CHAT_ALL, &actor_name, &msg);
+    queue_send(&mut state.sessions, conn_id, &speak, outbound);
+}
+
 /// Handles `bypass -h admin-teleport <x> <y> <z>` (`AdminTeleport.js`).
 pub(super) fn handle_bypass_admin_teleport(
     runtime: &GameRuntime,

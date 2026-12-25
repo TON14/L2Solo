@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 175
-//! normal-path oracle checks across the 8 verifier modules (171 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 177
+//! normal-path oracle checks across the 8 verifier modules (173 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 175/175 check bijection.
+/// but explicitly accounted for in the 177/177 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 175 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 177 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -439,6 +439,8 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_combat_skills::live_shots_and_arrows",
     "c4_combat_skills::cp_combat_potions_regen",
     "c4_combat_skills::enchanting_beyond_plus_one",
+    "c4_combat_skills::weapon_archetype_mechanics",
+    "c4_combat_skills::skill_enchanting",
     "c4_combat_skills::henna_tattoos",
     // c4_party_pets_ai (21)
     "c4_party_pets_ai::party_individual_level_gap_penalty",
@@ -911,9 +913,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.skill_enchanting",
         domain: DomainId::Domain2,
         title: "Skill Enchanting (0xd0:0x06/0x07)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for skill enchant list, SP/EXP/Book of Giants consumption, success/fail progression, and enchanted effect scaling.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_combat_skills::skill_enchanting"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -947,9 +949,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.weapon_archetype_mechanics",
         domain: DomainId::Domain2,
         title: "Live Bow, Polearm AoE, Dual, Dagger & Fist mechanics",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for weapon archetype rules (polearm multi-target cone, dual hit split, dagger crit, fist hits, bow reuse).",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_combat_skills::weapon_archetype_mechanics"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2623,13 +2625,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 175/175 check bijection, and (when
+/// Validates structural invariants, exact 177/177 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 175 {
+    if ALL_ORACLE_CHECK_IDS.len() != 177 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 175 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 177 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

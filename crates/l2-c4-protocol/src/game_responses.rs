@@ -179,6 +179,45 @@ pub fn encode_auto_soul_shot(self_id: i32, enabled: bool) -> Vec<u8> {
     w.finish(true)
 }
 
+/// Encodes `ExEnchantSkillList` (`0xfe:0x17`): list of `(skill_id, skill_level, sp_cost, exp_cost)`.
+pub fn encode_ex_enchant_skill_list(entries: &[(i32, i32, i32, i64)]) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0xfe, 16 + entries.len() * 20);
+    w.write_h(0x17).write_d(i32::try_from(entries.len()).unwrap_or(i32::MAX));
+    for &(skill_id, skill_level, sp_cost, exp_cost) in entries {
+        w.write_d(skill_id)
+            .write_d(skill_level)
+            .write_d(sp_cost)
+            .write_q(exp_cost);
+    }
+    w.finish(true)
+}
+
+/// Encodes `ExEnchantSkillInfo` (`0xfe:0x18`): costs, success rate, and `(req_type, item_id, count, unk)` list.
+pub fn encode_ex_enchant_skill_info(
+    skill_id: i32,
+    skill_level: i32,
+    sp_cost: i32,
+    exp_cost: i64,
+    rate_pct: i32,
+    reqs: &[(i32, i32, i32, i32)],
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0xfe, 36 + reqs.len() * 16);
+    w.write_h(0x18)
+        .write_d(skill_id)
+        .write_d(skill_level)
+        .write_d(sp_cost)
+        .write_q(exp_cost)
+        .write_d(rate_pct)
+        .write_d(i32::try_from(reqs.len()).unwrap_or(i32::MAX));
+    for &(req_type, item_id, count, unk) in reqs {
+        w.write_d(req_type)
+            .write_d(item_id)
+            .write_d(count)
+            .write_d(unk);
+    }
+    w.finish(true)
+}
+
 pub fn encode_begin_rotation(object_id: i32, heading: i32, side: i32, speed: i32) -> Vec<u8> {
     encode_four_d(0x62, object_id, heading, side, speed)
 }
@@ -829,5 +868,33 @@ mod tests {
         assert_eq!(PacketReader::new(&done).read_d().unwrap(), 0);
         let done_ok = encode_trade_done(true);
         assert_eq!(PacketReader::new(&done_ok).read_d().unwrap(), 1);
+    }
+
+    #[test]
+    fn ex_enchant_skill_list_and_info_roundtrip() {
+        let list = encode_ex_enchant_skill_list(&[(1, 101, 100_000, 2_000_000)]);
+        let mut lr = PacketReader::new(&list);
+        assert_eq!(lr.opcode(), Some(0xfe));
+        assert_eq!(lr.read_h().unwrap(), 0x17);
+        assert_eq!(lr.read_d().unwrap(), 1);
+        assert_eq!(lr.read_d().unwrap(), 1);
+        assert_eq!(lr.read_d().unwrap(), 101);
+        assert_eq!(lr.read_d().unwrap(), 100_000);
+        assert_eq!(lr.read_q().unwrap(), 2_000_000);
+
+        let info = encode_ex_enchant_skill_info(1, 101, 100_000, 2_000_000, 97, &[(4, 6622, 1, 0)]);
+        let mut ir = PacketReader::new(&info);
+        assert_eq!(ir.opcode(), Some(0xfe));
+        assert_eq!(ir.read_h().unwrap(), 0x18);
+        assert_eq!(ir.read_d().unwrap(), 1);
+        assert_eq!(ir.read_d().unwrap(), 101);
+        assert_eq!(ir.read_d().unwrap(), 100_000);
+        assert_eq!(ir.read_q().unwrap(), 2_000_000);
+        assert_eq!(ir.read_d().unwrap(), 97);
+        assert_eq!(ir.read_d().unwrap(), 1);
+        assert_eq!(ir.read_d().unwrap(), 4);
+        assert_eq!(ir.read_d().unwrap(), 6622);
+        assert_eq!(ir.read_d().unwrap(), 1);
+        assert_eq!(ir.read_d().unwrap(), 0);
     }
 }

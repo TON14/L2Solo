@@ -6864,7 +6864,12 @@ pub(in crate::game_server) mod tests {
             0.0,
             spread,
         ) * 1.05) as i32;
-        assert_eq!(damage, expected, "player melee vs bot applies pvpPhysDmg 1.05");
+        let expected_hit = if stats.weapon_kind.is_dual() {
+            (expected / 2).max(1)
+        } else {
+            expected
+        };
+        assert_eq!(damage, expected_hit, "player melee vs bot applies pvpPhysDmg 1.05 (per-hit half on dual/dualfist)");
         let without_pvp = js_round(calc_melee_damage(
             stats.p_atk,
             stats.p_atk_rnd,

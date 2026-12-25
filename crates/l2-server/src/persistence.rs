@@ -1551,6 +1551,67 @@ impl WorldStore {
         Ok(new_sp)
     }
 
+    /// Atomically commits a Chronicle 4 skill enchant attempt: optionally consumes
+    /// one Secret Book of Giants (`book_obj_id`), debits `sp_cost` and `exp_cost`
+    /// while enforcing `min_exp_floor + exp_cost`, updates character level, and
+    /// upserts the resulting skill level inside one `IMMEDIATE` transaction.
+    #[must_use = "check the returned debit/mutation result; discarding it risks silent C4 economy dupes"]
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_skill_enchant_atomic(
+        &mut self,
+        character_id: i64,
+        new_level: i32,
+        sp_cost: i64,
+        exp_cost: i64,
+        min_exp_floor: i64,
+        book_obj_id: Option<i64>,
+        skill: &NewSkillSpec,
+    ) -> io::Result<()> {
+        if sp_cost < 0 || exp_cost < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "skill enchant SP/EXP costs must be non-negative",
+            ));
+        }
+        let world_data = self.world_data.as_ref().map(Arc::clone);
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[character_id])?;
+        tx_require_character(&tx, character_id)?;
+        let min_required_exp = min_exp_floor.saturating_add(exp_cost);
+        let updated = tx
+            .execute(
+                "UPDATE characters SET level = ?1, exp = exp - ?2, sp = sp - ?3                  WHERE id = ?4 AND sp >= ?3 AND exp >= ?5",
+                params![new_level, exp_cost, sp_cost, character_id, min_required_exp],
+            )
+            .map_err(sql_err)?;
+        if updated != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient SP or EXP for skill enchant",
+            ));
+        }
+        if let Some(obj_id) = book_obj_id {
+            tx_consume_item(&tx, world_data.as_deref(), character_id, obj_id, 1, true)?;
+        }
+        tx.execute(
+            "INSERT INTO skills (selfId, name, passive, level, characterId) VALUES (?1, ?2, ?3, ?4, ?5)              ON CONFLICT(characterId, selfId) DO UPDATE SET name = excluded.name, passive = excluded.passive, level = excluded.level",
+            params![
+                i64::from(skill.self_id),
+                skill.name,
+                i64::from(skill.passive),
+                skill.level,
+                character_id
+            ],
+        )
+        .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&character_id);
+        Ok(())
+    }
+
     /// Shortcut rows of the `shortcuts` table for `character_id`, ordered by slot.
     pub fn shortcuts_for_character(&self, character_id: i64) -> Vec<NewShortcutSpec> {
         let Ok(mut stmt) = self.conn.prepare_cached(

@@ -92,6 +92,7 @@ mod shop;
 mod shots;
 mod shortcuts;
 mod simulation;
+mod skill_enchant;
 mod skill_requirements;
 mod skills;
 mod skills_list;
@@ -1262,6 +1263,18 @@ impl GameRuntime {
             }
             GameRequest::ExtendedAutoSoulShot { item_id, enabled } => {
                 self.on_auto_soul_shot(state, conn_id, item_id, enabled, outbound);
+            }
+            GameRequest::ExtendedEnchantSkillInfo {
+                skill_id,
+                skill_level,
+            } => {
+                self.on_ex_enchant_skill_info(state, conn_id, skill_id, skill_level, outbound);
+            }
+            GameRequest::ExtendedEnchantSkill {
+                skill_id,
+                skill_level,
+            } => {
+                self.on_ex_enchant_skill(state, conn_id, skill_id, skill_level, outbound);
             }
             GameRequest::ExtendedOther { sub_opcode: _ } => {
                 self.on_extended_other();

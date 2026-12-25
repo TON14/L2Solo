@@ -680,7 +680,14 @@ fn begin_skill_cast(
         return;
     };
 
-    let base_mp = semantic.mp_consume.unwrap_or(level_def.mp);
+    let owned_skill_level = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.known_skills.get(&(skill_id as i32)).map(|&(lv, _)| lv))
+        .unwrap_or(level_def.level);
+    let raw_base_mp = semantic.mp_consume.unwrap_or(level_def.mp);
+    let (_, base_mp) =
+        l2_skills_core::enchant_skill::enchant_power_mp_override(owned_skill_level, 0.0, raw_base_mp);
     let magic_skill = semantic.is_magic.unwrap_or(def.spell);
     let mp_mul = if magic_skill {
         mods.magic_mp_consume_mul
@@ -882,7 +889,17 @@ fn begin_skill_cast(
         0
     };
 
-    let base_power = semantic.power.unwrap_or(level_def.power);
+    let owned_power_level = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.known_skills.get(&(skill_id as i32)).map(|&(lv, _)| lv))
+        .unwrap_or(level_def.level);
+    let raw_base_power = semantic.power.unwrap_or(level_def.power);
+    let (base_power, _) = l2_skills_core::enchant_skill::enchant_power_mp_override(
+        owned_power_level,
+        raw_base_power,
+        0.0,
+    );
     let landing_kind = CastLandingKind::from_skill_type(&semantic.skill_type);
     let power = match landing_kind {
         CastLandingKind::Heal

@@ -81,6 +81,7 @@ const SERVICE_BYPASS_PREFIXES: &[&str] = &[
     "mammon-unseal",
     "weapon-sa",
     "crystallization-station",
+    "enchant-skill-list",
 ];
 
 /// Returns `true` when `html` contains any primary service bypass link.
@@ -157,6 +158,7 @@ fn default_greeting_html(
         if is_guild_master {
             body.push_str(
                 "<a action=\"bypass -h change-class menu\">Listen to information about class transfer</a><br>\
+                 <a action=\"bypass -h enchant-skill-list\">Enchant skills</a><br>\
                  <a action=\"bypass -h clan menu\">Clan</a><br>",
             );
         }
@@ -167,6 +169,7 @@ fn default_greeting_html(
         return format!(
             "<html><body>{title_prefix}{esc_label}:<br>Welcome, seeker of strength. I can instruct you on the paths of your profession or assist with clan affairs.<br><br>\
              <a action=\"bypass -h change-class menu\">Listen to information about class transfer</a><br>\
+             <a action=\"bypass -h enchant-skill-list\">Enchant skills</a><br>\
              <a action=\"bypass -h clan menu\">Clan</a><br></body></html>"
         );
     }
@@ -224,6 +227,7 @@ pub(super) enum BypassCommand {
     SevenSignsDungeonTeleport,
     AdminSetLevel,
     AdminGiveAdena,
+    AdminGiveSp,
     AdminTeleport,
     AdminTeleportRandom,
     AdminSavedLocations,
@@ -245,6 +249,7 @@ pub(super) enum BypassCommand {
     HennaRemove,
     Adventurer,
     AutoClassMaster,
+    EnchantSkillList,
 }
 
 impl BypassCommand {
@@ -262,6 +267,7 @@ impl BypassCommand {
         Self::SevenSignsDungeonTeleport,
         Self::AdminSetLevel,
         Self::AdminGiveAdena,
+        Self::AdminGiveSp,
         Self::AdminTeleport,
         Self::AdminTeleportRandom,
         Self::AdminSavedLocations,
@@ -283,6 +289,7 @@ impl BypassCommand {
         Self::HennaRemove,
         Self::Adventurer,
         Self::AutoClassMaster,
+        Self::EnchantSkillList,
     ];
 
     #[inline]
@@ -301,6 +308,7 @@ impl BypassCommand {
             "seven-signs-dungeon-teleport" => Some(Self::SevenSignsDungeonTeleport),
             "admin-set-level" => Some(Self::AdminSetLevel),
             "admin-give-adena" => Some(Self::AdminGiveAdena),
+            "admin-give-sp" => Some(Self::AdminGiveSp),
             "admin-teleport" => Some(Self::AdminTeleport),
             "admin-teleport-random" => Some(Self::AdminTeleportRandom),
             "admin-saved-locations" => Some(Self::AdminSavedLocations),
@@ -322,6 +330,7 @@ impl BypassCommand {
             "henna-remove" => Some(Self::HennaRemove),
             "adventurer" => Some(Self::Adventurer),
             "auto-class-master" => Some(Self::AutoClassMaster),
+            "enchant-skill-list" => Some(Self::EnchantSkillList),
             _ => None,
         }
     }
@@ -343,6 +352,7 @@ impl BypassCommand {
             Self::SevenSignsDungeonTeleport => "seven-signs-dungeon-teleport",
             Self::AdminSetLevel => "admin-set-level",
             Self::AdminGiveAdena => "admin-give-adena",
+            Self::AdminGiveSp => "admin-give-sp",
             Self::AdminTeleport => "admin-teleport",
             Self::AdminTeleportRandom => "admin-teleport-random",
             Self::AdminSavedLocations => "admin-saved-locations",
@@ -364,6 +374,7 @@ impl BypassCommand {
             Self::HennaRemove => "henna-remove",
             Self::Adventurer => "adventurer",
             Self::AutoClassMaster => "auto-class-master",
+            Self::EnchantSkillList => "enchant-skill-list",
         }
     }
 
@@ -385,6 +396,7 @@ impl BypassCommand {
             }
             Self::AdminSetLevel => super::admin::handle_bypass_admin_set_level,
             Self::AdminGiveAdena => super::admin::handle_bypass_admin_give_adena,
+            Self::AdminGiveSp => super::admin::handle_bypass_admin_give_sp,
             Self::AdminTeleport => super::admin::handle_bypass_admin_teleport,
             Self::AdminTeleportRandom => super::admin::handle_bypass_admin_teleport_random,
             Self::AdminSavedLocations => super::admin::handle_bypass_admin_saved_locations,
@@ -406,6 +418,7 @@ impl BypassCommand {
             Self::HennaRemove => handle_bypass_henna_remove,
             Self::Adventurer => handle_bypass_adventurer,
             Self::AutoClassMaster => super::admin::handle_bypass_auto_class_master,
+            Self::EnchantSkillList => super::skill_enchant::handle_bypass_enchant_skill_list,
         }
     }
 }
@@ -1478,7 +1491,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 34);
+        assert_eq!(BypassCommand::ALL.len(), 36);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");

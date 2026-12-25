@@ -121,6 +121,11 @@ impl WeaponKind {
     pub fn is_polearm(self) -> bool {
         matches!(self, Self::Pole)
     }
+
+    #[inline]
+    pub fn is_dual(self) -> bool {
+        matches!(self, Self::Dual | Self::DualFist)
+    }
 }
 
 /// Normal attack range for a weapon kind (`AttackRange.kindRange`).
