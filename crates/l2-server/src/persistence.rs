@@ -352,6 +352,75 @@ pub struct MacroRecord {
 }
 
 /// One row of the `clan_crests` table.
+/// Maximum Community Board memos stored per character.
+pub const MAX_BBS_MEMOS_PER_CHAR: usize = 50;
+/// Maximum Community Board favorites stored per character.
+pub const MAX_BBS_FAVORITES_PER_CHAR: usize = 12;
+/// Maximum petitions a character may submit per UTC day (C4 limit).
+pub const MAX_PETITIONS_PER_DAY: i32 = 5;
+
+/// One row of the `bbs_memos` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BbsMemoRecord {
+    pub id: i64,
+    pub char_id: i64,
+    pub title: String,
+    pub body: String,
+    pub created_at: i64,
+}
+
+/// One row of the `bbs_clan_notices` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BbsClanNoticeRecord {
+    pub clan_id: i64,
+    pub notice: String,
+    pub enabled: bool,
+    pub updated_at: i64,
+}
+
+/// One row of the `bbs_favorites` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BbsFavoriteRecord {
+    pub slot: i32,
+    pub title: String,
+    pub bypass: String,
+}
+
+/// One row of the `petitions` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PetitionRecord {
+    pub id: i32,
+    pub char_id: i64,
+    pub char_name: String,
+    pub kind: i32,
+    pub content: String,
+    pub status: String,
+    pub day: i64,
+    pub handler_char_id: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Result of submitting a new petition into the persistent GM queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PetitionSubmitOutcome {
+    pub petition_id: i32,
+    pub queue_len: i32,
+    pub remaining_today: i32,
+}
+
+/// Typed failure reasons for petition lifecycle operations.
+#[derive(Debug)]
+pub enum PetitionError {
+    InvalidInput,
+    AlreadyActive,
+    DailyLimitReached,
+    NotFound,
+    InvalidTransition,
+    Overflow,
+    Io(io::Error),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClanCrestRecord {
     pub id: i32,
@@ -1006,7 +1075,45 @@ impl WorldStore {
                 reason TEXT NOT NULL,
                 createdAt INTEGER NOT NULL,
                 UNIQUE(day, sourceId, targetId)
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS bbs_memos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS bbs_memos_owner
+                ON bbs_memos(char_id, id DESC);
+            CREATE TABLE IF NOT EXISTS bbs_clan_notices (
+                clan_id INTEGER PRIMARY KEY REFERENCES clans(id) ON DELETE CASCADE,
+                notice TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS bbs_favorites (
+                char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                slot INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                bypass TEXT NOT NULL,
+                PRIMARY KEY (char_id, slot)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS petitions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                char_name TEXT NOT NULL,
+                kind INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                status TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                handler_char_id INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS petitions_char_day
+                ON petitions(char_id, day);
+            CREATE INDEX IF NOT EXISTS petitions_status_id
+                ON petitions(status, id ASC);",
         )
         .map_err(sql_err)?;
         // Idempotent column migrations for older saves.
@@ -1682,6 +1789,34 @@ impl WorldStore {
             )
             .map_err(sql_err)?;
         Ok(removed)
+    }
+
+    /// Atomically removes a macro and any `kind = 4` shortcuts referencing it.
+    pub fn delete_macro_and_shortcuts(
+        &mut self,
+        character_id: i64,
+        macro_id: i32,
+    ) -> io::Result<(bool, usize)> {
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let macro_removed = tx
+            .execute(
+                "DELETE FROM macros WHERE characterId = ?1 AND id = ?2",
+                params![character_id, macro_id],
+            )
+            .map_err(sql_err)?;
+        let shortcuts_removed = tx
+            .execute(
+                "DELETE FROM shortcuts WHERE characterId = ?1 AND kind = 4 AND id = ?2",
+                params![character_id, macro_id],
+            )
+            .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok((macro_removed > 0, shortcuts_removed))
     }
 
     /// Updates a character's title; returns whether the character exists.
@@ -15286,6 +15421,415 @@ impl WorldStore {
             target_rec_remain: tgt.rec_remain,
         })
     }
+
+    /// Lists Community Board memos owned by `char_id`, newest first.
+    pub fn fetch_bbs_memos(&self, char_id: i64) -> io::Result<Vec<BbsMemoRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, char_id, title, body, created_at FROM bbs_memos \
+                 WHERE char_id = ?1 ORDER BY id DESC LIMIT ?2",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![char_id, MAX_BBS_MEMOS_PER_CHAR as i64], |r| {
+                Ok(BbsMemoRecord {
+                    id: r.get(0)?,
+                    char_id: r.get(1)?,
+                    title: r.get(2)?,
+                    body: r.get(3)?,
+                    created_at: r.get(4)?,
+                })
+            })
+            .map_err(sql_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
+    }
+
+    /// Reads one Community Board memo strictly scoped to `char_id`.
+    pub fn get_bbs_memo(&self, char_id: i64, memo_id: i64) -> io::Result<Option<BbsMemoRecord>> {
+        self.conn
+            .query_row(
+                "SELECT id, char_id, title, body, created_at FROM bbs_memos \
+                 WHERE id = ?1 AND char_id = ?2",
+                params![memo_id, char_id],
+                |r| {
+                    Ok(BbsMemoRecord {
+                        id: r.get(0)?,
+                        char_id: r.get(1)?,
+                        title: r.get(2)?,
+                        body: r.get(3)?,
+                        created_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql_err)
+    }
+
+    /// Atomically inserts a memo for `char_id` if under `MAX_BBS_MEMOS_PER_CHAR`.
+    /// Returns `Ok(None)` when the character has already reached the cap.
+    pub fn create_bbs_memo(
+        &mut self,
+        char_id: i64,
+        title: &str,
+        body: &str,
+        now_ms: i64,
+    ) -> io::Result<Option<i64>> {
+        if char_id <= 0 || title.is_empty() || body.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid memo input",
+            ));
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM bbs_memos WHERE char_id = ?1",
+                params![char_id],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        if count >= MAX_BBS_MEMOS_PER_CHAR as i64 {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO bbs_memos (char_id, title, body, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![char_id, title, body, now_ms],
+        )
+        .map_err(sql_err)?;
+        let id = tx.last_insert_rowid();
+        tx.commit().map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(Some(id))
+    }
+
+    /// Deletes one memo strictly scoped to `char_id`.
+    pub fn delete_bbs_memo(&mut self, char_id: i64, memo_id: i64) -> io::Result<bool> {
+        let t0 = self.sqlite_write_start();
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM bbs_memos WHERE id = ?1 AND char_id = ?2",
+                params![memo_id, char_id],
+            )
+            .map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(deleted > 0)
+    }
+
+    /// Loads the Community Board notice for `clan_id`, if any.
+    pub fn get_clan_notice(&self, clan_id: i64) -> io::Result<Option<BbsClanNoticeRecord>> {
+        self.conn
+            .query_row(
+                "SELECT clan_id, notice, enabled, updated_at FROM bbs_clan_notices WHERE clan_id = ?1",
+                params![clan_id],
+                |r| {
+                    Ok(BbsClanNoticeRecord {
+                        clan_id: r.get(0)?,
+                        notice: r.get(1)?,
+                        enabled: r.get::<_, i64>(2)? != 0,
+                        updated_at: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql_err)
+    }
+
+    /// Upserts a clan Community Board notice row.
+    pub fn set_clan_notice(
+        &mut self,
+        clan_id: i64,
+        notice: &str,
+        enabled: bool,
+        now_ms: i64,
+    ) -> io::Result<()> {
+        let t0 = self.sqlite_write_start();
+        self.conn
+            .execute(
+                "INSERT INTO bbs_clan_notices (clan_id, notice, enabled, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(clan_id) DO UPDATE SET notice = excluded.notice, \
+                     enabled = excluded.enabled, updated_at = excluded.updated_at",
+                params![clan_id, notice, i64::from(enabled), now_ms],
+            )
+            .map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(())
+    }
+
+    /// Lists Community Board favorites for `char_id` ordered by slot.
+    pub fn fetch_bbs_favorites(&self, char_id: i64) -> io::Result<Vec<BbsFavoriteRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT slot, title, bypass FROM bbs_favorites WHERE char_id = ?1 ORDER BY slot ASC",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![char_id], |r| {
+                Ok(BbsFavoriteRecord {
+                    slot: r.get(0)?,
+                    title: r.get(1)?,
+                    bypass: r.get(2)?,
+                })
+            })
+            .map_err(sql_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
+    }
+
+    /// Atomically adds a favorite (or updates if the same bypass exists), capped at `MAX_BBS_FAVORITES_PER_CHAR`.
+    pub fn add_bbs_favorite(
+        &mut self,
+        char_id: i64,
+        title: &str,
+        bypass: &str,
+    ) -> io::Result<Option<i32>> {
+        if char_id <= 0 || title.is_empty() || bypass.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid favorite input",
+            ));
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let existing_slot: Option<i32> = tx
+            .query_row(
+                "SELECT slot FROM bbs_favorites WHERE char_id = ?1 AND bypass = ?2 LIMIT 1",
+                params![char_id, bypass],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let slot = if let Some(s) = existing_slot {
+            tx.execute(
+                "UPDATE bbs_favorites SET title = ?1 WHERE char_id = ?2 AND slot = ?3",
+                params![title, char_id, s],
+            )
+            .map_err(sql_err)?;
+            s
+        } else {
+            let used: Vec<i32> = {
+                let mut stmt = tx
+                    .prepare("SELECT slot FROM bbs_favorites WHERE char_id = ?1 ORDER BY slot ASC")
+                    .map_err(sql_err)?;
+                let rows = stmt
+                    .query_map(params![char_id], |r| r.get::<_, i32>(0))
+                    .map_err(sql_err)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)?
+            };
+            let Some(next_slot) = (0..MAX_BBS_FAVORITES_PER_CHAR as i32)
+                .find(|candidate| !used.contains(candidate))
+            else {
+                return Ok(None);
+            };
+            tx.execute(
+                "INSERT INTO bbs_favorites (char_id, slot, title, bypass) VALUES (?1, ?2, ?3, ?4)",
+                params![char_id, next_slot, title, bypass],
+            )
+            .map_err(sql_err)?;
+            next_slot
+        };
+        tx.commit().map_err(sql_err)?;
+        self.finish_sqlite_write(t0);
+        Ok(Some(slot))
+    }
+
+    /// Atomically submits a petition into the persistent GM queue enforcing:
+    /// - valid type (`1..=9`) and non-empty content
+    /// - at most 1 active (`pending`/`in_progress`) petition per character
+    /// - at most `MAX_PETITIONS_PER_DAY` petitions submitted per character per UTC day
+    pub fn submit_petition_atomic(
+        &mut self,
+        char_id: i64,
+        char_name: &str,
+        kind: i32,
+        content: &str,
+        epoch_now_ms: i64,
+    ) -> Result<PetitionSubmitOutcome, PetitionError> {
+        if char_id <= 0 || char_name.is_empty() || !(1..=9).contains(&kind) || content.is_empty() {
+            return Err(PetitionError::InvalidInput);
+        }
+        let day = rec_day(epoch_now_ms);
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let has_active: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM petitions WHERE char_id = ?1 AND status IN ('pending', 'in_progress'))",
+                params![char_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(|e| PetitionError::Io(sql_err(e)))?
+            != 0;
+        if has_active {
+            return Err(PetitionError::AlreadyActive);
+        }
+        let used_today: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM petitions WHERE char_id = ?1 AND day = ?2",
+                params![char_id, day],
+                |r| r.get(0),
+            )
+            .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        if used_today >= i64::from(MAX_PETITIONS_PER_DAY) {
+            return Err(PetitionError::DailyLimitReached);
+        }
+        tx.execute(
+            "INSERT INTO petitions (char_id, char_name, kind, content, status, day, handler_char_id, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, 'pending', ?5, NULL, ?6, ?6)",
+            params![char_id, char_name, kind, content, day, epoch_now_ms],
+        )
+        .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let row_id = tx.last_insert_rowid();
+        let petition_id = i32::try_from(row_id).map_err(|_| PetitionError::Overflow)?;
+        let queue_len_i64: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM petitions WHERE status IN ('pending', 'in_progress')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let queue_len = i32::try_from(queue_len_i64).unwrap_or(i32::MAX);
+        let remaining_today = MAX_PETITIONS_PER_DAY
+            .saturating_sub(i32::try_from(used_today.saturating_add(1)).unwrap_or(MAX_PETITIONS_PER_DAY));
+        tx.commit().map_err(|e| PetitionError::Io(sql_err(e)))?;
+        self.finish_sqlite_write(t0);
+        Ok(PetitionSubmitOutcome {
+            petition_id,
+            queue_len,
+            remaining_today,
+        })
+    }
+
+    /// Atomically cancels `char_id`'s active petition and returns the remaining daily quota.
+    pub fn cancel_petition_atomic(
+        &mut self,
+        char_id: i64,
+        epoch_now_ms: i64,
+    ) -> Result<(i32, i32), PetitionError> {
+        let day = rec_day(epoch_now_ms);
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let active_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM petitions WHERE char_id = ?1 AND status IN ('pending', 'in_progress') \
+                 ORDER BY id DESC LIMIT 1",
+                params![char_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let Some(row_id) = active_id else {
+            return Err(PetitionError::NotFound);
+        };
+        let petition_id = i32::try_from(row_id).map_err(|_| PetitionError::Overflow)?;
+        tx.execute(
+            "UPDATE petitions SET status = 'cancelled', updated_at = ?1 WHERE id = ?2",
+            params![epoch_now_ms, row_id],
+        )
+        .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let used_today: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM petitions WHERE char_id = ?1 AND day = ?2",
+                params![char_id, day],
+                |r| r.get(0),
+            )
+            .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let remaining_today = MAX_PETITIONS_PER_DAY
+            .saturating_sub(i32::try_from(used_today).unwrap_or(MAX_PETITIONS_PER_DAY));
+        tx.commit().map_err(|e| PetitionError::Io(sql_err(e)))?;
+        self.finish_sqlite_write(t0);
+        Ok((petition_id, remaining_today))
+    }
+
+    /// Lists active (`pending` or `in_progress`) petitions ordered oldest-first.
+    pub fn list_active_petitions(&self, limit: usize) -> io::Result<Vec<PetitionRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id, char_id, char_name, kind, content, status, day, handler_char_id, created_at, updated_at \
+                 FROM petitions WHERE status IN ('pending', 'in_progress') ORDER BY id ASC LIMIT ?1",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![limit.max(1) as i64], |r| {
+                let id_i64: i64 = r.get(0)?;
+                Ok(PetitionRecord {
+                    id: i32::try_from(id_i64).unwrap_or(i32::MAX),
+                    char_id: r.get(1)?,
+                    char_name: r.get(2)?,
+                    kind: r.get(3)?,
+                    content: r.get(4)?,
+                    status: r.get(5)?,
+                    day: r.get(6)?,
+                    handler_char_id: r.get(7)?,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                })
+            })
+            .map_err(sql_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql_err)
+    }
+
+    /// Atomically transitions a petition (`pending -> in_progress | closed`, `in_progress -> closed`).
+    /// Returns the petitioner's `(char_id, char_name)` so the server can notify them online.
+    pub fn transition_petition_status(
+        &mut self,
+        petition_id: i32,
+        handler_char_id: i64,
+        target_status: &str,
+        epoch_now_ms: i64,
+    ) -> Result<(i64, String), PetitionError> {
+        if petition_id <= 0 || handler_char_id <= 0 {
+            return Err(PetitionError::InvalidInput);
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let row: Option<(String, i64, String)> = tx
+            .query_row(
+                "SELECT status, char_id, char_name FROM petitions WHERE id = ?1",
+                params![i64::from(petition_id)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        let Some((current, petitioner_id, petitioner_name)) = row else {
+            return Err(PetitionError::NotFound);
+        };
+        let allowed = matches!(
+            (current.as_str(), target_status),
+            ("pending", "in_progress")
+                | ("pending", "closed")
+                | ("in_progress", "closed")
+        );
+        if !allowed {
+            return Err(PetitionError::InvalidTransition);
+        }
+        tx.execute(
+            "UPDATE petitions SET status = ?1, handler_char_id = ?2, updated_at = ?3 WHERE id = ?4",
+            params![target_status, handler_char_id, epoch_now_ms, i64::from(petition_id)],
+        )
+        .map_err(|e| PetitionError::Io(sql_err(e)))?;
+        tx.commit().map_err(|e| PetitionError::Io(sql_err(e)))?;
+        self.finish_sqlite_write(t0);
+        Ok((petitioner_id, petitioner_name))
+    }
 }
 
 pub const REC_DAY_MS: i64 = 86_400_000;
@@ -15559,6 +16103,100 @@ mod tests {
         }
         assert_eq!(s.skills_for_character(a.id), vec![(194, 1, true), (1322, 1, false)]);
         assert!(s.skills_for_character(b.id).is_empty());
+    }
+
+    #[test]
+    fn bbs_memos_clan_notices_favorites_and_petitions_atomic_roundtrip() {
+        let dir = TempDirGuard::new("bbs-petitions");
+        let (mut s, _) = WorldStore::open(&dir.path.join("world.sqlite")).unwrap();
+        s.ensure_account("headless_1", "pw").unwrap();
+        s.ensure_account("headless_2", "pw").unwrap();
+        let alice = s.create_character(spec("headless_1", "AliceBbs")).unwrap();
+        let bob = s.create_character(spec("headless_2", "BobBbs")).unwrap();
+        let clan = s.create_clan("BbsClan", alice.id).unwrap();
+
+        // Atomic macro + kind=4 shortcut delete.
+        let m = MacroRecord {
+            id: 1000,
+            icon: 1,
+            name: "Ping".to_string(),
+            descr: String::new(),
+            acronym: String::new(),
+            commands: vec![],
+        };
+        s.set_macro(alice.id, &m).unwrap();
+        s.set_shortcut(alice.id, &NewShortcutSpec { id: 1000, kind: 4, slot: 2, unknown: 0 }).unwrap();
+        s.set_shortcut(alice.id, &NewShortcutSpec { id: 2, kind: 3, slot: 0, unknown: 0 }).unwrap();
+        assert_eq!(s.delete_macro_and_shortcuts(alice.id, 1000).unwrap(), (true, 1));
+        assert!(s.fetch_macros(alice.id).is_empty());
+        assert_eq!(s.shortcuts_for_character(alice.id).len(), 1);
+
+        // BBS memos: owner isolation + cap 50.
+        let m1 = s.create_bbs_memo(alice.id, "T1", "Body1", 100).unwrap().unwrap();
+        assert!(s.get_bbs_memo(alice.id, m1).unwrap().is_some());
+        assert!(s.get_bbs_memo(bob.id, m1).unwrap().is_none());
+        assert!(!s.delete_bbs_memo(bob.id, m1).unwrap());
+        assert!(s.delete_bbs_memo(alice.id, m1).unwrap());
+        for i in 0..MAX_BBS_MEMOS_PER_CHAR {
+            assert!(s.create_bbs_memo(alice.id, &format!("M{i}"), "B", 200).unwrap().is_some());
+        }
+        assert!(s.create_bbs_memo(alice.id, "Over", "B", 200).unwrap().is_none());
+
+        // Clan notice upsert.
+        s.set_clan_notice(clan.id, "Raid 20:00", true, 300).unwrap();
+        let cn = s.get_clan_notice(clan.id).unwrap().unwrap();
+        assert_eq!((cn.notice.as_str(), cn.enabled), ("Raid 20:00", true));
+
+        // Favorites cap 12 + upsert by bypass.
+        assert_eq!(s.add_bbs_favorite(alice.id, "Home", "_bbshome").unwrap(), Some(0));
+        assert_eq!(s.add_bbs_favorite(alice.id, "Home2", "_bbshome").unwrap(), Some(0));
+        for i in 1..MAX_BBS_FAVORITES_PER_CHAR {
+            assert!(s.add_bbs_favorite(alice.id, &format!("F{i}"), &format!("_bbsloc {i}")).unwrap().is_some());
+        }
+        assert_eq!(s.add_bbs_favorite(alice.id, "Over", "_bbsmemo").unwrap(), None);
+
+        // Petitions: duplicate guard, cancel quota, daily cap 5, GM transitions.
+        let day0 = 1_700_000_000_000i64;
+        assert!(matches!(
+            s.submit_petition_atomic(alice.id, "AliceBbs", 0, "bad kind", day0),
+            Err(PetitionError::InvalidInput)
+        ));
+        let p1 = s.submit_petition_atomic(alice.id, "AliceBbs", 3, "Bug 1", day0).unwrap();
+        assert_eq!(p1.remaining_today, 4);
+        assert!(matches!(
+            s.submit_petition_atomic(alice.id, "AliceBbs", 3, "Dup", day0),
+            Err(PetitionError::AlreadyActive)
+        ));
+        assert_eq!(s.list_active_petitions(10).unwrap().len(), 1);
+        assert_eq!(
+            s.transition_petition_status(p1.petition_id, bob.id, "in_progress", day0 + 1).unwrap().0,
+            alice.id
+        );
+        assert!(matches!(
+            s.transition_petition_status(p1.petition_id, bob.id, "in_progress", day0 + 2),
+            Err(PetitionError::InvalidTransition)
+        ));
+        assert_eq!(s.cancel_petition_atomic(alice.id, day0 + 3).unwrap(), (p1.petition_id, 4));
+        assert!(matches!(
+            s.cancel_petition_atomic(alice.id, day0 + 4),
+            Err(PetitionError::NotFound)
+        ));
+        for idx in 2..=MAX_PETITIONS_PER_DAY {
+            let p = s.submit_petition_atomic(alice.id, "AliceBbs", 1, &format!("P{idx}"), day0).unwrap();
+            assert_eq!(p.remaining_today, MAX_PETITIONS_PER_DAY - idx);
+            if idx < MAX_PETITIONS_PER_DAY {
+                s.cancel_petition_atomic(alice.id, day0).unwrap();
+            } else {
+                s.transition_petition_status(p.petition_id, bob.id, "closed", day0).unwrap();
+            }
+        }
+        assert!(matches!(
+            s.submit_petition_atomic(alice.id, "AliceBbs", 1, "P6", day0),
+            Err(PetitionError::DailyLimitReached)
+        ));
+        // Positive control: next UTC day resets quota.
+        let p_next = s.submit_petition_atomic(alice.id, "AliceBbs", 1, "NextDay", day0 + REC_DAY_MS).unwrap();
+        assert_eq!(p_next.remaining_today, 4);
     }
 
     #[test]
@@ -20928,4 +21566,5 @@ mod native_persistence_tests {
 
         let _ = std::fs::remove_file(&db_path);
     }
+
 }

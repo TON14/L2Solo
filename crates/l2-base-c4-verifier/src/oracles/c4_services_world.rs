@@ -1,4 +1,4 @@
-//! C4 behavioral parity oracle module: `c4_services_world` (14 checks).
+//! C4 behavioral parity oracle module: `c4_services_world` (18 checks).
 //!
 //! Covers:
 //! - 4.1  Karma gating on regular merchant, warehouse keeper, and gatekeeper NPCs
@@ -30,9 +30,10 @@ use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::smokes::select_target;
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_char_info, decode_door_info,
-    decode_door_status_update, decode_etc_status_update, decode_friend_list,
-    decode_friend_recv_request, decode_items_list, decode_magic_skill_use,
+    decode_change_wait_type, decode_door_status_update, decode_etc_status_update, decode_friend_list,
+    decode_friend_recv_request, decode_items_list, decode_macro_list, decode_magic_skill_use,
     decode_multi_sell_list, decode_npc_html_message, decode_purchase_list, decode_quest_list,
+    decode_shortcut_init, decode_shortcut_register, decode_show_board,
     decode_skills_list, decode_social_action, decode_speak, decode_stop_move_loc,
     decode_system_message, decode_user_info, decode_walk_and_run, C4WireClient, SysMsgParam,
 };
@@ -1781,6 +1782,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_services_world::evaluate_recommend",
         "c4_services_world::social_emotes",
         "c4_services_world::walk_run_toggle",
+        "c4_services_world::shortcut_execution",
+        "c4_services_world::macro_overwrite_and_cap_48",
+        "c4_services_world::community_board",
+        "c4_services_world::petitions_gm",
     ];
     if !all_ids.iter().any(|id| config.matches_check(id)) {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1900,6 +1905,22 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     if config.matches_check("c4_services_world::chat_channels_all") {
         let r = check_d9_chat_channels_all(game_port, timeout);
         record_check(&mut ctx, "c4_services_world::chat_channels_all", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::shortcut_execution") {
+        let r = check_d9_shortcut_execution(game_port, timeout);
+        record_check(&mut ctx, "c4_services_world::shortcut_execution", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::macro_overwrite_and_cap_48") {
+        let r = check_d9_macro_overwrite_and_cap_48(game_port, timeout);
+        record_check(&mut ctx, "c4_services_world::macro_overwrite_and_cap_48", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::community_board") {
+        let r = check_d9_community_board(game_port, timeout);
+        record_check(&mut ctx, "c4_services_world::community_board", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::petitions_gm") {
+        let r = check_d9_petitions_gm(game_port, timeout);
+        record_check(&mut ctx, "c4_services_world::petitions_gm", GROUP, r);
     }
     // Run karma refusal on a dedicated fresh karma==0 pair (c5/c6) so full-module
     // execution is isolated from c1's arena/PK state in check_4_17.
@@ -3086,5 +3107,842 @@ fn check_d9_chat_channels_all(
     a.logout_graceful(Duration::from_secs(2));
     b.logout_graceful(Duration::from_secs(2));
     c.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn wait_macro_batch(
+    client: &mut C4WireClient,
+    after_seq: u64,
+    expected_count: usize,
+    timeout: Duration,
+) -> Result<(i32, Vec<crate::wire_client::MacroListEntry>), String> {
+    let deadline = Instant::now() + timeout;
+    let mut last_seen = after_seq;
+    let mut entries = Vec::new();
+    let mut batch_rev = None;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(format!(
+                "timed out waiting for MacroList (0xe7) batch: got {}/{expected_count} entries",
+                entries.len()
+            ));
+        }
+        for p in client.packets_from(last_seen) {
+            last_seen = p.seq.saturating_add(1);
+            if p.opcode != Some(0xe7) {
+                continue;
+            }
+            let pkt = decode_macro_list(&p.body).map_err(|e| format!("decode MacroList: {e}"))?;
+            if usize::from(pkt.count) != expected_count {
+                return Err(format!(
+                    "MacroList count mismatch: expected {expected_count}, got {} (rev={})",
+                    pkt.count, pkt.revision
+                ));
+            }
+            if let Some(prev_rev) = batch_rev {
+                if pkt.revision != prev_rev {
+                    return Err(format!(
+                        "MacroList revision changed mid-batch: {prev_rev} -> {}",
+                        pkt.revision
+                    ));
+                }
+            } else {
+                batch_rev = Some(pkt.revision);
+            }
+            if expected_count == 0 {
+                if pkt.entry.is_some() {
+                    return Err("empty MacroList (count=0) unexpectedly carried an entry".to_string());
+                }
+                return Ok((pkt.revision, entries));
+            }
+            if let Some(entry) = pkt.entry {
+                entries.push(entry);
+            } else {
+                return Err(format!(
+                    "MacroList (count={expected_count}) missing entry payload"
+                ));
+            }
+            if entries.len() >= expected_count {
+                return Ok((pkt.revision, entries));
+            }
+        }
+        let rem = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(80));
+        let _ = client.poll_packet(rem)?;
+    }
+}
+
+fn wait_show_board(
+    client: &mut C4WireClient,
+    after_seq: u64,
+    timeout: Duration,
+) -> Result<crate::wire_client::ShowBoardPacket, String> {
+    let pkt = client.wait_packet(after_seq, timeout, |p| p.opcode == Some(0x6e))?;
+    let sb = decode_show_board(&pkt.body).map_err(|e| format!("decode ShowBoard: {e}"))?;
+    let expected_tabs = [
+        "bypass _bbshome",
+        "bypass _bbsgetfav",
+        "bypass _bbsloc",
+        "bypass _bbsclan",
+        "bypass _bbsmemo",
+        "bypass _bbsmail",
+        "bypass _bbsfriends",
+        "bypass _bbsaddfav",
+    ];
+    if sb.show != 1 || sb.page_id != "101" || sb.tabs.len() != 8 || sb.tabs.iter().map(String::as_str).ne(expected_tabs) {
+        return Err(format!(
+            "ShowBoard header mismatch: show={} page_id={:?} tabs={:?}",
+            sb.show, sb.page_id, sb.tabs
+        ));
+    }
+    Ok(sb)
+}
+
+fn wait_sysmsg_id(
+    client: &mut C4WireClient,
+    after_seq: u64,
+    expected_id: i32,
+    timeout: Duration,
+) -> Result<crate::wire_client::SystemMessagePacket, String> {
+    let pkt = client.wait_packet(after_seq, timeout, |p| {
+        p.opcode == Some(0x64)
+            && decode_system_message(&p.body).is_ok_and(|m| m.message_id == expected_id)
+    })?;
+    decode_system_message(&pkt.body).map_err(|e| format!("decode SystemMessage: {e}"))
+}
+
+fn check_d9_shortcut_execution(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut c, ui0) = login_or_create_char(game_port, "headless_sc1", "HeadlessScOne", 10, timeout)
+        .map_err(fail_msg)?;
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        let actor_id = ui0.actor_id;
+        admin_set_level(&mut c, 10, timeout).map_err(fail_msg)?;
+
+        // Inspect live SkillsList to pick one active skill and one passive skill.
+        let s_sk = c.next_seq();
+        c.send_raw(&[0x3f]).map_err(fail_msg)?;
+        let sk_pkt = c
+            .wait_packet(s_sk, timeout, |p| p.opcode == Some(0x58))
+            .map_err(|e| fail_ev("SkillsList (0x58) missing", e))?;
+        let skills = decode_skills_list(&sk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        let active_skill = skills
+            .skills
+            .iter()
+            .find(|sk| sk.passive == 0 && (sk.id == 1040 || sk.id == 1011))
+            .or_else(|| skills.skills.iter().find(|sk| sk.passive == 0))
+            .cloned()
+            .ok_or_else(|| fail_msg("Human Mage Lv10 has no learned active skill for shortcut execution"))?;
+        let passive_skill = skills
+            .skills
+            .iter()
+            .find(|sk| sk.passive != 0)
+            .cloned()
+            .ok_or_else(|| fail_msg("Human Mage Lv10 has no passive skill for negative control"))?;
+
+        // Acquire real Healing Potions (1061) via admin shop so the item shortcut points to a live object_id.
+        let inv = admin_shop_buy(&mut c, "supply-potions", HEALING_POTION_ID, 3, timeout).map_err(fail_msg)?;
+        let pot = inv
+            .iter()
+            .find(|it| it.item_id == HEALING_POTION_ID && it.amount >= 3)
+            .ok_or_else(|| fail_msg("Healing Potion missing after admin_shop_buy"))?;
+        let potion_obj_id = pot.object_id;
+        let potion_qty_before = pot.amount;
+
+        // Create a real macro via MacroMake (0xc1) with executable chat + posture commands.
+        let s_mac = c.next_seq();
+        c.macro_make(
+            0,
+            "ExecMac",
+            "Shortcut macro",
+            "EX",
+            2,
+            &[(1, 3, 0, 0, "macro-exec-ping"), (2, 1, 0, 0, "/sit")],
+        )
+        .map_err(fail_msg)?;
+        let (_, mac_entries) = wait_macro_batch(&mut c, s_mac, 1, timeout).map_err(fail_msg)?;
+        let macro_id = mac_entries[0].id;
+
+        // Register item (slot 0), skill (slot 1), and macro (slot 2) shortcuts.
+        let s0 = c.next_seq();
+        c.add_shortcut(1, 0, potion_obj_id, 0).map_err(fail_msg)?;
+        let r0 = c
+            .wait_packet(s0, timeout, |p| p.opcode == Some(0x44))
+            .map_err(|e| fail_ev("item ShortCutRegister (0x44) missing", e))?;
+        let e0 = decode_shortcut_register(&r0.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if (e0.kind, e0.slot, e0.id, e0.level) != (1, 0, potion_obj_id, None) {
+            return Err(fail_ev("item ShortCutRegister mismatch", format!("{e0:?}")));
+        }
+
+        let s1 = c.next_seq();
+        c.add_shortcut(2, 1, active_skill.id, 0).map_err(fail_msg)?;
+        let r1 = c
+            .wait_packet(s1, timeout, |p| p.opcode == Some(0x44))
+            .map_err(|e| fail_ev("skill ShortCutRegister (0x44) missing", e))?;
+        let e1 = decode_shortcut_register(&r1.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if (e1.kind, e1.slot, e1.id, e1.level) != (2, 1, active_skill.id, Some(active_skill.level)) {
+            return Err(fail_ev("skill ShortCutRegister mismatch", format!("{e1:?}")));
+        }
+        let _ = c
+            .wait_packet(s1, timeout, |p| p.opcode == Some(0xc1))
+            .map_err(|e| fail_ev("SkillCoolTime (0xc1) missing after skill shortcut register", e))?;
+
+        let s2 = c.next_seq();
+        c.add_shortcut(4, 2, macro_id, 0).map_err(fail_msg)?;
+        let r2 = c
+            .wait_packet(s2, timeout, |p| p.opcode == Some(0x44))
+            .map_err(|e| fail_ev("macro ShortCutRegister (0x44) missing", e))?;
+        let e2 = decode_shortcut_register(&r2.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if (e2.kind, e2.slot, e2.id, e2.level) != (4, 2, macro_id, None) {
+            return Err(fail_ev("macro ShortCutRegister mismatch", format!("{e2:?}")));
+        }
+
+        // Negative controls followed by a FIFO barrier on slot 8.
+        c.add_shortcut(3, 120, 2, 0).map_err(fail_msg)?;
+        c.add_shortcut(3, -1, 2, 0).map_err(fail_msg)?;
+        c.add_shortcut(6, 5, 2, 0).map_err(fail_msg)?;
+        c.add_shortcut(2, 6, passive_skill.id, 0).map_err(fail_msg)?;
+        c.add_shortcut(2, 7, 99_999, 0).map_err(fail_msg)?;
+        let s_bar = c.next_seq();
+        c.add_shortcut(3, 8, 2, 0).map_err(fail_msg)?;
+        let _ = c
+            .wait_packet(s_bar, timeout, |p| {
+                p.opcode == Some(0x44)
+                    && decode_shortcut_register(&p.body).is_ok_and(|e| e.slot == 8)
+            })
+            .map_err(|e| fail_ev("FIFO barrier shortcut slot 8 missing", e))?;
+        c.remove_shortcut(8).map_err(fail_msg)?;
+        c.pump(Duration::from_millis(120));
+
+        // Relog and verify ShortCutInit (0x45) + MacroList (0xe7) restore only valid slots.
+        c.restart_to_lobby(timeout).map_err(fail_msg)?;
+        let s_relog = c.next_seq();
+        let ui_relog = c.enter_world(0, timeout).map_err(fail_msg)?;
+        c.pump(Duration::from_millis(200));
+        let init_pkt = c
+            .packets_from(s_relog)
+            .find(|p| p.opcode == Some(0x45))
+            .ok_or_else(|| fail_msg("ShortCutInit (0x45) missing after relog"))?;
+        let sc_init = decode_shortcut_init(&init_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        let restored_item = sc_init
+            .shortcuts
+            .iter()
+            .find(|e| e.slot == 0)
+            .cloned()
+            .ok_or_else(|| fail_msg("item shortcut slot 0 missing after relog"))?;
+        let restored_skill = sc_init
+            .shortcuts
+            .iter()
+            .find(|e| e.slot == 1)
+            .cloned()
+            .ok_or_else(|| fail_msg("skill shortcut slot 1 missing after relog"))?;
+        let restored_macro_sc = sc_init
+            .shortcuts
+            .iter()
+            .find(|e| e.slot == 2)
+            .cloned()
+            .ok_or_else(|| fail_msg("macro shortcut slot 2 missing after relog"))?;
+        for bad_slot in [5, 6, 7, 8, -1, 120] {
+            if sc_init.shortcuts.iter().any(|e| e.slot == bad_slot) {
+                return Err(fail_ev("invalid/removed shortcut persisted across relog", format!("slot={bad_slot}")));
+            }
+        }
+        if (restored_item.kind, restored_item.id) != (1, potion_obj_id)
+            || (restored_skill.kind, restored_skill.id, restored_skill.level) != (2, active_skill.id, Some(active_skill.level))
+            || (restored_macro_sc.kind, restored_macro_sc.id) != (4, macro_id)
+        {
+            return Err(fail_ev(
+                "restored shortcuts mismatch",
+                format!("item={restored_item:?} skill={restored_skill:?} macro={restored_macro_sc:?}"),
+            ));
+        }
+        let (_, relog_macros) = wait_macro_batch(&mut c, s_relog, 1, timeout).map_err(fail_msg)?;
+        let restored_macro = relog_macros
+            .into_iter()
+            .find(|m| m.id == restored_macro_sc.id)
+            .ok_or_else(|| fail_msg("macro shortcut target missing from relogged MacroList"))?;
+
+        // Execute 1: Item shortcut (consume healing potion from restored shortcut object_id).
+        let s_item = c.next_seq();
+        c.use_item(restored_item.id).map_err(fail_msg)?;
+        let inv_after_pkt = c
+            .wait_packet(s_item, timeout, |p| {
+                p.opcode == Some(0x1b)
+                    && decode_items_list(&p.body).is_ok_and(|il| {
+                        il.items
+                            .iter()
+                            .any(|it| it.object_id == restored_item.id && it.amount == potion_qty_before - 1)
+                    })
+            })
+            .map_err(|e| fail_ev("item shortcut execution did not consume potion in ItemsList", e))?;
+        let _ = decode_items_list(&inv_after_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+
+        // Execute 2: Skill shortcut (select self and cast restored skill_id).
+        select_target(&mut c, actor_id, ui_relog.x, ui_relog.y, ui_relog.z, timeout).map_err(fail_msg)?;
+        let s_cast = c.next_seq();
+        c.skill_use(restored_skill.id, false, false).map_err(fail_msg)?;
+        let msu_pkt = c
+            .wait_packet(s_cast, timeout, |p| {
+                p.opcode == Some(0x48)
+                    && decode_magic_skill_use(&p.body)
+                        .is_ok_and(|m| m.actor_id == actor_id && m.skill_id == restored_skill.id)
+            })
+            .map_err(|e| fail_ev("skill shortcut execution did not emit MagicSkillUse (0x48)", e))?;
+        let msu = decode_magic_skill_use(&msu_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        let cast_wait_ms = u64::try_from(msu.hit_time_ms.max(0)).unwrap_or(4_000).saturating_add(800);
+        c.pump(Duration::from_millis(cast_wait_ms));
+
+        // Execute 3: Macro shortcut (dispatch commands stored in the relogged MacroList entry).
+        for cmd in &restored_macro.commands {
+            match cmd.cmd_type {
+                3 => {
+                    let s_say = c.next_seq();
+                    c.say(&cmd.command, 0, None).map_err(fail_msg)?;
+                    let _ = c
+                        .wait_packet(s_say, timeout, |p| {
+                            p.opcode == Some(0x4a)
+                                && decode_speak(&p.body).is_ok_and(|sp| sp.text == cmd.command)
+                        })
+                        .map_err(|e| fail_ev("macro chat command did not broadcast", e))?;
+                }
+                1 if cmd.command == "/sit" => {
+                    let s_sit = c.next_seq();
+                    c.change_wait_type(0).map_err(fail_msg)?;
+                    let _ = c
+                        .wait_packet(s_sit, timeout, |p| {
+                            p.opcode == Some(0x2f)
+                                && decode_change_wait_type(&p.body)
+                                    .is_ok_and(|(oid, wt)| oid == actor_id && wt == 0)
+                        })
+                        .map_err(|e| fail_ev("macro /sit command did not emit ChangeWaitType(0)", e))?;
+                    let s_stand = c.next_seq();
+                    c.change_wait_type(1).map_err(fail_msg)?;
+                    let _ = c
+                        .wait_packet(s_stand, timeout, |p| {
+                            p.opcode == Some(0x2f)
+                                && decode_change_wait_type(&p.body)
+                                    .is_ok_and(|(oid, wt)| oid == actor_id && wt == 1)
+                        })
+                        .map_err(|e| fail_ev("standing back up after macro /sit failed", e))?;
+                }
+                other => {
+                    return Err(fail_ev("unexpected macro command in restored entry", format!("type={other} cmd={}", cmd.command)));
+                }
+            }
+        }
+
+        // Remove slot 0 and delete macro -> verify slot 0 and kind=4 slot 2 vanish across relog while slot 1 stays.
+        c.remove_shortcut(0).map_err(fail_msg)?;
+        let s_del = c.next_seq();
+        c.macro_delete(macro_id).map_err(fail_msg)?;
+        let _ = wait_macro_batch(&mut c, s_del, 0, timeout).map_err(fail_msg)?;
+        c.restart_to_lobby(timeout).map_err(fail_msg)?;
+        let s_relog2 = c.next_seq();
+        let _ = c.enter_world(0, timeout).map_err(fail_msg)?;
+        c.pump(Duration::from_millis(200));
+        let init2_pkt = c
+            .packets_from(s_relog2)
+            .find(|p| p.opcode == Some(0x45))
+            .ok_or_else(|| fail_msg("ShortCutInit (0x45) missing on second relog"))?;
+        let sc2 = decode_shortcut_init(&init2_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if sc2.shortcuts.iter().any(|e| e.slot == 0 || e.slot == 2) {
+            return Err(fail_ev("deleted item/macro shortcut survived relog", format!("{:?}", sc2.shortcuts)));
+        }
+        if !sc2.shortcuts.iter().any(|e| e.slot == 1 && e.kind == 2 && e.id == active_skill.id) {
+            return Err(fail_ev("skill shortcut slot 1 unexpectedly vanished", format!("{:?}", sc2.shortcuts)));
+        }
+        Ok(format!(
+            "Item ({potion_obj_id}), skill ({}), and macro ({macro_id}) shortcuts registered, relog-restored, executed live, and cleaned up",
+            active_skill.id
+        ))
+    })();
+    c.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn check_d9_macro_overwrite_and_cap_48(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut c, _ui0) = login_or_create_char(game_port, "headless_mc1", "HeadlessMcOne", 0, timeout)
+        .map_err(fail_msg)?;
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        // 1. Create macro #1.
+        let s1 = c.next_seq();
+        c.macro_make(0, "First", "Initial", "F1", 1, &[(1, 3, 0, 0, "hello")])
+            .map_err(fail_msg)?;
+        let (_, m1) = wait_macro_batch(&mut c, s1, 1, timeout).map_err(fail_msg)?;
+        let first_id = m1[0].id;
+        if m1[0].name != "First" || m1[0].commands.len() != 1 {
+            return Err(fail_ev("initial macro mismatch", format!("{:?}", m1[0])));
+        }
+
+        // 2. Overwrite macro #1 in place by id.
+        let s_ow = c.next_seq();
+        c.macro_make(
+            first_id,
+            "Overwritten",
+            "Updated desc",
+            "OVW",
+            7,
+            &[(1, 3, 0, 0, "one"), (2, 1, 0, 0, "/sit")],
+        )
+        .map_err(fail_msg)?;
+        let (_, mow) = wait_macro_batch(&mut c, s_ow, 1, timeout).map_err(fail_msg)?;
+        if mow[0].id != first_id
+            || mow[0].name != "Overwritten"
+            || mow[0].descr != "Updated desc"
+            || mow[0].acronym != "OVW"
+            || mow[0].icon != 7
+            || mow[0].commands.len() != 2
+        {
+            return Err(fail_ev("macro overwrite did not update in place", format!("{:?}", mow[0])));
+        }
+
+        // 3. Create 47 more macros purely over TCP to reach exact 48/48 C4 cap.
+        for idx in 2..=48 {
+            let seq = c.next_seq();
+            c.macro_make(0, &format!("M{idx}"), "", "", 1, &[(1, 3, 0, 0, "ok")])
+                .map_err(fail_msg)?;
+            let (_, batch) = wait_macro_batch(&mut c, seq, idx, timeout).map_err(fail_msg)?;
+            if idx == 48 {
+                let unique: BTreeSet<i32> = batch.iter().map(|m| m.id).collect();
+                if unique.len() != 48 {
+                    return Err(fail_ev("expected 48 unique macro IDs at cap", format!("unique={}", unique.len())));
+                }
+            }
+        }
+
+        // 4. Reject 49th macro, while overwrite of existing macro at 48/48 still succeeds (FIFO barrier).
+        c.macro_make(0, "Cap49", "", "", 1, &[(1, 3, 0, 0, "no")]).map_err(fail_msg)?;
+        let s_cap = c.next_seq();
+        c.macro_make(first_id, "CapOverwrite", "AtCap", "CO", 5, &[(1, 3, 0, 0, "ok")])
+            .map_err(fail_msg)?;
+        let (_, at_cap) = wait_macro_batch(&mut c, s_cap, 48, timeout).map_err(fail_msg)?;
+        if at_cap.iter().any(|m| m.name == "Cap49") {
+            return Err(fail_msg("49th macro bypassed the C4 48-macro cap"));
+        }
+        if !at_cap.iter().any(|m| m.id == first_id && m.name == "CapOverwrite" && m.icon == 5) {
+            return Err(fail_msg("overwrite at 48/48 failed to persist"));
+        }
+
+        // 5. Relog verifies all 48 macros persist cleanly.
+        c.restart_to_lobby(timeout).map_err(fail_msg)?;
+        let s_relog = c.next_seq();
+        let _ = c.enter_world(0, timeout).map_err(fail_msg)?;
+        let (_, relog_macros) = wait_macro_batch(&mut c, s_relog, 48, timeout).map_err(fail_msg)?;
+        if relog_macros.iter().any(|m| m.name == "Cap49")
+            || !relog_macros.iter().any(|m| m.id == first_id && m.name == "CapOverwrite")
+        {
+            return Err(fail_msg("relog MacroList did not match 48-cap state"));
+        }
+
+        // 6. Delete 1 macro -> 47, then create 1 new -> back to 48.
+        let s_del = c.next_seq();
+        c.macro_delete(first_id).map_err(fail_msg)?;
+        let (_, after_del) = wait_macro_batch(&mut c, s_del, 47, timeout).map_err(fail_msg)?;
+        if after_del.iter().any(|m| m.id == first_id) {
+            return Err(fail_msg("deleted macro still present in MacroList"));
+        }
+        let s_readd = c.next_seq();
+        c.macro_make(0, "PostDel", "", "", 2, &[(1, 3, 0, 0, "ok")]).map_err(fail_msg)?;
+        let (_, after_readd) = wait_macro_batch(&mut c, s_readd, 48, timeout).map_err(fail_msg)?;
+        if !after_readd.iter().any(|m| m.name == "PostDel") {
+            return Err(fail_msg("new macro after delete failed to store"));
+        }
+        Ok("Macro overwrite by id, exact 48-cap enforcement (49th rejected, overwrite at cap allowed), relog persistence, and delete/re-add verified".to_string())
+    })();
+    c.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn check_d9_community_board(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut a, ui_a) = login_or_create_char(game_port, "headless_cb1", "HeadlessCbOne", 0, timeout)
+        .map_err(fail_msg)?;
+    let (mut b, ui_b) = login_or_create_char(game_port, "headless_cb2", "HeadlessCbTwo", 0, timeout)
+        .map_err(|e| {
+            a.logout_graceful(Duration::from_secs(2));
+            fail_msg(e)
+        })?;
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        // 1. Open board with RequestShowBoard (0x57).
+        let s0 = a.next_seq();
+        a.request_show_board().map_err(fail_msg)?;
+        let home = wait_show_board(&mut a, s0, timeout).map_err(fail_msg)?;
+        if !home.html.contains("Community Board") || !home.html.contains("HeadlessCbOne") {
+            return Err(fail_ev("home ShowBoard HTML missing expected content", home.html));
+        }
+
+        // 2. Region list (_bbsloc) & mail (_bbsmail).
+        let s_loc = a.next_seq();
+        a.bypass("_bbsloc").map_err(fail_msg)?;
+        let loc = wait_show_board(&mut a, s_loc, timeout).map_err(fail_msg)?;
+        if !loc.html.contains("Region List") || !loc.html.contains("HeadlessCbOne") || !loc.html.contains("HeadlessCbTwo") {
+            return Err(fail_ev("_bbsloc missing online players", loc.html));
+        }
+        let s_mail = a.next_seq();
+        a.bypass("_bbsmail").map_err(fail_msg)?;
+        let mail = wait_show_board(&mut a, s_mail, timeout).map_err(fail_msg)?;
+        if !mail.html.contains("Mail") {
+            return Err(fail_ev("_bbsmail missing header", mail.html));
+        }
+
+        // 3. Friends tab (_bbsfriends) reflects live mutual friend online status.
+        let s_inv = b.next_seq();
+        a.friend_invite("HeadlessCbTwo").map_err(fail_msg)?;
+        let _ = b
+            .wait_packet(s_inv, timeout, |p| p.opcode == Some(0x7d))
+            .map_err(|e| fail_ev("friend invite packet missing", e))?;
+        b.answer_friend_invite(1).map_err(fail_msg)?;
+        a.pump(Duration::from_millis(200));
+        let s_fr = a.next_seq();
+        a.bypass("_bbsfriends").map_err(fail_msg)?;
+        let fr = wait_show_board(&mut a, s_fr, timeout).map_err(fail_msg)?;
+        if !fr.html.contains("HeadlessCbTwo - Online") {
+            return Err(fail_ev("_bbsfriends missing online friend", fr.html));
+        }
+
+        // 4. Clan board + leader-only notice ACL + HTML escaping.
+        admin_set_level(&mut a, 20, timeout).map_err(fail_msg)?;
+        admin_give_adena(&mut a, "HeadlessCbOne", 1_000_000, timeout).map_err(fail_msg)?;
+        talk_to_npc_at(&mut a, 7026, (-83_326, 242_964, -3_718), timeout).map_err(fail_msg)?;
+        a.bypass("clan create ParityCbClan").map_err(fail_msg)?;
+        a.pump(Duration::from_millis(350));
+        admin_teleport_and_appear(&mut b, -83_296, 242_964, -3_718, timeout).map_err(fail_msg)?;
+        let sb_join = b.next_seq();
+        a.request_join_pledge(ui_b.actor_id).map_err(fail_msg)?;
+        let _ = b.wait_packet(sb_join, timeout, |p| p.opcode == Some(0x32)).map_err(fail_msg)?;
+        b.request_answer_join_pledge(1).map_err(fail_msg)?;
+        a.pump(Duration::from_millis(300));
+
+        let s_clan = a.next_seq();
+        a.bypass("_bbsclan").map_err(fail_msg)?;
+        let clan_html = wait_show_board(&mut a, s_clan, timeout).map_err(fail_msg)?;
+        let marker = "_bbsclan view ";
+        let anchor = ">ParityCbClan</a>";
+        let end_idx = clan_html
+            .html
+            .find(anchor)
+            .ok_or_else(|| fail_ev("_bbsclan missing ParityCbClan link", clan_html.html.clone()))?;
+        let prefix = &clan_html.html[..end_idx];
+        let idx = prefix
+            .rfind(marker)
+            .ok_or_else(|| fail_ev("_bbsclan missing clan id before ParityCbClan", clan_html.html.clone()))?;
+        let cid_str: String = prefix[idx + marker.len()..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        let clan_id: i64 = cid_str
+            .parse()
+            .map_err(|e| fail_ev("invalid clan id in _bbsclan link", format!("{e}")))?;
+        if !clan_html.html.contains("ParityCbClan") {
+            return Err(fail_ev("_bbsclan missing ParityCbClan", clan_html.html));
+        }
+        let s_setn = a.next_seq();
+        a.bypass("_bbsclan setnotice 1 Raid <script>x</script>").map_err(fail_msg)?;
+        let setn_html = wait_show_board(&mut a, s_setn, timeout).map_err(fail_msg)?;
+        if setn_html.html.contains("<script>") || !setn_html.html.contains("&lt;script&gt;x&lt;/script&gt;") {
+            return Err(fail_ev("clan notice failed HTML escaping", setn_html.html));
+        }
+        let s_notice_tab = a.next_seq();
+        a.bypass("_bbsclan notice").map_err(fail_msg)?;
+        let notice_tab = wait_show_board(&mut a, s_notice_tab, timeout).map_err(fail_msg)?;
+        if !notice_tab.html.contains("&lt;script&gt;x&lt;/script&gt;") {
+            return Err(fail_ev("_bbsclan notice tab missing saved notice", notice_tab.html));
+        }
+        // Non-leader cannot update clan notice.
+        let sb_deny = b.next_seq();
+        b.bypass("_bbsclan setnotice 1 hacked").map_err(fail_msg)?;
+        let _ = b
+            .wait_packet(sb_deny, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("non-leader _bbsclan setnotice was not rejected with ActionFailed", e))?;
+        let sb_view = b.next_seq();
+        b.bypass(&format!("_bbsclan view {clan_id}")).map_err(fail_msg)?;
+        let b_view = wait_show_board(&mut b, sb_view, timeout).map_err(fail_msg)?;
+        if !b_view.html.contains("&lt;script&gt;x&lt;/script&gt;") || b_view.html.contains("hacked") {
+            return Err(fail_ev("clan notice mismatch for clan member", b_view.html));
+        }
+
+        // 5. Memo board CRUD + owner isolation + invalid input refusal.
+        let s_bad_memo = a.next_seq();
+        a.bypass("_bbsmemo add no_pipe_here").map_err(fail_msg)?;
+        let _ = a
+            .wait_packet(s_bad_memo, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("malformed memo missing ActionFailed", e))?;
+        let s_add_m = a.next_seq();
+        a.bypass("_bbsmemo add TradeNote|WTS <sword>").map_err(fail_msg)?;
+        let added_m = wait_show_board(&mut a, s_add_m, timeout).map_err(fail_msg)?;
+        let mm = "Memo #";
+        let midx = added_m
+            .html
+            .find(mm)
+            .ok_or_else(|| fail_ev("memo save HTML missing Memo #", added_m.html.clone()))?;
+        let mid_str: String = added_m.html[midx + mm.len()..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        let memo_id: i64 = mid_str
+            .parse()
+            .map_err(|e| fail_ev("invalid memo id", format!("{e}")))?;
+        if added_m.html.contains("<sword>") || !added_m.html.contains("&lt;sword&gt;") {
+            return Err(fail_ev("memo body failed HTML escaping", added_m.html));
+        }
+        let sb_mview = b.next_seq();
+        b.bypass(&format!("_bbsmemo view {memo_id}")).map_err(fail_msg)?;
+        let _ = b
+            .wait_packet(sb_mview, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("cross-player memo view was not refused", e))?;
+        let sb_mdel = b.next_seq();
+        b.bypass(&format!("_bbsmemo del {memo_id}")).map_err(fail_msg)?;
+        let _ = b
+            .wait_packet(sb_mdel, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("cross-player memo delete was not refused", e))?;
+
+        // 6. Favorites add + unsafe bypass guard.
+        let s_fav_bad = a.next_seq();
+        a.bypass("_bbsaddfav Evil admin-give-adena").map_err(fail_msg)?;
+        let _ = a
+            .wait_packet(s_fav_bad, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("unsafe favorite target was not refused", e))?;
+        let s_fav_ok = a.next_seq();
+        a.bypass("_bbsaddfav Regions _bbsloc").map_err(fail_msg)?;
+        let fav_html = wait_show_board(&mut a, s_fav_ok, timeout).map_err(fail_msg)?;
+        if !fav_html.html.contains("Regions") || !fav_html.html.contains("bypass _bbsloc") {
+            return Err(fail_ev("favorite did not appear after _bbsaddfav", fav_html.html));
+        }
+
+        // 7. Relog verifies memo, clan notice, and favorite persistence.
+        a.restart_to_lobby(timeout).map_err(fail_msg)?;
+        let _ = a.enter_world(0, timeout).map_err(fail_msg)?;
+        let s_rmemo = a.next_seq();
+        a.bypass("_bbsmemo").map_err(fail_msg)?;
+        let rmemo = wait_show_board(&mut a, s_rmemo, timeout).map_err(fail_msg)?;
+        if !rmemo.html.contains("TradeNote") {
+            return Err(fail_ev("memo did not persist across relog", rmemo.html));
+        }
+        let s_rfav = a.next_seq();
+        a.bypass("_bbsgetfav").map_err(fail_msg)?;
+        let rfav = wait_show_board(&mut a, s_rfav, timeout).map_err(fail_msg)?;
+        if !rfav.html.contains("Regions") {
+            return Err(fail_ev("favorite did not persist across relog", rfav.html));
+        }
+        let s_rclan = a.next_seq();
+        a.bypass(&format!("_bbsclan view {clan_id}")).map_err(fail_msg)?;
+        let rclan = wait_show_board(&mut a, s_rclan, timeout).map_err(fail_msg)?;
+        if !rclan.html.contains("&lt;script&gt;x&lt;/script&gt;") {
+            return Err(fail_ev("clan notice did not persist across relog", rclan.html));
+        }
+        let s_delm = a.next_seq();
+        a.bypass(&format!("_bbsmemo del {memo_id}")).map_err(fail_msg)?;
+        let delm = wait_show_board(&mut a, s_delm, timeout).map_err(fail_msg)?;
+        if !delm.html.contains("Memo Deleted") {
+            return Err(fail_ev("memo delete confirmation missing", delm.html));
+        }
+        let s_rmemo2 = a.next_seq();
+        a.bypass("_bbsmemo").map_err(fail_msg)?;
+        let rmemo2 = wait_show_board(&mut a, s_rmemo2, timeout).map_err(fail_msg)?;
+        if rmemo2.html.contains("TradeNote") {
+            return Err(fail_ev("deleted memo still listed", rmemo2.html));
+        }
+        let _ = ui_a;
+        Ok("Community Board 0x57->0x6e tabs, region list, friends, clan notice ACL/escaping, memos owner isolation, favorites, and relog persistence verified".to_string())
+    })();
+    a.logout_graceful(Duration::from_secs(2));
+    b.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn check_d9_petitions_gm(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut p1, _) = login_or_create_char(game_port, "headless_pt1", "HeadlessPtOne", 0, timeout)
+        .map_err(fail_msg)?;
+    let (mut gm, _) = login_or_create_char(game_port, "headless_pt2", "HeadlessPtTwo", 0, timeout)
+        .map_err(|e| {
+            p1.logout_graceful(Duration::from_secs(2));
+            fail_msg(e)
+        })?;
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        // 1. Empty GM list (702) and cancel without petition (ActionFailed + 738).
+        let s_gm0 = p1.next_seq();
+        p1.request_gm_list().map_err(fail_msg)?;
+        let _ = wait_sysmsg_id(&mut p1, s_gm0, 702, timeout)
+            .map_err(|e| fail_ev("empty GMList did not emit SystemMessage 702", e))?;
+
+        let s_c0 = p1.next_seq();
+        p1.request_petition_cancel().map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_c0, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("cancel without petition missing ActionFailed", e))?;
+        let _ = wait_sysmsg_id(&mut p1, s_c0, 738, timeout)
+            .map_err(|e| fail_ev("cancel without petition missing SystemMessage 738", e))?;
+
+        // 2. Invalid petition submissions + non-GM queue access denied.
+        let s_inv1 = p1.next_seq();
+        p1.request_petition("   ", 3).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_inv1, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("empty petition missing ActionFailed", e))?;
+        let s_inv2 = p1.next_seq();
+        p1.request_petition("bad type", 99).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_inv2, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("invalid petition kind missing ActionFailed", e))?;
+        let s_noadm = p1.next_seq();
+        p1.bypass("petition-gm list").map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_noadm, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("non-GM petition-gm list was not denied", e))?;
+
+        // 3. GM goes on duty via .admin -> GMList (0x81) emits 703 + 704(HeadlessPtTwo).
+        let s_adm = gm.next_seq();
+        gm.say(".admin", 0, None).map_err(fail_msg)?;
+        let _ = gm
+            .wait_packet(s_adm, timeout, |p| p.opcode == Some(0x0f))
+            .map_err(|e| fail_ev(".admin panel missing", e))?;
+        let s_duty = gm.next_seq();
+        gm.bypass("admin-gm-duty on").map_err(fail_msg)?;
+        let _ = gm
+            .wait_packet(s_duty, timeout, |p| {
+                p.opcode == Some(0x4a)
+                    && decode_speak(&p.body).is_ok_and(|sp| sp.text.contains("GM duty enabled"))
+            })
+            .map_err(|e| fail_ev("admin-gm-duty on confirmation missing", e))?;
+        let s_gml = p1.next_seq();
+        p1.request_gm_list().map_err(fail_msg)?;
+        let _ = wait_sysmsg_id(&mut p1, s_gml, 703, timeout)
+            .map_err(|e| fail_ev("GMList missing header 703", e))?;
+        let gm_entry = wait_sysmsg_id(&mut p1, s_gml, 704, timeout)
+            .map_err(|e| fail_ev("GMList missing entry 704", e))?;
+        if !matches!(gm_entry.params.first(), Some(SysMsgParam::Text(name)) if name == "HeadlessPtTwo") {
+            return Err(fail_ev("GMList 704 name mismatch", format!("{gm_entry:?}")));
+        }
+
+        // 4. Submit petition (0x7f) -> 389 + GM alert, duplicate guard -> ActionFailed + 390.
+        let s_sub = p1.next_seq();
+        let s_gm_alert = gm.next_seq();
+        p1.request_petition("Stuck <here>", 3).map_err(fail_msg)?;
+        let acc = wait_sysmsg_id(&mut p1, s_sub, 389, timeout)
+            .map_err(|e| fail_ev("petition submit missing SystemMessage 389", e))?;
+        let pet_id = match acc.params.first() {
+            Some(SysMsgParam::Int { value, .. }) if *value > 0 => *value,
+            other => return Err(fail_ev("petition 389 missing positive id", format!("{other:?}"))),
+        };
+        let _ = gm
+            .wait_packet(s_gm_alert, timeout, |p| {
+                p.opcode == Some(0x4a)
+                    && decode_speak(&p.body).is_ok_and(|sp| {
+                        sp.text.contains(&format!("#{pet_id}")) && sp.text.contains("HeadlessPtOne")
+                    })
+            })
+            .map_err(|e| fail_ev("on-duty GM did not receive petition notification", e))?;
+
+        let s_dup = p1.next_seq();
+        p1.request_petition("Second active", 3).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_dup, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("duplicate active petition missing ActionFailed", e))?;
+        let _ = wait_sysmsg_id(&mut p1, s_dup, 390, timeout)
+            .map_err(|e| fail_ev("duplicate active petition missing SystemMessage 390", e))?;
+
+        // 5. GM inspects queue (escaped HTML) & accepts petition -> petitioner notified.
+        let s_q = gm.next_seq();
+        gm.bypass("petition-gm list").map_err(fail_msg)?;
+        let q_pkt = gm
+            .wait_packet(s_q, timeout, |p| p.opcode == Some(0x0f))
+            .map_err(|e| fail_ev("petition-gm list HTML missing", e))?;
+        let q_html = decode_npc_html_message(&q_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if !q_html.html.contains(&format!("#{pet_id}"))
+            || q_html.html.contains("<here>")
+            || !q_html.html.contains("Stuck &lt;here&gt;")
+        {
+            return Err(fail_ev("petition-gm list HTML mismatch or unescaped content", q_html.html));
+        }
+        let s_p1_acc = p1.next_seq();
+        gm.bypass(&format!("petition-gm accept {pet_id}")).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_p1_acc, timeout, |p| {
+                p.opcode == Some(0x4a)
+                    && decode_speak(&p.body)
+                        .is_ok_and(|sp| sp.text.contains(&format!("accepted petition #{pet_id}")))
+            })
+            .map_err(|e| fail_ev("petitioner not notified on GM accept", e))?;
+
+        // 6. Relog keeps petition active; cancel returns 736 with remaining=4.
+        p1.restart_to_lobby(timeout).map_err(fail_msg)?;
+        let _ = p1.enter_world(0, timeout).map_err(fail_msg)?;
+        let s_can = p1.next_seq();
+        p1.request_petition_cancel().map_err(fail_msg)?;
+        let can_msg = wait_sysmsg_id(&mut p1, s_can, 736, timeout)
+            .map_err(|e| fail_ev("petition cancel missing SystemMessage 736", e))?;
+        if !matches!(can_msg.params.first(), Some(SysMsgParam::Int { value: 4, .. })) {
+            return Err(fail_ev("expected remaining_today=4 after 1st cancel", format!("{can_msg:?}")));
+        }
+
+        // 7. Exhaust daily quota (5/day): 3 submit+cancel, 5th closed by GM, 6th rejected with 733(5).
+        for step in 2..=4 {
+            let s_s = p1.next_seq();
+            p1.request_petition(&format!("P{step}"), 1).map_err(fail_msg)?;
+            let _ = wait_sysmsg_id(&mut p1, s_s, 389, timeout).map_err(fail_msg)?;
+            let s_k = p1.next_seq();
+            p1.request_petition_cancel().map_err(fail_msg)?;
+            let km = wait_sysmsg_id(&mut p1, s_k, 736, timeout).map_err(fail_msg)?;
+            let expected_rem = 5 - step;
+            if !matches!(km.params.first(), Some(SysMsgParam::Int { value, .. }) if *value == expected_rem) {
+                return Err(fail_ev("remaining quota mismatch", format!("step={step} got={km:?}")));
+            }
+        }
+        let s_s5 = p1.next_seq();
+        p1.request_petition("P5", 2).map_err(fail_msg)?;
+        let m5 = wait_sysmsg_id(&mut p1, s_s5, 389, timeout).map_err(fail_msg)?;
+        let p5_id = match m5.params.first() {
+            Some(SysMsgParam::Int { value, .. }) if *value > 0 => *value,
+            other => return Err(fail_ev("petition #5 missing id", format!("{other:?}"))),
+        };
+        let s_p1_cls = p1.next_seq();
+        gm.bypass(&format!("petition-gm close {p5_id}")).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_p1_cls, timeout, |p| {
+                p.opcode == Some(0x4a)
+                    && decode_speak(&p.body)
+                        .is_ok_and(|sp| sp.text.contains(&format!("closed petition #{p5_id}")))
+            })
+            .map_err(|e| fail_ev("petitioner not notified on GM close", e))?;
+
+        let s_s6 = p1.next_seq();
+        p1.request_petition("P6", 1).map_err(fail_msg)?;
+        let _ = p1
+            .wait_packet(s_s6, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("6th daily petition missing ActionFailed", e))?;
+        let m6 = wait_sysmsg_id(&mut p1, s_s6, 733, timeout)
+            .map_err(|e| fail_ev("6th daily petition missing SystemMessage 733", e))?;
+        if !matches!(m6.params.first(), Some(SysMsgParam::Int { value: 5, .. })) {
+            return Err(fail_ev("SystemMessage 733 expected limit=5", format!("{m6:?}")));
+        }
+
+        // 8. GM leaves duty -> GMList returns 702 again.
+        let s_off = gm.next_seq();
+        gm.bypass("admin-gm-duty off").map_err(fail_msg)?;
+        let _ = gm
+            .wait_packet(s_off, timeout, |p| {
+                p.opcode == Some(0x4a)
+                    && decode_speak(&p.body).is_ok_and(|sp| sp.text.contains("GM duty disabled"))
+            })
+            .map_err(|e| fail_ev("admin-gm-duty off confirmation missing", e))?;
+        let s_gm_end = p1.next_seq();
+        p1.request_gm_list().map_err(fail_msg)?;
+        let _ = wait_sysmsg_id(&mut p1, s_gm_end, 702, timeout)
+            .map_err(|e| fail_ev("GMList after duty off did not return 702", e))?;
+
+        Ok("Petitions 0x7f-0x81 submit/duplicate/cancel/daily-cap-5, GMList empty/active, and GM queue ACL/accept/close verified".to_string())
+    })();
+    p1.logout_graceful(Duration::from_secs(2));
+    gm.logout_graceful(Duration::from_secs(2));
     res
 }

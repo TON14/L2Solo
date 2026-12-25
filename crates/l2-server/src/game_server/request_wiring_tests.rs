@@ -1118,10 +1118,10 @@ fn live_macros_persist_macro_list_and_shortcut_cleanup_over_tcp() {
     assert_eq!(reentered[1].2.as_ref().unwrap().id, 1001);
     drain_enter_world(&mut c);
 
-    // Fill to 24 macros: a new macro is ignored, updating an existing one still works.
+    // Fill to 48 macros (C4 cap): a 49th macro is ignored, updating an existing one still works.
     {
         let mut store = env.store.lock().unwrap();
-        for id in 2000..2022 {
+        for id in 2000..2046 {
             store
                 .set_macro(
                     char_id,
@@ -1136,18 +1136,23 @@ fn live_macros_persist_macro_list_and_shortcut_cleanup_over_tcp() {
                 )
                 .unwrap();
         }
-        assert_eq!(store.fetch_macros(char_id).len(), 24);
+        assert_eq!(store.fetch_macros(char_id).len(), 48);
     }
     send_macro_make(&mut c, 0, "Over", "", "", 0, &[(1, 1, 0, 0, "/x")]);
     expect_silence(&mut c);
-    assert_eq!(env.store.lock().unwrap().fetch_macros(char_id).len(), 24);
+    assert_eq!(env.store.lock().unwrap().fetch_macros(char_id).len(), 48);
+    // Overwriting an existing macro at 48/48 succeeds and preserves cap.
+    send_macro_make(&mut c, 1000, "HealCap", "AtCap", "HC", 5, &[(1, 1, 0, 0, "/useskill Heal")]);
+    let after_overwrite = read_macro_list_packets(&mut c, 48);
+    assert!(after_overwrite.iter().all(|(rev, cnt, _)| *rev == 2 && *cnt == 48));
+    assert_eq!(after_overwrite[0].2.as_ref().unwrap().name, "HealCap");
 
     // MacroDelete (0xc2): removes macro 1000, its kind=4 shortcuts, leaves others.
     send_macro_delete(&mut c, 1000);
-    let after_delete = read_macro_list_packets(&mut c, 23);
+    let after_delete = read_macro_list_packets(&mut c, 47);
     for (index, (revision, count, entry)) in after_delete.iter().enumerate() {
-        assert_eq!(*revision, 2, "revision 1 was EnterWorld on this connection");
-        assert_eq!(*count, 23);
+        assert_eq!(*revision, 3, "revision 1 EnterWorld, 2 overwrite at cap");
+        assert_eq!(*count, 47);
         let entry = entry.as_ref().expect("macro entry");
         let expected_id = if index == 0 { 1001 } else { 1999 + index as i32 };
         assert_eq!(entry.id, expected_id);
@@ -1157,7 +1162,7 @@ fn live_macros_persist_macro_list_and_shortcut_cleanup_over_tcp() {
         let ids: Vec<i32> = store.fetch_macros(char_id).iter().map(|m| m.id).collect();
         assert!(!ids.contains(&1000));
         assert!(ids.contains(&1001));
-        assert_eq!(ids.len(), 23);
+        assert_eq!(ids.len(), 47);
         let slots: Vec<(i32, i32, i32)> = store
             .shortcuts_for_character(char_id)
             .into_iter()
@@ -1177,18 +1182,18 @@ fn live_macros_persist_macro_list_and_shortcut_cleanup_over_tcp() {
 
     // Deleting a missing macro still broadcasts the current list (JS parity).
     send_macro_delete(&mut c, 4242);
-    let after_missing = read_macro_list_packets(&mut c, 23);
-    assert!(after_missing.iter().all(|(revision, count, _)| *revision == 3 && *count == 23));
+    let after_missing = read_macro_list_packets(&mut c, 47);
+    assert!(after_missing.iter().all(|(revision, count, _)| *revision == 4 && *count == 47));
     expect_silence(&mut c);
 
     // Negative: negative macro id is ignored silently.
     send_macro_delete(&mut c, -5);
     expect_silence(&mut c);
 
-    // Persisted state survives reconnect: 23 macros stored.
+    // Persisted state survives reconnect: 47 macros stored.
     send_logout(&mut c);
     assert_eq!(c.recv_until_opcode(0x7e)[0], 0x7e);
-    assert_eq!(env.store.lock().unwrap().fetch_macros(char_id).len(), 23);
+    assert_eq!(env.store.lock().unwrap().fetch_macros(char_id).len(), 47);
 }
 
 fn drain_until_quiet(client: &mut RawClient) {
@@ -1739,7 +1744,6 @@ fn live_unimplemented_request_families_return_correct_guards_over_tcp() {
 
     // Families that answer ActionFailed (0x25).
     let mut failed: Vec<Vec<u8>> = vec![
-        packet(0x57, &[]),         // ShowBoard
         dd_packet(0x72, 1060, 1),  // CrystallizeItem
         ddd_packet(0xa7, 1, 2, 3), // MultiSellChoose
         ddd_packet(0x16, 1, 2, 3), // AddTradeItem
@@ -1829,6 +1833,10 @@ fn live_unimplemented_request_families_return_correct_guards_over_tcp() {
         assert_eq!(rec_msg[0], 0x64, "ActionUse 0x28 without target emits SystemMessage(144)");
         assert_eq!(PacketReader::new(&rec_msg).read_d().unwrap(), 144);
     }
+
+    // ShowBoard (0x57) is now live: emits ShowBoard (0x6e).
+    c.send_packet(packet(0x57, &[]));
+    assert_eq!(c.recv_until_opcode(0x6e)[0], 0x6e);
 
     // PrivateStoreManageBuy (0x90) is now live: opens ManageListBuy (0xb7), closes on 0x93 with UserInfo (0x04),
     // and a repeat 0x93 outside manage/buy mode returns ActionFailed (0x25).

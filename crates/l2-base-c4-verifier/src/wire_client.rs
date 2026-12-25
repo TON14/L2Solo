@@ -1464,6 +1464,81 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
+
+    /// Sends `RequestAddShortCut (0x33)`.
+    pub fn add_shortcut(&mut self, kind: i32, slot: i32, id: i32, unknown: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x33);
+        w.write_d(kind).write_d(slot).write_d(id).write_d(unknown);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestDeleteShortCut (0x35)`.
+    pub fn remove_shortcut(&mut self, slot: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x35);
+        w.write_d(slot);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestMakeMacro (0xc1)`.
+    pub fn macro_make(
+        &mut self,
+        id: i32,
+        name: &str,
+        descr: &str,
+        acronym: &str,
+        icon: u8,
+        commands: &[(u8, u8, i32, u8, &str)],
+    ) -> Result<(), String> {
+        let count = u8::try_from(commands.len())
+            .map_err(|_| format!("macro command count exceeds u8: {}", commands.len()))?;
+        let mut w = PacketWriter::new(0xc1);
+        w.write_d(id)
+            .write_s(name)
+            .write_s(descr)
+            .write_s(acronym)
+            .write_c(icon)
+            .write_c(count);
+        for &(entry, cmd_type, d1, d2, cmd) in commands {
+            w.write_c(entry)
+                .write_c(cmd_type)
+                .write_d(d1)
+                .write_c(d2)
+                .write_s(cmd);
+        }
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestDeleteMacro (0xc2)`.
+    pub fn macro_delete(&mut self, macro_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xc2);
+        w.write_d(macro_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestShowBoard (0x57)`.
+    pub fn request_show_board(&mut self) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x57);
+        w.write_d(0);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestPetition (0x7f)`.
+    pub fn request_petition(&mut self, content: &str, kind: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x7f);
+        w.write_s(content).write_d(kind);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestPetitionCancel (0x80)`.
+    pub fn request_petition_cancel(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0x80))
+    }
+
+    /// Sends `RequestGMList (0x81)`.
+    pub fn request_gm_list(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0x81))
+    }
+
     /// Sends `Recommend (0xb9)`.
     pub fn recommend(&mut self, target_id: i32) -> Result<(), String> {
         let mut w = PacketWriter::new(0xb9);
@@ -2273,6 +2348,67 @@ pub struct ShortCutEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShortCutInitPacket {
     pub shortcuts: Vec<ShortCutEntry>,
+}
+
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShowBoardPacket {
+    pub show: u8,
+    pub tabs: Vec<String>,
+    pub page_id: String,
+    pub html: String,
+}
+
+/// Decodes C4 Protocol 656 `ShowBoard (0x6e)`.
+pub fn decode_show_board(buf: &[u8]) -> Result<ShowBoardPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x6e)?;
+    let show = r.read_c()?;
+    if show == 0 {
+        return Ok(ShowBoardPacket {
+            show,
+            tabs: Vec::new(),
+            page_id: String::new(),
+            html: String::new(),
+        });
+    }
+    let mut tabs = Vec::with_capacity(8);
+    for _ in 0..8 {
+        tabs.push(r.read_s()?);
+    }
+    let payload = r.read_s()?;
+    let (page_id, html) = match payload.split_once('\x08') {
+        Some((id, body)) => (id.to_string(), body.to_string()),
+        None => (String::new(), payload),
+    };
+    Ok(ShowBoardPacket {
+        show,
+        tabs,
+        page_id,
+        html,
+    })
+}
+
+/// Decodes `ShortCutRegister (0x44)`.
+pub fn decode_shortcut_register(buf: &[u8]) -> Result<ShortCutEntry, DecodeError> {
+    let mut r = begin_decode(buf, 0x44)?;
+    let kind = r.read_d()?;
+    let slot = r.read_d()?;
+    let id = r.read_d()?;
+    let level = if kind == 2 { Some(r.read_d()?) } else { None };
+    let unknown = r.read_d()?;
+    Ok(ShortCutEntry {
+        kind,
+        slot,
+        id,
+        level,
+        unknown,
+    })
+}
+
+/// Decodes `ChangeWaitType (0x2f)` -> `(actor_id, wait_type)`.
+pub fn decode_change_wait_type(buf: &[u8]) -> Result<(i32, i32), DecodeError> {
+    let mut r = begin_decode(buf, 0x2f)?;
+    Ok((r.read_d()?, r.read_d()?))
 }
 
 pub fn decode_shortcut_init(buf: &[u8]) -> Result<ShortCutInitPacket, DecodeError> {
@@ -3912,6 +4048,7 @@ pub fn server_packet_name(pkt: &LoggedPacket) -> String {
         Some(0x58) => "SkillsList".to_string(),
         Some(0x5e) => "TradeRequest".to_string(),
         Some(0x64) => "SystemMessage".to_string(),
+        Some(0x6e) => "ShowBoard".to_string(),
         Some(0x74) => "TradeUpdate".to_string(),
         Some(0x7e) => "LogoutSuccess".to_string(),
         Some(0x80) => "QuestList".to_string(),

@@ -556,6 +556,9 @@ pub enum GameRequest {
     PrivateStoreQuitSell,
     PrivateStoreTitle { store_type: u8, title: String },
     PrivateStoreBuy { parsed: Option<(i32, Vec<i32>)> },
+    PetitionSubmit { content: String, kind: i32 },
+    PetitionCancel,
+    GmList,
     PetRename { name: String },
     PetUseItem { object_id: i32 },
     PetDepositItem { object_id: i32, amount: i32 },
@@ -671,6 +674,9 @@ impl GameRequest {
             Self::PrivateStoreQuitSell => "PrivateStoreQuitSell",
             Self::PrivateStoreTitle { .. } => "PrivateStoreTitle",
             Self::PrivateStoreBuy { .. } => "PrivateStoreBuy",
+            Self::PetitionSubmit { .. } => "PetitionSubmit",
+            Self::PetitionCancel => "PetitionCancel",
+            Self::GmList => "GmList",
             Self::PetRename { .. } => "PetRename",
             Self::PetUseItem { .. } => "PetUseItem",
             Self::PetDepositItem { .. } => "PetDepositItem",
@@ -930,6 +936,12 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             };
             Ok(GameRequest::PrivateStoreBuy { parsed })
         }
+        0x7f => Ok(GameRequest::PetitionSubmit {
+            content: r.read_s()?,
+            kind: r.read_d()?,
+        }),
+        0x80 => Ok(GameRequest::PetitionCancel),
+        0x81 => Ok(GameRequest::GmList),
         0x89 => Ok(GameRequest::PetRename { name: r.read_s()? }),
         0x8a => Ok(GameRequest::PetUseItem { object_id: r.read_d()? }),
         0x8b => Ok(GameRequest::PetDepositItem {
@@ -1288,6 +1300,18 @@ mod tests {
                 amount: 9
             }
         );
+        let mut pet = PacketWriter::new(0x7f);
+        pet.write_s("Need help").write_d(3);
+        assert_eq!(
+            decode_game_request(&pet.finish(false)).unwrap(),
+            GameRequest::PetitionSubmit {
+                content: "Need help".to_string(),
+                kind: 3,
+            }
+        );
+        assert!(decode_game_request(&[0x7f, b'h', 0, 0, 0]).is_err(), "truncated PetitionSubmit");
+        assert_eq!(decode_game_request(&[0x80]).unwrap(), GameRequest::PetitionCancel);
+        assert_eq!(decode_game_request(&[0x81]).unwrap(), GameRequest::GmList);
         assert_eq!(
             decode_game_request(&[0x8c, 5, 0, 0, 0, 2, 0, 0, 0]).unwrap(),
             GameRequest::PetWithdrawItem {
@@ -1297,7 +1321,7 @@ mod tests {
         );
 
         for op in [
-            0x4a, 0x4b, 0x57, 0x73, 0x76, 0x90, 0x93, 0x9d, 0xb0, 0xb3, 0xb7, 0xba, 0xcd,
+            0x4a, 0x4b, 0x57, 0x73, 0x76, 0x80, 0x81, 0x90, 0x93, 0x9d, 0xb0, 0xb3, 0xb7, 0xba, 0xcd,
         ] {
             assert!(
                 decode_game_request(&[op]).is_ok(),

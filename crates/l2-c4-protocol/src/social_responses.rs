@@ -242,6 +242,53 @@ pub fn encode_macro_list(
     w.finish(true)
 }
 
+/// Standard C4 Community Board top navigation tab bypass strings.
+pub const COMMUNITY_BOARD_TABS: [&str; 8] = [
+    "bypass _bbshome",
+    "bypass _bbsgetfav",
+    "bypass _bbsloc",
+    "bypass _bbsclan",
+    "bypass _bbsmemo",
+    "bypass _bbsmail",
+    "bypass _bbsfriends",
+    "bypass _bbsaddfav",
+];
+
+const MAX_SHOW_BOARD_HTML_UTF16: usize = 28_000;
+
+fn truncate_utf16_chars(s: &str, max_units: usize) -> String {
+    let mut units = 0usize;
+    let mut out = String::with_capacity(s.len().min(max_units));
+    for ch in s.chars() {
+        let len = ch.len_utf16();
+        if units + len > max_units {
+            break;
+        }
+        out.push(ch);
+        units += len;
+    }
+    out
+}
+
+/// Encodes C4 Protocol 656 `ShowBoard` (`0x6e`).
+/// When `show` is `true`, includes all 8 navigation tab strings and the `"101\x08<html>"` payload.
+pub fn encode_show_board(show: bool, html: &str) -> Vec<u8> {
+    if !show {
+        let mut w = PacketWriter::with_capacity(0x6e, 4);
+        w.write_c(0);
+        return w.finish(true);
+    }
+    let bounded = truncate_utf16_chars(html, MAX_SHOW_BOARD_HTML_UTF16);
+    let payload = format!("101\x08{bounded}");
+    let mut w = PacketWriter::with_capacity(0x6e, 256 + payload.len() * 2);
+    w.write_c(1);
+    for tab in COMMUNITY_BOARD_TABS {
+        w.write_s(tab);
+    }
+    w.write_s(&payload);
+    w.finish(true)
+}
+
 pub fn encode_npc_html(id: i32, html: &str) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x0f, 24 + html.len() * 2);
     w.write_d(id).write_s(html).write_d(0);
@@ -724,5 +771,23 @@ mod tests {
         assert_eq!(lr.read_s().unwrap(), "Bob");
         assert_eq!(lr.read_d().unwrap(), 0);
         assert_eq!(lr.read_h().unwrap(), 0);
+    }
+
+    #[test]
+    fn show_board_matches_c4_protocol_656() {
+        let hide = encode_show_board(false, "ignored");
+        let mut hr = PacketReader::new(&hide);
+        assert_eq!(hr.opcode(), Some(0x6e));
+        assert_eq!(hr.read_c().unwrap(), 0);
+        assert!(hr.remaining() == 6 && hide[2..].iter().all(|&b| b == 0), "8-byte C4 padding");
+
+        let shown = encode_show_board(true, "<html><body>Hello</body></html>");
+        let mut sr = PacketReader::new(&shown);
+        assert_eq!(sr.opcode(), Some(0x6e));
+        assert_eq!(sr.read_c().unwrap(), 1);
+        for expected_tab in COMMUNITY_BOARD_TABS {
+            assert_eq!(sr.read_s().unwrap(), expected_tab);
+        }
+        assert_eq!(sr.read_s().unwrap(), "101\x08<html><body>Hello</body></html>");
     }
 }

@@ -245,6 +245,16 @@ pub(super) enum BypassCommand {
     HennaRemove,
     Adventurer,
     AutoClassMaster,
+    BbsHome,
+    BbsFav,
+    BbsAddFav,
+    BbsLoc,
+    BbsClan,
+    BbsMemo,
+    BbsMail,
+    BbsFriends,
+    AdminGmDuty,
+    PetitionGm,
 }
 
 impl BypassCommand {
@@ -283,6 +293,16 @@ impl BypassCommand {
         Self::HennaRemove,
         Self::Adventurer,
         Self::AutoClassMaster,
+        Self::BbsHome,
+        Self::BbsFav,
+        Self::BbsAddFav,
+        Self::BbsLoc,
+        Self::BbsClan,
+        Self::BbsMemo,
+        Self::BbsMail,
+        Self::BbsFriends,
+        Self::AdminGmDuty,
+        Self::PetitionGm,
     ];
 
     #[inline]
@@ -322,6 +342,16 @@ impl BypassCommand {
             "henna-remove" => Some(Self::HennaRemove),
             "adventurer" => Some(Self::Adventurer),
             "auto-class-master" => Some(Self::AutoClassMaster),
+            "_bbshome" => Some(Self::BbsHome),
+            "_bbsgetfav" => Some(Self::BbsFav),
+            "_bbsaddfav" => Some(Self::BbsAddFav),
+            "_bbsloc" => Some(Self::BbsLoc),
+            "_bbsclan" => Some(Self::BbsClan),
+            "_bbsmemo" => Some(Self::BbsMemo),
+            "_bbsmail" => Some(Self::BbsMail),
+            "_bbsfriends" => Some(Self::BbsFriends),
+            "admin-gm-duty" => Some(Self::AdminGmDuty),
+            "petition-gm" => Some(Self::PetitionGm),
             _ => None,
         }
     }
@@ -364,6 +394,16 @@ impl BypassCommand {
             Self::HennaRemove => "henna-remove",
             Self::Adventurer => "adventurer",
             Self::AutoClassMaster => "auto-class-master",
+            Self::BbsHome => "_bbshome",
+            Self::BbsFav => "_bbsgetfav",
+            Self::BbsAddFav => "_bbsaddfav",
+            Self::BbsLoc => "_bbsloc",
+            Self::BbsClan => "_bbsclan",
+            Self::BbsMemo => "_bbsmemo",
+            Self::BbsMail => "_bbsmail",
+            Self::BbsFriends => "_bbsfriends",
+            Self::AdminGmDuty => "admin-gm-duty",
+            Self::PetitionGm => "petition-gm",
         }
     }
 
@@ -406,6 +446,16 @@ impl BypassCommand {
             Self::HennaRemove => handle_bypass_henna_remove,
             Self::Adventurer => handle_bypass_adventurer,
             Self::AutoClassMaster => super::admin::handle_bypass_auto_class_master,
+            Self::BbsHome
+            | Self::BbsFav
+            | Self::BbsAddFav
+            | Self::BbsLoc
+            | Self::BbsClan
+            | Self::BbsMemo
+            | Self::BbsMail
+            | Self::BbsFriends => super::client_requests::handle_bypass_bbs,
+            Self::AdminGmDuty => super::client_requests::handle_bypass_admin_gm_duty,
+            Self::PetitionGm => super::client_requests::handle_bypass_petition_gm,
         }
     }
 }
@@ -1478,7 +1528,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 34);
+        assert_eq!(BypassCommand::ALL.len(), 44);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");
