@@ -416,7 +416,7 @@ impl Default for SiegesConfig {
             enabled: true,
             bot_sieges: true,
             first_start_at: String::new(),
-            interval_days: 7.0,
+            interval_days: 14.0,
             registration_lead_minutes: 1440.0,
             duration_minutes: 120.0,
             castle_first_start_at: BTreeMap::new(),

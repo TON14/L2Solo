@@ -6788,6 +6788,55 @@ fn tx_save_manor_state(tx: &Transaction<'_>, row: &ManorStateRow) -> io::Result<
     Ok(())
 }
 
+fn tx_sum_manor_crop_cost(
+    tx: &Transaction<'_>,
+    castle_id: i64,
+    period: i64,
+    exclude_crop_id: Option<i64>,
+) -> io::Result<i64> {
+    let mut stmt = match exclude_crop_id {
+        Some(_) => tx.prepare(
+            "SELECT startBuy, price FROM castle_manor_procure \
+             WHERE castleId = ?1 AND period = ?2 AND cropId <> ?3",
+        ),
+        None => tx.prepare(
+            "SELECT startBuy, price FROM castle_manor_procure \
+             WHERE castleId = ?1 AND period = ?2",
+        ),
+    }
+    .map_err(sql_err)?;
+    let rows: Vec<(i64, i64)> = match exclude_crop_id {
+        Some(excluded) => stmt
+            .query_map(params![castle_id, period, excluded], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(sql_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_err)?,
+        None => stmt
+            .query_map(params![castle_id, period], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_err)?,
+    };
+    let mut total: i64 = 0;
+    for (qty, price) in rows {
+        if qty < 0 || price < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "negative manor crop order values",
+            ));
+        }
+        let line = qty.checked_mul(price).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor crop budget overflow")
+        })?;
+        total = total.checked_add(line).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor crop budget overflow")
+        })?;
+    }
+    Ok(total)
+}
+
 fn tx_load_castle_tax_treasury(tx: &Transaction<'_>, castle_id: i64) -> io::Result<(i64, i64)> {
     let existing: Option<String> = tx
         .query_row(
@@ -12373,8 +12422,10 @@ impl WorldStore {
     }
 
     /// Configures a next-period (period 1) seed production order gated by
-    /// `manor_configure_allowed_at`. Seeds are paid for by players in Adena,
-    /// so they do not require reserving castle treasury budget.
+    /// `manor_configure_allowed_at` (which keeps 20:00 open to match canonical
+    /// `manor.order_and_trade` vectors). The NPC bypass layer (`manor.rs`)
+    /// additionally enforces the live 6-min lockout and `0.6x..10x` `base_price`
+    /// bounds from `item_wire`. Seeds are paid for by players in Adena.
     pub fn manor_configure_seed(
         &mut self,
         castle_id: i64,
@@ -12415,6 +12466,8 @@ impl WorldStore {
 
     /// Configures a next-period (period 1) crop procurement order gated by
     /// `manor_configure_allowed_at` and `evaluate_manor_reserve` (crop budget only).
+    /// The NPC bypass layer (`manor.rs`) additionally enforces the live 6-min
+    /// lockout and `0.6x..10x` `base_price` bounds from `item_wire`.
     pub fn manor_configure_crop(
         &mut self,
         castle_id: i64,
@@ -12445,16 +12498,13 @@ impl WorldStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_err)?;
         let (_, treasury) = tx_load_castle_tax_treasury(&tx, castle_id)?;
-        let other_crop_cost: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(startBuy * price), 0) FROM castle_manor_procure \
-                 WHERE castleId = ?1 AND period = 1 AND cropId <> ?2",
-                params![castle_id, i64::from(crop_id)],
-                |r| r.get(0),
-            )
-            .map_err(sql_err)?;
-        let this_cost = quantity.saturating_mul(price);
-        let crop_cost = other_crop_cost.saturating_add(this_cost);
+        let other_crop_cost = tx_sum_manor_crop_cost(&tx, castle_id, 1, Some(i64::from(crop_id)))?;
+        let this_cost = quantity.checked_mul(price).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor crop budget overflow")
+        })?;
+        let crop_cost = other_crop_cost.checked_add(this_cost).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor crop budget overflow")
+        })?;
         let (ok, _, _) = l2_siege_core::manor::evaluate_manor_reserve(treasury, 0, crop_cost);
         if !ok {
             return Err(io::Error::new(
@@ -12491,14 +12541,7 @@ impl WorldStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_err)?;
         let (_, treasury) = tx_load_castle_tax_treasury(&tx, castle_id)?;
-        let crop_cost: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(startBuy * price), 0) FROM castle_manor_procure \
-                 WHERE castleId = ?1 AND period = 1",
-                params![castle_id],
-                |r| r.get(0),
-            )
-            .map_err(sql_err)?;
+        let crop_cost = tx_sum_manor_crop_cost(&tx, castle_id, 1, None)?;
         let (ok, _, _) = l2_siege_core::manor::evaluate_manor_reserve(treasury, 0, crop_cost);
         if !ok {
             return Err(io::Error::new(
@@ -12542,14 +12585,7 @@ impl WorldStore {
         if reserved_existing > 0 {
             return Ok(None);
         }
-        let crop_cost: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(startBuy * price), 0) FROM castle_manor_procure \
-                 WHERE castleId = ?1 AND period = 0",
-                params![castle_id],
-                |r| r.get(0),
-            )
-            .map_err(sql_err)?;
+        let crop_cost = tx_sum_manor_crop_cost(&tx, castle_id, 0, None)?;
         let remaining_to_reserve = crop_cost.saturating_sub(spent_existing).max(0);
         if remaining_to_reserve == 0 {
             return Ok(None);
@@ -12571,7 +12607,9 @@ impl WorldStore {
                 treasury: after,
             },
         )?;
-        let total_reserved = spent_existing.saturating_add(res_amt);
+        let total_reserved = spent_existing.checked_add(res_amt).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor reserved budget overflow")
+        })?;
         let next_turnover = next_manor_turnover_ms(now_ms);
         tx.execute(
             "INSERT INTO castle_manor_state (castleId, nextTurnoverMs, lastTurnoverMs, approved, reservedBudget, spentBudget) \
@@ -12932,7 +12970,9 @@ impl WorldStore {
                 let Some(side) = entry.get("side").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
-                if clan_id > 0 && (side == "attacker" || side == "defender") {
+                if clan_id > 0
+                    && matches!(side, "attacker" | "defender" | "defender_pending")
+                {
                     regs.push((clan_id, side.to_string()));
                 }
             }
@@ -12992,7 +13032,9 @@ impl WorldStore {
         })?;
         let serialized_regs: Vec<serde_json::Value> = registrations
             .iter()
-            .filter(|(clan_id, side)| *clan_id > 0 && (side == "attacker" || side == "defender"))
+            .filter(|(clan_id, side)| {
+                *clan_id > 0 && matches!(side.as_str(), "attacker" | "defender" | "defender_pending")
+            })
             .map(|(clan_id, side)| {
                 serde_json::json!({
                     "clanId": clan_id,
@@ -21364,7 +21406,11 @@ mod native_persistence_tests {
                 treasury: 5000,
             }])
             .unwrap();
-        let regs = vec![(101i64, "attacker".to_string()), (102i64, "defender".to_string())];
+        let regs = vec![
+            (101i64, "attacker".to_string()),
+            (102i64, "defender".to_string()),
+            (103i64, "defender_pending".to_string()),
+        ];
         store.save_castle_siege_registrations(1, &regs).unwrap();
         let loaded = store.load_castle_siege_registrations().unwrap();
         assert_eq!(loaded.get(&1), Some(&regs));
