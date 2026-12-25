@@ -57,9 +57,9 @@ use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::smokes::{dist_2d, select_target, wait_for_mob};
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_delete_object_id, decode_drop_item, decode_items_list,
-    decode_magic_skill_use, decode_npc_info_header, decode_pet_info_summary, decode_purchase_list, decode_ride,
-    decode_spawn_item, decode_status_update, decode_system_message, decode_teleport_to_location,
-    decode_user_info, ex_sub_opcode, C4WireClient,
+    decode_magic_skill_launched, decode_magic_skill_use, decode_npc_info_header, decode_pet_info_summary,
+    decode_purchase_list, decode_ride, decode_spawn_item, decode_status_update, decode_system_message,
+    decode_teleport_to_location, decode_user_info, ex_sub_opcode, C4WireClient,
 };
 
 pub(crate) const GROUP: &str = "c4_party_pets_ai";
@@ -93,6 +93,7 @@ const RAID_KABED_SPOT: (i32, i32, i32) = (183_568, 24_560, -3_184);
 const GIRAN_ARENA_COMBAT_SPOT: (i32, i32, i32) = (73_250, 142_770, -3_760);
 const GIRAN_ARENA_PEACE_SPOT: (i32, i32, i32) = (73_620, 142_770, -3_760);
 const RAID_FIGHTER_MORTAL_BLOW_SKILL: i32 = 4733;
+const RAID_FIGHTER_MORTAL_BLOW_LEVEL: i32 = 2;
 const STRIDER_WIND_NPC_ID: i32 = 12_526;
 const RAID_STRIDER_ACCOUNT: &str = "headless_7";
 const RAID_STRIDER_CHAR: &str = "HeadlessChar7";
@@ -2177,6 +2178,154 @@ fn run_raid_minion_lifecycle_on_port(
     outcome
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlowSeqState {
+    Idle,
+    Started { guard_oid: i32, skill_level: i32 },
+    Launched { guard_oid: i32, skill_level: i32 },
+}
+
+/// Strictly verifies adjacent C4 blow execution on a victim TCP stream:
+/// `MagicSkillUse (0x48)` -> `MagicSkillLaunched (0x76)` -> `StatusUpdate (0x0e)` HP drop.
+/// Any intervening packet (including melee `Attack 0x05`) resets the state machine so
+/// melee auto-attacks, misses, zero-damage launches, or wrong skill IDs cannot satisfy it.
+struct FighterBlowTracker {
+    victim_id: i32,
+    state: BlowSeqState,
+    last_hp: Option<u32>,
+    saw_msu: bool,
+    saw_launched: bool,
+    saw_missed: u32,
+    landed: bool,
+    landed_detail: Option<(i32, i32, u32, u32)>,
+}
+
+impl FighterBlowTracker {
+    fn new(victim_id: i32, initial_hp: Option<u32>) -> Self {
+        Self {
+            victim_id,
+            state: BlowSeqState::Idle,
+            last_hp: initial_hp,
+            saw_msu: false,
+            saw_launched: false,
+            saw_missed: 0,
+            landed: false,
+            landed_detail: None,
+        }
+    }
+
+    fn observe(&mut self, opcode: Option<u8>, body: &[u8], guards: &[i32]) {
+        match (self.state, opcode) {
+            (_, Some(0x04)) => {
+                if let Ok(ui) = decode_user_info(body)
+                    && ui.actor_id == self.victim_id
+                {
+                    self.last_hp = u32::try_from(ui.hp).ok();
+                }
+                self.state = BlowSeqState::Idle;
+            }
+            (_, Some(0x48)) => {
+                if let Ok(msu) = decode_magic_skill_use(body)
+                    && guards.contains(&msu.actor_id)
+                    && msu.target_id == self.victim_id
+                    && msu.skill_id == RAID_FIGHTER_MORTAL_BLOW_SKILL
+                    && msu.skill_level == RAID_FIGHTER_MORTAL_BLOW_LEVEL
+                {
+                    self.saw_msu = true;
+                    self.state = BlowSeqState::Started {
+                        guard_oid: msu.actor_id,
+                        skill_level: msu.skill_level,
+                    };
+                } else {
+                    self.state = BlowSeqState::Idle;
+                }
+            }
+            (BlowSeqState::Started { guard_oid, skill_level }, Some(0x76)) => {
+                if let Ok(msl) = decode_magic_skill_launched(body)
+                    && msl.actor_id == guard_oid
+                    && msl.skill_id == RAID_FIGHTER_MORTAL_BLOW_SKILL
+                    && msl.skill_level == skill_level
+                    && msl.target_ids.as_slice() == [self.victim_id]
+                {
+                    self.saw_launched = true;
+                    self.state = BlowSeqState::Launched {
+                        guard_oid,
+                        skill_level,
+                    };
+                } else {
+                    self.state = BlowSeqState::Idle;
+                }
+            }
+            (BlowSeqState::Launched { guard_oid, skill_level: _ }, Some(0x0e)) => {
+                if let Ok(su) = decode_status_update(body)
+                    && su.object_id == self.victim_id
+                {
+                    let mut cur_hp = None;
+                    let mut max_hp = None;
+                    for &(attr, val) in &su.attrs {
+                        if attr == ATTR_CUR_HP {
+                            cur_hp = Some(val);
+                        } else if attr == 10 {
+                            max_hp = Some(val);
+                        }
+                    }
+                    if let Some(new_hp) = cur_hp {
+                        let prev_hp = self.last_hp.or(max_hp);
+                        if !self.landed
+                            && let Some(prev) = prev_hp
+                            && new_hp < prev
+                        {
+                            self.landed = true;
+                            self.landed_detail = Some((guard_oid, self.victim_id, prev, new_hp));
+                        }
+                        self.last_hp = Some(new_hp);
+                    }
+                }
+                self.state = BlowSeqState::Idle;
+            }
+            (_, Some(0x0e)) => {
+                if let Ok(su) = decode_status_update(body)
+                    && su.object_id == self.victim_id
+                {
+                    for &(attr, val) in &su.attrs {
+                        if attr == ATTR_CUR_HP {
+                            self.last_hp = Some(val);
+                        }
+                    }
+                }
+                self.state = BlowSeqState::Idle;
+            }
+            (BlowSeqState::Started { guard_oid, skill_level: _ }, Some(0x05)) => {
+                if let Some((src, dst, dmg, flags, _, _)) = decode_attack_info(body)
+                    && src == guard_oid
+                    && dst == self.victim_id
+                    && dmg == 0
+                    && (flags & l2_hot_combat_core::HITFLAG_MISS) != 0
+                {
+                    self.saw_missed = self.saw_missed.saturating_add(1);
+                }
+                self.state = BlowSeqState::Idle;
+            }
+            _ => {
+                self.state = BlowSeqState::Idle;
+            }
+        }
+    }
+}
+
+fn latest_user_info_hp(client: &C4WireClient, actor_id: i32) -> Option<u32> {
+    let mut hp = None;
+    for pkt in client.packets_from(0) {
+        if pkt.opcode == Some(0x04)
+            && let Ok(ui) = decode_user_info(&pkt.body)
+            && ui.actor_id == actor_id
+        {
+            hp = u32::try_from(ui.hp).ok();
+        }
+    }
+    hp
+}
+
 fn check_new_4_3_raid_healer_fighter_ai(
     game_port: u16,
     c1: &mut C4WireClient,
@@ -2246,8 +2395,11 @@ fn check_new_4_3_raid_healer_fighter_ai(
         .and_then(|_| admin_teleport_and_appear(&mut w2, bx - 220, by, bz, timeout))
         .and_then(|_| select_target(&mut t1, b_oid, bx, by, bz, timeout))
         .and_then(|_| select_target(&mut w1, b_oid, bx, by, bz, timeout))
-        .and_then(|_| select_target(&mut w2, b_oid, bx, by, bz, timeout))
-        .and_then(|_| t1.attack(b_oid, bx, by, bz, false));
+        .and_then(|_| select_target(&mut w2, b_oid, bx, by, bz, timeout));
+    let mut cursor_t1 = t1.next_seq();
+    let mut cursor_w1 = w1.next_seq();
+    let mut cursor_w2 = w2.next_seq();
+    let setup_res = setup_res.and_then(|_| t1.attack(b_oid, bx, by, bz, false));
     if let Err(e) = setup_res {
         t1.logout_graceful(Duration::from_secs(2));
         w1.logout_graceful(Duration::from_secs(2));
@@ -2262,8 +2414,6 @@ fn check_new_4_3_raid_healer_fighter_ai(
     let mut neg_overshot = false;
     let mut pending_heal_hp: Option<(Instant, u32)> = None;
     let mut saw_priest_heal = false;
-    let mut saw_fighter_skill_msu = false;
-    let mut pending_blow_target: Option<(Instant, i32, i32)> = None;
     let mut saw_fighter_skill = false;
     let mut priest_other_skills: Vec<i32> = Vec::new();
     let mut dropped_below_half = false;
@@ -2276,7 +2426,10 @@ fn check_new_4_3_raid_healer_fighter_ai(
     let w1_id = w1.actor_id().unwrap_or(0);
     let w2_id = w2.actor_id().unwrap_or(0);
     let t1_id = t1.actor_id().unwrap_or(0);
-    let party_ids = [t1_id, w1_id, w2_id, c1_id];
+    let mut c1_blow = FighterBlowTracker::new(c1_id, latest_user_info_hp(c1, c1_id));
+    let mut t1_blow = FighterBlowTracker::new(t1_id, latest_user_info_hp(&t1, t1_id));
+    let mut w1_blow = FighterBlowTracker::new(w1_id, latest_user_info_hp(&w1, w1_id));
+    let mut w2_blow = FighterBlowTracker::new(w2_id, latest_user_info_hp(&w2, w2_id));
     let mut cursor_c1 = seq_atk;
     let mut neg_hold_until: Option<Instant> = None;
     let mut neg_done = false;
@@ -2367,12 +2520,25 @@ fn check_new_4_3_raid_healer_fighter_ai(
                 Some(_) => {}
             }
         }
-        let _ = c1.poll_packet(Duration::from_millis(120));
-        let _ = t1.poll_packet(Duration::from_millis(40));
-        let _ = w1.poll_packet(Duration::from_millis(40));
-        let _ = w2.poll_packet(Duration::from_millis(40));
+        c1.pump(Duration::from_millis(90));
+        t1.pump(Duration::from_millis(25));
+        w1.pump(Duration::from_millis(25));
+        w2.pump(Duration::from_millis(25));
+        for pkt in t1.packets_from(cursor_t1) {
+            cursor_t1 = pkt.seq.saturating_add(1);
+            t1_blow.observe(pkt.opcode, &pkt.body, &guards);
+        }
+        for pkt in w1.packets_from(cursor_w1) {
+            cursor_w1 = pkt.seq.saturating_add(1);
+            w1_blow.observe(pkt.opcode, &pkt.body, &guards);
+        }
+        for pkt in w2.packets_from(cursor_w2) {
+            cursor_w2 = pkt.seq.saturating_add(1);
+            w2_blow.observe(pkt.opcode, &pkt.body, &guards);
+        }
         for pkt in c1.packets_from(cursor_c1) {
             cursor_c1 = pkt.seq.saturating_add(1);
+            c1_blow.observe(pkt.opcode, &pkt.body, &guards);
             if pkt.opcode == Some(0x06) && pkt.body.len() >= 5 {
                 let died_id = i32::from_le_bytes([pkt.body[1], pkt.body[2], pkt.body[3], pkt.body[4]]);
                 if died_id == b_oid {
@@ -2412,47 +2578,25 @@ fn check_new_4_3_raid_healer_fighter_ai(
                     }
                 }
             }
-            if pkt.opcode == Some(0x05)
-                && let Some((src, dst, dmg, _flags, _, _)) = decode_attack_info(&pkt.body)
-                && let Some((t_start, guard_oid, target_oid)) = pending_blow_target
-            {
-                if t_start.elapsed() <= Duration::from_millis(1500)
-                    && src == guard_oid
-                    && dst == target_oid
-                    && dmg > 0
-                {
-                    saw_fighter_skill = true;
-                    pending_blow_target = None;
-                } else if t_start.elapsed() > Duration::from_millis(1500) {
-                    pending_blow_target = None;
-                }
-            }
             if pkt.opcode == Some(0x48)
                 && let Ok(msu) = decode_magic_skill_use(&pkt.body)
+                && priests.contains(&msu.actor_id)
+                && msu.target_id == b_oid
             {
-                if priests.contains(&msu.actor_id) && msu.target_id == b_oid {
-                    if RAID_PRIEST_HEAL_SKILL_IDS.contains(&msu.skill_id) {
-                        if let Some((cur, max)) = boss_cur_hp.zip(boss_max_hp).filter(|&(_, m)| m > 0) {
-                            if u64::from(cur) * 100 >= u64::from(max) * 50 {
-                                neg_control_heals = neg_control_heals.saturating_add(1);
-                            } else if !saw_priest_heal {
-                                pending_heal_hp = Some((Instant::now(), cur));
-                            }
+                if RAID_PRIEST_HEAL_SKILL_IDS.contains(&msu.skill_id) {
+                    if let Some((cur, max)) = boss_cur_hp.zip(boss_max_hp).filter(|&(_, m)| m > 0) {
+                        if u64::from(cur) * 100 >= u64::from(max) * 50 {
+                            neg_control_heals = neg_control_heals.saturating_add(1);
+                        } else if !saw_priest_heal {
+                            pending_heal_hp = Some((Instant::now(), cur));
                         }
-                    } else if !priest_other_skills.contains(&msu.skill_id) {
-                        priest_other_skills.push(msu.skill_id);
                     }
-                } else if guards.contains(&msu.actor_id)
-                    && msu.skill_id == RAID_FIGHTER_MORTAL_BLOW_SKILL
-                    && party_ids.contains(&msu.target_id)
-                {
-                    saw_fighter_skill_msu = true;
-                    if !saw_fighter_skill {
-                        pending_blow_target = Some((Instant::now(), msu.actor_id, msu.target_id));
-                    }
+                } else if !priest_other_skills.contains(&msu.skill_id) {
+                    priest_other_skills.push(msu.skill_id);
                 }
             }
         }
+        saw_fighter_skill = c1_blow.landed || t1_blow.landed || w1_blow.landed || w2_blow.landed;
         if boss_cur_hp == Some(0) {
             boss_died = true;
         }
@@ -2477,16 +2621,27 @@ fn check_new_4_3_raid_healer_fighter_ai(
             "priest_10359_did_not_heal_below_50pct(non_heal={priest_other_skills:?},hp={boss_cur_hp:?}/{boss_max_hp:?},min_hp={boss_min_hp:?},tp={boss_tp_count},t1_dead={t1_dead},w1_dead={w1_dead},w2_dead={w2_dead},dropped={dropped_below_half},neg_done={neg_done},w1_ops={w1_ops:?},w1_msgs={w1_msgs:?})"
         ));
     }
+    let blow_msu = c1_blow.saw_msu || t1_blow.saw_msu || w1_blow.saw_msu || w2_blow.saw_msu;
+    let blow_launched = c1_blow.saw_launched
+        || t1_blow.saw_launched
+        || w1_blow.saw_launched
+        || w2_blow.saw_launched;
+    let blow_missed = c1_blow.saw_missed + t1_blow.saw_missed + w1_blow.saw_missed + w2_blow.saw_missed;
+    let blow_detail = c1_blow
+        .landed_detail
+        .or(t1_blow.landed_detail)
+        .or(w1_blow.landed_detail)
+        .or(w2_blow.landed_detail);
     if !saw_fighter_skill {
         gaps.push(format!(
-            "guard_10358_did_not_land_fighter_skill_{RAID_FIGHTER_MORTAL_BLOW_SKILL}(msu={saw_fighter_skill_msu},guards={guards:?})"
+            "guard_10358_did_not_land_fighter_skill_{RAID_FIGHTER_MORTAL_BLOW_SKILL}(msu={blow_msu},launched={blow_launched},missed={blow_missed},guards={guards:?})"
         ));
     }
     if !gaps.is_empty() {
         return Err(fail_ev("raid healer/fighter skill AI incomplete", gaps.join("; ")));
     }
     Ok(format!(
-        "raid healer (<50% HP, 0 heals above 50%) and fighter skill {RAID_FIGHTER_MORTAL_BLOW_SKILL} verified live"
+        "raid healer (<50% HP, 0 heals above 50%) and fighter skill {RAID_FIGHTER_MORTAL_BLOW_SKILL}:{RAID_FIGHTER_MORTAL_BLOW_LEVEL} verified live (0x48->0x76->0x0e detail={blow_detail:?})"
     ))
 }
 
@@ -3631,4 +3786,108 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     ctx.into_result(&[GROUP], elapsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FighterBlowTracker, RAID_FIGHTER_MORTAL_BLOW_LEVEL, RAID_FIGHTER_MORTAL_BLOW_SKILL};
+    use l2_c4_protocol::game_responses::{
+        encode_attack, encode_magic_skill_launched, encode_move_to_location, encode_skill_started,
+        encode_status_update,
+    };
+
+    const GUARD: i32 = 5001;
+    const VICTIM: i32 = 1001;
+
+    fn body(raw: Vec<u8>) -> Vec<u8> {
+        raw
+    }
+
+    fn msu(actor: i32, target: i32, skill_id: i32, level: i32) -> Vec<u8> {
+        body(encode_skill_started(actor, target, skill_id, level, 830, 0, 0, 0, 0))
+    }
+
+    fn msl(actor: i32, skill_id: i32, level: i32, targets: &[i32]) -> Vec<u8> {
+        body(encode_magic_skill_launched(actor, skill_id, level, targets))
+    }
+
+    fn su_hp(obj: i32, cur: f64, max: f64) -> Vec<u8> {
+        body(encode_status_update(obj, &[9, 10], &[cur, max]))
+    }
+
+    fn atk(src: i32, dst: i32, dmg: i32, flags: u8) -> Vec<u8> {
+        body(encode_attack(src, dst, dmg, flags, 0, 0, 0, &[]))
+    }
+
+    #[test]
+    fn fighter_blow_tracker_requires_adjacent_48_76_0e_hp_drop() {
+        let guards = [GUARD];
+
+        // Positive: exact consecutive 0x48 -> 0x76 -> 0x0e (cur_hp < prev_hp).
+        let mut ok = FighterBlowTracker::new(VICTIM, Some(1000));
+        ok.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        ok.observe(Some(0x76), &msl(GUARD, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL, &[VICTIM]), &guards);
+        ok.observe(Some(0x0e), &su_hp(VICTIM, 820.0, 1000.0), &guards);
+        assert!(ok.landed);
+        assert_eq!(ok.landed_detail, Some((GUARD, VICTIM, 1000, 820)));
+
+        // Positive: initial HP unknown until first 0x0e falls back to max_hp.
+        let mut ok_init = FighterBlowTracker::new(VICTIM, None);
+        ok_init.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        ok_init.observe(Some(0x76), &msl(GUARD, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL, &[VICTIM]), &guards);
+        ok_init.observe(Some(0x0e), &su_hp(VICTIM, 900.0, 1000.0), &guards);
+        assert!(ok_init.landed);
+
+        // Negative 1: melee fallback after 0x48 (no 0x76) must fail.
+        let mut melee_only = FighterBlowTracker::new(VICTIM, Some(1000));
+        melee_only.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        melee_only.observe(Some(0x05), &atk(GUARD, VICTIM, 60, 0), &guards);
+        melee_only.observe(Some(0x0e), &su_hp(VICTIM, 940.0, 1000.0), &guards);
+        assert!(!melee_only.landed);
+
+        // Negative 2: fake 0x76 followed by melee Attack before 0x0e must fail.
+        let mut fake_msl_melee = FighterBlowTracker::new(VICTIM, Some(1000));
+        fake_msl_melee.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        fake_msl_melee.observe(Some(0x76), &msl(GUARD, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL, &[VICTIM]), &guards);
+        fake_msl_melee.observe(Some(0x05), &atk(GUARD, VICTIM, 60, 0), &guards);
+        fake_msl_melee.observe(Some(0x0e), &su_hp(VICTIM, 940.0, 1000.0), &guards);
+        assert!(!fake_msl_melee.landed);
+
+        // Negative 3: missed blow (0x05 HITFLAG_MISS) must not satisfy and increments saw_missed.
+        let mut missed = FighterBlowTracker::new(VICTIM, Some(1000));
+        missed.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        missed.observe(Some(0x05), &atk(GUARD, VICTIM, 0, l2_hot_combat_core::HITFLAG_MISS), &guards);
+        assert!(!missed.landed);
+        assert_eq!(missed.saw_missed, 1);
+
+        // Negative 4: zero HP drop after 0x76 must fail.
+        let mut zero_dmg = FighterBlowTracker::new(VICTIM, Some(1000));
+        zero_dmg.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        zero_dmg.observe(Some(0x76), &msl(GUARD, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL, &[VICTIM]), &guards);
+        zero_dmg.observe(Some(0x0e), &su_hp(VICTIM, 1000.0, 1000.0), &guards);
+        assert!(!zero_dmg.landed);
+
+        // Negative 5: wrong skill/level/target in 0x76 must fail.
+        let mut wrong_msl = FighterBlowTracker::new(VICTIM, Some(1000));
+        wrong_msl.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        wrong_msl.observe(Some(0x76), &msl(GUARD, 4743, RAID_FIGHTER_MORTAL_BLOW_LEVEL, &[VICTIM]), &guards);
+        wrong_msl.observe(Some(0x0e), &su_hp(VICTIM, 820.0, 1000.0), &guards);
+        assert!(!wrong_msl.landed);
+
+        // Negative 6: intervening unrelated packet between 0x76 and 0x0e resets state.
+        let mut interleaved = FighterBlowTracker::new(VICTIM, Some(1000));
+        interleaved.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        interleaved.observe(Some(0x76), &msl(GUARD, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL, &[VICTIM]), &guards);
+        let mv = body(encode_move_to_location(GUARD, 1, 2, 3, 4, 5, 6));
+        interleaved.observe(Some(0x01), &mv, &guards);
+        interleaved.observe(Some(0x0e), &su_hp(VICTIM, 820.0, 1000.0), &guards);
+        assert!(!interleaved.landed);
+
+        // Negative 7: first 0x0e with cur_hp == max_hp must fail.
+        let mut no_drop_init = FighterBlowTracker::new(VICTIM, None);
+        no_drop_init.observe(Some(0x48), &msu(GUARD, VICTIM, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL), &guards);
+        no_drop_init.observe(Some(0x76), &msl(GUARD, RAID_FIGHTER_MORTAL_BLOW_SKILL, RAID_FIGHTER_MORTAL_BLOW_LEVEL, &[VICTIM]), &guards);
+        no_drop_init.observe(Some(0x0e), &su_hp(VICTIM, 1000.0, 1000.0), &guards);
+        assert!(!no_drop_init.landed);
+    }
 }

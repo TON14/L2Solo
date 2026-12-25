@@ -3,7 +3,8 @@
 
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_attack, encode_auto_attack_start, encode_auto_attack_stop,
-    encode_die, encode_move_to_pawn, encode_skill_started, encode_stop_move, encode_walk_and_run,
+    encode_die, encode_magic_skill_launched, encode_move_to_pawn, encode_skill_started,
+    encode_stop_move, encode_walk_and_run,
 };
 use l2_hot_combat_core::{
     action_stop_coords, attack_times, critical_anger_proc, distance_2d,
@@ -3906,6 +3907,14 @@ fn try_cast_npc_combat_skill(
                     let d = f64_to_i32((raw * if crit { 2.0 } else { 1.0 }).trunc()).max(1);
                     (d, crit)
                 };
+                // C4 wire order for landed NPC blow: SkillStarted (0x48) -> MagicSkillLaunched (0x76) -> StatusUpdate (0x0e).
+                let launched_pkt = encode_magic_skill_launched(
+                    npc_id as i32,
+                    sk.self_id as i32,
+                    sk.level as i32,
+                    &[target_id as i32],
+                );
+                broadcast_to_npc_viewers(state, npc_id, Some(target_id), &launched_pkt, outbound);
                 apply_damage_with_stats_flags(
                     world_data, store, state, npc_id, target_id, dmg, now_ms, critical, false, outbound,
                 );
@@ -8443,5 +8452,109 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         let ops: Vec<u8> = outgoing_bodies(&out).iter().map(|b| b[0]).collect();
         assert!(!ops.contains(&0x05) && !ops.contains(&0x48) && !ops.contains(&0x60), "blocked boss must not swing/cast/approach: {ops:?}");
         assert!(!tick_single_npc_combat(&wd, &store, &mut st, npc_id, 6000, &mut out));
+    }
+
+    #[test]
+    fn npc_blow_skill_emits_launched_before_hp_drop_and_omits_on_miss() {
+        use l2_world_data::{NpcCombatSkill, SKILL_CAT_DAMAGE, SKILL_TARGET_ENEMY};
+        let (mut world_data, store, mut state, player_id, npc_id, _helper_id) =
+            test_world_state_seeded(100.0, 28, 0, 0, 78);
+        let tmpl = Arc::clone(&state.npc_world.npcs.get(&npc_id).unwrap().template);
+        let tmpl_id = tmpl.self_id;
+        let blow_skill = NpcCombatSkill {
+            self_id: 4733,
+            level: 2,
+            target_kind: SKILL_TARGET_ENEMY,
+            category: SKILL_CAT_DAMAGE,
+            flags: l2_world_data::NPC_SKILL_FLAG_BLOW,
+            vuln_idx: 0,
+            resist_stat_code: 0,
+            consumed_mp: 25.0,
+            power: 179.0,
+            hit_time_ms: 830.0,
+            reuse_ms: 0.0,
+            distance: 40.0,
+            raw_distance: 40.0,
+            duration_ms: 0.0,
+            magic_level: 28.0,
+            level_depend: 0.0,
+            eff_level_depend: 0.0,
+            base_land_rate: 100.0,
+            dot_count: 0,
+            dot_interval_ms: 0.0,
+            dot_damage: 0.0,
+            effect_name: String::new(),
+            resist_stat_name: String::new(),
+            vuln_stat_name: String::new(),
+            buff_muls: [1.0; 7],
+            buff_adds: [0.0; 3],
+        };
+        world_data
+            .npc_combat_skills
+            .insert(tmpl_id, Arc::from(vec![blow_skill]));
+        state.hot_world.set_position(player_id, 100.0, 100.0, 0.0);
+        state.hot_world.set_position(npc_id, 130.0, 100.0, 0.0);
+        if let Some(actor) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+            actor.head = 0; // NPC is directly in front for blow chance coverage.
+        }
+        let no_imp = l2_hot_combat_core::EffectImpairments::default();
+        let mut saw_hit = false;
+        let mut saw_miss = false;
+        for step in 0..240u64 {
+            state.npc_world.npc_skill_cooldowns.remove(&npc_id);
+            state.hot_world.set_vitals(npc_id, 500.0, 500.0, 200.0, 200.0, 0.0, 0.0);
+            state.hot_world.set_vitals(player_id, 1000.0, 1000.0, 100.0, 100.0, 0.0, 0.0);
+            let nsnap = state.hot_world.get_entity(npc_id).unwrap();
+            let mut out = Vec::new();
+            let now_ms = 20_000 + step * 1000;
+            if !try_cast_npc_combat_skill(
+                &world_data,
+                &store,
+                &mut state,
+                npc_id,
+                &tmpl,
+                player_id,
+                1,
+                &no_imp,
+                nsnap,
+                30.0,
+                now_ms,
+                &mut out,
+            ) {
+                continue;
+            }
+            let bodies: Vec<Vec<u8>> = out
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    OutboundCmd::Send(1, framed) => l2_c4_protocol::unframe_body(framed).ok().map(|b| b.to_vec()),
+                    _ => None,
+                })
+                .collect();
+            let ops: Vec<u8> = bodies.iter().filter_map(|b| b.first().copied()).collect();
+            let post_hp = state.hot_world.get_entity(player_id).unwrap().hp;
+            if ops == vec![0x48, 0x76, 0x0e] || ops == vec![0x48, 0x76, 0x0e, 0x2b] {
+                assert_eq!(i32::from_le_bytes(bodies[0][9..13].try_into().unwrap()), 4733);
+                assert_eq!(i32::from_le_bytes(bodies[0][13..17].try_into().unwrap()), 2);
+                assert_eq!(i32::from_le_bytes(bodies[1][1..5].try_into().unwrap()), npc_id as i32);
+                assert_eq!(i32::from_le_bytes(bodies[1][5..9].try_into().unwrap()), 4733);
+                assert_eq!(i32::from_le_bytes(bodies[1][9..13].try_into().unwrap()), 2);
+                assert_eq!(i32::from_le_bytes(bodies[1][13..17].try_into().unwrap()), 1);
+                assert_eq!(i32::from_le_bytes(bodies[1][17..21].try_into().unwrap()), player_id as i32);
+                assert!(post_hp < 1000.0, "landed blow must reduce target HP");
+                saw_hit = true;
+            } else if ops == vec![0x48, 0x05] {
+                assert_eq!(bodies[1][13], l2_hot_combat_core::HITFLAG_MISS);
+                assert_eq!(i32::from_le_bytes(bodies[1][9..13].try_into().unwrap()), 0);
+                assert_eq!(post_hp, 1000.0, "missed blow must not reduce target HP");
+                saw_miss = true;
+            } else {
+                panic!("unexpected NPC blow packet sequence: {ops:?}");
+            }
+            if saw_hit && saw_miss {
+                break;
+            }
+        }
+        assert!(saw_hit, "expected landed blow sequence [0x48, 0x76, 0x0e]");
+        assert!(saw_miss, "expected missed blow sequence [0x48, 0x05] without 0x76");
     }
 }

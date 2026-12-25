@@ -3271,6 +3271,40 @@ pub fn decode_magic_skill_canceld(buf: &[u8]) -> Result<i32, DecodeError> {
     Ok(r.read_d()?)
 }
 
+/// Decoded `MagicSkillLaunched` (`0x76`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MagicSkillLaunchedPacket {
+    pub actor_id: i32,
+    pub skill_id: i32,
+    pub skill_level: i32,
+    pub target_ids: Vec<i32>,
+}
+
+/// Decodes `MagicSkillLaunched` (`0x76`).
+pub fn decode_magic_skill_launched(buf: &[u8]) -> Result<MagicSkillLaunchedPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x76)?;
+    let actor_id = r.read_d()?;
+    let skill_id = r.read_d()?;
+    let skill_level = r.read_d()?;
+    let raw_count = r.read_d()?;
+    let count = checked_count(
+        raw_count,
+        "MagicSkillLaunched.target_ids",
+        buf.len().saturating_sub(17),
+        4,
+    )?;
+    let mut target_ids = Vec::with_capacity(count);
+    for _ in 0..count {
+        target_ids.push(r.read_d()?);
+    }
+    Ok(MagicSkillLaunchedPacket {
+        actor_id,
+        skill_id,
+        skill_level,
+        target_ids,
+    })
+}
+
 /// Decoded `DropItem` (`0x0c`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropItemPacket {
@@ -4217,5 +4251,23 @@ mod tests {
             }
         );
         assert!(decode_ride(&ride_on[..10]).is_err());
+
+        let msl = l2_c4_protocol::game_responses::encode_magic_skill_launched(77, 4733, 2, &[99]);
+        assert_eq!(
+            decode_magic_skill_launched(&msl).expect("valid MagicSkillLaunched 0x76"),
+            MagicSkillLaunchedPacket {
+                actor_id: 77,
+                skill_id: 4733,
+                skill_level: 2,
+                target_ids: vec![99],
+            }
+        );
+        assert!(decode_magic_skill_launched(&msl[..12]).is_err());
+        let mut neg_cnt = msl.clone();
+        neg_cnt[13..17].copy_from_slice(&(-1i32).to_le_bytes());
+        assert!(decode_magic_skill_launched(&neg_cnt).is_err());
+        let mut huge_cnt = msl;
+        huge_cnt[13..17].copy_from_slice(&999i32.to_le_bytes());
+        assert!(decode_magic_skill_launched(&huge_cnt).is_err());
     }
 }
