@@ -1201,6 +1201,17 @@ fn send_macro_delete(client: &mut C4WireClient, macro_id: i32) -> Result<(), Str
     client.send_packet(w)
 }
 
+fn count_shortcut_slot_ro(db_path: &Path, char_name: &str, slot: i32) -> Result<i64, String> {
+    let char_id = char_id_ro(db_path, char_name)?;
+    let conn = open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT COUNT(*) FROM shortcuts WHERE characterId = ?1 AND slot = ?2",
+        rusqlite::params![char_id, slot],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read-only count shortcut slot {slot}: {e}"))
+}
+
 fn count_invalid_shortcuts_ro(db_path: &Path, char_name: &str) -> Result<i64, String> {
     let char_id = char_id_ro(db_path, char_name)?;
     let conn = open_db_readonly(db_path)?;
@@ -1458,7 +1469,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     );
 
     if need_shortcut_macro {
-    // 2. Shortcut bar negative controls + register + overwrite + live basic-action execution.
+    // 2. Shortcut bar negative controls + overwrite away from starter id=2 (2 -> 3 -> 0 Sit/Stand, kept across relog) + live execution.
     let seq_sc = client.next_seq();
     let sc_pos_res = send_add_shortcut(&mut client, 3, 120, 0, 0)
         .and_then(|()| send_add_shortcut(&mut client, 3, -1, 0, 0))
@@ -1466,62 +1477,55 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         .and_then(|()| send_add_shortcut(&mut client, 6, 5, 2, 0))
         .and_then(|()| send_add_shortcut(&mut client, 3, 6, -1, 0))
         .and_then(|()| send_add_shortcut(&mut client, 2, 7, 99_999, 0))
-        .and_then(|()| send_add_shortcut(&mut client, 3, 0, 2, 7))
+        .and_then(|()| send_add_shortcut(&mut client, 3, 0, 3, 0))
         .and_then(|()| {
             client.wait_packet(seq_sc, timeout, |p| {
                 p.opcode == Some(0x44)
                     && decode_shortcut_register(&p.body).is_ok_and(|e| {
-                        (e.kind, e.slot, e.id, e.level, e.unknown) == (3, 0, 2, None, 7)
+                        (e.kind, e.slot, e.id, e.level, e.unknown) == (3, 0, 3, None, 0)
                     })
             })
         });
     let mut invalid_sc_replies = Vec::new();
     for p in client.packets_from(seq_sc).filter(|p| p.opcode == Some(0x44)) {
         match decode_shortcut_register(&p.body) {
-            Ok(e) if (e.kind, e.slot, e.id, e.level, e.unknown) == (3, 0, 2, None, 7) => {}
+            Ok(e) if (e.kind, e.slot, e.id, e.level, e.unknown) == (3, 0, 3, None, 0) => {}
             Ok(other) => invalid_sc_replies.push(format!("unexpected_0x44={other:?}")),
             Err(err) => invalid_sc_replies.push(format!("malformed_0x44({err:?}, len={})", p.body.len())),
         }
     }
     let sc_overwrite_res = sc_pos_res.as_ref().map_err(Clone::clone).and_then(|_| {
-        let s1 = client.next_seq();
-        send_add_shortcut(&mut client, 3, 0, 3, 0)?;
-        let e1 = client
-            .wait_packet(s1, timeout, |p| p.opcode == Some(0x44))
+        // Overwrite slot 0 from (3,0,3,0) to (3,0,0,7) (Action 0 = Sit/Stand), distinct from starter id=2 and id=3, and keep it across relog.
+        let s_ow = client.next_seq();
+        send_add_shortcut(&mut client, 3, 0, 0, 7)?;
+        let e_ow = client
+            .wait_packet(s_ow, timeout, |p| p.opcode == Some(0x44))
             .and_then(|p| decode_shortcut_register(&p.body).map_err(|e| format!("{e}")))?;
-        if (e1.kind, e1.slot, e1.id, e1.level, e1.unknown) != (3, 0, 3, None, 0) {
-            return Err(format!("slot 0 overwrite mismatch: {e1:?}"));
+        if (e_ow.kind, e_ow.slot, e_ow.id, e_ow.level, e_ow.unknown) != (3, 0, 0, None, 7) {
+            return Err(format!("slot 0 overwrite to Sit/Stand mismatch: {e_ow:?}"));
         }
-        let s2 = client.next_seq();
-        send_add_shortcut(&mut client, 3, 0, 2, 7)?;
-        let e2 = client
-            .wait_packet(s2, timeout, |p| p.opcode == Some(0x44))
-            .and_then(|p| decode_shortcut_register(&p.body).map_err(|e| format!("{e}")))?;
-        if (e2.kind, e2.slot, e2.id, e2.level, e2.unknown) != (3, 0, 2, None, 7) {
-            return Err(format!("slot 0 overwrite restore mismatch: {e2:?}"));
-        }
-        Ok(())
+        Ok(e_ow)
     });
-    let action_exec_res = (|| -> Result<(), String> {
+    let action_exec_res = sc_overwrite_res.as_ref().map_err(Clone::clone).and_then(|reg| {
         let s_sit = client.next_seq();
-        client.action_use(0, false, false)?;
+        client.action_use(reg.id, false, false)?;
         let _ = client.wait_packet(s_sit, timeout, |p| {
             p.opcode == Some(0x2f)
                 && decode_change_wait_type(&p.body).is_ok_and(|(oid, wt)| oid == ui.actor_id && wt == 0)
         })?;
         let s_stand = client.next_seq();
-        client.action_use(0, false, false)?;
+        client.action_use(reg.id, false, false)?;
         let _ = client.wait_packet(s_stand, timeout, |p| {
             p.opcode == Some(0x2f)
                 && decode_change_wait_type(&p.body).is_ok_and(|(oid, wt)| oid == ui.actor_id && wt == 1)
         })?;
         Ok(())
-    })();
+    });
     if invalid_sc_replies.is_empty() && sc_pos_res.is_ok() && action_exec_res.is_ok() {
         ctx.pass(
             "lobby_relog::shortcut_invalid_slot_rejected",
             GROUP,
-            "Invalid shortcuts (slot 120/-1, kind 0/6, id -1, unlearned skill 99999) rejected before FIFO barrier + sit/stand ActionUse(0) verified",
+            "Invalid shortcuts (slot 120/-1, kind 0/6, id -1, unlearned skill 99999) rejected before FIFO barrier (3,0,3,0) + overwritten Sit/Stand ActionUse(reg.id=0) verified",
         );
     } else {
         ctx.fail(
@@ -1731,27 +1735,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             }
             Ok(mid)
         });
-    let shortcut_created = match (sc_overwrite_res, macro_sc_res) {
-        (Ok(()), Ok(mid)) => {
-            ctx.pass(
-                "lobby_relog::shortcut_register",
-                GROUP,
-                format!("ShortCutRegister (0x44) confirmed action (3,0,2,u=7) + overwrite round-trip + macro (4,2,{mid})"),
-            );
-            true
-        }
-        (ow, msc) => {
-            ctx.fail(
-                "lobby_relog::shortcut_register",
-                GROUP,
-                None,
-                None,
-                "Shortcut register / overwrite / macro-shortcut check failed",
-                Some(format!("overwrite={ow:?} macro_sc={msc:?}")),
-            );
-            false
-        }
-    };
+    let ack_ok = sc_overwrite_res.is_ok() && macro_sc_res.is_ok();
 
     // Relog to verify shortcut & all-48 macro persistence + live execution (strict LogoutSuccess 0x7e barrier)
     if let Err(err) = client.logout_and_close_ack(timeout) {
@@ -1795,29 +1779,96 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         .rev()
         .find(|p| p.opcode == Some(0x45))
         .and_then(|p| decode_shortcut_init(&p.body).ok());
-    let restored_sc = created_macro_id.is_some_and(|mid| {
-        relog_sc_init.as_ref().is_some_and(|init| {
-            let has_action = init.shortcuts.iter().any(|s| {
-                (s.kind, s.slot, s.id, s.level, s.unknown) == (3, 0, 2, None, 7)
-            });
-            let has_macro = init.shortcuts.iter().any(|s| {
-                (s.kind, s.slot, s.id, s.level, s.unknown) == (4, 2, mid, None, 0)
-            });
-            let no_bad = !init
+    let slot0_entries: Vec<_> = relog_sc_init
+        .as_ref()
+        .map(|init| init.shortcuts.iter().filter(|s| s.slot == 0).cloned().collect())
+        .unwrap_or_default();
+    let slot2_entries: Vec<_> = relog_sc_init
+        .as_ref()
+        .map(|init| init.shortcuts.iter().filter(|s| s.slot == 2).cloned().collect())
+        .unwrap_or_default();
+    let bad_slots: Vec<i32> = relog_sc_init
+        .as_ref()
+        .map(|init| {
+            init.shortcuts
+                .iter()
+                .filter(|s| matches!(s.slot, -1 | 5 | 6 | 7 | 120))
+                .map(|s| s.slot)
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_untouched_starters = relog_sc_init.as_ref().is_some_and(|init| {
+        init.shortcuts
+            .iter()
+            .any(|s| (s.kind, s.slot, s.id, s.level, s.unknown) == (3, 3, 5, None, 1))
+            && init
                 .shortcuts
                 .iter()
-                .any(|s| matches!(s.slot, -1 | 5 | 6 | 7 | 120));
-            has_action && has_macro && no_bad
-        })
+                .any(|s| (s.kind, s.slot, s.id, s.level, s.unknown) == (3, 9, 0, None, 1))
     });
+    // Slot 0 must contain exactly ONE entry matching the overwritten Sit/Stand (3,0,0,7), never starter id=2 or intermediate id=3.
+    let restored_action = if slot0_entries.len() == 1
+        && (
+            slot0_entries[0].kind,
+            slot0_entries[0].slot,
+            slot0_entries[0].id,
+            slot0_entries[0].level,
+            slot0_entries[0].unknown,
+        ) == (3, 0, 0, None, 7)
+    {
+        Some(slot0_entries[0].clone())
+    } else {
+        None
+    };
+    let restored_macro_sc = created_macro_id.and_then(|mid| {
+        if slot2_entries.len() == 1
+            && (
+                slot2_entries[0].kind,
+                slot2_entries[0].slot,
+                slot2_entries[0].id,
+                slot2_entries[0].level,
+                slot2_entries[0].unknown,
+            ) == (4, 2, mid, None, 0)
+        {
+            Some(slot2_entries[0].clone())
+        } else {
+            None
+        }
+    });
+    let restored_sc = restored_action.is_some()
+        && restored_macro_sc.is_some()
+        && bad_slots.is_empty()
+        && has_untouched_starters;
+    let shortcut_created = if ack_ok && restored_sc {
+        let mid = restored_macro_sc.as_ref().map(|e| e.id).unwrap_or(0);
+        ctx.pass(
+            "lobby_relog::shortcut_register",
+            GROUP,
+            format!("ShortCutRegister (0x44) + relog ShortCutInit (0x45) confirmed unique overwritten slot 0 (3,0,0,u=7 vs starter id=2/id=3) and slot 2 macro (4,2,{mid})"),
+        );
+        true
+    } else {
+        ctx.fail(
+            "lobby_relog::shortcut_register",
+            GROUP,
+            None,
+            None,
+            "Shortcut register / overwrite / relog uniqueness check failed",
+            Some(format!(
+                "overwrite={sc_overwrite_res:?} macro_sc={macro_sc_res:?} slot0={slot0_entries:?} slot2={slot2_entries:?} bad_slots={bad_slots:?} starters={has_untouched_starters}"
+            )),
+        );
+        false
+    };
 
-    let relog_macros_res = if created_macro_id.is_some() {
+    let relog_macros_res = if restored_macro_sc.is_some() || created_macro_id.is_some() {
         wait_macro_batch(&mut client, 0, 48, timeout)
     } else {
-        Err("missing created_macro_id before relog".to_string())
+        Err("missing restored macro shortcut and created_macro_id before relog".to_string())
     };
-    let restored_macro_entry = match (&relog_macros_res, created_macro_id) {
-        (Ok((_rev, list)), Some(mid)) => {
+    // Resolve the relogged macro strictly via the restored slot-2 shortcut entry id.
+    let restored_macro_entry = match (&relog_macros_res, restored_macro_sc.as_ref()) {
+        (Ok((_rev, list)), Some(macro_sc)) => {
             if list.iter().any(|m| m.name == "Cap49") {
                 None
             } else {
@@ -1825,7 +1876,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     .find(|e| {
                         let cmds: Vec<(u8, &str)> =
                             e.commands.iter().map(|c| (c.cmd_type, c.command.as_str())).collect();
-                        e.id == mid
+                        e.id == macro_sc.id
                             && e.name == "OracleMac"
                             && e.descr == "Updated macro"
                             && e.acronym == "OR2"
@@ -1839,7 +1890,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     };
     let restored_macro = restored_macro_entry.is_some();
 
-    // Live execution of restored action + restored macro commands.
+    // Live execution of restored slot-0 action id + macro resolved via restored slot-2 shortcut id.
     let relog_exec_res = (|| -> Result<(), String> {
         let relog_actor_id = ui2
             .object_id
@@ -1847,18 +1898,21 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         if relog_actor_id != ui.actor_id {
             return Err(format!("relog object_id drifted: {} != {}", relog_actor_id, ui.actor_id));
         }
+        let action_sc = restored_action
+            .as_ref()
+            .ok_or_else(|| "missing restored slot-0 action shortcut for execution".to_string())?;
         let entry = restored_macro_entry
             .as_ref()
-            .ok_or_else(|| "missing restored OracleMac for execution".to_string())?;
-        // Action sit/stand.
+            .ok_or_else(|| "missing restored OracleMac resolved from slot-2 shortcut".to_string())?;
+        // Execute the exact action id restored in slot 0 (Sit/Stand = 0).
         let s_sit = client.next_seq();
-        client.action_use(0, false, false)?;
+        client.action_use(action_sc.id, false, false)?;
         let _ = client.wait_packet(s_sit, timeout, |p| {
             p.opcode == Some(0x2f)
                 && decode_change_wait_type(&p.body).is_ok_and(|(oid, wt)| oid == relog_actor_id && wt == 0)
         })?;
         let s_stand = client.next_seq();
-        client.action_use(0, false, false)?;
+        client.action_use(action_sc.id, false, false)?;
         let _ = client.wait_packet(s_stand, timeout, |p| {
             p.opcode == Some(0x2f)
                 && decode_change_wait_type(&p.body).is_ok_and(|(oid, wt)| oid == relog_actor_id && wt == 1)
@@ -1904,7 +1958,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         ctx.pass(
             "lobby_relog::shortcut_relog_persist",
             GROUP,
-            "ShortCutInit (0x45) restored action (3,0,2,u=7) and macro (4,2,mid), excluded invalid slots, and executed live after relog",
+            "ShortCutInit (0x45) restored unique overwritten action (3,0,0,u=7) and macro (4,2,mid), excluded invalid slots, preserved starters, and executed restored ids live after relog",
         );
     } else {
         ctx.fail(
@@ -1980,10 +2034,17 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     }
 
     if shortcut_created {
-        match has_shortcut_row_ro(&db_path, CHAR_NAME, 3, 0, 2) {
-            Ok(false) => {}
-            Ok(true) => cleanup_errors.push("shortcut (kind=3, slot=0, id=2) still present after delete".to_string()),
-            Err(err) => cleanup_errors.push(format!("shortcut read-only check failed: {err}")),
+        match count_shortcut_slot_ro(&db_path, CHAR_NAME, 0) {
+            Ok(0) => {}
+            Ok(n) => cleanup_errors.push(format!("expected 0 rows in slot 0 after RemoveShortcut(0), found {n}")),
+            Err(err) => cleanup_errors.push(format!("slot 0 read-only check failed: {err}")),
+        }
+        for &(skind, sslot, sid) in &[(3, 3, 5), (3, 9, 0)] {
+            match has_shortcut_row_ro(&db_path, CHAR_NAME, skind, sslot, sid) {
+                Ok(true) => {}
+                Ok(false) => cleanup_errors.push(format!("untouched starter shortcut ({skind},{sslot},{sid}) missing after cleanup")),
+                Err(err) => cleanup_errors.push(format!("starter shortcut ({skind},{sslot},{sid}) read-only check failed: {err}")),
+            }
         }
         match count_invalid_shortcuts_ro(&db_path, CHAR_NAME) {
             Ok(0) => {}
@@ -1992,10 +2053,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     }
     if let Some(mid) = created_macro_id {
-        match has_shortcut_row_ro(&db_path, CHAR_NAME, 4, 2, mid) {
-            Ok(false) => {}
-            Ok(true) => cleanup_errors.push(format!("macro shortcut (4,2,{mid}) was not cascade-deleted")),
-            Err(err) => cleanup_errors.push(format!("cascade shortcut read-only check failed: {err}")),
+        match count_shortcut_slot_ro(&db_path, CHAR_NAME, 2) {
+            Ok(0) => {}
+            Ok(n) => cleanup_errors.push(format!("expected 0 rows in slot 2 after cascade delete of macro {mid}, found {n}")),
+            Err(err) => cleanup_errors.push(format!("cascade slot 2 read-only check failed: {err}")),
         }
         match count_char_rows_ro(&db_path, "macros", CHAR_NAME) {
             Ok(0) => {}
@@ -2007,7 +2068,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         ctx.pass(
             "lobby_relog::cleanup_persisted",
             GROUP,
-            "Removed action shortcut, cascade-deleted macro shortcut (kind=4, slot=2), rejected invalid rows, and deleted all 48 macros (SQLite read-only verified)",
+            "Cleared slot 0 (0 rows), cascade-deleted slot 2 macro shortcut (0 rows), preserved untouched starters (3,3,5) and (3,9,0), rejected invalid rows, and deleted all 48 macros (SQLite read-only verified)",
         );
     } else {
         ctx.fail(
