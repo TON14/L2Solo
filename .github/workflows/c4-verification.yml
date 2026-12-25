@@ -46,6 +46,10 @@ on:
       - 'data/RaidBoss/c4_grand_bosses.json'
       - 'crates/l2-items-core/src/npc_shop_buy_lists_data.rs'
       - 'crates/l2-items-core/src/recipe_items.rs'
+      - 'crates/l2-base-c4-verifier/Cargo.toml'
+      - 'crates/l2-base-c4-verifier/src/cli.rs'
+      - 'crates/l2-base-c4-verifier/src/lib.rs'
+      - 'crates/l2-base-c4-verifier/src/main.rs'
       - 'crates/l2-base-c4-verifier/src/c4_checks/**'
       - 'crates/l2-server/src/data_loader.rs'
       - '.node-version'
@@ -109,6 +113,8 @@ jobs:
         run: bash verification/check-proofs.sh c4-spec
 
       - name: Oracle vector generator drift check
+        env:
+          L2_VERIFIER_BIN: ./target/release/l2-base-c4-verifier
         run: node verification/c4/gen-oracle-vectors.mjs --check
 
       - name: D8 cross-cutting catalog and table-schema inventory drift check

@@ -1359,20 +1359,36 @@ fn coverage_core(v: &OVal) -> Option<i64> {
 }
 
 fn compare_coverage_object(got: &OVal, exp: &OVal, where_label: &str, errors: &mut Vec<String>) {
-    if got.is_obj() && exp.is_obj() {
-        for (k, v) in got.as_obj().unwrap_or(&[]) {
-            if let Some(ev) = exp.get(k) {
-                if format_js_json_compact(ev) != format_js_json_compact(v) {
-                    errors.push(format!("{where_label}.{k} disagrees with lean-completeness-matrix"));
+    match (got.is_obj(), exp.is_obj()) {
+        (true, true) => {
+            let g_entries = got.as_obj().unwrap_or(&[]);
+            let e_entries = exp.as_obj().unwrap_or(&[]);
+            if g_entries.is_empty() && !e_entries.is_empty() {
+                errors.push(format!("{where_label} must not be empty"));
+                return;
+            }
+            let mut matched = 0usize;
+            for (k, gv) in g_entries {
+                match exp.get(k) {
+                    None => errors.push(format!("{where_label}.{k} unexpected key not in lean-completeness-matrix")),
+                    Some(ev) => {
+                        matched += 1;
+                        if !oval_stable_equal(gv, ev) {
+                            errors.push(format!("{where_label}.{k}={} disagrees with lean-completeness-matrix {}", format_js_json_compact(gv), format_js_json_compact(ev)));
+                        }
+                    }
                 }
             }
+            if matched == 0 && !e_entries.is_empty() {
+                errors.push(format!("{where_label} has no overlapping keys with lean-completeness-matrix"));
+            }
         }
-        return;
-    }
-    if let (Some(g), Some(e)) = (coverage_core(got), coverage_core(exp)) {
-        if g != e {
-            errors.push(format!("{where_label}={g} disagrees with expected {e}"));
-        }
+        (false, false) => match (coverage_core(got), coverage_core(exp)) {
+            (Some(g), Some(e)) if g == e => {}
+            (Some(g), Some(e)) => errors.push(format!("{where_label}={g} disagrees with expected {e}")),
+            _ => errors.push(format!("{where_label}={} disagrees with expected {}", format_js_json_compact(got), format_js_json_compact(exp))),
+        },
+        _ => errors.push(format!("{where_label} type mismatch vs lean-completeness-matrix: {} vs {}", format_js_json_compact(got), format_js_json_compact(exp))),
     }
 }
 
@@ -1839,9 +1855,22 @@ pub fn validate_decisions(decisions: &OVal, s: &Sources, errors: &mut Vec<String
         }
     }
     validate_runtime_obligations(decisions.get("runtimeEquivalenceObligations"), s, errors, "decisions.runtimeEquivalenceObligations");
-    if let Some(rip) = decisions.get("runtimeIssuePolicy").filter(|v| v.is_obj()) {
-        for r in runtime_field_goal_reasons(get_str(rip, "note"), "runtimeIssuePolicy.note") {
-            errors.push(format!("runtime-target-decisions.json: {r}"));
+    match decisions.get("closedIssues").and_then(OVal::as_arr) {
+        Some(arr) if arr.iter().all(|v| v.as_i64().is_some_and(|n| n > 0)) => {}
+        _ => errors.push("runtime-target-decisions.json: closedIssues must be positive integers".into()),
+    }
+    match decisions.get("runtimeIssuePolicy").filter(|v| v.is_obj()) {
+        None => errors.push("runtime-target-decisions.json: runtimeIssuePolicy invalid".into()),
+        Some(rip) => {
+            if !rip.get("nonRuntimeIssues").is_some_and(OVal::is_arr)
+                || rip.get("fallbackHandoffIssue").and_then(OVal::as_i64).is_none()
+            {
+                errors.push("runtime-target-decisions.json: runtimeIssuePolicy invalid".into());
+            } else {
+                for r in runtime_field_goal_reasons(get_str(rip, "note"), "runtimeIssuePolicy.note") {
+                    errors.push(format!("runtime-target-decisions.json: {r}"));
+                }
+            }
         }
     }
     let rule_ids: HashSet<&str> = s.registry.get("rules").and_then(OVal::as_arr).unwrap_or(&[]).iter().map(|r| get_str(r, "id")).collect();
@@ -1854,14 +1883,47 @@ pub fn validate_decisions(decisions: &OVal, s: &Sources, errors: &mut Vec<String
         if !item.is_obj() { errors.push(format!("{w}: must be an object")); continue; }
         if !is_semantic_id(id) { errors.push(format!("{w}: invalid id")); }
         if !seen_sem.insert(id) { errors.push(format!("{w}: duplicate id")); }
+        for f in [
+            "id", "title", "targetClass", "authorityLabel", "canonicalRuleOrDefault",
+            "evidenceConfidence", "publicDivergence", "runtimeExpectation", "status",
+            "handoffIssue", "openIssue", "handoffIssues", "openIssues", "ruleIds",
+            "relatedRuleIds", "evidence", "publicSafeNote", "components",
+        ] {
+            if !item.has_key(f) { errors.push(format!("{w}: missing required field {f}")); }
+        }
         if !TARGET_CLASSES.contains(&get_str(item, "targetClass")) { errors.push(format!("{w}: invalid targetClass")); }
         if !AUTHORITY_LABELS.contains(&get_str(item, "authorityLabel")) { errors.push(format!("{w}: invalid authorityLabel")); }
-        if !STATUSES.contains(&get_str(item, "status")) { errors.push(format!("{w}: invalid status")); }
+        let item_st = get_str(item, "status");
+        if !STATUSES.contains(&item_st) { errors.push(format!("{w}: invalid status")); }
         if !CONFIDENCES.contains(&get_str(item, "evidenceConfidence")) { errors.push(format!("{w}: invalid evidenceConfidence")); }
         for f in ["title", "canonicalRuleOrDefault", "publicDivergence", "runtimeExpectation", "evidence", "publicSafeNote"] {
             if get_str(item, f).trim().is_empty() { errors.push(format!("{w}: {f} must be non-empty")); }
         }
         errors.extend(runtime_field_goal_reasons(get_str(item, "runtimeExpectation"), &format!("{w}.runtimeExpectation")));
+        for f in ["handoffIssue", "openIssue"] {
+            if let Some(v) = item.get(f) {
+                if !matches!(v, OVal::Null) && !v.as_str().is_some_and(is_issue_url) {
+                    errors.push(format!("{w}: {f} must be null or a public issue URL"));
+                }
+            }
+        }
+        for f in ["handoffIssues", "openIssues", "ruleIds", "relatedRuleIds"] {
+            let Some(arr) = item.get(f).and_then(OVal::as_arr) else {
+                errors.push(format!("{w}: {f} must be an array"));
+                continue;
+            };
+            for v in arr {
+                let sv = v.as_str().unwrap_or("");
+                if f == "handoffIssues" || f == "openIssues" {
+                    if !is_issue_url(sv) { errors.push(format!("{w}: bad issue URL in {f}: {sv}")); }
+                } else if !rule_ids.contains(sv) {
+                    errors.push(format!("{w}: unknown rule id in {f}: {sv}"));
+                }
+            }
+        }
+        if item_st == "runtime-handoff" && !item.get("handoffIssue").is_some_and(OVal::js_truthy) && !item.get("openIssue").is_some_and(OVal::js_truthy) {
+            errors.push(format!("{w}: {item_st} requires handoffIssue or openIssue"));
+        }
         let mut fields = Vec::new();
         collect_text_fields(item, "", &mut fields, &ZERO_SCAN_ITEM_SKIP);
         for (p, t) in fields {
@@ -1870,16 +1932,81 @@ pub fn validate_decisions(decisions: &OVal, s: &Sources, errors: &mut Vec<String
         }
         let comps = item.get("components").and_then(OVal::as_arr).unwrap_or(&[]);
         if comps.is_empty() { errors.push(format!("{w}: components must be non-empty")); }
+        let mut seen_comps = HashSet::new();
         for comp in comps {
-            let cw = format!("{w}.component[{}]", get_str(comp, "componentId"));
+            let cid = get_str(comp, "componentId");
+            let cw = format!("{w}.component[{cid}]");
+            if !comp.is_obj() { errors.push(format!("{cw}: must be an object")); continue; }
+            for f in ["componentId", "title", "targetClass", "authorityLabel", "status"] {
+                if get_str(comp, f).trim().is_empty() { errors.push(format!("{cw}: missing/empty {f}")); }
+            }
+            if !seen_comps.insert(cid) { errors.push(format!("{cw}: duplicate componentId")); }
             if !TARGET_CLASSES.contains(&get_str(comp, "targetClass")) { errors.push(format!("{cw}: invalid targetClass")); }
             if !AUTHORITY_LABELS.contains(&get_str(comp, "authorityLabel")) { errors.push(format!("{cw}: invalid authorityLabel")); }
-            if !STATUSES.contains(&get_str(comp, "status")) { errors.push(format!("{cw}: invalid status")); }
+            let cst = get_str(comp, "status");
+            if !STATUSES.contains(&cst) { errors.push(format!("{cw}: invalid status")); }
+            if cst == "runtime-handoff"
+                && !comp.get("handoffIssue").is_some_and(OVal::js_truthy)
+                && !comp.get("openIssue").is_some_and(OVal::js_truthy)
+                && !comp.get("issueRefs").and_then(OVal::as_arr).is_some_and(|a| !a.is_empty())
+            {
+                errors.push(format!("{cw}: {cst} requires handoffIssue, openIssue or issueRefs"));
+            }
             if let Some(ec) = comp.get("evidenceConfidence").and_then(OVal::as_str) {
                 if !CONFIDENCES.contains(&ec) { errors.push(format!("{cw}: invalid evidenceConfidence {ec}")); }
             }
+            let rids_ok = comp.get("ruleIds").is_none_or(OVal::is_arr);
+            let rrel_ok = comp.get("relatedRuleIds").is_none_or(OVal::is_arr);
+            if !rids_ok || !rrel_ok {
+                errors.push(format!("{cw}: ruleIds/relatedRuleIds must be arrays"));
+            } else {
+                let rids = comp.get("ruleIds").and_then(OVal::as_arr).unwrap_or(&[]);
+                let rrel = comp.get("relatedRuleIds").and_then(OVal::as_arr).unwrap_or(&[]);
+                for v in rids { if !rule_ids.contains(v.as_str().unwrap_or("")) { errors.push(format!("{cw}: unknown rule id in ruleIds")); } }
+                for v in rrel { if !rule_ids.contains(v.as_str().unwrap_or("")) { errors.push(format!("{cw}: unknown rule id in relatedRuleIds")); } }
+                if rids.is_empty() && rrel.is_empty() && get_str(comp, "scopeReference").trim().is_empty() {
+                    errors.push(format!("{cw}: must reference ruleIds, relatedRuleIds or scopeReference"));
+                }
+            }
+            for f in ["canonicalRuleOrDefault", "runtimeExpectation", "publicDivergenceSummary"] {
+                if let Some(v) = comp.get(f) {
+                    let s_val = v.as_str().unwrap_or("");
+                    if s_val.trim().is_empty() { errors.push(format!("{cw}: {f} must be non-empty when present")); }
+                    else {
+                        if has_unresolved_text_marker(s_val) { errors.push(format!("{cw}: {f} contains forbidden wording")); }
+                        for r in goal_wording_reasons(s_val) { errors.push(format!("{cw}.{f}: {r}")); }
+                    }
+                }
+            }
             if let Some(rt) = comp.get("runtimeExpectation").and_then(OVal::as_str) {
                 errors.extend(runtime_field_goal_reasons(rt, &format!("{cw}.runtimeExpectation")));
+            }
+            for f in ["handoffIssue", "openIssue"] {
+                if let Some(v) = comp.get(f) {
+                    if !matches!(v, OVal::Null) && !v.as_str().is_some_and(is_issue_url) {
+                        errors.push(format!("{cw}: {f} must be null or issue URL"));
+                    }
+                }
+            }
+            if let Some(irefs) = comp.get("issueRefs") {
+                match irefs.as_arr() {
+                    None => errors.push(format!("{cw}: issueRefs must be an array")),
+                    Some(arr) => for v in arr {
+                        if !v.as_str().is_some_and(is_issue_url) { errors.push(format!("{cw}: bad issue URL in issueRefs")); }
+                    },
+                }
+            }
+            if let Some(cro) = comp.get("canonicalRuleOverrides") {
+                match cro.as_obj() {
+                    None => errors.push(format!("{cw}: canonicalRuleOverrides must be an object")),
+                    Some(entries) => for (crid, cv) in entries {
+                        if !rule_ids.contains(crid.as_str()) { errors.push(format!("{cw}: canonicalRuleOverrides unknown rule {crid}")); }
+                        let s_val = cv.as_str().unwrap_or("");
+                        if s_val.trim().is_empty() { errors.push(format!("{cw}: canonicalRuleOverrides[{crid}] must be non-empty")); }
+                        if has_unresolved_text_marker(s_val) { errors.push(format!("{cw}: canonicalRuleOverrides[{crid}] contains forbidden wording")); }
+                        for r in goal_wording_reasons(s_val) { errors.push(format!("{cw}: canonicalRuleOverrides[{crid}] {r}")); }
+                    },
+                }
             }
             let comp_skip = [
                 "componentId", "targetClass", "authorityLabel", "status", "evidenceConfidence",
@@ -1899,27 +2026,68 @@ pub fn validate_decisions(decisions: &OVal, s: &Sources, errors: &mut Vec<String
         let aid = format!("A{n}");
         if !seen_sem.contains(aid.as_str()) { errors.push(format!("runtime-target-decisions.json: missing semantic item {aid}")); }
     }
-    for (rid, ov) in decisions.get("ruleOverrides").and_then(OVal::as_obj).unwrap_or(&[]) {
-        let ow = format!("decisions.ruleOverrides[{rid}]");
-        if !rule_ids.contains(rid.as_str()) { errors.push(format!("{ow}: unknown rule id")); }
-        if !ov.is_obj() { errors.push(format!("{ow}: must be an object")); continue; }
-        if get_str(ov, "reason").trim().is_empty() { errors.push(format!("{ow}: reason must be non-empty")); }
-        if let Some(tc) = ov.get("targetClass").and_then(OVal::as_str) { if !TARGET_CLASSES.contains(&tc) { errors.push(format!("{ow}: invalid targetClass")); } }
-        if let Some(au) = ov.get("authorityLabel").and_then(OVal::as_str) { if !AUTHORITY_LABELS.contains(&au) { errors.push(format!("{ow}: invalid authorityLabel")); } }
-        if let Some(st) = ov.get("status").and_then(OVal::as_str) { if !STATUSES.contains(&st) { errors.push(format!("{ow}: invalid status {st}")); } }
-        if let Some(ec) = ov.get("evidenceConfidence").and_then(OVal::as_str) { if !CONFIDENCES.contains(&ec) { errors.push(format!("{ow}: invalid evidenceConfidence {ec}")); } }
-        for (k, v) in ov.as_obj().unwrap_or(&[]) {
-            if k == "handoffIssue" || k == "openIssue" { continue; }
-            if let Some(t) = v.as_str() {
-                if has_unresolved_text_marker(t) { errors.push(format!("{ow}: {k} contains forbidden wording")); }
-                for r in goal_wording_reasons(t) { errors.push(format!("{ow}: {k} {r}")); }
+    const OVERRIDE_ALLOWED: [&str; 12] = [
+        "reason", "targetClass", "authorityLabel", "status", "canonicalRuleOrDefault",
+        "publicDivergenceSummary", "runtimeExpectation", "evidenceConfidence",
+        "handoffIssue", "openIssue", "issueRefs", "semanticItemIds",
+    ];
+    match decisions.get("ruleOverrides").and_then(OVal::as_obj) {
+        None => errors.push("runtime-target-decisions.json: ruleOverrides must be an object".into()),
+        Some(entries) => for (rid, ov) in entries {
+            let ow = format!("decisions.ruleOverrides[{rid}]");
+            if !rule_ids.contains(rid.as_str()) { errors.push(format!("{ow}: unknown rule id")); }
+            if !ov.is_obj() { errors.push(format!("{ow}: must be an object")); continue; }
+            for (k, _) in ov.as_obj().unwrap_or(&[]) {
+                if !OVERRIDE_ALLOWED.contains(&k.as_str()) { errors.push(format!("{ow}: unknown field {k}")); }
             }
-        }
-        if let Some(rt) = ov.get("runtimeExpectation").and_then(OVal::as_str) {
-            if ov.get("status").and_then(OVal::as_str) == Some("runtime-handoff") {
-                errors.extend(runtime_field_goal_reasons(rt, &format!("{ow}.runtimeExpectation")));
+            if get_str(ov, "reason").trim().is_empty() { errors.push(format!("{ow}: reason must be non-empty")); }
+            if let Some(tc) = ov.get("targetClass").and_then(OVal::as_str) { if !TARGET_CLASSES.contains(&tc) { errors.push(format!("{ow}: invalid targetClass")); } }
+            if let Some(au) = ov.get("authorityLabel").and_then(OVal::as_str) { if !AUTHORITY_LABELS.contains(&au) { errors.push(format!("{ow}: invalid authorityLabel")); } }
+            if let Some(st) = ov.get("status").and_then(OVal::as_str) { if !STATUSES.contains(&st) { errors.push(format!("{ow}: invalid status {st}")); } }
+            if let Some(ec) = ov.get("evidenceConfidence").and_then(OVal::as_str) { if !CONFIDENCES.contains(&ec) { errors.push(format!("{ow}: invalid evidenceConfidence {ec}")); } }
+            for (k, v) in ov.as_obj().unwrap_or(&[]) {
+                if k == "handoffIssue" || k == "openIssue" { continue; }
+                if let Some(t) = v.as_str() {
+                    if has_unresolved_text_marker(t) { errors.push(format!("{ow}: {k} contains forbidden wording")); }
+                    for r in goal_wording_reasons(t) { errors.push(format!("{ow}: {k} {r}")); }
+                }
             }
-        }
+            for f in ["canonicalRuleOrDefault", "publicDivergenceSummary", "runtimeExpectation"] {
+                if let Some(v) = ov.get(f) {
+                    if v.as_str().is_none_or(|t| t.trim().is_empty()) { errors.push(format!("{ow}: {f} must be non-empty")); }
+                }
+            }
+            if let Some(rt) = ov.get("runtimeExpectation").and_then(OVal::as_str) {
+                if ov.get("status").and_then(OVal::as_str) == Some("runtime-handoff") {
+                    errors.extend(runtime_field_goal_reasons(rt, &format!("{ow}.runtimeExpectation")));
+                } else {
+                    for r in goal_wording_reasons(rt) { errors.push(format!("{ow}.runtimeExpectation {r}")); }
+                }
+            }
+            for f in ["handoffIssue", "openIssue"] {
+                if let Some(v) = ov.get(f) {
+                    if !matches!(v, OVal::Null) && !v.as_str().is_some_and(is_issue_url) {
+                        errors.push(format!("{ow}: {f} must be null or issue URL"));
+                    }
+                }
+            }
+            if let Some(irefs) = ov.get("issueRefs") {
+                match irefs.as_arr() {
+                    None => errors.push(format!("{ow}: issueRefs must be an array")),
+                    Some(arr) => for v in arr {
+                        if !v.as_str().is_some_and(is_issue_url) { errors.push(format!("{ow}: bad issue URL")); }
+                    },
+                }
+            }
+            if let Some(sids) = ov.get("semanticItemIds") {
+                match sids.as_arr() {
+                    None => errors.push(format!("{ow}: semanticItemIds must be an array")),
+                    Some(arr) => for v in arr {
+                        if !v.as_str().is_some_and(is_semantic_id) { errors.push(format!("{ow}: unknown semantic item")); }
+                    },
+                }
+            }
+        },
     }
     match decisions.get("signOff").filter(|v| v.is_obj()) {
         None => errors.push("runtime-target-decisions.json: signOff missing".into()),
@@ -1927,19 +2095,39 @@ pub fn validate_decisions(decisions: &OVal, s: &Sources, errors: &mut Vec<String
             if so.get("required").and_then(OVal::as_bool) != Some(true) { errors.push("decisions.signOff.required must be true".into()); }
             if so.get("userSignOffRequired").and_then(OVal::as_bool) != Some(false) { errors.push("decisions.signOff.userSignOffRequired must be false".into()); }
             if so.get("userRequired").is_some_and(|v| v.as_bool() != Some(false)) { errors.push("decisions.signOff.userRequired must be false".into()); }
+            if so.has_key("decidedBy") && !has_lead_word(get_str(so, "decidedBy")) {
+                errors.push("decisions.signOff.decidedBy must name lead when present".into());
+            }
+            for (k, v) in so.as_obj().unwrap_or(&[]) {
+                if k == "items" || k == "userSignOffRequired" || k == "required" { continue; }
+                if let Some(t) = v.as_str() {
+                    if has_user_signoff_requirement(t) { errors.push(format!("decisions.signOff.{k} contains user-required sign-off wording")); }
+                }
+            }
             let items = so.get("items").and_then(OVal::as_arr).unwrap_or(&[]);
             if items.is_empty() { errors.push("decisions.signOff.items must be non-empty".into()); }
             let mut so_ids = HashSet::new();
             for item in items {
                 let id = get_str(item, "id");
                 let iw = format!("decisions.signOff.items[{id}]");
+                for f in ["id", "scope", "title", "decision", "status", "signedBy", "date", "rationale"] {
+                    if !item.has_key(f) { errors.push(format!("{iw}: missing field {f}")); }
+                }
                 if get_str(item, "status") != "signed-off" { errors.push(format!("{iw}: must be signed-off")); }
+                for f in ["title", "decision", "rationale"] {
+                    if get_str(item, f).trim().is_empty() { errors.push(format!("{iw}: {f} must be non-empty")); }
+                }
                 if !has_lead_word(get_str(item, "signedBy")) { errors.push(format!("{iw}: signedBy must name lead")); }
                 if get_str(item, "date").trim().is_empty() { errors.push(format!("{iw}: date required")); }
                 if has_target_open_marker(get_str(item, "decision")) { errors.push(format!("{iw}: open/TBD wording")); }
+                for f in ["title", "decision", "rationale", "scope"] {
+                    if let Some(t) = item.get(f).and_then(OVal::as_str) {
+                        for r in goal_wording_reasons(t) { errors.push(format!("{iw}.{f}: {r}")); }
+                    }
+                }
                 let txt = format!("{} {} {} {}", get_str(item, "decision"), get_str(item, "rationale"), get_str(item, "scope"), get_str(item, "title"));
                 if has_user_signoff_requirement(&txt) { errors.push(format!("{iw}: user-required sign-off wording")); }
-                so_ids.insert(id);
+                if !so_ids.insert(id) { errors.push(format!("{iw}: duplicate sign-off id")); }
             }
             for req_id in SIGN_OFF_IDS {
                 if !so_ids.contains(req_id) { errors.push(format!("decisions.signOff.items missing {req_id}")); }
@@ -1996,9 +2184,33 @@ pub fn validate_lc_metadata(lc: Option<&OVal>, counts: &OVal, lc_sum: Option<&Lc
                 if v != ls.classification[k] { errors.push(format!("{w}.classification.{k} disagrees with matrix")); }
             }
         }
+        for (k, _) in cls.as_obj().unwrap_or(&[]) {
+            if !LEAN_CLASSIFICATIONS.contains(&k.as_str()) {
+                errors.push(format!("{w}.classification contains unsupported key {k}"));
+            }
+        }
         if sum != tot_rules { errors.push(format!("{w}.classification sum {sum} != {tot_rules}")); }
+        for (f, k) in [
+            ("leanModelComplete", "lean-model-complete"),
+            ("bridgeableNow", "bridgeable-now"),
+            ("runtimeDependentBridge", "runtime-dependent-bridge"),
+            ("policy", "policy"),
+        ] {
+            if lc.get(f).and_then(OVal::as_i64) != cls.get(k).and_then(OVal::as_i64) {
+                errors.push(format!("{w}.{f} disagrees with classification.{k}"));
+            }
+        }
     } else {
         errors.push(format!("{w}.classification must be an object"));
+    }
+    if let (Some(bnb), Some(ubn), Some(bn)) = (
+        lc.get("bridgeableNowBridged").and_then(OVal::as_i64),
+        lc.get("unbridgedBridgeableNow").and_then(OVal::as_i64),
+        lc.get("bridgeableNow").and_then(OVal::as_i64),
+    ) {
+        if bnb + ubn != bn {
+            errors.push(format!("{w}.bridgeableNowBridged + unbridgedBridgeableNow must equal bridgeableNow ({bn})"));
+        }
     }
     if lc.get("unbridgedBridgeableNow").and_then(OVal::as_i64) != Some(0) { errors.push(format!("{w}.unbridgedBridgeableNow must be 0")); }
     if let Some(ls) = lc_sum {
@@ -2020,29 +2232,60 @@ pub fn validate_lc_metadata(lc: Option<&OVal>, counts: &OVal, lc_sum: Option<&Lc
     if lc.get("pureLeanGapsRemaining").and_then(OVal::as_i64) != Some(0) { errors.push(format!("{w}.pureLeanGapsRemaining must be 0")); }
     if lc.get("p3Closed").and_then(OVal::as_i64) != Some(3) { errors.push(format!("{w}.p3Closed must be 3")); }
     if lc.get("fakeBridges").and_then(OVal::as_i64) != Some(0) { errors.push(format!("{w}.fakeBridges must be 0")); }
-    if let Some(rc) = lc.get("rtoCoverage").filter(|v| v.is_obj()) {
-        if rc.get("rtoGroups").and_then(OVal::as_u64) != Some(rto_cov.rto_groups as u64) || rc.get("rtoGroups").and_then(OVal::as_u64) != Some(RTO_GROUP_COUNT as u64) {
-            errors.push(format!("{w}.rtoCoverage.rtoGroups invalid"));
-        }
-        if rc.get("ruleIds").and_then(OVal::as_u64) != Some(rto_cov.rule_ids.len() as u64) || rc.get("ruleIds").and_then(OVal::as_u64) != Some(RTO_RULE_ID_COUNT as u64) {
-            errors.push(format!("{w}.rtoCoverage.ruleIds invalid"));
+    if lc.get("rtoGroups").and_then(OVal::as_u64) != Some(RTO_GROUP_COUNT as u64) {
+        errors.push(format!("{w}.rtoGroups must be {RTO_GROUP_COUNT}"));
+    }
+    if lc.get("rtoRuleIds").and_then(OVal::as_u64) != Some(RTO_RULE_ID_COUNT as u64) {
+        errors.push(format!("{w}.rtoRuleIds must be {RTO_RULE_ID_COUNT}"));
+    }
+    match lc.get("rtoCoverage").filter(|v| v.is_obj()) {
+        None => errors.push(format!("{w}.rtoCoverage must be an object")),
+        Some(rc) => {
+            if rc.get("rtoGroups").and_then(OVal::as_u64) != Some(RTO_GROUP_COUNT as u64)
+                || rc.get("rtoGroups").and_then(OVal::as_u64) != Some(rto_cov.rto_groups as u64)
+            {
+                errors.push(format!("{w}.rtoCoverage.rtoGroups invalid"));
+            }
+            if rc.get("ruleIds").and_then(OVal::as_u64) != Some(RTO_RULE_ID_COUNT as u64)
+                || rc.get("ruleIds").and_then(OVal::as_u64) != Some(rto_cov.rule_ids.len() as u64)
+            {
+                errors.push(format!("{w}.rtoCoverage.ruleIds invalid"));
+            }
         }
     }
-    if let Some(nrr) = lc.get("nonRtoResiduals").and_then(OVal::as_arr) {
-        if nrr.is_empty() { errors.push(format!("{w}.nonRtoResiduals must be non-empty")); }
-        if let Some(ls) = lc_sum {
-            for rid in &ls.outside_rto {
-                if !nrr.iter().any(|x| x.as_str().is_some_and(|s| s == rid || s.starts_with(&format!("{rid}#")))) {
-                    errors.push(format!("{w}.nonRtoResiduals missing {rid}"));
+    match lc.get("nonRtoResiduals").and_then(OVal::as_arr) {
+        None => errors.push(format!("{w}.nonRtoResiduals must be a non-empty array")),
+        Some(nrr) => {
+            if nrr.is_empty() { errors.push(format!("{w}.nonRtoResiduals must be a non-empty array")); }
+            for x in nrr {
+                if x.as_str().is_none_or(|s| s.trim().is_empty()) {
+                    errors.push(format!("{w}.nonRtoResiduals entries must be non-empty strings"));
+                }
+            }
+            if let Some(ls) = lc_sum {
+                for rid in &ls.outside_rto {
+                    if !nrr.iter().any(|x| x.as_str().is_some_and(|s| s == rid || s.starts_with(&format!("{rid}#")))) {
+                        errors.push(format!("{w}.nonRtoResiduals missing {rid}"));
+                    }
                 }
             }
         }
     }
-    if let (Some(got), Some(exp)) = (lc.get("modelProofCoverage"), lc_sum.and_then(|x| x.model_cov.as_ref())) {
-        compare_coverage_object(got, exp, &format!("{w}.modelProofCoverage"), errors);
-    }
-    if let (Some(got), Some(exp)) = (lc.get("bridgeCoverage"), lc_sum.and_then(|x| x.bridge_cov.as_ref())) {
-        compare_coverage_object(got, exp, &format!("{w}.bridgeCoverage"), errors);
+    for (field, exp_opt) in [
+        ("modelProofCoverage", lc_sum.and_then(|x| x.model_cov.as_ref())),
+        ("bridgeCoverage", lc_sum.and_then(|x| x.bridge_cov.as_ref())),
+    ] {
+        match lc.get(field).filter(|v| !matches!(v, OVal::Null)) {
+            None => errors.push(format!("{w}.{field} is required")),
+            Some(got) => match exp_opt {
+                Some(exp) => compare_coverage_object(got, exp, &format!("{w}.{field}"), errors),
+                None => {
+                    if coverage_core(got).is_none() {
+                        errors.push(format!("{w}.{field} must be a number or object with rules/count"));
+                    }
+                }
+            },
+        }
     }
 }
 
@@ -2929,6 +3172,9 @@ pub fn validate_matrix_shape(matrix: &OVal, s: &Sources, decisions: &OVal, count
         if md.get(f).and_then(OVal::as_f64) != Some(0.0) { errors.push(format!("matrix.metadata: {f} must be numeric 0")); }
     }
     if matrix.has_key("formalProofDebt") { errors.push("matrix: formalProofDebt is stale".into()); }
+    if matrix.get("modelSyncDebt").and_then(OVal::as_f64).is_none() {
+        errors.push("matrix: modelSyncDebt must be numeric 0".into());
+    }
     let Some(rules) = matrix.get("rules").and_then(OVal::as_arr) else { errors.push("matrix: rules must be an array".into()); return; };
     if rules.len() != 316 { errors.push(format!("matrix: expected 316 rules, found {}", rules.len())); }
     let ctx = make_ctx(s, decisions);
@@ -2936,6 +3182,14 @@ pub fn validate_matrix_shape(matrix: &OVal, s: &Sources, decisions: &OVal, count
     for row in rules {
         let rid = get_str(row, "ruleId");
         let w = format!("matrix.rules[{rid}]");
+        if !row.is_obj() { errors.push(format!("{w}: must be an object")); continue; }
+        for f in [
+            "ruleId", "domain", "title", "targetClass", "authorityLabel", "canonicalRuleOrDefault",
+            "evidenceConfidence", "publicDivergence", "formalStatus", "runtimeExpectation",
+            "handoffIssue", "openIssue", "status",
+        ] {
+            if !row.has_key(f) { errors.push(format!("{w}: missing required field {f}")); }
+        }
         let Some(&rule) = ctx.rule_by_id.get(rid) else { errors.push(format!("{w}: ruleId not in registry")); continue; };
         if !seen.insert(rid) { errors.push(format!("{w}: duplicate ruleId")); }
         if get_str(row, "domain") != get_str(rule, "domain") { errors.push(format!("{w}: domain drift")); }
@@ -2950,18 +3204,42 @@ pub fn validate_matrix_shape(matrix: &OVal, s: &Sources, decisions: &OVal, count
         }
         if has_unresolved_text_marker(get_str(row, "canonicalRuleOrDefault")) { errors.push(format!("{w}: bad canonicalRuleOrDefault wording")); }
         if has_unresolved_text_marker(get_str(row, "runtimeExpectation")) { errors.push(format!("{w}: bad runtimeExpectation wording")); }
+        if has_unresolved_text_marker(get_str(row, "title")) { errors.push(format!("{w}: bad title wording")); }
         if st == "runtime-handoff" { errors.extend(runtime_field_goal_reasons(get_str(row, "runtimeExpectation"), &format!("{w}.runtimeExpectation"))); }
         else { for r in goal_wording_reasons(get_str(row, "runtimeExpectation")) { errors.push(format!("{w}.runtimeExpectation {r}")); } }
-        if let Some(hi) = row.get("handoffIssue").and_then(OVal::as_str) { if !is_issue_url(hi) { errors.push(format!("{w}: bad handoffIssue")); } }
-        if let Some(oi) = row.get("openIssue").and_then(OVal::as_str) { if !is_issue_url(oi) { errors.push(format!("{w}: bad openIssue")); } }
+        for f in ["handoffIssue", "openIssue"] {
+            if let Some(v) = row.get(f) {
+                if !matches!(v, OVal::Null) && !v.as_str().is_some_and(is_issue_url) {
+                    errors.push(format!("{w}: bad {f}"));
+                }
+            }
+        }
+        match row.get("issueRefs").and_then(OVal::as_arr) {
+            None => errors.push(format!("{w}: issueRefs must be an array")),
+            Some(arr) => for u in arr {
+                if !u.as_str().is_some_and(is_issue_url) { errors.push(format!("{w}: bad issueRef")); }
+            },
+        }
         if st == "runtime-handoff" && !row.get("handoffIssue").is_some_and(OVal::js_truthy) && !row.get("openIssue").is_some_and(OVal::js_truthy) {
             errors.push(format!("{w}: runtime-handoff requires handoffIssue or openIssue"));
         }
         let pd = row.get("publicDivergence").unwrap_or(&OVal::Null);
         let divs = ctx.div_by_rule.get(rid).map(Vec::as_slice).unwrap_or(&[]);
-        if !PUBLIC_DIVERGENCE_STATUSES.contains(&get_str(pd, "status")) { errors.push(format!("{w}: invalid publicDivergence.status")); }
-        if pd.get("count").and_then(OVal::as_u64) != Some(divs.len() as u64) { errors.push(format!("{w}: publicDivergence.count drift")); }
-        if get_str(pd, "summary").trim().is_empty() || has_unresolved_text_marker(get_str(pd, "summary")) { errors.push(format!("{w}: bad publicDivergence.summary")); }
+        if !pd.is_obj() {
+            errors.push(format!("{w}: publicDivergence must be an object"));
+        } else {
+            if !PUBLIC_DIVERGENCE_STATUSES.contains(&get_str(pd, "status")) { errors.push(format!("{w}: invalid publicDivergence.status")); }
+            let exp_ids: Vec<String> = sorted_unique_strings(divs.iter().map(|d| get_str(d, "id").to_string()));
+            let got_ids: Vec<String> = sorted_unique_strings(pd.get("divergenceIds").and_then(OVal::as_arr).unwrap_or(&[]).iter().filter_map(OVal::as_str).map(String::from));
+            if pd.get("count").and_then(OVal::as_u64) != Some(divs.len() as u64) { errors.push(format!("{w}: publicDivergence.count drift")); }
+            if got_ids != exp_ids { errors.push(format!("{w}: publicDivergence.divergenceIds mismatch")); }
+            let exp_cls: Vec<String> = sorted_unique_strings(divs.iter().map(|d| get_str(d, "classification").to_string()));
+            let got_cls: Vec<String> = pd.get("classifications").and_then(OVal::as_arr).unwrap_or(&[]).iter().filter_map(OVal::as_str).map(String::from).collect();
+            if got_cls != exp_cls { errors.push(format!("{w}: publicDivergence.classifications mismatch")); }
+            if get_str(pd, "summary").trim().is_empty() || has_unresolved_text_marker(get_str(pd, "summary")) { errors.push(format!("{w}: bad publicDivergence.summary")); }
+            let exp_st = default_pub_div_status(get_str(row, "targetClass"), divs.len());
+            if get_str(pd, "status") != exp_st { errors.push(format!("{w}: publicDivergence.status expected {exp_st}")); }
+        }
         if let Some(fsx) = row.get("formalStatus").filter(|v| v.is_obj()) {
             let mp = ctx.map_by_id.get(rid).copied().unwrap_or(&OVal::Null);
             let rp = ctx.rep_by_id.get(rid).copied().unwrap_or(&OVal::Null);
@@ -2975,12 +3253,31 @@ pub fn validate_matrix_shape(matrix: &OVal, s: &Sources, decisions: &OVal, count
                 || fsx.get("conformanceClass") != mp.get("conformanceClass")
                 || fsx.get("conformanceStatus") != rp.get("status")
                 || fsx.get("oracleVectorCount") != mp.get("oracleVectors")
+                || fsx.get("handoffPriority") != mp.get("handoffPriority")
             {
                 errors.push(format!("{w}.formalStatus drift"));
+            }
+            if !fsx.get("oracleVectors").is_some_and(|v| v.is_arr() && rule.get("oracleVectors").is_some_and(|rv| oval_stable_equal(v, rv))) {
+                errors.push(format!("{w}.formalStatus.oracleVectors drift"));
             }
         } else {
             errors.push(format!("{w}: formalStatus missing"));
         }
+    }
+    match matrix.get("domains").and_then(OVal::as_arr) {
+        Some(doms) if doms.len() == 8 => {
+            for d in doms {
+                let did = get_str(d, "id");
+                let actual = rules.iter().filter(|r| get_str(r, "domain") == did).count();
+                if d.get("ruleCount").and_then(OVal::as_u64) != Some(actual as u64) {
+                    errors.push(format!("matrix.domains[{did}]: ruleCount drift"));
+                }
+                if d.get("ruleIds").and_then(OVal::as_arr).map(<[OVal]>::len) != Some(actual) {
+                    errors.push(format!("matrix.domains[{did}]: ruleIds drift"));
+                }
+            }
+        }
+        _ => errors.push("matrix.domains: expected 8 domains".into()),
     }
     let sem_items = matrix.get("semanticItems").and_then(OVal::as_arr).unwrap_or(&[]);
     if sem_items.len() != 11 { errors.push("matrix.semanticItems: expected 11 items".into()); }
@@ -3011,11 +3308,27 @@ pub fn validate_matrix_shape(matrix: &OVal, s: &Sources, decisions: &OVal, count
             errors.push("matrix.signOff flags invalid".into());
         }
         let items = so.get("items").and_then(OVal::as_arr).unwrap_or(&[]);
+        if items.is_empty() { errors.push("matrix.signOff.items must be non-empty".into()); }
         for id in SIGN_OFF_IDS {
             if !items.iter().any(|i| get_str(i, "id") == id) { errors.push(format!("matrix.signOff missing {id}")); }
         }
         for i in items {
-            if get_str(i, "status") != "signed-off" { errors.push("matrix.signOff item not signed-off".into()); }
+            let iw = format!("matrix.signOff[{}]", get_str(i, "id"));
+            if get_str(i, "status") != "signed-off" { errors.push(format!("{iw}: not signed-off")); }
+            if !has_lead_word(get_str(i, "signedBy")) { errors.push(format!("{iw}: signedBy must name lead")); }
+            for f in ["date", "decision", "rationale"] {
+                if get_str(i, f).trim().is_empty() { errors.push(format!("{iw}: {f} must be non-empty")); }
+            }
+            let txt = format!("{} {} {} {}", get_str(i, "decision"), get_str(i, "rationale"), get_str(i, "scope"), get_str(i, "title"));
+            if has_user_signoff_requirement(&txt) { errors.push(format!("{iw}: user-required sign-off wording")); }
+        }
+        let sc = so.get("counts").unwrap_or(&OVal::Null);
+        if sc.get("pending").and_then(OVal::as_i64) != Some(0)
+            || sc.get("rejected").and_then(OVal::as_i64) != Some(0)
+            || sc.get("signedOff").and_then(OVal::as_u64) != Some(items.len() as u64)
+            || sc.get("total").and_then(OVal::as_u64) != Some(items.len() as u64)
+        {
+            errors.push("matrix.signOff.counts must be all signed-off (pending 0, rejected 0)".into());
         }
     } else {
         errors.push("matrix: missing signOff".into());
@@ -3024,11 +3337,80 @@ pub fn validate_matrix_shape(matrix: &OVal, s: &Sources, decisions: &OVal, count
         for k in ["rules", "domains", "bridgedRules", "bridgedProven", "bridgedPartial", "refinedRules", "divergences", "rulesWithDivergences", "decisions", "citations", "oracleVectorFiles", "oracleVectors", "coverageRows"] {
             if mc.get(k) != counts.get(k) { errors.push(format!("matrix.metadata.counts.{k} drift")); }
         }
+        let mx = mc.get("matrix").unwrap_or(&OVal::Null);
+        let exp_tc = sorted_count_oval(rules.iter().map(|r| get_str(r, "targetClass")));
+        let exp_auth = sorted_count_oval(rules.iter().map(|r| get_str(r, "authorityLabel")));
+        let exp_st = sorted_count_oval(rules.iter().map(|r| get_str(r, "status")));
+        if !mx.get("byTargetClass").is_some_and(|v| oval_stable_equal(v, &exp_tc)) { errors.push("matrix.metadata.counts.matrix.byTargetClass drift".into()); }
+        if !mx.get("byAuthorityLabel").is_some_and(|v| oval_stable_equal(v, &exp_auth)) { errors.push("matrix.metadata.counts.matrix.byAuthorityLabel drift".into()); }
+        if !mx.get("byStatus").is_some_and(|v| oval_stable_equal(v, &exp_st)) { errors.push("matrix.metadata.counts.matrix.byStatus drift".into()); }
+        let rh_cnt = rules.iter().filter(|r| get_str(r, "status") == "runtime-handoff").count() as u64;
+        let res_cnt = rules.iter().filter(|r| get_str(r, "status") == "resolved").count() as u64;
+        let rto_cnt = matrix.get("runtimeEquivalenceObligations").and_then(OVal::as_arr).map_or(0, <[OVal]>::len) as u64;
+        if mx.get("semanticItems").and_then(OVal::as_i64) != Some(11) { errors.push("matrix.metadata.counts.matrix.semanticItems drift".into()); }
+        if mx.get("runtimeHandoffRules").and_then(OVal::as_u64) != Some(rh_cnt) { errors.push("matrix.metadata.counts.matrix.runtimeHandoffRules drift".into()); }
+        if mx.get("resolvedRules").and_then(OVal::as_u64) != Some(res_cnt) { errors.push("matrix.metadata.counts.matrix.resolvedRules drift".into()); }
+        if mx.get("runtimeEquivalenceObligations").and_then(OVal::as_u64) != Some(rto_cnt) { errors.push("matrix.metadata.counts.matrix.runtimeEquivalenceObligations drift".into()); }
+        for &f in &REFERENCE_PERFECT_ZERO_FIELDS {
+            if mx.get(f).and_then(OVal::as_u64) != Some(zero_info[f].len() as u64) {
+                errors.push(format!("matrix.metadata.counts.matrix.{f} drift"));
+            }
+        }
     } else {
         errors.push("matrix.metadata.counts missing".into());
     }
     if let Some(fa) = matrix.get("formalAudit").filter(|v| v.is_obj()) {
-        if fa.get("counts").and_then(|c| c.get("bridgedRules")) != counts.get("bridgedRules") { errors.push("matrix.formalAudit.counts.bridgedRules drift".into()); }
+        let fc = fa.get("counts").unwrap_or(&OVal::Null);
+        let formal_c = counts.get("formal").unwrap_or(&OVal::Null);
+        for k in ["bridgedRules", "bridgedProven", "bridgedPartial", "refinedRules"] {
+            if fc.get(k) != counts.get(k) { errors.push(format!("matrix.formalAudit.counts.{k} drift")); }
+        }
+        if fc.get("bridgedRuntimeEquivalence") != formal_c.get("bridgedRuntimeEquivalence") {
+            errors.push("matrix.formalAudit.counts.bridgedRuntimeEquivalence drift".into());
+        }
+        if !fc.get("refinementStatus").is_some_and(|v| counts.get("refinementStatus").is_some_and(|e| oval_stable_equal(v, e))) {
+            errors.push("matrix.formalAudit.counts.refinementStatus drift".into());
+        }
+        if fc.get("semanticBlockers").and_then(OVal::as_i64) != Some(0)
+            || fa.get("semanticBlockers").and_then(OVal::as_arr).is_some_and(|a| !a.is_empty())
+        {
+            errors.push("matrix.formalAudit.semanticBlockers must be 0".into());
+        }
+        let exp_bridged: Vec<String> = sorted_unique_strings(rules.iter().filter(|r| r.get("formalStatus").is_some_and(|fs| get_str(fs, "refinementStatus") != "none")).map(|r| get_str(r, "ruleId").to_string()));
+        let exp_partial: Vec<String> = sorted_unique_strings(rules.iter().filter(|r| r.get("formalStatus").is_some_and(|fs| get_str(fs, "refinementStatus") == "partial")).map(|r| get_str(r, "ruleId").to_string()));
+        let exp_refined: Vec<String> = sorted_unique_strings(rules.iter().filter(|r| r.get("formalStatus").is_some_and(|fs| get_str(fs, "classification") == "refined")).map(|r| get_str(r, "ruleId").to_string()));
+        for (k, exp) in [("bridgedRuleIds", exp_bridged), ("refinedRuleIds", exp_refined), ("partialRefinementRuleIds", exp_partial)] {
+            let got: Vec<String> = fa.get(k).and_then(OVal::as_arr).unwrap_or(&[]).iter().filter_map(OVal::as_str).map(String::from).collect();
+            if got != exp { errors.push(format!("matrix.formalAudit.{k} drift")); }
+        }
+        let gates = fa.get("gates").unwrap_or(&OVal::Null);
+        if gates.get("zeroWarnings").and_then(OVal::as_bool) != Some(true)
+            || gates.get("standardAxiomsOnly").and_then(OVal::as_bool) != Some(true)
+            || gates.get("noSorryAdmit").and_then(OVal::as_bool) != Some(true)
+        {
+            errors.push("matrix.formalAudit.gates must keep zeroWarnings/standardAxiomsOnly/noSorryAdmit true".into());
+        }
+        for k in ["c4SpecAudits", "c4RefinementAudits", "refinementModules", "ruleTheoremClaims"] {
+            if !matches!((gates.get(k), formal_c.get(k)), (Some(g), Some(e)) if oval_stable_equal(g, e)) {
+                errors.push(format!("matrix.formalAudit.gates.{k} drift"));
+            }
+        }
+        if fa.get("fakeBridgeAudit").and_then(|fb| fb.get("fakeBridges")).and_then(OVal::as_i64) != Some(0)
+            || fa.get("fakeBridgeAudit").and_then(|fb| fb.get("partialToProvenDrift")).and_then(OVal::as_i64) != Some(0)
+        {
+            errors.push("matrix.formalAudit.fakeBridgeAudit must show fakeBridges 0 / partialToProvenDrift 0".into());
+        }
+        let rto_cnt = matrix.get("runtimeEquivalenceObligations").and_then(OVal::as_arr).map_or(0, <[OVal]>::len) as u64;
+        if fa.get("runtimeEquivalenceObligationCount").and_then(OVal::as_u64) != Some(rto_cnt) {
+            errors.push("matrix.formalAudit.runtimeEquivalenceObligationCount drift".into());
+        }
+        let note_txt = format!("{} {}", get_str(fa, "note"), get_str(fa, "status"));
+        if !contains_word_ci(&note_txt, "goal v15") {
+            errors.push("matrix.formalAudit must state Goal v15 separation".into());
+        }
+        for r in goal_wording_reasons(&note_txt) {
+            errors.push(format!("matrix.formalAudit: {r}"));
+        }
     } else {
         errors.push("matrix: missing formalAudit".into());
     }
@@ -3036,28 +3418,158 @@ pub fn validate_matrix_shape(matrix: &OVal, s: &Sources, decisions: &OVal, count
         let rc = ro.get("counts").unwrap_or(&OVal::Null);
         let mm = rc.get("mismatch").unwrap_or(&OVal::Null);
         let exp_mm = counts.get("mismatch").unwrap_or(&OVal::Null);
-        if mm.get("rules") != exp_mm.get("rules") || mm.get("newFindingRules").and_then(OVal::as_i64) != Some(0) {
-            errors.push("matrix.runtimeOnly.counts.mismatch drift".into());
+        for k in ["rules", "vectors", "newFindingRules", "newFindingVectors"] {
+            if mm.get(k) != exp_mm.get(k) { errors.push(format!("matrix.runtimeOnly.counts.mismatch.{k} drift")); }
+        }
+        if mm.get("newFindingRules").and_then(OVal::as_i64) != Some(0) || mm.get("newFindingVectors").and_then(OVal::as_i64) != Some(0) {
+            errors.push("conformance mismatch must have 0 new-finding rules/vectors".into());
+        }
+        if !rc.get("conformanceStatus").is_some_and(|v| counts.get("conformanceStatus").is_some_and(|e| oval_stable_equal(v, e))) {
+            errors.push("matrix.runtimeOnly.counts.conformanceStatus drift".into());
+        }
+        if !rc.get("adapter").is_some_and(|v| counts.get("adapter").is_some_and(|e| oval_stable_equal(v, e))) {
+            errors.push("matrix.runtimeOnly.counts.adapter drift".into());
         }
         let xw = ro.get("crosswalk").unwrap_or(&OVal::Null);
         let xw_c = rc.get("crosswalk").unwrap_or(&OVal::Null);
         let exp_xw = counts.get("crosswalk").unwrap_or(&OVal::Null);
-        if xw.get("entryCount") != exp_xw.get("entries") || xw_c.get("entries") != exp_xw.get("entries") || xw.get("unsupportedCount") != exp_xw.get("unsupported") || xw_c.get("unsupported") != exp_xw.get("unsupported") || xw.get("explainedRuntimeLagCount") != exp_xw.get("explainedRuntimeLag") || xw_c.get("explainedRuntimeLag") != exp_xw.get("explainedRuntimeLag") {
+        if xw.get("entryCount") != exp_xw.get("entries")
+            || xw_c.get("entries") != exp_xw.get("entries")
+            || xw.get("unsupportedCount") != exp_xw.get("unsupported")
+            || xw_c.get("unsupported") != exp_xw.get("unsupported")
+            || xw.get("explainedRuntimeLagCount") != exp_xw.get("explainedRuntimeLag")
+            || xw_c.get("explainedRuntimeLag") != exp_xw.get("explainedRuntimeLag")
+            || xw_c.get("explained") != exp_xw.get("explained")
+            || xw.get("explainedCount") != exp_xw.get("explained")
+            || xw.get("unappliedCount") != exp_xw.get("unapplied")
+        {
             errors.push("matrix.runtimeOnly.crosswalk drift".into());
         }
+        let exp_lag: Vec<String> = sorted_unique_strings(
+            s.crosswalk.get("rules").and_then(OVal::as_obj).unwrap_or(&[]).iter()
+                .filter(|(_, v)| get_str(v, "verdict") == "explained" && v.get("issue").is_some_and(OVal::js_truthy))
+                .map(|(k, _)| k.clone())
+        );
+        let got_lag: Vec<String> = xw.get("explainedLagRules").and_then(OVal::as_arr).unwrap_or(&[]).iter().filter_map(OVal::as_str).map(String::from).collect();
+        if got_lag != exp_lag { errors.push("matrix.runtimeOnly.crosswalk.explainedLagRules drift".into()); }
         let exp_bl = counts.get("blocking").unwrap_or(&OVal::Null);
-        if rc.get("blocking") != exp_bl.get("rules") || ro.get("blocking").and_then(|b| b.get("rules")) != exp_bl.get("rules") {
+        let bl = ro.get("blocking").unwrap_or(&OVal::Null);
+        if rc.get("blocking") != exp_bl.get("rules")
+            || bl.get("rules") != exp_bl.get("rules")
+            || get_str(bl, "status") != "pass"
+            || bl.get("violations").and_then(OVal::as_i64) != Some(0)
+            || bl.get("existingTestsPass").and_then(OVal::as_bool) != Some(true)
+        {
             errors.push("matrix.runtimeOnly.blocking drift".into());
         }
-        if ro.get("existingTests").and_then(|e| e.get("pass")) != counts.get("existingTests").and_then(|e| e.get("pass")) {
-            errors.push("matrix.runtimeOnly.existingTests drift".into());
+        let exp_et = counts.get("existingTests").unwrap_or(&OVal::Null);
+        let et_c = rc.get("existingTests").unwrap_or(&OVal::Null);
+        let et = ro.get("existingTests").unwrap_or(&OVal::Null);
+        for k in ["tests", "pass", "fail"] {
+            if et_c.get(k) != exp_et.get(k) || et.get(k) != exp_et.get(k) {
+                errors.push(format!("matrix.runtimeOnly.existingTests.{k} drift"));
+            }
+        }
+        if et.get("complete") != exp_et.get("complete") {
+            errors.push("matrix.runtimeOnly.existingTests.complete drift".into());
+        }
+        let exp_rh: Vec<String> = sorted_unique_strings(rules.iter().filter(|r| get_str(r, "status") == "runtime-handoff").map(|r| get_str(r, "ruleId").to_string()));
+        let got_rh: Vec<String> = ro.get("runtimeHandoffRuleIds").and_then(OVal::as_arr).unwrap_or(&[]).iter().filter_map(OVal::as_str).map(String::from).collect();
+        if rc.get("runtimeHandoffRules").and_then(OVal::as_u64) != Some(exp_rh.len() as u64)
+            || ro.get("runtimeHandoffRuleCount").and_then(OVal::as_u64) != Some(exp_rh.len() as u64)
+            || got_rh != exp_rh
+        {
+            errors.push("matrix.runtimeOnly.runtimeHandoffRuleIds drift".into());
+        }
+        if ro.has_key("dataHandoffRuleCount") || ro.has_key("dataHandoffRuleIds") || rc.has_key("dataHandoffRules") {
+            errors.push("matrix.runtimeOnly still carries stale data-handoff fields".into());
         }
     } else {
         errors.push("matrix: missing runtimeOnly".into());
     }
     if let Some(al) = matrix.get("authorityLedger").filter(|v| v.is_obj()) {
+        if let Some(ac) = al.get("counts").filter(|v| v.is_obj()) {
+            for k in ["citations", "divergences", "rulesWithDivergences", "decisions", "oracleVectorFiles", "oracleVectors"] {
+                if ac.get(k) != counts.get(k) { errors.push(format!("matrix.authorityLedger.counts.{k} drift")); }
+            }
+            if ac.get("unlabelledRuleIds").and_then(OVal::as_arr).is_some_and(|a| !a.is_empty())
+                || ac.get("unlabelledSemanticItemIds").and_then(OVal::as_arr).is_some_and(|a| !a.is_empty())
+            {
+                errors.push("matrix.authorityLedger: unlabelled targets present".into());
+            }
+            if ac.get("semanticUnresolvedRules").and_then(OVal::as_u64).unwrap_or(0) != su_r.len() as u64
+                || ac.get("semanticUnresolvedSemanticItems").and_then(OVal::as_u64).unwrap_or(0) != su_i.len() as u64
+            {
+                errors.push("matrix.authorityLedger semanticUnresolved counts drift".into());
+            }
+            if ac.get("ruleRowsWithAuthority").and_then(OVal::as_i64) != Some(316) {
+                errors.push("matrix.authorityLedger: ruleRowsWithAuthority must be 316".into());
+            }
+            if ac.get("semanticItemsWithAuthority").and_then(OVal::as_i64) != Some(11) {
+                errors.push("matrix.authorityLedger: semanticItemsWithAuthority must be 11".into());
+            }
+            let ic_cnt = rules.iter().filter(|r| get_str(r, "authorityLabel") == "C4-internal-canonical").count() as u64;
+            if ac.get("internalCanonicalRules").and_then(OVal::as_u64).unwrap_or(0) != ic_cnt {
+                errors.push("matrix.authorityLedger.counts.internalCanonicalRules drift".into());
+            }
+        } else {
+            errors.push("matrix.authorityLedger.counts missing".into());
+        }
+        if al.get("decisionRegister").and_then(OVal::as_arr).map(<[OVal]>::len) != Some(29) {
+            errors.push("matrix.authorityLedger.decisionRegister must contain 29 decisions".into());
+        }
+        if al.get("modelCorrections").and_then(OVal::as_arr).map(<[OVal]>::len) != Some(11) {
+            errors.push("matrix.authorityLedger.modelCorrections must contain 11 decisions".into());
+        }
+        if !al.get("internalCanonicalRuleIds").is_some_and(OVal::is_arr) {
+            errors.push("matrix.authorityLedger.internalCanonicalRuleIds missing".into());
+        }
         if al.get("unlabelled").and_then(|u| u.get("targetCount")).and_then(OVal::as_i64) != Some(0) {
             errors.push("matrix.authorityLedger.unlabelled.targetCount must be 0".into());
+        }
+    } else {
+        errors.push("matrix: missing authorityLedger".into());
+    }
+    match matrix.get("policyBoundary").filter(|v| v.is_obj()) {
+        None => errors.push("matrix: missing policyBoundary".into()),
+        Some(pb) => {
+            if !pb.get("items").and_then(OVal::as_arr).is_some_and(|a| !a.is_empty()) {
+                errors.push("matrix.policyBoundary.items must be non-empty".into());
+            }
+            if pb.get("signOffPresent").and_then(OVal::as_bool) != Some(true) {
+                errors.push("matrix.policyBoundary.signOffPresent must be true".into());
+            }
+            let refs = pb.get("signOffRefs").and_then(OVal::as_arr).unwrap_or(&[]);
+            for id in SIGN_OFF_IDS {
+                if !refs.iter().any(|x| x.as_str() == Some(id)) {
+                    errors.push(format!("matrix.policyBoundary.signOffRefs missing {id}"));
+                }
+            }
+        }
+    }
+    if let Some(rrm) = matrix.get("runtimeReadiness").filter(|v| !matches!(v, OVal::Null)) {
+        if !rrm.is_obj() {
+            errors.push("matrix.runtimeReadiness must be an object or null".into());
+        } else {
+            if get_str(rrm, "status") != SCHEMA_STATUS { errors.push("matrix.runtimeReadiness.status invalid".into()); }
+            if rrm.get("readyForRuntime").and_then(OVal::as_bool) != Some(true)
+                || rrm.get("readyForGoalV14").and_then(OVal::as_bool) != Some(true)
+                || rrm.get("readyForGoalV15").and_then(OVal::as_bool) != Some(true)
+            {
+                errors.push("matrix.runtimeReadiness flags must be true".into());
+            }
+            match (rrm.get("leanCompleteness"), decisions.get("leanCompleteness")) {
+                (Some(rl), Some(dl)) if rl.is_obj() && oval_stable_equal(rl, dl) => {}
+                _ => errors.push("matrix.runtimeReadiness.leanCompleteness differs from decisions".into()),
+            }
+            for stale in ["readyForGoalV13", "readyForGoalV12", "formalProofDebt"] {
+                if rrm.has_key(stale) { errors.push(format!("matrix.runtimeReadiness.{stale} is stale")); }
+            }
+            for &f in &REFERENCE_PERFECT_ZERO_FIELDS {
+                if rrm.get(f).is_some_and(|v| v.as_f64() != Some(0.0)) {
+                    errors.push(format!("matrix.runtimeReadiness.{f} must be 0"));
+                }
+            }
         }
     }
 }
@@ -3455,13 +3967,26 @@ pub fn run_write(root: &Path) -> MatrixRunResult {
         return MatrixRunResult { ok: false, errors, notes, output_json: String::new() };
     };
     let counts = validate_sources(&s, &mut errors);
-    let decisions = read_ordered_json(&root.join(DECISIONS_JSON)).ok();
-    let dec_text = read_text(&root.join(DECISIONS_JSON)).unwrap_or_default();
+    let dec_path = root.join(DECISIONS_JSON);
+    let dec_text = match read_text(&dec_path) {
+        Ok(t) => t,
+        Err(e) => {
+            errors.push(format!("{DECISIONS_JSON}: {e}"));
+            return MatrixRunResult { ok: false, errors, notes, output_json: String::new() };
+        }
+    };
+    let decisions = match super::parse_ordered_json(&dec_text) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(format!("{DECISIONS_JSON}: invalid JSON: {e}"));
+            return MatrixRunResult { ok: false, errors, notes, output_json: String::new() };
+        }
+    };
     let lc_inputs = read_lean_inputs(root);
-    let (Some(c), Some(dec)) = (counts, decisions) else {
-        if !root.join(DECISIONS_JSON).exists() { errors.push(format!("{DECISIONS_JSON}: missing")); }
+    let Some(c) = counts else {
         return MatrixRunResult { ok: false, errors, notes, output_json: String::new() };
     };
+    let dec = decisions;
     validate_decisions(&dec, &s, &mut errors);
     let (lc_sum, rto_cov) = validate_lc_inputs(&lc_inputs, &s, &dec, Some(&c), &mut errors);
     validate_lc_metadata(dec.get("leanCompleteness"), &c, lc_sum.as_ref(), &rto_cov, &mut errors);
@@ -3488,14 +4013,20 @@ pub fn run_check(root: &Path) -> MatrixRunResult {
     let Some(s) = load_sources(root, &mut errors) else {
         return MatrixRunResult { ok: false, errors, notes: Vec::new(), output_json: String::new() };
     };
-    let decisions = match read_ordered_json(&root.join(DECISIONS_JSON)) {
-        Ok(v) => v,
+    let dec_text = match read_text(&root.join(DECISIONS_JSON)) {
+        Ok(t) => t,
         Err(e) => {
             errors.push(format!("{DECISIONS_JSON}: {e}"));
             return MatrixRunResult { ok: false, errors, notes: Vec::new(), output_json: String::new() };
         }
     };
-    let dec_text = read_text(&root.join(DECISIONS_JSON)).unwrap_or_default();
+    let decisions = match super::parse_ordered_json(&dec_text) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(format!("{DECISIONS_JSON}: invalid JSON: {e}"));
+            return MatrixRunResult { ok: false, errors, notes: Vec::new(), output_json: String::new() };
+        }
+    };
     let lc_inputs = read_lean_inputs(root);
     let committed_text = match read_text(&root.join(MATRIX_JSON)) {
         Ok(t) => t,
@@ -3538,4 +4069,126 @@ pub fn run_check(root: &Path) -> MatrixRunResult {
         Vec::new()
     };
     MatrixRunResult { ok: errors.is_empty(), errors, notes, output_json: String::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_coverage_object_strict_bidirectional_and_int_uint_parity() {
+        let exp = OVal::obj_from(vec![
+            ("rules", OVal::UInt(316)),
+            ("total", OVal::UInt(316)),
+            ("pct", OVal::Int(100)),
+        ]);
+        let same_int = OVal::obj_from(vec![
+            ("rules", OVal::Int(316)),
+            ("total", OVal::Int(316)),
+            ("pct", OVal::UInt(100)),
+        ]);
+        let mut errs = Vec::new();
+        compare_coverage_object(&same_int, &exp, "cov", &mut errs);
+        assert!(errs.is_empty(), "Int/UInt parity should pass: {errs:?}");
+
+        // Valid subset (decisions.bridgeCoverage omits 7 matrix-only accounting keys).
+        let subset = OVal::obj_from(vec![("rules", OVal::Int(316)), ("total", OVal::Int(316))]);
+        let mut sub_errs = Vec::new();
+        compare_coverage_object(&subset, &exp, "cov", &mut sub_errs);
+        assert!(sub_errs.is_empty(), "valid subset should pass: {sub_errs:?}");
+
+        for bad in [
+            OVal::obj(),
+            OVal::Null,
+            OVal::obj_from(vec![("other", OVal::Int(1))]),
+            OVal::obj_from(vec![("rules", OVal::Int(316)), ("total", OVal::Int(316)), ("pct", OVal::Int(100)), ("extra", OVal::Int(1))]),
+        ] {
+            let mut e = Vec::new();
+            compare_coverage_object(&bad, &exp, "cov", &mut e);
+            assert!(!e.is_empty(), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn validate_lc_metadata_catches_missing_and_extra_fields() {
+        let counts = OVal::obj_from(vec![
+            ("rules", OVal::Int(316)),
+            ("bridgedRules", OVal::Int(10)),
+            ("bridgedProven", OVal::Int(10)),
+            ("refinedRules", OVal::Int(10)),
+            ("formal", OVal::obj_from(vec![
+                ("bridgedRuntimeEquivalence", OVal::Int(0)),
+                ("c4SpecAudits", OVal::Int(1)),
+                ("c4RefinementAudits", OVal::Int(1)),
+                ("refinementModules", OVal::Int(1)),
+                ("ruleTheoremClaims", OVal::Int(1)),
+            ])),
+        ]);
+        let rto_cov = RtoCoverage {
+            rto_groups: 10,
+            rule_ids: (0..273).map(|i| format!("r.{i}")).collect(),
+        };
+        let lc = OVal::obj_from(vec![
+            ("status", OVal::str("lean-complete")),
+            ("matrix", OVal::str(LEAN_COMPLETENESS_MATRIX)),
+            ("handoffPack", OVal::str(HANDOFF_PACK)),
+            ("totalRules", OVal::Int(316)),
+            ("leanModelComplete", OVal::Int(299)), // disagrees with classification.lean-model-complete=300
+            ("bridgeableNow", OVal::Int(6)),
+            ("bridgeableNowBridged", OVal::Int(5)), // 5 + 0 != 6
+            ("unbridgedBridgeableNow", OVal::Int(0)),
+            ("runtimeDependentBridge", OVal::Int(5)),
+            ("policy", OVal::Int(5)),
+            ("classification", OVal::obj_from(vec![
+                ("lean-model-complete", OVal::Int(300)),
+                ("bridgeable-now", OVal::Int(6)),
+                ("runtime-dependent-bridge", OVal::Int(5)),
+                ("policy", OVal::Int(5)),
+                ("bogus-extra", OVal::Int(0)),
+            ])),
+            ("modelProofCoverage", OVal::obj()),
+            ("bridgeCoverage", OVal::Null),
+            ("bridgedRules", OVal::Int(10)),
+            ("bridgedProven", OVal::Int(10)),
+            ("bridgedRuntimeEquivalence", OVal::Int(0)),
+            ("refinedRules", OVal::Int(10)),
+            ("c4SpecAudits", OVal::Int(1)),
+            ("c4RefinementAudits", OVal::Int(1)),
+            ("refinementModules", OVal::Int(1)),
+            ("ruleTheoremClaims", OVal::Int(1)),
+            ("pureLeanGapsRemaining", OVal::Int(0)),
+            ("p3Closed", OVal::Int(3)),
+            ("fakeBridges", OVal::Int(0)),
+            ("rtoGroups", OVal::Int(9)),
+            ("rtoRuleIds", OVal::Int(272)),
+            ("rtoCoverage", OVal::Int(10)),
+            ("nonRtoResiduals", OVal::Arr(vec![OVal::str("")])),
+            ("readyForGoalV15", OVal::Bool(true)),
+        ]);
+        let mut errs = Vec::new();
+        validate_lc_metadata(Some(&lc), &counts, None, &rto_cov, &mut errs);
+        for needle in [
+            "unsupported key bogus-extra",
+            "leanModelComplete disagrees",
+            "bridgeableNowBridged + unbridgedBridgeableNow",
+            "rtoGroups must be 10",
+            "rtoRuleIds must be 273",
+            "rtoCoverage must be an object",
+            "nonRtoResiduals entries must be non-empty strings",
+            "modelProofCoverage must be a number or object",
+            "bridgeCoverage is required",
+        ] {
+            assert!(errs.iter().any(|e| e.contains(needle)), "missing '{needle}' in {errs:?}");
+        }
+    }
+
+    #[test]
+    fn run_write_and_check_report_corrupt_decisions_json() {
+        let dir = crate::c4_checks::create_temp_dir("rtm-corrupt").expect("temp dir");
+        let w = run_write(&dir);
+        assert!(!w.ok && !w.errors.is_empty());
+        let c = run_check(&dir);
+        assert!(!c.ok && !c.errors.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -551,6 +551,30 @@ where
         if opts.c4_check && !opts.is_c4_mode() {
             return Err("--check requires --module <name> or a --c4-* mode".to_string());
         }
+        if opts.is_c4_mode() {
+            let action_count = usize::from(opts.c4_check)
+                + usize::from(opts.write_output)
+                + usize::from(opts.emit_baseline)
+                + usize::from(opts.dump_counts)
+                + usize::from(opts.selftest)
+                + usize::from(opts.json);
+            if action_count > 1 {
+                return Err(
+                    "Sub-mode flags (--check, --write, --emit-baseline, --dump-counts, --selftest, --json) are mutually exclusive for --c4-* modes"
+                        .to_string(),
+                );
+            }
+            if opts.json
+                && !(opts.c4_economy_no_arbitrage
+                    || opts.c4_item_integrity
+                    || opts.c4_d2_reconciliation)
+            {
+                return Err(
+                    "--json requires --c4-economy-no-arbitrage, --c4-item-integrity, or --c4-d2-reconciliation"
+                        .to_string(),
+                );
+            }
+        }
         if opts.root_dir.is_some()
             && !(opts.check_tables
                 || opts.check_syntax
@@ -662,5 +686,10 @@ mod tests {
         assert!(c2.c4_reference_status && c2.selftest);
 
         assert!(parse_args(["--check"], cwd).is_err());
+        assert!(parse_args(["--c4-depth-matrix", "--check", "--write"], cwd).is_err());
+        assert!(parse_args(["--c4-reference-status", "--check", "--selftest"], cwd).is_err());
+        assert!(parse_args(["--c4-runtime-target-matrix", "--check", "--dump-counts"], cwd).is_err());
+        assert!(parse_args(["--c4-item-integrity", "--check", "--json"], cwd).is_err());
+        assert!(parse_args(["--c4-depth-matrix", "--json"], cwd).is_err());
     }
 }

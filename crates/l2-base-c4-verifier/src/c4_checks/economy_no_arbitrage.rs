@@ -328,10 +328,9 @@ fn load_recipes(recipes_csv_path: &Path) -> Result<Vec<EconomyRecipe>, String> {
             continue;
         }
         let parts: Vec<&str> = line.split(';').collect();
-        // Matches JS check_economy_no_arbitrage.mjs column check verbatim so
-        // economy-arbitrage-baseline.json stays byte-exact (note: recipes.csv
-        // rows currently have 11 fields, so this intentionally yields 0 recipes).
-        if parts.len() < 12 {
+        // recipes.csv rows have 11 fields (0..=10, often with a trailing ';');
+        // parts[10] is success_rate.
+        if parts.len() < 11 {
             continue;
         }
         let Ok(recipe_id) = parts[2].trim().parse::<i64>() else {
@@ -346,7 +345,12 @@ fn load_recipes(recipes_csv_path: &Path) -> Result<Vec<EconomyRecipe>, String> {
         if !product_count.is_finite() {
             continue;
         }
-        let success_rate = parts[11].trim().parse::<f64>().unwrap_or(f64::NAN);
+        let Ok(success_rate) = parts[10].trim().parse::<f64>() else {
+            continue;
+        };
+        if !success_rate.is_finite() {
+            continue;
+        }
         recipes.push(EconomyRecipe {
             recipe_id,
             name: parts[1].to_string(),
@@ -744,5 +748,33 @@ mod tests {
         assert_eq!(mats.len(), 2);
         assert_eq!(mats[0].item_id, 1864);
         assert_eq!(mats[0].count, 2.0);
+    }
+
+    #[test]
+    fn load_recipes_parses_11_col_csv_and_detects_arbitrage() {
+        let dir = crate::c4_checks::create_temp_dir("econ-csv").expect("temp dir");
+        let csv_path = dir.join("recipes.csv");
+        // Both 11-column rows (no trailing ';') and trailing-';' rows parse success_rate from parts[10].
+        let csv = "\
+dwarven;cheap_craft;1;9001;1;[100(1)];200;1;[9001(1)],[57(0)];10;100;\n\
+common;no_trail;2;9002;1;[100(2)];200;1;[9002(1)],[57(0)];10;50\n\
+dwarven;bad_rate;3;9003;1;[100(1)];200;1;[9003(1)],[57(0)];10;NaN;\n";
+        std::fs::write(&csv_path, csv).expect("write csv");
+        let recipes = load_recipes(&csv_path).expect("load recipes");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(recipes.len(), 2);
+        assert_eq!(recipes[0].success_rate, 100.0);
+        assert_eq!(recipes[1].success_rate, 50.0);
+
+        let mut prices = HashMap::new();
+        prices.insert(100, ItemPriceInfo { price: 10.0, name: "Mat".into() });
+        prices.insert(200, ItemPriceInfo { price: 100.0, name: "Prod".into() });
+        let mut cheapest = BTreeMap::new();
+        cheapest.insert(100, 10.0);
+        let res = evaluate_economy(&prices, &[], &cheapest, &recipes, 0.0);
+        assert_eq!(res.fully_vendorable_recipes, 2);
+        assert_eq!(res.recipe_arbitrage.len(), 2);
+        assert_eq!(res.recipe_arbitrage[0].recipe_id, 1);
+        assert!((res.recipe_arbitrage[0].profit - 40.0).abs() < 1e-9);
     }
 }

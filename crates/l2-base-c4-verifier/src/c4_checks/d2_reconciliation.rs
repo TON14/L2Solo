@@ -564,6 +564,18 @@ fn compute_closure(rows: &[RecRow], target_ids: &HashSet<i64>, include_ids: bool
     ])
 }
 
+fn canonical_stackable_for(snap_by_id: &HashMap<i64, &OVal>, id: i64) -> Option<bool> {
+    snap_by_id.get(&id).map(|row| row.get("stackable").is_some_and(OVal::js_truthy))
+}
+
+fn canonical_max_count_for(snap_by_id: &HashMap<i64, &OVal>, id: i64) -> OVal {
+    snap_by_id
+        .get(&id)
+        .and_then(|row| row.get("maxCount"))
+        .cloned()
+        .unwrap_or(OVal::Null)
+}
+
 pub fn collect_d2_reconciliation(root: &Path) -> Result<OVal, String> {
     let audit = collect_d2_audit(root)?;
     let e = &audit.expected;
@@ -728,7 +740,11 @@ pub fn collect_d2_reconciliation(root: &Path) -> Result<OVal, String> {
     let mut miss_type_order = Vec::new();
     let mut miss_type_map = HashMap::new();
     for &id in &local_missing_ids {
-        let t = snap_by_id[&id].get("type").and_then(OVal::as_str).unwrap_or("");
+        let t = snap_by_id
+            .get(&id)
+            .and_then(|r| r.get("type"))
+            .and_then(OVal::as_str)
+            .unwrap_or("");
         inc_ord(&mut miss_type_order, &mut miss_type_map, t);
     }
 
@@ -971,9 +987,13 @@ pub fn collect_d2_reconciliation(root: &Path) -> Result<OVal, String> {
     let mut f_to_t = Vec::new();
     let mut t_to_f = Vec::new();
     for &id in &local_order {
-        let row = local_by_id[&id];
+        let Some(row) = local_by_id.get(&id).copied() else {
+            return Err(format!("missing local item entry for selfId {id}"));
+        };
         let flag = row.get("etc").and_then(|etc| etc.get("stackable"));
-        let canonical = snap_by_id[&id].get("stackable").is_some_and(OVal::js_truthy);
+        let Some(canonical) = canonical_stackable_for(&snap_by_id, id) else {
+            return Err(format!("missing canonical snapshot entry for local selfId {id}"));
+        };
         match flag {
             None => {
                 le_m += 1;
@@ -1001,8 +1021,9 @@ pub fn collect_d2_reconciliation(root: &Path) -> Result<OVal, String> {
     let mut f_to_t_order = Vec::new();
     let mut f_to_t_kinds = HashMap::new();
     for &id in &f_to_t {
-        let k = local_by_id[&id]
-            .get("template")
+        let k = local_by_id
+            .get(&id)
+            .and_then(|r| r.get("template"))
             .and_then(|t| t.get("kind"))
             .and_then(OVal::as_str)
             .unwrap_or("?");
@@ -1084,7 +1105,9 @@ pub fn collect_d2_reconciliation(root: &Path) -> Result<OVal, String> {
         let Some(&it) = snap_by_id.get(&id) else {
             continue;
         };
-        let row = local_by_id[&id];
+        let Some(row) = local_by_id.get(&id).copied() else {
+            return Err(format!("missing local item entry for selfId {id}"));
+        };
         let tpl = row.get("template");
         let p_v = tpl.and_then(|t| t.get("price"));
         let m_v = tpl.and_then(|t| t.get("mass"));
@@ -1186,7 +1209,7 @@ pub fn collect_d2_reconciliation(root: &Path) -> Result<OVal, String> {
                 ("referencedByRecipe", OVal::Bool(refd)),
                 (
                     "canonicalMaxCount",
-                    snap_by_id[&id].get("maxCount").cloned().unwrap_or(OVal::Null),
+                    canonical_max_count_for(&snap_by_id, id),
                 ),
             ])
         })
@@ -1634,5 +1657,16 @@ mod tests {
         assert!(diffs.iter().any(|d| d.contains("root.x")));
         assert!(diffs.iter().any(|d| d.contains("root.y: missing key")));
         assert!(diffs.iter().any(|d| d.contains("root.z: unexpected key")));
+    }
+
+    #[test]
+    fn missing_snapshot_helpers_do_not_panic() {
+        let mut snap: HashMap<i64, &OVal> = HashMap::new();
+        let row = OVal::obj_from(vec![("stackable", OVal::Bool(true)), ("maxCount", OVal::Int(99))]);
+        snap.insert(57, &row);
+        assert_eq!(canonical_stackable_for(&snap, 57), Some(true));
+        assert_eq!(canonical_stackable_for(&snap, 999_999), None);
+        assert_eq!(canonical_max_count_for(&snap, 57), OVal::Int(99));
+        assert_eq!(canonical_max_count_for(&snap, 999_999), OVal::Null);
     }
 }

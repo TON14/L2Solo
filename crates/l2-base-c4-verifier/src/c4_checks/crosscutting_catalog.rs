@@ -753,9 +753,12 @@ fn has_goal_v14_rt_stale(s: &str) -> bool {
         let left_ok = idx == 0 || !super::is_word_byte(low.as_bytes()[idx - 1]);
         let after = idx + "goal v14".len();
         if left_ok {
-            let tail = low[after..].trim_start();
-            if tail.starts_with("clean-core") || tail.starts_with("runtime") {
-                return true;
+            let raw_tail = &low[after..];
+            if raw_tail.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+                let tail = raw_tail.trim_start();
+                if tail.starts_with("clean-core") || tail.starts_with("runtime") {
+                    return true;
+                }
             }
         }
         pos = after;
@@ -771,7 +774,9 @@ fn has_decision_stale(s: &str) -> Option<String> {
         }
     }
     let tp = "tracked in pr-";
-    if let Some(idx) = low.find(tp) {
+    let mut pos = 0usize;
+    while let Some(rel) = low[pos..].find(tp) {
+        let idx = pos + rel;
         let after = idx + tp.len();
         if after < low.len()
             && low.as_bytes()[after].is_ascii_alphabetic()
@@ -780,6 +785,7 @@ fn has_decision_stale(s: &str) -> Option<String> {
         {
             return Some("tracked in PR-X".to_string());
         }
+        pos = after;
     }
     let pending_conf = format!("pending until {}", "conformance refresh");
     if low.contains(&pending_conf) {
@@ -843,10 +849,12 @@ fn validate_catalog(div: &OVal, inv: &OVal) -> Vec<String> {
     if counts.get("rulesWithDivergences").and_then(OVal::as_u64) != Some(unique_rules.len() as u64) {
         errors.push("rulesWithDivergences count mismatch".into());
     }
-    if let Some(open_u) = counts.get("openUnresolved").and_then(OVal::as_i64) {
-        if open_u != 0 {
-            errors.push(format!("openUnresolved must be 0, found {open_u}"));
-        }
+    if counts.get("openUnresolved").and_then(OVal::as_i64) != Some(0) {
+        let got = counts
+            .get("openUnresolved")
+            .map(format_js_json_compact)
+            .unwrap_or_else(|| "missing".into());
+        errors.push(format!("openUnresolved must be 0, found {got}"));
     }
     for (k, v) in div
         .get("zeroFields")

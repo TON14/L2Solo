@@ -121,12 +121,12 @@ fn match_after_ws_prefix_ci(s: &str, prefix_ci: &str, suffixes_ci: &[&str]) -> b
         if let Some(first) = s[after..].bytes().next() {
             if first.is_ascii_whitespace() {
                 for suf in suffixes_ci {
-                    if tail.len() >= suf.len() && tail[..suf.len()].eq_ignore_ascii_case(suf) {
+                    let tb = tail.as_bytes();
+                    let sb = suf.as_bytes();
+                    if tb.len() >= sb.len() && tb[..sb.len()].eq_ignore_ascii_case(sb) {
                         if *suf == "runtime" {
                             // Require word boundary after "runtime" when suffix is exact word.
-                            if tail.len() == suf.len()
-                                || !is_word_byte(tail.as_bytes()[suf.len()])
-                            {
+                            if tb.len() == sb.len() || !is_word_byte(tb[sb.len()]) {
                                 return true;
                             }
                         } else {
@@ -148,8 +148,10 @@ fn match_after_ws_prefix_starts_ci(s: &str, prefix_ci: &str, suffixes_ci: &[&str
         if let Some(first) = s[after..].bytes().next() {
             if first.is_ascii_whitespace() {
                 let tail = s[after..].trim_start();
+                let tb = tail.as_bytes();
                 for suf in suffixes_ci {
-                    if tail.len() >= suf.len() && tail[..suf.len()].eq_ignore_ascii_case(suf) {
+                    let sb = suf.as_bytes();
+                    if tb.len() >= sb.len() && tb[..sb.len()].eq_ignore_ascii_case(sb) {
                         return true;
                     }
                 }
@@ -318,9 +320,10 @@ fn has_ready_flag_true(s: &str, flag_name: &str) -> bool {
         let after = idx + flag_name.len();
         if let Some(rest) = s[after..].strip_prefix(':') {
             let trimmed = rest.trim_start();
-            if trimmed.len() >= 4
-                && trimmed[..4].eq_ignore_ascii_case("true")
-                && (trimmed.len() == 4 || !is_word_byte(trimmed.as_bytes()[4]))
+            let tb = trimmed.as_bytes();
+            if tb.len() >= 4
+                && tb[..4].eq_ignore_ascii_case(b"true")
+                && (tb.len() == 4 || !is_word_byte(tb[4]))
             {
                 return true;
             }
@@ -403,13 +406,19 @@ fn has_reg_bad(s: &str) -> Option<&'static str> {
     if low.contains("no goal v13") {
         return Some("no Goal v13");
     }
-    if let Some(idx) = low.find("not part of") {
+    let mut pos = 0usize;
+    while let Some(rel) = low[pos..].find("not part of") {
+        let idx = pos + rel;
         let after = idx + "not part of".len();
         let dot = low[after..].find('.').map_or(low.len(), |d| after + d);
-        let lim = (after + 70).min(dot);
+        let mut lim = (after + 70).min(dot);
+        while lim > after && !low.is_char_boundary(lim) {
+            lim -= 1;
+        }
         if low[after..lim].contains("goal v13") {
             return Some("not part of Goal v13");
         }
+        pos = after;
     }
     None
 }
@@ -2694,5 +2703,23 @@ mod tests {
     fn reference_status_selftest_102_cases() {
         let count = run_reference_status_selftest().expect("reference status selftest passed");
         assert_eq!(count, 102);
+    }
+
+    #[test]
+    fn utf8_multibyte_and_multi_occurrence_safety() {
+        assert!(!match_after_ws_prefix_ci("Goal v14 Lean — 316", "goal v14", &["runtime"]));
+        assert!(!match_after_ws_prefix_starts_ci("Goal v14 — clean", "goal v14", &["clean-core"]));
+        assert!(!has_ready_flag_true("readyForGoalV15: —x", "readyForGoalV15"));
+        assert!(!has_ready_flag_true("readyForGoalV15: ok—x", "readyForGoalV15"));
+        assert!(has_ready_flag_true("readyForGoalV15: true—x", "readyForGoalV15"));
+        let pad = "a".repeat(69);
+        assert_eq!(
+            has_reg_bad(&format!("not part of {pad}—end")),
+            None
+        );
+        assert_eq!(
+            has_reg_bad("not part of scope. not part of goal v13x"),
+            Some("not part of Goal v13")
+        );
     }
 }
