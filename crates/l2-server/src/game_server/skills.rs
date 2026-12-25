@@ -1157,7 +1157,17 @@ fn raid_curse_boss_for_skill(
     }
 
     let mut recipient_keys: Vec<String> = vec![target_id.to_string()];
-    if matches!(semantic.target.as_str(), "party" | "ally" | "corpse_ally") {
+    if semantic.target == "corpse_ally" {
+        for dead_ally_id in collect_mass_resurrect_targets(
+            state,
+            player_id,
+            l2_cold_world_core::resurrect::MASS_RESURRECTION_RADIUS,
+        ) {
+            if dead_ally_id != target_id {
+                recipient_keys.push(dead_ally_id.to_string());
+            }
+        }
+    } else if matches!(semantic.target.as_str(), "party" | "ally") {
         let radius = if semantic.radius > 0.0 {
             semantic.radius
         } else {
@@ -4637,54 +4647,9 @@ fn apply_resurrection_skill(
         cast.resurrect_percent,
     );
     if cast.skill_id == 1254 {
-        let Some(&caster_conn) = state.char_to_conn.get(&i64::from(player_id)) else {
-            return;
-        };
-        let Some(caster_snap) = state.hot_world.get_entity(player_id) else {
-            return;
-        };
-        let Some(caster) = state.sessions.get(&caster_conn).and_then(|s| {
-            let actor = s.actor.as_ref()?;
-            Some(l2_cold_world_core::resurrect::MassResurrectCaster {
-                id: player_id,
-                clan_id: actor.clan_id,
-                ally_id: actor.clan_ally_id,
-                party_id: s
-                    .party_id
-                    .map(|id| id.min(i64::MAX as u64) as i64)
-                    .unwrap_or(0),
-                x: f64::from(caster_snap.x),
-                y: f64::from(caster_snap.y),
-            })
-        }) else {
-            return;
-        };
-        let mut candidates: Vec<l2_cold_world_core::resurrect::MassResurrectCandidate> = state
-            .sessions
-            .values()
-            .filter(|s| s.phase == ConnPhase::InWorld)
-            .filter_map(|s| {
-                let actor = s.actor.as_ref()?;
-                let id = u32::try_from(actor.char_id).ok()?;
-                let snap = state.hot_world.get_entity(id)?;
-                Some(l2_cold_world_core::resurrect::MassResurrectCandidate {
-                    id,
-                    clan_id: actor.clan_id,
-                    ally_id: actor.clan_ally_id,
-                    party_id: s
-                        .party_id
-                        .map(|pid| pid.min(i64::MAX as u64) as i64)
-                        .unwrap_or(0),
-                    dead: (snap.flags & FLAG_ALIVE) == 0,
-                    x: f64::from(snap.x),
-                    y: f64::from(snap.y),
-                })
-            })
-            .collect();
-        candidates.sort_by_key(|c| c.id);
-        let targets = l2_cold_world_core::resurrect::mass_resurrect_targets(
-            caster,
-            &candidates,
+        let targets = collect_mass_resurrect_targets(
+            state,
+            player_id,
             l2_cold_world_core::resurrect::MASS_RESURRECTION_RADIUS,
         );
         for target_id in targets {
@@ -4764,6 +4729,59 @@ pub(super) fn maybe_interrupt_player_cast_on_damage(
 }
 
 /// Emits `ConfirmDlg (0xed)` for a resurrection offer when allowed by the better-offer guard.
+fn collect_mass_resurrect_targets(
+    state: &WorldState,
+    player_id: u32,
+    radius: f64,
+) -> Vec<u32> {
+    let Some(&caster_conn) = state.char_to_conn.get(&i64::from(player_id)) else {
+        return Vec::new();
+    };
+    let Some(caster_snap) = state.hot_world.get_entity(player_id) else {
+        return Vec::new();
+    };
+    let Some(caster) = state.sessions.get(&caster_conn).and_then(|s| {
+        let actor = s.actor.as_ref()?;
+        Some(l2_cold_world_core::resurrect::MassResurrectCaster {
+            id: player_id,
+            clan_id: actor.clan_id,
+            ally_id: actor.clan_ally_id,
+            party_id: s
+                .party_id
+                .map(|id| id.min(i64::MAX as u64) as i64)
+                .unwrap_or(0),
+            x: f64::from(caster_snap.x),
+            y: f64::from(caster_snap.y),
+        })
+    }) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<l2_cold_world_core::resurrect::MassResurrectCandidate> = state
+        .sessions
+        .values()
+        .filter(|s| s.phase == ConnPhase::InWorld)
+        .filter_map(|s| {
+            let actor = s.actor.as_ref()?;
+            let id = u32::try_from(actor.char_id).ok()?;
+            let snap = state.hot_world.get_entity(id)?;
+            Some(l2_cold_world_core::resurrect::MassResurrectCandidate {
+                id,
+                clan_id: actor.clan_id,
+                ally_id: actor.clan_ally_id,
+                party_id: s
+                    .party_id
+                    .map(|pid| pid.min(i64::MAX as u64) as i64)
+                    .unwrap_or(0),
+                dead: (snap.flags & FLAG_ALIVE) == 0,
+                x: f64::from(snap.x),
+                y: f64::from(snap.y),
+            })
+        })
+        .collect();
+    candidates.sort_by_key(|c| c.id);
+    l2_cold_world_core::resurrect::mass_resurrect_targets(caster, &candidates, radius)
+}
+
 fn offer_resurrection_confirm_dlg(
     state: &mut WorldState,
     caster_id: u32,
@@ -7749,6 +7767,68 @@ mod tests {
         assert!(
             !effs_after.iter().any(|e| e.id == 9991),
             "dispellable paralyze must be cleansed by Purify (1018)"
+        );
+
+        // 7. begin_skill_approach clamps across a solid geodata wall (no MoveToPawn 0x60)
+        //    and emits MoveToPawn (0x60) on open terrain (positive control).
+        state.sessions.get_mut(&1).unwrap().effects.clear();
+        state.sessions.get_mut(&1).unwrap().skill_approach = None;
+        state.hot_world.set_position(player_id, 100.0, 100.0, -200.0);
+        state.hot_world.set_position(npc_id, 500.0, 100.0, -200.0);
+        let mut out_sk_wall = Vec::new();
+        begin_skill_approach(&mut state, 1, player_id, 1177, npc_id, 40.0, false, now + 100, &mut out_sk_wall);
+        let sk_wall_snap = state.hot_world.get_entity(player_id).unwrap();
+        assert!(
+            sk_wall_snap.dest_x > 100.0 && sk_wall_snap.dest_x < 256.0,
+            "begin_skill_approach must clamp destination before wall x=256, got {}",
+            sk_wall_snap.dest_x
+        );
+        assert!(
+            !out_sk_wall.iter().any(|cmd| {
+                let OutboundCmd::Send(_, frame) = cmd else { return false };
+                l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x60)
+            }),
+            "wall-clamped skill approach must not emit MoveToPawn (0x60)"
+        );
+        assert!(
+            out_sk_wall.iter().any(|cmd| {
+                let OutboundCmd::Send(_, frame) = cmd else { return false };
+                l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x01)
+            }),
+            "wall-clamped skill approach must emit clamped MoveToLocation (0x01)"
+        );
+        state.hot_world.set_position(player_id, 100.0, 400.0, -200.0);
+        state.hot_world.set_position(npc_id, 500.0, 400.0, -200.0);
+        let mut out_sk_open = Vec::new();
+        begin_skill_approach(&mut state, 1, player_id, 1177, npc_id, 40.0, false, now + 200, &mut out_sk_open);
+        assert!(
+            out_sk_open.iter().any(|cmd| {
+                let OutboundCmd::Send(_, frame) = cmd else { return false };
+                l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x60)
+            }),
+            "open-LOS skill approach must emit MoveToPawn (0x60)"
+        );
+
+        // 8. corpse_ally (Mass Resurrection 1254) checks dead clan/party allies in npc_hate.
+        let dead_conn: u64 = 2;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = 77;
+        let dead_clan_id = add_second_player(&mut state, &store, &world_data, dead_conn, "HeadlessDead", 500.0, 0.0);
+        state.sessions.get_mut(&dead_conn).unwrap().actor.as_mut().unwrap().clan_id = 77;
+        state.sessions.get_mut(&dead_conn).unwrap().party_id = None;
+        let _ = state.hot_world.set_position(dead_clan_id, 150.0, 400.0, -200.0);
+        let dflags = state.hot_world.get_entity(dead_clan_id).unwrap().flags;
+        let _ = state.hot_world.set_flags(dead_clan_id, dflags & !FLAG_ALIVE);
+        state.npc_world.record_npc_hate(npc_id, dead_clan_id, 50.0);
+        let mass_res_sem = resolve_rule(1254, 1, "Mass Resurrection", 0.0, 0.0, true, 0.0);
+        assert_eq!(
+            raid_curse_boss_for_skill(&state, 1, player_id, player_id, 34, &mass_res_sem),
+            Some(npc_id),
+            "Mass Resurrection (1254) covering a dead clanmate engaged with low-level raid boss must trigger 4215"
+        );
+        assert_eq!(
+            raid_curse_boss_for_skill(&state, 1, player_id, player_id, 33, &mass_res_sem),
+            None,
+            "Mass Resurrection (1254) at exact +8 level gap must not trigger 4215"
         );
     }
 }

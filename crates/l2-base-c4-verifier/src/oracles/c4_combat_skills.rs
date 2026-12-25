@@ -2033,8 +2033,27 @@ fn check_4_15_raid_boss_curse(
         if atk_leaked {
             gaps.push(format!("cursed_physical_attack_on_{PAN_DRYAD_ID}_emitted_Attack_0x05"));
         }
-        // Behavioral lockout under 4515: teleport to flat grounded open terrain so
-        // the walk rejection is genuinely caused by 4515 Petrification (not terrain Z).
+        // Behavioral lockout under 4515:
+        // (1) Test attack lockout FIRST while boss_pos is alive, in known_npcs, and selected.
+        let seq_lock_a_atk = rc_a.next_seq();
+        rc_a.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false)
+            .map_err(|e| fail_ev("raid 4515 lockout attack send failed", e))?;
+        let lock_a_atk_fail = rc_a
+            .wait_packet(seq_lock_a_atk, Duration::from_millis(1200), |p| p.opcode == Some(0x25))
+            .is_ok();
+        rc_a.pump(Duration::from_millis(250));
+        let lock_a_atk = rc_a.packets_from(seq_lock_a_atk).any(|p| {
+            p.opcode == Some(0x05)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == a_id
+        });
+        let lock_a_died = rc_a.packets_from(seq_pos).any(|p| {
+            p.opcode == Some(0x06)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == a_id
+        });
+        // (2) Test walk lockout on flat grounded open terrain (real floor z=-3232) on its own seq
+        //     so walk rejection is genuinely caused by 4515 Petrification (not terrain Z).
         const GROUNDED_WALK_SPOT: (i32, i32, i32) = (10_000, 150_000, -3_232);
         admin_teleport_and_appear(
             &mut rc_a,
@@ -2044,7 +2063,7 @@ fn check_4_15_raid_boss_curse(
             timeout,
         )
         .map_err(|e| fail_ev("raid 4515 lockout teleport failed", e))?;
-        let seq_lock_a = rc_a.next_seq();
+        let seq_lock_a_walk = rc_a.next_seq();
         rc_a.walk(
             GROUNDED_WALK_SPOT.0 + 64,
             GROUNDED_WALK_SPOT.1,
@@ -2054,23 +2073,18 @@ fn check_4_15_raid_boss_curse(
             GROUNDED_WALK_SPOT.2,
         )
         .map_err(|e| fail_ev("raid 4515 lockout walk send failed", e))?;
-        rc_a.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false)
-            .map_err(|e| fail_ev("raid 4515 lockout attack send failed", e))?;
-        rc_a.pump(Duration::from_millis(600));
-        let lock_a_moved = rc_a.packets_from(seq_lock_a).any(|p| {
+        let lock_a_walk_fail = rc_a
+            .wait_packet(seq_lock_a_walk, Duration::from_millis(1200), |p| p.opcode == Some(0x25))
+            .is_ok();
+        rc_a.pump(Duration::from_millis(250));
+        let lock_a_moved = rc_a.packets_from(seq_lock_a_walk).any(|p| {
             p.opcode == Some(0x01)
                 && p.body.len() >= 5
                 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == a_id
         });
-        let lock_a_atk = rc_a.packets_from(seq_lock_a).any(|p| {
-            p.opcode == Some(0x05)
-                && p.body.len() >= 5
-                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == a_id
-        });
-        let lock_a_fail = rc_a.packets_from(seq_lock_a).any(|p| p.opcode == Some(0x25));
-        if lock_a_moved || lock_a_atk || !lock_a_fail {
+        if lock_a_died || lock_a_atk || !lock_a_atk_fail || lock_a_moved || !lock_a_walk_fail {
             gaps.push(format!(
-                "raid_4515_behavioral_lockout_failed(moved={lock_a_moved},atk={lock_a_atk},fail={lock_a_fail})"
+                "raid_4515_behavioral_lockout_failed(died={lock_a_died},atk={lock_a_atk},atk_fail={lock_a_atk_fail},moved={lock_a_moved},walk_fail={lock_a_walk_fail})"
             ));
         }
         Ok(())
@@ -2211,8 +2225,27 @@ fn check_4_15_raid_boss_curse(
         if cast_leaked {
             gaps.push(format!("cursed_skill_cast_on_{PAN_DRYAD_ID}_emitted_MagicSkillUse_0x48"));
         }
-        // Behavioral lockout under 4215: move to flat grounded open terrain (real floor z=-3232)
-        // so Pan Dryad cannot kill rc_b and walk is never rejected for cliff Z mismatch.
+        // Behavioral lockout under 4215:
+        // (1) Test skill-cast lockout FIRST while boss_m_pos is alive, in known_npcs, and selected
+        //     (1177 is off cooldown because the cursed cast aborted before setting reuse).
+        let seq_lock_b_cast = rc_b.next_seq();
+        rc_b.skill_use(1177, false, false)
+            .map_err(|e| fail_ev("raid 4215 lockout skill send failed", e))?;
+        let lock_b_fail = rc_b
+            .wait_packet(seq_lock_b_cast, Duration::from_millis(1200), |p| p.opcode == Some(0x25))
+            .is_ok();
+        rc_b.pump(Duration::from_millis(250));
+        let lock_b_cast = rc_b.packets_from(seq_lock_b_cast).any(|p| {
+            p.opcode == Some(0x48)
+                && decode_magic_skill_use(&p.body).is_ok_and(|m| m.actor_id == b_id)
+        });
+        let lock_b_died = rc_b.packets_from(seq_m_pos).any(|p| {
+            p.opcode == Some(0x06)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id
+        });
+        // (2) Move to flat grounded open terrain (real floor z=-3232) and confirm movement
+        //     remains allowed under 4215 Silence on its own seq.
         const GROUNDED_WALK_SPOT: (i32, i32, i32) = (10_000, 150_000, -3_232);
         admin_teleport_and_appear(
             &mut rc_b,
@@ -2222,9 +2255,7 @@ fn check_4_15_raid_boss_curse(
             timeout,
         )
         .map_err(|e| fail_ev("raid 4215 lockout teleport failed", e))?;
-        let seq_lock_b = rc_b.next_seq();
-        rc_b.skill_use(1177, false, false)
-            .map_err(|e| fail_ev("raid 4215 lockout skill send failed", e))?;
+        let seq_lock_b_walk = rc_b.next_seq();
         rc_b.walk(
             GROUNDED_WALK_SPOT.0 + 64,
             GROUNDED_WALK_SPOT.1,
@@ -2234,25 +2265,18 @@ fn check_4_15_raid_boss_curse(
             GROUNDED_WALK_SPOT.2,
         )
         .map_err(|e| fail_ev("raid 4215 lockout walk send failed", e))?;
-        rc_b.pump(Duration::from_millis(600));
-        let lock_b_cast = rc_b.packets_from(seq_lock_b).any(|p| {
-            p.opcode == Some(0x48)
-                && decode_magic_skill_use(&p.body).is_ok_and(|m| m.actor_id == b_id)
-        });
-        let lock_b_fail = rc_b.packets_from(seq_lock_b).any(|p| p.opcode == Some(0x25));
-        let lock_b_moved = rc_b.packets_from(seq_lock_b).any(|p| {
-            p.opcode == Some(0x01)
-                && p.body.len() >= 5
-                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id
-        });
-        if lock_b_cast || !lock_b_fail || !lock_b_moved {
+        let lock_b_moved = rc_b
+            .wait_packet(seq_lock_b_walk, Duration::from_millis(1500), |p| {
+                p.opcode == Some(0x01)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id
+            })
+            .is_ok();
+        if lock_b_died || lock_b_cast || !lock_b_fail || !lock_b_moved {
             let lock_b_ops: Vec<Option<u8>> = rc_b
-                .packets_from(seq_lock_b)
+                .packets_from(seq_lock_b_cast)
                 .map(|p| p.opcode)
                 .collect();
-            let saw_die = rc_b
-                .packets_from(seq_m_neg)
-                .any(|p| p.opcode == Some(0x06));
             let hp_now = latest_actor_hp(&rc_b, b_id, 0);
             let abns: Vec<_> = rc_b
                 .packets_from(seq_m_pos)
@@ -2260,7 +2284,7 @@ fn check_4_15_raid_boss_curse(
                 .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
                 .collect();
             gaps.push(format!(
-                "raid_4215_behavioral_lockout_failed(cast={lock_b_cast},fail={lock_b_fail},moved={lock_b_moved},ops={lock_b_ops:?},saw_die={saw_die},hp={hp_now:?},abns={abns:?})"
+                "raid_4215_behavioral_lockout_failed(died={lock_b_died},cast={lock_b_cast},fail={lock_b_fail},moved={lock_b_moved},ops={lock_b_ops:?},hp={hp_now:?},abns={abns:?})"
             ));
         }
         Ok(())

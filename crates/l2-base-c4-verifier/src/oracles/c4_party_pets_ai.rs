@@ -3190,10 +3190,22 @@ fn check_live_geodata_movement_los(
             ));
         }
 
-        // 7) Out-of-range melee auto-approach across cliff MUST NOT MoveToPawn or cross GEO_WALL_MIN_X.
-        // Unequip Short Bow so attack_range drops to melee (40u < 256u).
+        // 7) Out-of-range melee auto-approach across cliff MUST NOT MoveToPawn or cross GEO_WALL_MIN_X,
+        //    and MUST emit either a clamped MoveToLocation (< GEO_WALL_MIN_X) or SysMsg 181 + ActionFailed.
+        // Unequip Short Bow and confirm via ItemsList (0x1b) so attack_range is truly melee (40u < 256u).
+        let seq_unequip = geo_a.next_seq();
         geo_a.use_item(bow_oid).map_err(fail_msg)?;
-        geo_a.pump(Duration::from_millis(200));
+        let bow_unequipped = geo_a
+            .wait_packet(seq_unequip, timeout, |p| {
+                p.opcode == Some(0x1b)
+                    && decode_items_list(&p.body).is_ok_and(|items| {
+                        items.items.iter().any(|i| i.object_id == bow_oid && !i.equipped)
+                    })
+            })
+            .is_ok();
+        if !bow_unequipped {
+            gaps.push("short_bow_unequip_not_confirmed_in_ItemsList_0x1b".to_string());
+        }
         admin_teleport_and_appear(
             &mut geo_a,
             GEO_START.0,
@@ -3240,12 +3252,29 @@ fn check_live_geodata_movement_los(
             decode_move_to_location(&p.body)
                 .is_some_and(|(oid, to, _)| oid == a_id && to.0 >= GEO_WALL_MIN_X)
         });
+        let appr_clamped = geo_a.packets_from(seq_appr).any(|p| {
+            decode_move_to_location(&p.body).is_some_and(|(oid, to, _)| {
+                oid == a_id && to.0 > GEO_START.0 && to.0 < GEO_WALL_MIN_X
+            })
+        });
+        let appr_saw_181 = geo_a.packets_from(seq_appr).any(|p| {
+            p.opcode == Some(0x64)
+                && decode_system_message(&p.body)
+                    .is_ok_and(|sm| sm.message_id == SYSMSG_CANT_SEE_TARGET)
+        });
+        let appr_saw_fail = geo_a
+            .packets_from(seq_appr)
+            .any(|p| p.opcode == Some(0x25));
         let appr_attacked = geo_a.packets_from(seq_appr).any(|p| {
             attack_src_dest(&p.body).is_some_and(|(src, _)| src == a_id)
         });
-        if appr_pawn || appr_crossed || appr_attacked {
+        if appr_pawn
+            || appr_crossed
+            || appr_attacked
+            || (!appr_clamped && !(appr_saw_181 && appr_saw_fail))
+        {
             gaps.push(format!(
-                "melee_approach_wall_bypass(move_to_pawn={appr_pawn},crossed={appr_crossed},attacked={appr_attacked})"
+                "melee_approach_wall_bypass(move_to_pawn={appr_pawn},crossed={appr_crossed},attacked={appr_attacked},clamped={appr_clamped},msg181={appr_saw_181},fail={appr_saw_fail})"
             ));
         }
 
@@ -3256,7 +3285,7 @@ fn check_live_geodata_movement_los(
             ));
         }
         Ok(format!(
-            "live geodata 19_21: cliff Z rejected, wall move blocked (clamped={wall_clamped}, rejected={wall_rejected}), long move & melee approach clamped, bow+skill LOS blocked with SysMsg 181 & non-vacuous HP/MP checks, open-LOS controls passed"
+            "live geodata 19_21: cliff Z rejected, wall move blocked (clamped={wall_clamped}, rejected={wall_rejected}), long move clamped, melee approach verified (clamped={appr_clamped}, msg181={appr_saw_181}, fail={appr_saw_fail}), bow+skill LOS blocked with SysMsg 181 & non-vacuous HP/MP checks, open-LOS controls passed"
         ))
     })();
     geo_a.logout_graceful(Duration::from_secs(2));
