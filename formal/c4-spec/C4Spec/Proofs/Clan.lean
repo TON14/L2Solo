@@ -919,13 +919,13 @@ theorem crestCheck_ok_iff (inClan : Bool) (privileges : Nat) (dissolving : Bool)
       · by_cases hz : byteLen = 0
         · simp [hb, hz]
         · have hnz : byteLen ≠ 0 := hz
-          by_cases hbig : 256 < byteLen
-          · have hdl : decide (byteLen ≤ 256) = false := by
-              have : ¬ (byteLen ≤ 256) := by omega
+          by_cases hbig : 3072 < byteLen
+          · have hdl : decide (byteLen ≤ 3072) = false := by
+              have : ¬ (byteLen ≤ 3072) := by omega
               simp [this]
             simp [hb, hz, hnz, hbig, hdl]
-          · have hdl0 : byteLen ≤ 256 := by omega
-            have hdl : decide (byteLen ≤ 256) = true := by simp [hdl0]
+          · have hdl0 : byteLen ≤ 3072 := by omega
+            have hdl : decide (byteLen ≤ 3072) = true := by simp [hdl0]
             by_cases hl : clanLevel < 3
             · have hge : decide (3 ≤ clanLevel) = false := by
                 have : ¬ (3 ≤ clanLevel) := by omega
@@ -948,15 +948,16 @@ theorem crestCheck_deleted_iff (inClan : Bool) (privileges : Nat) (dissolving : 
     · cases dissolving
       · by_cases hz : byteLen = 0
         · simp [hb, hz]
-        · by_cases hbig : 256 < byteLen <;> by_cases hl : clanLevel < 3 <;>
+        · by_cases hbig : 3072 < byteLen <;> by_cases hl : clanLevel < 3 <;>
             simp [hb, hz, hbig, hl]
       · simp
 
 theorem crestCheck_known :
     crestCheck true 8 false 3 256 = .ok ∧
+    crestCheck true 8 false 3 3072 = .ok ∧
     crestCheck true 8 false 0 0 = .deleted ∧
     crestCheck true 8 false 2 100 = .levelTooLow ∧
-    crestCheck true 8 false 3 257 = .crestTooLarge ∧
+    crestCheck true 8 false 3 3073 = .crestTooLarge ∧
     crestCheck true 8 true 3 100 = .clanDissolving ∧
     crestCheck true 0 false 3 100 = .noPrivilege ∧
     crestCheck false 8 false 3 100 = .noClan := by decide

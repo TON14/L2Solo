@@ -385,6 +385,9 @@ pub fn decode_pledge_crest(buf: &[u8]) -> Result<(i32, i32), RequestDecodeError>
     Ok((crest_id, clan_id))
 }
 
+/// C4 `RequestSetPledgeCrest` (`0x53`) maximum payload size in bytes (matches `MAX_CLAN_CREST_BYTES`).
+pub const MAX_SET_PLEDGE_CREST_BYTES: usize = 3072;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetPledgeCrestOutcome {
     TruncatedHeader,
@@ -827,7 +830,10 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0x4f => Ok(GameRequest::ClanWarWithdraw {
             name: decode_clan_war_name(buf)?,
         }),
-        0x53 => Ok(GameRequest::RequestSetPledgeCrest(decode_set_pledge_crest(buf, 256))),
+        0x53 => Ok(GameRequest::RequestSetPledgeCrest(decode_set_pledge_crest(
+            buf,
+            MAX_SET_PLEDGE_CREST_BYTES,
+        ))),
         0x55 => Ok(GameRequest::RequestGiveNickName {
             name: r.read_s()?,
             title: r.read_s()?,
@@ -1092,19 +1098,36 @@ mod tests {
         pp.extend_from_slice(&0x1ffi32.to_le_bytes());
         assert_eq!(decode_pledge_power(&pp).unwrap(), Some((55, 3, 0x1ff)));
 
-        // SetPledgeCrest outcomes
-        assert_eq!(decode_set_pledge_crest(&[0x53, 0, 0], 256), SetPledgeCrestOutcome::TruncatedHeader);
+        // SetPledgeCrest outcomes (C4 accepts up to 3072 bytes for BMP/DXT1 DDS crests).
+        assert_eq!(
+            decode_set_pledge_crest(&[0x53, 0, 0], MAX_SET_PLEDGE_CREST_BYTES),
+            SetPledgeCrestOutcome::TruncatedHeader
+        );
         let mut bad_sz = vec![0x53u8];
-        bad_sz.extend_from_slice(&500i32.to_le_bytes());
-        assert_eq!(decode_set_pledge_crest(&bad_sz, 256), SetPledgeCrestOutcome::InvalidSize(500));
+        bad_sz.extend_from_slice(&(MAX_SET_PLEDGE_CREST_BYTES as i32 + 1).to_le_bytes());
+        assert_eq!(
+            decode_set_pledge_crest(&bad_sz, MAX_SET_PLEDGE_CREST_BYTES),
+            SetPledgeCrestOutcome::InvalidSize(MAX_SET_PLEDGE_CREST_BYTES as i32 + 1)
+        );
         let mut ok_crest = vec![0x53u8];
         ok_crest.extend_from_slice(&4i32.to_le_bytes());
         ok_crest.extend_from_slice(b"DDS ");
         assert_eq!(
-            decode_set_pledge_crest(&ok_crest, 256),
+            decode_set_pledge_crest(&ok_crest, MAX_SET_PLEDGE_CREST_BYTES),
             SetPledgeCrestOutcome::Valid {
                 length: 4,
                 data: b"DDS ".to_vec()
+            }
+        );
+        let max_payload = vec![0x42u8; MAX_SET_PLEDGE_CREST_BYTES];
+        let mut max_crest = vec![0x53u8];
+        max_crest.extend_from_slice(&(MAX_SET_PLEDGE_CREST_BYTES as i32).to_le_bytes());
+        max_crest.extend_from_slice(&max_payload);
+        assert_eq!(
+            decode_set_pledge_crest(&max_crest, MAX_SET_PLEDGE_CREST_BYTES),
+            SetPledgeCrestOutcome::Valid {
+                length: MAX_SET_PLEDGE_CREST_BYTES as i32,
+                data: max_payload,
             }
         );
 

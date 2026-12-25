@@ -105,7 +105,7 @@ function refSetCrest(i) {
   if (i.dissolving) return { ok: false, code: 'clan_dissolving' };
   if (i.length === 0) return { ok: true, deleted: true, crestId: 0 };
   if (i.clanLevel < 3) return { ok: false, code: 'level_too_low' };
-  if (i.length > 256) return { ok: false, code: 'crest_too_large' };
+  if (i.length > 3072) return { ok: false, code: 'crest_too_large' };
   return { ok: true, deleted: false, highRange: true, byteLength: i.length };
 }
 function refLevelUp(i) {
@@ -255,9 +255,10 @@ function buildD67Clan(ctx) {
   ];
   const crests = [
     ['ok-256', { inClan: true, privileges: 8, dissolving: false, clanLevel: 3, length: 256 }],
+    ['ok-3072', { inClan: true, privileges: 8, dissolving: false, clanLevel: 3, length: 3072 }],
     ['empty-clear', { inClan: true, privileges: 8, dissolving: false, clanLevel: 0, length: 0 }],
     ['level-2', { inClan: true, privileges: 8, dissolving: false, clanLevel: 2, length: 100 }],
-    ['oversize-257', { inClan: true, privileges: 8, dissolving: false, clanLevel: 3, length: 257 }],
+    ['oversize-3073', { inClan: true, privileges: 8, dissolving: false, clanLevel: 3, length: 3073 }],
     ['dissolving', { inClan: true, privileges: 8, dissolving: true, clanLevel: 3, length: 100 }],
     ['no-privilege', { inClan: true, privileges: 0, dissolving: false, clanLevel: 3, length: 100 }],
   ];

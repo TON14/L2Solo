@@ -2748,6 +2748,44 @@
       }
     },
     {
+      "id": "crest-ok-3072",
+      "ruleId": "clan.title_and_crest",
+      "arithmetic": "integer+boolean",
+      "inputs": {
+        "inClan": true,
+        "privileges": 8,
+        "dissolving": false,
+        "clanLevel": 3,
+        "length": 3072
+      },
+      "expected": {
+        "ok": true,
+        "deleted": false,
+        "highRange": true,
+        "byteLength": 3072
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-js-clan-rules",
+          "l2solo-js-clan-service",
+          "l2solo-js-clan-invite",
+          "l2solo-js-clan-bypass",
+          "l2solo-js-clan-request-join",
+          "l2solo-js-clan-request-answer",
+          "l2solo-js-clan-request-withdraw",
+          "l2solo-js-clan-request-oust",
+          "l2solo-js-clan-request-crest",
+          "l2solo-js-clan-request-title",
+          "l2solo-js-clan-request-power",
+          "l2solo-js-clan-level-sp",
+          "l2solo-js-clan-alliance-rules",
+          "l2solo-rust-c4-rules-core",
+          "lisvus-npc-sql"
+        ]
+      }
+    },
+    {
       "id": "crest-empty-clear",
       "ruleId": "clan.title_and_crest",
       "arithmetic": "integer+boolean",
@@ -2821,7 +2859,7 @@
       }
     },
     {
-      "id": "crest-oversize-257",
+      "id": "crest-oversize-3073",
       "ruleId": "clan.title_and_crest",
       "arithmetic": "integer+boolean",
       "inputs": {
@@ -2829,7 +2867,7 @@
         "privileges": 8,
         "dissolving": false,
         "clanLevel": 3,
-        "length": 257
+        "length": 3073
       },
       "expected": {
         "ok": false,

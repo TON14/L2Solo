@@ -22,7 +22,7 @@ use l2_clan_core::lifecycle::{
     clan_level_requirement, clan_oust_penalty_expiry, evaluate_alliance_cooldowns,
     evaluate_alliance_formation, evaluate_alliance_identity, evaluate_clan_dissolve,
     ALLIANCE_IDENTITY_FIELDS, CLAN_JOIN_COOLDOWN_MS, CLAN_MAX_LEVEL, CLAN_PRIV_CL_CLAN_WAR,
-    MAX_ALLIANCE_CLANS,
+    MAX_ALLIANCE_CLANS, MAX_CLAN_CREST_BYTES,
 };
 
 fn actor_info(state: &WorldState, conn_id: u64) -> Option<(i64, String, i32, i64, i32)> {
@@ -917,6 +917,8 @@ pub(super) fn create_alliance(
         };
         if clan.leader_id != char_id {
             Err("Only the clan leader may create an alliance.")
+        } else if clan.dissolving_expiry_time > now_ms {
+            Err("You cannot create an alliance while your clan is dissolving.")
         } else if clan.ally_id != 0 {
             Err("Your clan already belongs to an alliance.")
         } else {
@@ -997,6 +999,10 @@ pub(super) fn invite_clan_to_alliance(
         };
         if clan.leader_id != char_id || ally.leader_clan_id != clan.id {
             Err("Only the alliance leader may invite clans.")
+        } else if clan.dissolving_expiry_time > now_ms {
+            Err("Your clan cannot invite clans while dissolving.")
+        } else if target_clan.dissolving_expiry_time > now_ms {
+            Err("Target clan is dissolving and cannot join an alliance.")
         } else if target_clan.leader_id != target_char_id {
             Err("Target must be a clan leader.")
         } else if target_clan.ally_id != 0 {
@@ -1095,6 +1101,8 @@ pub(super) fn answer_alliance_invite(
         };
         if target_clan.leader_id != char_id || target_clan.ally_id != 0 {
             Err("Your clan cannot accept this alliance invitation.")
+        } else if target_clan.dissolving_expiry_time > now_ms {
+            Err("Your clan cannot join an alliance while dissolving.")
         } else {
             let member_clans = store.alliance_member_clans(ally.id);
             let formation = evaluate_alliance_formation(
@@ -1351,9 +1359,13 @@ pub(super) fn set_alliance_crest(
             } else {
                 Some(trimmed.as_bytes())
             };
-            store
-                .set_alliance_crest(ally.id, clan.id, crest_bytes, now_ms)
-                .map_err(|_| "Failed to update alliance crest.")
+            if crest_bytes.is_some_and(|b| b.len() > MAX_CLAN_CREST_BYTES) {
+                Err("Alliance crest exceeds the 3072-byte limit.")
+            } else {
+                store
+                    .set_alliance_crest(ally.id, clan.id, crest_bytes, now_ms)
+                    .map_err(|_| "Failed to update alliance crest.")
+            }
         }
     };
     match result {
@@ -1468,6 +1480,25 @@ impl GameRuntime {
         };
         let has_priv = (privs & CLAN_PRIV_CL_CLAN_WAR) != 0;
         let now_ms = state.epoch_now_ms();
+        let now_wall_ms = state.wall_clock.now_ms();
+        let member_in_combat = state.sessions.values().any(|s| {
+            s.phase == ConnPhase::InWorld
+                && s.actor.as_ref().is_some_and(|a| a.clan_id == clan_id)
+                && (super::pvp::session_pvp_flag_wire(s, now_wall_ms) != 0
+                    || s.combat.swing_end_ms > now_wall_ms)
+        });
+        if member_in_combat {
+            system_to(
+                state,
+                conn_id,
+                char_id,
+                &char_name,
+                "Clan war: cannot withdraw while a clan member is in combat.",
+                outbound,
+            );
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        }
         let result = {
             let Ok(mut store) = self.store.lock() else {
                 return;
@@ -1596,6 +1627,25 @@ impl GameRuntime {
                 char_id,
                 &char_name,
                 "Clan war: you do not have permission to end war.",
+                outbound,
+            );
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        }
+        let now_wall_ms = state.wall_clock.now_ms();
+        let member_in_combat = state.sessions.values().any(|s| {
+            s.phase == ConnPhase::InWorld
+                && s.actor.as_ref().is_some_and(|a| a.clan_id == clan_id)
+                && (super::pvp::session_pvp_flag_wire(s, now_wall_ms) != 0
+                    || s.combat.swing_end_ms > now_wall_ms)
+        });
+        if member_in_combat {
+            system_to(
+                state,
+                conn_id,
+                char_id,
+                &char_name,
+                "Clan war: cannot withdraw while a clan member is in combat.",
                 outbound,
             );
             queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
@@ -2177,7 +2227,7 @@ impl GameRuntime {
     }
 
     /// Handles `RequestSetPledgeCrest` (`0x53`): validates the upload (privilege,
-    /// dissolving state, level `>= 3`, `<= 256` bytes), stores the crest and
+    /// dissolving state, level `>= 3`, `<= 3072` bytes), stores the crest and
     /// broadcasts `PledgeShowInfoUpdate` to online clan members.
     pub(super) fn on_request_set_pledge_crest(
         &self,
@@ -3756,5 +3806,144 @@ pub(super) mod tests {
             runtime.store.lock().unwrap().fetch_clan_members(clan_id).len(),
             members_before
         );
+    }
+
+    #[test]
+    fn crest_size_3072_alliance_dissolve_guard_and_war_stop_combat_flag() {
+        let (_temp, runtime) = setup_clan_runtime("crest_ally_war_guards");
+        let mut state = runtime.state.lock().unwrap();
+        let leader_a = spawn_clan_player(&runtime, &mut state, 1, "headless_1", "GuardLeadA", 40);
+        let leader_b = spawn_clan_player(&runtime, &mut state, 2, "headless_2", "GuardLeadB", 40);
+        let (clan_a, clan_b) = {
+            let mut st = runtime.store.lock().unwrap();
+            let ca = st.create_clan("GuardClanA", leader_a).unwrap();
+            st.set_clan_level(ca.id, 5).unwrap();
+            let cb = st.create_clan("GuardClanB", leader_b).unwrap();
+            st.set_clan_level(cb.id, 3).unwrap();
+            (ca.id, cb.id)
+        };
+        for (cid, clan_id) in [(1, clan_a), (2, clan_b)] {
+            if let Some(a) = state.sessions.get_mut(&cid).and_then(|s| s.actor.as_mut()) {
+                a.clan_id = clan_id;
+                a.clan_privileges = l2_clan_core::lifecycle::CLAN_PRIV_ALL;
+            }
+        }
+
+        // Crest uploads: Lv3 accepts 256B, 512B, 1024B, and 3072B; rejects 3073B.
+        let mut out = Vec::new();
+        for valid_len in [256usize, 512, 1024, 3072] {
+            out.clear();
+            let data = vec![0x42u8; valid_len];
+            runtime.on_request_set_pledge_crest(
+                &mut state,
+                2,
+                SetPledgeCrestOutcome::Valid {
+                    length: valid_len as i32,
+                    data,
+                },
+                &mut out,
+            );
+            let crest_id = runtime.store.lock().unwrap().clan_by_id(clan_b).unwrap().crest_id;
+            assert!(
+                l2_clan_core::lifecycle::is_high_range_crest_id(crest_id),
+                "expected high-range crest id for len={valid_len}"
+            );
+            assert_eq!(
+                runtime
+                    .store
+                    .lock()
+                    .unwrap()
+                    .fetch_clan_crest(crest_id)
+                    .map(|c| c.data.len()),
+                Some(valid_len)
+            );
+        }
+        let prev_crest_id = runtime.store.lock().unwrap().clan_by_id(clan_b).unwrap().crest_id;
+        out.clear();
+        runtime.on_request_set_pledge_crest(
+            &mut state,
+            2,
+            SetPledgeCrestOutcome::Valid {
+                length: 3073,
+                data: vec![0x42u8; 3073],
+            },
+            &mut out,
+        );
+        assert!(pkts_for(&out, 2).iter().any(|p| p.first() == Some(&0x25)));
+        assert_eq!(
+            runtime.store.lock().unwrap().clan_by_id(clan_b).unwrap().crest_id,
+            prev_crest_id
+        );
+
+        // Alliance crest cap: rejects 3073B, accepts valid payload.
+        out.clear();
+        handle_bypass_clan(&runtime, &mut state, 1, &["clan", "ally-create", "GuardAlly"], &mut out);
+        let ally_id = runtime.store.lock().unwrap().clan_by_id(clan_a).unwrap().ally_id;
+        assert!(ally_id > 0);
+        let big_crest = "a".repeat(MAX_CLAN_CREST_BYTES + 1);
+        out.clear();
+        handle_bypass_clan(&runtime, &mut state, 1, &["clan", "ally-crest", &big_crest], &mut out);
+        assert!(pkts_for(&out, 1).iter().any(|p| p.first() == Some(&0x25)));
+        assert_eq!(runtime.store.lock().unwrap().clan_by_id(clan_a).unwrap().ally_crest_id, 0);
+        out.clear();
+        handle_bypass_clan(&runtime, &mut state, 1, &["clan", "ally-crest", "banner"], &mut out);
+        assert!(l2_clan_core::lifecycle::is_high_range_crest_id(
+            runtime.store.lock().unwrap().clan_by_id(clan_a).unwrap().ally_crest_id
+        ));
+
+        // War stop combat-flag guard: blocked while a member has an active PvP flag, allowed once cleared.
+        runtime.store.lock().unwrap().declare_clan_war(clan_a, clan_b, 1).unwrap();
+        state.sim.player_clan_wars.insert((clan_a, clan_b));
+        let now_wall = state.wall_clock.now_ms();
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.pvp_flag_started_ms = now_wall;
+            s.pvp_flag_until_ms = now_wall + 20_000;
+            s.pvp_flag_wire = 1;
+        }
+        out.clear();
+        runtime.on_clan_war_withdraw(&mut state, 1, Some("GuardClanB"), &mut out);
+        assert!(pkts_for(&out, 1).iter().any(|p| p.first() == Some(&0x25)));
+        assert!(state.sim.player_clan_wars.contains(&(clan_a, clan_b)));
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.pvp_flag_started_ms = 0;
+            s.pvp_flag_until_ms = 0;
+            s.pvp_flag_wire = 0;
+        }
+        out.clear();
+        runtime.on_clan_war_withdraw(&mut state, 1, Some("GuardClanB"), &mut out);
+        assert!(!state.sim.player_clan_wars.contains(&(clan_a, clan_b)));
+
+        // Dissolving clan cannot create or join an alliance.
+        let now_epoch = state.epoch_now_ms();
+        let clan_c_leader = spawn_clan_player(&runtime, &mut state, 3, "headless_3", "GuardLeadC", 40);
+        let clan_c = {
+            let mut st = runtime.store.lock().unwrap();
+            let cc = st.create_clan("GuardClanC", clan_c_leader).unwrap();
+            st.set_clan_level(cc.id, 5).unwrap();
+            st.schedule_clan_dissolve(
+                cc.id,
+                clan_c_leader,
+                now_epoch,
+                now_epoch + 7 * 86_400_000,
+                now_epoch + 10 * 86_400_000,
+            )
+            .unwrap()
+            .unwrap();
+            cc.id
+        };
+        if let Some(a) = state.sessions.get_mut(&3).and_then(|s| s.actor.as_mut()) {
+            a.clan_id = clan_c;
+            a.clan_privileges = l2_clan_core::lifecycle::CLAN_PRIV_ALL;
+        }
+        out.clear();
+        handle_bypass_clan(&runtime, &mut state, 3, &["clan", "ally-create", "DissolveAlly"], &mut out);
+        assert!(pkts_for(&out, 3).iter().any(|p| p.first() == Some(&0x25)));
+        assert_eq!(runtime.store.lock().unwrap().clan_by_id(clan_c).unwrap().ally_id, 0);
+        out.clear();
+        handle_bypass_clan(&runtime, &mut state, 1, &["clan", "ally-invite", "GuardLeadC"], &mut out);
+        assert!(pkts_for(&out, 1).iter().any(|p| p.first() == Some(&0x25)));
+        assert!(state.sessions[&3].pending_ally_invite.is_none());
     }
 }

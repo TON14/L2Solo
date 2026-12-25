@@ -530,14 +530,14 @@ inductive CrestCode
   deriving DecidableEq, Repr
 
 /-- Crest gate: `CP_CL_MANAGE_CREST`, not dissolving; an empty payload clears the
-crest, otherwise the payload is <= 256 bytes and the clan level is >= 3. -/
+crest, otherwise the payload is <= 3072 bytes and the clan level is >= 3. -/
 def crestCheck (inClan : Bool) (privileges : Nat) (dissolving : Bool) (clanLevel : Nat)
     (byteLen : Nat) : CrestCode :=
   if !inClan then .noClan
   else if !bitSet privileges cpManageCrest then .noPrivilege
   else if dissolving then .clanDissolving
   else if byteLen = 0 then .deleted
-  else if 256 < byteLen then .crestTooLarge
+  else if 3072 < byteLen then .crestTooLarge
   else if clanLevel < 3 then .levelTooLow
   else .ok
 
@@ -545,7 +545,7 @@ def crestCheck (inClan : Bool) (privileges : Nat) (dissolving : Bool) (clanLevel
 def crestAllowed (inClan : Bool) (privileges : Nat) (dissolving : Bool) (clanLevel : Nat)
     (byteLen : Nat) : Bool :=
   inClan && bitSet privileges cpManageCrest && !dissolving && byteLen ≠ 0 &&
-  decide (byteLen ≤ 256) && decide (3 ≤ clanLevel)
+  decide (byteLen ≤ 3072) && decide (3 ≤ clanLevel)
 
 /-- Boolean empty-crest clear admission corresponding to `crestCheck = .deleted`. -/
 def crestClearAllowed (inClan : Bool) (privileges : Nat) (dissolving : Bool) (byteLen : Nat) : Bool :=

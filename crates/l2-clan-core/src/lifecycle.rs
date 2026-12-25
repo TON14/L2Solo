@@ -25,8 +25,8 @@ pub const CLAN_TITLE_MIN_LEVEL: i32 = 3;
 pub const CLAN_CREST_MIN_LEVEL: i32 = 3;
 /// Maximum clan title length in UTF-16 code units.
 pub const MAX_CLAN_TITLE_UTF16: usize = 32;
-/// Maximum clan crest payload size in bytes.
-pub const MAX_CLAN_CREST_BYTES: usize = 256;
+/// Maximum clan and alliance crest payload size in bytes (C4 accepts BMP or DXT1 DDS up to 3072 bytes).
+pub const MAX_CLAN_CREST_BYTES: usize = 3072;
 /// C4 player clan leave/oust join-and-create cooldown (5 days, pre-C5).
 pub const CLAN_JOIN_COOLDOWN_MS: i64 = 5 * 86_400_000;
 /// C4 clan-side invite lockout when a leader ousts a member (5 days, pre-C5).
@@ -706,6 +706,22 @@ mod tests {
         assert_eq!(check_set_clan_privileges(true, true, false, true, 1.5), Err("invalid_privileges"));
         assert_eq!(check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 0, 0), Ok(true));
         assert_eq!(check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 2, 100), Err("level_too_low"));
+        assert_eq!(check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 3, 256), Ok(false));
+        assert_eq!(check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 3, 512), Ok(false));
+        assert_eq!(check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 3, 1024), Ok(false));
+        assert_eq!(check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 3, 3072), Ok(false));
+        assert_eq!(
+            check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 3, 3073),
+            Err("crest_too_large")
+        );
+        assert_eq!(
+            check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 5, 4096),
+            Err("crest_too_large")
+        );
+        assert_eq!(
+            check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, true, 5, 512),
+            Err("clan_dissolving")
+        );
         assert_eq!(
             check_clan_level_up(2, true, false, 500_000, 0, Some(1419)).unwrap().next_level,
             3

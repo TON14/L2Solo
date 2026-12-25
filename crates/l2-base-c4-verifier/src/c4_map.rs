@@ -2097,7 +2097,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Crest size, alliance war stop, multi-bid & CH funcs",
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs"],
-        gap_reason: "Multi-bid guard fixed and unit-tested; crest cap (256B DXT1 DDS in game_requests.rs, C4Spec/Clan.lean, and blocking clan.title_and_crest) conflicts with oracle 512..=3072B hypothesis, and alliance dissolve guard/war stop/live CH funcs remain untested live.",
+        gap_reason: "Crest cap (3072B in l2-clan-core, game_requests.rs, C4Spec/Clan.lean, and blocking clan.title_and_crest), alliance crest cap (3072B), alliance dissolve guard, war-stop combat-flag guard, and multi-bid guard are fixed and unit-tested; live unseeded TCP E2E for Lv3 crest upload, alliance dissolve/war-stop, and additional CH funcs (teleport/buffs/item/banish) remain pending.",
         temporary_shortcut: None,
     },
     C4Contract {
