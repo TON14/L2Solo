@@ -1149,6 +1149,19 @@ pub(super) fn handle_skill_use_request(
     else {
         return;
     };
+    let is_mounted = state.sessions.get(&conn_id).is_some_and(|s| s.mount_npc_id != 0);
+    if is_mounted && !def.spell && skill_id != 325 {
+        let reject_pkt = encode_speak(
+            player_id as i32,
+            0,
+            "",
+            "Physical skills cannot be used while riding a strider.",
+        );
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &reject_pkt, outbound);
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
 
     // C4 Weight Penalty Lv3+ (skill 4270 physical/magic mute) blocks casts,
     // matching EffectRestrictions.canCast.
@@ -1387,6 +1400,13 @@ pub(super) fn handle_skill_use_request(
                 outbound,
             );
             return;
+        }
+        if semantic.effect_type.as_deref() != Some("buff")
+            && matches!(semantic.target.as_str(), "enemy" | "area" | "enemy_only")
+        {
+            super::combat::maybe_apply_raid_anti_strider_curse(
+                world_data, store, state, player_id, target_u32, now_ms, outbound,
+            );
         }
     }
 

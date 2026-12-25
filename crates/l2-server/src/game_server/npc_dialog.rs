@@ -225,6 +225,7 @@ pub(super) enum BypassCommand {
     AdminSetLevel,
     AdminGiveAdena,
     AdminTeleport,
+    AdminSpawn,
     AdminTeleportRandom,
     AdminSavedLocations,
     AdminShop,
@@ -263,6 +264,7 @@ impl BypassCommand {
         Self::AdminSetLevel,
         Self::AdminGiveAdena,
         Self::AdminTeleport,
+        Self::AdminSpawn,
         Self::AdminTeleportRandom,
         Self::AdminSavedLocations,
         Self::AdminShop,
@@ -302,6 +304,7 @@ impl BypassCommand {
             "admin-set-level" => Some(Self::AdminSetLevel),
             "admin-give-adena" => Some(Self::AdminGiveAdena),
             "admin-teleport" => Some(Self::AdminTeleport),
+            "admin-spawn" => Some(Self::AdminSpawn),
             "admin-teleport-random" => Some(Self::AdminTeleportRandom),
             "admin-saved-locations" => Some(Self::AdminSavedLocations),
             "admin-shop" => Some(Self::AdminShop),
@@ -344,6 +347,7 @@ impl BypassCommand {
             Self::AdminSetLevel => "admin-set-level",
             Self::AdminGiveAdena => "admin-give-adena",
             Self::AdminTeleport => "admin-teleport",
+            Self::AdminSpawn => "admin-spawn",
             Self::AdminTeleportRandom => "admin-teleport-random",
             Self::AdminSavedLocations => "admin-saved-locations",
             Self::AdminShop => "admin-shop",
@@ -386,6 +390,7 @@ impl BypassCommand {
             Self::AdminSetLevel => super::admin::handle_bypass_admin_set_level,
             Self::AdminGiveAdena => super::admin::handle_bypass_admin_give_adena,
             Self::AdminTeleport => super::admin::handle_bypass_admin_teleport,
+            Self::AdminSpawn => super::admin::handle_bypass_admin_spawn,
             Self::AdminTeleportRandom => super::admin::handle_bypass_admin_teleport_random,
             Self::AdminSavedLocations => super::admin::handle_bypass_admin_saved_locations,
             Self::AdminShop => super::admin::handle_bypass_admin_shop,
@@ -1478,7 +1483,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 34);
+        assert_eq!(BypassCommand::ALL.len(), 35);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");

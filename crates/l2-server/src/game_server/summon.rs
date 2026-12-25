@@ -8,7 +8,7 @@ use l2_c4_protocol::entity_responses::{
 };
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_delete_ob, encode_move_to_pawn, encode_pet_delete,
-    encode_pet_status_show, encode_skill_started, encode_speak, encode_status_update,
+    encode_pet_status_show, encode_ride, encode_skill_started, encode_speak, encode_status_update,
     encode_stop_move, encode_walk_and_run,
 };
 use l2_hot_combat_core::{
@@ -1492,6 +1492,158 @@ pub(super) fn finish_summon_travel(
     if moved.was_following && !is_dead {
         start_follow_owner(state, moved.npc_id, now_ms, outbound);
     }
+}
+
+#[inline]
+pub(super) fn is_strider_npc_id(npc_id: u32) -> bool {
+    matches!(npc_id, 12526 | 12527 | 12528)
+}
+
+/// Clears mount state without needing a store handle (used on death / forced dismount).
+pub(super) fn force_dismount_if_mounted(
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some((char_id, mount_npc_id)) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.mount_npc_id == 0 {
+            return None;
+        }
+        Some((s.actor.as_ref()?.char_id, s.mount_npc_id))
+    }) else {
+        return false;
+    };
+    let _ = mount_npc_id;
+    if let Some(s) = state.sessions.get_mut(&conn_id) {
+        s.mount_npc_id = 0;
+        s.mounted_pet_control_item_id = None;
+        if let Some(a) = s.actor.as_mut() {
+            a.mount_npc_id = 0;
+        }
+    }
+    let ride_pkt = encode_ride(char_id as i32, false, 0);
+    broadcast_to_player_and_viewers(state, conn_id, &ride_pkt, outbound);
+    true
+}
+
+/// ActionUse 0x26 (38): toggles riding an active Strider (`12526..=12528`).
+pub(super) fn toggle_mount_strider(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((char_id, current_mount, busy_owner)) = state
+        .sessions
+        .get(&conn_id)
+        .filter(|s| s.phase == ConnPhase::InWorld)
+        .and_then(|s| {
+            let a = s.actor.as_ref()?;
+            let busy = a.seated
+                || a.private_store_type != 0
+                || s.active_trade.is_some()
+                || s.fishing.is_some()
+                || s.combat.active_cast.is_some()
+                || s.combat.swing_end_ms > now_ms;
+            Some((a.char_id, s.mount_npc_id, busy))
+        })
+    else {
+        return;
+    };
+    let owner_alive = state
+        .hot_world
+        .get_entity(char_id as u32)
+        .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0);
+    if !owner_alive {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+
+    if current_mount != 0 {
+        if busy_owner {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        if let Some(s) = state.sessions.get_mut(&conn_id) {
+            s.mount_npc_id = 0;
+            s.mounted_pet_control_item_id = None;
+        }
+        let ride_pkt = encode_ride(char_id as i32, false, 0);
+        broadcast_to_player_and_viewers(state, conn_id, &ride_pkt, outbound);
+        super::effects::refresh_player_after_effect_change(
+            world_data, store, state, conn_id, now_ms, true, outbound,
+        );
+        return;
+    }
+
+    if busy_owner {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+    let Some(pet_oid) = state.npc_world.owner_to_summon.get(&char_id).copied() else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let Some((pet_npc_id, control_item_id, pet_fed, pet_max_fed, pet_dead)) = state
+        .npc_world
+        .summons
+        .get(&pet_oid)
+        .zip(state.npc_world.npcs.get(&pet_oid))
+        .map(|(s, n)| (n.template.self_id, s.control_item_id, s.pet_fed, s.pet_max_fed, s.pet_dead || n.dead))
+    else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let feed_ok = pet_max_fed <= 0 || f64::from(pet_fed) >= f64::from(pet_max_fed) * 0.55;
+    let pet_can_move = can_move(&super::effects::npc_impairments(state, pet_oid, now_ms));
+    let close_ok = match (
+        state.hot_world.get_entity(char_id as u32),
+        state.hot_world.get_entity(pet_oid),
+    ) {
+        (Some(os), Some(ps)) => {
+            let dx = f64::from(os.x - ps.x);
+            let dy = f64::from(os.y - ps.y);
+            let dz = f64::from(os.z - ps.z);
+            (dx * dx + dy * dy + dz * dz).sqrt() <= 100.0
+        }
+        _ => false,
+    };
+    if !is_strider_npc_id(pet_npc_id) || pet_dead || !feed_ok || !pet_can_move || !close_ok {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+
+    // Persist and remove the pet NPC from the world before emitting Ride (0x86).
+    persist_pet_state(store, state, pet_oid);
+    state.npc_world.summons.remove(&pet_oid);
+    if state.npc_world.owner_to_summon.get(&char_id).copied() == Some(pet_oid) {
+        state.npc_world.owner_to_summon.remove(&char_id);
+    }
+    state.npc_world.remove_npc_runtime_state(pet_oid);
+    if state.npc_world.active_combat_set.remove(&pet_oid) {
+        state.npc_world.active_combat_npcs.retain(|&id| id != pet_oid);
+    }
+    state.hot_world.remove_entity(pet_oid);
+    state.aoi_grid.remove(pet_oid);
+    clear_npc_references_and_send_delete(state, pet_oid, Some(conn_id), outbound);
+
+    if let Some(s) = state.sessions.get_mut(&conn_id) {
+        s.mount_npc_id = pet_npc_id as i32;
+        s.mounted_pet_control_item_id = control_item_id;
+    }
+    let ride_pkt = encode_ride(char_id as i32, true, pet_npc_id as i32);
+    broadcast_to_player_and_viewers(state, conn_id, &ride_pkt, outbound);
+    super::effects::refresh_player_after_effect_change(
+        world_data, store, state, conn_id, now_ms, true, outbound,
+    );
 }
 
 pub(super) fn unsummon_by_id_with_store(

@@ -412,6 +412,7 @@ fn apply_damage_to_npc(
         is_dead,
         is_killable,
         is_attackable,
+        is_raid_boss,
         corpse_time_ms,
         blueprint,
         npc_self_id,
@@ -425,6 +426,7 @@ fn apply_damage_to_npc(
             npc.dead,
             npc.template.is_killable(),
             npc.template.is_attackable(),
+            npc.template.raid_boss,
             npc.template.corpse_time_ms,
             npc.blueprint.clone(),
             npc.template.self_id,
@@ -438,6 +440,13 @@ fn apply_damage_to_npc(
     };
     if is_dead {
         return 0;
+    }
+    if is_raid_boss {
+        if let Some((world_data, store)) = refresh {
+            maybe_apply_raid_anti_strider_curse(
+                world_data, store, state, attacker_id, npc_id, now_ms, outbound,
+            );
+        }
     }
     // `QuestService.onAttack` (kill-adjacent quest hook): deliver the hit with
     // its resolved damage before HP/death state changes, matching
@@ -708,6 +717,12 @@ fn apply_damage_to_npc(
 
         let die_pkt = encode_die(npc_id as i32, sweepable, false, false, false);
         broadcast_to_npc_viewers(state, npc_id, Some(attacker_id), &die_pkt, outbound);
+        // Non-grand-boss raid bosses despawn all surviving linked minions immediately on death.
+        if is_raid_boss
+            && l2_world_data::spawn::grand_boss_respawn_hours(npc_self_id).is_none()
+        {
+            super::npc_world::despawn_linked_minions_of_leader(state, npc_id, outbound);
+        }
 
         // `QuestService.onSummonDeath`: a dying summon reports to its owner's
         // active quests (`NpcDied` handles summons before player kill rewards).
@@ -779,6 +794,8 @@ fn apply_damage_to_npc(
         }
         // Hate was already recorded above; skip adding a duplicate +1.0 engage point.
         enter_npc_combat_impl(state, npc_id, attacker_id, now_ms, outbound, true, true);
+        // Non-lethal hit: raid boss alerts its escort minions; minion alerts its boss + siblings.
+        alert_raid_group(state, npc_id, attacker_id, now_ms, outbound);
         // Non-lethal hit: same-clan idle helpers inside `clan.helpRadius` join.
         notify_social_aggro(state, npc_id, attacker_id, now_ms, outbound);
     }
@@ -1025,6 +1042,141 @@ fn apply_damage_to_player(
     hp_lost
 }
 
+/// Casts Raid Anti-Strider Slow (`4258:1`, `-50%` move speed, non-dispellable, 120s)
+/// when a Strider-mounted player attacks a living Raid Boss.
+pub(super) fn maybe_apply_raid_anti_strider_curse(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    attacker_id: u32,
+    target_id: u32,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(boss_snap) = state.hot_world.get_entity(target_id) else {
+        return false;
+    };
+    if (boss_snap.flags & FLAG_ALIVE) == 0 || (boss_snap.flags & FLAG_RAID_BOSS) == 0 {
+        return false;
+    }
+    let Some(&conn_id) = state.char_to_conn.get(&i64::from(attacker_id)) else {
+        return false;
+    };
+    let should_apply = state.sessions.get(&conn_id).is_some_and(|s| {
+        super::summon::is_strider_npc_id(s.mount_npc_id.max(0) as u32)
+            && !s.effects.iter().any(|e| {
+                e.id == 4258 && e.expires_at_ms.is_none_or(|exp| exp > now_ms)
+            })
+    });
+    if !should_apply {
+        return false;
+    }
+    let msu_pkt = encode_skill_started(
+        target_id as i32,
+        attacker_id as i32,
+        4258,
+        1,
+        0,
+        0,
+        f64_to_i32(f64::from(boss_snap.x)),
+        f64_to_i32(f64::from(boss_snap.y)),
+        f64_to_i32(f64::from(boss_snap.z)),
+    );
+    broadcast_to_npc_viewers(state, target_id, Some(attacker_id), &msu_pkt, outbound);
+    let effect = super::effects::ActiveEffect {
+        key: "anti_strider_slow".to_string(),
+        id: 4258,
+        level: 1,
+        name: "Anti Strider Slow".to_string(),
+        kind: l2_hot_combat_core::EffectKind::Debuff,
+        category: "slow".to_string(),
+        stack_family: Some("anti_strider_slow".to_string()),
+        stack_order: 99.0,
+        dispellable: false,
+        toggle: false,
+        stats: vec![("runSpdMul".to_string(), 0.5)],
+        conditional_stats: Vec::new(),
+        bool_stats: Vec::new(),
+        dot: None,
+        hot: None,
+        mana_dot: None,
+        mana_hot: None,
+        source_id: target_id,
+        expires_at_ms: Some(now_ms.saturating_add(120_000)),
+        sequence: 0,
+    };
+    super::effects::apply_direct_effect_to_player(
+        world_data, store, state, attacker_id, effect, now_ms, outbound,
+    )
+}
+
+/// Alerts all surviving linked minions when a non-grand-boss raid boss engages,
+/// or alerts the living boss and sibling minions when one of its minions is hit.
+fn alert_raid_group(
+    state: &mut WorldState,
+    npc_id: u32,
+    attacker_id: u32,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let leader_opt = state
+        .npc_world
+        .minion_leader_by_npc
+        .get(&npc_id)
+        .copied()
+        .or_else(|| {
+            state
+                .npc_world
+                .npcs
+                .get(&npc_id)
+                .filter(|n| n.template.raid_boss)
+                .map(|_| npc_id)
+        });
+    let Some(leader_id) = leader_opt else {
+        return;
+    };
+    let Some(leader_tmpl_id) = state
+        .npc_world
+        .npcs
+        .get(&leader_id)
+        .filter(|n| !n.dead && n.template.raid_boss)
+        .map(|n| n.template.self_id)
+    else {
+        return;
+    };
+    if l2_world_data::spawn::grand_boss_respawn_hours(leader_tmpl_id).is_some() {
+        return;
+    }
+    if leader_id != npc_id
+        && state
+            .npc_world
+            .npcs
+            .get(&leader_id)
+            .is_some_and(|n| !n.dead && n.combat.is_none())
+    {
+        enter_npc_combat_impl(state, leader_id, attacker_id, now_ms, outbound, true, false);
+    }
+    let siblings = state
+        .npc_world
+        .minions_by_leader
+        .get(&leader_id)
+        .cloned()
+        .unwrap_or_default();
+    for mid in siblings {
+        if mid == npc_id {
+            continue;
+        }
+        if state
+            .npc_world
+            .npcs
+            .get(&mid)
+            .is_some_and(|n| !n.dead && n.combat.is_none())
+        {
+            enter_npc_combat_impl(state, mid, attacker_id, now_ms, outbound, true, false);
+        }
+    }
+}
+
 pub(super) fn enter_npc_combat(
     state: &mut WorldState,
     npc_id: u32,
@@ -1122,6 +1274,7 @@ fn enter_npc_combat_impl(
                 combat_active_at_ms: now_ms,
                 swing_end_ms: 0,
                 pending_hit: None,
+                unreachable_since_ms: None,
             });
             false
         }
@@ -1145,6 +1298,7 @@ fn enter_npc_combat_impl(
     let stance_pkt = encode_auto_attack_start(npc_id as i32);
     broadcast_to_npc_viewers(state, npc_id, Some(attacker_id), &walk_pkt, outbound);
     broadcast_to_npc_viewers(state, npc_id, Some(attacker_id), &stance_pkt, outbound);
+    alert_raid_group(state, npc_id, attacker_id, now_ms, outbound);
 }
 
 fn end_npc_fight(state: &mut WorldState, npc_id: u32, outbound: &mut Vec<OutboundCmd>) {
@@ -1182,7 +1336,28 @@ fn end_npc_fight(state: &mut WorldState, npc_id: u32, outbound: &mut Vec<Outboun
     let walk_pkt = encode_walk_and_run(npc_id as i32, 0);
     broadcast_to_npc_viewers(state, npc_id, None, &stop_stance_pkt, outbound);
     broadcast_to_npc_viewers(state, npc_id, None, &walk_pkt, outbound);
-    super::npc_world::npc_return_home_step(state, npc_id, outbound);
+    let reset_raid = state
+        .npc_world
+        .npcs
+        .get(&npc_id)
+        .filter(|n| !n.dead && n.template.raid_boss)
+        .and_then(|n| {
+            let snap = state.hot_world.get_entity(npc_id)?;
+            let away = distance_2d(
+                f64::from(snap.x),
+                f64::from(snap.y),
+                f64::from(n.home_x),
+                f64::from(n.home_y),
+            ) > 50.0;
+            let damaged = snap.hp + 0.5 < snap.max_hp;
+            (away || damaged).then_some(())
+        })
+        .is_some();
+    if reset_raid {
+        super::npc_world::raid_boss_leash_reset_home(state, npc_id, outbound);
+    } else {
+        super::npc_world::npc_return_home_step(state, npc_id, outbound);
+    }
 }
 
 /// Ends every NPC fight targeting `target_id` (`Npc.abortCombatState` with
@@ -1983,6 +2158,9 @@ pub(super) fn start_player_melee_swing(
         1.0,
     );
 
+    maybe_apply_raid_anti_strider_curse(
+        world_data, store, state, player_id, target_id, now_ms, outbound,
+    );
     let pos_ctx = position_context(
         px,
         py,
@@ -3323,6 +3501,116 @@ fn try_cast_npc_combat_skill(
     let cur_mp = f64::from(nsnap.mp);
     let mob_hp = f64::from(nsnap.hp);
     let mob_max_hp = f64::from(nsnap.max_hp);
+    // Raid healer minion AI: strictly heal living leader ONLY when leader HP < 50%.
+    if let Some(leader_id) = state.npc_world.minion_leader_by_npc.get(&npc_id).copied() {
+        if let (Some(leader_npc), Some(lsnap)) = (
+            state.npc_world.npcs.get(&leader_id),
+            state.hot_world.get_entity(leader_id),
+        ) {
+            if !leader_npc.dead && (lsnap.flags & FLAG_ALIVE) != 0 && lsnap.max_hp > 0.0 {
+                let leader_ratio = f64::from(lsnap.hp) / f64::from(lsnap.max_hp);
+                let l_dist = ((f64::from(lsnap.x) - f64::from(nsnap.x)).powi(2)
+                    + (f64::from(lsnap.y) - f64::from(nsnap.y)).powi(2)
+                    + (f64::from(lsnap.z) - f64::from(nsnap.z)).powi(2))
+                .sqrt();
+                let heal_idx = l2_cold_world_core::npc_choice::select_heal_skill(
+                    skills,
+                    leader_ratio,
+                    l2_hot_world_core::npc_ai::RAID_HEALER_HP_THRESHOLD,
+                    |sk| {
+                        let is_magic = (sk.flags & NPC_SKILL_FLAG_SPELL) != 0;
+                        if !l2_hot_combat_core::can_cast(npc_impairments, is_magic) {
+                            return false;
+                        }
+                        if cur_mp < sk.consumed_mp {
+                            return false;
+                        }
+                        let ready_at = cd_map
+                            .and_then(|m| m.get(&sk.self_id).copied())
+                            .unwrap_or(0);
+                        if now_ms < ready_at {
+                            return false;
+                        }
+                        l_dist <= sk.distance.max(40.0)
+                    },
+                );
+                if let Some(hidx) = heal_idx {
+                    let sk = skills[hidx].clone();
+                    if state.geodata.has_line_of_sight(
+                        (
+                            f64_to_i32(f64::from(nsnap.x)),
+                            f64_to_i32(f64::from(nsnap.y)),
+                            f64_to_i32(f64::from(nsnap.z)),
+                        ),
+                        (
+                            f64_to_i32(f64::from(lsnap.x)),
+                            f64_to_i32(f64::from(lsnap.y)),
+                            f64_to_i32(f64::from(lsnap.z)),
+                        ),
+                    ) {
+                        let new_mp = (nsnap.mp - sk.consumed_mp as f32).max(0.0);
+                        let _ = state.hot_world.set_vitals(
+                            npc_id,
+                            nsnap.hp,
+                            nsnap.max_hp,
+                            new_mp,
+                            nsnap.max_mp,
+                            nsnap.cp,
+                            nsnap.max_cp,
+                        );
+                        let reuse_ms = l2_cold_world_core::fight_loop::npc_skill_reuse_ms(
+                            sk.reuse_ms.round() as i64,
+                        )
+                        .max(4_000) as u64;
+                        state
+                            .npc_world
+                            .npc_skill_cooldowns
+                            .entry(npc_id)
+                            .or_default()
+                            .insert(sk.self_id, now_ms.saturating_add(reuse_ms));
+                        let cast_ms = sk.hit_time_ms.round().max(500.0) as u64;
+                        let started_pkt = encode_skill_started(
+                            npc_id as i32,
+                            leader_id as i32,
+                            sk.self_id as i32,
+                            sk.level as i32,
+                            cast_ms.min(i32::MAX as u64) as i32,
+                            reuse_ms.min(i32::MAX as u64) as i32,
+                            f64_to_i32(f64::from(nsnap.x)),
+                            f64_to_i32(f64::from(nsnap.y)),
+                            f64_to_i32(f64::from(nsnap.z)),
+                        );
+                        broadcast_to_npc_viewers(state, npc_id, Some(target_id), &started_pkt, outbound);
+                        let healed_hp = (lsnap.hp + sk.power.max(1.0) as f32).min(lsnap.max_hp);
+                        let _ = state.hot_world.set_vitals(
+                            leader_id,
+                            healed_hp,
+                            lsnap.max_hp,
+                            lsnap.mp,
+                            lsnap.max_mp,
+                            lsnap.cp,
+                            lsnap.max_cp,
+                        );
+                        let su_pkt = encode_status_update(
+                            leader_id as i32,
+                            &[9, 10],
+                            &[f64::from(healed_hp.round()), f64::from(lsnap.max_hp.round())],
+                        );
+                        broadcast_to_npc_viewers(state, leader_id, Some(target_id), &su_pkt, outbound);
+                        if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                            if let Some(c) = n.combat.as_mut() {
+                                c.combat_active_at_ms = now_ms;
+                                c.swing_end_ms = now_ms.saturating_add(cast_ms);
+                                c.pending_hit = None;
+                            }
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
     let mut rng = NpcSkillRng(&mut state.npc_world.rng);
 
     let picked = select_skill(
@@ -3881,6 +4169,113 @@ fn tick_single_npc_combat(
     let tz = f64::from(tsnap.z);
     let dist = distance_2d(nx, ny, tx, ty);
 
+    // 500u minion leash: teleport raid-boss minion back near its living leader if drifted > 500u.
+    if let Some(leader_id) = state.npc_world.minion_leader_by_npc.get(&npc_id).copied() {
+        if let (Some(leader_npc), Some(lsnap)) = (
+            state.npc_world.npcs.get(&leader_id),
+            state.hot_world.get_entity(leader_id),
+        ) {
+            if !leader_npc.dead && leader_npc.template.raid_boss && (lsnap.flags & FLAG_ALIVE) != 0 {
+                let lx = f64::from(lsnap.x);
+                let ly = f64::from(lsnap.y);
+                let lz = f64::from(lsnap.z);
+                if l2_hot_world_core::npc_ai::raid_minion_exceeds_leash(distance_2d(nx, ny, lx, ly)) {
+                    let rx = f64_to_i32(lx) + 60;
+                    let ry = f64_to_i32(ly);
+                    let rz = f64_to_i32(lz);
+                    let m_head = state.npc_world.npcs.get(&npc_id).map(|n| n.head).unwrap_or(0);
+                    super::npc_world::teleport_npc_to(state, npc_id, rx, ry, rz, m_head, outbound);
+                    let target_far = l2_hot_world_core::npc_ai::raid_minion_exceeds_leash(
+                        distance_2d(tx, ty, lx, ly),
+                    );
+                    if target_far {
+                        if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                            n.combat = None;
+                            n.state_attack = false;
+                            n.state_run = false;
+                        }
+                        if let Some(snap) = state.hot_world.get_entity(npc_id) {
+                            let _ = state.hot_world.set_flags(npc_id, snap.flags & !FLAG_COMBAT);
+                        }
+                        state.npc_world.npc_hate.remove(&npc_id);
+                        return false;
+                    }
+                    if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                        if let Some(c) = n.combat.as_mut() {
+                            c.combat_active_at_ms = now_ms;
+                            c.pending_hit = None;
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Raid boss peace-zone reset, 1500u spawn-home leash, and unreachable-target teleport home.
+    let mut raid_target_blocked = false;
+    if tmpl.raid_boss {
+        let (home_x, home_y) = state
+            .npc_world
+            .npcs
+            .get(&npc_id)
+            .map(|n| (f64::from(n.home_x), f64::from(n.home_y)))
+            .unwrap_or((nx, ny));
+        let in_peace = world_data
+            .zones
+            .is_in_peace_zone(tx, ty, Some(tz.round() as i32))
+            || world_data
+                .zones
+                .is_in_peace_zone(nx, ny, Some(nz.round() as i32));
+        let boss_over_leash =
+            l2_hot_world_core::npc_ai::raid_boss_exceeds_leash(distance_2d(nx, ny, home_x, home_y));
+        let has_los = state.geodata.has_line_of_sight(
+            (f64_to_i32(nx), f64_to_i32(ny), f64_to_i32(nz)),
+            (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz)),
+        );
+        let dz = nz - tz;
+        let blocked = !has_los || dz.abs() > l2_hot_world_core::npc_ai::RAID_UNREACHABLE_MAX_DZ;
+        raid_target_blocked = blocked;
+        let unreach_elapsed = if blocked {
+            let since = combat.unreachable_since_ms.unwrap_or(now_ms);
+            if combat.unreachable_since_ms.is_none() {
+                if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                    if let Some(c) = n.combat.as_mut() {
+                        c.unreachable_since_ms = Some(since);
+                    }
+                }
+            }
+            now_ms.saturating_sub(since)
+        } else {
+            if combat.unreachable_since_ms.is_some() {
+                if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                    if let Some(c) = n.combat.as_mut() {
+                        c.unreachable_since_ms = None;
+                    }
+                }
+            }
+            0
+        };
+        let target_unreachable =
+            l2_hot_world_core::npc_ai::raid_target_unreachable(has_los, dz, unreach_elapsed);
+        if in_peace || boss_over_leash || target_unreachable {
+            super::npc_world::raid_boss_leash_reset_home(state, npc_id, outbound);
+            return false;
+        }
+        if blocked && npc_moving {
+            let _ = state.hot_world.stop_movement(npc_id);
+            let head = state.npc_world.npcs.get(&npc_id).map(|n| n.head).unwrap_or(0);
+            let stop = encode_stop_move(
+                npc_id as i32,
+                f64_to_i32(nx),
+                f64_to_i32(ny),
+                f64_to_i32(nz),
+                head,
+            );
+            broadcast_to_npc_viewers(state, npc_id, Some(target_id), &stop, outbound);
+        }
+    }
+
     if l2_hot_world_core::npc_ai::npc_should_forget_target(dist)
         || l2_hot_world_core::npc_ai::npc_attack_timed_out(
             now_ms.saturating_sub(combat.combat_active_at_ms),
@@ -4124,7 +4519,10 @@ fn tick_single_npc_combat(
                 });
             }
         }
-    } else if (nsnap.flags & l2_hot_world_core::FLAG_MOVING) == 0 && npc_can_move {
+    } else if (nsnap.flags & l2_hot_world_core::FLAG_MOVING) == 0
+        && npc_can_move
+        && !raid_target_blocked
+    {
         // Approach player
         let (stop_x, stop_y, stop_z) =
             action_stop_coords(nx, ny, nz, tx, ty, tz, atk_range, false);

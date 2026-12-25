@@ -2497,6 +2497,24 @@ pub fn decode_teleport_to_location(buf: &[u8]) -> Result<TeleportToLocationPacke
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RidePacket {
+    pub actor_id: i32,
+    pub mounted: i32,
+    pub ride_type: i32,
+    pub npc_id: i32,
+}
+
+pub fn decode_ride(buf: &[u8]) -> Result<RidePacket, DecodeError> {
+    let mut r = begin_decode(buf, 0x86)?;
+    Ok(RidePacket {
+        actor_id: r.read_d()?,
+        mounted: r.read_d()?,
+        ride_type: r.read_d()?,
+        npc_id: r.read_d()?,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NpcInfoHeader {
     pub object_id: i32,
     pub disp_self_id: u32,
@@ -4177,5 +4195,27 @@ mod tests {
         assert_eq!(db.adena, 4000);
         assert_eq!(db.items, vec![(404, 1835, 5, 150)]);
         assert!(decode_private_store_list_buy(&ps_buy[..20]).is_err());
+
+        let ride_on = l2_c4_protocol::game_responses::encode_ride(42, true, 12_526);
+        assert_eq!(
+            decode_ride(&ride_on).expect("valid Ride mount 0x86"),
+            RidePacket {
+                actor_id: 42,
+                mounted: 1,
+                ride_type: 1,
+                npc_id: 1_012_526,
+            }
+        );
+        let ride_off = l2_c4_protocol::game_responses::encode_ride(42, false, 0);
+        assert_eq!(
+            decode_ride(&ride_off).expect("valid Ride dismount 0x86"),
+            RidePacket {
+                actor_id: 42,
+                mounted: 0,
+                ride_type: 0,
+                npc_id: 1_000_000,
+            }
+        );
+        assert!(decode_ride(&ride_on[..10]).is_err());
     }
 }
