@@ -1559,14 +1559,21 @@ impl GameRuntime {
             send_action_failed(state, conn_id, outbound);
             return;
         };
-        let Some((target_char, _target_name, target_party, target_pending)) = state.sessions.get(&target_conn).and_then(|s| {
-            let actor = s.actor.as_ref()?;
-            let pending = has_pending_transaction(s, now);
-            Some((actor.char_id, actor.name.clone(), s.party_id, pending))
-        }) else {
+        let Some((target_char, _target_name, target_party, target_pending, target_blocked)) =
+            state.sessions.get(&target_conn).and_then(|s| {
+                let actor = s.actor.as_ref()?;
+                let pending = has_pending_transaction(s, now);
+                let blocked = super::interaction::is_blocked_from(s, requester_char);
+                Some((actor.char_id, actor.name.clone(), s.party_id, pending, blocked))
+            })
+        else {
             send_action_failed(state, conn_id, outbound);
             return;
         };
+        if target_blocked {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        }
         let (party_size, is_leader, stale_party, effective_distribution) = match party_id {
             Some(pid) => match state.sim.parties.groups.get(&pid) {
                 Some(group) => (

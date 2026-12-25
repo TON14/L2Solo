@@ -1538,6 +1538,8 @@ mod source_tests {
             pvp: 0,
             pk: 0,
             karma: 0,
+            eval_score: 0,
+            rec_remain: 0,
             clan_id: 0,
             clan_privileges: 0,
             clan_crest_id: 0,

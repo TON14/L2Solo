@@ -61,6 +61,12 @@ pub(super) fn despawn_session_actor(
         session.party_id = None;
         session.pending_party_invite = None;
         session.outgoing_party_invite = None;
+        session.pending_friend_invite = None;
+        session.friend_ids.clear();
+        session.blocked_ids.clear();
+        session.all_block = false;
+        session.recent_chat_ms.clear();
+        session.hero_voice_next_ms = 0;
         session.pending_trade_request = None;
         session.outgoing_trade_request = None;
         session.active_trade = None;
@@ -128,6 +134,12 @@ pub(super) fn despawn_session_actor(
     let char_id = actor.char_id;
     let entity_id = char_id as u32;
     let neighbors: Vec<i64> = session.known_actors.drain().collect();
+    let offline_friends: Vec<i64> = session.friend_ids.drain().collect();
+    session.pending_friend_invite = None;
+    session.blocked_ids.clear();
+    session.all_block = false;
+    session.recent_chat_ms.clear();
+    session.hero_voice_next_ms = 0;
     session.known_bots.clear();
     let now_ms = state.wall_clock.now_ms();
     let effects_json = super::effects::serialize_effects_json(&session.effects, now_ms);
@@ -243,4 +255,13 @@ pub(super) fn despawn_session_actor(
             }
         }
     }
+    super::interaction::notify_online_friends_presence(
+        store,
+        state,
+        conn_id,
+        &actor.name,
+        false,
+        offline_friends,
+        outbound,
+    );
 }

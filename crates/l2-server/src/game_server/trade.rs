@@ -547,7 +547,9 @@ impl GameRuntime {
                 || super::party::has_pending_transaction(session, now)
         });
         let target_busy = state.sessions.get(&target_conn).is_some_and(|session| {
-            session.active_trade.is_some() || super::party::has_pending_transaction(session, now)
+            session.active_trade.is_some()
+                || super::party::has_pending_transaction(session, now)
+                || super::interaction::is_blocked_from(session, requester_char)
         });
         if requester_busy
             || target_busy

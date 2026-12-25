@@ -82,16 +82,29 @@ impl GameRuntime {
             _ => return,
         };
 
+        let epoch_login_ms = state.epoch_now_ms();
         let ch_opt = {
-            let Ok(st) = self.store.lock() else {
+            let Ok(mut st) = self.store.lock() else {
                 return;
             };
-            st.character_by_id(char_id)
+            let Some(mut ch) = st
+                .character_by_id(char_id)
                 .filter(|c| c.username.eq_ignore_ascii_case(&username))
+            else {
+                drop(st);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            if let Ok(rows) = st.refresh_recommendations(&[ch.id], epoch_login_ms)
+                && let Some(&(_, eval_score, rec_remain)) = rows.first()
+            {
+                ch.eval_score = eval_score;
+                ch.rec_remain = rec_remain;
+            }
+            Some(ch)
         };
         let Some(ch) = ch_opt else {
-            let fail = encode_action_failed();
-            queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
 
@@ -113,6 +126,9 @@ impl GameRuntime {
             skill_cooldowns_json,
             macros,
             henna_symbols,
+            friend_ids,
+            blocked_ids,
+            all_block,
         ) = {
             let Ok(mut st) = self.store.lock() else {
                 return;
@@ -140,6 +156,14 @@ impl GameRuntime {
                 return;
             };
             let henna_symbols: Vec<i32> = henna_rows.into_iter().map(|(_, sym)| sym).collect();
+            let friend_ids: HashSet<i64> = st
+                .list_friends(ch.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(fid, _)| fid)
+                .collect();
+            let (blocked_rows, all_block) = st.load_blocks(ch.id).unwrap_or_default();
+            let blocked_ids: HashSet<i64> = blocked_rows.into_iter().map(|(bid, _)| bid).collect();
             let expand_inv = skills
                 .iter()
                 .find(|&&(id, _, _)| id == EXPAND_INVENTORY_SKILL_ID)
@@ -157,6 +181,9 @@ impl GameRuntime {
                 skill_cooldowns_json,
                 macros,
                 henna_symbols,
+                friend_ids,
+                blocked_ids,
+                all_block,
             )
         };
 
@@ -314,6 +341,12 @@ impl GameRuntime {
             session.next_effect_expiry_ms = super::effects::next_expiry_ms(&restored_effects);
             session.effects = restored_effects;
             session.henna_symbols = henna_symbols.clone();
+            session.friend_ids = friend_ids.clone();
+            session.blocked_ids = blocked_ids;
+            session.all_block = all_block;
+            session.pending_friend_invite = None;
+            session.recent_chat_ms.clear();
+            session.hero_voice_next_ms = 0;
             super::toggle_skills::rebuild_toggle_states_from_effects(
                 &self.world_data,
                 session,
@@ -374,7 +407,7 @@ impl GameRuntime {
         let etc_status_pkt = encode_etc_status_update(
             0,
             weight_penalty,
-            0,
+            i32::from(all_block),
             0,
             i32::from(expertise_penalty > 0),
         );
@@ -482,6 +515,16 @@ impl GameRuntime {
             );
         }
         queue_send(&mut state.sessions, conn_id, &welcome_pkt, outbound);
+        // Notify online friends that this character entered the world.
+        super::interaction::notify_online_friends_presence(
+            &self.store,
+            state,
+            conn_id,
+            &ch.name,
+            true,
+            friend_ids,
+            outbound,
+        );
         if let Some(sky_pkt) = super::seven_signs::welcome_packet(state) {
             queue_send(&mut state.sessions, conn_id, &sky_pkt, outbound);
         }

@@ -512,6 +512,32 @@ pub fn encode_skills_list(entries: &[i32]) -> Vec<u8> {
     w.finish(true)
 }
 
+/// C4 Protocol 656 `AskJoinFriend` (0x7d): requestor name (S) + trailing 0 (D).
+pub fn encode_friend_recv_request(requestor_name: &str) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0x7d, 20 + requestor_name.len() * 2);
+    w.write_s(requestor_name).write_d(0);
+    w.finish(true)
+}
+
+/// C4 Protocol 656 `FriendList` (0xfa): empty opcode-only frame when `entries` is empty;
+/// otherwise `count (H)` followed by `(0 (H), id (D), name (S), online (D), 0 (H))` rows.
+pub fn encode_friend_list(entries: &[(i32, &str, bool)]) -> Vec<u8> {
+    if entries.is_empty() {
+        return PacketWriter::with_capacity(0xfa, 8).finish(true);
+    }
+    let count = entries.len().min(i16::MAX as usize);
+    let mut w = PacketWriter::with_capacity(0xfa, 16 + count * 32);
+    w.write_h(count as i16);
+    for &(id, name, online) in &entries[..count] {
+        w.write_h(0)
+            .write_d(id)
+            .write_s(name)
+            .write_d(i32::from(online))
+            .write_h(0);
+    }
+    w.finish(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,5 +697,32 @@ mod tests {
         for expected in [10, 20, 30, 40, 50, 60, 7, 5] {
             assert_eq!(ur.read_d().unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn friend_packets_match_c4_protocol_656() {
+        let req = encode_friend_recv_request("Alice");
+        let mut rr = PacketReader::new(&req);
+        assert_eq!(rr.opcode(), Some(0x7d));
+        assert_eq!(rr.read_s().unwrap(), "Alice");
+        assert_eq!(rr.read_d().unwrap(), 0);
+
+        let empty = encode_friend_list(&[]);
+        assert_eq!(empty, PacketWriter::with_capacity(0xfa, 8).finish(true));
+
+        let list = encode_friend_list(&[(10, "Alice", true), (20, "Bob", false)]);
+        let mut lr = PacketReader::new(&list);
+        assert_eq!(lr.opcode(), Some(0xfa));
+        assert_eq!(lr.read_h().unwrap(), 2);
+        assert_eq!(lr.read_h().unwrap(), 0);
+        assert_eq!(lr.read_d().unwrap(), 10);
+        assert_eq!(lr.read_s().unwrap(), "Alice");
+        assert_eq!(lr.read_d().unwrap(), 1);
+        assert_eq!(lr.read_h().unwrap(), 0);
+        assert_eq!(lr.read_h().unwrap(), 0);
+        assert_eq!(lr.read_d().unwrap(), 20);
+        assert_eq!(lr.read_s().unwrap(), "Bob");
+        assert_eq!(lr.read_d().unwrap(), 0);
+        assert_eq!(lr.read_h().unwrap(), 0);
     }
 }

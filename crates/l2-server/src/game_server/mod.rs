@@ -138,6 +138,8 @@ const CHAT_SHOUT: i32 = 1;
 const CHAT_TELL: i32 = 2;
 const CHAT_CLAN: i32 = 4;
 const CHAT_TRADE: i32 = 8;
+const CHAT_ALLY: i32 = 9;
+const CHAT_HERO_VOICE: i32 = 17;
 
 const CHAR_CREATE_FAIL_GENERAL: i32 = 0;
 const CHAR_CREATE_FAIL_TOO_MANY: i32 = 1;
@@ -225,6 +227,7 @@ struct PlayerActorView {
     sex: i32,
     level: i32,
     karma: i32,
+    eval_score: i32,
     /// Active C4 PvP flag (0 or 1) for UserInfo/CharInfo/RelationChanged.
     pvp_flag: i32,
     hair: i32,
@@ -315,6 +318,12 @@ struct PendingAllyInvite {
     expires_at_ms: i64,
 }
 
+struct PendingFriendInvite {
+    requestor_char_id: i64,
+    requestor_name: String,
+    expires_ms: u64,
+}
+
 struct ConnSession {
     phase: ConnPhase,
     username: Option<String>,
@@ -334,6 +343,17 @@ struct ConnSession {
     pending_clan_invite: Option<PendingClanInvite>,
     pending_ally_invite: Option<PendingAllyInvite>,
     pending_cc_invite: Option<party::PendingCcInvite>,
+    pending_friend_invite: Option<PendingFriendInvite>,
+    /// Cached bidirectional friends (`character_friends`) for login/logout status notices.
+    friend_ids: HashSet<i64>,
+    /// Cached blocked character IDs (`character_blocks`) for O(1) spam guards.
+    blocked_ids: HashSet<i64>,
+    /// Persisted `all_block` (`EtcStatusUpdate.msg_refusal`) toggle.
+    all_block: bool,
+    /// Wall-clock timestamps (ms) of recent non-command player chat messages (flood guard).
+    recent_chat_ms: Vec<u64>,
+    /// Earliest wall-clock timestamp (ms) when Hero Voice (`Say2` type 17) may be sent again.
+    hero_voice_next_ms: u64,
     /// Active party id while the character is in a player party.
     party_id: Option<u64>,
     /// Incoming party invitation (this session is the invite target).
@@ -452,6 +472,12 @@ impl ConnSession {
             pending_clan_invite: None,
             pending_ally_invite: None,
             pending_cc_invite: None,
+            pending_friend_invite: None,
+            friend_ids: HashSet::new(),
+            blocked_ids: HashSet::new(),
+            all_block: false,
+            recent_chat_ms: Vec::new(),
+            hero_voice_next_ms: 0,
             party_id: None,
             pending_party_invite: None,
             outgoing_party_invite: None,
@@ -640,10 +666,12 @@ fn sync_etc_status_grades(
     }
     session.expertise_penalty = expertise_grade;
     session.weight_penalty = weight_penalty;
+    let msg_refusal = i32::from(session.all_block);
+    let charges = session.charges.max(0);
     let pkt = encode_etc_status_update(
-        0,
+        charges,
         weight_penalty,
-        0,
+        msg_refusal,
         0,
         i32::from(expertise_grade > 0),
     );
@@ -1100,6 +1128,21 @@ impl GameRuntime {
             }
             GameRequest::TrashItem { id, count } => {
                 self.on_trash_item(state, conn_id, id, count, outbound);
+            }
+            GameRequest::FriendInvite { name } => {
+                self.on_friend_invite(state, conn_id, &name, outbound);
+            }
+            GameRequest::AnswerFriendInvite { response } => {
+                self.on_answer_friend_invite(state, conn_id, response, outbound);
+            }
+            GameRequest::FriendList => {
+                self.on_friend_list(state, conn_id, outbound);
+            }
+            GameRequest::FriendDel { name } => {
+                self.on_friend_del(state, conn_id, &name, outbound);
+            }
+            GameRequest::RequestBlock { action } => {
+                self.on_request_block(state, conn_id, action, outbound);
             }
             GameRequest::RequestPledgeInfo { clan_id } => {
                 self.on_request_pledge_info(state, conn_id, clan_id, outbound);
@@ -2395,6 +2438,8 @@ mod tests {
             pvp: 0,
             pk: 0,
             karma: 0,
+            eval_score: 0,
+            rec_remain: 0,
             clan_id: 0,
             clan_privileges: 0,
             clan_crest_id: 0,

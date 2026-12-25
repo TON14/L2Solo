@@ -214,14 +214,21 @@ pub(super) fn reject_if_unmet(
 
 /// `EtcStatusUpdate` carrying the actor's current charge count.
 pub(super) fn notify_charges(state: &mut WorldState, conn_id: u64, outbound: &mut Vec<OutboundCmd>) {
-    let Some((charges, expertise_penalty)) = state
+    let Some((charges, weight_penalty, msg_refusal, expertise_penalty)) = state
         .sessions
         .get(&conn_id)
-        .map(|s| (s.charges.max(0), i32::from(s.expertise_penalty > 0)))
+        .map(|s| {
+            (
+                s.charges.max(0),
+                s.weight_penalty,
+                i32::from(s.all_block),
+                i32::from(s.expertise_penalty > 0),
+            )
+        })
     else {
         return;
     };
-    let pkt = encode_etc_status_update(charges, 0, 0, 0, expertise_penalty);
+    let pkt = encode_etc_status_update(charges, weight_penalty, msg_refusal, 0, expertise_penalty);
     queue_send(&mut state.sessions, conn_id, &pkt, outbound);
 }
 

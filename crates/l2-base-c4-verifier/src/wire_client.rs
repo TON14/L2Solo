@@ -1414,6 +1414,90 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
+    /// Sends `SocialAction (0x1b)`.
+    pub fn social_action(&mut self, action_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x1b);
+        w.write_d(action_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `ChangeWaitType (0x1d)` (`0`=sit, `1`=stand).
+    pub fn change_wait_type(&mut self, wait_type: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x1d);
+        w.write_d(wait_type);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestFriendInvite (0x5e)`.
+    pub fn friend_invite(&mut self, name: &str) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x5e);
+        w.write_s(name);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestAnswerFriendInvite (0x5f)`.
+    pub fn answer_friend_invite(&mut self, response: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x5f);
+        w.write_d(response);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestFriendList (0x60)`.
+    pub fn request_friend_list(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0x60))
+    }
+
+    /// Sends `RequestFriendDel (0x61)`.
+    pub fn friend_del(&mut self, name: &str) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x61);
+        w.write_s(name);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestBlock (0xa0)`.
+    pub fn request_block(&mut self, kind: i32, name: Option<&str>) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xa0);
+        w.write_d(kind);
+        if let Some(n) = name {
+            w.write_s(n);
+        }
+        self.send_packet(w)
+    }
+
+    /// Sends `Recommend (0xb9)`.
+    pub fn recommend(&mut self, target_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xb9);
+        w.write_d(target_id);
+        self.send_packet(w)
+    }
+
+    /// Sends `MoveToLocation (0x01)`.
+    pub fn move_to(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        dst_z: i32,
+        src_x: i32,
+        src_y: i32,
+        src_z: i32,
+    ) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x01);
+        w.write_d(dst_x)
+            .write_d(dst_y)
+            .write_d(dst_z)
+            .write_d(src_x)
+            .write_d(src_y)
+            .write_d(src_z);
+        self.send_packet(w)
+    }
+
+    /// Sends `StopMove (0x36)`.
+    pub fn stop_move(&mut self, x: i32, y: i32, z: i32, head: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x36);
+        w.write_d(x).write_d(y).write_d(z).write_d(head);
+        self.send_packet(w)
+    }
+
     /// Sends `RequestJoinPledge (0x24)`.
     pub fn request_join_pledge(&mut self, target_id: i32) -> Result<(), String> {
         let mut w = PacketWriter::new(0x24);
@@ -1727,6 +1811,8 @@ pub struct UserInfoPacket {
     pub pk: i32,
     pub pvp: i32,
     pub cubics: Vec<i16>,
+    pub rec_remain: i16,
+    pub eval_score: i16,
     pub max_cp: i32,
     pub cp: i32,
     pub enchant_effect: u8,
@@ -1809,8 +1895,8 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
     for _ in 0..7 {
         let _ = r.read_d()?;
     }
-    let _rec_remain = r.read_h()?;
-    let _eval_score = r.read_h()?;
+    let rec_remain = r.read_h()?;
+    let eval_score = r.read_h()?;
     let _mount_npc = r.read_d()?;
     let _inv_limit = r.read_h()?;
     let _class_id2 = r.read_d()?;
@@ -1857,6 +1943,8 @@ pub fn decode_user_info(buf: &[u8]) -> Result<UserInfoPacket, DecodeError> {
         pk,
         pvp,
         cubics,
+        rec_remain,
+        eval_score,
         max_cp,
         cp,
         enchant_effect,
@@ -2005,6 +2093,8 @@ pub struct CharInfoPacket {
     pub class_id: i32,
     pub title: String,
     pub clan_id: i32,
+    pub running: u8,
+    pub eval_score: i16,
     pub enchant_effect: u8,
 }
 
@@ -2035,7 +2125,7 @@ pub fn decode_char_info(buf: &[u8]) -> Result<CharInfoPacket, DecodeError> {
     let _ally_crest_id = r.read_d()?;
     let _ = r.read_d()?;
     let _standing = r.read_c()?;
-    let _running = r.read_c()?;
+    let running = r.read_c()?;
     let _combat = r.read_c()?;
     let _dead = r.read_c()?;
     let _invisible = r.read_c()?;
@@ -2048,7 +2138,7 @@ pub fn decode_char_info(buf: &[u8]) -> Result<CharInfoPacket, DecodeError> {
     let _party_matching = r.read_c()?;
     let _abnormal_mask = r.read_d()?;
     let _swimming = r.read_c()?;
-    let _eval_score = r.read_h()?;
+    let eval_score = r.read_h()?;
     let _mount_npc_id = r.read_d()?;
     let _class_id2 = r.read_d()?;
     let _ = r.read_d()?;
@@ -2064,6 +2154,8 @@ pub fn decode_char_info(buf: &[u8]) -> Result<CharInfoPacket, DecodeError> {
         class_id,
         title,
         clan_id,
+        running,
+        eval_score,
         enchant_effect,
     })
 }
@@ -2451,6 +2543,73 @@ pub fn decode_social_action(buf: &[u8]) -> Result<SocialActionPacket, DecodeErro
         object_id: r.read_d()?,
         action_id: r.read_d()?,
     })
+}
+
+pub fn decode_walk_and_run(buf: &[u8]) -> Result<(i32, i32), DecodeError> {
+    let mut r = begin_decode(buf, 0x2e)?;
+    Ok((r.read_d()?, r.read_d()?))
+}
+
+pub fn decode_friend_recv_request(buf: &[u8]) -> Result<(String, i32), DecodeError> {
+    let mut r = begin_decode(buf, 0x7d)?;
+    let name = r.read_s()?;
+    let trailing = r.read_d()?;
+    Ok((name, trailing))
+}
+
+pub fn decode_friend_list(buf: &[u8]) -> Result<Vec<(i32, String, bool)>, DecodeError> {
+    let mut r = begin_decode(buf, 0xfa)?;
+    if r.remaining() < 2 {
+        return Ok(Vec::new());
+    }
+    let raw_count = r.read_h()?;
+    if raw_count == 0 {
+        return Ok(Vec::new());
+    }
+    let count = checked_count(i32::from(raw_count), "friend_list.count", r.remaining(), 14)?;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let pad0 = r.read_h()?;
+        if pad0 != 0 {
+            return Err(DecodeError::InvalidCount {
+                field: "friend_list.pad0",
+                count: i64::from(pad0),
+            });
+        }
+        let id = r.read_d()?;
+        let name = r.read_s()?;
+        let online = r.read_d()? != 0;
+        let pad1 = r.read_h()?;
+        if pad1 != 0 {
+            return Err(DecodeError::InvalidCount {
+                field: "friend_list.pad1",
+                count: i64::from(pad1),
+            });
+        }
+        out.push((id, name, online));
+    }
+    Ok(out)
+}
+
+pub fn decode_etc_status_update(buf: &[u8]) -> Result<[i32; 5], DecodeError> {
+    let mut r = begin_decode(buf, 0xf3)?;
+    Ok([
+        r.read_d()?,
+        r.read_d()?,
+        r.read_d()?,
+        r.read_d()?,
+        r.read_d()?,
+    ])
+}
+
+pub fn decode_stop_move_loc(buf: &[u8]) -> Result<(i32, i32, i32, i32), DecodeError> {
+    let mut r = begin_decode(buf, 0x47)?;
+    let id = r.read_d()?;
+    let x = r.read_d()?;
+    let y = r.read_d()?;
+    let z = r.read_d()?;
+    let _head = r.read_d()?;
+    Ok((id, x, y, z))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 169
-//! normal-path oracle checks across the 8 verifier modules (165 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 175
+//! normal-path oracle checks across the 8 verifier modules (171 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 169/169 check bijection.
+/// but explicitly accounted for in the 175/175 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 169 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 175 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -398,7 +398,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "clans_economy_endgame::private_store_manage_sell",
     "clans_economy_endgame::private_store_buy_package",
     "clans_economy_endgame::private_store_quit_unlocks_trade",
-    // c4_services_world (8)
+    // c4_services_world (14)
     "c4_services_world::karma_npc_refusal",
     "c4_services_world::multisell_list_tax_enchant",
     "c4_services_world::quest_limit_16",
@@ -407,6 +407,12 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::skill_books_and_catalog",
     "c4_services_world::clan_hall_doors_and_catalog",
     "c4_services_world::environmental_zones_and_arenas",
+    "c4_services_world::chat_channels_all",
+    "c4_services_world::friend_list",
+    "c4_services_world::block_list",
+    "c4_services_world::evaluate_recommend",
+    "c4_services_world::social_emotes",
+    "c4_services_world::walk_run_toggle",
     // c4_combat_skills (26)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
@@ -2328,36 +2334,36 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d9.chat_channels_all",
         domain: DomainId::Domain9,
         title: "All chat channels (All, Shout, Trade, Party, Clan, Ally, Whisper, Hero Voice, Command Channel)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage across chat channels, range scoping, Ally/Hero/Command Channel delivery, and mute/flood guards.",
+        status: ContractStatus::SmokeOnly,
+        linked_checks: &["c4_services_world::chat_channels_all"],
+        gap_reason: "Live TCP verifies All/Shout/Trade/Party/Clan/Whisper routing, range scoping, Ally/CC/Hero negative guards, and flood guard; positive Ally/Command Channel delivery requires Clan Lv5+ proof items and positive Hero Voice requires an active Olympiad Hero (unobtainable on a fresh unseeded server without SQL writes).",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.friend_list",
         domain: DomainId::Domain9,
         title: "Friend List (0x5e-0x61)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for friend invite, accept, remove, online/offline notifications, and relog persistence.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::friend_list"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.block_list",
         domain: DomainId::Domain9,
         title: "Block List (0xa0)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for blocking/unblocking players and suppressing whisper/party/trade spam.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::block_list"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.evaluate_recommend",
         domain: DomainId::Domain9,
         title: "Evaluate / Recommend (0xb9)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for player recommendations, daily reset, and duplicate/self-eval guards.",
+        status: ContractStatus::SmokeOnly,
+        linked_checks: &["c4_services_world::evaluate_recommend"],
+        gap_reason: "Live TCP verifies level/invalid/self/duplicate/exhausted guards, UserInfo/CharInfo score updates, and relog persistence; UTC day+1 reset/decay and 255 cap are unit-tested on WorldStore because jumping +24h UTC midnight requires clock injection or SQL writes.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2373,18 +2379,18 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d9.social_emotes",
         domain: DomainId::Domain9,
         title: "Social emotes (0x1b)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage verifying SocialAction broadcast and combat/posture restrictions.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::social_emotes"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d9.walk_run_toggle",
         domain: DomainId::Domain9,
         title: "Walk / Run toggle",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage verifying movement speed delta and packet broadcast on walk/run toggle.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::walk_run_toggle"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2617,13 +2623,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 169/169 check bijection, and (when
+/// Validates structural invariants, exact 175/175 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 169 {
+    if ALL_ORACLE_CHECK_IDS.len() != 175 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 169 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 175 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }
