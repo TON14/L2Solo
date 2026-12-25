@@ -2449,6 +2449,7 @@ exit 127\n",
             "verification/aeneas/gen-js-vectors.mjs",
             "node_modules/pkg/index.js",
             "target/debug/out.js",
+            "formal/c4-refinement/.lake/packages/proofwidgets/widget/js/index.js",
         ] {
             let p = base.join(rel);
             if let Some(parent) = p.parent() {

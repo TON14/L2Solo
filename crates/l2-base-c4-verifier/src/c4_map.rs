@@ -2547,7 +2547,7 @@ pub fn scan_remaining_js_debt(repo_root: &Path) -> Result<Vec<String>, String> {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if matches!(
                     name,
-                    ".git" | "node_modules" | "target" | "tmp" | ".cache" | ".shared-target"
+                    ".git" | ".lake" | "node_modules" | "target" | "tmp" | ".cache" | ".shared-target"
                 ) {
                     continue;
                 }
