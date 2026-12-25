@@ -78,6 +78,8 @@ const ACCOUNT_2: &str = "headless_2";
 const CHAR_2: &str = "HeadlessChar2";
 const ACCOUNT_3: &str = "headless_3";
 const CHAR_3: &str = "HeadlessChar3";
+const ACCOUNT_4: &str = "headless_4";
+const CHAR_4: &str = "HeadlessChar4";
 const PARITY_CLAN_NAME: &str = "ParityClanA";
 
 const GIRAN_SQUARE: (i32, i32, i32) = (83_400, 147_943, -3_404);
@@ -771,17 +773,14 @@ fn buy_items_batch(
 
 fn check_dwarven_craft_live(
     game_port: u16,
-    c3_opt: &mut Option<C4WireClient>,
+    c4_opt: &mut Option<C4WireClient>,
     db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    let c3 = c3_opt.as_mut().ok_or_else(|| fail_msg("missing dwarf client"))?;
-    let char_row = read_char_ro(db_path, CHAR_3).map_err(fail_msg)?;
-    let craft_lvl = i32::try_from(char_row.level).unwrap_or(60).max(60);
-    if char_row.level < 55 {
-        admin_give_adena(c3, CHAR_3, 500_000, timeout).map_err(fail_msg)?;
-        ensure_dwarf_class(c3, 20, 56, timeout).map_err(fail_msg)?;
-    }
+    let c3 = c4_opt.as_mut().ok_or_else(|| fail_msg("missing craft dwarf client"))?;
+    let craft_lvl = 60i32;
+    admin_give_adena(c3, CHAR_4, 500_000, timeout).map_err(fail_msg)?;
+    ensure_dwarf_class(c3, 20, 56, timeout).map_err(fail_msg)?;
 
     // Buy recipe scrolls upfront: 1666 (100% Wooden Arrow, Lv1), 4937 (70% Adamantite Earring, Lv6), 5008 (60% Pata, Lv6).
     buy_items_batch(c3, "craft-recipes", &[(1666, 1), (4937, 1), (5008, 1)], timeout).map_err(fail_msg)?;
@@ -798,18 +797,16 @@ fn check_dwarven_craft_live(
         .wait_packet(seq_unreg_make, timeout, |p| p.opcode == Some(0x25))
         .map_err(|e| fail_ev("unregistered RecipeItemMakeSelf (0xaf) missing ActionFailed", e))?;
 
-    // Negative guard 2: if still Artisan Lv20 (Create Item Lv2), using Lv6 scroll 4937 must NOT register it.
-    if char_row.level < 55 {
-        let inv_lv2 = request_items_list(c3, timeout).map_err(fail_msg)?;
-        let scroll_4937 = inv_lv2.items.iter().find(|i| i.item_id == 4937).ok_or_else(|| fail_msg("missing scroll 4937"))?.object_id;
-        c3.use_item(scroll_4937).map_err(fail_msg)?;
-        c3.pump(Duration::from_millis(250));
-        let recs_lv2 = read_char_dwarven_recipes_ro(db_path, CHAR_3).map_err(fail_msg)?;
-        if recs_lv2.contains(&328) || read_char_item_sum_ro(db_path, CHAR_3, 4937).map_err(fail_msg)? != 1 {
-            return Err(fail_ev("Artisan Lv20 must not register Lv6 recipe 328", format!("recs={recs_lv2:?}")));
-        }
-        ensure_dwarf_class(c3, 60, 57, timeout).map_err(fail_msg)?;
+    // Negative guard 2: Artisan Lv20 (Create Item Lv2) must NOT register Lv6 scroll 4937.
+    let inv_lv2 = request_items_list(c3, timeout).map_err(fail_msg)?;
+    let scroll_4937 = inv_lv2.items.iter().find(|i| i.item_id == 4937).ok_or_else(|| fail_msg("missing scroll 4937"))?.object_id;
+    c3.use_item(scroll_4937).map_err(fail_msg)?;
+    c3.pump(Duration::from_millis(250));
+    let recs_lv2 = read_char_dwarven_recipes_ro(db_path, CHAR_4).map_err(fail_msg)?;
+    if recs_lv2.contains(&328) || read_char_item_sum_ro(db_path, CHAR_4, 4937).map_err(fail_msg)? != 1 {
+        return Err(fail_ev("Artisan Lv20 must not register Lv6 recipe 328", format!("recs={recs_lv2:?}")));
     }
+    ensure_dwarf_class(c3, craft_lvl, 57, timeout).map_err(fail_msg)?;
 
     // Register all 3 Dwarven recipes via UseItem (0x14).
     for (scroll_id, recipe_id) in [(1666, 1), (4937, 328), (5008, 138)] {
@@ -823,7 +820,7 @@ fn check_dwarven_craft_live(
         let seq = c3.next_seq();
         c3.use_item(obj).map_err(fail_msg)?;
         let _ = c3.wait_packet(seq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
-        let recs = read_char_dwarven_recipes_ro(db_path, CHAR_3).map_err(fail_msg)?;
+        let recs = read_char_dwarven_recipes_ro(db_path, CHAR_4).map_err(fail_msg)?;
         if !recs.contains(&recipe_id) {
             return Err(fail_ev(
                 "recipe scroll UseItem did not persist in character_recipes",
@@ -871,9 +868,9 @@ fn check_dwarven_craft_live(
     }
 
     // Positive 1: 100% recipe mk_wooden_arrow (1): 1864x4 + 1869x2, MP -30, product 17x500.
-    let arrows_before = read_char_item_sum_ro(db_path, CHAR_3, 17).map_err(fail_msg)?;
-    let stem_before = read_char_item_sum_ro(db_path, CHAR_3, 1864).map_err(fail_msg)?;
-    let iron_before = read_char_item_sum_ro(db_path, CHAR_3, 1869).map_err(fail_msg)?;
+    let arrows_before = read_char_item_sum_ro(db_path, CHAR_4, 17).map_err(fail_msg)?;
+    let stem_before = read_char_item_sum_ro(db_path, CHAR_4, 1864).map_err(fail_msg)?;
+    let iron_before = read_char_item_sum_ro(db_path, CHAR_4, 1869).map_err(fail_msg)?;
     buy_items_batch(c3, "craft-materials", &[(1864, 4), (1869, 2)], timeout).map_err(fail_msg)?;
     let seq_100 = c3.next_seq();
     c3.recipe_item_make_self(1).map_err(fail_msg)?;
@@ -881,9 +878,9 @@ fn check_dwarven_craft_live(
         .wait_packet(seq_100, timeout, |p| p.opcode == Some(0xd7))
         .map_err(|e| fail_ev("100% craft missing 0xd7", e))?;
     let r100 = decode_recipe_item_make_info(&r100_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-    let arrows_after = read_char_item_sum_ro(db_path, CHAR_3, 17).map_err(fail_msg)?;
-    let stem_after = read_char_item_sum_ro(db_path, CHAR_3, 1864).map_err(fail_msg)?;
-    let iron_after = read_char_item_sum_ro(db_path, CHAR_3, 1869).map_err(fail_msg)?;
+    let arrows_after = read_char_item_sum_ro(db_path, CHAR_4, 17).map_err(fail_msg)?;
+    let stem_after = read_char_item_sum_ro(db_path, CHAR_4, 1864).map_err(fail_msg)?;
+    let iron_after = read_char_item_sum_ro(db_path, CHAR_4, 1869).map_err(fail_msg)?;
     if r100.status != 1 || arrows_after - arrows_before != 500 || stem_after != stem_before || iron_after != iron_before {
         return Err(fail_ev(
             "100% Dwarven craft outcome mismatch",
@@ -903,12 +900,12 @@ fn check_dwarven_craft_live(
     for attempt in 0..8 {
         let mut before_328 = Vec::with_capacity(mats_328.len());
         for &(mat_id, _) in &mats_328 {
-            before_328.push((mat_id, read_char_item_sum_ro(db_path, CHAR_3, mat_id).map_err(fail_msg)?));
+            before_328.push((mat_id, read_char_item_sum_ro(db_path, CHAR_4, mat_id).map_err(fail_msg)?));
         }
-        let scroll_before = read_char_item_sum_ro(db_path, CHAR_3, 4937).map_err(fail_msg)?;
+        let scroll_before = read_char_item_sum_ro(db_path, CHAR_4, 4937).map_err(fail_msg)?;
         buy_items_batch(c3, "craft-recipes", &[(4937, 1)], timeout).map_err(fail_msg)?;
         buy_items_batch(c3, "craft-materials", &mats_328, timeout).map_err(fail_msg)?;
-        let prod_before = read_char_item_sum_ro(db_path, CHAR_3, 856).map_err(fail_msg)?;
+        let prod_before = read_char_item_sum_ro(db_path, CHAR_4, 856).map_err(fail_msg)?;
         let seq_info = c3.next_seq();
         c3.recipe_item_make_info(328).map_err(fail_msg)?;
         let info_pkt = c3.wait_packet(seq_info, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
@@ -924,7 +921,7 @@ fn check_dwarven_craft_live(
         c3.recipe_item_make_self(328).map_err(fail_msg)?;
         let mk_pkt = c3.wait_packet(seq_mk, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
         let mk = decode_recipe_item_make_info(&mk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-        let prod_after = read_char_item_sum_ro(db_path, CHAR_3, 856).map_err(fail_msg)?;
+        let prod_after = read_char_item_sum_ro(db_path, CHAR_4, 856).map_err(fail_msg)?;
         let want_delta = i64::from(mk.status == 1);
         if (mk.status != 0 && mk.status != 1) || prod_after - prod_before != want_delta {
             return Err(fail_ev(
@@ -937,12 +934,12 @@ fn check_dwarven_craft_live(
             return Err(fail_ev("70% craft MP deduction mismatch", format!("before={}, after={}", info_before.mp, mk.mp)));
         }
         for &(mat_id, pre) in &before_328 {
-            let post = read_char_item_sum_ro(db_path, CHAR_3, mat_id).map_err(fail_msg)?;
+            let post = read_char_item_sum_ro(db_path, CHAR_4, mat_id).map_err(fail_msg)?;
             if post != pre {
                 return Err(fail_ev("70% craft did not consume exact material delta", format!("mat_id={mat_id}, pre={pre}, post={post}")));
             }
         }
-        let scroll_after = read_char_item_sum_ro(db_path, CHAR_3, 4937).map_err(fail_msg)?;
+        let scroll_after = read_char_item_sum_ro(db_path, CHAR_4, 4937).map_err(fail_msg)?;
         if scroll_after != scroll_before {
             return Err(fail_ev("70% craft did not consume scroll material 4937", format!("pre={scroll_before}, post={scroll_after}")));
         }
@@ -958,12 +955,12 @@ fn check_dwarven_craft_live(
     for attempt in 0..8 {
         let mut before_138 = Vec::with_capacity(mats_138.len());
         for &(mat_id, _) in &mats_138 {
-            before_138.push((mat_id, read_char_item_sum_ro(db_path, CHAR_3, mat_id).map_err(fail_msg)?));
+            before_138.push((mat_id, read_char_item_sum_ro(db_path, CHAR_4, mat_id).map_err(fail_msg)?));
         }
-        let scroll_before = read_char_item_sum_ro(db_path, CHAR_3, 5008).map_err(fail_msg)?;
+        let scroll_before = read_char_item_sum_ro(db_path, CHAR_4, 5008).map_err(fail_msg)?;
         buy_items_batch(c3, "craft-recipes", &[(5008, 1)], timeout).map_err(fail_msg)?;
         buy_items_batch(c3, "craft-materials", &mats_138, timeout).map_err(fail_msg)?;
-        let prod_before = read_char_item_sum_ro(db_path, CHAR_3, 264).map_err(fail_msg)?;
+        let prod_before = read_char_item_sum_ro(db_path, CHAR_4, 264).map_err(fail_msg)?;
         let seq_info = c3.next_seq();
         c3.recipe_item_make_info(138).map_err(fail_msg)?;
         let info_pkt = c3.wait_packet(seq_info, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
@@ -979,7 +976,7 @@ fn check_dwarven_craft_live(
         c3.recipe_item_make_self(138).map_err(fail_msg)?;
         let mk_pkt = c3.wait_packet(seq_mk, timeout, |p| p.opcode == Some(0xd7)).map_err(fail_msg)?;
         let mk = decode_recipe_item_make_info(&mk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-        let prod_after = read_char_item_sum_ro(db_path, CHAR_3, 264).map_err(fail_msg)?;
+        let prod_after = read_char_item_sum_ro(db_path, CHAR_4, 264).map_err(fail_msg)?;
         let want_delta = i64::from(mk.status == 1);
         if (mk.status != 0 && mk.status != 1) || prod_after - prod_before != want_delta {
             return Err(fail_ev(
@@ -992,12 +989,12 @@ fn check_dwarven_craft_live(
             return Err(fail_ev("60% craft MP deduction mismatch", format!("before={}, after={}", info_before.mp, mk.mp)));
         }
         for &(mat_id, pre) in &before_138 {
-            let post = read_char_item_sum_ro(db_path, CHAR_3, mat_id).map_err(fail_msg)?;
+            let post = read_char_item_sum_ro(db_path, CHAR_4, mat_id).map_err(fail_msg)?;
             if post != pre {
                 return Err(fail_ev("60% craft did not consume exact material delta", format!("mat_id={mat_id}, pre={pre}, post={post}")));
             }
         }
-        let scroll_after = read_char_item_sum_ro(db_path, CHAR_3, 5008).map_err(fail_msg)?;
+        let scroll_after = read_char_item_sum_ro(db_path, CHAR_4, 5008).map_err(fail_msg)?;
         if scroll_after != scroll_before {
             return Err(fail_ev("60% craft did not consume scroll material 5008", format!("pre={scroll_before}, post={scroll_after}")));
         }
@@ -1016,16 +1013,16 @@ fn check_dwarven_craft_live(
     }
 
     // Relog persistence check for registered recipes.
-    let old = c3_opt.take().ok_or_else(|| fail_msg("missing c3 for craft relog"))?;
+    let old = c4_opt.take().ok_or_else(|| fail_msg("missing c4 for craft relog"))?;
     old.logout_and_close_ack(timeout).map_err(fail_msg)?;
-    let (mut relogged, _) = login_or_create_char(game_port, ACCOUNT_3, CHAR_3, 53, timeout).map_err(fail_msg)?;
+    let (mut relogged, _) = login_or_create_char(game_port, ACCOUNT_4, CHAR_4, 53, timeout).map_err(fail_msg)?;
     let seq_rb = relogged.next_seq();
     relogged.recipe_book_open(0).map_err(fail_msg)?;
     let rb_pkt = relogged
         .wait_packet(seq_rb, timeout, |p| p.opcode == Some(0xd6))
         .map_err(|e| fail_ev("post-relog RecipeBookOpen (0xac) missing 0xd6", e))?;
     let rb = decode_recipe_book_item_list(&rb_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-    *c3_opt = Some(relogged);
+    *c4_opt = Some(relogged);
     if !rb.dwarven || ![1, 328, 138].iter().all(|id| rb.recipe_ids.contains(id)) {
         return Err(fail_ev("post-relog RecipeBookItemList missing recipes", format!("{rb:?}")));
     }
@@ -2124,31 +2121,37 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         return ctx.into_result(&[GROUP], elapsed);
     }
 
-    // Isolated Dwarf client (`headless_3` / `HeadlessChar3`) for Crystallize & Dwarven Craft.
-    if want_crystallize || want_craft {
-        let mut c3_opt = match login_or_create_char(game_port, ACCOUNT_3, CHAR_3, 53, timeout) {
-            Ok((c, _)) => Some(c),
-            Err(err) => {
-                if want_crystallize {
-                    record_check(&mut ctx, "c4_endgame_systems::crystallize_live", GROUP, Err(fail_msg(err.clone())));
-                }
-                if want_craft {
-                    record_check(&mut ctx, "c4_endgame_systems::dwarven_craft_live", GROUP, Err(fail_msg(err)));
-                }
-                None
-            }
-        };
-        if c3_opt.is_some() {
-            if want_crystallize {
+    // Isolated Dwarf client (`headless_3` / `HeadlessChar3`) for Crystallize.
+    if want_crystallize {
+        match login_or_create_char(game_port, ACCOUNT_3, CHAR_3, 53, timeout) {
+            Ok((c3, _)) => {
+                let mut c3_opt = Some(c3);
                 let res = check_crystallize_live(game_port, &mut c3_opt, &db_path, timeout);
                 record_check(&mut ctx, "c4_endgame_systems::crystallize_live", GROUP, res);
+                if let Some(mut c3_live) = c3_opt {
+                    c3_live.logout_graceful(Duration::from_secs(2));
+                }
             }
-            if want_craft {
-                let res = check_dwarven_craft_live(game_port, &mut c3_opt, &db_path, timeout);
+            Err(err) => {
+                record_check(&mut ctx, "c4_endgame_systems::crystallize_live", GROUP, Err(fail_msg(err)));
+            }
+        }
+    }
+
+    // Separate isolated Dwarf client (`headless_4` / `HeadlessChar4`) for Dwarven Craft so
+    // Crystallize level/skill upgrades never skip the Artisan Lv20 negative guard.
+    if want_craft {
+        match login_or_create_char(game_port, ACCOUNT_4, CHAR_4, 53, timeout) {
+            Ok((c4, _)) => {
+                let mut c4_opt = Some(c4);
+                let res = check_dwarven_craft_live(game_port, &mut c4_opt, &db_path, timeout);
                 record_check(&mut ctx, "c4_endgame_systems::dwarven_craft_live", GROUP, res);
+                if let Some(mut c4_live) = c4_opt {
+                    c4_live.logout_graceful(Duration::from_secs(2));
+                }
             }
-            if let Some(mut c3_live) = c3_opt {
-                c3_live.logout_graceful(Duration::from_secs(2));
+            Err(err) => {
+                record_check(&mut ctx, "c4_endgame_systems::dwarven_craft_live", GROUP, Err(fail_msg(err)));
             }
         }
     }
