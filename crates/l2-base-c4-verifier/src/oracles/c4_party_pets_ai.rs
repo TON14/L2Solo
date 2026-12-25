@@ -49,7 +49,7 @@ use l2_skills_core::lifecycle::aggro_hate_for_skill;
 use crate::oracles::parity_helpers::{
     admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
     admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, form_party, latest_actor_hp,
-    login_or_create_char, read_char_adena_ro, read_char_non_adena_item_count_ro, read_char_ro,
+    login_or_create_char, read_char_adena_ro, read_char_ro,
     read_pet_fed_ro, record_check, spawn_parity_harness, stop_auto_attack, talk_to_npc_at,
     ATTR_CUR_HP,
 };
@@ -57,9 +57,9 @@ use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::smokes::{dist_2d, select_target, wait_for_mob};
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_delete_object_id, decode_drop_item, decode_items_list,
-    decode_magic_skill_use, decode_npc_info_header, decode_pet_info_summary, decode_purchase_list,
-    decode_spawn_item, decode_status_update, decode_system_message, decode_teleport_to_location,
-    ex_sub_opcode, C4WireClient,
+    decode_magic_skill_use, decode_npc_info_header, decode_party_member_position,
+    decode_pet_info_summary, decode_purchase_list, decode_spawn_item, decode_status_update,
+    decode_system_message, decode_teleport_to_location, ex_sub_opcode, C4WireClient, SysMsgParam,
 };
 
 pub(crate) const GROUP: &str = "c4_party_pets_ai";
@@ -79,6 +79,20 @@ const STONE_GIANT_ID: i32 = 378;
 const STONE_GIANT_SPOT: (i32, i32, i32) = (42_568, 246_887, -6_513);
 const FELIM_SCOUT_ID: i32 = 10;
 const FELIM_SCOUT_SPOT: (i32, i32, i32) = (-70_026, 100_116, -3_862);
+const EVIL_EYE_PATROLLER_ID: i32 = 428;
+// Passive-only Evil Eye Patroller (428) spawn polygons (no overlapping hostile spawns):
+// spawn-428-aa5c857cf8ef, spawn-428-cabebd767a7f, spawn-428-a3975c4f69ae.
+const EVIL_EYE_SPOTS: &[(i32, i32, i32)] = &[
+    (-12_906, -116_108, -2_202),
+    (-17_064, -117_200, -2_302),
+    (-18_094, -121_185, -2_252),
+];
+const EVIL_EYE_SPOIL_IDS: &[i32] = &[1831, 1864, 1896];
+const TRADER_LECTOR_ID: i32 = 7001;
+const TRADER_LECTOR_SPOT: (i32, i32, i32) = (-86_385, 243_267, -3_717);
+const WOLF_ID: i32 = 120;
+const WOLF_SPOT: (i32, i32, i32) = (-86_398, 237_982, -3_600);
+const WOLF_PELT_ID: i32 = 702;
 const PET_MANAGER_LUNDY_ID: i32 = 7827;
 const PET_MANAGER_LUNDY_SPOT: (i32, i32, i32) = (-13_908, 123_322, -3_116);
 const RAID_FARAKELSUS_ID: i32 = 10_375;
@@ -97,6 +111,8 @@ const DARK_AVENGER_CLASS_ID: i32 = 6;
 const DWARF_FIGHTER_CLASS_ID: i32 = 53;
 const SCAVENGER_CLASS_ID: i32 = 54;
 const CRYSTAL_D_ID: i32 = 1458;
+const SWORD_OF_REVOLUTION_ID: i32 = 129;
+const MAGIC_RING_ID: i32 = 116;
 
 fn attack_src_dest(body: &[u8]) -> Option<(i32, i32)> {
     if body.len() < 9 || body[0] != 0x05 {
@@ -707,16 +723,51 @@ fn check_new_2_4_adena_even_split(
     let _ = c1.dismiss_party();
     c1.pump(Duration::from_millis(150));
 
+    // Clean up Magic Rings (116) from c2 so sibling checks in the shared party harness
+    // start with an untainted inventory.
+    let seq_clean = c2.next_seq();
+    if c2.send_raw(&[0x0f]).is_ok()
+        && let Ok(inv_pkt) = c2.wait_packet(seq_clean, timeout, |p| p.opcode == Some(0x1b))
+        && let Ok(inv) = decode_items_list(&inv_pkt.body)
+    {
+        for ring in inv.items.into_iter().filter(|i| i.item_id == MAGIC_RING_ID) {
+            let mut trash = Vec::with_capacity(9);
+            trash.push(0x59);
+            trash.extend_from_slice(&ring.object_id.to_le_bytes());
+            trash.extend_from_slice(&ring.amount.to_le_bytes());
+            let seq_tr = c2.next_seq();
+            if c2.send_raw(&trash).is_ok() {
+                let _ = c2.wait_packet(seq_tr, timeout, |p| matches!(p.opcode, Some(0x1b | 0x25)));
+            }
+        }
+    }
+
     if !gaps.is_empty() {
         return Err(fail_ev("party adena even split failed", gaps.join("; ")));
     }
     Ok("party adena even 50/50 split, 101 remainder conservation, and dZ>1500 exclusion verified live".to_string())
 }
 
+fn item_sum_via_wire(client: &mut C4WireClient, item_ids: &[i32], timeout: Duration) -> Result<i64, String> {
+    let seq = client.next_seq();
+    client.send_raw(&[0x0f])?;
+    let inv_pkt = client
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("wait ItemsList (0x1b): {e}"))?;
+    let inv = decode_items_list(&inv_pkt.body)
+        .map_err(|e| format!("decode ItemsList (0x1b): {e}"))?;
+    Ok(inv
+        .items
+        .into_iter()
+        .filter(|i| item_ids.contains(&i.item_id))
+        .map(|i| i64::from(i.amount))
+        .sum())
+}
+
 fn check_new_2_5_spoil_loot_modes(
     game_port: u16,
     c2: &mut C4WireClient,
-    db_path: &Path,
+    _db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let eligible = [10i64, 20, 30];
@@ -740,7 +791,7 @@ fn check_new_2_5_spoil_loot_modes(
         gaps.push(format!("mode_4_spoil_expected_(20,2)_got_({who4},{cur4})"));
     }
 
-    // Live TCP: Dwarf Scavenger (53 -> 54 Lv20) + c2 in mode 4 (By Turn incl. Spoil).
+    // Live TCP: Dwarf Scavenger (53 -> 54 Lv20) + c2 across party loot modes 0, 1, 3, 4.
     let (mut c3, _) = C4WireClient::connect_direct_zero_auth("127.0.0.1", game_port, ACCOUNT_3, timeout)
         .map_err(fail_msg)?;
     let info = c3.wait_char_select(0, timeout).map_err(fail_msg)?;
@@ -759,64 +810,338 @@ fn check_new_2_5_spoil_loot_modes(
     c3.pump(Duration::from_millis(200));
     admin_set_level(&mut c3, 20, timeout).map_err(fail_msg)?;
     admin_change_class(&mut c3, SCAVENGER_CLASS_ID, timeout).map_err(fail_msg)?;
-    let _ = admin_give_adena(&mut c3, CHAR_3, 50_000, timeout);
-    if let Ok(items) = admin_shop_buy(&mut c3, "weapon-none", 1, 1, timeout)
-        && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
-    {
-        let _ = c3.use_item(wpn.object_id);
-        c3.pump(Duration::from_millis(120));
-    }
-    admin_teleport_and_appear(&mut c3, FELIM_SCOUT_SPOT.0, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
-    admin_teleport_and_appear(c2, FELIM_SCOUT_SPOT.0 + 30, FELIM_SCOUT_SPOT.1, FELIM_SCOUT_SPOT.2, timeout).map_err(fail_msg)?;
-    if let Err(e) = form_party(&mut c3, c2, CHAR_2, 4, timeout) {
-        c3.logout_graceful(Duration::from_secs(2));
-        return Err(fail_ev("form_party for spoil mode-4 check failed", e));
-    }
+    admin_give_adena(&mut c3, CHAR_3, 5_000_000, timeout).map_err(fail_msg)?;
+    let _ = admin_full_buff(&mut c3, timeout);
+    let wpn_items = admin_shop_buy(&mut c3, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout).map_err(fail_msg)?;
+    let wpn = wpn_items
+        .iter()
+        .find(|i| i.item_id == SWORD_OF_REVOLUTION_ID)
+        .ok_or_else(|| fail_msg("Sword of Revolution (129) missing after admin shop buy"))?;
+    let seq_eq = c3.next_seq();
+    c3.use_item(wpn.object_id).map_err(fail_msg)?;
+    let _ = c3.wait_packet(seq_eq, timeout, |p| p.opcode == Some(0x1b));
+    admin_shop_buy(&mut c3, "supply-soulshots", 1463, 300, timeout).map_err(fail_msg)?;
+    c3.auto_soulshot(1463, true).map_err(fail_msg)?;
+    c3.pump(Duration::from_millis(120));
+    admin_shop_buy(&mut c3, "weapon-none", 1, 2, timeout).map_err(fail_msg)?;
 
-    let mut routed_to_c2 = false;
-    let mut swept_any = false;
-    let mut seen = HashSet::new();
-    for _ in 0..3 {
-        let Ok(mob) = wait_for_mob(&mut c3, FELIM_SCOUT_ID, false, &seen, 2500.0, timeout) else {
-            break;
+    let c2_id = c2
+        .actor_id()
+        .ok_or_else(|| fail_msg("c2 missing actor_id in party spoil loot modes"))?;
+    let c3_id = c3
+        .actor_id()
+        .ok_or_else(|| fail_msg("c3 missing actor_id in party spoil loot modes"))?;
+    let actor_died_since = |client: &C4WireClient, since_seq: u64, actor_id: i32| -> bool {
+        client.packets_from(since_seq).any(|p| {
+            p.opcode == Some(0x06)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id
+        })
+    };
+    let verify_by_turn_daggers =
+        |c3: &mut C4WireClient,
+         c2: &mut C4WireClient,
+         pos: (i32, i32, i32),
+         expected: &[(i64, i64)],
+         label: &str,
+         gaps: &mut Vec<String>| {
+            let seq_inv = c3.next_seq();
+            let _ = c3.send_raw(&[0x0f]);
+            let daggers: Vec<i32> = c3
+                .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
+                .ok()
+                .and_then(|p| decode_items_list(&p.body).ok())
+                .map(|inv| {
+                    inv.items
+                        .into_iter()
+                        .filter(|i| i.item_id == 1 && !i.equipped)
+                        .map(|i| i.object_id)
+                        .take(expected.len())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if daggers.len() < expected.len() {
+                gaps.push(format!("{label}_cursor_check_missing_daggers({})", daggers.len()));
+                return;
+            }
+            let c3_dag_0 = item_sum_via_wire(c3, &[1], timeout).unwrap_or(0);
+            let c2_dag_0 = item_sum_via_wire(c2, &[1], timeout).unwrap_or(0);
+            let _ = admin_teleport_and_appear(c3, pos.0, pos.1, pos.2, timeout);
+            let _ = admin_teleport_and_appear(c2, pos.0 + 25, pos.1, pos.2, timeout);
+            let mut per_turn = Vec::new();
+            for &doid in &daggers {
+                let c3_pre = item_sum_via_wire(c3, &[1], timeout).unwrap_or(0);
+                let c2_pre = item_sum_via_wire(c2, &[1], timeout).unwrap_or(0);
+                let seq_d = c3.next_seq();
+                let _ = c3.drop_item(doid, 1, pos.0, pos.1, pos.2);
+                c3.pump(Duration::from_millis(250));
+                if let Some((drop_oid, dx, dy, dz)) = find_dropped_item_oid(c3, seq_d, 1) {
+                    let seq_p = c3.next_seq();
+                    let _ = c3.action(drop_oid, dx, dy, dz, false);
+                    let _ = c3.wait_packet(seq_p, timeout, |p| {
+                        p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(drop_oid)
+                    });
+                    c3.pump(Duration::from_millis(150));
+                    c2.pump(Duration::from_millis(150));
+                    let c3_post = item_sum_via_wire(c3, &[1], timeout).unwrap_or(0);
+                    let c2_post = item_sum_via_wire(c2, &[1], timeout).unwrap_or(0);
+                    per_turn.push((c3_post - (c3_pre - 1), c2_post - c2_pre));
+                } else {
+                    gaps.push(format!("{label}_dropped_dagger_{doid}_not_observed"));
+                }
+            }
+            if per_turn != expected {
+                gaps.push(format!(
+                    "{label}_spoil_corrupted_turn_cursor(expected={expected:?},got={per_turn:?},start=({c3_dag_0},{c2_dag_0}))"
+                ));
+            }
         };
-        seen.insert(mob.object_id);
-        let _ = select_target(&mut c3, mob.object_id, mob.x, mob.y, mob.z, timeout);
-        let _ = c3.skill_use(254, false, false); // Spoil
-        c3.pump(Duration::from_millis(1200));
-        if kill_mob_with_client(&mut c3, mob.object_id, mob.x, mob.y, mob.z, 8, timeout).unwrap_or(false) {
-            let c2_items_before = read_char_non_adena_item_count_ro(db_path, CHAR_2).map_err(fail_msg)?;
-            let seq_c3_sweep = c3.next_seq();
-            let _ = select_target(&mut c3, mob.object_id, mob.x, mob.y, mob.z, timeout);
-            let _ = c3.skill_use(42, false, false); // Sweeper
-            c3.pump(Duration::from_millis(600));
-            c2.pump(Duration::from_millis(250));
+
+    let spots = EVIL_EYE_SPOTS;
+    let mob_scan_timeout = Duration::from_secs(4);
+    let mut spot_idx = 0usize;
+    let mut seen = HashSet::new();
+    let sweep_mode = |c3: &mut C4WireClient,
+                      c2: &mut C4WireClient,
+                      spot_idx: &mut usize,
+                      seen: &mut HashSet<i32>,
+                      mode: i32,
+                      min_sweeps: usize,
+                      require_c2: bool,
+                      require_odd_total: bool|
+     -> Result<(i64, i64, usize, Vec<(i64, i64)>, String), String> {
+        let ui3 = admin_set_level(c3, 20, timeout)?;
+        let ui2 = admin_set_level(c2, 20, timeout)?;
+        if ui3.hp <= 0 || ui2.hp <= 0 {
+            return Err(format!("actor_dead_before_mode_{mode}(c3_hp={},c2_hp={})", ui3.hp, ui2.hp));
+        }
+        admin_full_buff(c3, timeout)?;
+        admin_full_buff(c2, timeout)?;
+        let seq_alive_c3 = c3.next_seq();
+        let seq_alive_c2 = c2.next_seq();
+        *spot_idx = (*spot_idx + 1) % spots.len();
+        seen.clear();
+        let spot = spots[*spot_idx];
+        admin_teleport_and_appear(c3, spot.0, spot.1, spot.2, timeout)?;
+        admin_teleport_and_appear(c2, spot.0 + 30, spot.1, spot.2, timeout)?;
+        form_party(c3, c2, CHAR_2, mode, timeout)?;
+        let c3_start = item_sum_via_wire(c3, EVIL_EYE_SPOIL_IDS, timeout)?;
+        let c2_start = item_sum_via_wire(c2, EVIL_EYE_SPOIL_IDS, timeout)?;
+        let mut c3_gain = 0i64;
+        let mut c2_gain = 0i64;
+        let mut yields = 0usize;
+        let mut per_sweep = Vec::new();
+        let mut found = 0usize;
+        let mut spoiled_cnt = 0usize;
+        let mut killed_cnt = 0usize;
+        let mut swept_cnt = 0usize;
+        let max_attempts = if require_odd_total || require_c2 { 18 } else { 8 };
+        for _ in 0..max_attempts {
+            if yields >= min_sweeps
+                && (!require_c2 || (c3_gain > 0 && c2_gain > 0))
+                && (!require_odd_total || (c3_gain + c2_gain) % 2 == 1)
+            {
+                break;
+            }
+            let mob = match wait_for_mob(c3, EVIL_EYE_PATROLLER_ID, false, seen, 3000.0, mob_scan_timeout) {
+                Ok(m) => m,
+                Err(_) => {
+                    *spot_idx = (*spot_idx + 1) % spots.len();
+                    let next = spots[*spot_idx];
+                    seen.clear();
+                    admin_teleport_and_appear(c3, next.0, next.1, next.2, timeout)?;
+                    admin_teleport_and_appear(c2, next.0 + 30, next.1, next.2, timeout)?;
+                    continue;
+                }
+            };
+            found += 1;
+            seen.insert(mob.object_id);
+            admin_teleport_and_appear(c3, mob.x + 25, mob.y, mob.z, timeout)?;
+            admin_teleport_and_appear(c2, mob.x - 25, mob.y, mob.z, timeout)?;
+            let seq_sp = c3.next_seq();
+            let _ = select_target(c3, mob.object_id, mob.x, mob.y, mob.z, timeout);
+            let _ = c3.skill_use(254, false, false); // Spoil
+            let spoiled = c3
+                .wait_packet(seq_sp, Duration::from_secs(4), |p| {
+                    p.opcode == Some(0x64)
+                        && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 612)
+                })
+                .is_ok();
+            // `mob.object_id` is already selected by `select_target` above; calling `select_target`
+            // again sends Action(0x04) on an already-selected mob, which starts auto-attack without
+            // emitting MyTargetSelected(0xa6). Attack directly and wait for Die(0x06).
+            let attack_until_die = |c: &mut C4WireClient| -> Result<bool, String> {
+                let seq_k = c.next_seq();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let mut last_send = Instant::now() - Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    if last_send.elapsed() >= Duration::from_millis(900) {
+                        c.attack(mob.object_id, mob.x, mob.y, mob.z, false)?;
+                        last_send = Instant::now();
+                    }
+                    let _ = c.poll_packet(Duration::from_millis(120));
+                    if c.packets_from(seq_k).any(|p| {
+                        p.opcode == Some(0x06)
+                            && p.body.len() >= 5
+                            && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]])
+                                == mob.object_id
+                    }) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
+            if !spoiled {
+                let _ = attack_until_die(c3);
+                continue;
+            }
+            spoiled_cnt += 1;
+            if !attack_until_die(c3).unwrap_or(false) {
+                continue;
+            }
+            killed_cnt += 1;
+            let c3_pre = item_sum_via_wire(c3, EVIL_EYE_SPOIL_IDS, timeout)?;
+            let c2_pre = item_sum_via_wire(c2, EVIL_EYE_SPOIL_IDS, timeout)?;
+            let seq_sw = c3.next_seq();
+            // Target is already the dead spoiled corpse; cast Sweeper (42) directly.
+            let _ = c3.skill_use(42, false, false);
+            let _ = c3.wait_packet(seq_sw, Duration::from_secs(4), |p| {
+                p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(mob.object_id)
+            });
+            c3.pump(Duration::from_millis(120));
+            c2.pump(Duration::from_millis(150));
             let sweep_cast = c3
-                .packets_from(seq_c3_sweep)
+                .packets_from(seq_sw)
                 .filter(|p| p.opcode == Some(0x48))
                 .filter_map(|p| decode_magic_skill_use(&p.body).ok())
                 .any(|m| m.skill_id == 42);
             if sweep_cast {
-                swept_any = true;
-                let c2_items_after = read_char_non_adena_item_count_ro(db_path, CHAR_2).map_err(fail_msg)?;
-                if c2_items_after > c2_items_before {
-                    routed_to_c2 = true;
-                    break;
+                swept_cnt += 1;
+                let c3_post = item_sum_via_wire(c3, EVIL_EYE_SPOIL_IDS, timeout)?;
+                let c2_post = item_sum_via_wire(c2, EVIL_EYE_SPOIL_IDS, timeout)?;
+                let d3 = c3_post - c3_pre;
+                let d2 = c2_post - c2_pre;
+                if d3 + d2 > 0 {
+                    yields += 1;
+                    per_sweep.push((d3, d2));
+                    c3_gain = c3_post - c3_start;
+                    c2_gain = c2_post - c2_start;
                 }
             }
         }
+        if actor_died_since(c3, seq_alive_c3, c3_id) || actor_died_since(c2, seq_alive_c2, c2_id) {
+            return Err(format!("actor_died_during_mode_{mode}"));
+        }
+        Ok((
+            c3_gain,
+            c2_gain,
+            yields,
+            per_sweep,
+            format!("found={found},spoiled={spoiled_cnt},killed={killed_cnt},swept={swept_cnt}"),
+        ))
+    };
+
+    // Modes 0 (Finder's Keepers), 1 (Random excl. Spoil): spoil MUST stay with dwarf c3.
+    for mode in [0, 1] {
+        match sweep_mode(&mut c3, c2, &mut spot_idx, &mut seen, mode, 2, false, false) {
+            Ok((d3, d2, yields, _, stats)) => {
+                if yields < 2 || d3 <= 0 {
+                    gaps.push(format!("mode_{mode}_insufficient_spoil_yields(yields={yields},d3={d3},d2={d2},{stats})"));
+                }
+                if d2 != 0 {
+                    gaps.push(format!("mode_{mode}_leaked_spoil_to_c2(d3={d3},d2={d2},{stats})"));
+                }
+            }
+            Err(e) => gaps.push(format!("mode_{mode}_error: {e}")),
+        }
+        let _ = c3.dismiss_party();
+        c3.pump(Duration::from_millis(150));
+    }
+
+    // Mode 3 (By Turn excl. Spoil): spoil MUST stay with dwarf c3 AND must NOT advance turn cursor.
+    // Require an odd total spoil item count (Evil Eye Patroller spoils are min=max=1 each) so an
+    // erroneous +1 cursor advance per spoil item cannot cancel out modulo 2.
+    match sweep_mode(&mut c3, c2, &mut spot_idx, &mut seen, 3, 2, false, true) {
+        Ok((d3, d2, yields, _, stats)) => {
+            if yields < 2 || d3 <= 0 {
+                gaps.push(format!("mode_3_insufficient_spoil_yields(yields={yields},d3={d3},d2={d2},{stats})"));
+            }
+            if d2 != 0 {
+                gaps.push(format!("mode_3_leaked_spoil_to_c2(d3={d3},d2={d2},{stats})"));
+            }
+            if (d3 + d2) % 2 != 1 {
+                gaps.push(format!("mode_3_even_spoil_count_cannot_catch_mod2_cursor_bug(d3={d3},d2={d2},{stats})"));
+            }
+            // Positive control for cursor preservation: first non-spoil drop goes to c3 (cursor 0->1),
+            // second non-spoil drop goes to c2 (cursor 1->2).
+            verify_by_turn_daggers(
+                &mut c3,
+                c2,
+                spots[spot_idx % spots.len()],
+                &[(1, 0), (0, 1)],
+                "mode_3",
+                &mut gaps,
+            );
+        }
+        Err(e) => gaps.push(format!("mode_3_error: {e}")),
     }
     let _ = c3.dismiss_party();
-    c3.logout_graceful(Duration::from_secs(2));
-    if !swept_any {
-        gaps.push("live_scavenger_did_not_sweep_felim_scout_10".to_string());
-    } else if !routed_to_c2 {
-        gaps.push("live_mode_4_sweep_never_routed_spoil_item_to_party_member_c2".to_string());
+    c3.pump(Duration::from_millis(150));
+
+    // Mode 4 (By Turn incl. Spoil): every single sweep MUST follow strict cursor parity across
+    // c3 (even) and c2 (odd) with odd total items, AND subsequent non-spoil pickups MUST continue
+    // from the persisted cursor (c2 first `(0,1)`, then c3 `(1,0)`).
+    match sweep_mode(&mut c3, c2, &mut spot_idx, &mut seen, 4, 3, true, true) {
+        Ok((d3, d2, yields, per_sweep, stats)) => {
+            if yields < 3 || d3 <= 0 || d2 <= 0 {
+                gaps.push(format!("mode_4_sweep_did_not_split_between_c3_and_c2(yields={yields},d3={d3},d2={d2},{stats})"));
+            }
+            if (d3 + d2) % 2 != 1 {
+                gaps.push(format!("mode_4_even_spoil_count_cannot_catch_cursor_reset(d3={d3},d2={d2},{stats})"));
+            }
+            if d3 != d2 && d3 != d2 + 1 {
+                gaps.push(format!("mode_4_skewed_spoil_split(d3={d3},d2={d2},per_sweep={per_sweep:?})"));
+            }
+            let mut expected_cursor = 0usize;
+            for (idx, &(sd3, sd2)) in per_sweep.iter().enumerate() {
+                let mut exp_d3 = 0i64;
+                let mut exp_d2 = 0i64;
+                for _ in 0..(sd3 + sd2) {
+                    if expected_cursor % 2 == 0 {
+                        exp_d3 += 1;
+                    } else {
+                        exp_d2 += 1;
+                    }
+                    expected_cursor += 1;
+                }
+                if (sd3, sd2) != (exp_d3, exp_d2) {
+                    gaps.push(format!(
+                        "mode_4_sweep_{idx}_cursor_parity_mismatch(expected=({exp_d3},{exp_d2}),got=({sd3},{sd2}),all={per_sweep:?})"
+                    ));
+                }
+            }
+            if let Err(e) = admin_shop_buy(&mut c3, "weapon-none", 1, 2, timeout) {
+                gaps.push(format!("mode_4_buy_daggers_failed: {e}"));
+            } else {
+                verify_by_turn_daggers(
+                    &mut c3,
+                    c2,
+                    spots[spot_idx % spots.len()],
+                    &[(0, 1), (1, 0)],
+                    "mode_4",
+                    &mut gaps,
+                );
+            }
+        }
+        Err(e) => gaps.push(format!("mode_4_error: {e}")),
     }
+
+    let _ = c3.dismiss_party();
+    c3.logout_graceful(Duration::from_secs(2));
     if !gaps.is_empty() {
         return Err(fail_ev("party spoil loot modes mismatch", gaps.join("; ")));
     }
-    Ok("all 5 party loot modes handle spoil correctly live and in core".to_string())
+    Ok("party spoil loot modes 0/1/3 (dwarf-only + mode-3 cursor kept) and 4 (strict parity + cursor persisted) verified live".to_string())
 }
 
 fn check_new_2_6_pet_hunger_autofeed(
@@ -1091,38 +1416,222 @@ fn check_new_2_11_party_full_inv_and_quest_owner(
         gaps.push(format!("By_Turn_core_mismatch({picked}->{picked2}->{picked3},fb={fallback})"));
     }
 
-    // Live TCP: form party (mode 3 By Turn), fill c2 inventory to 80/80 slots, drop 2 non-stackable items on c1.
-    // Turn 1 MUST skip full c2 and award the item to c1 (NO ActionFailed 0x25).
+    admin_set_level(c1, 20, timeout).map_err(fail_msg)?;
+    admin_set_level(c2, 20, timeout).map_err(fail_msg)?;
+    admin_give_adena(c1, CHAR_1, 500_000, timeout).map_err(fail_msg)?;
+    admin_give_adena(c2, CHAR_2, 2_000_000, timeout).map_err(fail_msg)?;
+
+    // Part A (Quest item owner retention with non-full c2 in By Turn mode 3):
+    // c1 accepts Q258 (Bring Wolf Pelts) from Trader Lector (7001); c2 does NOT have Q258.
+    // Even across 2 Wolf kills (Turn 0 and Turn 1), Wolf Pelts (702) MUST stay exclusively on c1,
+    // and attempting to drop a Wolf Pelt must be rejected with ActionFailed (0x25).
+    if let Ok((_, _)) = talk_to_npc_at(c1, TRADER_LECTOR_ID, TRADER_LECTOR_SPOT, timeout) {
+        let seq_q = c1.next_seq();
+        let _ = c1.bypass("quest 258 start");
+        c1.pump(Duration::from_millis(350));
+        let accepted_q258 = c1.packets_from(seq_q).any(|p| p.opcode == Some(0x80));
+        if !accepted_q258 {
+            gaps.push("q258_accept_did_not_emit_QuestList_0x80".to_string());
+        } else {
+            let items = admin_shop_buy(c1, "weapon-none", 1, 1, timeout).map_err(fail_msg)?;
+            if !items.iter().any(|i| i.item_id == 1 && i.equipped)
+                && let Some(wpn) = items.iter().find(|i| i.item_id == 1 && !i.equipped)
+            {
+                let _ = c1.use_item(wpn.object_id);
+                c1.pump(Duration::from_millis(120));
+            }
+            admin_teleport_and_appear(c1, WOLF_SPOT.0, WOLF_SPOT.1, WOLF_SPOT.2, timeout).map_err(fail_msg)?;
+            admin_teleport_and_appear(c2, WOLF_SPOT.0 + 30, WOLF_SPOT.1, WOLF_SPOT.2, timeout).map_err(fail_msg)?;
+            form_party(c1, c2, CHAR_2, 3, timeout).map_err(fail_msg)?;
+            let c1_pelt_before = item_sum_via_wire(c1, &[WOLF_PELT_ID], timeout).map_err(fail_msg)?;
+            let c2_pelt_before = item_sum_via_wire(c2, &[WOLF_PELT_ID], timeout).map_err(fail_msg)?;
+            let mut seen_wolves = HashSet::new();
+            let mut wolves_found = 0usize;
+            let mut wolves_killed = 0usize;
+            let mut last_kill_err: Option<String> = None;
+            for _ in 0..5 {
+                if wolves_killed >= 2 {
+                    break;
+                }
+                let wolf = match wait_for_mob(c1, WOLF_ID, false, &seen_wolves, 3000.0, timeout) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        last_kill_err = Some(format!("wait_wolf: {e}"));
+                        break;
+                    }
+                };
+                wolves_found += 1;
+                seen_wolves.insert(wolf.object_id);
+                let _ = admin_teleport_and_appear(c1, wolf.x + 25, wolf.y, wolf.z, timeout);
+                let _ = admin_teleport_and_appear(c2, wolf.x - 25, wolf.y, wolf.z, timeout);
+                match kill_mob_with_client(c1, wolf.object_id, wolf.x, wolf.y, wolf.z, 12, timeout) {
+                    Ok(true) => {
+                        wolves_killed += 1;
+                        c1.pump(Duration::from_millis(300));
+                    }
+                    Ok(false) => {
+                        last_kill_err = Some("kill_timeout".to_string());
+                    }
+                    Err(e) => {
+                        last_kill_err = Some(format!("kill_err: {e}"));
+                    }
+                }
+            }
+            let c1_pelt_after = item_sum_via_wire(c1, &[WOLF_PELT_ID], timeout).map_err(fail_msg)?;
+            let c2_pelt_after = item_sum_via_wire(c2, &[WOLF_PELT_ID], timeout).map_err(fail_msg)?;
+            if wolves_killed < 2 || c1_pelt_after - c1_pelt_before < 2 {
+                gaps.push(format!(
+                    "q258_owner_pelt_gain_short(found={wolves_found},kills={wolves_killed},c1_delta={},err={last_kill_err:?})",
+                    c1_pelt_after - c1_pelt_before
+                ));
+            }
+            if c2_pelt_after != c2_pelt_before {
+                gaps.push(format!(
+                    "q258_quest_item_leaked_to_non_owner_c2(c2_delta={})",
+                    c2_pelt_after - c2_pelt_before
+                ));
+            }
+            // Verify quest item cannot be dropped onto the ground into party loot rotation.
+            // Teleport c1 back to WOLF_SPOT first and confirm a regular dagger drops cleanly at
+            // the exact same coordinates, isolating the `is_quest` check from the 150u range guard.
+            admin_teleport_and_appear(c1, WOLF_SPOT.0, WOLF_SPOT.1, WOLF_SPOT.2, timeout)
+                .map_err(fail_msg)?;
+            let pos_ctrl_drop = match admin_shop_buy(c1, "weapon-none", 1, 1, timeout) {
+                Ok(items) => {
+                    if let Some(dag) = items.iter().find(|i| i.item_id == 1 && !i.equipped) {
+                        let seq_pos_drop = c1.next_seq();
+                        let _ = c1.drop_item(dag.object_id, 1, WOLF_SPOT.0, WOLF_SPOT.1, WOLF_SPOT.2);
+                        c1.pump(Duration::from_millis(250));
+                        let found_pos = find_dropped_item_oid(c1, seq_pos_drop, 1);
+                        if found_pos.is_none() {
+                            gaps.push("quest_drop_same_coord_positive_control_dagger_failed".to_string());
+                        }
+                        found_pos
+                    } else {
+                        gaps.push("quest_drop_positive_control_missing_unequipped_dagger".to_string());
+                        None
+                    }
+                }
+                Err(e) => {
+                    gaps.push(format!("quest_drop_positive_control_buy_dagger_failed: {e}"));
+                    None
+                }
+            };
+            let seq_inv = c1.next_seq();
+            c1.send_raw(&[0x0f]).map_err(fail_msg)?;
+            match c1
+                .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
+                .map_err(|e| format!("wait ItemsList 0x1b: {e}"))
+                .and_then(|pkt| decode_items_list(&pkt.body).map_err(|e| format!("decode 0x1b: {e}")))
+            {
+                Ok(inv) => {
+                    if let Some(pelt) = inv.items.iter().find(|i| i.item_id == WOLF_PELT_ID) {
+                        let seq_drop = c1.next_seq();
+                        let _ = c1.drop_item(pelt.object_id, 1, WOLF_SPOT.0, WOLF_SPOT.1, WOLF_SPOT.2);
+                        c1.pump(Duration::from_millis(250));
+                        let rejected = c1.packets_from(seq_drop).any(|p| p.opcode == Some(0x25));
+                        let spawned_pelt = find_dropped_item_oid(c1, seq_drop, WOLF_PELT_ID).is_some();
+                        let c1_pelt_post_drop = item_sum_via_wire(c1, &[WOLF_PELT_ID], timeout).map_err(fail_msg)?;
+                        if !rejected || spawned_pelt || c1_pelt_post_drop != c1_pelt_after {
+                            gaps.push(format!(
+                                "quest_item_drop_not_refused(rejected={rejected},spawned={spawned_pelt},before={c1_pelt_after},after={c1_pelt_post_drop})"
+                            ));
+                        }
+                    } else {
+                        gaps.push("quest_item_drop_check_missing_wolf_pelt_702".to_string());
+                    }
+                }
+                Err(e) => gaps.push(format!("quest_item_drop_check_inv_error: {e}")),
+            }
+            if let Some((drop_oid, dx, dy, dz)) = pos_ctrl_drop {
+                let seq_pu = c1.next_seq();
+                let _ = c1.action(drop_oid, dx, dy, dz, false);
+                let _ = c1.wait_packet(seq_pu, timeout, |p| {
+                    p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(drop_oid)
+                });
+            }
+            let _ = c1.dismiss_party();
+            let _ = c1.quest_abort(258);
+            c1.pump(Duration::from_millis(200));
+        }
+    } else {
+        gaps.push("failed_to_talk_to_trader_lector_7001_for_q258".to_string());
+    }
+
+    // Part B (Positive control: non-full c2 receives Turn 1 in By Turn mode 3).
     admin_teleport_and_appear(c1, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(c2, PARTY_SPOT.0 + 30, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
-    let _ = admin_give_adena(c2, CHAR_2, 500_000, timeout);
-    // Raise c2 back to Lv20 (weight cap) and buy non-stackable No-Grade Daggers (item_id 1) until c2 reaches 80 slots.
-    let _ = admin_set_level(c2, 20, timeout);
-    let _ = admin_give_adena(c2, CHAR_2, 2_000_000, timeout);
+    let _ = admin_shop_buy(c1, "weapon-none", 1, 4, timeout);
+    form_party(c1, c2, CHAR_2, 3, timeout).map_err(fail_msg)?;
+    let read_unequipped_daggers = |client: &mut C4WireClient| -> Result<Vec<i32>, String> {
+        let seq = client.next_seq();
+        client.send_raw(&[0x0f])?;
+        let inv_pkt = client
+            .wait_packet(seq, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| format!("wait 0x1b: {e}"))?;
+        let inv = decode_items_list(&inv_pkt.body).map_err(|e| format!("decode 0x1b: {e}"))?;
+        Ok(inv
+            .items
+            .into_iter()
+            .filter(|i| i.item_id == 1 && !i.equipped)
+            .map(|i| i.object_id)
+            .collect())
+    };
+    let pos_daggers: Vec<i32> = read_unequipped_daggers(c1).map_err(fail_msg)?.into_iter().take(2).collect();
+    if pos_daggers.len() < 2 {
+        gaps.push(format!("pos_control_missing_daggers({})", pos_daggers.len()));
+    } else {
+        let mut turns = Vec::new();
+        for &doid in &pos_daggers {
+            let c1_pre = item_sum_via_wire(c1, &[1], timeout).map_err(fail_msg)?;
+            let c2_pre = item_sum_via_wire(c2, &[1], timeout).map_err(fail_msg)?;
+            let seq_d = c1.next_seq();
+            let _ = c1.drop_item(doid, 1, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2);
+            c1.pump(Duration::from_millis(250));
+            if let Some((drop_oid, dx, dy, dz)) = find_dropped_item_oid(c1, seq_d, 1) {
+                let seq_p = c1.next_seq();
+                let _ = c1.action(drop_oid, dx, dy, dz, false);
+                let _ = c1.wait_packet(seq_p, timeout, |p| {
+                    p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(drop_oid)
+                });
+                c1.pump(Duration::from_millis(150));
+                c2.pump(Duration::from_millis(150));
+                let c1_post = item_sum_via_wire(c1, &[1], timeout).map_err(fail_msg)?;
+                let c2_post = item_sum_via_wire(c2, &[1], timeout).map_err(fail_msg)?;
+                turns.push((c1_post - (c1_pre - 1), c2_post - c2_pre));
+            }
+        }
+        if turns != vec![(1, 0), (0, 1)] {
+            gaps.push(format!("non_full_by_turn_positive_control_failed(expected=[(1,0),(0,1)],got={turns:?})"));
+        }
+    }
+    let _ = c1.dismiss_party();
+    c1.pump(Duration::from_millis(150));
+
+    // Part C (Full-inventory skip: fill c2 inventory to 80/80 slots using lightweight Magic Ring (116, mass=150),
+    // form fresh mode 3 party, drop 2 non-stackable items on c1 and verify Turn 1 skips full c2 and awards to c1).
     let mut c2_slots = 0usize;
-    if let Ok(items) = admin_shop_buy(c2, "weapon-none", 1, 1, timeout) {
+    if let Ok(items) = admin_shop_buy(c2, "armor-none", MAGIC_RING_ID, 1, timeout) {
         c2_slots = items.len();
     }
     let need = 80usize.saturating_sub(c2_slots);
     if need > 0 {
         let mut buy_seq = c2.next_seq();
-        c2.bypass("admin-shop weapon-none").map_err(fail_msg)?;
+        c2.bypass("admin-shop armor-none").map_err(fail_msg)?;
         if let Ok(pl_pkt) = c2.wait_packet(buy_seq, timeout, |p| p.opcode == Some(0x11))
             && let Ok(pl) = decode_purchase_list(&pl_pkt.body)
         {
-            for i in 0..need {
+            for _ in 0..need {
                 let mut buy = Vec::with_capacity(17);
                 buy.push(0x1f);
                 buy.extend_from_slice(&pl.list_id.to_le_bytes());
                 buy.extend_from_slice(&1i32.to_le_bytes());
+                buy.extend_from_slice(&MAGIC_RING_ID.to_le_bytes());
                 buy.extend_from_slice(&1i32.to_le_bytes());
-                buy.extend_from_slice(&1i32.to_le_bytes());
-                let _ = c2.send_raw(&buy);
-                if (i + 1) % 10 == 0 {
-                    c2.pump(Duration::from_millis(150));
-                }
+                let seq_one = c2.next_seq();
+                c2.send_raw(&buy).map_err(fail_msg)?;
+                let _ = c2.wait_packet(seq_one, timeout, |p| matches!(p.opcode, Some(0x1b | 0x25)));
             }
-            c2.pump(Duration::from_millis(1000));
             buy_seq = c2.next_seq();
             c2.send_raw(&[0x0f]).map_err(fail_msg)?;
             if let Ok(inv_pkt) = c2.wait_packet(buy_seq, timeout, |p| p.opcode == Some(0x1b))
@@ -1134,51 +1643,141 @@ fn check_new_2_11_party_full_inv_and_quest_owner(
     }
     let _ = admin_shop_buy(c1, "weapon-none", 1, 2, timeout);
     form_party(c1, c2, CHAR_2, 3, timeout).map_err(fail_msg)?;
-    let seq_inv = c1.next_seq();
-    c1.send_raw(&[0x0f]).map_err(fail_msg)?;
-    let daggers: Vec<i32> = c1
-        .wait_packet(seq_inv, timeout, |p| p.opcode == Some(0x1b))
-        .ok()
-        .and_then(|p| decode_items_list(&p.body).ok())
-        .map(|inv| inv.items.into_iter().filter(|i| i.item_id == 1 && !i.equipped).map(|i| i.object_id).take(2).collect())
-        .unwrap_or_default();
+    let daggers: Vec<i32> = read_unequipped_daggers(c1).map_err(fail_msg)?.into_iter().take(2).collect();
     if daggers.len() < 2 || c2_slots < 80 {
         gaps.push(format!("setup_incomplete(c1_daggers={}, c2_slots={c2_slots})", daggers.len()));
     } else {
+        let c1_dag_before = item_sum_via_wire(c1, &[1], timeout).map_err(fail_msg)?;
+        let c2_dag_before = item_sum_via_wire(c2, &[1], timeout).map_err(fail_msg)?;
         let mut saw_skip_fail = false;
         let mut pickups_tested = 0usize;
+        let mut skip_turns = Vec::new();
         for &doid in &daggers {
+            let c1_pre = item_sum_via_wire(c1, &[1], timeout).map_err(fail_msg)?;
+            let c2_pre = item_sum_via_wire(c2, &[1], timeout).map_err(fail_msg)?;
             let seq_d = c1.next_seq();
             let _ = c1.drop_item(doid, 1, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2);
             c1.pump(Duration::from_millis(250));
             if let Some((drop_oid, dx, dy, dz)) = find_dropped_item_oid(c1, seq_d, 1) {
                 pickups_tested += 1;
                 let seq_p = c1.next_seq();
+                let seq_c2_p = c2.next_seq();
                 let _ = c1.action(drop_oid, dx, dy, dz, false);
-                c1.pump(Duration::from_millis(300));
-                if c1.packets_from(seq_p).any(|p| p.opcode == Some(0x25))
-                    || !c1.packets_from(seq_p).any(|p| p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(drop_oid))
-                {
+                let deleted = c1
+                    .wait_packet(seq_p, timeout, |p| {
+                        p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(drop_oid)
+                    })
+                    .is_ok();
+                c1.pump(Duration::from_millis(150));
+                c2.pump(Duration::from_millis(150));
+                // Note: C4 successful pickup intentionally sends ActionFailed (0x25) to clear pending
+                // Action before StopMove/PickupItem/DeleteObject; check refusal SysMsgs 129/422 instead.
+                let saw_refusal_msg = c1
+                    .packets_from(seq_p)
+                    .chain(c2.packets_from(seq_c2_p))
+                    .any(|p| {
+                        p.opcode == Some(0x64)
+                            && decode_system_message(&p.body)
+                                .is_ok_and(|m| matches!(m.message_id, 129 | 422))
+                    });
+                if !deleted || saw_refusal_msg {
                     saw_skip_fail = true;
                 }
+                let c1_post = item_sum_via_wire(c1, &[1], timeout).map_err(fail_msg)?;
+                let c2_post = item_sum_via_wire(c2, &[1], timeout).map_err(fail_msg)?;
+                skip_turns.push((c1_post - (c1_pre - 1), c2_post - c2_pre));
             } else {
                 gaps.push(format!("dropped_dagger_{doid}_not_observed_on_ground"));
             }
         }
+        let c1_dag_after = item_sum_via_wire(c1, &[1], timeout).map_err(fail_msg)?;
+        let c2_dag_after = item_sum_via_wire(c2, &[1], timeout).map_err(fail_msg)?;
         if pickups_tested < daggers.len() {
             gaps.push(format!("by_turn_pickups_incomplete({pickups_tested}/{})", daggers.len()));
         }
-        if saw_skip_fail {
-            gaps.push("live_by_turn_blocked_on_full_member_c2_instead_of_skipping_to_c1".to_string());
+        if saw_skip_fail
+            || skip_turns != vec![(1, 0), (1, 0)]
+            || c1_dag_after != c1_dag_before
+            || c2_dag_after != c2_dag_before
+        {
+            gaps.push(format!(
+                "live_by_turn_skip_mismatch(fail={saw_skip_fail},turns={skip_turns:?},c1={c1_dag_before}->{c1_dag_after},c2={c2_dag_before}->{c2_dag_after})"
+            ));
         }
     }
     let _ = c1.dismiss_party();
     c1.pump(Duration::from_millis(150));
 
-    if !gaps.is_empty() {
-        return Err(fail_ev("party full-inventory skip parity gap", gaps.join("; ")));
+    // Clean up Magic Rings (116) from c2 so sibling checks in the shared party harness
+    // start with an untainted inventory.
+    let seq_clean = c2.next_seq();
+    if c2.send_raw(&[0x0f]).is_ok()
+        && let Ok(inv_pkt) = c2.wait_packet(seq_clean, timeout, |p| p.opcode == Some(0x1b))
+        && let Ok(inv) = decode_items_list(&inv_pkt.body)
+    {
+        for ring in inv.items.into_iter().filter(|i| i.item_id == MAGIC_RING_ID) {
+            let mut trash = Vec::with_capacity(9);
+            trash.push(0x59);
+            trash.extend_from_slice(&ring.object_id.to_le_bytes());
+            trash.extend_from_slice(&ring.amount.to_le_bytes());
+            let seq_tr = c2.next_seq();
+            if c2.send_raw(&trash).is_ok() {
+                let _ = c2.wait_packet(seq_tr, timeout, |p| matches!(p.opcode, Some(0x1b | 0x25)));
+            }
+        }
     }
-    Ok("By Turn live full-inventory skip verified".to_string())
+
+    if !gaps.is_empty() {
+        return Err(fail_ev("party full-inventory skip / quest owner parity gap", gaps.join("; ")));
+    }
+    Ok("By Turn positive control, full-inventory skip, and Q258 quest item owner retention verified live".to_string())
+}
+
+fn has_sysmsg_with_name(client: &C4WireClient, since_seq: u64, msg_id: i32, expected_name: &str) -> bool {
+    client.packets_from(since_seq).any(|p| {
+        p.opcode == Some(0x64)
+            && decode_system_message(&p.body).is_ok_and(|m| {
+                m.message_id == msg_id
+                    && matches!(m.params.first(), Some(SysMsgParam::Text(name)) if name == expected_name)
+            })
+    })
+}
+
+fn has_sysmsg_id(client: &C4WireClient, since_seq: u64, msg_id: i32) -> bool {
+    client.packets_from(since_seq).any(|p| {
+        p.opcode == Some(0x64)
+            && decode_system_message(&p.body).is_ok_and(|m| m.message_id == msg_id)
+    })
+}
+
+fn validate_party_pos_packet(
+    body: &[u8],
+    c1_id: i32,
+    c2_id: i32,
+    spot: (i32, i32, i32),
+    label: &str,
+) -> Result<(), String> {
+    let pkt = decode_party_member_position(body)
+        .map_err(|e| format!("{label}_decode_0xa7_failed: {e}"))?;
+    if pkt.count != 2 || pkt.members.len() != 2 {
+        return Err(format!(
+            "{label}_unexpected_member_count(count={},len={})",
+            pkt.count,
+            pkt.members.len()
+        ));
+    }
+    for (name, expected_id) in [(CHAR_1, c1_id), (CHAR_2, c2_id)] {
+        let Some(entry) = pkt.members.iter().find(|m| m.id == expected_id) else {
+            return Err(format!("{label}_missing_{name}_{expected_id}_in_0xa7"));
+        };
+        if dist_2d(entry.x, entry.y, spot.0, spot.1) > 150.0 || (entry.z - spot.2).abs() > 100 {
+            return Err(format!(
+                "{label}_{name}_position_mismatch(got=({},{},{}),spot={spot:?})",
+                entry.x, entry.y, entry.z
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_new_2_12_party_pos_cadence_and_sysmsgs(
@@ -1186,34 +1785,75 @@ fn check_new_2_12_party_pos_cadence_and_sysmsgs(
     c2: &mut C4WireClient,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
+    let c1_id = c1
+        .actor_id()
+        .ok_or_else(|| fail_msg("c1 missing actor_id in NEW-2.12"))?;
+    let c2_id = c2
+        .actor_id()
+        .ok_or_else(|| fail_msg("c2 missing actor_id in NEW-2.12"))?;
     let mut gaps = Vec::new();
     admin_teleport_and_appear(c1, PARTY_SPOT.0, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
     admin_teleport_and_appear(c2, PARTY_SPOT.0 + 40, PARTY_SPOT.1, PARTY_SPOT.2, timeout).map_err(fail_msg)?;
     let seq_inv = c1.next_seq();
     let seq_c2 = c2.next_seq();
     c1.ask_for_team_up(CHAR_2, 0).map_err(fail_msg)?;
-    let _ = c2.wait_packet(seq_c2, timeout, |p| p.opcode == Some(0x39)); // best-effort invite wait
+    let _ = c2.wait_packet(seq_c2, timeout, |p| p.opcode == Some(0x39));
+    let join_sent_at = Instant::now();
     c2.answer_for_team_up(1).map_err(fail_msg)?;
+    let _ = c2.wait_packet(seq_c2, timeout, |p| p.opcode == Some(0x4e));
+    let _ = c1.wait_packet(seq_inv, timeout, |p| matches!(p.opcode, Some(0x4e | 0x4f)));
+    let join_ack_at = Instant::now();
     c1.pump(Duration::from_millis(400));
     c2.pump(Duration::from_millis(200));
 
-    let saw_107 = c1.packets_from(seq_inv).any(|p| {
-        p.opcode == Some(0x64) && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 107)
-    });
-    if !saw_107 {
+    if !has_sysmsg_with_name(c1, seq_inv, 107, CHAR_2) {
         gaps.push("missing_sysmsg_107_on_party_join".to_string());
     }
 
-    // Observe PartyMemberPosition (0xa7) bursts over ~13s while stationary.
-    let seq_pos = c1.next_seq();
-    let observe_until = Instant::now() + Duration::from_secs(13);
-    while Instant::now() < observe_until {
-        let _ = c1.poll_packet(Duration::from_millis(200)); // best-effort poll during cadence probe
-        let _ = c2.poll_packet(Duration::from_millis(50)); // best-effort keepalive
+    // Verify initial join PartyMemberPosition (0xa7) decodes cleanly with both members near PARTY_SPOT.
+    match c1
+        .packets_from(seq_inv)
+        .find(|p| p.opcode == Some(0xa7))
+        .map(|p| validate_party_pos_packet(&p.body, c1_id, c2_id, PARTY_SPOT, "join"))
+    {
+        Some(Ok(())) => {}
+        Some(Err(e)) => gaps.push(e),
+        None => gaps.push("missing_initial_join_0xa7".to_string()),
     }
-    let pos_count = c1.packets_from(seq_pos).filter(|p| p.opcode == Some(0xa7)).count();
-    if pos_count > 2 {
-        gaps.push(format!("excessive_0xa7_position_packets_in_13s: {pos_count} (expected ~1 at 12.5s cadence)"));
+
+    // Observe periodic PartyMemberPosition (0xa7) until 14.2s after join ack while stationary.
+    // At 12.5s cadence we MUST see strictly 1 valid decoded packet arriving in [11.0s, 14.2s].
+    let seq_pos = c1.next_seq();
+    let mut seen_seq = seq_pos;
+    let mut periodic_pos: Vec<(Duration, Vec<u8>)> = Vec::new();
+    let observe_until = join_ack_at + Duration::from_millis(14_200);
+    while Instant::now() < observe_until {
+        let _ = c1.poll_packet(Duration::from_millis(50));
+        let now = Instant::now();
+        for p in c1.packets_from(seen_seq) {
+            seen_seq = seen_seq.max(p.seq.saturating_add(1));
+            if p.opcode == Some(0xa7) {
+                periodic_pos.push((now.duration_since(join_sent_at), p.body.clone()));
+            }
+        }
+        let _ = c2.poll_packet(Duration::from_millis(10));
+    }
+    let pos_count = periodic_pos.len();
+    if pos_count != 1 {
+        gaps.push(format!(
+            "unexpected_0xa7_position_packets_in_14_2s: {pos_count} (expected 1 at 12.5s cadence)"
+        ));
+    } else {
+        let (elapsed, body) = &periodic_pos[0];
+        if let Err(e) = validate_party_pos_packet(body, c1_id, c2_id, PARTY_SPOT, "periodic") {
+            gaps.push(e);
+        }
+        let elapsed_ms = elapsed.as_millis();
+        if !(11_000..=14_200).contains(&elapsed_ms) {
+            gaps.push(format!(
+                "periodic_0xa7_elapsed_out_of_range({elapsed_ms}ms, expected 11000..=14200ms)"
+            ));
+        }
     }
 
     // Leader transfer sysmsg 1384 check using per-client sequence cursors.
@@ -1222,25 +1862,52 @@ fn check_new_2_12_party_pos_cadence_and_sysmsgs(
     c1.change_party_leader(CHAR_2).map_err(fail_msg)?;
     c1.pump(Duration::from_millis(300));
     c2.pump(Duration::from_millis(200));
-    let saw_1384 = c1.packets_from(seq_ldr_c1).chain(c2.packets_from(seq_ldr_c2)).any(|p| {
-        p.opcode == Some(0x64) && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 1384)
-    });
-    if !saw_1384 {
+    if !has_sysmsg_with_name(c1, seq_ldr_c1, 1384, CHAR_2)
+        || !has_sysmsg_with_name(c2, seq_ldr_c2, 1384, CHAR_2)
+    {
         gaps.push("missing_sysmsg_1384_on_party_leader_change".to_string());
     }
 
-    let _ = c2.request_dismiss_party(); // c2 became leader in sysmsg 1384 check
-    let _ = c1.dismiss_party(); // best-effort cleanup
-    let _ = c2.dismiss_party(); // best-effort cleanup
-    c1.pump(Duration::from_millis(300));
+    // Voluntary leave sysmsg 108 check (c1 leaves; c2 receives 108 naming CHAR_1 and NOT 201).
+    let seq_leave_c2 = c2.next_seq();
+    c1.dismiss_party().map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(250));
     c2.pump(Duration::from_millis(300));
+    if !has_sysmsg_with_name(c2, seq_leave_c2, 108, CHAR_1) {
+        gaps.push("missing_sysmsg_108_on_party_leave".to_string());
+    }
+    if has_sysmsg_id(c2, seq_leave_c2, 201) {
+        gaps.push("unexpected_sysmsg_201_on_voluntary_party_leave".to_string());
+    }
+
+    // Expel sysmsg 201 check (re-form party with c1 leader, then oust c2; c1 receives 201 naming CHAR_2 and NOT 108).
+    form_party(c1, c2, CHAR_2, 0, timeout).map_err(fail_msg)?;
+    let seq_oust_c1 = c1.next_seq();
+    c1.oust_party_member(CHAR_2).map_err(fail_msg)?;
+    c1.pump(Duration::from_millis(300));
+    c2.pump(Duration::from_millis(250));
+    if !has_sysmsg_with_name(c1, seq_oust_c1, 201, CHAR_2) {
+        gaps.push("missing_sysmsg_201_on_party_oust".to_string());
+    }
+    if has_sysmsg_id(c1, seq_oust_c1, 108) {
+        gaps.push("unexpected_sysmsg_108_on_party_oust".to_string());
+    }
+
+    let _ = c2.request_dismiss_party();
+    let _ = c1.dismiss_party();
+    let _ = c2.dismiss_party();
+    c1.pump(Duration::from_millis(250));
+    c2.pump(Duration::from_millis(250));
     if !gaps.is_empty() {
         return Err(fail_ev(
             format!("party sysmsgs / position cadence gap (0xa7_count={pos_count})"),
             gaps.join("; "),
         ));
     }
-    Ok(format!("party join/leader sysmsgs and 0xa7 cadence ({pos_count} in 13s) verified"))
+    let elapsed_ms = periodic_pos.first().map_or(0, |(d, _)| d.as_millis());
+    Ok(format!(
+        "party sysmsgs (107/108/201/1384 + neg controls) and decoded 0xa7 cadence ({pos_count} at {elapsed_ms}ms) verified live"
+    ))
 }
 
 fn check_new_2_13_cubics_limit_3(
