@@ -2076,7 +2076,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Castle sales tax, sysget & Aden tribute",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute"],
-        gap_reason: "All 7 C4 schedules/regions (Rune is C5), live unowned Giran 7082 purchase (0 tax, treasuries 0), and residence_reporter_split wired; live owned-castle taxed purchase and Aden tribute redirect await d7.castle_siege_full_loop (unseeded fresh DB castles start ownerless).",
+        gap_reason: "All 7 C4 schedules/regions (Rune is C5), live unowned Giran 7082 purchase (0 tax, treasuries 0), and Chamberlain schedule preview wired (live shop.rs::distribute_tax still follows the Lean-proved shop.castle_tax Aden tax_pct model without sysget_rate deduction); live owned-castle taxed purchase and Aden tribute redirect await d7.castle_siege_full_loop.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2085,7 +2085,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Chamberlain prices & Siege HQ HP (247/326)",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["c4_endgame_systems::chamberlain_prices_and_siege_hq_hp"],
-        gap_reason: "Chamberlain talk routing fixed (no longer shadowed by Seven Signs), live 12252 renders C4 fees (14k not 100k) + Dawn cert link and rejects non-owner func_buy (0x0f+0x25, 0 rows), 56 JSON routes, NPC 12024 maxHp=158000, and HQ 247/326 (158k/316k) verified; live active-siege HQ spawn and owner func_buy debit await d7.castle_siege_full_loop.",
+        gap_reason: "Chamberlain talk routing fixed (no longer shadowed by Seven Signs), live 12252 renders C4 fees (14k not 100k) + Dawn cert link and rejects non-owner func_buy (0x0f+0x25, 0 rows), 56 JSON routes, active.json HQ skills 247/326, NPC 12024 maxHp=158000, and HQ 247/326 (158k/316k) verified; live active-siege HQ spawn and owner func_buy debit await d7.castle_siege_full_loop.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2094,7 +2094,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Manor 5% seller fee & setting packets (0xfe:0x1f/0x20)",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets"],
-        gap_reason: "Live strictly decoded ExShowSeedSetting/ExShowCropSetting (0xfe:0x1f/0x20) and canonical manor.order_and_trade checks (treasury -(cost+5%), reward_count=10, short-treasury/i32::MAX/max_adena negative controls) verified; live cross-territory sell_crop awaits d7.manor_full_loop (fresh DB has no lord-approved period-0 crop orders).",
+        gap_reason: "Live strictly decoded 0xfe:0x1f/0x20 (seed_setting/crop_setting lord-gated, seed_info/crop_info redact period=1 for non-lords) and canonical manor.order_and_trade checks (treasury -(cost+5%), reward_count=10, short-treasury/i32::MAX/max_adena negative controls) verified; live cross-territory sell_crop and real C4 656 r2_tag packet capture await d7.manor_full_loop.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2112,7 +2112,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Siege limits, ally-attacker guard, 14d cycle & Chamberlain",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain"],
-        gap_reason: "7-castle catalog, 14d default cycle, 256/255 caps, fail-closed ally-attacker guard, defend/approve, and order-isolated live Herald+Chamberlain refusal checks (0x0f+0x25) verified; live 256-clan cap and allied Lv4-5 owner siege registration await d7.castle_siege_full_loop.",
+        gap_reason: "7-castle catalog, 14d default cycle, 256/255 caps, fail-closed ally-attacker guard, atomic SQLite-first defend/approve (incl. defender_pending persistence and owner Herald approve links), and order-isolated live Herald+Chamberlain refusal checks (0x0f+0x25) verified; live 256-clan cap and allied Lv4-5 owner siege registration await d7.castle_siege_full_loop.",
         temporary_shortcut: None,
     },
     C4Contract {

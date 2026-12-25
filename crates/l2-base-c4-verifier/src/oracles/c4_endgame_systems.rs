@@ -112,12 +112,17 @@ fn read_castle_treasuries_ro(db_path: &Path) -> Result<Vec<(i64, i64)>, String> 
         .map_err(|e| format!("collect castle_sieges ro: {e}"))?;
     let mut out = Vec::with_capacity(rows.len());
     for (cid, raw) in rows {
-        let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-        let treas = val
-            .get("residence")
-            .and_then(|r| r.get("treasury"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        let val: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("corrupt castle_sieges.state JSON for castle {cid}: {e}"))?;
+        if !val.is_object() {
+            return Err(format!("castle_sieges.state for castle {cid} is not a JSON object"));
+        }
+        let treas = match val.get("residence").and_then(|r| r.get("treasury")) {
+            None => 0,
+            Some(v) => v
+                .as_i64()
+                .ok_or_else(|| format!("non-integer residence.treasury for castle {cid}: {v}"))?,
+        };
         out.push((cid, treas));
     }
     Ok(out)
@@ -843,6 +848,18 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
     if compute_castle_tax_report(8, 1000, true).is_some() {
         gaps.push("non_c4_castle_8_should_not_have_tax_schedule".to_string());
     }
+    // Truncation and clamp edge cases: n_tax=1001, 0, and negative.
+    if compute_castle_tax_report(3, 1001, true)
+        .is_none_or(|r| (r.gross, r.parent_tribute, r.child_temporary_income) != (250, 125, 125))
+        || compute_castle_tax_report(1, 1001, true)
+            .is_none_or(|r| (r.gross, r.parent_tribute, r.child_temporary_income) != (600, 150, 450))
+        || compute_castle_tax_report(6, 1001, true)
+            .is_none_or(|r| (r.gross, r.parent_tribute, r.child_temporary_income) != (1001, 250, 751))
+        || compute_castle_tax_report(3, 0, true).is_none_or(|r| r.gross != 0 || r.parent_tribute != 0)
+        || compute_castle_tax_report(3, -100, true).is_none_or(|r| r.gross != 0 || r.parent_tribute != 0)
+    {
+        gaps.push("castle_tax_report_truncation_or_negative_clamp_mismatch".to_string());
+    }
     // 2. All 7 C4 castle territories (Rune Castle is C5, so RUNE_TOWN_SPOT maps to None in C4).
     let expected_regions: &[(i32, i32, Option<i32>, &str)] = &[
         (-18_408, 113_250, Some(1), "Gludio"),
@@ -895,8 +912,8 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
         gaps.push("7082_purchase_list_empty_or_nonpositive".to_string());
     }
     let treasuries = read_castle_treasuries_ro(db_path).map_err(fail_msg)?;
-    if treasuries.len() > 7 || treasuries.iter().any(|&(_, t)| t != 0) {
-        gaps.push(format!("unowned_castle_treasuries_nonzero({treasuries:?})"));
+    if treasuries.len() > 7 || treasuries.iter().any(|&(cid, t)| !(1..=7).contains(&cid) || t != 0) {
+        gaps.push(format!("unowned_castle_treasuries_invalid_or_nonzero({treasuries:?})"));
     }
     if !gaps.is_empty() {
         return Err(fail_ev(
@@ -931,7 +948,11 @@ fn check_new_3_6_chamberlain_and_siege_hq(
     }
     for castle in castles {
         let cid = castle.get("id").and_then(Value::as_i64).unwrap_or(-1);
-        if let Some(travel) = castle.get("travel").and_then(Value::as_object) {
+        let Some(travel) = castle.get("travel").and_then(Value::as_object) else {
+            gaps.push(format!("castle_{cid}_missing_travel_object"));
+            continue;
+        };
+        {
             for (tier, routes) in travel {
                 if let Some(arr) = routes.as_array() {
                     for row in arr {
@@ -987,15 +1008,38 @@ fn check_new_3_6_chamberlain_and_siege_hq(
     if hq_npc_hp != Some(158_000) {
         gaps.push(format!("npc_12024_maxHp={hq_npc_hp:?}_expected_Some(158000)"));
     }
+    let active_skills_path = data_dir.join("Skills/Active/active.json");
+    if !active_skills_path.is_file() {
+        return Err(fail_ev("missing required active.json", active_skills_path.display().to_string()));
+    }
+    let active_raw = fs::read_to_string(&active_skills_path).map_err(|e| fail_msg(format!("read active.json: {e}")))?;
+    let active_val: Value = serde_json::from_str(&active_raw).map_err(|e| fail_msg(format!("parse active.json: {e}")))?;
+    let active_arr = active_val
+        .as_array()
+        .ok_or_else(|| fail_ev("active.json is not an array", ""))?;
+    for (sid, sname) in [(247_i64, "Build Headquarters"), (326_i64, "Build Advanced Headquarters")] {
+        let ok = active_arr.iter().any(|s| {
+            s.get("selfId").and_then(Value::as_i64) == Some(sid)
+                && s.get("template").and_then(|t| t.get("name")).and_then(Value::as_str) == Some(sname)
+                && s.get("levels").and_then(Value::as_array).and_then(|lv| lv.first()).is_some_and(|l| {
+                    l.get("mp").and_then(Value::as_i64) == Some(30)
+                        && l.get("itemId").and_then(Value::as_i64) == Some(2131)
+                        && l.get("itemCount").and_then(Value::as_i64) == Some(300)
+                })
+        });
+        if !ok {
+            gaps.push(format!("active_json_missing_or_bad_hq_skill_{sid}"));
+        }
+    }
     // 3. Live Gludio Chamberlain (12252) renders exact C4 fees and rejects non-owner func_buy.
     let (_, ch_html) = talk_to_npc_at(c1, GLUDIO_CHAMBERLAIN_ID, GLUDIO_CHAMBERLAIN_SPOT, timeout)
         .map_err(|e| fail_ev("talk to Gludio Chamberlain 12252 failed", e))?;
     for needle in [
-        "Upgrade Teleport Lv.1 (7000 Adena)",
-        "Upgrade Support Lv.1 (7000 Adena)",
-        "Upgrade HP Recovery Lv.1 (1000 Adena)",
-        "Upgrade MP Recovery Lv.1 (2000 Adena)",
-        "Upgrade EXP Recovery Lv.1 (9000 Adena)",
+        "Upgrade Teleport Lv.1 (7000 Adena/week)",
+        "Upgrade Support Lv.1 (7000 Adena/day)",
+        "Upgrade HP Recovery Lv.1 (1000 Adena/day)",
+        "Upgrade MP Recovery Lv.1 (2000 Adena/day)",
+        "Upgrade EXP Recovery Lv.1 (9000 Adena/day)",
         "seven-signs certificate_menu",
     ] {
         if !ch_html.contains(needle) {
@@ -1129,11 +1173,17 @@ fn check_new_3_7_manor_5pct_seller_fee(
     if seed_dec.manor_id != 7 || seed_dec.entries.is_empty() {
         gaps.push(format!("bad_seed_setting(manor={},len={})", seed_dec.manor_id, seed_dec.entries.len()));
     }
+    let mut seen_seeds = std::collections::HashSet::new();
     for e in &seed_dec.entries {
-        let (exp_min, exp_max) = manor_price_bounds(i64::from(e.base_price));
-        if e.seed_id <= 0 || e.level <= 0 || e.base_price <= 0
+        let base = i128::from(e.base_price);
+        let exp_min = ((base * 60 + 99) / 100).clamp(1, 1_000_000) as i64;
+        let exp_max = (base * 10).clamp(i128::from(exp_min), 1_000_000) as i64;
+        if e.seed_id <= 0 || !seen_seeds.insert(e.seed_id) || e.level <= 0 || e.base_price <= 0
             || e.reward1_id <= 0 || e.reward2_id <= 0 || e.sales_limit <= 0
+            || e.today_sales < 0 || e.next_sales != 0
             || i64::from(e.min_price) != exp_min || i64::from(e.max_price) != exp_max
+            || e.today_price < e.min_price || e.today_price > e.max_price
+            || e.next_price != e.base_price
         {
             gaps.push(format!("bad_seed_entry({e:?})"));
             break;
@@ -1154,16 +1204,45 @@ fn check_new_3_7_manor_5pct_seller_fee(
             seed_dec.entries.len()
         ));
     }
+    let mut seen_crops = std::collections::HashSet::new();
     for e in &crop_dec.entries {
-        let (exp_min, exp_max) = manor_price_bounds(i64::from(e.base_price));
-        if e.crop_id <= 0 || e.level <= 0 || e.base_price <= 0
+        let base = i128::from(e.base_price);
+        let exp_min = ((base * 60 + 99) / 100).clamp(1, 1_000_000) as i64;
+        let exp_max = (base * 10).clamp(i128::from(exp_min), 1_000_000) as i64;
+        if e.crop_id <= 0 || !seen_crops.insert(e.crop_id) || e.level <= 0 || e.base_price <= 0
             || e.reward1_id <= 0 || e.reward2_id <= 0 || e.buy_limit <= 0
+            || e.today_buy < 0 || e.next_buy != 0
             || !matches!(e.today_reward_type, 1 | 2)
-            || !matches!(e.next_reward_type, 1 | 2)
+            || e.next_reward_type != 1
             || i64::from(e.min_price) != exp_min || i64::from(e.max_price) != exp_max
+            || e.today_price < e.min_price || e.today_price > e.max_price
+            || e.next_price != e.base_price
         {
             gaps.push(format!("bad_crop_entry({e:?})"));
             break;
+        }
+    }
+    // Negative control: non-lord cannot request lord-only seed_setting / crop_setting bypasses.
+    for (cmd, forbidden_sub) in [("manor seed_setting", 0x1f_u16), ("manor crop_setting", 0x20_u16)] {
+        let seq_nl = c1.next_seq();
+        c1.bypass(cmd).map_err(fail_msg)?;
+        let nl_fail = c1
+            .wait_packet(seq_nl, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("non-lord manor setting did not send 0x25", e))?;
+        let nl_html_pkt = c1
+            .wait_packet(nl_fail.seq + 1, timeout, |p| p.opcode == Some(0x0f))
+            .map_err(|e| fail_ev("non-lord manor setting did not send refusal 0x0f", e))?;
+        let nl_html = decode_npc_html_message(&nl_html_pkt.body)
+            .map_err(|e| fail_ev("decode non-lord manor setting refusal", e.to_string()))?
+            .html;
+        if !nl_html.contains("Only the castle lord") {
+            gaps.push(format!("non_lord_{cmd}_unexpected_html({nl_html})"));
+        }
+        if c1
+            .packets_from(seq_nl)
+            .any(|p| ex_sub_opcode(&p.body) == Some(forbidden_sub))
+        {
+            gaps.push(format!("non_lord_{cmd}_leaked_0xfe_{forbidden_sub:x}"));
         }
     }
     if !gaps.is_empty() {
@@ -1321,8 +1400,9 @@ fn check_new_3_11_siege_14d_cycle(
         gaps.push(format!("castle_catalog_count={catalog_count}_expected_7"));
     }
     let count = count_table_rows_ro(db_path, "castle_sieges").map_err(fail_msg)?;
-    if !(0..=7).contains(&count) {
-        gaps.push(format!("castle_sieges_count={count}_expected_0..=7"));
+    let treasuries = read_castle_treasuries_ro(db_path).map_err(fail_msg)?;
+    if !(0..=7).contains(&count) || treasuries.iter().any(|&(cid, _)| !(1..=7).contains(&cid)) {
+        gaps.push(format!("castle_sieges_invalid(count={count},ids={:?})", treasuries.iter().map(|&(c, _)| c).collect::<Vec<_>>()));
     }
     let def_cfg = settings(&SiegeSettingsInput {
         enabled: true,
@@ -1342,10 +1422,12 @@ fn check_new_3_11_siege_14d_cycle(
     }
     // Siege limits (256 attackers / 255 defenders) and ally-attacker guard boundaries.
     if check_siege_registration_limits("attack", 255, 0, false).is_err()
+        || check_siege_registration_limits("attack", 255, 0, true) != Err("allied_with_owner")
         || check_siege_registration_limits("attack", 256, 0, false) != Err("attacker_limit_reached")
         || check_siege_registration_limits("attack", 0, 0, true) != Err("allied_with_owner")
-        || check_siege_registration_limits("defend", 0, 254, false).is_err()
+        || check_siege_registration_limits("defend", 0, 254, true).is_err()
         || check_siege_registration_limits("defend", 0, 255, false) != Err("defender_limit_reached")
+        || check_siege_registration_limits("approve", 0, 254, false).is_err()
         || check_siege_registration_limits("approve", 0, 255, false) != Err("defender_limit_reached")
     {
         gaps.push("siege_registration_limits_or_ally_guard_mismatch".to_string());
@@ -1364,15 +1446,32 @@ fn check_new_3_11_siege_14d_cycle(
     let atk_html = decode_npc_html_message(&atk_pkt.body)
         .map_err(|e| fail_ev("decode herald attack html", e.to_string()))?
         .html;
-    // Order-isolated: in full-module runs c1 already leads ParityClanA (Lv<4) after clan checks.
-    let c1_clan_id = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?.clan_id;
-    let expected_herald_msg = if c1_clan_id > 0 {
-        "Your clan must be at least level 4 to register for this siege."
+    // Order-isolated: inspect actual clan leadership and level read-only instead of assuming.
+    let c1_row = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    let expected_herald_msg = if c1_row.clan_id > 0 {
+        let conn = crate::oracles::open_db_readonly(db_path).map_err(fail_msg)?;
+        let (leader_id, level): (i64, i64) = conn
+            .query_row(
+                "SELECT leaderId, level FROM clans WHERE id = ?1",
+                rusqlite::params![c1_row.clan_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| fail_msg(format!("read clan {} ro: {e}", c1_row.clan_id)))?;
+        if leader_id == c1_row.id && level < 4 {
+            "Your clan must be at least level 4 to register for this siege."
+        } else if leader_id != c1_row.id {
+            "You must be a clan leader to register for this siege."
+        } else {
+            return Err(fail_ev(
+                "unexpected Lv4+ clan leader state in unseeded check",
+                format!("clan_id={},level={level}", c1_row.clan_id),
+            ));
+        }
     } else {
         "You must be a clan leader to register for this siege."
     };
     if !atk_html.contains(expected_herald_msg) {
-        gaps.push(format!("herald_rejection_mismatch(clan_id={c1_clan_id},html={atk_html})"));
+        gaps.push(format!("herald_rejection_mismatch(clan_id={},html={atk_html})", c1_row.clan_id));
     }
     talk_to_npc_at(c1, GLUDIO_CHAMBERLAIN_ID, GLUDIO_CHAMBERLAIN_SPOT, timeout)
         .map_err(|e| fail_ev("talk to Gludio Chamberlain 12252 failed", e))?;
@@ -1416,8 +1515,12 @@ fn check_new_3_12_manor_lockout_and_reserve(
     {
         gaps.push("manor_6min_lockout_boundary_mismatch".to_string());
     }
-    // 2. Price bounds 0.6x..=10x exact integer checks.
-    if manor_price_bounds(50) != (30, 500)
+    // 2. Price bounds 0.6x..=10x exact integer checks (incl. ceil rounding and cap clamp).
+    if manor_price_bounds(0) != (0, 0)
+        || manor_price_bounds(1) != (1, 10)
+        || manor_price_bounds(50) != (30, 500)
+        || manor_price_bounds(101) != (61, 1010)
+        || manor_price_bounds(200_000) != (120_000, 1_000_000)
         || !manor_price_within_bounds(30, 50)
         || !manor_price_within_bounds(500, 50)
         || manor_price_within_bounds(29, 50)
@@ -1428,19 +1531,43 @@ fn check_new_3_12_manor_lockout_and_reserve(
     }
     // 3. Harvest probability curve (100% within +/-5, -5%/lvl beyond, floor 1%).
     if harvest_success_chance(40, 40) != 100
+        || harvest_success_chance(40, 35) != 100
+        || harvest_success_chance(40, 34) != 95
         || harvest_success_chance(40, 45) != 100
         || harvest_success_chance(40, 46) != 95
         || harvest_success_chance(10, 35) != 1
     {
         gaps.push("manor_harvest_probability_mismatch".to_string());
     }
-    // 4. Reward type 2 (secondary) & invalid reward type rejection.
+    // 4. Reward type 2 (secondary), floor division, and invalid reward type rejection (0 and 3).
     let rt2 = evaluate_manor_trade(&ManorTradeInput {
         is_crop: true,
         amount: 2,
         quantity: 10,
         price: 100,
         reward_type: 2,
+        max_adena: 2_147_483_647,
+        treasury: 10_000,
+        cross_territory: false,
+        reward_item_price: 50,
+    });
+    let rt2_floor = evaluate_manor_trade(&ManorTradeInput {
+        is_crop: true,
+        amount: 1,
+        quantity: 10,
+        price: 100,
+        reward_type: 2,
+        max_adena: 2_147_483_647,
+        treasury: 10_000,
+        cross_territory: false,
+        reward_item_price: 30,
+    });
+    let rt_zero = evaluate_manor_trade(&ManorTradeInput {
+        is_crop: true,
+        amount: 1,
+        quantity: 10,
+        price: 100,
+        reward_type: 0,
         max_adena: 2_147_483_647,
         treasury: 10_000,
         cross_territory: false,
@@ -1457,8 +1584,15 @@ fn check_new_3_12_manor_lockout_and_reserve(
         cross_territory: false,
         reward_item_price: 50,
     });
-    if !rt2.ok || rt2.reward_type != Some("secondary") || rt2.reward_count != Some(4) || rt_bad.ok {
-        gaps.push(format!("manor_reward_type2_mismatch(rt2={rt2:?},rt_bad={rt_bad:?})"));
+    if !rt2.ok
+        || rt2.reward_type != Some("secondary")
+        || rt2.reward_count != Some(4)
+        || !rt2_floor.ok
+        || rt2_floor.reward_count != Some(3)
+        || rt_zero.ok
+        || rt_bad.ok
+    {
+        gaps.push(format!("manor_reward_type2_mismatch(rt2={rt2:?},rt2_floor={rt2_floor:?},rt_zero={rt_zero:?},rt_bad={rt_bad:?})"));
     }
     // 5. Rollover reserve & refund + mature transfer (harvest=1 -> 1, harvest=0 -> 0 negative control).
     let (res_bad, _, _) = evaluate_manor_reserve(100, 200, 200);
@@ -1488,8 +1622,10 @@ fn check_new_3_12_manor_lockout_and_reserve(
         .map_err(|e| fail_ev("decode 0xfe:0x20", e.to_string()))?;
     if crop_dec.entries.is_empty()
         || crop_dec.entries.iter().any(|e| {
-            let (min_p, max_p) = manor_price_bounds(i64::from(e.base_price));
-            i64::from(e.min_price) != min_p || i64::from(e.max_price) != max_p
+            let base = i128::from(e.base_price);
+            let min_p = ((base * 60 + 99) / 100).clamp(1, 1_000_000) as i64;
+            let max_p = (base * 10).clamp(i128::from(min_p), 1_000_000) as i64;
+            e.base_price <= 0 || i64::from(e.min_price) != min_p || i64::from(e.max_price) != max_p
         })
     {
         gaps.push("live_crop_setting_price_bounds_mismatch".to_string());

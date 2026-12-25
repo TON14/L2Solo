@@ -1,6 +1,8 @@
 //! C4 Castle Manor extended server packets (`0xfe:0x1f` / `0xfe:0x20`).
 //!
 //! Uses 32-bit `d` fields matching Lineage 2 Chronicle 4 (protocol 656).
+//! Reward-slot markers emit `c(1)` then `c(2)` (variant-dependent across L2 emulators;
+//! verify against a real C4 656 client capture when available).
 
 use crate::wire::PacketWriter;
 
@@ -47,11 +49,12 @@ pub struct CropSettingEntry {
 
 /// Encodes C4 `ExShowSeedSetting` (`0xfe`, LE `u16` `0x001f`).
 pub fn encode_ex_show_seed_setting(manor_id: i32, entries: &[SeedSettingEntry]) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 12 + entries.len() * 50);
+    let count = entries.len().min(i32::MAX as usize);
+    let mut w = PacketWriter::with_capacity(0xfe, 12 + count * 50);
     w.write_h(EX_SHOW_SEED_SETTING_SUB_OP as i16);
     w.write_d(manor_id);
-    w.write_d(entries.len().min(i32::MAX as usize) as i32);
-    for e in entries {
+    w.write_d(count as i32);
+    for e in entries.iter().take(count) {
         w.write_d(e.seed_id);
         w.write_d(e.level);
         w.write_c(1);
@@ -72,11 +75,12 @@ pub fn encode_ex_show_seed_setting(manor_id: i32, entries: &[SeedSettingEntry]) 
 
 /// Encodes C4 `ExShowCropSetting` (`0xfe`, LE `u16` `0x0020`).
 pub fn encode_ex_show_crop_setting(manor_id: i32, entries: &[CropSettingEntry]) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 12 + entries.len() * 52);
+    let count = entries.len().min(i32::MAX as usize);
+    let mut w = PacketWriter::with_capacity(0xfe, 12 + count * 52);
     w.write_h(EX_SHOW_CROP_SETTING_SUB_OP as i16);
     w.write_d(manor_id);
-    w.write_d(entries.len().min(i32::MAX as usize) as i32);
-    for e in entries {
+    w.write_d(count as i32);
+    for e in entries.iter().take(count) {
         w.write_d(e.crop_id);
         w.write_d(e.level);
         w.write_c(1);

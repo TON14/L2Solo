@@ -294,6 +294,7 @@ pub(super) struct HeraldView {
     pub castle: Option<CastleState>,
     pub owner_name: Option<String>,
     pub attackers: Vec<String>,
+    pub pending_defenders: Vec<(i64, String)>,
     pub viewer_clan_id: i64,
     pub viewer_is_leader: bool,
     pub viewer_clan_level: i32,
@@ -372,19 +373,23 @@ pub(super) fn render_herald_html(
     {
         let owner_clan = view.castle.as_ref().and_then(|c| c.owner_clan_id);
         if owner_clan == Some(view.viewer_clan_id) {
-            // Pending approvals are not registered by the native siege manager yet.
+            for (cid, cname) in &view.pending_defenders {
+                html.push_str(&format!(
+                    "Pending defender: {} <a action=\"bypass -h castle-siege approve {cid}\">Approve</a><br>",
+                    escape_html(cname)
+                ));
+            }
         } else {
             if view.registration.is_none() {
                 html.push_str(
                     "<a action=\"bypass -h castle-siege attack\">Register as attacker</a><br>",
                 );
-            }
-            if owner_clan.is_some() {
-                html.push_str(
-                    "<a action=\"bypass -h castle-siege defend\">Request defender registration</a><br>",
-                );
-            }
-            if view.registration.is_some() {
+                if owner_clan.is_some() {
+                    html.push_str(
+                        "<a action=\"bypass -h castle-siege defend\">Request defender registration</a><br>",
+                    );
+                }
+            } else {
                 html.push_str(
                     "<a action=\"bypass -h castle-siege cancel\">Cancel registration</a><br>",
                 );
@@ -434,6 +439,27 @@ fn build_view(
         })
         .unwrap_or_default();
     attackers.dedup();
+    let pending_defenders = castle
+        .as_ref()
+        .map(|c| {
+            c.registrations
+                .iter()
+                .filter(|(_, side)| side == "defender_pending")
+                .map(|(id, _)| {
+                    let name = super::bots::clan_name(&state.sim.living, *id)
+                        .or_else(|| {
+                            store
+                                .lock()
+                                .ok()
+                                .and_then(|st| st.clan_by_id(*id))
+                                .map(|clan| clan.name)
+                        })
+                        .unwrap_or_else(|| format!("Clan {id}"));
+                    (*id, name)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let (viewer_clan_id, viewer_is_leader, viewer_clan_level) = state
         .sessions
         .get(&conn_id)
@@ -473,6 +499,7 @@ fn build_view(
         castle,
         owner_name,
         attackers,
+        pending_defenders,
         viewer_clan_id,
         viewer_is_leader,
         viewer_clan_level,
@@ -563,17 +590,36 @@ pub(super) fn siege_bypass(
                     .sieges
                     .iter()
                     .any(|c| c.id != castle_id && c.owner_clan_id == Some(view.viewer_clan_id));
-                let allied_check: Result<bool, &'static str> = match owner_clan_id {
-                    Some(oid) if oid != view.viewer_clan_id => runtime
-                        .store
-                        .lock()
-                        .map(|st| {
-                            let viewer_ally = st.clan_by_id(view.viewer_clan_id).map_or(0, |c| c.ally_id);
-                            let owner_ally = st.clan_by_id(oid).map_or(0, |c| c.ally_id);
-                            viewer_ally > 0 && viewer_ally == owner_ally
-                        })
-                        .map_err(|_| "Server store unavailable."),
-                    _ => Ok(false),
+                let allied_check: Result<bool, &'static str> = if action == "attack" {
+                    match owner_clan_id {
+                        Some(oid) if oid != view.viewer_clan_id => {
+                            let viewer_is_bot =
+                                super::bots::clan_name(&state.sim.living, view.viewer_clan_id)
+                                    .is_some();
+                            let owner_is_bot =
+                                super::bots::clan_name(&state.sim.living, oid).is_some();
+                            runtime
+                                .store
+                                .lock()
+                                .map_err(|_| "Server store unavailable.")
+                                .and_then(|st| {
+                                    let viewer_ally = match st.clan_by_id(view.viewer_clan_id) {
+                                        Some(c) => c.ally_id,
+                                        None if viewer_is_bot => 0,
+                                        None => return Err("Clan data unavailable."),
+                                    };
+                                    let owner_ally = match st.clan_by_id(oid) {
+                                        Some(c) => c.ally_id,
+                                        None if owner_is_bot => 0,
+                                        None => return Err("Owner clan data unavailable."),
+                                    };
+                                    Ok(viewer_ally > 0 && viewer_ally == owner_ally)
+                                })
+                        }
+                        _ => Ok(false),
+                    }
+                } else {
+                    Ok(false)
                 };
                 match allied_check {
                     Err(err_msg) => {
@@ -640,71 +686,78 @@ pub(super) fn siege_bypass(
                             }
                             .to_string();
                         } else {
+                            let persist_regs = |next_regs: &[(i64, String)]| -> Result<(), &'static str> {
+                                let mut st = runtime
+                                    .store
+                                    .lock()
+                                    .map_err(|_| "Server store unavailable.")?;
+                                st.save_castle_siege_registrations(i64::from(castle_id), next_regs)
+                                    .map_err(|err| {
+                                        eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
+                                        "Failed to save siege registration."
+                                    })
+                            };
                             match action {
                                 "attack" => {
-                                    castle
-                                        .registrations
-                                        .push((view.viewer_clan_id, "attacker".to_string()));
-                                    if let Ok(mut st) = runtime.store.lock() {
-                                        if let Err(err) = st.save_castle_siege_registrations(
-                                            i64::from(castle_id),
-                                            &castle.registrations,
-                                        ) {
-                                            eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
-                                        }
+                                    let mut next_regs = castle.registrations.clone();
+                                    next_regs.push((view.viewer_clan_id, "attacker".to_string()));
+                                    match persist_regs(&next_regs) {
+                                        Ok(()) => castle.registrations = next_regs,
+                                        Err(msg) => message = msg.to_string(),
                                     }
                                 }
                                 "defend" => {
-                                    castle
+                                    let pending_count = castle
                                         .registrations
-                                        .push((view.viewer_clan_id, "defender_pending".to_string()));
-                                    if let Ok(mut st) = runtime.store.lock() {
-                                        if let Err(err) = st.save_castle_siege_registrations(
-                                            i64::from(castle_id),
-                                            &castle.registrations,
-                                        ) {
-                                            eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
+                                        .iter()
+                                        .filter(|(_, s)| s == "defender_pending")
+                                        .count();
+                                    if pending_count >= l2_siege_core::rules::MAX_SIEGE_DEFENDERS {
+                                        message = "Pending defender queue limit (255) has been reached.".to_string();
+                                    } else {
+                                        let mut next_regs = castle.registrations.clone();
+                                        next_regs.push((view.viewer_clan_id, "defender_pending".to_string()));
+                                        match persist_regs(&next_regs) {
+                                            Ok(()) => {
+                                                castle.registrations = next_regs;
+                                                message = "Defender registration requested (awaiting owner approval).".to_string();
+                                            }
+                                            Err(msg) => message = msg.to_string(),
                                         }
                                     }
-                                    message = "Defender registration requested (awaiting owner approval).".to_string();
                                 }
                                 "approve" => {
                                     let target_clan_id = parts
                                         .get(2)
                                         .and_then(|s| s.parse::<i64>().ok())
                                         .unwrap_or(0);
-                                    if let Some(entry) = castle
-                                        .registrations
+                                    let mut next_regs = castle.registrations.clone();
+                                    if let Some(entry) = next_regs
                                         .iter_mut()
                                         .find(|(id, side)| *id == target_clan_id && side == "defender_pending")
                                     {
                                         entry.1 = "defender".to_string();
-                                        if let Ok(mut st) = runtime.store.lock() {
-                                            if let Err(err) = st.save_castle_siege_registrations(
-                                                i64::from(castle_id),
-                                                &castle.registrations,
-                                            ) {
-                                                eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
+                                        match persist_regs(&next_regs) {
+                                            Ok(()) => {
+                                                castle.registrations = next_regs;
+                                                message = format!("Approved defender clan {target_clan_id}.");
                                             }
+                                            Err(msg) => message = msg.to_string(),
                                         }
-                                        message = format!("Approved defender clan {target_clan_id}.");
                                     } else {
                                         message = "No pending defender request found for that clan.".to_string();
                                     }
                                 }
                                 "cancel" => {
-                                    let prev_len = castle.registrations.len();
-                                    castle
-                                        .registrations
-                                        .retain(|(id, _)| *id != view.viewer_clan_id);
-                                    if castle.registrations.len() != prev_len {
-                                        if let Ok(mut st) = runtime.store.lock() {
-                                            if let Err(err) = st.save_castle_siege_registrations(
-                                                i64::from(castle_id),
-                                                &castle.registrations,
-                                            ) {
-                                                eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
-                                            }
+                                    let mut next_regs = castle.registrations.clone();
+                                    let prev_len = next_regs.len();
+                                    next_regs.retain(|(id, _)| *id != view.viewer_clan_id);
+                                    if next_regs.len() == prev_len {
+                                        message = "Your clan is not registered for this siege.".to_string();
+                                    } else {
+                                        match persist_regs(&next_regs) {
+                                            Ok(()) => castle.registrations = next_regs,
+                                            Err(msg) => message = msg.to_string(),
                                         }
                                     }
                                 }
@@ -2489,7 +2542,9 @@ pub(super) fn cast_seal_of_ruler(
             castle.owner_clan_id = Some(outcome.new_owner);
             castle.attacker_clan_id = None;
             castle.score = 0.0;
-            castle.registrations.retain(|(id, _)| *id != outcome.new_owner);
+            castle
+                .registrations
+                .retain(|(id, side)| *id != outcome.new_owner && side != "defender_pending");
             if let Ok(mut st) = store.lock() {
                 if let Err(err) = st.save_castle_siege_registrations(
                     i64::from(castle_id),
@@ -3108,12 +3163,9 @@ fn render_chamberlain_html(
             .unwrap_or(0);
         if let Some(rep) = castle_tax_report_summary(state, castle_id, income_24h) {
             html.push_str(&format!(
-                "Tax: {tax_pct}% (limit {tax_limit}%) | Treasury: {treasury} Adena | Sysget: {}% | Tribute: {}% (24h gross {}, to parent {}, retained {})<br>",
+                "Tax: {tax_pct}% (limit {tax_limit}%) | Treasury: {treasury} Adena | 24h net tax income: {income_24h} | C4 schedule: sysget {}%, tribute {}%<br>",
                 sched.sysget_rate,
                 if rep.reported_to_parent { sched.tribute_rate } else { 0 },
-                rep.gross,
-                rep.parent_tribute,
-                rep.child_temporary_income,
             ));
         }
     }
@@ -3130,8 +3182,9 @@ fn render_chamberlain_html(
         let next_lvl = active_level(ft) + 1;
         if next_lvl <= max_lvl {
             if let Some((cost, _)) = castle_function_spec(ft, next_lvl) {
+                let period = if ft == CASTLE_FUNC_TELEPORT { "week" } else { "day" };
                 html.push_str(&format!(
-                    "<a action=\"bypass -h castle-chamberlain func_buy {ft} {next_lvl}\">Upgrade {label} Lv.{next_lvl} ({cost} Adena)</a><br>"
+                    "<a action=\"bypass -h castle-chamberlain func_buy {ft} {next_lvl}\">Upgrade {label} Lv.{next_lvl} ({cost} Adena/{period})</a><br>"
                 ));
             }
         }
@@ -3327,32 +3380,7 @@ pub(super) fn chamberlain_bypass(
             format!("Active recovery: HP +{hp}%, MP +{mp}%, EXP +{exp}%.")
         }
         "tax_report" => {
-            let n_tax = match parts.get(2) {
-                Some(raw) => match raw.parse::<i64>() {
-                    Ok(v) if (0..=MAX_ADENA).contains(&v) => v,
-                    _ => {
-                        castle_service_fail(
-                            state,
-                            conn_id,
-                            npc_obj,
-                            "Invalid tax report amount.",
-                            outbound,
-                        );
-                        return;
-                    }
-                },
-                None => runtime
-                    .store
-                    .lock()
-                    .ok()
-                    .and_then(|st| st.castle_tax_income_24h(now_epoch).ok())
-                    .and_then(|m| m.get(&castle_id).copied())
-                    .unwrap_or(0),
-            };
-            let (Some(sched), Some(rep)) = (
-                castle_tax_schedule(castle_id),
-                castle_tax_report_summary(state, castle_id, n_tax),
-            ) else {
+            let Some(sched) = castle_tax_schedule(castle_id) else {
                 castle_service_fail(
                     state,
                     conn_id,
@@ -3362,14 +3390,47 @@ pub(super) fn chamberlain_bypass(
                 );
                 return;
             };
-            format!(
-                "Tax report (base={n_tax}, sysget={}%, tribute={}%): gross={}, parent_tribute={}, castle_share={}.",
-                sched.sysget_rate,
-                if rep.reported_to_parent { sched.tribute_rate } else { 0 },
-                rep.gross,
-                rep.parent_tribute,
-                rep.child_temporary_income,
-            )
+            if let Some(raw) = parts.get(2) {
+                let Ok(n_tax) = raw.parse::<i64>() else {
+                    castle_service_fail(state, conn_id, npc_obj, "Invalid tax report amount.", outbound);
+                    return;
+                };
+                if !(0..=MAX_ADENA).contains(&n_tax) {
+                    castle_service_fail(state, conn_id, npc_obj, "Invalid tax report amount.", outbound);
+                    return;
+                }
+                let Some(rep) = castle_tax_report_summary(state, castle_id, n_tax) else {
+                    castle_service_fail(state, conn_id, npc_obj, "Tax report unavailable for this castle.", outbound);
+                    return;
+                };
+                format!(
+                    "Tax schedule preview (base={n_tax}, sysget={}%, tribute={}%): gross={}, parent_tribute={}, castle_share={}.",
+                    sched.sysget_rate,
+                    if rep.reported_to_parent { sched.tribute_rate } else { 0 },
+                    rep.gross,
+                    rep.parent_tribute,
+                    rep.child_temporary_income,
+                )
+            } else {
+                let net_24h = runtime
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|st| st.castle_tax_income_24h(now_epoch).ok())
+                    .and_then(|m| m.get(&castle_id).copied())
+                    .unwrap_or(0);
+                let aden_owned = state
+                    .sim
+                    .sieges
+                    .iter()
+                    .find(|c| c.id == ADEN_CASTLE_ID)
+                    .is_some_and(|c| c.owner_clan_id.is_some_and(|id| id > 0));
+                let eff_tribute = if aden_owned { sched.tribute_rate } else { 0 };
+                format!(
+                    "24h net tax income={net_24h} Adena (C4 schedule: sysget={}%, tribute={}%).",
+                    sched.sysget_rate, eff_tribute,
+                )
+            }
         }
         "func_buy" => {
             if !is_leader && (clan_privs & CLAN_PRIV_CS_OTHER_RIGHTS) == 0 {
@@ -4843,9 +4904,28 @@ mod tests {
         out.clear();
         siege_bypass(&runtime, &mut state, 2, &["castle-siege", "defend"], &mut out);
         assert!(state.sim.sieges[0].registrations.contains(&(ally_clan, "defender_pending".to_string())));
+        let defend_html = extract_html(&out, 2);
+        assert!(!defend_html.contains("Request defender registration"), "registered clan must not see defend link: {defend_html}");
+        let persisted_pending = runtime.store.lock().unwrap().load_castle_siege_registrations().unwrap();
+        assert!(
+            persisted_pending.get(&1).is_some_and(|r| r.contains(&(ally_clan, "defender_pending".to_string()))),
+            "defender_pending must persist to SQLite: {persisted_pending:?}"
+        );
+        out.clear();
+        siege_bypass(&runtime, &mut state, 1, &["castle-siege", "status"], &mut out);
+        let owner_status_html = extract_html(&out, 1);
+        assert!(
+            owner_status_html.contains(&format!("castle-siege approve {ally_clan}")),
+            "owner herald HTML must show pending defender approve link: {owner_status_html}"
+        );
         out.clear();
         siege_bypass(&runtime, &mut state, 1, &["castle-siege", "approve", &ally_clan.to_string()], &mut out);
         assert!(state.sim.sieges[0].registrations.contains(&(ally_clan, "defender".to_string())));
+        let persisted_approved = runtime.store.lock().unwrap().load_castle_siege_registrations().unwrap();
+        assert!(
+            persisted_approved.get(&1).is_some_and(|r| r.contains(&(ally_clan, "defender".to_string()))),
+            "approved defender must persist to SQLite: {persisted_approved:?}"
+        );
 
         // Advanced HQ (326) spawns with double HP (316_000).
         state.sim.sieges[0].active = true;

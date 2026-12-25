@@ -66973,7 +66973,7 @@
       ]
     },
     "oracle-vectors/c4-table-schema.json": {
-      "sha256": "ab3243c2f977a9db8730fc9f9e9ad3244130ce9193b0aa098babcffcfd072e95",
+      "sha256": "6aedb0648826a6d4b973c8dd7555ae09e36a08cafe0510746b42588e745edb74",
       "rules": [
         "data.c4_table_schema"
       ],

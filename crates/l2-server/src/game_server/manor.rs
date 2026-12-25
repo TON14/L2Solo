@@ -629,20 +629,21 @@ fn build_seed_setting_packet(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     castle: &ManorCastleDef,
-) -> Vec<u8> {
-    let (today_rows, next_rows) = store
+    include_next: bool,
+) -> Result<Vec<u8>, String> {
+    let st = store
         .lock()
-        .ok()
-        .map(|st| {
-            let t = st
-                .load_manor_production(i64::from(castle.castle_id), 0)
-                .unwrap_or_default();
-            let n = st
-                .load_manor_production(i64::from(castle.castle_id), 1)
-                .unwrap_or_default();
-            (t, n)
-        })
-        .unwrap_or_default();
+        .map_err(|_| "store lock poisoned".to_string())?;
+    let today_rows = st
+        .load_manor_production(i64::from(castle.castle_id), 0)
+        .map_err(|e| format!("load manor production period 0: {e}"))?;
+    let next_rows = if include_next {
+        st.load_manor_production(i64::from(castle.castle_id), 1)
+            .map_err(|e| format!("load manor production period 1: {e}"))?
+    } else {
+        Vec::new()
+    };
+    drop(st);
     let entries: Vec<SeedSettingEntry> = castle
         .seeds
         .iter()
@@ -667,27 +668,28 @@ fn build_seed_setting_packet(
             }
         })
         .collect();
-    encode_ex_show_seed_setting(castle.castle_id as i32, &entries)
+    Ok(encode_ex_show_seed_setting(castle.castle_id as i32, &entries))
 }
 
 fn build_crop_setting_packet(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     castle: &ManorCastleDef,
-) -> Vec<u8> {
-    let (today_rows, next_rows) = store
+    include_next: bool,
+) -> Result<Vec<u8>, String> {
+    let st = store
         .lock()
-        .ok()
-        .map(|st| {
-            let t = st
-                .load_manor_procure(i64::from(castle.castle_id), 0)
-                .unwrap_or_default();
-            let n = st
-                .load_manor_procure(i64::from(castle.castle_id), 1)
-                .unwrap_or_default();
-            (t, n)
-        })
-        .unwrap_or_default();
+        .map_err(|_| "store lock poisoned".to_string())?;
+    let today_rows = st
+        .load_manor_procure(i64::from(castle.castle_id), 0)
+        .map_err(|e| format!("load manor procure period 0: {e}"))?;
+    let next_rows = if include_next {
+        st.load_manor_procure(i64::from(castle.castle_id), 1)
+            .map_err(|e| format!("load manor procure period 1: {e}"))?
+    } else {
+        Vec::new()
+    };
+    drop(st);
     let entries: Vec<CropSettingEntry> = castle
         .seeds
         .iter()
@@ -714,7 +716,7 @@ fn build_crop_setting_packet(
             }
         })
         .collect();
-    encode_ex_show_crop_setting(castle.castle_id as i32, &entries)
+    Ok(encode_ex_show_crop_setting(castle.castle_id as i32, &entries))
 }
 
 fn render_seed_info_html(
@@ -943,16 +945,40 @@ pub(super) fn handle_bypass_manor(
     let in_lockout = is_manor_lockout_window(now_ms);
     let html = match action {
         "menu" => render_main_html(castle, state, is_lord, ""),
-        "seed_info" | "seed_setting" => {
-            let pkt = build_seed_setting_packet(world_data, store, castle);
-            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
-            render_seed_info_html(world_data, store, castle, now_ms, "")
+        "seed_setting" if !is_lord => {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            render_main_html(castle, state, false, "Only the castle lord can view manor settings.")
         }
-        "crop_info" | "crop_setting" => {
-            let pkt = build_crop_setting_packet(world_data, store, castle);
-            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
-            render_crop_info_html(world_data, store, castle, now_ms, "")
+        "crop_setting" if !is_lord => {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            render_main_html(castle, state, false, "Only the castle lord can view manor settings.")
         }
+        "seed_info" | "seed_setting" => match build_seed_setting_packet(world_data, store, castle, is_lord) {
+            Ok(pkt) => {
+                queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+                render_seed_info_html(world_data, store, castle, now_ms, "")
+            }
+            Err(err) => {
+                eprintln!("l2-server: manor seed setting packet failed: {err}");
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                render_seed_info_html(world_data, store, castle, now_ms, "Manor data unavailable.")
+            }
+        },
+        "crop_info" | "crop_setting" => match build_crop_setting_packet(world_data, store, castle, is_lord) {
+            Ok(pkt) => {
+                queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+                render_crop_info_html(world_data, store, castle, now_ms, "")
+            }
+            Err(err) => {
+                eprintln!("l2-server: manor crop setting packet failed: {err}");
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                render_crop_info_html(world_data, store, castle, now_ms, "Manor data unavailable.")
+            }
+        },
         "buy_seed" if in_lockout => render_seed_info_html(
             world_data,
             store,
@@ -967,6 +993,9 @@ pub(super) fn handle_bypass_manor(
             now_ms,
             "Manor is in its 6-minute maintenance lockout window.",
         ),
+        "set_seed" | "set_crop" | "approve" if !is_lord => {
+            render_main_html(castle, state, false, "Only the castle lord can configure the manor.")
+        }
         "set_seed" | "set_crop" | "approve" if in_lockout => render_configure_html(
             castle,
             store,
@@ -2372,7 +2401,7 @@ mod tests {
     fn manor_setting_packets_lockout_and_price_bounds_enforced() {
         let (world, store, state, _conn_id, _player_id) = setup_fixture();
         let castle = world.manor_castle_by_id(7).expect("Goddard manor catalog");
-        let seed_pkt = build_seed_setting_packet(&world, &store, castle);
+        let seed_pkt = build_seed_setting_packet(&world, &store, castle, true).expect("seed setting packet");
         assert_eq!(seed_pkt.first().copied(), Some(0xfe));
         assert_eq!(u16::from_le_bytes([seed_pkt[1], seed_pkt[2]]), 0x001f);
         assert_eq!(i32::from_le_bytes([seed_pkt[3], seed_pkt[4], seed_pkt[5], seed_pkt[6]]), 7);
@@ -2380,7 +2409,7 @@ mod tests {
         assert!(seed_count > 0);
         assert_eq!(seed_pkt.len(), (11 + (seed_count as usize) * 50 + 3) & !3);
 
-        let crop_pkt = build_crop_setting_packet(&world, &store, castle);
+        let crop_pkt = build_crop_setting_packet(&world, &store, castle, true).expect("crop setting packet");
         assert_eq!(crop_pkt.first().copied(), Some(0xfe));
         assert_eq!(u16::from_le_bytes([crop_pkt[1], crop_pkt[2]]), 0x0020);
         assert_eq!(i32::from_le_bytes([crop_pkt[3], crop_pkt[4], crop_pkt[5], crop_pkt[6]]), 7);
@@ -2393,6 +2422,17 @@ mod tests {
         assert!(lockout_html.contains("LOCKOUT"), "20:00 must render LOCKOUT: {lockout_html}");
         let open_html = render_configure_html(castle, &store, 72_360_000, "");
         assert!(open_html.contains("OPEN"), "20:06 must render OPEN: {open_html}");
+        // Non-lord seed_info redacts period=1 next-period orders.
+        {
+            let mut st = store.lock().unwrap();
+            st.manor_configure_seed(7, castle.seeds[0].seed_id, 55, item_price_for(&world, castle.seeds[0].seed_id), castle.seeds[0].seed_limit, 72_360_000).unwrap();
+        }
+        let redacted = build_seed_setting_packet(&world, &store, castle, false).expect("redacted packet");
+        let first_next_sales = i32::from_le_bytes([redacted[53], redacted[54], redacted[55], redacted[56]]);
+        assert_eq!(first_next_sales, 0, "non-lord seed_info must redact period=1 next_sales");
+        let lord_pkt = build_seed_setting_packet(&world, &store, castle, true).expect("lord packet");
+        let lord_next_sales = i32::from_le_bytes([lord_pkt[53], lord_pkt[54], lord_pkt[55], lord_pkt[56]]);
+        assert_eq!(lord_next_sales, 55, "lord seed_setting must include period=1 next_sales");
         let _ = state;
     }
 }
