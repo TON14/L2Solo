@@ -414,6 +414,18 @@ impl NativeGeodata {
         from: (i32, i32, i32),
         to: (i32, i32, i32),
     ) -> bool {
+        self.walk_straight_end(from, to).0
+    }
+
+    /// Traces a straight-line geodata walk from `from` to `to`, returning
+    /// `(reached, clamped_world_pos)` with `clamped_world_pos` at the center of
+    /// the last walkable cell when blocked. Missing regions return `(true, to)`
+    /// so servers without geodata files remain playable.
+    pub(super) fn walk_straight_end(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+    ) -> (bool, (i32, i32, i32)) {
         let t0 = self.perf_start();
         let barriers = DynamicBarriers {
             garden_closed: false,
@@ -424,6 +436,7 @@ impl NativeGeodata {
         let end_rx = l2_geodata_core::region_x_of(to.0);
         let end_ry = l2_geodata_core::region_y_of(to.1);
         let mut can_walk = true;
+        let mut end_pos = to;
         if self.ensure_region_inner(start_rx, start_ry, false)
             && self.ensure_region_inner(end_rx, end_ry, false)
         {
@@ -437,8 +450,20 @@ impl NativeGeodata {
                     f64::from(to.2),
                     barriers,
                 ) {
-                    l2_geodata_core::WalkStraightOutcome::Result { reached, .. } => {
+                    l2_geodata_core::WalkStraightOutcome::Result {
+                        reached,
+                        stop_cx,
+                        stop_cy,
+                        stop_cz,
+                    } => {
                         can_walk = reached;
+                        if !reached {
+                            end_pos = (
+                                stop_cx.saturating_mul(16).saturating_add(8),
+                                stop_cy.saturating_mul(16).saturating_add(8),
+                                stop_cz.round() as i32,
+                            );
+                        }
                         break;
                     }
                     l2_geodata_core::WalkStraightOutcome::NeedRegion(rx, ry) => {
@@ -450,7 +475,7 @@ impl NativeGeodata {
             }
         }
         self.record_perf_since(t0);
-        can_walk
+        (can_walk, end_pos)
     }
 
     #[cfg(test)]

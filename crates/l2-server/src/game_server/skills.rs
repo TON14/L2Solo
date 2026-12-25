@@ -46,6 +46,8 @@ const CONSOLE_ACTOR_HIT: i32 = 35;
 const CONSOLE_USED_SKILL: i32 = 46;
 const CONSOLE_INCORRECT_TARGET: i32 = 109;
 const SYSMSG_S1_S2: i32 = 614;
+/// C4 `SystemMessageId::CANT_SEE_TARGET` ("Cannot see target.").
+const SYSMSG_CANT_SEE_TARGET: i32 = 181;
 const MAGIC_LAUNCH_LEAD_THRESHOLD_MS: u64 = 420;
 const MAGIC_LAUNCH_LEAD_MS: u64 = 400;
 
@@ -671,14 +673,39 @@ fn begin_skill_cast(
     let Some(psnap) = state.hot_world.get_entity(player_id) else {
         return;
     };
-    let Some((actor_name, cast_spd, atk_spd, caster_wit, mods)) =
+    let Some((actor_name, actor_level, cast_spd, atk_spd, caster_wit, mods)) =
         state.sessions.get(&conn_id).and_then(|s| {
         let a = s.actor.as_ref()?;
         let mods = super::effects::compute_modifiers(&s.effects, now_ms);
-        Some((a.name.clone(), a.cast_spd, a.combat.atk_spd, a.combat.wit, mods))
+        Some((
+            a.name.clone(),
+            a.level,
+            a.cast_spd,
+            a.combat.atk_spd,
+            a.combat.wit,
+            mods,
+        ))
     }) else {
         return;
     };
+
+    // C4 Raid Curse (4215 Silence) when casting on a Raid Boss > 8 levels below,
+    // or casting a non-offensive support skill on an actor engaged with such a boss.
+    if let Some(boss_id) = raid_curse_boss_for_skill(state, target_id, actor_level, semantic) {
+        super::effects::apply_raid_curse(
+            world_data,
+            store,
+            state,
+            conn_id,
+            boss_id,
+            true,
+            now_ms,
+            outbound,
+        );
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
 
     let base_mp = semantic.mp_consume.unwrap_or(level_def.mp);
     let magic_skill = semantic.is_magic.unwrap_or(def.spell);
@@ -1030,6 +1057,42 @@ fn begin_skill_cast(
 /// Interrupts an in-flight cast (JS `Attack.abortCast`): clears the cast and
 /// queued action state, broadcasts `MagicSkillCanceled` (0x49) and sends
 /// `ActionFailed` to the caster. Returns `true` when a cast was in flight.
+fn raid_curse_boss_for_skill(
+    state: &WorldState,
+    target_id: u32,
+    attacker_level: i32,
+    semantic: &SkillSemantic,
+) -> Option<u32> {
+    if let Some(npc) = state.npc_world.npcs.get(&target_id) {
+        if npc.template.raid_boss
+            && l2_c4_rules_core::raid_curse_applies(attacker_level, npc.template.level)
+        {
+            return Some(target_id);
+        }
+    }
+    let offensive = matches!(
+        semantic.target.as_str(),
+        "enemy" | "unlockable" | "corpse_mob"
+    ) && semantic.effect_type.as_deref() != Some("buff");
+    if !offensive {
+        let target_key = target_id.to_string();
+        for (&boss_id, entries) in &state.npc_world.npc_hate {
+            if !entries.iter().any(|(k, _)| k == &target_key) {
+                continue;
+            }
+            if let Some(boss) = state.npc_world.npcs.get(&boss_id) {
+                if !boss.dead
+                    && boss.template.raid_boss
+                    && l2_c4_rules_core::raid_curse_applies(attacker_level, boss.template.level)
+                {
+                    return Some(boss_id);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn interrupt_player_cast(
     state: &mut WorldState,
     conn_id: u64,
@@ -1390,8 +1453,23 @@ pub(super) fn handle_skill_use_request(
         }
     }
 
-    // Geodata LOS decision: `l2-geodata-core` has no `.l2j` directory/file loader,
-    // so when no geodata is loaded, JS `GeodataEngine.hasLineOfSight` returns `true`.
+    if !self_centered && target_u32 != player_id && !super::siege::is_siege_skill(skill_id as u32) {
+        if let Some(psnap) = state.hot_world.get_entity(player_id) {
+            let from_pos = (
+                f64_to_i32(f64::from(psnap.x)),
+                f64_to_i32(f64::from(psnap.y)),
+                f64_to_i32(f64::from(psnap.z)),
+            );
+            let to_pos = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
+            if !state.geodata.has_line_of_sight(from_pos, to_pos) {
+                let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+        }
+    }
     begin_skill_cast(
         world_data,
         store,
@@ -1596,7 +1674,7 @@ pub(super) fn tick_player_skill_approach(
         return;
     };
 
-    let Ok((tx, ty, _tz, _)) = target_is_valid(
+    let Ok((tx, ty, tz, _)) = target_is_valid(
         state,
         conn_id,
         player_id,
@@ -1659,6 +1737,24 @@ pub(super) fn tick_player_skill_approach(
                         return;
                     }
                 }
+            }
+        }
+        if !is_self_centered_skill(&semantic)
+            && approach.target_id != player_id
+            && !super::siege::is_siege_skill(approach.skill_id as u32)
+        {
+            let from_pos = (
+                f64_to_i32(f64::from(psnap.x)),
+                f64_to_i32(f64::from(psnap.y)),
+                f64_to_i32(f64::from(psnap.z)),
+            );
+            let to_pos = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
+            if !state.geodata.has_line_of_sight(from_pos, to_pos) {
+                let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
             }
         }
         begin_skill_cast(
@@ -7281,5 +7377,138 @@ mod tests {
             !state.sessions.get(&ally_conn).unwrap().effects.iter().any(|e| e.key == "haste_test"),
             "Mass Warrior Bane must dispel nearby enemy pAtkSpeedUp"
         );
+    }
+
+    #[test]
+    fn skill_use_checks_geodata_los_and_applies_raid_curse_4215() {
+        let (_wd, store, mut state, player_id, npc_id) = mystic_test_world(1000.0, 50);
+        let real_data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data =
+            LoadedWorldData::load_from_dir(&real_data_dir).expect("load real data dir");
+        let ally_id: u32 = 999_001;
+        let (idx, bytes) =
+            super::geodata::NativeGeodata::test_region_with_wall_block(-200, 200, 300, 100);
+        state.geodata.register_test_region(20, 18, idx, bytes).unwrap();
+        state.sessions.get_mut(&1).unwrap().known_skills.insert(1177, (1, false));
+        state.sessions.get_mut(&1).unwrap().target_id = Some(npc_id as i32);
+        state
+            .hot_world
+            .set_vitals(player_id, 500.0, 500.0, 500.0, 500.0, 0.0, 0.0);
+
+        // 1. Wall-blocked Wind Strike (1177) rejects with SysMsg 181 + ActionFailed (0x25), no 0x48, no MP drop.
+        state.hot_world.set_position(player_id, 100.0, 100.0, -200.0);
+        state.hot_world.set_position(npc_id, 500.0, 100.0, -200.0);
+        let mp_before = state.hot_world.get_entity(player_id).unwrap().mp;
+        let mut out_blocked = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1177, true, &mut out_blocked);
+        let ops_blocked = out_blocked
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(_, frame) => {
+                    l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            ops_blocked.contains(&0x64) && ops_blocked.contains(&0x25) && !ops_blocked.contains(&0x48),
+            "LOS-blocked skill must emit SysMsg 181 + ActionFailed and no MagicSkillUse, got {ops_blocked:?}"
+        );
+        let saw_181 = out_blocked.iter().any(|cmd| {
+            let OutboundCmd::Send(_, frame) = cmd else { return false };
+            l2_c4_protocol::unframe_body(frame).ok().is_some_and(|b| {
+                b.len() >= 5 && b[0] == 0x64 && i32::from_le_bytes([b[1], b[2], b[3], b[4]]) == 181
+            })
+        });
+        assert!(saw_181, "LOS-blocked skill must emit SystemMessage 181");
+        assert!(
+            (state.hot_world.get_entity(player_id).unwrap().mp - mp_before).abs() < 0.01,
+            "LOS-blocked skill must not deduct MP"
+        );
+
+        // Positive control: clear LOS on y=400 emits MagicSkillUse (0x48).
+        state.hot_world.set_position(player_id, 100.0, 400.0, -200.0);
+        state.hot_world.set_position(npc_id, 500.0, 400.0, -200.0);
+        let mut out_clear = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1177, true, &mut out_clear);
+        assert!(
+            out_clear.iter().any(|cmd| {
+                let OutboundCmd::Send(_, frame) = cmd else { return false };
+                l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x48)
+            }),
+            "clear-LOS skill must emit MagicSkillUse (0x48)"
+        );
+
+        // 2. Raid boss curse 4215: == +8 succeeds; +9 applies 4215 Silence (no 0x48, no MP drop).
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.combat.active_cast = None;
+            s.skill_reuse_until.clear();
+        }
+        let mut tmpl = (*state.npc_world.npcs.get(&npc_id).unwrap().template).clone();
+        tmpl.raid_boss = true;
+        tmpl.level = 25;
+        state.npc_world.npcs.get_mut(&npc_id).unwrap().template = Arc::new(tmpl);
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 33; // +8
+        let mut out_eq8 = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1177, true, &mut out_eq8);
+        assert!(
+            !state
+                .sessions
+                .get(&1)
+                .unwrap()
+                .effects
+                .iter()
+                .any(|e| e.id == super::effects::RAID_CURSE_SKILL_ID),
+            "level gap == 8 must not apply 4215"
+        );
+        assert!(
+            out_eq8.iter().any(|cmd| {
+                let OutboundCmd::Send(_, frame) = cmd else { return false };
+                l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x48)
+            }),
+            "level gap == 8 must emit MagicSkillUse (0x48)"
+        );
+
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.combat.active_cast = None;
+            s.skill_reuse_until.clear();
+        }
+        state
+            .hot_world
+            .set_vitals(player_id, 500.0, 500.0, 20.0, 500.0, 0.0, 0.0);
+        let mp_before_curse = state.hot_world.get_entity(player_id).unwrap().mp;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 34; // +9
+        let mut out_gt8 = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1177, true, &mut out_gt8);
+        assert!(
+            state
+                .sessions
+                .get(&1)
+                .unwrap()
+                .effects
+                .iter()
+                .any(|e| e.id == super::effects::RAID_CURSE_SKILL_ID),
+            "level gap > 8 must apply 4215 Silence"
+        );
+        assert!(
+            !out_gt8.iter().any(|cmd| {
+                let OutboundCmd::Send(_, frame) = cmd else { return false };
+                l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x48)
+            }),
+            "cursed skill must not emit MagicSkillUse (0x48)"
+        );
+        let mp_after_curse = state.hot_world.get_entity(player_id).unwrap().mp;
+        assert!(
+            (mp_after_curse - mp_before_curse).abs() < 0.01,
+            "cursed skill must not deduct MP (before={mp_before_curse}, after={mp_after_curse})"
+        );
+
+        // 3. Support-on-engaged-ally helper returns boss_id for non-offensive skill only.
+        state.npc_world.record_npc_hate(npc_id, ally_id, 10.0);
+        let heal_sem = resolve_rule(1011, 1, "Heal", 50.0, 0.0, true, 600.0);
+        let nuke_sem = resolve_rule(1177, 1, "Wind Strike", 12.0, 0.0, true, 600.0);
+        assert_eq!(raid_curse_boss_for_skill(&state, ally_id, 34, &heal_sem), Some(npc_id));
+        assert_eq!(raid_curse_boss_for_skill(&state, ally_id, 33, &heal_sem), None);
+        assert_eq!(raid_curse_boss_for_skill(&state, ally_id, 34, &nuke_sem), None);
     }
 }

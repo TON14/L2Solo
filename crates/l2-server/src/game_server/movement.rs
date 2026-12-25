@@ -310,14 +310,14 @@ pub(super) fn start_player_move_to(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return false;
     }
-    let can_walk_straight = if has_geo_from && has_geo_to {
+    let (can_walk_straight, clamped_end) = if has_geo_from && has_geo_to {
         state
             .geodata
-            .can_walk_straight((cur_x, cur_y, start_cell_z), (dst_x, dst_y, end_cell_z))
+            .walk_straight_end((cur_x, cur_y, start_cell_z), (dst_x, dst_y, end_cell_z))
     } else {
-        true
+        (true, (dst_x, dst_y, dst_z))
     };
-    let (dst_x, dst_y, dst_z) = l2_world_data::movement::resolve_player_move_destination(
+    let (mut dst_x, mut dst_y, mut dst_z) = l2_world_data::movement::resolve_player_move_destination(
         &l2_world_data::movement::PlayerMoveDestInput {
             from_x: cur_x,
             from_y: cur_y,
@@ -340,6 +340,19 @@ pub(super) fn start_player_move_to(
             boat_id: 0,
         },
     );
+    // Clamp dry-land movement across solid geodata walls/cliffs to the last walkable cell.
+    if has_geo_from && has_geo_to && !in_water_zone && !can_walk_straight {
+        let (sx, sy, sz) = clamped_end;
+        let step_dist = (f64::from(sx) - f64::from(cur_x)).hypot(f64::from(sy) - f64::from(cur_y));
+        if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(sx, sy) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return false;
+        }
+        dst_x = sx;
+        dst_y = sy;
+        dst_z = sz;
+    }
 
     let new_head = compute_l2_heading(
         f64::from(dst_x) - f64::from(cur_x),
@@ -1173,5 +1186,37 @@ mod tests {
         let ops_far = opcode_of(&out_far);
         assert!(!accepted_far);
         assert!(ops_far.contains(&0x25) && !ops_far.contains(&0x01), "long obelisk move must be rejected, got {ops_far:?}");
+
+        // 6. Wall-traversal clamping on dry land: moving across wall block at (300, 100) clamps before x=300;
+        //    clear path on y=400 reaches x=500.
+        let (idx_wall, bytes_wall) = geodata::NativeGeodata::test_region_with_wall_block(-200, 200, 300, 100);
+        state.geodata.register_test_region(20, 18, idx_wall, bytes_wall).unwrap();
+        let _ = state.hot_world.set_position(char_id as u32, 100.0, 100.0, -200.0);
+        let mut out_wall = Vec::new();
+        let accepted_wall = start_player_move_to(&mut state, conn_id, 500, 100, -200, &[], &mut out_wall);
+        let move_wall_dest = out_wall.iter().find_map(|cmd| {
+            let OutboundCmd::Send(_, frame) = cmd else { return None };
+            let body = l2_c4_protocol::unframe_body(frame).ok()?;
+            (body.first() == Some(&0x01) && body.len() >= 17).then(|| {
+                i32::from_le_bytes([body[5], body[6], body[7], body[8]])
+            })
+        });
+        assert!(accepted_wall, "approach up to wall clamps cleanly");
+        assert!(
+            move_wall_dest.is_some_and(|to_x| to_x > 100 && to_x < 256),
+            "move across wall block must clamp before block x=256, got {move_wall_dest:?}"
+        );
+        let _ = state.hot_world.set_position(char_id as u32, 100.0, 400.0, -200.0);
+        let mut out_clear = Vec::new();
+        let accepted_clear = start_player_move_to(&mut state, conn_id, 500, 400, -200, &[], &mut out_clear);
+        let move_clear_dest = out_clear.iter().find_map(|cmd| {
+            let OutboundCmd::Send(_, frame) = cmd else { return None };
+            let body = l2_c4_protocol::unframe_body(frame).ok()?;
+            (body.first() == Some(&0x01) && body.len() >= 17).then(|| {
+                i32::from_le_bytes([body[5], body[6], body[7], body[8]])
+            })
+        });
+        assert!(accepted_clear);
+        assert_eq!(move_clear_dest, Some(500), "open positive control must reach full x=500");
     }
 }
