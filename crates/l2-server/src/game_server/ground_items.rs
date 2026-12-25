@@ -399,7 +399,9 @@ pub(super) fn actor_pickup_capacity_refusal(
     g_has_pet_data: bool,
     pending: &[ProjectedItemDelta],
 ) -> Option<PickupRefusal> {
-    let ch = st.character_by_id(recipient_char_id)?;
+    let Some(ch) = st.character_by_id(recipient_char_id) else {
+        return Some(PickupRefusal::Slots);
+    };
     let mut slots: usize = 0;
     let mut load = 0.0f64;
     let mut held_stack = false;
@@ -1566,7 +1568,6 @@ mod tests {
         i32,
         i32,
     ) {
-        let dir = LocalTempDir::new(tag);
         let mut wd = LoadedWorldData::minimal_builtin();
         wd.add_test_item_wire(crate::data_loader::ItemWireMeta {
             self_id: 1864,
@@ -1578,7 +1579,24 @@ mod tests {
             mass: 0.0,
             price: 1.0,
         });
-        let world_data = Arc::new(wd);
+        setup_drop_world_with_data(tag, Arc::new(wd))
+    }
+
+    fn setup_drop_world_with_data(
+        tag: &str,
+        world_data: Arc<LoadedWorldData>,
+    ) -> (
+        LocalTempDir,
+        Arc<Mutex<WorldStore>>,
+        GameRuntime,
+        WorldState,
+        i64,
+        i64,
+        i32,
+        i32,
+        i32,
+    ) {
+        let dir = LocalTempDir::new(tag);
         let (mut store, _) = WorldStore::open(&dir.path.join("world.sqlite")).unwrap();
         store.set_world_data(Arc::clone(&world_data));
         store.ensure_account("headless_1", "").unwrap();
@@ -2391,5 +2409,126 @@ mod tests {
         assert!(!state.ground_items.contains(gid_cap));
         assert_eq!(count_item(&store, ch1_id, 57), near_cap);
         assert_eq!(count_item(&store, ch2_id, 57), 100);
+    }
+
+    #[test]
+    fn quest_item_drop_refused_and_missing_actor_capacity_fails_closed() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data =
+            Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load real C4 data"));
+        let (_dir, store, rt, mut state, ch1_id, _ch2_id, x, y, z) =
+            setup_drop_world_with_data("quest_drop_and_cap", world_data);
+        const WOLF_PELT_SELF_ID: u32 = 702;
+
+        // Isolate the `is_quest` branch in `on_drop_item` (Wolf Pelt is not in static `is_drop_restricted`).
+        assert!(
+            rt.world_data
+                .static_world
+                .get_item(WOLF_PELT_SELF_ID)
+                .is_some_and(|t| t.is_quest()),
+            "Wolf Pelt (702) must be marked as a quest item in static world data"
+        );
+        assert!(!is_drop_restricted(WOLF_PELT_SELF_ID));
+        assert!(l2_items_core::eligibility::is_droppable_item(
+            WOLF_PELT_SELF_ID,
+            false,
+            true
+        ));
+
+        let (pelt_row_id, potion_row_id) = {
+            let mut st = store.lock().unwrap();
+            let added = st
+                .add_item(
+                    ch1_id,
+                    AddItemSpec {
+                        self_id: WOLF_PELT_SELF_ID,
+                        name: "Wolf Pelt".to_string(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )
+                .unwrap();
+            let pelt_id = added.iter().find(|i| i.self_id == WOLF_PELT_SELF_ID).unwrap().id;
+            let ch = st.character_by_id(ch1_id).unwrap();
+            let pot_id = ch.items.iter().find(|i| i.self_id == 1060).unwrap().id;
+            (pelt_id, pot_id)
+        };
+
+        // Positive control: regular item drops cleanly at exact player coordinates (x, y, z).
+        let mut out = Vec::new();
+        rt.on_drop_item(&mut state, 1, potion_row_id as i32, 1, x, y, z, &mut out);
+        assert!(
+            packets_for(&out).iter().any(|(c, op, _)| *c == 1 && *op == 0x0b),
+            "positive control potion drop at ({x},{y},{z}) must emit SpawnItem (0x0b)"
+        );
+        let spawned_before = state.ground_items.len();
+
+        // Quest item drop at the exact same coordinates must be rejected with ActionFailed (0x25)
+        // and leave both inventory and ground items untouched.
+        out.clear();
+        rt.on_drop_item(&mut state, 1, pelt_row_id as i32, 1, x, y, z, &mut out);
+        let pkts = packets_for(&out);
+        assert!(
+            pkts.iter().any(|(c, op, _)| *c == 1 && *op == 0x25),
+            "quest item drop at exact actor coords must emit ActionFailed (0x25)"
+        );
+        assert!(
+            !pkts.iter().any(|(_, op, _)| matches!(*op, 0x0b | 0x0c)),
+            "quest item drop must not spawn a ground item"
+        );
+        assert_eq!(state.ground_items.len(), spawned_before);
+        {
+            let st = store.lock().unwrap();
+            let pelt_amt: i64 = st
+                .character_by_id(ch1_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| i.self_id == WOLF_PELT_SELF_ID)
+                .map(|i| i.amount)
+                .sum();
+            assert_eq!(pelt_amt, 1);
+
+            // Fail-closed capacity guard: missing character row must refuse (`Slots`), not return `None`.
+            assert_eq!(
+                actor_pickup_capacity_refusal(
+                    &rt.world_data,
+                    &st,
+                    999_999_999,
+                    0,
+                    0,
+                    69_000.0,
+                    1864,
+                    0,
+                    true,
+                    2.0,
+                    1,
+                    false,
+                    &[],
+                ),
+                Some(PickupRefusal::Slots)
+            );
+            // Positive control: existing character with spare capacity returns `None`.
+            assert_eq!(
+                actor_pickup_capacity_refusal(
+                    &rt.world_data,
+                    &st,
+                    ch1_id,
+                    0,
+                    0,
+                    69_000.0,
+                    1864,
+                    0,
+                    true,
+                    2.0,
+                    1,
+                    false,
+                    &[],
+                ),
+                None
+            );
+        }
     }
 }
