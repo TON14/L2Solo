@@ -897,6 +897,20 @@ impl GameRuntime {
             def.spell,
             f64::from(def.distance),
         );
+        if semantic.skill_type == "resurrect" {
+            super::skills::handle_resurrection_item_use(
+                &self.world_data,
+                &self.store,
+                state,
+                conn_id,
+                char_id,
+                item_obj_id,
+                &item_skill,
+                &semantic,
+                outbound,
+            );
+            return;
+        }
         if !matches!(
             semantic.skill_type.as_str(),
             "combatPointHeal"

@@ -242,7 +242,14 @@ pub fn is_facing(
     attack_angle_facing(degrees, facing_deg - target_deg)
 }
 
-/// Returns `true` when `attacker` is behind `target` (`Attack.isBehindTarget`).
+/// Canonical C4 blow land-chance cap (`80%`) for general and rear blows.
+pub const BLOW_MAX_LAND_CHANCE_PCT: f64 = 80.0;
+/// Canonical C4 Backstab front/side land-chance cap (`3%`).
+pub const BLOW_BACKSTAB_FRONT_SIDE_CAP_PCT: f64 = 3.0;
+/// Canonical C4 shield block rate multiplier against dagger blow skills (`3x`).
+pub const BLOW_SHIELD_RATE_MULT: f64 = 3.0;
+
+/// Returns `true` when `attacker` is behind `target` (`90°` rear sector: `±45°` around `180°`).
 #[inline]
 pub fn is_behind_target(
     attacker_x: f64,
@@ -251,8 +258,7 @@ pub fn is_behind_target(
     target_y: f64,
     target_head: i32,
 ) -> bool {
-    !is_facing(target_x, target_y, target_head, attacker_x, attacker_y, 60.0)
-        && !is_facing(target_x, target_y, target_head, attacker_x, attacker_y, 240.0)
+    !is_facing(target_x, target_y, target_head, attacker_x, attacker_y, 270.0)
 }
 
 /// Positional and day/night context for hit chance (`Attack.positionContext`).
@@ -263,7 +269,8 @@ pub struct PositionContext {
     pub night: bool,
 }
 
-/// Computes `PositionContext` from attacker and target positions/heading.
+/// Computes `PositionContext` from attacker and target positions/heading
+/// using C4 90-degree sectors (front `±45°`, behind `±45°` around `180°`, two `90°` sides).
 #[inline]
 pub fn position_context(
     attacker_x: f64,
@@ -274,7 +281,7 @@ pub fn position_context(
     night: bool,
 ) -> PositionContext {
     let behind = is_behind_target(attacker_x, attacker_y, target_x, target_y, target_head);
-    let front = is_facing(target_x, target_y, target_head, attacker_x, attacker_y, 120.0);
+    let front = is_facing(target_x, target_y, target_head, attacker_x, attacker_y, 90.0);
     PositionContext {
         behind,
         front,
@@ -946,49 +953,6 @@ pub fn calc_melee_damage(
     damage * p_atk_rnd_mul
 }
 
-/// C4 blow land chance in percent (`HitRules.blowLandChance`, latest pre-cutover JS).
-///
-/// A blow whose condition includes `BLOW_COND_BEHIND` lands only from behind; one
-/// that includes `BLOW_COND_CRIT` lands 70% from behind, 60% from the side and 50%
-/// from the front, scaled by DEX and `rate_mul` (the attacker's blow-rate
-/// multipliers); any other blow lands unconditionally.
-#[inline]
-pub fn blow_land_chance(cond: u32, dex: f64, rate_mul: f64, behind: bool, front: bool) -> f64 {
-    if (cond & BLOW_COND_BEHIND) != 0 && !behind {
-        return 0.0;
-    }
-    if (cond & BLOW_COND_CRIT) == 0 {
-        return 100.0;
-    }
-    let base = if behind {
-        70.0
-    } else if front {
-        50.0
-    } else {
-        60.0
-    };
-    let dex = if dex.is_finite() { dex } else { 20.0 };
-    let rate = if rate_mul.is_finite() { rate_mul } else { 1.0 };
-    (base * (1.0 + (dex - 20.0) / 100.0) * rate).max(0.0)
-}
-
-/// C4 blow land roll (`HitRules.blowLands`). `roll` is a uniform `[0, 1)` sample.
-#[inline]
-pub fn blow_lands(
-    cond: u32,
-    dex: f64,
-    rate_mul: f64,
-    behind: bool,
-    front: bool,
-    roll: f64,
-) -> bool {
-    let chance = blow_land_chance(cond, dex, rate_mul, behind, front);
-    if chance <= 0.0 {
-        return false;
-    }
-    (cond & BLOW_COND_CRIT) == 0 || chance >= roll * 100.0
-}
-
 /// Raw blow damage formula (`Formulas.calcBlowDamage`, latest pre-cutover JS),
 /// before rounding. Mirrors `l2_cold_world_core::hit_rules::calc_blow_damage`.
 #[inline]
@@ -1343,9 +1307,49 @@ pub fn c4_roll_shield(
     }
 }
 
-/// Canonical C4 blow land chance in percent (`C4Spec.Combat.blowLandChance`).
+/// Canonical C4 shield block probabilities `(perfect, succeed)` against dagger
+/// blow skills (`BLOW_SHIELD_RATE_MULT = 3.0` when facing; `0.0` from behind).
 #[inline]
-pub fn c4_blow_land_chance(
+pub fn c4_blow_shield_chances(
+    shield_rate: f64,
+    dex_factor: f64,
+    facing: bool,
+    bow: bool,
+) -> (f64, f64) {
+    c4_shield_chances(
+        finite_or_zero(shield_rate) * BLOW_SHIELD_RATE_MULT,
+        dex_factor,
+        facing,
+        bow,
+    )
+}
+
+/// Canonical C4 block-first shield roll against dagger blow skills (`3x` shield rate).
+#[inline]
+pub fn c4_blow_roll_shield(
+    shield_rate: f64,
+    dex_factor: f64,
+    facing: bool,
+    bow: bool,
+    roll_block: f64,
+    roll_perfect: f64,
+) -> u8 {
+    c4_roll_shield(
+        finite_or_zero(shield_rate) * BLOW_SHIELD_RATE_MULT,
+        dex_factor,
+        facing,
+        bow,
+        roll_block,
+        roll_perfect,
+    )
+}
+
+/// Canonical C4 blow land chance in percent with optional Backstab rear-requirement mode:
+/// caps at `BLOW_BACKSTAB_FRONT_SIDE_CAP_PCT` (`3%`) when `require_behind && !behind`,
+/// and at `BLOW_MAX_LAND_CHANCE_PCT` (`80%`) otherwise.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn c4_blow_land_chance_with_mode(
     dex_factor: f64,
     blow_rate_factor: f64,
     blow_chance_param: f64,
@@ -1353,6 +1357,7 @@ pub fn c4_blow_land_chance(
     z_diff: f64,
     behind: bool,
     front: bool,
+    require_behind: bool,
 ) -> f64 {
     let loc_bonus = if behind {
         1.3
@@ -1367,7 +1372,36 @@ pub fn c4_blow_land_chance(
     let brf = if blow_rate_factor.is_finite() { blow_rate_factor } else { 1.0 };
     let bcp = finite_or_zero(blow_chance_param);
     let cbm = if caster_blow_mult.is_finite() { caster_blow_mult } else { 1.0 };
-    (loc_bonus * height_bonus * df * brf * ((bcp + 100.0) / 100.0) * cbm).min(80.0)
+    let cap = if require_behind && !behind {
+        BLOW_BACKSTAB_FRONT_SIDE_CAP_PCT
+    } else {
+        BLOW_MAX_LAND_CHANCE_PCT
+    };
+    finite_or_zero(loc_bonus * height_bonus * df * brf * ((bcp + 100.0) / 100.0) * cbm)
+        .clamp(0.0, cap)
+}
+
+/// Canonical C4 blow land chance in percent (`C4Spec.Combat.blowLandChance`).
+#[inline]
+pub fn c4_blow_land_chance(
+    dex_factor: f64,
+    blow_rate_factor: f64,
+    blow_chance_param: f64,
+    caster_blow_mult: f64,
+    z_diff: f64,
+    behind: bool,
+    front: bool,
+) -> f64 {
+    c4_blow_land_chance_with_mode(
+        dex_factor,
+        blow_rate_factor,
+        blow_chance_param,
+        caster_blow_mult,
+        z_diff,
+        behind,
+        front,
+        false,
+    )
 }
 
 /// Canonical C4 blow land roll (`C4Spec.Combat.blowLands`).
@@ -1392,7 +1426,7 @@ pub fn c4_blow_lands(
         behind,
         front,
     );
-    finite_or_zero(roll) * 100.0 < chance
+    roll.is_finite() && chance > 0.0 && roll * 100.0 < chance
 }
 
 /// Canonical C4 blow raw damage (`C4Spec.Combat.blowRawDamage`), before rounding.
@@ -2084,10 +2118,21 @@ mod tests {
 
     #[test]
     fn facing_behind_and_approach_coords_behave_accurately() {
-        // Target at (0,0) facing +X (head = 0)
+        // Target at (0,0) facing +X (head = 0): 90-degree front/behind/side sectors.
         assert!(is_facing(0.0, 0.0, 0, 100.0, 0.0, 120.0));
         assert!(!is_behind_target(100.0, 0.0, 0.0, 0.0, 0));
         assert!(is_behind_target(-100.0, 0.0, 0.0, 0.0, 0));
+
+        let r40 = 40.0_f64.to_radians();
+        let r50 = 50.0_f64.to_radians();
+        let p_back_40 = position_context(-100.0 * r40.cos(), 100.0 * r40.sin(), 0.0, 0.0, 0, false);
+        assert!(p_back_40.behind && !p_back_40.front);
+        let p_back_50 = position_context(-100.0 * r50.cos(), 100.0 * r50.sin(), 0.0, 0.0, 0, false);
+        assert!(!p_back_50.behind && !p_back_50.front);
+        let p_front_40 = position_context(100.0 * r40.cos(), 100.0 * r40.sin(), 0.0, 0.0, 0, false);
+        assert!(p_front_40.front && !p_front_40.behind);
+        let p_front_50 = position_context(100.0 * r50.cos(), 100.0 * r50.sin(), 0.0, 0.0, 0, false);
+        assert!(!p_front_50.front && !p_front_50.behind);
 
         let stop = action_stop_coords(0.0, 0.0, -3104.0, 100.0, 0.0, -2948.0, 49.0, true);
         assert_eq!(stop, (51, 0, -3104));
@@ -2371,42 +2416,61 @@ mod blow_tests {
 
     #[test]
     fn blow_land_chance_matches_c4_formula() {
-        // Critical blow (Mortal Blow 16 / Deadly Blow 263 / Blinding Blow 321):
-        // 70% behind, 60% side, 50% front, +1% per DEX above 20, x blowRateMul.
-        close(blow_land_chance(BLOW_COND_CRIT, 30.0, 1.0, true, false), 77.0, "behind DEX30");
-        close(blow_land_chance(BLOW_COND_CRIT, 30.0, 1.0, false, false), 66.0, "side DEX30");
-        close(blow_land_chance(BLOW_COND_CRIT, 30.0, 1.0, false, true), 55.0, "front DEX30");
-        close(blow_land_chance(BLOW_COND_CRIT, 20.0, 1.0, true, false), 70.0, "behind DEX20");
-        close(blow_land_chance(BLOW_COND_CRIT, 20.0, 1.6, true, false), 112.0, "Dagger Focus x1.6");
-        close(blow_land_chance(BLOW_COND_CRIT, 30.0, 0.0, true, false), 0.0, "rateMul 0");
-        // Backstab 30 requires the rear (condition 0x08).
-        close(blow_land_chance(BLOW_COND_BEHIND, 30.0, 1.0, true, false), 100.0, "behind only");
-        close(blow_land_chance(BLOW_COND_BEHIND, 30.0, 1.0, false, true), 0.0, "front rejected");
+        // C4 positional ordering (behind 1.3 > side 1.1 > front 1.0) on flat ground (height_bonus 1.1).
+        let behind = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, true, false, false);
+        let side = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, false, false, false);
+        let front = c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 1.0, 0.0, false, true, false);
+        close(behind, 71.5, "behind DEX30");
+        close(side, 60.5, "side DEX30");
+        close(front, 55.0, "front DEX30");
         close(
-            blow_land_chance(BLOW_COND_BEHIND | BLOW_COND_CRIT, 30.0, 1.0, true, false),
-            77.0,
-            "behind+crit behind",
-        );
-        close(
-            blow_land_chance(BLOW_COND_BEHIND | BLOW_COND_CRIT, 30.0, 1.0, false, false),
+            c4_blow_land_chance_with_mode(1.10, 50.0 / 1.1, 0.0, 0.0, 0.0, true, false, false),
             0.0,
-            "behind+crit not behind",
+            "casterBlowMult 0",
         );
-        // 344 Lethal Blow / 4732-4733 have no land condition: always 100%.
-        close(blow_land_chance(0, 20.0, 1.0, false, true), 100.0, "unconditional blow");
+        // C4 backstab mode caps front/side at 3% while leaving rear/non-backstab at 80%.
+        close(
+            c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, true, true),
+            3.0,
+            "c4 backstab front capped 3%",
+        );
+        close(
+            c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, false, true),
+            3.0,
+            "c4 backstab side capped 3%",
+        );
+        close(
+            c4_blow_land_chance_with_mode(1.25, 1.0, 7300.0, 1.5, 25.0, true, false, true),
+            80.0,
+            "c4 backstab behind capped 80%",
+        );
+        close(
+            c4_blow_land_chance_with_mode(1.25, 1.0, 7300.0, 1.5, 25.0, true, false, false),
+            80.0,
+            "c4 general behind capped 80%",
+        );
+        assert!(
+            c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, true, false) > 3.0,
+            "non-backstab blow keeps standard cap"
+        );
+        // Overflow product * 0.0 must never yield NaN.
+        let inf_zero = c4_blow_land_chance_with_mode(1e200, 1e200, 0.0, 0.0, 0.0, true, false, false);
+        assert!(inf_zero.is_finite() && inf_zero == 0.0, "Infinity * 0.0 guarded to 0.0, got {inf_zero}");
+        // 3x shield block on blow skills (facing) and 0% from behind.
+        let (p1, s1) = c4_shield_chances(20.0, 1.01, true, false);
+        let (pb, sb) = c4_blow_shield_chances(20.0, 1.01, true, false);
+        close(pb + sb, (p1 + s1) * 3.0, "blow shield 3x block rate");
+        assert_eq!(c4_blow_roll_shield(20.0, 1.01, true, false, 0.50, 0.50), SHIELD_DEFENSE_SUCCEED);
+        assert_eq!(c4_roll_shield(20.0, 1.01, true, false, 0.50, 0.50), SHIELD_DEFENSE_FAILED);
+        assert_eq!(c4_blow_roll_shield(20.0, 1.01, false, false, 0.01, 0.50), SHIELD_DEFENSE_FAILED);
     }
 
     #[test]
-    fn blow_lands_rolls_only_for_critical_blows() {
-        assert!(blow_lands(BLOW_COND_CRIT, 30.0, 1.0, true, false, 0.769));
-        assert!(!blow_lands(BLOW_COND_CRIT, 30.0, 1.0, true, false, 0.771));
-        // Backstab/lunge land by position alone: any roll.
-        assert!(blow_lands(BLOW_COND_BEHIND, 30.0, 1.0, true, false, 0.999));
-        assert!(!blow_lands(BLOW_COND_BEHIND, 30.0, 1.0, false, true, 0.0));
-        // No land condition: lands without rolling.
-        assert!(blow_lands(0, 20.0, 1.0, false, true, 0.999));
-        // A zero chance from the position never falls through to the roll.
-        assert!(!blow_lands(BLOW_COND_BEHIND | BLOW_COND_CRIT, 30.0, 1.0, false, false, 0.0));
+    fn blow_lands_uses_strict_less_than_and_rejects_nan_rolls() {
+        assert!(c4_blow_lands(1.01, 1.0, 7300.0, 1.0, 0.0, true, false, 0.7999));
+        assert!(!c4_blow_lands(1.01, 1.0, 7300.0, 1.0, 0.0, true, false, 0.80));
+        assert!(!c4_blow_lands(1.01, 1.0, 7300.0, 1.0, 0.0, true, false, f64::NAN));
+        assert!(!c4_blow_lands(1.01, 1.0, 7300.0, 0.0, 0.0, true, false, 0.0));
     }
 
     #[test]

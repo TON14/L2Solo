@@ -3331,4 +3331,160 @@ mod tests {
         }
         assert!(dropped_bone, "Lv5 non-karma player with playerRateDrop=100 must drop eligible item");
     }
+
+    #[test]
+    fn request_use_item_resurrection_scrolls_2014_2049_2062_dispatch_and_single_consume() {
+        for (item_id, expected_skill_id, expected_restored) in [
+            (737u32, 2014u32, 0i64),
+            (3936, 2049, 2_038),
+            (3959, 2062, 2_038),
+        ] {
+            let (_temp, runtime, victim_conn, victim_id, caster_conn, caster_id) =
+                setup_real_cast_runtime(29, 7);
+            let world_data = Arc::clone(&runtime.world_data);
+            let store = Arc::clone(&runtime.store);
+            let mut state = runtime.state.lock().unwrap();
+            // Force low WIT (11) fighter without learning any scroll skills:
+            // RequestUseItem must dispatch via item_skills and use raw scroll power.
+            if let Some(actor) = state
+                .sessions
+                .get_mut(&caster_conn)
+                .and_then(|s| s.actor.as_mut())
+            {
+                actor.combat.wit = 11;
+            }
+            add_test_items(&store, caster_id, item_id, 2);
+            let scroll_obj_id = store
+                .lock()
+                .unwrap()
+                .character_by_id(caster_id)
+                .unwrap()
+                .items
+                .into_iter()
+                .find(|it| it.self_id == item_id)
+                .expect("scroll object")
+                .id as i32;
+
+            // Negative control 1: using scroll on living player fails and keeps count at 2.
+            let mut neg_live = Vec::new();
+            runtime.on_use_item(&mut state, caster_conn, scroll_obj_id, &mut neg_live);
+            assert!(
+                bodies(&neg_live).iter().any(|b| b[0] == 0x25),
+                "scroll {item_id} on living target must emit ActionFailed"
+            );
+            assert_eq!(item_count(&store, caster_id, item_id), 2);
+            assert!(state.sessions.get(&caster_conn).unwrap().combat.active_cast.is_none());
+
+            // Kill victim legitimately for positive/range controls.
+            let t0 = state.wall_clock.now_ms() + 10;
+            let mut death_out = Vec::new();
+            let dealt = super::super::combat::apply_damage_with_stats(
+                &world_data,
+                &store,
+                &mut state,
+                1_000_000,
+                victim_id as u32,
+                9999,
+                t0,
+                &mut death_out,
+            );
+            assert!(dealt > 0);
+
+            // Negative control 2: out-of-range (>400u) scroll use fails and keeps count at 2.
+            let caster_snap = state.hot_world.get_entity(caster_id as u32).unwrap();
+            let _ = state.hot_world.set_position(
+                caster_id as u32,
+                caster_snap.x + 1_000.0,
+                caster_snap.y,
+                caster_snap.z,
+            );
+            let mut neg_range = Vec::new();
+            runtime.on_use_item(&mut state, caster_conn, scroll_obj_id, &mut neg_range);
+            assert!(
+                bodies(&neg_range).iter().any(|b| b[0] == 0x25),
+                "out-of-range scroll {item_id} must emit ActionFailed"
+            );
+            assert_eq!(item_count(&store, caster_id, item_id), 2);
+            assert!(state.sessions.get(&caster_conn).unwrap().combat.active_cast.is_none());
+
+            // Move back in range and use scroll via RequestUseItem path.
+            let _ = state
+                .hot_world
+                .set_position(caster_id as u32, caster_snap.x, caster_snap.y, caster_snap.z);
+            let mut start_out = Vec::new();
+            runtime.on_use_item(&mut state, caster_conn, scroll_obj_id, &mut start_out);
+            assert!(
+                bodies(&start_out).iter().any(|b| b[0] == 0x48),
+                "scroll {item_id} must emit MagicSkillUse (0x48)"
+            );
+            assert_eq!(
+                item_count(&store, caster_id, item_id),
+                1,
+                "scroll {item_id} must consume 1 at cast start"
+            );
+            let land_ms = {
+                let cast = state
+                    .sessions
+                    .get(&caster_conn)
+                    .unwrap()
+                    .combat
+                    .active_cast
+                    .as_ref()
+                    .expect("active cast for scroll");
+                assert_eq!(cast.skill_id, expected_skill_id);
+                assert_eq!(
+                    cast.consume_item_id, 0,
+                    "scroll {item_id} cast must not re-consume at landing"
+                );
+                cast.land_at_ms
+            };
+            let mut land_out = Vec::new();
+            super::super::skills::tick_player_skill_cast(
+                &world_data,
+                &store,
+                &mut state,
+                caster_conn,
+                caster_id as u32,
+                true,
+                land_ms + 1,
+                &mut land_out,
+            );
+            assert_eq!(
+                item_count(&store, caster_id, item_id),
+                1,
+                "scroll {item_id} must not double-consume at landing"
+            );
+            assert!(
+                bodies(&land_out).iter().any(|b| b[0] == 0xed),
+                "scroll {item_id} must send ConfirmDlg (0xed)"
+            );
+            let mut accept_out = Vec::new();
+            super::super::skills::on_dlg_answer(
+                &world_data,
+                &store,
+                &mut state,
+                victim_conn,
+                1510,
+                1,
+                caster_id as i32,
+                &mut accept_out,
+            );
+            let snap = state.hot_world.get_entity(victim_id as u32).unwrap();
+            assert_ne!(snap.flags & FLAG_ALIVE, 0, "scroll {item_id} must revive victim");
+            drop(state);
+            let ch = store.lock().unwrap().character_by_id(victim_id).unwrap();
+            assert_eq!(
+                ch.exp,
+                55_000i64 - 2_038 + expected_restored,
+                "scroll {item_id} (skill {expected_skill_id}) raw restore with low WIT=11"
+            );
+            let row = store
+                .lock()
+                .unwrap()
+                .fetch_character_death_experience(victim_id)
+                .unwrap()
+                .expect("death row");
+            assert!(!row.pending_restoration);
+        }
+    }
 }
