@@ -1377,8 +1377,8 @@ fn end_npc_fight(state: &mut WorldState, npc_id: u32, outbound: &mut Vec<Outboun
                 f64::from(snap.y),
                 f64::from(n.home_x),
                 f64::from(n.home_y),
-            ) > 50.0;
-            away.then_some(())
+            );
+            l2_hot_world_core::npc_ai::raid_boss_exceeds_leash(away).then_some(())
         })
         .is_some();
     if reset_raid {
@@ -8363,6 +8363,122 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         }
         assert!(tick_single_npc_combat(&wd, &store, &mut st, npc_id, now + 110, &mut out));
         assert_eq!(st.hot_world.get_entity(npc_id).unwrap().hp, 400.0);
+    }
+
+    #[test]
+    fn regular_raid_boss_end_fight_preserves_state_and_walks_home_within_leash() {
+        let (_wd, _store, mut st, player_id, npc_id, _helper) = test_world_state(1000.0);
+        let (hx, hy, hz) = (1000, 1000, 0);
+        let set_boss = |st: &mut WorldState, self_id: u32| {
+            if let Some(n) = st.npc_world.npcs.get_mut(&npc_id) {
+                let mut t = (*n.template).clone();
+                t.self_id = self_id;
+                t.kind = "Boss".to_string();
+                t.raid_boss = true;
+                t.walk_spd = 24;
+                n.template = Arc::new(t);
+                n.home_x = hx;
+                n.home_y = hy;
+                n.home_z = hz;
+            }
+        };
+        let seed_engaged = |st: &mut WorldState, x_off: i32| {
+            let _ = st.hot_world.stop_movement(npc_id);
+            let _ = st.hot_world.set_position(npc_id, (hx + x_off) as f32, hy as f32, hz as f32);
+            let _ = st.hot_world.set_vitals(npc_id, 300.0, 1000.0, 50.0, 100.0, 0.0, 0.0);
+            st.npc_world.npc_hate.remove(&npc_id);
+            st.npc_world.npc_effects.remove(&npc_id);
+            st.npc_world.record_npc_hate(npc_id, player_id, 250.0);
+            st.npc_world.npc_effects.entry(npc_id).or_default().push(super::effects::ActiveEffect {
+                key: "poison".to_string(),
+                id: 4036,
+                level: 1,
+                name: "Poison".to_string(),
+                kind: l2_hot_combat_core::EffectKind::Debuff,
+                category: "poison".to_string(),
+                stack_family: None,
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: player_id,
+                expires_at_ms: Some(10_000_000),
+                sequence: 1,
+            });
+            let mut tmp = Vec::new();
+            enter_npc_combat_impl(st, npc_id, player_id, 100, &mut tmp, true, true);
+        };
+
+        set_boss(&mut st, 10375);
+
+        // Solo Fake Death at 200u (51u..=400u): no reset, no teleport, preserves hate/effects/HP.
+        seed_engaged(&mut st, 200);
+        let mut out = Vec::new();
+        assert_eq!(end_npc_fights_targeting(&mut st, player_id, &mut out), 1);
+        let ops: Vec<u8> = outgoing_bodies(&out).iter().map(|b| b[0]).collect();
+        let snap = st.hot_world.get_entity(npc_id).unwrap();
+        assert_eq!(snap.hp, 300.0);
+        assert_eq!(snap.x.round() as i32, hx + 200);
+        assert_eq!(snap.flags & l2_hot_world_core::FLAG_MOVING, 0);
+        assert!(st.npc_world.npc_hate.contains_key(&npc_id), "Fake Death must preserve hate at 200u");
+        assert!(st.npc_world.npc_effects.contains_key(&npc_id), "Fake Death must preserve effects at 200u");
+        assert!(!ops.contains(&0x28), "must not teleport home at 200u: {ops:?}");
+
+        // Solo Fake Death at 700u (401u..=1500u): preserves hate/effects/HP and walks home (0x01).
+        seed_engaged(&mut st, 700);
+        out.clear();
+        assert_eq!(end_npc_fights_targeting(&mut st, player_id, &mut out), 1);
+        let ops: Vec<u8> = outgoing_bodies(&out).iter().map(|b| b[0]).collect();
+        let snap = st.hot_world.get_entity(npc_id).unwrap();
+        assert_eq!(snap.hp, 300.0);
+        assert_ne!(snap.flags & l2_hot_world_core::FLAG_MOVING, 0, "boss at 700u must walk home");
+        assert!(st.npc_world.npc_hate.contains_key(&npc_id), "Fake Death must preserve hate at 700u");
+        assert!(st.npc_world.npc_effects.contains_key(&npc_id), "Fake Death must preserve effects at 700u");
+        assert!(ops.contains(&0x01), "boss at 700u must emit MoveToLocation (0x01): {ops:?}");
+        assert!(!ops.contains(&0x28), "must not teleport home at 700u: {ops:?}");
+
+        // Target death / end_npc_fight at exact 1500u boundary: still walks home without resetting.
+        seed_engaged(&mut st, 1500);
+        out.clear();
+        end_npc_fight(&mut st, npc_id, &mut out);
+        let ops: Vec<u8> = outgoing_bodies(&out).iter().map(|b| b[0]).collect();
+        let snap = st.hot_world.get_entity(npc_id).unwrap();
+        assert_eq!(snap.hp, 300.0);
+        assert_ne!(snap.flags & l2_hot_world_core::FLAG_MOVING, 0);
+        assert!(st.npc_world.npc_hate.contains_key(&npc_id));
+        assert!(st.npc_world.npc_effects.contains_key(&npc_id));
+        assert!(ops.contains(&0x01) && !ops.contains(&0x28), "1500u must walk home without teleport: {ops:?}");
+
+        // Positive control: end_npc_fight at 1501u (over leash) teleports home, full-heals, clears hate/effects.
+        seed_engaged(&mut st, 1501);
+        out.clear();
+        end_npc_fight(&mut st, npc_id, &mut out);
+        let ops: Vec<u8> = outgoing_bodies(&out).iter().map(|b| b[0]).collect();
+        let snap = st.hot_world.get_entity(npc_id).unwrap();
+        assert_eq!(snap.hp, 1000.0);
+        assert_eq!(snap.x.round() as i32, hx);
+        assert!(!st.npc_world.npc_hate.contains_key(&npc_id));
+        assert!(!st.npc_world.npc_effects.contains_key(&npc_id));
+        assert!(ops.contains(&0x28), "1501u must teleport home via 0x28: {ops:?}");
+
+        // Grand Boss (Queen Ant 12001) at 700u is excluded from both regular leash reset and return-home walk.
+        set_boss(&mut st, 12001);
+        seed_engaged(&mut st, 700);
+        out.clear();
+        end_npc_fight(&mut st, npc_id, &mut out);
+        let ops: Vec<u8> = outgoing_bodies(&out).iter().map(|b| b[0]).collect();
+        let snap = st.hot_world.get_entity(npc_id).unwrap();
+        assert_eq!(snap.hp, 300.0);
+        assert_eq!(snap.flags & l2_hot_world_core::FLAG_MOVING, 0);
+        assert!(st.npc_world.npc_hate.contains_key(&npc_id));
+        assert!(st.npc_world.npc_effects.contains_key(&npc_id));
+        assert!(!ops.contains(&0x01) && !ops.contains(&0x28), "Grand Boss must be excluded: {ops:?}");
     }
 
     #[test]

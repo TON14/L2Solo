@@ -2272,11 +2272,12 @@ pub(super) fn npc_return_home_step(
     let Some(npc) = state.npc_world.npcs.get(&npc_id) else {
         return false;
     };
+    let is_regular_raid_boss = npc.template.raid_boss
+        && l2_world_data::spawn::grand_boss_respawn_hours(npc.template.self_id).is_none();
     if npc.dead
         || npc.combat.is_some()
         || npc.blueprint.is_none()
-        || npc.template.kind != "Monster"
-        || npc.template.raid_boss
+        || (!is_regular_raid_boss && (npc.template.kind != "Monster" || npc.template.raid_boss))
         || npc.template.walk_spd <= 0
     {
         return false;
