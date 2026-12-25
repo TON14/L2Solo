@@ -553,17 +553,35 @@ pub(super) fn charge_beast_shot_for_skill(
             .get(&summon_id)
             .is_some_and(|s| s.spiritshot_loaded || s.blessed_spiritshot_loaded);
         if !already {
-            let candidate = state.sessions.get(&owner_conn).and_then(|s| {
-                if s.auto_soulshots.contains(&rules::BEAST_SPIRITSHOT_ID) {
-                    Some(rules::BEAST_SPIRITSHOT_ID)
-                } else if s.auto_soulshots.contains(&rules::BLESSED_BEAST_SPIRITSHOT_ID) {
-                    Some(rules::BLESSED_BEAST_SPIRITSHOT_ID)
-                } else {
-                    None
-                }
-            });
-            if let Some(item_id) = candidate {
-                let _ = try_load_beast_shot(world_data, store, state, owner_conn, item_id, outbound);
+            let (want_sps, want_bsps) = state
+                .sessions
+                .get(&owner_conn)
+                .map(|s| {
+                    (
+                        s.auto_soulshots.contains(&rules::BEAST_SPIRITSHOT_ID),
+                        s.auto_soulshots.contains(&rules::BLESSED_BEAST_SPIRITSHOT_ID),
+                    )
+                })
+                .unwrap_or((false, false));
+            let sps_charged = want_sps
+                && try_load_beast_shot(
+                    world_data,
+                    store,
+                    state,
+                    owner_conn,
+                    rules::BEAST_SPIRITSHOT_ID,
+                    outbound,
+                )
+                .is_some_and(|outcome| outcome.charged);
+            if !sps_charged && want_bsps {
+                let _ = try_load_beast_shot(
+                    world_data,
+                    store,
+                    state,
+                    owner_conn,
+                    rules::BLESSED_BEAST_SPIRITSHOT_ID,
+                    outbound,
+                );
             }
         }
     } else {

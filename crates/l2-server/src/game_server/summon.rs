@@ -783,10 +783,27 @@ pub(super) fn on_use_pet_control_item(
         .map(|a| (a.name.clone(), a.level.max(1), a.head, a.radius))?;
     let owner_snap = state.hot_world.get_entity(char_id as u32)?;
 
-    let existing_record = store
-        .lock()
-        .ok()
-        .and_then(|st| st.load_pet_data(control_item_id).ok().flatten());
+    let existing_record = match store.lock() {
+        Ok(st) => match st.load_pet_data(control_item_id) {
+            Ok(opt) => opt,
+            Err(err) => {
+                eprintln!(
+                    "l2-server: error: failed to load pet_data for item {control_item_id}: {err}"
+                );
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return None;
+            }
+        },
+        Err(err) => {
+            eprintln!(
+                "l2-server: error: store lock poisoned while loading pet_data for item {control_item_id}: {err}"
+            );
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return None;
+        }
+    };
     let record = match existing_record {
         Some(r) => r,
         None => {
@@ -2759,16 +2776,16 @@ pub(super) fn on_action_use_with_store(
             handle_servitor_master_recharge(world_data, state, conn_id, char_id, summon_id_opt, now_ms, outbound);
         }
         0x2e => {
-            handle_servitor_offensive_skill(world_data, store, state, conn_id, char_id, summon_id_opt, target_id.map(i64::from), 4261, false, now_ms, outbound);
+            handle_servitor_offensive_skill(world_data, store, state, conn_id, char_id, summon_id_opt, target_id.map(i64::from), 4261, false, ctrl, now_ms, outbound);
         }
         1005 => {
-            handle_servitor_offensive_skill(world_data, store, state, conn_id, char_id, summon_id_opt, target_id.map(i64::from), 4712, false, now_ms, outbound);
+            handle_servitor_offensive_skill(world_data, store, state, conn_id, char_id, summon_id_opt, target_id.map(i64::from), 4712, false, ctrl, now_ms, outbound);
         }
         1016 => {
-            handle_servitor_offensive_skill(world_data, store, state, conn_id, char_id, summon_id_opt, target_id.map(i64::from), 4709, false, now_ms, outbound);
+            handle_servitor_offensive_skill(world_data, store, state, conn_id, char_id, summon_id_opt, target_id.map(i64::from), 4709, false, ctrl, now_ms, outbound);
         }
         1017 => {
-            handle_servitor_offensive_skill(world_data, store, state, conn_id, char_id, summon_id_opt, target_id.map(i64::from), 4708, true, now_ms, outbound);
+            handle_servitor_offensive_skill(world_data, store, state, conn_id, char_id, summon_id_opt, target_id.map(i64::from), 4708, true, ctrl, now_ms, outbound);
         }
         _ => {}
     }
@@ -2923,6 +2940,7 @@ fn handle_servitor_offensive_skill(
     target_id: Option<i64>,
     skill_id: u32,
     apply_stun: bool,
+    ctrl: bool,
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
@@ -2941,22 +2959,20 @@ fn handle_servitor_offensive_skill(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
-    let (Some(ssnap), Some(tsnap), Some(npc)) = (
+    let (Some(ssnap), Some(tsnap), Some((npc_self_id, npc_run_spd))) = (
         state.hot_world.get_entity(npc_id),
         state.hot_world.get_entity(target_u32),
-        state.npc_world.npcs.get(&npc_id),
+        state
+            .npc_world
+            .npcs
+            .get(&npc_id)
+            .map(|n| (n.template.self_id, f64::from(n.template.run_spd))),
     ) else {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     };
     if (ssnap.flags & FLAG_ALIVE) == 0 || (tsnap.flags & FLAG_ALIVE) == 0 {
-        let fail = encode_action_failed();
-        queue_send(&mut state.sessions, conn_id, &fail, outbound);
-        return;
-    }
-    let imp = super::effects::npc_impairments(state, npc_id, now_ms);
-    if !can_cast(&imp, false) {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
@@ -2981,26 +2997,81 @@ fn handle_servitor_offensive_skill(
         .get(&target_u32)
         .map(|s| s.owner_char_id as u32)
         .unwrap_or(target_u32);
-    if !super::arena::check_arena_interaction(state, owner_id, effective_target_id).0
-        || super::olympiad::check_olympiad_interaction(state, owner_id, effective_target_id)
-            .is_some_and(|(can_interact, _)| !can_interact)
-    {
+    if effective_target_id == owner_id {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
-    if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_u32)) {
+    let target_player_conn = state
+        .char_to_conn
+        .get(&i64::from(effective_target_id))
+        .copied();
+    let target_is_bot =
+        target_player_conn.is_none() && super::bots::is_bot_id(state, effective_target_id);
+    let target_is_playable = target_player_conn.is_some() || target_is_bot;
+    if target_is_playable
+        && super::pvp::refuse_same_cc_attack(
+            state,
+            conn_id,
+            owner_char_id,
+            i64::from(effective_target_id),
+            outbound,
+        )
+    {
+        return;
+    }
+    let (arena_ok, arena_suppress) =
+        super::arena::check_arena_interaction(state, owner_id, effective_target_id);
+    let oly_interaction =
+        super::olympiad::check_olympiad_interaction(state, owner_id, effective_target_id);
+    if !arena_ok || oly_interaction.is_some_and(|(can_interact, _)| !can_interact) {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+    let is_match_opponent =
+        (state.arena_duel.is_some() && arena_ok && arena_suppress)
+            || oly_interaction.is_some_and(|(ok, sup)| ok && sup);
+    if let Some(tconn) = target_player_conn {
         if state
-            .sessions
-            .get(&tconn)
-            .is_some_and(super::toggle_skills::is_fake_dead)
+            .char_to_conn
+            .get(&i64::from(target_u32))
+            .is_some_and(|tc| {
+                state
+                    .sessions
+                    .get(tc)
+                    .is_some_and(super::toggle_skills::is_fake_dead)
+            })
         {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
+        if !ctrl
+            && !is_match_opponent
+            && !super::pvp::is_player_auto_attackable(world_data, state, conn_id, tconn, now_ms)
+        {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+    } else if target_is_bot && !ctrl {
+        let viewer_clan = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
+            .unwrap_or(0);
+        if !super::bots::bot_relation_attackable(
+            state,
+            viewer_clan,
+            i64::from(effective_target_id),
+        ) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
     }
-    let Some((def, lv)) = world_data.npc_skill_def_and_level(npc.template.self_id, skill_id) else {
+    let Some((def, lv)) = world_data.npc_skill_def_and_level(npc_self_id, skill_id) else {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
@@ -3015,6 +3086,12 @@ fn handle_servitor_offensive_skill(
         f64::from(def.distance),
     );
     let is_magic_skill = def.spell;
+    let imp = super::effects::npc_impairments(state, npc_id, now_ms);
+    if !can_cast(&imp, is_magic_skill) {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
     let consumed_mp = lv.mp.max(0.0);
     let skill_power = lv.power.max(0.0);
     let skill_level = lv.level.max(1);
@@ -3068,7 +3145,7 @@ fn handle_servitor_offensive_skill(
             .unwrap_or(&[]);
         let mods = super::effects::compute_modifiers(effects, now_ms);
         let run_spd = npc_effect_adjusted(
-            f64::from(npc.template.run_spd),
+            npc_run_spd,
             mods.run_spd_add,
             mods.run_spd_mul,
             true,
@@ -3184,19 +3261,11 @@ fn handle_servitor_offensive_skill(
         )
         .max(1.0)
     };
-    if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
-        if is_magic_skill {
-            s.spiritshot_loaded = false;
-            s.blessed_spiritshot_loaded = false;
-        } else {
-            s.soulshot_loaded = false;
-        }
-    }
     let dmg_i32 = dmg.round().max(1.0) as i32;
     let target_cp_before = tsnap.cp;
     let target_hp_before = tsnap.hp;
     let dealt = if let Some(st) = store {
-        super::combat::apply_damage_with_stats(
+        super::combat::apply_damage_with_stats_flags(
             world_data,
             st,
             state,
@@ -3204,6 +3273,8 @@ fn handle_servitor_offensive_skill(
             target_u32,
             dmg_i32,
             now_ms,
+            false,
+            is_magic_skill,
             outbound,
         )
     } else {
@@ -3216,6 +3287,28 @@ fn handle_servitor_offensive_skill(
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
+    }
+    if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
+        if is_magic_skill {
+            s.spiritshot_loaded = false;
+            s.blessed_spiritshot_loaded = false;
+        } else {
+            s.soulshot_loaded = false;
+        }
+    }
+    if effective_target_id != owner_id {
+        if let Some(st) = store {
+            super::pvp::mark_attack_on_playable(
+                world_data,
+                st,
+                state,
+                conn_id,
+                owner_id,
+                effective_target_id,
+                now_ms,
+                outbound,
+            );
+        }
     }
 
     if let Some(cur_ssnap) = state.hot_world.get_entity(npc_id) {
@@ -6766,6 +6859,400 @@ mod tests {
         assert!(world_data.zones.is_in_peace_zone(-14_200.0, 123_600.0, Some(-3_120)));
         tick_summons(&world_data, &store, &mut state, now_ms + 600, &mut out);
         assert_eq!(state.npc_world.summons.get(&wolf_id).unwrap().attack_target_id, None, "pet in peace zone must abort attack");
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn pet_control_item_fails_closed_on_corrupt_inventory_json() {
+        let (world_data, _old_store, mut state, player_id) = pet_test_world();
+        let world_data = Arc::new(world_data);
+        let db_path = temp_pet_db_path("pet_corrupt_inv_json");
+        let (raw_store, _) = WorldStore::open(&db_path).unwrap();
+        let store = Arc::new(Mutex::new(raw_store));
+        let real_char_id = {
+            let mut st = store.lock().unwrap();
+            st.ensure_account("headless_corrupt", "pw").unwrap();
+            st.create_character(crate::persistence::NewCharacterSpec {
+                username: "headless_corrupt".to_string(),
+                name: "HeadlessCorrupt".to_string(),
+                class_id: 0, race: 0, sex: 0, face: 0, hair: 0, hair_color: 0,
+                level: 40, hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0,
+                cp: 0.0, max_cp: 0.0, loc_x: 0, loc_y: 0, loc_z: 0,
+                starter_items: vec![], starter_skills: vec![], starter_shortcuts: vec![],
+            }).unwrap().id
+        };
+        if let Some(a) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+            a.char_id = real_char_id;
+            a.level = 40;
+        }
+        state.char_to_conn.remove(&i64::from(player_id));
+        state.char_to_conn.insert(real_char_id, 1);
+        state.hot_world.remove_entity(player_id);
+        state.hot_world.upsert_entity(EntitySpec {
+            entity_id: real_char_id as u32, flags: FLAG_ALIVE,
+            hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+            x: 0.0, y: 0.0, z: 0.0, move_speed: 120.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        }).unwrap();
+
+        let corrupt_collar = give_item(&store, real_char_id, 2375, 1);
+        let valid_collar = give_item(&store, real_char_id, 2375, 1);
+        {
+            let mut st = store.lock().unwrap();
+            st.save_pet_data(&PetDataRecord {
+                object_id: corrupt_collar,
+                npc_id: 12077,
+                level: 35,
+                exp: 123_456,
+                sp: 0,
+                hp: 300.0,
+                mp: 100.0,
+                fed: 1000,
+                dead: false,
+                lost_exp: 0,
+                name: "KeepMe".to_string(),
+                inventory: Vec::new(),
+            }).unwrap();
+            st.save_pet_data(&PetDataRecord {
+                object_id: valid_collar,
+                npc_id: 12077,
+                level: 28,
+                exp: 98_765,
+                sp: 0,
+                hp: 250.0,
+                mp: 90.0,
+                fed: 900,
+                dead: false,
+                lost_exp: 0,
+                name: "ValidWolf".to_string(),
+                inventory: Vec::new(),
+            }).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "UPDATE pet_data SET inventory_json = ?1 WHERE object_id = ?2",
+                rusqlite::params!["{corrupt", corrupt_collar],
+            ).unwrap();
+        }
+
+        let now_ms = state.wall_clock.now_ms();
+        let aoi_radius = state.npc_world.aoi_radius;
+        let mut out = Vec::new();
+        // Negative control: corrupt inventory_json fails closed without overwriting pet_data.
+        let res = on_use_pet_control_item(
+            &world_data, &store, &mut state, 1, real_char_id, corrupt_collar, 12077, now_ms, aoi_radius, &mut out,
+        );
+        assert!(res.is_none(), "corrupt pet_data must fail closed and refuse summon");
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "corrupt pet_data must emit ActionFailed (0x25)");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let (lvl, exp, name, inv_json): (i32, i64, String, String) = conn.query_row(
+                "SELECT level, exp, name, inventory_json FROM pet_data WHERE object_id = ?1",
+                rusqlite::params![corrupt_collar],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            ).unwrap();
+            assert_eq!((lvl, exp, name.as_str(), inv_json.as_str()), (35, 123_456, "KeepMe", "{corrupt"));
+        }
+
+        // Positive control: valid collar summons normally.
+        out.clear();
+        let ok_id = on_use_pet_control_item(
+            &world_data, &store, &mut state, 1, real_char_id, valid_collar, 12077, now_ms, aoi_radius, &mut out,
+        );
+        assert!(ok_id.is_some(), "valid pet_data must summon normally");
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn servitor_magic_skill_enforces_mute_split_ctrl_cc_pvp_flag_and_shot_retention() {
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let wd = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        let mew_npc_id = wd
+            .npc_templates
+            .keys()
+            .copied()
+            .find(|&id| {
+                wd.npc_skill_def_and_level(id, 4261)
+                    .is_some_and(|(def, _)| def.spell)
+            })
+            .expect("real servitor template binding magic skill 4261");
+        assert!(
+            wd.npc_skill_def_and_level(13179, 4709)
+                .is_some_and(|(def, _)| !def.spell),
+            "Cursed Man 4709 must be physical"
+        );
+
+        let db_path = temp_pet_db_path("servitor_magic_guards");
+        let (raw_store, _) = WorldStore::open(&db_path).unwrap();
+        let store = Arc::new(Mutex::new(raw_store));
+        let (_mini, _old_store, mut state, owner_u32) = summon_test_world(0);
+        let (p1_id, p2_id, p3_id) = {
+            let mut st = store.lock().unwrap();
+            st.ensure_account("headless_sm1", "pw").unwrap();
+            st.ensure_account("headless_sm2", "pw").unwrap();
+            st.ensure_account("headless_sm3", "pw").unwrap();
+            let mk = |st: &mut WorldStore, user: &str, name: &str, x: i32| {
+                st.create_character(crate::persistence::NewCharacterSpec {
+                    username: user.to_string(), name: name.to_string(),
+                    class_id: 0, race: 0, sex: 0, face: 0, hair: 0, hair_color: 0,
+                    level: 40, hp: 5000.0, max_hp: 5000.0, mp: 1000.0, max_mp: 1000.0,
+                    cp: 0.0, max_cp: 0.0, loc_x: x, loc_y: 10_000, loc_z: -3000,
+                    starter_items: vec![], starter_skills: vec![], starter_shortcuts: vec![],
+                }).unwrap().id
+            };
+            (
+                mk(&mut st, "headless_sm1", "HeadlessSm1", 10_000),
+                mk(&mut st, "headless_sm2", "HeadlessSm2", 10_050),
+                mk(&mut st, "headless_sm3", "HeadlessSm3", 10_055),
+            )
+        };
+        if let Some(a) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+            a.char_id = p1_id;
+            a.level = 40;
+            a.karma = 0;
+            a.clan_id = 0;
+        }
+        state.char_to_conn.remove(&i64::from(owner_u32));
+        state.char_to_conn.insert(p1_id, 1);
+        state.hot_world.remove_entity(owner_u32);
+        for (cid, conn, x, name) in [
+            (p1_id, 1u64, 10_000.0f32, "HeadlessSm1"),
+            (p2_id, 2u64, 10_050.0f32, "HeadlessSm2"),
+            (p3_id, 3u64, 10_055.0f32, "HeadlessSm3"),
+        ] {
+            state.hot_world.upsert_entity(EntitySpec {
+                entity_id: cid as u32, flags: FLAG_ALIVE,
+                hp: 5000.0, max_hp: 5000.0, mp: 1000.0, max_mp: 1000.0, cp: 0.0, max_cp: 0.0,
+                hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+                x, y: 10_000.0, z: -3000.0, move_speed: 120.0,
+                aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+            }).unwrap();
+            if conn != 1 {
+                let mut view = state.sessions.get(&1).unwrap().actor.as_ref().unwrap().clone();
+                view.char_id = cid;
+                view.name = name.to_string();
+                view.karma = 0;
+                view.clan_id = 0;
+                let mut sess = ConnSession::new([0u8; 8]);
+                sess.phase = ConnPhase::InWorld;
+                sess.actor = Some(view);
+                state.sessions.insert(conn, sess);
+                state.char_to_conn.insert(cid, conn);
+            }
+        }
+        let mew_oid = 910_001u32;
+        let mew_tmpl = Arc::clone(wd.npc_templates.get(&mew_npc_id).unwrap());
+        state.npc_world.npcs.insert(mew_oid, NpcInstance {
+            id: mew_oid, template: mew_tmpl, blueprint: None, head: 0, dead: false,
+            state_run: false, state_attack: false, show_summon_animation: false, combat: None,
+            spoil: None, sown: None, home_x: 10_010, home_y: 10_000, home_z: -3000,
+        });
+        state.hot_world.upsert_entity(EntitySpec {
+            entity_id: mew_oid, flags: FLAG_ALIVE | FLAG_NPC,
+            hp: 2000.0, max_hp: 2000.0, mp: 1500.0, max_mp: 1500.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+            x: 10_010.0, y: 10_000.0, z: -3000.0, move_speed: 120.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        }).unwrap();
+        let mut s_state = SummonState::new_servitor(
+            p1_id, 1225, SummonControlMode::Follow, true, 1_000_000, 1_000_000, 0, 0, 0, 0, 0, 0, 0, 0,
+        );
+        s_state.spiritshot_loaded = true;
+        state.npc_world.summons.insert(mew_oid, s_state);
+        state.npc_world.owner_to_summon.insert(p1_id, mew_oid);
+
+        let now_ms = state.wall_clock.now_ms();
+        let mk_mute = |bool_name: &str| vec![super::effects::ActiveEffect {
+            key: bool_name.to_string(), id: 9990, level: 1, name: bool_name.to_string(),
+            kind: l2_hot_combat_core::EffectKind::Debuff, category: "mute".to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle: false,
+            stats: Vec::new(), conditional_stats: Vec::new(),
+            bool_stats: vec![(bool_name.to_string(), true)],
+            dot: None, hot: None, mana_dot: None, mana_hot: None, source_id: p2_id as u32,
+            expires_at_ms: Some(now_ms + 60_000), sequence: 1,
+        }];
+        let mut out = Vec::new();
+
+        // 1. Neutral player rejected without ctrl (shot preserved, no PvP flag, no damage).
+        state.sessions.get_mut(&1).unwrap().target_id = Some(p2_id as i32);
+        on_action_use_with_store(&wd, &mut state, 1, 0x2e, false, Some(&store), &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "0x2e must reject neutral player without ctrl");
+        assert_eq!(state.hot_world.get_entity(p2_id as u32).unwrap().hp, 5000.0);
+        assert!(state.npc_world.summons.get(&mew_oid).unwrap().spiritshot_loaded);
+        assert_eq!(state.sessions.get(&1).unwrap().pvp_flag_wire, 0);
+
+        // 2. Magic-muted servitor CANNOT cast magic skill 4261 even with ctrl=true.
+        state.npc_world.npc_effects.insert(mew_oid, mk_mute("magicMute"));
+        out.clear();
+        on_action_use_with_store(&wd, &mut state, 1, 0x2e, true, Some(&store), &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "magicMute must block 4261");
+        assert_eq!(state.hot_world.get_entity(p2_id as u32).unwrap().hp, 5000.0);
+        assert!(state.npc_world.summons.get(&mew_oid).unwrap().spiritshot_loaded);
+
+        // 3. Physical-muted servitor CAN cast magic skill 4261 with ctrl=true -> damages p2, consumes shot, flags owner PvP!
+        state.npc_world.npc_effects.insert(mew_oid, mk_mute("physicalMute"));
+        out.clear();
+        on_action_use_with_store(&wd, &mut state, 1, 0x2e, true, Some(&store), &mut out);
+        assert!(state.hot_world.get_entity(p2_id as u32).unwrap().hp < 5000.0, "physicalMute must not block magic 4261");
+        assert!(!state.npc_world.summons.get(&mew_oid).unwrap().spiritshot_loaded, "landed 4261 consumes loaded spiritshot");
+        assert_ne!(state.sessions.get(&1).unwrap().pvp_flag_wire, 0, "hitting neutral player via 0x2e must flag owner PvP");
+
+        // 4. Zero-damage abort preserves loaded beast shot, MP, and cooldown.
+        state.npc_world.npc_effects.remove(&mew_oid);
+        state.npc_world.npc_skill_cooldowns.remove(&mew_oid);
+        let ghost_oid = 910_099u32;
+        state.hot_world.upsert_entity(EntitySpec {
+            entity_id: ghost_oid, flags: FLAG_ALIVE | FLAG_NPC,
+            hp: 1000.0, max_hp: 1000.0, mp: 0.0, max_mp: 0.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
+            x: 10_020.0, y: 10_000.0, z: -3000.0, move_speed: 0.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        }).unwrap();
+        let mp_before = state.hot_world.get_entity(mew_oid).unwrap().mp;
+        state.npc_world.summons.get_mut(&mew_oid).unwrap().spiritshot_loaded = true;
+        state.sessions.get_mut(&1).unwrap().target_id = Some(ghost_oid as i32);
+        out.clear();
+        on_action_use_with_store(&wd, &mut state, 1, 0x2e, true, Some(&store), &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "zero-damage cast must emit ActionFailed");
+        assert!(state.npc_world.summons.get(&mew_oid).unwrap().spiritshot_loaded, "zero-damage cast must not burn loaded spiritshot");
+        assert_eq!(state.hot_world.get_entity(mew_oid).unwrap().mp, mp_before, "zero-damage cast must preserve MP");
+
+        // 5. Same-Command-Channel ally refused even with ctrl=true.
+        state.sim.parties.insert_test_party(p1_id, 0, &[(p1_id, "HeadlessSm1")]);
+        state.sim.parties.insert_test_party(p3_id, 0, &[(p3_id, "HeadlessSm3")]);
+        state.sim.parties.create_command_channel(p1_id, true, 5).unwrap();
+        state.sim.parties.add_party_to_command_channel(p1_id, p3_id).unwrap();
+        state.npc_world.npc_skill_cooldowns.remove(&mew_oid);
+        state.sessions.get_mut(&1).unwrap().target_id = Some(p3_id as i32);
+        out.clear();
+        on_action_use_with_store(&wd, &mut state, 1, 0x2e, true, Some(&store), &mut out);
+        assert_eq!(state.hot_world.get_entity(p3_id as u32).unwrap().hp, 5000.0, "same-CC ally must not take 4261 damage");
+        assert!(state.npc_world.summons.get(&mew_oid).unwrap().spiritshot_loaded, "refused same-CC cast must preserve spiritshot");
+
+        // 6. Inversely, physical skill 4709 on Cursed Man (13179): physicalMute blocks, magicMute allows.
+        let cm_oid = 910_002u32;
+        let cm_tmpl = Arc::clone(wd.npc_templates.get(&13179).unwrap());
+        state.npc_world.npcs.insert(cm_oid, NpcInstance {
+            id: cm_oid, template: cm_tmpl, blueprint: None, head: 0, dead: false,
+            state_run: false, state_attack: false, show_summon_animation: false, combat: None,
+            spoil: None, sown: None, home_x: 10_010, home_y: 10_000, home_z: -3000,
+        });
+        state.hot_world.upsert_entity(EntitySpec {
+            entity_id: cm_oid, flags: FLAG_ALIVE | FLAG_NPC,
+            hp: 2000.0, max_hp: 2000.0, mp: 1500.0, max_mp: 1500.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+            x: 10_010.0, y: 10_000.0, z: -3000.0, move_speed: 120.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        }).unwrap();
+        state.npc_world.summons.insert(cm_oid, SummonState::new_servitor(
+            p1_id, 1334, SummonControlMode::Follow, true, 1_000_000, 1_000_000, 0, 0, 0, 0, 0, 0, 0, 0,
+        ));
+        state.npc_world.owner_to_summon.insert(p1_id, cm_oid);
+        let hp_p2_before = state.hot_world.get_entity(p2_id as u32).unwrap().hp;
+        state.sessions.get_mut(&1).unwrap().target_id = Some(p2_id as i32);
+        state.npc_world.npc_effects.insert(cm_oid, mk_mute("physicalMute"));
+        out.clear();
+        on_action_use_with_store(&wd, &mut state, 1, 1016, true, Some(&store), &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0x25), "physicalMute must block physical 4709");
+        assert_eq!(state.hot_world.get_entity(p2_id as u32).unwrap().hp, hp_p2_before);
+        state.npc_world.npc_effects.insert(cm_oid, mk_mute("magicMute"));
+        out.clear();
+        on_action_use_with_store(&wd, &mut state, 1, 1016, true, Some(&store), &mut out);
+        assert!(state.hot_world.get_entity(p2_id as u32).unwrap().hp < hp_p2_before, "magicMute must not block physical 4709");
+        let _ = std::fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn beast_spiritshot_falls_back_from_empty_6646_to_6647() {
+        let (world_data, _old_store, mut state, owner_u32) = pet_test_world();
+        let db_path = temp_pet_db_path("beast_shot_fallback");
+        let (raw_store, _) = WorldStore::open(&db_path).unwrap();
+        let store = Arc::new(Mutex::new(raw_store));
+        let p1_id = {
+            let mut st = store.lock().unwrap();
+            st.ensure_account("headless_bs1", "pw").unwrap();
+            st.create_character(crate::persistence::NewCharacterSpec {
+                username: "headless_bs1".to_string(), name: "HeadlessBs1".to_string(),
+                class_id: 0, race: 0, sex: 0, face: 0, hair: 0, hair_color: 0,
+                level: 40, hp: 500.0, max_hp: 500.0, mp: 200.0, max_mp: 200.0,
+                cp: 0.0, max_cp: 0.0, loc_x: 0, loc_y: 0, loc_z: 0,
+                starter_items: vec![], starter_skills: vec![], starter_shortcuts: vec![],
+            }).unwrap().id
+        };
+        if let Some(s) = state.sessions.get_mut(&1) {
+            if let Some(a) = s.actor.as_mut() {
+                a.char_id = p1_id;
+            }
+            s.auto_soulshots.insert(6646);
+            s.auto_soulshots.insert(6647);
+        }
+        state.char_to_conn.remove(&i64::from(owner_u32));
+        state.char_to_conn.insert(p1_id, 1);
+        give_item(&store, p1_id, 6646, 1);
+        give_item(&store, p1_id, 6647, 2);
+
+        let summon_id = 920_001u32;
+        let tmpl = Arc::clone(
+            world_data
+                .npc_templates
+                .get(&12077)
+                .expect("wolf template"),
+        );
+        state.npc_world.npcs.insert(
+            summon_id,
+            NpcInstance {
+                id: summon_id,
+                template: tmpl,
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                state_attack: false,
+                show_summon_animation: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: 0,
+                home_y: 0,
+                home_z: 0,
+            },
+        );
+        state.npc_world.summons.insert(summon_id, SummonState::new_servitor(
+            p1_id, 1225, SummonControlMode::Follow, true, 1_000_000, 1_000_000, 0, 0, 0, 0, 0, 0, 0, 0,
+        ));
+        state.npc_world.owner_to_summon.insert(p1_id, summon_id);
+
+        let mut out = Vec::new();
+        // Positive control: prefers 6646 when both 6646 and 6647 are enabled and stocked.
+        let first = super::shots::charge_beast_shot_for_skill(
+            &world_data, &store, &mut state, p1_id, summon_id, true, &mut out,
+        );
+        assert_eq!(first, (false, true, false), "must prioritize 6646 when in stock");
+        {
+            let st = store.lock().unwrap();
+            let ch = st.character_by_id(p1_id).unwrap();
+            assert_eq!(ch.items.iter().filter(|i| i.self_id == 6646).map(|i| i.amount).sum::<i64>(), 0);
+            assert_eq!(ch.items.iter().filter(|i| i.self_id == 6647).map(|i| i.amount).sum::<i64>(), 2);
+        }
+
+        // Simulate cast consuming loaded 6646; next cast must fall back to in-stock 6647!
+        if let Some(s) = state.npc_world.summons.get_mut(&summon_id) {
+            s.spiritshot_loaded = false;
+            s.blessed_spiritshot_loaded = false;
+        }
+        out.clear();
+        let second = super::shots::charge_beast_shot_for_skill(
+            &world_data, &store, &mut state, p1_id, summon_id, true, &mut out,
+        );
+        assert_eq!(second, (false, true, true), "must fall back to 6647 when 6646 is empty");
+        {
+            let st = store.lock().unwrap();
+            let ch = st.character_by_id(p1_id).unwrap();
+            assert_eq!(ch.items.iter().filter(|i| i.self_id == 6646).map(|i| i.amount).sum::<i64>(), 0);
+            assert_eq!(ch.items.iter().filter(|i| i.self_id == 6647).map(|i| i.amount).sum::<i64>(), 1);
+        }
         let _ = std::fs::remove_file(db_path);
     }
 }
