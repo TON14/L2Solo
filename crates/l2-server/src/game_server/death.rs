@@ -169,7 +169,8 @@ fn derive_death_context_inputs(
         active_siege_participant,
         // Unwired flags: no native duel, event, festival participant,
         // PvP-zone or killer-siege-NPC model; no explicit no-penalty caller.
-        arena: l2_world_data::zones::is_in_any_arena(x, y, z),
+        arena: l2_world_data::zones::is_in_giran_arena(x, y, z)
+            || l2_world_data::zones::is_in_other_arena(x, y, z),
         explicit_duel: super::arena::check_arena_interaction(state, attacker_id, player_id).1
             || super::arena::is_arena_death(state, player_id)
             || super::olympiad::check_olympiad_interaction(state, attacker_id, player_id)

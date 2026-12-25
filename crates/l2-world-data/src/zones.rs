@@ -452,12 +452,13 @@ fn is_in_colosseum_arena(x: f64, y: f64, z: f64) -> bool {
     inside_outline(COLOSSEUM_ARENA_OUTLINE, x, y)
 }
 
-/// Returns whether `(x, y, z)` lies inside any of the 4 C4 combat arenas:
-/// Giran Arena, Gludin Arena, Monster Derby Track arena, or Colosseum.
+/// Returns whether `(x, y, z)` lies inside one of the 3 non-Giran C4 combat arenas:
+/// Gludin Arena, Monster Derby Track arena, or Colosseum.
+/// Paired with `is_in_giran_arena` at call sites so `zone.arena_giran` stays
+/// explicitly wired without redundant bounds checks.
 #[inline]
-pub fn is_in_any_arena(x: f64, y: f64, z: f64) -> bool {
-    arena_bounds_contains(GIRAN_ARENA_BOUNDS, x, y, z)
-        || arena_bounds_contains(GLUDIN_ARENA_BOUNDS, x, y, z)
+pub fn is_in_other_arena(x: f64, y: f64, z: f64) -> bool {
+    arena_bounds_contains(GLUDIN_ARENA_BOUNDS, x, y, z)
         || arena_bounds_contains(MONSTER_DERBY_ARENA_BOUNDS, x, y, z)
         || is_in_colosseum_arena(x, y, z)
 }
@@ -484,20 +485,22 @@ mod arena_tests {
 
     #[test]
     fn all_four_c4_arenas_match_bounds_and_exclude_outside() {
+        let in_any = |x, y, z| is_in_giran_arena(x, y, z) || is_in_other_arena(x, y, z);
         // Inside all 4 arenas.
-        assert!(is_in_any_arena(73_000.0, 142_760.0, -3_768.0));
-        assert!(is_in_any_arena(-88_000.0, 142_000.0, -3_640.0));
-        assert!(is_in_any_arena(12_661.0, 183_400.0, -3_560.0));
-        assert!(is_in_any_arena(149_460.0, 46_725.0, -3_413.0));
+        assert!(in_any(73_000.0, 142_760.0, -3_768.0));
+        assert!(in_any(-88_000.0, 142_000.0, -3_640.0));
+        assert!(in_any(12_661.0, 183_400.0, -3_560.0));
+        assert!(in_any(149_460.0, 46_725.0, -3_413.0));
         // Outside each arena (including Colosseum peace-box notch).
-        assert!(!is_in_any_arena(73_890.0, 142_656.0, -3_778.0));
-        assert!(!is_in_any_arena(-86_800.0, 142_500.0, -3_640.0));
-        assert!(!is_in_any_arena(14_500.0, 183_400.0, -3_560.0));
-        assert!(!is_in_any_arena(146_900.0, 46_725.0, -3_413.0));
-        assert!(!is_in_any_arena(147_900.0, 46_725.0, -3_413.0));
-        assert!(!is_in_any_arena(151_100.0, 46_725.0, -3_413.0));
-        assert!(!is_in_any_arena(f64::NAN, 46_725.0, -3_413.0));
-        // Giran-only predicate remains strictly scoped to Giran Arena.
+        assert!(!in_any(73_890.0, 142_656.0, -3_778.0));
+        assert!(!in_any(-86_800.0, 142_500.0, -3_640.0));
+        assert!(!in_any(14_500.0, 183_400.0, -3_560.0));
+        assert!(!in_any(146_900.0, 46_725.0, -3_413.0));
+        assert!(!in_any(147_900.0, 46_725.0, -3_413.0));
+        assert!(!in_any(151_100.0, 46_725.0, -3_413.0));
+        assert!(!in_any(f64::NAN, 46_725.0, -3_413.0));
+        // Giran and non-Giran predicates are strictly disjoint.
+        assert!(!is_in_other_arena(73_000.0, 142_760.0, -3_768.0));
         assert!(!is_in_giran_arena(-88_000.0, 142_000.0, -3_640.0));
         assert!(!is_in_giran_arena(12_661.0, 183_400.0, -3_560.0));
         assert!(!is_in_giran_arena(149_460.0, 46_725.0, -3_413.0));
