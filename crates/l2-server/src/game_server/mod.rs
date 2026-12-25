@@ -1458,6 +1458,10 @@ impl GameRuntime {
                 .aoi_grid
                 .upsert(entity_id, f64::from(snap.x), f64::from(snap.y));
 
+            if olympiad::is_spectator(&state, char_id) {
+                continue;
+            }
+
             let just_arrived = arrived_set.contains(&entity_id);
             if just_arrived {
                 if let Some(&conn_id) = state.char_to_conn.get(&char_id) {

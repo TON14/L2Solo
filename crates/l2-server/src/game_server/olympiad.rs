@@ -3181,4 +3181,132 @@ mod tests {
         assert!((restored.z - return_pos.2 as f32).abs() < 1.0);
         assert_eq!(state.sessions[&1].actor.as_ref().unwrap().head, return_pos.3);
     }
+
+    #[test]
+    fn olympiad_spectator_movement_blocked_and_pos_not_persisted() {
+        let (_tmp, runtime, mgr_obj, _) = test_runtime("spec_move_guard");
+        let mut state = runtime.state.lock().unwrap();
+        let return_pos = (147_472, -55_232, -2_728, 12_345);
+        let spec_char = seed_player(
+            &runtime,
+            &mut state,
+            1,
+            "headless_1",
+            "HeadlessChar1",
+            76,
+            88,
+            return_pos.0 as f32,
+            return_pos.1 as f32,
+            return_pos.2 as f32,
+        );
+        {
+            let mut st = runtime.store.lock().unwrap();
+            st.record_location(spec_char, return_pos.0, return_pos.1, return_pos.2, return_pos.3, true)
+                .unwrap();
+        }
+        state
+            .last_committed_pos
+            .insert(spec_char, (return_pos.0, return_pos.1, return_pos.2));
+        set_talk(&mut state, 1, mgr_obj, GRAND_OLYMPIAD_MANAGER_NPC_ID, "Grand Olympiad Manager");
+        state.sim.olympiad.matches.push(OlympiadMatch {
+            id: 9,
+            cycle: 1,
+            fight_type: "non-classed",
+            char_a_id: 999_101,
+            char_b_id: 999_102,
+            stadium_idx: 0,
+            return_a: return_pos,
+            return_b: return_pos,
+            started_at_ms: 1_000,
+            started_epoch_ms: 1_000,
+            damage_a: 0.0,
+            damage_b: 0.0,
+            phase: OlympiadMatchPhase::Fighting,
+            defeated_char_id: None,
+            disconnected_char_id: None,
+            last_countdown_sec: None,
+            hud_dirty: false,
+        });
+
+        let ops_of = |cmds: &[OutboundCmd]| -> Vec<u8> {
+            cmds.iter()
+                .filter_map(|c| match c {
+                    OutboundCmd::Send(_, frame) => {
+                        l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let db_loc = |rt: &GameRuntime, cid: i64| -> (i32, i32, i32) {
+            let st = rt.store.lock().unwrap();
+            let ch = st.character_by_id(cid).unwrap();
+            (ch.loc_x, ch.loc_y, ch.loc_z)
+        };
+
+        let mut out = Vec::new();
+        handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "observe", "9"], &mut out);
+        assert!(is_spectator(&state, spec_char));
+        let (ax, ay, az, bx, by, _) = OLYMPIAD_STADIUMS[0];
+        let (ox, oy, oz) = ((ax + bx) / 2, (ay + by) / 2, az + 40);
+
+        // Negative 1: start_player_move_to blocked with no emitted packets.
+        out.clear();
+        assert!(!super::super::movement::start_player_move_to(
+            &mut state,
+            1,
+            ox + 200,
+            oy,
+            oz,
+            &runtime.world_data.water_zones,
+            &mut out,
+        ));
+        assert!(out.is_empty(), "start_player_move_to must stay silent for spectator");
+
+        // Negative 2: on_move_to_location (0x01) rejected with ActionFailed (0x25).
+        out.clear();
+        runtime.on_move_to_location(&mut state, 1, ox + 200, oy, oz, &mut out);
+        let move_ops = ops_of(&out);
+        assert!(move_ops.contains(&0x25) && !move_ops.contains(&0x01), "got {move_ops:?}");
+
+        // Negative 3: on_stop_move (0x36) rejected with ActionFailed (0x25); pos & SQLite untouched.
+        out.clear();
+        runtime.on_stop_move(&mut state, 1, ox + 40, oy, oz, 0, &mut out);
+        let stop_ops = ops_of(&out);
+        assert!(stop_ops.contains(&0x25) && !stop_ops.contains(&0x47), "got {stop_ops:?}");
+        let snap_after_stop = state.hot_world.get_entity(spec_char as u32).unwrap();
+        assert!((snap_after_stop.x - ox as f32).abs() < 1.0);
+        assert!((snap_after_stop.y - oy as f32).abs() < 1.0);
+        assert_eq!(db_loc(&runtime, spec_char), (return_pos.0, return_pos.1, return_pos.2));
+
+        // Negative 4: on_validate_position (0x48) returns early; pos & SQLite untouched.
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, ox + 64, oy, oz, 0, 0, &mut out);
+        assert!(out.is_empty(), "on_validate_position must return early for spectator");
+        let snap_after_val = state.hot_world.get_entity(spec_char as u32).unwrap();
+        assert!((snap_after_val.x - ox as f32).abs() < 1.0);
+        assert!((snap_after_val.y - oy as f32).abs() < 1.0);
+        assert_eq!(db_loc(&runtime, spec_char), (return_pos.0, return_pos.1, return_pos.2));
+
+        // Positive control: leaving observation restores movement and SQLite persistence.
+        out.clear();
+        handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "observe-end"], &mut out);
+        assert!(!is_spectator(&state, spec_char));
+
+        out.clear();
+        runtime.on_move_to_location(&mut state, 1, return_pos.0 + 100, return_pos.1, return_pos.2, &mut out);
+        let pos_move_ops = ops_of(&out);
+        assert!(pos_move_ops.contains(&0x01) && !pos_move_ops.contains(&0x25), "got {pos_move_ops:?}");
+
+        out.clear();
+        runtime.on_stop_move(&mut state, 1, return_pos.0 + 80, return_pos.1, return_pos.2, 0, &mut out);
+        let pos_stop_ops = ops_of(&out);
+        assert!(pos_stop_ops.contains(&0x47) && !pos_stop_ops.contains(&0x25), "got {pos_stop_ops:?}");
+        assert_eq!(db_loc(&runtime, spec_char), (return_pos.0 + 80, return_pos.1, return_pos.2));
+
+        out.clear();
+        runtime.on_validate_position(&mut state, 1, return_pos.0 + 120, return_pos.1, return_pos.2, 0, 0, &mut out);
+        let snap_after_pos_val = state.hot_world.get_entity(spec_char as u32).unwrap();
+        assert!((snap_after_pos_val.x - (return_pos.0 + 120) as f32).abs() < 1.0);
+    }
 }

@@ -1314,6 +1314,16 @@ fn spawn_isolated_d8_harness(
     Ok((h, p))
 }
 
+fn read_char_loc_ro(db_path: &Path, char_name: &str) -> Result<(i32, i32, i32), String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT locX, locY, locZ FROM characters WHERE name = ?1",
+        rusqlite::params![char_name],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(|e| format!("lookup loc for '{char_name}': {e}"))
+}
+
 fn read_olympiad_noble_ro(db_path: &Path, char_name: &str) -> Result<Option<(bool, i64, i64, i64, i64)>, String> {
     let conn = crate::oracles::open_db_readonly(db_path)?;
     let char_id: i64 = conn
@@ -2644,6 +2654,14 @@ fn check_d8_olympiad_live_1v1_match(
         if !m_html.contains("olympiad observe 1") {
             return Err(fail_ev("active Olympiad match missing from matches list", m_html));
         }
+        let c3_id = c3.actor_id().ok_or_else(|| fail_msg("missing c3 actor_id"))?;
+        let c3_pre_loc = read_char_loc_ro(&db_path, SSQ_CHAR_3).map_err(fail_msg)?;
+        if dist_2d_i32(c3_pre_loc.0, c3_pre_loc.1, OLYMPIAD_MANAGER_GODDARD_SPOT.0, OLYMPIAD_MANAGER_GODDARD_SPOT.1) > 250.0 {
+            return Err(fail_ev(
+                "spectator pre-observe SQLite location not at Goddard",
+                format!("loc={c3_pre_loc:?}"),
+            ));
+        }
         let seq_obs = c3.next_seq();
         c3.bypass("olympiad observe 1").map_err(fail_msg)?;
         c3.pump(Duration::from_millis(350));
@@ -2659,6 +2677,48 @@ fn check_d8_olympiad_live_1v1_match(
             return Err(fail_ev(
                 "spectator observation payload invalid",
                 format!("0xdf={obs_xyz:?}, mode={obs_oly_mode:?}, 0x29={obs_ui:?}, 0x2a={obs_spelled:?}"),
+            ));
+        }
+
+        // Negative control: spectator movement (0x01/0x36) must be rejected with ActionFailed
+        // and ValidatePosition (0x48) / server tick must not persist stadium coords to SQLite.
+        let pkt_targets_id = |body: &[u8], op: u8, id: i32| -> bool {
+            body.first() == Some(&op)
+                && body.len() >= 5
+                && i32::from_le_bytes([body[1], body[2], body[3], body[4]]) == id
+        };
+        let seq_sm = c3.next_seq();
+        c3.move_to(-20_614, -21_439, -2_990, -20_814, -21_439, -2_990).map_err(fail_msg)?;
+        c3.pump(Duration::from_millis(200));
+        let spec_move_af = c3.packets_from(seq_sm).any(|p| p.opcode == Some(0x25));
+        let spec_move_emit = c3.packets_from(seq_sm).any(|p| pkt_targets_id(&p.body, 0x01, c3_id));
+
+        let seq_ss = c3.next_seq();
+        c3.stop_move(-20_750, -21_439, -2_990, 0).map_err(fail_msg)?;
+        c3.pump(Duration::from_millis(200));
+        let spec_stop_af = c3.packets_from(seq_ss).any(|p| p.opcode == Some(0x25));
+        let spec_stop_emit = c3.packets_from(seq_ss).any(|p| pkt_targets_id(&p.body, 0x47, c3_id));
+
+        let seq_sv = c3.next_seq();
+        let mut vw = l2_c4_protocol::wire::PacketWriter::new(0x48);
+        vw.write_d(-20_750)
+            .write_d(-21_439)
+            .write_d(-2_990)
+            .write_d(0)
+            .write_d(0);
+        c3.send_packet(vw).map_err(fail_msg)?;
+        c3.pump(Duration::from_millis(350));
+        let spec_val_emit = c3
+            .packets_from(seq_sv)
+            .any(|p| pkt_targets_id(&p.body, 0x61, c3_id) || pkt_targets_id(&p.body, 0x47, c3_id));
+
+        let c3_obs_loc = read_char_loc_ro(&db_path, SSQ_CHAR_3).map_err(fail_msg)?;
+        if !spec_move_af || spec_move_emit || !spec_stop_af || spec_stop_emit || spec_val_emit || c3_obs_loc != c3_pre_loc {
+            return Err(fail_ev(
+                "spectator movement was not blocked or stadium coordinates persisted",
+                format!(
+                    "move_af={spec_move_af}, move_emit={spec_move_emit}, stop_af={spec_stop_af}, stop_emit={spec_stop_emit}, val_emit={spec_val_emit}, pre={c3_pre_loc:?}, obs={c3_obs_loc:?}"
+                ),
             ));
         }
 
@@ -2766,7 +2826,6 @@ fn check_d8_olympiad_live_1v1_match(
         });
         let c1_ret_tp = c1.packets_from(seq_combat).filter(|p| p.opcode == Some(0x28)).filter_map(|p| decode_teleport_to_location(&p.body).ok()).find(|t| t.target_id == c1_id);
         let c2_ret_tp = c2.packets_from(seq_r2).filter(|p| p.opcode == Some(0x28)).filter_map(|p| decode_teleport_to_location(&p.body).ok()).filter(|t| t.target_id == c2_id).last();
-        let c3_id = c3.actor_id().ok_or_else(|| fail_msg("missing c3 actor_id"))?;
         let c3_ret_tp = c3.packets_from(seq_obs).filter(|p| p.opcode == Some(0x28)).filter_map(|p| decode_teleport_to_location(&p.body).ok()).filter(|t| t.target_id == c3_id).last();
         let return_tps_ok = c1_ret_tp.as_ref().is_some_and(|t| dist_2d_i32(t.x, t.y, OLYMPIAD_MANAGER_GODDARD_SPOT.0, OLYMPIAD_MANAGER_GODDARD_SPOT.1) <= 250.0)
             && c2_ret_tp.as_ref().is_some_and(|t| dist_2d_i32(t.x, t.y, OLYMPIAD_MANAGER_GODDARD_SPOT.0, OLYMPIAD_MANAGER_GODDARD_SPOT.1) <= 250.0)
