@@ -97,7 +97,7 @@ const FESTIVAL_GUIDE_DAWN_0_ID: i32 = 8127;
 const FESTIVAL_GUIDE_DAWN_0_SPOT: (i32, i32, i32) = (-79_201, 111_960, -4_896);
 const FESTIVAL_GUIDE_DUSK_0_ID: i32 = 8137;
 const FESTIVAL_GUIDE_DUSK_0_SPOT: (i32, i32, i32) = (-77_192, 87_754, -5_152);
-const DAWN_FESTIVAL_WAVE_0_SPOT: (i32, i32, i32) = (-78_537, 113_839, -4_895);
+const DAWN_FESTIVAL_WAVE_0_SPOT: (i32, i32, i32) = (-79_190, 113_660, -4_895);
 const LITH_SCOUT_ID: i32 = 1166;
 const LITH_SCOUT_SPOT_1: (i32, i32, i32) = (-43_005, 210_862, -5_046);
 const LITH_SCOUT_SPOT_2: (i32, i32, i32) = (-41_862, 213_494, -5_048);
@@ -106,7 +106,7 @@ const SEAL_STONE_RED_ID: i32 = 6362;
 const BLOOD_OFFERING_ID: i32 = 5901;
 const D_GRADE_CLAYMORE_ID: i32 = 70;
 const SOULSHOT_D_ID: i32 = 1463;
-const FESTIVAL_WAVE_0_MOB_IDS: &[i32] = &[12_623, 12_624, 12_625, 12_626];
+const FESTIVAL_WAVE_0_MOB_IDS: &[i32] = &[12_624, 12_625, 12_626, 12_623];
 const RUNE_TOWN_SPOT: (i32, i32) = (36_048, -48_208);
 const YOUNG_KELTIR_ID: i32 = 545;
 const YOUNG_KELTIR_SPOT: (i32, i32, i32) = (-87_140, 251_482, -3_608);
@@ -1018,8 +1018,8 @@ fn equip_festival_fighter(c: &mut C4WireClient, timeout: Duration) -> Result<(),
             c.pump(Duration::from_millis(60));
         }
     }
-    let _ = admin_shop_buy(c, "supply-potions", 1539, 10, timeout);
-    let _ = admin_shop_buy(c, "supply-potions", 5592, 10, timeout);
+    let _ = admin_shop_buy(c, "supply-potions", 1539, 25, timeout);
+    let _ = admin_shop_buy(c, "supply-potions", 5592, 25, timeout);
     if admin_shop_buy(c, "supply-soulshots", SOULSHOT_D_ID, 200, timeout).is_ok() {
         let _ = c.auto_soulshot(SOULSHOT_D_ID, true);
         c.pump(Duration::from_millis(100));
@@ -1035,22 +1035,33 @@ fn kill_target_and_collect_drops(
     my: i32,
     mz: i32,
     pickup_item_ids: &[i32],
+    potion_oids: &[i32],
     timeout: Duration,
 ) -> Result<(), String> {
     // Move into the same catacomb/festival room beside the target so walls cannot block melee/loot.
     let _ = admin_teleport_and_appear(c, mx + 25, my, mz, timeout);
+    for &poid in potion_oids {
+        let _ = c.use_item(poid);
+    }
     let seq_kill = c.next_seq();
     select_target(c, mob_obj_id, mx, my, mz, timeout)?;
     c.attack(mob_obj_id, mx, my, mz, false)?;
     let mut last_send = Instant::now();
+    let mut last_pot = Instant::now();
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut killed = false;
     while Instant::now() < deadline {
-        if last_send.elapsed() >= Duration::from_millis(1_800) {
+        if !potion_oids.is_empty() && last_pot.elapsed() >= Duration::from_millis(1_500) {
+            for &poid in potion_oids {
+                let _ = c.use_item(poid);
+            }
+            last_pot = Instant::now();
+        }
+        if last_send.elapsed() >= Duration::from_millis(1_500) {
             c.attack(mob_obj_id, mx, my, mz, false)?;
             last_send = Instant::now();
         }
-        let _ = c.poll_packet(Duration::from_millis(150));
+        let _ = c.poll_packet(Duration::from_millis(120));
         if c.packets_from(seq_kill).any(|p| {
             p.opcode == Some(0x06)
                 && p.body.len() >= 5
@@ -1094,8 +1105,13 @@ fn kill_target_and_collect_drops(
                 let dmg = i32::from_le_bytes([b[9], b[10], b[11], b[12]]);
                 if dst == mob_obj_id { (cnt + 1, sum + i64::from(dmg)) } else { (cnt, sum) }
             });
+        let die_ids: Vec<i32> = c
+            .packets_from(seq_kill)
+            .filter(|p| p.opcode == Some(0x06) && p.body.len() >= 5)
+            .map(|p| i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]))
+            .collect();
         return Err(format!(
-            "failed to kill target mob object_id={mob_obj_id} at ({mx},{my},{mz}) (to_mob={to_mob_cnt}x={to_mob_dmg}dmg,atk={atk_cnt},samples={atk_samples:?},die={die_cnt},fail={fail_cnt},msgs={msgs:?})"
+            "failed to kill target mob object_id={mob_obj_id} at ({mx},{my},{mz}) (to_mob={to_mob_cnt}x={to_mob_dmg}dmg,atk={atk_cnt},samples={atk_samples:?},die={die_cnt}:{die_ids:?},fail={fail_cnt},msgs={msgs:?})"
         ));
     }
     if !pickup_item_ids.is_empty() {
@@ -1156,6 +1172,7 @@ fn loot_seal_stones_from_lith_scout(
             mob.y,
             mob.z,
             &[SEAL_STONE_BLUE_ID, SEAL_STONE_RED_ID],
+            &[],
             timeout,
         )?;
     }
@@ -1179,7 +1196,7 @@ fn wait_for_festival_window_register(
 ) -> Result<(), String> {
     talk_to_npc_at(c, guide_id, guide_spot, timeout)?;
     // Negative control: before the festival window opens (or on closed state), verify server rejects cleanly.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(80);
     while Instant::now() < deadline {
         let seq = c.next_seq();
         c.bypass(&format!("seven-signs festival register {stone_id}"))?;
@@ -1211,15 +1228,20 @@ fn wait_for_festival_wave_mob(
             .filter(|p| p.opcode == Some(0x06) && p.body.len() >= 5)
             .map(|p| i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]))
             .collect();
+        let mut best: Option<(usize, i32, i32, i32, i32)> = None;
         for p in c.packets_from(seq0) {
             if p.opcode == Some(0x16)
                 && let Ok(h) = decode_npc_info_header(&p.body)
-                && FESTIVAL_WAVE_0_MOB_IDS.contains(&h.template_id)
+                && let Some(rank) = FESTIVAL_WAVE_0_MOB_IDS.iter().position(|&id| id == h.template_id)
                 && !excluded.contains(&h.object_id)
                 && !dead_ids.contains(&h.object_id)
+                && best.is_none_or(|b| rank < b.0)
             {
-                return Ok((h.object_id, h.x, h.y, h.z));
+                best = Some((rank, h.object_id, h.x, h.y, h.z));
             }
+        }
+        if let Some((_, oid, x, y, z)) = best {
+            return Ok((oid, x, y, z));
         }
         let _ = c.poll_packet(Duration::from_millis(120));
     }
@@ -1240,21 +1262,24 @@ fn score_live_dawn_festival_kills(
         DAWN_FESTIVAL_WAVE_0_SPOT.2,
         timeout,
     )?;
+    let potion_oids: Vec<i32> = leader
+        .packets_from(0)
+        .filter(|p| p.opcode == Some(0x1b))
+        .filter_map(|p| decode_items_list(&p.body).ok())
+        .last()
+        .map(|inv| {
+            inv.items
+                .into_iter()
+                .filter(|i| i.item_id == 1539 || i.item_id == 5592)
+                .map(|i| i.object_id)
+                .collect()
+        })
+        .unwrap_or_default();
     let mut excluded = HashSet::new();
     for _kill_idx in 0..target_kills {
         let (oid, mx, my, mz) = wait_for_festival_wave_mob(leader, &excluded, timeout)?;
         excluded.insert(oid);
-        kill_target_and_collect_drops(leader, oid, mx, my, mz, &[], timeout)?;
-        let hp_pot = leader
-            .packets_from(0)
-            .filter(|p| p.opcode == Some(0x1b))
-            .filter_map(|p| decode_items_list(&p.body).ok())
-            .last()
-            .and_then(|inv| inv.items.into_iter().find(|i| i.item_id == 1539))
-            .map(|i| i.object_id);
-        if let Some(pot_oid) = hp_pot {
-            let _ = leader.use_item(pot_oid);
-        }
+        kill_target_and_collect_drops(leader, oid, mx, my, mz, &[], &potion_oids, timeout)?;
     }
     let offerings = read_item_total_ro(db_path, leader_name, BLOOD_OFFERING_ID)?;
     if offerings < target_kills {
@@ -1370,7 +1395,7 @@ fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Dura
     //    (NOT 0 and NOT raw 2) and p2 emits bracket 0 Dawn winning score >= 2!
     let _slot = config.acquire_server_slot();
     let ini = format!(
-        "{}\n[General]\ndropChanceRate = 50\n\n[SevenSigns]\nphaseMinutes = 2\ndawnFee = 0\nfestivalMinPlayers = 1\n",
+        "{}\n[General]\ndropChanceRate = 50\n\n[SevenSigns]\nphaseMinutes = 3\ndawnFee = 0\nfestivalMinPlayers = 1\n",
         oracle_base_ini_content()
     );
     let opts = HarnessOptions {
