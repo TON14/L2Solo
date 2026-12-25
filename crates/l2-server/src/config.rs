@@ -469,6 +469,42 @@ impl Default for SevenSignsConfig {
 }
 
 /// Complete typed server configuration.
+/// Optional `[Olympiad]` settings with C4 defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OlympiadConfig {
+    pub window_start_hour: i64,
+    pub window_end_hour: i64,
+    pub prep_seconds: i64,
+    pub match_seconds: i64,
+}
+
+impl Default for OlympiadConfig {
+    fn default() -> Self {
+        Self {
+            window_start_hour: 20,
+            window_end_hour: 24,
+            prep_seconds: l2_siege_core::olympiad::OLYMPIAD_PREP_SECONDS,
+            match_seconds: l2_siege_core::olympiad::OLYMPIAD_MATCH_SECONDS,
+        }
+    }
+}
+
+/// Optional `[Rift]` settings with C4 defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiftConfig {
+    pub room_duration_seconds: i64,
+    pub max_rotations: u32,
+}
+
+impl Default for RiftConfig {
+    fn default() -> Self {
+        Self {
+            room_duration_seconds: l2_siege_core::rift::RIFT_ROOM_DURATION_MS / 1_000,
+            max_rotations: l2_siege_core::rift::RIFT_MAX_ROTATIONS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ServerConfig {
     pub auth: AuthConfig,
@@ -483,6 +519,8 @@ pub struct ServerConfig {
     pub sieges: SiegesConfig,
     pub clan_wars: ClanWarsConfig,
     pub seven_signs: SevenSignsConfig,
+    pub olympiad: OlympiadConfig,
+    pub rift: RiftConfig,
     pub enchant: l2_items_core::enchant_rules::EnchantConfig,
 }
 
@@ -1190,6 +1228,82 @@ fn build_server_config(
     }
     if let Some(v) = get_opt(ini, "SevenSigns", "mammonMinutes") {
         cfg.seven_signs.mammon_minutes = parse_u32("SevenSigns", "mammonMinutes", v)?;
+    }
+
+    // [Olympiad]
+    if let Some(v) = get_opt(ini, "Olympiad", "windowStartHour") {
+        let h = parse_i64_nonneg("Olympiad", "windowStartHour", v)?;
+        if h > 23 {
+            return Err(ConfigError::InvalidValue {
+                section: "Olympiad".to_string(),
+                key: "windowStartHour".to_string(),
+                value: v.to_string(),
+                reason: "must be in 0..=23".to_string(),
+            });
+        }
+        cfg.olympiad.window_start_hour = h;
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "windowEndHour") {
+        let h = parse_i64_nonneg("Olympiad", "windowEndHour", v)?;
+        if h > 24 {
+            return Err(ConfigError::InvalidValue {
+                section: "Olympiad".to_string(),
+                key: "windowEndHour".to_string(),
+                value: v.to_string(),
+                reason: "must be in 0..=24".to_string(),
+            });
+        }
+        cfg.olympiad.window_end_hour = h;
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "prepSeconds") {
+        let s = parse_i64_nonneg("Olympiad", "prepSeconds", v)?;
+        if !(1..=300).contains(&s) {
+            return Err(ConfigError::InvalidValue {
+                section: "Olympiad".to_string(),
+                key: "prepSeconds".to_string(),
+                value: v.to_string(),
+                reason: "must be in 1..=300".to_string(),
+            });
+        }
+        cfg.olympiad.prep_seconds = s;
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "matchSeconds") {
+        let s = parse_i64_nonneg("Olympiad", "matchSeconds", v)?;
+        if !(5..=600).contains(&s) {
+            return Err(ConfigError::InvalidValue {
+                section: "Olympiad".to_string(),
+                key: "matchSeconds".to_string(),
+                value: v.to_string(),
+                reason: "must be in 5..=600".to_string(),
+            });
+        }
+        cfg.olympiad.match_seconds = s;
+    }
+
+    // [Rift]
+    if let Some(v) = get_opt(ini, "Rift", "roomDurationSeconds") {
+        let s = parse_i64_nonneg("Rift", "roomDurationSeconds", v)?;
+        if !(1..=3600).contains(&s) {
+            return Err(ConfigError::InvalidValue {
+                section: "Rift".to_string(),
+                key: "roomDurationSeconds".to_string(),
+                value: v.to_string(),
+                reason: "must be in 1..=3600".to_string(),
+            });
+        }
+        cfg.rift.room_duration_seconds = s;
+    }
+    if let Some(v) = get_opt(ini, "Rift", "maxRotations") {
+        let r = parse_u32("Rift", "maxRotations", v)?;
+        if !(1..=20).contains(&r) {
+            return Err(ConfigError::InvalidValue {
+                section: "Rift".to_string(),
+                key: "maxRotations".to_string(),
+                value: v.to_string(),
+                reason: "must be in 1..=20".to_string(),
+            });
+        }
+        cfg.rift.max_rotations = r;
     }
     if let Some(v) = get_opt(ini, "Enchant", "weaponChance") {
         cfg.enchant.weapon_chance = parse_chance_pct("Enchant", "weaponChance", v)?;

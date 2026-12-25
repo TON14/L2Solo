@@ -229,6 +229,8 @@ pub(super) enum BypassCommand {
     AdminSavedLocations,
     AdminShop,
     AdminFullBuff,
+    AdminGiveItem,
+    AdminGrantNoblesse,
     ChangeClass,
     Clan,
     ClanHall,
@@ -277,6 +279,8 @@ impl BypassCommand {
         Self::AdminSavedLocations,
         Self::AdminShop,
         Self::AdminFullBuff,
+        Self::AdminGiveItem,
+        Self::AdminGrantNoblesse,
         Self::ChangeClass,
         Self::Clan,
         Self::ClanHall,
@@ -326,6 +330,8 @@ impl BypassCommand {
             "admin-saved-locations" => Some(Self::AdminSavedLocations),
             "admin-shop" => Some(Self::AdminShop),
             "admin-full-buff" => Some(Self::AdminFullBuff),
+            "admin-give-item" => Some(Self::AdminGiveItem),
+            "admin-grant-noblesse" => Some(Self::AdminGrantNoblesse),
             "change-class" => Some(Self::ChangeClass),
             "clan" => Some(Self::Clan),
             "clan-hall" => Some(Self::ClanHall),
@@ -378,6 +384,8 @@ impl BypassCommand {
             Self::AdminSavedLocations => "admin-saved-locations",
             Self::AdminShop => "admin-shop",
             Self::AdminFullBuff => "admin-full-buff",
+            Self::AdminGiveItem => "admin-give-item",
+            Self::AdminGrantNoblesse => "admin-grant-noblesse",
             Self::ChangeClass => "change-class",
             Self::Clan => "clan",
             Self::ClanHall => "clan-hall",
@@ -430,6 +438,8 @@ impl BypassCommand {
             Self::AdminSavedLocations => super::admin::handle_bypass_admin_saved_locations,
             Self::AdminShop => super::admin::handle_bypass_admin_shop,
             Self::AdminFullBuff => super::admin::handle_bypass_admin_full_buff,
+            Self::AdminGiveItem => super::admin::handle_bypass_admin_give_item,
+            Self::AdminGrantNoblesse => super::admin::handle_bypass_admin_grant_noblesse,
             Self::ChangeClass => super::admin::handle_bypass_change_class,
             Self::Clan => super::clan::handle_bypass_clan,
             Self::ClanHall => super::clan_hall::handle_bypass_clan_hall,
@@ -1528,7 +1538,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 44);
+        assert_eq!(BypassCommand::ALL.len(), 46);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");

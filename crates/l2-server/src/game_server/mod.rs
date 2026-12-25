@@ -1538,6 +1538,7 @@ impl GameRuntime {
         fishing::tick_fishing(&mut state, now_ms, &mut outbound);
         let rift_now_ms = state.epoch_now_ms();
         rift::tick_rift(
+            &self.world_data,
             &mut state,
             rift_now_ms,
             self.opts.aoi_radius,
