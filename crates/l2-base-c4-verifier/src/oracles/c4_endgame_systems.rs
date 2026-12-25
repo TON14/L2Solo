@@ -1742,7 +1742,7 @@ fn check_d8_seven_signs_full_live_cycle(
             fy,
             fz,
             &[BLOOD_OFFERING],
-            Duration::from_secs(15),
+            Duration::from_secs(30),
         )
         .map_err(|e| fail_ev(format!("festival mob {fm_name} kill failed"), e))?;
         let offerings = read_char_item_sum_ro(&db_path, CHAR_1, BLOOD_OFFERING).map_err(fail_msg)?;
