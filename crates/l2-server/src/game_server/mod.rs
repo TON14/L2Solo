@@ -1611,9 +1611,13 @@ impl GameRuntime {
                     Some((actor.char_id, f64::from(snap.x), f64::from(snap.y)))
                 })
                 .collect();
+            let was_uninitialized = !state.sim.sieges_initialized;
             siege::ensure_castles_initialized(&mut state.sim, &self.store, epoch_now_i64);
             let newly_activated =
                 siege::tick_base_siege_start_and_missed(&mut state.sim, epoch_now_i64);
+            if was_uninitialized {
+                siege::reconcile_boot_battle_owners(&self.store, &mut state, epoch_now_i64);
+            }
             state.sim.last_siege_tick_ms = epoch_now_i64;
             let t_bots = bots_enabled.then(Instant::now);
             bots::tick_living_world(
@@ -1630,11 +1634,14 @@ impl GameRuntime {
             let cleared = siege::finalize_ended_sieges(&mut state.sim, epoch_now_i64);
             if !cleared.is_empty() {
                 bots::on_sieges_cleared(&mut state.sim.living, &cleared);
+                for &castle_id in &cleared {
+                    state.npc_world.siege_runtime.former_owners.remove(&castle_id);
+                    state.npc_world.siege_runtime.original_owners.remove(&castle_id);
+                    state.npc_world.siege_runtime.battle_ends_at.remove(&castle_id);
+                }
                 if let Ok(mut st) = self.store.lock() {
                     let t_sql = Instant::now();
                     for castle_id in cleared {
-                        state.npc_world.siege_runtime.former_owners.remove(&castle_id);
-                        state.npc_world.siege_runtime.original_owners.remove(&castle_id);
                         if let Err(err) =
                             st.save_castle_siege_registrations(i64::from(castle_id), &[])
                         {
@@ -1941,7 +1948,14 @@ impl GameServer {
             geodata.shared_cache(),
             geodata.shared_barriers(),
         );
-        siege::hydrate_castle_ownership_into_runtime(&store, &mut npc_world.siege_runtime);
+        let boot_epoch_ms = sim
+            .epoch_origin_ms
+            .saturating_add(wall_clock.now_ms() as i64);
+        siege::hydrate_castle_ownership_into_runtime(
+            &store,
+            &mut npc_world.siege_runtime,
+            boot_epoch_ms,
+        );
         if let Ok(st) = store.lock() {
             match st.fetch_all_clan_wars() {
                 Ok(wars) => {
