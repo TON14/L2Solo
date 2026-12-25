@@ -1288,18 +1288,20 @@ pub(super) fn tick_clan_halls(
                     row.mp_level = 0;
                     row.exp_level = 0;
                     row.support_level = 0;
-                    regen_refresh_clans.push(row.owner_clan_id);
-                    cache_updates.push((row.clone(), row.owner_clan_id));
                 }
                 if let Err(err) = st.collect_clan_hall_rent_atomic(leader_id, total_due, &row) {
                     eprintln!("clan_hall rent collect tick error (hall {}): {err}", row.hall_id);
+                } else if disable_funcs {
+                    let owner_clan_id = row.owner_clan_id;
+                    regen_refresh_clans.push(owner_clan_id);
+                    cache_updates.push((row, owner_clan_id));
                 }
             } else {
                 row.cost_fail = row.cost_fail.saturating_add(1);
                 let (next_cost_active, auto_sale) = clan_hall_rent_fail_outcome(row.cost_fail);
-                if repossessed || owner_cleared || auto_sale || !next_cost_active {
-                    let prev_owner = row.owner_clan_id;
-                    regen_refresh_clans.push(prev_owner);
+                let repossessing = repossessed || owner_cleared || auto_sale || !next_cost_active;
+                let prev_owner = row.owner_clan_id;
+                if repossessing {
                     row.owner_clan_id = 0;
                     row.state = 1;
                     row.auction_end_at = clan_hall_auction_end(now_sec, 7);
@@ -1310,13 +1312,15 @@ pub(super) fn tick_clan_halls(
                     row.mp_level = 0;
                     row.exp_level = 0;
                     row.support_level = 0;
-                    cache_updates.push((row.clone(), prev_owner));
                 } else {
                     // Retry at most once per day across the 7-day grace window.
                     row.next_rent_retry_at = now_sec.saturating_add(DAY_SEC);
                 }
                 if let Err(err) = st.upsert_clan_hall(&row) {
                     eprintln!("clan_hall rent failure tick error (hall {}): {err}", row.hall_id);
+                } else if repossessing {
+                    regen_refresh_clans.push(prev_owner);
+                    cache_updates.push((row, prev_owner));
                 }
             }
         }
@@ -1986,10 +1990,22 @@ mod tests {
         let mut out = Vec::new();
         place_bid(&runtime, &mut state, 3, def_b.id, def_b.minimum_bid, 1_700_000_000, &mut out);
         assert!(runtime.store.lock().unwrap().clan_hall_bid_for_clan(def_b.id, clan_c).is_none());
-        // Insert a residual bid row directly and verify finalize_expired_dissolving_clans refunds & deletes it.
+        // Insert a residual bid row directly alongside a stale PendingHot Adena write,
+        // and verify finalize_expired_dissolving_clans refunds the bid, clears self.pending,
+        // and survives a subsequent flush_hot_wal() without overwriting the refund.
         let adena_before = {
             let mut st = runtime.store.lock().unwrap();
             let b_before = total_character_adena(&st, lead_c);
+            let adena_item_id = st
+                .character_by_id(lead_c)
+                .unwrap()
+                .items
+                .iter()
+                .find(|it| it.self_id == ADENA_ITEM_ID)
+                .unwrap()
+                .id;
+            st.record_item_amount(lead_c, adena_item_id, b_before, false)
+                .unwrap();
             st.upsert_clan_hall_bid(def_b.id, clan_c, 12_345, 1_700_000_000).unwrap();
             b_before
         };
@@ -1999,9 +2015,10 @@ mod tests {
             .unwrap()
             .finalize_expired_dissolving_clans(now_epoch)
             .unwrap();
-        assert!(finalized.iter().any(|(cid, _)| *cid == clan_c));
+        assert!(finalized.iter().any(|f| f.clan_id == clan_c));
         {
-            let st = runtime.store.lock().unwrap();
+            let mut st = runtime.store.lock().unwrap();
+            let _ = st.flush_hot_wal();
             assert!(st.clan_hall_bid_for_clan(def_b.id, clan_c).is_none());
             assert_eq!(total_character_adena(&st, lead_c), adena_before + 12_345);
         }

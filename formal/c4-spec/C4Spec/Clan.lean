@@ -421,21 +421,32 @@ def applyExit (code : ExitCode) (now : Int) (m : MemberRecord) : Option MemberRe
 
 /-- Ordered dissolve result codes. -/
 inductive DissolveCode
-  | ok | noClan | notLeader | hallOwnedOrBid
+  | ok | noClan | notLeader | hallOwnedOrBid | alreadyDissolving
   deriving DecidableEq, Repr
 
-/-- Only the leader may dissolve, and only while the clan neither owns nor bids on
-a clan hall. -/
-def dissolveCheck (inClan isLeader hallOwnedOrBid : Bool) : DissolveCode :=
+/-- C4 pending clan dissolution window: 7 days in milliseconds. -/
+def dissolvePendingMs : Nat := 604800000
+
+/-- C4 leader clan-creation cooldown after initiating dissolution: 10 days in milliseconds. -/
+def clanCreatePenaltyMs : Nat := 864000000
+
+/-- `(dissolvingExpiry, leaderCreateExpiry) = (now + 7d, now + 10d)` when dissolution starts. -/
+def dissolveExpiries (now : Int) : Int × Int :=
+  (now + (dissolvePendingMs : Int), now + (clanCreatePenaltyMs : Int))
+
+/-- Only the leader may dissolve, only while the clan neither owns nor bids on a clan hall,
+and only when dissolution is not already pending (`dissolvingExpiryTime > 0`). -/
+def dissolveCheck (inClan isLeader hallOwnedOrBid alreadyDissolving : Bool) : DissolveCode :=
   if !inClan then .noClan
   else if !isLeader then .notLeader
   else if hallOwnedOrBid then .hallOwnedOrBid
+  else if alreadyDissolving then .alreadyDissolving
   else .ok
 
-/-- Member state after dissolve: clan/privileges/title cleared and both expiries
-reset (no penalty, name reusable). -/
+/-- Member state after finalization of a 7-day pending dissolve: clan/privileges/title/joinExpiry
+are cleared while `createExpiry` is preserved so the leader's 10-day create cooldown survives. -/
 def dissolvedMember (m : MemberRecord) : MemberRecord :=
-  { m with clanId := 0, privileges := 0, title := [], joinExpiry := 0, createExpiry := 0 }
+  { m with clanId := 0, privileges := 0, title := [], joinExpiry := 0 }
 
 /-- Minimal world state for dissolve invariants. -/
 structure ClanWorld where

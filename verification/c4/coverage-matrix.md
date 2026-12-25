@@ -6157,7 +6157,7 @@ Goal scope: Clans/alliances, clan wars, sieges/castles/clan halls, Seven Signs, 
 - Area: Clans and alliances
 - In scope: yes
 - Formula: Only the leader may dissolve; refused while the clan owns or bids on a clan hall or has dissolvingExpiryTime > 0; schedules 7-day pending dissolution (dissolvingExpiryTime = now + 7d) and 10-day leader create cooldown (clanCreateExpiryTime = now + 10d); tick finalization releases all members (online/offline) with clanId 0, privileges 0, title empty, joinExpiry 0 while preserving leader create expiry, removes the clan row, and makes the name reusable; evaluate_clan_dissolve models the post-finalization eligibility/reset contract.
-- Model: Clean-room C4Spec dissolve model: leader-only, hall-owned/bid refusal, member release clearing clan/privileges/title/expiries, clan row removal and name reuse; 9 audited theorems.
+- Model: Clean-room C4Spec dissolve model: leader-only, hall-owned/bid and alreadyDissolving refusal, 7-day pending dissolution and 10-day leader create cooldown (dissolveExpiries), member release clearing clan/privileges/title/joinExpiry while preserving createExpiry, clan row removal and name reuse; 9 audited theorems.
 - C4 authority: C4 client/public C4 (https://l2hub.info/c4/...) > public C4 reference emulators at pinned commits > pre-cutover L2Solo JS reference at commit b7df731ac2c00d773611f4e354ed4615398aa414
 - Semantic owner: l2-clan-core membership/privilege/war kernels and l2-server clan paths; row owner: cov-d67
 - Public citations: `l2solo-js-clan-service`, `l2solo-js-clan-bypass`, `l2solo-js-database`

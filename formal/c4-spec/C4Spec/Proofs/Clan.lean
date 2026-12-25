@@ -618,14 +618,19 @@ theorem oustCheck_code_iff (inClan isLeader targetFound targetSelf : Bool) (c : 
       (c = .ok ∧ inClan = true ∧ isLeader = true ∧ targetFound = true ∧ targetSelf = false) := by
   unfold oustCheck
   cases inClan <;> cases isLeader <;> cases targetFound <;> cases targetSelf <;> cases c <;> simp
-theorem dissolveCheck_code_iff (inClan isLeader hallOwnedOrBid : Bool) (c : DissolveCode) :
-    dissolveCheck inClan isLeader hallOwnedOrBid = c ↔
+theorem dissolveCheck_code_iff (inClan isLeader hallOwnedOrBid alreadyDissolving : Bool)
+    (c : DissolveCode) :
+    dissolveCheck inClan isLeader hallOwnedOrBid alreadyDissolving = c ↔
       (c = .noClan ∧ inClan = false) ∨
       (c = .notLeader ∧ inClan = true ∧ isLeader = false) ∨
       (c = .hallOwnedOrBid ∧ inClan = true ∧ isLeader = true ∧ hallOwnedOrBid = true) ∨
-      (c = .ok ∧ inClan = true ∧ isLeader = true ∧ hallOwnedOrBid = false) := by
+      (c = .alreadyDissolving ∧ inClan = true ∧ isLeader = true ∧ hallOwnedOrBid = false ∧
+        alreadyDissolving = true) ∨
+      (c = .ok ∧ inClan = true ∧ isLeader = true ∧ hallOwnedOrBid = false ∧
+        alreadyDissolving = false) := by
   unfold dissolveCheck
-  cases inClan <;> cases isLeader <;> cases hallOwnedOrBid <;> cases c <;> simp
+  cases inClan <;> cases isLeader <;> cases hallOwnedOrBid <;> cases alreadyDissolving <;>
+    cases c <;> simp
 
 theorem removedMember_fields (now : Int) (m : MemberRecord) :
     (removedMember now m).clanId = 0 ∧ (removedMember now m).privileges = 0 ∧
@@ -655,15 +660,18 @@ theorem applyExit_oust_ok (now : Int) (m : MemberRecord) :
 /-! ## Dissolve and clan-hall block -/
 
 theorem dissolveCheck_known :
-    dissolveCheck true true false = .ok ∧ dissolveCheck false true false = .noClan ∧
-    dissolveCheck true false false = .notLeader ∧
-    dissolveCheck true true true = .hallOwnedOrBid := by decide
+    dissolveCheck true true false false = .ok ∧
+    dissolveCheck false true false false = .noClan ∧
+    dissolveCheck true false false false = .notLeader ∧
+    dissolveCheck true true true false = .hallOwnedOrBid ∧
+    dissolveCheck true true false true = .alreadyDissolving ∧
+    dissolveExpiries 1000 = (604801000, 864001000) := by decide
 
 theorem dissolvedMember_fields (m : MemberRecord) :
     (dissolvedMember m).clanId = 0 ∧ (dissolvedMember m).privileges = 0 ∧
     (dissolvedMember m).title = [] ∧ (dissolvedMember m).joinExpiry = 0 ∧
-    (dissolvedMember m).createExpiry = 0 := by
-  unfold dissolvedMember; decide
+    (dissolvedMember m).createExpiry = m.createExpiry := by
+  unfold dissolvedMember; simp
 
 theorem dissolveWorld_clan_removed (w : ClanWorld) :
     (dissolveWorld .ok w).clanExists = false := rfl
@@ -674,18 +682,19 @@ theorem dissolveWorld_member_count (w : ClanWorld) :
   simp [dissolveWorld]
 theorem dissolveWorld_members_cleared (w : ClanWorld) :
     ∀ m ∈ (dissolveWorld .ok w).members,
-      m.clanId = 0 ∧ m.privileges = 0 ∧ m.title = [] ∧ m.joinExpiry = 0 ∧
-      m.createExpiry = 0 := by
+      m.clanId = 0 ∧ m.privileges = 0 ∧ m.title = [] ∧ m.joinExpiry = 0 := by
   intro m hm
   simp only [dissolveWorld, if_true, List.mem_map] at hm
   rcases hm with ⟨origin, _, rfl⟩
-  exact dissolvedMember_fields origin
+  have h := dissolvedMember_fields origin
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
 theorem dissolveWorld_rejected (code : DissolveCode) (h : code ≠ .ok) (w : ClanWorld) :
     dissolveWorld code w = w := by
   unfold dissolveWorld; simp [h]
-theorem dissolveWorld_hall_block_unchanged (w : ClanWorld) (h : w.hallOwnedOrBid = true) :
-    dissolveWorld (dissolveCheck w.clanExists true w.hallOwnedOrBid) w = w := by
-  cases w.clanExists <;> simp [dissolveCheck, dissolveWorld, h]
+theorem dissolveWorld_hall_block_unchanged (w : ClanWorld) (already : Bool)
+    (h : w.hallOwnedOrBid = true) :
+    dissolveWorld (dissolveCheck w.clanExists true w.hallOwnedOrBid already) w = w := by
+  cases w.clanExists <;> cases already <;> simp [dissolveCheck, dissolveWorld, h]
 
 /-! ## Clan level-up costs and atomic spending -/
 

@@ -303,11 +303,12 @@ pub fn check_clan_exit(
     }
 }
 
-/// Post-dissolution state contract applied when a clan dissolves.
+/// C4 clan dissolution schedule and post-finalization contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClanDissolveOutcome {
     pub ok: bool,
     pub code: Option<&'static str>,
+    pub dissolving_expiry: i64,
     pub member_clan_id: i64,
     pub member_privileges: i32,
     pub member_title: &'static str,
@@ -316,11 +317,12 @@ pub struct ClanDissolveOutcome {
     pub name_reusable: bool,
 }
 
-/// Checks C4 clan dissolution eligibility.
+/// Checks C4 clan dissolution eligibility (including rejecting already-pending dissolution).
 pub fn check_clan_dissolve(
     in_clan: bool,
     is_leader: bool,
     hall_owned_or_bid: bool,
+    already_dissolving: bool,
 ) -> Result<(), &'static str> {
     if !in_clan {
         return Err("no_clan");
@@ -331,35 +333,41 @@ pub fn check_clan_dissolve(
     if hall_owned_or_bid {
         return Err("clan_hall_owned_or_bid");
     }
+    if already_dissolving {
+        return Err("already_dissolving");
+    }
     Ok(())
 }
 
-/// Evaluates C4 clan dissolution eligibility and post-finalization member/name reset contract.
-///
-/// Note: in `l2-server`, initiating dissolution schedules a 7-day pending dissolve
-/// plus a 10-day leader clan-create cooldown (`clan_dissolve_expiries` /
-/// `persistence::schedule_clan_dissolve`); once the pending timer expires,
-/// `persistence::finalize_expired_dissolving_clans` releases members using this
-/// reset contract while preserving the leader's 10-day `clanCreateExpiryTime`.
+/// Evaluates C4 clan dissolution eligibility, 7-day pending dissolve expiry,
+/// 10-day leader `clanCreateExpiryTime` cooldown (preserved across finalization),
+/// and post-finalization member/name reset contract.
 pub fn evaluate_clan_dissolve(
     in_clan: bool,
     is_leader: bool,
     hall_owned_or_bid: bool,
+    already_dissolving: bool,
+    now_ms: i64,
 ) -> ClanDissolveOutcome {
-    match check_clan_dissolve(in_clan, is_leader, hall_owned_or_bid) {
-        Ok(()) => ClanDissolveOutcome {
-            ok: true,
-            code: None,
-            member_clan_id: 0,
-            member_privileges: 0,
-            member_title: "",
-            member_join_expiry: 0,
-            member_create_expiry: 0,
-            name_reusable: true,
-        },
+    match check_clan_dissolve(in_clan, is_leader, hall_owned_or_bid, already_dissolving) {
+        Ok(()) => {
+            let (dissolving_expiry, create_expiry) = clan_dissolve_expiries(now_ms);
+            ClanDissolveOutcome {
+                ok: true,
+                code: None,
+                dissolving_expiry,
+                member_clan_id: 0,
+                member_privileges: 0,
+                member_title: "",
+                member_join_expiry: 0,
+                member_create_expiry: create_expiry,
+                name_reusable: true,
+            }
+        }
         Err(code) => ClanDissolveOutcome {
             ok: false,
             code: Some(code),
+            dissolving_expiry: 0,
             member_clan_id: 0,
             member_privileges: 0,
             member_title: "",
@@ -634,24 +642,29 @@ mod tests {
 
     #[test]
     fn evaluate_clan_dissolve_returns_reset_contract_only_when_allowed() {
-        let ok = evaluate_clan_dissolve(true, true, false);
+        let now = 1_000i64;
+        let ok = evaluate_clan_dissolve(true, true, false, false, now);
         assert!(ok.ok);
         assert_eq!(ok.code, None);
+        assert_eq!(ok.dissolving_expiry, now + CLAN_DISSOLVE_PENDING_MS);
         assert_eq!(ok.member_clan_id, 0);
         assert_eq!(ok.member_privileges, 0);
         assert_eq!(ok.member_title, "");
         assert_eq!(ok.member_join_expiry, 0);
-        assert_eq!(ok.member_create_expiry, 0);
+        assert_eq!(ok.member_create_expiry, now + CLAN_CREATE_PENALTY_MS);
         assert!(ok.name_reusable);
 
-        for (in_clan, is_leader, hall, code) in [
-            (false, false, false, "no_clan"),
-            (true, false, false, "not_leader"),
-            (true, true, true, "clan_hall_owned_or_bid"),
+        for (in_clan, is_leader, hall, pending, code) in [
+            (false, false, false, false, "no_clan"),
+            (true, false, false, false, "not_leader"),
+            (true, true, true, false, "clan_hall_owned_or_bid"),
+            (true, true, false, true, "already_dissolving"),
         ] {
-            let err = evaluate_clan_dissolve(in_clan, is_leader, hall);
+            let err = evaluate_clan_dissolve(in_clan, is_leader, hall, pending, now);
             assert!(!err.ok);
             assert_eq!(err.code, Some(code));
+            assert_eq!(err.dissolving_expiry, 0);
+            assert_eq!(err.member_create_expiry, 0);
             assert!(!err.name_reusable);
         }
     }

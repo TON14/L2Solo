@@ -2066,16 +2066,19 @@
       "inputs": {
         "inClan": true,
         "isLeader": true,
-        "hallOwnedOrBid": false
+        "hallOwnedOrBid": false,
+        "alreadyDissolving": false,
+        "now": 1000
       },
       "expected": {
         "ok": true,
         "code": null,
+        "dissolvingExpiry": 604801000,
         "memberClanId": 0,
         "memberPrivileges": 0,
         "memberTitle": "",
         "memberJoinExpiry": 0,
-        "memberCreateExpiry": 0,
+        "memberCreateExpiry": 864001000,
         "nameReusable": true
       },
       "provenance": {
@@ -2106,7 +2109,9 @@
       "inputs": {
         "inClan": true,
         "isLeader": false,
-        "hallOwnedOrBid": false
+        "hallOwnedOrBid": false,
+        "alreadyDissolving": false,
+        "now": 1000
       },
       "expected": {
         "ok": false,
@@ -2140,7 +2145,9 @@
       "inputs": {
         "inClan": false,
         "isLeader": true,
-        "hallOwnedOrBid": false
+        "hallOwnedOrBid": false,
+        "alreadyDissolving": false,
+        "now": 1000
       },
       "expected": {
         "ok": false,
@@ -2174,11 +2181,49 @@
       "inputs": {
         "inClan": true,
         "isLeader": true,
-        "hallOwnedOrBid": true
+        "hallOwnedOrBid": true,
+        "alreadyDissolving": false,
+        "now": 1000
       },
       "expected": {
         "ok": false,
         "code": "clan_hall_owned_or_bid"
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-js-clan-rules",
+          "l2solo-js-clan-service",
+          "l2solo-js-clan-invite",
+          "l2solo-js-clan-bypass",
+          "l2solo-js-clan-request-join",
+          "l2solo-js-clan-request-answer",
+          "l2solo-js-clan-request-withdraw",
+          "l2solo-js-clan-request-oust",
+          "l2solo-js-clan-request-crest",
+          "l2solo-js-clan-request-title",
+          "l2solo-js-clan-request-power",
+          "l2solo-js-clan-level-sp",
+          "l2solo-js-clan-alliance-rules",
+          "l2solo-rust-c4-rules-core",
+          "lisvus-npc-sql"
+        ]
+      }
+    },
+    {
+      "id": "dissolve-already-pending",
+      "ruleId": "clan.dissolve",
+      "arithmetic": "boolean+state",
+      "inputs": {
+        "inClan": true,
+        "isLeader": true,
+        "hallOwnedOrBid": false,
+        "alreadyDissolving": true,
+        "now": 1000
+      },
+      "expected": {
+        "ok": false,
+        "code": "already_dissolving"
       },
       "provenance": {
         "method": "reference_formula",

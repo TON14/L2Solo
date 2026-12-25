@@ -78,11 +78,14 @@ function refMembershipExit(i) {
   }
   return { ok: true, code: null, clanId: 0, privileges: 0, title: '', joinExpiry: i.now + JOIN_COOLDOWN_MS };
 }
+const DISSOLVE_PENDING_MS = 7 * 86_400_000;
+const CLAN_CREATE_PENALTY_MS = 10 * 86_400_000;
 function refDissolve(i) {
   if (!i.inClan) return { ok: false, code: 'no_clan' };
   if (!i.isLeader) return { ok: false, code: 'not_leader' };
   if (i.hallOwnedOrBid) return { ok: false, code: 'clan_hall_owned_or_bid' };
-  return { ok: true, code: null, memberClanId: 0, memberPrivileges: 0, memberTitle: '', memberJoinExpiry: 0, memberCreateExpiry: 0, nameReusable: true };
+  if (i.alreadyDissolving) return { ok: false, code: 'already_dissolving' };
+  return { ok: true, code: null, dissolvingExpiry: i.now + DISSOLVE_PENDING_MS, memberClanId: 0, memberPrivileges: 0, memberTitle: '', memberJoinExpiry: 0, memberCreateExpiry: i.now + CLAN_CREATE_PENALTY_MS, nameReusable: true };
 }
 function refSetPrivileges(i) {
   if (!i.isLeader || !i.actorInClan) return { ok: false, code: 'not_authorized' };
@@ -236,7 +239,13 @@ function buildD67Clan(ctx) {
   ];
   exits.forEach(([id, i]) => push('clan.membership_exit', 'exit-' + id, i, refMembershipExit(i), 'boolean+state'));
   // dissolve
-  for (const [id, i] of [['leader-ok', { inClan: true, isLeader: true, hallOwnedOrBid: false }], ['non-leader', { inClan: true, isLeader: false, hallOwnedOrBid: false }], ['no-clan', { inClan: false, isLeader: true, hallOwnedOrBid: false }], ['hall-block', { inClan: true, isLeader: true, hallOwnedOrBid: true }]]) {
+  for (const [id, i] of [
+    ['leader-ok', { inClan: true, isLeader: true, hallOwnedOrBid: false, alreadyDissolving: false, now: 1000 }],
+    ['non-leader', { inClan: true, isLeader: false, hallOwnedOrBid: false, alreadyDissolving: false, now: 1000 }],
+    ['no-clan', { inClan: false, isLeader: true, hallOwnedOrBid: false, alreadyDissolving: false, now: 1000 }],
+    ['hall-block', { inClan: true, isLeader: true, hallOwnedOrBid: true, alreadyDissolving: false, now: 1000 }],
+    ['already-pending', { inClan: true, isLeader: true, hallOwnedOrBid: false, alreadyDissolving: true, now: 1000 }],
+  ]) {
     push('clan.dissolve', 'dissolve-' + id, i, refDissolve(i), 'boolean+state');
   }
   // privilege constants and set rules

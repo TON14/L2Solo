@@ -23897,7 +23897,7 @@
       "inScope": true,
       "semanticOwner": "l2-clan-core membership/privilege/war kernels and l2-server clan paths",
       "c4Authority": "C4 client/public C4 (https://l2hub.info/c4/...) > public C4 reference emulators at pinned commits > pre-cutover L2Solo JS reference at commit b7df731ac2c00d773611f4e354ed4615398aa414",
-      "model": "Clean-room C4Spec dissolve model: leader-only, hall-owned/bid refusal, member release clearing clan/privileges/title/expiries, clan row removal and name reuse; 9 audited theorems.",
+      "model": "Clean-room C4Spec dissolve model: leader-only, hall-owned/bid and alreadyDissolving refusal, 7-day pending dissolution and 10-day leader create cooldown (dissolveExpiries), member release clearing clan/privileges/title/joinExpiry while preserving createExpiry, clan row removal and name reuse; 9 audited theorems.",
       "rustImpl": {
         "pureCore": [],
         "runtime": [
@@ -67026,7 +67026,7 @@
       ]
     },
     "oracle-vectors/clan-lifecycle.json": {
-      "sha256": "388098f25d1c1a88c0cd2779070a4c393f479451327b2fcf8668a880ce11466e",
+      "sha256": "db9f5ab6312effd0f95a8db14e4834d042822d503bc8b5a0a3815134b8bf89ae",
       "rules": [
         "clan.creation_requirements",
         "clan.name_validation",

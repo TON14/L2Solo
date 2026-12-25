@@ -153,14 +153,14 @@
       "vectors": 10
     },
     {
-      "executed": 4,
+      "executed": 5,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 4,
+      "pass": 5,
       "ruleId": "clan.dissolve",
-      "supported": 4,
+      "supported": 5,
       "unsupported": 0,
-      "vectors": 4
+      "vectors": 5
     },
     {
       "executed": 8,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7334,
+    "executed": 7335,
     "fail": 0,
-    "pass": 7205,
+    "pass": 7206,
     "rules": 316,
     "rulesWithAdapter": 304,
     "rulesWithAdapterExecution": 295,
-    "supported": 7205,
+    "supported": 7206,
     "unsupported": 129,
-    "vectors": 7441
+    "vectors": 7442
   },
   "unsupported": [
     {

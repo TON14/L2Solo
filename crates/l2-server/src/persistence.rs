@@ -3257,7 +3257,7 @@ impl WorldStore {
     pub fn finalize_expired_dissolving_clans(
         &mut self,
         now_ms: i64,
-    ) -> io::Result<Vec<(i64, Vec<i64>)>> {
+    ) -> io::Result<Vec<FinalizedClanDissolve>> {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -3275,8 +3275,9 @@ impl WorldStore {
         };
         let world_data = self.world_data.clone();
         let mut finalized = Vec::with_capacity(due_ids.len());
+        let mut touched_chars = Vec::new();
         for clan_id in due_ids {
-            let members = tx_finalize_clan_dissolve(
+            let (members, detached_ally_clans, touched) = tx_finalize_clan_dissolve(
                 &tx,
                 &self.pending,
                 world_data.as_deref(),
@@ -3284,9 +3285,17 @@ impl WorldStore {
                 now_ms,
                 false,
             )?;
-            finalized.push((clan_id, members));
+            touched_chars.extend(touched);
+            finalized.push(FinalizedClanDissolve {
+                clan_id,
+                member_ids: members,
+                detached_ally_clan_ids: detached_ally_clans,
+            });
         }
         tx.commit().map_err(sql_err)?;
+        for char_id in touched_chars {
+            self.pending.remove(&char_id);
+        }
         Ok(finalized)
     }
 
@@ -3316,7 +3325,7 @@ impl WorldStore {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
-        let member_ids = tx_finalize_clan_dissolve(
+        let (member_ids, _detached_ally_clans, touched_chars) = tx_finalize_clan_dissolve(
             &tx,
             &self.pending,
             world_data.as_deref(),
@@ -3325,6 +3334,9 @@ impl WorldStore {
             true,
         )?;
         tx.commit().map_err(sql_err)?;
+        for char_id in touched_chars {
+            self.pending.remove(&char_id);
+        }
         Ok(Some(member_ids))
     }
 
@@ -5240,6 +5252,14 @@ fn tx_clan_hall_bids(tx: &Connection, hall_id: i64) -> io::Result<Vec<ClanHallBi
     Ok(out)
 }
 
+/// Summary returned by `WorldStore::finalize_expired_dissolving_clans`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinalizedClanDissolve {
+    pub clan_id: i64,
+    pub member_ids: Vec<i64>,
+    pub detached_ally_clan_ids: Vec<i64>,
+}
+
 fn tx_finalize_clan_dissolve(
     tx: &Transaction<'_>,
     pending: &HashMap<i64, PendingHot>,
@@ -5247,7 +5267,8 @@ fn tx_finalize_clan_dissolve(
     clan_id: i64,
     now_ms: i64,
     reset_create_expiry: bool,
-) -> io::Result<Vec<i64>> {
+) -> io::Result<(Vec<i64>, Vec<i64>, Vec<i64>)> {
+    let mut touched_chars = Vec::new();
     // Defensively refund and clear any residual clan-hall bids before deleting
     // the clan row so bid Adena can never be destroyed or orphaned.
     let residual_bid_total: i64 = tx
@@ -5261,6 +5282,7 @@ fn tx_finalize_clan_dissolve(
         if let Some(leader_id) = tx_clan_leader_id(tx, clan_id)? {
             flush_pending_chars_in_tx(tx, pending, &[leader_id])?;
             tx_credit_adena(tx, world_data, leader_id, residual_bid_total)?;
+            touched_chars.push(leader_id);
         }
     }
     tx.execute(
@@ -5318,7 +5340,18 @@ fn tx_finalize_clan_dissolve(
             .map_err(sql_err)?;
         rows.filter_map(Result::ok).collect()
     };
+    let mut detached_ally_clan_ids = Vec::new();
     for ally_id in led_alliances {
+        let sibling_ids: Vec<i64> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM clans WHERE allyId = ?1 AND id != ?2 ORDER BY id")
+                .map_err(sql_err)?;
+            let rows = stmt
+                .query_map(params![ally_id, clan_id], |r| r.get::<_, i64>(0))
+                .map_err(sql_err)?;
+            rows.filter_map(Result::ok).collect()
+        };
+        detached_ally_clan_ids.extend(sibling_ids);
         let crest_id: Option<i32> = tx
             .query_row(
                 "SELECT crestId FROM alliances WHERE id = ?1",
@@ -5344,7 +5377,7 @@ fn tx_finalize_clan_dissolve(
     }
     tx.execute("DELETE FROM clans WHERE id = ?1", params![clan_id])
         .map_err(sql_err)?;
-    Ok(member_ids)
+    Ok((member_ids, detached_ally_clan_ids, touched_chars))
 }
 
 fn tx_upsert_clan_hall(conn: &Connection, row: &ClanHallRow) -> io::Result<()> {
