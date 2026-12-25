@@ -979,6 +979,7 @@ fn create_private_dir(base: &Path) -> Result<PathBuf, String> {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let dir = base.join(format!("l2-verifier-to-{pid}-{seq}-{nanos}"));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
