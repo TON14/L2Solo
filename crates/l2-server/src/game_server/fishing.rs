@@ -5,21 +5,24 @@
 //! fight HP/regen/pump/reel phase resolution, catch item selection, and bag
 //! slot/weight capacity checks delegate directly to `l2_items_core::fishing`.
 //!
-//! Note on wire protocol: `l2-c4-protocol` does not define verified `ExFishing*`
-//! opcodes/wire layouts yet, so this runtime emits verified `SystemMessage`-style
-//! `Speak` (type 10), `SkillStarted`, `ActionFailed`, and `NpcHtml` packets without
-//! guessing any opcodes.
+//! Emits C4 extended fishing packets (`ExFishingStart` `0xfe:0x13`,
+//! `ExFishingEnd` `0xfe:0x14`, `ExFishingStartCombat` `0xfe:0x15`,
+//! `ExFishingHpRegen` `0xfe:0x16`) alongside `Speak` (type 10), `SkillStarted`,
+//! `ActionFailed`, and `NpcHtml` feedback.
 
 use std::sync::{Arc, Mutex};
 
-use l2_c4_protocol::game_responses::{encode_action_failed, encode_skill_started, encode_speak};
+use l2_c4_protocol::game_responses::{
+    encode_action_failed, encode_ex_fishing_end, encode_ex_fishing_hp_regen,
+    encode_ex_fishing_start, encode_ex_fishing_start_combat, encode_skill_started, encode_speak,
+};
 use l2_hot_world_core::FLAG_ALIVE;
 use l2_items_core::fishing::{
     can_award_fish_catch, fishing_rod_grade, fishing_shot_grade, fishing_shot_skill_id,
     is_extractable_fish_item, is_fisherman_npc, is_fishing_active_skill, is_fishing_lure,
-    try_charge_fishing_shot, validate_fishing_start, FishingActionOutcome, FishingFightState,
-    FishingGrade, FishingPhase, FishingStartInput, FishingTickOutcome, SKILL_FISHING,
-    SKILL_FISHING_EXPERTISE, SKILL_PUMPING, SKILL_REELING,
+    try_charge_fishing_shot, validate_fishing_start, FishBehavior, FishingActionOutcome,
+    FishingFightState, FishingGrade, FishingPhase, FishingStartInput, FishingTickOutcome,
+    SKILL_FISHING, SKILL_FISHING_EXPERTISE, SKILL_PUMPING, SKILL_REELING,
 };
 use l2_world_data::zones::point_in_water_zones;
 
@@ -46,7 +49,21 @@ const FISHING_SKILL_SP_COST: i64 = 100;
 pub(super) struct ActiveFishingSession {
     pub fight: FishingFightState,
     pub rod_grade: FishingGrade,
+    pub is_night_lure: bool,
     pub next_tick_ms: u64,
+}
+
+#[inline]
+fn fish_behavior_wire(behavior: FishBehavior) -> u8 {
+    match behavior {
+        FishBehavior::Resting => 0,
+        FishBehavior::Pulling => 1,
+    }
+}
+
+#[inline]
+fn is_night_lure_item(lure_id: Option<i32>) -> bool {
+    matches!(lure_id, Some(6528 | 7807..=7809))
 }
 
 fn send_fishing_msg(
@@ -460,14 +477,18 @@ fn handle_cast_fishing(
     let rng = state.npc_world.rng.next_f64();
     let fight = FishingFightState::new_waiting(fish_lvl, shot_charged, rng);
     let wait_sec = fight.wait_remaining_sec;
+    let is_night_lure = is_night_lure_item(lure_id);
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.fishing_shot_charged = false;
         session.fishing = Some(ActiveFishingSession {
             fight,
             rod_grade,
+            is_night_lure,
             next_tick_ms: now_ms.saturating_add(FISHING_TICK_MS),
         });
     }
+    let start_pkt = encode_ex_fishing_start(player_id as i32, 0, x, y, z, is_night_lure);
+    broadcast_to_player_and_viewers(state, conn_id, &start_pkt, outbound);
     send_fishing_msg(
         state,
         conn_id,
@@ -548,25 +569,42 @@ fn handle_fight_action(
     }
 
     let rng = state.npc_world.rng.next_f64();
-    let action_outcome = {
+    let (action_outcome, time_left_sec, behavior_wire) = {
         let Some(session) = state.sessions.get_mut(&conn_id) else {
             return true;
         };
         let Some(active) = session.fishing.as_mut() else {
             return true;
         };
-        if skill_id == SKILL_PUMPING {
+        let outcome = if skill_id == SKILL_PUMPING {
             active.fight.apply_pump(skill_level, active.rod_grade, rng)
         } else {
             active.fight.apply_reel(skill_level, active.rod_grade, rng)
-        }
+        };
+        (
+            outcome,
+            active.fight.time_remaining_sec,
+            fish_behavior_wire(active.fight.behavior),
+        )
     };
+    let anim = if skill_id == SKILL_PUMPING { 1u8 } else { 2u8 };
 
     match action_outcome {
         FishingActionOutcome::NotFighting => {
             send_fishing_msg(state, conn_id, "Wait until a fish takes the bait.", outbound);
         }
         FishingActionOutcome::Hit { damage, fish_hp, shot_used } => {
+            let regen_pkt = encode_ex_fishing_hp_regen(
+                player_id as i32,
+                time_left_sec as i32,
+                fish_hp,
+                behavior_wire,
+                1,
+                anim,
+                damage,
+                behavior_wire,
+            );
+            broadcast_to_player_and_viewers(state, conn_id, &regen_pkt, outbound);
             let shot_note = if shot_used { " (shot bonus!)" } else { "" };
             let verb = if skill_id == SKILL_PUMPING { "Pump" } else { "Reel" };
             send_fishing_msg(
@@ -577,10 +615,23 @@ fn handle_fight_action(
             );
         }
         FishingActionOutcome::WrongPhasePenalty { regen, fish_hp, penalty, line_broke } => {
+            let regen_pkt = encode_ex_fishing_hp_regen(
+                player_id as i32,
+                time_left_sec as i32,
+                fish_hp,
+                behavior_wire,
+                2,
+                anim,
+                regen,
+                behavior_wire,
+            );
+            broadcast_to_player_and_viewers(state, conn_id, &regen_pkt, outbound);
             if line_broke {
                 if let Some(session) = state.sessions.get_mut(&conn_id) {
                     session.fishing = None;
                 }
+                let end_pkt = encode_ex_fishing_end(player_id as i32, false);
+                broadcast_to_player_and_viewers(state, conn_id, &end_pkt, outbound);
                 send_fishing_msg(
                     state,
                     conn_id,
@@ -605,6 +656,8 @@ fn handle_fight_action(
             let shot_note = if shot_used { " (shot bonus!)" } else { "" };
             match award_caught_fish(world_data, store, state, conn_id, char_id, fish_item_id) {
                 Ok(fish_name) => {
+                    let end_pkt = encode_ex_fishing_end(player_id as i32, true);
+                    broadcast_to_player_and_viewers(state, conn_id, &end_pkt, outbound);
                     send_fishing_msg(
                         state,
                         conn_id,
@@ -618,6 +671,8 @@ fn handle_fight_action(
                     );
                 }
                 Err(reason) => {
+                    let end_pkt = encode_ex_fishing_end(player_id as i32, false);
+                    broadcast_to_player_and_viewers(state, conn_id, &end_pkt, outbound);
                     send_fishing_msg(state, conn_id, reason, outbound);
                 }
             }
@@ -704,13 +759,19 @@ pub(super) fn cancel_fishing(
     reason: &str,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let had_fishing = state
-        .sessions
-        .get_mut(&conn_id)
-        .and_then(|s| s.fishing.take())
-        .is_some();
-    if had_fishing && !reason.is_empty() {
-        send_fishing_msg(state, conn_id, reason, outbound);
+    let char_id = state.sessions.get_mut(&conn_id).and_then(|s| {
+        if s.fishing.take().is_some() {
+            s.actor.as_ref().map(|a| a.char_id)
+        } else {
+            None
+        }
+    });
+    if let Some(cid) = char_id {
+        let end_pkt = encode_ex_fishing_end(i32::try_from(cid).unwrap_or(0), false);
+        broadcast_to_player_and_viewers(state, conn_id, &end_pkt, outbound);
+        if !reason.is_empty() {
+            send_fishing_msg(state, conn_id, reason, outbound);
+        }
     }
 }
 
@@ -746,19 +807,39 @@ pub(super) fn tick_fishing(
 
     for conn_id in due_conns {
         let rng = state.npc_world.rng.next_f64();
-        let outcome = {
+        let (player_id, is_night_lure, time_left_sec, outcome) = {
             let Some(session) = state.sessions.get_mut(&conn_id) else {
+                continue;
+            };
+            let Some(cid) = session.actor.as_ref().map(|a| a.char_id) else {
+                session.fishing = None;
                 continue;
             };
             let Some(active) = session.fishing.as_mut() else {
                 continue;
             };
             active.next_tick_ms = now_ms.saturating_add(FISHING_TICK_MS);
-            active.fight.tick_second(rng)
+            let outcome = active.fight.tick_second(rng);
+            (
+                i32::try_from(cid).unwrap_or(0),
+                active.is_night_lure,
+                active.fight.time_remaining_sec,
+                outcome,
+            )
         };
         match outcome {
             FishingTickOutcome::StillWaiting | FishingTickOutcome::AlreadyResolved => {}
             FishingTickOutcome::FishHooked { behavior, fish_hp } => {
+                let mode = fish_behavior_wire(behavior);
+                let combat_pkt = encode_ex_fishing_start_combat(
+                    player_id,
+                    time_left_sec as i32,
+                    fish_hp,
+                    mode,
+                    u8::from(is_night_lure),
+                    false,
+                );
+                broadcast_to_player_and_viewers(state, conn_id, &combat_pkt, outbound);
                 send_fishing_msg(
                     state,
                     conn_id,
@@ -770,6 +851,18 @@ pub(super) fn tick_fishing(
                 );
             }
             FishingTickOutcome::Fighting { behavior, fish_hp, time_left_sec } => {
+                let mode = fish_behavior_wire(behavior);
+                let regen_pkt = encode_ex_fishing_hp_regen(
+                    player_id,
+                    time_left_sec as i32,
+                    fish_hp,
+                    mode,
+                    0,
+                    0,
+                    0,
+                    mode,
+                );
+                broadcast_to_player_and_viewers(state, conn_id, &regen_pkt, outbound);
                 if time_left_sec % 10 == 0 || time_left_sec <= 5 {
                     send_fishing_msg(
                         state,
@@ -786,12 +879,16 @@ pub(super) fn tick_fishing(
                 if let Some(session) = state.sessions.get_mut(&conn_id) {
                     session.fishing = None;
                 }
+                let end_pkt = encode_ex_fishing_end(player_id, false);
+                broadcast_to_player_and_viewers(state, conn_id, &end_pkt, outbound);
                 send_fishing_msg(state, conn_id, "Time ran out and the fish escaped.", outbound);
             }
             FishingTickOutcome::EscapedLineBreak => {
                 if let Some(session) = state.sessions.get_mut(&conn_id) {
                     session.fishing = None;
                 }
+                let end_pkt = encode_ex_fishing_end(player_id, false);
+                broadcast_to_player_and_viewers(state, conn_id, &end_pkt, outbound);
                 send_fishing_msg(state, conn_id, "The line snapped and the fish escaped.", outbound);
             }
         }
@@ -995,6 +1092,8 @@ fn render_fisherman_html(
     html.push_str(&format!(
         "<a action=\"bypass -h fisherman learn\">Learn fishing skills (1312-1315, {FISHING_SKILL_SP_COST} SP each)</a><br>"
     ));
+    html.push_str("<a action=\"bypass -h buy-shop npc\">Buy fishing supplies</a><br>");
+    html.push_str("<a action=\"bypass -h sell-shop\">Sell items</a><br>");
     html.push_str("<a action=\"bypass -h fisherman info\">Refresh status</a><br>");
     html.push_str("</body></html>");
     html

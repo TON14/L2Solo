@@ -7370,7 +7370,7 @@
       ]
     },
     "oracle-vectors/c4-table-schema.json": {
-      "sha256": "ab3243c2f977a9db8730fc9f9e9ad3244130ce9193b0aa098babcffcfd072e95",
+      "sha256": "4182fe65bc6d63ebe7db83c025c1160d98fe4215b5c6279af5ec3a45f90bfc18",
       "rules": [
         "data.c4_table_schema"
       ],
@@ -7543,7 +7543,7 @@
       ]
     },
     "oracle-vectors/d2-reconciliation.json": {
-      "sha256": "f10348e17a5641637247a3dba917fdd22e0f5eb3efb697e6895dbaf322dde93c",
+      "sha256": "a0279598d252922c331a18a2b90ea18fb466e9a88ff043d1e564af517c0fc132",
       "rules": [
         "shop.price_resolution"
       ],
@@ -7827,7 +7827,7 @@
       ]
     },
     "oracle-vectors/exp-level-gap.json": {
-      "sha256": "ccffeb882cf3bdc7aa49bd708fea5d52cf2933bbf4dde88ee800f30d42084d0a",
+      "sha256": "7757963e0ac121e426c8c08a9cea1c7b2d90b694149f3f58077fc31fe786b552",
       "rules": [
         "exp.level_gap_factor"
       ],
@@ -8008,7 +8008,7 @@
       ]
     },
     "oracle-vectors/item-data-invariants.json": {
-      "sha256": "617c0bddfc75a87cd273cdbe1213c0dacb5cecce17ff6a345724800218fd22fb",
+      "sha256": "25c59c789dbba74c94641074ae541449e09db1b41fbd8d531cfed1cd27687819",
       "rules": [
         "item.data_reference_integrity",
         "craft.recipe_data"
@@ -8032,7 +8032,7 @@
       ]
     },
     "oracle-vectors/item-rules.json": {
-      "sha256": "15a8eba495b5a2728d7b57afd09ed44c89c1f7619502a280c50533a9aa339e9f",
+      "sha256": "f3496f1c94fe91c960b0d57cbea9f4cfbefdda4da969ec4948eef564dcc02947",
       "rules": [
         "item.stackable_semantics",
         "item.data_bounds",
@@ -8099,7 +8099,7 @@
       ]
     },
     "oracle-vectors/manor-fishing-rift.json": {
-      "sha256": "ae74046a72186f92789f029bbefb3387e5df95dbaa00103742f62a9ab85609c8",
+      "sha256": "597578259a1fd64a14a21792667972e10bb114ebb5a746cb81611b83b5306c6c",
       "rules": [
         "manor.seed_catalog",
         "manor.sow_chance",
@@ -8977,7 +8977,7 @@
       ]
     },
     "oracle-vectors/shots.json": {
-      "sha256": "8a5054dfd8a1604907cbb5f54b4ab1c77a5eda828c1c2cff0f788dc66c76bdbe",
+      "sha256": "37ab5b4ff23c82974edd8e6c7529c073e22f8814cd283009e53f665db242cb69",
       "rules": [
         "shot.item_grade_compatibility",
         "shot.loading_consumption",

@@ -1570,6 +1570,149 @@ impl GameRuntime {
     }
 }
 
+const SKILL_CRYSTALLIZE_ID: i32 = 248;
+
+fn crystallize_grade_spec(rank: &str) -> Option<(&'static str, i32, u32)> {
+    match rank.trim().to_ascii_lowercase().as_str() {
+        "d" => Some(("D", 1, 1458)),
+        "c" => Some(("C", 2, 1459)),
+        "b" => Some(("B", 3, 1460)),
+        "a" => Some(("A", 4, 1461)),
+        "s" => Some(("S", 5, 1462)),
+        _ => None,
+    }
+}
+
+/// Handles `CrystallizeItem` (`0x72`): validates Crystallize skill (`248`) level,
+/// item wearability/grade/enchant/ownership/busy guards, computes crystal yield via
+/// `l2_items_core::enchant_rules::crystal_count`, and atomically replaces the item
+/// with crystals inside a single `IMMEDIATE` SQLite transaction.
+pub(super) fn handle_crystallize_item(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    object_id: i32,
+    count: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let now_ms = state.wall_clock.now_ms();
+    let Some((char_id, crystallize_level, allowed)) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        let actor_id = u32::try_from(actor.char_id).ok()?;
+        let snap = state.hot_world.get_entity(actor_id)?;
+        let alive = (snap.flags & FLAG_ALIVE) != 0;
+        let in_combat = (snap.flags & FLAG_COMBAT) != 0;
+        let busy = actor.private_store_type != 0
+            || s.active_trade.is_some()
+            || s.active_merchant_trade.is_some()
+            || s.active_enchant_item.is_some()
+            || s.combat.active_cast.is_some()
+            || s.combat.swing_end_ms > now_ms
+            || in_combat;
+        let skill_lv = s
+            .known_skills
+            .get(&SKILL_CRYSTALLIZE_ID)
+            .map_or(0, |&(lv, _)| lv);
+        Some((actor.char_id, skill_lv, alive && !busy))
+    }) else {
+        return;
+    };
+
+    if !allowed || count != 1 || object_id <= 0 {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+
+    let source_id = i64::from(object_id);
+    let crystallized = {
+        let Ok(mut st) = store.lock() else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        let plan = (|| -> Option<(u32, i32, u32, String, i64)> {
+            let ch = st.character_by_id(char_id)?;
+            let item = ch.items.iter().find(|it| it.id == source_id)?;
+            if item.amount != 1 || item.equipped {
+                return None;
+            }
+            if super::summon::is_pet_control_item_locked(state, &st, char_id, item.id) {
+                return None;
+            }
+            if l2_siege_core::olympiad::is_hero_weapon_id(i64::from(item.self_id))
+                || l2_items_core::enchant_rules::is_fishing_rod(item.self_id as i32)
+            {
+                return None;
+            }
+            let tmpl = world_data.static_world.get_item(item.self_id)?;
+            let meta = world_data.static_world.get_item_meta(item.self_id)?;
+            if !is_wearable_kind(&meta.kind) {
+                return None;
+            }
+            let (grade_upper, required_lv, crystal_id) = crystallize_grade_spec(&meta.rank)?;
+            if crystallize_level < required_lv {
+                return None;
+            }
+            let base_crystals = i32::try_from(tmpl.cristals).ok()?;
+            let is_weapon = meta.kind.starts_with("Weapon.");
+            let crystal_amount = l2_items_core::enchant_rules::crystal_count(
+                base_crystals,
+                grade_upper,
+                is_weapon,
+                i32::from(item.enchant),
+            );
+            if crystal_amount <= 0 {
+                return None;
+            }
+            let crystal_name = world_data
+                .item_wire
+                .get(&crystal_id)
+                .map(|w| w.name.clone())
+                .unwrap_or_default();
+            Some((
+                item.self_id,
+                i32::from(item.enchant),
+                crystal_id,
+                crystal_name,
+                i64::from(crystal_amount),
+            ))
+        })();
+        let Some((source_self_id, expected_enchant, crystal_id, crystal_name, crystal_amount)) =
+            plan
+        else {
+            drop(st);
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        st.crystallize_inventory_item(
+            char_id,
+            source_id,
+            source_self_id,
+            expected_enchant,
+            crystal_id,
+            &crystal_name,
+            crystal_amount,
+        )
+        .is_ok()
+    };
+
+    if !crystallized {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+
+    refresh_actor_equipment_and_stats(
+        world_data, store, state, conn_id, true, false, true, outbound,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -813,16 +813,24 @@ impl GameRuntime {
         }
     }
 
-    /// Handles `CrystallizeItem` (`0x72`): crystallize has no native domain yet.
+    /// Handles `CrystallizeItem` (`0x72`).
     pub(super) fn on_crystallize_item(
         &self,
         state: &mut WorldState,
         conn_id: u64,
-        _object_id: i32,
-        _count: i32,
+        object_id: i32,
+        count: i32,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        send_action_failed_in_world(state, conn_id, outbound);
+        super::items::handle_crystallize_item(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            object_id,
+            count,
+            outbound,
+        );
     }
 
     /// Handles `PetRename` (`0x89`): pet inventory/rename has no native domain yet.
