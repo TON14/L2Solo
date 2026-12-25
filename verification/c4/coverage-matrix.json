@@ -4247,7 +4247,7 @@
       "dataEvidence": [
         "verification/c4/oracle-vectors/item-data-invariants.json",
         "verification/c4/data-audit/d2-baseline.json",
-        "verification/c4/data-audit/check_item_inventory_integrity.mjs"
+        "crates/l2-base-c4-verifier/src/c4_checks/item_inventory.rs"
       ],
       "gapStatus": "closed",
       "owner": "m3-data-audit",
@@ -4399,7 +4399,7 @@
       "dataEvidence": [
         "verification/c4/oracle-vectors/item-data-invariants.json",
         "verification/c4/data-audit/d2-baseline.json",
-        "verification/c4/data-audit/check_item_inventory_integrity.mjs"
+        "crates/l2-base-c4-verifier/src/c4_checks/item_inventory.rs"
       ],
       "gapStatus": "closed",
       "owner": "m3-data-audit",
@@ -13901,7 +13901,7 @@
       "gapNotes": "Catalog covers all rule knownDivergences and the 29-entry decision register (DEC-1..DEC-29), including DEC-11 final (Q501/Q503 both floor/truncation), DEC-13 R4 party-radius/ownership, DEC-14/DEC-15 clan-war declaration/period decisions, DEC-16 final-fixed alliance cap 12 / creation level 5 / 10-day / 24-hour rules, DEC-17 D4 prototype-boundary scoping, DEC-28 Strong Type public resolution and DEC-29 second-class quest reward values. Runtime/open implementation items remain tracked in their owning issues (quest/reward reconciliation 335; NPC-killer drop 342; pet/restart/mass-pet 322/295; PvP/flag 332; f64 model 287; clan quest SP 292; party/R4 363; clan war/alliance 364; alliance/clan hall 349; weight/warehouse 331/340).",
       "dataEvidence": [
         "verification/c4/reference-divergences.json",
-        "verification/c4/gen-crosscutting-catalog.mjs",
+        "crates/l2-base-c4-verifier/src/c4_checks/crosscutting_catalog.rs",
         "verification/c4/gap-report.md"
       ],
       "crossDomains": [
@@ -14059,7 +14059,7 @@
       "dataEvidence": [
         "verification/c4/check-citations.py",
         "verification/c4/check-coverage.py",
-        "verification/c4/gen-crosscutting-catalog.mjs"
+        "crates/l2-base-c4-verifier/src/c4_checks/crosscutting_catalog.rs"
       ],
       "gapStatus": "closed",
       "owner": "cov-d1d8",
@@ -16413,7 +16413,7 @@
       "dataEvidence": [
         "verification/c4/oracle-vectors/item-rules.json",
         "verification/c4/data-audit/d2-baseline.json",
-        "verification/c4/data-audit/check_item_inventory_integrity.mjs"
+        "crates/l2-base-c4-verifier/src/c4_checks/item_inventory.rs"
       ],
       "leanSpec": {
         "crate": "formal/c4-spec",

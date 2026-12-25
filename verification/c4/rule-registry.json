@@ -12211,7 +12211,7 @@
       "dataEvidence": [
         "verification/c4/oracle-vectors/item-data-invariants.json",
         "verification/c4/data-audit/d2-baseline.json",
-        "verification/c4/data-audit/check_item_inventory_integrity.mjs"
+        "crates/l2-base-c4-verifier/src/c4_checks/item_inventory.rs"
       ],
       "oracleVectorCount": 8,
       "referenceFinal": true,
@@ -12482,7 +12482,7 @@
       "dataEvidence": [
         "verification/c4/oracle-vectors/item-data-invariants.json",
         "verification/c4/data-audit/d2-baseline.json",
-        "verification/c4/data-audit/check_item_inventory_integrity.mjs"
+        "crates/l2-base-c4-verifier/src/c4_checks/item_inventory.rs"
       ],
       "oracleVectorCount": 8,
       "referenceFinal": true,
@@ -17518,7 +17518,7 @@
       "dataEvidence": [
         "verification/c4/oracle-vectors/item-rules.json",
         "verification/c4/data-audit/d2-baseline.json",
-        "verification/c4/data-audit/check_item_inventory_integrity.mjs"
+        "crates/l2-base-c4-verifier/src/c4_checks/item_inventory.rs"
       ],
       "referenceFinal": true,
       "limitations": [],

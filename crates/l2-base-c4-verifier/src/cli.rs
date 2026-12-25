@@ -125,6 +125,17 @@ pub struct CliOptions {
     pub check_syntax: bool,
     pub check_ci_workflows: bool,
     pub check_pr_issue_tokens: bool,
+    pub c4_depth_matrix: bool,
+    pub c4_economy_no_arbitrage: bool,
+    pub c4_item_integrity: bool,
+    pub c4_d2_reconciliation: bool,
+    pub c4_crosscutting_catalog: bool,
+    pub c4_reference_status: bool,
+    pub c4_runtime_target_matrix: bool,
+    pub c4_check: bool,
+    pub write_output: bool,
+    pub emit_baseline: bool,
+    pub dump_counts: bool,
     pub root_dir: Option<PathBuf>,
     pub event_file: Option<PathBuf>,
     pub body_file: Option<PathBuf>,
@@ -164,6 +175,17 @@ impl Default for CliOptions {
             check_syntax: false,
             check_ci_workflows: false,
             check_pr_issue_tokens: false,
+            c4_depth_matrix: false,
+            c4_economy_no_arbitrage: false,
+            c4_item_integrity: false,
+            c4_d2_reconciliation: false,
+            c4_crosscutting_catalog: false,
+            c4_reference_status: false,
+            c4_runtime_target_matrix: false,
+            c4_check: false,
+            write_output: false,
+            emit_baseline: false,
+            dump_counts: false,
             root_dir: None,
             event_file: None,
             body_file: None,
@@ -187,6 +209,18 @@ impl Default for CliOptions {
             out: None,
             help: false,
         }
+    }
+}
+
+impl CliOptions {
+    pub fn is_c4_mode(&self) -> bool {
+        self.c4_depth_matrix
+            || self.c4_economy_no_arbitrage
+            || self.c4_item_integrity
+            || self.c4_d2_reconciliation
+            || self.c4_crosscutting_catalog
+            || self.c4_reference_status
+            || self.c4_runtime_target_matrix
     }
 }
 
@@ -227,7 +261,7 @@ where
     let mut opts = CliOptions::default();
     let mut saw_base = false;
     let mut saw_suite = false;
-    let mut iter = args.into_iter();
+    let mut iter = args.into_iter().peekable();
     while let Some(raw_arg) = iter.next() {
         let arg = raw_arg.as_ref();
         match arg {
@@ -268,6 +302,37 @@ where
                 opts.check_pr_issue_tokens = true;
                 opts.mode = "check-pr-issue-tokens".to_string();
             }
+            "--c4-depth-matrix" => {
+                opts.c4_depth_matrix = true;
+                opts.mode = "c4-depth-matrix".to_string();
+            }
+            "--c4-economy-no-arbitrage" => {
+                opts.c4_economy_no_arbitrage = true;
+                opts.mode = "c4-economy-no-arbitrage".to_string();
+            }
+            "--c4-item-integrity" => {
+                opts.c4_item_integrity = true;
+                opts.mode = "c4-item-integrity".to_string();
+            }
+            "--c4-d2-reconciliation" => {
+                opts.c4_d2_reconciliation = true;
+                opts.mode = "c4-d2-reconciliation".to_string();
+            }
+            "--c4-crosscutting-catalog" => {
+                opts.c4_crosscutting_catalog = true;
+                opts.mode = "c4-crosscutting-catalog".to_string();
+            }
+            "--c4-reference-status" => {
+                opts.c4_reference_status = true;
+                opts.mode = "c4-reference-status".to_string();
+            }
+            "--c4-runtime-target-matrix" => {
+                opts.c4_runtime_target_matrix = true;
+                opts.mode = "c4-runtime-target-matrix".to_string();
+            }
+            "--write" => opts.write_output = true,
+            "--emit-baseline" => opts.emit_baseline = true,
+            "--dump-counts" => opts.dump_counts = true,
             "--root" => {
                 opts.root_dir = Some(take_non_empty_path(&mut iter, "--root", cwd)?);
             }
@@ -341,14 +406,21 @@ where
                 opts.mode = "module".to_string();
             }
             "--check" => {
-                let raw = iter
-                    .next()
-                    .ok_or_else(|| "Missing substring value for --check".to_string())?;
-                let val = raw.as_ref().trim();
-                if val.is_empty() || val.starts_with('-') {
-                    return Err("Invalid substring value for --check".to_string());
+                let peek_is_bare = iter
+                    .peek()
+                    .is_none_or(|n| n.as_ref().starts_with('-'));
+                if peek_is_bare {
+                    opts.c4_check = true;
+                } else {
+                    let raw = iter
+                        .next()
+                        .ok_or_else(|| "Missing substring value for --check".to_string())?;
+                    let val = raw.as_ref().trim();
+                    if val.is_empty() || val.starts_with('-') {
+                        return Err("Invalid substring value for --check".to_string());
+                    }
+                    opts.check_filter = Some(val.to_string());
                 }
-                opts.check_filter = Some(val.to_string());
             }
             "--jobs" => {
                 let raw = iter
@@ -410,7 +482,11 @@ where
         opts.tables_strict = true;
         opts.mode = "check-tables".to_string();
     }
-    let standalone_selftest = opts.selftest && !opts.check_pr_issue_tokens;
+    let selftest_allowed_with_mode = opts.check_pr_issue_tokens
+        || opts.c4_economy_no_arbitrage
+        || opts.c4_reference_status
+        || opts.c4_runtime_target_matrix;
+    let standalone_selftest = opts.selftest && !selftest_allowed_with_mode;
     let active_modes = usize::from(standalone_selftest)
         + usize::from(opts.map)
         + usize::from(opts.ci_smoke)
@@ -420,12 +496,19 @@ where
         + usize::from(opts.check_syntax)
         + usize::from(opts.check_ci_workflows)
         + usize::from(opts.check_pr_issue_tokens)
+        + usize::from(opts.c4_depth_matrix)
+        + usize::from(opts.c4_economy_no_arbitrage)
+        + usize::from(opts.c4_item_integrity)
+        + usize::from(opts.c4_d2_reconciliation)
+        + usize::from(opts.c4_crosscutting_catalog)
+        + usize::from(opts.c4_reference_status)
+        + usize::from(opts.c4_runtime_target_matrix)
         + usize::from(opts.strict)
         + usize::from(opts.module.is_some());
     if !opts.help {
         if active_modes > 1 {
             return Err(
-                "--selftest, --map, --ci-smoke, --ci-guard, --clippy-diff, --check-tables, --check-syntax, --check-ci-workflows, --check-pr-issue-tokens, --strict, and --module are mutually exclusive modes"
+                "Verifier modes (--selftest, --map, --ci-smoke, --ci-guard, --clippy-diff, --check-*, --c4-*, --strict, --module) are mutually exclusive"
                     .to_string(),
             );
         }
@@ -442,11 +525,40 @@ where
                     .to_string(),
             );
         }
-        if opts.root_dir.is_some()
-            && !(opts.check_tables || opts.check_syntax || opts.check_ci_workflows)
+        if opts.write_output
+            && !(opts.c4_depth_matrix
+                || opts.c4_crosscutting_catalog
+                || opts.c4_runtime_target_matrix)
         {
             return Err(
-                "--root requires --check-tables, --check-syntax, or --check-ci-workflows"
+                "--write requires --c4-depth-matrix, --c4-crosscutting-catalog, or --c4-runtime-target-matrix"
+                    .to_string(),
+            );
+        }
+        if opts.emit_baseline
+            && !(opts.c4_economy_no_arbitrage
+                || opts.c4_item_integrity
+                || opts.c4_d2_reconciliation)
+        {
+            return Err(
+                "--emit-baseline requires --c4-economy-no-arbitrage, --c4-item-integrity, or --c4-d2-reconciliation"
+                    .to_string(),
+            );
+        }
+        if opts.dump_counts && !opts.c4_runtime_target_matrix {
+            return Err("--dump-counts requires --c4-runtime-target-matrix".to_string());
+        }
+        if opts.c4_check && !opts.is_c4_mode() {
+            return Err("--check requires --module <name> or a --c4-* mode".to_string());
+        }
+        if opts.root_dir.is_some()
+            && !(opts.check_tables
+                || opts.check_syntax
+                || opts.check_ci_workflows
+                || opts.is_c4_mode())
+        {
+            return Err(
+                "--root requires --check-tables, --check-syntax, --check-ci-workflows, or a --c4-* mode"
                     .to_string(),
             );
         }
@@ -496,30 +608,59 @@ where
 /// Returns CLI usage text.
 pub fn help_text() -> &'static str {
     "Usage: l2-base-c4-verifier [options]\n\
-     \x20 --report                Human-readable summary report (default)\n\
-     \x20 --json                  Print machine-readable JSON report to stdout\n\
-     \x20 --selftest              Run pure unit self-tests (positive + negative controls, no cargo/live server)\n\
-     \x20 --map                   Print unified honest 11-domain C4 (656) completeness map & JS debt (<1s, no server)\n\
-     \x20 --domain <0..10>        Filter --map output to a single domain (requires --map)\n\
-     \x20 --ci-guard              Run L2Solo domain static Rust lint + unused-dependency audit across all crates\n\
-     \x20 --check-tables          Validate committed data/Bots/*.json tables (use --strict to fail on missing required tables)\n\
-     \x20 --check-syntax          Run node --check across remaining JS/CJS files under src/scripts/tests/launcher\n\
-     \x20 --check-ci-workflows    Validate CI workflow pins, concurrency, path filters, and guard wiring\n\
-     \x20 --check-pr-issue-tokens Validate PR title/body/commit issue tokens (supports --selftest, --event-file, --body-file, --body, --commits-file, --title, --repo, --quiet)\n\
-     \x20 --root <dir>            Override repo root for --check-tables/--check-syntax/--check-ci-workflows\n\
-     \x20 --clippy-diff           Run diff-scoped cargo clippy regression guard against --base <ref>\n\
-     \x20 --base <git-ref>        Base git ref for --clippy-diff (default: upstream/develop)\n\
-     \x20 --ci-smoke              Run live TCP base-game smoke suite(s) against an isolated l2-server\n\
-     \x20 --strict                Run strict 4-pillar Base C4 judge incl. all 8 live TCP oracles (exit 1 on any red/skipped)\n\
-     \x20 --module <name>         Diagnostic single oracle module: lobby_relog|town_npcs|combat_ai_pets|clans_economy_endgame|c4_services_world|c4_combat_skills|c4_party_pets_ai|c4_endgame_systems (disallowed with --strict)\n\
-     \x20 --check <substring>     Filter checks within modular c4_* suites (c4_combat_skills|c4_services_world|c4_party_pets_ai|c4_endgame_systems); fails if 0 match\n\
-     \x20 --jobs <1..12>          Max concurrent live l2-server processes for parallel oracle shards/modules (default: 6)\n\
-     \x20 --binary <path>         Path to native l2-server binary (required with --ci-smoke; optional with --module; disallowed with --strict)\n\
-     \x20 --data-dir <path>       Static C4 data directory (default: <repo>/data)\n\
-     \x20 --timeout-ms <ms>       Client packet timeout in ms (default: 6000, range: 500..=300000)\n\
-     \x20 --suite <name>          Smoke suite: all|exp|party-trade|no-bots|death-quest|echelon2|e2e|npc-dialog\n\
-     \x20 --skip-live             Skip isolated --no-default-features live /observer/api/perf probe\n\
-     \x20 --skip-formal           Skip Lean, Kani, and TLA+ execution (reported as SKIPPED/UNAVAILABLE)\n\
-     \x20 --out <file>            Write JSON report to <file>\n\
-     \x20 -h, --help              Show this help\n"
+     \x20 --report                     Human-readable summary report (default)\n\
+     \x20 --json                       Print machine-readable JSON report to stdout\n\
+     \x20 --selftest                   Run pure unit self-tests (positive + negative controls, no cargo/live server)\n\
+     \x20 --map                        Print unified honest 11-domain C4 (656) completeness map & JS debt (<1s, no server)\n\
+     \x20 --domain <0..10>             Filter --map output to a single domain (requires --map)\n\
+     \x20 --ci-guard                   Run L2Solo domain static Rust lint + unused-dependency audit across all crates\n\
+     \x20 --check-tables               Validate committed data/Bots/*.json tables (use --strict to fail on missing required tables)\n\
+     \x20 --check-syntax               Run node --check across remaining JS/CJS files under src/scripts/tests/launcher\n\
+     \x20 --check-ci-workflows         Validate CI workflow pins, concurrency, path filters, and guard wiring\n\
+     \x20 --check-pr-issue-tokens      Validate PR title/body/commit issue tokens\n\
+     \x20 --c4-depth-matrix            Validate/generate Lean depth matrix (--check|--write)\n\
+     \x20 --c4-economy-no-arbitrage    Audit NPC shop & recipe economy (--check|--json|--emit-baseline|--selftest)\n\
+     \x20 --c4-item-integrity          Audit D2 item/recipe/reward/shop invariants (--check|--json|--emit-baseline)\n\
+     \x20 --c4-d2-reconciliation       Audit D2-11 full C4 snapshot reconciliation (--check|--json|--emit-baseline)\n\
+     \x20 --c4-crosscutting-catalog    Validate/generate D8 divergences & table inventory (--check|--write)\n\
+     \x20 --c4-reference-status        Run C4 stale-reference & status guard (--check|--selftest)\n\
+     \x20 --c4-runtime-target-matrix   Validate/generate runtime target matrix (--check|--write|--selftest|--dump-counts)\n\
+     \x20 --root <dir>                 Override repo root for --check-* and --c4-* modes\n\
+     \x20 --clippy-diff                Run diff-scoped cargo clippy regression guard against --base <ref>\n\
+     \x20 --base <git-ref>             Base git ref for --clippy-diff (default: upstream/develop)\n\
+     \x20 --ci-smoke                   Run live TCP base-game smoke suite(s) against an isolated l2-server\n\
+     \x20 --strict                     Run strict 4-pillar Base C4 judge incl. all 8 live TCP oracles\n\
+     \x20 --module <name>              Diagnostic single oracle module\n\
+     \x20 --check [substring]          Bare flag for --c4-* modes, or substring filter for modular c4_* --module suites\n\
+     \x20 --jobs <1..12>               Max concurrent live l2-server processes (default: 6)\n\
+     \x20 --binary <path>              Path to native l2-server binary\n\
+     \x20 --data-dir <path>            Static C4 data directory (default: <repo>/data)\n\
+     \x20 --timeout-ms <ms>            Client packet timeout in ms (default: 6000, range: 500..=300000)\n\
+     \x20 --suite <name>               Smoke suite: all|exp|party-trade|no-bots|death-quest|echelon2|e2e|npc-dialog\n\
+     \x20 --skip-live                  Skip isolated --no-default-features live /observer/api/perf probe\n\
+     \x20 --skip-formal                Skip Lean, Kani, and TLA+ execution\n\
+     \x20 --out <file>                 Write JSON report to <file>\n\
+     \x20 -h, --help                   Show this help\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_flag_works_for_both_module_filter_and_c4_modes() {
+        let cwd = Path::new("/tmp");
+        let m = parse_args(["--module", "c4_combat_skills", "--check", "slash"], cwd).unwrap();
+        assert_eq!(m.check_filter.as_deref(), Some("slash"));
+        assert!(!m.c4_check);
+
+        let c = parse_args(["--c4-reference-status", "--check"], cwd).unwrap();
+        assert!(c.c4_reference_status && c.c4_check);
+        assert!(c.check_filter.is_none());
+
+        let c2 = parse_args(["--c4-reference-status", "--selftest"], cwd).unwrap();
+        assert!(c2.c4_reference_status && c2.selftest);
+
+        assert!(parse_args(["--check"], cwd).is_err());
+    }
 }

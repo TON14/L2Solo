@@ -1315,9 +1315,28 @@ pub fn check_ci_workflows(root: &Path) -> WorkflowCheckReport {
         if c4v.is_empty() {
             errors.push("missing c4-verification.yml".to_string());
         } else {
+            for deleted in [
+                "verification/c4/check-reference-status.mjs",
+                "verification/c4/check-runtime-target-matrix.mjs",
+                "verification/c4/gen-crosscutting-catalog.mjs",
+                "verification/c4/gen-depth-matrix.mjs",
+                "verification/c4/data-audit/check_item_inventory_integrity.mjs",
+                "verification/c4/data-audit/check_d2_reconciliation.mjs",
+                "verification/c4/data-audit/check_economy_no_arbitrage.mjs",
+            ] {
+                if c4v.contains(deleted) {
+                    errors.push(format!(
+                        "c4-verification.yml must not reference deleted legacy script {deleted}; use native l2-base-c4-verifier"
+                    ));
+                }
+            }
             for needle in [
-                "node verification/c4/check-reference-status.mjs --check",
-                "node verification/c4/check-reference-status.mjs --selftest",
+                "uses: ./.github/actions/setup-rust",
+                "cargo build --release --locked -p l2-base-c4-verifier",
+                "./target/release/l2-base-c4-verifier --c4-reference-status --check",
+                "./target/release/l2-base-c4-verifier --c4-reference-status --selftest",
+                "./target/release/l2-base-c4-verifier --c4-runtime-target-matrix --check",
+                "./target/release/l2-base-c4-verifier --c4-runtime-target-matrix --selftest",
                 "uses: ./.github/actions/setup-lean",
                 "uses: ./.github/actions/setup-python",
                 "uses: ./.github/actions/setup-node",
@@ -1325,14 +1344,17 @@ pub fn check_ci_workflows(root: &Path) -> WorkflowCheckReport {
                 "bash verification/check-proofs.sh c4-spec",
                 "bash verification/check-proofs.sh c4-refinement",
                 "node verification/c4/gen-oracle-vectors.mjs --check",
-                "node verification/c4/gen-crosscutting-catalog.mjs --check",
+                "./target/release/l2-base-c4-verifier --c4-crosscutting-catalog --check",
                 "python3 verification/c4/check-citations.py --check",
                 "python3 verification/c4/check-jsref-symbols.py --check",
                 "python3 verification/c4/check-coverage.py --check",
-                "node verification/c4/gen-depth-matrix.mjs --check",
+                "./target/release/l2-base-c4-verifier --c4-depth-matrix --check",
                 "python3 verification/c4/check-depth.py --check --strict",
                 "python3 verification/c4/check-theorem-audits.py --check",
-                "node verification/c4/data-audit/check_item_inventory_integrity.mjs --check",
+                "./target/release/l2-base-c4-verifier --c4-item-integrity --check",
+                "./target/release/l2-base-c4-verifier --c4-d2-reconciliation --check",
+                "./target/release/l2-base-c4-verifier --c4-economy-no-arbitrage --selftest",
+                "./target/release/l2-base-c4-verifier --c4-economy-no-arbitrage --check",
             ] {
                 if !c4v.contains(needle) {
                     errors.push(format!(
@@ -1358,9 +1380,9 @@ pub fn check_ci_workflows(root: &Path) -> WorkflowCheckReport {
                 }
             }
             let spec_block = job_block(c4v, "c4-spec");
-            let guard_idx = spec_block.find("check-reference-status.mjs --check");
+            let guard_idx = spec_block.find("l2-base-c4-verifier --c4-reference-status --check");
             let lean_idx = spec_block.find("verification/check-proofs.sh c4-spec");
-            let node_setup_idx = spec_block.find("uses: ./.github/actions/setup-node");
+            let rust_setup_idx = spec_block.find("uses: ./.github/actions/setup-rust");
             let py_setup_idx = spec_block.find("uses: ./.github/actions/setup-python");
             let lean_setup_idx = spec_block.find("uses: ./.github/actions/setup-lean");
             match (guard_idx, lean_idx) {
@@ -1370,10 +1392,10 @@ pub fn check_ci_workflows(root: &Path) -> WorkflowCheckReport {
                         .to_string(),
                 ),
             }
-            match (node_setup_idx, py_setup_idx, lean_setup_idx, guard_idx) {
-                (Some(n), Some(p), Some(l), Some(g)) if g >= n && g <= p && g <= l => {}
+            match (rust_setup_idx, py_setup_idx, lean_setup_idx, guard_idx) {
+                (Some(r), Some(p), Some(l), Some(g)) if g >= r && g <= p && g <= l => {}
                 _ => errors.push(
-                    "c4-verification.yml c4-spec should run the Node-only stale-reference guard after setup-node and before setup-python/setup-lean (fail fast)"
+                    "c4-verification.yml c4-spec should run the native Rust stale-reference guard after setup-rust and before setup-python/setup-lean (fail fast)"
                         .to_string(),
                 ),
             }
@@ -1384,7 +1406,7 @@ pub fn check_ci_workflows(root: &Path) -> WorkflowCheckReport {
                 errors.push("c4-verification.yml must keep fetch-depth: 0".to_string());
             }
             infos.push(
-                "c4-verification.yml: stale-reference guard (--check + --selftest) wired into c4-spec after setup-node and before setup-python/setup-lean/Lean build; full C4 check list + strict depth covered"
+                "c4-verification.yml: native Rust stale-reference guard (--check + --selftest) wired into c4-spec after setup-rust and before setup-python/setup-lean/Lean build; full C4 check list + strict depth covered"
                     .to_string(),
             );
         }
