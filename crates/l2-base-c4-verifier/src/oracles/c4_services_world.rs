@@ -3439,7 +3439,10 @@ fn check_d6_skill_trainer_learning(
                 ));
             }
 
-            // Learn free Expertise D (239, sp=0) via the trainer so equipping D-grade Saber has no penalty.
+            // Equip Saber (123) BEFORE learning Expertise D (239) so learning 239 must clear the
+            // grade penalty and emit EtcStatusUpdate (0xf3).
+            cli.use_item(saber_oid).map_err(fail_msg)?;
+            cli.pump(Duration::from_millis(200));
             let s_expd = cli.next_seq();
             cli.bypass("skill-learn").map_err(fail_msg)?;
             let _ = cli.wait_packet(s_expd, timeout, |p| p.opcode == Some(0x8a)).map_err(fail_msg)?;
@@ -3451,9 +3454,12 @@ fn check_d6_skill_trainer_learning(
                         && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 277)
                 })
                 .map_err(|e| fail_ev("learning Expertise D (239) missing SysMsg 277", e))?;
-
-            cli.use_item(saber_oid).map_err(fail_msg)?;
-            cli.pump(Duration::from_millis(200));
+            let _ = cli
+                .wait_packet(s_learn_d, timeout, |p| {
+                    p.opcode == Some(0xf3)
+                        && decode_etc_status_update(&p.body).is_ok_and(|u| u[4] == 0)
+                })
+                .map_err(|e| fail_ev("learning Expertise D (239) missing EtcStatusUpdate(0xf3)", e))?;
             cli.auto_soulshot(1463, true).map_err(fail_msg)?;
             cli.pump(Duration::from_millis(150));
             admin_full_buff(&mut cli, timeout).map_err(fail_msg)?;
@@ -3743,6 +3749,21 @@ fn check_d6_subclass_system(
         .map_err(fail_msg)?;
     let aid = ui0.actor_id;
     let res = (|| -> Result<String, (String, Option<String>)> {
+        // Negative guard: 0th-class Lv76 Human Fighter (0) cannot add a subclass.
+        admin_set_level(&mut cli, 76, timeout).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(
+            &mut cli,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 12", timeout).map_err(fail_msg)?;
+        let (c0, _, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c0 != 0 {
+            return Err(fail_ev("0th-class character allowed to add subclass", format!("class={c0}")));
+        }
+
         // Prepare Lv76 Phoenix Knight (90) with equipped Saber (123).
         admin_set_level(&mut cli, 20, timeout).map_err(fail_msg)?;
         admin_change_class(&mut cli, 4, timeout).map_err(fail_msg)?;
@@ -3780,15 +3801,21 @@ fn check_d6_subclass_system(
             return Err(fail_ev("subclass allowed below Lv75", format!("class={c74} lv={l74}")));
         }
 
-        // Raise base class to Lv76 and snapshot base stats/skills.
+        // Raise base class to Lv76, snapshot base stats/skills, and positively assert base Knight skills 28 & 92 exist.
         admin_set_level(&mut cli, 76, timeout).map_err(fail_msg)?;
         let base_ui = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
         let base_skills = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
-        if base_skills.is_empty() {
-            return Err(fail_msg("base Lv76 Phoenix Knight unexpectedly has zero skills"));
+        if !base_skills.iter().any(|&(id, _)| id == 28) || !base_skills.iter().any(|&(id, _)| id == 92) {
+            return Err(fail_ev(
+                "positive control failed: base Lv76 Phoenix Knight missing skills 28/92",
+                format!("{base_skills:?}"),
+            ));
+        }
+        if base_skills.iter().any(|&(id, _)| id == 1230) {
+            return Err(fail_msg("base Phoenix Knight unexpectedly knows Sorcerer Prominence (1230)"));
         }
 
-        // Re-open 7109 after admin_set_level and test C4 restrictions.
+        // Re-open 7109 after admin_set_level, navigate NPC menus, and test C4 restrictions.
         let _ = talk_to_npc_at(
             &mut cli,
             GRAND_MASTER_HANNAVALT_ID,
@@ -3796,7 +3823,18 @@ fn check_d6_subclass_system(
             timeout,
         )
         .map_err(fail_msg)?;
+        let sub_menu = wait_npc_html_after_bypass(&mut cli, "subclass menu", timeout).map_err(fail_msg)?;
+        if !sub_menu.contains("subclass add-menu") || !sub_menu.contains("subclass change-menu") || !sub_menu.contains("subclass cancel-menu") {
+            return Err(fail_ev("subclass menu missing sub-links", sub_menu));
+        }
+        let add_menu = wait_npc_html_after_bypass(&mut cli, "subclass add-menu", timeout).map_err(fail_msg)?;
+        if !add_menu.contains(r#"bypass -h subclass add 12""#) {
+            return Err(fail_ev("add-menu missing legal Sorcerer (12) option", add_menu));
+        }
         for bad_cls in [51, 57, 6, 20, 5, 1] {
+            if add_menu.contains(&format!(r#"bypass -h subclass add {bad_cls}""#)) {
+                return Err(fail_ev("add-menu exposed forbidden subclass", format!("bad_cls={bad_cls}")));
+            }
             let _ = wait_npc_html_after_bypass(&mut cli, &format!("subclass add {bad_cls}"), timeout)
                 .map_err(fail_msg)?;
             let (cb, lb, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
@@ -3808,8 +3846,31 @@ fn check_d6_subclass_system(
             }
         }
 
-        // Add slot 1: Sorcerer (12) -> starts Lv40, SP=0, isolated skills, recomputed stats.
+        // Buff base before adding subclass so we verify buffs are cleared and vitals clamped on switch.
+        admin_full_buff(&mut cli, timeout).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(
+            &mut cli,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+
+        // Add slot 1: Sorcerer (12) -> starts Lv40, SP=0, isolated skills, recomputed stats, buffs cleared, EtcStatusUpdate emitted.
+        let seq_add1 = cli.next_seq();
         let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 12", timeout).map_err(fail_msg)?;
+        let saw_etc_add1 = cli.packets_from(seq_add1).filter(|p| p.opcode == Some(0xf3)).filter_map(|p| decode_etc_status_update(&p.body).ok()).any(|u| u[4] > 0);
+        if !saw_etc_add1 {
+            return Err(fail_msg("switching from Lv76 Knight to Lv40 Sorcerer wearing Saber (123) did not emit EtcStatusUpdate(0xf3)"));
+        }
+        let saw_empty_abn = cli
+            .packets_from(seq_add1)
+            .filter(|p| p.opcode == Some(0x7f))
+            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+            .any(|entries| entries.is_empty());
+        if !saw_empty_abn {
+            return Err(fail_msg("subclass add did not emit empty AbnormalStatusUpdate(0x7f) clearing buffs"));
+        }
         let sub1_ui = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
         let sub1_skills = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
         if sub1_ui.class_id != 12 || sub1_ui.level != 40 || sub1_ui.sp != 0 {
@@ -3817,6 +3878,9 @@ fn check_d6_subclass_system(
                 "new subclass did not start at Lv40/SP=0",
                 format!("class={} lv={} sp={}", sub1_ui.class_id, sub1_ui.level, sub1_ui.sp),
             ));
+        }
+        if sub1_ui.hp > sub1_ui.max_hp || sub1_ui.mp > sub1_ui.max_mp {
+            return Err(fail_ev("subclass UserInfo vitals exceed max after buff clear", format!("{sub1_ui:?}")));
         }
         if sub1_ui.max_hp >= base_ui.max_hp {
             return Err(fail_ev(
@@ -3838,7 +3902,36 @@ fn check_d6_subclass_system(
             return Err(fail_ev("2nd subclass allowed at Lv40", format!("class={c_sub1} lv={l_sub1}")));
         }
 
-        // Level slot 1 to Lv75, add slot 2 Silver Ranger (24), verify Dark Elf (40) is now forbidden.
+        // Negative guard (Lv75 base-switch bypass): switch back to Lv76 base (slot 0) and confirm adding slot 2 is STILL refused while slot 1 is Lv40!
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass change 0", timeout).map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 24", timeout).map_err(fail_msg)?;
+        let (c_bypass, _, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c_bypass != 90 {
+            return Err(fail_ev("Lv75 base-switch bypass allowed adding 2nd subclass while slot 1 was Lv40", format!("class={c_bypass}")));
+        }
+
+        let _ = wait_npc_html_after_bypass(&mut cli, "subclass change 1", timeout).map_err(fail_msg)?;
+
+        // Level slot 1 to Lv75 so it holds real Sorcerer skill Prominence (1230), verify live change-menu shows Lv 75,
+        // and verify 3rd-class transfer (94 Archmage) is refused on a subclass!
+        admin_set_level(&mut cli, 75, timeout).map_err(fail_msg)?;
+        let s1_lv75_skills = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
+        if !s1_lv75_skills.iter().any(|&(id, _)| id == 1230) {
+            return Err(fail_ev("positive control failed: Lv75 Sorcerer missing Prominence (1230)", format!("{s1_lv75_skills:?}")));
+        }
+        admin_set_level(&mut cli, 76, timeout).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(
+            &mut cli,
+            TEMPLE_PRIEST_SYLVAIN_ID,
+            TEMPLE_PRIEST_SYLVAIN_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        let _ = wait_npc_html_after_bypass(&mut cli, "change-class 94", timeout).map_err(fail_msg)?;
+        let (c_sub3rd, _, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c_sub3rd != 12 {
+            return Err(fail_ev("subclass was allowed to perform 3rd-class transfer", format!("class={c_sub3rd}")));
+        }
         admin_set_level(&mut cli, 75, timeout).map_err(fail_msg)?;
         let _ = talk_to_npc_at(
             &mut cli,
@@ -3847,6 +3940,11 @@ fn check_d6_subclass_system(
             timeout,
         )
         .map_err(fail_msg)?;
+        let change_menu = wait_npc_html_after_bypass(&mut cli, "subclass change-menu", timeout).map_err(fail_msg)?;
+        if !change_menu.contains("Sorcerer (Lv 75) [Active]") {
+            return Err(fail_ev("change-menu rendered stale level for active slot 1", change_menu));
+        }
+
         let _ = wait_npc_html_after_bypass(&mut cli, "subclass add 24", timeout).map_err(fail_msg)?;
         admin_set_level(&mut cli, 75, timeout).map_err(fail_msg)?;
         let _ = talk_to_npc_at(
@@ -3878,7 +3976,15 @@ fn check_d6_subclass_system(
             return Err(fail_ev("4th subclass allowed beyond MAX_SUBCLASSES=3", format!("class={c_after_max}")));
         }
 
-        // Cancel slot 0 (base) must be refused; cancel slot 3 -> Plains Walker (23) resets to Lv40.
+        // Real clickable cancel-menu -> cancel-pick 3 -> cancel 3 23 flow (and slot 0 refusal).
+        let cancel_menu = wait_npc_html_after_bypass(&mut cli, "subclass cancel-menu", timeout).map_err(fail_msg)?;
+        if !cancel_menu.contains("bypass -h subclass cancel-pick 3") || !cancel_menu.contains("(Lv 75)") {
+            return Err(fail_ev("cancel-menu missing clickable cancel-pick 3 link or live Lv 75 label", cancel_menu));
+        }
+        let cancel_pick = wait_npc_html_after_bypass(&mut cli, "subclass cancel-pick 3", timeout).map_err(fail_msg)?;
+        if !cancel_pick.contains(r#"bypass -h subclass cancel 3 23""#) {
+            return Err(fail_ev("cancel-pick 3 missing clickable cancel 3 23 link", cancel_pick));
+        }
         let _ = wait_npc_html_after_bypass(&mut cli, "subclass cancel 0 23", timeout).map_err(fail_msg)?;
         let _ = wait_npc_html_after_bypass(&mut cli, "subclass cancel 3 23", timeout).map_err(fail_msg)?;
         let (c_rep, l_rep, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
@@ -3886,29 +3992,34 @@ fn check_d6_subclass_system(
             return Err(fail_ev("subclass cancel/replace did not reset slot 3 to Plains Walker Lv40", format!("class={c_rep} lv={l_rep}")));
         }
 
-        // Switch back to base (slot 0) and confirm Lv76 Phoenix Knight stats + skills restored.
+        // Switch back to base (slot 0) and confirm Lv76 Phoenix Knight stats + skills restored (NO Prominence 1230!).
         let _ = wait_npc_html_after_bypass(&mut cli, "subclass change 0", timeout).map_err(fail_msg)?;
         let back_base_ui = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
         let back_base_skills = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
-        if back_base_ui.class_id != 90 || back_base_ui.level != 76 || back_base_skills != base_skills {
+        if back_base_ui.class_id != 90
+            || back_base_ui.level != 76
+            || back_base_skills != base_skills
+            || back_base_skills.iter().any(|&(id, _)| id == 1230)
+        {
             return Err(fail_ev(
-                "switch back to base class lost class/level/skills",
+                "switch back to base class lost class/level/skills or leaked Prominence (1230)",
                 format!("class={} lv={} skills_match={}", back_base_ui.class_id, back_base_ui.level, back_base_skills == base_skills),
             ));
         }
 
-        // Switch to slot 1 (Sorcerer Lv75) and confirm distinct stats/skills before relog.
+        // Switch to slot 1 (Sorcerer Lv75) and confirm Prominence (1230) restored before relog.
         let _ = wait_npc_html_after_bypass(&mut cli, "subclass change 1", timeout).map_err(fail_msg)?;
         let s1_ui = request_user_info(&mut cli, aid, timeout).map_err(fail_msg)?;
-        if s1_ui.class_id != 12 || s1_ui.level != 75 {
-            return Err(fail_ev("switch to slot 1 mismatch", format!("class={} lv={}", s1_ui.class_id, s1_ui.level)));
+        let s1_skills = request_skills_list(&mut cli, timeout).map_err(fail_msg)?;
+        if s1_ui.class_id != 12 || s1_ui.level != 75 || !s1_skills.iter().any(|&(id, _)| id == 1230) {
+            return Err(fail_ev("switch to slot 1 lost class/level or Prominence (1230)", format!("class={} lv={}", s1_ui.class_id, s1_ui.level)));
         }
         Ok(format!("saber_oid={saber_oid}"))
     })();
     cli.logout_graceful(Duration::from_secs(2));
     let _ = res?;
 
-    // Relog on slot 1: verify class_id=12, level=75, equipped Saber (123), and switch back to slot 0.
+    // Relog on slot 1: verify class_id=12, level=75, Prominence (1230) preserved, Knight skills absent, equipped Saber (123), and switch back to slot 0.
     let (mut relog, ui_r) = login_or_create_char(game_port, acct1, char1, 0, timeout)
         .map_err(|e| fail_ev("subclass relog failed", e))?;
     let relog_res = (|| -> Result<(), (String, Option<String>)> {
@@ -3919,9 +4030,9 @@ fn check_d6_subclass_system(
             ));
         }
         let r_sub_skills = request_skills_list(&mut relog, timeout).map_err(fail_msg)?;
-        if r_sub_skills.iter().any(|&(id, _)| id == 28 || id == 92) {
+        if !r_sub_skills.iter().any(|&(id, _)| id == 1230) || r_sub_skills.iter().any(|&(id, _)| id == 28 || id == 92) {
             return Err(fail_ev(
-                "base Knight skills leaked into Sorcerer subclass after relog",
+                "subclass skills corrupted or not restored after relog",
                 format!("{r_sub_skills:?}"),
             ));
         }
@@ -3954,11 +4065,16 @@ fn check_d6_subclass_system(
     relog.logout_graceful(Duration::from_secs(2));
     relog_res?;
 
-    // Separate Elf character verifies Elf base cannot take Dark Elf subclass (40).
+    // Separate Elf 3rd-class character (Eva's Templar 99) verifies Elf base cannot take Dark Elf subclass (40).
     let (mut elf, _) = login_or_create_char(game_port, "headless_sub2", "HeadlessSubEl", 18, timeout)
         .map_err(fail_msg)?;
     let elf_res = (|| -> Result<(), (String, Option<String>)> {
+        admin_set_level(&mut elf, 20, timeout).map_err(fail_msg)?;
+        admin_change_class(&mut elf, 19, timeout).map_err(fail_msg)?;
+        admin_set_level(&mut elf, 40, timeout).map_err(fail_msg)?;
+        admin_change_class(&mut elf, 20, timeout).map_err(fail_msg)?;
         admin_set_level(&mut elf, 76, timeout).map_err(fail_msg)?;
+        admin_change_class(&mut elf, 99, timeout).map_err(fail_msg)?;
         let _ = talk_to_npc_at(
             &mut elf,
             GRAND_MASTER_HANNAVALT_ID,
@@ -3968,7 +4084,7 @@ fn check_d6_subclass_system(
         .map_err(fail_msg)?;
         let _ = wait_npc_html_after_bypass(&mut elf, "subclass add 40", timeout).map_err(fail_msg)?;
         let (ec, el, _) = read_char_class_level_ro(db_path, "HeadlessSubEl").map_err(fail_msg)?;
-        if ec != 18 || el != 76 {
+        if ec != 99 || el != 76 {
             return Err(fail_ev("Elf base accepted Dark Elf subclass 40", format!("class={ec} lv={el}")));
         }
         Ok(())

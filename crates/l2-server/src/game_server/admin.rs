@@ -1629,6 +1629,22 @@ pub(super) fn handle_bypass_change_class(
         return;
     }
 
+    if runtime
+        .store
+        .lock()
+        .ok()
+        .is_some_and(|st| st.active_subclass_index(char_id) != 0)
+    {
+        send_npc_html(
+            &mut state.sessions,
+            conn_id,
+            host_obj_id,
+            "<html><body>Class Transfer:<br>Subclasses cannot perform class transfers.</body></html>",
+            outbound,
+        );
+        return;
+    }
+
     let is_first_prof = is_first_profession_target(current_class_id, target_class_id);
     if is_first_prof {
         let outcome = l2_quest_core::runtime_rules::evaluate_first_profession_transfer(
@@ -1838,6 +1854,21 @@ pub(super) fn handle_bypass_auto_class_master(
         );
         return;
     }
+    if runtime
+        .store
+        .lock()
+        .ok()
+        .is_some_and(|st| st.active_subclass_index(char_id) != 0)
+    {
+        send_npc_html(
+            &mut state.sessions,
+            conn_id,
+            char_id as u32,
+            "<html><body>Class Master:<br>Subclasses cannot perform class transfers.</body></html>",
+            outbound,
+        );
+        return;
+    }
     let Some(required_level) = check_class_transfer_eligibility(current_class_id, target_class_id)
     else {
         let fail = encode_action_failed();
@@ -1883,7 +1914,7 @@ pub(super) fn handle_bypass_auto_class_master(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::persistence::WorldStore;
     use std::path::{Path, PathBuf};
@@ -1892,7 +1923,7 @@ mod tests {
 
     static TEST_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-    struct LocalTempDir {
+    pub(in crate::game_server) struct LocalTempDir {
         path: PathBuf,
     }
 
@@ -1916,7 +1947,7 @@ mod tests {
         }
     }
 
-    fn setup_runtime() -> (LocalTempDir, GameRuntime) {
+    pub(in crate::game_server) fn setup_runtime() -> (LocalTempDir, GameRuntime) {
         let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let world_data = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load data"));
         let temp = LocalTempDir::new("admin");
@@ -1967,7 +1998,7 @@ mod tests {
         (temp, runtime)
     }
 
-    fn spawn_player(
+    pub(in crate::game_server) fn spawn_player(
         runtime: &GameRuntime,
         state: &mut WorldState,
         conn_id: u64,

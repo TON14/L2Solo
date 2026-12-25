@@ -1,13 +1,18 @@
 //! Lineage 2 Chronicle 4 Subclass System (`subclass` bypass on Grand Masters / Temple Priests).
 //!
 //! C4 rules enforced:
-//! - Active class must be at least level `75` to add a new subclass.
+//! - Base class must already be a 2nd- or 3rd-profession class.
+//! - Active class AND every existing subclass must be at least level `75` to add a new subclass.
 //! - New (or cancelled/replaced) subclass starts at level `40` with `sp = 0` and level-40 base EXP/vitals.
 //! - Maximum `3` subclasses per character (base class is slot `0`, subclasses occupy slots `1..=3`).
-//! - Overlord (`51`) and Warsmith (`57`) can never be chosen as subclasses.
+//! - Overlord (`51`) and Warsmith (`57`) can never be chosen as subclasses (but may hold subclasses as base).
 //! - Elves (`race 1`) cannot pick Dark Elf (`race 2`) subclasses and vice versa.
 //! - Equivalent C4 class groups (Tanks, Daggers, Archers, Nukers, Summoners, Healers, Enchanters)
 //!   and already-owned class branches are mutually exclusive.
+//! - Olympiad queued/prep/active players and players with active pets/servitors cannot manage subclasses.
+//! - Live `hot_world` vitals are flushed before snapshot/switch, `cur_cp` is persisted accurately,
+//!   `UserInfo` is rebuilt after clamping, `EtcStatusUpdate` is synced, and `StatusUpdate` carries
+//!   EXP/SP/load/CP.
 //! - Active buffs (preserving henna), toggles, and skill reuse timers are cleared on switch.
 //! - Skills are isolated per class slot inside atomic SQLite transactions (`character_subclasses`,
 //!   `character_subclass_skills`).
@@ -116,6 +121,10 @@ fn is_second_class_id(class_id: i32) -> bool {
         .any(|&(_, children)| children.contains(&class_id))
 }
 
+fn is_second_or_third_class_id(class_id: i32) -> bool {
+    is_second_class_id(canonical_second_class_id(class_id))
+}
+
 /// Checks whether `target_class_id` is legal to take as a C4 subclass given `base_race` and
 /// the list of existing class IDs (base class + other subclass slots).
 pub(super) fn is_subclass_allowed(
@@ -123,7 +132,14 @@ pub(super) fn is_subclass_allowed(
     existing_class_ids: &[i32],
     target_class_id: i32,
 ) -> bool {
-    // Hard-banned in C4 (Overlord 51, Warsmith 57) and must be a 2nd-class profession.
+    // Base/existing classes must include a valid 2nd/3rd-profession base class (rejects 0th/1st class).
+    let Some(&base_class_id) = existing_class_ids.first() else {
+        return false;
+    };
+    if !is_second_or_third_class_id(base_class_id) {
+        return false;
+    }
+    // Hard-banned in C4 (Overlord 51, Warsmith 57) and target must be a 2nd-class profession.
     if target_class_id == 51 || target_class_id == 57 || !is_second_class_id(target_class_id) {
         return false;
     }
@@ -168,6 +184,15 @@ pub(super) fn eligible_subclass_targets(
         .filter(|c| is_subclass_allowed(base_race, existing_class_ids, c.class_id))
         .map(|c| (c.class_id, c.name))
         .collect()
+}
+
+fn all_subclasses_eligible_for_new(rows: &[SubclassRecord], current_level: i32) -> bool {
+    if current_level < SUBCLASS_MIN_LEVEL {
+        return false;
+    }
+    rows.iter()
+        .filter(|r| r.class_index > 0)
+        .all(|r| r.level >= SUBCLASS_MIN_LEVEL)
 }
 
 fn initial_skills_for_subclass(
@@ -256,6 +281,12 @@ fn is_busy_for_subclass(state: &WorldState, conn_id: u64, char_id: i64) -> Optio
     {
         return Some("You cannot manage subclasses while trading or using a private store.");
     }
+    if super::olympiad::is_queued(state, char_id)
+        || super::olympiad::is_in_olympiad_prep(state, char_id)
+        || super::olympiad::is_in_active_olympiad_match(state, char_id)
+    {
+        return Some("You cannot manage subclasses while registered for or participating in the Grand Olympiad.");
+    }
     if state.npc_world.active_summon_for_owner(char_id).is_some() {
         return Some("You must unsummon your pet or servitor before managing subclasses.");
     }
@@ -270,6 +301,31 @@ fn cleared_effects_json_for_session(state: &WorldState, conn_id: u64, now_ms: u6
         .unwrap_or_default();
     let _ = clear_effects_preserving_henna(&mut cloned);
     serialize_effects_json(&cloned, now_ms)
+}
+
+/// Flushes live `hot_world` HP/MP/CP into `WorldStore` before atomic subclass snapshots
+/// so injured/OOM players cannot swap classes to restore stale full DB vitals.
+fn flush_live_vitals_to_store(
+    store: &Arc<Mutex<WorldStore>>,
+    state: &WorldState,
+    char_id: i64,
+) {
+    let Some(snap) = state.hot_world.get_entity(char_id as u32) else {
+        return;
+    };
+    if let Ok(mut st) = store.lock()
+        && let Some(ch) = st.character_by_id(char_id)
+    {
+        let _ = st.record_vitals(
+            char_id,
+            f64::from(snap.hp).max(0.0),
+            ch.max_hp,
+            f64::from(snap.mp).max(0.0),
+            ch.max_mp,
+            f64::from(snap.cp).max(0.0),
+            true,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -305,7 +361,8 @@ fn apply_active_class_refresh(
     let Some(mut ch) = load_actor_record_for_refresh(store, state, conn_id, char_id) else {
         return false;
     };
-    let Some((mut user_info_pkt, mut view, max_hp, max_mp, max_cp)) =
+    // First compute effective max vitals for the newly active class after clearing buffs.
+    let Some((_, _, max_hp, max_mp, max_cp)) =
         build_actor_user_info_with_effects(state, conn_id, world_data, &ch, now_ms)
     else {
         return false;
@@ -325,17 +382,14 @@ fn apply_active_class_refresh(
     ch.max_mp = max_mp;
     ch.cp = cur_cp;
     if let Ok(mut st) = store.lock() {
-        let _ = st.record_vitals(char_id, cur_hp, max_hp, cur_mp, max_mp, max_cp, true);
+        let _ = st.record_vitals(char_id, cur_hp, max_hp, cur_mp, max_mp, cur_cp, true);
     }
-    if fill_vitals {
-        // Rebuild UserInfo after clamping/filling so wire vitals match DB and StatusUpdate.
-        if let Some((pkt, v, _, _, _)) =
-            build_actor_user_info_with_effects(state, conn_id, world_data, &ch, now_ms)
-        {
-            user_info_pkt = pkt;
-            view = v;
-        }
-    }
+    // Rebuild UserInfo unconditionally after clamping/filling so wire vitals match DB and StatusUpdate.
+    let Some((user_info_pkt, view, _, _, _)) =
+        build_actor_user_info_with_effects(state, conn_id, world_data, &ch, now_ms)
+    else {
+        return false;
+    };
     let _ = state.hot_world.set_vitals(
         char_id as u32,
         cur_hp as f32,
@@ -354,6 +408,7 @@ fn apply_active_class_refresh(
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.actor = Some(view.clone());
     }
+    super::sync_etc_status_flags(world_data, state, conn_id, &ch, view.weight_penalty, outbound);
     if emit_social {
         let social = encode_social_action(char_id as i32, 15);
         broadcast_to_player_and_viewers(state, conn_id, &social, outbound);
@@ -371,29 +426,53 @@ fn apply_active_class_refresh(
     super::private_store::send_ex_storage_max_count(state, conn_id, outbound);
     queue_send(&mut state.sessions, conn_id, &user_info_pkt, outbound);
     send_full_status_update(
-        state, conn_id, &ch, &view, cur_hp, max_hp, cur_mp, max_mp, cur_cp, max_cp, false, outbound,
+        state, conn_id, &ch, &view, cur_hp, max_hp, cur_mp, max_mp, cur_cp, max_cp, true, outbound,
     );
     broadcast_char_info_to_viewers(state, conn_id, outbound);
     true
 }
 
+/// Loads subclass rows and overlays live `(current_class_id, current_level)` onto the active row
+/// so menus and restriction checks never read stale snapshot data after promotions or level-ups.
 fn current_slots_and_base(
     store: &Arc<Mutex<WorldStore>>,
     char_id: i64,
-    fallback_class_id: i32,
+    current_class_id: i32,
+    current_level: i32,
 ) -> (Vec<SubclassRecord>, i32) {
     let Ok(st) = store.lock() else {
-        return (Vec::new(), fallback_class_id);
+        return (Vec::new(), current_class_id);
     };
-    let rows = st.fetch_subclasses(char_id);
+    let mut rows = st.fetch_subclasses(char_id);
+    for row in &mut rows {
+        if row.active {
+            row.class_id = current_class_id;
+            row.level = current_level;
+        }
+    }
     if rows.is_empty() {
-        return (rows, fallback_class_id);
+        return (rows, current_class_id);
     }
     let base_class = rows
         .iter()
         .find(|r| r.class_index == 0)
-        .map_or(fallback_class_id, |r| r.class_id);
+        .map_or(current_class_id, |r| r.class_id);
     (rows, base_class)
+}
+
+/// Builds existing class IDs with base class (`slot 0`) strictly first.
+fn ordered_existing_classes(rows: &[SubclassRecord], base_class_id: i32) -> Vec<i32> {
+    if rows.is_empty() {
+        return vec![base_class_id];
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    out.push(base_class_id);
+    for r in rows {
+        if r.class_index != 0 {
+            out.push(r.class_id);
+        }
+    }
+    out
 }
 
 /// Handles `bypass -h subclass ...` on Grand Masters and Temple Priests.
@@ -438,11 +517,21 @@ pub(super) fn handle_bypass_subclass(
         }
         "add-menu" => {
             let (rows, base_class_id) =
-                current_slots_and_base(&runtime.store, char_id, current_class_id);
+                current_slots_and_base(&runtime.store, char_id, current_class_id, current_level);
+            if !is_second_or_third_class_id(base_class_id) {
+                send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    host_obj_id,
+                    "<html><body>Add Sub Class:<br>You must complete your 2nd class transfer before adding a sub class.</body></html>",
+                    outbound,
+                );
+                return;
+            }
             let sub_count = rows.iter().filter(|r| r.class_index > 0).count();
-            if current_level < SUBCLASS_MIN_LEVEL {
+            if !all_subclasses_eligible_for_new(&rows, current_level) {
                 let html = format!(
-                    "<html><body>Add Sub Class:<br>You must be at least level <font color=\"LEVEL\">{SUBCLASS_MIN_LEVEL}</font> to add a sub class.</body></html>"
+                    "<html><body>Add Sub Class:<br>Your active class and all existing sub classes must be at least level <font color=\"LEVEL\">{SUBCLASS_MIN_LEVEL}</font> to add a sub class.</body></html>"
                 );
                 send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
                 return;
@@ -454,11 +543,7 @@ pub(super) fn handle_bypass_subclass(
                 send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
                 return;
             }
-            let existing: Vec<i32> = if rows.is_empty() {
-                vec![base_class_id]
-            } else {
-                rows.iter().map(|r| r.class_id).collect()
-            };
+            let existing = ordered_existing_classes(&rows, base_class_id);
             let mut html = String::from("<html><body>Add Sub Class:<br>Choose a sub class:<br><br>");
             for (cid, name) in eligible_subclass_targets(race, &existing) {
                 html.push_str(&format!(
@@ -480,20 +565,26 @@ pub(super) fn handle_bypass_subclass(
                 );
                 return;
             };
-            if current_level < SUBCLASS_MIN_LEVEL {
+            let (rows, base_class_id) =
+                current_slots_and_base(&runtime.store, char_id, current_class_id, current_level);
+            if !is_second_or_third_class_id(base_class_id) {
+                send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    host_obj_id,
+                    "<html><body>Add Sub Class:<br>You must complete your 2nd class transfer before adding a sub class.</body></html>",
+                    outbound,
+                );
+                return;
+            }
+            if !all_subclasses_eligible_for_new(&rows, current_level) {
                 let html = format!(
-                    "<html><body>Add Sub Class:<br>You must be at least level <font color=\"LEVEL\">{SUBCLASS_MIN_LEVEL}</font> to add a sub class.</body></html>"
+                    "<html><body>Add Sub Class:<br>Your active class and all existing sub classes must be at least level <font color=\"LEVEL\">{SUBCLASS_MIN_LEVEL}</font> to add a sub class.</body></html>"
                 );
                 send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
                 return;
             }
-            let (rows, base_class_id) =
-                current_slots_and_base(&runtime.store, char_id, current_class_id);
-            let existing: Vec<i32> = if rows.is_empty() {
-                vec![base_class_id]
-            } else {
-                rows.iter().map(|r| r.class_id).collect()
-            };
+            let existing = ordered_existing_classes(&rows, base_class_id);
             if !is_subclass_allowed(race, &existing, target_class_id) {
                 send_npc_html(
                     &mut state.sessions,
@@ -504,6 +595,7 @@ pub(super) fn handle_bypass_subclass(
                 );
                 return;
             }
+            flush_live_vitals_to_store(&runtime.store, state, char_id);
             let exp_40 = runtime
                 .world_data
                 .static_world
@@ -561,7 +653,7 @@ pub(super) fn handle_bypass_subclass(
                 }
                 Err(SubclassError::LevelTooLow) => {
                     let html = format!(
-                        "<html><body>Add Sub Class:<br>You must be at least level <font color=\"LEVEL\">{SUBCLASS_MIN_LEVEL}</font> to add a sub class.</body></html>"
+                        "<html><body>Add Sub Class:<br>Your active class and all existing sub classes must be at least level <font color=\"LEVEL\">{SUBCLASS_MIN_LEVEL}</font> to add a sub class.</body></html>"
                     );
                     send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
                 }
@@ -579,7 +671,7 @@ pub(super) fn handle_bypass_subclass(
         }
         "change-menu" => {
             let (rows, _) =
-                current_slots_and_base(&runtime.store, char_id, current_class_id);
+                current_slots_and_base(&runtime.store, char_id, current_class_id, current_level);
             if rows.is_empty() {
                 send_npc_html(
                     &mut state.sessions,
@@ -622,6 +714,7 @@ pub(super) fn handle_bypass_subclass(
                 );
                 return;
             };
+            flush_live_vitals_to_store(&runtime.store, state, char_id);
             let now_ms = state.wall_clock.now_ms();
             let effects_json = cleared_effects_json_for_session(state, conn_id, now_ms);
             let res = {
@@ -673,7 +766,7 @@ pub(super) fn handle_bypass_subclass(
         }
         "cancel-menu" => {
             let (rows, _) =
-                current_slots_and_base(&runtime.store, char_id, current_class_id);
+                current_slots_and_base(&runtime.store, char_id, current_class_id, current_level);
             let subs: Vec<SubclassRecord> =
                 rows.into_iter().filter(|r| r.class_index > 0).collect();
             if subs.is_empty() {
@@ -686,18 +779,67 @@ pub(super) fn handle_bypass_subclass(
                 );
                 return;
             }
-            let mut html =
-                String::from("<html><body>Cancel Sub Class:<br>Existing sub classes:<br><br>");
+            let mut html = String::from(
+                "<html><body>Cancel Sub Class:<br>Select the sub class slot to cancel:<br><br>",
+            );
             for row in subs {
                 let cname = super::observer_bridge::class_name(&runtime.world_data, row.class_id);
+                let label = format!("Slot {}: {} (Lv {})", row.class_index, cname, row.level);
                 html.push_str(&format!(
-                    "Slot {}: {} (Lv {})<br>",
+                    r#"<a action="bypass -h subclass cancel-pick {}">{}</a><br>"#,
                     row.class_index,
-                    html_esc(&cname),
-                    row.level
+                    html_esc(&label)
                 ));
             }
             html.push_str("<br><a action=\"bypass -h subclass menu\">Back</a></body></html>");
+            send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
+        }
+        "cancel-pick" => {
+            let Ok(target_slot) = parts.get(2).copied().unwrap_or("").parse::<i32>() else {
+                send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    host_obj_id,
+                    "<html><body>Cancel Sub Class:<br>Invalid slot selection.</body></html>",
+                    outbound,
+                );
+                return;
+            };
+            if target_slot <= 0 {
+                send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    host_obj_id,
+                    "<html><body>Cancel Sub Class:<br>You cannot cancel your base class.</body></html>",
+                    outbound,
+                );
+                return;
+            }
+            let (rows, base_class_id) =
+                current_slots_and_base(&runtime.store, char_id, current_class_id, current_level);
+            if !rows.iter().any(|r| r.class_index == target_slot) {
+                send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    host_obj_id,
+                    "<html><body>Cancel Sub Class:<br>Selected sub class slot does not exist.</body></html>",
+                    outbound,
+                );
+                return;
+            }
+            let other_rows: Vec<SubclassRecord> =
+                rows.into_iter().filter(|r| r.class_index != target_slot).collect();
+            let other_classes = ordered_existing_classes(&other_rows, base_class_id);
+            let mut html = format!(
+                "<html><body>Cancel Sub Class:<br>Choose a new class for slot {target_slot}:<br><br>"
+            );
+            for (cid, name) in eligible_subclass_targets(race, &other_classes) {
+                html.push_str(&format!(
+                    r#"<a action="bypass -h subclass cancel {target_slot} {cid}">{}</a><br>"#,
+                    html_esc(name)
+                ));
+            }
+            html.push_str("<br><a action=\"bypass -h subclass cancel-menu\">Back</a></body></html>");
             send_npc_html(&mut state.sessions, conn_id, host_obj_id, &html, outbound);
         }
         "cancel" => {
@@ -724,8 +866,8 @@ pub(super) fn handle_bypass_subclass(
                 );
                 return;
             }
-            let (rows, _) =
-                current_slots_and_base(&runtime.store, char_id, current_class_id);
+            let (rows, base_class_id) =
+                current_slots_and_base(&runtime.store, char_id, current_class_id, current_level);
             if !rows.iter().any(|r| r.class_index == target_slot) {
                 send_npc_html(
                     &mut state.sessions,
@@ -736,11 +878,9 @@ pub(super) fn handle_bypass_subclass(
                 );
                 return;
             }
-            let other_classes: Vec<i32> = rows
-                .iter()
-                .filter(|r| r.class_index != target_slot)
-                .map(|r| r.class_id)
-                .collect();
+            let other_rows: Vec<SubclassRecord> =
+                rows.into_iter().filter(|r| r.class_index != target_slot).collect();
+            let other_classes = ordered_existing_classes(&other_rows, base_class_id);
             if !is_subclass_allowed(race, &other_classes, new_class_id) {
                 send_npc_html(
                     &mut state.sessions,
@@ -751,6 +891,7 @@ pub(super) fn handle_bypass_subclass(
                 );
                 return;
             }
+            flush_live_vitals_to_store(&runtime.store, state, char_id);
             let exp_40 = runtime
                 .world_data
                 .static_world
@@ -827,10 +968,17 @@ mod tests {
 
     #[test]
     fn c4_subclass_restrictions_enforce_bans_races_and_groups() {
+        // 0th and 1st-class bases are rejected.
+        assert!(!is_subclass_allowed(0, &[0], 12));
+        assert!(!is_subclass_allowed(0, &[4], 5));
+        assert!(!is_subclass_allowed(0, &[], 12));
+        // Overlord (115) and Warsmith (118) can HOLD normal subclasses as base, but 51/57 cannot be picked.
+        assert!(is_subclass_allowed(3, &[115], 12));
+        assert!(is_subclass_allowed(4, &[118], 12));
         // Hard bans: Overlord (51) and Warsmith (57).
         assert!(!is_subclass_allowed(0, &[90], 51));
         assert!(!is_subclass_allowed(0, &[90], 57));
-        // 1st-class professions are forbidden.
+        // 1st-class professions are forbidden as subclass targets.
         assert!(!is_subclass_allowed(0, &[90], 1));
         // Tank mutual exclusion: Phoenix Knight (90 -> Paladin 5) cannot take Paladin, DA, TK, SK.
         assert!(!is_subclass_allowed(0, &[90], 5));
@@ -896,6 +1044,7 @@ mod tests {
             })
             .unwrap();
         store.record_experience(ch.id, 76, 100_000, 1000, true).unwrap();
+        store.record_vitals(ch.id, 400.0, 1000.0, 200.0, 500.0, 77.0, true).unwrap();
 
         // Missing spellbook must roll back SP debit cleanly.
         let book_skill = NewSkillSpec {
@@ -911,19 +1060,34 @@ mod tests {
         assert_eq!(store.character_by_id(ch.id).unwrap().sp, 1000);
         assert!(!store.skills_for_character(ch.id).iter().any(|s| s.0 == 70));
 
-        // Add subclass at Lv76 -> starts Lv40 with empty skills; base skill stays isolated.
+        // Add subclass at Lv76 -> starts Lv40 with empty skills; base skill & injured vitals/CP stay isolated.
         let slot = store
             .add_subclass_atomic(ch.id, 75, 3, 12, 40, 5000, 600.0, 400.0, 200.0, "[]", &[])
             .unwrap();
         assert_eq!(slot, 1);
+        assert_eq!(store.active_subclass_index(ch.id), 1);
         let cur = store.character_by_id(ch.id).unwrap();
         assert_eq!((cur.class_id, cur.level, cur.sp), (12, 40, 0));
         assert!(store.skills_for_character(ch.id).is_empty());
 
-        // Switching back to slot 0 restores base class Lv76, SP 1000, and Aggression skill.
+        // Switching back to slot 0 restores base class Lv76, SP 1000, Aggression skill, and injured CP 77.0.
         let base = store.switch_subclass_atomic(ch.id, 0, "[]").unwrap();
         assert_eq!((base.class_id, base.level, base.sp), (90, 76, 1000));
+        assert_eq!(base.cp, 77.0);
+        assert_eq!(base.hp, 400.0);
+        assert_eq!(base.mp, 200.0);
         assert!(store.skills_for_character(ch.id).iter().any(|s| s.0 == 28 && s.1 == 10));
+
+        // Lv75 base-switch bypass: while slot 1 is still Lv40, adding slot 2 from Lv76 base MUST fail.
+        assert_eq!(
+            store.add_subclass_atomic(ch.id, 75, 3, 24, 40, 5000, 600.0, 400.0, 200.0, "[]", &[]),
+            Err(SubclassError::LevelTooLow)
+        );
+
+        // update_class_and_vitals keeps active character_subclasses row synced atomically.
+        store.update_class_and_vitals(ch.id, 5, 900.0, 900.0, 450.0, 450.0).unwrap();
+        let synced = store.fetch_subclasses(ch.id);
+        assert_eq!(synced.iter().find(|r| r.class_index == 0).unwrap().class_id, 5);
 
         // Cannot cancel base class slot 0.
         assert_eq!(
@@ -932,5 +1096,93 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_preserves_cur_cp_clamps_vitals_and_blocks_olympiad_queue() {
+        let (_temp, runtime) = super::super::admin::tests::setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let p1 = super::super::admin::tests::spawn_player(
+            &runtime,
+            &mut state,
+            1,
+            "headless_cp",
+            "SubCpHero",
+            90,
+            76,
+            85_655,
+            146_471,
+            -3_399,
+        );
+        // 1. Injured vitals (especially CP < max_cp) survive apply_active_class_refresh(fill_vitals=false).
+        {
+            let mut st = runtime.store.lock().unwrap();
+            let ch0 = st.character_by_id(p1).unwrap();
+            st.record_vitals(p1, 100.0, ch0.max_hp, 50.0, ch0.max_mp, 12.0, true).unwrap();
+        }
+        let mut out = Vec::new();
+        assert!(apply_active_class_refresh(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            p1,
+            false,
+            false,
+            &mut out,
+        ));
+        let persisted = runtime.store.lock().unwrap().character_by_id(p1).unwrap();
+        assert_eq!(persisted.cp, 12.0, "record_vitals must persist cur_cp, not max_cp");
+        assert!(persisted.cp < persisted.max_cp);
+        assert_eq!(persisted.hp, 100.0);
+        assert_eq!(persisted.mp, 50.0);
+        let _ = state.hot_world.set_vitals(p1 as u32, 100.0, 9999.0, 50.0, 9999.0, 12.0, 9999.0);
+        // 2. Over-max DB vitals (e.g., from cleared buffs) are clamped in both DB and rebuilt UserInfo.
+        {
+            let mut st = runtime.store.lock().unwrap();
+            st.record_vitals(p1, 99_999.0, 99_999.0, 99_999.0, 99_999.0, 99_999.0, true).unwrap();
+        }
+        let mut out2 = Vec::new();
+        assert!(apply_active_class_refresh(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            p1,
+            false,
+            false,
+            &mut out2,
+        ));
+        let clamped = runtime.store.lock().unwrap().character_by_id(p1).unwrap();
+        assert!(clamped.hp <= clamped.max_hp && clamped.hp < 99_999.0);
+        assert!(clamped.mp <= clamped.max_mp && clamped.mp < 99_999.0);
+        assert!(clamped.cp < 99_999.0);
+        let ui_pkt = out2
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(1, bytes) if bytes.len() > 2 && bytes[2] == 0x04 => Some(&bytes[2..]),
+                _ => None,
+            })
+            .next()
+            .expect("UserInfo packet emitted");
+        let mut r = l2_c4_protocol::wire::PacketReader::new(ui_pkt);
+        assert_eq!(r.opcode(), Some(0x04));
+        for _ in 0..5 { let _ = r.read_d().unwrap(); } // x, y, z, boat, object_id
+        let _ = r.read_s().unwrap(); // name
+        for _ in 0..11 { let _ = r.read_d().unwrap(); } // race..men (incl. level+exp)
+        let max_hp = r.read_d().unwrap();
+        let hp = r.read_d().unwrap();
+        let max_mp = r.read_d().unwrap();
+        let mp = r.read_d().unwrap();
+        assert!(hp <= max_hp && hp < 99_999, "UserInfo hp={hp} max_hp={max_hp} not clamped");
+        assert!(mp <= max_mp && mp < 99_999, "UserInfo mp={mp} max_mp={max_mp} not clamped");
+
+        // 3. Olympiad queue blocks subclass operations.
+        assert!(is_busy_for_subclass(&state, 1, p1).is_none());
+        state.sim.olympiad.non_classed_queue.push(p1);
+        assert!(
+            is_busy_for_subclass(&state, 1, p1).is_some_and(|m| m.contains("Olympiad")),
+            "Olympiad-queued player must be blocked from subclass management"
+        );
     }
 }

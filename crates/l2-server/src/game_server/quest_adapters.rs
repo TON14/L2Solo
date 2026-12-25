@@ -3245,6 +3245,11 @@ impl QuestHandler for ThirdProfessionHandler {
                 let target_class = tctx.target_class_id;
                 if level < third_profession::MIN_LEVEL
                     || third_profession::by_third_class(target_class).is_none()
+                    || runtime
+                        .store
+                        .lock()
+                        .ok()
+                        .is_some_and(|st| st.active_subclass_index(char_id) != 0)
                 {
                     return Some(None);
                 }

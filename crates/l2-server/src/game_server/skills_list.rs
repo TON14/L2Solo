@@ -762,6 +762,14 @@ impl GameRuntime {
                 ch.hp = cur_hp;
                 ch.mp = cur_mp;
                 ch.cp = cur_cp;
+                super::sync_etc_status_flags(
+                    &self.world_data,
+                    state,
+                    conn_id,
+                    &ch,
+                    view.weight_penalty,
+                    outbound,
+                );
                 super::private_store::send_ex_storage_max_count(state, conn_id, outbound);
                 queue_send(&mut state.sessions, conn_id, &user_info_pkt, outbound);
                 send_full_status_update(

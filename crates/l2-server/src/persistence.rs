@@ -1794,27 +1794,35 @@ impl WorldStore {
         if cur_level < min_level {
             return Err(SubclassError::LevelTooLow);
         }
-        let existing_slots: Vec<(i32, bool)> = {
+        let existing_slots: Vec<(i32, i32, bool)> = {
             let mut stmt = tx
-                .prepare("SELECT classIndex, active FROM character_subclasses WHERE characterId = ?1 ORDER BY classIndex")
+                .prepare("SELECT classIndex, level, active FROM character_subclasses WHERE characterId = ?1 ORDER BY classIndex")
                 .map_err(|e| SubclassError::Io(e.to_string()))?;
             let rows = stmt
-                .query_map(params![character_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))
+                .query_map(params![character_id], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))
                 .map_err(|e| SubclassError::Io(e.to_string()))?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|e| SubclassError::Io(e.to_string()))?
         };
         let cur_idx = existing_slots
             .iter()
-            .find(|(_, active)| *active)
-            .map_or(0, |(idx, _)| *idx);
-        let sub_count = existing_slots.iter().filter(|(idx, _)| *idx > 0).count();
+            .find(|(_, _, active)| *active)
+            .map_or(0, |(idx, _, _)| *idx);
+        // C4 rule: every existing subclass must also have reached min_level (75) before adding another.
+        if existing_slots
+            .iter()
+            .filter(|(idx, _, _)| *idx > 0)
+            .any(|(_, lv, active)| (if *active { cur_level } else { *lv }) < min_level)
+        {
+            return Err(SubclassError::LevelTooLow);
+        }
+        let sub_count = existing_slots.iter().filter(|(idx, _, _)| *idx > 0).count();
         if sub_count >= max_subclasses {
             return Err(SubclassError::MaxSubclasses);
         }
         let mut new_slot = None;
         for cand in 1..=(max_subclasses as i32) {
-            if !existing_slots.iter().any(|(idx, _)| *idx == cand) {
+            if !existing_slots.iter().any(|(idx, _, _)| *idx == cand) {
                 new_slot = Some(cand);
                 break;
             }
@@ -4554,6 +4562,12 @@ impl WorldStore {
             "UPDATE characters SET classId = ?1, hp = ?2, maxHp = ?3, mp = ?4, maxMp = ?5 \
              WHERE id = ?6",
             params![class_id, hp, max_hp, mp, max_mp, character_id],
+        )
+        .map_err(sql_err)?;
+        tx.execute(
+            "UPDATE character_subclasses SET classId = ?1, hp = ?2, mp = ?3 \
+             WHERE characterId = ?4 AND active != 0",
+            params![class_id, hp, mp, character_id],
         )
         .map_err(sql_err)?;
         tx.commit().map_err(sql_err)?;
