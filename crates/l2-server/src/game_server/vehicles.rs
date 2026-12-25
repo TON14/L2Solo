@@ -502,6 +502,8 @@ fn is_player_eligible_to_board(state: &WorldState, conn_id: u64, now_ms: u64) ->
     if session.active_trade.is_some()
         || session.fishing.is_some()
         || session.in_rift
+        || super::olympiad::is_queued(state, actor.char_id)
+        || super::olympiad::is_in_active_olympiad_match(state, actor.char_id)
         || state
             .arena_duel
             .as_ref()
@@ -569,18 +571,23 @@ pub(super) fn on_player_died(
     Some((kick.x, kick.y, kick.z))
 }
 
-pub(super) fn on_player_teleported(state: &mut WorldState, conn_id: u64) {
+pub(super) fn on_player_teleported(
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Option<(i32, i32, i32)> {
     for boat in state.sim.vehicles.boats.values_mut() {
         boat.viewers.remove(&conn_id);
     }
-    let Some(char_id) = state
+    let char_id = state
         .sessions
         .get(&conn_id)
-        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
-    else {
-        return;
-    };
-    let _ = remove_passenger_internal(state, conn_id, char_id);
+        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))?;
+    let (boat_id, kick) = remove_passenger_internal(state, conn_id, char_id)?;
+    let pkt = encode_get_off_vehicle(char_wire_id(char_id), boat_id, kick.x, kick.y, kick.z);
+    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    broadcast_to_boat(state, boat_id, &pkt, outbound);
+    Some((kick.x, kick.y, kick.z))
 }
 
 pub(super) fn send_nearby_vehicles_on_enter(

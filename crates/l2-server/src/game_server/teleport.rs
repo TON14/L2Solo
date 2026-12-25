@@ -822,7 +822,7 @@ pub(super) fn teleport_to_with_deps(
             actor.seated = false;
         }
     }
-    super::vehicles::on_player_teleported(state, conn_id);
+    let _ = super::vehicles::on_player_teleported(state, conn_id, outbound);
 
     let tp_pkt = encode_teleport_to_location(char_id as i32, loc_x, loc_y, loc_z, head);
     broadcast_to_player_and_viewers(state, conn_id, &tp_pkt, outbound);
