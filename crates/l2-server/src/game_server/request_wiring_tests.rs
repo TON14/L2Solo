@@ -1217,7 +1217,7 @@ fn contains_utf16(haystack: &[u8], needle: &str) -> bool {
 
 #[test]
 fn live_simple_wired_requests_over_tcp() {
-    let env = TestEnv::start("wave1_simple");
+    let env = TestEnv::start_real("wave1_simple");
     let char_id = env.seed_character(
         "headless_1",
         "SimpleHero",
@@ -1243,8 +1243,8 @@ fn live_simple_wired_requests_over_tcp() {
 
     // Armor-set passives are visible before trashing the chest piece.
     send_skills_list_request(&mut c);
-    assert_eq!(c.recv_packet()[0], 0xfe);
-    let before = parse_skills_list(&c.recv_packet());
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0xfe);
+    let before = parse_skills_list(&recv_ignoring_ambient_move(&mut c, char_id as i32));
     assert_eq!(
         before,
         vec![
@@ -1258,19 +1258,19 @@ fn live_simple_wired_requests_over_tcp() {
 
     // Appeared (0x30) re-sends computed UserInfo.
     c.send_packet(packet(0x30, &[]));
-    let ui = c.recv_packet();
+    let ui = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(ui[0], 0x04, "Appeared -> UserInfo");
-    expect_silence(&mut c);
+    expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
     // ShowMap (0xcd) -> ShowMap (0x9d) with map 1665.
     c.send_packet(packet(0xcd, &[]));
-    let map_pkt = c.recv_packet();
+    let map_pkt = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(map_pkt[0], 0x9d);
     assert_eq!(PacketReader::new(&map_pkt).read_d().unwrap(), 1665);
 
     // UserCommand 88 -> clan-war list system Speak (kind 10); command 0 is silent.
     c.send_packet(d_packet(0xaa, 88));
-    let speak = c.recv_packet();
+    let speak = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(speak[0], 0x4a, "UserCommand clan war list -> Speak");
     let mut sr = PacketReader::new(&speak);
     assert_eq!(sr.read_d().unwrap(), char_id as i32);
@@ -1278,11 +1278,11 @@ fn live_simple_wired_requests_over_tcp() {
     assert_eq!(sr.read_s().unwrap(), "SimpleHero");
     assert_eq!(sr.read_s().unwrap(), "No clans on this war list.");
     c.send_packet(d_packet(0xaa, 0));
-    expect_silence(&mut c);
+    expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
     // SocialAction (0x1b) -> broadcast SocialAction (0x2d).
     c.send_packet(d_packet(0x1b, 12));
-    let social = c.recv_packet();
+    let social = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(social[0], 0x2d);
     let mut sor = PacketReader::new(&social);
     assert_eq!(sor.read_d().unwrap(), char_id as i32);
@@ -1290,60 +1290,60 @@ fn live_simple_wired_requests_over_tcp() {
 
     // ChangeWaitType (0x1d): 0=sit, 1=stand; duplicate posture and bad type guarded.
     c.send_packet(d_packet(0x1d, 0));
-    let sit = c.recv_packet();
+    let sit = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(sit[0], 0x2f, "ChangeWaitType broadcast");
     let mut sit_r = PacketReader::new(&sit);
     assert_eq!(sit_r.read_d().unwrap(), char_id as i32);
     assert_eq!(sit_r.read_d().unwrap(), 0);
     let _ = (sit_r.read_d().unwrap(), sit_r.read_d().unwrap(), sit_r.read_d().unwrap());
     // Sitting sets FLAG_SEATED and rebuilds stats/UserInfo (C4 stance passives/regen).
-    assert_eq!(c.recv_packet()[0], 0x04, "sit -> recomputed UserInfo");
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x04, "sit -> recomputed UserInfo");
     c.send_packet(d_packet(0x1d, 0));
-    assert_eq!(c.recv_packet()[0], 0x25, "already seated -> ActionFailed");
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x25, "already seated -> ActionFailed");
     c.send_packet(d_packet(0x1d, 1));
-    let stand = c.recv_packet();
+    let stand = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(stand[0], 0x2f);
     let mut stand_r = PacketReader::new(&stand);
     assert_eq!(stand_r.read_d().unwrap(), char_id as i32);
     assert_eq!(stand_r.read_d().unwrap(), 1);
-    assert_eq!(c.recv_packet()[0], 0x04, "stand -> recomputed UserInfo");
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x04, "stand -> recomputed UserInfo");
     c.send_packet(d_packet(0x1d, 2));
-    expect_silence(&mut c);
+    expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
     // ActionUse 0x45 action 0x00: sit/stand toggle (same posture via ChangeWaitType
     // was tested above; here the toggle itself is exercised).
     send_action_use(&mut c, 0x00, 0, 0);
-    let sit_toggle = c.recv_packet();
+    let sit_toggle = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(sit_toggle[0], 0x2f, "ActionUse 0x00 sit -> ChangeWaitType");
     let mut str = PacketReader::new(&sit_toggle);
     assert_eq!(str.read_d().unwrap(), char_id as i32);
     assert_eq!(str.read_d().unwrap(), 0);
-    assert_eq!(c.recv_packet()[0], 0x04, "ActionUse 0x00 sit -> UserInfo");
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x04, "ActionUse 0x00 sit -> UserInfo");
     send_action_use(&mut c, 0x00, 0, 0);
-    let stand_toggle = c.recv_packet();
+    let stand_toggle = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(stand_toggle[0], 0x2f, "ActionUse 0x00 stand -> ChangeWaitType");
     let mut sdr = PacketReader::new(&stand_toggle);
     assert_eq!(sdr.read_d().unwrap(), char_id as i32);
     assert_eq!(sdr.read_d().unwrap(), 1);
-    assert_eq!(c.recv_packet()[0], 0x04, "ActionUse 0x00 stand -> UserInfo");
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x04, "ActionUse 0x00 stand -> UserInfo");
 
     // ActionUse 0x45 action 0x01: walk/run toggle -> WalkAndRun (0x2e) + UserInfo.
     send_action_use(&mut c, 0x01, 0, 0);
-    let walk = c.recv_packet();
+    let walk = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(walk[0], 0x2e, "ActionUse 0x01 walk -> WalkAndRun");
     let mut wr = PacketReader::new(&walk);
     assert_eq!(wr.read_d().unwrap(), char_id as i32);
     assert_eq!(wr.read_d().unwrap(), 0, "walking sends movement 0");
     assert_eq!(wr.read_d().unwrap(), 0, "legacy tail");
-    assert_eq!(c.recv_packet()[0], 0x04, "WalkAndRun -> UserInfo self");
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x04, "WalkAndRun -> UserInfo self");
     send_action_use(&mut c, 0x01, 0, 0);
-    let run = c.recv_packet();
+    let run = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(run[0], 0x2e, "ActionUse 0x01 run -> WalkAndRun");
     let mut rr = PacketReader::new(&run);
     assert_eq!(rr.read_d().unwrap(), char_id as i32);
     assert_eq!(rr.read_d().unwrap(), 1, "running sends movement 1");
     assert_eq!(rr.read_d().unwrap(), 0);
-    assert_eq!(c.recv_packet()[0], 0x04, "Run toggle -> UserInfo self");
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x04, "Run toggle -> UserInfo self");
 
     // AutoSoulShot (0xd0/5): owned no-grade soulshot on a no-grade weapon toggles
     // and immediately charges one weapon-cost shot (Squire's Sword cost 1):
@@ -1353,17 +1353,17 @@ fn live_simple_wired_requests_over_tcp() {
     push_d(&mut on, 1835);
     push_d(&mut on, 1);
     c.send_packet(on);
-    let auto_on = c.recv_packet();
+    let auto_on = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(auto_on[0], 0xfe);
     let mut ar = PacketReader::new(&auto_on);
     assert_eq!(ar.read_h().unwrap(), 0x12);
     assert_eq!(ar.read_d().unwrap(), 1835);
     assert_eq!(ar.read_d().unwrap(), 1);
-    let auto_items = c.recv_packet();
+    let auto_items = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(auto_items[0], 0x1b, "first charge -> ItemsList");
-    let auto_load = c.recv_packet();
+    let auto_load = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(auto_load[0], 0x0e, "first charge -> load StatusUpdate");
-    let auto_skill = c.recv_packet();
+    let auto_skill = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(auto_skill[0], 0x48, "first charge -> shot SkillStarted");
     let mut asr = PacketReader::new(&auto_skill);
     assert_eq!(asr.read_d().unwrap(), char_id as i32);
@@ -1397,14 +1397,14 @@ fn live_simple_wired_requests_over_tcp() {
     push_d(&mut off, 1835);
     push_d(&mut off, 0);
     c.send_packet(off);
-    let auto_off = c.recv_packet();
+    let auto_off = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(auto_off[0], 0xfe);
     let mut ofr = PacketReader::new(&auto_off);
     assert_eq!(ofr.read_h().unwrap(), 0x12);
     assert_eq!(ofr.read_d().unwrap(), 1835);
     assert_eq!(ofr.read_d().unwrap(), 0);
     // Disabling does not force-unload the charged shot and sends only 0xfe.
-    expect_silence(&mut c);
+    expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
     // Negative auto-shot controls: unowned shot, non-shot item, bad enabled, other sub-opcode.
     for (item_id, enabled) in [(1836, 1), (1060, 1), (1835, 2)] {
@@ -1413,19 +1413,19 @@ fn live_simple_wired_requests_over_tcp() {
         push_d(&mut bad, item_id);
         push_d(&mut bad, enabled);
         c.send_packet(bad);
-        expect_silence(&mut c);
+        expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
     }
     let mut other_sub = vec![0xd0];
     push_h(&mut other_sub, 3);
     c.send_packet(other_sub);
-    expect_silence(&mut c);
+    expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
     // TrashItem (0x59): partial stack decrements and refreshes ItemsList.
     let potion_id = env.item_id(char_id, 1060);
     c.send_packet(dd_packet(0x59, potion_id as i32, 3));
-    let after_partial = c.recv_packet();
+    let after_partial = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(after_partial[0], 0x1b, "TrashItem partial -> ItemsList");
-    let load_status = c.recv_packet();
+    let load_status = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(load_status[0], 0x0e, "TrashItem partial -> load StatusUpdate");
     let mut lsr = PacketReader::new(&load_status);
     assert_eq!(lsr.read_d().unwrap(), char_id as i32);
@@ -1440,18 +1440,27 @@ fn live_simple_wired_requests_over_tcp() {
     send_expect_action_failed(&mut c, dd_packet(0x59, 999_999, 1));
     send_expect_action_failed(&mut c, dd_packet(0x59, potion_id as i32, 100));
 
-    // Trashing a worn armor-set piece drops the set passives and refreshes stats.
+    // C4 RequestDestroyItem (0x59) refuses equipped items, preserving armor-set passives.
     let chest_id = env.item_id(char_id, 58);
-    c.send_packet(dd_packet(0x59, chest_id as i32, 1));
-    let after_set_trash = parse_skills_list(&c.recv_packet());
+    send_expect_action_failed(&mut c, dd_packet(0x59, chest_id as i32, 1));
+    {
+        let store = env.store.lock().unwrap();
+        let ch = store.character_by_id(char_id).unwrap();
+        assert!(ch.items.iter().any(|i| i.id == chest_id && i.equipped));
+    }
+    // Unequipping chest 58 via UseItem (0x14) drops the armor-set passives; destroying it then succeeds.
+    c.send_packet(d_packet(0x14, chest_id as i32));
+    let after_unequip_skills = c.recv_until_opcode(0x58);
     assert_eq!(
-        after_set_trash,
+        parse_skills_list(&after_unequip_skills),
         vec![(1, 1, 194), (0, 1, 1216), (0, 1, 1322)],
         "armor-set passives disappear when the set breaks"
     );
-    assert_eq!(c.recv_packet()[0], 0x04, "equipped trash -> UserInfo refresh");
-    assert_eq!(c.recv_packet()[0], 0x1b, "equipped trash -> ItemsList refresh");
-    expect_silence(&mut c);
+    drain_until_quiet(&mut c);
+    c.send_packet(dd_packet(0x59, chest_id as i32, 1));
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x1b, "unequipped trash -> ItemsList refresh");
+    assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x0e, "unequipped trash -> load StatusUpdate");
+    expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
     {
         let store = env.store.lock().unwrap();
         let ch = store.character_by_id(char_id).unwrap();
@@ -1465,7 +1474,7 @@ fn live_simple_wired_requests_over_tcp() {
     assert_eq!(PacketReader::new(&started).read_d().unwrap(), char_id as i32);
     drain_until_quiet(&mut c);
     c.send_packet(d_packet(0x1b, 9));
-    expect_silence(&mut c);
+    expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
     send_expect_action_failed(&mut c, d_packet(0x1d, 0));
     // ActionUse sit/stand while a cast is active rejects cleanly too.
     send_expect_action_failed(&mut c, packet(0x45, &{
@@ -1476,15 +1485,19 @@ fn live_simple_wired_requests_over_tcp() {
         b
     }));
     send_cool_time_request(&mut c);
-    let cool = c.recv_packet();
+    let cool = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(cool[0], 0xc1);
     let mut cr = PacketReader::new(&cool);
     assert_eq!(cr.read_d().unwrap(), 1);
     assert_eq!(cr.read_d().unwrap(), 1216);
     assert_eq!(cr.read_d().unwrap(), 1);
-    let _duration = cr.read_d().unwrap();
+    let duration = cr.read_d().unwrap();
     let remaining = cr.read_d().unwrap();
-    assert!((1..=30).contains(&remaining), "remaining={remaining}");
+    // Real C4 data + Lv1 D-grade armor penalty (0.22x cast_spd on remaining worn pieces) extends Self Heal cooldown past 30s.
+    assert!(
+        duration > 0 && (1..=duration).contains(&remaining),
+        "duration={duration} remaining={remaining}"
+    );
 
     send_logout(&mut c);
     assert_eq!(c.recv_until_opcode(0x7e)[0], 0x7e);

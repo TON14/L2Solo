@@ -1205,6 +1205,18 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
+    /// Sends `TrashItem` / `RequestDestroyItem` (`0x59`).
+    pub fn trash_item(&mut self, object_id: i32, count: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0x59);
+        w.write_d(object_id).write_d(count);
+        self.send_packet(w)
+    }
+
+    /// Sends `RequestSkillList` (`0x3f`), triggering `ExStorageMaxCount` + `SkillsList`.
+    pub fn request_skill_list(&mut self) -> Result<(), String> {
+        self.send_packet(PacketWriter::new(0x3f))
+    }
+
     /// Sends `DropItem (0x12)`.
     pub fn drop_item(
         &mut self,
@@ -3043,6 +3055,39 @@ pub fn decode_party_spelled(buf: &[u8]) -> Result<PartySpelledPacket, DecodeErro
         summon,
         object_id,
         entries,
+    })
+}
+
+/// Decoded `ExStorageMaxCount` (`0xfe 0x2e`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExStorageMaxCountPacket {
+    pub inventory: i32,
+    pub warehouse: i32,
+    pub clan_warehouse: i32,
+    pub private_sell: i32,
+    pub private_buy: i32,
+    pub dwarf_recipe: i32,
+    pub common_recipe: i32,
+}
+
+/// Decodes `ExStorageMaxCount` (`0xfe 0x2e`).
+pub fn decode_ex_storage_max_count(buf: &[u8]) -> Result<ExStorageMaxCountPacket, DecodeError> {
+    let mut r = begin_decode(buf, 0xfe)?;
+    let sub = r.read_h()?;
+    if sub != 0x2e {
+        return Err(DecodeError::UnexpectedOpcode {
+            expected: 0x2e,
+            actual: Some(u8::try_from(sub & 0xff).unwrap_or(0)),
+        });
+    }
+    Ok(ExStorageMaxCountPacket {
+        inventory: r.read_d()?,
+        warehouse: r.read_d()?,
+        clan_warehouse: r.read_d()?,
+        private_sell: r.read_d()?,
+        private_buy: r.read_d()?,
+        dwarf_recipe: r.read_d()?,
+        common_recipe: r.read_d()?,
     })
 }
 

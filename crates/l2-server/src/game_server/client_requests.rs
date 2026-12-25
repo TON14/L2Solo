@@ -21,10 +21,9 @@ use l2_c4_protocol::game_responses::{
 use l2_hot_world_core::{FLAG_ALIVE, FLAG_MOVING};
 use l2_hot_combat_core::shots::{self as shot_rules, ShotKind};
 
-use crate::persistence::{ConsumeItemOutcome, RecommendError};
+use crate::persistence::RecommendError;
 
 use super::items::refresh_actor_equipment_and_stats;
-use super::skills_list::{armor_set_skill_ids_for_items, build_skills_list_packet};
 use super::*;
 
 const SHOW_MAP_ID: i32 = 1665;
@@ -106,16 +105,6 @@ pub(super) fn send_self_load_status_update(
     if let Some(pkt) = pkt {
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
     }
-}
-
-enum TrashOutcome {
-    Done {
-        outcome: ConsumeItemOutcome,
-        before_armor_set_ids: Vec<i32>,
-        after_items: Vec<crate::persistence::ItemRecord>,
-        learned_skills: Vec<(i32, i32, bool)>,
-    },
-    Failed,
 }
 
 impl GameRuntime {
@@ -465,8 +454,10 @@ impl GameRuntime {
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
     }
 
-    /// Handles `TrashItem` (`0x59`): deletes `count` units from item `id`, refreshes
-    /// stats/equipment when a worn item disappears, and always refreshes `ItemsList`.
+    /// Handles `TrashItem` (`0x59`): enforces C4 actor/item destroy guards
+    /// (dead, private store, enchant, merchant/P2P trade, warehouse, manufacture
+    /// shop, equipped, pet-locked, hero weapons, castle regalia), deletes
+    /// `count` units atomically, and refreshes `ItemsList` + load `StatusUpdate`.
     pub(super) fn on_trash_item(
         &self,
         state: &mut WorldState,
@@ -476,117 +467,84 @@ impl GameRuntime {
         outbound: &mut Vec<OutboundCmd>,
     ) {
         let fail = encode_action_failed();
-        let Some((char_id, is_alive, blocked)) = state
+        let Some((char_id, blocked)) = state
             .sessions
             .get(&conn_id)
             .filter(|s| s.phase == ConnPhase::InWorld)
             .and_then(|session| {
                 let actor = session.actor.as_ref()?;
                 let snap = state.hot_world.get_entity(actor.char_id as u32)?;
-                let blocked = actor.private_store_type != 0
-                    || session.active_enchant_item.is_some()
-                    || session.active_merchant_trade.is_some();
-                Some((actor.char_id, (snap.flags & FLAG_ALIVE) != 0, blocked))
+                let blocked = l2_items_core::eligibility::is_destroy_actor_blocked(
+                    (snap.flags & FLAG_ALIVE) == 0,
+                    actor.private_store_type != 0,
+                    session.active_enchant_item.is_some(),
+                    session.active_merchant_trade.is_some(),
+                    session.active_trade.is_some(),
+                    session.active_warehouse.is_some(),
+                    session.manufacture_shop.is_some(),
+                );
+                Some((actor.char_id, blocked))
             })
         else {
             return;
         };
-        if !is_alive || blocked || count < 1 || id <= 0 {
+        if blocked || count < 1 || id <= 0 {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
 
         let item_id = i64::from(id);
-        let outcome = {
+        let destroyed = {
             let Ok(mut store) = self.store.lock() else {
                 return;
             };
-            if let Some(character) = store.character_by_id(char_id) {
-                let before_armor_set_ids = armor_set_skill_ids_for_items(&character.items);
-                match character.items.iter().find(|it| it.id == item_id && it.amount > 0) {
-                    None => TrashOutcome::Failed,
-                    Some(item) => {
-                        if super::olympiad::is_hero_weapon_indestructible(item.self_id) {
-                            TrashOutcome::Failed
-                        } else {
-                            let stackable = self
-                                .world_data
-                                .item_wire
-                                .get(&item.self_id)
-                                .is_some_and(|wire| wire.stackable);
-                            match store.consume_item(char_id, item_id, i64::from(count), stackable) {
-                                Ok(consume_outcome) => {
-                                    let after_items = store
-                                        .character_by_id(char_id)
-                                        .map(|ch| ch.items)
-                                        .unwrap_or_default();
-                                    let learned_skills = store.skills_for_character(char_id);
-                                    TrashOutcome::Done {
-                                        outcome: consume_outcome,
-                                        before_armor_set_ids,
-                                        after_items,
-                                        learned_skills,
-                                    }
-                                }
-                                Err(_) => TrashOutcome::Failed,
-                            }
-                        }
+            let pet_locked =
+                super::summon::is_pet_control_item_locked(state, &store, char_id, item_id);
+            match store
+                .character_by_id(char_id)
+                .and_then(|ch| ch.items.into_iter().find(|it| it.id == item_id && it.amount > 0))
+            {
+                None => false,
+                Some(item) => {
+                    let hero_indestructible =
+                        super::olympiad::is_hero_weapon_indestructible(item.self_id);
+                    if !l2_items_core::eligibility::is_destroyable_item(
+                        item.self_id,
+                        item.amount,
+                        item.equipped,
+                        pet_locked,
+                        hero_indestructible,
+                    ) {
+                        false
+                    } else {
+                        let stackable = self
+                            .world_data
+                            .item_wire
+                            .get(&item.self_id)
+                            .is_some_and(|wire| wire.stackable);
+                        store
+                            .consume_item(char_id, item_id, i64::from(count), stackable)
+                            .is_ok()
                     }
                 }
-            } else {
-                TrashOutcome::Failed
             }
         };
-        let TrashOutcome::Done {
-            outcome,
-            before_armor_set_ids,
-            after_items,
-            learned_skills,
-        } = outcome
-        else {
+        if !destroyed {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
-        };
-
-        match outcome {
-            ConsumeItemOutcome::Deleted { was_equipped, .. } => {
-                if was_equipped {
-                    let after_armor_set_ids = armor_set_skill_ids_for_items(&after_items);
-                    if after_armor_set_ids != before_armor_set_ids {
-                        let skills_pkt =
-                            build_skills_list_packet(&learned_skills, &after_armor_set_ids);
-                        queue_send(&mut state.sessions, conn_id, &skills_pkt, outbound);
-                    }
-                }
-                let _ = refresh_actor_equipment_and_stats(
-                    &self.world_data,
-                    &self.store,
-                    state,
-                    conn_id,
-                    was_equipped,
-                    was_equipped,
-                    true,
-                    outbound,
-                );
-                if !was_equipped {
-                    // JS deleteItem: ItemsList then syncActorLoad -> StatusUpdate.
-                    send_self_load_status_update(state, conn_id, outbound);
-                }
-            }
-            ConsumeItemOutcome::Updated(_) => {
-                let _ = refresh_actor_equipment_and_stats(
-                    &self.world_data,
-                    &self.store,
-                    state,
-                    conn_id,
-                    false,
-                    false,
-                    true,
-                    outbound,
-                );
-                send_self_load_status_update(state, conn_id, outbound);
-            }
         }
+
+        let _ = refresh_actor_equipment_and_stats(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            false,
+            false,
+            true,
+            outbound,
+        );
+        send_self_load_status_update(state, conn_id, outbound);
     }
 
     /// Handles `ExtendedAutoSoulShot` (`0xd0` sub-opcode 5): toggles auto-shot state
