@@ -18,6 +18,10 @@ use l2_base_c4_verifier::oracles::{
 };
 use l2_base_c4_verifier::perf::{run_isolated_perf_probe, LivePerfResult};
 use l2_base_c4_verifier::registry::{base_c4_subsystems, validate_subsystem_registry};
+use l2_base_c4_verifier::repo_checks::{
+    analyze_pull_request, check_ci_workflows, check_syntax, check_tables,
+    format_issue_token_report, load_issue_token_inputs, run_issue_token_selftest,
+};
 use l2_base_c4_verifier::report::{
     format_human_report, iso_timestamp_now, FullReport, Pillar3, Pillars, ReportOptions,
 };
@@ -87,6 +91,180 @@ fn main() -> ExitCode {
     }
 
     let repo_root = resolve_repo_root(&cwd);
+
+    if opts.check_tables {
+        let root = opts.root_dir.unwrap_or_else(|| repo_root.clone());
+        let strict = opts.tables_strict || std::env::var("CI").as_deref() == Ok("true");
+        let report = check_tables(&root, strict);
+        let serialized = match serde_json::to_string_pretty(&report) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Failed to serialize --check-tables output: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(out_path) = &opts.out {
+            if let Err(err) = write_json_file(out_path, &serialized) {
+                eprintln!("Error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        if opts.json {
+            println!("{serialized}");
+        } else {
+            for w in &report.warnings {
+                eprintln!("warning: {w}");
+            }
+            for e in &report.errors {
+                eprintln!("error: {e}");
+            }
+            if report.ok {
+                let n = report.fresh.len();
+                let suffix = if n == 1 { "" } else { "s" };
+                let warn_part = if report.warnings.is_empty() {
+                    String::new()
+                } else {
+                    let wn = report.warnings.len();
+                    let ws = if wn == 1 { "" } else { "s" };
+                    format!(", {wn} warning{ws}")
+                };
+                println!("Bot tables check passed: {n} valid table{suffix}{warn_part}");
+            }
+        }
+        return if report.ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    if opts.check_syntax {
+        let root = opts.root_dir.unwrap_or_else(|| repo_root.clone());
+        let report = check_syntax(&root);
+        let serialized = match serde_json::to_string_pretty(&report) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Failed to serialize --check-syntax output: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(out_path) = &opts.out {
+            if let Err(err) = write_json_file(out_path, &serialized) {
+                eprintln!("Error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        if opts.json {
+            println!("{serialized}");
+        } else if report.ok {
+            println!("Syntax check passed for {} JavaScript files", report.checked_files);
+        } else if let Some(err) = &report.error {
+            eprintln!("error: {err}");
+        }
+        return if report.ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    if opts.check_ci_workflows {
+        let root = opts.root_dir.unwrap_or_else(|| repo_root.clone());
+        let report = check_ci_workflows(&root);
+        let serialized = match serde_json::to_string_pretty(&report) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Failed to serialize --check-ci-workflows output: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(out_path) = &opts.out {
+            if let Err(err) = write_json_file(out_path, &serialized) {
+                eprintln!("Error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        if opts.json {
+            println!("{serialized}");
+        } else {
+            for info in &report.infos {
+                println!("info: {info}");
+            }
+            if report.ok {
+                println!(
+                    "OK: CI workflow consistency lint passed ({} workflows, {} composites, single-source pins verified)",
+                    report.workflow_count, report.composite_count
+                );
+            } else {
+                eprintln!(
+                    "FAIL: CI workflow consistency lint found {} issue(s):",
+                    report.errors.len()
+                );
+                for err in &report.errors {
+                    eprintln!("  - {err}");
+                }
+            }
+        }
+        return if report.ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    if opts.check_pr_issue_tokens {
+        if opts.selftest {
+            match run_issue_token_selftest() {
+                Ok(n) => {
+                    println!("SELFTEST PASSED: {n} issue-token cases");
+                    return ExitCode::SUCCESS;
+                }
+                Err(err) => {
+                    eprintln!("SELFTEST FAILED:
+{err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        let inputs = match load_issue_token_inputs(
+            opts.event_file.as_deref(),
+            opts.body_file.as_deref(),
+            opts.body_text.as_deref(),
+            opts.commits_file.as_deref(),
+            opts.title_text.as_deref(),
+            opts.fork_repo.as_deref(),
+        ) {
+            Ok(i) => i,
+            Err(err) => {
+                eprintln!("ERROR: cannot load PR inputs: {err}");
+                return ExitCode::from(2);
+            }
+        };
+        let report = analyze_pull_request(&inputs);
+        let serialized = match serde_json::to_string_pretty(&report) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Failed to serialize --check-pr-issue-tokens output: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(out_path) = &opts.out {
+            if let Err(err) = write_json_file(out_path, &serialized) {
+                eprintln!("Error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+        if opts.json {
+            println!("{serialized}");
+        } else if !opts.quiet {
+            println!("{}", format_issue_token_report(&report));
+        }
+        return if report.errors.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
 
     if opts.selftest {
         let res = match run_selftest(&repo_root) {

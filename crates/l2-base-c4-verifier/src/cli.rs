@@ -120,6 +120,19 @@ pub struct CliOptions {
     pub domain: Option<DomainId>,
     pub ci_guard: bool,
     pub clippy_diff: bool,
+    pub check_tables: bool,
+    pub tables_strict: bool,
+    pub check_syntax: bool,
+    pub check_ci_workflows: bool,
+    pub check_pr_issue_tokens: bool,
+    pub root_dir: Option<PathBuf>,
+    pub event_file: Option<PathBuf>,
+    pub body_file: Option<PathBuf>,
+    pub body_text: Option<String>,
+    pub commits_file: Option<PathBuf>,
+    pub title_text: Option<String>,
+    pub fork_repo: Option<String>,
+    pub quiet: bool,
     pub base_ref: String,
     pub ci_smoke: bool,
     pub strict: bool,
@@ -146,6 +159,19 @@ impl Default for CliOptions {
             domain: None,
             ci_guard: false,
             clippy_diff: false,
+            check_tables: false,
+            tables_strict: false,
+            check_syntax: false,
+            check_ci_workflows: false,
+            check_pr_issue_tokens: false,
+            root_dir: None,
+            event_file: None,
+            body_file: None,
+            body_text: None,
+            commits_file: None,
+            title_text: None,
+            fork_repo: None,
+            quiet: false,
             base_ref: "upstream/develop".to_string(),
             ci_smoke: false,
             strict: false,
@@ -226,6 +252,64 @@ where
                 opts.clippy_diff = true;
                 opts.mode = "clippy-diff".to_string();
             }
+            "--check-tables" => {
+                opts.check_tables = true;
+                opts.mode = "check-tables".to_string();
+            }
+            "--check-syntax" => {
+                opts.check_syntax = true;
+                opts.mode = "check-syntax".to_string();
+            }
+            "--check-ci-workflows" => {
+                opts.check_ci_workflows = true;
+                opts.mode = "check-ci-workflows".to_string();
+            }
+            "--check-pr-issue-tokens" => {
+                opts.check_pr_issue_tokens = true;
+                opts.mode = "check-pr-issue-tokens".to_string();
+            }
+            "--root" => {
+                opts.root_dir = Some(take_non_empty_path(&mut iter, "--root", cwd)?);
+            }
+            arg if arg.starts_with("--root=") => {
+                let val = &arg["--root=".len()..];
+                if val.trim().is_empty() {
+                    return Err("Empty file path for --root".to_string());
+                }
+                opts.root_dir = Some(resolve_path_against(cwd, val));
+            }
+            "--event-file" => {
+                opts.event_file = Some(take_non_empty_path(&mut iter, "--event-file", cwd)?);
+            }
+            "--body-file" => {
+                opts.body_file = Some(take_non_empty_path(&mut iter, "--body-file", cwd)?);
+            }
+            "--body" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --body".to_string())?;
+                opts.body_text = Some(val.as_ref().to_string());
+            }
+            "--commits-file" => {
+                opts.commits_file = Some(take_non_empty_path(&mut iter, "--commits-file", cwd)?);
+            }
+            "--title" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --title".to_string())?;
+                opts.title_text = Some(val.as_ref().to_string());
+            }
+            "--repo" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --repo".to_string())?;
+                let s = val.as_ref().trim();
+                if s.is_empty() {
+                    return Err("Empty value for --repo".to_string());
+                }
+                opts.fork_repo = Some(s.to_string());
+            }
+            "--quiet" => opts.quiet = true,
             "--base" => {
                 let value = iter
                     .next()
@@ -242,8 +326,12 @@ where
                 opts.mode = "ci-smoke".to_string();
             }
             "--strict" => {
-                opts.strict = true;
-                opts.mode = "strict".to_string();
+                if opts.check_tables {
+                    opts.tables_strict = true;
+                } else {
+                    opts.strict = true;
+                    opts.mode = "strict".to_string();
+                }
             }
             "--module" => {
                 let raw = iter
@@ -316,17 +404,49 @@ where
             other => return Err(format!("Unknown option: {other}")),
         }
     }
-    let active_modes = usize::from(opts.selftest)
+    if opts.strict && opts.check_tables {
+        // Allow `--strict --check-tables` in either flag order.
+        opts.strict = false;
+        opts.tables_strict = true;
+        opts.mode = "check-tables".to_string();
+    }
+    let standalone_selftest = opts.selftest && !opts.check_pr_issue_tokens;
+    let active_modes = usize::from(standalone_selftest)
         + usize::from(opts.map)
         + usize::from(opts.ci_smoke)
         + usize::from(opts.ci_guard)
         + usize::from(opts.clippy_diff)
+        + usize::from(opts.check_tables)
+        + usize::from(opts.check_syntax)
+        + usize::from(opts.check_ci_workflows)
+        + usize::from(opts.check_pr_issue_tokens)
         + usize::from(opts.strict)
         + usize::from(opts.module.is_some());
     if !opts.help {
         if active_modes > 1 {
             return Err(
-                "--selftest, --map, --ci-smoke, --ci-guard, --clippy-diff, --strict, and --module are mutually exclusive modes"
+                "--selftest, --map, --ci-smoke, --ci-guard, --clippy-diff, --check-tables, --check-syntax, --check-ci-workflows, --check-pr-issue-tokens, --strict, and --module are mutually exclusive modes"
+                    .to_string(),
+            );
+        }
+        let has_issue_token_arg = opts.event_file.is_some()
+            || opts.body_file.is_some()
+            || opts.body_text.is_some()
+            || opts.commits_file.is_some()
+            || opts.title_text.is_some()
+            || opts.fork_repo.is_some()
+            || opts.quiet;
+        if has_issue_token_arg && !opts.check_pr_issue_tokens {
+            return Err(
+                "--event-file, --body-file, --body, --commits-file, --title, --repo, and --quiet require --check-pr-issue-tokens"
+                    .to_string(),
+            );
+        }
+        if opts.root_dir.is_some()
+            && !(opts.check_tables || opts.check_syntax || opts.check_ci_workflows)
+        {
+            return Err(
+                "--root requires --check-tables, --check-syntax, or --check-ci-workflows"
                     .to_string(),
             );
         }
@@ -382,6 +502,11 @@ pub fn help_text() -> &'static str {
      \x20 --map                   Print unified honest 11-domain C4 (656) completeness map & JS debt (<1s, no server)\n\
      \x20 --domain <0..10>        Filter --map output to a single domain (requires --map)\n\
      \x20 --ci-guard              Run L2Solo domain static Rust lint + unused-dependency audit across all crates\n\
+     \x20 --check-tables          Validate committed data/Bots/*.json tables (use --strict to fail on missing required tables)\n\
+     \x20 --check-syntax          Run node --check across remaining JS/CJS files under src/scripts/tests/launcher\n\
+     \x20 --check-ci-workflows    Validate CI workflow pins, concurrency, path filters, and guard wiring\n\
+     \x20 --check-pr-issue-tokens Validate PR title/body/commit issue tokens (supports --selftest, --event-file, --body-file, --body, --commits-file, --title, --repo, --quiet)\n\
+     \x20 --root <dir>            Override repo root for --check-tables/--check-syntax/--check-ci-workflows\n\
      \x20 --clippy-diff           Run diff-scoped cargo clippy regression guard against --base <ref>\n\
      \x20 --base <git-ref>        Base git ref for --clippy-diff (default: upstream/develop)\n\
      \x20 --ci-smoke              Run live TCP base-game smoke suite(s) against an isolated l2-server\n\

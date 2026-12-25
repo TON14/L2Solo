@@ -12,6 +12,7 @@ pub mod cli;
 pub mod oracles;
 pub mod perf;
 pub mod registry;
+pub mod repo_checks;
 pub mod report;
 pub mod selftest;
 pub mod server_harness;
