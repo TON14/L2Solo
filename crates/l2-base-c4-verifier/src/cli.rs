@@ -678,7 +678,9 @@ mod tests {
         let cwd = Path::new("/tmp");
         let mc = parse_args(["--module", "clans_economy_endgame", "--check", "fishing_activity"], cwd).unwrap();
         assert_eq!(mc.check_filter.as_deref(), Some("fishing_activity"));
-        assert!(parse_args(["--module", "lobby_relog", "--check", "login"], cwd).is_err());
+        let ml = parse_args(["--module", "lobby_relog", "--check", "login"], cwd).unwrap();
+        assert_eq!(ml.check_filter.as_deref(), Some("login"));
+        assert!(parse_args(["--module", "town_npcs", "--check", "shop"], cwd).is_err());
         let m = parse_args(["--module", "c4_combat_skills", "--check", "slash"], cwd).unwrap();
         assert_eq!(m.check_filter.as_deref(), Some("slash"));
         assert!(!m.c4_check);
