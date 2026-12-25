@@ -634,6 +634,18 @@ fn begin_skill_approach(
                 if let Some(session) = state.sessions.get_mut(&conn_id) {
                     session.skill_approach = None;
                 }
+                let was_moving = (psnap.flags & FLAG_MOVING) != 0;
+                let _ = state.hot_world.stop_movement(player_id);
+                if was_moving {
+                    let stop = encode_stop_move(
+                        player_id as i32,
+                        px_i,
+                        py_i,
+                        pz_i,
+                        prev_head,
+                    );
+                    broadcast_to_player_and_viewers(state, conn_id, &stop, outbound);
+                }
                 let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &msg, outbound);
@@ -683,7 +695,7 @@ fn begin_skill_approach(
         encode_move_to_pawn(
             player_id as i32,
             target_id as i32,
-            move_radius.round() as i32,
+            f64_to_i32(move_radius),
             px_i,
             py_i,
             pz_i,
@@ -1137,8 +1149,15 @@ fn raid_curse_boss_for_skill(
             if let Some(csnap) = state.hot_world.get_entity(center_id) {
                 let cx = f64::from(csnap.x);
                 let cy = f64::from(csnap.y);
+                let cz = f64::from(csnap.z);
                 for nid in state.aoi_grid.query_radius(cx, cy, radius) {
                     if let Some(boss) = state.npc_world.npcs.get(&nid) {
+                        let Some(bsnap) = state.hot_world.get_entity(nid) else {
+                            continue;
+                        };
+                        if (f64::from(bsnap.z) - cz).abs() > super::aoi::NPC_VISIBILITY_MAX_Z_DELTA {
+                            continue;
+                        }
                         if !boss.dead
                             && boss.template.raid_boss
                             && boss.template.is_attackable()
@@ -1555,7 +1574,7 @@ pub(super) fn handle_skill_use_request(
         }
     }
 
-    if !self_centered && target_u32 != player_id && !super::siege::is_siege_skill(skill_id as u32) {
+    if !self_centered && target_u32 != player_id && !super::siege::is_siege_skill(skill_u32) {
         if let Some(psnap) = state.hot_world.get_entity(player_id) {
             let from_pos = (
                 f64_to_i32(f64::from(psnap.x)),
@@ -1878,7 +1897,7 @@ pub(super) fn tick_player_skill_approach(
         }
         if !is_self_centered_skill(&semantic)
             && approach.target_id != player_id
-            && !super::siege::is_siege_skill(approach.skill_id as u32)
+            && !u32::try_from(approach.skill_id).is_ok_and(super::siege::is_siege_skill)
         {
             let from_pos = (
                 f64_to_i32(f64::from(psnap.x)),
@@ -7674,6 +7693,13 @@ mod tests {
         let mut aura_sem = nuke_sem;
         aura_sem.source_target = Some("aura".to_string());
         aura_sem.radius = 600.0;
+        state.hot_world.set_position(npc_id, 500.0, 400.0, -200.0 - 1_500.0);
+        assert_eq!(
+            raid_curse_boss_for_skill(&state, 1, player_id, player_id, 34, &aura_sem),
+            None,
+            "aura/area skill must not trigger 4215 from raid boss on a distant Z floor"
+        );
+        state.hot_world.set_position(npc_id, 500.0, 400.0, -200.0);
         assert_eq!(raid_curse_boss_for_skill(&state, 1, player_id, player_id, 34, &aura_sem), Some(npc_id));
         assert_eq!(raid_curse_boss_for_skill(&state, 1, player_id, player_id, 33, &aura_sem), None);
 

@@ -1495,7 +1495,7 @@ pub(super) fn apply_raid_curse(
     let Some(player_id) = state
         .sessions
         .get(&conn_id)
-        .and_then(|s| s.actor.as_ref().map(|a| a.char_id as u32))
+        .and_then(|s| s.actor.as_ref().and_then(|a| u32::try_from(a.char_id).ok()))
     else {
         return false;
     };

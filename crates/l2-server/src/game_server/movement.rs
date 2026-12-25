@@ -365,8 +365,10 @@ pub(super) fn start_player_move_to(
         // Cap long moves (>9900u) to the geodata probe distance and trace along the
         // ray so a distant click cannot bypass solid walls/cliffs on loaded terrain.
         let scale = l2_world_data::movement::PLAYER_MOVE_GEO_MAX_DISTANCE / move_dist;
-        let probe_x = cur_x.saturating_add((f64::from(dst_x - cur_x) * scale).round() as i32);
-        let probe_y = cur_y.saturating_add((f64::from(dst_y - cur_y) * scale).round() as i32);
+        let probe_x =
+            cur_x.saturating_add(f64_to_i32((f64::from(dst_x) - f64::from(cur_x)) * scale));
+        let probe_y =
+            cur_y.saturating_add(f64_to_i32((f64::from(dst_y) - f64::from(cur_y)) * scale));
         let scz = state.geodata.floor_z(cur_x, cur_y, cur_z).unwrap_or(cur_z);
         let pcz = state.geodata.floor_z(probe_x, probe_y, cur_z).unwrap_or(cur_z);
         let (reached, (sx, sy, sz)) =
@@ -382,6 +384,10 @@ pub(super) fn start_player_move_to(
             dst_x = sx;
             dst_y = sy;
             dst_z = sz;
+        } else if state.geodata.is_in_virtual_obstacle(probe_x, probe_y) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return false;
         } else {
             dst_x = probe_x;
             dst_y = probe_y;
@@ -1305,6 +1311,55 @@ mod tests {
         assert!(
             move_coast_dest.is_some_and(|to_x| to_x > 100 && to_x < 256),
             "dry-land-to-water move across wall must clamp before x=256, got {move_coast_dest:?}"
+        );
+
+        // 9. Long move (>9900u) whose 9900u probe lands inside Talking Island obelisk
+        //    must stop outside the obstacle rather than entering it.
+        let (idx_flat_ti, bytes_flat_ti) =
+            geodata::NativeGeodata::test_region_with_wall_block(-3730, -3730, -90_000, 230_000);
+        state
+            .geodata
+            .register_test_region(17, 25, idx_flat_ti, bytes_flat_ti)
+            .unwrap();
+        assert!(
+            state.geodata.is_in_virtual_obstacle(-84_260, 242_980)
+                && !state.geodata.is_in_virtual_obstacle(-84_260, 242_980 - 5_000),
+            "positive/negative control on obelisk geometry"
+        );
+        let _ = state
+            .hot_world
+            .set_position(char_id as u32, -84_260.0, 242_980.0 + 9_900.0, -3_730.0);
+        let mut out_probe_obs = Vec::new();
+        let accepted_probe_obs = start_player_move_to(
+            &mut state,
+            conn_id,
+            -84_260,
+            242_980 - 5_000,
+            -3_730,
+            &[],
+            &mut out_probe_obs,
+        );
+        let dest_probe_obs = out_probe_obs.iter().find_map(|cmd| {
+            let OutboundCmd::Send(_, frame) = cmd else { return None };
+            let body = l2_c4_protocol::unframe_body(frame).ok()?;
+            (body.first() == Some(&0x01) && body.len() >= 17).then(|| {
+                (
+                    i32::from_le_bytes([body[5], body[6], body[7], body[8]]),
+                    i32::from_le_bytes([body[9], body[10], body[11], body[12]]),
+                )
+            })
+        });
+        assert!(
+            accepted_probe_obs,
+            "long move toward obelisk clamps cleanly outside virtual obstacle"
+        );
+        assert!(
+            dest_probe_obs.is_some_and(|(x, y)| {
+                y > 243_187
+                    && y < 242_980 + 9_900
+                    && !state.geodata.is_in_virtual_obstacle(x, y)
+            }),
+            "long move must clamp outside obelisk boundary, got {dest_probe_obs:?}"
         );
     }
 }

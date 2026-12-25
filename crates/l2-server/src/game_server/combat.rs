@@ -1694,6 +1694,18 @@ fn begin_player_approach(
                     session.combat.auto_target_id = None;
                     session.combat.repeat_target_id = None;
                 }
+                let was_moving = (psnap.flags & l2_hot_world_core::FLAG_MOVING) != 0;
+                let _ = state.hot_world.stop_movement(player_id);
+                if was_moving {
+                    let stop = encode_stop_move(
+                        player_id as i32,
+                        px_i,
+                        py_i,
+                        pz_i,
+                        prev_head,
+                    );
+                    broadcast_to_player_and_viewers(state, conn_id, &stop, outbound);
+                }
                 if !talk {
                     let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
                     queue_send(&mut state.sessions, conn_id, &msg, outbound);
@@ -1744,7 +1756,7 @@ fn begin_player_approach(
         encode_move_to_pawn(
             player_id as i32,
             target_id as i32,
-            move_radius.round() as i32,
+            f64_to_i32(move_radius),
             px_i,
             py_i,
             pz_i,

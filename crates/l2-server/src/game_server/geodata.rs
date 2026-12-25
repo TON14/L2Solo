@@ -461,7 +461,7 @@ impl NativeGeodata {
                             end_pos = (
                                 stop_cx.saturating_mul(16).saturating_add(8),
                                 stop_cy.saturating_mul(16).saturating_add(8),
-                                stop_cz.round() as i32,
+                                super::f64_to_i32(stop_cz),
                             );
                         }
                         break;

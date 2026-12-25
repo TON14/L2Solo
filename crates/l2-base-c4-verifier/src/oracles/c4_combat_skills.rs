@@ -1922,7 +1922,7 @@ fn check_4_15_raid_boss_curse(
     let empty = std::collections::HashSet::new();
 
     // Part A: Physical attack curse (4515 Petrification) on isolated Fighter char.
-    let (mut rc_a, ui_a) = login_or_create_char(game_port, "headless_rc1", "HeadlessRcA", 0, timeout)
+    let (mut rc_a, ui_a) = login_or_create_char(game_port, "headless_rb1", "HeadlessRcA", 0, timeout)
         .map_err(|e| fail_ev("raid curse fighter login failed", e))?;
     let res_a = (|| -> Result<(), (String, Option<String>)> {
         let a_id = ui_a.actor_id;
@@ -2095,7 +2095,7 @@ fn check_4_15_raid_boss_curse(
     // Part B: Magic skill curse (4215 Silence) on isolated Human Mystic char (Wind Strike 1177).
     let (mut rc_b, ui_b) = login_or_create_char(
         game_port,
-        "headless_rc2",
+        "headless_rb2",
         "HeadlessRcB",
         HUMAN_MYSTIC_CLASS_ID,
         timeout,
@@ -2130,9 +2130,9 @@ fn check_4_15_raid_boss_curse(
         let neg_cast_reuse_wait = match m_started {
             Ok(pkt) => {
                 if let Ok(m) = decode_magic_skill_use(&pkt.body) {
-                    let hit_wait = u64::from(m.hit_time_ms.max(1200) as u32).min(6_000);
+                    let hit_wait = u64::try_from(m.hit_time_ms.max(1200)).unwrap_or(6_000).min(6_000);
                     rc_b.pump(Duration::from_millis(hit_wait + 600));
-                    let total_reuse = u64::from(m.reuse_ms.max(0) as u32).min(12_000);
+                    let total_reuse = u64::try_from(m.reuse_ms.max(0)).unwrap_or(0).min(12_000);
                     total_reuse.saturating_sub(hit_wait)
                 } else {
                     rc_b.pump(Duration::from_millis(2000));
