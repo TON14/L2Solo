@@ -4132,7 +4132,7 @@ fn load_npc_combat_skills(
     skill_defs: &HashMap<u32, SkillDef>,
 ) -> Result<HashMap<u32, Arc<[l2_world_data::NpcCombatSkill]>>, DataLoadError> {
     use l2_world_data::{
-        NpcCombatSkill, NPC_SKILL_FLAG_BUFF_EFFECT, NPC_SKILL_FLAG_DAMAGE_EFFECT,
+        NpcCombatSkill, NPC_SKILL_FLAG_BLOW, NPC_SKILL_FLAG_BUFF_EFFECT, NPC_SKILL_FLAG_DAMAGE_EFFECT,
         NPC_SKILL_FLAG_HAS_DOT, NPC_SKILL_FLAG_HAS_EFFECT, NPC_SKILL_FLAG_SPELL, SKILL_CAT_DAMAGE,
         SKILL_CAT_DEBUFF, SKILL_CAT_HARD_CONTROL, SKILL_CAT_HEAL, SKILL_CAT_MUTE, SKILL_CAT_ROOT,
         SKILL_CAT_SLEEP, SKILL_TARGET_ENEMY, SKILL_TARGET_FRIENDLY, SKILL_TARGET_SELF,
@@ -4188,6 +4188,9 @@ fn load_npc_combat_skills(
         }
         if !effect_name.is_empty() {
             flags |= NPC_SKILL_FLAG_HAS_EFFECT;
+        }
+        if sem.skill_type == "blow" {
+            flags |= NPC_SKILL_FLAG_BLOW;
         }
         if sem.effect_type.as_deref() == Some("buff") {
             flags |= NPC_SKILL_FLAG_BUFF_EFFECT;

@@ -757,6 +757,15 @@ fn begin_skill_cast(
         (0, 0, 0)
     };
 
+    if target_id != player_id
+        && semantic.effect_type.as_deref() != Some("buff")
+        && matches!(semantic.target.as_str(), "enemy" | "area" | "enemy_only")
+    {
+        super::combat::maybe_apply_raid_anti_strider_curse(
+            world_data, store, state, player_id, target_id, now_ms, outbound,
+        );
+    }
+
     // `Attack.beginRemoteCast`: an enabled auto shot is charged before the
     // cast time is computed; a loaded spiritshot also scales magic hit time
     // and the next-action cooldown by 0.70 below.
@@ -1400,13 +1409,6 @@ pub(super) fn handle_skill_use_request(
                 outbound,
             );
             return;
-        }
-        if semantic.effect_type.as_deref() != Some("buff")
-            && matches!(semantic.target.as_str(), "enemy" | "area" | "enemy_only")
-        {
-            super::combat::maybe_apply_raid_anti_strider_curse(
-                world_data, store, state, player_id, target_u32, now_ms, outbound,
-            );
         }
     }
 

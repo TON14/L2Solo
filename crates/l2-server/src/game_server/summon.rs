@@ -128,6 +128,14 @@ pub(super) fn is_summoned_pet_control_item(
     char_id: i64,
     item_object_id: i64,
 ) -> bool {
+    if state
+        .char_to_conn
+        .get(&char_id)
+        .and_then(|conn| state.sessions.get(conn))
+        .is_some_and(|s| s.mount_npc_id != 0 && s.mounted_pet_control_item_id == Some(item_object_id))
+    {
+        return true;
+    }
     let Some(npc_id) = state.npc_world.owner_to_summon.get(&char_id).copied() else {
         return false;
     };
@@ -519,6 +527,29 @@ pub(super) fn on_use_pet_control_item(
         return None;
     }
 
+    // Mounted riders cannot summon another pet or re-summon their mounted Strider.
+    if state
+        .sessions
+        .get(&conn_id)
+        .is_some_and(|s| s.mount_npc_id != 0)
+    {
+        let (actor_id, actor_name) = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref())
+            .map(|a| (a.char_id as i32, a.name.clone()))
+            .unwrap_or((char_id as i32, String::new()));
+        send_summon_rejection(
+            state,
+            conn_id,
+            actor_id,
+            &actor_name,
+            "You cannot summon a pet while mounted.",
+            outbound,
+        );
+        return None;
+    }
+
     // Toggling the same active or dead pet control item recalls and saves it.
     if let Some(existing_id) = state.npc_world.owner_to_summon.get(&char_id).copied() {
         if state
@@ -786,6 +817,14 @@ pub(super) fn validate_summon_use(
         .unwrap_or(level_def.npc_id);
     if npc_template_id == 0 || !world_data.npc_templates.contains_key(&npc_template_id) {
         return Err("Summon template is missing.");
+    }
+    if state
+        .char_to_conn
+        .get(&char_id)
+        .and_then(|conn| state.sessions.get(conn))
+        .is_some_and(|s| s.mount_npc_id != 0)
+    {
+        return Err("You cannot summon a servitor while mounted.");
     }
     if state.npc_world.active_summon_for_owner(char_id).is_some() {
         return Err("You already have a servitor.");
@@ -1634,6 +1673,10 @@ pub(super) fn toggle_mount_strider(
     state.hot_world.remove_entity(pet_oid);
     state.aoi_grid.remove(pet_oid);
     clear_npc_references_and_send_delete(state, pet_oid, Some(conn_id), outbound);
+    let del_pet = encode_pet_delete(2, pet_oid as i32);
+    let hide = encode_pet_status_show(0);
+    queue_send(&mut state.sessions, conn_id, &del_pet, outbound);
+    queue_send(&mut state.sessions, conn_id, &hide, outbound);
 
     if let Some(s) = state.sessions.get_mut(&conn_id) {
         s.mount_npc_id = pet_npc_id as i32;
@@ -4555,6 +4598,65 @@ mod tests {
 
         // Recall dead pet -> control item is unlocked (positive control).
         unsummon_by_id_with_store(&mut state, wolf_id, Some(&store), &mut out);
+        assert!(!is_summoned_pet_control_item(&state, char_id, collar));
+
+        // Mounted Strider keeps control item locked, blocks re-summon/servitor, and unlocks on dismount.
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.mount_npc_id = 12526;
+            s.mounted_pet_control_item_id = Some(collar);
+        }
+        assert!(is_summoned_pet_control_item(&state, char_id, collar));
+        assert!(is_pet_control_item_locked(&state, &store.lock().unwrap(), char_id, collar));
+        assert!(!is_summoned_pet_control_item(&state, char_id, collar + 1));
+        assert!(
+            on_use_pet_control_item(
+                &world_data, &store, &mut state, 1, char_id, collar, 12526, now_ms + 20, aoi_radius, &mut out
+            )
+            .is_none(),
+            "mounted player must not re-summon mounted Strider bugle"
+        );
+        let dummy_lv = SkillLevelDef {
+            level: 1,
+            power: 0.0,
+            mp: 0.0,
+            mp_consume1: 0.0,
+            mp_consume2: 0.0,
+            hp: 0.0,
+            magic_level: None,
+            item_id: 0,
+            item_count: 0,
+            item_count_ot: 0,
+            npc_id: 14111,
+            reuse: None,
+        };
+        let dummy_def = SkillDef {
+            self_id: 1128,
+            name: "Summon Shadow".to_string(),
+            passive: false,
+            spell: true,
+            distance: 0,
+            hit_time: 1000,
+            reuse: 1000,
+            buff: 0,
+            summon_total_life_time: 0,
+            summon_time_lost_idle: 0,
+            summon_time_lost_active: 0,
+            summon_item_id_ot: 0,
+            summon_item_consume_steps: 0,
+            summon_is_cubic: false,
+            levels: vec![1],
+            level_defs: vec![dummy_lv.clone()],
+        };
+        let mut dummy_sem = l2_skills_core::skill_rules::resolve_rule(1128, 1, "Summon Shadow", 0.0, 0.0, true, 0.0);
+        dummy_sem.npc_id = Some(14111.0);
+        assert!(
+            validate_summon_use(&world_data, &store, &state, char_id, &dummy_def, &dummy_lv, &dummy_sem).is_err(),
+            "mounted player must not summon a servitor while riding"
+        );
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.mount_npc_id = 0;
+            s.mounted_pet_control_item_id = None;
+        }
         assert!(!is_summoned_pet_control_item(&state, char_id, collar));
     }
 

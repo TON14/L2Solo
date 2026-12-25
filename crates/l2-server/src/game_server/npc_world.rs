@@ -2120,6 +2120,8 @@ pub(super) fn raid_boss_leash_reset_home(
             let _ = state.hot_world.set_flags(id, snap.flags & !FLAG_COMBAT);
         }
         state.npc_world.npc_hate.remove(&id);
+        state.npc_world.npc_effects.remove(&id);
+        state.npc_world.npc_last_debuff_at_ms.remove(&id);
         if let Some(n) = state.npc_world.npcs.get_mut(&id) {
             n.combat = None;
             n.state_attack = false;
