@@ -544,69 +544,174 @@ pub(super) fn siege_bypass(
                 false,
             );
             if !leader_check.ok {
-                message = "You must be a clan leader to register for this siege.".to_string();
+                message = match leader_check.code {
+                    Some("level_too_low") => {
+                        "Your clan must be at least level 4 to register for this siege."
+                    }
+                    _ => "You must be a clan leader to register for this siege.",
+                }
+                .to_string();
             } else if let Some(index) = state
                 .sim
                 .sieges
                 .iter()
                 .position(|c| c.id == castle_id)
             {
-                let castle = &mut state.sim.sieges[index];
-                let attack_check = l2_siege_core::rules::check_siege_registration(
-                    true,
-                    true,
-                    view.viewer_clan_level,
-                    castle.active,
-                    now,
-                    castle.starts_at,
-                    castle.lead_ms,
-                    false,
-                    "attack",
-                    castle.owner_clan_id.is_some(),
-                    castle.owner_clan_id == Some(view.viewer_clan_id),
-                );
-                let registration_open = attack_check.registration_open;
-                match action {
-                    "attack" if registration_open => {
-                        if castle.owner_clan_id != Some(view.viewer_clan_id)
-                            && !castle
-                                .registrations
-                                .iter()
-                                .any(|(id, _)| *id == view.viewer_clan_id)
-                        {
-                            castle
-                                .registrations
-                                .push((view.viewer_clan_id, "attacker".to_string()));
-                            if let Ok(mut st) = runtime.store.lock() {
-                                if let Err(err) = st.save_castle_siege_registrations(
-                                    i64::from(castle_id),
-                                    &castle.registrations,
-                                ) {
-                                    eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
-                                }
-                            }
-                        }
+                let owner_clan_id = state.sim.sieges[index].owner_clan_id.filter(|&id| id > 0);
+                let owns_another_castle = state
+                    .sim
+                    .sieges
+                    .iter()
+                    .any(|c| c.id != castle_id && c.owner_clan_id == Some(view.viewer_clan_id));
+                let allied_check: Result<bool, &'static str> = match owner_clan_id {
+                    Some(oid) if oid != view.viewer_clan_id => runtime
+                        .store
+                        .lock()
+                        .map(|st| {
+                            let viewer_ally = st.clan_by_id(view.viewer_clan_id).map_or(0, |c| c.ally_id);
+                            let owner_ally = st.clan_by_id(oid).map_or(0, |c| c.ally_id);
+                            viewer_ally > 0 && viewer_ally == owner_ally
+                        })
+                        .map_err(|_| "Server store unavailable."),
+                    _ => Ok(false),
+                };
+                match allied_check {
+                    Err(err_msg) => {
+                        message = err_msg.to_string();
                     }
-                    "cancel" => {
-                        let prev_len = castle.registrations.len();
-                        castle
+                    Ok(allied_with_owner) => {
+                        let castle = &mut state.sim.sieges[index];
+                        let reg_check = l2_siege_core::rules::check_siege_registration(
+                            true,
+                            true,
+                            view.viewer_clan_level,
+                            castle.active,
+                            now,
+                            castle.starts_at,
+                            castle.lead_ms,
+                            owns_another_castle,
+                            action,
+                            owner_clan_id.is_some(),
+                            owner_clan_id == Some(view.viewer_clan_id),
+                        );
+                        let attacker_count = castle
                             .registrations
-                            .retain(|(id, _)| *id != view.viewer_clan_id);
-                        if castle.registrations.len() != prev_len {
-                            if let Ok(mut st) = runtime.store.lock() {
-                                if let Err(err) = st.save_castle_siege_registrations(
-                                    i64::from(castle_id),
-                                    &castle.registrations,
-                                ) {
-                                    eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
+                            .iter()
+                            .filter(|(_, s)| s == "attacker")
+                            .count();
+                        let defender_count = castle
+                            .registrations
+                            .iter()
+                            .filter(|(_, s)| s == "defender")
+                            .count();
+                        let already_registered = castle
+                            .registrations
+                            .iter()
+                            .any(|(id, _)| *id == view.viewer_clan_id);
+                        let limit_check = l2_siege_core::rules::check_siege_registration_limits(
+                            action,
+                            attacker_count,
+                            defender_count,
+                            allied_with_owner,
+                        );
+                        if !reg_check.ok {
+                            message = match reg_check.code {
+                                Some("level_too_low") => "Your clan must be at least level 4 to register for this siege.",
+                                Some("siege_active") => "Registration is closed during an active siege.",
+                                Some("registration_closed") => "Siege registration is closed.",
+                                Some("owns_another_castle") => "A clan owning another castle cannot register as an attacker.",
+                                Some("no_player_owner") => "Defender registration requires a player-owned castle.",
+                                Some("not_owner") => "Only the castle owner may approve defenders.",
+                                _ => "Siege registration request rejected.",
+                            }
+                            .to_string();
+                        } else if matches!(action, "attack" | "defend")
+                            && owner_clan_id == Some(view.viewer_clan_id)
+                        {
+                            message = "The castle owner clan is automatically a defender.".to_string();
+                        } else if matches!(action, "attack" | "defend") && already_registered {
+                            message = "Your clan is already registered for this siege.".to_string();
+                        } else if let Err(code) = limit_check {
+                            message = match code {
+                                "allied_with_owner" => "Clans allied with the castle owner cannot register as attackers.",
+                                "attacker_limit_reached" => "Attacker registration limit (256) has been reached.",
+                                "defender_limit_reached" => "Defender registration limit (255) has been reached.",
+                                _ => "Siege registration limit reached.",
+                            }
+                            .to_string();
+                        } else {
+                            match action {
+                                "attack" => {
+                                    castle
+                                        .registrations
+                                        .push((view.viewer_clan_id, "attacker".to_string()));
+                                    if let Ok(mut st) = runtime.store.lock() {
+                                        if let Err(err) = st.save_castle_siege_registrations(
+                                            i64::from(castle_id),
+                                            &castle.registrations,
+                                        ) {
+                                            eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
+                                        }
+                                    }
                                 }
+                                "defend" => {
+                                    castle
+                                        .registrations
+                                        .push((view.viewer_clan_id, "defender_pending".to_string()));
+                                    if let Ok(mut st) = runtime.store.lock() {
+                                        if let Err(err) = st.save_castle_siege_registrations(
+                                            i64::from(castle_id),
+                                            &castle.registrations,
+                                        ) {
+                                            eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
+                                        }
+                                    }
+                                    message = "Defender registration requested (awaiting owner approval).".to_string();
+                                }
+                                "approve" => {
+                                    let target_clan_id = parts
+                                        .get(2)
+                                        .and_then(|s| s.parse::<i64>().ok())
+                                        .unwrap_or(0);
+                                    if let Some(entry) = castle
+                                        .registrations
+                                        .iter_mut()
+                                        .find(|(id, side)| *id == target_clan_id && side == "defender_pending")
+                                    {
+                                        entry.1 = "defender".to_string();
+                                        if let Ok(mut st) = runtime.store.lock() {
+                                            if let Err(err) = st.save_castle_siege_registrations(
+                                                i64::from(castle_id),
+                                                &castle.registrations,
+                                            ) {
+                                                eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
+                                            }
+                                        }
+                                        message = format!("Approved defender clan {target_clan_id}.");
+                                    } else {
+                                        message = "No pending defender request found for that clan.".to_string();
+                                    }
+                                }
+                                "cancel" => {
+                                    let prev_len = castle.registrations.len();
+                                    castle
+                                        .registrations
+                                        .retain(|(id, _)| *id != view.viewer_clan_id);
+                                    if castle.registrations.len() != prev_len {
+                                        if let Ok(mut st) = runtime.store.lock() {
+                                            if let Err(err) = st.save_castle_siege_registrations(
+                                                i64::from(castle_id),
+                                                &castle.registrations,
+                                            ) {
+                                                eprintln!("l2-server: failed to save siege registrations for castle {castle_id}: {err}");
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }
-                    "defend" => {
-                        message = "Defender registration is not available.".to_string();
-                    }
-                    _ => {}
                 }
             }
         }
@@ -962,7 +1067,11 @@ use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_NPC, FLAG_SIEGE_GUARD};
 use l2_siege_core::catalog_data::{CatalogArtifactDef, CatalogDoorDef, CatalogTowerDef};
 use l2_siege_core::rules::{
     check_hq_placement, check_seal_of_ruler, evaluate_artifact_capture,
-    evaluate_siege_guard_respawn, HEADQUARTERS, SEAL,
+    evaluate_siege_guard_respawn, siege_hq_max_hp, ADVANCED_HEADQUARTERS, HEADQUARTERS, SEAL,
+};
+use l2_siege_core::tax::{
+    castle_tax_schedule, compute_castle_tax_report, tax_limit_pct, ADEN_CASTLE_ID, MAX_ADENA,
+    ResidenceReporterSplit,
 };
 
 use crate::data_loader::{CastleServiceDef, LoadedWorldData, NpcTemplate};
@@ -974,9 +1083,18 @@ pub(super) const INITIAL_CASTLE_DOOR_OBJECT_ID: u32 = 500_000;
 const MAX_CASTLE_DOOR_OBJECT_ID: u32 = 599_999;
 pub(super) const LIFE_CONTROL_TOWER_NPC_ID: u32 = 12314;
 pub(super) const SIEGE_HQ_NPC_ID: u32 = 12024;
-const SIEGE_HQ_MAX_HP: f64 = 158_000.0;
 const CONTROL_TOWER_MAX_HP: f64 = 250_000.0;
-const CASTLE_FUNC_LEASE_MS: i64 = 7 * 86_400 * 1_000;
+const CASTLE_FUNC_DAILY_LEASE_MS: i64 = 86_400 * 1_000;
+const CASTLE_FUNC_WEEKLY_LEASE_MS: i64 = 7 * 86_400 * 1_000;
+
+#[inline]
+const fn castle_function_lease_ms(func_type: i32) -> i64 {
+    if func_type == CASTLE_FUNC_TELEPORT {
+        CASTLE_FUNC_WEEKLY_LEASE_MS
+    } else {
+        CASTLE_FUNC_DAILY_LEASE_MS
+    }
+}
 const SIEGE_STRUCTURE_TICK_INTERVAL_MS: u64 = 1_000;
 
 pub(super) const CASTLE_FUNC_TELEPORT: i32 = 1;
@@ -2127,14 +2245,16 @@ fn actor_clan_leader_level(
     res.or(Some((char_id as u32, clan_id, false, 0)))
 }
 
-/// Validates and places a Siege HQ flag (skill `247`, NPC `12024`).
-/// Calls `l2_siege_core::rules::check_hq_placement`.
+/// Validates and places a Siege HQ flag (skill `247` = 1x HP, `326` = 2x HP, NPC `12024`).
+/// Calls `l2_siege_core::rules::check_hq_placement` and `siege_hq_max_hp`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn place_siege_hq(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     conn_id: u64,
     castle_id: u32,
+    skill_id: u32,
     on_dry_ground: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) -> Result<u32, &'static str> {
@@ -2183,17 +2303,15 @@ pub(super) fn place_siege_hq(
         return Err("Siege Headquarters cannot be placed here.");
     }
 
-    let override_hp = if world_data.npc_templates.contains_key(&SIEGE_HQ_NPC_ID) {
-        None
-    } else {
-        Some(SIEGE_HQ_MAX_HP)
+    let Some(hq_hp) = siege_hq_max_hp(skill_id as i32) else {
+        return Err("Unsupported headquarters skill.");
     };
     let tmpl = build_structure_template(
         world_data,
         SIEGE_HQ_NPC_ID,
         "Headquarter",
         true,
-        override_hp,
+        Some(hq_hp as f64),
     );
     let oid = spawn_siege_entity(state, tmpl, px, py, pz, 0, 0);
     state.npc_world.siege_runtime.hq_by_object_id.insert(oid, (castle_id, clan_id));
@@ -2397,10 +2515,12 @@ pub(super) fn cast_seal_of_ruler(
     Ok(outcome.ownership_transferred)
 }
 
-/// Validates a siege skill cast (`246` Seal of Ruler or `247` Build Headquarters)
-/// before cast start in `skills.rs`.
+/// Validates a siege skill cast (`246` Seal of Ruler, `247` Build Headquarters,
+/// or `326` Build Advanced Headquarters) before cast start in `skills.rs`.
 pub(super) fn is_siege_skill(skill_id: u32) -> bool {
-    skill_id == SEAL as u32 || skill_id == HEADQUARTERS as u32
+    skill_id == SEAL as u32
+        || skill_id == HEADQUARTERS as u32
+        || skill_id == ADVANCED_HEADQUARTERS as u32
 }
 
 pub(super) fn validate_siege_skill_target(
@@ -2433,7 +2553,7 @@ pub(super) fn validate_siege_skill_target(
     if !usable {
         return Err("You cannot use this siege skill.");
     }
-    if skill_id == HEADQUARTERS as u32 {
+    if skill_id == HEADQUARTERS as u32 || skill_id == ADVANCED_HEADQUARTERS as u32 {
         let on_dry_ground = !l2_world_data::zones::point_in_water_zones(
             &world_data.water_zones,
             px.round() as i32,
@@ -2543,7 +2663,7 @@ pub(super) fn validate_siege_skill_target(
     Ok((ax, ay, az, 25.0))
 }
 
-/// Executes siege skill `246` or `247` at cast landing.
+/// Executes siege skill `246`, `247`, or `326` at cast landing.
 pub(super) fn apply_siege_skill_landing(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -2572,7 +2692,7 @@ pub(super) fn apply_siege_skill_landing(
             (tsnap.x.round() as i32, tsnap.y.round() as i32, tsnap.z.round() as i32),
         );
         cast_seal_of_ruler(store, state, conn_id, target_id, los, outbound).map(|_| ())
-    } else if skill_id == HEADQUARTERS as u32 {
+    } else if skill_id == HEADQUARTERS as u32 || skill_id == ADVANCED_HEADQUARTERS as u32 {
         let player_id = state
             .sessions
             .get(&conn_id)
@@ -2607,6 +2727,7 @@ pub(super) fn apply_siege_skill_landing(
             state,
             conn_id,
             castle_id,
+            skill_id,
             on_dry_ground,
             outbound,
         )
@@ -2798,29 +2919,44 @@ pub(super) fn tick_siege_structures(
 /// `(cost_adena, rate)` for a castle function `(func_type, level)`.
 pub(super) fn castle_function_spec(func_type: i32, level: i32) -> Option<(i64, i64)> {
     match (func_type, level) {
-        (CASTLE_FUNC_TELEPORT, 1) => Some((1_000, 1)),
-        (CASTLE_FUNC_TELEPORT, 2) => Some((100_000, 2)),
+        (CASTLE_FUNC_TELEPORT, 1) => Some((7_000, 1)),
+        (CASTLE_FUNC_TELEPORT, 2) => Some((14_000, 2)),
         (CASTLE_FUNC_SUPPORT, 1) => Some((7_000, 1)),
-        (CASTLE_FUNC_SUPPORT, 2) => Some((12_000, 2)),
-        (CASTLE_FUNC_SUPPORT, 3) => Some((31_000, 3)),
-        (CASTLE_FUNC_SUPPORT, 4) => Some((42_000, 4)),
-        (CASTLE_FUNC_HP_REGEN, 1) => Some((2_000, 80)),
-        (CASTLE_FUNC_HP_REGEN, 2) => Some((4_500, 120)),
-        (CASTLE_FUNC_HP_REGEN, 3) => Some((7_000, 180)),
-        (CASTLE_FUNC_HP_REGEN, 4) => Some((10_000, 240)),
-        (CASTLE_FUNC_HP_REGEN, 5) => Some((15_000, 300)),
+        (CASTLE_FUNC_SUPPORT, 2) => Some((21_000, 2)),
+        (CASTLE_FUNC_SUPPORT, 3) => Some((37_000, 3)),
+        (CASTLE_FUNC_SUPPORT, 4) => Some((52_000, 4)),
+        (CASTLE_FUNC_HP_REGEN, 1) => Some((1_000, 80)),
+        (CASTLE_FUNC_HP_REGEN, 2) => Some((1_500, 120)),
+        (CASTLE_FUNC_HP_REGEN, 3) => Some((2_250, 180)),
+        (CASTLE_FUNC_HP_REGEN, 4) => Some((3_270, 240)),
+        (CASTLE_FUNC_HP_REGEN, 5) => Some((5_166, 300)),
         (CASTLE_FUNC_MP_REGEN, 1) => Some((2_000, 5)),
         (CASTLE_FUNC_MP_REGEN, 2) => Some((6_500, 15)),
-        (CASTLE_FUNC_MP_REGEN, 3) => Some((12_000, 30)),
-        (CASTLE_FUNC_MP_REGEN, 4) => Some((18_000, 40)),
+        (CASTLE_FUNC_MP_REGEN, 3) => Some((13_750, 30)),
+        (CASTLE_FUNC_MP_REGEN, 4) => Some((20_000, 40)),
         (CASTLE_FUNC_MP_REGEN, 5) => Some((24_000, 50)),
-        (CASTLE_FUNC_EXP_RESTORE, 1) => Some((3_000, 15)),
-        (CASTLE_FUNC_EXP_RESTORE, 2) => Some((7_000, 25)),
-        (CASTLE_FUNC_EXP_RESTORE, 3) => Some((14_000, 35)),
-        (CASTLE_FUNC_EXP_RESTORE, 4) => Some((22_000, 50)),
+        (CASTLE_FUNC_EXP_RESTORE, 1) => Some((9_000, 15)),
+        (CASTLE_FUNC_EXP_RESTORE, 2) => Some((15_000, 25)),
+        (CASTLE_FUNC_EXP_RESTORE, 3) => Some((21_000, 35)),
+        (CASTLE_FUNC_EXP_RESTORE, 4) => Some((30_000, 50)),
         (CASTLE_FUNC_EXP_RESTORE, 5) => Some((30_000, 65)),
         _ => None,
     }
+}
+
+/// Computes the C4 residence tax reporter split for `castle_id` using Aden's live ownership state.
+pub(super) fn castle_tax_report_summary(
+    state: &WorldState,
+    castle_id: u32,
+    n_tax: i64,
+) -> Option<ResidenceReporterSplit> {
+    let aden_owned = state
+        .sim
+        .sieges
+        .iter()
+        .find(|c| c.id == ADEN_CASTLE_ID)
+        .is_some_and(|c| c.owner_clan_id.is_some_and(|id| id > 0));
+    compute_castle_tax_report(castle_id, n_tax, aden_owned)
 }
 
 /// Returns active HP/MP regen bonus rates and EXP restore percent from persisted `castle_functions`.
@@ -2957,7 +3093,33 @@ fn render_chamberlain_html(
         "Teleport stage: {tp_stage} | Support level: {sup_lvl} | Mass delay: {} ms<br>",
         delay_ms
     ));
+    let tax_limit = tax_limit_pct(state.sim.seven_signs.strife());
+    let (tax_pct, treasury) = state
+        .sim
+        .sieges
+        .iter()
+        .find(|c| c.id == castle_id)
+        .map_or((0, 0), |c| (c.tax_percent.min(tax_limit), c.treasury));
+    if let Some(sched) = castle_tax_schedule(castle_id) {
+        let income_24h = store
+            .castle_tax_income_24h(now_epoch_ms)
+            .ok()
+            .and_then(|m| m.get(&castle_id).copied())
+            .unwrap_or(0);
+        if let Some(rep) = castle_tax_report_summary(state, castle_id, income_24h) {
+            html.push_str(&format!(
+                "Tax: {tax_pct}% (limit {tax_limit}%) | Treasury: {treasury} Adena | Sysget: {}% | Tribute: {}% (24h gross {}, to parent {}, retained {})<br>",
+                sched.sysget_rate,
+                if rep.reported_to_parent { sched.tribute_rate } else { 0 },
+                rep.gross,
+                rep.parent_tribute,
+                rep.child_temporary_income,
+            ));
+        }
+    }
     html.push_str("<a action=\"bypass -h castle-chamberlain recover\">Check Recovery</a><br>");
+    html.push_str("<a action=\"bypass -h castle-chamberlain tax_report\">Check Tax Report</a><br>");
+    html.push_str("<a action=\"bypass -h seven-signs certificate_menu\">Lords of Dawn Certificates</a><br>");
     for (ft, label, max_lvl) in [
         (CASTLE_FUNC_TELEPORT, "Teleport", 2),
         (CASTLE_FUNC_SUPPORT, "Support", 4),
@@ -3164,6 +3326,51 @@ pub(super) fn chamberlain_bypass(
                 });
             format!("Active recovery: HP +{hp}%, MP +{mp}%, EXP +{exp}%.")
         }
+        "tax_report" => {
+            let n_tax = match parts.get(2) {
+                Some(raw) => match raw.parse::<i64>() {
+                    Ok(v) if (0..=MAX_ADENA).contains(&v) => v,
+                    _ => {
+                        castle_service_fail(
+                            state,
+                            conn_id,
+                            npc_obj,
+                            "Invalid tax report amount.",
+                            outbound,
+                        );
+                        return;
+                    }
+                },
+                None => runtime
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|st| st.castle_tax_income_24h(now_epoch).ok())
+                    .and_then(|m| m.get(&castle_id).copied())
+                    .unwrap_or(0),
+            };
+            let (Some(sched), Some(rep)) = (
+                castle_tax_schedule(castle_id),
+                castle_tax_report_summary(state, castle_id, n_tax),
+            ) else {
+                castle_service_fail(
+                    state,
+                    conn_id,
+                    npc_obj,
+                    "Tax report unavailable for this castle.",
+                    outbound,
+                );
+                return;
+            };
+            format!(
+                "Tax report (base={n_tax}, sysget={}%, tribute={}%): gross={}, parent_tribute={}, castle_share={}.",
+                sched.sysget_rate,
+                if rep.reported_to_parent { sched.tribute_rate } else { 0 },
+                rep.gross,
+                rep.parent_tribute,
+                rep.child_temporary_income,
+            )
+        }
         "func_buy" => {
             if !is_leader && (clan_privs & CLAN_PRIV_CS_OTHER_RIGHTS) == 0 {
                 castle_service_fail(
@@ -3193,7 +3400,7 @@ pub(super) fn chamberlain_bypass(
                 level,
                 lease: cost,
                 rate,
-                end_time: now_epoch.saturating_add(CASTLE_FUNC_LEASE_MS),
+                end_time: now_epoch.saturating_add(castle_function_lease_ms(func_type)),
             };
             let purchase_res = runtime
                 .store
@@ -3784,7 +3991,7 @@ mod tests {
         assert!(runtime.store.lock().unwrap().castle_function(1, CASTLE_FUNC_HP_REGEN).unwrap().is_none());
         let _ = state.hot_world.set_position(owner_id as u32, 0.0, 0.0, 0.0);
 
-        // Positive control: owner buys HP recovery Lv.1 atomically (2000 Adena).
+        // Positive control: owner buys HP recovery Lv.1 atomically (C4 fee 1000 Adena).
         out.clear();
         chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "func_buy", "3", "1"], &mut out);
         {
@@ -3792,9 +3999,10 @@ mod tests {
             let row = st.castle_function(1, CASTLE_FUNC_HP_REGEN).unwrap().expect("HP func persisted");
             assert_eq!(row.level, 1);
             assert_eq!(row.rate, 80);
+            assert_eq!(row.lease, 1_000);
             let ch = st.character_by_id(owner_id).unwrap();
             let adena: i64 = ch.items.iter().filter(|i| i.self_id == ADENA_ITEM_ID).map(|i| i.amount).sum();
-            assert_eq!(adena, 8_000);
+            assert_eq!(adena, 9_000);
         }
 
         // Negative control: insufficient Adena leaves DB untouched.
@@ -3945,21 +4153,22 @@ mod tests {
         let _ = state.hot_world.set_position(attacker_id as u32, hq_x as f32, hq_y as f32, hq_z as f32);
         let _ = state.hot_world.set_position(member_id as u32, hq_x as f32, hq_y as f32, hq_z as f32);
         // Negative control: non-leader rejected.
-        assert!(place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 3, 1, true, &mut out).is_err());
-        // Positive control: leader places HQ -> unlocks location == 3 restart.
+        assert!(place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 3, 1, HEADQUARTERS as u32, true, &mut out).is_err());
+        // Positive control: leader places HQ (247) -> unlocks location == 3 restart.
         let expected_hq_hp = runtime
             .world_data
             .npc_templates
             .get(&SIEGE_HQ_NPC_ID)
             .expect("NPC 12024 template must be loaded")
             .max_hp;
-        let hq_oid = place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 2, 1, true, &mut out)
+        let hq_oid = place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 2, 1, HEADQUARTERS as u32, true, &mut out)
             .expect("leader places HQ");
         let spawned_hq = state.hot_world.get_entity(hq_oid).expect("spawned HQ entity");
-        assert_eq!(f64::from(spawned_hq.max_hp), expected_hq_hp, "HQ HP must come from NPC 12024 template");
+        assert_eq!(f64::from(spawned_hq.max_hp), expected_hq_hp, "HQ 247 HP must come from NPC 12024 template");
         // Negative controls: duplicate HQ and water ground rejected.
-        assert!(place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 2, 1, true, &mut out).is_err());
-        assert!(place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 2, 1, false, &mut out).is_err());
+        assert!(place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 2, 1, HEADQUARTERS as u32, true, &mut out).is_err());
+        assert!(place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 2, 1, ADVANCED_HEADQUARTERS as u32, true, &mut out).is_err());
+        assert!(place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 2, 1, HEADQUARTERS as u32, false, &mut out).is_err());
         assert!(can_restart_at_hq(&state, atk_clan, hq_x, hq_y, hq_z).is_some());
         assert_eq!(siege_restart_info(&state, atk_clan, hq_x, hq_y, hq_z).0, "headquarters");
         // Destroy HQ -> location == 3 locked again.
@@ -4326,7 +4535,7 @@ mod tests {
         let (hq_x, hq_y, hq_z) = (-21_500.0, 115_500.0, -2_800.0);
         let _ = state.hot_world.set_position(atk_id as u32, hq_x as f32, hq_y as f32, hq_z as f32);
         assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, HEADQUARTERS as u32, atk_id as u32).is_ok());
-        let _ = place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 3, 1, true, &mut out).unwrap();
+        let _ = place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 3, 1, HEADQUARTERS as u32, true, &mut out).unwrap();
         assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, HEADQUARTERS as u32, atk_id as u32).is_err());
 
         // Capture castle via Seal -> clears prior castle_functions row and despawns HQ!
@@ -4463,6 +4672,198 @@ mod tests {
             .map(|i| i.amount)
             .sum();
         assert_eq!(left_after_rejected_hq, 300, "rejected HQ cast landing must not consume reagents");
+    }
+
+    #[test]
+    fn d7_advanced_hq_326_fees_limits_ally_guard_and_tax_report() {
+        let (_tmp, runtime) = setup_clan_runtime("d7_siege_parity");
+        let mut state = runtime.state.lock().unwrap();
+
+        // Exact C4 chamberlain function fees (Teleport Lv.2 must be 14_000, not 100_000).
+        assert_eq!(castle_function_spec(CASTLE_FUNC_TELEPORT, 1), Some((7_000, 1)));
+        assert_eq!(castle_function_spec(CASTLE_FUNC_TELEPORT, 2), Some((14_000, 2)));
+        assert_eq!(castle_function_spec(CASTLE_FUNC_SUPPORT, 2), Some((21_000, 2)));
+        assert_eq!(castle_function_spec(CASTLE_FUNC_SUPPORT, 4), Some((52_000, 4)));
+        assert_eq!(castle_function_spec(CASTLE_FUNC_HP_REGEN, 1), Some((1_000, 80)));
+        assert_eq!(castle_function_spec(CASTLE_FUNC_MP_REGEN, 3), Some((13_750, 30)));
+        assert_eq!(castle_function_spec(CASTLE_FUNC_EXP_RESTORE, 1), Some((9_000, 15)));
+        assert_eq!(castle_function_lease_ms(CASTLE_FUNC_TELEPORT), 7 * 86_400 * 1_000);
+        assert_eq!(castle_function_lease_ms(CASTLE_FUNC_HP_REGEN), 86_400 * 1_000);
+
+        let owner_id = spawn_clan_player(&runtime, &mut state, 1, "headless-account-1", "HeadlessOwn", 60);
+        let ally_id = spawn_clan_player(&runtime, &mut state, 2, "headless-account-2", "HeadlessAlly", 60);
+        let atk_id = spawn_clan_player(&runtime, &mut state, 3, "headless-account-3", "HeadlessAtk", 60);
+        let now = state.epoch_now_ms();
+        let (owner_clan, ally_clan, atk_clan) = {
+            let mut st = runtime.store.lock().unwrap();
+            let c1 = st.create_clan("headless-owner", owner_id).unwrap();
+            let c2 = st.create_clan("headless-ally", ally_id).unwrap();
+            let c3 = st.create_clan("headless-atk", atk_id).unwrap();
+            st.set_clan_level(c1.id, 5).unwrap();
+            st.set_clan_level(c2.id, 4).unwrap();
+            st.set_clan_level(c3.id, 4).unwrap();
+            let ally = st.create_alliance("HeadlessAlliance", c1.id, now).unwrap();
+            st.add_clan_to_alliance(ally.id, c2.id).unwrap();
+            (c1.id, c2.id, c3.id)
+        };
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = owner_clan;
+        state.sessions.get_mut(&2).unwrap().actor.as_mut().unwrap().clan_id = ally_clan;
+        state.sessions.get_mut(&3).unwrap().actor.as_mut().unwrap().clan_id = atk_clan;
+        state.sim.sieges.push(CastleState {
+            id: 1,
+            name: "Gludio".to_string(),
+            owner_clan_id: Some(owner_clan),
+            attacker_clan_id: None,
+            registrations: Vec::new(),
+            active: false,
+            starts_at: now + 86_400_000 * 7,
+            ends_at: now + 86_400_000 * 7 + 7_200_000,
+            lead_ms: 86_400_000,
+            interval_ms: 14 * 86_400_000,
+            duration_ms: 7_200_000,
+            score: 0.0,
+            tax_percent: 15,
+            treasury: 0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            route: None,
+            route_requested: false,
+        });
+        state.sim.sieges.push(CastleState {
+            id: 3,
+            name: "Giran".to_string(),
+            owner_clan_id: Some(owner_clan),
+            attacker_clan_id: None,
+            registrations: Vec::new(),
+            active: false,
+            starts_at: now + 86_400_000 * 7,
+            ends_at: now + 86_400_000 * 7 + 7_200_000,
+            lead_ms: 86_400_000,
+            interval_ms: 14 * 86_400_000,
+            duration_ms: 7_200_000,
+            score: 0.0,
+            tax_percent: 15,
+            treasury: 0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            route: None,
+            route_requested: false,
+        });
+        state.sim.sieges.push(CastleState {
+            id: 5,
+            name: "Aden".to_string(),
+            owner_clan_id: None,
+            attacker_clan_id: None,
+            registrations: Vec::new(),
+            active: false,
+            starts_at: now + 86_400_000 * 7,
+            ends_at: now + 86_400_000 * 7 + 7_200_000,
+            lead_ms: 86_400_000,
+            interval_ms: 14 * 86_400_000,
+            duration_ms: 7_200_000,
+            score: 0.0,
+            tax_percent: 15,
+            treasury: 0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            route: None,
+            route_requested: false,
+        });
+
+        // Tax report: Aden unowned -> Giran keeps 250; Aden owned -> 125 tribute / 125 retained.
+        let rep_unowned = castle_tax_report_summary(&state, 3, 1000).unwrap();
+        assert_eq!((rep_unowned.gross, rep_unowned.parent_tribute, rep_unowned.child_temporary_income), (250, 0, 250));
+        state.sim.sieges[2].owner_clan_id = Some(owner_clan);
+        let rep_owned = castle_tax_report_summary(&state, 3, 1000).unwrap();
+        assert_eq!((rep_owned.gross, rep_owned.parent_tribute, rep_owned.child_temporary_income), (250, 125, 125));
+        let _ = state.hot_world.set_position(owner_id as u32, 0.0, 0.0, 0.0);
+        spawn_talk_npc_at(&runtime, &mut state, 1_900_050, 12252, 5.0, 5.0, 0.0);
+        set_active_talk(&mut state, 1, 1_900_050, 12252);
+        let mut out = Vec::new();
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "tax_report", "1000"], &mut out);
+        let html_cmd = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(1, framed) if framed.len() >= 9 && framed[2] == 0x0f => {
+                    Some(&framed[2..])
+                }
+                _ => None,
+            })
+            .expect("tax report html");
+        let units: Vec<u16> = html_cmd[5..]
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .take_while(|&u| u != 0)
+            .collect();
+        let text = String::from_utf16_lossy(&units);
+        assert!(text.contains("gross=600, parent_tribute=150, castle_share=450"), "got {text}");
+        assert!(text.contains("seven-signs certificate_menu"), "chamberlain HTML must link Dawn certificates: {text}");
+
+        let extract_html = |cmds: &[OutboundCmd], cid: u64| -> String {
+            let cmd = cmds.iter().find_map(|c| match c {
+                OutboundCmd::Send(c_id, framed) if *c_id == cid && framed.len() >= 9 && framed[2] == 0x0f => {
+                    Some(&framed[2..])
+                }
+                _ => None,
+            }).unwrap_or(&[]);
+            if cmd.len() < 5 { return String::new(); }
+            let u: Vec<u16> = cmd[5..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|&x| x != 0).collect();
+            String::from_utf16_lossy(&u)
+        };
+        // Ally-attacker guard on Gludio herald (12253). In C4 a clan owns at most one castle.
+        state.sim.sieges[1].owner_clan_id = None;
+        state.sim.sieges[2].owner_clan_id = None;
+        state.sim.config.sieges.enabled = true;
+        let _ = state.hot_world.set_position(ally_id as u32, 0.0, 0.0, 0.0);
+        let _ = state.hot_world.set_position(atk_id as u32, 0.0, 0.0, 0.0);
+        spawn_talk_npc_at(&runtime, &mut state, 1_900_051, 12253, 5.0, 5.0, 0.0);
+        set_active_talk(&mut state, 2, 1_900_051, 12253);
+        set_active_talk(&mut state, 3, 1_900_051, 12253);
+        set_active_talk(&mut state, 1, 1_900_051, 12253);
+        out.clear();
+        siege_bypass(&runtime, &mut state, 2, &["castle-siege", "attack"], &mut out);
+        let ally_html = extract_html(&out, 2);
+        assert!(ally_html.contains("Clans allied with the castle owner"), "expected ally refusal, got: {ally_html}");
+        assert!(state.sim.sieges[0].registrations.is_empty(), "ally clan must not register as attacker");
+
+        // Owner clan attack request reports automatic defender status.
+        out.clear();
+        siege_bypass(&runtime, &mut state, 1, &["castle-siege", "attack"], &mut out);
+        let owner_html = extract_html(&out, 1);
+        assert!(owner_html.contains("automatically a defender"), "expected owner notice, got: {owner_html}");
+
+        // Attacker clan registers validly, ally requests defend -> owner approves -> becomes defender.
+        out.clear();
+        siege_bypass(&runtime, &mut state, 3, &["castle-siege", "attack"], &mut out);
+        let atk_html = extract_html(&out, 3);
+        assert_eq!(state.sim.sieges[0].registrations, vec![(atk_clan, "attacker".to_string())], "atk_html={atk_html}");
+        out.clear();
+        siege_bypass(&runtime, &mut state, 2, &["castle-siege", "defend"], &mut out);
+        assert!(state.sim.sieges[0].registrations.contains(&(ally_clan, "defender_pending".to_string())));
+        out.clear();
+        siege_bypass(&runtime, &mut state, 1, &["castle-siege", "approve", &ally_clan.to_string()], &mut out);
+        assert!(state.sim.sieges[0].registrations.contains(&(ally_clan, "defender".to_string())));
+
+        // Advanced HQ (326) spawns with double HP (316_000).
+        state.sim.sieges[0].active = true;
+        let (hq_x, hq_y, hq_z) = (-21_500.0, 115_500.0, -2_800.0);
+        let _ = state.hot_world.set_position(atk_id as u32, hq_x as f32, hq_y as f32, hq_z as f32);
+        let adv_oid = place_siege_hq(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            3,
+            1,
+            ADVANCED_HEADQUARTERS as u32,
+            true,
+            &mut out,
+        )
+        .expect("leader places advanced HQ 326");
+        let adv_ent = state.hot_world.get_entity(adv_oid).unwrap();
+        assert_eq!(f64::from(adv_ent.max_hp), 316_000.0, "Advanced HQ 326 must have 2x NPC 12024 HP");
     }
 
     #[test]

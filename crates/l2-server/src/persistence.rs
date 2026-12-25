@@ -5816,6 +5816,55 @@ fn tx_save_manor_state(tx: &Transaction<'_>, row: &ManorStateRow) -> io::Result<
     Ok(())
 }
 
+fn tx_sum_manor_crop_cost(
+    tx: &Transaction<'_>,
+    castle_id: i64,
+    period: i64,
+    exclude_crop_id: Option<i64>,
+) -> io::Result<i64> {
+    let mut stmt = match exclude_crop_id {
+        Some(_) => tx.prepare(
+            "SELECT startBuy, price FROM castle_manor_procure \
+             WHERE castleId = ?1 AND period = ?2 AND cropId <> ?3",
+        ),
+        None => tx.prepare(
+            "SELECT startBuy, price FROM castle_manor_procure \
+             WHERE castleId = ?1 AND period = ?2",
+        ),
+    }
+    .map_err(sql_err)?;
+    let rows: Vec<(i64, i64)> = match exclude_crop_id {
+        Some(excluded) => stmt
+            .query_map(params![castle_id, period, excluded], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(sql_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_err)?,
+        None => stmt
+            .query_map(params![castle_id, period], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_err)?,
+    };
+    let mut total: i64 = 0;
+    for (qty, price) in rows {
+        if qty < 0 || price < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "negative manor crop order values",
+            ));
+        }
+        let line = qty.checked_mul(price).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor crop budget overflow")
+        })?;
+        total = total.checked_add(line).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor crop budget overflow")
+        })?;
+    }
+    Ok(total)
+}
+
 fn tx_load_castle_tax_treasury(tx: &Transaction<'_>, castle_id: i64) -> io::Result<(i64, i64)> {
     let existing: Option<String> = tx
         .query_row(
@@ -11384,16 +11433,13 @@ impl WorldStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_err)?;
         let (_, treasury) = tx_load_castle_tax_treasury(&tx, castle_id)?;
-        let other_crop_cost: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(startBuy * price), 0) FROM castle_manor_procure \
-                 WHERE castleId = ?1 AND period = 1 AND cropId <> ?2",
-                params![castle_id, i64::from(crop_id)],
-                |r| r.get(0),
-            )
-            .map_err(sql_err)?;
-        let this_cost = quantity.saturating_mul(price);
-        let crop_cost = other_crop_cost.saturating_add(this_cost);
+        let other_crop_cost = tx_sum_manor_crop_cost(&tx, castle_id, 1, Some(i64::from(crop_id)))?;
+        let this_cost = quantity.checked_mul(price).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor crop budget overflow")
+        })?;
+        let crop_cost = other_crop_cost.checked_add(this_cost).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "manor crop budget overflow")
+        })?;
         let (ok, _, _) = l2_siege_core::manor::evaluate_manor_reserve(treasury, 0, crop_cost);
         if !ok {
             return Err(io::Error::new(
@@ -11430,14 +11476,7 @@ impl WorldStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_err)?;
         let (_, treasury) = tx_load_castle_tax_treasury(&tx, castle_id)?;
-        let crop_cost: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(startBuy * price), 0) FROM castle_manor_procure \
-                 WHERE castleId = ?1 AND period = 1",
-                params![castle_id],
-                |r| r.get(0),
-            )
-            .map_err(sql_err)?;
+        let crop_cost = tx_sum_manor_crop_cost(&tx, castle_id, 1, None)?;
         let (ok, _, _) = l2_siege_core::manor::evaluate_manor_reserve(treasury, 0, crop_cost);
         if !ok {
             return Err(io::Error::new(
@@ -11481,14 +11520,7 @@ impl WorldStore {
         if reserved_existing > 0 {
             return Ok(None);
         }
-        let crop_cost: i64 = tx
-            .query_row(
-                "SELECT COALESCE(SUM(startBuy * price), 0) FROM castle_manor_procure \
-                 WHERE castleId = ?1 AND period = 0",
-                params![castle_id],
-                |r| r.get(0),
-            )
-            .map_err(sql_err)?;
+        let crop_cost = tx_sum_manor_crop_cost(&tx, castle_id, 0, None)?;
         let remaining_to_reserve = crop_cost.saturating_sub(spent_existing).max(0);
         if remaining_to_reserve == 0 {
             return Ok(None);

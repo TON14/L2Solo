@@ -672,6 +672,18 @@ pub(super) fn on_npc_talk(
         return;
     }
 
+    if super::siege::castle_service_npc_talk(
+        world_data,
+        store,
+        state,
+        conn_id,
+        npc_object_id,
+        npc_self_id,
+        outbound,
+    ) {
+        return;
+    }
+
     if super::seven_signs::seven_signs_npc_talk(
         world_data,
         store,
@@ -709,18 +721,6 @@ pub(super) fn on_npc_talk(
     }
 
     if super::siege::siege_npc_talk(store, state, conn_id, npc_object_id, npc_self_id, outbound) {
-        return;
-    }
-
-    if super::siege::castle_service_npc_talk(
-        world_data,
-        store,
-        state,
-        conn_id,
-        npc_object_id,
-        npc_self_id,
-        outbound,
-    ) {
         return;
     }
 

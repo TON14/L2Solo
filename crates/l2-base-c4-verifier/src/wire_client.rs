@@ -3706,6 +3706,174 @@ pub fn decode_ssq_status(buf: &[u8]) -> Result<SsqStatusDecoded, DecodeError> {
     }
 }
 
+/// Decoded entry in C4 `ExShowSeedSetting` (`0xfe:0x1f`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeedSettingDecodedEntry {
+    pub seed_id: i32,
+    pub level: i32,
+    pub reward1_id: i32,
+    pub reward2_id: i32,
+    pub sales_limit: i32,
+    pub base_price: i32,
+    pub min_price: i32,
+    pub max_price: i32,
+    pub today_sales: i32,
+    pub today_price: i32,
+    pub next_sales: i32,
+    pub next_price: i32,
+}
+
+/// Decoded C4 `ExShowSeedSetting` (`0xfe:0x1f`) packet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExShowSeedSettingDecoded {
+    pub manor_id: i32,
+    pub entries: Vec<SeedSettingDecodedEntry>,
+}
+
+/// Decodes C4 `ExShowSeedSetting` (`0xfe:0x1f`) strictly (rejects trailing bytes).
+pub fn decode_ex_show_seed_setting(buf: &[u8]) -> Result<ExShowSeedSettingDecoded, DecodeError> {
+    let mut r = begin_decode(buf, 0xfe)?;
+    let sub = r.read_h()?;
+    if sub != 0x001f {
+        return Err(DecodeError::InvalidCount {
+            field: "ex_show_seed_setting.sub_op",
+            count: i64::from(sub),
+        });
+    }
+    let manor_id = r.read_d()?;
+    let raw_count = r.read_d()?;
+    let count = checked_count(raw_count, "ex_show_seed_setting.count", r.remaining(), 50)?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let seed_id = r.read_d()?;
+        let level = r.read_d()?;
+        let r1_tag = r.read_c()?;
+        if r1_tag != 1 {
+            return Err(DecodeError::InvalidCount {
+                field: "ex_show_seed_setting.r1_tag",
+                count: i64::from(r1_tag),
+            });
+        }
+        let reward1_id = r.read_d()?;
+        let r2_tag = r.read_c()?;
+        if r2_tag != 2 {
+            return Err(DecodeError::InvalidCount {
+                field: "ex_show_seed_setting.r2_tag",
+                count: i64::from(r2_tag),
+            });
+        }
+        let reward2_id = r.read_d()?;
+        entries.push(SeedSettingDecodedEntry {
+            seed_id,
+            level,
+            reward1_id,
+            reward2_id,
+            sales_limit: r.read_d()?,
+            base_price: r.read_d()?,
+            min_price: r.read_d()?,
+            max_price: r.read_d()?,
+            today_sales: r.read_d()?,
+            today_price: r.read_d()?,
+            next_sales: r.read_d()?,
+            next_price: r.read_d()?,
+        });
+    }
+    let rem = r.remaining();
+    if rem > 3 || buf[buf.len() - rem..].iter().any(|&b| b != 0) {
+        return Err(DecodeError::InvalidCount {
+            field: "ex_show_seed_setting.trailing",
+            count: rem as i64,
+        });
+    }
+    Ok(ExShowSeedSettingDecoded { manor_id, entries })
+}
+
+/// Decoded entry in C4 `ExShowCropSetting` (`0xfe:0x20`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CropSettingDecodedEntry {
+    pub crop_id: i32,
+    pub level: i32,
+    pub reward1_id: i32,
+    pub reward2_id: i32,
+    pub buy_limit: i32,
+    pub base_price: i32,
+    pub min_price: i32,
+    pub max_price: i32,
+    pub today_buy: i32,
+    pub today_price: i32,
+    pub today_reward_type: u8,
+    pub next_buy: i32,
+    pub next_price: i32,
+    pub next_reward_type: u8,
+}
+
+/// Decoded C4 `ExShowCropSetting` (`0xfe:0x20`) packet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExShowCropSettingDecoded {
+    pub manor_id: i32,
+    pub entries: Vec<CropSettingDecodedEntry>,
+}
+
+/// Decodes C4 `ExShowCropSetting` (`0xfe:0x20`) strictly (rejects trailing bytes).
+pub fn decode_ex_show_crop_setting(buf: &[u8]) -> Result<ExShowCropSettingDecoded, DecodeError> {
+    let mut r = begin_decode(buf, 0xfe)?;
+    let sub = r.read_h()?;
+    if sub != 0x0020 {
+        return Err(DecodeError::InvalidCount {
+            field: "ex_show_crop_setting.sub_op",
+            count: i64::from(sub),
+        });
+    }
+    let manor_id = r.read_d()?;
+    let raw_count = r.read_d()?;
+    let count = checked_count(raw_count, "ex_show_crop_setting.count", r.remaining(), 52)?;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let crop_id = r.read_d()?;
+        let level = r.read_d()?;
+        let r1_tag = r.read_c()?;
+        if r1_tag != 1 {
+            return Err(DecodeError::InvalidCount {
+                field: "ex_show_crop_setting.r1_tag",
+                count: i64::from(r1_tag),
+            });
+        }
+        let reward1_id = r.read_d()?;
+        let r2_tag = r.read_c()?;
+        if r2_tag != 2 {
+            return Err(DecodeError::InvalidCount {
+                field: "ex_show_crop_setting.r2_tag",
+                count: i64::from(r2_tag),
+            });
+        }
+        let reward2_id = r.read_d()?;
+        entries.push(CropSettingDecodedEntry {
+            crop_id,
+            level,
+            reward1_id,
+            reward2_id,
+            buy_limit: r.read_d()?,
+            base_price: r.read_d()?,
+            min_price: r.read_d()?,
+            max_price: r.read_d()?,
+            today_buy: r.read_d()?,
+            today_price: r.read_d()?,
+            today_reward_type: r.read_c()?,
+            next_buy: r.read_d()?,
+            next_price: r.read_d()?,
+            next_reward_type: r.read_c()?,
+        });
+    }
+    let rem = r.remaining();
+    if rem > 3 || buf[buf.len() - rem..].iter().any(|&b| b != 0) {
+        return Err(DecodeError::InvalidCount {
+            field: "ex_show_crop_setting.trailing",
+            count: rem as i64,
+        });
+    }
+    Ok(ExShowCropSettingDecoded { manor_id, entries })
+}
+
 /// Decoded `PurchaseList` (`0x11`) summary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PurchaseListPacket {

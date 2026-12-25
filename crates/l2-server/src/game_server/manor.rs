@@ -2,17 +2,20 @@
 //! Manor Manager NPC HTML dialogs & bypasses, and daily turnover/settlement tick.
 //!
 //! All pure C4 formulas live in `l2_siege_core::manor` (single source of truth).
-//! No unverified `ExSendManorList` / `ExShowSeedInfo` / `ExShowCropInfo` opcodes are
-//! emitted here; Manor Manager dialogs use standard `NpcHtml` bypass pages matching
-//! `siege.rs` and `seven_signs.rs`.
+//! Emits verified C4 `ExShowSeedSetting` (`0xfe:0x1f`) and `ExShowCropSetting`
+//! (`0xfe:0x20`) packets alongside `NpcHtml` Manor Manager bypass pages.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use l2_c4_protocol::game_responses::{encode_action_failed, encode_console_text, encode_speak, ConsoleParam};
+use l2_c4_protocol::manor_packets::{
+    encode_ex_show_crop_setting, encode_ex_show_seed_setting, CropSettingEntry, SeedSettingEntry,
+};
 use l2_siege_core::manor::{
     evaluate_manor_tick, harvest_items, harvest_success_chance, is_manor_config_window_open,
-    seed_by_id, sow_success_chance,
+    is_manor_lockout_window, manor_price_bounds, manor_price_within_bounds, seed_by_id,
+    sow_success_chance,
 };
 
 use crate::data_loader::{LoadedWorldData, ManorCastleDef};
@@ -617,6 +620,103 @@ fn render_main_html(
     html
 }
 
+#[inline]
+fn clamp_i32(v: i64) -> i32 {
+    v.clamp(0, i64::from(i32::MAX)) as i32
+}
+
+fn build_seed_setting_packet(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    castle: &ManorCastleDef,
+) -> Vec<u8> {
+    let (today_rows, next_rows) = store
+        .lock()
+        .ok()
+        .map(|st| {
+            let t = st
+                .load_manor_production(i64::from(castle.castle_id), 0)
+                .unwrap_or_default();
+            let n = st
+                .load_manor_production(i64::from(castle.castle_id), 1)
+                .unwrap_or_default();
+            (t, n)
+        })
+        .unwrap_or_default();
+    let entries: Vec<SeedSettingEntry> = castle
+        .seeds
+        .iter()
+        .map(|def| {
+            let base_price = item_price_for(world_data, def.seed_id);
+            let (min_price, max_price) = manor_price_bounds(base_price);
+            let today = today_rows.iter().find(|r| r.seed_id == def.seed_id);
+            let next = next_rows.iter().find(|r| r.seed_id == def.seed_id);
+            SeedSettingEntry {
+                seed_id: def.seed_id,
+                level: seed_by_id(def.seed_id).map_or(1, |s| s.level),
+                reward1_id: def.reward1_id,
+                reward2_id: def.reward2_id,
+                sales_limit: clamp_i32(def.seed_limit),
+                base_price: clamp_i32(base_price),
+                min_price: clamp_i32(min_price),
+                max_price: clamp_i32(max_price),
+                today_sales: today.map_or(0, |r| clamp_i32(r.start_produce)),
+                today_price: today.map_or(clamp_i32(base_price), |r| clamp_i32(r.seed_price)),
+                next_sales: next.map_or(0, |r| clamp_i32(r.start_produce)),
+                next_price: next.map_or(clamp_i32(base_price), |r| clamp_i32(r.seed_price)),
+            }
+        })
+        .collect();
+    encode_ex_show_seed_setting(castle.castle_id as i32, &entries)
+}
+
+fn build_crop_setting_packet(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    castle: &ManorCastleDef,
+) -> Vec<u8> {
+    let (today_rows, next_rows) = store
+        .lock()
+        .ok()
+        .map(|st| {
+            let t = st
+                .load_manor_procure(i64::from(castle.castle_id), 0)
+                .unwrap_or_default();
+            let n = st
+                .load_manor_procure(i64::from(castle.castle_id), 1)
+                .unwrap_or_default();
+            (t, n)
+        })
+        .unwrap_or_default();
+    let entries: Vec<CropSettingEntry> = castle
+        .seeds
+        .iter()
+        .map(|def| {
+            let base_price = item_price_for(world_data, def.crop_id);
+            let (min_price, max_price) = manor_price_bounds(base_price);
+            let today = today_rows.iter().find(|r| r.crop_id == def.crop_id);
+            let next = next_rows.iter().find(|r| r.crop_id == def.crop_id);
+            CropSettingEntry {
+                crop_id: def.crop_id,
+                level: seed_by_id(def.seed_id).map_or(1, |s| s.level),
+                reward1_id: def.reward1_id,
+                reward2_id: def.reward2_id,
+                buy_limit: clamp_i32(def.crop_limit),
+                base_price: clamp_i32(base_price),
+                min_price: clamp_i32(min_price),
+                max_price: clamp_i32(max_price),
+                today_buy: today.map_or(0, |r| clamp_i32(r.start_buy)),
+                today_price: today.map_or(clamp_i32(base_price), |r| clamp_i32(r.price)),
+                today_reward_type: today.map_or(1, |r| r.reward_type.clamp(1, 2) as u8),
+                next_buy: next.map_or(0, |r| clamp_i32(r.start_buy)),
+                next_price: next.map_or(clamp_i32(base_price), |r| clamp_i32(r.price)),
+                next_reward_type: next.map_or(1, |r| r.reward_type.clamp(1, 2) as u8),
+            }
+        })
+        .collect();
+    encode_ex_show_crop_setting(castle.castle_id as i32, &entries)
+}
+
 fn render_seed_info_html(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -739,9 +839,16 @@ fn render_configure_html(
     if !message.is_empty() {
         html.push_str(&format!("{}<br><br>", super::npc_dialog::html_esc(message)));
     }
+    let lockout = is_manor_lockout_window(now_ms);
+    let status = if lockout {
+        "LOCKOUT"
+    } else if open {
+        "OPEN"
+    } else {
+        "CLOSED"
+    };
     html.push_str(&format!(
-        "Window (20:00-06:00): {}<br>Next period approved: {}<br><br>",
-        if open { "OPEN" } else { "CLOSED" },
+        "Window (20:00-06:00): {status}<br>Next period approved: {}<br><br>",
         if approved { "YES" } else { "NO" }
     ));
     if open {
@@ -831,10 +938,41 @@ pub(super) fn handle_bypass_manor(
     let is_lord = is_castle_lord(store, state, char_id, castle.castle_id);
     let action = parts.get(1).copied().unwrap_or("menu");
 
+    // Live 6-minute maintenance lockout ([20:00, 20:06) / [06:00, 06:06) UTC);
+    // manor_configure_allowed_at keeps 20:00 open to match manor.order_and_trade vectors.
+    let in_lockout = is_manor_lockout_window(now_ms);
     let html = match action {
         "menu" => render_main_html(castle, state, is_lord, ""),
-        "seed_info" => render_seed_info_html(world_data, store, castle, now_ms, ""),
-        "crop_info" => render_crop_info_html(world_data, store, castle, now_ms, ""),
+        "seed_info" | "seed_setting" => {
+            let pkt = build_seed_setting_packet(world_data, store, castle);
+            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+            render_seed_info_html(world_data, store, castle, now_ms, "")
+        }
+        "crop_info" | "crop_setting" => {
+            let pkt = build_crop_setting_packet(world_data, store, castle);
+            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+            render_crop_info_html(world_data, store, castle, now_ms, "")
+        }
+        "buy_seed" if in_lockout => render_seed_info_html(
+            world_data,
+            store,
+            castle,
+            now_ms,
+            "Manor is in its 6-minute maintenance lockout window.",
+        ),
+        "sell_crop" if in_lockout => render_crop_info_html(
+            world_data,
+            store,
+            castle,
+            now_ms,
+            "Manor is in its 6-minute maintenance lockout window.",
+        ),
+        "set_seed" | "set_crop" | "approve" if in_lockout => render_configure_html(
+            castle,
+            store,
+            now_ms,
+            "Manor is in its 6-minute maintenance lockout window.",
+        ),
         "buy_seed" => {
             match (
                 parts.get(2).and_then(|v| v.parse::<i32>().ok()),
@@ -1043,6 +1181,17 @@ pub(super) fn handle_bypass_manor(
                     send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
                     return;
                 };
+                let base_price = item_price_for(world_data, seed_id);
+                if !manor_price_within_bounds(price, base_price) {
+                    let html = render_configure_html(
+                        castle,
+                        store,
+                        now_ms,
+                        "Seed price out of C4 bounds (0.6x..10x base price).",
+                    );
+                    send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+                    return;
+                }
                 let res = store.lock().ok().map(|mut st| {
                     st.manor_configure_seed(
                         i64::from(castle.castle_id),
@@ -1084,6 +1233,17 @@ pub(super) fn handle_bypass_manor(
                     send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
                     return;
                 };
+                let base_price = item_price_for(world_data, crop_id);
+                if !manor_price_within_bounds(price, base_price) {
+                    let html = render_configure_html(
+                        castle,
+                        store,
+                        now_ms,
+                        "Crop price out of C4 bounds (0.6x..10x base price).",
+                    );
+                    send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+                    return;
+                }
                 let res = store.lock().ok().map(|mut st| {
                     st.manor_configure_crop(
                         i64::from(castle.castle_id),
@@ -2206,5 +2366,33 @@ mod tests {
             _ => false,
         });
         assert!(has_html, "expected NpcHtml (0x0f) for valid menu request");
+    }
+
+    #[test]
+    fn manor_setting_packets_lockout_and_price_bounds_enforced() {
+        let (world, store, state, _conn_id, _player_id) = setup_fixture();
+        let castle = world.manor_castle_by_id(7).expect("Goddard manor catalog");
+        let seed_pkt = build_seed_setting_packet(&world, &store, castle);
+        assert_eq!(seed_pkt.first().copied(), Some(0xfe));
+        assert_eq!(u16::from_le_bytes([seed_pkt[1], seed_pkt[2]]), 0x001f);
+        assert_eq!(i32::from_le_bytes([seed_pkt[3], seed_pkt[4], seed_pkt[5], seed_pkt[6]]), 7);
+        let seed_count = i32::from_le_bytes([seed_pkt[7], seed_pkt[8], seed_pkt[9], seed_pkt[10]]);
+        assert!(seed_count > 0);
+        assert_eq!(seed_pkt.len(), (11 + (seed_count as usize) * 50 + 3) & !3);
+
+        let crop_pkt = build_crop_setting_packet(&world, &store, castle);
+        assert_eq!(crop_pkt.first().copied(), Some(0xfe));
+        assert_eq!(u16::from_le_bytes([crop_pkt[1], crop_pkt[2]]), 0x0020);
+        assert_eq!(i32::from_le_bytes([crop_pkt[3], crop_pkt[4], crop_pkt[5], crop_pkt[6]]), 7);
+        let crop_count = i32::from_le_bytes([crop_pkt[7], crop_pkt[8], crop_pkt[9], crop_pkt[10]]);
+        assert_eq!(crop_count, seed_count);
+        assert_eq!(crop_pkt.len(), (11 + (crop_count as usize) * 52 + 3) & !3);
+
+        // Lockout window shows LOCKOUT in configure HTML.
+        let lockout_html = render_configure_html(castle, &store, 72_000_000, "");
+        assert!(lockout_html.contains("LOCKOUT"), "20:00 must render LOCKOUT: {lockout_html}");
+        let open_html = render_configure_html(castle, &store, 72_360_000, "");
+        assert!(open_html.contains("OPEN"), "20:06 must render OPEN: {open_html}");
+        let _ = state;
     }
 }
