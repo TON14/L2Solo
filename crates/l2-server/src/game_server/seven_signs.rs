@@ -745,7 +745,6 @@ fn ssq_error_text(err: &str) -> &'static str {
         "invalid_amount" => "Invalid item quantity.",
         "credit_overflow" => "Amount exceeds the maximum stack limit.",
         "invalid_award" => "You have no pending Ancient Adena reward to claim.",
-        "wrong_side" => "You cannot switch cabals during the same cycle.",
         _ => "That request cannot be completed right now.",
     }
 }
@@ -2873,13 +2872,18 @@ pub(super) fn seven_signs_bypass(
                             return;
                         }
                         Err(err) => {
+                            let notice = if err == "invalid_join" && existing_side != 0 {
+                                "You cannot switch cabals during the same cycle."
+                            } else {
+                                ssq_error_text(err)
+                            };
                             let html = dialog_html_with_notice(
                                 &state.sim.seven_signs,
                                 &cfg,
                                 &npc_name,
                                 side,
                                 actor_id,
-                                ssq_error_text(err),
+                                notice,
                             );
                             send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
                             return;

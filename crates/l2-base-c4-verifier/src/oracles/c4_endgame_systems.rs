@@ -1518,6 +1518,81 @@ fn admin_grant_noblesse_cmd(
     Ok(())
 }
 
+fn decode_ex_olympiad_mode(body: &[u8]) -> Option<u8> {
+    let mut r = l2_c4_protocol::wire::PacketReader::new(body);
+    if r.opcode()? != 0xfe || r.read_h().ok()? != 0x2b {
+        return None;
+    }
+    r.read_c().ok()
+}
+
+fn decode_ex_olympiad_user_info(body: &[u8]) -> Option<(u8, i32, String, i32, i32, i32, i32, i32)> {
+    let mut r = l2_c4_protocol::wire::PacketReader::new(body);
+    if r.opcode()? != 0xfe || r.read_h().ok()? != 0x29 {
+        return None;
+    }
+    Some((
+        r.read_c().ok()?,
+        r.read_d().ok()?,
+        r.read_s().ok()?,
+        r.read_d().ok()?,
+        r.read_d().ok()?,
+        r.read_d().ok()?,
+        r.read_d().ok()?,
+        r.read_d().ok()?,
+    ))
+}
+
+fn decode_ex_olympiad_spelled_info(body: &[u8]) -> Option<(i32, Vec<(i32, i16, i32)>)> {
+    let mut r = l2_c4_protocol::wire::PacketReader::new(body);
+    if r.opcode()? != 0xfe || r.read_h().ok()? != 0x2a {
+        return None;
+    }
+    let obj_id = r.read_d().ok()?;
+    let count = usize::try_from(r.read_d().ok()?).ok()?;
+    let mut effects = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        effects.push((r.read_d().ok()?, r.read_h().ok()?, r.read_d().ok()?));
+    }
+    Some((obj_id, effects))
+}
+
+fn decode_xyz_packet(body: &[u8], expected_opcode: u8) -> Option<(i32, i32, i32)> {
+    let mut r = l2_c4_protocol::wire::PacketReader::new(body);
+    if r.opcode()? != expected_opcode {
+        return None;
+    }
+    Some((r.read_d().ok()?, r.read_d().ok()?, r.read_d().ok()?))
+}
+
+fn live_npcs_near_template(
+    client: &C4WireClient,
+    template_id: i32,
+    spot: (i32, i32, i32),
+    radius: f64,
+) -> Vec<(i32, i32, i32, i32)> {
+    let mut live: std::collections::BTreeMap<i32, (i32, i32, i32)> = std::collections::BTreeMap::new();
+    for pkt in client.packets_from(0) {
+        if pkt.opcode == Some(0x12)
+            && let Ok(oid) = decode_delete_object_id(&pkt.body)
+        {
+            live.remove(&oid);
+        } else if pkt.opcode == Some(0x16)
+            && let Ok(i) = decode_npc_info(&pkt.body)
+        {
+            if i.dead {
+                live.remove(&i.object_id);
+            } else if i.npc_id == template_id || i.npc_id == template_id + 1_000_000 {
+                live.insert(i.object_id, (i.x, i.y, i.z));
+            }
+        }
+    }
+    live.into_iter()
+        .filter(|(_, (x, y, _))| dist_2d_i32(*x, *y, spot.0, spot.1) <= radius)
+        .map(|(oid, (x, y, z))| (oid, x, y, z))
+        .collect()
+}
+
 fn check_d8_seven_signs_full_live_cycle(
     config: &OracleConfig,
     timeout: Duration,
@@ -1553,14 +1628,41 @@ fn check_d8_seven_signs_full_live_cycle(
             .and_then(|p| decode_npc_html_message(&p.body).ok())
             .map(|h| h.html)
             .unwrap_or_default();
-        if !j1_html.contains("Dawn") {
+        if !j1_html.contains("Registered with Dawn for the Seal of Avarice.") {
             return Err(fail_ev("c1 Dawn registration HTML missing confirmation", j1_html));
         }
 
         talk_to_npc_at(&mut c3, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)
             .map_err(|e| fail_ev("talk Dawn priest 8692 (c3) failed", e))?;
+        let seq_j3 = c3.next_seq();
         c3.bypass("seven-signs join 1").map_err(fail_msg)?;
-        c3.pump(Duration::from_millis(250));
+        let j3_html = c3
+            .wait_packet(seq_j3, timeout, |p| p.opcode == Some(0x0f))
+            .ok()
+            .and_then(|p| decode_npc_html_message(&p.body).ok())
+            .map(|h| h.html)
+            .unwrap_or_default();
+        if !j3_html.contains("Registered with Dawn for the Seal of Avarice.") {
+            return Err(fail_ev("c3 Dawn registration HTML missing confirmation", j3_html));
+        }
+
+        // Negative control: Merchant of Mammon (8113) must NOT be spawned during Competition.
+        admin_teleport_and_appear(
+            &mut c3,
+            MAMMON_MERCHANT_SPOT.0,
+            MAMMON_MERCHANT_SPOT.1,
+            MAMMON_MERCHANT_SPOT.2,
+            timeout,
+        )
+        .map_err(fail_msg)?;
+        c3.pump(Duration::from_millis(300));
+        let mammon_in_compete = live_npcs_near_template(&c3, MAMMON_MERCHANT_ID, MAMMON_MERCHANT_SPOT, 600.0);
+        if !mammon_in_compete.is_empty() {
+            return Err(fail_ev(
+                "Merchant of Mammon (8113) must not exist during Competition",
+                format!("found={mammon_in_compete:?}"),
+            ));
+        }
 
         talk_to_npc_at(&mut c2, PRIEST_OF_DUSK_GODDARD_ID, PRIEST_OF_DUSK_GODDARD_SPOT, timeout)
             .map_err(|e| fail_ev("talk Dusk priestess 8693 failed", e))?;
@@ -1572,8 +1674,22 @@ fn check_d8_seven_signs_full_live_cycle(
             .and_then(|p| decode_npc_html_message(&p.body).ok())
             .map(|h| h.html)
             .unwrap_or_default();
-        if !j2_html.contains("Dusk") {
+        if !j2_html.contains("Registered with Dusk for the Seal of Gnosis.") {
             return Err(fail_ev("c2 Dusk registration HTML missing confirmation", j2_html));
+        }
+        // Negative control: c2 (Dusk) cannot switch to Dawn during the same cycle.
+        talk_to_npc_at(&mut c2, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)
+            .map_err(|e| fail_ev("talk Dawn priest 8692 (c2 switch test) failed", e))?;
+        let seq_sw = c2.next_seq();
+        c2.bypass("seven-signs join 1").map_err(fail_msg)?;
+        let sw_html = c2
+            .wait_packet(seq_sw, timeout, |p| p.opcode == Some(0x0f))
+            .ok()
+            .and_then(|p| decode_npc_html_message(&p.body).ok())
+            .map(|h| h.html)
+            .unwrap_or_default();
+        if !sw_html.contains("cannot switch cabals") {
+            return Err(fail_ev("Dusk->Dawn cabal switch was NOT denied", sw_html));
         }
 
         // Level c1 to 36 Warrior + D-grade gear to farm Necropolis Lith Medium (1170, Lv33) with zero drop penalty.
@@ -1595,7 +1711,15 @@ fn check_d8_seven_signs_full_live_cycle(
                     && decode_teleport_to_location(&p.body).is_ok_and(|t| t.target_id == c1_id)
             })
             .map_err(|e| fail_ev("Ziggurat dungeon teleport 0x28 missing", e))?;
-        let _ = decode_teleport_to_location(&zig_tp.body);
+        let zt = decode_teleport_to_location(&zig_tp.body).map_err(|e| fail_msg(e.to_string()))?;
+        if dist_2d_i32(zt.x, zt.y, -41_570, 209_785) > 60.0
+            || dist_2d_i32(zt.x, zt.y, ZIGGURAT_GK_8095_SPOT.0, ZIGGURAT_GK_8095_SPOT.1) <= 100.0
+        {
+            return Err(fail_ev(
+                "Ziggurat 8095 did not teleport Dawn registrant inside Necropolis of Sacrifice",
+                format!("zt={zt:?}"),
+            ));
+        }
 
         // Farm live Catacomb Lith Medium (1170) to obtain real dropped Seal Stones (6360/6361/6362).
         let seq_cat = admin_teleport_and_appear(
@@ -1773,7 +1897,7 @@ fn check_d8_seven_signs_full_live_cycle(
             .and_then(|p| decode_npc_html_message(&p.body).ok())
             .map(|h| h.html)
             .unwrap_or_default();
-        if !sub_html.contains("Submitted") && !sub_html.contains("score") {
+        if !sub_html.contains("Submitted ") || !sub_html.contains("Round score: ") {
             return Err(fail_ev("Festival submit-score did not confirm", sub_html));
         }
 
@@ -1816,22 +1940,103 @@ fn check_d8_seven_signs_full_live_cycle(
             other => return Err(fail_ev("unexpected SSQStatus p3", format!("{other:?}"))),
         }
 
-        // Claim Seal Stone Ancient Adena at Priest of Dawn (8692) + Festival prize at 8131.
+        // Claim Seal Stone Ancient Adena at Priest of Dawn (8692) and verify its delta independently.
         let aa_before = read_char_item_sum_ro(&db_path, CHAR_1, ANCIENT_ADENA).map_err(fail_msg)?;
         talk_to_npc_at(&mut c1, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)
             .map_err(|e| fail_ev("talk Dawn priest for claim failed", e))?;
+        let seq_cl = c1.next_seq();
         c1.bypass("seven-signs claim").map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(350));
+        let cl_html = c1
+            .wait_packet(seq_cl, timeout, |p| p.opcode == Some(0x0f))
+            .ok()
+            .and_then(|p| decode_npc_html_message(&p.body).ok())
+            .map(|h| h.html)
+            .unwrap_or_default();
+        c1.pump(Duration::from_millis(250));
+        let aa_after_stone_claim = read_char_item_sum_ro(&db_path, CHAR_1, ANCIENT_ADENA).map_err(fail_msg)?;
+        if aa_after_stone_claim <= aa_before {
+            return Err(fail_ev(
+                "Seal Stone claim did not increase Ancient Adena",
+                format!("aa_before={aa_before}, aa_after_stone_claim={aa_after_stone_claim}, html={cl_html}"),
+            ));
+        }
 
+        // Claim Festival prize at Festival Guide (8131) and verify its HTML + separate AA delta.
         talk_to_npc_at(&mut c1, FESTIVAL_GUIDE_DAWN_B4_ID, FESTIVAL_GUIDE_DAWN_B4_SPOT, timeout)
             .map_err(|e| fail_ev("talk Festival Guide for claim-prize failed", e))?;
+        let seq_fp = c1.next_seq();
         c1.bypass("seven-signs festival claim-prize").map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(350));
-
-        // Interact with dynamically spawned Merchant of Mammon (8113) and buy Crystal A (1461) with AA.
+        let fp_html = c1
+            .wait_packet(seq_fp, timeout, |p| p.opcode == Some(0x0f))
+            .map_err(|e| fail_ev("festival claim-prize HTML missing", e))
+            .and_then(|p| decode_npc_html_message(&p.body).map(|h| h.html).map_err(|e| fail_msg(e.to_string())))?;
+        c1.pump(Duration::from_millis(250));
         let aa_after_claim = read_char_item_sum_ro(&db_path, CHAR_1, ANCIENT_ADENA).map_err(fail_msg)?;
+        if !fp_html.contains("Claimed ")
+            || !fp_html.contains("Ancient Adena Festival prize")
+            || aa_after_claim <= aa_after_stone_claim
+        {
+            return Err(fail_ev(
+                "Festival claim-prize did not confirm or increase Ancient Adena separately",
+                format!("aa_after_stone={aa_after_stone_claim}, aa_after_prize={aa_after_claim}, html={fp_html}"),
+            ));
+        }
+
+        // Negative controls for losing cabal (c2, Dusk): denied at Ziggurat 8095 & Mammon 8113.
+        let c2_id = c2.actor_id().ok_or_else(|| fail_msg("missing c2 actor_id"))?;
+        talk_to_npc_at(&mut c2, ZIGGURAT_GK_8095_ID, ZIGGURAT_GK_8095_SPOT, timeout)
+            .map_err(|e| fail_ev("talk Ziggurat 8095 (c2 losing cabal) failed", e))?;
+        let seq_c2_zig = c2.next_seq();
+        c2.bypass("seven-signs-dungeon-teleport").map_err(fail_msg)?;
+        let c2_zig_html = c2
+            .wait_packet(seq_c2_zig, timeout, |p| p.opcode == Some(0x0f))
+            .ok()
+            .and_then(|p| decode_npc_html_message(&p.body).ok())
+            .map(|h| h.html)
+            .unwrap_or_default();
+        c2.pump(Duration::from_millis(200));
+        let c2_zig_tp = c2.packets_from(seq_c2_zig).any(|p| {
+            p.opcode == Some(0x28)
+                && decode_teleport_to_location(&p.body).is_ok_and(|t| t.target_id == c2_id)
+        });
+        if c2_zig_tp || !c2_zig_html.contains("cannot use this gate") {
+            return Err(fail_ev(
+                "Losing cabal (Dusk c2) was NOT denied at restricted Ziggurat 8095 during Validation",
+                format!("teleported={c2_zig_tp}, html={c2_zig_html}"),
+            ));
+        }
+
+        let (_, c2_mammon_html) = talk_to_npc_at(&mut c2, MAMMON_MERCHANT_ID, MAMMON_MERCHANT_SPOT, timeout)
+            .map_err(|e| fail_ev("Merchant of Mammon (8113) unreachable for c2 negative check", e))?;
+        let seq_c2_mb = c2.next_seq();
+        c2.bypass("seven-signs mammon-buy 9 1").map_err(fail_msg)?;
+        let c2_mb_html = c2
+            .wait_packet(seq_c2_mb, timeout, |p| p.opcode == Some(0x0f))
+            .ok()
+            .and_then(|p| decode_npc_html_message(&p.body).ok())
+            .map(|h| h.html)
+            .unwrap_or_default();
+        let c2_crystal = read_char_item_sum_ro(&db_path, CHAR_2, CRYSTAL_A).map_err(fail_msg)?;
+        if !c2_mammon_html.contains("not authorized")
+            || !c2_mb_html.contains("Only the winning cabal")
+            || c2_crystal != 0
+        {
+            return Err(fail_ev(
+                "Losing cabal (Dusk c2) was NOT denied at Merchant of Mammon 8113",
+                format!("crystal={c2_crystal}, talk={c2_mammon_html}, buy={c2_mb_html}"),
+            ));
+        }
+
+        // Verify EXACTLY ONE dynamic Merchant of Mammon (8113) spawned (no static+dynamic duplicate).
         let (_, mammon_html) = talk_to_npc_at(&mut c1, MAMMON_MERCHANT_ID, MAMMON_MERCHANT_SPOT, timeout)
             .map_err(|e| fail_ev("Merchant of Mammon (8113) did not spawn during Seal Validation", e))?;
+        let mammons_now = live_npcs_near_template(&c1, MAMMON_MERCHANT_ID, MAMMON_MERCHANT_SPOT, 600.0);
+        if mammons_now.len() != 1 {
+            return Err(fail_ev(
+                "Expected exactly 1 dynamic Merchant of Mammon (8113) during Validation",
+                format!("count={}, list={mammons_now:?}", mammons_now.len()),
+            ));
+        }
         if !mammon_html.contains("Merchant of Mammon") {
             return Err(fail_ev("Mammon 8113 dialog missing expected content", mammon_html));
         }
@@ -1848,11 +2053,12 @@ fn check_d8_seven_signs_full_live_cycle(
             .map_err(|e| fail_ev("mammon-buy response missing", e))
             .and_then(|p| decode_npc_html_message(&p.body).map(|h| h.html).map_err(|e| fail_msg(e.to_string())))?;
         c1.pump(Duration::from_millis(250));
+        let aa_after_buy = read_char_item_sum_ro(&db_path, CHAR_1, ANCIENT_ADENA).map_err(fail_msg)?;
         let crystal_a = read_char_item_sum_ro(&db_path, CHAR_1, CRYSTAL_A).map_err(fail_msg)?;
-        if crystal_a < 1 {
+        if crystal_a < 1 || aa_after_claim - aa_after_buy != 15_000 {
             return Err(fail_ev(
-                "Merchant of Mammon Crystal A purchase did not grant item 1461",
-                format!("crystal_a={crystal_a}, aa_before_buy={aa_after_claim}, html={mb_html}"),
+                "Merchant of Mammon Crystal A purchase did not grant item 1461 and debit 15000 AA",
+                format!("crystal_a={crystal_a}, aa_before_buy={aa_after_claim}, aa_after_buy={aa_after_buy}, html={mb_html}"),
             ));
         }
 
@@ -1916,7 +2122,7 @@ fn check_d8_dimensional_rift_full_run(
     config: &OracleConfig,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    let extra_ini = "[General]\nspRate = 25000\n\n[Rift]\nroomDurationSeconds = 20\nmaxRotations = 4\n";
+    let extra_ini = "[General]\nspRate = 25000\n\n[Rift]\nroomDurationSeconds = 90\nmaxRotations = 4\n";
     let (harness, game_port) = spawn_isolated_d8_harness(config, extra_ini, "l2-oracle-d8-rift-")
         .map_err(fail_msg)?;
     let db_path = harness.db_path().to_path_buf();
@@ -1960,6 +2166,29 @@ fn check_d8_dimensional_rift_full_run(
             return Err(fail_ev("rift passage landed away from outpost", format!("{p_tp:?}")));
         }
 
+        // Negative control: solo player cannot enter Dimensional Rift.
+        talk_to_npc_at(&mut c1, RIFT_POST_RECRUIT_ID, RIFT_POST_RECRUIT_SPOT, timeout)
+            .map_err(|e| fail_ev("talk Rift Post 8488 (solo negative) failed", e))?;
+        let seq_solo = c1.next_seq();
+        c1.bypass("rift enter recruit").map_err(fail_msg)?;
+        let solo_html = c1
+            .wait_packet(seq_solo, timeout, |p| p.opcode == Some(0x0f))
+            .ok()
+            .and_then(|p| decode_npc_html_message(&p.body).ok())
+            .map(|h| h.html)
+            .unwrap_or_default();
+        c1.pump(Duration::from_millis(200));
+        let solo_tp = c1.packets_from(seq_solo).any(|p| {
+            p.opcode == Some(0x28)
+                && decode_teleport_to_location(&p.body).is_ok_and(|t| t.target_id == c1_id)
+        });
+        if solo_tp || !solo_html.to_ascii_lowercase().contains("party") {
+            return Err(fail_ev(
+                "Solo Rift entry was NOT rejected cleanly",
+                format!("teleported={solo_tp}, html={solo_html}"),
+            ));
+        }
+
         // Gather c1 and c2 at Rift Post Recruit (8488) and form a 2-player party.
         admin_teleport_and_appear(
             &mut c2,
@@ -1970,6 +2199,29 @@ fn check_d8_dimensional_rift_full_run(
         )
         .map_err(fail_msg)?;
         form_party(&mut c1, &mut c2, CHAR_2, 0, timeout).map_err(fail_msg)?;
+
+        // Negative control: non-leader party member (c2) cannot start Dimensional Rift.
+        talk_to_npc_at(&mut c2, RIFT_POST_RECRUIT_ID, RIFT_POST_RECRUIT_SPOT, timeout)
+            .map_err(|e| fail_ev("talk Rift Post 8488 (non-leader negative) failed", e))?;
+        let seq_nl = c2.next_seq();
+        c2.bypass("rift enter recruit").map_err(fail_msg)?;
+        let nl_html = c2
+            .wait_packet(seq_nl, timeout, |p| p.opcode == Some(0x0f))
+            .ok()
+            .and_then(|p| decode_npc_html_message(&p.body).ok())
+            .map(|h| h.html)
+            .unwrap_or_default();
+        c2.pump(Duration::from_millis(200));
+        let nl_tp = c2.packets_from(seq_nl).any(|p| {
+            p.opcode == Some(0x28)
+                && decode_teleport_to_location(&p.body).is_ok_and(|t| t.target_id == c2_id)
+        });
+        if nl_tp || !nl_html.to_ascii_lowercase().contains("leader") {
+            return Err(fail_ev(
+                "Non-leader Rift entry was NOT rejected cleanly",
+                format!("teleported={nl_tp}, html={nl_html}"),
+            ));
+        }
 
         let mut saw_wave = false;
         let mut saw_jump = false;
@@ -2057,9 +2309,9 @@ fn check_d8_dimensional_rift_full_run(
             c1.pump(Duration::from_millis(350));
 
             if attempt == 0 {
-                let wave_mob = c1.packets_from(seq_e1).filter(|p| p.opcode == Some(0x16)).filter_map(|p| decode_npc_info(&p.body).ok()).filter(|i| !i.dead && (i.npc_id == 99_100 || i.npc_id == 1_099_100)).min_by(|a, b| dist_2d_i32(a.x, a.y, tp1.x, tp1.y).total_cmp(&dist_2d_i32(b.x, b.y, tp1.x, tp1.y))).map(|i| (i.object_id, i.npc_id, i.x, i.y, i.z, i.name));
+                let wave_mob = c1.packets_from(seq_e1).filter(|p| p.opcode == Some(0x16)).filter_map(|p| decode_npc_info(&p.body).ok()).filter(|i| !i.dead && (i.npc_id == 1141 || i.npc_id == 1_001_141)).min_by(|a, b| dist_2d_i32(a.x, a.y, tp1.x, tp1.y).total_cmp(&dist_2d_i32(b.x, b.y, tp1.x, tp1.y))).map(|i| (i.object_id, i.npc_id, i.x, i.y, i.z, i.name));
                 let Some((m_oid, _, mx, my, mz, _)) = wave_mob else {
-                    return Err(fail_msg("Rift entry room did not spawn wave monster (99100)"));
+                    return Err(fail_msg("Rift entry room did not spawn real C4 wave monster (1141 Catacomb Serpent)"));
                 };
                 saw_wave = true;
                 let _ = kill_mob_and_pickup_items(&mut c1, m_oid, mx, my, mz, &[], Duration::from_secs(20))
@@ -2223,7 +2475,7 @@ fn check_d8_olympiad_live_1v1_match(
     config: &OracleConfig,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    let extra_ini = "[General]\nspRate = 25000\n\n[Olympiad]\nwindowStartHour = 0\nwindowEndHour = 24\nprepSeconds = 4\nmatchSeconds = 120\n";
+    let extra_ini = "[General]\nspRate = 25000\n\n[Olympiad]\nwindowStartHour = 0\nwindowEndHour = 24\nprepSeconds = 6\nmatchSeconds = 120\n";
     let (harness, game_port) = spawn_isolated_d8_harness(config, extra_ini, "l2-oracle-d8-oly-")
         .map_err(fail_msg)?;
     let db_path = harness.db_path().to_path_buf();
@@ -2325,12 +2577,14 @@ fn check_d8_olympiad_live_1v1_match(
         let cleansed = c1.packets_from(seq_r1).any(|p| {
             p.opcode == Some(0x7f) && decode_abnormal_status_entries(&p.body).is_ok_and(|e| e.is_empty())
         });
-        let saw_mode1 = c1.packets_from(seq_r1).any(|p| ex_sub_opcode(&p.body) == Some(0x2b));
-        let saw_ui_a = c1.packets_from(seq_r1).any(|p| ex_sub_opcode(&p.body) == Some(0x29));
-        if !cleansed || !saw_mode1 || !saw_ui_a {
+        let mode_f1 = c1.packets_from(seq_r1).find_map(|p| decode_ex_olympiad_mode(&p.body));
+        let ui_f1: Vec<_> = c1.packets_from(seq_r1).filter_map(|p| decode_ex_olympiad_user_info(&p.body)).collect();
+        let ui_f1_ok = ui_f1.iter().any(|u| u.0 == 1 && u.1 == c1_id && u.2 == CHAR_1 && u.3 == 88 && u.5 > 0)
+            && ui_f1.iter().any(|u| u.0 == 2 && u.1 == c2_id && u.2 == CHAR_2 && u.3 == 88 && u.5 > 0);
+        if !cleansed || !matches!(mode_f1, Some(1 | 2)) || !ui_f1_ok {
             return Err(fail_ev(
-                "Olympiad start cleanse or ExOlympiad* packets missing",
-                format!("cleansed={cleansed}, mode={saw_mode1}, user_info={saw_ui_a}"),
+                "Olympiad start cleanse or ExOlympiad* payload invalid",
+                format!("cleansed={cleansed}, mode={mode_f1:?}, user_info={ui_f1:?}"),
             ));
         }
 
@@ -2349,19 +2603,39 @@ fn check_d8_olympiad_live_1v1_match(
         let seq_obs = c3.next_seq();
         c3.bypass("olympiad observe 1").map_err(fail_msg)?;
         c3.pump(Duration::from_millis(350));
-        let obs_mode = c3.packets_from(seq_obs).any(|p| p.opcode == Some(0xdf));
-        let obs_oly_mode = c3.packets_from(seq_obs).any(|p| ex_sub_opcode(&p.body) == Some(0x2b));
-        let obs_ui = c3.packets_from(seq_obs).filter(|p| ex_sub_opcode(&p.body) == Some(0x29)).count();
-        let obs_spelled = c3.packets_from(seq_obs).any(|p| ex_sub_opcode(&p.body) == Some(0x2a));
-        if !obs_mode || !obs_oly_mode || obs_ui < 2 || !obs_spelled {
+        let obs_xyz = c3.packets_from(seq_obs).find_map(|p| decode_xyz_packet(&p.body, 0xdf));
+        let obs_oly_mode = c3.packets_from(seq_obs).find_map(|p| decode_ex_olympiad_mode(&p.body));
+        let obs_ui: Vec<_> = c3.packets_from(seq_obs).filter_map(|p| decode_ex_olympiad_user_info(&p.body)).collect();
+        let obs_spelled: Vec<_> = c3.packets_from(seq_obs).filter_map(|p| decode_ex_olympiad_spelled_info(&p.body)).collect();
+        let obs_xyz_ok = obs_xyz.is_some_and(|(x, y, _)| dist_2d_i32(x, y, -20_814, -21_439) <= 200.0);
+        let obs_ui_ok = obs_ui.iter().any(|u| u.0 == 1 && u.1 == c1_id && u.2 == CHAR_1 && u.3 == 88 && u.5 > 0)
+            && obs_ui.iter().any(|u| u.0 == 2 && u.1 == c2_id && u.2 == CHAR_2 && u.3 == 88 && u.5 > 0);
+        let obs_spelled_ok = obs_spelled.iter().any(|s| s.0 == c1_id) && obs_spelled.iter().any(|s| s.0 == c2_id);
+        if !obs_xyz_ok || obs_oly_mode != Some(3) || !obs_ui_ok || !obs_spelled_ok {
             return Err(fail_ev(
-                "spectator observation feed incomplete",
-                format!("0xdf={obs_mode}, 0x2b={obs_oly_mode}, 0x29_count={obs_ui}, 0x2a={obs_spelled}"),
+                "spectator observation payload invalid",
+                format!("0xdf={obs_xyz:?}, mode={obs_oly_mode:?}, 0x29={obs_ui:?}, 0x2a={obs_spelled:?}"),
             ));
         }
 
-        // Wait for countdown ("Fight!") during 4s prep window.
-        let fight_deadline = Instant::now() + Duration::from_secs(10);
+        // Negative control: prep-phase combat before "Fight!" must NOT deal damage to c2.
+        let seq_prep_atk = c1.next_seq();
+        let _ = select_target(&mut c1, c2_id, tp2.x, tp2.y, tp2.z, Duration::from_secs(3));
+        c1.attack(c2_id, tp2.x, tp2.y, tp2.z, false).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(450));
+        let prep_dmg = c1.packets_from(seq_prep_atk).any(|p| {
+            p.opcode == Some(0x05)
+                && p.body.len() >= 13
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == c1_id
+                && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == c2_id
+                && i32::from_le_bytes([p.body[9], p.body[10], p.body[11], p.body[12]]) > 0
+        });
+        if prep_dmg {
+            return Err(fail_msg("Olympiad prep-phase attack dealt damage before Fight!"));
+        }
+
+        // Wait for countdown ("Fight!") during 6s prep window.
+        let fight_deadline = Instant::now() + Duration::from_secs(12);
         let mut saw_countdown = false;
         let mut saw_fight = false;
         while Instant::now() < fight_deadline {
@@ -2420,11 +2694,37 @@ fn check_d8_olympiad_live_1v1_match(
                 format!("sends={sends}, 0x05_atk={atk_pkts}, 0x25_af={af_pkts}, 0x06_die={die_pkts}, 0x29_ui={ui_pkts}"),
             ));
         }
+        c2.pump(Duration::from_millis(300));
         c3.pump(Duration::from_millis(300));
+        let c1_exit_mode = c1.packets_from(seq_combat).filter_map(|p| decode_ex_olympiad_mode(&p.body)).last();
+        let c3_exit_mode = c3.packets_from(seq_obs).filter_map(|p| decode_ex_olympiad_mode(&p.body)).last();
+        let f1_hud_hp_drop = c1
+            .packets_from(seq_combat)
+            .filter_map(|p| decode_ex_olympiad_user_info(&p.body))
+            .any(|u| u.1 == c2_id && u.4 < u.5);
+        let spec_hud_hp_drop = c3
+            .packets_from(seq_obs)
+            .filter_map(|p| decode_ex_olympiad_user_info(&p.body))
+            .any(|u| u.1 == c2_id && u.4 < u.5);
         let spec_end = c3.packets_from(seq_obs).any(|p| ex_sub_opcode(&p.body) == Some(0x2c));
-        let spec_ret = c3.packets_from(seq_obs).any(|p| p.opcode == Some(0xe0));
-        if !spec_end || !spec_ret {
-            return Err(fail_ev("spectator match end / return missing", format!("0x2c={spec_end}, 0xe0={spec_ret}")));
+        let spec_ret_xyz = c3.packets_from(seq_obs).find_map(|p| decode_xyz_packet(&p.body, 0xe0));
+        let spec_ret_ok = spec_ret_xyz.is_some_and(|(x, y, _)| {
+            dist_2d_i32(x, y, OLYMPIAD_MANAGER_GODDARD_SPOT.0, OLYMPIAD_MANAGER_GODDARD_SPOT.1) <= 250.0
+        });
+        let c1_ret_tp = c1.packets_from(seq_combat).filter(|p| p.opcode == Some(0x28)).filter_map(|p| decode_teleport_to_location(&p.body).ok()).find(|t| t.target_id == c1_id);
+        let c2_ret_tp = c2.packets_from(seq_r2).filter(|p| p.opcode == Some(0x28)).filter_map(|p| decode_teleport_to_location(&p.body).ok()).filter(|t| t.target_id == c2_id).last();
+        let c3_id = c3.actor_id().ok_or_else(|| fail_msg("missing c3 actor_id"))?;
+        let c3_ret_tp = c3.packets_from(seq_obs).filter(|p| p.opcode == Some(0x28)).filter_map(|p| decode_teleport_to_location(&p.body).ok()).filter(|t| t.target_id == c3_id).last();
+        let return_tps_ok = c1_ret_tp.as_ref().is_some_and(|t| dist_2d_i32(t.x, t.y, OLYMPIAD_MANAGER_GODDARD_SPOT.0, OLYMPIAD_MANAGER_GODDARD_SPOT.1) <= 250.0)
+            && c2_ret_tp.as_ref().is_some_and(|t| dist_2d_i32(t.x, t.y, OLYMPIAD_MANAGER_GODDARD_SPOT.0, OLYMPIAD_MANAGER_GODDARD_SPOT.1) <= 250.0)
+            && c3_ret_tp.as_ref().is_some_and(|t| dist_2d_i32(t.x, t.y, OLYMPIAD_MANAGER_GODDARD_SPOT.0, OLYMPIAD_MANAGER_GODDARD_SPOT.1) <= 250.0);
+        if !spec_end || !spec_ret_ok || c1_exit_mode != Some(0) || c3_exit_mode != Some(0) || !f1_hud_hp_drop || !spec_hud_hp_drop || !return_tps_ok {
+            return Err(fail_ev(
+                "Olympiad post-match / HUD update / exit teleport invalid",
+                format!(
+                    "spec_end={spec_end}, spec_ret={spec_ret_xyz:?}, c1_mode={c1_exit_mode:?}, c3_mode={c3_exit_mode:?}, f1_hp_drop={f1_hud_hp_drop}, spec_hp_drop={spec_hud_hp_drop}, ret1={c1_ret_tp:?}, ret2={c2_ret_tp:?}, ret3={c3_ret_tp:?}"
+                ),
+            ));
         }
 
         // Verify atomic point conservation (18+18=36 -> 24+12=36, delta=6) in read-only SQLite.

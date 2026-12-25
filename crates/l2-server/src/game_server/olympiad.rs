@@ -250,6 +250,12 @@ pub(super) fn is_spectator(state: &WorldState, char_id: i64) -> bool {
     state.sim.olympiad.spectators.iter().any(|s| s.char_id == char_id)
 }
 
+/// Returns `true` when `char_id` is locked in Olympiad (fighting or observing).
+#[inline]
+pub(super) fn is_olympiad_locked(state: &WorldState, char_id: i64) -> bool {
+    is_in_active_olympiad_match(state, char_id) || is_spectator(state, char_id)
+}
+
 /// Returns `true` when `char_id` is queued for any Olympiad competition.
 #[inline]
 pub(super) fn is_queued(state: &WorldState, char_id: i64) -> bool {
@@ -356,7 +362,31 @@ pub(super) fn on_session_removed(state: &mut WorldState, conn_id: u64) {
         .olympiad
         .non_classed_queue
         .retain(|&id| id != char_id);
-    state.sim.olympiad.spectators.retain(|s| s.char_id != char_id);
+    if let Some(pos) = state
+        .sim
+        .olympiad
+        .spectators
+        .iter()
+        .position(|s| s.char_id == char_id)
+    {
+        let spec = state.sim.olympiad.spectators.remove(pos);
+        let entity_id = char_id as u32;
+        let _ = state.hot_world.stop_movement(entity_id);
+        let _ = state.hot_world.set_position(
+            entity_id,
+            spec.return_pos.0 as f32,
+            spec.return_pos.1 as f32,
+            spec.return_pos.2 as f32,
+        );
+        state
+            .aoi_grid
+            .upsert(entity_id, f64::from(spec.return_pos.0), f64::from(spec.return_pos.1));
+        if let Some(session) = state.sessions.get_mut(&conn_id) {
+            if let Some(actor) = session.actor.as_mut() {
+                actor.head = spec.return_pos.3;
+            }
+        }
+    }
     for m in &mut state.sim.olympiad.matches {
         if m.disconnected_char_id.is_none() && (m.char_a_id == char_id || m.char_b_id == char_id) {
             m.disconnected_char_id = Some(char_id);
@@ -889,8 +919,12 @@ pub(super) fn handle_bypass_olympiad(
                 fail_olympiad(state, conn_id, npc_obj, "Invalid match ID.", outbound);
                 return;
             };
-            if is_in_active_olympiad_match(state, char_id) || is_queued(state, char_id) || is_spectator(state, char_id) {
+            if is_olympiad_locked(state, char_id) || is_queued(state, char_id) {
                 fail_olympiad(state, conn_id, npc_obj, "You cannot observe while queued, fighting, or already observing.", outbound);
+                return;
+            }
+            if state.sessions.get(&conn_id).is_some_and(|s| s.in_rift) {
+                fail_olympiad(state, conn_id, npc_obj, "You cannot observe the Olympiad from inside the Dimensional Rift.", outbound);
                 return;
             }
             let Some(m) = state.sim.olympiad.matches.iter().find(|m| m.id == match_id).cloned() else {
@@ -1198,6 +1232,9 @@ fn handle_register(
     }
     if is_in_active_olympiad_match(state, char_id) {
         return Err("You are already in an Olympiad match.".to_string());
+    }
+    if is_spectator(state, char_id) {
+        return Err("You cannot register while observing an Olympiad match.".to_string());
     }
     if is_queued(state, char_id) {
         return Err("You are already registered for the Grand Olympiad.".to_string());
@@ -3052,5 +3089,96 @@ mod tests {
         let st = runtime.store.lock().unwrap();
         let hr = st.hero_by_char(h1).unwrap().expect("still hero in standby");
         assert!(hr.stand_by && !hr.abilities_active && hr.weapon_item_id.is_none());
+    }
+
+    #[test]
+    fn olympiad_spectator_disconnect_restores_return_pos_and_guards() {
+        let (_tmp, runtime, mgr_obj, _) = test_runtime("spec_dc");
+        let mut state = runtime.state.lock().unwrap();
+        let return_pos = (147_472, -55_232, -2_728, 12_345);
+        let spec_char = seed_player(
+            &runtime,
+            &mut state,
+            1,
+            "headless_1",
+            "HeadlessChar1",
+            76,
+            88,
+            return_pos.0 as f32,
+            return_pos.1 as f32,
+            return_pos.2 as f32,
+        );
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().head = return_pos.3;
+        set_talk(&mut state, 1, mgr_obj, GRAND_OLYMPIAD_MANAGER_NPC_ID, "Grand Olympiad Manager");
+        state.sim.olympiad.matches.push(OlympiadMatch {
+            id: 7,
+            cycle: 1,
+            fight_type: "non-classed",
+            char_a_id: 999_001,
+            char_b_id: 999_002,
+            stadium_idx: 0,
+            return_a: return_pos,
+            return_b: return_pos,
+            started_at_ms: 1_000,
+            started_epoch_ms: 1_000,
+            damage_a: 0.0,
+            damage_b: 0.0,
+            phase: OlympiadMatchPhase::Fighting,
+            defeated_char_id: None,
+            disconnected_char_id: None,
+            last_countdown_sec: None,
+            hud_dirty: false,
+        });
+
+        let mut out = Vec::new();
+        // Negative: in_rift blocks observe.
+        state.sessions.get_mut(&1).unwrap().in_rift = true;
+        handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "observe", "7"], &mut out);
+        assert!(!is_spectator(&state, spec_char), "in_rift player must not observe");
+        state.sessions.get_mut(&1).unwrap().in_rift = false;
+
+        // Negative: dead blocks observe.
+        out.clear();
+        let snap0 = state.hot_world.get_entity(spec_char as u32).unwrap();
+        let _ = state.hot_world.set_flags(spec_char as u32, snap0.flags & !FLAG_ALIVE);
+        handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "observe", "7"], &mut out);
+        assert!(!is_spectator(&state, spec_char), "dead player must not observe");
+        let _ = state.hot_world.set_flags(spec_char as u32, snap0.flags | FLAG_ALIVE);
+
+        // Negative: active trade blocks observe.
+        out.clear();
+        state.sessions.get_mut(&1).unwrap().active_trade = Some(crate::game_server::trade::ActiveTrade {
+            partner_char_id: 888_888,
+            items: Vec::new(),
+            confirmed: false,
+        });
+        handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "observe", "7"], &mut out);
+        assert!(!is_spectator(&state, spec_char), "trading player must not observe");
+        state.sessions.get_mut(&1).unwrap().active_trade = None;
+
+        // Positive: observe moves spectator into stadium center and locks Olympiad state.
+        out.clear();
+        handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "observe", "7"], &mut out);
+        assert!(is_spectator(&state, spec_char));
+        assert!(is_olympiad_locked(&state, spec_char));
+        let in_arena = state.hot_world.get_entity(spec_char as u32).unwrap();
+        let (ax, ay, az, bx, by, _) = OLYMPIAD_STADIUMS[0];
+        assert!((in_arena.x - ((ax + bx) / 2) as f32).abs() < 2.0);
+        assert!((in_arena.y - ((ay + by) / 2) as f32).abs() < 2.0);
+        assert!((in_arena.z - (az + 40) as f32).abs() < 2.0);
+
+        // Negative: register while observing is refused.
+        let reg_res = handle_register(&runtime.store, &mut state, spec_char, 76, 88, false);
+        assert!(reg_res.is_err(), "spectator must not register for Olympiad");
+
+        // Disconnect restores hot_world position and actor.head before session persistence.
+        on_session_removed(&mut state, 1);
+        assert!(!is_spectator(&state, spec_char));
+        assert!(!is_olympiad_locked(&state, spec_char));
+        let restored = state.hot_world.get_entity(spec_char as u32).unwrap();
+        assert!((restored.x - return_pos.0 as f32).abs() < 1.0);
+        assert!((restored.y - return_pos.1 as f32).abs() < 1.0);
+        assert!((restored.z - return_pos.2 as f32).abs() < 1.0);
+        assert_eq!(state.sessions[&1].actor.as_ref().unwrap().head, return_pos.3);
     }
 }

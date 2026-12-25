@@ -1255,6 +1255,17 @@ fn build_server_config(
         }
         cfg.olympiad.window_end_hour = h;
     }
+    if cfg.olympiad.window_start_hour >= cfg.olympiad.window_end_hour {
+        return Err(ConfigError::InvalidValue {
+            section: "Olympiad".to_string(),
+            key: "windowEndHour".to_string(),
+            value: cfg.olympiad.window_end_hour.to_string(),
+            reason: format!(
+                "must be greater than windowStartHour ({})",
+                cfg.olympiad.window_start_hour
+            ),
+        });
+    }
     if let Some(v) = get_opt(ini, "Olympiad", "prepSeconds") {
         let s = parse_i64_nonneg("Olympiad", "prepSeconds", v)?;
         if !(1..=300).contains(&s) {
@@ -2052,6 +2063,36 @@ mod native_section_tests {
         std::fs::write(&path, "[General]\nplayerRateDrop = 250\n").unwrap();
         let cfg = load_config_with_env(Some(&path), None, None, &CliOverrides::default()).unwrap();
         assert_eq!(cfg.general.player_rate_drop, 100.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_reversed_or_empty_olympiad_window() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2_cfg_oly_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.ini");
+
+        for bad in [
+            "[Olympiad]\nwindowStartHour = 22\nwindowEndHour = 20\n",
+            "[Olympiad]\nwindowStartHour = 20\nwindowEndHour = 20\n",
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            let err = load_config_with_env(Some(&path), None, None, &CliOverrides::default())
+                .expect_err("reversed/empty Olympiad window must fail");
+            assert!(err.to_string().contains("windowEndHour"), "unexpected err: {err}");
+        }
+
+        std::fs::write(&path, "[Olympiad]\nwindowStartHour = 0\nwindowEndHour = 24\n").unwrap();
+        let ok = load_config_with_env(Some(&path), None, None, &CliOverrides::default()).unwrap();
+        assert_eq!((ok.olympiad.window_start_hour, ok.olympiad.window_end_hour), (0, 24));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

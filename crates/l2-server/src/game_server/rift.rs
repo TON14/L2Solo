@@ -459,7 +459,15 @@ fn spawn_rift_room_contents(
         }
     } else {
         let wave_offsets = [(-90, 0), (140, 210), (-140, 220), (0, -240)];
-        let wave_id = 99_100u32 + bracket.index() as u32;
+        // Real C4 Catacomb/Purgatory monster templates so wire display IDs exist in client npcgrp.dat.
+        let wave_id = match bracket {
+            RiftBracket::Recruit => 1141,   // Catacomb Serpent (Lv 28)
+            RiftBracket::Soldier => 1148,   // Catacomb Liviona (Lv 44)
+            RiftBracket::Officer => 1152,   // Purgatory Wisp (Lv 53)
+            RiftBracket::Captain => 1156,   // Purgatory Shadow (Lv 61)
+            RiftBracket::Commander => 1159, // Purgatory Gargoyle (Lv 68)
+            RiftBracket::Hero => 1160,      // Purgatory Liviona (Lv 71)
+        };
         let mob_tmpl = world_data
             .npc_templates
             .get(&wave_id)
@@ -471,6 +479,7 @@ fn spawn_rift_room_contents(
                     "",
                     "Monster",
                 );
+                t.display_id = Some(wave_id);
                 t.level = min_lvl;
                 t.hostile = true;
                 t.max_hp = 260.0 + f64::from(bracket.index()) * 350.0;
@@ -1732,6 +1741,51 @@ mod tests {
             assert!(!state.sessions[&c2].in_rift);
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rift_wave_spawns_use_real_c4_npc_templates() {
+        let (dir, runtime, _, _, _) = setup_rift_runtime("wave_tmpl");
+        let expected = [
+            (RiftBracket::Recruit, 1141u32),
+            (RiftBracket::Soldier, 1148u32),
+            (RiftBracket::Officer, 1152u32),
+            (RiftBracket::Captain, 1156u32),
+            (RiftBracket::Commander, 1159u32),
+            (RiftBracket::Hero, 1160u32),
+        ];
+        let mut state = runtime.state.lock().unwrap();
+        let mut out = Vec::new();
+        for (idx, (bracket, tid)) in expected.into_iter().enumerate() {
+            let tmpl = runtime
+                .world_data
+                .npc_templates
+                .get(&tid)
+                .unwrap_or_else(|| panic!("missing real C4 template {tid} for {bracket:?}"));
+            assert_eq!(tmpl.disp_self_id(), 1_000_000 + tid as i32);
+            let pid = 500 + idx as u64;
+            spawn_rift_room_contents(
+                &runtime.world_data,
+                &mut state,
+                pid,
+                bracket,
+                (-114_000, -181_000, -6_750),
+                false,
+                DEFAULT_AOI_RADIUS,
+                false,
+                &mut out,
+            );
+            let mobs = &state.sim.rift.room_npcs[&pid].mob_ids;
+            assert_eq!(mobs.len(), 4);
+            for &oid in mobs {
+                let npc = &state.npc_world.npcs[&oid];
+                assert_eq!(npc.template.self_id, tid);
+                assert_eq!(npc.template.disp_self_id(), 1_000_000 + tid as i32);
+            }
+            despawn_room_npcs(&mut state, pid, &mut out);
+        }
+        drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
