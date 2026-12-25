@@ -671,7 +671,8 @@ pub(super) fn hydrate_castle_registrations_into_runtime(
     }
 }
 
-/// Hydrates persisted `formerOwners` from `castle_sieges.state` into `SiegeRuntimeState` on boot.
+/// Hydrates persisted battle-scoped `formerOwners` and `originalOwner` from `castle_sieges.state`
+/// into `SiegeRuntimeState` on boot so mid-siege restarts preserve capture side-flips.
 pub(super) fn hydrate_castle_ownership_into_runtime(
     store: &Arc<Mutex<WorldStore>>,
     siege_runtime: &mut SiegeRuntimeState,
@@ -691,8 +692,15 @@ pub(super) fn hydrate_castle_ownership_into_runtime(
     };
     for row in rows {
         if let Ok(cid) = u32::try_from(row.castle_id) {
+            let orig = row
+                .original_owner
+                .filter(|&id| id > 0)
+                .or_else(|| row.former_owners.first().copied().filter(|&id| id > 0));
             if !row.former_owners.is_empty() {
                 siege_runtime.former_owners.insert(cid, row.former_owners);
+            }
+            if let Some(orig_id) = orig {
+                siege_runtime.original_owners.insert(cid, orig_id);
             }
         }
     }
@@ -807,17 +815,22 @@ fn siege_side(
         .owner_clan_id
         .and_then(|id| i32::try_from(id).ok())
         .unwrap_or(0);
-    let original_owner = runtime
-        .original_owners
-        .get(&castle.id)
-        .copied()
-        .or(castle.owner_clan_id)
-        .and_then(|id| i32::try_from(id).ok())
-        .unwrap_or(0);
-    let is_former_owner = runtime
-        .former_owners
-        .get(&castle.id)
-        .is_some_and(|list| list.contains(&clan_id));
+    let original_owner = if castle.active {
+        runtime
+            .original_owners
+            .get(&castle.id)
+            .copied()
+            .or(castle.owner_clan_id)
+    } else {
+        castle.owner_clan_id
+    }
+    .and_then(|id| i32::try_from(id).ok())
+    .unwrap_or(0);
+    let is_former_owner = castle.active
+        && runtime
+            .former_owners
+            .get(&castle.id)
+            .is_some_and(|list| list.contains(&clan_id));
     let reg = castle
         .registrations
         .iter()
@@ -1629,6 +1642,7 @@ fn broadcast_all_castle_doors(
 }
 
 fn cleanup_castle_on_siege_end(
+    store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     castle_id: u32,
     outbound: &mut Vec<OutboundCmd>,
@@ -1707,6 +1721,20 @@ fn cleanup_castle_on_siege_end(
         .siege_runtime
         .original_owners
         .remove(&castle_id);
+    state
+        .npc_world
+        .siege_runtime
+        .former_owners
+        .remove(&castle_id);
+    if let Ok(mut st) = store.lock() {
+        if let Err(err) = st.clear_castle_battle_owners(i64::from(castle_id)) {
+            eprintln!(
+                "l2-server: failed to clear battle owners for castle {castle_id}: {err}"
+            );
+        }
+    } else {
+        eprintln!("l2-server: store lock poisoned while clearing battle owners for castle {castle_id}");
+    }
     state
         .npc_world
         .siege_runtime
@@ -2369,6 +2397,13 @@ pub(super) fn cast_seal_of_ruler(
     let outcome = evaluate_artifact_capture(&seals, clan_id, previous_owner, &former_owners);
     if outcome.ownership_transferred {
         let updated_former = outcome.former_owners_include_previous;
+        let original_owner = state
+            .npc_world
+            .siege_runtime
+            .original_owners
+            .get(&castle_id)
+            .copied()
+            .unwrap_or(previous_owner);
         let persist_res = store
             .lock()
             .map_err(|_| {
@@ -2379,6 +2414,7 @@ pub(super) fn cast_seal_of_ruler(
                     i64::from(castle_id),
                     outcome.new_owner,
                     &updated_former,
+                    (original_owner > 0).then_some(original_owner),
                     true,
                 )
             });
@@ -2687,7 +2723,7 @@ pub(super) fn tick_siege_structures(
         .copied()
         .collect();
     for cid in ended_ids {
-        cleanup_castle_on_siege_end(state, cid, outbound);
+        cleanup_castle_on_siege_end(store, state, cid, outbound);
     }
     let started_ids: Vec<u32> = active_ids
         .difference(&state.npc_world.siege_runtime.active_castles)
@@ -4067,6 +4103,16 @@ mod tests {
         tick_siege_structures(&runtime.world_data, &runtime.store, &mut state, due_ms2 + 2_000, &mut out);
         assert!(state.npc_world.siege_runtime.guards.is_empty());
         assert!(state.npc_world.siege_runtime.towers.is_empty());
+        assert!(state.npc_world.siege_runtime.former_owners.get(&1).is_none());
+        assert!(state.npc_world.siege_runtime.original_owners.get(&1).is_none());
+        {
+            let st = runtime.store.lock().unwrap();
+            let owners = st.load_castle_ownership().unwrap();
+            let row = owners.iter().find(|r| r.castle_id == 1).expect("persisted ownership after siege end");
+            assert_eq!(row.owner_clan_id, atk_clan);
+            assert!(row.former_owners.is_empty(), "former_owners must clear on siege end");
+            assert_eq!(row.original_owner, None, "original_owner must clear on siege end");
+        }
         state.sim.sieges[0].active = true;
         state.npc_world.siege_runtime.next_tick_ms = 0;
         tick_siege_structures(&runtime.world_data, &runtime.store, &mut state, due_ms2 + 4_000, &mut out);
@@ -4315,15 +4361,16 @@ mod tests {
             l2_hot_combat_core::WeaponKind::Sword;
         state.sim.sieges[0].active = false;
 
-        // Boot hydration restores former_owners from SQLite.
+        // Boot hydration restores former_owners and original_owners from SQLite.
         {
             let mut st = runtime.store.lock().unwrap();
-            st.save_castle_ownership_atomic(1, owner_clan, &[999, 888], false)
+            st.save_castle_ownership_atomic(1, owner_clan, &[999, 888], Some(999), false)
                 .unwrap();
         }
         let mut fresh_rt = SiegeRuntimeState::default();
         hydrate_castle_ownership_into_runtime(&runtime.store, &mut fresh_rt);
         assert_eq!(fresh_rt.former_owners.get(&1), Some(&vec![999, 888]));
+        assert_eq!(fresh_rt.original_owners.get(&1), Some(&999));
 
         // Mass teleporter: peace outsider rejected; owner schedules; active siege teleports ONLY owner (NOT attacker).
         let svc = runtime.world_data.castle_services.castle(1).unwrap();
@@ -4622,6 +4669,97 @@ mod tests {
         assert_eq!(siege_side(&castle, &runtime, 100), Some(SiegeFaction::Attacker));
         assert_eq!(siege_side(&castle, &runtime, 200), Some(SiegeFaction::Attacker));
         assert_eq!(siege_side(&castle, &runtime, 999), None);
+
+        // Mid-siege peacetime safety: even if former_owners is populated, inactive castle grants no side.
+        castle.active = false;
+        assert_eq!(siege_side(&castle, &runtime, 100), None);
+        assert_eq!(siege_side(&castle, &runtime, 200), Some(SiegeFaction::Defender));
+    }
+
+    #[test]
+    fn siege_battle_owners_clear_on_end_and_survive_mid_siege_restart_hydration() {
+        let (_tmp, runtime) = setup_clan_runtime("siege_former_owners_lifecycle");
+        let mut state = runtime.state.lock().unwrap();
+        let mut castle = CastleState {
+            id: 1,
+            name: "Gludio".to_string(),
+            starts_at: 0,
+            ends_at: 1000,
+            active: true,
+            owner_clan_id: Some(300),
+            attacker_clan_id: None,
+            tax_percent: 15,
+            treasury: 0,
+            registrations: vec![(200, "defender".to_string())],
+            score: 0.0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            interval_ms: 1000,
+            lead_ms: 100,
+            duration_ms: 1000,
+            route: None,
+            route_requested: false,
+        };
+        // Mid-siege restart with persisted originalOwner + formerOwners.
+        {
+            let mut st = runtime.store.lock().unwrap();
+            st.save_castle_ownership_atomic(1, 300, &[100], Some(100), false)
+                .unwrap();
+        }
+        let mut restarted = SiegeRuntimeState::default();
+        hydrate_castle_ownership_into_runtime(&runtime.store, &mut restarted);
+        assert_eq!(restarted.former_owners.get(&1), Some(&vec![100]));
+        assert_eq!(restarted.original_owners.get(&1), Some(&100));
+        assert_eq!(siege_side(&castle, &restarted, 100), Some(SiegeFaction::Attacker));
+        assert_eq!(siege_side(&castle, &restarted, 200), Some(SiegeFaction::Attacker));
+        assert_eq!(siege_side(&castle, &restarted, 300), Some(SiegeFaction::Defender));
+
+        // Legacy row without originalOwner falls back to former_owners.first() during active siege.
+        {
+            let mut st = runtime.store.lock().unwrap();
+            st.save_castle_ownership_atomic(1, 300, &[100], None, false)
+                .unwrap();
+        }
+        let mut legacy_rt = SiegeRuntimeState::default();
+        hydrate_castle_ownership_into_runtime(&runtime.store, &mut legacy_rt);
+        assert_eq!(legacy_rt.original_owners.get(&1), Some(&100));
+        assert_eq!(siege_side(&castle, &legacy_rt, 200), Some(SiegeFaction::Attacker));
+
+        // Siege end clears battle-scoped former_owners & original_owners in memory and SQLite,
+        // preserving owner_clan_id = 300.
+        state.npc_world.siege_runtime = restarted;
+        let mut out = Vec::new();
+        cleanup_castle_on_siege_end(&runtime.store, &mut state, 1, &mut out);
+        assert!(state.npc_world.siege_runtime.former_owners.get(&1).is_none());
+        assert!(state.npc_world.siege_runtime.original_owners.get(&1).is_none());
+        {
+            let st = runtime.store.lock().unwrap();
+            let row = st
+                .load_castle_ownership()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.castle_id == 1)
+                .expect("ownership row retained");
+            assert_eq!(row.owner_clan_id, 300);
+            assert!(row.former_owners.is_empty());
+            assert_eq!(row.original_owner, None);
+        }
+
+        // Subsequent Siege #2: former owner 100 is unregistered (None) unless registered;
+        // when registered as defender for new owner 300, it must resolve to Defender.
+        castle.active = true;
+        castle.registrations = vec![(200, "defender".to_string())];
+        assert_eq!(siege_side(&castle, &state.npc_world.siege_runtime, 100), None);
+        assert_eq!(
+            siege_side(&castle, &state.npc_world.siege_runtime, 200),
+            Some(SiegeFaction::Defender)
+        );
+        castle.registrations.push((100, "defender".to_string()));
+        assert_eq!(
+            siege_side(&castle, &state.npc_world.siege_runtime, 100),
+            Some(SiegeFaction::Defender)
+        );
     }
 
 }

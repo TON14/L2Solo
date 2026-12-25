@@ -503,10 +503,12 @@ pub struct PlayerCombatStats {
     pub absorb_dam: f64,
     /// Effective melee damage-reflection percent (`reflectDam`).
     pub reflect_dam: f64,
-    /// Effective magical skill-reflection percent (`reflectSkillMagic`, e.g. Infinity weapons).
-    pub reflect_skill_magic: f64,
-    /// Effective physical skill-reflection percent (`reflectSkillPhysic`, e.g. Infinity weapons).
-    pub reflect_skill_physic: f64,
+    /// Gear/passive-only magical skill-reflection percent (`reflectSkillMagic`, e.g. Infinity weapons),
+    /// kept strictly separate from active timed effects so expiry takes effect immediately.
+    pub gear_reflect_skill_magic: f64,
+    /// Gear/passive-only physical skill-reflection percent (`reflectSkillPhysic`, e.g. Infinity weapons),
+    /// kept strictly separate from active timed effects so expiry takes effect immediately.
+    pub gear_reflect_skill_physic: f64,
     /// Effective MEN (`EffectStats.baseStat(actor, 'MEN', 1)`), read by
     /// cast-break resistance (`hit.cast_break`).
     pub men: i32,
@@ -690,8 +692,8 @@ pub fn compute_player_combat_stats_with_effects(
         damage_modifiers: DamageModifierStats::from_modifiers(mods),
         absorb_dam: mods.effective_absorb_dam(),
         reflect_dam: mods.reflect_dam.max(0.0),
-        reflect_skill_magic: mods.reflect_skill_magic.max(0.0),
-        reflect_skill_physic: mods.reflect_skill_physic.max(0.0),
+        gear_reflect_skill_magic: 0.0,
+        gear_reflect_skill_physic: 0.0,
         men: eff_men,
         cancel_add: mods.cancel_add,
         atk_count_max_add: mods.atk_count_max_add,

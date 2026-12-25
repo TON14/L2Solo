@@ -1633,11 +1633,18 @@ impl GameRuntime {
                 if let Ok(mut st) = self.store.lock() {
                     let t_sql = Instant::now();
                     for castle_id in cleared {
+                        state.npc_world.siege_runtime.former_owners.remove(&castle_id);
+                        state.npc_world.siege_runtime.original_owners.remove(&castle_id);
                         if let Err(err) =
                             st.save_castle_siege_registrations(i64::from(castle_id), &[])
                         {
                             eprintln!(
                                 "l2-server: failed to clear siege registrations for castle {castle_id}: {err}"
+                            );
+                        }
+                        if let Err(err) = st.clear_castle_battle_owners(i64::from(castle_id)) {
+                            eprintln!(
+                                "l2-server: failed to clear battle owners for castle {castle_id}: {err}"
                             );
                         }
                     }
