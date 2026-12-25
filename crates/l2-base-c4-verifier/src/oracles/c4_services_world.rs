@@ -2832,7 +2832,7 @@ fn check_d9_evaluate_recommend(
         admin_teleport_and_appear(&mut e_cli, x0, y0 - 30, z0, timeout).map_err(fail_msg)?;
         a.pump(Duration::from_millis(200));
 
-        // 1. Level < 10 guard (898).
+        // 1. Level < 10 guards (Lv1 and Lv9 boundary -> 898).
         select_target(a, ui_b.actor_id, x0 + 30, y0, z0, timeout).map_err(fail_msg)?;
         let s = a.next_seq();
         a.recommend(ui_b.actor_id).map_err(fail_msg)?;
@@ -2841,10 +2841,20 @@ fn check_d9_evaluate_recommend(
         if decode_system_message(&msg.body).map_err(|err| fail_msg(format!("{err}")))?.message_id != 898 {
             return Err(fail_msg("Lv1 recommend did not emit SystemMessage(898)"));
         }
+        admin_set_level(a, 9, timeout).map_err(fail_msg)?;
+        select_target(a, ui_b.actor_id, x0 + 30, y0, z0, timeout).map_err(fail_msg)?;
+        let s9 = a.next_seq();
+        a.recommend(ui_b.actor_id).map_err(fail_msg)?;
+        let _ = a.wait_packet(s9, timeout, |p| p.opcode == Some(0x25)).map_err(fail_msg)?;
+        let msg9 = a.wait_packet(s9, timeout, |p| p.opcode == Some(0x64)).map_err(fail_msg)?;
+        if decode_system_message(&msg9.body).map_err(|err| fail_msg(format!("{err}")))?.message_id != 898 {
+            return Err(fail_msg("Lv9 recommend did not emit SystemMessage(898)"));
+        }
 
         // 2. Raise a to Lv10 -> rec_remain == 3.
+        let s_lv10 = a.next_seq();
         admin_set_level(a, 10, timeout).map_err(fail_msg)?;
-        let ui10 = latest_user_info_for(a, ui_a.actor_id, 0)
+        let ui10 = latest_user_info_for(a, ui_a.actor_id, s_lv10)
             .ok_or_else(|| fail_msg("missing UserInfo after Lv10"))?;
         if ui10.rec_remain != 3 {
             return Err(fail_ev("Lv10 rec_remain != 3", format!("got {}", ui10.rec_remain)));
@@ -2879,11 +2889,17 @@ fn check_d9_evaluate_recommend(
             return Err(fail_msg("valid recommend missing SystemMessage 830/831"));
         }
         let ui_a1 = a
-            .wait_packet(sa, timeout, |p| p.opcode == Some(0x04))
+            .wait_packet(sa, timeout, |p| {
+                p.opcode == Some(0x04)
+                    && decode_user_info(&p.body).is_ok_and(|ui| ui.actor_id == ui_a.actor_id)
+            })
             .and_then(|p| decode_user_info(&p.body).map_err(|err| format!("{err}")))
             .map_err(fail_msg)?;
         let ui_b1 = b
-            .wait_packet(sb, timeout, |p| p.opcode == Some(0x04))
+            .wait_packet(sb, timeout, |p| {
+                p.opcode == Some(0x04)
+                    && decode_user_info(&p.body).is_ok_and(|ui| ui.actor_id == ui_b.actor_id)
+            })
             .and_then(|p| decode_user_info(&p.body).map_err(|err| format!("{err}")))
             .map_err(fail_msg)?;
         let ci_b1 = a
@@ -2912,16 +2928,23 @@ fn check_d9_evaluate_recommend(
             return Err(fail_msg("duplicate recommend did not emit SystemMessage(832)"));
         }
 
-        // 6. Exhaust daily limit (3 -> 1 -> 0), then 4th target fails with 833.
-        for (tid, (tx, ty, tz), exp_rem) in [
-            (ui_c.actor_id, (x0 - 30, y0, z0), 1i16),
-            (ui_d.actor_id, (x0, y0 + 30, z0), 0i16),
+        // 6. Exhaust Lv10 daily limit (2 -> 1 via ActionUse(0x28), 1 -> 0 via Recommend(0xb9)), then 4th target fails with 833.
+        for (tid, (tx, ty, tz), via_action_use, exp_rem) in [
+            (ui_c.actor_id, (x0 - 30, y0, z0), true, 1i16),
+            (ui_d.actor_id, (x0, y0 + 30, z0), false, 0i16),
         ] {
             select_target(a, tid, tx, ty, tz, timeout).map_err(fail_msg)?;
             let s = a.next_seq();
-            a.recommend(tid).map_err(fail_msg)?;
+            if via_action_use {
+                a.action_use(0x28, false, false).map_err(fail_msg)?;
+            } else {
+                a.recommend(tid).map_err(fail_msg)?;
+            }
             let ui_now = a
-                .wait_packet(s, timeout, |p| p.opcode == Some(0x04))
+                .wait_packet(s, timeout, |p| {
+                    p.opcode == Some(0x04)
+                        && decode_user_info(&p.body).is_ok_and(|ui| ui.actor_id == ui_a.actor_id)
+                })
                 .and_then(|p| decode_user_info(&p.body).map_err(|err| format!("{err}")))
                 .map_err(fail_msg)?;
             if ui_now.rec_remain != exp_rem {
@@ -2937,7 +2960,23 @@ fn check_d9_evaluate_recommend(
             return Err(fail_msg("exhausted recommend did not emit SystemMessage(833)"));
         }
 
-        // 7. Relog persistence.
+        // 7. Level-up allowance tiers with 3 already spent today: Lv20 -> 6-3=3, Lv40 -> 9-3=6.
+        let s_lv20 = a.next_seq();
+        admin_set_level(a, 20, timeout).map_err(fail_msg)?;
+        let ui20 = latest_user_info_for(a, ui_a.actor_id, s_lv20)
+            .ok_or_else(|| fail_msg("missing UserInfo after Lv20"))?;
+        if ui20.rec_remain != 3 {
+            return Err(fail_ev("Lv20 rec_remain != 3 (6 - 3 spent)", format!("got {}", ui20.rec_remain)));
+        }
+        let s_lv40 = a.next_seq();
+        admin_set_level(a, 40, timeout).map_err(fail_msg)?;
+        let ui40 = latest_user_info_for(a, ui_a.actor_id, s_lv40)
+            .ok_or_else(|| fail_msg("missing UserInfo after Lv40"))?;
+        if ui40.rec_remain != 6 {
+            return Err(fail_ev("Lv40 rec_remain != 6 (9 - 3 spent)", format!("got {}", ui40.rec_remain)));
+        }
+
+        // 8. Relog persistence (Lv40 with 3 spent today -> rec_remain=6, target eval_score=1).
         a_slot
             .take()
             .ok_or_else(|| fail_msg("missing client a before relog"))?
@@ -2952,14 +2991,14 @@ fn check_d9_evaluate_recommend(
         let (b2, ui_b2) = login_or_create_char(game_port, "headless_rc2", "HeadlessRcTwo", 0, timeout)
             .map_err(fail_msg)?;
         b_slot = Some(b2);
-        if ui_a2.rec_remain != 0 || ui_b2.eval_score != 1 {
+        if ui_a2.rec_remain != 6 || ui_b2.eval_score != 1 {
             return Err(fail_ev(
                 "recommend state did not persist across relog",
                 format!("a.rec_remain={}, b.eval_score={}", ui_a2.rec_remain, ui_b2.eval_score),
             ));
         }
 
-        Ok("Recommend(0xb9) level/invalid/self/duplicate/exhausted guards + UserInfo/CharInfo/relog verified (daily rollover unit-tested)".to_string())
+        Ok("Recommend(0xb9)/ActionUse(0x28) Lv1/9/10/20/40 tiers, invalid/self/duplicate/exhausted guards + UserInfo/CharInfo/relog verified (UTC rollover/decay & 255 cap require clock jump or 255 chars)".to_string())
     })();
     if let Some(mut a) = a_slot { a.logout_graceful(Duration::from_secs(2)); }
     if let Some(mut b) = b_slot { b.logout_graceful(Duration::from_secs(2)); }
@@ -2991,8 +3030,8 @@ fn check_d9_chat_channels_all(
         let sb = b.next_seq();
         let sc = c.next_seq();
         a.say("all-local", 0, None).map_err(fail_msg)?;
-        let _ = a.wait_packet(sa, timeout, |p| p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|s| s.kind == 0 && s.text == "all-local")).map_err(fail_msg)?;
-        let _ = b.wait_packet(sb, timeout, |p| p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|s| s.kind == 0 && s.text == "all-local")).map_err(fail_msg)?;
+        let _ = a.wait_packet(sa, timeout, |p| p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|s| s.speaker_id == ui_a.actor_id && s.speaker == "HeadlessChOne" && s.kind == 0 && s.text == "all-local")).map_err(fail_msg)?;
+        let _ = b.wait_packet(sb, timeout, |p| p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|s| s.speaker_id == ui_a.actor_id && s.speaker == "HeadlessChOne" && s.kind == 0 && s.text == "all-local")).map_err(fail_msg)?;
         c.pump(Duration::from_millis(150));
         if c.packets_from(sc).any(|p| p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|s| s.text == "all-local")) {
             return Err(fail_msg("CHAT_ALL leaked beyond AOI range"));
@@ -3008,22 +3047,28 @@ fn check_d9_chat_channels_all(
                 let _ = cli
                     .wait_packet(sq, timeout, |p| {
                         p.opcode == Some(0x4a)
-                            && decode_speak(&p.body).is_ok_and(|s| s.kind == kind && s.text == text)
+                            && decode_speak(&p.body).is_ok_and(|s| s.speaker_id == ui_a.actor_id && s.speaker == "HeadlessChOne" && s.kind == kind && s.text == text)
                     })
                     .map_err(|e| fail_ev(format!("chat kind {kind} missing on {label}"), e))?;
             }
         }
 
-        // 3. Whisper (2): target + echo, no leak to c, empty/offline rejected.
+        // 3. Whisper (2): target + echo, no leak to c, offline/empty/self cases.
         let sa = a.next_seq();
         let sb = b.next_seq();
         let sc = c.next_seq();
         a.say("secret-hi", 2, Some("HeadlessChTwo")).map_err(fail_msg)?;
-        let echo = a.wait_packet(sa, timeout, |p| p.opcode == Some(0x4a)).map_err(fail_msg)?;
-        let got = b.wait_packet(sb, timeout, |p| p.opcode == Some(0x4a)).map_err(fail_msg)?;
+        let echo = a.wait_packet(sa, timeout, |p| {
+            p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|s| s.kind == 2 && s.text == "secret-hi")
+        }).map_err(fail_msg)?;
+        let got = b.wait_packet(sb, timeout, |p| {
+            p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|s| s.kind == 2 && s.text == "secret-hi")
+        }).map_err(fail_msg)?;
         let ed = decode_speak(&echo.body).map_err(|e| fail_msg(format!("{e}")))?;
         let gd = decode_speak(&got.body).map_err(|e| fail_msg(format!("{e}")))?;
-        if ed.speaker != "->HeadlessChTwo" || gd.speaker != "HeadlessChOne" || gd.text != "secret-hi" {
+        if ed.speaker_id != ui_a.actor_id || ed.speaker != "->HeadlessChTwo"
+            || gd.speaker_id != ui_a.actor_id || gd.speaker != "HeadlessChOne" || gd.text != "secret-hi"
+        {
             return Err(fail_ev("whisper mismatch", format!("echo={ed:?}, got={gd:?}")));
         }
         c.pump(Duration::from_millis(120));
@@ -3033,6 +3078,22 @@ fn check_d9_chat_channels_all(
         let s = a.next_seq();
         a.say("ghost", 2, Some("NoSuchWhisper99")).map_err(fail_msg)?;
         let _ = a.wait_packet(s, timeout, |p| p.opcode == Some(0x25)).map_err(fail_msg)?;
+        std::thread::sleep(Duration::from_millis(2100));
+        let s_et = a.next_seq();
+        a.say("empty-tgt", 2, None).map_err(fail_msg)?;
+        let _ = a.wait_packet(s_et, timeout, |p| p.opcode == Some(0x25)).map_err(fail_msg)?;
+        let s_em = a.next_seq();
+        a.say("   ", 2, Some("HeadlessChTwo")).map_err(fail_msg)?;
+        let _ = a.wait_packet(s_em, timeout, |p| p.opcode == Some(0x25)).map_err(fail_msg)?;
+        let s_self = a.next_seq();
+        a.say("self-w", 2, Some("HeadlessChOne")).map_err(fail_msg)?;
+        let self_pkt = a.wait_packet(s_self, timeout, |p| {
+            p.opcode == Some(0x4a) && decode_speak(&p.body).is_ok_and(|sp| sp.kind == 2 && sp.text == "self-w")
+        }).map_err(fail_msg)?;
+        let sd = decode_speak(&self_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if sd.speaker_id != ui_a.actor_id || sd.speaker != "HeadlessChOne" {
+            return Err(fail_ev("self-whisper mismatch", format!("{sd:?}")));
+        }
 
         // 4. Party (3): solo rejected; party member receives; outsider does not.
         let sc = c.next_seq();
@@ -3122,8 +3183,12 @@ fn check_d9_chat_channels_all(
         for i in 0..6 {
             let s = c.next_seq();
             c.say(&format!("flood-{i}"), 0, None).map_err(fail_msg)?;
+            let expected = format!("flood-{i}");
             let _ = c
-                .wait_packet(s, timeout, |p| p.opcode == Some(0x4a))
+                .wait_packet(s, timeout, |p| {
+                    p.opcode == Some(0x4a)
+                        && decode_speak(&p.body).is_ok_and(|sp| sp.kind == 0 && sp.text == expected)
+                })
                 .map_err(|e| fail_ev(format!("flood msg {i} unexpectedly rejected"), e))?;
         }
         let s = c.next_seq();
@@ -3140,7 +3205,7 @@ fn check_d9_chat_channels_all(
     res
 }
 
-fn wait_macro_batch(
+pub(crate) fn wait_macro_batch(
     client: &mut C4WireClient,
     after_seq: u64,
     expected_count: usize,
