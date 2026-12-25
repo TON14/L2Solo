@@ -1,4 +1,4 @@
-//! C4 behavioral parity oracle module: `c4_services_world` (22 checks).
+//! C4 behavioral parity oracle module: `c4_services_world` (24 checks).
 //!
 //! Covers:
 //! - 4.1  Karma gating on regular merchant, warehouse keeper, and gatekeeper NPCs
@@ -35,11 +35,11 @@ use crate::wire_client::{
     decode_change_wait_type, decode_door_status_update, decode_etc_status_update,
     decode_ex_storage_max_count, decode_friend_list, decode_friend_recv_request,
     decode_items_list, decode_macro_list, decode_magic_skill_use, decode_multi_sell_list,
-    decode_npc_html_message, decode_purchase_list, decode_quest_list, decode_shortcut_init,
-    decode_shortcut_register, decode_show_board, decode_skills_list, decode_social_action,
-    decode_spawn_item, decode_speak, decode_status_update, decode_stop_move_loc,
-    decode_system_message, decode_user_info, decode_walk_and_run, C4WireClient, ItemListEntry,
-    SysMsgParam,
+    decode_npc_html_message, decode_package_sendable_list, decode_package_to_list,
+    decode_purchase_list, decode_quest_list, decode_shortcut_init, decode_shortcut_register,
+    decode_show_board, decode_skills_list, decode_social_action, decode_spawn_item, decode_speak,
+    decode_status_update, decode_stop_move_loc, decode_system_message, decode_user_info,
+    decode_walk_and_run, decode_warehouse_list, C4WireClient, ItemListEntry, SysMsgParam,
 };
 
 pub(crate) const GROUP: &str = "c4_services_world";
@@ -1794,13 +1794,23 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_services_world::weight_penalties",
         "c4_services_world::grade_penalties",
         "c4_services_world::inventory_warehouse_slot_limits",
+        "c4_services_world::freight_delivery",
+        "c4_services_world::castle_shop_tax_live",
     ];
     if !all_ids.iter().any(|id| config.matches_check(id)) {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         return ctx.into_result(&[GROUP], elapsed);
     }
 
+    let need_tax_live = config.matches_check("c4_services_world::castle_shop_tax_live");
+    let need_main_harness = all_ids
+        .iter()
+        .copied()
+        .filter(|&id| id != "c4_services_world::castle_shop_tax_live")
+        .any(|id| config.matches_check(id));
+
     let _slot = config.acquire_server_slot();
+    if need_main_harness {
     let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-services-", false) {
         Ok(pair) => pair,
         Err(err) => {
@@ -1952,6 +1962,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             r,
         );
     }
+    if config.matches_check("c4_services_world::freight_delivery") {
+        let r = check_d1_freight_delivery(game_port, &db_path, timeout);
+        record_check(&mut ctx, "c4_services_world::freight_delivery", GROUP, r);
+    }
     // Run karma refusal on a dedicated fresh karma==0 pair (c5/c6) so full-module
     // execution is isolated from c1's arena/PK state in check_4_17.
     if config.matches_check("c4_services_world::karma_npc_refusal") {
@@ -1976,6 +1990,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     }
 
     finalize_harness(&mut ctx, harness);
+    }
+    if need_tax_live {
+        let r = check_d1_castle_shop_tax_live(config, &mut ctx, timeout);
+        record_check(&mut ctx, "c4_services_world::castle_shop_tax_live", GROUP, r);
+    }
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     ctx.into_result(&[GROUP], elapsed)
 }
@@ -5406,5 +5425,745 @@ fn check_d1_inventory_warehouse_slot_limits(
     })();
     h.logout_graceful(Duration::from_secs(2));
     d.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn read_char_id_ro(db_path: &Path, char_name: &str) -> Result<i64, String> {
+    let conn = open_db_ro(db_path)?;
+    conn.query_row(
+        "SELECT id FROM characters WHERE name = ?1",
+        rusqlite::params![char_name],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read_char_id_ro({char_name}): {e}"))
+}
+
+fn read_freight_rows_ro(
+    db_path: &Path,
+    owner_char_id: i64,
+) -> Result<Vec<(i64, i32, i64, i64)>, String> {
+    let conn = open_db_ro(db_path)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, selfId, amount, senderCharacterId FROM freight_items              WHERE ownerCharacterId = ?1 AND amount > 0 ORDER BY id",
+        )
+        .map_err(|e| format!("prepare freight_items: {e}"))?;
+    let rows = stmt
+        .query_map(rusqlite::params![owner_char_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(|e| format!("query freight_items: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("collect freight_items: {e}"))?;
+    Ok(rows)
+}
+
+fn read_castle_finance_ro(
+    db_path: &Path,
+    castle_id: i64,
+) -> Result<(Option<i64>, Option<i64>, i64, i64), String> {
+    let conn = open_db_ro(db_path)?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT state FROM castle_sieges WHERE castleId = ?1",
+            rusqlite::params![castle_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let (owner, tax, treasury) = if let Some(json_raw) = raw {
+        let val: Value =
+            serde_json::from_str(&json_raw).map_err(|e| format!("castle state json: {e}"))?;
+        let owner = val.get("ownerClanId").and_then(Value::as_i64);
+        let res = val.get("residence");
+        let tax = res.and_then(|r| r.get("tax")).and_then(Value::as_i64);
+        let treasury = res
+            .and_then(|r| r.get("treasury"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        (owner, tax, treasury)
+    } else {
+        (None, None, 0)
+    };
+    let income_sum: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM castle_tax_income WHERE castleId = ?1",
+            rusqlite::params![castle_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("castle_tax_income sum: {e}"))?;
+    Ok((owner, tax, treasury, income_sum))
+}
+
+fn read_clan_id_ro(db_path: &Path, clan_name: &str) -> Result<i64, String> {
+    let conn = open_db_ro(db_path)?;
+    conn.query_row(
+        "SELECT id FROM clans WHERE name = ?1",
+        rusqlite::params![clan_name],
+        |r| r.get(0),
+    )
+    .map_err(|e| format!("read_clan_id_ro({clan_name}): {e}"))
+}
+
+fn check_d1_freight_delivery(
+    game_port: u16,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    const ACC_1: &str = "headless_fg1";
+    const CHAR_1A: &str = "HeadlessFg1a";
+    const CHAR_1B: &str = "HeadlessFg1b";
+    const ACC_2: &str = "headless_fg2";
+    const CHAR_2A: &str = "HeadlessFg2a";
+    const BALLIN_ID: i32 = 7322;
+    const BALLIN_SPOT: (i32, i32, i32) = (-13_049, 124_737, -3_118);
+    const ALDO_ID: i32 = 7057;
+    const ALDO_SPOT: (i32, i32, i32) = (20_777, 144_971, -3_068);
+    const SHORT_SWORD_ID: i32 = 1;
+    const LONG_SWORD_ID: i32 = 2;
+    const HEALING_POTION_ID: i32 = 1060;
+    const FREIGHT_FEE_PER_SLOT: i64 = 1000;
+
+    let (mut c1, ui1a) = login_or_create_char(game_port, ACC_1, CHAR_1A, 0, timeout)
+        .map_err(|e| fail_ev("freight login CHAR_1A failed", e))?;
+    let (mut c2, ui2a) = match login_or_create_char(game_port, ACC_2, CHAR_2A, 0, timeout) {
+        Ok(pair) => pair,
+        Err(e) => {
+            c1.close_now();
+            return Err(fail_ev("freight login CHAR_2A failed", e));
+        }
+    };
+    let char_1a_id = i64::from(ui1a.actor_id);
+    let char_2a_id = i64::from(ui2a.actor_id);
+
+    let mut c1b_opt: Option<C4WireClient> = None;
+    let res: Result<String, (String, Option<String>)> = (|| {
+        // 1. Non-Freightman Warehouse Keeper Wilford (7005) refuses freight UI & opcodes.
+        let (_, wilford_html) =
+            talk_to_npc_at(&mut c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout)
+                .map_err(fail_msg)?;
+        if wilford_html.contains("freight-deposit") || wilford_html.contains("freight-withdraw") {
+            return Err(fail_msg("Wilford (non-Freightman) unexpectedly exposed freight links"));
+        }
+        let sq = c1.next_seq();
+        c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Wilford freight-deposit not refused with 0x25", e))?;
+        let sq = c1.next_seq();
+        c1.request_package_sendable_item_list(ui2a.actor_id).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Wilford 0x9e not refused with 0x25", e))?;
+        let sq = c1.next_seq();
+        c1.request_package_send(ui2a.actor_id, &[(1, 1)]).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Wilford 0x9f not refused with 0x25", e))?;
+
+        // 2. Single-character account at Freightman Ballin (7322): empty 0xc2 & self/cross-account 0x9e refused.
+        let (_, ballin_html) =
+            talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
+        if !ballin_html.contains("warehouse freight-deposit")
+            || !ballin_html.contains("warehouse freight-withdraw")
+        {
+            return Err(fail_ev("Ballin missing freight links", ballin_html));
+        }
+        let sq = c1.next_seq();
+        c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
+        let p_to0 = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0xc2))
+            .map_err(|e| fail_ev("single-char freight-deposit missing PackageToList (0xc2)", e))?;
+        let to0 = decode_package_to_list(&p_to0.body)
+            .map_err(|e| fail_ev("decode empty 0xc2 failed", e.to_string()))?;
+        if !to0.recipients.is_empty() {
+            return Err(fail_ev("single-char account returned non-empty 0xc2", format!("{to0:?}")));
+        }
+        let sq = c1.next_seq();
+        c1.request_package_sendable_item_list(ui1a.actor_id).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("self-target 0x9e not refused with 0x25", e))?;
+        let sq = c1.next_seq();
+        c1.request_package_sendable_item_list(ui2a.actor_id).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("cross-account 0x9e not refused with 0x25", e))?;
+
+        // 3. Create second character CHAR_1B on same account ACC_1, then log back in as CHAR_1A.
+        c1.logout_graceful(Duration::from_secs(2));
+        let (mut cli_re, info0) =
+            C4WireClient::connect_direct_zero_auth("127.0.0.1", game_port, ACC_1, timeout)
+                .map_err(|e| fail_ev("ACC_1 reconnect failed", e))?;
+        let info1 = cli_re
+            .create_char(CHAR_1B, 0, 0, 0, 0, 0, 0, timeout)
+            .map_err(|e| fail_ev("create CHAR_1B failed", e))?;
+        let slot_1a = info1
+            .chars
+            .iter()
+            .position(|ch| ch.name == CHAR_1A)
+            .ok_or_else(|| fail_msg("CHAR_1A missing after creating CHAR_1B"))? as i32;
+        if !info0.chars.iter().any(|ch| ch.name == CHAR_1A)
+            || !info1.chars.iter().any(|ch| ch.name == CHAR_1B)
+        {
+            cli_re.close_now();
+            return Err(fail_msg("ACC_1 lobby missing expected freight characters"));
+        }
+        let _ = cli_re
+            .enter_world_wait_items(slot_1a, true, timeout)
+            .map_err(|e| fail_ev("re-enter CHAR_1A failed", e))?;
+        c1 = cli_re;
+        let char_1b_id = read_char_id_ro(db_path, CHAR_1B).map_err(fail_msg)?;
+        let char_1b_i32 = i32::try_from(char_1b_id).map_err(|_| fail_msg("char_1b_id overflow"))?;
+
+        // Equip Long Sword (2), keep unequipped Short Sword (1) + 5 Healing Potions (1060).
+        let _ = admin_shop_buy(&mut c1, "weapon-none", LONG_SWORD_ID, 1, timeout)
+            .map_err(fail_msg)?;
+        let inv_after_ls = request_items_list(&mut c1, timeout).map_err(fail_msg)?;
+        let ls_obj = inv_after_ls
+            .iter()
+            .find(|it| it.item_id == LONG_SWORD_ID)
+            .ok_or_else(|| fail_msg("missing purchased Long Sword (2)"))?
+            .object_id;
+        c1.use_item(ls_obj).map_err(fail_msg)?;
+        c1.pump(Duration::from_millis(150));
+
+        let _ = admin_shop_buy(&mut c1, "weapon-none", SHORT_SWORD_ID, 1, timeout)
+            .map_err(fail_msg)?;
+        let inv_after_ss = request_items_list(&mut c1, timeout).map_err(fail_msg)?;
+        let ss_obj = inv_after_ss
+            .iter()
+            .find(|it| it.item_id == SHORT_SWORD_ID && !it.equipped)
+            .ok_or_else(|| fail_msg("missing unequipped Short Sword (1)"))?
+            .object_id;
+        let _ = admin_shop_buy(&mut c1, "supply-potions", HEALING_POTION_ID, 5, timeout)
+            .map_err(fail_msg)?;
+        let inv_ready = request_items_list(&mut c1, timeout).map_err(fail_msg)?;
+        let hp_obj = inv_ready
+            .iter()
+            .find(|it| it.item_id == HEALING_POTION_ID && !it.equipped)
+            .ok_or_else(|| fail_msg("missing Healing Potions (1060)"))?
+            .object_id;
+
+        // Set Adena to 1500 (enough for 1 slot fee, short of 2000 for 2 slots).
+        let adena_cur = read_char_adena_ro(db_path, CHAR_1A).map_err(fail_msg)?;
+        if adena_cur < 1500 {
+            admin_give_adena(&mut c1, CHAR_1A, 1500 - adena_cur, timeout).map_err(fail_msg)?;
+        }
+        let adena_pre_neg = read_char_adena_ro(db_path, CHAR_1A).map_err(fail_msg)?;
+        if !(1000..2000).contains(&adena_pre_neg) {
+            return Err(fail_msg(format!(
+                "expected CHAR_1A setup adena in [1000, 2000), got {adena_pre_neg}"
+            )));
+        }
+
+        // 4. Positive 0xc2 lists CHAR_1B only; positive 0x9e returns 0xc3 excluding equipped weapon.
+        let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
+        let p_to = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0xc2))
+            .map_err(|e| fail_ev("missing 0xc2 with CHAR_1B", e))?;
+        let to = decode_package_to_list(&p_to.body)
+            .map_err(|e| fail_ev("decode 0xc2 failed", e.to_string()))?;
+        if to.recipients != vec![(char_1b_i32, CHAR_1B.to_string())] {
+            return Err(fail_ev(
+                "0xc2 recipients mismatch (expected CHAR_1B only)",
+                format!("{to:?}"),
+            ));
+        }
+
+        let sq = c1.next_seq();
+        c1.request_package_sendable_item_list(char_1b_i32).map_err(fail_msg)?;
+        let p_send = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0xc3))
+            .map_err(|e| fail_ev("missing PackageSendableList (0xc3)", e))?;
+        let send_list = decode_package_sendable_list(&p_send.body)
+            .map_err(|e| fail_ev("decode 0xc3 failed", e.to_string()))?;
+        if send_list.target_char_id != char_1b_i32 || i64::from(send_list.adena) != adena_pre_neg {
+            return Err(fail_ev("0xc3 header mismatch", format!("{send_list:?}")));
+        }
+        if send_list.items.iter().any(|it| it.object_id == ls_obj) {
+            return Err(fail_msg("0xc3 unexpectedly included equipped Long Sword"));
+        }
+        if !send_list.items.iter().any(|it| it.object_id == ss_obj)
+            || !send_list.items.iter().any(|it| it.object_id == hp_obj)
+        {
+            return Err(fail_ev("0xc3 missing sendable items", format!("{send_list:?}")));
+        }
+
+        // 5. Negative controls on 0x9f and 0x31: equipped, cross-account, over-qty, 0x31 hijack, insufficient fee.
+        let sq = c1.next_seq();
+        c1.request_package_send(char_1b_i32, &[(ls_obj, 1)]).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("equipped item 0x9f not refused with 0x25", e))?;
+        let sq = c1.next_seq();
+        c1.request_package_send(ui2a.actor_id, &[(ss_obj, 1)]).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("cross-account 0x9f not refused with 0x25", e))?;
+        let sq = c1.next_seq();
+        c1.request_package_send(char_1b_i32, &[(hp_obj, 99)]).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("over-qty 0x9f not refused with 0x25", e))?;
+        let sq = c1.next_seq();
+        c1.warehouse_deposit_items(&[(ss_obj, 1)]).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("0x31 during freight session not refused with 0x25", e))?;
+        let sq = c1.next_seq();
+        c1.request_package_send(char_1b_i32, &[(ss_obj, 1), (hp_obj, 5)]).map_err(fail_msg)?;
+        let _ = wait_sysmsg_id(&mut c1, sq, 279, timeout)
+            .map_err(|e| fail_ev("insufficient fee 0x9f missing SYSMSG_NOT_ENOUGH_ADENA(279)", e))?;
+        let _ = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("insufficient fee 0x9f not refused with 0x25", e))?;
+        if !read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.is_empty()
+            || read_char_adena_ro(db_path, CHAR_1A).map_err(fail_msg)? != adena_pre_neg
+        {
+            return Err(fail_msg("negative freight controls mutated freight_items or adena"));
+        }
+
+        // 6. Fund Adena, reopen freight-deposit -> 0x9e -> 0x9f positive 2-slot send (fee = 2000).
+        admin_give_adena(&mut c1, CHAR_1A, 5000, timeout).map_err(fail_msg)?;
+        let adena_before_send = read_char_adena_ro(db_path, CHAR_1A).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.bypass("warehouse freight-deposit").map_err(fail_msg)?;
+        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc2)).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.request_package_sendable_item_list(char_1b_i32).map_err(fail_msg)?;
+        let _ = c1.wait_packet(sq, timeout, |p| p.opcode == Some(0xc3)).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.request_package_send(char_1b_i32, &[(ss_obj, 1), (hp_obj, 5)]).map_err(fail_msg)?;
+        let p_inv = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("positive 0x9f missing ItemsList (0x1b)", e))?;
+        let inv_post_send = decode_items_list(&p_inv.body)
+            .map_err(|e| fail_ev("decode 0x1b after 0x9f failed", e.to_string()))?;
+        if inv_post_send
+            .items
+            .iter()
+            .any(|it| it.object_id == ss_obj || it.object_id == hp_obj)
+        {
+            return Err(fail_msg("sent freight items remained in sender inventory"));
+        }
+        let adena_after_send = read_char_adena_ro(db_path, CHAR_1A).map_err(fail_msg)?;
+        if adena_before_send - adena_after_send != 2 * FREIGHT_FEE_PER_SLOT {
+            return Err(fail_msg(format!(
+                "freight fee mismatch: {adena_before_send} -> {adena_after_send}, expected 2000"
+            )));
+        }
+        let f_rows = read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?;
+        if f_rows.len() != 2
+            || !f_rows.iter().any(|r| r.1 == SHORT_SWORD_ID && r.2 == 1 && r.3 == char_1a_id)
+            || !f_rows.iter().any(|r| r.1 == HEALING_POTION_ID && r.2 == 5 && r.3 == char_1a_id)
+        {
+            return Err(fail_ev("freight_items rows mismatch after deposit", format!("{f_rows:?}")));
+        }
+
+        // Sender cannot see recipient's freight.
+        let _ = talk_to_npc_at(&mut c1, BALLIN_ID, BALLIN_SPOT, timeout).map_err(fail_msg)?;
+        let sq = c1.next_seq();
+        c1.bypass("warehouse freight-withdraw").map_err(fail_msg)?;
+        let p_s_wd = c1
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x42))
+            .map_err(|e| fail_ev("sender freight-withdraw missing 0x42", e))?;
+        let s_wd = decode_warehouse_list(&p_s_wd.body, 0x42)
+            .map_err(|e| fail_ev("decode sender 0x42 failed", e.to_string()))?;
+        if s_wd.wh_type != 4 || !s_wd.items.is_empty() {
+            return Err(fail_ev("sender saw recipient freight or wrong wh_type", format!("{s_wd:?}")));
+        }
+
+        // 7. Relog as CHAR_1B at a DIFFERENT town's Freightman Aldo (7057, Dion).
+        c1.logout_graceful(Duration::from_secs(2));
+        let (mut c1b, info_b) =
+            C4WireClient::connect_direct_zero_auth("127.0.0.1", game_port, ACC_1, timeout)
+                .map_err(|e| fail_ev("ACC_1 login for CHAR_1B failed", e))?;
+        let slot_1b = info_b
+            .chars
+            .iter()
+            .position(|ch| ch.name == CHAR_1B)
+            .ok_or_else(|| fail_msg("CHAR_1B missing in lobby"))? as i32;
+        let _ = c1b
+            .enter_world_wait_items(slot_1b, true, timeout)
+            .map_err(|e| fail_ev("enter world CHAR_1B failed", e))?;
+        c1b_opt = Some(c1b);
+        let c1b = c1b_opt.as_mut().expect("set above");
+
+        let _ = talk_to_npc_at(c1b, ALDO_ID, ALDO_SPOT, timeout).map_err(fail_msg)?;
+        let sq = c1b.next_seq();
+        c1b.bypass("warehouse freight-withdraw").map_err(fail_msg)?;
+        let p_b_wd = c1b
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x42))
+            .map_err(|e| fail_ev("recipient freight-withdraw missing 0x42", e))?;
+        let b_wd = decode_warehouse_list(&p_b_wd.body, 0x42)
+            .map_err(|e| fail_ev("decode recipient 0x42 failed", e.to_string()))?;
+        if b_wd.wh_type != 4 || b_wd.items.len() != 2 {
+            return Err(fail_ev("recipient 0x42 freight list mismatch", format!("{b_wd:?}")));
+        }
+        let f_ss_id = b_wd
+            .items
+            .iter()
+            .find(|it| it.item_id == SHORT_SWORD_ID && it.amount == 1)
+            .ok_or_else(|| fail_msg("recipient 0x42 missing Short Sword"))?
+            .object_id;
+        let f_hp_id = b_wd
+            .items
+            .iter()
+            .find(|it| it.item_id == HEALING_POTION_ID && it.amount == 5)
+            .ok_or_else(|| fail_msg("recipient 0x42 missing Healing Potions"))?
+            .object_id;
+
+        // Negative over-withdraw control.
+        let sq = c1b.next_seq();
+        c1b.warehouse_withdraw_items(&[(f_hp_id, 6)]).map_err(fail_msg)?;
+        let _ = c1b
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("freight over-withdraw not refused with 0x25", e))?;
+        if read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.len() != 2 {
+            return Err(fail_msg("freight over-withdraw mutated DB"));
+        }
+
+        // Partial withdraw 2 of 5 Healing Potions -> 3 left in freight.
+        let sq = c1b.next_seq();
+        c1b.warehouse_withdraw_items(&[(f_hp_id, 2)]).map_err(fail_msg)?;
+        let _ = c1b
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("partial freight withdraw missing 0x1b", e))?;
+        let p_b_wd2 = c1b
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x42))
+            .map_err(|e| fail_ev("partial freight withdraw missing 0x42", e))?;
+        let b_wd2 = decode_warehouse_list(&p_b_wd2.body, 0x42)
+            .map_err(|e| fail_ev("decode 0x42 after partial withdraw", e.to_string()))?;
+        if b_wd2.wh_type != 4
+            || !b_wd2
+                .items
+                .iter()
+                .any(|it| it.object_id == f_hp_id && it.amount == 3)
+        {
+            return Err(fail_ev("partial freight withdraw remaining mismatch", format!("{b_wd2:?}")));
+        }
+
+        // Withdraw remaining 3 Healing Potions + 1 Short Sword.
+        let sq = c1b.next_seq();
+        c1b.warehouse_withdraw_items(&[(f_hp_id, 3), (f_ss_id, 1)]).map_err(fail_msg)?;
+        let p_b_inv = c1b
+            .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("final freight withdraw missing 0x1b", e))?;
+        let b_inv = decode_items_list(&p_b_inv.body)
+            .map_err(|e| fail_ev("decode recipient 0x1b failed", e.to_string()))?;
+        if !b_inv
+            .items
+            .iter()
+            .any(|it| it.item_id == SHORT_SWORD_ID && it.amount == 1)
+            || !b_inv
+                .items
+                .iter()
+                .any(|it| it.item_id == HEALING_POTION_ID && it.amount == 5)
+        {
+            return Err(fail_ev("recipient inventory missing withdrawn freight items", format!("{b_inv:?}")));
+        }
+        if !read_freight_rows_ro(db_path, char_1b_id).map_err(fail_msg)?.is_empty() {
+            return Err(fail_msg("freight_items not empty after full pickup"));
+        }
+
+        Ok(format!(
+            "Freight 0x9e/0x9f/0xc2/0xc3 + pickup 0x42(type=4)/0x32 across Ballin(7322)->Aldo(7057) with 2000 adena fee, cross-account/self/equipped/fee/over-withdraw guards verified (sender={char_1a_id}, recipient={char_1b_id}, outsider={char_2a_id})"
+        ))
+    })();
+
+    if let Some(mut c1b) = c1b_opt {
+        c1b.logout_graceful(Duration::from_secs(2));
+    } else {
+        c1.logout_graceful(Duration::from_secs(2));
+    }
+    c2.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn check_d1_castle_shop_tax_live(
+    config: &OracleConfig,
+    ctx: &mut OracleCtx,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut harness, game_port) = spawn_parity_harness(config, "l2-oracle-c4-tax-", false)
+        .map_err(|e| fail_ev("castle_shop_tax_live spawn harness failed", e))?;
+    let db_path = harness.db_path().to_path_buf();
+
+    const ACC_1: &str = "headless_tx1";
+    const CHAR_1: &str = "HeadlessTx1";
+    const ACC_2: &str = "headless_tx2";
+    const CHAR_2: &str = "HeadlessTx2";
+    const GRAND_MASTER_BITZ_ID: i32 = 7026;
+    const GRAND_MASTER_BITZ_SPOT: (i32, i32, i32) = (-83_326, 242_964, -3_718);
+    const SIMPLON_ID: i32 = 7253;
+    const SIMPLON_SPOT: (i32, i32, i32) = (-15_132, 123_282, -3_107);
+    const GLUDIO_CHAMBERLAIN_ID: i32 = 12_252;
+    const GLUDIO_CHAMBERLAIN_SPOT: (i32, i32, i32) = (-18_184, 108_816, -2_480);
+    const ROUND_SHIELD_ID: i32 = 102;
+    const BASE_PRICE: i64 = 8_532;
+    const GLUDIO_ID: i64 = 1;
+    const ADEN_ID: i64 = 5;
+
+    let res: Result<String, (String, Option<String>)> = (|| {
+        let (mut c1, _) = login_or_create_char(game_port, ACC_1, CHAR_1, 0, timeout)
+            .map_err(|e| fail_ev("tax login CHAR_1 failed", e))?;
+        let (mut c2, _) = match login_or_create_char(game_port, ACC_2, CHAR_2, 0, timeout) {
+            Ok(pair) => pair,
+            Err(e) => {
+                c1.close_now();
+                return Err(fail_ev("tax login CHAR_2 failed", e));
+            }
+        };
+
+        let inner: Result<String, (String, Option<String>)> = (|| {
+            admin_give_adena(&mut c1, CHAR_1, 2_000_000, timeout).map_err(fail_msg)?;
+            admin_give_adena(&mut c2, CHAR_2, 2_000_000, timeout).map_err(fail_msg)?;
+
+            // 1. Ownerless 0% baseline at Gludio merchant Simplon (7253).
+            let ad0 = read_char_adena_ro(&db_path, CHAR_1).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut c1, SIMPLON_ID, SIMPLON_SPOT, timeout).map_err(fail_msg)?;
+            let sq = c1.next_seq();
+            c1.bypass("buy-shop npc").map_err(fail_msg)?;
+            let p_list0 = c1
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x11))
+                .map_err(|e| fail_ev("Simplon ownerless 0x11 failed", e))?;
+            let list0 = decode_purchase_list(&p_list0.body)
+                .map_err(|e| fail_ev("decode Simplon 0x11 failed", e.to_string()))?;
+            let p0 = list0
+                .entries
+                .iter()
+                .find(|(id, _)| *id == ROUND_SHIELD_ID)
+                .ok_or_else(|| fail_msg("Simplon missing Round Shield (102)"))?
+                .1;
+            if p0 != BASE_PRICE {
+                return Err(fail_msg(format!(
+                    "ownerless Simplon price for 102 expected {BASE_PRICE}, got {p0}"
+                )));
+            }
+            let sq = c1.next_seq();
+            send_purchase_many_raw(&mut c1, list0.list_id, &[(ROUND_SHIELD_ID, 1)])
+                .map_err(fail_msg)?;
+            let _ = c1
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+                .map_err(|e| fail_ev("ownerless Simplon buy missing 0x1b", e))?;
+            let ad0_after = read_char_adena_ro(&db_path, CHAR_1).map_err(fail_msg)?;
+            let (own0, _, tr0, inc0) =
+                read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
+            if ad0 - ad0_after != BASE_PRICE || own0.is_some() || tr0 != 0 || inc0 != 0 {
+                return Err(fail_msg(format!(
+                    "ownerless baseline mismatch: delta={} own={own0:?} tr={tr0} inc={inc0}",
+                    ad0 - ad0_after
+                )));
+            }
+
+            // 2. Non-admin guard: active_admin_panel was cleared by NPC talk; admin-castle-owner MUST fail.
+            let sq = c1.next_seq();
+            c1.bypass("admin-castle-owner 1 15").map_err(fail_msg)?;
+            let _ = c1
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+                .map_err(|e| fail_ev("admin-castle-owner without .admin open not refused", e))?;
+
+            // 3. Create TaxClanA via Bitz (7026), assign Gludio (1) with 15% tax via .admin sandbox.
+            admin_set_level(&mut c1, 20, timeout).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut c1, GRAND_MASTER_BITZ_ID, GRAND_MASTER_BITZ_SPOT, timeout)
+                .map_err(fail_msg)?;
+            c1.bypass("clan create TaxClanA").map_err(fail_msg)?;
+            c1.pump(Duration::from_millis(300));
+            let clan_a_id = read_clan_id_ro(&db_path, "TaxClanA").map_err(fail_msg)?;
+            open_admin_panel(&mut c1, timeout).map_err(fail_msg)?;
+            let sq = c1.next_seq();
+            c1.bypass("admin-castle-owner 1 15").map_err(fail_msg)?;
+            let _ = c1
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x0f))
+                .map_err(|e| fail_ev("admin-castle-owner 1 15 failed", e))?;
+            let (own1, tax1, tr1, _) =
+                read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
+            if own1 != Some(clan_a_id) || tax1 != Some(15) || tr1 != 0 {
+                return Err(fail_msg(format!(
+                    "Gludio assignment mismatch: own={own1:?} tax={tax1:?} tr={tr1}"
+                )));
+            }
+
+            // 4. Chamberlain (12252) authorization + Seven Signs limit checks.
+            let _ = talk_to_npc_at(&mut c2, GLUDIO_CHAMBERLAIN_ID, GLUDIO_CHAMBERLAIN_SPOT, timeout)
+                .map_err(fail_msg)?;
+            let sq = c2.next_seq();
+            c2.bypass("castle-chamberlain tax 10").map_err(fail_msg)?;
+            c2.pump(Duration::from_millis(200));
+            let (_, tax_after_outsider, _, _) =
+                read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
+            if tax_after_outsider != Some(15) || !c2.packets_from(sq).any(|p| p.opcode == Some(0x0f) || p.opcode == Some(0x25)) {
+                return Err(fail_msg("non-owner changed Gludio tax rate"));
+            }
+            let (_, ch_html) =
+                talk_to_npc_at(&mut c1, GLUDIO_CHAMBERLAIN_ID, GLUDIO_CHAMBERLAIN_SPOT, timeout)
+                    .map_err(fail_msg)?;
+            if !ch_html.contains("Tax rate: 15%") {
+                return Err(fail_ev("Chamberlain HTML missing 'Tax rate: 15%'", ch_html));
+            }
+            for bad_tax in ["16", "-1"] {
+                c1.bypass(&format!("castle-chamberlain tax {bad_tax}")).map_err(fail_msg)?;
+                c1.pump(Duration::from_millis(180));
+                let (_, tax_now, _, _) =
+                    read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
+                if tax_now != Some(15) {
+                    return Err(fail_msg(format!("invalid tax {bad_tax} mutated DB to {tax_now:?}")));
+                }
+            }
+
+            // 5. Simplon displays 15%-taxed unit price (> 8532).
+            let _ = talk_to_npc_at(&mut c2, SIMPLON_ID, SIMPLON_SPOT, timeout).map_err(fail_msg)?;
+            let sq = c2.next_seq();
+            c2.bypass("buy-shop npc").map_err(fail_msg)?;
+            let p_list15 = c2
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x11))
+                .map_err(|e| fail_ev("Simplon 15% 0x11 failed", e))?;
+            let list15 = decode_purchase_list(&p_list15.body)
+                .map_err(|e| fail_ev("decode Simplon 15% 0x11", e.to_string()))?;
+            let p15 = list15
+                .entries
+                .iter()
+                .find(|(id, _)| *id == ROUND_SHIELD_ID)
+                .ok_or_else(|| fail_msg("Simplon 15% missing 102"))?
+                .1;
+            let exp_p15 = BASE_PRICE + (BASE_PRICE * 15) / 100; // 9811
+            if p15 != exp_p15 {
+                return Err(fail_msg(format!("Simplon 15% price expected {exp_p15}, got {p15}")));
+            }
+
+            // 6. Stale-quote negative control: c1 changes tax 15% -> 10% while c2 holds 15% list open.
+            let c2_adena_pre_stale = read_char_adena_ro(&db_path, CHAR_2).map_err(fail_msg)?;
+            let sq = c1.next_seq();
+            c1.bypass("castle-chamberlain tax 10").map_err(fail_msg)?;
+            let p_tax10 = c1
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x0f))
+                .map_err(|e| fail_ev("chamberlain tax 10 failed", e))?;
+            let h_tax10 = decode_npc_html_message(&p_tax10.body)
+                .map_err(|e| fail_ev("decode chamberlain tax 10 html", e.to_string()))?;
+            if !h_tax10.html.contains("Tax rate: 10%") {
+                return Err(fail_ev("chamberlain did not switch to 10%", h_tax10.html));
+            }
+            let sq = c2.next_seq();
+            send_purchase_many_raw(&mut c2, list15.list_id, &[(ROUND_SHIELD_ID, 1)])
+                .map_err(fail_msg)?;
+            let _ = c2
+                .wait_packet(sq, timeout, |p| {
+                    p.opcode == Some(0x4a)
+                        && decode_speak(&p.body)
+                            .is_ok_and(|sp| sp.text.contains("shop quote has changed"))
+                })
+                .map_err(|e| fail_ev("stale quote purchase missing Speak warning", e))?;
+            let _ = c2
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+                .map_err(|e| fail_ev("stale quote purchase missing ActionFailed (0x25)", e))?;
+            let (_, _, tr_stale, inc_stale) =
+                read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
+            if read_char_adena_ro(&db_path, CHAR_2).map_err(fail_msg)? != c2_adena_pre_stale
+                || tr_stale != 0
+                || inc_stale != 0
+            {
+                return Err(fail_msg("stale quote purchase mutated buyer adena or treasury"));
+            }
+
+            // 7. Live 10%-taxed purchase (Aden ownerless -> 100% of tax goes to Gludio treasury).
+            let _ = talk_to_npc_at(&mut c2, SIMPLON_ID, SIMPLON_SPOT, timeout).map_err(fail_msg)?;
+            let sq = c2.next_seq();
+            c2.bypass("buy-shop npc").map_err(fail_msg)?;
+            let p_list10 = c2
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x11))
+                .map_err(|e| fail_ev("Simplon 10% 0x11 failed", e))?;
+            let list10 = decode_purchase_list(&p_list10.body)
+                .map_err(|e| fail_ev("decode Simplon 10% 0x11", e.to_string()))?;
+            let p10 = list10
+                .entries
+                .iter()
+                .find(|(id, _)| *id == ROUND_SHIELD_ID)
+                .ok_or_else(|| fail_msg("Simplon 10% missing 102"))?
+                .1;
+            let tax_10 = (BASE_PRICE * 10) / 100; // 853
+            let charge_10 = BASE_PRICE + tax_10; // 9385
+            if p10 != charge_10 {
+                return Err(fail_msg(format!("Simplon 10% price expected {charge_10}, got {p10}")));
+            }
+            let c2_ad_pre = read_char_adena_ro(&db_path, CHAR_2).map_err(fail_msg)?;
+            let sq = c2.next_seq();
+            send_purchase_many_raw(&mut c2, list10.list_id, &[(ROUND_SHIELD_ID, 1)])
+                .map_err(fail_msg)?;
+            let _ = c2
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+                .map_err(|e| fail_ev("10%-taxed Simplon buy missing 0x1b", e))?;
+            let c2_ad_post = read_char_adena_ro(&db_path, CHAR_2).map_err(fail_msg)?;
+            let (_, _, tr_10, inc_10) =
+                read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
+            if c2_ad_pre - c2_ad_post != charge_10 || tr_10 != tax_10 || inc_10 != tax_10 {
+                return Err(fail_msg(format!(
+                    "10% taxed buy mismatch: delta={} exp={charge_10} tr={tr_10} inc={inc_10} exp_tax={tax_10}",
+                    c2_ad_pre - c2_ad_post
+                )));
+            }
+
+            // 8. Live Aden tribute split: c2 creates TaxClanB and claims Aden (5) at 15%; c1 buys at Gludio (1, 10%).
+            admin_set_level(&mut c2, 20, timeout).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut c2, GRAND_MASTER_BITZ_ID, GRAND_MASTER_BITZ_SPOT, timeout)
+                .map_err(fail_msg)?;
+            c2.bypass("clan create TaxClanB").map_err(fail_msg)?;
+            c2.pump(Duration::from_millis(300));
+            let _clan_b_id = read_clan_id_ro(&db_path, "TaxClanB").map_err(fail_msg)?;
+            open_admin_panel(&mut c2, timeout).map_err(fail_msg)?;
+            let sq = c2.next_seq();
+            c2.bypass("admin-castle-owner 5 15").map_err(fail_msg)?;
+            let _ = c2
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x0f))
+                .map_err(|e| fail_ev("admin-castle-owner 5 15 failed", e))?;
+
+            let c1_ad_pre = read_char_adena_ro(&db_path, CHAR_1).map_err(fail_msg)?;
+            let _ = talk_to_npc_at(&mut c1, SIMPLON_ID, SIMPLON_SPOT, timeout).map_err(fail_msg)?;
+            let sq = c1.next_seq();
+            c1.bypass("buy-shop npc").map_err(fail_msg)?;
+            let p_list_trib = c1
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x11))
+                .map_err(|e| fail_ev("Simplon tribute buy 0x11 failed", e))?;
+            let list_trib = decode_purchase_list(&p_list_trib.body)
+                .map_err(|e| fail_ev("decode tribute 0x11", e.to_string()))?;
+            let sq = c1.next_seq();
+            send_purchase_many_raw(&mut c1, list_trib.list_id, &[(ROUND_SHIELD_ID, 1)])
+                .map_err(fail_msg)?;
+            let _ = c1
+                .wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+                .map_err(|e| fail_ev("tribute Simplon buy missing 0x1b", e))?;
+            let c1_ad_post = read_char_adena_ro(&db_path, CHAR_1).map_err(fail_msg)?;
+            let aden_credit = (tax_10 * 15) / 100; // 127
+            let gludio_credit = tax_10 - aden_credit; // 726
+            let (_, _, g_tr, g_inc) =
+                read_castle_finance_ro(&db_path, GLUDIO_ID).map_err(fail_msg)?;
+            let (_, _, a_tr, a_inc) =
+                read_castle_finance_ro(&db_path, ADEN_ID).map_err(fail_msg)?;
+            if c1_ad_pre - c1_ad_post != charge_10
+                || g_tr != tax_10 + gludio_credit
+                || g_inc != tax_10 + gludio_credit
+                || a_tr != aden_credit
+                || a_inc != aden_credit
+            {
+                return Err(fail_msg(format!(
+                    "Aden tribute split mismatch: delta={} g_tr={g_tr} g_inc={g_inc} a_tr={a_tr} a_inc={a_inc} (exp g={}, a={aden_credit})",
+                    c1_ad_pre - c1_ad_post,
+                    tax_10 + gludio_credit
+                )));
+            }
+
+            Ok(format!(
+                "Simplon(7253) ownerless 0%={BASE_PRICE} -> 15%={exp_p15} -> stale-quote refused -> 10%={charge_10} (tax={tax_10}) -> Aden(15%) tribute split (Gludio +{gludio_credit}, Aden +{aden_credit}) verified live in castle_sieges & castle_tax_income"
+            ))
+        })();
+        c1.logout_graceful(Duration::from_secs(2));
+        c2.logout_graceful(Duration::from_secs(2));
+        inner
+    })();
+
+    ctx.server_log_tail = Some(harness.log_tail());
+    harness.shutdown();
     res
 }

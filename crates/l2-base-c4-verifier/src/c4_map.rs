@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 183
-//! normal-path oracle checks across the 8 verifier modules (179 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 185
+//! normal-path oracle checks across the 8 verifier modules (181 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -247,7 +247,7 @@ pub struct CompletenessMapReport {
 }
 
 /// The 4 harness-infrastructure checks excluded from gameplay contract counts
-/// but explicitly accounted for in the 183/183 check bijection.
+/// but explicitly accounted for in the 185/185 check bijection.
 pub const HARNESS_INFRA_CHECK_IDS: &[&str] = &[
     "lobby_relog::clean_shutdown",
     "lobby_relog::admin_buff_persisted",
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 183 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 185 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -421,6 +421,8 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_services_world::weight_penalties",
     "c4_services_world::grade_penalties",
     "c4_services_world::inventory_warehouse_slot_limits",
+    "c4_services_world::freight_delivery",
+    "c4_services_world::castle_shop_tax_live",
     // c4_combat_skills (26)
     "c4_combat_skills::damage_shield_additive_no_bow",
     "c4_combat_skills::effect_pool_20_and_debuff_refresh",
@@ -582,9 +584,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d1.freight_delivery",
         domain: DomainId::Domain1,
         title: "Freight deposit & pickup (0x9e/0x9f)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for Freight send/receive wire packets and cross-town persistence.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::freight_delivery"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -636,9 +638,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d1.castle_shop_tax_live",
         domain: DomainId::Domain1,
         title: "Live non-zero castle shop tax (>0%) & treasury credit",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage verifying non-zero castle tax surcharge on NPC shop purchases and credit to castle treasury.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_services_world::castle_shop_tax_live"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -764,7 +766,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Static item/shop numeric snapshot audit",
         status: ContractStatus::SmokeOnly,
         linked_checks: &["clans_economy_endgame::item_shop_numeric_audit"],
-        gap_reason: "Static snapshot comparison only; does not execute live NPC buy/sell trades.",
+        gap_reason: "Static snapshot comparison only; 7 item weights aligned (3031, 6316, 7554-7558) while 11 Other.Quest items (990-1000) intentionally keep price=0/mass=0.", 
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2631,13 +2633,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 183/183 check bijection, and (when
+/// Validates structural invariants, exact 185/185 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 183 {
+    if ALL_ORACLE_CHECK_IDS.len() != 185 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 183 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 185 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

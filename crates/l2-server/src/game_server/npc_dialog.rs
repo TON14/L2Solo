@@ -229,6 +229,7 @@ pub(super) enum BypassCommand {
     AdminSavedLocations,
     AdminShop,
     AdminFullBuff,
+    AdminCastleOwner,
     ChangeClass,
     Clan,
     ClanHall,
@@ -277,6 +278,7 @@ impl BypassCommand {
         Self::AdminSavedLocations,
         Self::AdminShop,
         Self::AdminFullBuff,
+        Self::AdminCastleOwner,
         Self::ChangeClass,
         Self::Clan,
         Self::ClanHall,
@@ -326,6 +328,7 @@ impl BypassCommand {
             "admin-saved-locations" => Some(Self::AdminSavedLocations),
             "admin-shop" => Some(Self::AdminShop),
             "admin-full-buff" => Some(Self::AdminFullBuff),
+            "admin-castle-owner" => Some(Self::AdminCastleOwner),
             "change-class" => Some(Self::ChangeClass),
             "clan" => Some(Self::Clan),
             "clan-hall" => Some(Self::ClanHall),
@@ -378,6 +381,7 @@ impl BypassCommand {
             Self::AdminSavedLocations => "admin-saved-locations",
             Self::AdminShop => "admin-shop",
             Self::AdminFullBuff => "admin-full-buff",
+            Self::AdminCastleOwner => "admin-castle-owner",
             Self::ChangeClass => "change-class",
             Self::Clan => "clan",
             Self::ClanHall => "clan-hall",
@@ -430,6 +434,7 @@ impl BypassCommand {
             Self::AdminSavedLocations => super::admin::handle_bypass_admin_saved_locations,
             Self::AdminShop => super::admin::handle_bypass_admin_shop,
             Self::AdminFullBuff => super::admin::handle_bypass_admin_full_buff,
+            Self::AdminCastleOwner => super::admin::handle_bypass_admin_castle_owner,
             Self::ChangeClass => super::admin::handle_bypass_change_class,
             Self::Clan => super::clan::handle_bypass_clan,
             Self::ClanHall => super::clan_hall::handle_bypass_clan_hall,
@@ -722,6 +727,18 @@ pub(super) fn on_npc_talk(
         return;
     }
 
+    if super::siege::castle_service_npc_talk(
+        world_data,
+        store,
+        state,
+        conn_id,
+        npc_object_id,
+        npc_self_id,
+        outbound,
+    ) {
+        return;
+    }
+
     if super::seven_signs::seven_signs_npc_talk(
         world_data,
         store,
@@ -759,18 +776,6 @@ pub(super) fn on_npc_talk(
     }
 
     if super::siege::siege_npc_talk(store, state, conn_id, npc_object_id, npc_self_id, outbound) {
-        return;
-    }
-
-    if super::siege::castle_service_npc_talk(
-        world_data,
-        store,
-        state,
-        conn_id,
-        npc_object_id,
-        npc_self_id,
-        outbound,
-    ) {
         return;
     }
 
@@ -860,6 +865,7 @@ pub(super) fn on_npc_talk(
                 .get(&conn_id)
                 .and_then(|s| s.actor.as_ref())
                 .is_some_and(|a| a.clan_id > 0);
+            let is_freightman = super::warehouse::is_freightman_npc_talk(&npc_title);
             super::warehouse::show_warehouse_talk(
                 &mut state.sessions,
                 conn_id,
@@ -867,6 +873,7 @@ pub(super) fn on_npc_talk(
                 npc_self_id,
                 quest_link,
                 has_clan,
+                is_freightman,
                 outbound,
             );
         }
@@ -1528,7 +1535,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 44);
+        assert_eq!(BypassCommand::ALL.len(), 45);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");
