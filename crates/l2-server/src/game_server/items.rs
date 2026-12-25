@@ -82,6 +82,8 @@ pub(super) fn refresh_actor_equipment_and_stats(
         pvp_flag,
         effects,
         moving,
+        prev_weight_penalty,
+        prev_armor_set_ids,
     ) = {
         let session = state.sessions.get(&conn_id)?;
         let actor = session.actor.as_ref()?;
@@ -110,14 +112,35 @@ pub(super) fn refresh_actor_equipment_and_stats(
             pvp_flag,
             effects,
             moving,
+            actor.weight_penalty,
+            {
+                let mut equipped_ids = Vec::new();
+                for slot in &actor.paperdoll {
+                    if slot.self_id != 0 && !equipped_ids.contains(&slot.self_id) {
+                        equipped_ids.push(slot.self_id);
+                    }
+                }
+                super::skills_list::active_armor_set_skill_ids(&equipped_ids)
+            },
         )
     };
 
-    let mut ch = {
+    let (mut ch, armor_set_skills_pkt) = {
         let Ok(st) = store.lock() else {
             return None;
         };
-        st.character_by_id(char_id)?
+        let ch = st.character_by_id(char_id)?;
+        let after_armor_set_ids = super::skills_list::armor_set_skill_ids_for_items(&ch.items);
+        let pkt = if after_armor_set_ids != prev_armor_set_ids {
+            let learned = st.skills_for_character(char_id);
+            Some(super::skills_list::build_skills_list_packet(
+                &learned,
+                &after_armor_set_ids,
+            ))
+        } else {
+            None
+        };
+        (ch, pkt)
     };
     ch.head = prev_head;
     if let Some(snap) = state.hot_world.get_entity(char_id as u32) {
@@ -244,7 +267,10 @@ pub(super) fn refresh_actor_equipment_and_stats(
         );
     }
 
-    if send_user_info {
+    if let Some(pkt) = armor_set_skills_pkt {
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
+    if send_user_info || view.weight_penalty != prev_weight_penalty {
         queue_send(&mut state.sessions, conn_id, &user_info_pkt, outbound);
     }
     if broadcast_char_info {

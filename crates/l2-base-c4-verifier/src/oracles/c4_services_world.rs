@@ -1,4 +1,4 @@
-//! C4 behavioral parity oracle module: `c4_services_world` (18 checks).
+//! C4 behavioral parity oracle module: `c4_services_world` (22 checks).
 //!
 //! Covers:
 //! - 4.1  Karma gating on regular merchant, warehouse keeper, and gatekeeper NPCs
@@ -10,6 +10,7 @@
 //! - 4.16 Clan Hall door wire packets (`0x4c`/`0x4d`) + non-castle door catalog completeness
 //! - 4.17 Environmental zones (`damage`/`poison`/`swamp`/`mother_tree`) + combat arenas
 //! - D9   Chat channels, friend list, block list, recommend, social emotes, walk/run toggle
+//! - D1   Item destroy (0x59), weight penalties, grade penalties (D-S), inventory/WH slot caps
 //!
 //! Zero SQL outcome seeding. Opens SQLite strictly read-only.
 
@@ -22,20 +23,23 @@ use l2_world_data::zones::is_in_giran_arena;
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear, fail_ev,
-    fail_msg, finalize_harness, latest_hp_mp_for, latest_user_info_for, login_or_create_char,
-    read_char_adena_ro, read_char_ro, record_check, spawn_parity_harness, talk_to_npc_at,
+    admin_change_class, admin_give_adena, admin_set_level, admin_shop_buy,
+    admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, latest_hp_mp_for,
+    latest_user_info_for, login_or_create_char, open_admin_panel, read_char_adena_ro,
+    read_char_ro, record_check, spawn_parity_harness, talk_to_npc_at,
 };
 use crate::oracles::{OracleConfig, OracleCtx, OracleModuleResult};
 use crate::smokes::select_target;
 use crate::wire_client::{
     decode_abnormal_status_entries, decode_char_info, decode_door_info,
-    decode_change_wait_type, decode_door_status_update, decode_etc_status_update, decode_friend_list,
-    decode_friend_recv_request, decode_items_list, decode_macro_list, decode_magic_skill_use,
-    decode_multi_sell_list, decode_npc_html_message, decode_purchase_list, decode_quest_list,
-    decode_shortcut_init, decode_shortcut_register, decode_show_board,
-    decode_skills_list, decode_social_action, decode_speak, decode_stop_move_loc,
-    decode_system_message, decode_user_info, decode_walk_and_run, C4WireClient, SysMsgParam,
+    decode_change_wait_type, decode_door_status_update, decode_etc_status_update,
+    decode_ex_storage_max_count, decode_friend_list, decode_friend_recv_request,
+    decode_items_list, decode_macro_list, decode_magic_skill_use, decode_multi_sell_list,
+    decode_npc_html_message, decode_purchase_list, decode_quest_list, decode_shortcut_init,
+    decode_shortcut_register, decode_show_board, decode_skills_list, decode_social_action,
+    decode_spawn_item, decode_speak, decode_status_update, decode_stop_move_loc,
+    decode_system_message, decode_user_info, decode_walk_and_run, C4WireClient, ItemListEntry,
+    SysMsgParam,
 };
 
 pub(crate) const GROUP: &str = "c4_services_world";
@@ -1786,6 +1790,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_services_world::macro_overwrite_and_cap_48",
         "c4_services_world::community_board",
         "c4_services_world::petitions_gm",
+        "c4_services_world::item_destroy",
+        "c4_services_world::weight_penalties",
+        "c4_services_world::grade_penalties",
+        "c4_services_world::inventory_warehouse_slot_limits",
     ];
     if !all_ids.iter().any(|id| config.matches_check(id)) {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1921,6 +1929,28 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     if config.matches_check("c4_services_world::petitions_gm") {
         let r = check_d9_petitions_gm(game_port, timeout);
         record_check(&mut ctx, "c4_services_world::petitions_gm", GROUP, r);
+    }
+    // Isolated D1 economy/stat checks use dedicated synthetic accounts (zero SQL writes).
+    if config.matches_check("c4_services_world::item_destroy") {
+        let r = check_d1_item_destroy(game_port, &db_path, timeout);
+        record_check(&mut ctx, "c4_services_world::item_destroy", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::weight_penalties") {
+        let r = check_d1_weight_penalties(game_port, timeout);
+        record_check(&mut ctx, "c4_services_world::weight_penalties", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::grade_penalties") {
+        let r = check_d1_grade_penalties(game_port, timeout);
+        record_check(&mut ctx, "c4_services_world::grade_penalties", GROUP, r);
+    }
+    if config.matches_check("c4_services_world::inventory_warehouse_slot_limits") {
+        let r = check_d1_inventory_warehouse_slot_limits(game_port, &db_path, timeout);
+        record_check(
+            &mut ctx,
+            "c4_services_world::inventory_warehouse_slot_limits",
+            GROUP,
+            r,
+        );
     }
     // Run karma refusal on a dedicated fresh karma==0 pair (c5/c6) so full-module
     // execution is isolated from c1's arena/PK state in check_4_17.
@@ -4112,5 +4142,1269 @@ fn check_d9_petitions_gm(
     })();
     p1.logout_graceful(Duration::from_secs(2));
     gm.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+// ---------------------------------------------------------------------------
+// D1 economy/stat parity checks (isolated dedicated accounts, zero SQL writes)
+// ---------------------------------------------------------------------------
+
+const SYMBOL_MAKER_MARSDEN_ID: i32 = 8046;
+const SYMBOL_MAKER_MARSDEN_SPOT: (i32, i32, i32) = (-81_520, 152_256, -3_120);
+const WOODEN_ARROW_ID: i32 = 17;
+const SHORT_SWORD_ID: i32 = 1;
+const CRAFTED_DAGGER_ID: i32 = 1306;
+const DYE_STR1_CON_MINUS3_ID: i32 = 4445;
+const SYMBOL_STR1_CON_MINUS3_ID: i32 = 1;
+const HUMAN_FIGHTER_CLASS_ID: i32 = 0;
+const WARRIOR_CLASS_ID: i32 = 1;
+const GLADIATOR_CLASS_ID: i32 = 2;
+const HUMAN_MYSTIC_CLASS_ID: i32 = 10;
+const HUMAN_WIZARD_CLASS_ID: i32 = 11;
+const DWARVEN_FIGHTER_CLASS_ID: i32 = 53;
+const SELF_HEAL_SKILL_ID: i32 = 1216;
+const GROUP_HEAL_SKILL_ID: i32 = 1027;
+const SYSMSG_INVENTORY_FULL_ID: i32 = 129;
+const SYSMSG_WEIGHT_LIMIT_ID: i32 = 422;
+
+fn open_db_ro(db_path: &Path) -> Result<rusqlite::Connection, String> {
+    crate::oracles::open_db_readonly(db_path)
+}
+
+fn read_item_row_ro(db_path: &Path, char_name: &str, item_obj_id: i32) -> Result<Option<(i32, i64, bool)>, String> {
+    let conn = open_db_ro(db_path)?;
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT i.selfId, i.amount, i.equipped FROM items i \
+         JOIN characters c ON c.id = i.characterId \
+         WHERE c.name = ?1 AND i.id = ?2",
+        rusqlite::params![char_name, i64::from(item_obj_id)],
+        |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)? != 0)),
+    )
+    .optional()
+    .map_err(|e| format!("read_item_row_ro({char_name}, {item_obj_id}): {e}"))
+}
+
+fn read_char_item_slots_ro(db_path: &Path, char_name: &str) -> Result<usize, String> {
+    let conn = open_db_ro(db_path)?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM items i \
+             JOIN characters c ON c.id = i.characterId \
+             WHERE c.name = ?1 AND i.amount > 0",
+            rusqlite::params![char_name],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read_char_item_slots_ro({char_name}): {e}"))?;
+    Ok(count.max(0) as usize)
+}
+
+fn read_account_wh_slots_ro(db_path: &Path, account_name: &str) -> Result<usize, String> {
+    let conn = open_db_ro(db_path)?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM account_warehouse_items \
+             WHERE accountName = ?1 COLLATE NOCASE AND amount > 0",
+            rusqlite::params![account_name],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("read_account_wh_slots_ro({account_name}): {e}"))?;
+    Ok(count.max(0) as usize)
+}
+
+fn fetch_admin_shop_ids(
+    cli: &mut C4WireClient,
+    category: &str,
+    timeout: Duration,
+) -> Result<(i32, Vec<i32>), String> {
+    open_admin_panel(cli, timeout)?;
+    let seq = cli.next_seq();
+    cli.bypass(&format!("admin-shop {category}"))?;
+    let pkt = cli
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x11))
+        .map_err(|e| format!("admin-shop '{category}' wait PurchaseList: {e}"))?;
+    let pl = decode_purchase_list(&pkt.body).map_err(|e| format!("decode PurchaseList: {e}"))?;
+    Ok((pl.list_id, pl.entries.into_iter().map(|(id, _)| id).collect()))
+}
+
+fn send_purchase_many_raw(
+    cli: &mut C4WireClient,
+    list_id: i32,
+    lines: &[(i32, i32)],
+) -> Result<(), String> {
+    let mut buy = Vec::with_capacity(9 + lines.len() * 8);
+    buy.push(0x1f);
+    buy.extend_from_slice(&list_id.to_le_bytes());
+    buy.extend_from_slice(&(lines.len() as i32).to_le_bytes());
+    for &(self_id, amount) in lines {
+        buy.extend_from_slice(&self_id.to_le_bytes());
+        buy.extend_from_slice(&amount.to_le_bytes());
+    }
+    cli.send_raw(&buy)
+}
+
+fn admin_shop_buy_many(
+    cli: &mut C4WireClient,
+    category: &str,
+    lines: &[(i32, i32)],
+    timeout: Duration,
+) -> Result<Vec<ItemListEntry>, String> {
+    let (list_id, available) = fetch_admin_shop_ids(cli, category, timeout)?;
+    for &(self_id, _) in lines {
+        if !available.contains(&self_id) {
+            return Err(format!("admin-shop '{category}' missing item {self_id}"));
+        }
+    }
+    let seq = cli.next_seq();
+    send_purchase_many_raw(cli, list_id, lines)?;
+    let pkt = cli
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("admin-shop '{category}' multi-buy wait ItemsList: {e}"))?;
+    decode_items_list(&pkt.body)
+        .map(|il| il.items)
+        .map_err(|e| format!("decode ItemsList: {e}"))
+}
+
+fn request_items_list(cli: &mut C4WireClient, timeout: Duration) -> Result<Vec<ItemListEntry>, String> {
+    let seq = cli.next_seq();
+    cli.send_raw(&[0x0f])?;
+    let pkt = cli
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x1b))
+        .map_err(|e| format!("wait ItemsList(0x1b): {e}"))?;
+    decode_items_list(&pkt.body)
+        .map(|il| il.items)
+        .map_err(|e| format!("decode ItemsList: {e}"))
+}
+
+fn request_ex_storage_max(cli: &mut C4WireClient, timeout: Duration) -> Result<crate::wire_client::ExStorageMaxCountPacket, String> {
+    let seq = cli.next_seq();
+    cli.request_skill_list()?;
+    let pkt = cli
+        .wait_packet(seq, timeout, crate::wire_client::is_ex_storage_max_count)
+        .map_err(|e| format!("wait ExStorageMaxCount(0xfe:0x2e): {e}"))?;
+    decode_ex_storage_max_count(&pkt.body).map_err(|e| format!("decode ExStorageMaxCount: {e}"))
+}
+
+fn request_live_user_info(cli: &mut C4WireClient, actor_id: i32, timeout: Duration) -> Result<crate::wire_client::UserInfoPacket, String> {
+    cli.pump(Duration::from_millis(80));
+    let seq = cli.next_seq();
+    cli.send_raw(&[0x30])?;
+    let pkt = cli
+        .wait_packet(seq, timeout, |p| {
+            p.opcode == Some(0x04)
+                && decode_user_info(&p.body).is_ok_and(|u| u.actor_id == actor_id)
+        })
+        .map_err(|e| format!("wait UserInfo(0x04) for actor {actor_id}: {e}"))?;
+    decode_user_info(&pkt.body).map_err(|e| format!("decode UserInfo: {e}"))
+}
+
+fn assert_trash_refused_ro(
+    cli: &mut C4WireClient,
+    db_path: &Path,
+    owner_name: &str,
+    item_obj_id: i32,
+    count: i32,
+    expect_row: Option<(i32, i64, bool)>,
+    label: &str,
+    timeout: Duration,
+) -> Result<(), (String, Option<String>)> {
+    let seq = cli.next_seq();
+    cli.trash_item(item_obj_id, count).map_err(fail_msg)?;
+    let _ = cli
+        .wait_packet(seq, timeout, |p| p.opcode == Some(0x25))
+        .map_err(|e| fail_ev(format!("{label}: expected ActionFailed(0x25)"), e))?;
+    let actual = read_item_row_ro(db_path, owner_name, item_obj_id).map_err(fail_msg)?;
+    if actual != expect_row {
+        return Err(fail_msg(format!(
+            "{label}: DB row mutated on refused trash: actual={actual:?} expected={expect_row:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn eff_run_spd(ui: &crate::wire_client::UserInfoPacket) -> f64 {
+    f64::from(ui.run_spd) * ui.move_speed_mul
+}
+
+fn check_d1_item_destroy(
+    game_port: u16,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut c1, ui1) = login_or_create_char(game_port, "headless_id1", "TrashHero1", HUMAN_FIGHTER_CLASS_ID, timeout)
+        .map_err(fail_msg)?;
+    let (mut c2, _ui2) = login_or_create_char(game_port, "headless_id2", "TrashHero2", HUMAN_FIGHTER_CLASS_ID, timeout)
+        .map_err(fail_msg)?;
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        admin_teleport_and_appear(&mut c1, WAREHOUSE_WILFORD_SPOT.0, WAREHOUSE_WILFORD_SPOT.1, WAREHOUSE_WILFORD_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+        admin_teleport_and_appear(&mut c2, WAREHOUSE_WILFORD_SPOT.0 + 40, WAREHOUSE_WILFORD_SPOT.1, WAREHOUSE_WILFORD_SPOT.2, timeout)
+            .map_err(fail_msg)?;
+        admin_give_adena(&mut c1, "TrashHero1", 10_000, timeout).map_err(fail_msg)?;
+
+        let items = admin_shop_buy(&mut c1, "supply-arrows", WOODEN_ARROW_ID, 10, timeout)
+            .map_err(fail_msg)?;
+        let arrow_obj = items
+            .iter()
+            .find(|i| i.item_id == WOODEN_ARROW_ID)
+            .ok_or_else(|| fail_msg("missing Wooden Arrow after buy"))?
+            .object_id;
+        let items = admin_shop_buy(&mut c1, "weapon-none", SHORT_SWORD_ID, 1, timeout)
+            .map_err(fail_msg)?;
+        let sword_obj = items
+            .iter()
+            .find(|i| i.item_id == SHORT_SWORD_ID && !i.equipped)
+            .ok_or_else(|| fail_msg("missing unequipped Short Sword after buy"))?
+            .object_id;
+        let items = admin_shop_buy(&mut c1, "weapon-none", CRAFTED_DAGGER_ID, 1, timeout)
+            .map_err(fail_msg)?;
+        let dagger_obj = items
+            .iter()
+            .find(|i| i.item_id == CRAFTED_DAGGER_ID && !i.equipped)
+            .ok_or_else(|| fail_msg("missing unequipped Crafted Dagger after buy"))?
+            .object_id;
+
+        // Equip Short Sword so equipped-item refusal is exercised live.
+        let seq_eq = c1.next_seq();
+        c1.use_item(sword_obj).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(seq_eq, timeout, |p| {
+                p.opcode == Some(0x1b)
+                    && decode_items_list(&p.body)
+                        .is_ok_and(|il| il.items.iter().any(|i| i.object_id == sword_obj && i.equipped))
+            })
+            .map_err(|e| fail_ev("equip Short Sword did not reflect in ItemsList", e))?;
+
+        let arrow_row = Some((WOODEN_ARROW_ID, 10i64, false));
+        let sword_row = Some((SHORT_SWORD_ID, 1i64, true));
+        let dagger_row = Some((CRAFTED_DAGGER_ID, 1i64, false));
+
+        // 1. Invalid target / count / non-stackable count / cross-player ownership guards.
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", 999_999, 1, None, "nonexistent item", timeout)?;
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", arrow_obj, 0, arrow_row, "count=0", timeout)?;
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", arrow_obj, -1, arrow_row, "count=-1", timeout)?;
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", arrow_obj, 11, arrow_row, "count>owned", timeout)?;
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", dagger_obj, 2, dagger_row, "non-stackable count=2", timeout)?;
+        assert_trash_refused_ro(&mut c2, db_path, "TrashHero1", arrow_obj, 1, arrow_row, "cross-player destroy", timeout)?;
+
+        // 2. Equipped item refusal.
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", sword_obj, 1, sword_row, "equipped item", timeout)?;
+
+        // 3. Active P2P trade refusal.
+        let s2 = c2.next_seq();
+        let s1_start = c1.next_seq();
+        let s2_start = c2.next_seq();
+        let ui2_live = request_live_user_info(&mut c2, _ui2.actor_id, timeout).map_err(fail_msg)?;
+        c1.trade_request(ui2_live.actor_id).map_err(fail_msg)?;
+        let _ = c2
+            .wait_packet(s2, timeout, |p| p.opcode == Some(0x5e))
+            .map_err(|e| fail_ev("TradeRequest did not emit SendTradeRequest(0x5e)", e))?;
+        c2.answer_trade_request(1).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(s1_start, timeout, |p| p.opcode == Some(0x1e))
+            .map_err(|e| fail_ev("c1 missing TradeStart(0x1e)", e))?;
+        let _ = c2
+            .wait_packet(s2_start, timeout, |p| p.opcode == Some(0x1e))
+            .map_err(|e| fail_ev("c2 missing TradeStart(0x1e)", e))?;
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", arrow_obj, 1, arrow_row, "active P2P trade", timeout)?;
+        let s1_td = c1.next_seq();
+        let s2_td = c2.next_seq();
+        c1.trade_done(0).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(s1_td, timeout, |p| p.opcode == Some(0x22))
+            .map_err(|e| fail_ev("c1 missing TradeDone(0x22) after cancel", e))?;
+        let _ = c2
+            .wait_packet(s2_td, timeout, |p| p.opcode == Some(0x22))
+            .map_err(|e| fail_ev("c2 missing TradeDone(0x22) after cancel", e))?;
+
+        // 4. Active private store refusal.
+        let seq_ps_open = c1.next_seq();
+        c1.private_store_manage_buy().map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(seq_ps_open, timeout, |p| p.opcode == Some(0xb7))
+            .map_err(|e| fail_ev("private_store_manage_buy missing manage list", e))?;
+        let seq_ps_set = c1.next_seq();
+        c1.set_private_store_list_buy(&[(WOODEN_ARROW_ID, 0, 1, 1)]).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(seq_ps_set, timeout, |p| {
+                p.opcode == Some(0x04)
+                    && decode_user_info(&p.body).is_ok_and(|u| u.actor_id == ui1.actor_id && u.store_type != 0)
+            })
+            .map_err(|e| fail_ev("set_private_store_list_buy did not set store_type!=0", e))?;
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", arrow_obj, 1, arrow_row, "active private store", timeout)?;
+        let seq_ps_quit = c1.next_seq();
+        c1.private_store_quit_buy().map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(seq_ps_quit, timeout, |p| {
+                p.opcode == Some(0x04)
+                    && decode_user_info(&p.body).is_ok_and(|u| u.actor_id == ui1.actor_id && u.store_type == 0)
+            })
+            .map_err(|e| fail_ev("private_store_quit_buy did not clear store_type", e))?;
+
+        // 5. Active warehouse refusal.
+        let _ = talk_to_npc_at(&mut c1, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout)
+            .map_err(fail_msg)?;
+        let seq_wh = c1.next_seq();
+        c1.bypass("warehouse deposit").map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(seq_wh, timeout, |p| p.opcode == Some(0x41))
+            .map_err(|e| fail_ev("warehouse deposit did not open 0x41", e))?;
+        assert_trash_refused_ro(&mut c1, db_path, "TrashHero1", arrow_obj, 1, arrow_row, "active warehouse", timeout)?;
+        // Opening admin panel cleanly clears active_warehouse on the session.
+        open_admin_panel(&mut c1, timeout).map_err(fail_msg)?;
+
+        // 6. Positive controls: partial stack decrement, full stack delete, unequip + non-stackable delete.
+        let seq_p = c1.next_seq();
+        c1.trash_item(arrow_obj, 4).map_err(fail_msg)?;
+        let il_p = c1
+            .wait_packet(seq_p, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("partial trash missing ItemsList(0x1b)", e))?;
+        let _ = c1
+            .wait_packet(seq_p, timeout, |p| {
+                p.opcode == Some(0x0e)
+                    && decode_status_update(&p.body).is_ok_and(|su| su.object_id == ui1.actor_id)
+            })
+            .map_err(|e| fail_ev("partial trash missing load StatusUpdate(0x0e)", e))?;
+        let rem = decode_items_list(&il_p.body)
+            .map_err(|e| fail_msg(format!("decode partial ItemsList: {e}")))?
+            .items
+            .into_iter()
+            .find(|i| i.object_id == arrow_obj)
+            .map(|i| i.amount);
+        if rem != Some(6) {
+            return Err(fail_msg(format!("partial trash expected 6 arrows, got {rem:?}")));
+        }
+        if read_item_row_ro(db_path, "TrashHero1", arrow_obj).map_err(fail_msg)? != Some((WOODEN_ARROW_ID, 6, false)) {
+            return Err(fail_msg("partial trash DB row mismatch"));
+        }
+
+        let seq_f = c1.next_seq();
+        c1.trash_item(arrow_obj, 6).map_err(fail_msg)?;
+        let il_f = c1
+            .wait_packet(seq_f, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("full stack trash missing ItemsList(0x1b)", e))?;
+        if decode_items_list(&il_f.body)
+            .map_err(|e| fail_msg(format!("decode full ItemsList: {e}")))?
+            .items
+            .iter()
+            .any(|i| i.object_id == arrow_obj)
+        {
+            return Err(fail_msg("full stack trash left arrow in ItemsList"));
+        }
+        if read_item_row_ro(db_path, "TrashHero1", arrow_obj).map_err(fail_msg)?.is_some() {
+            return Err(fail_msg("full stack trash left arrow in DB"));
+        }
+
+        // Unequip Short Sword and destroy it + Crafted Dagger.
+        let seq_uneq = c1.next_seq();
+        c1.use_item(sword_obj).map_err(fail_msg)?;
+        let _ = c1
+            .wait_packet(seq_uneq, timeout, |p| {
+                p.opcode == Some(0x1b)
+                    && decode_items_list(&p.body)
+                        .is_ok_and(|il| il.items.iter().any(|i| i.object_id == sword_obj && !i.equipped))
+            })
+            .map_err(|e| fail_ev("unequip Short Sword failed", e))?;
+        for (obj, label) in [(sword_obj, "unequipped sword"), (dagger_obj, "dagger")] {
+            let seq_d = c1.next_seq();
+            c1.trash_item(obj, 1).map_err(fail_msg)?;
+            let il_d = c1
+                .wait_packet(seq_d, timeout, |p| p.opcode == Some(0x1b))
+                .map_err(|e| fail_ev(format!("{label} trash missing ItemsList(0x1b)"), e))?;
+            if decode_items_list(&il_d.body)
+                .map_err(|e| fail_msg(format!("decode {label} ItemsList: {e}")))?
+                .items
+                .iter()
+                .any(|i| i.object_id == obj)
+            {
+                return Err(fail_msg(format!("{label} remained in ItemsList after trash")));
+            }
+            if read_item_row_ro(db_path, "TrashHero1", obj).map_err(fail_msg)?.is_some() {
+                return Err(fail_msg(format!("{label} remained in DB after trash")));
+            }
+        }
+
+        // 7. Relog persistence check.
+        c1.logout_graceful(Duration::from_secs(2));
+        let (mut c1_re, _) = login_or_create_char(game_port, "headless_id1", "TrashHero1", HUMAN_FIGHTER_CLASS_ID, timeout)
+            .map_err(fail_msg)?;
+        let re_items = request_items_list(&mut c1_re, timeout).map_err(fail_msg)?;
+        for gone in [arrow_obj, sword_obj, dagger_obj] {
+            if re_items.iter().any(|i| i.object_id == gone) {
+                c1_re.close_now();
+                return Err(fail_msg(format!("deleted item {gone} reappeared after relog")));
+            }
+        }
+        c1 = c1_re;
+        Ok("0x59 guards (invalid/count/non-stack/cross-player/equipped/P2P-trade/private-store/warehouse) + partial/full/unequipped destroy + relog persistence verified".to_string())
+    })();
+    c1.logout_graceful(Duration::from_secs(2));
+    c2.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn set_wait_type(
+    cli: &mut C4WireClient,
+    actor_id: i32,
+    wait_type: i32,
+    timeout: Duration,
+) -> Result<(), (String, Option<String>)> {
+    cli.pump(Duration::from_millis(50));
+    let seq = cli.next_seq();
+    let mut pkt = vec![0x1d];
+    pkt.extend_from_slice(&wait_type.to_le_bytes());
+    cli.send_raw(&pkt).map_err(fail_msg)?;
+    let _ = cli
+        .wait_packet(seq, timeout, |p| {
+            p.opcode == Some(0x2f)
+                && p.body.len() >= 9
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id
+                && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == wait_type
+        })
+        .map_err(|e| fail_ev(format!("wait ChangeWaitType(0x2f, wait_type={wait_type})"), e))?;
+    let _ = cli
+        .wait_packet(seq, timeout, |p| {
+            p.opcode == Some(0x04)
+                && decode_user_info(&p.body).is_ok_and(|u| u.actor_id == actor_id)
+        })
+        .map_err(|e| fail_ev(format!("wait UserInfo(0x04) after ChangeWaitType(wait_type={wait_type})"), e))?;
+    Ok(())
+}
+
+fn cast_skill_wait_start(
+    cli: &mut C4WireClient,
+    actor_id: i32,
+    skill_id: i32,
+    label: &str,
+    timeout: Duration,
+) -> Result<crate::wire_client::MagicSkillUsePacket, (String, Option<String>)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let seq_cast = cli.next_seq();
+        cli.skill_use(skill_id, false, false).map_err(fail_msg)?;
+        match cli.wait_packet(seq_cast, timeout.min(Duration::from_secs(2)), |p| {
+            (p.opcode == Some(0x48)
+                && decode_magic_skill_use(&p.body).is_ok_and(|m| m.actor_id == actor_id))
+                || p.opcode == Some(0x25)
+        }) {
+            Ok(pkt) if pkt.opcode == Some(0x48) => {
+                return decode_magic_skill_use(&pkt.body)
+                    .map_err(|e| fail_msg(format!("{label}: decode MagicSkillUse: {e}")));
+            }
+            Ok(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(750));
+            }
+            Ok(_) => {
+                return Err(fail_msg(format!("{label}: skill {skill_id} stayed blocked/on cooldown past 30s")));
+            }
+            Err(e) => {
+                let ops: Vec<String> = cli.packets_from(seq_cast).map(|p| format!("{:?}", p.opcode)).collect();
+                return Err(fail_ev(format!("{label}: skill {skill_id} cast failed"), format!("{e} ops={ops:?}")));
+            }
+        }
+    }
+}
+
+/// Samples seated MP regeneration over 10.0s on Lv 19 Human Mystic (MEN 39, rev_mp 1.2,
+/// level_mod 1.08, seated 1.5x => 0.9590 MP/s): grade 0 yields {9,10}, grades 1 & 3
+/// yield {4,5}, grade 4 yields {0,1} — strictly disjoint truncated integer ranges.
+fn measure_seated_mp_regen_delta(
+    cli: &mut C4WireClient,
+    actor_id: i32,
+    seated: &mut bool,
+    label: &str,
+    timeout: Duration,
+) -> Result<i32, (String, Option<String>)> {
+    let cur = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+    if cur.mp + 18 >= cur.max_mp {
+        if *seated {
+            set_wait_type(cli, actor_id, 1, timeout)?;
+            *seated = false;
+        }
+        let msu = cast_skill_wait_start(cli, actor_id, GROUP_HEAL_SKILL_ID, label, timeout)?;
+        let wait_ms = u64::try_from(msu.hit_time_ms.max(0)).unwrap_or(7000).saturating_add(500);
+        cli.pump(Duration::from_millis(wait_ms));
+    }
+    if !*seated {
+        set_wait_type(cli, actor_id, 0, timeout)?;
+        *seated = true;
+    }
+    let u_start = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+    if u_start.mp + 15 >= u_start.max_mp {
+        return Err(fail_msg(format!(
+            "{label}: insufficient MP headroom before seated regen sampling ({}/{})",
+            u_start.mp, u_start.max_mp
+        )));
+    }
+    cli.pump(Duration::from_millis(9_920));
+    let u_end = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+    if label == "grade 0" && u_end.mp - u_start.mp < 8 {
+        return Err(fail_msg(format!(
+            "{label}: mp {}->{} (max {}), lvl={}, men={}, con={}, sit={}",
+            u_start.mp, u_end.mp, u_end.max_mp, u_end.level, u_end.men, u_end.con, *seated
+        )));
+    }
+    Ok(u_end.mp - u_start.mp)
+}
+
+fn check_d1_weight_penalties(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    // Human Mystic (class 10, CON 27) => max_load = 67620 = exact 11270 Wooden Arrows (mass 6).
+    let (mut cli, ui0) = login_or_create_char(game_port, "headless_wp1", "WeightHero1", HUMAN_MYSTIC_CLASS_ID, timeout)
+        .map_err(fail_msg)?;
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        let actor_id = ui0.actor_id;
+        // Lv 19 Human Mystic has Group Heal (1027, 43 MP) + Self Heal (1216) and keeps
+        // CON 27 (max_load = 67620 = exact 11270 Wooden Arrows) with 0.959 MP/s seated regen.
+        admin_set_level(&mut cli, 19, timeout).map_err(fail_msg)?;
+        // Clear starter items so arrow counts map to exact 0%..100% load ratios.
+        let starter_items = request_items_list(&mut cli, timeout).map_err(fail_msg)?;
+        for it in starter_items {
+            if it.equipped {
+                let sq = cli.next_seq();
+                cli.use_item(it.object_id).map_err(fail_msg)?;
+                let _ = cli.wait_packet(sq, timeout, |p| {
+                    p.opcode == Some(0x1b)
+                        && decode_items_list(&p.body)
+                            .is_ok_and(|il| il.items.iter().any(|x| x.object_id == it.object_id && !x.equipped))
+                }).map_err(fail_msg)?;
+            }
+            let sq = cli.next_seq();
+            cli.trash_item(it.object_id, it.amount as i32).map_err(fail_msg)?;
+            let _ = cli.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        }
+        let ui_base = request_live_user_info(&mut cli, actor_id, timeout).map_err(fail_msg)?;
+        if ui_base.con != 27 {
+            return Err(fail_msg(format!("expected CON 27 at Lv 19, got {}", ui_base.con)));
+        }
+        let base_eff_spd = eff_run_spd(&ui_base);
+        let mut seated = false;
+
+        let buy_expect_grade_unchanged = |cli: &mut C4WireClient, add_arrows: i32, current_grade: i32, label: &str| -> Result<(crate::wire_client::UserInfoPacket, i32), (String, Option<String>)> {
+            let seq = cli.next_seq();
+            let items = admin_shop_buy(cli, "supply-arrows", WOODEN_ARROW_ID, add_arrows, timeout)
+                .map_err(fail_msg)?;
+            let arrow_obj = items
+                .iter()
+                .find(|i| i.item_id == WOODEN_ARROW_ID)
+                .ok_or_else(|| fail_msg(format!("{label}: missing Wooden Arrow")))?
+                .object_id;
+            if let Ok(pkt) = cli.wait_packet(seq, Duration::from_millis(350), |p| p.opcode == Some(0xf3)) {
+                let g = decode_etc_status_update(&pkt.body)
+                    .map_err(|e| fail_msg(format!("{label}: decode EtcStatusUpdate: {e}")))?[1];
+                if g != current_grade {
+                    return Err(fail_msg(format!(
+                        "{label}: prematurely shifted weight grade from {current_grade} to {g}"
+                    )));
+                }
+            }
+            let ui = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+            Ok((ui, arrow_obj))
+        };
+        let buy_expect_grade_shift = |cli: &mut C4WireClient, add_arrows: i32, expected_grade: i32, label: &str| -> Result<(crate::wire_client::UserInfoPacket, i32), (String, Option<String>)> {
+            let seq = cli.next_seq();
+            let items = admin_shop_buy(cli, "supply-arrows", WOODEN_ARROW_ID, add_arrows, timeout)
+                .map_err(fail_msg)?;
+            let arrow_obj = items
+                .iter()
+                .find(|i| i.item_id == WOODEN_ARROW_ID)
+                .ok_or_else(|| fail_msg(format!("{label}: missing Wooden Arrow")))?
+                .object_id;
+            let pkt = cli
+                .wait_packet(seq, timeout, |p| p.opcode == Some(0xf3))
+                .map_err(|e| fail_ev(format!("{label}: missing EtcStatusUpdate(0xf3) for grade {expected_grade}"), e))?;
+            let got_grade = decode_etc_status_update(&pkt.body)
+                .map_err(|e| fail_msg(format!("{label}: decode EtcStatusUpdate: {e}")))?[1];
+            if got_grade != expected_grade {
+                return Err(fail_msg(format!(
+                    "{label}: expected weight grade {expected_grade}, got {got_grade}"
+                )));
+            }
+            let ui = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+            Ok((ui, arrow_obj))
+        };
+
+        // Just below 50%: 5634 arrows = 33804 / 67620 (49.991%) -> stays grade 0.
+        let (ui_g0, arrow_obj) = buy_expect_grade_unchanged(&mut cli, 5634, 0, "49.99% (grade 0)")?;
+        if (eff_run_spd(&ui_g0) - base_eff_spd).abs() > 1.0 {
+            return Err(fail_msg(format!("49.99% altered eff_run_spd: {:.1} vs {base_eff_spd:.1}", eff_run_spd(&ui_g0))));
+        }
+        let mp_g0 = measure_seated_mp_regen_delta(&mut cli, actor_id, &mut seated, "grade 0", timeout)?;
+        if mp_g0 < 8 {
+            return Err(fail_msg(format!("grade 0 seated MP regen ({mp_g0}) below expected 9..=10")));
+        }
+
+        // Exact 50.000%: 5635 arrows = 33810 / 67620 -> grade 1 (full speed, 50% regen).
+        let (ui_g1, _) = buy_expect_grade_shift(&mut cli, 1, 1, "50.00% (grade 1)")?;
+        if (eff_run_spd(&ui_g1) - base_eff_spd).abs() > 1.0 {
+            return Err(fail_msg(format!("grade 1 altered eff_run_spd: {:.1} vs {base_eff_spd:.1}", eff_run_spd(&ui_g1))));
+        }
+        let mp_g1 = measure_seated_mp_regen_delta(&mut cli, actor_id, &mut seated, "grade 1", timeout)?;
+        if mp_g1 >= mp_g0 || mp_g1 * 100 < mp_g0 * 35 || mp_g1 * 100 > mp_g0 * 65 {
+            return Err(fail_msg(format!("grade 1 MP regen ({mp_g1}) not ~50% of grade 0 ({mp_g0})")));
+        }
+
+        // Just below canonical 66.6% (333/500): 7505 arrows = 45030 / 67620 (66.593%) -> stays grade 1.
+        let _ = buy_expect_grade_unchanged(&mut cli, 1870, 1, "66.593% (7505 arrows, stays grade 1)")?;
+
+        // At/above canonical 66.6% (333/500): 7506 arrows = 45036 / 67620 (66.602%) -> grade 2 (~50% run_spd).
+        let (ui_g2, _) = buy_expect_grade_shift(&mut cli, 1, 2, "66.602% (7506 arrows, grade 2)")?;
+        let g2_eff = eff_run_spd(&ui_g2);
+        if g2_eff >= base_eff_spd || (g2_eff * 2.0 - base_eff_spd).abs() > 2.5 {
+            return Err(fail_msg(format!("grade 2 eff_run_spd {g2_eff:.1} not ~half of {base_eff_spd:.1}")));
+        }
+
+        // Just below 80%: 9015 arrows = 54090 / 67620 (79.991%) -> stays grade 2.
+        let _ = buy_expect_grade_unchanged(&mut cli, 1509, 2, "79.991% (stays grade 2)")?;
+
+        // Exact 80.000%: 9016 arrows = 54096 / 67620 -> grade 3 (~50% run_spd, canonical 50% regen).
+        let (ui_g3, _) = buy_expect_grade_shift(&mut cli, 1, 3, "80.00% (grade 3)")?;
+        if (eff_run_spd(&ui_g3) - g2_eff).abs() > 1.0 {
+            return Err(fail_msg(format!("grade 3 eff_run_spd {:.1} != grade 2 {g2_eff:.1}", eff_run_spd(&ui_g3))));
+        }
+        // Canonical C4 v2.1 keeps 50% regen at grade 3 (distinguishing it from frozen-parity 10%).
+        let mp_g3 = measure_seated_mp_regen_delta(&mut cli, actor_id, &mut seated, "grade 3", timeout)?;
+        if mp_g3 >= mp_g0 || mp_g3 * 100 < mp_g0 * 35 || mp_g3 * 100 > mp_g0 * 65 {
+            return Err(fail_msg(format!("grade 3 MP regen ({mp_g3}) not ~50% of grade 0 ({mp_g0})")));
+        }
+
+        // Stand back up before testing mobility at grade 3 (99.991%) and immobility at grade 4 (100%).
+        if seated {
+            set_wait_type(&mut cli, actor_id, 1, timeout)?;
+            seated = false;
+        }
+        // Just below 100%: 11269 arrows = 67614 / 67620 (99.991%) -> stays grade 3 (still mobile!).
+        let (ui_g3_hi, _) = buy_expect_grade_unchanged(&mut cli, 2253, 3, "99.991% (stays grade 3)")?;
+        let seq_mv_g3 = cli.next_seq();
+        cli.move_to(ui_g3_hi.x + 80, ui_g3_hi.y, ui_g3_hi.z, ui_g3_hi.x, ui_g3_hi.y, ui_g3_hi.z).map_err(fail_msg)?;
+        let _ = cli
+            .wait_packet(seq_mv_g3, timeout, |p| {
+                p.opcode == Some(0x01)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id
+            })
+            .map_err(|e| fail_ev("grade 3 (99.99%) unexpectedly blocked move_to", e))?;
+
+        // Exact 100.000%: 11270 arrows = 67620 / 67620 -> grade 4 (zero wire run speed, move blocked, 10% regen, cast allowed).
+        let (ui_g4, _) = buy_expect_grade_shift(&mut cli, 1, 4, "100.00% (grade 4)")?;
+        if ui_g4.move_speed_mul.abs() > 1e-6 || eff_run_spd(&ui_g4).abs() > 1e-6 {
+            return Err(fail_msg(format!(
+                "grade 4 UserInfo expected wire move_speed_mul=0.0, got run_spd={} move_speed_mul={}",
+                ui_g4.run_spd, ui_g4.move_speed_mul
+            )));
+        }
+        let seq_mv = cli.next_seq();
+        cli.move_to(ui_g4.x + 250, ui_g4.y, ui_g4.z, ui_g4.x, ui_g4.y, ui_g4.z).map_err(fail_msg)?;
+        let _ = cli
+            .wait_packet(seq_mv, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("grade 4 move was not rejected with ActionFailed(0x25)", e))?;
+        if cli.packets_from(seq_mv).any(|p| p.opcode == Some(0x01) && p.body.len() >= 5 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id) {
+            return Err(fail_msg("grade 4 unexpectedly emitted MoveToLocation(0x01)"));
+        }
+        let mp_g4 = measure_seated_mp_regen_delta(&mut cli, actor_id, &mut seated, "grade 4", timeout)?;
+        if mp_g4 >= mp_g1 || mp_g4 >= mp_g3 || mp_g4 * 100 > mp_g0 * 25 {
+            return Err(fail_msg(format!("grade 4 MP regen ({mp_g4}) not ~10% of grade 0 ({mp_g0}) (g1={mp_g1}, g3={mp_g3})")));
+        }
+        if seated {
+            set_wait_type(&mut cli, actor_id, 1, timeout)?;
+            seated = false;
+        }
+        let _ = seated;
+        // C4 v2.1: skill cast remains allowed at grade 4.
+        let msu_g4 = cast_skill_wait_start(&mut cli, actor_id, SELF_HEAL_SKILL_ID, "grade 4 cast allowed", timeout)?;
+        let wait_g4_ms = u64::try_from(msu_g4.hit_time_ms.max(0)).unwrap_or(5000).saturating_add(400);
+        cli.pump(Duration::from_millis(wait_g4_ms));
+
+        // Shop buy over max_load refused.
+        let (list_id, _) = fetch_admin_shop_ids(&mut cli, "supply-arrows", timeout).map_err(fail_msg)?;
+        let seq_over = cli.next_seq();
+        send_purchase_many_raw(&mut cli, list_id, &[(WOODEN_ARROW_ID, 1)]).map_err(fail_msg)?;
+        let _ = cli
+            .wait_packet(seq_over, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("overweight shop buy was not rejected with ActionFailed(0x25)", e))?;
+
+        // Ground pickup refusal at >100% weight via -3 CON henna (CON 27 -> 24, max_load 67620 -> 62100).
+        let seq_t1 = cli.next_seq();
+        cli.trash_item(arrow_obj, 500).map_err(fail_msg)?; // 10770 arrows = 64620 load
+        let _ = cli.wait_packet(seq_t1, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        admin_set_level(&mut cli, 20, timeout).map_err(fail_msg)?;
+        admin_change_class(&mut cli, HUMAN_WIZARD_CLASS_ID, timeout).map_err(fail_msg)?;
+        admin_give_adena(&mut cli, "WeightHero1", 100_000, timeout).map_err(fail_msg)?;
+        let _ = admin_shop_buy(&mut cli, "tattoo-dyes", DYE_STR1_CON_MINUS3_ID, 10, timeout).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(&mut cli, SYMBOL_MAKER_MARSDEN_ID, SYMBOL_MAKER_MARSDEN_SPOT, timeout).map_err(fail_msg)?;
+        let seq_h = cli.next_seq();
+        cli.henna_equip(SYMBOL_STR1_CON_MINUS3_ID).map_err(fail_msg)?;
+        let h_etc = cli
+            .wait_packet(seq_h, timeout, |p| p.opcode == Some(0xf3))
+            .map_err(|e| fail_ev("CON-3 henna equip did not trigger grade-4 EtcStatusUpdate", e))?;
+        let h_grade = decode_etc_status_update(&h_etc.body)
+            .map_err(|e| fail_msg(format!("CON-3 henna decode EtcStatusUpdate: {e}")))?[1];
+        if h_grade != 4 {
+            return Err(fail_msg(format!("CON-3 henna expected weight grade 4, got {h_grade}")));
+        }
+        let ui_henna = request_live_user_info(&mut cli, actor_id, timeout).map_err(fail_msg)?;
+        let seq_drop = cli.next_seq();
+        cli.drop_item(arrow_obj, 1, ui_henna.x, ui_henna.y, ui_henna.z).map_err(fail_msg)?;
+        let drop_pkt = cli
+            .wait_packet(seq_drop, timeout, |p| {
+                p.opcode == Some(0x0b)
+                    && decode_spawn_item(&p.body).is_ok_and(|d| d.item_id == WOODEN_ARROW_ID && d.amount == 1)
+            })
+            .map_err(|e| fail_ev("drop 1 arrow missing SpawnItem(0x0b)", e))?;
+        let drop_info = decode_spawn_item(&drop_pkt.body).map_err(|e| fail_msg(format!("decode SpawnItem: {e}")))?;
+        let seq_pk = cli.next_seq();
+        cli.action(drop_info.object_id, drop_info.x, drop_info.y, drop_info.z, false).map_err(fail_msg)?;
+        let _ = cli
+            .wait_packet(seq_pk, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("overweight pickup was not rejected with ActionFailed(0x25)", e))?;
+        let _ = cli
+            .wait_packet(seq_pk, timeout, |p| {
+                p.opcode == Some(0x64)
+                    && decode_system_message(&p.body).is_ok_and(|m| m.message_id == SYSMSG_WEIGHT_LIMIT_ID)
+            })
+            .map_err(|e| fail_ev("overweight pickup missing SystemMessage(422)", e))?;
+
+        // Positive control: trash 5770 arrows -> grade 0, run_spd restored, move & pickup succeed.
+        let seq_clr = cli.next_seq();
+        cli.trash_item(arrow_obj, 5770).map_err(fail_msg)?;
+        let etc_clr = cli
+            .wait_packet(seq_clr, timeout, |p| p.opcode == Some(0xf3))
+            .map_err(|e| fail_ev("clearing overweight missing EtcStatusUpdate(0xf3)", e))?;
+        if decode_etc_status_update(&etc_clr.body).map_err(|e| fail_msg(format!("decode 0xf3: {e}")))?[1] != 0 {
+            return Err(fail_msg("weight grade did not return to 0 after trashing arrows"));
+        }
+        let ui_clr = request_live_user_info(&mut cli, actor_id, timeout).map_err(fail_msg)?;
+        if (eff_run_spd(&ui_clr) - base_eff_spd).abs() > 1.0 {
+            return Err(fail_msg(format!("eff_run_spd not restored after clearing weight: {:.1} vs {base_eff_spd:.1}", eff_run_spd(&ui_clr))));
+        }
+        let seq_mv_ok = cli.next_seq();
+        cli.move_to(ui_clr.x + 120, ui_clr.y, ui_clr.z, ui_clr.x, ui_clr.y, ui_clr.z).map_err(fail_msg)?;
+        let _ = cli
+            .wait_packet(seq_mv_ok, timeout, |p| {
+                p.opcode == Some(0x01)
+                    && p.body.len() >= 5
+                    && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == actor_id
+            })
+            .map_err(|e| fail_ev("move after clearing weight did not emit MoveToLocation(0x01)", e))?;
+        let seq_pk_ok = cli.next_seq();
+        cli.action(drop_info.object_id, drop_info.x, drop_info.y, drop_info.z, false).map_err(fail_msg)?;
+        let _ = cli
+            .wait_packet(seq_pk_ok, timeout, |p| {
+                p.opcode == Some(0x64)
+                    && decode_system_message(&p.body).is_ok_and(|m| m.message_id == 30 || m.message_id == 53)
+            })
+            .map_err(|e| fail_ev("pickup after clearing weight failed", e))?;
+
+        Ok(format!(
+            "thresholds 49.99%/50%/66.59%/66.60%/79.99%/80%/99.99%/100% verified; seated_mp_10s g0={mp_g0} g1={mp_g1} g3={mp_g3} g4={mp_g4}; eff_run_spd base={base_eff_spd:.1} g2={g2_eff:.1} g4=0.0; move/shop/pickup blocked & restored"
+        ))
+    })();
+    cli.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn check_d1_grade_penalties(
+    game_port: u16,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    let (mut cli, ui0) = login_or_create_char(game_port, "headless_gp1", "GradeHero1", HUMAN_FIGHTER_CLASS_ID, timeout)
+        .map_err(fail_msg)?;
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        let actor_id = ui0.actor_id;
+        // One lightweight weapon + one lightweight armor/jewel per grade (None/D/C/B/A/S).
+        let specs: [(&str, &str, i32, &str, i32); 6] = [
+            ("none", "weapon-none", 1300, "armor-none", 112),
+            ("d", "weapon-d", 1376, "armor-d", 847),
+            ("c", "weapon-c", 4707, "armor-c", 119),
+            ("b", "weapon-b", 243, "armor-b", 856),
+            ("a", "weapon-a", 5608, "armor-a", 862),
+            ("s", "weapon-s", 6366, "armor-s", 858),
+        ];
+        let mut gear: Vec<(&str, i32, i32)> = Vec::with_capacity(6);
+        for (grade, wcat, wid, acat, aid) in specs {
+            let il_w = admin_shop_buy(&mut cli, wcat, wid, 1, timeout).map_err(fail_msg)?;
+            let w_obj = il_w.iter().find(|i| i.item_id == wid && !i.equipped)
+                .ok_or_else(|| fail_msg(format!("missing {grade} weapon {wid}")))?.object_id;
+            let il_a = admin_shop_buy(&mut cli, acat, aid, 1, timeout).map_err(fail_msg)?;
+            let a_obj = il_a.iter().find(|i| i.item_id == aid && !i.equipped)
+                .ok_or_else(|| fail_msg(format!("missing {grade} armor {aid}")))?.object_id;
+            gear.push((grade, w_obj, a_obj));
+        }
+
+        let equip_measure_unequip = |cli: &mut C4WireClient, obj_id: i32, expect_pen: i32, label: &str| -> Result<crate::wire_client::UserInfoPacket, (String, Option<String>)> {
+            let seq_e = cli.next_seq();
+            cli.use_item(obj_id).map_err(fail_msg)?;
+            let _ = cli
+                .wait_packet(seq_e, timeout, |p| {
+                    p.opcode == Some(0x1b)
+                        && decode_items_list(&p.body)
+                            .is_ok_and(|il| il.items.iter().any(|i| i.object_id == obj_id && i.equipped))
+                })
+                .map_err(|e| fail_ev(format!("{label}: equip did not reflect in ItemsList"), e))?;
+            if expect_pen == 1 {
+                let etc_pkt = cli
+                    .wait_packet(seq_e, timeout, |p| p.opcode == Some(0xf3))
+                    .map_err(|e| fail_ev(format!("{label}: missing EtcStatusUpdate(0xf3) setting expertisePenalty=1"), e))?;
+                let flag = decode_etc_status_update(&etc_pkt.body)
+                    .map_err(|e| fail_msg(format!("{label}: decode 0xf3: {e}")))?[4];
+                if flag != 1 {
+                    return Err(fail_msg(format!("{label}: expected expertisePenalty=1, got {flag}")));
+                }
+            } else if let Ok(etc_pkt) = cli.wait_packet(seq_e, Duration::from_millis(250), |p| p.opcode == Some(0xf3)) {
+                let flag = decode_etc_status_update(&etc_pkt.body)
+                    .map_err(|e| fail_msg(format!("{label}: decode 0xf3: {e}")))?[4];
+                if flag != 0 {
+                    return Err(fail_msg(format!("{label}: expected expertisePenalty=0, got {flag}")));
+                }
+            }
+            let ui = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
+            let seq_u = cli.next_seq();
+            cli.use_item(obj_id).map_err(fail_msg)?;
+            let _ = cli
+                .wait_packet(seq_u, timeout, |p| {
+                    p.opcode == Some(0x1b)
+                        && decode_items_list(&p.body)
+                            .is_ok_and(|il| il.items.iter().any(|i| i.object_id == obj_id && !i.equipped))
+                })
+                .map_err(|e| fail_ev(format!("{label}: unequip did not reflect in ItemsList"), e))?;
+            if expect_pen == 1 {
+                let etc_u = cli
+                    .wait_packet(seq_u, timeout, |p| p.opcode == Some(0xf3))
+                    .map_err(|e| fail_ev(format!("{label}: missing EtcStatusUpdate(0xf3) clearing expertisePenalty"), e))?;
+                let flag = decode_etc_status_update(&etc_u.body)
+                    .map_err(|e| fail_msg(format!("{label}: decode unequip 0xf3: {e}")))?[4];
+                if flag != 0 {
+                    return Err(fail_msg(format!("{label}: unequip expected expertisePenalty=0, got {flag}")));
+                }
+            } else {
+                cli.pump(Duration::from_millis(80));
+            }
+            Ok(ui)
+        };
+
+        // Ensure starter weapon is unequipped so only the item under test controls grade rank.
+        let init_items = request_items_list(&mut cli, timeout).map_err(fail_msg)?;
+        for it in init_items.into_iter().filter(|i| i.equipped) {
+            let sq = cli.next_seq();
+            cli.use_item(it.object_id).map_err(fail_msg)?;
+            let _ = cli.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        }
+        let base_ui = request_live_user_info(&mut cli, actor_id, timeout).map_err(fail_msg)?;
+
+        // Stage 0: Lv 1 (Expertise 0) — None OK, D/C/B/A/S weapon AND armor penalized to ~0.22x.
+        let _ = equip_measure_unequip(&mut cli, gear[0].1, 0, "lv1 none weapon")?;
+        let _ = equip_measure_unequip(&mut cli, gear[0].2, 0, "lv1 none armor")?;
+        let mut pen_weapon = Vec::new();
+        let mut pen_armor = Vec::new();
+        for &(grade, w_obj, a_obj) in &gear[1..] {
+            let uw = equip_measure_unequip(&mut cli, w_obj, 1, &format!("lv1 {grade} weapon"))?;
+            let ua = equip_measure_unequip(&mut cli, a_obj, 1, &format!("lv1 {grade} armor"))?;
+            let base_eff = eff_run_spd(&base_ui);
+            let uw_eff = eff_run_spd(&uw);
+            let ua_eff = eff_run_spd(&ua);
+            if uw_eff > base_eff * 0.26 || ua_eff > base_eff * 0.26 {
+                return Err(fail_msg(format!(
+                    "lv1 {grade} did not drop eff_run_spd to ~0.22x: base={base_eff:.1} w={uw_eff:.1} a={ua_eff:.1}"
+                )));
+            }
+            if ua.atk_spd * 100 > base_ui.atk_spd * 26 || ua.cast_spd * 100 > base_ui.cast_spd * 26 {
+                return Err(fail_msg(format!(
+                    "lv1 {grade} armor did not drop atk/cast spd to ~0.22x: base=({},{}) got=({},{})",
+                    base_ui.atk_spd, base_ui.cast_spd, ua.atk_spd, ua.cast_spd
+                )));
+            }
+            pen_weapon.push(uw);
+            pen_armor.push(ua);
+        }
+
+        // Stages 1..5: unlock D (20 Warrior), C (40 Gladiator), B (52), A (61), S (76).
+        let stages: [(usize, Option<i32>, i32); 5] = [
+            (1, Some(WARRIOR_CLASS_ID), 20),
+            (2, Some(GLADIATOR_CLASS_ID), 40),
+            (3, None, 52),
+            (4, None, 61),
+            (5, None, 76),
+        ];
+        for (idx, class_opt, lvl) in stages {
+            admin_set_level(&mut cli, lvl, timeout).map_err(fail_msg)?;
+            if let Some(cid) = class_opt {
+                admin_change_class(&mut cli, cid, timeout).map_err(fail_msg)?;
+            }
+            let (grade, w_obj, a_obj) = gear[idx];
+            // Positive control: matching Expertise clears penalty and restores ~4.5x speed over penalized.
+            let ok_w = equip_measure_unequip(&mut cli, w_obj, 0, &format!("lv{lvl} {grade} weapon ok"))?;
+            let ok_a = equip_measure_unequip(&mut cli, a_obj, 0, &format!("lv{lvl} {grade} armor ok"))?;
+            let base_eff = eff_run_spd(&base_ui);
+            let ok_w_eff = eff_run_spd(&ok_w);
+            let ok_a_eff = eff_run_spd(&ok_a);
+            if ok_w_eff < base_eff * 0.90 || ok_a_eff < base_eff * 0.90 {
+                return Err(fail_msg(format!(
+                    "lv{lvl} matching Expertise for {grade} did not restore eff_run_spd: base={base_eff:.1} w={ok_w_eff:.1} a={ok_a_eff:.1}"
+                )));
+            }
+            if ok_a.atk_spd <= pen_armor[idx - 1].atk_spd * 3 || ok_w.cast_spd <= pen_weapon[idx - 1].cast_spd * 3 {
+                return Err(fail_msg(format!(
+                    "lv{lvl} matching Expertise for {grade} did not clear atk/cast penalty"
+                )));
+            }
+            // Next grade above Expertise must still penalize both weapon and armor.
+            if let Some(&(next_grade, nw_obj, na_obj)) = gear.get(idx + 1) {
+                let nw = equip_measure_unequip(&mut cli, nw_obj, 1, &format!("lv{lvl} {next_grade} weapon pen"))?;
+                let na = equip_measure_unequip(&mut cli, na_obj, 1, &format!("lv{lvl} {next_grade} armor pen"))?;
+                let base_eff = eff_run_spd(&base_ui);
+                let nw_eff = eff_run_spd(&nw);
+                let na_eff = eff_run_spd(&na);
+                if nw_eff > base_eff * 0.26 || na_eff > base_eff * 0.26 {
+                    return Err(fail_msg(format!(
+                        "lv{lvl} {next_grade} lost grade penalty prematurely: base={base_eff:.1} w={nw_eff:.1} a={na_eff:.1}"
+                    )));
+                }
+            }
+        }
+
+        Ok("D/C/B/A/S weapon & armor grade penalties (~0.22x atk_spd/cast_spd/run_spd + EtcStatusUpdate[4]=1) and matching Expertise lv20/40/52/61/76 positive controls verified".to_string())
+    })();
+    cli.logout_graceful(Duration::from_secs(2));
+    res
+}
+
+fn check_d1_inventory_warehouse_slot_limits(
+    game_port: u16,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
+    // 1. Human (race 0): 80 inventory / 100 personal warehouse.
+    let (mut h, h_ui) = login_or_create_char(game_port, "headless_sl1", "SlotHuman1", HUMAN_FIGHTER_CLASS_ID, timeout)
+        .map_err(fail_msg)?;
+    // 2. Dwarf (race 4): 100 inventory / 120 personal warehouse.
+    let (mut d, _d_ui) = login_or_create_char(game_port, "headless_sl2", "SlotDwarf1", DWARVEN_FIGHTER_CLASS_ID, timeout)
+        .map_err(fail_msg)?;
+
+    let res = (|| -> Result<String, (String, Option<String>)> {
+        let h_ex = request_ex_storage_max(&mut h, timeout).map_err(fail_msg)?;
+        let d_ex = request_ex_storage_max(&mut d, timeout).map_err(fail_msg)?;
+        if h_ex.inventory != 80 || h_ex.warehouse != 100 {
+            return Err(fail_msg(format!("Human ExStorageMaxCount expected (80,100), got ({},{})", h_ex.inventory, h_ex.warehouse)));
+        }
+        if d_ex.inventory != 100 || d_ex.warehouse != 120 {
+            return Err(fail_msg(format!("Dwarf ExStorageMaxCount expected (100,120), got ({},{})", d_ex.inventory, d_ex.warehouse)));
+        }
+
+        // Pull lightweight (<=600 mass) non-stackable Armor/Jewel items so 100-121 items
+        // stay far below max_load for both Human and Dwarf.
+        let (_, an_ids) = fetch_admin_shop_ids(&mut h, "armor-none", timeout).map_err(fail_msg)?;
+        let (_, ad_ids) = fetch_admin_shop_ids(&mut h, "armor-d", timeout).map_err(fail_msg)?;
+        let (_, ac_ids) = fetch_admin_shop_ids(&mut h, "armor-c", timeout).map_err(fail_msg)?;
+        let (_, ab_ids) = fetch_admin_shop_ids(&mut h, "armor-b", timeout).map_err(fail_msg)?;
+        let light_none_allow: &[i32] = &[112, 113, 114, 115, 116, 118, 845, 846, 875, 876, 877, 878, 906, 907, 908, 909, 1506, 1507, 1508, 1509, 53, 54, 2490, 2491, 52, 624];
+        let light_d_allow: &[i32] = &[847, 848, 849, 850, 851, 879, 880, 881, 882, 890, 910, 911, 912, 913, 914, 614, 615, 616, 617];
+        let light_c_allow: &[i32] = &[119, 852, 853, 854, 855, 857, 883, 884, 885, 886, 888, 915, 916, 917, 919, 619, 620, 499, 618, 2492, 529, 531, 533, 535, 537, 539, 543, 545, 549, 551, 541, 608, 1149, 2414, 2456, 2458, 2460, 2461, 2462, 2468];
+        let light_b_allow: &[i32] = &[117, 856, 859, 860, 861, 863, 864, 865, 866, 867, 869, 870, 873, 874, 887, 891, 892, 894, 895, 896, 897, 898, 900, 901, 904, 905, 918, 921, 922, 923, 925, 926, 927, 928, 929, 931, 932, 935, 936, 568, 621, 527, 528, 521, 524, 525, 526, 530, 532, 534, 536, 538, 540, 542, 544, 514, 519, 546, 548, 550, 552, 513, 523, 654, 656, 659, 661, 663, 665, 667, 669, 671, 642, 643, 645, 655, 657, 658, 660, 662, 664, 666, 668, 670, 672, 674, 522, 501, 505, 511, 2416, 2417, 2475, 2480, 2481, 2485, 2486, 5722, 5723, 5724, 503, 612, 2415, 2464, 2465, 2466, 2467, 2487, 5710, 5711, 5712, 5714, 5715, 5716, 5718, 5719, 5720];
+        let pool_light_none: Vec<i32> = light_none_allow.iter().copied().filter(|id| an_ids.contains(id)).collect();
+        let pool_light_d: Vec<i32> = light_d_allow.iter().copied().filter(|id| ad_ids.contains(id)).collect();
+        let pool_light_c: Vec<i32> = light_c_allow.iter().copied().filter(|id| ac_ids.contains(id)).collect();
+        let pool_light_b: Vec<i32> = light_b_allow.iter().copied().filter(|id| ab_ids.contains(id)).collect();
+
+        // Exclude starter items from buy list; buy in category chunks.
+        let buy_unique_non_stack = |cli: &mut C4WireClient, need: usize, already_used: &mut BTreeSet<i32>, label: &str| -> Result<Vec<ItemListEntry>, (String, Option<String>)> {
+            let mut bought = request_items_list(cli, timeout).map_err(fail_msg)?;
+            let mut rem = need;
+            for (cat, pool) in [
+                ("armor-none", &pool_light_none),
+                ("armor-d", &pool_light_d),
+                ("armor-c", &pool_light_c),
+                ("armor-b", &pool_light_b),
+            ] {
+                if rem == 0 {
+                    break;
+                }
+                let pick: Vec<(i32, i32)> = pool
+                    .iter()
+                    .copied()
+                    .filter(|id| !already_used.contains(id) && !bought.iter().any(|b| b.item_id == *id))
+                    .take(rem)
+                    .map(|id| (id, 1))
+                    .collect();
+                if !pick.is_empty() {
+                    for &(id, _) in &pick {
+                        already_used.insert(id);
+                    }
+                    rem -= pick.len();
+                    bought = admin_shop_buy_many(cli, cat, &pick, timeout)
+                        .map_err(|e| fail_msg(format!("{label}: {e}")))?;
+                }
+            }
+            if rem > 0 {
+                return Err(fail_msg(format!("{label}: exhausted item pool with {rem} still needed")));
+            }
+            Ok(bought)
+        };
+
+        // --- HUMAN: 80 inventory cap ---
+        let mut h_used = BTreeSet::new();
+        let h_init = request_items_list(&mut h, timeout).map_err(fail_msg)?;
+        let h_need_80 = 80usize.saturating_sub(h_init.len());
+        let h_items_80 = buy_unique_non_stack(&mut h, h_need_80, &mut h_used, "Human fill 80")?;
+        if h_items_80.len() != 80 {
+            return Err(fail_msg(format!("Human expected 80 inventory slots, got {}", h_items_80.len())));
+        }
+        // 81st distinct item refused.
+        let h_extra_id = pool_light_b.iter().copied().find(|id| !h_used.contains(id) && !h_items_80.iter().any(|b| b.item_id == *id))
+            .ok_or_else(|| fail_msg("missing 81st Human test item"))?;
+        let (lid_d, _) = fetch_admin_shop_ids(&mut h, "armor-b", timeout).map_err(fail_msg)?;
+        let seq_h81 = h.next_seq();
+        send_purchase_many_raw(&mut h, lid_d, &[(h_extra_id, 1)]).map_err(fail_msg)?;
+        let _ = h.wait_packet(seq_h81, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Human 81st item buy was not rejected with ActionFailed(0x25)", e))?;
+        if read_char_item_slots_ro(db_path, "SlotHuman1").map_err(fail_msg)? != 80 {
+            return Err(fail_msg("Human inventory exceeded 80 slots in DB"));
+        }
+
+        // Stackable merge positive control at 80/80 + pickup slot refusal at 80/80.
+        let drop_cand = h_items_80.iter().find(|i| !i.equipped && h_used.contains(&i.item_id))
+            .ok_or_else(|| fail_msg("missing unequipped non-adena item on Human"))?.object_id;
+        let seq_dt = h.next_seq();
+        h.trash_item(drop_cand, 1).map_err(fail_msg)?;
+        let _ = h.wait_packet(seq_dt, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        let _ = admin_shop_buy(&mut h, "supply-arrows", WOODEN_ARROW_ID, 1, timeout).map_err(fail_msg)?;
+        let h_merged = admin_shop_buy(&mut h, "supply-arrows", WOODEN_ARROW_ID, 1, timeout).map_err(fail_msg)?;
+        if h_merged.len() != 80 || h_merged.iter().find(|i| i.item_id == WOODEN_ARROW_ID).map(|i| i.amount) != Some(2) {
+            return Err(fail_msg("stackable merge at 80/80 did not preserve 80 slots & amount=2"));
+        }
+        // Ground pickup refusal at 80/80.
+        let drop_cand2 = h_merged.iter().find(|i| !i.equipped && h_used.contains(&i.item_id))
+            .ok_or_else(|| fail_msg("missing bought unequipped item on Human"))?.object_id;
+        let seq_hd = h.next_seq();
+        h.drop_item(drop_cand2, 1, h_ui.x, h_ui.y, h_ui.z).map_err(fail_msg)?;
+        let hd_pkt = h.wait_packet(seq_hd, timeout, |p| {
+            p.opcode == Some(0x0b) && decode_spawn_item(&p.body).is_ok_and(|x| x.amount == 1 && (x.x - h_ui.x).abs() <= 200)
+        }).map_err(|e| {
+            let ops: Vec<String> = h.packets_from(seq_hd).map(|p| format!("{:?}", p.opcode)).collect();
+            fail_ev("Human drop for pickup-cap test failed", format!("{e} ops={ops:?}"))
+        })?;
+        let hd_info = decode_spawn_item(&hd_pkt.body).map_err(|e| fail_msg(format!("decode SpawnItem: {e}")))?;
+        // Refill slot 80 with a new unique item, then try picking up the dropped item.
+        let h_after_refill = buy_unique_non_stack(&mut h, 1, &mut h_used, "Human refill 80")?;
+        if h_after_refill.len() != 80 {
+            return Err(fail_msg("Human refill to 80 failed"));
+        }
+        let seq_hpk = h.next_seq();
+        h.action(hd_info.object_id, hd_info.x, hd_info.y, hd_info.z, false).map_err(fail_msg)?;
+        let _ = h.wait_packet(seq_hpk, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Human pickup at 80/80 not rejected with ActionFailed(0x25)", e))?;
+        let _ = h.wait_packet(seq_hpk, timeout, |p| {
+            p.opcode == Some(0x64) && decode_system_message(&p.body).is_ok_and(|m| m.message_id == SYSMSG_INVENTORY_FULL_ID)
+        }).map_err(|e| fail_ev("Human pickup at 80/80 missing SystemMessage(129)", e))?;
+
+        // --- HUMAN: 100 warehouse cap ---
+        // Trash the arrow stack to make room for adena (or adena takes 1 slot if missing).
+        let h_arrow = h_after_refill.iter().find(|i| i.item_id == WOODEN_ARROW_ID).map(|i| i.object_id);
+        if let Some(ao) = h_arrow {
+            let sq = h.next_seq();
+            h.trash_item(ao, 2).map_err(fail_msg)?;
+            let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        }
+        admin_give_adena(&mut h, "SlotHuman1", 50_000, timeout).map_err(fail_msg)?;
+        admin_teleport_and_appear(&mut h, WAREHOUSE_WILFORD_SPOT.0, WAREHOUSE_WILFORD_SPOT.1, WAREHOUSE_WILFORD_SPOT.2, timeout).map_err(fail_msg)?;
+        let h_pre_dep = request_items_list(&mut h, timeout).map_err(fail_msg)?;
+        let dep1: Vec<(i32, i32)> = h_pre_dep.iter()
+            .filter(|i| !i.equipped && i.item_id != 57 && i.amount == 1)
+            .map(|i| (i.object_id, 1))
+            .collect();
+        let dep1_len = dep1.len();
+        let _ = talk_to_npc_at(&mut h, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.bypass("warehouse deposit").map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x41)).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.warehouse_deposit_items(&dep1).map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+
+        let need_wh_100 = 100usize.saturating_sub(dep1_len);
+        let h_mid = buy_unique_non_stack(&mut h, need_wh_100, &mut h_used, "Human WH fill 100")?;
+        let dep2: Vec<(i32, i32)> = h_mid.iter()
+            .filter(|i| !i.equipped && i.item_id != 57 && i.amount == 1)
+            .take(need_wh_100)
+            .map(|i| (i.object_id, 1))
+            .collect();
+        let _ = talk_to_npc_at(&mut h, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.bypass("warehouse deposit").map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x41)).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.warehouse_deposit_items(&dep2).map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        if read_account_wh_slots_ro(db_path, "headless_sl1").map_err(fail_msg)? != 100 {
+            return Err(fail_msg("Human WH did not reach exactly 100 slots"));
+        }
+
+        // Refill Human inventory to 80 (now has 100 in WH and >=1 unequipped item in bag).
+        // Non-stackable items occupy separate slots in both bag and WH even if an ID was
+        // previously deposited; reserve 1 brand-new item ID not in `h_used` for the 101st deposit.
+        let h_wh_used = h_used.clone();
+        let h_cur = request_items_list(&mut h, timeout).map_err(fail_msg)?;
+        let h_need_refill = 80usize.saturating_sub(h_cur.len());
+        let mut h_refill_used = BTreeSet::new();
+        let h_refill2 = if h_need_refill > 0 {
+            let h_first = buy_unique_non_stack(&mut h, 1, &mut h_used, "Human 101st WH item")?;
+            let rem = h_need_refill - 1;
+            if rem > 0 {
+                h_refill_used.extend(h_first.iter().filter(|i| !h_wh_used.contains(&i.item_id)).map(|i| i.item_id));
+                buy_unique_non_stack(&mut h, rem, &mut h_refill_used, "Human refill 80 for WH checks")?
+            } else {
+                h_first
+            }
+        } else {
+            h_cur
+        };
+        if h_refill2.len() != 80 {
+            return Err(fail_msg(format!("Human refill 80 expected 80 slots, got {}", h_refill2.len())));
+        }
+        let wh_101_obj = h_refill2.iter().find(|i| !i.equipped && i.item_id != 57 && i.amount == 1 && !h_wh_used.contains(&i.item_id))
+            .ok_or_else(|| fail_msg("missing 101st distinct WH deposit item"))?.object_id;
+        // 101st warehouse deposit refused.
+        let _ = talk_to_npc_at(&mut h, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.bypass("warehouse deposit").map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x41)).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.warehouse_deposit_items(&[(wh_101_obj, 1)]).map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Human 101st WH deposit not rejected with ActionFailed(0x25)", e))?;
+        if read_account_wh_slots_ro(db_path, "headless_sl1").map_err(fail_msg)? != 100 {
+            return Err(fail_msg("Human WH exceeded 100 slots in DB"));
+        }
+
+        // Warehouse withdraw refused at 80/80 inventory; succeeds after freeing 1 slot.
+        let wh_first_id: i32 = open_db_ro(db_path).map_err(fail_msg)?
+            .query_row(
+                "SELECT id FROM account_warehouse_items WHERE accountName = 'headless_sl1' COLLATE NOCASE AND amount > 0 ORDER BY id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| fail_msg(format!("query first WH item: {e}")))?;
+        let sq = h.next_seq();
+        h.bypass("warehouse withdraw").map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x42)).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.warehouse_withdraw_items(&[(wh_first_id, 1)]).map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Human WH withdraw at 80/80 not rejected with ActionFailed(0x25)", e))?;
+        let _ = h.wait_packet(sq, timeout, |p| {
+            p.opcode == Some(0x64) && decode_system_message(&p.body).is_ok_and(|m| m.message_id == SYSMSG_INVENTORY_FULL_ID)
+        }).map_err(|e| fail_ev("Human WH withdraw at 80/80 missing SystemMessage(129)", e))?;
+        open_admin_panel(&mut h, timeout).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.trash_item(wh_101_obj, 1).map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        let _ = talk_to_npc_at(&mut h, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.bypass("warehouse withdraw").map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x42)).map_err(fail_msg)?;
+        let sq = h.next_seq();
+        h.warehouse_withdraw_items(&[(wh_first_id, 1)]).map_err(fail_msg)?;
+        let _ = h.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b))
+            .map_err(|e| fail_ev("Human WH withdraw with 79/80 failed", e))?;
+        if read_account_wh_slots_ro(db_path, "headless_sl1").map_err(fail_msg)? != 99 {
+            return Err(fail_msg("Human WH count expected 99 after valid withdraw"));
+        }
+
+        // --- DWARF: 100 inventory cap / 120 warehouse cap ---
+        let mut d_used = BTreeSet::new();
+        let d_init = request_items_list(&mut d, timeout).map_err(fail_msg)?;
+        let d_items_100 = buy_unique_non_stack(&mut d, 100usize.saturating_sub(d_init.len()), &mut d_used, "Dwarf fill 100")?;
+        if d_items_100.len() != 100 {
+            return Err(fail_msg(format!("Dwarf expected 100 inventory slots (above Human 80), got {}", d_items_100.len())));
+        }
+        let d_extra_id = pool_light_b.iter().copied().find(|id| !d_used.contains(id) && !d_items_100.iter().any(|b| b.item_id == *id))
+            .ok_or_else(|| fail_msg("missing 101st Dwarf test item"))?;
+        let (d_lid_d, _) = fetch_admin_shop_ids(&mut d, "armor-b", timeout).map_err(fail_msg)?;
+        let sq = d.next_seq();
+        send_purchase_many_raw(&mut d, d_lid_d, &[(d_extra_id, 1)]).map_err(fail_msg)?;
+        let _ = d.wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Dwarf 101st item buy not rejected with ActionFailed(0x25)", e))?;
+        if read_char_item_slots_ro(db_path, "SlotDwarf1").map_err(fail_msg)? != 100 {
+            return Err(fail_msg("Dwarf inventory exceeded 100 slots in DB"));
+        }
+
+        // Free 1 slot on Dwarf to hold adena, teleport to Wilford, deposit into WH up to 120.
+        let d_drop_one = d_items_100.iter().find(|i| !i.equipped && i.item_id != 57 && i.amount == 1)
+            .ok_or_else(|| fail_msg("missing unequipped item on Dwarf"))?.object_id;
+        let sq = d.next_seq();
+        d.trash_item(d_drop_one, 1).map_err(fail_msg)?;
+        let _ = d.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        admin_give_adena(&mut d, "SlotDwarf1", 50_000, timeout).map_err(fail_msg)?;
+        admin_teleport_and_appear(&mut d, WAREHOUSE_WILFORD_SPOT.0, WAREHOUSE_WILFORD_SPOT.1, WAREHOUSE_WILFORD_SPOT.2, timeout).map_err(fail_msg)?;
+        let d_pre_dep = request_items_list(&mut d, timeout).map_err(fail_msg)?;
+        let d_dep1: Vec<(i32, i32)> = d_pre_dep.iter()
+            .filter(|i| !i.equipped && i.item_id != 57 && i.amount == 1)
+            .map(|i| (i.object_id, 1))
+            .collect();
+        let d_dep1_len = d_dep1.len();
+        let _ = talk_to_npc_at(&mut d, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout).map_err(fail_msg)?;
+        let sq = d.next_seq();
+        d.bypass("warehouse deposit").map_err(fail_msg)?;
+        let _ = d.wait_packet(sq, timeout, |p| p.opcode == Some(0x41)).map_err(fail_msg)?;
+        let sq = d.next_seq();
+        d.warehouse_deposit_items(&d_dep1).map_err(fail_msg)?;
+        let _ = d.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+
+        let d_need_wh_120 = 120usize.saturating_sub(d_dep1_len);
+        let d_wh_used = d_used.clone();
+        // Reserve 1 brand-new item ID not in Dwarf WH for the 121st deposit check,
+        // and fill the remaining `d_need_wh_120` slots with fresh non-stackable items.
+        let d_first = buy_unique_non_stack(&mut d, 1, &mut d_used, "Dwarf 121st WH item")?;
+        let d_121_obj = d_first.iter()
+            .find(|i| !i.equipped && i.item_id != 57 && i.amount == 1 && !d_wh_used.contains(&i.item_id))
+            .ok_or_else(|| fail_msg("missing 121st distinct Dwarf WH deposit item"))?
+            .object_id;
+        let mut d_refill_used = BTreeSet::new();
+        d_refill_used.extend(d_first.iter().filter(|i| !d_wh_used.contains(&i.item_id)).map(|i| i.item_id));
+        let d_mid = if d_need_wh_120 > 0 {
+            buy_unique_non_stack(&mut d, d_need_wh_120, &mut d_refill_used, "Dwarf WH fill 120")?
+        } else {
+            d_first
+        };
+        let d_dep2_vec: Vec<(i32, i32)> = d_mid.iter()
+            .filter(|i| !i.equipped && i.item_id != 57 && i.amount == 1 && i.object_id != d_121_obj)
+            .take(d_need_wh_120)
+            .map(|i| (i.object_id, 1))
+            .collect();
+        if d_dep2_vec.len() != d_need_wh_120 {
+            return Err(fail_msg(format!(
+                "Dwarf WH fill expected {d_need_wh_120} items, got {}",
+                d_dep2_vec.len()
+            )));
+        }
+        let d_dep2 = d_dep2_vec.as_slice();
+        let _ = talk_to_npc_at(&mut d, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout).map_err(fail_msg)?;
+        let sq = d.next_seq();
+        d.bypass("warehouse deposit").map_err(fail_msg)?;
+        let _ = d.wait_packet(sq, timeout, |p| p.opcode == Some(0x41)).map_err(fail_msg)?;
+        let sq = d.next_seq();
+        d.warehouse_deposit_items(d_dep2).map_err(fail_msg)?;
+        let _ = d.wait_packet(sq, timeout, |p| p.opcode == Some(0x1b)).map_err(fail_msg)?;
+        if read_account_wh_slots_ro(db_path, "headless_sl2").map_err(fail_msg)? != 120 {
+            return Err(fail_msg("Dwarf WH did not reach exactly 120 slots (above Human 100)"));
+        }
+        // 121st Dwarf warehouse deposit refused.
+        let _ = talk_to_npc_at(&mut d, WAREHOUSE_WILFORD_ID, WAREHOUSE_WILFORD_SPOT, timeout).map_err(fail_msg)?;
+        let sq = d.next_seq();
+        d.bypass("warehouse deposit").map_err(fail_msg)?;
+        let _ = d.wait_packet(sq, timeout, |p| p.opcode == Some(0x41)).map_err(fail_msg)?;
+        let sq = d.next_seq();
+        d.warehouse_deposit_items(&[(d_121_obj, 1)]).map_err(fail_msg)?;
+        let _ = d.wait_packet(sq, timeout, |p| p.opcode == Some(0x25))
+            .map_err(|e| fail_ev("Dwarf 121st WH deposit not rejected with ActionFailed(0x25)", e))?;
+        if read_account_wh_slots_ro(db_path, "headless_sl2").map_err(fail_msg)? != 120 {
+            return Err(fail_msg("Dwarf WH exceeded 120 slots in DB"));
+        }
+
+        Ok("ExStorageMaxCount + Human (80 inv / 100 WH) and Dwarf (100 inv / 120 WH) caps across shop/merge/pickup/deposit/withdraw verified".to_string())
+    })();
+    h.logout_graceful(Duration::from_secs(2));
+    d.logout_graceful(Duration::from_secs(2));
     res
 }

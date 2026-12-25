@@ -679,12 +679,12 @@ pub(super) fn build_user_info_and_view_with_context(
         } else {
             (combat.run_speed_raw, f64::from(tmpl_run_speed))
         };
-        let raw_mult = if active_base > 0.0 && active_collective > 0.0 {
+        let raw_mult = if active_base > 0.0 && active_collective >= 0.0 {
             active_collective / active_base
         } else {
             1.0
         };
-        let mult = if raw_mult.is_finite() && raw_mult > 0.0 {
+        let mult = if raw_mult.is_finite() && raw_mult >= 0.0 {
             raw_mult
         } else {
             1.0
@@ -867,7 +867,7 @@ pub(super) fn build_user_info_and_view_with_context(
         walk_speed,
         base_run_speed: tmpl_run_speed,
         base_walk_speed: tmpl_walk_speed,
-        move_mult: if move_mult.is_finite() && move_mult > 0.0 {
+        move_mult: if move_mult.is_finite() && move_mult >= 0.0 {
             move_mult
         } else {
             1.0
@@ -1477,6 +1477,23 @@ mod tests {
         );
         assert_eq!(swim, (50.0 / expected_mult).round() as i32, "swim speed from clamped ratio");
         assert_eq!(swim, 23);
+    }
 
+    #[test]
+    fn user_info_and_char_info_emit_zero_move_multiplier_when_immobilized() {
+        let world = LoadedWorldData::minimal_builtin();
+        let ch = fighter_with(vec![]);
+        let mut mods = l2_hot_combat_core::EffectStatModifiers::default();
+        mods.apply_stat("runSpdMul", 0.0);
+        let (ui_pkt, view, ..) =
+            build_user_info_and_view_with_effects(&ch, &world, 0, true, 0, false, &mods, 0, false);
+        let (run, walk, swim, mult) = user_info_movement(&ui_pkt);
+        assert_eq!((run, walk), (115, 80), "template speeds stay on the wire");
+        assert_eq!(swim, 50, "swim speed avoids division by zero when mult == 0.0");
+        assert_eq!(mult, 0.0, "UserInfo move_mult must report 0.0 when collective speed is 0");
+        assert_eq!(view.move_mult, 0.0);
+        let ci_pkt = build_char_info_packet(&view, 0, 0, 0, false);
+        let (_, _, ci_mult, _, _) = read_char_info_movement(&ci_pkt);
+        assert_eq!(ci_mult, 0.0, "CharInfo move_mult must match UserInfo 0.0");
     }
 }
