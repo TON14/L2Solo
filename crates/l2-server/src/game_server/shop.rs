@@ -105,7 +105,7 @@ fn castle_finance_for(state: &WorldState, castle_id: u32) -> Option<CastleFinanc
 /// `CastleServices.shopTaxes`: the castle territory of the merchant NPC, its
 /// owner and effective residence tax. Returns `None` for ownerless/no-tax
 /// territory, an unknown NPC entity or an untracked living-world castle.
-fn npc_shop_tax_quote(state: &WorldState, npc_object_id: u32) -> Option<ShopTaxQuote> {
+pub(super) fn npc_shop_tax_quote(state: &WorldState, npc_object_id: u32) -> Option<ShopTaxQuote> {
     let npc = state.hot_world.get_entity(npc_object_id)?;
     let castle_id = u32::try_from(territory_castle_id(
         npc.x.round() as i32,
@@ -119,6 +119,63 @@ fn npc_shop_tax_quote(state: &WorldState, npc_object_id: u32) -> Option<ShopTaxQ
         .find(|c| c.id == castle_id)?;
     let limit = tax_limit_pct(state.sim.seven_signs.strife());
     shop_tax_quote(castle.id, castle.owner_clan_id, castle.tax_percent, limit)
+}
+
+/// Computes the aggregate castle-tax charge and persistence records for an
+/// Adena subtotal under `quote` (shared by NPC shops and taxed multi-sell lists).
+pub(super) fn plan_castle_tax_settlement(
+    state: &WorldState,
+    quote: ShopTaxQuote,
+    base_subtotal: i64,
+) -> Option<(i64, Vec<CastleFinanceUpdate>, Vec<CastleTaxIncomeEntry>)> {
+    let tax_limit_now = tax_limit_pct(state.sim.seven_signs.strife());
+    let tax_minute_now = tax_income_minute(state.epoch_now_ms());
+    let seller = castle_finance_for(state, quote.castle_id)?;
+    let aden_finance = castle_finance_for(state, ADEN_CASTLE_ID);
+    let charge = purchase_charge(base_subtotal, quote.rate, quote.rate)?;
+    let distribution = distribute_tax(seller, aden_finance, tax_limit_now, charge.tax)?;
+
+    let mut finance_updates = vec![CastleFinanceUpdate {
+        castle_id: i64::from(seller.castle_id),
+        tax_percent: seller.tax_pct,
+        treasury: distribution.seller_treasury,
+    }];
+    if let Some(aden) = aden_finance {
+        if distribution.aden_credit > 0 {
+            finance_updates.push(CastleFinanceUpdate {
+                castle_id: i64::from(aden.castle_id),
+                tax_percent: aden.tax_pct,
+                treasury: distribution.aden_treasury,
+            });
+        }
+    }
+    let mut income_entries = Vec::new();
+    if distribution.seller_credit > 0 {
+        income_entries.push(CastleTaxIncomeEntry {
+            castle_id: i64::from(seller.castle_id),
+            amount: distribution.seller_credit,
+            minute: tax_minute_now,
+        });
+    }
+    if distribution.aden_credit > 0 {
+        if let Some(aden) = aden_finance {
+            income_entries.push(CastleTaxIncomeEntry {
+                castle_id: i64::from(aden.castle_id),
+                amount: distribution.aden_credit,
+                minute: tax_minute_now,
+            });
+        }
+    }
+    Some((charge.charge, finance_updates, income_entries))
+}
+
+/// Applies committed castle treasury updates into in-memory siege state.
+pub(super) fn apply_castle_finance_updates(state: &mut WorldState, updates: &[(u32, i64)]) {
+    for &(castle_id, treasury) in updates {
+        if let Some(castle) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
+            castle.treasury = treasury;
+        }
+    }
 }
 
 /// JS taxed-path errors speak their message and then send ActionFailed.
@@ -267,6 +324,15 @@ pub(super) fn handle_bypass_buy_shop(
     }) else {
         return;
     };
+    if super::teleport::refuse_karma_town_service(
+        &runtime.world_data,
+        state,
+        conn_id,
+        active_talk.as_ref().map_or(0, |t| t.object_id),
+        outbound,
+    ) {
+        return;
+    }
 
     let key = parts.get(1).copied().unwrap_or("");
     let mut entries = if key == "npc" {
@@ -377,6 +443,15 @@ pub(super) fn handle_bypass_sell_shop(
     }) else {
         return;
     };
+    if super::teleport::refuse_karma_town_service(
+        &runtime.world_data,
+        state,
+        conn_id,
+        active_talk.as_ref().map_or(0, |t| t.object_id),
+        outbound,
+    ) {
+        return;
+    }
 
     let (adena, rows, item_map) = {
         let Ok(st) = runtime.store.lock() else {
@@ -456,6 +531,20 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
+        if !shop.is_admin
+            && super::teleport::refuse_karma_town_service(
+                &self.world_data,
+                state,
+                conn_id,
+                shop.npc_object_id,
+                outbound,
+            )
+        {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.active_npc_shop = None;
+            }
+            return;
+        }
         if req.list_id <= 0 || (req.list_id as u32) != shop.list_id {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -591,10 +680,6 @@ impl GameRuntime {
         // Taxed purchases settle the castle share against the state validated
         // above; snapshots are applied in memory only after the SQL transaction
         // (Adena debit, delivery, treasury and income) commits.
-        let tax_limit_now = tax_limit_pct(state.sim.seven_signs.strife());
-        let tax_minute_now = tax_income_minute(state.epoch_now_ms());
-        let seller_finance = taxed.and_then(|quote| castle_finance_for(state, quote.castle_id));
-        let aden_finance = taxed.and_then(|_| castle_finance_for(state, ADEN_CASTLE_ID));
         let mut applied_finances: Vec<(u32, i64)> = Vec::new();
 
         let outcome: Result<(), RejectKind> = {
@@ -741,68 +826,30 @@ impl GameRuntime {
                 });
             }
 
-            let mut finance_updates: Vec<CastleFinanceUpdate> = Vec::new();
-            let mut income_entries: Vec<CastleTaxIncomeEntry> = Vec::new();
-            let total_cost: i64 = if let Some(quote) = taxed {
-                // `CastleServices.purchaseTaxedShop`: subtotal + one aggregate tax
-                // bounded by MAX_ADENA, then `distributeTax` splits the tax between
-                // the selling castle and Aden (when Aden is owned and not selling).
-                let Some(charge) = purchase_charge(subtotal, quote.rate, quote.rate) else {
-                    reject_with_speak(
-                        state,
-                        conn_id,
-                        char_id,
-                        &actor_name,
-                        "Enter a valid whole amount.",
-                        outbound,
-                    );
-                    return;
-                };
-                let Some(seller) = seller_finance else {
-                    let fail = encode_action_failed();
-                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                    return;
-                };
-                let Some(distribution) =
-                    distribute_tax(seller, aden_finance, tax_limit_now, charge.tax)
-                else {
-                    let fail = encode_action_failed();
-                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                    return;
-                };
-                finance_updates.push(CastleFinanceUpdate {
-                    castle_id: i64::from(seller.castle_id),
-                    tax_percent: seller.tax_pct,
-                    treasury: distribution.seller_treasury,
-                });
-                if let Some(aden) = aden_finance {
-                    if distribution.aden_credit > 0 {
-                        finance_updates.push(CastleFinanceUpdate {
-                            castle_id: i64::from(aden.castle_id),
-                            tax_percent: aden.tax_pct,
-                            treasury: distribution.aden_treasury,
-                        });
+            let (total_cost, finance_updates, income_entries): (
+                i64,
+                Vec<CastleFinanceUpdate>,
+                Vec<CastleTaxIncomeEntry>,
+            ) = if let Some(quote) = taxed {
+                let Some(planned) = plan_castle_tax_settlement(state, quote, subtotal) else {
+                    if purchase_charge(subtotal, quote.rate, quote.rate).is_none() {
+                        reject_with_speak(
+                            state,
+                            conn_id,
+                            char_id,
+                            &actor_name,
+                            "Enter a valid whole amount.",
+                            outbound,
+                        );
+                    } else {
+                        let fail = encode_action_failed();
+                        queue_send(&mut state.sessions, conn_id, &fail, outbound);
                     }
-                }
-                if distribution.seller_credit > 0 {
-                    income_entries.push(CastleTaxIncomeEntry {
-                        castle_id: i64::from(seller.castle_id),
-                        amount: distribution.seller_credit,
-                        minute: tax_minute_now,
-                    });
-                }
-                if distribution.aden_credit > 0 {
-                    if let Some(aden) = aden_finance {
-                        income_entries.push(CastleTaxIncomeEntry {
-                            castle_id: i64::from(aden.castle_id),
-                            amount: distribution.aden_credit,
-                            minute: tax_minute_now,
-                        });
-                    }
-                }
-                charge.charge
+                    return;
+                };
+                planned
             } else {
-                subtotal
+                (subtotal, Vec::new(), Vec::new())
             };
 
             if added_mass > 0.0 && max_load > 0.0 && current_load + added_mass > max_load {
@@ -844,16 +891,8 @@ impl GameRuntime {
 
         match outcome {
             Ok(()) => {
-                for (castle_id, treasury) in applied_finances.drain(..) {
-                    if let Some(castle) = state
-                        .sim
-                        .sieges
-                        .iter_mut()
-                        .find(|c| c.id == castle_id)
-                    {
-                        castle.treasury = treasury;
-                    }
-                }
+                apply_castle_finance_updates(state, &applied_finances);
+                applied_finances.clear();
                 refresh_actor_equipment_and_stats(
                     &self.world_data,
                     &self.store,
@@ -914,6 +953,18 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
+        if super::teleport::refuse_karma_town_service(
+            &self.world_data,
+            state,
+            conn_id,
+            shop.npc_object_id,
+            outbound,
+        ) {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.active_npc_sell_shop = None;
+            }
+            return;
+        }
         if !is_nearby_npc_talk(state, conn_id, shop.npc_self_id, shop.npc_object_id, true) {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);

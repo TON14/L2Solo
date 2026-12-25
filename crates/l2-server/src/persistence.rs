@@ -13114,8 +13114,49 @@ impl WorldStore {
         require_zero_enchant: bool,
         locked_item_ids: &HashSet<i64>,
     ) -> Result<(), WarehouseError> {
+        self.exchange_multisell_atomic_with_options(
+            character_id,
+            required,
+            product_self_id,
+            product_amount,
+            max_load,
+            require_zero_enchant,
+            None,
+            locked_item_ids,
+            &[],
+            &[],
+        )
+    }
+
+    /// Extended atomic multi-sell exchange supporting `keep_enchanted` (`Some(enchant)`)
+    /// and castle residence tax settlement (`castle_finances` / `castle_tax_income`)
+    /// inside the same `IMMEDIATE` transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn exchange_multisell_atomic_with_options(
+        &mut self,
+        character_id: i64,
+        required: &[(u32, i64)],
+        product_self_id: u32,
+        product_amount: i64,
+        max_load: f64,
+        require_zero_enchant: bool,
+        keep_enchant: Option<i16>,
+        locked_item_ids: &HashSet<i64>,
+        castle_finances: &[CastleFinanceUpdate],
+        castle_tax_income: &[CastleTaxIncomeEntry],
+    ) -> Result<(), WarehouseError> {
         if required.is_empty() || product_self_id == 0 || product_amount <= 0 {
             return Err(WarehouseError::InvalidTransfer);
+        }
+        if let Some(e) = keep_enchant {
+            if e < 0 {
+                return Err(WarehouseError::InvalidTransfer);
+            }
+        }
+        for update in castle_finances {
+            if update.treasury < 0 || update.treasury > l2_siege_core::tax::MAX_ADENA {
+                return Err(WarehouseError::InvalidTransfer);
+            }
         }
         let world_data = self.world_data.clone();
         let tx = self
@@ -13166,10 +13207,13 @@ impl WorldStore {
             if req_sid == 0 || req_amt <= 0 {
                 return Err(WarehouseError::InvalidTransfer);
             }
+            let req_wire = world_data.as_deref().and_then(|wd| wd.item_wire.get(&req_sid));
+            let req_stackable = req_wire.is_some_and(|w| w.stackable);
+            if keep_enchant.is_some() && !req_stackable && (req_amt != 1 || product_amount != 1) {
+                return Err(WarehouseError::InvalidTransfer);
+            }
             let mut need = req_amt;
-            let mass = world_data
-                .as_deref()
-                .and_then(|wd| wd.item_wire.get(&req_sid))
+            let mass = req_wire
                 .map(|w| w.mass)
                 .filter(|m| m.is_finite() && *m > 0.0)
                 .unwrap_or(0.0);
@@ -13177,11 +13221,16 @@ impl WorldStore {
                 if need <= 0 {
                     break;
                 }
+                let enchant_mismatch = if let Some(target_enchant) = keep_enchant {
+                    !req_stackable && enchant != i64::from(target_enchant)
+                } else {
+                    require_zero_enchant && enchant != 0
+                };
                 if sid != req_sid
                     || equipped != 0
                     || pet_data.is_some()
                     || locked_item_ids.contains(&row_id)
-                    || (require_zero_enchant && enchant != 0)
+                    || enchant_mismatch
                 {
                     continue;
                 }
@@ -13211,6 +13260,7 @@ impl WorldStore {
             .map(|w| w.mass)
             .filter(|m| m.is_finite() && *m > 0.0)
             .unwrap_or(0.0);
+        let prod_enchant = keep_enchant.map_or(0i64, i64::from);
         if !prod_stackable && product_amount > i64::from(i32::MAX) {
             return Err(WarehouseError::StackOverflow);
         }
@@ -13239,7 +13289,7 @@ impl WorldStore {
                 }
                 if prod_stackable
                     && sid == product_self_id
-                    && enchant == 0
+                    && enchant == prod_enchant
                     && pet_data.is_none()
                     && existing_prod.is_none()
                 {
@@ -13296,8 +13346,14 @@ impl WorldStore {
             } else {
                 tx.execute(
                     "INSERT INTO items(selfId, name, amount, enchant, petData, equipped, slot, characterId) \
-                     VALUES (?1, ?2, ?3, 0, NULL, 0, 0, ?4)",
-                    params![i64::from(product_self_id), prod_name, product_amount, character_id],
+                     VALUES (?1, ?2, ?3, ?4, NULL, 0, 0, ?5)",
+                    params![
+                        i64::from(product_self_id),
+                        prod_name,
+                        product_amount,
+                        prod_enchant,
+                        character_id
+                    ],
                 )
                 .map_err(|e| WarehouseError::Io(sql_err(e)))?;
             }
@@ -13322,11 +13378,18 @@ impl WorldStore {
             for _ in 0..product_amount {
                 tx.execute(
                     "INSERT INTO items(selfId, name, amount, enchant, petData, equipped, slot, characterId) \
-                     VALUES (?1, ?2, 1, 0, NULL, 0, 0, ?3)",
-                    params![i64::from(product_self_id), prod_name, character_id],
+                     VALUES (?1, ?2, 1, ?3, NULL, 0, 0, ?4)",
+                    params![i64::from(product_self_id), prod_name, prod_enchant, character_id],
                 )
                 .map_err(|e| WarehouseError::Io(sql_err(e)))?;
             }
+        }
+
+        for update in castle_finances {
+            tx_save_castle_finance(&tx, update).map_err(WarehouseError::Io)?;
+        }
+        for entry in castle_tax_income {
+            tx_record_castle_tax_income(&tx, entry).map_err(WarehouseError::Io)?;
         }
 
         tx.commit().map_err(|e| WarehouseError::Io(sql_err(e)))?;
@@ -14501,6 +14564,23 @@ impl WorldStore {
                 io::ErrorKind::InvalidInput,
                 "quest step changed concurrently",
             ));
+        }
+
+        if cur_state != "started" && next_state == "started" {
+            let active_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM character_quests WHERE characterId = ?1 AND state = 'started'",
+                    params![character_id],
+                    |r| r.get(0),
+                )
+                .map_err(sql_err)?;
+            let active_usize = usize::try_from(active_count.max(0)).unwrap_or(usize::MAX);
+            if !l2_quest_core::runtime_rules::can_start_new_quest(active_usize, false) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "quest limit reached",
+                ));
+            }
         }
 
         let race: i32 = tx

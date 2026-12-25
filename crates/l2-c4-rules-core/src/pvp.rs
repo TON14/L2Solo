@@ -374,6 +374,33 @@ pub fn check_gatekeeper_karma_access(karma: i32) -> GatekeeperKarmaOutcome {
     }
 }
 
+/// L2Solo's town-service karma policy (`d1.karma_npc_refusal` / `Karma.closesTowns`):
+/// chaotic characters (`karma > 0`) are refused by regular town service NPCs
+/// (merchant, warehouse, fisherman, multisell) and served inside Floran Village.
+///
+/// Note: This models the `closesTowns` / `townFor -> "Floran Village"` rule in
+/// `C4Spec/PvpParty.lean`, distinct from the configurable Lisvus `AltSettings.properties`
+/// defaults (`altKarmaCanShop = true`, `altKarmaCanUseWareHouse = true`) tracked for
+/// reference comparison. Gatekeeper access remains governed by [`check_gatekeeper_karma_access`].
+#[inline]
+pub const fn check_town_service_karma_access(
+    karma: i32,
+    in_floran_sanctuary: bool,
+) -> GatekeeperKarmaOutcome {
+    let refused = karma > 0 && !in_floran_sanctuary;
+    GatekeeperKarmaOutcome {
+        refused,
+        text: if refused {
+            Some(GATEKEEPER_KARMA_REFUSAL_TEXT)
+        } else {
+            None
+        },
+        action_failed: refused,
+        adena_unchanged: refused,
+        order: "speak then ActionFailed before Adena",
+    }
+}
+
 /// C4 peace-zone red-player targetability check (`karma.access_restrictions`).
 /// In C4 (`AltKarmaPlayerCanBeKilledInPeaceZone = false`), peace zones block
 /// player attacks even against red (`karma > 0`) targets.
@@ -641,6 +668,12 @@ mod tests {
         assert!(!gk_zero.refused && gk_zero.text.is_none());
         let gk_pos = check_gatekeeper_karma_access(1);
         assert!(gk_pos.refused && gk_pos.text == Some(GATEKEEPER_KARMA_REFUSAL_TEXT) && gk_pos.action_failed && gk_pos.adena_unchanged);
+
+        // Town-service karma policy (`closesTowns`) refuses outside Floran and exempts Floran sanctuary.
+        assert!(!check_town_service_karma_access(0, false).refused);
+        assert!(!check_town_service_karma_access(0, true).refused);
+        assert!(check_town_service_karma_access(240, false).refused);
+        assert!(!check_town_service_karma_access(240, true).refused);
 
         // Peace-zone red-targetability check (both true and false).
         assert_eq!(check_peace_zone_red_targetability(0, 240, true), (true, false));

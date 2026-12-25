@@ -644,7 +644,63 @@ pub(super) fn has_nearby_talk_npc(state: &WorldState, conn_id: u64) -> Option<(u
     }
 }
 
-/// Mirrors `TeleporterKarmaRefusal.js`: refuses karma > 0 before taking Adena.
+/// Returns `true` when `npc_object_id` stands inside Floran Village
+/// (the chaotic/PK sanctuary town zone modeled in `C4Spec/PvpParty.lean`).
+#[inline]
+pub(super) fn is_floran_sanctuary_npc(
+    world_data: &LoadedWorldData,
+    state: &WorldState,
+    npc_object_id: u32,
+) -> bool {
+    if npc_object_id == 0 {
+        return false;
+    }
+    let Some(snap) = state.hot_world.get_entity(npc_object_id) else {
+        return false;
+    };
+    world_data
+        .zones
+        .town_zone_at(f64::from(snap.x), f64::from(snap.y), Some(snap.z.round() as i32))
+        .is_some_and(|z| z.name == "Floran Village")
+}
+
+/// Refuses regular non-Floran town NPC services (merchant, warehouse, fisherman,
+/// multisell) when actor karma > 0 under L2Solo's `closesTowns` policy, exempting
+/// Floran Village sanctuary NPCs. Emits Speak + ActionFailed before any transfer.
+pub(super) fn refuse_karma_town_service(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    conn_id: u64,
+    npc_object_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some((char_id, name, karma)) = state.sessions.get(&conn_id).and_then(|s| {
+        let actor = s.actor.as_ref()?;
+        Some((actor.char_id as i32, actor.name.clone(), actor.karma))
+    }) else {
+        return false;
+    };
+    let in_floran = is_floran_sanctuary_npc(world_data, state, npc_object_id);
+    let check = l2_c4_rules_core::pvp::check_town_service_karma_access(karma, in_floran);
+    if !check.refused {
+        return false;
+    }
+    let speak = encode_speak(
+        char_id,
+        0,
+        &name,
+        check
+            .text
+            .unwrap_or(l2_c4_rules_core::pvp::GATEKEEPER_KARMA_REFUSAL_TEXT),
+    );
+    let fail = encode_action_failed();
+    queue_send(&mut state.sessions, conn_id, &speak, outbound);
+    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+    true
+}
+
+/// Mirrors `TeleporterKarmaRefusal.js`: gatekeepers always refuse karma > 0
+/// before taking Adena (including teleport and Dimensional Diamond exchange).
 fn refuse_karma_teleport(
     state: &mut WorldState,
     conn_id: u64,
@@ -1181,6 +1237,9 @@ pub(super) fn handle_bypass_diamond_exchange(
     if !near_npc {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+    if refuse_karma_teleport(state, conn_id, outbound) {
         return;
     }
 

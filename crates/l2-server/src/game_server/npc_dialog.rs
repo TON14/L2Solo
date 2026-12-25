@@ -148,9 +148,11 @@ fn default_greeting_html(
         );
     }
     if is_blacksmith {
+        let exch_list = multisell::BLACKSMITH_D_EXCHANGE_LIST_ID;
         let mut body = format!(
             "<html><body>{title_prefix}{esc_label}:<br>Welcome to the forge. Bring me two unequipped +0 swords if you wish to combine them into dual swords.<br><br>\
-             <a action=\"bypass -h multisell {npc_self_id}\">Forge Dual Swords</a><br>"
+             <a action=\"bypass -h multisell {npc_self_id}\">Forge Dual Swords</a><br>\
+             <a action=\"bypass -h multisell {exch_list}\">Exchange D-grade weapons (keep enchant)</a><br>"
         );
         if is_guild_master {
             body.push_str(
@@ -921,12 +923,23 @@ fn show_default_talk(
     }
 
     if is_blacksmith {
-        let link = format!("multisell {npc_self_id}");
-        if !html.to_ascii_lowercase().contains(&link) {
+        let lower_html = html.to_ascii_lowercase();
+        let dual_link = format!("multisell {npc_self_id}");
+        if !lower_html.contains(&dual_link) {
             html = inject_before_body_end(
                 &html,
                 &format!(
                     r#"<br><a action="bypass -h multisell {npc_self_id}">Forge Dual Swords</a><br>Bring two unequipped +0 swords for the combination.<br></body>"#
+                ),
+            );
+        }
+        let exch_list = multisell::BLACKSMITH_D_EXCHANGE_LIST_ID;
+        let exch_link = format!("multisell {exch_list}");
+        if !html.to_ascii_lowercase().contains(&exch_link) {
+            html = inject_before_body_end(
+                &html,
+                &format!(
+                    r#"<br><a action="bypass -h multisell {exch_list}">Exchange D-grade weapons (keep enchant)</a><br></body>"#
                 ),
             );
         }

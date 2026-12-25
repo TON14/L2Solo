@@ -2961,6 +2961,9 @@ mod tests {
             list_id: 7097,
             npc_object_id: 1,
             char_id: buyer_char_id,
+            duty_free: true,
+            keep_enchanted: false,
+            castle_tax: None,
         });
         st.sessions.get_mut(&2).unwrap().viewed_manufacture_crafter = Some(buyer_char_id);
         out.clear();

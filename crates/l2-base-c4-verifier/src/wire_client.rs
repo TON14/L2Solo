@@ -2907,8 +2907,10 @@ pub struct MultiSellEntrySummary {
     pub entry_id: i32,
     pub product_id: i16,
     pub product_amount: i32,
+    pub product_enchant: i16,
     pub ingredient_count: i16,
     pub ingredients: Vec<(i16, i32)>,
+    pub ingredient_enchants: Vec<i16>,
 }
 
 /// Decoded `MultiSellList` (`0xd0`).
@@ -2939,32 +2941,38 @@ pub fn decode_multi_sell_list(buf: &[u8]) -> Result<MultiSellListPacket, DecodeE
         let prod_n = checked_count(i32::from(prod_count), "multisell.products", r.remaining(), 14)?;
         let mut product_id = 0i16;
         let mut product_amount = 0i32;
+        let mut product_enchant = 0i16;
         for idx in 0..prod_n {
             let pid = r.read_h()?;
             let _body = r.read_d()?;
             let _class2 = r.read_h()?;
             let amt = r.read_d()?;
-            let _enchant = r.read_h()?;
+            let pench = r.read_h()?;
             if idx == 0 {
                 product_id = pid;
                 product_amount = amt;
+                product_enchant = pench;
             }
         }
         let ing_n = checked_count(i32::from(ing_count), "multisell.ingredients", r.remaining(), 10)?;
         let mut ingredients = Vec::with_capacity(ing_n);
+        let mut ingredient_enchants = Vec::with_capacity(ing_n);
         for _ in 0..ing_n {
             let iid = r.read_h()?;
             let _class2 = r.read_h()?;
             let amt = r.read_d()?;
-            let _enchant = r.read_h()?;
+            let iench = r.read_h()?;
             ingredients.push((iid, amt));
+            ingredient_enchants.push(iench);
         }
         entries.push(MultiSellEntrySummary {
             entry_id,
             product_id,
             product_amount,
+            product_enchant,
             ingredient_count: ing_count,
             ingredients,
+            ingredient_enchants,
         });
     }
     Ok(MultiSellListPacket {
