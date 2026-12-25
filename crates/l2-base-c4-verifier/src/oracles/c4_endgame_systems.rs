@@ -1781,21 +1781,24 @@ fn check_d8_seven_signs_full_live_cycle(
             return Err(fail_ev("Seal Stone contribute did not confirm", con_html));
         }
 
-        // Advance c1 to Lv 76 Gladiator + A-grade gear for Dawn bracket 4 Festival.
+        // Advance both party members (c1, c3) to Lv 76 Gladiator with S-grade Forgotten Blade (6364)
+        // so the 2-player festival party clears a bracket 4 mob (~5s) well inside the 13.5s window.
         admin_set_level(&mut c1, 76, timeout).map_err(fail_msg)?;
         admin_change_class(&mut c1, 2, timeout).map_err(fail_msg)?;
         admin_full_buff(&mut c1, timeout).map_err(fail_msg)?;
-        equip_admin_weapon(&mut c1, "weapon-a", 81, timeout).map_err(fail_msg)?;
+        equip_admin_weapon(&mut c1, "weapon-s", 6364, timeout).map_err(fail_msg)?;
         equip_admin_weapon(&mut c1, "armor-a", 2382, timeout).map_err(fail_msg)?;
         equip_admin_weapon(&mut c1, "armor-a", 2418, timeout).map_err(fail_msg)?;
-        admin_give_item_cmd(&mut c1, CHAR_1, 1466, 200, timeout).map_err(fail_msg)?;
-        c1.auto_soulshot(1466, true).map_err(fail_msg)?;
-        // Prepare c3 to survive Dawn bracket 4 festival.
+        admin_give_item_cmd(&mut c1, CHAR_1, 1467, 200, timeout).map_err(fail_msg)?;
+        c1.auto_soulshot(1467, true).map_err(fail_msg)?;
         admin_set_level(&mut c3, 76, timeout).map_err(fail_msg)?;
         admin_change_class(&mut c3, 1, timeout).map_err(fail_msg)?;
         admin_change_class(&mut c3, 2, timeout).map_err(fail_msg)?;
         admin_full_buff(&mut c3, timeout).map_err(fail_msg)?;
+        equip_admin_weapon(&mut c3, "weapon-s", 6364, timeout).map_err(fail_msg)?;
         equip_admin_weapon(&mut c3, "armor-a", 2382, timeout).map_err(fail_msg)?;
+        admin_give_item_cmd(&mut c3, SSQ_CHAR_3, 1467, 200, timeout).map_err(fail_msg)?;
+        c3.auto_soulshot(1467, true).map_err(fail_msg)?;
         // Wait for Festival registration window (~15s into Compete) and run Dawn bracket 4 festival.
         admin_teleport_and_appear(
             &mut c3,
@@ -1849,27 +1852,67 @@ fn check_d8_seven_signs_full_live_cycle(
             return Err(fail_msg("Festival registration window never opened in time"));
         }
 
-        // Kill a spawned Festival mob for Blood Offerings (5901) and submit score.
+        // Kill a spawned Festival mob together as a 2-player party for Blood Offerings (5901) and submit score.
+        // Prefer 12663 (Lv 76 Offering of Forbidden Path, 4297 HP, 454 P.Def) for fast party kill inside the 13.5s window.
         c1.pump(Duration::from_millis(150));
         admin_teleport_and_appear(&mut c1, -79_187, 109_528, -4_895, timeout).ok();
-        let fest_mob = (12_662..=12_671)
-            .find_map(|id| find_nearest_npc_in_history(&c1, fest_seq, Some(id)))
+        let fest_mob = find_nearest_npc_in_history(&c1, fest_seq, Some(12_663))
+            .or_else(|| (12_662..=12_671).find_map(|id| find_nearest_npc_in_history(&c1, fest_seq, Some(id))))
             .or_else(|| find_nearest_npc_in_history(&c1, fest_seq, None).filter(|m| m.5.contains("Offering")));
         let Some((fm_oid, _, fx, fy, fz, fm_name)) = fest_mob else {
             return Err(fail_msg("No Festival Offering mob spawned after registration"));
         };
         admin_teleport_and_appear(&mut c1, fx + 25, fy, fz, timeout).map_err(fail_msg)?;
-        kill_mob_and_pickup_items(
-            &mut c1,
-            fm_oid,
-            fx,
-            fy,
-            fz,
-            &[BLOOD_OFFERING],
-            Duration::from_secs(30),
-        )
-        .map_err(|e| fail_ev(format!("festival mob {fm_name} kill failed"), e))?;
-        let offerings = read_char_item_sum_ro(&db_path, CHAR_1, BLOOD_OFFERING).map_err(fail_msg)?;
+        admin_teleport_and_appear(&mut c3, fx - 25, fy, fz, timeout).map_err(fail_msg)?;
+        let seq_fk = c1.next_seq();
+        select_target(&mut c1, fm_oid, fx, fy, fz, Duration::from_secs(5))
+            .map_err(|e| fail_ev(format!("c1 select festival mob {fm_name}"), e))?;
+        let _ = select_target(&mut c3, fm_oid, fx, fy, fz, Duration::from_secs(3));
+        let mut died = false;
+        let mut despawned = false;
+        let mut last_send = Instant::now() - Duration::from_secs(2);
+        let mut sends = 0usize;
+        let fk_deadline = Instant::now() + Duration::from_secs(16);
+        while Instant::now() < fk_deadline {
+            if last_send.elapsed() >= Duration::from_millis(1100) {
+                c1.attack(fm_oid, fx, fy, fz, false).map_err(fail_msg)?;
+                let _ = c3.attack(fm_oid, fx, fy, fz, false);
+                last_send = Instant::now();
+                sends += 1;
+            }
+            let _ = c1.poll_packet(Duration::from_millis(120));
+            c3.pump(Duration::from_millis(30));
+            if c1.packets_from(seq_fk).any(|p| {
+                p.opcode == Some(0x06) && decode_die(&p.body).is_ok_and(|d| d.object_id == fm_oid)
+            }) {
+                died = true;
+                break;
+            }
+            if c1.packets_from(seq_fk).any(|p| {
+                p.opcode == Some(0x12) && decode_delete_object_id(&p.body).ok() == Some(fm_oid)
+            }) {
+                despawned = true;
+                break;
+            }
+        }
+        if !died {
+            let af_pkts = c1.packets_from(seq_fk).filter(|p| p.opcode == Some(0x25)).count();
+            let atk_hits = c1.packets_from(seq_fk).filter(|p| p.opcode == Some(0x05)).count();
+            let reason = if despawned {
+                format!("festival mob {fm_name} despawned before kill (round expired)")
+            } else {
+                format!("festival mob {fm_name} kill failed")
+            };
+            return Err(fail_ev(
+                reason,
+                format!("mob={fm_oid} @({fx},{fy},{fz}) sends={sends} 0x05={atk_hits} 0x25={af_pkts} despawned={despawned}"),
+            ));
+        }
+        c1.pump(Duration::from_millis(200));
+        c3.pump(Duration::from_millis(100));
+        let off_c1 = read_char_item_sum_ro(&db_path, CHAR_1, BLOOD_OFFERING).map_err(fail_msg)?;
+        let off_c3 = read_char_item_sum_ro(&db_path, SSQ_CHAR_3, BLOOD_OFFERING).map_err(fail_msg)?;
+        let offerings = off_c1 + off_c3;
         if offerings <= 0 {
             let speaks: Vec<String> = c1
                 .packets_from(fest_seq)
@@ -1884,14 +1927,15 @@ fn check_d8_seven_signs_full_live_cycle(
                 .and_then(|p| decode_ssq_status(&p.body).ok());
             return Err(fail_ev(
                 "Festival mob kill awarded 0 Blood Offerings (5901)",
-                format!("mob=({fm_oid},{fm_name}@({fx},{fy},{fz})), speaks={speaks:?}, ssq={p_now:?}"),
+                format!("mob=({fm_oid},{fm_name}@({fx},{fy},{fz})), off_c1={off_c1}, off_c3={off_c3}, speaks={speaks:?}, ssq={p_now:?}"),
             ));
         }
-        talk_to_npc_at(&mut c1, FESTIVAL_GUIDE_DAWN_B4_ID, FESTIVAL_GUIDE_DAWN_B4_SPOT, timeout)
+        let submitter = if off_c1 > 0 { &mut c1 } else { &mut c3 };
+        talk_to_npc_at(submitter, FESTIVAL_GUIDE_DAWN_B4_ID, FESTIVAL_GUIDE_DAWN_B4_SPOT, timeout)
             .map_err(|e| fail_ev("re-talk Festival Guide 8131 failed", e))?;
-        let seq_sub = c1.next_seq();
-        c1.bypass("seven-signs festival submit-score").map_err(fail_msg)?;
-        let sub_html = c1
+        let seq_sub = submitter.next_seq();
+        submitter.bypass("seven-signs festival submit-score").map_err(fail_msg)?;
+        let sub_html = submitter
             .wait_packet(seq_sub, timeout, |p| p.opcode == Some(0x0f))
             .ok()
             .and_then(|p| decode_npc_html_message(&p.body).ok())
