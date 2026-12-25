@@ -3259,6 +3259,7 @@ fn request_ex_storage_max(cli: &mut C4WireClient, timeout: Duration) -> Result<c
 }
 
 fn request_live_user_info(cli: &mut C4WireClient, actor_id: i32, timeout: Duration) -> Result<crate::wire_client::UserInfoPacket, String> {
+    cli.pump(Duration::from_millis(80));
     let seq = cli.next_seq();
     cli.send_raw(&[0x30])?;
     let pkt = cli
@@ -3521,6 +3522,7 @@ fn set_wait_type(
     wait_type: i32,
     timeout: Duration,
 ) -> Result<(), (String, Option<String>)> {
+    cli.pump(Duration::from_millis(50));
     let seq = cli.next_seq();
     let mut pkt = vec![0x1d];
     pkt.extend_from_slice(&wait_type.to_le_bytes());
@@ -3533,6 +3535,12 @@ fn set_wait_type(
                 && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == wait_type
         })
         .map_err(|e| fail_ev(format!("wait ChangeWaitType(0x2f, wait_type={wait_type})"), e))?;
+    let _ = cli
+        .wait_packet(seq, timeout, |p| {
+            p.opcode == Some(0x04)
+                && decode_user_info(&p.body).is_ok_and(|u| u.actor_id == actor_id)
+        })
+        .map_err(|e| fail_ev(format!("wait UserInfo(0x04) after ChangeWaitType(wait_type={wait_type})"), e))?;
     Ok(())
 }
 
@@ -3588,7 +3596,7 @@ fn measure_seated_mp_regen_delta(
         }
         let msu = cast_skill_wait_start(cli, actor_id, GROUP_HEAL_SKILL_ID, label, timeout)?;
         let wait_ms = u64::try_from(msu.hit_time_ms.max(0)).unwrap_or(7000).saturating_add(500);
-        std::thread::sleep(Duration::from_millis(wait_ms));
+        cli.pump(Duration::from_millis(wait_ms));
     }
     if !*seated {
         set_wait_type(cli, actor_id, 0, timeout)?;
@@ -3601,7 +3609,7 @@ fn measure_seated_mp_regen_delta(
             u_start.mp, u_start.max_mp
         )));
     }
-    std::thread::sleep(Duration::from_millis(10_000));
+    cli.pump(Duration::from_millis(9_920));
     let u_end = request_live_user_info(cli, actor_id, timeout).map_err(fail_msg)?;
     if label == "grade 0" && u_end.mp - u_start.mp < 8 {
         return Err(fail_msg(format!(
@@ -3780,7 +3788,7 @@ fn check_d1_weight_penalties(
         // C4 v2.1: skill cast remains allowed at grade 4.
         let msu_g4 = cast_skill_wait_start(&mut cli, actor_id, SELF_HEAL_SKILL_ID, "grade 4 cast allowed", timeout)?;
         let wait_g4_ms = u64::try_from(msu_g4.hit_time_ms.max(0)).unwrap_or(5000).saturating_add(400);
-        std::thread::sleep(Duration::from_millis(wait_g4_ms));
+        cli.pump(Duration::from_millis(wait_g4_ms));
 
         // Shop buy over max_load refused.
         let (list_id, _) = fetch_admin_shop_ids(&mut cli, "supply-arrows", timeout).map_err(fail_msg)?;
