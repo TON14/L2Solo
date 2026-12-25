@@ -355,21 +355,23 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
-        let Some((recipe, requested_enchant_i16)) =
-            multisell::resolve_entry(ctx.list_id, entry_id).or_else(|| {
-                if !ctx.keep_enchanted
-                    && ctx.list_id == npc_self_id
-                    && is_blacksmith_npc(&npc_kind, &npc_title)
-                {
-                    let (idx, ench) = multisell::decode_entry_id(entry_id, false)?;
-                    let ench_i16 = i16::try_from(ench).ok()?;
-                    let entry = multisell::town_blacksmith_dual_swords().into_iter().nth(idx)?;
-                    Some((entry, ench_i16))
-                } else {
-                    None
-                }
+        let Some((recipe, requested_enchant_i16)) = (if multisell::fetch_list(ctx.list_id).is_some()
+        {
+            multisell::resolve_entry(ctx.list_id, entry_id)
+        } else if !ctx.keep_enchanted
+            && ctx.list_id == npc_self_id
+            && is_blacksmith_npc(&npc_kind, &npc_title)
+        {
+            multisell::decode_entry_id(entry_id, false).and_then(|(idx, ench)| {
+                let ench_i16 = i16::try_from(ench).ok()?;
+                let entry = multisell::town_blacksmith_dual_swords()
+                    .into_iter()
+                    .nth(idx)?;
+                Some((entry, ench_i16))
             })
-        else {
+        } else {
+            None
+        }) else {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
@@ -1321,6 +1323,209 @@ mod tests {
         assert!(out.iter().all(|c| !matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x0f)));
         assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x4a)));
         assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wilbert_7846_rejects_out_of_bounds_pushkin_entries_even_with_materials() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load data"));
+        let seq = MS_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("l2_ms_wilbert_{}_{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut store, _) = WorldStore::open(&dir.join("world.sqlite")).unwrap();
+        store.set_world_data(Arc::clone(&world_data));
+        store.ensure_account("headless_1", "test").unwrap();
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless_1".to_string(),
+                name: "WilbertTester".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 65,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 200.0,
+                max_cp: 200.0,
+                loc_x: 150_608,
+                loc_y: 28_510,
+                loc_z: -2_247,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        // Hold exact ingredients for Pushkin-only entry #63 (6580 Tallum Blade*Dark Legion's Edge).
+        for (sid, name) in [(80u32, "Tallum Blade"), (2500u32, "Dark Legion's Edge")] {
+            store
+                .add_item(
+                    ch.id,
+                    AddItemSpec {
+                        self_id: sid,
+                        name: name.to_string(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap();
+        }
+        let store = Arc::new(Mutex::new(store));
+        let wall_clock = WallClock::new();
+        let start_ms = wall_clock.now_ms();
+        let state = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(start_ms),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(start_ms),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: start_ms,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data: Arc::clone(&world_data),
+            store: Arc::clone(&store),
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(state),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        let mut state = runtime.state.lock().unwrap();
+        let npc_oid = state.npc_world.allocate_id();
+        let tmpl = Arc::clone(world_data.npc_templates.get(&7846).expect("7846 Wilbert"));
+        state
+            .hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: ch.id as u32,
+                flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 200.0,
+                max_cp: 200.0,
+                hp_regen: 1.0,
+                mp_regen: 1.0,
+                cp_regen: 1.0,
+                x: 150_608.0,
+                y: 28_510.0,
+                z: -2_247.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        state
+            .hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: npc_oid,
+                flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+                hp: 100.0,
+                max_hp: 100.0,
+                mp: 100.0,
+                max_mp: 100.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                hp_regen: 1.0,
+                mp_regen: 1.0,
+                cp_regen: 0.0,
+                x: 150_618.0,
+                y: 28_510.0,
+                z: -2_247.0,
+                move_speed: 80.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        state.npc_world.npcs.insert(
+            npc_oid,
+            NpcInstance {
+                id: npc_oid,
+                template: tmpl,
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                show_summon_animation: false,
+                state_attack: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: 150_618,
+                home_y: 28_510,
+                home_z: -2_247,
+            },
+        );
+        let (_, view) = {
+            let st = store.lock().unwrap();
+            let ch_now = st.character_by_id(ch.id).unwrap();
+            build_user_info_and_view_with_stats(&ch_now, &world_data, 0, true)
+        };
+        let mut s = ConnSession::new([0u8; 8]);
+        s.phase = ConnPhase::InWorld;
+        s.username = Some("headless_1".to_string());
+        s.selected_char_id = Some(ch.id);
+        s.actor = Some(view);
+        s.active_npc_talk = Some(ActiveNpcTalk {
+            self_id: 7846,
+            object_id: npc_oid,
+            name: "Wilbert".to_string(),
+            title: "Blacksmith".to_string(),
+        });
+        state.char_to_conn.insert(ch.id, 1);
+        state.sessions.insert(1, s);
+
+        let mut out = Vec::new();
+        handle_bypass_multisell(&runtime, &mut state, 1, &["multisell", "7846"], &mut out);
+        assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0xd0)));
+
+        // Out-of-bounds indices (26 = first past Wilbert's 26 entries, 63 = Pushkin's 6580) MUST fail.
+        for bad_entry_id in [2_700_000, 6_400_000] {
+            out.clear();
+            runtime.on_multi_sell_choose(&mut state, 1, 7846, bad_entry_id, 1, &mut out);
+            assert!(
+                out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)),
+                "Wilbert 7846 must reject out-of-bounds Pushkin entry {bad_entry_id}"
+            );
+        }
+        let st = store.lock().unwrap();
+        let after = st.character_by_id(ch.id).unwrap();
+        assert!(after.items.iter().any(|i| i.self_id == 80), "Tallum Blade retained");
+        assert!(after.items.iter().any(|i| i.self_id == 2500), "Dark Legion's Edge retained");
+        assert!(!after.items.iter().any(|i| i.self_id == 6580), "Pushkin-only 6580 must not be crafted at Wilbert");
+        drop(st);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

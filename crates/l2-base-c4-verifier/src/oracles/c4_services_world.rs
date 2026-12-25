@@ -44,6 +44,10 @@ const ACCOUNT_3: &str = "headless_3";
 const CHAR_3: &str = "HeadlessChar3";
 const ACCOUNT_4: &str = "headless_4";
 const CHAR_4: &str = "HeadlessChar4";
+const ACCOUNT_5: &str = "headless_5";
+const CHAR_5: &str = "HeadlessChar5";
+const ACCOUNT_6: &str = "headless_6";
+const CHAR_6: &str = "HeadlessChar6";
 const ELVEN_FIGHTER_CLASS_ID: i32 = 18;
 
 const MERCHANT_HELVETIA_ID: i32 = 7081;
@@ -244,6 +248,7 @@ fn kill_char_for_pk(
     killer: &mut C4WireClient,
     killer_name: &str,
     victim: &mut C4WireClient,
+    victim_name: &str,
     db_path: &Path,
     spot: (i32, i32, i32),
     timeout: Duration,
@@ -292,7 +297,7 @@ fn kill_char_for_pk(
     }
     if !killed {
         let v_hp = latest_hp_mp_for(victim, victim_id, 0).0;
-        let v_db_karma = read_char_ro(db_path, CHAR_2).ok().map(|r| r.karma); // best-effort diagnostic
+        let v_db_karma = read_char_ro(db_path, victim_name).ok().map(|r| r.karma); // best-effort diagnostic
         let ops: Vec<String> = killer
             .packets_from(seq_atk)
             .filter_map(|p| p.opcode.map(|op| format!("0x{op:02x}")))
@@ -319,14 +324,16 @@ fn kill_char_for_pk(
 
 fn check_4_1_karma_npc_refusal(
     c1: &mut C4WireClient,
+    killer_name: &str,
     c2: &mut C4WireClient,
+    victim_name: &str,
     db_path: &Path,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
-    let initial = read_char_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    let initial = read_char_ro(db_path, killer_name).map_err(fail_msg)?;
     if initial.karma != 0 {
         return Err(fail_ev(
-            "karma_npc_refusal precondition violated: CHAR_1 must start with karma == 0",
+            format!("karma_npc_refusal precondition violated: {killer_name} must start with karma == 0"),
             format!("karma={}", initial.karma),
         ));
     }
@@ -427,7 +434,7 @@ fn check_4_1_karma_npc_refusal(
         .map_err(|e| fail_ev("positive multisell did not emit 0xd0", e))?;
     drain_trailing_action_failed(c1, p_msl.seq);
 
-    // Legitimately gain positive karma by PKing unflagged HeadlessChar2 outside peace zone.
+    // Legitimately gain positive karma by PKing unflagged victim outside peace zone.
     admin_set_level(c1, 60, timeout).map_err(fail_msg)?;
     admin_set_level(c2, 1, timeout).map_err(fail_msg)?;
     if let Ok(items) = admin_shop_buy(c1, "weapon-c", 71, 1, timeout)
@@ -436,7 +443,7 @@ fn check_4_1_karma_npc_refusal(
         let _ = c1.use_item(wpn.object_id); // equip C-grade Flamberge for reliable PK kill
         c1.pump(Duration::from_millis(120));
     }
-    let (karma, pk) = kill_char_for_pk(c1, CHAR_1, c2, db_path, OPEN_FIELD_SPOT, timeout)
+    let (karma, pk) = kill_char_for_pk(c1, killer_name, c2, victim_name, db_path, OPEN_FIELD_SPOT, timeout)
         .map_err(|e| fail_ev("PK setup failed", e))?;
     if karma <= 0 || pk <= 0 {
         return Err(fail_ev(
@@ -445,7 +452,7 @@ fn check_4_1_karma_npc_refusal(
         ));
     }
 
-    let adena_before = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    let adena_before = read_char_adena_ro(db_path, killer_name).map_err(fail_msg)?;
 
     // Negative controls: merchant (buy+sell), warehouse (deposit+withdraw), gatekeeper,
     // fisherman (buy+sell+learn), and multisell must ALL refuse karma > 0 with Speak (0x4a)
@@ -510,7 +517,7 @@ fn check_4_1_karma_npc_refusal(
         Err(_) => violations.push("floran_pano_7078_refused_sell_for_karma_player".to_string()),
     }
 
-    let adena_after = read_char_adena_ro(db_path, CHAR_1).map_err(fail_msg)?;
+    let adena_after = read_char_adena_ro(db_path, killer_name).map_err(fail_msg)?;
     if adena_after != adena_before {
         violations.push(format!("adena_changed_during_karma_refusal({adena_before}->{adena_after})"));
     }
@@ -1585,7 +1592,7 @@ fn check_4_17_environmental_zones_and_arenas(
         .unwrap_or((0, 0));
 
     for &(arena_name, inside_spot, _outside_spot) in ARENA_SPOTS {
-        match kill_char_for_pk(c1, CHAR_1, c2, db_path, inside_spot, timeout) {
+        match kill_char_for_pk(c1, CHAR_1, c2, CHAR_2, db_path, inside_spot, timeout) {
             Ok((karma_after, pk_after)) => {
                 if karma_after != prev_karma || pk_after != prev_pk {
                     gaps.push(format!(
@@ -1625,7 +1632,7 @@ fn check_4_17_environmental_zones_and_arenas(
                 if let Err(e) = setup_res {
                     gaps.push(format!("giran_outside_arena_setup_failed:{e}"));
                 } else {
-                    match kill_char_for_pk(&mut c_out, CHAR_4, c2, db_path, giran_outside, timeout) {
+                    match kill_char_for_pk(&mut c_out, CHAR_4, c2, CHAR_2, db_path, giran_outside, timeout) {
                         Ok((out_karma, out_pk)) => {
                             if out_karma <= 0 || out_pk <= 0 {
                                 gaps.push(format!(
@@ -1841,9 +1848,26 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         let r_4_17 = check_4_17_environmental_zones_and_arenas(game_port, &mut c1, &mut c2, &db_path, &config.data_dir, timeout);
         record_check(&mut ctx, "c4_services_world::environmental_zones_and_arenas", GROUP, r_4_17);
     }
-    // Karma check runs last because it legitimately flags c1 with positive karma.
+    // Run karma refusal on a dedicated fresh karma==0 pair (c5/c6) so full-module
+    // execution is isolated from c1's arena/PK state in check_4_17.
     if config.matches_check("c4_services_world::karma_npc_refusal") {
-        let r_4_1 = check_4_1_karma_npc_refusal(&mut c1, &mut c2, &db_path, timeout);
+        let r_4_1 = match (
+            login_or_create_char(game_port, ACCOUNT_5, CHAR_5, 0, timeout),
+            login_or_create_char(game_port, ACCOUNT_6, CHAR_6, 0, timeout),
+        ) {
+            (Ok((mut c5, _)), Ok((mut c6, _))) => {
+                let _ = admin_give_adena(&mut c5, CHAR_5, 500_000, timeout);
+                let res = check_4_1_karma_npc_refusal(&mut c5, CHAR_5, &mut c6, CHAR_6, &db_path, timeout);
+                c5.logout_graceful(Duration::from_secs(3));
+                c6.logout_graceful(Duration::from_secs(3));
+                res
+            }
+            (Err(e), _) => Err(fail_ev("karma_npc_refusal login CHAR_5 failed", e)),
+            (Ok((mut c5, _)), Err(e)) => {
+                c5.close_now();
+                Err(fail_ev("karma_npc_refusal login CHAR_6 failed", e))
+            }
+        };
         record_check(&mut ctx, "c4_services_world::karma_npc_refusal", GROUP, r_4_1);
     }
 
