@@ -2662,20 +2662,29 @@ fn check_d8_olympiad_live_1v1_match(
             ));
         }
 
-        // Negative control: prep-phase combat before "Fight!" must NOT deal damage to c2.
-        let seq_prep_atk = c1.next_seq();
+        // Negative control: prep-phase combat before "Fight!" must be rejected immediately
+        // with ActionFailed (0x25), emitting neither MoveToPawn (0x60) nor Attack (0x05).
         let _ = select_target(&mut c1, c2_id, tp2.x, tp2.y, tp2.z, Duration::from_secs(3));
+        let seq_prep_atk = c1.next_seq();
         c1.attack(c2_id, tp2.x, tp2.y, tp2.z, false).map_err(fail_msg)?;
         c1.pump(Duration::from_millis(450));
-        let prep_dmg = c1.packets_from(seq_prep_atk).any(|p| {
+        let prep_af = c1.packets_from(seq_prep_atk).any(|p| p.opcode == Some(0x25));
+        let prep_mtp = c1.packets_from(seq_prep_atk).any(|p| {
+            p.opcode == Some(0x60)
+                && p.body.len() >= 5
+                && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == c1_id
+        });
+        let prep_atk = c1.packets_from(seq_prep_atk).any(|p| {
             p.opcode == Some(0x05)
                 && p.body.len() >= 13
                 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == c1_id
                 && i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]) == c2_id
-                && i32::from_le_bytes([p.body[9], p.body[10], p.body[11], p.body[12]]) > 0
         });
-        if prep_dmg {
-            return Err(fail_msg("Olympiad prep-phase attack dealt damage before Fight!"));
+        if !prep_af || prep_mtp || prep_atk {
+            return Err(fail_ev(
+                "Olympiad prep-phase attack was NOT immediately rejected",
+                format!("0x25_af={prep_af}, 0x60_mtp={prep_mtp}, 0x05_atk={prep_atk}"),
+            ));
         }
 
         // Wait for countdown ("Fight!") during 6s prep window.
