@@ -37,20 +37,24 @@ use l2_siege_core::manor::{
     is_manor_config_window_open, ManorTradeInput, MANOR_CROSS_TERRITORY_FEE_PCT,
 };
 use l2_siege_core::olympiad::{
-    olympiad_point_transfer, olympiad_points_at_day, OlympiadParams, OLYMPIAD_PREP_SECONDS,
+    olympiad_month_bounds_utc, olympiad_point_transfer, olympiad_points_at_day,
+    olympiad_queue_can_start, OlympiadParams, OLYMPIAD_ARENA_COUNT, OLYMPIAD_CLASSED_PRIORITY_CAP,
+    OLYMPIAD_MIN_PARTICIPANTS, OLYMPIAD_NON_CLASSED_PRIORITY_CAP, OLYMPIAD_PREP_SECONDS,
     OLYMPIAD_PRE_NOTICE_SECONDS,
 };
 use l2_siege_core::rules::{settings, territory_castle_id, SiegeSettingsInput, HEADQUARTERS};
 use l2_siege_core::seven_signs::{
-    compute_standings, FestivalRecord, SsqPlayerRecord, SIDE_DAWN, SIDE_DUSK,
+    compute_festival_pool_payouts, compute_standings, FestivalRecord, SsqPlayerRecord,
+    FESTIVAL_POINTS, SIDE_DAWN, SIDE_DUSK,
 };
 use l2_siege_core::tax::{distribute_tax, CastleFinance};
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
-    count_table_rows_ro, fail_ev, fail_msg, finalize_harness, login_or_create_char, read_char_ro,
-    read_clan_ro, record_check, send_purchase_raw, table_columns_ro, talk_to_npc_at,
+    admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
+    admin_teleport_and_appear, count_table_rows_ro, fail_ev, fail_msg, finalize_harness,
+    form_party, login_or_create_char, open_admin_panel, read_char_ro, read_clan_ro, record_check,
+    send_purchase_raw, table_columns_ro, talk_to_npc_at,
 };
 use crate::oracles::{
     oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx, OracleModuleResult,
@@ -58,8 +62,11 @@ use crate::oracles::{
 use crate::server_harness::{HarnessOptions, ServerHarness};
 use crate::smokes::{select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_items_list, decode_purchase_list, decode_skills_list, decode_speak, decode_ssq_status,
-    decode_warehouse_list, ex_sub_opcode, C4WireClient, SsqStatusDecoded,
+    decode_abnormal_status_entries, decode_ex_olympiad_match_end, decode_ex_olympiad_mode,
+    decode_ex_olympiad_spelled_info, decode_ex_olympiad_user_info, decode_items_list,
+    decode_npc_html_message, decode_purchase_list, decode_skills_list, decode_speak,
+    decode_ssq_status, decode_system_message, decode_warehouse_list, ex_sub_opcode, C4WireClient,
+    SsqStatusDecoded, SysMsgParam,
 };
 
 pub(crate) const GROUP: &str = "c4_endgame_systems";
@@ -83,6 +90,10 @@ const OLYMPIAD_MANAGER_GODDARD_ID: i32 = 8688;
 const OLYMPIAD_MANAGER_GODDARD_SPOT: (i32, i32, i32) = (147_472, -55_232, -2_728);
 const PRIEST_OF_DAWN_GODDARD_ID: i32 = 8692;
 const PRIEST_OF_DAWN_GODDARD_SPOT: (i32, i32, i32) = (148_256, -55_504, -2_776);
+const PRIEST_OF_DUSK_GODDARD_ID: i32 = 8693;
+const PRIEST_OF_DUSK_GODDARD_SPOT: (i32, i32, i32) = (149_888, -56_624, -2_976);
+const FESTIVAL_GUIDE_DAWN_0_ID: i32 = 8127;
+const FESTIVAL_GUIDE_DAWN_0_SPOT: (i32, i32, i32) = (-79_201, 111_960, -4_896);
 const RUNE_TOWN_SPOT: (i32, i32) = (36_048, -48_208);
 const YOUNG_KELTIR_ID: i32 = 545;
 const YOUNG_KELTIR_SPOT: (i32, i32, i32) = (-87_140, 251_482, -3_608);
@@ -882,9 +893,41 @@ fn check_new_3_7_manor_5pct_seller_fee(
     Ok("manor 5% seller fee, max_adena guard, and 0xfe 0x1f/0x20 verified".to_string())
 }
 
-fn check_new_3_8_seven_signs_festival_50_50() -> Result<String, (String, Option<String>)> {
-    let mut players = BTreeMap::new();
-    players.insert(
+fn read_olympiad_meta_ro(db_path: &Path, key: &str) -> Result<Option<i64>, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT value FROM olympiad_meta WHERE key = ?1",
+        [key],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(Some)
+    .or_else(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        other => Err(format!("query olympiad_meta({key}): {other}")),
+    })
+}
+
+fn read_olympiad_noble_ro(db_path: &Path, char_name: &str) -> Result<Option<(i64, i64, i64, i64)>, String> {
+    let conn = crate::oracles::open_db_readonly(db_path)?;
+    conn.query_row(
+        "SELECT olympiad_points, competitions_done, competitions_won, competitions_lost          FROM olympiad_nobles WHERE char_name = ?1",
+        [char_name],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .map(Some)
+    .or_else(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        other => Err(format!("query olympiad_nobles({char_name}): {other}")),
+    })
+}
+
+fn check_new_3_8_seven_signs_festival_50_50(config: &OracleConfig, timeout: Duration) -> Result<String, (String, Option<String>)> {
+    let mut gaps = Vec::new();
+
+    // Negative control: 1 Dusk festival bracket with 501 raw blood offerings MUST only
+    // score 60 bracket points (NOT 501), losing to 100% Dawn seal stone contribution (500).
+    let mut dawn_all = BTreeMap::new();
+    dawn_all.insert(
         1,
         SsqPlayerRecord {
             side: SIDE_DAWN,
@@ -895,8 +938,8 @@ fn check_new_3_8_seven_signs_festival_50_50() -> Result<String, (String, Option<
             count: 1000,
         },
     );
-    let mut records = BTreeMap::new();
-    records.insert(
+    let mut single_fest = BTreeMap::new();
+    single_fest.insert(
         0,
         FestivalRecord {
             side: SIDE_DUSK,
@@ -904,62 +947,507 @@ fn check_new_3_8_seven_signs_festival_50_50() -> Result<String, (String, Option<
             score: 501,
         },
     );
-    let st = compute_standings(&players, &records, [0; 4]);
-    if st.winner == SIDE_DUSK {
-        return Err(fail_ev(
-            "single Festival league with 501 offerings beat 100% Dawn Seal Stone contribution",
-            format!("dusk={:?}, dawn={:?}", st.dusk, st.dawn),
+    let st_neg = compute_standings(&dawn_all, &single_fest, [0; 4]);
+    if st_neg.dusk.festival != 60 || st_neg.dawn.stones != 500 || st_neg.winner != SIDE_DAWN {
+        gaps.push(format!(
+            "single_bracket_neg_failed(dusk_fest={},dawn_stones={},winner={})",
+            st_neg.dusk.festival, st_neg.dawn.stones, st_neg.winner
         ));
     }
-    Ok(format!("SSQ 50/50 festival weighting verified (winner={})", st.winner))
+
+    // Positive control 1: Dusk winning all 5 brackets earns exactly 500 (60+70+100+120+150)
+    // and ties 100% Dawn seal stones (500 == 500 -> winner == 0).
+    let mut all_five = BTreeMap::new();
+    for b in 0..5u8 {
+        all_five.insert(
+            b,
+            FestivalRecord {
+                side: SIDE_DUSK,
+                members: vec![10 + i64::from(b)],
+                score: 1,
+            },
+        );
+    }
+    let st_tie = compute_standings(&dawn_all, &all_five, [0; 4]);
+    if st_tie.dusk.festival != 500 || st_tie.dawn.stones != 500 || st_tie.winner != 0 {
+        gaps.push(format!(
+            "all_five_brackets_tie_failed(dusk_fest={},dawn_stones={},winner={})",
+            st_tie.dusk.festival, st_tie.dawn.stones, st_tie.winner
+        ));
+    }
+
+    // Positive control 2: Dusk 30% seal stones (150) + brackets 2,3,4 (100+120+150=370) = 520
+    // beats Dawn 70% seal stones (350); zeroing festival flips winner to Dawn.
+    let mut split_players = BTreeMap::new();
+    split_players.insert(
+        1,
+        SsqPlayerRecord { side: SIDE_DAWN, seal: 1, contribution: 700, credit: 700, bonus: 0, count: 1 },
+    );
+    split_players.insert(
+        2,
+        SsqPlayerRecord { side: SIDE_DUSK, seal: 1, contribution: 300, credit: 300, bonus: 0, count: 1 },
+    );
+    let mut top_three = BTreeMap::new();
+    for b in [2u8, 3, 4] {
+        top_three.insert(
+            b,
+            FestivalRecord { side: SIDE_DUSK, members: vec![20 + i64::from(b)], score: 10 },
+        );
+    }
+    let st_pos = compute_standings(&split_players, &top_three, [0; 4]);
+    let st_nofest = compute_standings(&split_players, &BTreeMap::new(), [0; 4]);
+    if st_pos.dusk.festival != 370
+        || st_pos.dusk.stones != 150
+        || st_pos.dawn.stones != 350
+        || st_pos.winner != SIDE_DUSK
+        || st_nofest.winner != SIDE_DAWN
+    {
+        gaps.push(format!(
+            "split_pos_flip_failed(pos_winner={},dusk_fest={},dusk_st={},dawn_st={},nofest_winner={})",
+            st_pos.winner, st_pos.dusk.festival, st_pos.dusk.stones, st_pos.dawn.stones, st_nofest.winner
+        ));
+    }
+
+    // Live E2E check on isolated server: verify SSQStatus (0xf5) page 2 emits canonical
+    // bracket weights [60, 70, 100, 120, 150] (sum 500), page 1 emits 0/0 zero-state %,
+    // and Dawn Festival Guide (8127) responds with Festival HTML.
+    let _slot = config.acquire_server_slot();
+    let ini = format!(
+        "{}\n[SevenSigns]\nphaseMinutes = 1\ndawnFee = 0\nfestivalMinPlayers = 1\n",
+        oracle_base_ini_content()
+    );
+    let opts = HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(ini),
+        temp_prefix: "l2-oracle-ssq-fest-",
+        ..HarnessOptions::default()
+    };
+    let env = oracle_env();
+    let harness = ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        opts,
+        Duration::from_secs(45),
+        &env,
+    )
+    .map_err(fail_msg)?;
+    let game_port = harness.game_port();
+    let res = (|| -> Result<(), String> {
+        let (mut c1, _) = login_or_create_char(game_port, "headless_1", "HeadlessChar1", 0, timeout)?;
+        let seq2 = c1.next_seq();
+        c1.request_ssq_status(2)?;
+        let p2 = c1.wait_packet(seq2, timeout, |p| p.opcode == Some(0xf5))?;
+        match decode_ssq_status(&p2.body).map_err(|e| format!("decode 0xf5 p2: {e}"))? {
+            SsqStatusDecoded::Page2 { brackets, .. } => {
+                let got_pts: Vec<i32> = brackets.iter().map(|b| b.1).collect();
+                if got_pts != FESTIVAL_POINTS.to_vec() {
+                    gaps.push(format!("live_0xf5_p2_weights={got_pts:?}_expected_{FESTIVAL_POINTS:?}"));
+                }
+            }
+            other => gaps.push(format!("unexpected_0xf5_p2={other:?}")),
+        }
+
+        let seq1 = c1.next_seq();
+        c1.request_ssq_status(1)?;
+        let p1 = c1.wait_packet(seq1, timeout, |p| p.opcode == Some(0xf5))?;
+        match decode_ssq_status(&p1.body).map_err(|e| format!("decode 0xf5 p1: {e}"))? {
+            SsqStatusDecoded::Page1 {
+                dusk_festival_score,
+                dawn_festival_score,
+                dusk_percent,
+                dawn_percent,
+                ..
+            } => {
+                if dusk_festival_score != 0 || dawn_festival_score != 0 || dusk_percent != 0 || dawn_percent != 0 {
+                    gaps.push(format!(
+                        "live_0xf5_p1_zero_state_mismatch(df={dusk_festival_score},wf={dawn_festival_score},dp={dusk_percent},wp={dawn_percent})"
+                    ));
+                }
+            }
+            other => gaps.push(format!("unexpected_0xf5_p1={other:?}")),
+        }
+
+        talk_to_npc_at(&mut c1, FESTIVAL_GUIDE_DAWN_0_ID, FESTIVAL_GUIDE_DAWN_0_SPOT, timeout)?;
+        c1.logout_graceful(Duration::from_secs(2));
+        Ok(())
+    })();
+    drop(harness);
+    res.map_err(fail_msg)?;
+
+    if !gaps.is_empty() {
+        return Err(fail_ev("Seven Signs 50/50 festival weighting gap", gaps.join("; ")));
+    }
+    Ok("SSQ 50/50 festival weighting (neg/pos/tie) and live 0xf5 p1/p2 + Guide 8127 verified".to_string())
+}
+
+fn grant_noblesse_via_admin(c: &mut C4WireClient, timeout: Duration) -> Result<(), String> {
+    open_admin_panel(c, timeout)?;
+    let seq = c.next_seq();
+    c.bypass("admin-grant-noblesse")?;
+    let pkt = c.wait_packet(seq, timeout, |p| p.opcode == Some(0x4a))?;
+    let sp = decode_speak(&pkt.body).map_err(|e| format!("decode speak: {e}"))?;
+    if !sp.text.contains("Noblesse status granted") {
+        return Err(format!("admin-grant-noblesse unexpected reply: {}", sp.text));
+    }
+    Ok(())
+}
+
+fn form_party_of_five(clients: &mut [C4WireClient], names: &[&str], timeout: Duration) -> Result<(), String> {
+    let (leader_slice, rest) = clients.split_at_mut(1);
+    let leader = &mut leader_slice[0];
+    form_party(leader, &mut rest[0], names[1], 0, timeout)?;
+    for idx in 1..4 {
+        let member = &mut rest[idx];
+        let seq_m = member.next_seq();
+        leader.ask_for_team_up(names[idx + 1], 0)?;
+        member.wait_packet(seq_m, timeout, |p| p.opcode == Some(0x39))?;
+        member.answer_for_team_up(1)?;
+        member.wait_packet(seq_m, timeout, |p| p.opcode == Some(0x4e))?;
+        leader.pump(Duration::from_millis(120));
+    }
+    Ok(())
 }
 
 fn check_new_3_9_olympiad_min5_and_bonus(
-    c1: &mut C4WireClient,
+    config: &OracleConfig,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    let d0 = olympiad_points_at_day(0, 3, 4);
-    let d6 = olympiad_points_at_day(6, 3, 4);
-    let d7 = olympiad_points_at_day(7, 3, 4);
-    if d0 != 18 {
-        gaps.push(format!("olympiad_points_at_day(0,3,4)={d0} != 18"));
-    }
-    if d7 != d6 + 3 {
-        gaps.push(format!(
-            "olympiad_points_at_day(6,3,4)={d6}, (7,3,4)={d7} (expected +3 bonus on day 7)"
-        ));
+
+    // Pure schedule assertions: weekly +3 bonus at days 7/14/21/28 (max 4 steps = 30).
+    for (day, expected) in [(0, 18), (6, 18), (7, 21), (14, 24), (21, 27), (28, 30), (35, 30)] {
+        let got = olympiad_points_at_day(day, 3, 4);
+        if got != expected {
+            gaps.push(format!("olympiad_points_at_day({day},3,4)={got}_expected_{expected}"));
+        }
     }
     let params = OlympiadParams::default();
-    // Hero candidacy requires 5 matches; min-5 participant queue gate is a distinct rule.
     if params.hero_min_matches != 5 {
-        gaps.push(format!("hero_min_matches={} != 5", params.hero_min_matches));
+        gaps.push(format!("hero_min_matches={}_expected_5", params.hero_min_matches));
     }
-    // Live check: talk to Goddard Olympiad Manager (8688) and look for ExOlympiad* (0xfe 0x29..=0x2c).
-    if talk_to_npc_at(
-        c1,
-        OLYMPIAD_MANAGER_GODDARD_ID,
-        OLYMPIAD_MANAGER_GODDARD_SPOT,
-        timeout,
+
+    // Live E2E: isolated 0-bot server with 6 real TCP clients (5 queued Duelists + 1 spectator).
+    let _slot = config.acquire_server_slot();
+    let ini = format!(
+        "{}\n[General]\nautoClassMaster = true\n\n[Olympiad]\nwindowStartHour = 0\nwindowEndHour = 24\npreNoticeSeconds = 1\nprepSeconds = 2\nmatchSeconds = 60\nminParticipants = 5\nweekSeconds = 20\n",
+        oracle_base_ini_content()
+    );
+    let opts = HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(ini),
+        temp_prefix: "l2-oracle-oly-live-",
+        ..HarnessOptions::default()
+    };
+    let env = oracle_env();
+    let harness = ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        opts,
+        Duration::from_secs(45),
+        &env,
     )
-    .is_ok()
-    {
-        let seq_ol = c1.next_seq();
-        c1.bypass("olympiad status").map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(350));
-        let saw_ex_olymp = c1
-            .packets_from(seq_ol)
-            .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x29..=0x2c)));
-        if !saw_ex_olymp {
-            gaps.push("olympiad_8688_did_not_emit_ExOlympiad_0xfe_29_to_2c".to_string());
+    .map_err(fail_msg)?;
+    let game_port = harness.game_port();
+    let db_path = harness.db_path().to_path_buf();
+
+    let accounts = [
+        "headless_1", "headless_2", "headless_3", "headless_4", "headless_5", "headless_6",
+    ];
+    let names = [
+        "HeadlessChar1", "HeadlessChar2", "HeadlessChar3", "HeadlessChar4", "HeadlessChar5", "HeadlessChar6",
+    ];
+
+    let live_res = (|| -> Result<(), String> {
+        let mut clients: Vec<C4WireClient> = Vec::with_capacity(6);
+        let mut obj_ids: Vec<i32> = Vec::with_capacity(6);
+        for i in 0..6 {
+            let (mut c, ui) = login_or_create_char(game_port, accounts[i], names[i], 0, timeout)?;
+            obj_ids.push(ui.actor_id);
+            admin_set_level(&mut c, 76, timeout)?;
+            admin_change_class(&mut c, 1, timeout)?;
+            admin_change_class(&mut c, 2, timeout)?;
+            admin_change_class(&mut c, 88, timeout)?;
+            grant_noblesse_via_admin(&mut c, timeout)?;
+            clients.push(c);
         }
-    } else {
-        gaps.push("talk_to_olympiad_manager_8688_failed".to_string());
-    }
+
+        // Record spectator's initial points & bonus step before waiting for weekly bonus tick.
+        let spec_pts_before = read_olympiad_noble_ro(&db_path, names[5])?
+            .map(|r| r.0)
+            .ok_or_else(|| "spectator noble row missing before weekly bonus".to_string())?;
+        let step_before = read_olympiad_meta_ro(&db_path, "weekly_bonus_step")?.unwrap_or(0);
+
+        // Apply buffs to all 5 contenders and form a single party of 5 so EVERY matched pair
+        // proves BOTH buff-cleanse AND party-leave on arena entry.
+        for c in &mut clients[..5] {
+            let seq_b = c.next_seq();
+            admin_full_buff(c, timeout)?;
+            c.pump(Duration::from_millis(200));
+            let has_buff = c
+                .packets_from(seq_b)
+                .filter(|p| p.opcode == Some(0x7f))
+                .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+                .any(|entries| !entries.is_empty());
+            if !has_buff {
+                gaps.push("admin_full_buff_did_not_populate_AbnormalStatusUpdate_0x7f".to_string());
+            }
+        }
+        form_party_of_five(&mut clients[..5], &names[..5], timeout)?;
+
+        // Register first 4 nobles (< min 5): MUST NOT start a match.
+        let mut seq_before_reg: Vec<u64> = Vec::with_capacity(5);
+        for (i, c) in clients[..4].iter_mut().enumerate() {
+            talk_to_npc_at(c, OLYMPIAD_MANAGER_GODDARD_ID, OLYMPIAD_MANAGER_GODDARD_SPOT, timeout)?;
+            // Drain any trailing ActionFailed (0x25) emitted right after NpcHtmlMessage (0x0f).
+            c.pump(Duration::from_millis(150));
+            let seq_r = c.next_seq();
+            c.bypass("olympiad register-nonclassed")?;
+            c.pump(Duration::from_millis(250));
+            let registered = c.packets_from(seq_r).any(|p| {
+                p.opcode == Some(0x64)
+                    && decode_system_message(&p.body).is_ok_and(|m| {
+                        m.message_id == 614
+                            && m.params.iter().any(|pm| {
+                                matches!(pm, SysMsgParam::Text(t) if t.contains("Registered for the Grand Olympiad"))
+                            })
+                    })
+            });
+            // send_npc_html emits one trailing ActionFailed (0x25) to clear the client cursor;
+            // explicit rejection adds a second 0x25.
+            let fail_count = c.packets_from(seq_r).filter(|p| p.opcode == Some(0x25)).count();
+            if !registered || fail_count > 1 {
+                gaps.push(format!("eligible_noble_char{}_registration_failed(registered={registered},fail_count={fail_count})", i + 1));
+            }
+            seq_before_reg.push(seq_r);
+        }
+        // Wait 2.5s (> 1 matchmaker tick) with only 4 queued.
+        let wait_end = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < wait_end {
+            for c in &mut clients[..4] {
+                c.pump(Duration::from_millis(80));
+            }
+        }
+        for (i, c) in clients[..4].iter().enumerate() {
+            let premature = c.packets_from(seq_before_reg[i]).any(|p| {
+                matches!(ex_sub_opcode(&p.body), Some(0x29..=0x2c))
+                    || (p.opcode == Some(0x64)
+                        && decode_system_message(&p.body)
+                            .is_ok_and(|m| m.message_id == 614 && m.params.iter().any(|pm| matches!(pm, SysMsgParam::Text(t) if t.contains("moved to the Grand Olympiad Stadium")))))
+            });
+            if premature {
+                gaps.push(format!("min5_gate_violated_char{}_started_with_4_queued", i + 1));
+            }
+        }
+
+        // Register 5th noble (== min 5): matching MUST open and transition PreNotice -> Prep -> Fighting.
+        talk_to_npc_at(&mut clients[4], OLYMPIAD_MANAGER_GODDARD_ID, OLYMPIAD_MANAGER_GODDARD_SPOT, timeout)?;
+        let seq5 = clients[4].next_seq();
+        seq_before_reg.push(seq5);
+        clients[4].bypass("olympiad register-nonclassed")?;
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut mode_by_idx: Vec<Option<u8>> = vec![None; 5];
+        while Instant::now() < deadline {
+            for i in 0..5 {
+                clients[i].pump(Duration::from_millis(60));
+                if mode_by_idx[i].is_none() {
+                    if let Some(m) = clients[i]
+                        .packets_from(seq_before_reg[i])
+                        .filter(|p| matches!(ex_sub_opcode(&p.body), Some(0x2b)))
+                        .filter_map(|p| decode_ex_olympiad_mode(&p.body).ok())
+                        .find(|&m| m == 1 || m == 2)
+                    {
+                        mode_by_idx[i] = Some(m);
+                    }
+                }
+            }
+            if mode_by_idx.iter().filter(|m| m.is_some()).count() >= 2 {
+                // Allow companion 0x29/0x2a packets to arrive for all matched players.
+                for i in 0..5 {
+                    clients[i].pump(Duration::from_millis(120));
+                }
+                break;
+            }
+        }
+        let matched: Vec<usize> = (0..5).filter(|&i| mode_by_idx[i].is_some()).collect();
+        if matched.len() < 2 {
+            gaps.push(format!("min5_positive_control_failed_matched={matched:?}"));
+            return Ok(());
+        }
+
+        // Verify PreNotice (614), ExOlympiadUserInfo (0x29), ExOlympiadSpelledInfo (0x2a) cleansed,
+        // and party-leave on matched combatants.
+        let mut saw_pre_notice = false;
+        let mut saw_party_leave = false;
+        for &i in &matched {
+            if clients[i].packets_from(seq_before_reg[i]).any(|p| {
+                p.opcode == Some(0x64)
+                    && decode_system_message(&p.body).is_ok_and(|m| {
+                        m.message_id == 614
+                            && m.params.iter().any(|pm| matches!(pm, SysMsgParam::Text(t) if t.contains("moved to the Grand Olympiad Stadium")))
+                    })
+            }) {
+                saw_pre_notice = true;
+            }
+            if clients[i].packets_from(seq_before_reg[i]).any(|p| p.opcode == Some(0x50) || p.opcode == Some(0x51)) {
+                saw_party_leave = true;
+            }
+            let uinfos: Vec<_> = clients[i]
+                .packets_from(seq_before_reg[i])
+                .filter(|p| matches!(ex_sub_opcode(&p.body), Some(0x29)))
+                .filter_map(|p| decode_ex_olympiad_user_info(&p.body).ok())
+                .collect();
+            if uinfos.is_empty() {
+                gaps.push(format!("char{}_missing_valid_ExOlympiadUserInfo_0x29", i + 1));
+            } else {
+                for u in &uinfos {
+                    if !(u.side == 1 || u.side == 2) || u.class_id != 88 || u.max_hp <= 0 || u.cur_hp != u.max_hp || u.max_cp <= 0 || u.cur_cp != u.max_cp {
+                        gaps.push(format!("char{}_invalid_ExOlympiadUserInfo({u:?})", i + 1));
+                    }
+                }
+            }
+            let spelled: Vec<_> = clients[i]
+                .packets_from(seq_before_reg[i])
+                .filter(|p| matches!(ex_sub_opcode(&p.body), Some(0x2a)))
+                .filter_map(|p| decode_ex_olympiad_spelled_info(&p.body).ok())
+                .collect();
+            if spelled.is_empty() {
+                gaps.push(format!("char{}_missing_valid_ExOlympiadSpelledInfo_0x2a", i + 1));
+            } else if spelled.iter().any(|sp| !sp.effects.is_empty()) {
+                gaps.push(format!("char{}_buffs_not_cleansed_on_entry({spelled:?})", i + 1));
+            }
+        }
+        if !saw_pre_notice {
+            gaps.push("missing_live_PreNotice_sysmsg_614".to_string());
+        }
+        if !saw_party_leave {
+            gaps.push("missing_live_party_leave_on_olympiad_entry".to_string());
+        }
+
+        // Spectator c6: inspect watch-list (all 22 stadiums) and spectate Stadium 1.
+        talk_to_npc_at(&mut clients[5], OLYMPIAD_MANAGER_GODDARD_ID, OLYMPIAD_MANAGER_GODDARD_SPOT, timeout)?;
+        let seq_wl = clients[5].next_seq();
+        clients[5].bypass("olympiad watch-list")?;
+        let wl_pkt = clients[5].wait_packet(seq_wl, timeout, |p| p.opcode == Some(0x0f))?;
+        let wl_html = decode_npc_html_message(&wl_pkt.body).map_err(|e| format!("decode watch-list html: {e}"))?.html;
+        if !wl_html.contains("Stadium 1 ") || !wl_html.contains("Stadium 22 ") {
+            gaps.push("watch_list_missing_stadium_1_or_22".to_string());
+        }
+
+        let seq_sp = clients[5].next_seq();
+        clients[5].bypass("olympiad spectate 1")?;
+        clients[5].pump(Duration::from_millis(500));
+        let sp_mode = clients[5]
+            .packets_from(seq_sp)
+            .filter(|p| matches!(ex_sub_opcode(&p.body), Some(0x2b)))
+            .filter_map(|p| decode_ex_olympiad_mode(&p.body).ok())
+            .find(|&m| m == 3);
+        if sp_mode != Some(3) {
+            gaps.push(format!("spectator_missing_ExOlympiadMode_3(got={sp_mode:?})"));
+        }
+        let sp_uinfos: Vec<_> = clients[5]
+            .packets_from(seq_sp)
+            .filter(|p| matches!(ex_sub_opcode(&p.body), Some(0x29)))
+            .filter_map(|p| decode_ex_olympiad_user_info(&p.body).ok())
+            .collect();
+        let sp_spelled: Vec<_> = clients[5]
+            .packets_from(seq_sp)
+            .filter(|p| matches!(ex_sub_opcode(&p.body), Some(0x2a)))
+            .filter_map(|p| decode_ex_olympiad_spelled_info(&p.body).ok())
+            .collect();
+        if sp_uinfos.len() < 2 || sp_spelled.len() < 2 {
+            gaps.push(format!(
+                "spectator_missing_combatant_packets(uinfos={},spelled={})",
+                sp_uinfos.len(),
+                sp_spelled.len()
+            ));
+            return Ok(());
+        }
+
+        // Identify the exact two combatants in Stadium 1 from decoded ExOlympiadUserInfo names.
+        let name_a = sp_uinfos.iter().find(|u| u.side == 1).map(|u| u.name.clone()).unwrap_or_default();
+        let name_b = sp_uinfos.iter().find(|u| u.side == 2).map(|u| u.name.clone()).unwrap_or_default();
+        let idx_a = names.iter().position(|&n| n == name_a);
+        let idx_b = names.iter().position(|&n| n == name_b);
+        let (Some(ia), Some(ib)) = (idx_a, idx_b) else {
+            gaps.push(format!("spectator_uinfo_names_unmatched({name_a},{name_b})"));
+            return Ok(());
+        };
+        if !sp_uinfos.iter().any(|u| u.object_id == obj_ids[ia]) || !sp_uinfos.iter().any(|u| u.object_id == obj_ids[ib]) {
+            gaps.push("spectator_uinfo_object_id_mismatch".to_string());
+        }
+
+        // Disconnect combatant A to settle Stadium 1 authentically; assert BOTH surviving B and spectator
+        // receive strictly decoded ExOlympiadMatchEnd (0xfe 0x2c) AND ExOlympiadMode(0).
+        let seq_b_end = clients[ib].next_seq();
+        let seq_sp_end = clients[5].next_seq();
+        clients[ia].close_now();
+        let end_deadline = Instant::now() + Duration::from_secs(10);
+        let (mut b_end, mut b_m0, mut sp_end, mut sp_m0) = (false, false, false, false);
+        while Instant::now() < end_deadline && !(b_end && b_m0 && sp_end && sp_m0) {
+            clients[ib].pump(Duration::from_millis(80));
+            clients[5].pump(Duration::from_millis(80));
+            b_end |= clients[ib]
+                .packets_from(seq_b_end)
+                .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x2c)) && decode_ex_olympiad_match_end(&p.body).is_ok());
+            b_m0 |= clients[ib]
+                .packets_from(seq_b_end)
+                .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x2b)) && decode_ex_olympiad_mode(&p.body).ok() == Some(0));
+            sp_end |= clients[5]
+                .packets_from(seq_sp_end)
+                .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x2c)) && decode_ex_olympiad_match_end(&p.body).is_ok());
+            sp_m0 |= clients[5]
+                .packets_from(seq_sp_end)
+                .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x2b)) && decode_ex_olympiad_mode(&p.body).ok() == Some(0));
+        }
+        if !(b_end && b_m0 && sp_end && sp_m0) {
+            gaps.push(format!("match_end_packets_missing(b_end={b_end},b_m0={b_m0},sp_end={sp_end},sp_m0={sp_m0})"));
+        }
+
+        // Verify read-only SQLite settled Stadium 1 match with C4 ceil point transfer.
+        let win_row = read_olympiad_noble_ro(&db_path, names[ib])?;
+        let lose_row = read_olympiad_noble_ro(&db_path, names[ia])?;
+        match (win_row, lose_row) {
+            (Some((wp, wd, ww, _)), Some((lp, ld, _, ll))) => {
+                // Initial points 18 (or 18+bonus if a week tick coincided); winner delta == loser delta == ceil(min/3) == 6.
+                if wd < 1 || ww < 1 || ld < 1 || ll < 1 || wp - lp != 12 {
+                    gaps.push(format!("settled_points_unexpected(win=({wp},{wd},{ww}),lose=({lp},{ld},{ll}))"));
+                }
+            }
+            other => gaps.push(format!("settled_noble_rows_missing({other:?})")),
+        }
+
+        // Wait for live weekly +3 bonus step to advance and verify spectator gained exactly +3 * steps.
+        let bonus_deadline = Instant::now() + Duration::from_secs(26);
+        let mut step_after = step_before;
+        while Instant::now() < bonus_deadline && step_after <= step_before {
+            clients[5].pump(Duration::from_millis(250));
+            step_after = read_olympiad_meta_ro(&db_path, "weekly_bonus_step")?.unwrap_or(0);
+        }
+        let spec_pts_after = read_olympiad_noble_ro(&db_path, names[5])?
+            .map(|r| r.0)
+            .ok_or_else(|| "spectator noble row missing after weekly bonus".to_string())?;
+        let expected_spec_after = spec_pts_before + (step_after - step_before) * 3;
+        if step_after <= step_before || spec_pts_after != expected_spec_after {
+            gaps.push(format!(
+                "live_weekly_bonus_failed(step={step_before}->{step_after},spec_pts={spec_pts_before}->{spec_pts_after},expected={expected_spec_after})"
+            ));
+        }
+
+        for (i, mut c) in clients.into_iter().enumerate() {
+            if i != ia {
+                c.logout_graceful(Duration::from_secs(1));
+            }
+        }
+        Ok(())
+    })();
+    drop(harness);
+    live_res.map_err(fail_msg)?;
+
     if !gaps.is_empty() {
-        return Err(fail_ev("Olympiad bonus / min-5 / ExOlympiad packet gap", gaps.join("; ")));
+        return Err(fail_ev("Olympiad min-5 / cleanse / weekly bonus / ExOlympiad packet gap", gaps.join("; ")));
     }
-    Ok(format!("Olympiad +3 bonus and ExOlympiad packets verified (d0={d0}, d6={d6}, d7={d7})"))
+    Ok("Olympiad min-5 gate, cleanse, party-leave, weekly +3 bonus, and live ExOlympiad 0xfe:0x29..0x2c verified".to_string())
 }
 
 fn check_new_3_10_crest_size_limit(
@@ -1080,178 +1568,358 @@ fn check_new_3_12_manor_lockout_and_reserve() -> Result<String, (String, Option<
 }
 
 fn check_new_3_13_ssq_0xf5_and_rounding(
-    c1: &mut C4WireClient,
+    config: &OracleConfig,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
 
-    // Core check 1: independent rounding causes stone score sum != 500 (2505 vs 2495 -> 251 + 250 = 501).
+    // 1. Floor conservation & exact unrounded narrow-lead winner selection.
     let mut p_stone = BTreeMap::new();
-    p_stone.insert(
-        1,
-        SsqPlayerRecord { side: SIDE_DAWN, seal: 1, contribution: 2505, credit: 2505, bonus: 0, count: 1 },
-    );
-    p_stone.insert(
-        2,
-        SsqPlayerRecord { side: SIDE_DUSK, seal: 1, contribution: 2495, credit: 2495, bonus: 0, count: 1 },
-    );
+    p_stone.insert(1, SsqPlayerRecord { side: SIDE_DAWN, seal: 1, contribution: 2505, credit: 2505, bonus: 0, count: 1 });
+    p_stone.insert(2, SsqPlayerRecord { side: SIDE_DUSK, seal: 1, contribution: 2495, credit: 2495, bonus: 0, count: 1 });
     let st_stone = compute_standings(&p_stone, &BTreeMap::new(), [0; 4]);
-    if st_stone.dawn.stones + st_stone.dusk.stones != 500 {
+    if st_stone.dawn.stones != 250 || st_stone.dusk.stones != 249 || st_stone.winner != SIDE_DAWN {
         gaps.push(format!(
-            "ssq_stone_points_sum_!=_500(dawn={},dusk={})",
-            st_stone.dawn.stones, st_stone.dusk.stones
+            "ssq_stone_floor_failed(dawn={},dusk={},winner={})",
+            st_stone.dawn.stones, st_stone.dusk.stones, st_stone.winner
+        ));
+    }
+    let mut p_narrow = BTreeMap::new();
+    p_narrow.insert(1, SsqPlayerRecord { side: SIDE_DAWN, seal: 1, contribution: 2501, credit: 2501, bonus: 0, count: 1 });
+    p_narrow.insert(2, SsqPlayerRecord { side: SIDE_DUSK, seal: 1, contribution: 2499, credit: 2499, bonus: 0, count: 1 });
+    let st_narrow = compute_standings(&p_narrow, &BTreeMap::new(), [0; 4]);
+    if st_narrow.dawn.stones != 250 || st_narrow.dusk.stones != 249 || st_narrow.winner != SIDE_DAWN {
+        gaps.push(format!(
+            "ssq_narrow_lead_failed(dawn={},dusk={},winner={})",
+            st_narrow.dawn.stones, st_narrow.dusk.stones, st_narrow.winner
         ));
     }
 
-    // Core check 2: 69/200 = 34.5% MUST NOT round up to 35% to win an unowned seal.
-    let mut p_35 = BTreeMap::new();
-    for id in 1..=200_i64 {
-        p_35.insert(
-            id,
-            SsqPlayerRecord {
-                side: SIDE_DAWN,
-                seal: if id <= 69 { 1 } else { 2 },
-                contribution: 100,
-                credit: 100,
-                bonus: 0,
-                count: 1,
-            },
-        );
+    // 2. 35% claim threshold: negative (69/200=34.5% -> 34%) and positive (70/200=35.0% -> 35%).
+    let make_seal_players = |count_seal1: i64| -> BTreeMap<i64, SsqPlayerRecord> {
+        (1..=200_i64)
+            .map(|id| {
+                (
+                    id,
+                    SsqPlayerRecord {
+                        side: SIDE_DAWN,
+                        seal: if id <= count_seal1 { 1 } else { 2 },
+                        contribution: 100,
+                        credit: 100,
+                        bonus: 0,
+                        count: 1,
+                    },
+                )
+            })
+            .collect()
+    };
+    let st_35_neg = compute_standings(&make_seal_players(69), &BTreeMap::new(), [0; 4]);
+    let st_35_pos = compute_standings(&make_seal_players(70), &BTreeMap::new(), [0; 4]);
+    if st_35_neg.dawn.percent[1] != 34 || st_35_neg.owners[1] == SIDE_DAWN {
+        gaps.push(format!("ssq_35_neg_failed(pct={},owner={})", st_35_neg.dawn.percent[1], st_35_neg.owners[1]));
     }
-    let st_35 = compute_standings(&p_35, &BTreeMap::new(), [0; 4]);
-    if st_35.owners[1] == SIDE_DAWN {
-        gaps.push(format!(
-            "ssq_rounded_69_of_200(34.5%)_to_{}%_and_won_unowned_seal",
-            st_35.dawn.percent[1]
-        ));
-    }
-
-    // Core check 3: 19/200 = 9.5% MUST NOT round up to 10% to retain a prior-owned seal.
-    let mut p_10 = BTreeMap::new();
-    for id in 1..=200_i64 {
-        p_10.insert(
-            id,
-            SsqPlayerRecord {
-                side: SIDE_DAWN,
-                seal: if id <= 19 { 1 } else { 2 },
-                contribution: 100,
-                credit: 100,
-                bonus: 0,
-                count: 1,
-            },
-        );
-    }
-    let st_10 = compute_standings(&p_10, &BTreeMap::new(), [0, SIDE_DAWN, 0, 0]);
-    if st_10.owners[1] == SIDE_DAWN {
-        gaps.push(format!(
-            "ssq_rounded_19_of_200(9.5%)_to_{}%_and_retained_seal",
-            st_10.dawn.percent[1]
-        ));
+    if st_35_pos.dawn.percent[1] != 35 || st_35_pos.owners[1] != SIDE_DAWN {
+        gaps.push(format!("ssq_35_pos_failed(pct={},owner={})", st_35_pos.dawn.percent[1], st_35_pos.owners[1]));
     }
 
-    // Core check 4: members with seal == 0 MUST be excluded from the seal percentage denominator.
-    let mut p_zero = BTreeMap::new();
-    for id in 1..=10_i64 {
-        p_zero.insert(
-            id,
-            SsqPlayerRecord {
-                side: SIDE_DAWN,
-                seal: if id <= 3 { 1 } else { 0 },
-                contribution: 100,
-                credit: 100,
-                bonus: 0,
-                count: 1,
-            },
-        );
+    // 3. 10% retain threshold: negative (19/200=9.5% -> 9%) and positive (20/200=10.0% -> 10%).
+    let st_10_neg = compute_standings(&make_seal_players(19), &BTreeMap::new(), [0, SIDE_DAWN, 0, 0]);
+    let st_10_pos = compute_standings(&make_seal_players(20), &BTreeMap::new(), [0, SIDE_DAWN, 0, 0]);
+    if st_10_neg.dawn.percent[1] != 9 || st_10_neg.owners[1] == SIDE_DAWN {
+        gaps.push(format!("ssq_10_neg_failed(pct={},owner={})", st_10_neg.dawn.percent[1], st_10_neg.owners[1]));
     }
+    if st_10_pos.dawn.percent[1] != 10 || st_10_pos.owners[1] != SIDE_DAWN {
+        gaps.push(format!("ssq_10_pos_failed(pct={},owner={})", st_10_pos.dawn.percent[1], st_10_pos.owners[1]));
+    }
+
+    // 4. Exclude seal == 0 from percentage denominator.
+    let p_zero: BTreeMap<i64, SsqPlayerRecord> = (1..=10_i64)
+        .map(|id| {
+            (
+                id,
+                SsqPlayerRecord {
+                    side: SIDE_DAWN,
+                    seal: if id <= 3 { 1 } else { 0 },
+                    contribution: 100,
+                    credit: 100,
+                    bonus: 0,
+                    count: 1,
+                },
+            )
+        })
+        .collect();
     let st_zero = compute_standings(&p_zero, &BTreeMap::new(), [0; 4]);
     if st_zero.dawn.percent[1] != 100 {
-        gaps.push(format!(
-            "ssq_seal0_included_in_denom(got_{}%,expected_100%)",
-            st_zero.dawn.percent[1]
-        ));
+        gaps.push(format!("ssq_seal0_included_in_denom(got={}%,expected=100%)", st_zero.dawn.percent[1]));
     }
 
-    // Live check: register at Priest of Dawn (8692) for Seal 1 (Avarice), then inspect SSQStatus (0xf5) p1/p3.
-    let joined = if talk_to_npc_at(
-        c1,
-        PRIEST_OF_DAWN_GODDARD_ID,
-        PRIEST_OF_DAWN_GODDARD_SPOT,
-        timeout,
-    )
-    .is_ok()
+    // 5. Festival fee pool redistribution & exact fee conservation.
+    let mut pots = BTreeMap::new();
+    for (b, v) in [(0u8, 1000i64), (1, 2000), (2, 3000), (3, 4000), (4, 5000)] {
+        pots.insert(b, v);
+    }
+    let mut by_side = BTreeMap::new();
+    by_side.insert((0u8, SIDE_DUSK), FestivalRecord { side: SIDE_DUSK, members: vec![1, 2], score: 50 });
+    by_side.insert((1u8, SIDE_DUSK), FestivalRecord { side: SIDE_DUSK, members: vec![3], score: 40 });
+    by_side.insert((1u8, SIDE_DAWN), FestivalRecord { side: SIDE_DAWN, members: vec![4], score: 40 }); // tie
+    by_side.insert((2u8, SIDE_DUSK), FestivalRecord { side: SIDE_DUSK, members: vec![5], score: 80 });
+    by_side.insert((3u8, SIDE_DAWN), FestivalRecord { side: SIDE_DAWN, members: vec![6], score: 90 });
+    let pool = compute_festival_pool_payouts(SIDE_DUSK, &pots, &by_side);
+    let b0_total: i64 = pool.winning_payouts.get(&0).map_or(0, |(s, r)| s.iter().map(|x| x.1).sum::<i64>() + *r);
+    let b2_total: i64 = pool.winning_payouts.get(&2).map_or(0, |(s, r)| s.iter().map(|x| x.1).sum::<i64>() + *r);
+    if b0_total != 5125
+        || b2_total != 9875
+        || pool.residual_pots.get(&1) != Some(&0)
+        || pool.residual_pots.get(&3) != Some(&0)
+        || pool.residual_pots.get(&4) != Some(&0)
     {
-        c1.bypass("seven-signs join 1").map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(350));
-        true
-    } else {
-        gaps.push("talk_to_priest_of_dawn_8692_failed".to_string());
-        false
+        gaps.push(format!("festival_pool_mismatch(b0={b0_total},b2={b2_total},res={:?})", pool.residual_pots));
+    }
+    // Odd-remainder conservation check across [60, 70, 100].
+    let mut odd_pots = BTreeMap::from([(0u8, 0i64), (1, 0), (2, 0), (3, 10_000)]);
+    let odd_recs = BTreeMap::from([
+        ((0u8, SIDE_DAWN), FestivalRecord { side: SIDE_DAWN, members: vec![1, 2, 3], score: 10 }),
+        ((1u8, SIDE_DAWN), FestivalRecord { side: SIDE_DAWN, members: vec![4, 5], score: 10 }),
+        ((2u8, SIDE_DAWN), FestivalRecord { side: SIDE_DAWN, members: vec![6], score: 10 }),
+    ]);
+    let odd_pool = compute_festival_pool_payouts(SIDE_DAWN, &odd_pots, &odd_recs);
+    let odd_paid: i64 = odd_pool.winning_payouts.values().flat_map(|(s, _)| s.iter().map(|x| x.1)).sum();
+    let odd_res: i64 = odd_pool.residual_pots.values().sum();
+    if odd_paid + odd_res != 10_000 {
+        gaps.push(format!("festival_pool_odd_conservation_failed(paid={odd_paid},res={odd_res})"));
+    }
+    // Negative control: no winning bracket -> empty payout map (pots untouched).
+    odd_pots.insert(3, 5000);
+    let none_pool = compute_festival_pool_payouts(SIDE_DUSK, &odd_pots, &odd_recs);
+    if !none_pool.winning_payouts.is_empty() {
+        gaps.push(format!("festival_pool_paid_without_winning_bracket({none_pool:?})"));
+    }
+
+    // 6. Live E2E: isolated server, c1 joins Dawn Seal 1, c2 joins Dusk Seal 2; verify SSQStatus (0xf5) p1/p3.
+    let _slot = config.acquire_server_slot();
+    let ini = format!("{}\n[SevenSigns]\ndawnFee = 0\n", oracle_base_ini_content());
+    let opts = HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(ini),
+        temp_prefix: "l2-oracle-ssq-0xf5-",
+        ..HarnessOptions::default()
     };
+    let env = oracle_env();
+    let harness = ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        opts,
+        Duration::from_secs(45),
+        &env,
+    )
+    .map_err(fail_msg)?;
+    let game_port = harness.game_port();
+    let live_res = (|| -> Result<(), String> {
+        let (mut c1, _) = login_or_create_char(game_port, "headless_1", "HeadlessChar1", 0, timeout)?;
+        let (mut c2, _) = login_or_create_char(game_port, "headless_2", "HeadlessChar2", 0, timeout)?;
 
-    let seq1 = c1.next_seq();
-    c1.request_ssq_status(1).map_err(fail_msg)?;
-    let p1 = c1
-        .wait_packet(seq1, timeout, |p| p.opcode == Some(0xf5))
-        .map_err(|e| fail_ev("SSQStatus page 1 did not arrive", e))?;
-    let dec1 = decode_ssq_status(&p1.body).map_err(|e| fail_ev("decode SSQStatus p1", e.to_string()))?;
+        talk_to_npc_at(&mut c1, PRIEST_OF_DAWN_GODDARD_ID, PRIEST_OF_DAWN_GODDARD_SPOT, timeout)?;
+        c1.bypass("seven-signs join 1")?;
+        c1.pump(Duration::from_millis(300));
 
-    let seq3 = c1.next_seq();
-    c1.request_ssq_status(3).map_err(fail_msg)?;
-    let p3 = c1
-        .wait_packet(seq3, timeout, |p| p.opcode == Some(0xf5))
-        .map_err(|e| fail_ev("SSQStatus page 3 did not arrive", e))?;
-    let dec3 = decode_ssq_status(&p3.body).map_err(|e| fail_ev("decode SSQStatus p3", e.to_string()))?;
+        talk_to_npc_at(&mut c2, PRIEST_OF_DUSK_GODDARD_ID, PRIEST_OF_DUSK_GODDARD_SPOT, timeout)?;
+        c2.bypass("seven-signs join 2")?;
+        c2.pump(Duration::from_millis(300));
 
-    match (dec1, dec3) {
-        (
-            SsqStatusDecoded::Page1 { period, cycle, .. },
-            SsqStatusDecoded::Page3 { seals, .. },
-        ) if seals.len() == 3 && period <= 3 => {
-            let dawn_seal1_pct = seals[0].3;
-            if joined && dawn_seal1_pct != 100 {
-                gaps.push(format!(
-                    "live_ssq_0xf5_p3_dawn_seal1_pct={dawn_seal1_pct}_expected_100(cycle={cycle},period={period})"
-                ));
+        let seq1 = c1.next_seq();
+        c1.request_ssq_status(1)?;
+        let p1 = c1.wait_packet(seq1, timeout, |p| p.opcode == Some(0xf5))?;
+        let dec1 = decode_ssq_status(&p1.body).map_err(|e| format!("decode 0xf5 p1: {e}"))?;
+
+        let seq3 = c1.next_seq();
+        c1.request_ssq_status(3)?;
+        let p3 = c1.wait_packet(seq3, timeout, |p| p.opcode == Some(0xf5))?;
+        let dec3 = decode_ssq_status(&p3.body).map_err(|e| format!("decode 0xf5 p3: {e}"))?;
+
+        match (dec1, dec3) {
+            (
+                SsqStatusDecoded::Page1 { period, dusk_percent, dawn_percent, .. },
+                SsqStatusDecoded::Page3 { seals, .. },
+            ) if seals.len() == 3 && period <= 3 => {
+                if dusk_percent != 0 || dawn_percent != 0 {
+                    gaps.push(format!("live_0xf5_p1_nonzero_empty_pct(dusk={dusk_percent},dawn={dawn_percent})"));
+                }
+                if seals[0].3 != 100 || seals[1].2 != 100 || seals[0].2 != 0 || seals[1].3 != 0 {
+                    gaps.push(format!("live_0xf5_p3_both_sides_pct_mismatch(seals={seals:?})"));
+                }
             }
+            (d1, d3) => gaps.push(format!("unexpected_0xf5_payload(p1={d1:?},p3={d3:?})")),
         }
-        (d1, d3) => {
-            gaps.push(format!("unexpected_0xf5_payload(p1={d1:?},p3={d3:?})"));
-        }
-    }
+
+        c2.logout_graceful(Duration::from_secs(2));
+        c1.logout_graceful(Duration::from_secs(2));
+        Ok(())
+    })();
+    drop(harness);
+    live_res.map_err(fail_msg)?;
+
     if !gaps.is_empty() {
-        return Err(fail_ev("Seven Signs rounding / seal denominator / 0xf5 gap", gaps.join("; ")));
+        return Err(fail_ev("Seven Signs rounding / festival pool / 0xf5 gap", gaps.join("; ")));
     }
-    Ok("Seven Signs rounding, seal denominator, and live SSQStatus (0xf5) verified".to_string())
+    Ok("SSQ floor/narrow-lead, 35%/10% neg+pos, seal=0 excl, festival pool conservation, and live 0xf5 p1/p3 verified".to_string())
 }
 
-fn check_new_3_14_olympiad_ceil_points_and_timings() -> Result<String, (String, Option<String>)> {
+fn check_new_3_14_olympiad_ceil_points_and_timings(
+    config: &OracleConfig,
+    timeout: Duration,
+) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    let (delta, win_after, lose_after) = olympiad_point_transfer(1, 1, 3);
-    if delta != 1 {
+
+    // 1. Ceil transfer cases including (4,4,3)->2 and (29,29,3)->10 (defeats hardcoded delta=1 or floor).
+    for (p1, p2, div, exp) in [
+        (1, 1, 3, (1, 2, 0)),
+        (2, 2, 3, (1, 3, 1)),
+        (5, 2, 3, (1, 6, 1)),
+        (3, 3, 3, (1, 4, 2)),
+        (4, 4, 3, (2, 6, 2)),
+        (29, 29, 3, (10, 39, 19)),
+        (0, 10, 3, (0, 0, 10)),
+    ] {
+        let got = olympiad_point_transfer(p1, p2, div);
+        if got != exp {
+            gaps.push(format!("olympiad_point_transfer({p1},{p2},{div})={got:?}_expected_{exp:?}"));
+        }
+    }
+
+    // 2. Canonical constants and queue gate thresholds.
+    if OLYMPIAD_PRE_NOTICE_SECONDS != 30
+        || OLYMPIAD_PREP_SECONDS != 50
+        || OLYMPIAD_ARENA_COUNT != 22
+        || OLYMPIAD_MIN_PARTICIPANTS != 5
+        || OLYMPIAD_NON_CLASSED_PRIORITY_CAP != 8
+        || OLYMPIAD_CLASSED_PRIORITY_CAP != 6
+    {
         gaps.push(format!(
-            "olympiad_point_transfer(1, 1, 3) transferred delta={delta} (expected ceil(1/3)=1, got w={win_after}, l={lose_after})"
+            "olympiad_constants_mismatch(pre={OLYMPIAD_PRE_NOTICE_SECONDS},prep={OLYMPIAD_PREP_SECONDS},arenas={OLYMPIAD_ARENA_COUNT},min={OLYMPIAD_MIN_PARTICIPANTS},nc={OLYMPIAD_NON_CLASSED_PRIORITY_CAP},cl={OLYMPIAD_CLASSED_PRIORITY_CAP})"
         ));
     }
-    if OLYMPIAD_PRE_NOTICE_SECONDS != 30 {
+    if olympiad_queue_can_start(4, false, OLYMPIAD_MIN_PARTICIPANTS)
+        || !olympiad_queue_can_start(5, false, OLYMPIAD_MIN_PARTICIPANTS)
+        || !olympiad_queue_can_start(2, true, OLYMPIAD_MIN_PARTICIPANTS)
+        || olympiad_queue_can_start(1, true, OLYMPIAD_MIN_PARTICIPANTS)
+    {
+        gaps.push("olympiad_queue_can_start_thresholds_mismatch".to_string());
+    }
+
+    // 3. Calendar month bounds (leap Feb 2024 = 29d, non-leap Feb 2025 = 28d, Dec 2026->Jan 2027 = 31d).
+    let day_ms = 86_400_000_i64;
+    let (f24_s, f24_e) = olympiad_month_bounds_utc(1_707_955_200_000); // 2024-02-15T00:00:00Z
+    let (f25_s, f25_e) = olympiad_month_bounds_utc(1_739_577_600_000); // 2025-02-15T00:00:00Z
+    let (d26_s, d26_e) = olympiad_month_bounds_utc(1_797_292_800_000); // 2026-12-15T00:00:00Z
+    if (f24_e - f24_s) != 29 * day_ms
+        || (f25_e - f25_s) != 28 * day_ms
+        || (d26_e - d26_s) != 31 * day_ms
+    {
         gaps.push(format!(
-            "OLYMPIAD_PRE_NOTICE_SECONDS={OLYMPIAD_PRE_NOTICE_SECONDS} != 30"
+            "olympiad_calendar_days_mismatch(f24={},f25={},d26={})",
+            (f24_e - f24_s) / day_ms,
+            (f25_e - f25_s) / day_ms,
+            (d26_e - d26_s) / day_ms
         ));
     }
-    if OLYMPIAD_PREP_SECONDS != 50 {
-        gaps.push(format!(
-            "OLYMPIAD_PREP_SECONDS={OLYMPIAD_PREP_SECONDS} != 50"
-        ));
-    }
+
+    // 4. Live E2E check on isolated server with default Olympiad settings:
+    // verify persisted monthly UTC calendar bounds + live 22-arena watch-list + spectate 22 + leave-spectate.
+    let _slot = config.acquire_server_slot();
+    let opts = HarnessOptions {
+        data_dir: Some(config.data_dir.clone()),
+        ini_content: Some(oracle_base_ini_content().to_string()),
+        temp_prefix: "l2-oracle-oly-cal-",
+        ..HarnessOptions::default()
+    };
+    let env = oracle_env();
+    let harness = ServerHarness::spawn_custom(
+        &config.repo_root,
+        &config.binary_path,
+        opts,
+        Duration::from_secs(45),
+        &env,
+    )
+    .map_err(fail_msg)?;
+    let game_port = harness.game_port();
+    let db_path = harness.db_path().to_path_buf();
+    let live_res = (|| -> Result<(), String> {
+        let (mut c1, _) = login_or_create_char(game_port, "headless_1", "HeadlessChar1", 0, timeout)?;
+        // Wait briefly for first Olympiad tick to persist cycle bounds.
+        let now_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let (exp_start, exp_end) = olympiad_month_bounds_utc(now_epoch);
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut db_bounds = (None, None);
+        while Instant::now() < deadline {
+            c1.pump(Duration::from_millis(120));
+            db_bounds = (
+                read_olympiad_meta_ro(&db_path, "cycle_start_ms")?,
+                read_olympiad_meta_ro(&db_path, "cycle_end_ms")?,
+            );
+            if db_bounds.0.is_some() && db_bounds.1.is_some() {
+                break;
+            }
+        }
+        if db_bounds != (Some(exp_start), Some(exp_end)) {
+            gaps.push(format!(
+                "live_olympiad_calendar_mismatch(got={db_bounds:?},expected=({exp_start},{exp_end}))"
+            ));
+        }
+
+        talk_to_npc_at(&mut c1, OLYMPIAD_MANAGER_GODDARD_ID, OLYMPIAD_MANAGER_GODDARD_SPOT, timeout)?;
+        let seq_wl = c1.next_seq();
+        c1.bypass("olympiad watch-list")?;
+        let wl_pkt = c1.wait_packet(seq_wl, timeout, |p| p.opcode == Some(0x0f))?;
+        let wl_html = decode_npc_html_message(&wl_pkt.body).map_err(|e| format!("decode watch-list: {e}"))?.html;
+        for arena in 1..=OLYMPIAD_ARENA_COUNT {
+            let needle = format!("Stadium {arena} ");
+            if !wl_html.contains(&needle) {
+                gaps.push(format!("watch_list_missing_{arena}"));
+                break;
+            }
+        }
+
+        let seq_in = c1.next_seq();
+        c1.bypass("olympiad spectate 22")?;
+        c1.pump(Duration::from_millis(400));
+        let entered = c1
+            .packets_from(seq_in)
+            .filter(|p| matches!(ex_sub_opcode(&p.body), Some(0x2b)))
+            .filter_map(|p| decode_ex_olympiad_mode(&p.body).ok())
+            .any(|m| m == 3);
+        if !entered {
+            gaps.push("spectate_22_missing_ExOlympiadMode_3".to_string());
+        }
+
+        let seq_out = c1.next_seq();
+        c1.bypass("olympiad leave-spectate")?;
+        c1.pump(Duration::from_millis(400));
+        let left_end = c1
+            .packets_from(seq_out)
+            .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x2c)) && decode_ex_olympiad_match_end(&p.body).is_ok());
+        let left_m0 = c1
+            .packets_from(seq_out)
+            .any(|p| matches!(ex_sub_opcode(&p.body), Some(0x2b)) && decode_ex_olympiad_mode(&p.body).ok() == Some(0));
+        if !left_end || !left_m0 {
+            gaps.push(format!("leave_spectate_missing_packets(end={left_end},m0={left_m0})"));
+        }
+
+        c1.logout_graceful(Duration::from_secs(2));
+        Ok(())
+    })();
+    drop(harness);
+    live_res.map_err(fail_msg)?;
+
     if !gaps.is_empty() {
         return Err(fail_ev(
-            "Olympiad ceil(min/3) point transfer or timings mismatch",
+            "Olympiad ceil points / arenas / timings / calendar / spectator gap",
             gaps.join("; "),
         ));
     }
-    Ok(format!(
-        "Olympiad ceil(1/3)={delta}, pre_notice={OLYMPIAD_PRE_NOTICE_SECONDS}s, prep={OLYMPIAD_PREP_SECONDS}s verified"
-    ))
+    Ok("Olympiad ceil points, 22 arenas, 30s/50s timings, UTC monthly calendar, and live spectator verified".to_string())
 }
 
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
@@ -1270,14 +1938,20 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     if config.matches_check("c4_endgame_systems::chamberlain_prices_and_siege_hq_hp") {
         record_check(&mut ctx, "c4_endgame_systems::chamberlain_prices_and_siege_hq_hp", GROUP, check_new_3_6_chamberlain_and_siege_hq(&config.data_dir));
     }
-    if config.matches_check("c4_endgame_systems::seven_signs_festival_50_50_weighting") {
-        record_check(&mut ctx, "c4_endgame_systems::seven_signs_festival_50_50_weighting", GROUP, check_new_3_8_seven_signs_festival_50_50());
-    }
     if config.matches_check("c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2") {
         record_check(&mut ctx, "c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2", GROUP, check_new_3_12_manor_lockout_and_reserve());
     }
+    if config.matches_check("c4_endgame_systems::seven_signs_festival_50_50_weighting") {
+        record_check(&mut ctx, "c4_endgame_systems::seven_signs_festival_50_50_weighting", GROUP, check_new_3_8_seven_signs_festival_50_50(config, timeout));
+    }
+    if config.matches_check("c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5") {
+        record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, check_new_3_13_ssq_0xf5_and_rounding(config, timeout));
+    }
+    if config.matches_check("c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets") {
+        record_check(&mut ctx, "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets", GROUP, check_new_3_9_olympiad_min5_and_bonus(config, timeout));
+    }
     if config.matches_check("c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator") {
-        record_check(&mut ctx, "c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator", GROUP, check_new_3_14_olympiad_ceil_points_and_timings());
+        record_check(&mut ctx, "c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator", GROUP, check_new_3_14_olympiad_ceil_points_and_timings(config, timeout));
     }
 
     let live_ids = [
@@ -1286,10 +1960,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_endgame_systems::clan_penalties_5d_7d_10d",
         "c4_endgame_systems::alliance_oust_24h_penalty",
         "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets",
-        "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets",
         "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs",
         "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain",
-        "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5",
     ];
     if !live_ids.iter().any(|id| config.matches_check(id)) {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1342,8 +2014,6 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs",
         "c4_endgame_systems::clan_penalties_5d_7d_10d",
         "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets",
-        "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets",
-        "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5",
     ]
     .iter()
     .any(|id| config.matches_check(id));
@@ -1419,12 +2089,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     if config.matches_check("c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets") {
         record_check(&mut ctx, "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets", GROUP, check_new_3_7_manor_5pct_seller_fee(&mut c1, timeout));
     }
-    if config.matches_check("c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets") {
-        record_check(&mut ctx, "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets", GROUP, check_new_3_9_olympiad_min5_and_bonus(&mut c1, timeout));
-    }
-    if config.matches_check("c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5") {
-        record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, check_new_3_13_ssq_0xf5_and_rounding(&mut c1, timeout));
-    }
+
 
     if let Some(mut c2_live) = relogged_c2 {
         c2_live.logout_graceful(Duration::from_secs(2));

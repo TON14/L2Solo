@@ -3,7 +3,7 @@
 //! `WorldSim` inside `WorldState`.
 
 use crate::config::{
-    BotPopulationConfig, ClanSimulationConfig, ClanWarsConfig, GeneralConfig, SevenSignsConfig,
+    BotPopulationConfig, ClanSimulationConfig, ClanWarsConfig, GeneralConfig, OlympiadConfig, SevenSignsConfig,
     SiegesConfig, ServerConfig, ProgressionConfig,
 };
 use crate::observer::ObserverShared;
@@ -20,6 +20,7 @@ pub struct SimulationConfig {
     pub general: GeneralConfig,
     pub progression: ProgressionConfig,
     pub seven_signs: SevenSignsConfig,
+    pub olympiad: OlympiadConfig,
     pub bot_population: BotPopulationConfig,
     pub clan_simulation: ClanSimulationConfig,
     pub sieges: SiegesConfig,
@@ -49,6 +50,7 @@ impl std::fmt::Debug for SimulationConfig {
         f.debug_struct("SimulationConfig")
             .field("general", &self.general)
             .field("seven_signs", &self.seven_signs)
+            .field("olympiad", &self.olympiad)
             .field("bot_population", &self.bot_population)
             .field("clan_simulation", &self.clan_simulation)
             .field("sieges", &self.sieges)
@@ -73,6 +75,7 @@ impl Default for SimulationConfig {
                 enabled: false,
                 ..SevenSignsConfig::default()
             },
+            olympiad: OlympiadConfig::default(),
             bot_population: BotPopulationConfig {
                 enabled: false,
                 ..BotPopulationConfig::default()
@@ -104,6 +107,7 @@ impl SimulationConfig {
             general: config.general.clone(),
             progression: config.progression.clone(),
             seven_signs: config.seven_signs.clone(),
+            olympiad: config.olympiad.clone(),
             bot_population: config.bot_population.clone(),
             clan_simulation: config.clan_simulation.clone(),
             sieges: config.sieges.clone(),

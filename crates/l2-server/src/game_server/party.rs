@@ -712,7 +712,7 @@ fn disband_party(state: &mut WorldState, group_id: u64, outbound: &mut Vec<Outbo
 /// Removes `member_char` from `group_id`, emits the C4 removal/leader-change
 /// packets and drops the group when the party ends. Returns `true` when the
 /// group was removed.
-fn remove_member_from_party(
+pub(super) fn remove_member_from_party(
     state: &mut WorldState,
     group_id: u64,
     member_char: i64,

@@ -468,6 +468,34 @@ impl Default for SevenSignsConfig {
     }
 }
 
+/// Grand Olympiad settings (`[Olympiad]`, canonical C4 defaults).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OlympiadConfig {
+    pub window_start_hour: i64,
+    pub window_end_hour: i64,
+    pub pre_notice_seconds: i64,
+    pub prep_seconds: i64,
+    pub match_seconds: i64,
+    pub min_participants: usize,
+    /// When `0` (default), weekly `+3` bonus fires every `7` calendar days.
+    /// When `> 0`, accelerates each weekly bonus step for isolated tests.
+    pub week_seconds: i64,
+}
+
+impl Default for OlympiadConfig {
+    fn default() -> Self {
+        Self {
+            window_start_hour: 20,
+            window_end_hour: 24,
+            pre_notice_seconds: l2_siege_core::olympiad::OLYMPIAD_PRE_NOTICE_SECONDS,
+            prep_seconds: l2_siege_core::olympiad::OLYMPIAD_PREP_SECONDS,
+            match_seconds: l2_siege_core::olympiad::OLYMPIAD_MATCH_SECONDS,
+            min_participants: l2_siege_core::olympiad::OLYMPIAD_MIN_PARTICIPANTS,
+            week_seconds: 0,
+        }
+    }
+}
+
 /// Complete typed server configuration.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ServerConfig {
@@ -483,6 +511,7 @@ pub struct ServerConfig {
     pub sieges: SiegesConfig,
     pub clan_wars: ClanWarsConfig,
     pub seven_signs: SevenSignsConfig,
+    pub olympiad: OlympiadConfig,
     pub enchant: l2_items_core::enchant_rules::EnchantConfig,
 }
 
@@ -1190,6 +1219,73 @@ fn build_server_config(
     }
     if let Some(v) = get_opt(ini, "SevenSigns", "mammonMinutes") {
         cfg.seven_signs.mammon_minutes = parse_u32("SevenSigns", "mammonMinutes", v)?;
+    }
+
+    // [Olympiad]
+    if let Some(v) = get_opt(ini, "Olympiad", "windowStartHour") {
+        let h = parse_i64_nonneg("Olympiad", "windowStartHour", v)?;
+        if h > 23 {
+            return Err(ConfigError::InvalidValue {
+                section: "Olympiad".to_string(),
+                key: "windowStartHour".to_string(),
+                value: v.to_string(),
+                reason: "must be in 0..=23".to_string(),
+            });
+        }
+        cfg.olympiad.window_start_hour = h;
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "windowEndHour") {
+        let h = parse_i64_nonneg("Olympiad", "windowEndHour", v)?;
+        if !(1..=24).contains(&h) {
+            return Err(ConfigError::InvalidValue {
+                section: "Olympiad".to_string(),
+                key: "windowEndHour".to_string(),
+                value: v.to_string(),
+                reason: "must be in 1..=24".to_string(),
+            });
+        }
+        cfg.olympiad.window_end_hour = h;
+    }
+    if cfg.olympiad.window_start_hour >= cfg.olympiad.window_end_hour {
+        return Err(ConfigError::InvalidValue {
+            section: "Olympiad".to_string(),
+            key: "windowEndHour".to_string(),
+            value: cfg.olympiad.window_end_hour.to_string(),
+            reason: "must be greater than windowStartHour".to_string(),
+        });
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "preNoticeSeconds") {
+        cfg.olympiad.pre_notice_seconds = parse_i64_nonneg("Olympiad", "preNoticeSeconds", v)?;
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "prepSeconds") {
+        cfg.olympiad.prep_seconds = parse_i64_nonneg("Olympiad", "prepSeconds", v)?;
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "matchSeconds") {
+        let s = parse_i64_nonneg("Olympiad", "matchSeconds", v)?;
+        if s < 1 {
+            return Err(ConfigError::InvalidValue {
+                section: "Olympiad".to_string(),
+                key: "matchSeconds".to_string(),
+                value: v.to_string(),
+                reason: "must be >= 1".to_string(),
+            });
+        }
+        cfg.olympiad.match_seconds = s;
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "minParticipants") {
+        let m = parse_u32("Olympiad", "minParticipants", v)? as usize;
+        if m < 2 {
+            return Err(ConfigError::InvalidValue {
+                section: "Olympiad".to_string(),
+                key: "minParticipants".to_string(),
+                value: v.to_string(),
+                reason: "must be >= 2".to_string(),
+            });
+        }
+        cfg.olympiad.min_participants = m;
+    }
+    if let Some(v) = get_opt(ini, "Olympiad", "weekSeconds") {
+        cfg.olympiad.week_seconds = parse_i64_nonneg("Olympiad", "weekSeconds", v)?;
     }
     if let Some(v) = get_opt(ini, "Enchant", "weaponChance") {
         cfg.enchant.weapon_chance = parse_chance_pct("Enchant", "weaponChance", v)?;

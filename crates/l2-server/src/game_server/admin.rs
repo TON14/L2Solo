@@ -1253,6 +1253,41 @@ pub(super) fn handle_bypass_admin_full_buff(
     queue_send(&mut state.sessions, conn_id, &speak, outbound);
 }
 
+
+/// Handles `bypass admin-grant-noblesse` by delegating to `olympiad::grant_noblesse_if_eligible`.
+pub(super) fn handle_bypass_admin_grant_noblesse(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    _parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((char_id, actor_name, level)) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        Some((actor.char_id, actor.name.clone(), actor.level))
+    }) else {
+        return;
+    };
+    let msg = match super::olympiad::grant_noblesse_if_eligible(
+        &runtime.world_data,
+        &runtime.store,
+        state,
+        conn_id,
+        i64::from(level),
+        true,
+        outbound,
+    ) {
+        Ok((_, true)) => "Admin: Noblesse status granted.".to_string(),
+        Ok((_, false)) => "Admin: Character must be level 75+ for Noblesse.".to_string(),
+        Err(err) => format!("Admin: failed to grant Noblesse: {err}"),
+    };
+    let speak = encode_speak(char_id as i32, CHAT_ALL, &actor_name, &msg);
+    queue_send(&mut state.sessions, conn_id, &speak, outbound);
+}
+
 fn check_class_transfer_eligibility(current_class_id: i32, target_class_id: i32) -> Option<i32> {
     if FIRST_PROF_MAP
         .iter()

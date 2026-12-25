@@ -14,12 +14,19 @@ use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_console_text, encode_revive, encode_teleport_to_location,
     ConsoleParam,
 };
+use l2_c4_protocol::olympiad::{
+    encode_ex_olympiad_match_end, encode_ex_olympiad_mode, encode_ex_olympiad_spelled_info,
+    encode_ex_olympiad_user_info,
+};
 use l2_hot_world_core::FLAG_ALIVE;
 use l2_quest_core::third_profession::by_third_class;
+use l2_sim_clock::SimClock;
 use l2_siege_core::olympiad::{
     hero_weapon_item_flags, noblesse_available_on_class, olympiad_eligible,
-    olympiad_point_exchange, olympiad_window_open, NoblesseParams, OlympiadEntry, OlympiadParams,
-    NOBLESSE_SKILL_IDS, OLYMPIAD_MATCH_SECONDS, OLYMPIAD_PREP_SECONDS,
+    olympiad_month_bounds_utc, olympiad_point_exchange, olympiad_points_at_day,
+    olympiad_queue_can_start, olympiad_window_open, NoblesseParams, OlympiadEntry, OlympiadParams,
+    NOBLESSE_SKILL_IDS, OLYMPIAD_ARENA_COUNT, OLYMPIAD_CLASSED_PRIORITY_CAP,
+    OLYMPIAD_INITIAL_POINTS, OLYMPIAD_NON_CLASSED_PRIORITY_CAP,
 };
 
 use crate::data_loader::LoadedWorldData;
@@ -55,7 +62,6 @@ pub(super) const OLYMPIAD_WINDOW_END_HOUR: i64 = 24;
 pub(super) const OLYMPIAD_DEFAULT_DIVISOR: i64 = 3;
 
 const SYSMSG_S1_S2: i32 = 614;
-const OLYMPIAD_CYCLE_DURATION_MS: i64 = 30 * 86_400 * 1_000;
 const NOBLESSE_PATH_QUEST_ID: i32 = 247;
 
 /// The 11 C4 Hero weapons (`6611..=6621`), matching `l2_items_core::equipment_skills_data`.
@@ -73,12 +79,32 @@ pub(super) const OLYMPIAD_HERO_WEAPONS: &[(i64, &str)] = &[
     (6621, "Infinity Spear"),
 ];
 
-/// Olympiad stadium `(ax, ay, az, bx, by, bz)` spawn coordinate pairs.
-pub(super) const OLYMPIAD_STADIUMS: &[(i32, i32, i32, i32, i32, i32)] = &[
-    (-20_814, -21_189, -3_030, -20_814, -21_689, -3_030),
-    (-120_324, -225_077, -3_331, -120_324, -225_577, -3_331),
-    (-102_495, -209_023, -3_331, -102_495, -209_523, -3_331),
-    (-120_156, -207_378, -3_331, -120_156, -207_878, -3_331),
+/// Canonical 22 C4 Grand Olympiad stadiums:
+/// `(ax, ay, az, bx, by, bz, sx, sy, sz)` for side A, side B, and spectator spawns.
+#[allow(clippy::type_complexity)]
+pub(super) const OLYMPIAD_STADIUMS: &[(i32, i32, i32, i32, i32, i32, i32, i32, i32)] = &[
+    (-21_453, -21_058, -3_051, -20_254, -21_058, -3_051, -20_854, -21_058, -3_051),
+    (-110_508, -218_674, -3_357, -109_311, -218_674, -3_357, -109_910, -218_674, -3_357),
+    (-120_939, -225_041, -3_357, -119_718, -225_041, -3_357, -120_329, -225_041, -3_357),
+    (-127_235, -218_275, -3_357, -126_041, -218_275, -3_357, -126_638, -218_275, -3_357),
+    (-115_162, -213_201, -3_357, -113_968, -213_201, -3_357, -114_565, -213_201, -3_357),
+    (-120_870, -207_398, -3_357, -119_718, -207_398, -3_357, -120_294, -207_398, -3_357),
+    (-103_125, -209_047, -3_357, -101_933, -209_047, -3_357, -102_529, -209_047, -3_357),
+    (-110_237, -201_243, -3_357, -109_022, -201_243, -3_357, -109_630, -201_243, -3_357),
+    (-88_209, -257_844, -3_356, -86_981, -257_844, -3_356, -87_595, -257_844, -3_356),
+    (-94_489, -251_053, -3_356, -93_289, -251_053, -3_356, -93_889, -251_053, -3_356),
+    (-77_780, -251_509, -3_356, -76_544, -251_509, -3_356, -77_162, -251_509, -3_356),
+    (-82_415, -246_024, -3_356, -81_206, -246_024, -3_356, -81_811, -246_024, -3_356),
+    (-88_165, -240_165, -3_356, -86_949, -240_165, -3_356, -87_557, -240_165, -3_356),
+    (-70_382, -241_831, -3_356, -69_178, -241_831, -3_356, -69_780, -241_831, -3_356),
+    (-77_470, -234_008, -3_356, -76_268, -234_008, -3_356, -76_869, -234_008, -3_356),
+    (-88_267, -225_058, -3_357, -86_867, -225_058, -3_357, -87_567, -225_058, -3_357),
+    (-94_466, -218_294, -3_357, -93_239, -218_294, -3_357, -93_853, -218_294, -3_357),
+    (-77_777, -218_734, -3_357, -76_525, -218_734, -3_357, -77_151, -218_734, -3_357),
+    (-82_459, -213_232, -3_357, -81_115, -213_232, -3_357, -81_787, -213_232, -3_357),
+    (-88_166, -207_433, -3_357, -86_918, -207_433, -3_357, -87_542, -207_433, -3_357),
+    (-77_493, -201_268, -3_357, -76_245, -201_268, -3_357, -76_869, -201_268, -3_357),
+    (-70_392, -209_137, -3_357, -69_176, -209_137, -3_357, -69_784, -209_137, -3_357),
 ];
 
 /// Returns the canonical display name for a C4 Hero weapon ID (`6611..=6621`).
@@ -115,6 +141,7 @@ pub(super) fn is_hero_weapon_unenchantable(self_id: u32) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OlympiadMatchPhase {
+    PreNotice,
     Prep,
     Fighting,
 }
@@ -136,6 +163,8 @@ pub(super) struct OlympiadMatch {
     pub phase: OlympiadMatchPhase,
     pub defeated_char_id: Option<i64>,
     pub disconnected_char_id: Option<i64>,
+    pub last_vitals_a: (i32, i32, i32, i32),
+    pub last_vitals_b: (i32, i32, i32, i32),
 }
 
 /// Runtime Grand Olympiad & Hero cache stored in `WorldSim`.
@@ -161,8 +190,20 @@ pub(super) struct OlympiadState {
     pub noblesse_params: NoblesseParams,
     /// Whether SQLite hero/noblesse caches and cycle deadline have been hydrated.
     pub caches_hydrated: bool,
+    /// Active spectators mapped `char_id -> (stadium_idx, return_pos_head)`.
+    pub spectators: HashMap<i64, (usize, (i32, i32, i32, i32))>,
+    /// Whether the non-classed queue crossed the min-5 start threshold and is draining.
+    pub non_classed_matching_active: bool,
+    /// Class IDs whose classed queues crossed the min-5 start threshold and are draining.
+    pub classed_matching_active: HashSet<i32>,
+    /// Cached epoch ms at which the active monthly Olympiad cycle started (1st of month UTC).
+    pub cycle_start_ms: Option<i64>,
     /// Cached epoch ms at which the active monthly Olympiad cycle rolls over.
     pub cycle_end_ms: Option<i64>,
+    /// Cached epoch ms origin for accelerated `weekSeconds` bonus schedule.
+    pub bonus_origin_ms: Option<i64>,
+    /// Last applied weekly bonus step (`0..=4`).
+    pub weekly_bonus_step: i64,
 }
 
 impl Default for OlympiadState {
@@ -180,7 +221,13 @@ impl Default for OlympiadState {
             params: OlympiadParams::default(),
             noblesse_params: NoblesseParams::default(),
             caches_hydrated: false,
+            spectators: HashMap::new(),
+            non_classed_matching_active: false,
+            classed_matching_active: HashSet::new(),
+            cycle_start_ms: None,
             cycle_end_ms: None,
+            bonus_origin_ms: None,
+            weekly_bonus_step: 0,
         }
     }
 }
@@ -196,11 +243,12 @@ fn current_minute_of_day(state: &WorldState) -> i64 {
 
 #[inline]
 pub(super) fn is_window_open(state: &WorldState) -> bool {
-    olympiad_window_open(
-        current_minute_of_day(state),
-        OLYMPIAD_WINDOW_START_HOUR,
-        OLYMPIAD_WINDOW_END_HOUR,
-    )
+    let (start_h, end_h) = if state.sim.config.olympiad.window_end_hour > state.sim.config.olympiad.window_start_hour {
+        (state.sim.config.olympiad.window_start_hour, state.sim.config.olympiad.window_end_hour)
+    } else {
+        (OLYMPIAD_WINDOW_START_HOUR, OLYMPIAD_WINDOW_END_HOUR)
+    };
+    olympiad_window_open(current_minute_of_day(state), start_h, end_h)
 }
 
 #[inline]
@@ -221,7 +269,12 @@ pub(super) fn is_in_active_olympiad_match(state: &WorldState, char_id: i64) -> b
         .olympiad
         .matches
         .iter()
-        .any(|m| m.char_a_id == char_id || m.char_b_id == char_id)
+        .any(|m| m.phase != OlympiadMatchPhase::PreNotice && (m.char_a_id == char_id || m.char_b_id == char_id))
+}
+
+#[inline]
+pub(super) fn is_spectating(state: &WorldState, char_id: i64) -> bool {
+    state.sim.olympiad.spectators.contains_key(&char_id)
 }
 
 /// Returns `true` when `char_id` is in the `Prep` countdown phase of an active Olympiad match.
@@ -253,9 +306,15 @@ pub(super) fn check_olympiad_interaction(
 ) -> Option<(bool, bool)> {
     let a = i64::from(a_id);
     let b = i64::from(b_id);
+    if is_spectating(state, a) || is_spectating(state, b) {
+        return Some((false, true));
+    }
     let mut a_match: Option<&OlympiadMatch> = None;
     let mut b_match: Option<&OlympiadMatch> = None;
     for m in &state.sim.olympiad.matches {
+        if m.phase == OlympiadMatchPhase::PreNotice {
+            continue;
+        }
         if m.char_a_id == a || m.char_b_id == a {
             a_match = Some(m);
         }
@@ -333,6 +392,7 @@ pub(super) fn on_session_removed(state: &mut WorldState, conn_id: u64) {
         .olympiad
         .non_classed_queue
         .retain(|&id| id != char_id);
+    state.sim.olympiad.spectators.remove(&char_id);
     for m in &mut state.sim.olympiad.matches {
         if m.disconnected_char_id.is_none() && (m.char_a_id == char_id || m.char_b_id == char_id) {
             m.disconnected_char_id = Some(char_id);
@@ -678,6 +738,7 @@ fn render_manager_html(
          <a action=\"bypass -h olympiad unregister\">Cancel Registration</a><br1>\
          <a action=\"bypass -h olympiad exchange\">Exchange Points for Noblesse Gate Passes</a><br1>\
          <a action=\"bypass -h olympiad standby-bonus\">Claim Hero Standby Bonus</a><br1>\
+         <a action=\"bypass -h olympiad watch-list\">Watch Matches</a><br1>\
          <a action=\"bypass -h olympiad request-noblesse\">Verify Noblesse Status</a><br1>\
          <a action=\"bypass -h olympiad status\">Refresh Status</a>",
     );
@@ -789,6 +850,25 @@ pub(super) fn handle_bypass_olympiad(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let action = parts.get(1).copied().unwrap_or("status");
+    if action == "leave-spectate" {
+        if let Some(char_id) = state.sessions.get(&conn_id).and_then(|s| {
+            if s.phase != ConnPhase::InWorld {
+                return None;
+            }
+            Some(s.actor.as_ref()?.char_id)
+        }) {
+            if let Some((_, ret)) = state.sim.olympiad.spectators.remove(&char_id) {
+                queue_send(&mut state.sessions, conn_id, &encode_ex_olympiad_match_end(), outbound);
+                queue_send(&mut state.sessions, conn_id, &encode_ex_olympiad_mode(0), outbound);
+                teleport_olympiad_actor(state, char_id, ret, outbound);
+                refresh_all_aoi(state, runtime.opts.aoi_radius, runtime.opts.show_monster_level, outbound);
+                send_system_text(state, conn_id, "You have left Olympiad spectator mode.", outbound);
+            } else {
+                queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            }
+        }
+        return;
+    }
     let is_monument_action = matches!(
         action,
         "heroes" | "activate" | "claim-weapon" | "return-weapon"
@@ -1053,6 +1133,67 @@ pub(super) fn handle_bypass_olympiad(
                 Err(e) => Err(e),
             }
         }
+        "watch-list" => {
+            let mut html = String::from("Grand Olympiad Stadiums:<br>");
+            for idx in 0..OLYMPIAD_ARENA_COUNT {
+                let status = match state
+                    .sim
+                    .olympiad
+                    .matches
+                    .iter()
+                    .find(|m| m.stadium_idx == idx)
+                {
+                    Some(m) if m.phase == OlympiadMatchPhase::Fighting => "Playing",
+                    Some(m) if m.phase == OlympiadMatchPhase::Prep => "Preparing",
+                    Some(_) => "Starting",
+                    None => "Standby",
+                };
+                html.push_str(&format!(
+                    "<a action=\"bypass -h olympiad spectate {}\">Stadium {} - {status}</a><br1>",
+                    idx + 1,
+                    idx + 1
+                ));
+            }
+            html.push_str("<br><a action=\"bypass -h olympiad status\">Back</a>");
+            send_olympiad_html(state, conn_id, npc_obj, &html, outbound);
+            return;
+        }
+        "spectate" => {
+            let Some(stadium_num) = parts.get(2).and_then(|s| s.parse::<usize>().ok()) else {
+                fail_olympiad(state, conn_id, npc_obj, "Invalid stadium number.", outbound);
+                return;
+            };
+            if !(1..=OLYMPIAD_ARENA_COUNT).contains(&stadium_num) {
+                fail_olympiad(state, conn_id, npc_obj, "Stadium ID must be between 1 and 22.", outbound);
+                return;
+            }
+            if is_queued(state, char_id) || is_in_active_olympiad_match(state, char_id) || is_spectating(state, char_id) {
+                fail_olympiad(state, conn_id, npc_obj, "Cannot spectate while queued, fighting, or already spectating.", outbound);
+                return;
+            }
+            let stadium_idx = stadium_num - 1;
+            let Some(ret) = player_pos_and_head(state, char_id) else {
+                fail_olympiad(state, conn_id, npc_obj, "Unable to enter spectator mode.", outbound);
+                return;
+            };
+            let (_, _, _, _, _, _, sx, sy, sz) = OLYMPIAD_STADIUMS[stadium_idx];
+            state.sim.olympiad.spectators.insert(char_id, (stadium_idx, ret));
+            teleport_olympiad_actor(state, char_id, (sx, sy, sz, 0), outbound);
+            refresh_all_aoi(state, runtime.opts.aoi_radius, runtime.opts.show_monster_level, outbound);
+            queue_send(&mut state.sessions, conn_id, &encode_ex_olympiad_mode(3), outbound);
+            if let Some(m) = state
+                .sim
+                .olympiad
+                .matches
+                .iter()
+                .find(|m| m.stadium_idx == stadium_idx && m.phase != OlympiadMatchPhase::PreNotice)
+                .cloned()
+            {
+                send_olympiad_user_and_spelled(state, conn_id, 1, m.char_a_id, outbound);
+                send_olympiad_user_and_spelled(state, conn_id, 2, m.char_b_id, outbound);
+            }
+            return;
+        }
         _ => Err("Unknown Olympiad action.".to_string()),
     };
 
@@ -1219,8 +1360,183 @@ fn teleport_olympiad_actor(
     }
 }
 
+fn actor_vitals_tuple(state: &WorldState, char_id: i64) -> (i32, i32, i32, i32) {
+    state
+        .hot_world
+        .get_entity(char_id as u32)
+        .map(|s| (s.hp.round() as i32, s.max_hp.round() as i32, s.cp.round() as i32, s.max_cp.round() as i32))
+        .unwrap_or((0, 0, 0, 0))
+}
+
+fn send_olympiad_user_info(
+    state: &mut WorldState,
+    recipient_conn: u64,
+    side: u8,
+    subject_char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(subject_conn) = state.char_to_conn.get(&subject_char_id).copied() else {
+        return;
+    };
+    let Some((name, class_id)) = state
+        .sessions
+        .get(&subject_conn)
+        .and_then(|s| s.actor.as_ref().map(|a| (a.name.clone(), a.class_id)))
+    else {
+        return;
+    };
+    let (cur_hp, max_hp, cur_cp, max_cp) = actor_vitals_tuple(state, subject_char_id);
+    let pkt = encode_ex_olympiad_user_info(
+        side,
+        subject_char_id as i32,
+        &name,
+        class_id,
+        cur_hp,
+        max_hp,
+        cur_cp,
+        max_cp,
+    );
+    queue_send(&mut state.sessions, recipient_conn, &pkt, outbound);
+}
+
+fn send_olympiad_spelled_info(
+    state: &mut WorldState,
+    recipient_conn: u64,
+    subject_char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(subject_conn) = state.char_to_conn.get(&subject_char_id).copied() else {
+        return;
+    };
+    let now_wall = state.wall_clock.now_ms();
+    let entries: Vec<(i32, u16, i32)> = state
+        .sessions
+        .get(&subject_conn)
+        .map(|s| {
+            let flat = super::effects::collect_packet_effect_triples(&s.effects, now_wall, false, 20);
+            flat.chunks_exact(3)
+                .map(|c| (c[0], c[1].clamp(0, i32::from(u16::MAX)) as u16, c[2]))
+                .collect()
+        })
+        .unwrap_or_default();
+    let pkt = encode_ex_olympiad_spelled_info(subject_char_id as i32, &entries);
+    queue_send(&mut state.sessions, recipient_conn, &pkt, outbound);
+}
+
+fn send_olympiad_user_and_spelled(
+    state: &mut WorldState,
+    recipient_conn: u64,
+    side: u8,
+    subject_char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    send_olympiad_user_info(state, recipient_conn, side, subject_char_id, outbound);
+    send_olympiad_spelled_info(state, recipient_conn, subject_char_id, outbound);
+}
+
+fn cleanse_player_for_olympiad(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if let Some((gid, _)) = state.sim.parties.group_for_char(char_id) {
+        super::party::remove_member_from_party(state, gid, char_id, outbound);
+    }
+    super::summon::unsummon_for_owner_with_store(state, char_id, Some(store), outbound);
+    let unequipped_hero = store
+        .lock()
+        .ok()
+        .and_then(|mut st| st.unequip_hero_weapons_atomic(char_id).ok())
+        .unwrap_or(false);
+    if let Some(&conn_id) = state.char_to_conn.get(&char_id) {
+        let now_wall = state.wall_clock.now_ms();
+        let cleared = state.sessions.get_mut(&conn_id).is_some_and(|s| {
+            let changed = super::effects::clear_effects_preserving_henna(&mut s.effects);
+            if changed {
+                s.next_effect_expiry_ms = None;
+            }
+            changed
+        });
+        if cleared {
+            super::effects::refresh_player_after_effect_change(
+                world_data, store, state, conn_id, now_wall, true, outbound,
+            );
+            let empty_pkt = super::effects::build_abnormal_status_update_packet(&[], now_wall);
+            queue_send(&mut state.sessions, conn_id, &empty_pkt, outbound);
+        }
+        if unequipped_hero {
+            refresh_actor_equipment_and_stats(
+                world_data, store, state, conn_id, true, true, true, outbound,
+            );
+        }
+    }
+}
+
+fn spectators_of_stadium(state: &WorldState, stadium_idx: usize) -> Vec<i64> {
+    state
+        .sim
+        .olympiad
+        .spectators
+        .iter()
+        .filter_map(|(&cid, &(sidx, _))| (sidx == stadium_idx).then_some(cid))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_stadium_prep(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    m: &mut OlympiadMatch,
+    prep_seconds: i64,
+    aoi_radius: f64,
+    show_monster_level: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if let Some(ra) = player_pos_and_head(state, m.char_a_id) {
+        m.return_a = ra;
+    }
+    if let Some(rb) = player_pos_and_head(state, m.char_b_id) {
+        m.return_b = rb;
+    }
+    let (ax, ay, az, bx, by, bz, _, _, _) = OLYMPIAD_STADIUMS[m.stadium_idx];
+    cleanse_player_for_olympiad(world_data, store, state, m.char_a_id, outbound);
+    cleanse_player_for_olympiad(world_data, store, state, m.char_b_id, outbound);
+    restore_full_vitals_and_revive(state, m.char_a_id, outbound);
+    restore_full_vitals_and_revive(state, m.char_b_id, outbound);
+    teleport_olympiad_actor(state, m.char_a_id, (ax, ay, az, 0), outbound);
+    teleport_olympiad_actor(state, m.char_b_id, (bx, by, bz, 32768), outbound);
+    refresh_all_aoi(state, aoi_radius, show_monster_level, outbound);
+    m.phase = OlympiadMatchPhase::Prep;
+    m.last_vitals_a = actor_vitals_tuple(state, m.char_a_id);
+    m.last_vitals_b = actor_vitals_tuple(state, m.char_b_id);
+
+    let notice = format!(
+        "Olympiad match begins! You have {prep_seconds} seconds to prepare."
+    );
+    if let Some(&ca) = state.char_to_conn.get(&m.char_a_id) {
+        queue_send(&mut state.sessions, ca, &encode_ex_olympiad_mode(1), outbound);
+        send_olympiad_user_and_spelled(state, ca, 2, m.char_b_id, outbound);
+        send_system_text(state, ca, &notice, outbound);
+    }
+    if let Some(&cb) = state.char_to_conn.get(&m.char_b_id) {
+        queue_send(&mut state.sessions, cb, &encode_ex_olympiad_mode(2), outbound);
+        send_olympiad_user_and_spelled(state, cb, 1, m.char_a_id, outbound);
+        send_system_text(state, cb, &notice, outbound);
+    }
+    for spec_cid in spectators_of_stadium(state, m.stadium_idx) {
+        if let Some(&cs) = state.char_to_conn.get(&spec_cid) {
+            send_olympiad_user_and_spelled(state, cs, 1, m.char_a_id, outbound);
+            send_olympiad_user_and_spelled(state, cs, 2, m.char_b_id, outbound);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_match(
+    world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     fight_type: &'static str,
@@ -1243,11 +1559,12 @@ fn start_match(
         .ok()
         .and_then(|st| st.olympiad_current_cycle().ok())
         .unwrap_or(1);
-    let (ax, ay, az, bx, by, bz) = OLYMPIAD_STADIUMS[stadium_idx];
     let match_id = state.sim.olympiad.next_match_id;
     state.sim.olympiad.next_match_id = match_id.saturating_add(1);
     let epoch_now = state.epoch_now_ms();
-    state.sim.olympiad.matches.push(OlympiadMatch {
+    let pre_notice_secs = state.sim.config.olympiad.pre_notice_seconds.max(0);
+    let prep_secs = state.sim.config.olympiad.prep_seconds.max(0);
+    let mut m = OlympiadMatch {
         id: match_id,
         cycle,
         fight_type,
@@ -1260,24 +1577,35 @@ fn start_match(
         damage_b: 0.0,
         started_at_ms: now_ms,
         started_epoch_ms: epoch_now,
-        phase: OlympiadMatchPhase::Prep,
+        phase: OlympiadMatchPhase::PreNotice,
         defeated_char_id: None,
         disconnected_char_id: None,
-    });
-    restore_full_vitals_and_revive(state, char_a_id, outbound);
-    restore_full_vitals_and_revive(state, char_b_id, outbound);
-    teleport_olympiad_actor(state, char_a_id, (ax, ay, az, 0), outbound);
-    teleport_olympiad_actor(state, char_b_id, (bx, by, bz, 32768), outbound);
-    refresh_all_aoi(state, aoi_radius, show_monster_level, outbound);
-    let notice = format!(
-        "Olympiad match begins! You have {OLYMPIAD_PREP_SECONDS} seconds to prepare."
-    );
-    if let Some(&ca) = state.char_to_conn.get(&char_a_id) {
-        send_system_text(state, ca, &notice, outbound);
+        last_vitals_a: (0, 0, 0, 0),
+        last_vitals_b: (0, 0, 0, 0),
+    };
+    if pre_notice_secs > 0 {
+        let notice = format!(
+            "You will be moved to the Grand Olympiad Stadium in {pre_notice_secs} second(s)."
+        );
+        if let Some(&ca) = state.char_to_conn.get(&char_a_id) {
+            send_system_text(state, ca, &notice, outbound);
+        }
+        if let Some(&cb) = state.char_to_conn.get(&char_b_id) {
+            send_system_text(state, cb, &notice, outbound);
+        }
+    } else {
+        begin_stadium_prep(
+            world_data,
+            store,
+            state,
+            &mut m,
+            prep_secs,
+            aoi_radius,
+            show_monster_level,
+            outbound,
+        );
     }
-    if let Some(&cb) = state.char_to_conn.get(&char_b_id) {
-        send_system_text(state, cb, &notice, outbound);
-    }
+    state.sim.olympiad.matches.push(m);
 }
 
 fn settle_and_return_matches(
@@ -1295,6 +1623,7 @@ fn settle_and_return_matches(
     }
     let mut teleported = false;
     for (m, winner, reason) in finished {
+        let entered_stadium = m.phase != OlympiadMatchPhase::PreNotice;
         let settle_res = store
             .lock()
             .map_err(|_| io::Error::new(io::ErrorKind::Other, "store lock poisoned"))
@@ -1325,14 +1654,33 @@ fn settle_and_return_matches(
                 format!("Olympiad match settlement error: {err}")
             }
         };
+        let end_pkt = encode_ex_olympiad_match_end();
+        let mode0_pkt = encode_ex_olympiad_mode(0);
         for (cid, ret) in [(m.char_a_id, m.return_a), (m.char_b_id, m.return_b)] {
             if state.char_to_conn.contains_key(&cid) {
-                restore_full_vitals_and_revive(state, cid, outbound);
-                teleport_olympiad_actor(state, cid, ret, outbound);
-                teleported = true;
+                if entered_stadium {
+                    if let Some(&conn_id) = state.char_to_conn.get(&cid) {
+                        queue_send(&mut state.sessions, conn_id, &end_pkt, outbound);
+                        queue_send(&mut state.sessions, conn_id, &mode0_pkt, outbound);
+                    }
+                    restore_full_vitals_and_revive(state, cid, outbound);
+                    teleport_olympiad_actor(state, cid, ret, outbound);
+                    teleported = true;
+                }
                 if let Some(&conn_id) = state.char_to_conn.get(&cid) {
                     send_system_text(state, conn_id, &summary, outbound);
                 }
+            }
+        }
+        for spec_cid in spectators_of_stadium(state, m.stadium_idx) {
+            if let Some((_, spec_ret)) = state.sim.olympiad.spectators.remove(&spec_cid) {
+                if let Some(&conn_id) = state.char_to_conn.get(&spec_cid) {
+                    queue_send(&mut state.sessions, conn_id, &end_pkt, outbound);
+                    queue_send(&mut state.sessions, conn_id, &mode0_pkt, outbound);
+                    send_system_text(state, conn_id, &summary, outbound);
+                }
+                teleport_olympiad_actor(state, spec_cid, spec_ret, outbound);
+                teleported = true;
             }
         }
     }
@@ -1341,12 +1689,30 @@ fn settle_and_return_matches(
     }
 }
 
-fn pop_classed_pair(queue: &mut Vec<(i64, i32)>) -> Option<(i64, i64)> {
+fn pop_classed_pair(
+    queue: &mut Vec<(i64, i32)>,
+    active_classes: &mut HashSet<i32>,
+    min_participants: usize,
+) -> Option<(i64, i64)> {
+    let mut counts: HashMap<i32, usize> = HashMap::new();
+    for &(_, cid) in queue.iter() {
+        *counts.entry(cid).or_insert(0) += 1;
+    }
+    active_classes.retain(|cid| counts.get(cid).copied().unwrap_or(0) >= 2);
     let mut seen: HashMap<i32, usize> = HashMap::new();
     for (idx, &(_, cid)) in queue.iter().enumerate() {
+        let len = counts.get(&cid).copied().unwrap_or(0);
+        let is_active = active_classes.contains(&cid);
+        if !olympiad_queue_can_start(len, is_active, min_participants) {
+            continue;
+        }
         if let Some(&first_idx) = seen.get(&cid) {
+            active_classes.insert(cid);
             let b = queue.remove(idx).0;
             let a = queue.remove(first_idx).0;
+            if len.saturating_sub(2) < 2 {
+                active_classes.remove(&cid);
+            }
             return Some((a, b));
         }
         seen.insert(cid, idx);
@@ -1354,8 +1720,8 @@ fn pop_classed_pair(queue: &mut Vec<(i64, i32)>) -> Option<(i64, i64)> {
     None
 }
 
-/// Drives Olympiad cache hydration, matchmaking, prep -> fighting transition,
-/// settlement/cleanup, and monthly cycle rollover.
+/// Drives Olympiad cache hydration, calendar bounds, weekly `+3` bonus, min-5 matchmaking,
+/// `PreNotice -> Prep -> Fighting` transitions, live `ExOlympiad*` packets, and rollover.
 pub(super) fn tick_olympiad(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -1366,16 +1732,55 @@ pub(super) fn tick_olympiad(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let epoch_now = state.epoch_now_ms();
+    let cfg = state.sim.config.olympiad.clone();
     if !state.sim.olympiad.caches_hydrated {
         sync_all_caches_from_store(store, state);
+        let (default_start, default_end) = olympiad_month_bounds_utc(epoch_now);
         if let Ok(mut st) = store.lock() {
-            match st.ensure_olympiad_cycle_end_ms(epoch_now.saturating_add(OLYMPIAD_CYCLE_DURATION_MS)) {
-                Ok(end_ms) => state.sim.olympiad.cycle_end_ms = Some(end_ms),
-                Err(err) => eprintln!("[olympiad] failed to initialize cycle_end_ms: {err}"),
+            match st.ensure_olympiad_cycle_window_ms(default_start, default_end) {
+                Ok((s_ms, e_ms, step)) => {
+                    state.sim.olympiad.cycle_start_ms = Some(s_ms);
+                    state.sim.olympiad.cycle_end_ms = Some(e_ms);
+                    state.sim.olympiad.weekly_bonus_step = step;
+                }
+                Err(err) => eprintln!("[olympiad] failed to initialize cycle window: {err}"),
             }
+        }
+        if cfg.week_seconds > 0 {
+            state.sim.olympiad.bonus_origin_ms = Some(epoch_now);
         }
         state.sim.olympiad.caches_hydrated = true;
     }
+
+    // Weekly +3 bonus schedule driven by `olympiad_points_at_day` (`7/14/21/28`, max 4 steps).
+    let (bonus_origin, week_ms) = if cfg.week_seconds > 0 {
+        let origin = *state.sim.olympiad.bonus_origin_ms.get_or_insert(epoch_now);
+        (origin, cfg.week_seconds.saturating_mul(1_000))
+    } else {
+        (
+            state
+                .sim
+                .olympiad
+                .cycle_start_ms
+                .unwrap_or_else(|| olympiad_month_bounds_utc(epoch_now).0),
+            7 * 86_400_000,
+        )
+    };
+    if week_ms > 0 {
+        let elapsed_weeks = (epoch_now.saturating_sub(bonus_origin) / week_ms).max(0);
+        let simulated_days = elapsed_weeks.saturating_mul(7);
+        let expected_pts = olympiad_points_at_day(simulated_days, 3, 4);
+        let target_step = ((expected_pts - OLYMPIAD_INITIAL_POINTS) / 3).clamp(0, 4);
+        if target_step > state.sim.olympiad.weekly_bonus_step {
+            if let Ok(mut st) = store.lock() {
+                match st.apply_olympiad_weekly_bonus_atomic(target_step, 3, epoch_now) {
+                    Ok(new_step) => state.sim.olympiad.weekly_bonus_step = new_step,
+                    Err(err) => eprintln!("[olympiad] weekly bonus update failed: {err}"),
+                }
+            }
+        }
+    }
+
     if let Some(end_ms) = state.sim.olympiad.cycle_end_ms {
         if epoch_now >= end_ms {
             match settle_olympiad_cycle(
@@ -1387,8 +1792,13 @@ pub(super) fn tick_olympiad(
                 outbound,
             ) {
                 Ok(settlement) => {
-                    state.sim.olympiad.cycle_end_ms =
-                        Some(epoch_now.saturating_add(OLYMPIAD_CYCLE_DURATION_MS));
+                    let (next_start, next_end) = olympiad_month_bounds_utc(epoch_now);
+                    state.sim.olympiad.cycle_start_ms = Some(next_start);
+                    state.sim.olympiad.cycle_end_ms = Some(next_end);
+                    state.sim.olympiad.weekly_bonus_step = 0;
+                    if cfg.week_seconds > 0 {
+                        state.sim.olympiad.bonus_origin_ms = Some(epoch_now);
+                    }
                     eprintln!(
                         "[olympiad] settled cycle {} -> {} ({} new heroes, {} cleared)",
                         settlement.completed_cycle,
@@ -1415,16 +1825,41 @@ pub(super) fn tick_olympiad(
         .sim
         .olympiad
         .non_classed_queue
-        .retain(|id| online.contains(id));
+        .retain(|id| online.contains(&id));
 
-    // Matchmaking only while competition window is open.
+    let min_p = cfg.min_participants.max(2);
     if is_window_open(state) {
         while let Some(stadium_idx) = first_free_stadium(&state.sim.olympiad.matches) {
-            if let Some((a, b)) = pop_classed_pair(&mut state.sim.olympiad.classed_queue) {
+            let active_nc = state
+                .sim
+                .olympiad
+                .matches
+                .iter()
+                .filter(|m| m.fight_type == "non_classed")
+                .count();
+            let active_c = state
+                .sim
+                .olympiad
+                .matches
+                .iter()
+                .filter(|m| m.fight_type == "classed")
+                .count();
+            let nc_len = state.sim.olympiad.non_classed_queue.len();
+            let nc_active = state.sim.olympiad.non_classed_matching_active;
+            if active_nc < OLYMPIAD_NON_CLASSED_PRIORITY_CAP
+                && olympiad_queue_can_start(nc_len, nc_active, min_p)
+            {
+                state.sim.olympiad.non_classed_matching_active = true;
+                let a = state.sim.olympiad.non_classed_queue.remove(0);
+                let b = state.sim.olympiad.non_classed_queue.remove(0);
+                if state.sim.olympiad.non_classed_queue.len() < 2 {
+                    state.sim.olympiad.non_classed_matching_active = false;
+                }
                 start_match(
+                    world_data,
                     store,
                     state,
-                    "classed",
+                    "non_classed",
                     a,
                     b,
                     stadium_idx,
@@ -1433,13 +1868,38 @@ pub(super) fn tick_olympiad(
                     show_monster_level,
                     outbound,
                 );
-            } else if state.sim.olympiad.non_classed_queue.len() >= 2 {
-                let a = state.sim.olympiad.non_classed_queue.remove(0);
-                let b = state.sim.olympiad.non_classed_queue.remove(0);
+            } else if active_c < OLYMPIAD_CLASSED_PRIORITY_CAP {
+                if let Some((a, b)) = pop_classed_pair(
+                    &mut state.sim.olympiad.classed_queue,
+                    &mut state.sim.olympiad.classed_matching_active,
+                    min_p,
+                ) {
+                    start_match(
+                        world_data,
+                        store,
+                        state,
+                        "classed",
+                        a,
+                        b,
+                        stadium_idx,
+                        now_ms,
+                        aoi_radius,
+                        show_monster_level,
+                        outbound,
+                    );
+                } else {
+                    break;
+                }
+            } else if let Some((a, b)) = pop_classed_pair(
+                &mut state.sim.olympiad.classed_queue,
+                &mut state.sim.olympiad.classed_matching_active,
+                min_p,
+            ) {
                 start_match(
+                    world_data,
                     store,
                     state,
-                    "non_classed",
+                    "classed",
                     a,
                     b,
                     stadium_idx,
@@ -1452,14 +1912,22 @@ pub(super) fn tick_olympiad(
                 break;
             }
         }
+    } else {
+        state.sim.olympiad.non_classed_matching_active = false;
+        state.sim.olympiad.classed_matching_active.clear();
     }
 
-    let prep_ms = (OLYMPIAD_PREP_SECONDS as u64).saturating_mul(1000);
-    let total_ms = prep_ms.saturating_add((OLYMPIAD_MATCH_SECONDS as u64).saturating_mul(1000));
+    let pre_ms = (cfg.pre_notice_seconds.max(0) as u64).saturating_mul(1000);
+    let prep_ms = (cfg.prep_seconds.max(0) as u64).saturating_mul(1000);
+    let total_ms = pre_ms
+        .saturating_add(prep_ms)
+        .saturating_add((cfg.match_seconds.max(1) as u64).saturating_mul(1000));
     let divisor = state.sim.olympiad.divisor;
 
     let mut finished: Vec<(OlympiadMatch, Option<i64>, &'static str)> = Vec::new();
-    let mut started_fighting: Vec<(i64, i64)> = Vec::new();
+    let mut enter_prep: Vec<usize> = Vec::new();
+    let mut started_fighting: Vec<(usize, i64, i64)> = Vec::new();
+    let mut vitals_updates: Vec<(usize, i64, i64, bool, bool)> = Vec::new();
 
     let mut remaining = Vec::with_capacity(state.sim.olympiad.matches.len());
     for mut m in std::mem::take(&mut state.sim.olympiad.matches) {
@@ -1488,22 +1956,80 @@ pub(super) fn tick_olympiad(
             };
             finished.push((m, winner, "timeout"));
         } else {
-            if m.phase == OlympiadMatchPhase::Prep && elapsed >= prep_ms {
+            if m.phase == OlympiadMatchPhase::PreNotice && elapsed >= pre_ms {
+                enter_prep.push(remaining.len());
+            } else if m.phase == OlympiadMatchPhase::Prep && elapsed >= pre_ms.saturating_add(prep_ms) {
                 m.phase = OlympiadMatchPhase::Fighting;
-                started_fighting.push((m.char_a_id, m.char_b_id));
+                started_fighting.push((m.stadium_idx, m.char_a_id, m.char_b_id));
+            } else if m.phase == OlympiadMatchPhase::Fighting {
+                let va = actor_vitals_tuple(state, m.char_a_id);
+                let vb = actor_vitals_tuple(state, m.char_b_id);
+                let ch_a = va != m.last_vitals_a;
+                let ch_b = vb != m.last_vitals_b;
+                if ch_a || ch_b {
+                    m.last_vitals_a = va;
+                    m.last_vitals_b = vb;
+                    vitals_updates.push((m.stadium_idx, m.char_a_id, m.char_b_id, ch_a, ch_b));
+                }
             }
             remaining.push(m);
         }
     }
     state.sim.olympiad.matches = remaining;
 
-    for (a, b) in started_fighting {
+    for idx in enter_prep {
+        let mut m = state.sim.olympiad.matches[idx].clone();
+        begin_stadium_prep(
+            world_data,
+            store,
+            state,
+            &mut m,
+            cfg.prep_seconds.max(0),
+            aoi_radius,
+            show_monster_level,
+            outbound,
+        );
+        state.sim.olympiad.matches[idx] = m;
+    }
+
+    for (stadium_idx, a, b) in started_fighting {
         let msg = "Fight!";
         if let Some(&ca) = state.char_to_conn.get(&a) {
+            send_olympiad_user_and_spelled(state, ca, 2, b, outbound);
             send_system_text(state, ca, msg, outbound);
         }
         if let Some(&cb) = state.char_to_conn.get(&b) {
+            send_olympiad_user_and_spelled(state, cb, 1, a, outbound);
             send_system_text(state, cb, msg, outbound);
+        }
+        for spec_cid in spectators_of_stadium(state, stadium_idx) {
+            if let Some(&cs) = state.char_to_conn.get(&spec_cid) {
+                send_olympiad_user_and_spelled(state, cs, 1, a, outbound);
+                send_olympiad_user_and_spelled(state, cs, 2, b, outbound);
+            }
+        }
+    }
+
+    for (stadium_idx, a, b, ch_a, ch_b) in vitals_updates {
+        if ch_a {
+            if let Some(&cb) = state.char_to_conn.get(&b) {
+                send_olympiad_user_info(state, cb, 1, a, outbound);
+            }
+            for spec_cid in spectators_of_stadium(state, stadium_idx) {
+                if let Some(&cs) = state.char_to_conn.get(&spec_cid) {
+                    send_olympiad_user_info(state, cs, 1, a, outbound);
+                }
+            }
+        }
+        if ch_b {
+            if let Some(&ca) = state.char_to_conn.get(&a) {
+                send_olympiad_user_info(state, ca, 2, b, outbound);
+            }
+            for spec_cid in spectators_of_stadium(state, stadium_idx) {
+                if let Some(&cs) = state.char_to_conn.get(&spec_cid) {
+                    send_olympiad_user_info(state, cs, 2, b, outbound);
+                }
+            }
         }
     }
 
@@ -2048,6 +2574,8 @@ mod tests {
     fn match_lifecycle_defeat_disconnect_timeout_and_point_conservation() {
         let (_tmp, runtime, mgr_obj, _) = test_runtime("match");
         let mut state = runtime.state.lock().unwrap();
+        state.sim.config.olympiad.min_participants = 2;
+        state.sim.config.olympiad.pre_notice_seconds = 0;
         let a = seed_player(
             &runtime, &mut state, 1, "headless_1", "HeadlessChar1", 76, 88, 147_472.0, -55_232.0, -2_728.0,
         );
@@ -2144,7 +2672,7 @@ mod tests {
         assert_eq!(check_olympiad_interaction(&state, outsider as u32, a as u32), Some((false, true)));
 
         // Advance past prep (45s) -> Fighting!
-        tick_olympiad(&runtime.world_data, &runtime.store, &mut state, t0 + (OLYMPIAD_PREP_SECONDS as u64) * 1000, aoi_r, show_lvl, &mut out);
+        tick_olympiad(&runtime.world_data, &runtime.store, &mut state, t0 + (l2_siege_core::olympiad::OLYMPIAD_PREP_SECONDS as u64) * 1000, aoi_r, show_lvl, &mut out);
         assert!(!is_in_olympiad_prep(&state, a));
         assert_eq!(check_olympiad_interaction(&state, a as u32, b as u32), Some((true, true)));
         assert_eq!(check_olympiad_interaction(&state, outsider as u32, a as u32), Some((false, true)));
@@ -2194,14 +2722,14 @@ mod tests {
         handle_bypass_olympiad(&runtime, &mut state, 2, &["olympiad", "register-nonclassed"], &mut out);
         let t1 = 100_000u64;
         tick_olympiad(&runtime.world_data, &runtime.store, &mut state, t1, aoi_r, show_lvl, &mut out);
-        tick_olympiad(&runtime.world_data, &runtime.store, &mut state, t1 + (OLYMPIAD_PREP_SECONDS as u64) * 1000, aoi_r, show_lvl, &mut out);
+        tick_olympiad(&runtime.world_data, &runtime.store, &mut state, t1 + (l2_siege_core::olympiad::OLYMPIAD_PREP_SECONDS as u64) * 1000, aoi_r, show_lvl, &mut out);
         on_player_damage(&mut state, a as u32, b as u32, 100);
         on_player_damage(&mut state, b as u32, a as u32, 400);
         tick_olympiad(
             &runtime.world_data,
             &runtime.store,
             &mut state,
-            t1 + ((OLYMPIAD_PREP_SECONDS + OLYMPIAD_MATCH_SECONDS) as u64) * 1000,
+            t1 + ((l2_siege_core::olympiad::OLYMPIAD_PREP_SECONDS + l2_siege_core::olympiad::OLYMPIAD_MATCH_SECONDS) as u64) * 1000,
             aoi_r,
             show_lvl,
             &mut out,
@@ -2220,12 +2748,12 @@ mod tests {
         handle_bypass_olympiad(&runtime, &mut state, 2, &["olympiad", "register-nonclassed"], &mut out);
         let t2 = 500_000u64;
         tick_olympiad(&runtime.world_data, &runtime.store, &mut state, t2, aoi_r, show_lvl, &mut out);
-        tick_olympiad(&runtime.world_data, &runtime.store, &mut state, t2 + (OLYMPIAD_PREP_SECONDS as u64) * 1000, aoi_r, show_lvl, &mut out);
+        tick_olympiad(&runtime.world_data, &runtime.store, &mut state, t2 + (l2_siege_core::olympiad::OLYMPIAD_PREP_SECONDS as u64) * 1000, aoi_r, show_lvl, &mut out);
         tick_olympiad(
             &runtime.world_data,
             &runtime.store,
             &mut state,
-            t2 + ((OLYMPIAD_PREP_SECONDS + OLYMPIAD_MATCH_SECONDS) as u64) * 1000,
+            t2 + ((l2_siege_core::olympiad::OLYMPIAD_PREP_SECONDS + l2_siege_core::olympiad::OLYMPIAD_MATCH_SECONDS) as u64) * 1000,
             aoi_r,
             show_lvl,
             &mut out,
@@ -2252,8 +2780,8 @@ mod tests {
             let st = runtime.store.lock().unwrap();
             let na = st.olympiad_noble(a).unwrap().unwrap();
             let nb = st.olympiad_noble(b).unwrap().unwrap();
-            // min(20, 16) / 3 = 5 => A=15, B=21
-            assert_eq!((na.olympiad_points, nb.olympiad_points), (15, 21));
+            // ceil(min(20, 16) / 3) = 6 => A=14, B=22
+            assert_eq!((na.olympiad_points, nb.olympiad_points), (14, 22));
         }
     }
 
@@ -2467,6 +2995,8 @@ mod tests {
             phase: OlympiadMatchPhase::Fighting,
             defeated_char_id: None,
             disconnected_char_id: None,
+            last_vitals_a: (0, 0, 0, 0),
+            last_vitals_b: (0, 0, 0, 0),
         });
         let settlement = settle_olympiad_cycle(
             &runtime.world_data,
