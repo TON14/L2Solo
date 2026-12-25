@@ -2728,6 +2728,7 @@ impl LivingWorld {
     ) {
         const MAX_SPAWNS_PER_TICK: usize = 8;
         let take = self.pending_spawns.len().min(MAX_SPAWNS_PER_TICK);
+        let mut new_life_rows = Vec::with_capacity(take);
         for _ in 0..take {
             let pending = self.pending_spawns.remove(0);
             if let Some(bot) = make_bot_with_class(
@@ -2744,7 +2745,30 @@ impl LivingWorld {
                 Some(&mut self.shop_places),
                 self.geodata_cache.as_ref(),
             ) {
+                // Persist initial bot_life_state rows immediately so newly spawned
+                // bots are visible to synchronous SQLite transactions (e.g.
+                // open_bot_afk_trade_shop and cold AFK settlements) before the next
+                // periodic persist flush.
+                new_life_rows.push(bot_life_row(&bot, now_ms));
                 self.add_bot(bot);
+            }
+        }
+        if !new_life_rows.is_empty() {
+            match store.lock() {
+                Ok(mut st) => {
+                    if let Err(err) = st.upsert_bot_life_states(&new_life_rows) {
+                        eprintln!(
+                            "[living-world] failed to persist initial bot_life_state batch ({} bot(s)): {err}",
+                            new_life_rows.len()
+                        );
+                    }
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[living-world] WorldStore lock poisoned while persisting initial bot_life_state batch ({} bot(s)): {err}",
+                        new_life_rows.len()
+                    );
+                }
             }
         }
         if take > 0 {
@@ -9519,6 +9543,174 @@ mod tests {
         assert!(
             ad_after.afk_shop_backoff_until_ms >= now + 3_000 + 300_000,
             "active non-'shop' owner must receive 300s backoff"
+        );
+    }
+
+    #[test]
+    fn newly_spawned_bots_open_afk_shops_before_persist_flush_and_missing_owner_rejected() {
+        struct DropDir(std::path::PathBuf);
+        impl Drop for DropDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "l2-afk-spawn-race-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _dir_guard = DropDir(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("nodel2.sqlite");
+        let (ws, _) = WorldStore::open(&db_path).unwrap();
+        let store = Arc::new(Mutex::new(ws));
+        let world = LoadedWorldData::minimal_builtin();
+        let spots = vec![BotSpot {
+            key: "giran_spot".to_string(),
+            x: 81_920,
+            y: 148_000,
+            z: -3_466,
+            npc_id: 20_040,
+            npc_name: "GiranMob".to_string(),
+            npc_level: 45.0,
+            npc_exp: 100.0,
+            npc_sp: 10.0,
+            npc_max_hp: 200.0,
+        }];
+        let now = 1_700_000_000_000i64;
+        let mut living = LivingWorld::default();
+        living.spots = spots;
+        living.next_persist_ms = i64::MAX;
+
+        // Queue freshly spawned merchants without running the periodic 15s persist flush.
+        for &seq in &[120u64, 132u64] {
+            living.pending_spawns.push(PendingSpawn {
+                seq,
+                region: "human",
+                local_index: seq,
+                level_hint: Some(45),
+                class_id_override: Some(0),
+            });
+        }
+        living.drain_pending_spawns(&world, &store, now, 78);
+        assert_eq!(living.bots.len(), 2);
+        let spawned_ids: Vec<i64> = living.bots.iter().map(|b| b.id).collect();
+        for bot in &living.bots {
+            assert_eq!(bot.activity, "merchant", "seq={} must spawn as merchant", bot.id);
+        }
+
+        // Positive control 1: bot_life_state rows are persisted immediately on spawn,
+        // before next_persist_ms fires.
+        let persisted_life = store.lock().unwrap().load_bot_life_states();
+        for &id in &spawned_ids {
+            assert!(
+                persisted_life.iter().any(|r| r.character_id == id),
+                "newly spawned bot {id} must have a bot_life_state row immediately"
+            );
+        }
+
+        // Positive control 2: ensure_bot_afk_trade_shops opens & persists AFK shops
+        // immediately on those newly spawned merchants with zero backoff errors.
+        let mut cfg = SimulationConfig::default();
+        cfg.bot_population.enabled = true;
+        living.ensure_bot_afk_trade_shops(&world, &cfg, &store, now + 5_000);
+        let active_shops = store.lock().unwrap().load_active_afk_trade_shops().unwrap();
+        for &id in &spawned_ids {
+            let bot = living.bots.iter().find(|b| b.id == id).unwrap();
+            assert!(
+                bot.afk_shop.is_some(),
+                "newly spawned merchant {id} must open AFK shop before periodic persist flush"
+            );
+            assert_eq!(bot.afk_shop_backoff_until_ms, 0);
+            let shop_id = bot.afk_shop.as_ref().unwrap().shop_id;
+            assert!(
+                active_shops
+                    .iter()
+                    .any(|s| s.id == shop_id && s.owner_id == id && !s.lines.is_empty()),
+                "persisted AFK shop {shop_id} for bot {id} must exist with lines"
+            );
+        }
+
+        // Negative control: a genuinely deleted character (and a nonexistent owner id)
+        // must still be rejected cleanly without panic or partial shop rows.
+        living.pending_spawns.push(PendingSpawn {
+            seq: 144,
+            region: "human",
+            local_index: 144,
+            level_hint: Some(45),
+            class_id_override: Some(0),
+        });
+        living.drain_pending_spawns(&world, &store, now + 5_500, 78);
+        let deleted_id = living.bots.last().unwrap().id;
+        assert_eq!(living.bots.last().unwrap().activity, "merchant");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+            let deleted = conn
+                .execute("DELETE FROM characters WHERE id = ?1", rusqlite::params![deleted_id])
+                .unwrap();
+            assert_eq!(deleted, 1);
+            let life_left: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM bot_life_state WHERE characterId = ?1",
+                    rusqlite::params![deleted_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(life_left, 0, "ON DELETE CASCADE must remove bot_life_state");
+        }
+        living.ensure_bot_afk_trade_shops(&world, &cfg, &store, now + 6_000);
+        let deleted_after = living.bots.iter().find(|b| b.id == deleted_id).unwrap();
+        assert!(deleted_after.afk_shop.is_none());
+        assert!(
+            deleted_after.afk_shop_backoff_until_ms > now + 6_000,
+            "deleted merchant must hit open_bot_afk_trade_shop error path and enter backoff"
+        );
+        for missing_id in [deleted_id, i64::MAX / 2] {
+            let err = store
+                .lock()
+                .unwrap()
+                .open_bot_afk_trade_shop(
+                    &NewAfkTradeShopSpec {
+                        owner_id: missing_id,
+                        store_type: 1,
+                        title: "Ghost Shop".to_string(),
+                        town: "Giran".to_string(),
+                        loc_x: 81_920,
+                        loc_y: 148_000,
+                        loc_z: -3_466,
+                        head: 0,
+                        package_sale: false,
+                        escrow_adena: 0,
+                        owner_adena_snapshot: None,
+                        lines: vec![NewAfkTradeLineSpec {
+                            self_id: 1463,
+                            name: "Soulshot: D-Grade".to_string(),
+                            count: 10,
+                            price: 15,
+                            enchant: 0,
+                            slot: 0,
+                            stackable: true,
+                        }],
+                    },
+                    now + 6_000,
+                )
+                .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            assert!(
+                err.to_string()
+                    .contains("AFK shop owner missing from characters or bot_life_state"),
+                "unexpected error for missing owner {missing_id}: {err}"
+            );
+        }
+        let shops_after = store.lock().unwrap().load_active_afk_trade_shops().unwrap();
+        assert!(
+            !shops_after
+                .iter()
+                .any(|s| s.owner_id == deleted_id || s.owner_id == i64::MAX / 2),
+            "no AFK shop row may exist for deleted or nonexistent owners"
         );
     }
 
