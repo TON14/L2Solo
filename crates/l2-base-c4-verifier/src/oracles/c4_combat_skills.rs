@@ -2034,7 +2034,12 @@ fn check_4_15_raid_boss_curse(
             gaps.push(format!("cursed_physical_attack_on_{PAN_DRYAD_ID}_emitted_Attack_0x05"));
         }
         // Behavioral lockout under 4515:
-        // (1) Test attack lockout FIRST while boss_pos is alive, in known_npcs, and selected.
+        // (1) Lower level back to 33 (+8, where raid_curse_applies(33, 25) == false and
+        //     session.effects are preserved) so ActionFailed (0x25) + no Attack (0x05) can
+        //     only come from active 4515 Petrification enforcement, not curse re-entry.
+        let ui_lock_a = admin_set_level(&mut rc_a, 33, timeout)
+            .map_err(|e| fail_ev("raid 4515 lockout level-33 reset failed", e))?;
+        let lock_a_lv_ok = ui_lock_a.level == 33;
         let seq_lock_a_atk = rc_a.next_seq();
         rc_a.attack(boss_pos.object_id, boss_pos.x, boss_pos.y, boss_pos.z, false)
             .map_err(|e| fail_ev("raid 4515 lockout attack send failed", e))?;
@@ -2047,6 +2052,11 @@ fn check_4_15_raid_boss_curse(
                 && p.body.len() >= 5
                 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == a_id
         });
+        let lock_a_reapplied = rc_a
+            .packets_from(seq_lock_a_atk)
+            .filter(|p| p.opcode == Some(0x7f))
+            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+            .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4515 || *sid == 4215));
         let lock_a_died = rc_a.packets_from(seq_pos).any(|p| {
             p.opcode == Some(0x06)
                 && p.body.len() >= 5
@@ -2082,9 +2092,17 @@ fn check_4_15_raid_boss_curse(
                 && p.body.len() >= 5
                 && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == a_id
         });
-        if lock_a_died || lock_a_atk || !lock_a_atk_fail || lock_a_moved || !lock_a_walk_fail {
+        if !lock_a_lv_ok
+            || lock_a_died
+            || lock_a_atk
+            || lock_a_reapplied
+            || !lock_a_atk_fail
+            || lock_a_moved
+            || !lock_a_walk_fail
+        {
             gaps.push(format!(
-                "raid_4515_behavioral_lockout_failed(died={lock_a_died},atk={lock_a_atk},atk_fail={lock_a_atk_fail},moved={lock_a_moved},walk_fail={lock_a_walk_fail})"
+                "raid_4515_behavioral_lockout_failed(lv={},died={lock_a_died},atk={lock_a_atk},reapplied={lock_a_reapplied},atk_fail={lock_a_atk_fail},moved={lock_a_moved},walk_fail={lock_a_walk_fail})",
+                ui_lock_a.level
             ));
         }
         Ok(())
@@ -2226,8 +2244,13 @@ fn check_4_15_raid_boss_curse(
             gaps.push(format!("cursed_skill_cast_on_{PAN_DRYAD_ID}_emitted_MagicSkillUse_0x48"));
         }
         // Behavioral lockout under 4215:
-        // (1) Test skill-cast lockout FIRST while boss_m_pos is alive, in known_npcs, and selected
-        //     (1177 is off cooldown because the cursed cast aborted before setting reuse).
+        // (1) Lower level back to 33 (+8, where raid_curse_applies(33, 25) == false and
+        //     session.effects are preserved) so ActionFailed (0x25) + no MagicSkillUse (0x48)
+        //     can only come from active 4215 Silence enforcement, not curse re-entry.
+        //     (1177 is off cooldown because the cursed cast aborted before setting reuse.)
+        let ui_lock_b = admin_set_level(&mut rc_b, 33, timeout)
+            .map_err(|e| fail_ev("raid 4215 lockout level-33 reset failed", e))?;
+        let lock_b_lv_ok = ui_lock_b.level == 33;
         let seq_lock_b_cast = rc_b.next_seq();
         rc_b.skill_use(1177, false, false)
             .map_err(|e| fail_ev("raid 4215 lockout skill send failed", e))?;
@@ -2239,6 +2262,11 @@ fn check_4_15_raid_boss_curse(
             p.opcode == Some(0x48)
                 && decode_magic_skill_use(&p.body).is_ok_and(|m| m.actor_id == b_id)
         });
+        let lock_b_reapplied = rc_b
+            .packets_from(seq_lock_b_cast)
+            .filter(|p| p.opcode == Some(0x7f))
+            .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
+            .any(|entries| entries.iter().any(|(sid, _, _)| *sid == 4215 || *sid == 4515));
         let lock_b_died = rc_b.packets_from(seq_m_pos).any(|p| {
             p.opcode == Some(0x06)
                 && p.body.len() >= 5
@@ -2272,7 +2300,13 @@ fn check_4_15_raid_boss_curse(
                     && i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]) == b_id
             })
             .is_ok();
-        if lock_b_died || lock_b_cast || !lock_b_fail || !lock_b_moved {
+        if !lock_b_lv_ok
+            || lock_b_died
+            || lock_b_cast
+            || lock_b_reapplied
+            || !lock_b_fail
+            || !lock_b_moved
+        {
             let lock_b_ops: Vec<Option<u8>> = rc_b
                 .packets_from(seq_lock_b_cast)
                 .map(|p| p.opcode)
@@ -2284,7 +2318,8 @@ fn check_4_15_raid_boss_curse(
                 .filter_map(|p| decode_abnormal_status_entries(&p.body).ok())
                 .collect();
             gaps.push(format!(
-                "raid_4215_behavioral_lockout_failed(died={lock_b_died},cast={lock_b_cast},fail={lock_b_fail},moved={lock_b_moved},ops={lock_b_ops:?},hp={hp_now:?},abns={abns:?})"
+                "raid_4215_behavioral_lockout_failed(lv={},died={lock_b_died},cast={lock_b_cast},reapplied={lock_b_reapplied},fail={lock_b_fail},moved={lock_b_moved},ops={lock_b_ops:?},hp={hp_now:?},abns={abns:?})",
+                ui_lock_b.level
             ));
         }
         Ok(())
