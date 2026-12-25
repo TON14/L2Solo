@@ -297,8 +297,11 @@ pub(super) fn start_player_move_to(
     // (C4 water volumes routinely exceed 128 units depth) while still
     // rejecting closed wall cells (`nswe == 0`) and virtual obstacles; dry-land
     // destinations always enforce the 128-unit Z-delta even if `session.in_water`.
+    let start_in_water_zone =
+        l2_world_data::zones::point_in_water_zones(water_zones, cur_x, cur_y, cur_z);
     let in_water_zone =
         l2_world_data::zones::point_in_water_zones(water_zones, dst_x, dst_y, dst_z);
+    let both_in_water = start_in_water_zone && in_water_zone;
     let max_z_diff = if in_water_zone { u32::MAX } else { 128 };
     if state.geodata.is_in_virtual_obstacle(dst_x, dst_y)
         || (within_geo_cap
@@ -340,8 +343,9 @@ pub(super) fn start_player_move_to(
             boat_id: 0,
         },
     );
-    // Clamp dry-land movement across solid geodata walls/cliffs to the last walkable cell.
-    if has_geo_from && has_geo_to && !in_water_zone && !can_walk_straight {
+    // Clamp non-underwater movement (including dry-land-to-water transitions)
+    // across solid geodata walls/cliffs to the last walkable cell.
+    if has_geo_from && has_geo_to && !both_in_water && !can_walk_straight {
         let (sx, sy, sz) = clamped_end;
         let step_dist = (f64::from(sx) - f64::from(cur_x)).hypot(f64::from(sy) - f64::from(cur_y));
         if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(sx, sy) {
@@ -352,6 +356,37 @@ pub(super) fn start_player_move_to(
         dst_x = sx;
         dst_y = sy;
         dst_z = sz;
+    } else if !within_geo_cap
+        && !both_in_water
+        && move_dist.is_finite()
+        && move_dist > 0.0
+        && state.geodata.has_region_for(cur_x, cur_y)
+    {
+        // Cap long moves (>9900u) to the geodata probe distance and trace along the
+        // ray so a distant click cannot bypass solid walls/cliffs on loaded terrain.
+        let scale = l2_world_data::movement::PLAYER_MOVE_GEO_MAX_DISTANCE / move_dist;
+        let probe_x = cur_x.saturating_add((f64::from(dst_x - cur_x) * scale).round() as i32);
+        let probe_y = cur_y.saturating_add((f64::from(dst_y - cur_y) * scale).round() as i32);
+        let scz = state.geodata.floor_z(cur_x, cur_y, cur_z).unwrap_or(cur_z);
+        let pcz = state.geodata.floor_z(probe_x, probe_y, cur_z).unwrap_or(cur_z);
+        let (reached, (sx, sy, sz)) =
+            state.geodata.walk_straight_end((cur_x, cur_y, scz), (probe_x, probe_y, pcz));
+        if !reached {
+            let step_dist =
+                (f64::from(sx) - f64::from(cur_x)).hypot(f64::from(sy) - f64::from(cur_y));
+            if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(sx, sy) {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return false;
+            }
+            dst_x = sx;
+            dst_y = sy;
+            dst_z = sz;
+        } else {
+            dst_x = probe_x;
+            dst_y = probe_y;
+            dst_z = pcz;
+        }
     }
 
     let new_head = compute_l2_heading(
@@ -1218,5 +1253,58 @@ mod tests {
         });
         assert!(accepted_clear);
         assert_eq!(move_clear_dest, Some(500), "open positive control must reach full x=500");
+
+        // 7. Long move (>9900u) across loaded wall block still clamps before block x=256.
+        let _ = state.hot_world.set_position(char_id as u32, 100.0, 100.0, -200.0);
+        let mut out_long_wall = Vec::new();
+        let accepted_long_wall =
+            start_player_move_to(&mut state, conn_id, 12_000, 100, -200, &[], &mut out_long_wall);
+        let move_long_dest = out_long_wall.iter().find_map(|cmd| {
+            let OutboundCmd::Send(_, frame) = cmd else { return None };
+            let body = l2_c4_protocol::unframe_body(frame).ok()?;
+            (body.first() == Some(&0x01) && body.len() >= 17).then(|| {
+                i32::from_le_bytes([body[5], body[6], body[7], body[8]])
+            })
+        });
+        assert!(accepted_long_wall, "long move across wall must clamp cleanly");
+        assert!(
+            move_long_dest.is_some_and(|to_x| to_x > 100 && to_x < 256),
+            "long move across wall must clamp before x=256, got {move_long_dest:?}"
+        );
+
+        // 8. Dry-land-to-water move across solid wall block clamps before x=256.
+        let coastal_water = [l2_world_data::zones::WaterZone {
+            id: 2,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: 400,
+            max_x: 1000,
+            min_y: 0,
+            max_y: 1000,
+            min_z: -500,
+            max_z: 600,
+        }];
+        let _ = state.hot_world.set_position(char_id as u32, 100.0, 100.0, -200.0);
+        let mut out_coast = Vec::new();
+        let accepted_coast = start_player_move_to(
+            &mut state,
+            conn_id,
+            500,
+            100,
+            -200,
+            &coastal_water,
+            &mut out_coast,
+        );
+        let move_coast_dest = out_coast.iter().find_map(|cmd| {
+            let OutboundCmd::Send(_, frame) = cmd else { return None };
+            let body = l2_c4_protocol::unframe_body(frame).ok()?;
+            (body.first() == Some(&0x01) && body.len() >= 17).then(|| {
+                i32::from_le_bytes([body[5], body[6], body[7], body[8]])
+            })
+        });
+        assert!(accepted_coast, "dry-land-to-water move across wall must clamp cleanly");
+        assert!(
+            move_coast_dest.is_some_and(|to_x| to_x > 100 && to_x < 256),
+            "dry-land-to-water move across wall must clamp before x=256, got {move_coast_dest:?}"
+        );
     }
 }

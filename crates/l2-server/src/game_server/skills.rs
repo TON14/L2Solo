@@ -3,8 +3,9 @@
 
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_confirm_dlg, encode_console_text, encode_magic_skill_canceld,
-    encode_magic_skill_launched, encode_move_to_pawn, encode_revive, encode_skill_duration_bar,
-    encode_skill_started, encode_social_action, encode_stop_move, ConsoleParam,
+    encode_magic_skill_launched, encode_move_to_location, encode_move_to_pawn, encode_revive,
+    encode_skill_duration_bar, encode_skill_started, encode_social_action, encode_stop_move,
+    ConsoleParam,
 };
 use l2_c4_protocol::wire::js_num_to_wire_i32;
 use l2_hot_combat_core::{
@@ -615,7 +616,36 @@ fn begin_skill_approach(
     let tz = f64::from(tsnap.z);
 
     let move_radius = movement_stop_radius(cast_range);
-    let (stop_x, stop_y, stop_z) = action_stop_coords(px, py, pz, tx, ty, tz, move_radius, true);
+    let (mut stop_x, mut stop_y, mut stop_z) =
+        action_stop_coords(px, py, pz, tx, ty, tz, move_radius, true);
+
+    let px_i = f64_to_i32(px);
+    let py_i = f64_to_i32(py);
+    let pz_i = f64_to_i32(pz);
+    let mut clamped_to_wall = false;
+    if state.geodata.has_region_for(px_i, py_i) {
+        let scz = state.geodata.floor_z(px_i, py_i, pz_i).unwrap_or(pz_i);
+        let dcz = state.geodata.floor_z(stop_x, stop_y, stop_z).unwrap_or(stop_z);
+        let (reached, (cx, cy, cz)) =
+            state.geodata.walk_straight_end((px_i, py_i, scz), (stop_x, stop_y, dcz));
+        if !reached {
+            let step_dist = (f64::from(cx) - px).hypot(f64::from(cy) - py);
+            if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(cx, cy) {
+                if let Some(session) = state.sessions.get_mut(&conn_id) {
+                    session.skill_approach = None;
+                }
+                let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            stop_x = cx;
+            stop_y = cy;
+            stop_z = cz;
+            clamped_to_wall = true;
+        }
+    }
 
     let new_head = compute_l2_heading(tx - px, ty - py, prev_head);
     if let Some(session) = state.sessions.get_mut(&conn_id) {
@@ -639,17 +669,29 @@ fn begin_skill_approach(
         if walking { walk_speed } else { run_speed } as f32,
     );
 
-    let move_pkt = encode_move_to_pawn(
-        player_id as i32,
-        target_id as i32,
-        move_radius.round() as i32,
-        f64_to_i32(px),
-        f64_to_i32(py),
-        f64_to_i32(pz),
-        f64_to_i32(tx),
-        f64_to_i32(ty),
-        f64_to_i32(tz),
-    );
+    let move_pkt = if clamped_to_wall {
+        encode_move_to_location(
+            player_id as i32,
+            stop_x,
+            stop_y,
+            stop_z,
+            px_i,
+            py_i,
+            pz_i,
+        )
+    } else {
+        encode_move_to_pawn(
+            player_id as i32,
+            target_id as i32,
+            move_radius.round() as i32,
+            px_i,
+            py_i,
+            pz_i,
+            f64_to_i32(tx),
+            f64_to_i32(ty),
+            f64_to_i32(tz),
+        )
+    };
     broadcast_to_player_and_viewers(state, conn_id, &move_pkt, outbound);
 }
 
@@ -689,9 +731,12 @@ fn begin_skill_cast(
         return;
     };
 
-    // C4 Raid Curse (4215 Silence) when casting on a Raid Boss > 8 levels below,
-    // or casting a non-offensive support skill on an actor engaged with such a boss.
-    if let Some(boss_id) = raid_curse_boss_for_skill(state, target_id, actor_level, semantic) {
+    // C4 Raid Curse (4215 Silence) when casting on an alive Raid Boss > 8 levels below,
+    // casting a non-offensive support/party/ally skill on an actor engaged with such a boss,
+    // or casting an aura/area offensive skill overlapping such a boss.
+    if let Some(boss_id) =
+        raid_curse_boss_for_skill(state, conn_id, player_id, target_id, actor_level, semantic)
+    {
         super::effects::apply_raid_curse(
             world_data,
             store,
@@ -1059,12 +1104,15 @@ fn begin_skill_cast(
 /// `ActionFailed` to the caster. Returns `true` when a cast was in flight.
 fn raid_curse_boss_for_skill(
     state: &WorldState,
+    conn_id: u64,
+    player_id: u32,
     target_id: u32,
     attacker_level: i32,
     semantic: &SkillSemantic,
 ) -> Option<u32> {
     if let Some(npc) = state.npc_world.npcs.get(&target_id) {
-        if npc.template.raid_boss
+        if !npc.dead
+            && npc.template.raid_boss
             && l2_c4_rules_core::raid_curse_applies(attacker_level, npc.template.level)
         {
             return Some(target_id);
@@ -1074,19 +1122,63 @@ fn raid_curse_boss_for_skill(
         semantic.target.as_str(),
         "enemy" | "unlockable" | "corpse_mob"
     ) && semantic.effect_type.as_deref() != Some("buff");
-    if !offensive {
-        let target_key = target_id.to_string();
-        for (&boss_id, entries) in &state.npc_world.npc_hate {
-            if !entries.iter().any(|(k, _)| k == &target_key) {
-                continue;
-            }
-            if let Some(boss) = state.npc_world.npcs.get(&boss_id) {
-                if !boss.dead
-                    && boss.template.raid_boss
-                    && l2_c4_rules_core::raid_curse_applies(attacker_level, boss.template.level)
-                {
-                    return Some(boss_id);
+    if offensive {
+        if matches!(semantic.source_target.as_deref(), Some("aura" | "area")) {
+            let center_id = if semantic.source_target.as_deref() == Some("aura") {
+                player_id
+            } else {
+                target_id
+            };
+            let radius = if semantic.radius > 0.0 {
+                semantic.radius
+            } else {
+                200.0
+            };
+            if let Some(csnap) = state.hot_world.get_entity(center_id) {
+                let cx = f64::from(csnap.x);
+                let cy = f64::from(csnap.y);
+                for nid in state.aoi_grid.query_radius(cx, cy, radius) {
+                    if let Some(boss) = state.npc_world.npcs.get(&nid) {
+                        if !boss.dead
+                            && boss.template.raid_boss
+                            && boss.template.is_attackable()
+                            && l2_c4_rules_core::raid_curse_applies(
+                                attacker_level,
+                                boss.template.level,
+                            )
+                        {
+                            return Some(nid);
+                        }
+                    }
                 }
+            }
+        }
+        return None;
+    }
+
+    let mut recipient_keys: Vec<String> = vec![target_id.to_string()];
+    if matches!(semantic.target.as_str(), "party" | "ally" | "corpse_ally") {
+        let radius = if semantic.radius > 0.0 {
+            semantic.radius
+        } else {
+            400.0
+        };
+        for (member_id, _) in party_member_targets(state, conn_id, player_id, radius) {
+            if member_id != target_id {
+                recipient_keys.push(member_id.to_string());
+            }
+        }
+    }
+    for (&boss_id, entries) in &state.npc_world.npc_hate {
+        if !entries.iter().any(|(k, _)| recipient_keys.iter().any(|rk| rk == k)) {
+            continue;
+        }
+        if let Some(boss) = state.npc_world.npcs.get(&boss_id) {
+            if !boss.dead
+                && boss.template.raid_boss
+                && l2_c4_rules_core::raid_curse_applies(attacker_level, boss.template.level)
+            {
+                return Some(boss_id);
             }
         }
     }
@@ -1566,7 +1658,7 @@ pub(super) fn handle_resurrection_item_use(
         queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
         return;
     };
-    let (tx, ty, _tz, _target_radius) =
+    let (tx, ty, tz, _target_radius) =
         match target_is_valid(state, conn_id, player_id, target_u32, semantic, false) {
             Ok(coords) => coords,
             Err(Some(caption_id)) => {
@@ -1589,6 +1681,41 @@ pub(super) fn handle_resurrection_item_use(
         .unwrap_or(f64::from(def.distance))
         .max(0.0);
     if distance_2d(f64::from(psnap.x), f64::from(psnap.y), tx, ty) > cast_range {
+        queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+        return;
+    }
+    if target_u32 != player_id {
+        let from_pos = (
+            f64_to_i32(f64::from(psnap.x)),
+            f64_to_i32(f64::from(psnap.y)),
+            f64_to_i32(f64::from(psnap.z)),
+        );
+        let to_pos = (f64_to_i32(tx), f64_to_i32(ty), f64_to_i32(tz));
+        if !state.geodata.has_line_of_sight(from_pos, to_pos) {
+            let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+            queue_send(&mut state.sessions, conn_id, &msg, outbound);
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        }
+    }
+    let actor_level = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref().map(|a| a.level))
+        .unwrap_or(0);
+    if let Some(boss_id) =
+        raid_curse_boss_for_skill(state, conn_id, player_id, target_u32, actor_level, semantic)
+    {
+        super::effects::apply_raid_curse(
+            world_data,
+            store,
+            state,
+            conn_id,
+            boss_id,
+            true,
+            now_ms,
+            outbound,
+        );
         queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
         return;
     }
@@ -2798,6 +2925,9 @@ fn apply_skill_cleanse(
         return false;
     }
     let matches = |eff: &super::effects::ActiveEffect| -> bool {
+        if !eff.dispellable {
+            return false;
+        }
         semantic.cleanse.iter().any(|entry| {
             l2_skills_core::lifecycle::cleanse_matches(
                 &eff.key,
@@ -7507,8 +7637,118 @@ mod tests {
         state.npc_world.record_npc_hate(npc_id, ally_id, 10.0);
         let heal_sem = resolve_rule(1011, 1, "Heal", 50.0, 0.0, true, 600.0);
         let nuke_sem = resolve_rule(1177, 1, "Wind Strike", 12.0, 0.0, true, 600.0);
-        assert_eq!(raid_curse_boss_for_skill(&state, ally_id, 34, &heal_sem), Some(npc_id));
-        assert_eq!(raid_curse_boss_for_skill(&state, ally_id, 33, &heal_sem), None);
-        assert_eq!(raid_curse_boss_for_skill(&state, ally_id, 34, &nuke_sem), None);
+        assert_eq!(raid_curse_boss_for_skill(&state, 1, player_id, ally_id, 34, &heal_sem), Some(npc_id));
+        assert_eq!(raid_curse_boss_for_skill(&state, 1, player_id, ally_id, 33, &heal_sem), None);
+        assert_eq!(raid_curse_boss_for_skill(&state, 1, player_id, ally_id, 34, &nuke_sem), None);
+
+        // 4. Dead raid boss corpse does not trigger 4215 Silence on direct cast.
+        let mut dead_tmpl = (*state.npc_world.npcs.get(&npc_id).unwrap().template).clone();
+        dead_tmpl.raid_boss = true;
+        dead_tmpl.level = 25;
+        let dead_npc = state.npc_world.npcs.get_mut(&npc_id).unwrap();
+        dead_npc.template = Arc::new(dead_tmpl);
+        dead_npc.dead = true;
+        assert_eq!(raid_curse_boss_for_skill(&state, 1, player_id, npc_id, 34, &nuke_sem), None);
+        state.npc_world.npcs.get_mut(&npc_id).unwrap().dead = false;
+
+        // 5. Aura/area offensive skill overlapping an alive raid boss triggers 4215.
+        state.aoi_grid.upsert(npc_id, 500.0, 400.0);
+        let mut aura_sem = nuke_sem;
+        aura_sem.source_target = Some("aura".to_string());
+        aura_sem.radius = 600.0;
+        assert_eq!(raid_curse_boss_for_skill(&state, 1, player_id, player_id, 34, &aura_sem), Some(npc_id));
+        assert_eq!(raid_curse_boss_for_skill(&state, 1, player_id, player_id, 33, &aura_sem), None);
+
+        // 6. Purify (1018) must NOT cleanse undispellable Raid Petrification (4515),
+        //    but MUST cleanse a dispellable paralyze effect (positive control).
+        let now = state.wall_clock.now_ms();
+        let make_paralyze = |id: u32, key: &str, dispellable: bool, seq: u64| super::super::effects::ActiveEffect {
+            key: key.to_string(),
+            id,
+            level: 1,
+            name: key.to_string(),
+            kind: l2_hot_combat_core::EffectKind::Debuff,
+            category: "paralyze".to_string(),
+            stack_family: None,
+            stack_order: 0.0,
+            dispellable,
+            toggle: false,
+            stats: Vec::new(),
+            conditional_stats: Vec::new(),
+            bool_stats: Vec::new(),
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: npc_id,
+            expires_at_ms: Some(now + 120_000),
+            sequence: seq,
+        };
+        let sess = state.sessions.get_mut(&1).unwrap();
+        sess.effects.retain(|e| e.id != super::effects::RAID_PETRIFICATION_SKILL_ID && e.id != 9991);
+        sess.effects.push(make_paralyze(super::effects::RAID_PETRIFICATION_SKILL_ID, "raid_petrification", false, 50));
+        sess.effects.push(make_paralyze(9991, "paralyze", true, 51));
+        let purify_cast = PlayerActiveCast {
+            skill_id: 1018,
+            skill_level: 3,
+            target_id: player_id,
+            magic_skill: true,
+            trait_kind: DamageTrait::None,
+            mp_cost: 0.0,
+            hp_cost: 0.0,
+            power: 0.0,
+            base_crit_rate: 0.0,
+            magic_level: 0.0,
+            level_depend: 0.0,
+            rolls_magic_level: false,
+            is_enemy_target: false,
+            is_damage_skill: false,
+            is_effect_skill: false,
+            is_spoil: false,
+            is_sweep: false,
+            is_sow: false,
+            is_harvest: false,
+            spoil_on_hit: false,
+            is_drain_skill: false,
+            is_cleanse_skill: true,
+            is_create_item_skill: false,
+            landing_kind: CastLandingKind::None,
+            area_radius: 0.0,
+            target_is_party: false,
+            target_is_ally: false,
+            cp_damage_percent: 0.0,
+            mana_heal_percent: 0.0,
+            recall_where: RecallWhere::Town,
+            over_hit: false,
+            is_resurrect_skill: false,
+            resurrect_percent: 0.0,
+            effect_range: 0.0,
+            lethal: None,
+            is_summon_skill: false,
+            absorb_part: 0.0,
+            absorb_abs: 0.0,
+            consume_item_id: 0,
+            consume_item_count: 0,
+            summon_npc_template_id: 0,
+            summon_item_id: 0,
+            summon_item_count: 0,
+            is_corpse_target: false,
+            launch_at_ms: None,
+            launched: true,
+            land_at_ms: now,
+            cool_end_ms: now,
+            landed: false,
+        };
+        let mut out_purify = Vec::new();
+        assert!(apply_skill_cleanse(&world_data, &store, &mut state, &purify_cast, now, &mut out_purify));
+        let effs_after = &state.sessions.get(&1).unwrap().effects;
+        assert!(
+            effs_after.iter().any(|e| e.id == super::effects::RAID_PETRIFICATION_SKILL_ID),
+            "undispellable 4515 must survive Purify (1018)"
+        );
+        assert!(
+            !effs_after.iter().any(|e| e.id == 9991),
+            "dispellable paralyze must be cleansed by Purify (1018)"
+        );
     }
 }

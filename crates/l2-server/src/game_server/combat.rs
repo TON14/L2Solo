@@ -3,8 +3,8 @@
 
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_attack, encode_auto_attack_start, encode_auto_attack_stop,
-    encode_console_text, encode_die, encode_move_to_pawn, encode_skill_started, encode_stop_move,
-    encode_walk_and_run,
+    encode_console_text, encode_die, encode_move_to_location, encode_move_to_pawn,
+    encode_skill_started, encode_stop_move, encode_walk_and_run,
 };
 use l2_hot_combat_core::{
     action_stop_coords, attack_times, critical_anger_proc, distance_2d,
@@ -1674,8 +1674,40 @@ fn begin_player_approach(
 
     let eff_range = l2_hot_combat_core::effective_range(player_radius, target_radius, attack_range);
     let move_radius = movement_stop_radius(eff_range);
-    let (stop_x, stop_y, stop_z) =
+    let (mut stop_x, mut stop_y, mut stop_z) =
         action_stop_coords(px, py, pz, tx, ty, tz, move_radius, true);
+
+    let px_i = f64_to_i32(px);
+    let py_i = f64_to_i32(py);
+    let pz_i = f64_to_i32(pz);
+    let mut clamped_to_wall = false;
+    if state.geodata.has_region_for(px_i, py_i) {
+        let scz = state.geodata.floor_z(px_i, py_i, pz_i).unwrap_or(pz_i);
+        let dcz = state.geodata.floor_z(stop_x, stop_y, stop_z).unwrap_or(stop_z);
+        let (reached, (cx, cy, cz)) =
+            state.geodata.walk_straight_end((px_i, py_i, scz), (stop_x, stop_y, dcz));
+        if !reached {
+            let step_dist = (f64::from(cx) - px).hypot(f64::from(cy) - py);
+            if step_dist < 16.0 || state.geodata.is_in_virtual_obstacle(cx, cy) {
+                if let Some(session) = state.sessions.get_mut(&conn_id) {
+                    session.player_approach = None;
+                    session.combat.auto_target_id = None;
+                    session.combat.repeat_target_id = None;
+                }
+                if !talk {
+                    let msg = encode_console_text(SYSMSG_CANT_SEE_TARGET, &[]);
+                    queue_send(&mut state.sessions, conn_id, &msg, outbound);
+                }
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            stop_x = cx;
+            stop_y = cy;
+            stop_z = cz;
+            clamped_to_wall = true;
+        }
+    }
 
     let new_head = compute_l2_heading(tx - px, ty - py, prev_head);
     if let Some(session) = state.sessions.get_mut(&conn_id) {
@@ -1698,17 +1730,29 @@ fn begin_player_approach(
         if walking { walk_speed } else { run_speed } as f32,
     );
 
-    let move_pkt = encode_move_to_pawn(
-        player_id as i32,
-        target_id as i32,
-        move_radius.round() as i32,
-        f64_to_i32(px),
-        f64_to_i32(py),
-        f64_to_i32(pz),
-        f64_to_i32(tx),
-        f64_to_i32(ty),
-        f64_to_i32(tz),
-    );
+    let move_pkt = if clamped_to_wall {
+        encode_move_to_location(
+            player_id as i32,
+            stop_x,
+            stop_y,
+            stop_z,
+            px_i,
+            py_i,
+            pz_i,
+        )
+    } else {
+        encode_move_to_pawn(
+            player_id as i32,
+            target_id as i32,
+            move_radius.round() as i32,
+            px_i,
+            py_i,
+            pz_i,
+            f64_to_i32(tx),
+            f64_to_i32(ty),
+            f64_to_i32(tz),
+        )
+    };
     broadcast_to_player_and_viewers(state, conn_id, &move_pkt, outbound);
 }
 
@@ -2182,6 +2226,12 @@ pub(super) fn start_player_melee_swing(
                 if !l2_hot_combat_core::attack_angle_facing(angle_deg, offset_deg) {
                     continue;
                 }
+                if !state.geodata.has_line_of_sight(
+                    (f64_to_i32(px), f64_to_i32(py), f64_to_i32(pz)),
+                    (f64_to_i32(cx), f64_to_i32(cy), f64_to_i32(cz)),
+                ) {
+                    continue;
+                }
                 let d2 = (cx - px) * (cx - px) + (cy - py) * (cy - py);
                 chosen.push((d2, cand_id));
             }
@@ -2191,6 +2241,33 @@ pub(super) fn start_player_melee_swing(
                     .then_with(|| a.1.cmp(&b.1))
             });
             chosen.truncate(max_extras);
+            // Enforce Raid Boss level-gap curse (4515) on LOS-clear secondary cleave targets.
+            let attacker_level = state
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| s.actor.as_ref().map(|a| a.level))
+                .unwrap_or(0);
+            if let Some(&(_, boss_id)) = chosen.iter().find(|&&(_, cid)| {
+                state.npc_world.npcs.get(&cid).is_some_and(|n| {
+                    !n.dead
+                        && n.template.raid_boss
+                        && l2_c4_rules_core::raid_curse_applies(attacker_level, n.template.level)
+                })
+            }) {
+                super::effects::apply_raid_curse(
+                    world_data,
+                    store,
+                    state,
+                    conn_id,
+                    boss_id,
+                    false,
+                    now_ms,
+                    outbound,
+                );
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
             for (_, cand_id) in chosen {
                 let Some(csnap) = state.hot_world.get_entity(cand_id) else {
                     continue;
@@ -7828,6 +7905,29 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x05)
             }),
             "cursed attack must not emit Attack (0x05)"
+        );
+
+        // 3. Auto-approach across geodata wall clamps before x=256 instead of MoveToPawn through wall.
+        state.sessions.get_mut(&1).unwrap().effects.clear();
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 25;
+        state.hot_world.set_position(player_id, 100.0, 100.0, -200.0);
+        state.hot_world.set_position(npc_id, 500.0, 100.0, -200.0);
+        let mut out_appr = Vec::new();
+        begin_player_approach(
+            &mut state, 1, player_id, npc_id, 40.0, false, now_ms + 4000, &mut out_appr,
+        );
+        let appr_snap = state.hot_world.get_entity(player_id).unwrap();
+        assert!(
+            appr_snap.dest_x < 256.0,
+            "begin_player_approach must clamp destination before wall x=256, got {}",
+            appr_snap.dest_x
+        );
+        assert!(
+            !out_appr.iter().any(|cmd| {
+                let OutboundCmd::Send(_, frame) = cmd else { return false };
+                l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x60)
+            }),
+            "wall-clamped approach must not emit MoveToPawn (0x60) through wall"
         );
     }
 }
