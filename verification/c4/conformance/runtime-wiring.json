@@ -536,7 +536,11 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/blow_skills.rs",
-          "symbol": "blow_lands"
+          "symbol": "c4_blow_raw_damage"
+        },
+        {
+          "file": "crates/l2-server/src/game_server/blow_skills.rs",
+          "symbol": "c4_blow_crit_rolls"
         }
       ]
     },
@@ -1083,7 +1087,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/blow_skills.rs",
-          "symbol": "blow_lands"
+          "symbol": "c4_blow_land_chance_with_mode"
         }
       ]
     },

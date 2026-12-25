@@ -859,6 +859,188 @@ fn blow_skills_require_a_dagger_and_land_by_position() {
 }
 
 #[test]
+fn blow_dex_crit_80_cap_and_90_deg_front_side_behind_sectors() {
+    use l2_c4_rules_core::{base_stat_mod, STAT_DEX};
+
+    // 1. Backstab behind 80% hard cap with high DEX (40): uncapped rate is 1.3 * 1.20 * 70 = 109.2%.
+    let find_seed_land = |target_lo: f64, target_hi: f64| -> u64 {
+        for seed in 1..200_000u64 {
+            let mut r = CombatRng::new(seed);
+            let roll = r.next_f64();
+            if roll >= target_lo && roll < target_hi {
+                return seed;
+            }
+        }
+        panic!("no seed in [{target_lo}, {target_hi})");
+    };
+    let cap_hit_seed = find_seed_land(0.75, 0.795);
+    let cap_miss_seed = find_seed_land(0.805, 0.85);
+    let mut w_cap_hit = build_world(
+        "blow_80_hit",
+        WorldSpec {
+            equipped: &[(DAGGER_ID, 7)],
+            skills: &[(30, 6)],
+            seed: cap_hit_seed,
+            ..base_spec()
+        },
+    );
+    if let Some(s) = w_cap_hit.state.sessions.get_mut(&1)
+        && let Some(actor) = s.actor.as_mut()
+    {
+        actor.combat.dex = 40;
+    }
+    let hp_before = w_cap_hit.entity_hp(w_cap_hit.mob_id);
+    let pkts = request_skill(&mut w_cap_hit, 30);
+    w_cap_hit.state.npc_world.rng = CombatRng::new(cap_hit_seed);
+    let _ = land_skill(&mut w_cap_hit, skill_started_hit_time(&pkts));
+    assert!(w_cap_hit.entity_hp(w_cap_hit.mob_id) < hp_before, "roll < 0.80 must land behind");
+
+    let mut w_cap_miss = build_world(
+        "blow_80_miss",
+        WorldSpec {
+            equipped: &[(DAGGER_ID, 7)],
+            skills: &[(30, 6)],
+            seed: cap_miss_seed,
+            ..base_spec()
+        },
+    );
+    if let Some(s) = w_cap_miss.state.sessions.get_mut(&1)
+        && let Some(actor) = s.actor.as_mut()
+    {
+        actor.combat.dex = 40;
+    }
+    let hp_before = w_cap_miss.entity_hp(w_cap_miss.mob_id);
+    let pkts = request_skill(&mut w_cap_miss, 30);
+    w_cap_miss.state.npc_world.rng = CombatRng::new(cap_miss_seed);
+    let _ = land_skill(&mut w_cap_miss, skill_started_hit_time(&pkts));
+    assert_eq!(w_cap_miss.entity_hp(w_cap_miss.mob_id), hp_before, "roll >= 0.80 must miss behind (80% cap)");
+
+    // 2. Live `apply_blow_damage` DEX-scaled 2x blow crit (without setting SkillSemantic::base_crit_rate).
+    // DEX 20 (dex_factor=1.01) -> crit pct = 0.4545% (roll 0.004545).
+    // DEX 40 (dex_factor=1.20) -> crit pct = 0.5400% (roll 0.005400).
+    let dex20_pct = l2_hot_combat_core::c4_blow_crit_chance_pct(base_stat_mod(STAT_DEX, 20), 45.0) / 100.0;
+    let dex40_pct = l2_hot_combat_core::c4_blow_crit_chance_pct(base_stat_mod(STAT_DEX, 40), 45.0) / 100.0;
+    assert!(dex40_pct > dex20_pct);
+    let mut crit_between_seed = None;
+    let mut noncrit_seed = None;
+    for seed in 1..200_000u64 {
+        let mut r = CombatRng::new(seed);
+        let land = r.next_f64();
+        let _spread = r.next_f64();
+        let crit = r.next_f64();
+        if land < 0.50 {
+            if crit_between_seed.is_none() && crit > dex20_pct && crit < dex40_pct {
+                crit_between_seed = Some(seed);
+            }
+            if noncrit_seed.is_none() && crit > dex40_pct + 0.05 {
+                noncrit_seed = Some(seed);
+            }
+            if crit_between_seed.is_some() && noncrit_seed.is_some() {
+                break;
+            }
+        }
+    }
+    let crit_between_seed = crit_between_seed.expect("seed with crit roll between DEX 20 and DEX 40");
+    let noncrit_seed = noncrit_seed.expect("seed above DEX 40 crit roll");
+    let run_blow_with_dex = |tag: &str, dex: i32, seed: u64| -> (i32, PlayerCombatStats, PlayerActiveCast) {
+        let mut w = build_world(
+            tag,
+            WorldSpec {
+                equipped: &[(DAGGER_ID, 7)],
+                skills: &[(16, 6)],
+                seed,
+                ..base_spec()
+            },
+        );
+        if let Some(s) = w.state.sessions.get_mut(&1)
+            && let Some(actor) = s.actor.as_mut()
+        {
+            actor.combat.dex = dex;
+        }
+        let pkts = request_skill(&mut w, 16);
+        let hit_ms = skill_started_hit_time(&pkts);
+        let cast = w.session().combat.active_cast.expect("active cast");
+        let stats = w.session().actor.as_ref().unwrap().combat;
+        w.state.npc_world.rng = CombatRng::new(seed);
+        let pkts = land_skill(&mut w, hit_ms);
+        (actor_hit_damage(&pkts).expect("landed blow damage"), stats, cast)
+    };
+    let (d_dex20_no_crit, stats20, cast20) = run_blow_with_dex("blow_dex20_nocrit", 20, crit_between_seed);
+    let (d_dex40_crit, _, _) = run_blow_with_dex("blow_dex40_crit", 40, crit_between_seed);
+    let (d_dex40_base, _, _) = run_blow_with_dex("blow_dex40_base", 40, noncrit_seed);
+    let mut r_probe = CombatRng::new(crit_between_seed);
+    let _land = r_probe.next_f64();
+    let spread_r = r_probe.next_f64();
+    let spread_mul = 1.0 + (2.0 * spread_r.clamp(0.0, 1.0) - 1.0) * (stats20.p_atk_rnd.max(0.0) / 100.0);
+    let expected_raw = l2_hot_combat_core::c4_blow_raw_damage(
+        stats20.p_atk,
+        cast20.power,
+        1.0,
+        spread_mul,
+        stats20.crit_damage_mul,
+        1.0,
+        0.0,
+        stats20.crit_damage_add,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        39.0,
+        false,
+        false,
+    );
+    assert_eq!(d_dex20_no_crit, expected_raw.trunc() as i32);
+    assert_eq!(
+        d_dex40_crit,
+        (expected_raw * 2.0).trunc() as i32,
+        "DEX 40 must double pre-trunc blow damage on crit roll between DEX 20 and DEX 40 thresholds"
+    );
+    assert!(d_dex40_crit > d_dex40_base);
+
+    // 3. 90-degree front vs side vs behind ordering in `apply_blow_damage` via Mortal Blow (16)
+    // (DEX 20, flat ground): front 40° = 50.5%, side 50° = 55.55%, behind 40° = 65.65%.
+    let seed_front_vs_side = find_seed_land(0.515, 0.545);
+    let seed_side_vs_behind = find_seed_land(0.575, 0.640);
+    let test_pos = |tag: &str, dx: i32, dy: i32, seed: u64| -> bool {
+        let mut w = build_world(
+            tag,
+            WorldSpec {
+                equipped: &[(DAGGER_ID, 7)],
+                skills: &[(16, 6)],
+                player_x: MOB_X + dx,
+                seed,
+                ..base_spec()
+            },
+        );
+        if let Some(s) = w.state.sessions.get_mut(&1)
+            && let Some(actor) = s.actor.as_mut()
+        {
+            actor.combat.dex = 20;
+        }
+        let _ = w.state.hot_world.set_position(
+            w.player_id,
+            (MOB_X + dx) as f32,
+            (WORLD_Y + dy) as f32,
+            WORLD_Z as f32,
+        );
+        let hp0 = w.entity_hp(w.mob_id);
+        let pkts = request_skill(&mut w, 16);
+        let hit_ms = skill_started_hit_time(&pkts);
+        w.state.npc_world.rng = CombatRng::new(seed);
+        let _ = land_skill(&mut w, hit_ms);
+        w.entity_hp(w.mob_id) < hp0
+    };
+    // Target faces +X (head = 0):
+    // (+30, +23) = 37.5° off front axis -> FRONT (50.5%)
+    // (+23, +30) = 52.5° off front axis -> SIDE  (55.55%)
+    // (-30, +23) = 37.5° off back axis  -> BEHIND (65.65%)
+    assert!(!test_pos("sec_front_40", 30, 23, seed_front_vs_side), "front 37.5° misses 51.5-54.5% roll");
+    assert!(test_pos("sec_side_50", 23, 30, seed_front_vs_side), "side 52.5° hits 51.5-54.5% roll");
+    assert!(!test_pos("sec_side_50_hi", 23, 30, seed_side_vs_behind), "side 52.5° misses 57.5-64% roll");
+    assert!(test_pos("sec_behind_40", -30, 23, seed_side_vs_behind), "behind 37.5° hits 57.5-64% roll");
+}
+
+#[test]
 fn active_skill_conditions_reject_before_cast() {
     // Snipe (313) requires the actor to be standing.
     let mut w = build_world(
