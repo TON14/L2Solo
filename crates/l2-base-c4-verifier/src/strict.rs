@@ -20,6 +20,7 @@ use crate::checker::{
 use crate::oracles::{
     check_rule_coverage_with_root, oracle_env, run_all_oracles, scan_unwired_rules_core,
     OracleConfig, OracleStatus, OracleSuiteResult, RedBugEntry, RuleCoverageAuditResult,
+    ServerSlotGate,
     UnwiredRulesScanResult,
 };
 use crate::perf::{run_isolated_perf_probe_with_options, LivePerfResult};
@@ -479,6 +480,7 @@ pub fn run_strict(
     repo_root: &Path,
     data_dir_override: Option<&Path>,
     timeout_ms: u64,
+    jobs: usize,
     skip_formal: bool,
     skip_live: bool,
 ) -> StrictReport {
@@ -523,6 +525,7 @@ pub fn run_strict(
             timeout: Duration::from_millis(timeout_ms),
             check_filter: None,
             progress: false,
+            server_slots: ServerSlotGate::new(jobs),
         };
         let oracle_suite = run_all_oracles(&cfg);
         let perf_env = oracle_env();

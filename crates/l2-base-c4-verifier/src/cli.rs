@@ -93,12 +93,22 @@ impl OracleModuleName {
 
     /// Returns whether this module honors `--check <substring>` filtering.
     pub fn supports_check_filter(self) -> bool {
-        matches!(self, Self::C4CombatSkills)
+        matches!(
+            self,
+            Self::C4CombatSkills
+                | Self::C4ServicesWorld
+                | Self::C4PartyPetsAi
+                | Self::C4EndgameSystems
+        )
     }
 }
 
 /// Maximum accepted `--timeout-ms` (5 minutes) to prevent absurd waits or overflow.
 pub const MAX_TIMEOUT_MS: u64 = 300_000;
+/// Default simultaneous live `l2-server` child processes across parallel oracle shards/modules.
+pub const DEFAULT_ORACLE_JOBS: usize = 6;
+/// Maximum accepted `--jobs` concurrency limit.
+pub const MAX_ORACLE_JOBS: usize = 12;
 
 /// Parsed CLI options for `l2-base-c4-verifier`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +125,7 @@ pub struct CliOptions {
     pub strict: bool,
     pub module: Option<OracleModuleName>,
     pub check_filter: Option<String>,
+    pub jobs: usize,
     pub binary: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub timeout_ms: u64,
@@ -140,6 +151,7 @@ impl Default for CliOptions {
             strict: false,
             module: None,
             check_filter: None,
+            jobs: DEFAULT_ORACLE_JOBS,
             binary: None,
             data_dir: None,
             timeout_ms: 6000,
@@ -250,6 +262,22 @@ where
                 }
                 opts.check_filter = Some(val.to_string());
             }
+            "--jobs" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --jobs".to_string())?;
+                let parsed = raw
+                    .as_ref()
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --jobs: '{}'", raw.as_ref()))?;
+                if !(1..=MAX_ORACLE_JOBS).contains(&parsed) {
+                    return Err(format!(
+                        "Invalid --jobs: {parsed} (must be between 1 and {MAX_ORACLE_JOBS})"
+                    ));
+                }
+                opts.jobs = parsed;
+            }
             "--binary" => {
                 opts.binary = Some(take_non_empty_path(&mut iter, "--binary", cwd)?);
             }
@@ -334,7 +362,7 @@ where
                 None => return Err("--check requires --module <name>".to_string()),
                 Some(m) if !m.supports_check_filter() => {
                     return Err(format!(
-                        "--check is currently supported only for --module c4_combat_skills (unsupported for --module {})",
+                        "--check is supported for modular c4_* suites (c4_combat_skills, c4_services_world, c4_party_pets_ai, c4_endgame_systems); unsupported for --module {}",
                         m.as_str()
                     ));
                 }
@@ -359,7 +387,8 @@ pub fn help_text() -> &'static str {
      \x20 --ci-smoke              Run live TCP base-game smoke suite(s) against an isolated l2-server\n\
      \x20 --strict                Run strict 4-pillar Base C4 judge incl. all 8 live TCP oracles (exit 1 on any red/skipped)\n\
      \x20 --module <name>         Diagnostic single oracle module: lobby_relog|town_npcs|combat_ai_pets|clans_economy_endgame|c4_services_world|c4_combat_skills|c4_party_pets_ai|c4_endgame_systems (disallowed with --strict)\n\
-     \x20 --check <substring>     Filter checks within --module c4_combat_skills by substring match (fails if 0 checks match)\n\
+     \x20 --check <substring>     Filter checks within modular c4_* suites (c4_combat_skills|c4_services_world|c4_party_pets_ai|c4_endgame_systems); fails if 0 match\n\
+     \x20 --jobs <1..12>          Max concurrent live l2-server processes for parallel oracle shards/modules (default: 6)\n\
      \x20 --binary <path>         Path to native l2-server binary (required with --ci-smoke; optional with --module; disallowed with --strict)\n\
      \x20 --data-dir <path>       Static C4 data directory (default: <repo>/data)\n\
      \x20 --timeout-ms <ms>       Client packet timeout in ms (default: 6000, range: 500..=300000)\n\

@@ -695,6 +695,20 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             return Err("conditional if/else, unparenthesized/nested header if/match, expression-position match/else, enum/struct headers, foo.ctx.fail, and match-arm ctx.fail() must pass no-unconditional-oracle-fail".to_string());
         }
 
+        // Rule 7: `no-rw-sqlite-in-oracles` (paired positive + negative controls for anti-SQL-seeding)
+        let bad_sql_oracle = "pub fn seed(p: &std::path::Path) {\n    let conn = rusqlite::Connection::open(p).unwrap();\n    let _ = rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE);\n    let _ = conn.execute(\"INSERT INTO items (id) VALUES (1)\", []);\n    let _ = conn.execute(\"UPDATE characters SET level = 74 WHERE id = 1\", []);\n    let _ = conn.execute(\"DELETE FROM items WHERE id = 1\", []);\n}\n#[cfg(test)]\nmod tests { fn t(p: &std::path::Path) { let _ = rusqlite::Connection::open(p); let _ = \"INSERT INTO items VALUES (1)\"; } }\n";
+        let v7 = lint_rust_file_source("crates/l2-base-c4-verifier/src/oracles/sample.rs", bad_sql_oracle);
+        if v7.len() != 5 || v7.iter().any(|v| v.rule != "no-rw-sqlite-in-oracles") {
+            return Err(format!("expected 5 no-rw-sqlite-in-oracles violations, got {v7:?}"));
+        }
+        if !lint_rust_file_source("crates/l2-base-c4-verifier/src/oracles/mod.rs", bad_sql_oracle).is_empty() {
+            return Err("oracles/mod.rs must be excluded from no-rw-sqlite-in-oracles".to_string());
+        }
+        let ok_sql_oracle = "pub fn inspect(p: &std::path::Path) -> Result<i64, String> {\n    let conn = crate::oracles::open_db_readonly(p)?;\n    conn.query_row(\"SELECT COUNT(*) FROM items WHERE amount > 0\", [], |r| r.get(0)).map_err(|e| e.to_string())\n}\n";
+        if !lint_rust_file_source("crates/l2-base-c4-verifier/src/oracles/sample.rs", ok_sql_oracle).is_empty() {
+            return Err("open_db_readonly + SELECT query must pass no-rw-sqlite-in-oracles".to_string());
+        }
+
         let sample_toml = "[package] # inline comment\nname = \"l2-sample\"\n[dependencies]\nl2-used-core = {\n  path = \"../l2-used-core\",\n  default-features = false\n}\nl2-dead-core = { path = \"../l2-dead-core\" }\nl2-ignored-core = { path = \"../l2-ignored-core\" }\n[[bin]]\nname = \"l2-sample-bin\"\npath = \"src/main.rs\"\n[dev-dependencies]\nbolero = \"0.13\"\nproptest = \"1\"\n[[test]]\nname = \"integ\"\npath = \"tests/integ.rs\"\n[package.metadata.cargo-shear]\nignored = [\"l2-ignored-core\"]\n";
         let dep_viols = check_crate_unused_dependencies(
             "crates/l2-sample/Cargo.toml",
@@ -922,7 +936,10 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
             vec!["--strict", "--check", "damage_shield"],
             vec!["--module", "c4_combat_skills", "--check"],
             vec!["--module", "c4_combat_skills", "--check", "--json"],
-            vec!["--module", "lobby_relog", "--check", "clean_shutdown"],
+            vec!["--jobs"],
+            vec!["--jobs", "0"],
+            vec!["--jobs", "13"],
+            vec!["--jobs", "abc"],
         ] {
             if parse_args(bad, cwd).is_ok() {
                 return Err("expected conflicting/disallowed flags to be rejected".to_string());
@@ -946,9 +963,33 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
                 return Err(format!("round-trip mismatch for {}", expected.as_str()));
             }
         }
-        let filtered = parse_args(["--module", "c4_combat_skills", "--check", "damage_shield"], cwd)?;
-        if filtered.check_filter.as_deref() != Some("damage_shield") {
-            return Err(format!("unexpected --check parse: {filtered:?}"));
+        // Exhaustively verify --check acceptance/rejection across all 8 OracleModuleName variants.
+        for (raw, module_name) in [
+            ("lobby_relog", OracleModuleName::LobbyRelog),
+            ("town_npcs", OracleModuleName::TownNpcs),
+            ("combat_ai_pets", OracleModuleName::CombatAiPets),
+            ("clans_economy_endgame", OracleModuleName::ClansEconomyEndgame),
+            ("c4_services_world", OracleModuleName::C4ServicesWorld),
+            ("c4_combat_skills", OracleModuleName::C4CombatSkills),
+            ("c4_party_pets_ai", OracleModuleName::C4PartyPetsAi),
+            ("c4_endgame_systems", OracleModuleName::C4EndgameSystems),
+        ] {
+            let res = parse_args(["--module", raw, "--check", "probe"], cwd);
+            if module_name.supports_check_filter() {
+                let parsed = res?;
+                if parsed.check_filter.as_deref() != Some("probe") {
+                    return Err(format!("expected --check probe for supported module {raw}"));
+                }
+            } else if res.is_ok() {
+                return Err(format!("expected --check rejection for unsupported module {raw}"));
+            }
+        }
+        for valid_jobs in [1usize, 6, 12] {
+            let raw_j = valid_jobs.to_string();
+            let parsed = parse_args(["--module", "c4_combat_skills", "--jobs", &raw_j], cwd)?;
+            if parsed.jobs != valid_jobs {
+                return Err(format!("expected jobs={valid_jobs}, got {}", parsed.jobs));
+            }
         }
         let matched = crate::oracles::matching_checks_in_module(
             OracleModuleName::C4CombatSkills,
@@ -963,6 +1004,34 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         );
         if !zero_match.is_empty() {
             return Err(format!("expected 0 matches for typo filter, got {zero_match:?}"));
+        }
+        // Verify ServerSlotGate strictly enforces max concurrency across concurrent threads.
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let gate = crate::oracles::ServerSlotGate::new(2);
+            let current = AtomicUsize::new(0);
+            let peak = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                for _ in 0..6 {
+                    let g = std::sync::Arc::clone(&gate);
+                    let cur = &current;
+                    let pk = &peak;
+                    s.spawn(move || {
+                        let _guard = g.acquire();
+                        let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                        pk.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        cur.fetch_sub(1, Ordering::SeqCst);
+                    });
+                }
+            });
+            if peak.load(Ordering::SeqCst) > 2 || current.load(Ordering::SeqCst) != 0 {
+                return Err(format!(
+                    "ServerSlotGate violated cap=2 (peak={}, final_active={})",
+                    peak.load(Ordering::SeqCst),
+                    current.load(Ordering::SeqCst)
+                ));
+            }
         }
         Ok(())
     })?;

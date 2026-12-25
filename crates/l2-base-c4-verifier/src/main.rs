@@ -14,7 +14,7 @@ use l2_base_c4_verifier::checker::{run_build_and_tree, run_formal_checks, run_pi
 use l2_base_c4_verifier::ci_guard::{run_clippy_diff, run_domain_static_lint};
 use l2_base_c4_verifier::cli::{help_text, parse_args};
 use l2_base_c4_verifier::oracles::{
-    matching_checks_in_module, run_oracle_module, OracleConfig, OracleStatus,
+    matching_checks_in_module, run_oracle_module, OracleConfig, OracleStatus, ServerSlotGate,
 };
 use l2_base_c4_verifier::perf::{run_isolated_perf_probe, LivePerfResult};
 use l2_base_c4_verifier::registry::{base_c4_subsystems, validate_subsystem_registry};
@@ -317,6 +317,7 @@ fn main() -> ExitCode {
             timeout: Duration::from_millis(opts.timeout_ms),
             check_filter: opts.check_filter,
             progress: !opts.json,
+            server_slots: ServerSlotGate::new(opts.jobs),
         };
         let result = run_oracle_module(module, &config);
         let serialized = match serde_json::to_string_pretty(&result) {
@@ -375,6 +376,7 @@ fn main() -> ExitCode {
             &repo_root,
             opts.data_dir.as_deref(),
             opts.timeout_ms,
+            opts.jobs,
             opts.skip_formal,
             opts.skip_live,
         );

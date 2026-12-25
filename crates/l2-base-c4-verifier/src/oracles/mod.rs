@@ -23,13 +23,14 @@ pub mod world_npc_sweep;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
 use crate::checker::ConformanceReportResult;
-use crate::cli::OracleModuleName;
+use crate::cli::{OracleModuleName, DEFAULT_ORACLE_JOBS};
 
 /// Verdict status for one oracle check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -107,6 +108,54 @@ pub struct OracleSuiteResult {
     pub modules: Vec<OracleModuleResult>,
 }
 
+/// Bounded concurrency gate limiting simultaneous live `l2-server` child processes across
+/// parallel oracle modules (`--strict`) and parallel shards (`c4_combat_skills`, `c4_party_pets_ai`).
+#[derive(Debug)]
+pub struct ServerSlotGate {
+    max: usize,
+    active: Mutex<usize>,
+    cv: Condvar,
+}
+
+/// RAII permit acquired from [`ServerSlotGate`]; automatically releases on drop or unwind.
+#[derive(Debug)]
+pub struct ServerSlotGuard {
+    gate: Arc<ServerSlotGate>,
+}
+
+impl ServerSlotGate {
+    pub fn new(max: usize) -> Arc<Self> {
+        Arc::new(Self {
+            max: max.max(1),
+            active: Mutex::new(0),
+            cv: Condvar::new(),
+        })
+    }
+
+    pub fn max_slots(&self) -> usize {
+        self.max
+    }
+
+    pub fn acquire(self: &Arc<Self>) -> ServerSlotGuard {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= self.max {
+            active = self.cv.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+        *active += 1;
+        ServerSlotGuard {
+            gate: Arc::clone(self),
+        }
+    }
+}
+
+impl Drop for ServerSlotGuard {
+    fn drop(&mut self) {
+        let mut active = self.gate.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        self.gate.cv.notify_one();
+    }
+}
+
 /// Shared configuration passed into every oracle module.
 #[derive(Clone, Debug)]
 pub struct OracleConfig {
@@ -114,10 +163,31 @@ pub struct OracleConfig {
     pub binary_path: PathBuf,
     pub data_dir: PathBuf,
     pub timeout: Duration,
-    /// Optional diagnostic check-ID substring filter (only via `--module c4_combat_skills --check <substring>`).
+    /// Optional diagnostic check-ID substring filter (supported on modular `c4_*` suites).
     pub check_filter: Option<String>,
     /// Emit per-check PASS/FAIL progress lines on stderr (used by interactive `--module` runs).
     pub progress: bool,
+    /// Shared concurrency gate limiting simultaneous live `l2-server` child processes.
+    pub server_slots: Arc<ServerSlotGate>,
+}
+
+impl OracleConfig {
+    /// Returns a default concurrency gate sized to [`DEFAULT_ORACLE_JOBS`].
+    pub fn default_server_slots() -> Arc<ServerSlotGate> {
+        ServerSlotGate::new(DEFAULT_ORACLE_JOBS)
+    }
+
+    /// Acquires one concurrency slot before spawning a live `l2-server` subprocess.
+    pub fn acquire_server_slot(&self) -> ServerSlotGuard {
+        self.server_slots.acquire()
+    }
+
+    /// Returns `true` when `check_id` should run under the active `--check` filter.
+    pub fn matches_check(&self, check_id: &str) -> bool {
+        self.check_filter
+            .as_deref()
+            .is_none_or(|needle| check_id.contains(needle))
+    }
 }
 
 /// Returns all canonical check IDs belonging to `module` whose ID contains `needle`.
@@ -128,15 +198,6 @@ pub fn matching_checks_in_module(module: OracleModuleName, needle: &str) -> Vec<
         .copied()
         .filter(|id| id.starts_with(&prefix) && id.contains(needle))
         .collect()
-}
-
-impl OracleConfig {
-    /// Returns `true` when `check_id` should run under the active `--check` filter.
-    pub fn matches_check(&self, check_id: &str) -> bool {
-        self.check_filter
-            .as_deref()
-            .is_none_or(|needle| check_id.contains(needle))
-    }
 }
 
 /// Accumulates verdicts inside one oracle module without short-circuiting.

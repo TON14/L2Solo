@@ -2791,6 +2791,7 @@ pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
                 "clans_economy_endgame.rs",
                 "c4_services_world.rs",
                 "c4_combat_skills.rs",
+                "c4_skills_buffs_ext.rs",
                 "c4_party_pets_ai.rs",
                 "c4_endgame_systems.rs",
             ];
@@ -2814,6 +2815,25 @@ pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
             if !missing_in_map.is_empty() || !missing_in_src.is_empty() {
                 return Err(format!(
                     "Oracle source bijection failed: unmapped_in_source={missing_in_map:?}, missing_in_source={missing_in_src:?}"
+                ));
+            }
+        }
+        let map_src_path = root
+            .join("crates")
+            .join("l2-base-c4-verifier")
+            .join("src")
+            .join("c4_map.rs");
+        if map_src_path.is_file() {
+            let map_src = fs::read_to_string(&map_src_path)
+                .map_err(|e| format!("Failed reading {}: {e}", map_src_path.display()))?;
+            let header: String = map_src.lines().take(12).collect::<Vec<_>>().join("\n");
+            let total = ALL_ORACLE_CHECK_IDS.len();
+            let domain_total = total.saturating_sub(HARNESS_INFRA_CHECK_IDS.len());
+            let expected_all = format!("maps all {total}");
+            let expected_dom = format!("({domain_total} domain checks");
+            if !header.contains(&expected_all) || !header.contains(&expected_dom) {
+                return Err(format!(
+                    "c4_map.rs header doc drift: expected '{expected_all}' and '{expected_dom}' in module doc comment"
                 ));
             }
         }

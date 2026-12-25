@@ -12,6 +12,7 @@
 //!    - `no-todo-dbg-in-prod`: bans `todo!(`, `unimplemented!(`, and `dbg!(` in non-test production code.
 //!    - `no-blocking-sleep-in-async`: bans `thread::sleep(` inside `async fn` bodies.
 //!    - `no-unconditional-oracle-fail`: bans `ctx.fail(` outside `if`/`else`/`match` branches in `crates/l2-base-c4-verifier/src/oracles/*.rs` (excluding `mod.rs` and `#[cfg(test)]`).
+//!    - `no-rw-sqlite-in-oracles`: bans direct `Connection::open*`, `SQLITE_OPEN_READ_WRITE`/`SQLITE_OPEN_CREATE`, and SQL write statements (`INSERT INTO`, `UPDATE ... SET`, `DELETE FROM`, `REPLACE INTO`) in `crates/l2-base-c4-verifier/src/oracles/*.rs` (excluding `mod.rs` and `#[cfg(test)]`) to deterministically enforce zero manual SQL outcome seeding.
 //! 2. Diff-scoped Clippy regression guard (`--clippy-diff --base <git-ref>`):
 //!    - Runs `cargo clippy --locked --message-format=json` (`-D clippy::correctness` + hard lints) only on
 //!      workspace crates with modified `.rs` lines and fails on hard lints (`await_holding_lock`,
@@ -1328,7 +1329,7 @@ fn lint_lexed_rust_file(
         }
     }
 
-    // Rule 6: `no-unconditional-oracle-fail` (oracle anti-stub guard)
+    // Rule 6 & Rule 7: oracle anti-stub & zero-SQL-seeding guards
     if norm_rel_path.starts_with("crates/l2-base-c4-verifier/src/oracles/")
         && norm_rel_path.ends_with(".rs")
         && !norm_rel_path.ends_with("/mod.rs")
@@ -1339,8 +1340,109 @@ fn lint_lexed_rust_file(
             &raw_lines,
             &non_prod_ranges,
         ));
+        violations.extend(find_rw_sqlite_in_oracle(
+            norm_rel_path,
+            lexed,
+            &raw_lines,
+            &non_prod_ranges,
+        ));
     }
 
+    violations
+}
+
+fn looks_like_sql_mutation(raw: &str) -> bool {
+    let tokens: Vec<String> = raw
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
+        .collect();
+    for i in 0..tokens.len() {
+        let t = tokens[i].as_str();
+        if (t == "INSERT" || t == "REPLACE")
+            && tokens.get(i + 1).is_some_and(|n| n == "INTO")
+            && tokens.get(i + 2).is_some()
+        {
+            return true;
+        }
+        if t == "DELETE"
+            && tokens.get(i + 1).is_some_and(|n| n == "FROM")
+            && tokens.get(i + 2).is_some()
+        {
+            return true;
+        }
+        if t == "UPDATE"
+            && tokens.get(i + 1).is_some()
+            && tokens.get(i + 2).is_some_and(|n| n == "SET")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_rw_sqlite_in_oracle(
+    norm_rel_path: &str,
+    lexed: &LexedRustSource,
+    raw_lines: &[&str],
+    non_prod_ranges: &[(usize, usize)],
+) -> Vec<StaticLintViolation> {
+    let mut violations = Vec::new();
+    for (idx, scrubbed_line) in lexed.scrubbed.lines().enumerate() {
+        let line_no = idx + 1;
+        if line_in_ranges(line_no, non_prod_ranges) {
+            continue;
+        }
+        for needle in [
+            "Connection::open(",
+            "Connection::open_with_flags(",
+            "SQLITE_OPEN_READ_WRITE",
+            "SQLITE_OPEN_CREATE",
+        ] {
+            if scrubbed_line.contains(needle) {
+                let snippet = raw_lines
+                    .get(idx)
+                    .copied()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(160)
+                    .collect::<String>();
+                violations.push(StaticLintViolation {
+                    rule: "no-rw-sqlite-in-oracles".to_string(),
+                    file: norm_rel_path.to_string(),
+                    line: line_no,
+                    message: format!(
+                        "Oracle file uses `{needle}`; use `crate::oracles::open_db_readonly` to uphold zero manual SQL outcome seeding."
+                    ),
+                    snippet,
+                });
+                break;
+            }
+        }
+    }
+    for lit in &lexed.strings {
+        if line_in_ranges(lit.line, non_prod_ranges) {
+            continue;
+        }
+        if looks_like_sql_mutation(&lit.value) {
+            let snippet = raw_lines
+                .get(lit.line.saturating_sub(1))
+                .copied()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(160)
+                .collect::<String>();
+            violations.push(StaticLintViolation {
+                rule: "no-rw-sqlite-in-oracles".to_string(),
+                file: norm_rel_path.to_string(),
+                line: lit.line,
+                message: "Oracle string literal contains SQL mutation (`INSERT INTO`/`UPDATE ... SET`/`DELETE FROM`/`REPLACE INTO`); oracles must never SQL-seed runtime outcomes.".to_string(),
+                snippet,
+            });
+        }
+    }
     violations
 }
 

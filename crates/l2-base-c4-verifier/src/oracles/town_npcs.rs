@@ -2584,6 +2584,7 @@ fn audit_static_town_and_quest_vectors(
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new("town_npcs");
+    ctx.set_progress(config.progress);
 
     // Step A: Catalog audit across ALL 15 C4 towns
     let spawns = match load_non_monster_spawns(&config.data_dir) {
@@ -2722,6 +2723,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         ..HarnessOptions::default()
     };
 
+    let _slot = config.acquire_server_slot();
     let mut harness = match ServerHarness::spawn_custom(
         &config.repo_root,
         &config.binary_path,
@@ -3826,6 +3828,7 @@ mod tests {
             timeout: Duration::from_secs(8),
             check_filter: None,
             progress: false,
+            server_slots: OracleConfig::default_server_slots(),
         };
         let lobby = crate::oracles::lobby_relog::run(&cfg);
         println!("LOBBY: pass={} fail={}", lobby.pass_count, lobby.fail_count);

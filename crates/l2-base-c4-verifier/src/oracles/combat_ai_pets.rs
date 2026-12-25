@@ -1426,6 +1426,7 @@ fn latest_user_p_atk(client: &C4WireClient) -> Option<i32> {
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new("combat_ai_pets");
+    ctx.set_progress(config.progress);
 
     // 1. Data audit: effect.damage_reflection (5 actual vs 6 expected in oracle vectors)
     let equip_path = config
@@ -1532,6 +1533,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         ..HarnessOptions::default()
     };
 
+    let _slot = config.acquire_server_slot();
     let mut harness = match ServerHarness::spawn_custom(
         &config.repo_root,
         &config.binary_path,
@@ -3175,6 +3177,7 @@ SkillData { key: "reflectSkillMagic" },
             timeout: Duration::from_secs(5),
             check_filter: None,
             progress: false,
+            server_slots: OracleConfig::default_server_slots(),
         };
         assert_eq!(audit_corpse_decay_vectors(&vectors_dir).unwrap(), 11);
         assert!(audit_damage_modifier_vectors(&vectors_dir).unwrap() >= 50);
@@ -3206,6 +3209,7 @@ SkillData { key: "reflectSkillMagic" },
             timeout: Duration::from_secs(8),
             check_filter: None,
             progress: false,
+            server_slots: OracleConfig::default_server_slots(),
         };
         let res = run(&cfg);
         println!("COMBAT_AI_PETS: pass={} fail={}", res.pass_count, res.fail_count);

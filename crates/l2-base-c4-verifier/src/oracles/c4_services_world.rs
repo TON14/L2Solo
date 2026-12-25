@@ -1345,8 +1345,25 @@ fn check_4_17_environmental_zones_and_arenas(
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new(GROUP);
+    ctx.set_progress(config.progress);
     let timeout = config.timeout.max(Duration::from_secs(6));
 
+    let all_ids = [
+        "c4_services_world::multisell_list_tax_enchant",
+        "c4_services_world::quest_limit_16",
+        "c4_services_world::quest_registry_completeness",
+        "c4_services_world::consumable_skill_integrity",
+        "c4_services_world::skill_books_and_catalog",
+        "c4_services_world::clan_hall_doors_and_catalog",
+        "c4_services_world::environmental_zones_and_arenas",
+        "c4_services_world::karma_npc_refusal",
+    ];
+    if !all_ids.iter().any(|id| config.matches_check(id)) {
+        let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return ctx.into_result(&[GROUP], elapsed);
+    }
+
+    let _slot = config.acquire_server_slot();
     let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-services-", false) {
         Ok(pair) => pair,
         Err(err) => {
@@ -1387,30 +1404,40 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
 
     let db_path = harness.db_path().to_path_buf();
     // Run non-PK checks first while c1 has karma == 0.
-    let r_4_2 = check_4_2_multisell_list_tax_enchant(&mut c1, &db_path, timeout);
-    record_check(&mut ctx, "c4_services_world::multisell_list_tax_enchant", GROUP, r_4_2);
-
-    let r_4_3 = check_4_3_quest_limit_16(&mut c1, timeout);
-    record_check(&mut ctx, "c4_services_world::quest_limit_16", GROUP, r_4_3);
-
-    let r_4_4 = check_4_4_quest_registry_completeness(&mut c1, timeout);
-    record_check(&mut ctx, "c4_services_world::quest_registry_completeness", GROUP, r_4_4);
-
-    let r_4_12 = check_4_12_consumable_skill_integrity(game_port, &mut c1, &mut c2, &db_path, &config.data_dir, timeout);
-    record_check(&mut ctx, "c4_services_world::consumable_skill_integrity", GROUP, r_4_12);
-
-    let r_4_13 = check_4_13_skill_books_and_catalog(&mut c1, &config.data_dir, timeout);
-    record_check(&mut ctx, "c4_services_world::skill_books_and_catalog", GROUP, r_4_13);
-
-    let r_4_16 = check_4_16_clan_hall_doors_and_catalog(&mut c1, &config.data_dir, timeout);
-    record_check(&mut ctx, "c4_services_world::clan_hall_doors_and_catalog", GROUP, r_4_16);
+    if config.matches_check("c4_services_world::multisell_list_tax_enchant") {
+        let r_4_2 = check_4_2_multisell_list_tax_enchant(&mut c1, &db_path, timeout);
+        record_check(&mut ctx, "c4_services_world::multisell_list_tax_enchant", GROUP, r_4_2);
+    }
+    if config.matches_check("c4_services_world::quest_limit_16") {
+        let r_4_3 = check_4_3_quest_limit_16(&mut c1, timeout);
+        record_check(&mut ctx, "c4_services_world::quest_limit_16", GROUP, r_4_3);
+    }
+    if config.matches_check("c4_services_world::quest_registry_completeness") {
+        let r_4_4 = check_4_4_quest_registry_completeness(&mut c1, timeout);
+        record_check(&mut ctx, "c4_services_world::quest_registry_completeness", GROUP, r_4_4);
+    }
+    if config.matches_check("c4_services_world::consumable_skill_integrity") {
+        let r_4_12 = check_4_12_consumable_skill_integrity(game_port, &mut c1, &mut c2, &db_path, &config.data_dir, timeout);
+        record_check(&mut ctx, "c4_services_world::consumable_skill_integrity", GROUP, r_4_12);
+    }
+    if config.matches_check("c4_services_world::skill_books_and_catalog") {
+        let r_4_13 = check_4_13_skill_books_and_catalog(&mut c1, &config.data_dir, timeout);
+        record_check(&mut ctx, "c4_services_world::skill_books_and_catalog", GROUP, r_4_13);
+    }
+    if config.matches_check("c4_services_world::clan_hall_doors_and_catalog") {
+        let r_4_16 = check_4_16_clan_hall_doors_and_catalog(&mut c1, &config.data_dir, timeout);
+        record_check(&mut ctx, "c4_services_world::clan_hall_doors_and_catalog", GROUP, r_4_16);
+    }
     // Arena check runs BEFORE karma PK check so c1 starts clean with karma == 0.
-    let r_4_17 = check_4_17_environmental_zones_and_arenas(game_port, &mut c1, &mut c2, &db_path, &config.data_dir, timeout);
-    record_check(&mut ctx, "c4_services_world::environmental_zones_and_arenas", GROUP, r_4_17);
-
+    if config.matches_check("c4_services_world::environmental_zones_and_arenas") {
+        let r_4_17 = check_4_17_environmental_zones_and_arenas(game_port, &mut c1, &mut c2, &db_path, &config.data_dir, timeout);
+        record_check(&mut ctx, "c4_services_world::environmental_zones_and_arenas", GROUP, r_4_17);
+    }
     // Karma check runs last because it legitimately flags c1 with positive karma.
-    let r_4_1 = check_4_1_karma_npc_refusal(&mut c1, &mut c2, &db_path, timeout);
-    record_check(&mut ctx, "c4_services_world::karma_npc_refusal", GROUP, r_4_1);
+    if config.matches_check("c4_services_world::karma_npc_refusal") {
+        let r_4_1 = check_4_1_karma_npc_refusal(&mut c1, &mut c2, &db_path, timeout);
+        record_check(&mut ctx, "c4_services_world::karma_npc_refusal", GROUP, r_4_1);
+    }
 
     c1.logout_graceful(Duration::from_secs(3));
     c2.logout_graceful(Duration::from_secs(3));

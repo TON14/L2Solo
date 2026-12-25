@@ -1257,16 +1257,46 @@ fn check_new_3_14_olympiad_ceil_points_and_timings() -> Result<String, (String, 
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new(GROUP);
+    ctx.set_progress(config.progress);
     let timeout = config.timeout.max(Duration::from_secs(6));
 
     // Pure core & catalog checks run immediately.
-    record_check(&mut ctx, "c4_endgame_systems::clan_hall_function_billing_and_regen_mul", GROUP, check_new_3_4_clan_hall_billing_and_regen());
-    record_check(&mut ctx, "c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute", GROUP, check_new_3_5_castle_sales_tax_and_tribute());
-    record_check(&mut ctx, "c4_endgame_systems::chamberlain_prices_and_siege_hq_hp", GROUP, check_new_3_6_chamberlain_and_siege_hq(&config.data_dir));
-    record_check(&mut ctx, "c4_endgame_systems::seven_signs_festival_50_50_weighting", GROUP, check_new_3_8_seven_signs_festival_50_50());
-    record_check(&mut ctx, "c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2", GROUP, check_new_3_12_manor_lockout_and_reserve());
-    record_check(&mut ctx, "c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator", GROUP, check_new_3_14_olympiad_ceil_points_and_timings());
+    if config.matches_check("c4_endgame_systems::clan_hall_function_billing_and_regen_mul") {
+        record_check(&mut ctx, "c4_endgame_systems::clan_hall_function_billing_and_regen_mul", GROUP, check_new_3_4_clan_hall_billing_and_regen());
+    }
+    if config.matches_check("c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute") {
+        record_check(&mut ctx, "c4_endgame_systems::castle_sales_tax_sysget_and_aden_tribute", GROUP, check_new_3_5_castle_sales_tax_and_tribute());
+    }
+    if config.matches_check("c4_endgame_systems::chamberlain_prices_and_siege_hq_hp") {
+        record_check(&mut ctx, "c4_endgame_systems::chamberlain_prices_and_siege_hq_hp", GROUP, check_new_3_6_chamberlain_and_siege_hq(&config.data_dir));
+    }
+    if config.matches_check("c4_endgame_systems::seven_signs_festival_50_50_weighting") {
+        record_check(&mut ctx, "c4_endgame_systems::seven_signs_festival_50_50_weighting", GROUP, check_new_3_8_seven_signs_festival_50_50());
+    }
+    if config.matches_check("c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2") {
+        record_check(&mut ctx, "c4_endgame_systems::manor_lockout_price_bounds_prob_reward_type2", GROUP, check_new_3_12_manor_lockout_and_reserve());
+    }
+    if config.matches_check("c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator") {
+        record_check(&mut ctx, "c4_endgame_systems::olympiad_ceil_points_arenas_timings_calendar_spectator", GROUP, check_new_3_14_olympiad_ceil_points_and_timings());
+    }
 
+    let live_ids = [
+        "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
+        "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
+        "c4_endgame_systems::clan_penalties_5d_7d_10d",
+        "c4_endgame_systems::alliance_oust_24h_penalty",
+        "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets",
+        "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets",
+        "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs",
+        "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain",
+        "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5",
+    ];
+    if !live_ids.iter().any(|id| config.matches_check(id)) {
+        let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return ctx.into_result(&[GROUP], elapsed);
+    }
+
+    let _slot = config.acquire_server_slot();
     // Isolated spRate = 25000 so 1 real Young Keltir kill earns >= 50,000 SP (fishing + clan Lv0->1).
     let endgame_ini = format!("{}\n[General]\nspRate = 25000\n", oracle_base_ini_content());
     let endgame_opts = HarnessOptions {
@@ -1288,18 +1318,10 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             (h, p)
         }
         Err(err) => {
-            for id in [
-                "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
-                "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
-                "c4_endgame_systems::clan_penalties_5d_7d_10d",
-                "c4_endgame_systems::alliance_oust_24h_penalty",
-                "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets",
-                "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets",
-                "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs",
-                "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain",
-                "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5",
-            ] {
-                record_check(&mut ctx, id, GROUP, Err(fail_msg(err.clone())));
+            for id in live_ids {
+                if config.matches_check(id) {
+                    record_check(&mut ctx, id, GROUP, Err(fail_msg(err.clone())));
+                }
             }
             let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
             return ctx.into_result(&[GROUP], elapsed);
@@ -1307,8 +1329,30 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     };
 
     let db_path = harness.db_path().to_path_buf();
-    record_check(&mut ctx, "c4_endgame_systems::alliance_oust_24h_penalty", GROUP, check_new_3_3_alliance_oust_24h(&db_path));
-    record_check(&mut ctx, "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain", GROUP, check_new_3_11_siege_14d_cycle(&db_path));
+    if config.matches_check("c4_endgame_systems::alliance_oust_24h_penalty") {
+        record_check(&mut ctx, "c4_endgame_systems::alliance_oust_24h_penalty", GROUP, check_new_3_3_alliance_oust_24h(&db_path));
+    }
+    if config.matches_check("c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain") {
+        record_check(&mut ctx, "c4_endgame_systems::siege_limits_ally_attacker_14d_cycle_chamberlain", GROUP, check_new_3_11_siege_14d_cycle(&db_path));
+    }
+
+    let need_clients = [
+        "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
+        "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
+        "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs",
+        "c4_endgame_systems::clan_penalties_5d_7d_10d",
+        "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets",
+        "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets",
+        "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5",
+    ]
+    .iter()
+    .any(|id| config.matches_check(id));
+
+    if !need_clients {
+        finalize_harness(&mut ctx, harness);
+        let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return ctx.into_result(&[GROUP], elapsed);
+    }
 
     let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
         Ok((c, _)) => c,
@@ -1330,27 +1374,57 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         }
     };
 
-    // 1. Kill Young Keltir at Lv1 (earns >= 50k SP), then Fishing check at Lv20.
-    record_check(&mut ctx, "c4_endgame_systems::fishing_wire_packets_ex_13_to_16", GROUP, check_4_14_fishing_wire_packets(&mut c1, &db_path, timeout));
+    let want_fishing = config.matches_check("c4_endgame_systems::fishing_wire_packets_ex_13_to_16");
+    let want_cwh = config.matches_check("c4_endgame_systems::clan_warehouse_cp_cl_view_privilege");
+    let want_crest = config.matches_check("c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs");
+    let want_penalties = config.matches_check("c4_endgame_systems::clan_penalties_5d_7d_10d");
+    let need_clan = want_cwh || want_crest || want_penalties;
+
+    // 1. Kill Young Keltir at Lv1 (earns >= 50k SP for fishing + clan Lv0->1).
+    if want_fishing || need_clan {
+        let fish_res = check_4_14_fishing_wire_packets(&mut c1, &db_path, timeout);
+        if want_fishing {
+            record_check(&mut ctx, "c4_endgame_systems::fishing_wire_packets_ex_13_to_16", GROUP, fish_res);
+        }
+    }
 
     // 2. Create ParityClanA Lv1, invite c2, test clan warehouse CP_CL_VIEW_WAREHOUSE (0x04).
-    let (wh_res, relogged_c2) = check_new_3_1_clan_wh_privilege(game_port, &mut c1, c2, &db_path, timeout);
-    let clan_ready = read_clan_ro(&db_path, PARITY_CLAN_NAME)
-        .ok()
-        .flatten()
-        .is_some();
-    record_check(&mut ctx, "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege", GROUP, wh_res);
+    let mut relogged_c2 = Some(c2);
+    let mut clan_ready = false;
+    if need_clan {
+        if let Some(c2_in) = relogged_c2.take() {
+            let (wh_res, c2_out) = check_new_3_1_clan_wh_privilege(game_port, &mut c1, c2_in, &db_path, timeout);
+            relogged_c2 = c2_out;
+            clan_ready = read_clan_ro(&db_path, PARITY_CLAN_NAME)
+                .ok()
+                .flatten()
+                .is_some();
+            if want_cwh {
+                record_check(&mut ctx, "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege", GROUP, wh_res);
+            }
+        }
+    }
 
     // 3. Test crest size limit (including live 1024B upload) BEFORE dissolving ParityClanA.
-    record_check(&mut ctx, "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs", GROUP, check_new_3_10_crest_size_limit(&mut c1, &db_path, clan_ready));
+    if want_crest {
+        record_check(&mut ctx, "c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs", GROUP, check_new_3_10_crest_size_limit(&mut c1, &db_path, clan_ready));
+    }
 
     // 4. Oust c2 (5d penalty) and dissolve ParityClanA (7d pending dissolve, 10d leader create cooldown).
-    record_check(&mut ctx, "c4_endgame_systems::clan_penalties_5d_7d_10d", GROUP, check_new_3_2_clan_penalties_5d_7d_10d(&mut c1, &db_path, clan_ready));
+    if want_penalties {
+        record_check(&mut ctx, "c4_endgame_systems::clan_penalties_5d_7d_10d", GROUP, check_new_3_2_clan_penalties_5d_7d_10d(&mut c1, &db_path, clan_ready));
+    }
 
     // 5. Manor, Olympiad, and Seven Signs live NPC probes in Goddard.
-    record_check(&mut ctx, "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets", GROUP, check_new_3_7_manor_5pct_seller_fee(&mut c1, timeout));
-    record_check(&mut ctx, "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets", GROUP, check_new_3_9_olympiad_min5_and_bonus(&mut c1, timeout));
-    record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, check_new_3_13_ssq_0xf5_and_rounding(&mut c1, timeout));
+    if config.matches_check("c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets") {
+        record_check(&mut ctx, "c4_endgame_systems::manor_5pct_seller_fee_and_setting_packets", GROUP, check_new_3_7_manor_5pct_seller_fee(&mut c1, timeout));
+    }
+    if config.matches_check("c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets") {
+        record_check(&mut ctx, "c4_endgame_systems::olympiad_min5_entry_cleanse_bonus_and_packets", GROUP, check_new_3_9_olympiad_min5_and_bonus(&mut c1, timeout));
+    }
+    if config.matches_check("c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5") {
+        record_check(&mut ctx, "c4_endgame_systems::seven_signs_rounding_festival_pool_and_ssq_0xf5", GROUP, check_new_3_13_ssq_0xf5_and_rounding(&mut c1, timeout));
+    }
 
     if let Some(mut c2_live) = relogged_c2 {
         c2_live.logout_graceful(Duration::from_secs(2));

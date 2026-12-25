@@ -1278,6 +1278,8 @@ fn count_effects_json_entries(raw: &str) -> Result<usize, String> {
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new("lobby_relog");
+    ctx.set_progress(config.progress);
+    let _slot = config.acquire_server_slot();
     let env = oracle_env();
     let opts = HarnessOptions {
         data_dir: Some(config.data_dir.clone()),

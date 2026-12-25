@@ -1918,172 +1918,362 @@ fn check_new_4_8_geodata_los_and_doors() -> Result<String, (String, Option<Strin
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new(GROUP);
+    ctx.set_progress(config.progress);
     let timeout = config.timeout.max(Duration::from_secs(6));
 
     // Pure core & catalog checks run immediately.
-    record_check(&mut ctx, "c4_party_pets_ai::party_remainder_random_distribution", GROUP, check_new_2_2_remainder_distribution());
-    record_check(&mut ctx, "c4_party_pets_ai::pet_death_exp_penalty_war_or_siege_only", GROUP, check_new_2_8_pet_death_exp_penalty());
-    record_check(&mut ctx, "c4_party_pets_ai::pet_exp_share_3d_radius_1500_and_party_order", GROUP, check_new_2_10_pet_exp_3d_radius());
-    record_check(&mut ctx, "c4_party_pets_ai::mob_aggro_delay_territory_and_chase_range", GROUP, check_new_4_5_aggro_delay_and_chase());
-    record_check(&mut ctx, "c4_party_pets_ai::mob_social_assist_clan_attacked", GROUP, check_new_4_6_social_assist_7s());
-    record_check(&mut ctx, "c4_party_pets_ai::geodata_los_diagonal_slope_and_closed_doors", GROUP, check_new_4_8_geodata_los_and_doors());
+    if config.matches_check("c4_party_pets_ai::party_remainder_random_distribution") {
+        record_check(&mut ctx, "c4_party_pets_ai::party_remainder_random_distribution", GROUP, check_new_2_2_remainder_distribution());
+    }
+    if config.matches_check("c4_party_pets_ai::pet_death_exp_penalty_war_or_siege_only") {
+        record_check(&mut ctx, "c4_party_pets_ai::pet_death_exp_penalty_war_or_siege_only", GROUP, check_new_2_8_pet_death_exp_penalty());
+    }
+    if config.matches_check("c4_party_pets_ai::pet_exp_share_3d_radius_1500_and_party_order") {
+        record_check(&mut ctx, "c4_party_pets_ai::pet_exp_share_3d_radius_1500_and_party_order", GROUP, check_new_2_10_pet_exp_3d_radius());
+    }
+    if config.matches_check("c4_party_pets_ai::mob_aggro_delay_territory_and_chase_range") {
+        record_check(&mut ctx, "c4_party_pets_ai::mob_aggro_delay_territory_and_chase_range", GROUP, check_new_4_5_aggro_delay_and_chase());
+    }
+    if config.matches_check("c4_party_pets_ai::mob_social_assist_clan_attacked") {
+        record_check(&mut ctx, "c4_party_pets_ai::mob_social_assist_clan_attacked", GROUP, check_new_4_6_social_assist_7s());
+    }
+    if config.matches_check("c4_party_pets_ai::geodata_los_diagonal_slope_and_closed_doors") {
+        record_check(&mut ctx, "c4_party_pets_ai::geodata_los_diagonal_slope_and_closed_doors", GROUP, check_new_4_8_geodata_los_and_doors());
+    }
 
-    // Boot isolated 0-bot server with geodata env for live pet/party/raid TCP checks.
-    let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-party-ai-", true) {
-        Ok(pair) => pair,
-        Err(err) => {
-            for id in [
-                "c4_party_pets_ai::party_individual_level_gap_penalty",
-                "c4_party_pets_ai::party_strict_3d_radius_1500",
-                "c4_party_pets_ai::party_adena_even_split",
-                "c4_party_pets_ai::party_spoil_loot_modes",
-                "c4_party_pets_ai::party_full_inventory_skip_and_quest_item_owner",
-                "c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean",
-                "c4_party_pets_ai::raid_boss_minion_lifecycle",
-                "c4_party_pets_ai::raid_healer_and_fighter_skills",
-                "c4_party_pets_ai::raid_boss_strider_curse_4258",
-                "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset",
-                "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
-                "c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout",
-                "c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop",
-                "c4_party_pets_ai::pet_summon_soulshot_spiritshot",
-                "c4_party_pets_ai::party_position_cadence_and_sysmsgs",
-            ] {
-                record_check(&mut ctx, id, GROUP, Err(fail_msg(err.clone())));
-            }
-            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return ctx.into_result(&[GROUP], elapsed);
-        }
-    };
-
-    let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
-        Ok((c, _)) => c,
-        Err(err) => {
-            record_check(&mut ctx, "c4_party_pets_ai::login_char1", GROUP, Err(fail_msg(err)));
-            finalize_harness(&mut ctx, harness);
-            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return ctx.into_result(&[GROUP], elapsed);
-        }
-    };
-    let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
-        Ok((c, _)) => c,
-        Err(err) => {
-            record_check(&mut ctx, "c4_party_pets_ai::login_char2", GROUP, Err(fail_msg(err)));
-            c1.close_now();
-            finalize_harness(&mut ctx, harness);
-            let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return ctx.into_result(&[GROUP], elapsed);
-        }
-    };
-
-    let db_path = harness.db_path().to_path_buf();
-    let _ = admin_set_level(&mut c1, 20, timeout);
-    let _ = admin_set_level(&mut c2, 20, timeout);
-
-    record_check(
-        &mut ctx,
+    // 3 balanced parallel live shards (Pets / Party / Cubics+Aggro+Raids), each gated by `config.server_slots`.
+    let pet_ids = [
         "c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout",
-        GROUP,
-        check_new_2_6_pet_hunger_autofeed(&mut c1, &db_path, timeout),
-    );
-    record_check(
-        &mut ctx,
         "c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop",
-        GROUP,
-        check_new_2_7_pet_inventory_rename_pk(&mut c1, timeout),
-    );
-    record_check(
-        &mut ctx,
         "c4_party_pets_ai::pet_summon_soulshot_spiritshot",
-        GROUP,
-        check_new_2_9_pet_shots(&mut c1, timeout),
-    );
-    record_check(
-        &mut ctx,
+    ];
+    let party_ids = [
         "c4_party_pets_ai::party_position_cadence_and_sysmsgs",
-        GROUP,
-        check_new_2_12_party_pos_cadence_and_sysmsgs(&mut c1, &mut c2, timeout),
-    );
-    record_check(
-        &mut ctx,
         "c4_party_pets_ai::party_strict_3d_radius_1500",
-        GROUP,
-        check_new_2_3_strict_3d_radius_1500(&mut c1, &mut c2, &db_path, timeout),
-    );
-    record_check(
-        &mut ctx,
         "c4_party_pets_ai::party_adena_even_split",
-        GROUP,
-        check_new_2_4_adena_even_split(&mut c1, &mut c2, &db_path, timeout),
-    );
-    record_check(
-        &mut ctx,
         "c4_party_pets_ai::party_spoil_loot_modes",
-        GROUP,
-        check_new_2_5_spoil_loot_modes(game_port, &mut c2, &db_path, timeout),
-    );
-    record_check(
-        &mut ctx,
         "c4_party_pets_ai::party_full_inventory_skip_and_quest_item_owner",
-        GROUP,
-        check_new_2_11_party_full_inv_and_quest_owner(&mut c1, &mut c2, timeout),
-    );
-    record_check(
-        &mut ctx,
         "c4_party_pets_ai::party_individual_level_gap_penalty",
-        GROUP,
-        check_new_2_1_individual_level_gap(&mut c1, &mut c2, &db_path, timeout),
-    );
-    // Cubic check promotes fresh Fighter c4 (clean, out of combat) to Dark Avenger (6) at Lv43, then NEW-4.1 uses Aggression (28).
-    match login_or_create_char(game_port, "headless_4", "HeadlessChar4", 0, timeout) {
-        Ok((mut c4, _)) => {
-            record_check(
-                &mut ctx,
-                "c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean",
-                GROUP,
-                check_new_2_13_cubics_limit_3(&mut c4, &config.data_dir, timeout),
-            );
-            record_check(
-                &mut ctx,
-                "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
-                GROUP,
-                check_new_4_1_mob_aggro_scaling(&mut c4, &mut c2, timeout),
-            );
-            c4.logout_graceful(Duration::from_secs(2));
-        }
-        Err(err) => {
-            record_check(&mut ctx, "c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean", GROUP, Err(fail_msg(err.clone())));
-            record_check(&mut ctx, "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills", GROUP, Err(fail_msg(err)));
+    ];
+    let raid_ids = [
+        "c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean",
+        "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
+        "c4_party_pets_ai::raid_boss_strider_curse_4258",
+        "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset",
+        "c4_party_pets_ai::raid_healer_and_fighter_skills",
+        "c4_party_pets_ai::raid_boss_minion_lifecycle",
+    ];
+
+    let shard_results: Vec<(&[&str], Result<OracleCtx, ()>)> = std::thread::scope(|s| {
+        let h_pets = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !pet_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-pets-", true) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for id in pet_ids {
+                        if config.matches_check(id) {
+                            record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                        }
+                    }
+                    return sub;
+                }
+            };
+            let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
+                Ok((c, _)) => c,
+                Err(err) => {
+                    record_check(&mut sub, "c4_party_pets_ai::login_char1", GROUP, Err(fail_msg(err)));
+                    finalize_harness(&mut sub, harness);
+                    return sub;
+                }
+            };
+            let db_path = harness.db_path().to_path_buf();
+            let _ = admin_set_level(&mut c1, 20, timeout);
+            if config.matches_check("c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::pet_hunger_autofeed_starvation_and_logout",
+                    GROUP,
+                    check_new_2_6_pet_hunger_autofeed(&mut c1, &db_path, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::pet_inventory_equip_rename_and_pk_drop",
+                    GROUP,
+                    check_new_2_7_pet_inventory_rename_pk(&mut c1, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::pet_summon_soulshot_spiritshot") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::pet_summon_soulshot_spiritshot",
+                    GROUP,
+                    check_new_2_9_pet_shots(&mut c1, timeout),
+                );
+            }
+            c1.logout_graceful(Duration::from_secs(3));
+            finalize_harness(&mut sub, harness);
+            sub
+        });
+
+        let h_party = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !party_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-party-", true) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for id in party_ids {
+                        if config.matches_check(id) {
+                            record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                        }
+                    }
+                    return sub;
+                }
+            };
+            let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
+                Ok((c, _)) => c,
+                Err(err) => {
+                    record_check(&mut sub, "c4_party_pets_ai::login_char1", GROUP, Err(fail_msg(err)));
+                    finalize_harness(&mut sub, harness);
+                    return sub;
+                }
+            };
+            let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
+                Ok((c, _)) => c,
+                Err(err) => {
+                    record_check(&mut sub, "c4_party_pets_ai::login_char2", GROUP, Err(fail_msg(err)));
+                    c1.close_now();
+                    finalize_harness(&mut sub, harness);
+                    return sub;
+                }
+            };
+            let db_path = harness.db_path().to_path_buf();
+            let _ = admin_set_level(&mut c1, 20, timeout);
+            let _ = admin_set_level(&mut c2, 20, timeout);
+            if config.matches_check("c4_party_pets_ai::party_position_cadence_and_sysmsgs") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::party_position_cadence_and_sysmsgs",
+                    GROUP,
+                    check_new_2_12_party_pos_cadence_and_sysmsgs(&mut c1, &mut c2, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::party_strict_3d_radius_1500") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::party_strict_3d_radius_1500",
+                    GROUP,
+                    check_new_2_3_strict_3d_radius_1500(&mut c1, &mut c2, &db_path, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::party_adena_even_split") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::party_adena_even_split",
+                    GROUP,
+                    check_new_2_4_adena_even_split(&mut c1, &mut c2, &db_path, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::party_spoil_loot_modes") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::party_spoil_loot_modes",
+                    GROUP,
+                    check_new_2_5_spoil_loot_modes(game_port, &mut c2, &db_path, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::party_full_inventory_skip_and_quest_item_owner") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::party_full_inventory_skip_and_quest_item_owner",
+                    GROUP,
+                    check_new_2_11_party_full_inv_and_quest_owner(&mut c1, &mut c2, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::party_individual_level_gap_penalty") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::party_individual_level_gap_penalty",
+                    GROUP,
+                    check_new_2_1_individual_level_gap(&mut c1, &mut c2, &db_path, timeout),
+                );
+            }
+            c1.logout_graceful(Duration::from_secs(3));
+            c2.logout_graceful(Duration::from_secs(3));
+            finalize_harness(&mut sub, harness);
+            sub
+        });
+
+        let h_raids = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !raid_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-raids-", true) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for id in raid_ids {
+                        if config.matches_check(id) {
+                            record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                        }
+                    }
+                    return sub;
+                }
+            };
+            let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
+                Ok((c, _)) => c,
+                Err(err) => {
+                    record_check(&mut sub, "c4_party_pets_ai::login_char1", GROUP, Err(fail_msg(err)));
+                    finalize_harness(&mut sub, harness);
+                    return sub;
+                }
+            };
+            let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
+                Ok((c, _)) => c,
+                Err(err) => {
+                    record_check(&mut sub, "c4_party_pets_ai::login_char2", GROUP, Err(fail_msg(err)));
+                    c1.close_now();
+                    finalize_harness(&mut sub, harness);
+                    return sub;
+                }
+            };
+            let _ = admin_set_level(&mut c1, 20, timeout);
+            let _ = admin_set_level(&mut c2, 20, timeout);
+
+            let want_cubics = config.matches_check("c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean");
+            let want_aggro = config.matches_check("c4_party_pets_ai::mob_aggro_scaling_and_hate_skills");
+            if want_cubics || want_aggro {
+                match login_or_create_char(game_port, "headless_4", "HeadlessChar4", 0, timeout) {
+                    Ok((mut c4, _)) => {
+                        if want_cubics {
+                            record_check(
+                                &mut sub,
+                                "c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean",
+                                GROUP,
+                                check_new_2_13_cubics_limit_3(&mut c4, &config.data_dir, timeout),
+                            );
+                        } else if want_aggro {
+                            // Promote c4 to Lv43 Dark Avenger (6) so Aggression (28) is available standalone.
+                            if let Err(err) = (|| -> Result<(), String> {
+                                admin_set_level(&mut c4, 20, timeout)?;
+                                admin_change_class(&mut c4, KNIGHT_CLASS_ID, timeout)?;
+                                admin_set_level(&mut c4, 43, timeout)?;
+                                admin_change_class(&mut c4, DARK_AVENGER_CLASS_ID, timeout)?;
+                                Ok(())
+                            })() {
+                                record_check(
+                                    &mut sub,
+                                    "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
+                                    GROUP,
+                                    Err(fail_msg(format!("standalone DA promotion failed: {err}"))),
+                                );
+                                c4.logout_graceful(Duration::from_secs(2));
+                                c1.logout_graceful(Duration::from_secs(3));
+                                c2.logout_graceful(Duration::from_secs(3));
+                                finalize_harness(&mut sub, harness);
+                                return sub;
+                            }
+                        }
+                        if want_aggro {
+                            record_check(
+                                &mut sub,
+                                "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills",
+                                GROUP,
+                                check_new_4_1_mob_aggro_scaling(&mut c4, &mut c2, timeout),
+                            );
+                        }
+                        c4.logout_graceful(Duration::from_secs(2));
+                    }
+                    Err(err) => {
+                        if want_cubics {
+                            record_check(&mut sub, "c4_party_pets_ai::cubics_limit_3_heal_threshold_and_olympiad_clean", GROUP, Err(fail_msg(err.clone())));
+                        }
+                        if want_aggro {
+                            record_check(&mut sub, "c4_party_pets_ai::mob_aggro_scaling_and_hate_skills", GROUP, Err(fail_msg(err)));
+                        }
+                    }
+                }
+            }
+            if config.matches_check("c4_party_pets_ai::raid_boss_strider_curse_4258") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::raid_boss_strider_curse_4258",
+                    GROUP,
+                    check_new_4_4_raid_strider_curse_4258(&mut c1, &config.data_dir, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset",
+                    GROUP,
+                    check_new_4_7_leash_and_peace_reset(&mut c1, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::raid_healer_and_fighter_skills") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::raid_healer_and_fighter_skills",
+                    GROUP,
+                    check_new_4_3_raid_healer_fighter_ai(game_port, &mut c1, timeout),
+                );
+            }
+            if config.matches_check("c4_party_pets_ai::raid_boss_minion_lifecycle") {
+                record_check(
+                    &mut sub,
+                    "c4_party_pets_ai::raid_boss_minion_lifecycle",
+                    GROUP,
+                    check_new_4_2_raid_minion_lifecycle(game_port, &mut c1, timeout),
+                );
+            }
+            c1.logout_graceful(Duration::from_secs(3));
+            c2.logout_graceful(Duration::from_secs(3));
+            finalize_harness(&mut sub, harness);
+            sub
+        });
+
+        vec![
+            (&pet_ids[..], h_pets.join().map_err(|_| ())),
+            (&party_ids[..], h_party.join().map_err(|_| ())),
+            (&raid_ids[..], h_raids.join().map_err(|_| ())),
+        ]
+    });
+
+    for (ids, res) in shard_results {
+        match res {
+            Ok(mut sub) => {
+                ctx.checks.append(&mut sub.checks);
+                if ctx.server_log_tail.is_none() {
+                    ctx.server_log_tail = sub.server_log_tail;
+                }
+            }
+            Err(()) => {
+                for &id in ids {
+                    if config.matches_check(id) {
+                        record_check(
+                            &mut ctx,
+                            id,
+                            GROUP,
+                            Err(fail_msg("c4_party_pets_ai shard worker thread panicked")),
+                        );
+                    }
+                }
+            }
         }
     }
-    record_check(
-        &mut ctx,
-        "c4_party_pets_ai::raid_boss_strider_curse_4258",
-        GROUP,
-        check_new_4_4_raid_strider_curse_4258(&mut c1, &config.data_dir, timeout),
-    );
-    record_check(
-        &mut ctx,
-        "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset",
-        GROUP,
-        check_new_4_7_leash_and_peace_reset(&mut c1, timeout),
-    );
-    record_check(
-        &mut ctx,
-        "c4_party_pets_ai::raid_healer_and_fighter_skills",
-        GROUP,
-        check_new_4_3_raid_healer_fighter_ai(game_port, &mut c1, timeout),
-    );
-    record_check(
-        &mut ctx,
-        "c4_party_pets_ai::raid_boss_minion_lifecycle",
-        GROUP,
-        check_new_4_2_raid_minion_lifecycle(game_port, &mut c1, timeout),
-    );
 
-    c1.logout_graceful(Duration::from_secs(3));
-    c2.logout_graceful(Duration::from_secs(3));
-    finalize_harness(&mut ctx, harness);
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     ctx.into_result(&[GROUP], elapsed)
 }

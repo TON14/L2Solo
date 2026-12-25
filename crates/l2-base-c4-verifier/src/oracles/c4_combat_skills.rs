@@ -452,7 +452,6 @@ fn check_4_5_damage_shield(
 
 fn check_4_6_effect_pool_20_and_refresh(
     game_port: u16,
-    c1: &mut C4WireClient,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
@@ -585,7 +584,6 @@ fn check_4_6_effect_pool_20_and_refresh(
 
     // Live debuff refresh: Lv62 Sorcerer (w/ Sword of Miracles + BSSP: A, no grade penalty) casts Poison (1168)
     // twice on unbuffed Lv14 target -> duration refreshes to ~30s before expiry, no duplicate slot.
-    let _ = c1;
     let (mut deb, _) = login_or_create_char(game_port, "headless_deb", "HeadlessDeb", HUMAN_MYSTIC_CLASS_ID, timeout)
         .map_err(fail_msg)?;
     let (mut deb_t, _) = login_or_create_char(game_port, "headless_deb_t", "HeadlessDebT", 0, timeout)
@@ -2525,44 +2523,49 @@ fn check_new_1_3_dispel_cancel_bane_mass(
                     std::thread::sleep(Duration::from_millis(1000));
                 }
             };
+            // Interleave 1344 & 1345 casts because they have independent 30s reuse timers:
+            // firing 1345 immediately during 1344's cooldown halves wall time while keeping full assertions.
             let mut mwb_ok = false;
-            for _attempt in 0..10 {
-                let seq_mw = tgt.next_seq();
-                cast_mass_bane_once(&mut staker, 1344)?;
-                tgt.pump(Duration::from_millis(900));
-                let icons = if tgt.packets_from(seq_mw).any(|p| p.opcode == Some(0x7f)) {
-                    latest_abnormal_entries(&tgt, seq_mw)
-                } else {
-                    latest_abnormal_entries(&tgt, 0)
-                };
-                if !icons.iter().any(|(sid, _, _)| *sid == 1086) {
-                    mwb_ok = true;
-                    if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
-                        gaps.push(format!("mass_warrior_bane_1344_removed_unrelated_buffs(icons={icons:?})"));
+            let mut mmb_ok = false;
+            for _round in 0..10 {
+                if !mwb_ok {
+                    let seq_mw = tgt.next_seq();
+                    cast_mass_bane_once(&mut staker, 1344)?;
+                    tgt.pump(Duration::from_millis(900));
+                    let icons = if tgt.packets_from(seq_mw).any(|p| p.opcode == Some(0x7f)) {
+                        latest_abnormal_entries(&tgt, seq_mw)
+                    } else {
+                        latest_abnormal_entries(&tgt, 0)
+                    };
+                    if !icons.iter().any(|(sid, _, _)| *sid == 1086) {
+                        mwb_ok = true;
+                        if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
+                            gaps.push(format!("mass_warrior_bane_1344_removed_unrelated_buffs(icons={icons:?})"));
+                        }
                     }
+                }
+                if !mmb_ok {
+                    let seq_mm = tgt.next_seq();
+                    cast_mass_bane_once(&mut staker, 1345)?;
+                    tgt.pump(Duration::from_millis(900));
+                    let icons = if tgt.packets_from(seq_mm).any(|p| p.opcode == Some(0x7f)) {
+                        latest_abnormal_entries(&tgt, seq_mm)
+                    } else {
+                        latest_abnormal_entries(&tgt, 0)
+                    };
+                    if !icons.iter().any(|(sid, _, _)| *sid == 1085) {
+                        mmb_ok = true;
+                        if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
+                            gaps.push(format!("mass_mage_bane_1345_removed_unrelated_buffs(icons={icons:?})"));
+                        }
+                    }
+                }
+                if mwb_ok && mmb_ok {
                     break;
                 }
             }
             if !mwb_ok {
                 gaps.push("mass_warrior_bane_1344_did_not_remove_haste_1086_live".to_string());
-            }
-            let mut mmb_ok = false;
-            for _attempt in 0..10 {
-                let seq_mm = tgt.next_seq();
-                cast_mass_bane_once(&mut staker, 1345)?;
-                tgt.pump(Duration::from_millis(900));
-                let icons = if tgt.packets_from(seq_mm).any(|p| p.opcode == Some(0x7f)) {
-                    latest_abnormal_entries(&tgt, seq_mm)
-                } else {
-                    latest_abnormal_entries(&tgt, 0)
-                };
-                if !icons.iter().any(|(sid, _, _)| *sid == 1085) {
-                    mmb_ok = true;
-                    if !icons.iter().any(|(sid, _, _)| *sid == 1040) || !icons.iter().any(|(sid, _, _)| *sid == 1068) {
-                        gaps.push(format!("mass_mage_bane_1345_removed_unrelated_buffs(icons={icons:?})"));
-                    }
-                    break;
-                }
             }
             if !mmb_ok {
                 gaps.push("mass_mage_bane_1345_did_not_remove_acumen_1085_live".to_string());
@@ -3077,11 +3080,10 @@ fn check_new_1_7_curse_of_disease(
         let d_wpn_obj = admin_shop_buy(&mut necro, "weapon-d", SWORD_OF_REVOLUTION_ID, 1, timeout)?
             .into_iter()
             .find(|i| i.item_id == SWORD_OF_REVOLUTION_ID)
-            .map(|i| i.object_id);
-        if let Some(obj) = d_wpn_obj {
-            necro.use_item(obj)?;
-            necro.pump(Duration::from_millis(120));
-        }
+            .map(|i| i.object_id)
+            .ok_or("Sword of Revolution (129) missing from inventory after buy")?;
+        necro.use_item(d_wpn_obj)?;
+        necro.pump(Duration::from_millis(120));
         let ui_t0 = latest_user_info_for(&tgt, tgt_id, 0).ok_or("missing initial tgt UserInfo")?;
         let max_hp = ui_t0.max_hp;
         select_target(&mut necro, tgt_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
@@ -3179,10 +3181,8 @@ fn check_new_1_7_curse_of_disease(
         }
         // Re-damage slightly using D-grade Sword of Revolution (129) so a magic crit cannot
         // one-shot tgt while ensuring tgt stays well below maxHp for both regen and cursed heal.
-        if let Some(obj) = d_wpn_obj {
-            necro.use_item(obj)?;
-            necro.pump(Duration::from_millis(120));
-        }
+        necro.use_item(d_wpn_obj)?;
+        necro.pump(Duration::from_millis(120));
         for redmg_try in 0..2 {
             let hp_now = latest_actor_hp(&tgt, tgt_id, 0).unwrap_or(max_hp as u32);
             if hp_now == 0 {
@@ -3542,7 +3542,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
     ctx.set_progress(config.progress);
     let timeout = config.timeout.max(Duration::from_secs(6));
 
-    // Pure core & catalog checks execute instantaneously before booting the live server.
+    // Pure core & catalog checks execute instantaneously before booting live shards.
     if config.matches_check("c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop") {
         record_check(&mut ctx, "c4_combat_skills::death_drop_pk6_cap5_and_white_mob_drop", GROUP, check_4_8_death_drop_pk6_and_white_mob());
     }
@@ -3562,236 +3562,381 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         record_check(&mut ctx, "c4_combat_skills::mp_reuse_buckets_quiver_race_fortune_unlock", GROUP, check_new_1_12_buckets_quiver_race_fortune_unlock(&config.data_dir));
     }
 
-    let shared_ids = [
-        "c4_combat_skills::damage_shield_additive_no_bow",
+    // 6 balanced parallel shards (each with an isolated 0-bot server gated by `config.server_slots`)
+    // eliminate cross-check state leakage and cut full-module wall time ~6x (~15.5m -> ~2.5m).
+    let shard1_ids = ["c4_combat_skills::dispel_cancel_bane_mass_rules"];
+    let shard2_ids = [
+        "c4_combat_skills::live_shots_and_arrows",
+        "c4_combat_skills::enchanting_beyond_plus_one",
+    ];
+    let shard3_ids = [
         "c4_combat_skills::effect_pool_20_and_debuff_refresh",
-        "c4_combat_skills::dance_song_mp_stacking",
-        "c4_combat_skills::cast_interrupt_maxhp_and_level",
-        "c4_combat_skills::pvp_flag_duration_20s",
-        "c4_combat_skills::raid_boss_curse_level_gap",
-        "c4_combat_skills::mp_consume_split_start_and_finish",
-        "c4_combat_skills::reflect_skill_debuff_and_overwrite",
-        "c4_combat_skills::debuff_land_rate_range_0_to_95",
-        "c4_combat_skills::dispel_cancel_bane_mass_rules",
-        "c4_combat_skills::resurrect_confirm_dlg_and_offer_guard",
-        "c4_combat_skills::resurrect_low_wit_and_scrolls",
-        "c4_combat_skills::active_skill_stats_and_flags",
         "c4_combat_skills::curse_of_disease_heal_halving",
-        "c4_combat_skills::petrify_fear_aggro_seeds_energy_territory",
+    ];
+    let shard4_ids = [
+        "c4_combat_skills::cp_combat_potions_regen",
+        "c4_combat_skills::live_pvp_pk_karma_wash",
+        "c4_combat_skills::dance_song_mp_stacking",
         "c4_combat_skills::henna_tattoos",
     ];
-    let need_shared = shared_ids.iter().any(|id| config.matches_check(id));
+    let shard5_ids = [
+        "c4_combat_skills::cast_interrupt_maxhp_and_level",
+        "c4_combat_skills::reflect_skill_debuff_and_overwrite",
+        "c4_combat_skills::debuff_land_rate_range_0_to_95",
+        "c4_combat_skills::resurrect_low_wit_and_scrolls",
+        "c4_combat_skills::petrify_fear_aggro_seeds_energy_territory",
+    ];
+    let shard6_ids = [
+        "c4_combat_skills::mp_consume_split_start_and_finish",
+        "c4_combat_skills::pvp_flag_duration_20s",
+        "c4_combat_skills::raid_boss_curse_level_gap",
+        "c4_combat_skills::resurrect_confirm_dlg_and_offer_guard",
+        "c4_combat_skills::active_skill_stats_and_flags",
+        "c4_combat_skills::damage_shield_additive_no_bow",
+    ];
 
-    if need_shared {
-        // Boot isolated 0-bot server for the live TCP checks.
-        let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-combat-", false) {
-            Ok(pair) => pair,
-            Err(err) => {
-                for id in shared_ids {
+    let shard_results: Vec<(&[&str], Result<OracleCtx, ()>)> = std::thread::scope(|s| {
+        let h1 = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !shard1_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-cs1-", false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for id in shard1_ids {
+                        if config.matches_check(id) {
+                            record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                        }
+                    }
+                    return sub;
+                }
+            };
+            if config.matches_check("c4_combat_skills::dispel_cancel_bane_mass_rules") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::dispel_cancel_bane_mass_rules",
+                    GROUP,
+                    check_new_1_3_dispel_cancel_bane_mass(game_port, &config.data_dir, timeout),
+                );
+            }
+            finalize_harness(&mut sub, harness);
+            sub
+        });
+
+        let h2 = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !shard2_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            if config.matches_check("c4_combat_skills::live_shots_and_arrows") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::live_shots_and_arrows",
+                    GROUP,
+                    check_live_shots_and_arrows(config, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::enchanting_beyond_plus_one") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::enchanting_beyond_plus_one",
+                    GROUP,
+                    check_enchanting_beyond_plus_one(config, timeout),
+                );
+            }
+            sub
+        });
+
+        let h3 = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !shard3_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-cs3-", false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for id in shard3_ids {
+                        if config.matches_check(id) {
+                            record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                        }
+                    }
+                    return sub;
+                }
+            };
+            if config.matches_check("c4_combat_skills::effect_pool_20_and_debuff_refresh") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::effect_pool_20_and_debuff_refresh",
+                    GROUP,
+                    check_4_6_effect_pool_20_and_refresh(game_port, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::curse_of_disease_heal_halving") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::curse_of_disease_heal_halving",
+                    GROUP,
+                    check_new_1_7_curse_of_disease(game_port, &config.data_dir, timeout),
+                );
+            }
+            finalize_harness(&mut sub, harness);
+            sub
+        });
+
+        let h4 = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !shard4_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            if config.matches_check("c4_combat_skills::cp_combat_potions_regen") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::cp_combat_potions_regen",
+                    GROUP,
+                    check_cp_combat_potions_regen(config, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::live_pvp_pk_karma_wash") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::live_pvp_pk_karma_wash",
+                    GROUP,
+                    check_live_pvp_pk_karma_wash(config, timeout),
+                );
+            }
+            let need_ext = config.matches_check("c4_combat_skills::dance_song_mp_stacking")
+                || config.matches_check("c4_combat_skills::henna_tattoos");
+            if need_ext {
+                let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-cs4-", false) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        for id in [
+                            "c4_combat_skills::dance_song_mp_stacking",
+                            "c4_combat_skills::henna_tattoos",
+                        ] {
+                            if config.matches_check(id) {
+                                record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                            }
+                        }
+                        return sub;
+                    }
+                };
+                run_extra_checks(&mut sub, config, game_port, harness.db_path(), timeout);
+                finalize_harness(&mut sub, harness);
+            }
+            sub
+        });
+
+        let h5 = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !shard5_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-cs5-", false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for id in shard5_ids {
+                        if config.matches_check(id) {
+                            record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                        }
+                    }
+                    return sub;
+                }
+            };
+            if config.matches_check("c4_combat_skills::cast_interrupt_maxhp_and_level") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::cast_interrupt_maxhp_and_level",
+                    GROUP,
+                    check_4_7_cast_interrupt_maxhp_and_level(game_port, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::reflect_skill_debuff_and_overwrite") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::reflect_skill_debuff_and_overwrite",
+                    GROUP,
+                    check_new_1_1_reflect_skill(game_port, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::debuff_land_rate_range_0_to_95") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::debuff_land_rate_range_0_to_95",
+                    GROUP,
+                    check_new_1_2_debuff_land_rate_0_to_95(game_port, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::resurrect_low_wit_and_scrolls") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::resurrect_low_wit_and_scrolls",
+                    GROUP,
+                    check_new_1_9_resurrect_low_wit(game_port, harness.db_path(), timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::petrify_fear_aggro_seeds_energy_territory") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::petrify_fear_aggro_seeds_energy_territory",
+                    GROUP,
+                    check_new_1_8_operators_and_territory(game_port, &config.data_dir, timeout),
+                );
+            }
+            finalize_harness(&mut sub, harness);
+            sub
+        });
+
+        let h6 = s.spawn(|| -> OracleCtx {
+            let mut sub = OracleCtx::new(GROUP);
+            sub.set_progress(config.progress);
+            if !shard6_ids.iter().any(|id| config.matches_check(id)) {
+                return sub;
+            }
+            let _slot = config.acquire_server_slot();
+            let (harness, game_port) = match spawn_parity_harness(config, "l2-oracle-c4-cs6-", false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    for id in shard6_ids {
+                        if config.matches_check(id) {
+                            record_check(&mut sub, id, GROUP, Err(fail_msg(err.clone())));
+                        }
+                    }
+                    return sub;
+                }
+            };
+            let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
+                Ok((c, _)) => c,
+                Err(err) => {
+                    record_check(&mut sub, "c4_combat_skills::login_char1", GROUP, Err(fail_msg(err)));
+                    finalize_harness(&mut sub, harness);
+                    return sub;
+                }
+            };
+            let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
+                Ok((c, _)) => c,
+                Err(err) => {
+                    record_check(&mut sub, "c4_combat_skills::login_char2", GROUP, Err(fail_msg(err)));
+                    c1.close_now();
+                    finalize_harness(&mut sub, harness);
+                    return sub;
+                }
+            };
+            let mut c3 = match login_or_create_char(game_port, ACCOUNT_3, CHAR_3, HUMAN_MYSTIC_CLASS_ID, timeout) {
+                Ok((c, _)) => c,
+                Err(err) => {
+                    record_check(&mut sub, "c4_combat_skills::login_char3", GROUP, Err(fail_msg(err)));
+                    c1.close_now();
+                    c2.close_now();
+                    finalize_harness(&mut sub, harness);
+                    return sub;
+                }
+            };
+            let _ = admin_give_adena(&mut c1, CHAR_1, 500_000, timeout);
+            if let Ok(items) = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)
+                && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
+            {
+                let _ = c1.use_item(wpn.object_id);
+                c1.pump(Duration::from_millis(120));
+            }
+
+            if config.matches_check("c4_combat_skills::mp_consume_split_start_and_finish") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::mp_consume_split_start_and_finish",
+                    GROUP,
+                    check_4_10_mp_consume_split(&mut c3, &config.data_dir, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::pvp_flag_duration_20s") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::pvp_flag_duration_20s",
+                    GROUP,
+                    check_4_9_pvp_flag_duration_20s(game_port, &mut c1, &mut c2, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::raid_boss_curse_level_gap") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::raid_boss_curse_level_gap",
+                    GROUP,
+                    check_4_15_raid_boss_curse(&mut c1, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::resurrect_confirm_dlg_and_offer_guard") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::resurrect_confirm_dlg_and_offer_guard",
+                    GROUP,
+                    check_new_1_5_resurrect_confirm_dlg(game_port, harness.db_path(), &mut c1, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::active_skill_stats_and_flags") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::active_skill_stats_and_flags",
+                    GROUP,
+                    check_new_1_6_active_skill_stats_and_flags(game_port, &mut c1, &config.data_dir, timeout),
+                );
+            }
+            if config.matches_check("c4_combat_skills::damage_shield_additive_no_bow") {
+                record_check(
+                    &mut sub,
+                    "c4_combat_skills::damage_shield_additive_no_bow",
+                    GROUP,
+                    check_4_5_damage_shield(&mut c1, &mut c2, &config.data_dir, timeout),
+                );
+            }
+            c1.logout_graceful(Duration::from_secs(3));
+            c2.logout_graceful(Duration::from_secs(3));
+            c3.logout_graceful(Duration::from_secs(3));
+            finalize_harness(&mut sub, harness);
+            sub
+        });
+
+        vec![
+            (&shard6_ids[..], h6.join().map_err(|_| ())),
+            (&shard3_ids[..], h3.join().map_err(|_| ())),
+            (&shard5_ids[..], h5.join().map_err(|_| ())),
+            (&shard1_ids[..], h1.join().map_err(|_| ())),
+            (&shard4_ids[..], h4.join().map_err(|_| ())),
+            (&shard2_ids[..], h2.join().map_err(|_| ())),
+        ]
+    });
+
+    for (ids, res) in shard_results {
+        match res {
+            Ok(mut sub) => {
+                ctx.checks.append(&mut sub.checks);
+                if ctx.server_log_tail.is_none() {
+                    ctx.server_log_tail = sub.server_log_tail;
+                }
+            }
+            Err(()) => {
+                for &id in ids {
                     if config.matches_check(id) {
-                        record_check(&mut ctx, id, GROUP, Err(fail_msg(err.clone())));
+                        record_check(
+                            &mut ctx,
+                            id,
+                            GROUP,
+                            Err(fail_msg("c4_combat_skills shard worker thread panicked")),
+                        );
                     }
                 }
-                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                return ctx.into_result(&[GROUP], elapsed);
             }
-        };
-
-        let mut c1 = match login_or_create_char(game_port, ACCOUNT_1, CHAR_1, 0, timeout) {
-            Ok((c, _)) => c,
-            Err(err) => {
-                record_check(&mut ctx, "c4_combat_skills::login_char1", GROUP, Err(fail_msg(err)));
-                finalize_harness(&mut ctx, harness);
-                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                return ctx.into_result(&[GROUP], elapsed);
-            }
-        };
-        let mut c2 = match login_or_create_char(game_port, ACCOUNT_2, CHAR_2, 0, timeout) {
-            Ok((c, _)) => c,
-            Err(err) => {
-                record_check(&mut ctx, "c4_combat_skills::login_char2", GROUP, Err(fail_msg(err)));
-                c1.close_now();
-                finalize_harness(&mut ctx, harness);
-                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                return ctx.into_result(&[GROUP], elapsed);
-            }
-        };
-        let mut c3 = match login_or_create_char(game_port, ACCOUNT_3, CHAR_3, HUMAN_MYSTIC_CLASS_ID, timeout) {
-            Ok((c, _)) => c,
-            Err(err) => {
-                record_check(&mut ctx, "c4_combat_skills::login_char3", GROUP, Err(fail_msg(err)));
-                c1.close_now();
-                c2.close_now();
-                finalize_harness(&mut ctx, harness);
-                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                return ctx.into_result(&[GROUP], elapsed);
-            }
-        };
-
-        // Grant starter adena BEFORE buying starter weapon for live PvP/raid probes.
-        let _ = admin_give_adena(&mut c1, CHAR_1, 500_000, timeout);
-        if let Ok(items) = admin_shop_buy(&mut c1, "weapon-none", 1, 1, timeout)
-            && let Some(wpn) = items.iter().find(|i| i.item_id == 1)
-        {
-            let _ = c1.use_item(wpn.object_id);
-            c1.pump(Duration::from_millis(120));
         }
-
-        // c3 starts as Lv1 Human Mystic (Wind Strike 1177).
-        if config.matches_check("c4_combat_skills::mp_consume_split_start_and_finish") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::mp_consume_split_start_and_finish",
-                GROUP,
-                check_4_10_mp_consume_split(&mut c3, &config.data_dir, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::effect_pool_20_and_debuff_refresh") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::effect_pool_20_and_debuff_refresh",
-                GROUP,
-                check_4_6_effect_pool_20_and_refresh(game_port, &mut c1, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::cast_interrupt_maxhp_and_level") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::cast_interrupt_maxhp_and_level",
-                GROUP,
-                check_4_7_cast_interrupt_maxhp_and_level(game_port, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::reflect_skill_debuff_and_overwrite") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::reflect_skill_debuff_and_overwrite",
-                GROUP,
-                check_new_1_1_reflect_skill(game_port, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::debuff_land_rate_range_0_to_95") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::debuff_land_rate_range_0_to_95",
-                GROUP,
-                check_new_1_2_debuff_land_rate_0_to_95(game_port, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::dispel_cancel_bane_mass_rules") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::dispel_cancel_bane_mass_rules",
-                GROUP,
-                check_new_1_3_dispel_cancel_bane_mass(game_port, &config.data_dir, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::curse_of_disease_heal_halving") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::curse_of_disease_heal_halving",
-                GROUP,
-                check_new_1_7_curse_of_disease(game_port, &config.data_dir, timeout),
-            );
-        }
-        run_extra_checks(&mut ctx, config, game_port, harness.db_path(), timeout);
-        if config.matches_check("c4_combat_skills::pvp_flag_duration_20s") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::pvp_flag_duration_20s",
-                GROUP,
-                check_4_9_pvp_flag_duration_20s(game_port, &mut c1, &mut c2, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::raid_boss_curse_level_gap") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::raid_boss_curse_level_gap",
-                GROUP,
-                check_4_15_raid_boss_curse(&mut c1, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::resurrect_confirm_dlg_and_offer_guard") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::resurrect_confirm_dlg_and_offer_guard",
-                GROUP,
-                check_new_1_5_resurrect_confirm_dlg(game_port, harness.db_path(), &mut c1, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::resurrect_low_wit_and_scrolls") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::resurrect_low_wit_and_scrolls",
-                GROUP,
-                check_new_1_9_resurrect_low_wit(game_port, harness.db_path(), timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::active_skill_stats_and_flags") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::active_skill_stats_and_flags",
-                GROUP,
-                check_new_1_6_active_skill_stats_and_flags(game_port, &mut c1, &config.data_dir, timeout),
-            );
-        }
-        if config.matches_check("c4_combat_skills::petrify_fear_aggro_seeds_energy_territory") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::petrify_fear_aggro_seeds_energy_territory",
-                GROUP,
-                check_new_1_8_operators_and_territory(game_port, &config.data_dir, timeout),
-            );
-        }
-        // Damage Shield test mutates c2 class to Dark Avenger (6), so run it last.
-        if config.matches_check("c4_combat_skills::damage_shield_additive_no_bow") {
-            record_check(
-                &mut ctx,
-                "c4_combat_skills::damage_shield_additive_no_bow",
-                GROUP,
-                check_4_5_damage_shield(&mut c1, &mut c2, &config.data_dir, timeout),
-            );
-        }
-
-        c1.logout_graceful(Duration::from_secs(3));
-        c2.logout_graceful(Duration::from_secs(3));
-        c3.logout_graceful(Duration::from_secs(3));
-        finalize_harness(&mut ctx, harness);
-    }
-
-    if config.matches_check("c4_combat_skills::live_pvp_pk_karma_wash") {
-        record_check(
-            &mut ctx,
-            "c4_combat_skills::live_pvp_pk_karma_wash",
-            GROUP,
-            check_live_pvp_pk_karma_wash(config, timeout),
-        );
-    }
-
-    // Isolated Double-Lock harnesses for Layer 2a combat, CP, and enchanting contracts.
-    if config.matches_check("c4_combat_skills::live_shots_and_arrows") {
-        record_check(
-            &mut ctx,
-            "c4_combat_skills::live_shots_and_arrows",
-            GROUP,
-            check_live_shots_and_arrows(config, timeout),
-        );
-    }
-    if config.matches_check("c4_combat_skills::cp_combat_potions_regen") {
-        record_check(
-            &mut ctx,
-            "c4_combat_skills::cp_combat_potions_regen",
-            GROUP,
-            check_cp_combat_potions_regen(config, timeout),
-        );
-    }
-    if config.matches_check("c4_combat_skills::enchanting_beyond_plus_one") {
-        record_check(
-            &mut ctx,
-            "c4_combat_skills::enchanting_beyond_plus_one",
-            GROUP,
-            check_enchanting_beyond_plus_one(config, timeout),
-        );
     }
 
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);

@@ -4561,6 +4561,7 @@ fn talk_to_template_at(
 pub fn run(config: &OracleConfig) -> OracleModuleResult {
     let start = Instant::now();
     let mut ctx = OracleCtx::new("clans_economy_endgame");
+    ctx.set_progress(config.progress);
 
     // 1. Static catalog + pure Layer-1 core audits (Recipes, Items, ClanHalls, Raid Bosses)
     let vectors_dir = config.repo_root.join("verification").join("c4").join("oracle-vectors");
@@ -4723,6 +4724,7 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
         ..HarnessOptions::default()
     };
 
+    let _slot = config.acquire_server_slot();
     let mut harness = match ServerHarness::spawn_custom(
         &config.repo_root,
         &config.binary_path,
@@ -7747,6 +7749,7 @@ mod tests {
             timeout: Duration::from_secs(5),
             check_filter: None,
             progress: false,
+            server_slots: OracleConfig::default_server_slots(),
         };
         assert_eq!(audit_drop_instance_vectors(&vectors_dir).unwrap(), 14);
         assert_eq!(audit_shop_tax_vectors(&vectors_dir).unwrap(), 54);
@@ -7829,6 +7832,7 @@ mod tests {
             timeout: Duration::from_secs(8),
             check_filter: None,
             progress: false,
+            server_slots: OracleConfig::default_server_slots(),
         };
         let res = run(&cfg);
         println!(
