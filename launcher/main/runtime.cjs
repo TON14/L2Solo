@@ -70,7 +70,7 @@ async function prepareRuntime(destination, { version, platform = process.platfor
         await probe(nodePath, version);
         await writeJson(path.join(destination, 'runtime.json'), { ...target, sha256: checksum, executableSha256: await sha256(nodePath) });
         return nodePath;
-    } finally { await fs.promises.rm(temporary, { recursive: true, force: true }); }
+    } finally { await fs.promises.rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 }
 
 class RuntimeManager {

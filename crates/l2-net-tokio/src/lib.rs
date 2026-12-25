@@ -21,8 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use l2_c4_protocol::framing::TcpStreamFramer;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::OwnedWriteHalf;
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, watch};
@@ -34,6 +33,10 @@ pub const OUTBOUND_CHANNEL_CAPACITY: usize = 4096;
 pub const MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
 /// Read buffer size per TCP socket read syscall.
 const READ_BUF_SIZE: usize = 16 * 1024;
+/// Maximum slice per single socket write syscall (matches max L2 frame size and prevents
+/// Windows AFD from absorbing an entire multi-MiB buffer into non-paged kernel memory on
+/// the first send, bypassing bounded graceful-drain timeouts).
+const WRITE_CHUNK_SIZE: usize = 64 * 1024;
 /// Upper bound on graceful write-half drain once `end_connection` is requested.
 pub const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -69,8 +72,8 @@ enum WriteOutcome {
 
 /// Cancel-safe write loop that preserves exact written byte offsets if graceful drain becomes
 /// armed mid-flight, and enforces a single shared `drain_deadline` across all pending writes.
-async fn write_all_cancellable(
-    write_half: &mut OwnedWriteHalf,
+async fn write_all_cancellable<W: AsyncWrite + Unpin>(
+    write_half: &mut W,
     buf: &[u8],
     force_cancel_rx: &mut watch::Receiver<bool>,
     shutdown_rx: &mut watch::Receiver<bool>,
@@ -94,7 +97,7 @@ async fn write_all_cancellable(
                     *drain_deadline = Some(Instant::now() + drain_timeout);
                 }
             }
-            res = write_half.write(&buf[written..]) => match res {
+            res = write_half.write(&buf[written..(written + WRITE_CHUNK_SIZE).min(buf.len())]) => match res {
                 Ok(0) => {
                     return WriteOutcome::IoErr(io::Error::new(
                         io::ErrorKind::WriteZero,
@@ -290,9 +293,10 @@ impl TcpServerHandle {
 
         let listener = runtime.block_on(async {
             if let Some(buf_size) = send_buf_size {
-                let addr: std::net::SocketAddr = format!("{bind_host}:{port}")
+                let ip: std::net::IpAddr = bind_host
                     .parse()
                     .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+                let addr = std::net::SocketAddr::new(ip, port);
                 let sock = match addr {
                     std::net::SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
                     std::net::SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
@@ -907,7 +911,9 @@ mod tests {
             0,
             Arc::new(move |ev| match ev {
                 NetEvent::Open { conn_id, .. } => sid.store(conn_id, Ordering::Release),
-                NetEvent::Error { .. } => se.store(true, Ordering::Release),
+                NetEvent::Error { message, .. } if message.contains("graceful drain timed out") => {
+                    se.store(true, Ordering::Release);
+                }
                 NetEvent::Close { .. } => sc.store(true, Ordering::Release),
                 _ => {}
             }),
@@ -985,5 +991,90 @@ mod tests {
         bp_server.close();
         drain_server.close();
         server.close();
+    }
+
+    #[test]
+    fn write_all_cancellable_enforces_drain_timeout_and_completes_on_ready_writer() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        struct StalledWriter {
+            accept_first: usize,
+            written: Vec<u8>,
+        }
+
+        impl AsyncWrite for StalledWriter {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                if self.accept_first > 0 && !buf.is_empty() {
+                    let take = self.accept_first.min(buf.len());
+                    self.accept_first -= take;
+                    self.written.extend_from_slice(&buf[..take]);
+                    return Poll::Ready(Ok(take));
+                }
+                Poll::Pending
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (_fc_tx, mut fc_rx) = watch::channel(false);
+            let (_sd_tx, mut sd_rx) = watch::channel(false);
+            let (end_tx, mut end_rx) = watch::channel(false);
+
+            // Stalled peer after partial progress: arming ending_rx enforces drain_timeout.
+            let mut stalled = StalledWriter {
+                accept_first: 4,
+                written: Vec::new(),
+            };
+            let mut deadline = None;
+            let end_tx_arm = end_tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let _ = end_tx_arm.send(true);
+            });
+            let outcome = write_all_cancellable(
+                &mut stalled,
+                b"abcdefgh",
+                &mut fc_rx,
+                &mut sd_rx,
+                &mut end_rx,
+                &mut deadline,
+                Duration::from_millis(60),
+            )
+            .await;
+            assert!(matches!(outcome, WriteOutcome::TimedOut));
+            assert_eq!(stalled.written, b"abcd");
+
+            // Positive control: a writer that drains all bytes completes cleanly with Done.
+            let mut ready = Vec::new();
+            let (_fc2_tx, mut fc2_rx) = watch::channel(false);
+            let (_sd2_tx, mut sd2_rx) = watch::channel(false);
+            let (_end2_tx, mut end2_rx) = watch::channel(true);
+            let mut deadline2 = None;
+            let ok = write_all_cancellable(
+                &mut ready,
+                b"abcdefgh",
+                &mut fc2_rx,
+                &mut sd2_rx,
+                &mut end2_rx,
+                &mut deadline2,
+                Duration::from_millis(200),
+            )
+            .await;
+            assert!(matches!(ok, WriteOutcome::Done));
+            assert_eq!(ready, b"abcdefgh");
+        });
     }
 }

@@ -449,19 +449,23 @@ test('private Node runtime survives application changes, repairs corruption and 
 
 test('renameWithRetry retries transient Windows rename races and fails fast on permanent errors', async () => {
     let transientCalls = 0;
+    const seenArgs = [];
+    const transientCodes = ['EPERM', 'EBUSY', 'EACCES'];
     await renameWithRetry('from', 'to', {
         delayMs: 1,
         attempts: 5,
-        rename: async () => {
+        rename: async (from, to) => {
+            seenArgs.push([from, to]);
             transientCalls++;
-            if (transientCalls < 3) {
+            if (transientCalls <= transientCodes.length) {
                 const err = new Error('transient lock');
-                err.code = transientCalls === 1 ? 'EPERM' : 'EBUSY';
+                err.code = transientCodes[transientCalls - 1];
                 throw err;
             }
         }
     });
-    assert.equal(transientCalls, 3);
+    assert.equal(transientCalls, 4);
+    assert.deepEqual(seenArgs, [['from', 'to'], ['from', 'to'], ['from', 'to'], ['from', 'to']]);
 
     let permanentCalls = 0;
     await assert.rejects(renameWithRetry('from', 'to', {

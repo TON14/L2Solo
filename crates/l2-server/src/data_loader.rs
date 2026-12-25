@@ -5439,20 +5439,28 @@ mod tests {
 
     #[test]
     fn load_html_pages_normalizes_crlf_to_lf() {
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("l2-html-crlf-{unique}"));
-        let html_dir = dir.join("Html");
+        let guard = TempDirGuard(std::env::temp_dir().join(format!(
+            "l2-html-crlf-{}-{unique}",
+            std::process::id()
+        )));
+        let html_dir = guard.0.join("Html");
         fs::create_dir_all(&html_dir).expect("create temp Html dir");
         fs::write(html_dir.join("crlf.html"), b"<html>\r\n<body>Hello\r\n</body>\r\n</html>")
             .expect("write crlf fixture");
         fs::write(html_dir.join("lf.html"), b"<html>\n<body>World\n</body>\n</html>")
             .expect("write lf fixture");
 
-        let pages = load_html_pages(&dir).expect("load_html_pages");
-        let _ = fs::remove_dir_all(&dir);
+        let pages = load_html_pages(&guard.0).expect("load_html_pages");
 
         assert_eq!(
             pages.get("crlf").map(String::as_str),
