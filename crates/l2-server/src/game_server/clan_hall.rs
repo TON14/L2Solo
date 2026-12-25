@@ -7,9 +7,10 @@ use l2_c4_protocol::game_responses::encode_action_failed;
 use l2_clan_core::clan_hall::{
     clan_hall_auction_end, clan_hall_auto_sale_triggered, clan_hall_bid_allowed,
     clan_hall_can_toggle_door, clan_hall_cancel_refund, clan_hall_deposit_outcome,
-    clan_hall_function_fee, clan_hall_rent_fail_outcome, clan_hall_sale_cancel_locked,
-    evaluate_clan_hall_function_set, evaluate_clan_hall_regen, evaluate_clan_hall_rent,
-    evaluate_clan_hall_reserve, settle_clan_hall_auction, ClanHallBid, ClanHallBidInput,
+    clan_hall_function_fee, clan_hall_multi_bid_blocked, clan_hall_rent_fail_outcome,
+    clan_hall_sale_cancel_locked, evaluate_clan_hall_function_set, evaluate_clan_hall_regen,
+    evaluate_clan_hall_rent, evaluate_clan_hall_reserve, settle_clan_hall_auction, ClanHallBid,
+    ClanHallBidInput,
 };
 use l2_clan_core::lifecycle::CLAN_PRIV_CH_OPEN_DOOR;
 use l2_hot_world_core::FLAG_ALIVE;
@@ -192,6 +193,114 @@ pub(super) fn clan_hall_restart_coords(
     Some(def.spawn)
 }
 
+/// Returns the EXP-restore percentage (`0..=50`) configured on `clan_id`'s owned clan hall.
+pub(super) fn clan_hall_exp_restore_pct(store: &WorldStore, clan_id: i64) -> i64 {
+    let Some(row) = store.clan_hall_for_clan(clan_id) else {
+        return 0;
+    };
+    evaluate_clan_hall_regen("exp", row.exp_level).2
+}
+
+/// Returns `(hp_regen_mul, mp_regen_mul)` for an actor belonging to `clan_id` standing
+/// inside its owned clan hall bounds; returns `(1.0, 1.0)` outside or when unowned.
+pub(super) fn clan_hall_regen_multipliers_for_actor(
+    world_data: &LoadedWorldData,
+    store: &WorldStore,
+    clan_id: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> (f64, f64) {
+    if clan_id <= 0 {
+        return (1.0, 1.0);
+    }
+    let Some(row) = store.clan_hall_for_clan(clan_id) else {
+        return (1.0, 1.0);
+    };
+    let Some(def) = hall_def(world_data, row.hall_id) else {
+        return (1.0, 1.0);
+    };
+    let inside = match def.bounds {
+        Some((min_x, max_x, min_y, max_y, min_z, max_z)) => {
+            x >= min_x && x <= max_x && y >= min_y && y <= max_y && z >= min_z && z <= max_z
+        }
+        None => {
+            let dx = i64::from(x) - i64::from(def.spawn.0);
+            let dy = i64::from(y) - i64::from(def.spawn.1);
+            let dz = i64::from(z) - i64::from(def.spawn.2);
+            dx * dx + dy * dy + dz * dz <= 1000 * 1000
+        }
+    };
+    if !inside {
+        return (1.0, 1.0);
+    }
+    let hp_mul = evaluate_clan_hall_regen("hp", row.hp_level).1;
+    let mp_mul = evaluate_clan_hall_regen("mp", row.mp_level).1;
+    (hp_mul, mp_mul)
+}
+
+/// Applies the clan hall HP/MP regen multipliers for `char_id` if it belongs to a clan
+/// owning a hall and is currently standing inside that hall's bounds. Zero lock when clanless.
+pub(super) fn scaled_regen_with_clan_hall(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &WorldState,
+    char_id: i64,
+    clan_id: i64,
+    hp_regen: f64,
+    mp_regen: f64,
+) -> (f64, f64) {
+    if clan_id <= 0 {
+        return (hp_regen, mp_regen);
+    }
+    let Some(snap) = state.hot_world.get_entity(char_id as u32) else {
+        return (hp_regen, mp_regen);
+    };
+    let Ok(st) = store.lock() else {
+        return (hp_regen, mp_regen);
+    };
+    let (hp_mul, mp_mul) = clan_hall_regen_multipliers_for_actor(
+        world_data,
+        &st,
+        clan_id,
+        snap.x.round() as i32,
+        snap.y.round() as i32,
+        snap.z.round() as i32,
+    );
+    (hp_regen * hp_mul, mp_regen * mp_mul)
+}
+
+fn refresh_clan_hall_owner_regen(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    clan_id: i64,
+) {
+    if clan_id <= 0 {
+        return;
+    }
+    let members: Vec<(i64, f64, f64, f64)> = state
+        .sessions
+        .values()
+        .filter_map(|s| {
+            let a = s.actor.as_ref()?;
+            (s.phase == ConnPhase::InWorld && a.clan_id == clan_id).then_some((
+                a.char_id,
+                a.hp_regen_per_s,
+                a.mp_regen_per_s,
+                a.cp_regen_per_s,
+            ))
+        })
+        .collect();
+    for (char_id, base_hp, base_mp, cp_regen) in members {
+        let (hp_r, mp_r) =
+            scaled_regen_with_clan_hall(world_data, store, state, char_id, clan_id, base_hp, base_mp);
+        let _ = state
+            .hot_world
+            .set_regen(char_id as u32, hp_r as f32, mp_r as f32, cp_regen as f32);
+    }
+}
+
 /// Handles `on_npc_talk` for Auctioneers (`7767`), Clan Hall Managers, and Doormen.
 pub(super) fn on_npc_talk_clan_hall(
     world_data: &LoadedWorldData,
@@ -220,7 +329,9 @@ pub(super) fn on_npc_talk_clan_hall(
             hall_id: def.id,
             ..Default::default()
         });
-        let (_fee, hp_mult, _) = evaluate_clan_hall_regen("hp", row.hp_level);
+        let (_hp_fee, hp_mult, _) = evaluate_clan_hall_regen("hp", row.hp_level);
+        let (_mp_fee, mp_mult, _) = evaluate_clan_hall_regen("mp", row.mp_level);
+        let (_exp_fee, _, exp_restore) = evaluate_clan_hall_regen("exp", row.exp_level);
         if is_doorman {
             format!(
                 "{} ({})<br>Door: {}<br><a action=\"bypass -h clan-hall door {}\">Toggle Door</a>",
@@ -231,7 +342,7 @@ pub(super) fn on_npc_talk_clan_hall(
             )
         } else {
             format!(
-                "{} ({}, Grade {})<br>Owner Clan ID: {}<br>HP Regen x{:.2} (Lv {}) | MP Lv {} | EXP Lv {} | Support Lv {}<br>\
+                "{} ({}, Grade {})<br>Owner Clan ID: {}<br>HP Regen x{:.2} (Lv {}) | MP Regen x{:.2} (Lv {}) | EXP Restore {}% (Lv {}) | Support Lv {}<br>\
                  <a action=\"bypass -h clan-hall door {}\">Toggle Door</a><br>\
                  <a action=\"bypass -h clan-hall sell {} {} 7\">List Hall for Sale</a>",
                 def.name,
@@ -240,7 +351,9 @@ pub(super) fn on_npc_talk_clan_hall(
                 row.owner_clan_id,
                 hp_mult,
                 row.hp_level,
+                mp_mult,
                 row.mp_level,
+                exp_restore,
                 row.exp_level,
                 row.support_level,
                 def.id,
@@ -537,20 +650,24 @@ pub(super) fn place_bid(
         } else {
             0
         };
+        let has_any_bid = clan_id > 0 && st.clan_hall_has_bid_for_clan(clan_id);
         let auction_open = row.state == 1 && (row.auction_end_at == 0 || now_sec < row.auction_end_at);
         let minimum = row.minimum_bid.max(def.minimum_bid);
-        let allowed = clan_hall_bid_allowed(&ClanHallBidInput {
-            level,
-            has_clan: clan_id > 0,
-            is_leader,
-            dissolving,
-            already_owns,
-            auction_open,
-            amount,
-            minimum,
-            previous,
-        });
-        if !allowed {
+        let allowed = !clan_hall_multi_bid_blocked(previous, has_any_bid)
+            && clan_hall_bid_allowed(&ClanHallBidInput {
+                level,
+                has_clan: clan_id > 0,
+                is_leader,
+                dissolving,
+                already_owns,
+                auction_open,
+                amount,
+                minimum,
+                previous,
+            });
+        if clan_hall_multi_bid_blocked(previous, has_any_bid) {
+            Err("Your clan already has an active bid on another clan hall.")
+        } else if !allowed {
             Err("Bid rejected (requires clan leader Lv2+, open auction, no owned hall, and bid >= min and > previous).")
         } else {
             let mut updated_row = row;
@@ -866,17 +983,20 @@ pub(super) fn set_function(
                 _ => return,
             }
             st.upsert_clan_hall(&row)
-                .map(|()| out.fee.unwrap_or(0))
+                .map(|()| (clan_id, out.fee.unwrap_or(0)))
                 .map_err(|_| "Failed to update clan hall function.")
         }
     };
     match result {
-        Ok(fee) => ch_html(
-            state,
-            conn_id,
-            &format!("Function {kind} set to level {level} (weekly fee {fee})."),
-            outbound,
-        ),
+        Ok((owner_clan_id, fee)) => {
+            refresh_clan_hall_owner_regen(&runtime.world_data, &runtime.store, state, owner_clan_id);
+            ch_html(
+                state,
+                conn_id,
+                &format!("Function {kind} set to level {level} (weekly fee {fee})."),
+                outbound,
+            );
+        }
         Err(msg) => ch_fail(state, conn_id, &format!("Function update rejected: {msg}."), outbound),
     }
 }
@@ -884,19 +1004,21 @@ pub(super) fn set_function(
 /// Periodic clan-hall tick: triggers unowned auto-sales, settles expired auctions
 /// (refunding losing bidders and paying sellers atomically), and collects weekly rent
 /// plus active function fees with a daily retry over the full grace week.
+/// Returns `true` when the 60-second tick interval elapsed and work ran.
 pub(super) fn tick_clan_halls(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     now_ms: i64,
-) {
+) -> bool {
     if now_ms < state.sim.next_clan_hall_tick_ms {
-        return;
+        return false;
     }
     state.sim.next_clan_hall_tick_ms = now_ms.saturating_add(CH_TICK_INTERVAL_MS);
     let now_sec = now_ms / 1000;
+    let mut regen_refresh_clans = Vec::new();
     let Ok(mut st) = store.lock() else {
-        return;
+        return true;
     };
     for def in &world_data.clan_halls {
         let Ok(mut row) = ensure_hall_row(&mut st, def) else {
@@ -1006,6 +1128,7 @@ pub(super) fn tick_clan_halls(
                     row.mp_level = 0;
                     row.exp_level = 0;
                     row.support_level = 0;
+                    regen_refresh_clans.push(row.owner_clan_id);
                 }
                 if let Err(err) = st.collect_clan_hall_rent_atomic(leader_id, total_due, &row) {
                     eprintln!("clan_hall rent collect tick error (hall {}): {err}", row.hall_id);
@@ -1014,6 +1137,7 @@ pub(super) fn tick_clan_halls(
                 row.cost_fail = row.cost_fail.saturating_add(1);
                 let (next_cost_active, auto_sale) = clan_hall_rent_fail_outcome(row.cost_fail);
                 if repossessed || owner_cleared || auto_sale || !next_cost_active {
+                    regen_refresh_clans.push(row.owner_clan_id);
                     row.owner_clan_id = 0;
                     row.state = 1;
                     row.auction_end_at = clan_hall_auction_end(now_sec, 7);
@@ -1034,6 +1158,11 @@ pub(super) fn tick_clan_halls(
             }
         }
     }
+    drop(st);
+    for clan_id in regen_refresh_clans {
+        refresh_clan_hall_owner_regen(world_data, store, state, clan_id);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -1440,5 +1569,128 @@ mod tests {
         assert_eq!(after.state, 0, "player-listed no-sale must return to idle owned state");
         assert_eq!(after.auction_end_at, 0);
         assert_eq!(after.deposit, 0);
+    }
+
+    #[test]
+    fn clan_hall_multi_bid_guard_regen_html_and_exp_restore() {
+        let (_temp, runtime) = super::super::clan::tests::setup_clan_runtime("clan_hall_multibid");
+        assert!(runtime.world_data.clan_halls.len() >= 2);
+        let def_a = runtime.world_data.clan_halls[0].clone();
+        let def_b = runtime.world_data.clan_halls[1].clone();
+        let mut state = runtime.state.lock().unwrap();
+        let leader = super::super::clan::tests::spawn_clan_player(
+            &runtime,
+            &mut state,
+            1,
+            "headless_1",
+            "HeadlessBidA",
+            50,
+        );
+        let clan_id = {
+            let mut st = runtime.store.lock().unwrap();
+            let c = st.create_clan("MultiBidClan", leader).unwrap();
+            st.set_clan_level(c.id, 3).unwrap();
+            st.insert_adena_stack_for_test(leader, def_a.minimum_bid + def_b.minimum_bid * 2);
+            let mut row_a = ensure_hall_row(&mut st, &def_a).unwrap();
+            row_a.state = 1;
+            row_a.auction_end_at = 1_700_086_400;
+            st.upsert_clan_hall(&row_a).unwrap();
+            let mut row_b = ensure_hall_row(&mut st, &def_b).unwrap();
+            row_b.state = 1;
+            row_b.auction_end_at = 1_700_086_400;
+            st.upsert_clan_hall(&row_b).unwrap();
+            c.id
+        };
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = clan_id;
+        let auc_obj = 776709u32;
+        let mgr_obj = 1285109u32;
+        spawn_talk_npc(&runtime, &mut state, auc_obj, AUCTIONEER_NPC_ID);
+        spawn_talk_npc(&runtime, &mut state, mgr_obj, def_a.manager_ids[0]);
+        set_talk(&mut state, 1, auc_obj, AUCTIONEER_NPC_ID);
+        let mut out = Vec::new();
+
+        // First bid succeeds; second hall bid rejected; raising first hall bid succeeds.
+        place_bid(&runtime, &mut state, 1, def_a.id, def_a.minimum_bid, 1_700_000_000, &mut out);
+        assert!(runtime.store.lock().unwrap().clan_hall_bid_for_clan(def_a.id, clan_id).is_some());
+        place_bid(&runtime, &mut state, 1, def_b.id, def_b.minimum_bid, 1_700_000_001, &mut out);
+        assert!(
+            runtime.store.lock().unwrap().clan_hall_bid_for_clan(def_b.id, clan_id).is_none(),
+            "clan must not hold active bids on multiple halls"
+        );
+        place_bid(&runtime, &mut state, 1, def_a.id, def_a.minimum_bid + 100, 1_700_000_002, &mut out);
+        assert_eq!(
+            runtime.store.lock().unwrap().clan_hall_bid_for_clan(def_a.id, clan_id).unwrap().amount,
+            def_a.minimum_bid + 100
+        );
+
+        // Assign hall A to clan with HP/MP/EXP functions and check bounds-gated regen & HTML & EXP restore.
+        let hp_lvl = l2_clan_core::clan_hall::clan_hall_grade_levels(def_a.grade, "hp")[0];
+        let mp_lvl = l2_clan_core::clan_hall::clan_hall_grade_levels(def_a.grade, "mp")[0];
+        let exp_lvl = l2_clan_core::clan_hall::clan_hall_grade_levels(def_a.grade, "exp")[0];
+        {
+            let mut st = runtime.store.lock().unwrap();
+            let mut row = st.clan_hall_by_id(def_a.id).unwrap();
+            row.owner_clan_id = clan_id;
+            row.state = 0;
+            row.hp_level = hp_lvl;
+            row.mp_level = mp_lvl;
+            row.exp_level = exp_lvl;
+            st.upsert_clan_hall(&row).unwrap();
+            assert_eq!(
+                clan_hall_regen_multipliers_for_actor(
+                    &runtime.world_data,
+                    &st,
+                    clan_id,
+                    def_a.spawn.0,
+                    def_a.spawn.1,
+                    def_a.spawn.2
+                ),
+                (1.0 + hp_lvl as f64 / 100.0, 1.0 + mp_lvl as f64 / 100.0)
+            );
+            assert_eq!(
+                clan_hall_regen_multipliers_for_actor(
+                    &runtime.world_data,
+                    &st,
+                    clan_id,
+                    def_a.spawn.0 + 50_000,
+                    def_a.spawn.1 + 50_000,
+                    def_a.spawn.2
+                ),
+                (1.0, 1.0)
+            );
+            assert_eq!(clan_hall_exp_restore_pct(&st, clan_id), exp_lvl);
+        }
+
+        // Manager NPC HTML displays HP mult, MP mult, and EXP restore %.
+        out.clear();
+        assert!(on_npc_talk_clan_hall(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            mgr_obj,
+            def_a.manager_ids[0],
+            &mut out
+        ));
+        let html = out
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(1, framed) => {
+                    let body = l2_c4_protocol::framing::unframe_body(framed).ok()?;
+                    (body.first() == Some(&0x0f))
+                        .then(|| {
+                            let mut r = l2_c4_protocol::wire::PacketReader::new(body);
+                            let _ = r.read_d().ok()?;
+                            r.read_s().ok()
+                        })
+                        .flatten()
+                }
+                _ => None,
+            })
+            .next()
+            .expect("manager HTML");
+        assert!(html.contains(&format!("HP Regen x{:.2}", 1.0 + hp_lvl as f64 / 100.0)), "html={html}");
+        assert!(html.contains(&format!("MP Regen x{:.2}", 1.0 + mp_lvl as f64 / 100.0)), "html={html}");
+        assert!(html.contains(&format!("EXP Restore {exp_lvl}%")), "html={html}");
     }
 }

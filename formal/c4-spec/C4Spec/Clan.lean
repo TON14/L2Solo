@@ -39,8 +39,8 @@ def memberLimit (level : Int) : Nat :=
   if level ≤ 0 then 10 else if level = 1 then 15 else if level = 2 then 20
   else if level = 3 then 30 else 40
 
-/-- Wall-clock clan join cooldown: 24 real hours in milliseconds. -/
-def joinCooldownMs : Nat := 86400000
+/-- Wall-clock clan join cooldown: 5 days (120 real hours) in milliseconds (pre-C5 C4). -/
+def joinCooldownMs : Nat := 432000000
 
 /-- C4 clan privilege bits. -/
 def cpJoinClan : Nat := 1

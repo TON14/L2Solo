@@ -696,6 +696,7 @@ pub struct ClanHallDef {
     pub minimum_bid: i64,
     pub weekly_rent: i64,
     pub spawn: (i32, i32, i32),
+    pub bounds: Option<(i32, i32, i32, i32, i32, i32)>,
     pub manager_ids: Vec<u32>,
     pub doorman_ids: Vec<u32>,
 }
@@ -3270,6 +3271,16 @@ fn load_clan_halls(data_dir: &Path) -> Result<Vec<ClanHallDef>, DataLoadError> {
                 )
             })
             .unwrap_or((0, 0, 0));
+        let bounds = raw.get("bounds").and_then(|b| {
+            Some((
+                b.get("minX")?.as_i64()? as i32,
+                b.get("maxX")?.as_i64()? as i32,
+                b.get("minY")?.as_i64()? as i32,
+                b.get("maxY")?.as_i64()? as i32,
+                b.get("minZ")?.as_i64()? as i32,
+                b.get("maxZ")?.as_i64()? as i32,
+            ))
+        });
         let manager_ids = raw
             .get("managerIds")
             .and_then(JsonValue::as_array)
@@ -3296,6 +3307,7 @@ fn load_clan_halls(data_dir: &Path) -> Result<Vec<ClanHallDef>, DataLoadError> {
             minimum_bid,
             weekly_rent,
             spawn,
+            bounds,
             manager_ids,
             doorman_ids,
         });

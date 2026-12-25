@@ -631,13 +631,34 @@ impl GameRuntime {
         }
 
         // Non-resurrection restart resolves the pending death entitlement without
-        // restoring EXP (`Revive` -> `DeathExperience.clearPendingRestoration`).
-        super::death::clear_pending_restoration_on_restart(
-            &self.store,
-            state,
-            char_id,
-            restart_decision.reason.unwrap_or("restart_to_town"),
-        );
+        // restoring EXP, except at an owned clan hall with an active EXP recovery function.
+        let ch_exp_restore_pct = if location == 1 && clan_id > 0 {
+            self.store
+                .lock()
+                .ok()
+                .map(|st| super::clan_hall::clan_hall_exp_restore_pct(&st, clan_id))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if ch_exp_restore_pct > 0 {
+            super::death::restore_on_resurrection(
+                &self.world_data,
+                &self.store,
+                state,
+                conn_id,
+                char_id,
+                ch_exp_restore_pct as f64,
+                outbound,
+            );
+        } else {
+            super::death::clear_pending_restoration_on_restart(
+                &self.store,
+                state,
+                char_id,
+                restart_decision.reason.unwrap_or("restart_to_town"),
+            );
+        }
 
         let (dest_x, dest_y, dest_z) = if restart_decision.release_arena {
             super::arena::release_on_restart(state, entity_id, outbound);

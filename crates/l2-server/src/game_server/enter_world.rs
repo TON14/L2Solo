@@ -233,6 +233,24 @@ impl GameRuntime {
             FLAG_ALIVE | FLAG_REAL_PLAYER
         };
         let clamped_hp = if is_dead { 0.0 } else { ch.hp.min(calc_max_hp) };
+        let (login_hp_mul, login_mp_mul) = if ch.clan_id > 0 {
+            self.store
+                .lock()
+                .ok()
+                .map(|st| {
+                    super::clan_hall::clan_hall_regen_multipliers_for_actor(
+                        &self.world_data,
+                        &st,
+                        ch.clan_id,
+                        ch.loc_x,
+                        ch.loc_y,
+                        ch.loc_z,
+                    )
+                })
+                .unwrap_or((1.0, 1.0))
+        } else {
+            (1.0, 1.0)
+        };
         let _ = state.hot_world.upsert_entity(EntitySpec {
             entity_id,
             flags,
@@ -242,8 +260,8 @@ impl GameRuntime {
             max_mp: calc_max_mp as f32,
             cp: ch.cp.min(eff_max_cp) as f32,
             max_cp: eff_max_cp as f32,
-            hp_regen: view.hp_regen_per_s as f32,
-            mp_regen: view.mp_regen_per_s as f32,
+            hp_regen: (view.hp_regen_per_s * login_hp_mul) as f32,
+            mp_regen: (view.mp_regen_per_s * login_mp_mul) as f32,
             cp_regen: view.cp_regen_per_s as f32,
             x: ch.loc_x as f32,
             y: ch.loc_y as f32,

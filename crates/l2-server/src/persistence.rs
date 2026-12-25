@@ -146,6 +146,7 @@ pub struct AllianceRecord {
     pub leader_clan_id: i64,
     pub crest_id: i32,
     pub created_at: i64,
+    pub oust_penalty_expiry: i64,
 }
 
 /// One row of the `clan_halls` table.
@@ -813,7 +814,8 @@ impl WorldStore {
                 name TEXT NOT NULL COLLATE NOCASE UNIQUE,
                 leaderClanId INTEGER NOT NULL,
                 crestId INTEGER NOT NULL DEFAULT 0,
-                createdAt INTEGER NOT NULL DEFAULT 0
+                createdAt INTEGER NOT NULL DEFAULT 0,
+                oustPenaltyExpiry INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS clan_halls (
                 hallId INTEGER PRIMARY KEY,
@@ -1014,6 +1016,11 @@ impl WorldStore {
             "clans",
             "allyOustAt",
             "ALTER TABLE clans ADD COLUMN allyOustAt INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            "alliances",
+            "oustPenaltyExpiry",
+            "ALTER TABLE alliances ADD COLUMN oustPenaltyExpiry INTEGER NOT NULL DEFAULT 0",
         )?;
         ensure_column(
             "clan_halls",
@@ -2190,7 +2197,7 @@ impl WorldStore {
         }
         self.conn
             .query_row(
-                "SELECT id, name, leaderClanId, crestId, createdAt FROM alliances WHERE id = ?1",
+                "SELECT id, name, leaderClanId, crestId, createdAt, oustPenaltyExpiry FROM alliances WHERE id = ?1",
                 params![ally_id],
                 |r| {
                     Ok(AllianceRecord {
@@ -2199,6 +2206,7 @@ impl WorldStore {
                         leader_clan_id: r.get(2)?,
                         crest_id: r.get(3)?,
                         created_at: r.get(4)?,
+                        oust_penalty_expiry: r.get(5)?,
                     })
                 },
             )
@@ -2208,7 +2216,7 @@ impl WorldStore {
     pub fn alliance_by_name(&self, name: &str) -> Option<AllianceRecord> {
         self.conn
             .query_row(
-                "SELECT id, name, leaderClanId, crestId, createdAt FROM alliances WHERE name = ?1 COLLATE NOCASE",
+                "SELECT id, name, leaderClanId, crestId, createdAt, oustPenaltyExpiry FROM alliances WHERE name = ?1 COLLATE NOCASE",
                 params![name.trim()],
                 |r| {
                     Ok(AllianceRecord {
@@ -2217,6 +2225,7 @@ impl WorldStore {
                         leader_clan_id: r.get(2)?,
                         crest_id: r.get(3)?,
                         created_at: r.get(4)?,
+                        oust_penalty_expiry: r.get(5)?,
                     })
                 },
             )
@@ -2250,7 +2259,7 @@ impl WorldStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_err)?;
         tx.execute(
-            "INSERT INTO alliances (name, leaderClanId, crestId, createdAt) VALUES (?1, ?2, 0, ?3)",
+            "INSERT INTO alliances (name, leaderClanId, crestId, createdAt, oustPenaltyExpiry) VALUES (?1, ?2, 0, ?3, 0)",
             params![name, leader_clan_id, now_ms],
         )
         .map_err(sql_err)?;
@@ -2274,6 +2283,7 @@ impl WorldStore {
             leader_clan_id,
             crest_id: 0,
             created_at: now_ms,
+            oust_penalty_expiry: 0,
         })
     }
 
@@ -2302,6 +2312,7 @@ impl WorldStore {
         ally_id: i64,
         clan_id: i64,
         now_ms: i64,
+        oust_penalty_expiry: i64,
     ) -> io::Result<bool> {
         let tx = self
             .conn
@@ -2317,6 +2328,11 @@ impl WorldStore {
             tx.execute(
                 "UPDATE clans SET allyOustAt = ?1 WHERE allyId = ?2 AND id = (SELECT leaderClanId FROM alliances WHERE id = ?2)",
                 params![now_ms, ally_id],
+            )
+            .map_err(sql_err)?;
+            tx.execute(
+                "UPDATE alliances SET oustPenaltyExpiry = ?1 WHERE id = ?2",
+                params![oust_penalty_expiry, ally_id],
             )
             .map_err(sql_err)?;
         }
@@ -3126,18 +3142,147 @@ impl WorldStore {
         character_id: i64,
         join_expiry_time: i64,
     ) -> io::Result<bool> {
-        let updated = self
+        self.remove_clan_member_with_penalty(character_id, 0, join_expiry_time, None)
+    }
+
+    /// Removes one character from its clan atomically, optionally recording the
+    /// clan-side `charPenaltyExpiryTime` lockout (set on leader oust, not voluntary leave).
+    pub fn remove_clan_member_with_penalty(
+        &mut self,
+        character_id: i64,
+        expected_clan_id: i64,
+        join_expiry_time: i64,
+        char_penalty_expiry: Option<i64>,
+    ) -> io::Result<bool> {
+        let tx = self
             .conn
-            .execute(
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let updated = if expected_clan_id > 0 {
+            tx.execute(
+                "UPDATE characters SET clanId = 0, clanPrivileges = 0, title = '', \
+                 clanJoinExpiryTime = ?2 WHERE id = ?1 AND clanId = ?3",
+                params![character_id, join_expiry_time, expected_clan_id],
+            )
+            .map_err(sql_err)?
+        } else {
+            tx.execute(
                 "UPDATE characters SET clanId = 0, clanPrivileges = 0, title = '', \
                  clanJoinExpiryTime = ?2 WHERE id = ?1 AND clanId != 0",
                 params![character_id, join_expiry_time],
             )
-            .map_err(sql_err)?;
+            .map_err(sql_err)?
+        };
+        if updated > 0 {
+            if let (true, Some(penalty_exp)) = (expected_clan_id > 0, char_penalty_expiry) {
+                tx.execute(
+                    "UPDATE clans SET charPenaltyExpiryTime = ?2 WHERE id = ?1",
+                    params![expected_clan_id, penalty_exp],
+                )
+                .map_err(sql_err)?;
+            }
+        }
+        tx.commit().map_err(sql_err)?;
         Ok(updated > 0)
     }
 
-    /// Dissolves the clan when `leader_id` leads it; returns the released member ids.
+    /// Schedules a C4 7-day pending clan dissolution and records the leader's
+    /// 10-day `clanCreateExpiryTime` penalty atomically.
+    pub fn schedule_clan_dissolve(
+        &mut self,
+        clan_id: i64,
+        leader_id: i64,
+        now_ms: i64,
+        dissolving_expiry: i64,
+        create_expiry: i64,
+    ) -> io::Result<Result<(), &'static str>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let row: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT leaderId, dissolvingExpiryTime FROM clans WHERE id = ?1",
+                params![clan_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some((db_leader, existing_expiry)) = row else {
+            return Ok(Err("no_clan"));
+        };
+        if db_leader != leader_id {
+            return Ok(Err("not_leader"));
+        }
+        if existing_expiry > now_ms {
+            return Ok(Err("already_dissolving"));
+        }
+        let owns_hall: bool = tx
+            .query_row(
+                "SELECT 1 FROM clan_halls WHERE ownerClanId = ?1 LIMIT 1",
+                params![clan_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(sql_err)?
+            .unwrap_or(false);
+        let has_bid: bool = tx
+            .query_row(
+                "SELECT 1 FROM clan_hall_bids WHERE clanId = ?1 LIMIT 1",
+                params![clan_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(sql_err)?
+            .unwrap_or(false);
+        if owns_hall || has_bid {
+            return Ok(Err("clan_hall_owned_or_bid"));
+        }
+        tx.execute(
+            "UPDATE clans SET dissolvingExpiryTime = ?2 WHERE id = ?1",
+            params![clan_id, dissolving_expiry],
+        )
+        .map_err(sql_err)?;
+        tx.execute(
+            "UPDATE characters SET clanCreateExpiryTime = ?2 WHERE id = ?1",
+            params![leader_id, create_expiry],
+        )
+        .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        Ok(Ok(()))
+    }
+
+    /// Finalizes every clan whose 7-day pending dissolution expiry has elapsed,
+    /// clearing member links while preserving the leader's 10-day `clanCreateExpiryTime`.
+    pub fn finalize_expired_dissolving_clans(
+        &mut self,
+        now_ms: i64,
+    ) -> io::Result<Vec<(i64, Vec<i64>)>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let due_ids: Vec<i64> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM clans WHERE dissolvingExpiryTime > 0 AND dissolvingExpiryTime <= ?1 ORDER BY id",
+                )
+                .map_err(sql_err)?;
+            let rows = stmt
+                .query_map(params![now_ms], |r| r.get::<_, i64>(0))
+                .map_err(sql_err)?;
+            rows.filter_map(Result::ok).collect()
+        };
+        let mut finalized = Vec::with_capacity(due_ids.len());
+        for clan_id in due_ids {
+            let members = tx_finalize_clan_dissolve(&tx, clan_id, false)?;
+            finalized.push((clan_id, members));
+        }
+        tx.commit().map_err(sql_err)?;
+        Ok(finalized)
+    }
+
+    /// Dissolves the clan immediately when `leader_id` leads it; returns the released member ids.
     pub fn dissolve_clan(
         &mut self,
         clan_id: i64,
@@ -3158,63 +3303,7 @@ impl WorldStore {
         if leader != Some(leader_id) {
             return Ok(None);
         }
-        let mut stmt = tx
-            .prepare("SELECT id FROM characters WHERE clanId = ?1 ORDER BY id")
-            .map_err(sql_err)?;
-        let member_ids: Vec<i64> = stmt
-            .query_map(params![clan_id], |r| r.get(0))
-            .map_err(sql_err)?
-            .filter_map(Result::ok)
-            .collect();
-        drop(stmt);
-        tx.execute(
-            "UPDATE characters SET clanId = 0, clanPrivileges = 0, title = '', \
-             clanJoinExpiryTime = 0, clanCreateExpiryTime = 0 WHERE clanId = ?1",
-            params![clan_id],
-        )
-        .map_err(sql_err)?;
-        tx.execute(
-            "DELETE FROM clan_wars WHERE attackerClanId = ?1 OR defenderClanId = ?1",
-            params![clan_id],
-        )
-        .map_err(sql_err)?;
-        // If this clan leads an alliance, dissolve the alliance atomically so no
-        // member clans remain attached to a deleted leader clan.
-        let led_alliances: Vec<i64> = {
-            let mut stmt = tx
-                .prepare("SELECT id FROM alliances WHERE leaderClanId = ?1")
-                .map_err(sql_err)?;
-            let rows = stmt
-                .query_map(params![clan_id], |r| r.get::<_, i64>(0))
-                .map_err(sql_err)?;
-            rows.filter_map(Result::ok).collect()
-        };
-        for ally_id in led_alliances {
-            let crest_id: Option<i32> = tx
-                .query_row(
-                    "SELECT crestId FROM alliances WHERE id = ?1",
-                    params![ally_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(sql_err)?;
-            if let Some(cid) = crest_id.filter(|&c| c != 0) {
-                tx.execute(
-                    "DELETE FROM clan_crests WHERE id = ?1 AND kind = 'ally'",
-                    params![cid],
-                )
-                .map_err(sql_err)?;
-            }
-            tx.execute(
-                "UPDATE clans SET allyId = 0, allyName = '', allyCrestId = 0 WHERE allyId = ?1",
-                params![ally_id],
-            )
-            .map_err(sql_err)?;
-            tx.execute("DELETE FROM alliances WHERE id = ?1", params![ally_id])
-                .map_err(sql_err)?;
-        }
-        tx.execute("DELETE FROM clans WHERE id = ?1", params![clan_id])
-            .map_err(sql_err)?;
+        let member_ids = tx_finalize_clan_dissolve(&tx, clan_id, true)?;
         tx.commit().map_err(sql_err)?;
         Ok(Some(member_ids))
     }
@@ -5129,6 +5218,80 @@ fn tx_clan_hall_bids(tx: &Connection, hall_id: i64) -> io::Result<Vec<ClanHallBi
         out.push(r.map_err(sql_err)?);
     }
     Ok(out)
+}
+
+fn tx_finalize_clan_dissolve(
+    tx: &Connection,
+    clan_id: i64,
+    reset_create_expiry: bool,
+) -> io::Result<Vec<i64>> {
+    let mut stmt = tx
+        .prepare("SELECT id FROM characters WHERE clanId = ?1 ORDER BY id")
+        .map_err(sql_err)?;
+    let member_ids: Vec<i64> = stmt
+        .query_map(params![clan_id], |r| r.get(0))
+        .map_err(sql_err)?
+        .filter_map(Result::ok)
+        .collect();
+    drop(stmt);
+    if reset_create_expiry {
+        tx.execute(
+            "UPDATE characters SET clanId = 0, clanPrivileges = 0, title = '', \
+             clanJoinExpiryTime = 0, clanCreateExpiryTime = 0 WHERE clanId = ?1",
+            params![clan_id],
+        )
+        .map_err(sql_err)?;
+    } else {
+        tx.execute(
+            "UPDATE characters SET clanId = 0, clanPrivileges = 0, title = '', \
+             clanJoinExpiryTime = 0 WHERE clanId = ?1",
+            params![clan_id],
+        )
+        .map_err(sql_err)?;
+    }
+    tx.execute(
+        "DELETE FROM clan_wars WHERE attackerClanId = ?1 OR defenderClanId = ?1",
+        params![clan_id],
+    )
+    .map_err(sql_err)?;
+    // If this clan leads an alliance, dissolve the alliance atomically so no
+    // member clans remain attached to a deleted leader clan.
+    let led_alliances: Vec<i64> = {
+        let mut stmt = tx
+            .prepare("SELECT id FROM alliances WHERE leaderClanId = ?1")
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![clan_id], |r| r.get::<_, i64>(0))
+            .map_err(sql_err)?;
+        rows.filter_map(Result::ok).collect()
+    };
+    for ally_id in led_alliances {
+        let crest_id: Option<i32> = tx
+            .query_row(
+                "SELECT crestId FROM alliances WHERE id = ?1",
+                params![ally_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        if let Some(cid) = crest_id.filter(|&c| c != 0) {
+            tx.execute(
+                "DELETE FROM clan_crests WHERE id = ?1 AND kind = 'ally'",
+                params![cid],
+            )
+            .map_err(sql_err)?;
+        }
+        tx.execute(
+            "UPDATE clans SET allyId = 0, allyName = '', allyCrestId = 0 WHERE allyId = ?1",
+            params![ally_id],
+        )
+        .map_err(sql_err)?;
+        tx.execute("DELETE FROM alliances WHERE id = ?1", params![ally_id])
+            .map_err(sql_err)?;
+    }
+    tx.execute("DELETE FROM clans WHERE id = ?1", params![clan_id])
+        .map_err(sql_err)?;
+    Ok(member_ids)
 }
 
 fn tx_upsert_clan_hall(conn: &Connection, row: &ClanHallRow) -> io::Result<()> {

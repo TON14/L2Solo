@@ -1357,11 +1357,11 @@
         "now": 1000
       },
       "expected": {
-        "joinExpiry": 86401000,
-        "remainingMs": 86400000,
+        "joinExpiry": 432001000,
+        "remainingMs": 432000000,
         "canJoin": false,
         "canCreate": false,
-        "remainingText": "24h 0m"
+        "remainingText": "120h 0m"
       },
       "provenance": {
         "method": "reference_formula",
@@ -1390,10 +1390,10 @@
       "arithmetic": "integer+time",
       "inputs": {
         "removedAt": 1000,
-        "now": 86400999
+        "now": 432000999
       },
       "expected": {
-        "joinExpiry": 86401000,
+        "joinExpiry": 432001000,
         "remainingMs": 1,
         "canJoin": false,
         "canCreate": false,
@@ -1426,10 +1426,10 @@
       "arithmetic": "integer+time",
       "inputs": {
         "removedAt": 1000,
-        "now": 86401000
+        "now": 432001000
       },
       "expected": {
-        "joinExpiry": 86401000,
+        "joinExpiry": 432001000,
         "remainingMs": 0,
         "canJoin": true,
         "canCreate": true,
@@ -1462,10 +1462,10 @@
       "arithmetic": "integer+time",
       "inputs": {
         "removedAt": 1000,
-        "now": 86401001
+        "now": 432001001
       },
       "expected": {
-        "joinExpiry": 86401000,
+        "joinExpiry": 432001000,
         "remainingMs": 0,
         "canJoin": true,
         "canCreate": true,
@@ -1842,7 +1842,7 @@
         "clanId": 0,
         "privileges": 0,
         "title": "",
-        "joinExpiry": 86405000
+        "joinExpiry": 432005000
       },
       "provenance": {
         "method": "reference_formula",
@@ -1922,7 +1922,7 @@
         "clanId": 0,
         "privileges": 0,
         "title": "",
-        "joinExpiry": 86405000
+        "joinExpiry": 432005000
       },
       "provenance": {
         "method": "reference_formula",

@@ -29,8 +29,8 @@ theorem memberLimit_bounds (level : Int) : 10 ≤ memberLimit level ∧ memberLi
       · omega
       · split <;> omega
 
-theorem joinCooldownMs_eq : joinCooldownMs = 86400000 := rfl
-theorem joinCooldownMs_hours : joinCooldownMs = 24 * 60 * 60 * 1000 := rfl
+theorem joinCooldownMs_eq : joinCooldownMs = 432000000 := rfl
+theorem joinCooldownMs_hours : joinCooldownMs = 120 * 60 * 60 * 1000 := rfl
 
 theorem cpAll_eq : cpAll = 2047 := rfl
 theorem cpAll_eq_pow : cpAll = 2 ^ 11 - 1 := by decide
@@ -323,7 +323,7 @@ theorem initialClanState_expiries :
     initialClanState.joinExpiry = 0 ∧ initialClanState.createExpiry = 0 := by decide
 
 theorem joinExpiryAfterRemoval_eq (now : Int) :
-    joinExpiryAfterRemoval now = now + 86400000 := by
+    joinExpiryAfterRemoval now = now + 432000000 := by
   unfold joinExpiryAfterRemoval joinCooldownMs
   simp
 
@@ -333,15 +333,15 @@ theorem joinCooldownActive_iff (expiry now : Int) :
 
 theorem joinCooldownActive_just_removed :
     joinCooldownActive (joinExpiryAfterRemoval 1000) 1000 = true := by decide
-theorem joinCooldownActive_23h59m59s : joinCooldownActive 86401000 86400999 = true := by decide
-theorem joinCooldownActive_exact_24h : joinCooldownActive 86401000 86401000 = false := by decide
-theorem joinCooldownActive_after : joinCooldownActive 86401000 86401001 = false := by decide
+theorem joinCooldownActive_23h59m59s : joinCooldownActive 432001000 432000999 = true := by decide
+theorem joinCooldownActive_exact_24h : joinCooldownActive 432001000 432001000 = false := by decide
+theorem joinCooldownActive_after : joinCooldownActive 432001000 432001001 = false := by decide
 
 theorem joinCooldownRemaining_just_removed :
-    joinCooldownRemaining (joinExpiryAfterRemoval 1000) 1000 = 86400000 := by decide
-theorem joinCooldownRemaining_one_ms : joinCooldownRemaining 86401000 86400999 = 1 := by decide
-theorem joinCooldownRemaining_exact : joinCooldownRemaining 86401000 86401000 = 0 := by decide
-theorem joinCooldownRemaining_after : joinCooldownRemaining 86401000 86401001 = 0 := by decide
+    joinCooldownRemaining (joinExpiryAfterRemoval 1000) 1000 = 432000000 := by decide
+theorem joinCooldownRemaining_one_ms : joinCooldownRemaining 432001000 432000999 = 1 := by decide
+theorem joinCooldownRemaining_exact : joinCooldownRemaining 432001000 432001000 = 0 := by decide
+theorem joinCooldownRemaining_after : joinCooldownRemaining 432001000 432001001 = 0 := by decide
 theorem joinCooldownRemaining_nonneg (expiry now : Int) :
     0 ≤ joinCooldownRemaining expiry now := by
   unfold joinCooldownRemaining; exact Int.le_max_left _ _
@@ -630,7 +630,7 @@ theorem dissolveCheck_code_iff (inClan isLeader hallOwnedOrBid : Bool) (c : Diss
 theorem removedMember_fields (now : Int) (m : MemberRecord) :
     (removedMember now m).clanId = 0 ∧ (removedMember now m).privileges = 0 ∧
     (removedMember now m).title = [] ∧
-    (removedMember now m).joinExpiry = now + 86400000 := by
+    (removedMember now m).joinExpiry = now + 432000000 := by
   unfold removedMember joinExpiryAfterRemoval joinCooldownMs
   simp
 

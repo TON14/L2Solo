@@ -27,8 +27,14 @@ pub const CLAN_CREST_MIN_LEVEL: i32 = 3;
 pub const MAX_CLAN_TITLE_UTF16: usize = 32;
 /// Maximum clan crest payload size in bytes.
 pub const MAX_CLAN_CREST_BYTES: usize = 256;
-/// C4 player clan leave/oust join-and-create cooldown (24h).
-pub const CLAN_JOIN_COOLDOWN_MS: i64 = 86_400_000;
+/// C4 player clan leave/oust join-and-create cooldown (5 days, pre-C5).
+pub const CLAN_JOIN_COOLDOWN_MS: i64 = 5 * 86_400_000;
+/// C4 clan-side invite lockout when a leader ousts a member (5 days, pre-C5).
+pub const CLAN_CHAR_PENALTY_MS: i64 = 5 * 86_400_000;
+/// C4 pending clan dissolution window (7 days).
+pub const CLAN_DISSOLVE_PENDING_MS: i64 = 7 * 86_400_000;
+/// C4 leader clan-creation cooldown after initiating dissolution (10 days).
+pub const CLAN_CREATE_PENALTY_MS: i64 = 10 * 86_400_000;
 /// Maximum player-path C4 clan level.
 pub const CLAN_MAX_LEVEL: i32 = 5;
 
@@ -199,7 +205,7 @@ pub struct ClanCooldownState {
     pub remaining_text: Option<String>,
 }
 
-/// Computes the 24h C4 join/create cooldown remaining state from `removed_at` and `now`.
+/// Computes the 5-day C4 join/create cooldown remaining state from `removed_at` and `now`.
 pub fn clan_join_cooldown(removed_at: i64, now: i64) -> ClanCooldownState {
     let join_expiry = removed_at.saturating_add(CLAN_JOIN_COOLDOWN_MS);
     let remaining_ms = join_expiry.saturating_sub(now).max(0);
@@ -219,6 +225,27 @@ pub fn clan_join_cooldown(removed_at: i64, now: i64) -> ClanCooldownState {
         can_create: !active,
         remaining_text,
     }
+}
+
+/// Returns the clan-side invite lockout expiry (`now + 5d`) after a leader ousts a member.
+#[inline]
+pub fn clan_oust_penalty_expiry(now: i64) -> i64 {
+    now.saturating_add(CLAN_CHAR_PENALTY_MS)
+}
+
+/// Returns `(dissolving_expiry, leader_create_expiry)` = `(now + 7d, now + 10d)` for C4 clan dissolution.
+#[inline]
+pub fn clan_dissolve_expiries(now: i64) -> (i64, i64) {
+    (
+        now.saturating_add(CLAN_DISSOLVE_PENDING_MS),
+        now.saturating_add(CLAN_CREATE_PENALTY_MS),
+    )
+}
+
+/// Returns the alliance-level invite lockout expiry (`now_ms + 24h`) after ousting a clan.
+#[inline]
+pub fn alliance_oust_penalty_expiry(now_ms: i64) -> i64 {
+    now_ms.saturating_add(ALLIANCE_OUST_DISMISS_PENALTY_HOURS * 3_600_000)
 }
 
 /// Post-exit cleared member state for leave/oust.
@@ -664,10 +691,17 @@ mod tests {
             check_clan_level_up(-1, true, false, 100_000, 1_000_000, None),
             Err("invalid_level")
         );
-        let cd = clan_join_cooldown(1000, 86_400_999);
+        let cd = clan_join_cooldown(1000, 5 * 86_400_000 + 999);
         assert_eq!(cd.remaining_ms, 1);
         assert_eq!(cd.remaining_text.as_deref(), Some("0h 1m"));
         assert!(!cd.can_join);
+        assert!(clan_join_cooldown(1000, 5 * 86_400_000 + 1000).can_join);
+        assert_eq!(clan_oust_penalty_expiry(1000), 1000 + 5 * 86_400_000);
+        assert_eq!(
+            clan_dissolve_expiries(1000),
+            (1000 + 7 * 86_400_000, 1000 + 10 * 86_400_000)
+        );
+        assert_eq!(alliance_oust_penalty_expiry(1000), 1000 + 24 * 3_600_000);
         assert_eq!(check_set_clan_privileges(true, true, false, true, 4095.0), Ok(CLAN_PRIV_ALL));
         assert_eq!(check_set_clan_privileges(true, true, false, true, 1.5), Err("invalid_privileges"));
         assert_eq!(check_set_clan_crest(true, CLAN_PRIV_MANAGE_CREST, false, 0, 0), Ok(true));

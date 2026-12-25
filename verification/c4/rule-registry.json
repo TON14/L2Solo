@@ -66986,7 +66986,7 @@
       ]
     },
     "oracle-vectors/clan-hall.json": {
-      "sha256": "0dee3976590584ab919ced08779aabf234fd18c2927f074c8f6597ceb04f133b",
+      "sha256": "22586541b000fa6f8af16c96ee3cd5f3541fc6c43c241598a4a48dc0bc47ba7e",
       "rules": [
         "clan_hall.auction_and_rent",
         "clan_hall.functions"
@@ -67026,7 +67026,7 @@
       ]
     },
     "oracle-vectors/clan-lifecycle.json": {
-      "sha256": "06fa57d30894a3abd6412a3bdc83ba1ef6be0b66e2d93bb554b782b5acf880a3",
+      "sha256": "b65098142b52995edd83f6fbef9e41db97defc7cbc8a99e2f9b78f33225738ae",
       "rules": [
         "clan.creation_requirements",
         "clan.name_validation",

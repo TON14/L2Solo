@@ -2052,7 +2052,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Alliance oust 24h penalty",
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::alliance_oust_24h_penalty"],
-        gap_reason: "Schema column-name check only; an unused column passes without live oust lockout.",
+        gap_reason: "alliances.oustPenaltyExpiry persistence and dual-side 24h invite/accept lockouts are fixed and unit-tested; live unseeded TCP E2E requires a Lv5 clan (Proof of Blood 1419 has no unseeded shop/drop acquisition path).",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2061,7 +2061,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Clan Hall function billing & regen multiplier",
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::clan_hall_function_billing_and_regen_mul"],
-        gap_reason: "1.2..=5.0 range passes a hardcoded 1.5; handler only prints HTML and omits billing, MP, and EXP regen.",
+        gap_reason: "HP/MP regen multipliers (1+level/100), bounds-gated hot-world regen scaling, Manager HTML, and CH EXP restore on restart are fixed and unit-tested; live unseeded TCP E2E requires winning a 24h+ auction and waiting for 7d billing without SQL writes.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2097,7 +2097,7 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         title: "Crest size, alliance war stop, multi-bid & CH funcs",
         status: ContractStatus::StubBypassable,
         linked_checks: &["c4_endgame_systems::crest_size_alliance_war_stop_multibid_ch_funcs"],
-        gap_reason: "Lv1 negative-only check; 4 of 5 named systems are untested.",
+        gap_reason: "Multi-bid guard fixed and unit-tested; crest cap (256B DXT1 DDS in game_requests.rs, C4Spec/Clan.lean, and blocking clan.title_and_crest) conflicts with oracle 512..=3072B hypothesis, and alliance dissolve guard/war stop/live CH funcs remain untested live.",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2122,9 +2122,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d7.clan_penalties_5d_7d_10d",
         domain: DomainId::Domain7,
         title: "Clan leave/kick (5d), dissolve (7d) & create (10d) penalties",
-        status: ContractStatus::StubBypassable,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_endgame_systems::clan_penalties_5d_7d_10d"],
-        gap_reason: "Checks lower bounds on raw SQLite expiry columns only; omits upper bounds, live TCP rejoin/reinvite/recreate refusal, and voluntary clan leave.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
