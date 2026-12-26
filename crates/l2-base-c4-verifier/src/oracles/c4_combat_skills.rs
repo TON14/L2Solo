@@ -73,7 +73,7 @@ use crate::oracles::{
 };
 use crate::smokes::{dist_2d, select_target, wait_for_mob};
 use crate::wire_client::{
-    decode_abnormal_status_entries, decode_confirm_dlg, decode_door_info,
+    decode_abnormal_status_entries, decode_attack_packet, decode_confirm_dlg, decode_door_info,
     decode_door_status_update, decode_etc_status_update, decode_items_list,
     decode_magic_skill_use, decode_npc_abnormal_mask, decode_purchase_list, decode_skills_list,
     decode_speak, decode_status_update, decode_system_message, decode_user_info, C4WireClient,
@@ -81,6 +81,13 @@ use crate::wire_client::{
 };
 
 pub(crate) const GROUP: &str = "c4_combat_skills";
+
+fn magic_skill_launched_matches(body: &[u8], expected_actor_id: i32, expected_skill_id: i32) -> bool {
+    body.len() >= 17
+        && body[0] == 0x76
+        && i32::from_le_bytes([body[1], body[2], body[3], body[4]]) == expected_actor_id
+        && i32::from_le_bytes([body[5], body[6], body[7], body[8]]) == expected_skill_id
+}
 
 const ACCOUNT_1: &str = "headless_1";
 const CHAR_1: &str = "HeadlessChar1";
@@ -3880,10 +3887,20 @@ fn check_new_1_8_operators_and_territory(
             Ok((false, format!("saw_resist={saw_resist} last_mask={last_mask:?}")))
         };
         let verify_petrified_immunity = |client: &mut C4WireClient, target_oid: i32, tx: i32, ty: i32, tz: i32| -> Result<bool, String> {
+            let actor_id = client.actor_id().ok_or("missing bd actor_id for petrify immunity")?;
             let seq_hit = client.next_seq();
             let _ = client.attack(target_oid, tx, ty, tz, false);
             client.pump(Duration::from_millis(1800));
             let _ = stop_auto_attack(client, (tx + 25, ty, tz));
+            let swung = client.packets_from(seq_hit).any(|p| {
+                p.opcode == Some(0x05)
+                    && decode_attack_packet(&p.body).is_ok_and(|atk| {
+                        atk.attacker_id == actor_id && atk.hits.iter().any(|&(tid, _, _)| tid == target_oid)
+                    })
+            });
+            if !swung {
+                return Err("medusa_petrified_immunity_swing_not_observed".to_string());
+            }
             Ok(client.packets_from(seq_hit).any(|p| {
                 p.opcode == Some(0x0e)
                     && decode_status_update(&p.body)
@@ -3973,27 +3990,140 @@ fn check_new_1_8_operators_and_territory(
         if nec.wait_packet(seq_p1163, Duration::from_secs(2), |p| p.opcode == Some(0x25)).is_err() {
             gaps.push("confusion_skill_1163_not_rejected_on_player".to_string());
         }
-        nec.logout_graceful(Duration::from_secs(1));
-
-        // 2a-pos. Madness (1105) positive control: cast accepted on live mob and mob stops attacking caster.
-        let cmob = wait_for_mob(&mut wz, YOUNG_KELTIR_ID, true, &std::collections::HashSet::new(), 3500.0, timeout)?;
-        admin_teleport_and_appear(&mut wz, cmob.x + 70, cmob.y, cmob.z, timeout)?;
-        select_target(&mut wz, cmob.object_id, cmob.x, cmob.y, cmob.z, timeout).map_err(|e| format!("madness_mob_select: {e}"))?;
-        let mut mad_landed = false;
-        for _attempt in 0..4 {
-            let seq_mad = wz.next_seq();
-            wz.skill_use(1105, false, false)?;
-            if wz.wait_packet(seq_mad, Duration::from_secs(5), |p| {
-                p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1105)
-            }).is_ok() {
-                mad_landed = true;
-                break;
+        // 2a-pos. Madness (1105) & Curse Discord (1163) positive controls:
+        // verify each debuff lands on a live Young Keltir and makes it chase (0x60 MoveToPawn)
+        // or Attack (0x05) a DIFFERENT mob (never the caster).
+        let cast_confusion_retarget = |caster: &mut C4WireClient, skill_id: i32, spot: (i32, i32, i32), excl: &mut std::collections::HashSet<i32>, label: &str| -> Result<(bool, String), String> {
+            let caster_id = caster.actor_id().ok_or("missing caster actor_id for confusion")?;
+            admin_teleport_and_appear(caster, spot.0, spot.1, spot.2, timeout)?;
+            let cmob = wait_for_mob(caster, YOUNG_KELTIR_ID, true, excl, 1200.0, timeout)?;
+            excl.insert(cmob.object_id);
+            admin_teleport_and_appear(caster, cmob.x + 70, cmob.y, cmob.z, timeout)?;
+            select_target(caster, cmob.object_id, cmob.x, cmob.y, cmob.z, timeout)
+                .map_err(|e| format!("{label}_mob_select: {e}"))?;
+            let mut diags = Vec::new();
+            let seq_c = caster.next_seq();
+            caster.skill_use(skill_id, false, false)?;
+            let msu_ok = caster
+                .wait_packet(seq_c, Duration::from_secs(5), |p| {
+                    p.opcode == Some(0x48)
+                        && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == skill_id)
+                })
+                .is_ok();
+            if !msu_ok {
+                return Ok((false, format!("no_0x48:mob={}", cmob.object_id)));
             }
+            let deadline = Instant::now() + Duration::from_secs(14);
+            let mut resisted = false;
+            let mut saw_76 = false;
+            let mut seen_60 = Vec::new();
+            let mut seen_05 = Vec::new();
+            while Instant::now() < deadline {
+                let _ = caster.poll_packet(Duration::from_millis(120));
+                for p in caster.packets_from(seq_c) {
+                    if p.opcode == Some(0x76) && magic_skill_launched_matches(&p.body, caster_id, skill_id) {
+                        saw_76 = true;
+                    } else if p.opcode == Some(0x64)
+                        && decode_system_message(&p.body).is_ok_and(|sm| sm.message_id == 158)
+                    {
+                        resisted = true;
+                    } else if p.opcode == Some(0x60) && p.body.len() >= 9 {
+                        let src = i32::from_le_bytes([p.body[1], p.body[2], p.body[3], p.body[4]]);
+                        let dst = i32::from_le_bytes([p.body[5], p.body[6], p.body[7], p.body[8]]);
+                        if src == cmob.object_id {
+                            if !seen_60.contains(&dst) {
+                                seen_60.push(dst);
+                            }
+                            if dst != caster_id && dst != cmob.object_id {
+                                return Ok((true, format!("0x60:{src}->{dst}")));
+                            }
+                        }
+                    } else if p.opcode == Some(0x05) {
+                        if let Ok(atk) = decode_attack_packet(&p.body) {
+                            if atk.attacker_id == cmob.object_id {
+                                for &(tid, _, _) in &atk.hits {
+                                    if !seen_05.contains(&tid) {
+                                        seen_05.push(tid);
+                                    }
+                                    if tid != caster_id && tid != cmob.object_id {
+                                        return Ok((true, format!("0x05:{}->{tid}", atk.attacker_id)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if resisted {
+                    break;
+                }
+            }
+            diags.push(format!("mob={},caster={caster_id},saw_76={saw_76},resist={resisted},60={seen_60:?},05={seen_05:?}", cmob.object_id));
+            Ok((false, diags.join(",")))
+        };
+        // Use dense Young Keltir spawn pairs (285u and 335u apart, well within the 600u confusion radius).
+        const KELTIR_PAIR_MAD: (i32, i32, i32) = (-74_250, 256_558, -3_120);
+        const KELTIR_PAIR_DISC: (i32, i32, i32) = (-73_186, 254_866, -3_280);
+        let mut conf_excl = std::collections::HashSet::new();
+        let (mut mad_ok, mut mad_diag) = cast_confusion_retarget(&mut wz, 1105, KELTIR_PAIR_MAD, &mut conf_excl, "madness")?;
+        if !mad_ok {
+            let mut mad_diags = vec![format!("try1:{mad_diag}")];
+            for idx in 2..=3 {
+                let acct = format!("headless_om{idx}");
+                let ch = format!("HeadlessOm{idx}");
+                let (mut wz2, _) = login_or_create_char(game_port, &acct, &ch, 49, timeout)?;
+                let tr: Result<(bool, String), String> = (|| {
+                    admin_set_level(&mut wz2, 40, timeout)?;
+                    admin_change_class(&mut wz2, 50, timeout)?;
+                    admin_change_class(&mut wz2, 51, timeout)?;
+                    admin_full_buff(&mut wz2, timeout)?;
+                    let mut empty = std::collections::HashSet::new();
+                    cast_confusion_retarget(&mut wz2, 1105, KELTIR_PAIR_MAD, &mut empty, "madness")
+                })();
+                wz2.logout_graceful(Duration::from_secs(1));
+                let (ok, d) = tr?;
+                mad_diags.push(format!("try{idx}:{d}"));
+                if ok {
+                    mad_ok = true;
+                    break;
+                }
+            }
+            mad_diag = mad_diags.join("; ");
         }
-        if !mad_landed {
-            gaps.push("madness_1105_cast_not_accepted_on_mob".to_string());
+        if !mad_ok {
+            gaps.push(format!("madness_1105_did_not_retarget_mob_to_other_npc({mad_diag})"));
         }
-        wz.pump(Duration::from_millis(2500));
+        let mut disc_excl = std::collections::HashSet::new();
+        let (mut disc_ok, mut disc_diag) = cast_confusion_retarget(&mut nec, 1163, KELTIR_PAIR_DISC, &mut disc_excl, "discord")?;
+        if !disc_ok {
+            let mut disc_diags = vec![format!("try1:{disc_diag}")];
+            for idx in 2..=3 {
+                let acct = format!("headless_od{idx}");
+                let ch = format!("HeadlessOd{idx}");
+                let (mut nec2, _) = login_or_create_char(game_port, &acct, &ch, HUMAN_MYSTIC_CLASS_ID, timeout)?;
+                let tr: Result<(bool, String), String> = (|| {
+                    admin_set_level(&mut nec2, 40, timeout)?;
+                    admin_change_class(&mut nec2, WIZARD_CLASS_ID, timeout)?;
+                    admin_change_class(&mut nec2, 13, timeout)?;
+                    admin_full_buff(&mut nec2, timeout)?;
+                    let mut empty = std::collections::HashSet::new();
+                    cast_confusion_retarget(&mut nec2, 1163, KELTIR_PAIR_DISC, &mut empty, "discord")
+                })();
+                nec2.logout_graceful(Duration::from_secs(1));
+                let (ok, d) = tr?;
+                disc_diags.push(format!("try{idx}:{d}"));
+                if ok {
+                    disc_ok = true;
+                    break;
+                }
+            }
+            disc_diag = disc_diags.join("; ");
+        }
+        if !disc_ok {
+            gaps.push(format!("discord_1163_did_not_retarget_mob_to_other_npc({disc_diag})"));
+        }
+        // Return wz to YOUNG_KELTIR_SPOT for Fear (1092).
+        admin_teleport_and_appear(&mut wz, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
+        nec.logout_graceful(Duration::from_secs(1));
 
         // 2b. Fear (1092) positive control: mob flees away (MoveToLocation 0x01 filtered by exact mob.object_id)!
         let mob = wait_for_mob(&mut wz, YOUNG_KELTIR_ID, true, &std::collections::HashSet::new(), 3500.0, timeout)?;
@@ -4099,8 +4229,14 @@ fn check_new_1_8_operators_and_territory(
         let _ = da.wait_packet(seq_v, Duration::from_secs(3), |p| {
             p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 368)
         }).map_err(|e| format!("Vengeance 368 cast not accepted: {e}"))?;
-        da.pump(Duration::from_millis(1600));
-        let ui_after = latest_user_info_for(&da, da_id, seq_v).ok_or("missing da UserInfo after 368")?;
+        let ui_after_pkt = da
+            .wait_packet(seq_v, Duration::from_secs(5), |p| {
+                p.opcode == Some(0x04)
+                    && decode_user_info(&p.body)
+                        .is_ok_and(|ui| ui.actor_id == da_id && ui.p_def >= ui_before.p_def + 5000)
+            })
+            .map_err(|e| format!("missing da UserInfo with Vengeance 368 P.Def bonus: {e}"))?;
+        let ui_after = decode_user_info(&ui_after_pkt.body).map_err(|e| format!("decode da UserInfo: {e}"))?;
         if ui_after.p_def - ui_before.p_def < 5000 || ui_after.m_def - ui_before.m_def < 3500 {
             gaps.push(format!(
                 "vengeance_368_def_bonus_missing(pdef {}->{}, mdef {}->{})",
@@ -5092,41 +5228,81 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
         admin_change_class(&mut wiz, WIZARD_CLASS_ID, timeout)?;
         admin_change_class(&mut wiz, 14, timeout)?; // Warlock
         admin_change_class(&mut wiz, 96, timeout)?; // Arcana Lord (learns Arcane Agility 338)
-        admin_full_buff(&mut wiz, timeout)?;
+        // Use single-level Mage Bane (1351, 70 MP, mp1=14 mp2=56, hit=4s) without Clarity/regen buffs
+        // so Arcane Agility (338) magicalMpConsumeMul=1.1 (70 -> 77 MP) dominates any regen tick.
         admin_teleport_and_appear(&mut wiz, YOUNG_KELTIR_SPOT.0, YOUNG_KELTIR_SPOT.1, YOUNG_KELTIR_SPOT.2, timeout)?;
         let mob = wait_for_mob(&mut wiz, YOUNG_KELTIR_ID, true, &std::collections::HashSet::new(), 3500.0, timeout)?;
         admin_teleport_and_appear(&mut wiz, mob.x + 120, mob.y, mob.z, timeout)?;
         select_target(&mut wiz, mob.object_id, mob.x, mob.y, mob.z, timeout)?;
 
+        let wiz_id = wiz.actor_id().ok_or("missing wiz actor_id")?;
+        let min_mp_since = |c: &C4WireClient, since: u64, fallback: i64| -> i64 {
+            c.packets_from(since)
+                .filter_map(|p| {
+                    if p.opcode != Some(0x0e) {
+                        return None;
+                    }
+                    let su = decode_status_update(&p.body).ok()?;
+                    if su.object_id != wiz_id {
+                        return None;
+                    }
+                    su.attrs.iter().find_map(|&(a, v)| (a == 0x0b).then_some(i64::from(v)))
+                })
+                .min()
+                .unwrap_or(fallback)
+        };
+        let mp_b0 = latest_actor_mp(&wiz, wiz_id, 0).map(i64::from).ok_or("missing wiz baseline mp")?;
         let seq_b = wiz.next_seq();
-        wiz.skill_use(1177, false, false)?;
+        wiz.skill_use(1351, false, false)?;
         let msu_b = wiz
             .wait_packet(seq_b, Duration::from_secs(4), |p| {
-                p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1177)
+                p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1351)
             })
-            .map_err(|e| format!("baseline Wind Strike 1177: {e}"))?;
-        let reuse_before = decode_magic_skill_use(&msu_b.body).map_err(|e| format!("{e}"))?.reuse_ms;
-        wiz.pump(Duration::from_millis((reuse_before.max(1000) as u64) + 1200));
+            .map_err(|e| format!("baseline Mage Bane 1351: {e}"))?;
+        let msu_before = decode_magic_skill_use(&msu_b.body).map_err(|e| format!("{e}"))?;
+        wiz.wait_packet(seq_b, Duration::from_secs(6), |p| {
+            p.opcode == Some(0x76) && magic_skill_launched_matches(&p.body, wiz_id, 1351)
+        })
+        .map_err(|e| format!("baseline Mage Bane 1351 launch 0x76: {e}"))?;
+        wiz.pump(Duration::from_millis(900));
+        let mp_b1 = min_mp_since(&wiz, seq_b, mp_b0);
+        let mp_cost_before = mp_b0 - mp_b1;
+        wiz.pump(Duration::from_millis(u64::try_from(msu_before.reuse_ms).unwrap_or(0).max(1000) + 1200));
 
         // Toggle Arcane Agility (338) ON
         let seq_t = wiz.next_seq();
         wiz.skill_use(338, false, false)?;
-        wiz.pump(Duration::from_millis(500));
-        let _ = seq_t;
+        wait_for_effect(&mut wiz, seq_t, 338, Duration::from_secs(3))
+            .map_err(|e| format!("Arcane Agility 338 effect missing: {e}"))?;
+        wiz.pump(Duration::from_millis(200));
 
         let mob2 = wait_for_mob(&mut wiz, YOUNG_KELTIR_ID, true, &std::collections::HashSet::new(), 3500.0, timeout)?;
         admin_teleport_and_appear(&mut wiz, mob2.x + 120, mob2.y, mob2.z, timeout)?;
         select_target(&mut wiz, mob2.object_id, mob2.x, mob2.y, mob2.z, timeout)?;
+        let mp_a0 = latest_actor_mp(&wiz, wiz_id, 0).map(i64::from).ok_or("missing wiz buffed mp")?;
         let seq_a = wiz.next_seq();
-        wiz.skill_use(1177, false, false)?;
+        wiz.skill_use(1351, false, false)?;
         let msu_a = wiz
             .wait_packet(seq_a, Duration::from_secs(4), |p| {
-                p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1177)
+                p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1351)
             })
-            .map_err(|e| format!("buffed Wind Strike 1177: {e}"))?;
-        let reuse_after = decode_magic_skill_use(&msu_a.body).map_err(|e| format!("{e}"))?.reuse_ms;
-        if reuse_after >= reuse_before {
-            gaps.push(format!("arcane_agility_338_did_not_reduce_magic_reuse({reuse_before} -> {reuse_after})"));
+            .map_err(|e| format!("buffed Mage Bane 1351: {e}"))?;
+        let msu_after = decode_magic_skill_use(&msu_a.body).map_err(|e| format!("{e}"))?;
+        wiz.wait_packet(seq_a, Duration::from_secs(6), |p| {
+            p.opcode == Some(0x76) && magic_skill_launched_matches(&p.body, wiz_id, 1351)
+        })
+        .map_err(|e| format!("buffed Mage Bane 1351 launch 0x76: {e}"))?;
+        wiz.pump(Duration::from_millis(900));
+        let mp_a1 = min_mp_since(&wiz, seq_a, mp_a0);
+        let mp_cost_after = mp_a0 - mp_a1;
+        if msu_after.reuse_ms >= msu_before.reuse_ms {
+            gaps.push(format!("arcane_agility_338_did_not_reduce_magic_reuse({} -> {})", msu_before.reuse_ms, msu_after.reuse_ms));
+        }
+        if msu_after.hit_time_ms >= msu_before.hit_time_ms {
+            gaps.push(format!("arcane_agility_338_did_not_reduce_cast_time({} -> {})", msu_before.hit_time_ms, msu_after.hit_time_ms));
+        }
+        if mp_cost_before <= 0 || mp_cost_after <= mp_cost_before {
+            gaps.push(format!("arcane_agility_338_did_not_increase_magic_mp_cost({mp_cost_before} -> {mp_cost_after})"));
         }
         Ok(())
     })();
@@ -5214,6 +5390,13 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
             p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 1031)
         }).is_err() {
             gaps.push("disrupt_undead_1031_failed_on_undead_956".to_string());
+        } else if {
+            let bp_id = bp.actor_id().unwrap_or(0);
+            bp.wait_packet(seq_u, Duration::from_secs(6), |p| {
+                p.opcode == Some(0x76) && magic_skill_launched_matches(&p.body, bp_id, 1031)
+            }).is_err()
+        } {
+            gaps.push("disrupt_undead_1031_did_not_launch_on_undead_956".to_string());
         }
 
         // 4. Live Fortune of Noblesse (1325): Lv75+ Noblesse grant + Charm of Luck A (5806) x4!
@@ -5287,6 +5470,45 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
         if keys_before - keys_after != 13 {
             gaps.push(format!("unlock_27_thief_key_delta_mismatch({keys_before}->{keys_after}, expected -13)"));
         }
+        // Negative control: a fresh Treasure Hunter (NOT on Unlock 120s reuse) casting
+        // Unlock (27) on the already-open door MUST be rejected with SystemMessage 109
+        // (CONSOLE_INCORRECT_TARGET) and consume 0 Thief Keys.
+        let (mut th2, _) = login_or_create_char(game_port, "headless_bk4b", "HeadlessBk4b", 0, timeout)?;
+        let open_res: Result<(), String> = (|| {
+            admin_set_level(&mut th2, 66, timeout)?;
+            admin_change_class(&mut th2, ROGUE_CLASS_ID, timeout)?;
+            admin_change_class(&mut th2, 8, timeout)?;
+            admin_give_adena(&mut th2, "HeadlessBk4b", 5_000_000, timeout)?;
+            let _ = admin_shop_buy(&mut th2, "supply-misc", THIEF_KEY_ID, 13, timeout)?;
+            let seq_tp2 = th2.next_seq();
+            admin_teleport_and_appear(&mut th2, GLUDIO_DOOR_SPOT.0, GLUDIO_DOOR_SPOT.1, GLUDIO_DOOR_SPOT.2, timeout)?;
+            let door_pkt2 = th2
+                .wait_packet(seq_tp2, timeout, |p| {
+                    p.opcode == Some(0x4c)
+                        && decode_door_info(&p.body).is_ok_and(|d| d.door_id == GLUDIO_DOOR_ID)
+                })
+                .map_err(|e| format!("Gludio door {GLUDIO_DOOR_ID} DoorInfo for th2 missing: {e}"))?;
+            let door2 = decode_door_info(&door_pkt2.body).map_err(|e| format!("decode DoorInfo th2: {e}"))?;
+            select_target(&mut th2, door2.object_id, GLUDIO_DOOR_SPOT.0, GLUDIO_DOOR_SPOT.1, GLUDIO_DOOR_SPOT.2, timeout)?;
+            let keys_open_before = read_item_amount_ro(db_path, "HeadlessBk4b", THIEF_KEY_ID)?;
+            let seq_open = th2.next_seq();
+            th2.skill_use(27, false, false)?;
+            let open_rej = th2.wait_packet(seq_open, Duration::from_secs(2), |p| p.opcode == Some(0x25)).is_ok()
+                && th2.packets_from(seq_open).any(|p| {
+                    p.opcode == Some(0x64)
+                        && decode_system_message(&p.body).is_ok_and(|sm| sm.message_id == 109)
+                });
+            if !open_rej {
+                gaps.push("unlock_27_on_already_open_door_missing_incorrect_target_109".to_string());
+            }
+            let keys_open_after = read_item_amount_ro(db_path, "HeadlessBk4b", THIEF_KEY_ID)?;
+            if keys_open_after != keys_open_before {
+                gaps.push(format!("unlock_27_on_open_door_consumed_keys({keys_open_before}->{keys_open_after})"));
+            }
+            Ok(())
+        })();
+        th2.logout_graceful(Duration::from_secs(1));
+        open_res?;
         Ok(())
     })();
     th.logout_graceful(Duration::from_secs(2));

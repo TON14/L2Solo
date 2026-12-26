@@ -3518,4 +3518,169 @@ mod tests {
             assert!(!row.pending_restoration);
         }
     }
+
+    #[test]
+    fn fortune_of_noblesse_suppresses_raid_boss_death_item_drop() {
+        let (_dir, runtime, conn_id, char_id) = setup_runtime(40, 1_000, 0, 0, false);
+        let mut state = runtime.state.lock().unwrap();
+        state.sim.config.general.player_rate_drop = 100.0;
+        state.sim.config.general.player_drop_limit = 3;
+        {
+            let mut st = runtime.store.lock().unwrap();
+            st.add_item(
+                char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 1872,
+                    name: "Animal Bone".to_string(),
+                    amount: 2,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        }
+        let raid_id = 9_100_001u32;
+        state.npc_world.npcs.insert(
+            raid_id,
+            crate::game_server::npc_world::NpcInstance {
+                id: raid_id,
+                template: Arc::new(crate::data_loader::NpcTemplate {
+                    self_id: 25_001,
+                    display_id: None,
+                    kind: "Monster".to_string(),
+                    name: "Test Raid Boss".to_string(),
+                    title: String::new(),
+                    level: 40,
+                    hostile: true,
+                    raid_boss: true,
+                    base_str: 40,
+                    base_dex: 30,
+                    base_con: 40,
+                    base_int: 20,
+                    base_wit: 20,
+                    base_men: 30,
+                    p_atk: 500.0,
+                    p_atk_rnd: 10.0,
+                    p_def: 300.0,
+                    m_atk: 200.0,
+                    m_def: 200.0,
+                    accur: 50.0,
+                    evasion: 0.0,
+                    crit: 40.0,
+                    atk_spd: 253,
+                    cast_spd: 333,
+                    atk_radius: 40,
+                    walk_spd: 60,
+                    run_spd: 120,
+                    max_hp: 100_000.0,
+                    max_mp: 1_000.0,
+                    rev_hp: 1.0,
+                    rev_mp: 1.0,
+                    corpse_time_ms: 7_000,
+                    radius: 20.0,
+                    size: 50.0,
+                    weapon: 0,
+                    shield: 0,
+                    armor: 0,
+                    reuse_time: 0,
+                    exp: 0.0,
+                    sp: 0,
+                    strong_type_max_hp_mul: 1.0,
+                    strong_type_skill_ids: Vec::new(),
+                    race: "demon".to_string(),
+                    undead: false,
+                    passive_damage_modifiers: l2_hot_combat_core::damage_modifiers::DamageModifierStats::default(),
+                }),
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                state_attack: false,
+                show_summon_animation: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: 0,
+                home_y: 0,
+                home_z: 0,
+            },
+        );
+        let ch = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+        let ctx = l2_cold_world_core::death::DeathPenaltyContext::default();
+        let guards = PkDeathDropContext {
+            siege_or_arena: false,
+            pvp_zone_with_playable_killer: false,
+            clan_war_either_direction: false,
+        };
+        // Positive control: Fortune of Noblesse (1325) prevents raid-boss death item drop.
+        let now_ms = state.wall_clock.now_ms() + 100;
+        state.sessions.get_mut(&conn_id).unwrap().effects.push(
+            crate::game_server::effects::ActiveEffect {
+                key: "fortune_of_noblesse".to_string(),
+                id: 1325,
+                level: 1,
+                name: "Fortune of Noblesse".to_string(),
+                kind: l2_hot_combat_core::effects::EffectKind::Buff,
+                category: "buff".to_string(),
+                stack_family: None,
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: char_id as u32,
+                expires_at_ms: Some(now_ms + 3_600_000),
+                sequence: 1,
+            },
+        );
+        let mut out = Vec::new();
+        for seed in 1..32u64 {
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            apply_npc_death_drop(
+                &runtime.world_data,
+                &runtime.store,
+                &mut state,
+                conn_id,
+                raid_id,
+                &ch,
+                &ctx,
+                guards,
+                &mut out,
+            );
+        }
+        let protected = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+        assert!(
+            protected.items.iter().any(|i| i.self_id == 1872 && i.amount == 2),
+            "Fortune of Noblesse must protect items from raid-boss death drop"
+        );
+        // Negative control: without Fortune of Noblesse, raid-boss death drops Animal Bone (1872).
+        state.sessions.get_mut(&conn_id).unwrap().effects.clear();
+        let mut dropped = false;
+        for seed in 1..64u64 {
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            apply_npc_death_drop(
+                &runtime.world_data,
+                &runtime.store,
+                &mut state,
+                conn_id,
+                raid_id,
+                &ch,
+                &ctx,
+                guards,
+                &mut out,
+            );
+            let now = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+            if !now.items.iter().any(|i| i.self_id == 1872) {
+                dropped = true;
+                break;
+            }
+        }
+        assert!(dropped, "without Fortune of Noblesse, raid-boss death must drop eligible item");
+    }
 }

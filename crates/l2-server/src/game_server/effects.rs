@@ -1590,8 +1590,10 @@ pub(super) fn apply_skill_effect_to_target(
         let next_exp = next_expiry_ms(entry);
         state.npc_world.schedule_effect_expiry(target_id, next_exp);
         interrupt_npc_on_effect(state, target_id, caster_id, now_ms, outbound);
-        // A passive mob hit by Fear (1092) enters combat AI so it immediately flees away.
-        if npc_fear_source_id(state, target_id, now_ms).is_some()
+        // A passive mob hit by Fear (1092) or Confusion (1105/1163) enters combat AI
+        // so it immediately flees away or retargets another nearby mob.
+        let target_imp = npc_impairments(state, target_id, now_ms);
+        if (target_imp.afraid || target_imp.confused)
             && state.npc_world.npcs.get(&target_id).is_some_and(|n| !n.dead && n.template.is_attackable() && n.combat.is_none())
         {
             super::combat::enter_npc_combat(state, target_id, caster_id, now_ms, outbound);
