@@ -2081,9 +2081,9 @@ pub fn run_selftest(repo_root: &Path) -> Result<SelfTestResult, String> {
         if full.summary.c4_parity_complete {
             return Err("c4ParityComplete must be false while non-green contracts or JS debt remain".to_string());
         }
-        if full.summary.verified_e2e_green != 65 {
+        if full.summary.verified_e2e_green != 67 {
             return Err(format!(
-                "expected exactly 65 VerifiedE2eGreen checks, got {}",
+                "expected exactly 67 VerifiedE2eGreen checks, got {}",
                 full.summary.verified_e2e_green
             ));
         }
@@ -3010,7 +3010,7 @@ mod tests {
 
         let res = run_command_sync_with_options(
             "sh",
-            &["-c".to_string(), "printf partial_err >&2; sleep 10".to_string()],
+            &["-c".to_string(), "printf partial_err >&2; exec sleep 10".to_string()],
             &cwd,
             &env,
             Duration::from_millis(1200),
