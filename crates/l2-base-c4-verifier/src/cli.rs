@@ -95,7 +95,8 @@ impl OracleModuleName {
     pub fn supports_check_filter(self) -> bool {
         matches!(
             self,
-            Self::C4CombatSkills
+            Self::CombatAiPets
+                | Self::C4CombatSkills
                 | Self::C4ServicesWorld
                 | Self::C4PartyPetsAi
                 | Self::C4EndgameSystems
@@ -618,7 +619,7 @@ where
                 None => return Err("--check requires --module <name>".to_string()),
                 Some(m) if !m.supports_check_filter() => {
                     return Err(format!(
-                        "--check is supported for modular c4_* suites (c4_combat_skills, c4_services_world, c4_party_pets_ai, c4_endgame_systems); unsupported for --module {}",
+                        "--check is supported for combat_ai_pets and modular c4_* suites (c4_combat_skills, c4_services_world, c4_party_pets_ai, c4_endgame_systems); unsupported for --module {}",
                         m.as_str()
                     ));
                 }
@@ -655,7 +656,7 @@ pub fn help_text() -> &'static str {
      \x20 --ci-smoke                   Run live TCP base-game smoke suite(s) against an isolated l2-server\n\
      \x20 --strict                     Run strict 4-pillar Base C4 judge incl. all 8 live TCP oracles\n\
      \x20 --module <name>              Diagnostic single oracle module\n\
-     \x20 --check [substring]          Bare flag for --c4-* modes, or substring filter for modular c4_* --module suites\n\
+     \x20 --check [substring]          Bare flag for --c4-* modes, or substring filter for supported --module suites\n\
      \x20 --jobs <1..12>               Max concurrent live l2-server processes (default: 6)\n\
      \x20 --binary <path>              Path to native l2-server binary\n\
      \x20 --data-dir <path>            Static C4 data directory (default: <repo>/data)\n\
