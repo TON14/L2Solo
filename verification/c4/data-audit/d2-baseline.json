@@ -88,7 +88,7 @@
     "data/Items/Others/c4_valley_of_saints.json": "9fd4adebfaf33a7c7f7caf2ba34b2e06763719b143ebb928cef5922ca48ea237",
     "data/Items/Others/c4_varka_silenos_stronghold.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
     "data/Items/Others/c4_wall_of_argos.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
-    "data/Items/Others/others.json": "38b38209e14fede136b19667a5cc6ce1e4db4d79bb806d363293f0a83c905356",
+    "data/Items/Others/others.json": "2d6ce0519b37469f4cff0bfb2c450221f33697237ebc3886010a917e7c960cc9",
     "data/Items/Weapons/c4_necropolis_of_sacrifice.json": "2619efffb387403aa8d7ea599fb1574d47f2d659c4280c8e8466cb2508ac317e",
     "data/Items/Weapons/c4_raid_bosses.json": "7d32bcea13dd9ba1a80fa655f4d1f456ba4417673959023b757440f85bf4e860",
     "data/Items/Weapons/c4_s_grade.json": "42925f3a979e7aea849071339a181ca3789d5d088d3b2d96eb3810883e0fb03e",
@@ -260,9 +260,9 @@
       6632
     ],
     "localSnapshot": {
-      "fullCatalogIds": 6268,
-      "missingIds": 1581,
-      "missingPublicIds": 1570,
+      "fullCatalogIds": 6269,
+      "missingIds": 1580,
+      "missingPublicIds": 1569,
       "missingFourBuildOnlyIds": 11,
       "localIdsNotInFull": 0
     },
@@ -314,10 +314,10 @@
       "missingSubdirectories": [],
       "files": 77,
       "nonArrayFiles": [],
-      "arrayRows": 6265,
+      "arrayRows": 6266,
       "rowsWithoutValidSelfId": 0,
-      "uniqueSelfIds": 6265,
-      "fullCatalogSelfIds": 6268,
+      "uniqueSelfIds": 6266,
+      "fullCatalogSelfIds": 6269,
       "grandBossItemIds": [
         6660,
         6661,
@@ -327,7 +327,7 @@
       "duplicates": []
     },
     "itemStackableFlags": {
-      "explicitTrue": 3903,
+      "explicitTrue": 3904,
       "explicitFalse": 681,
       "missingInDataItems": 1681,
       "missingByKind": {
