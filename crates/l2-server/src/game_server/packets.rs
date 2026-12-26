@@ -269,6 +269,8 @@ pub(super) struct PlayerStatContext<'a> {
     /// C4 Noblesse and active Hero aura flags encoded into UserInfo/CharInfo.
     pub is_noble: bool,
     pub is_hero: bool,
+    /// Authoritative game-clock night flag (`None` falls back to wall clock).
+    pub is_night: Option<bool>,
 }
 
 /// Backwards-compatible wrapper for static callers without active effects.
@@ -328,6 +330,7 @@ pub(super) fn build_user_info_and_view_with_effects_and_pvp(
         siege_relation: 0,
         is_noble: false,
         is_hero: false,
+        is_night: None,
     };
     build_user_info_and_view_with_context(ch, world_data, &ctx)
 }
@@ -363,7 +366,7 @@ pub(super) fn build_user_info_and_view_with_context(
     // Expertise grade penalty (CalculateStats.js + EffectStats.js).
     let (additions, hp_condition_thresholds, has_movement_conditioned_stats) = if use_computed_stats
     {
-        let resolved = super::stat_sources::resolve_stat_additions_with_effects(
+        let resolved = super::stat_sources::resolve_stat_additions_with_effects_and_night(
             world_data,
             ch,
             mods,
@@ -372,6 +375,7 @@ pub(super) fn build_user_info_and_view_with_context(
             seated,
             walking,
             ctx.moving,
+            ctx.is_night,
         );
         let thresholds = super::stat_sources::hp_condition_thresholds_with_effects(
             world_data,

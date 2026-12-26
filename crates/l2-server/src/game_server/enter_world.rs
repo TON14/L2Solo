@@ -223,6 +223,7 @@ impl GameRuntime {
             build_user_info_and_view_with_stats(&ch, &self.world_data, expand_inv_level, false);
         super::olympiad::sync_char_caches_from_store(&self.store, state, ch.id);
         let (is_noble, is_hero) = super::olympiad::actor_noble_hero_flags(state, ch.id);
+        let is_night = super::world_time::is_game_night(state.epoch_now_ms());
         let stat_ctx = PlayerStatContext {
             expand_inventory_level: expand_inv_level,
             use_computed_stats: true,
@@ -245,6 +246,7 @@ impl GameRuntime {
             ),
             is_noble,
             is_hero,
+            is_night: Some(is_night),
         };
         let (user_info_post_pkt, view, calc_max_hp, calc_max_mp, eff_max_cp) =
             build_user_info_and_view_with_context(&ch, &self.world_data, &stat_ctx);
@@ -388,8 +390,7 @@ impl GameRuntime {
                 (window, leader)
             };
 
-        let game_now_ms = state.epoch_now_ms();
-        let day_night_pkt = if super::world_time::is_game_night(game_now_ms) {
+        let day_night_pkt = if is_night {
             encode_sunset()
         } else {
             encode_sunrise()

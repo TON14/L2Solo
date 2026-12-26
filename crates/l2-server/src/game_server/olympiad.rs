@@ -1845,6 +1845,7 @@ mod tests {
             siege_relation: 0,
             is_noble: is_noblesse(state, ch.id),
             is_hero: is_active_hero(state, ch.id),
+            is_night: state.npc_world.last_is_night,
         };
         let (_, view, _, _, _) =
             super::super::packets::build_user_info_and_view_with_context(&ch, &runtime.world_data, &ctx);

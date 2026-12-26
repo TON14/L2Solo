@@ -1,7 +1,7 @@
 //! Unified Honest C4 (Protocol 656) Completeness Map for Layer 1 (0 bots).
 //!
-//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 186
-//! normal-path oracle checks across the 8 verifier modules (182 domain checks
+//! Tracks every C4 gameplay domain (`Domain0`..=`Domain10`), maps all 189
+//! normal-path oracle checks across the 8 verifier modules (185 domain checks
 //! plus 4 harness infrastructure checks), explicitly enumerates every `Blind`
 //! subsystem and remaining JS/MJS tooling debt, and enforces strict check
 //! bijection against the oracle source files on disk.
@@ -293,7 +293,7 @@ pub const FAIL_ONLY_HARNESS_GUARD_IDS: &[&str] = &[
     "town_npcs::world_sweep_char_setup",
 ];
 
-/// Canonical list of all 186 normal-path check IDs across all 8 oracle modules.
+/// Canonical list of all 189 normal-path check IDs across all 8 oracle modules.
 pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     // lobby_relog (17)
     "lobby_relog::login_server_auth",
@@ -451,7 +451,7 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_combat_skills::cp_combat_potions_regen",
     "c4_combat_skills::enchanting_beyond_plus_one",
     "c4_combat_skills::henna_tattoos",
-    // c4_party_pets_ai (21)
+    // c4_party_pets_ai (24)
     "c4_party_pets_ai::party_individual_level_gap_penalty",
     "c4_party_pets_ai::party_remainder_random_distribution",
     "c4_party_pets_ai::party_strict_3d_radius_1500",
@@ -473,6 +473,9 @@ pub const ALL_ORACLE_CHECK_IDS: &[&str] = &[
     "c4_party_pets_ai::mob_social_assist_clan_attacked",
     "c4_party_pets_ai::raid_leash_teleport_and_peace_zone_reset",
     "c4_party_pets_ai::geodata_los_diagonal_slope_and_closed_doors",
+    "c4_party_pets_ai::swimming_drowning_breath",
+    "c4_party_pets_ai::fall_damage_live",
+    "c4_party_pets_ai::day_night_cycle",
     // c4_endgame_systems (15)
     "c4_endgame_systems::fishing_wire_packets_ex_13_to_16",
     "c4_endgame_systems::clan_warehouse_cp_cl_view_privilege",
@@ -1398,18 +1401,18 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d4.swimming_drowning_breath",
         domain: DomainId::Domain4,
         title: "Swimming, breath gauge & drowning damage live",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for entering water zones, breath countdown, and drowning HP loss.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_party_pets_ai::swimming_drowning_breath"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
         id: "d4.fall_damage_live",
         domain: DomainId::Domain4,
         title: "Live fall damage calculation & death boundary",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for vertical drop height fall damage and safe-height threshold.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_party_pets_ai::fall_damage_live"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1434,9 +1437,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d4.day_night_cycle",
         domain: DomainId::Domain4,
         title: "Day/Night cycle (SunRise/SunSet, Shadow Sense, night spawns)",
-        status: ContractStatus::Blind,
-        linked_checks: &[],
-        gap_reason: "Zero live E2E coverage for game-clock SunRise/SunSet transitions, Shadow Sense buff, and night-only spawns.",
+        status: ContractStatus::VerifiedE2eGreen,
+        linked_checks: &["c4_party_pets_ai::day_night_cycle"],
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -2634,13 +2637,13 @@ fn extract_module_check_literals(src: &str) -> BTreeSet<String> {
     ids
 }
 
-/// Validates structural invariants, exact 186/186 check bijection, and (when
+/// Validates structural invariants, exact 189/189 check bijection, and (when
 /// `repo_root` contains `crates/l2-base-c4-verifier/src/oracles/`) exact
 /// correspondence with all oracle source literals on disk.
 pub fn validate_c4_map(repo_root: Option<&Path>) -> Result<(), String> {
-    if ALL_ORACLE_CHECK_IDS.len() != 186 {
+    if ALL_ORACLE_CHECK_IDS.len() != 189 {
         return Err(format!(
-            "ALL_ORACLE_CHECK_IDS must have 186 entries, found {}",
+            "ALL_ORACLE_CHECK_IDS must have 189 entries, found {}",
             ALL_ORACLE_CHECK_IDS.len()
         ));
     }

@@ -1989,7 +1989,7 @@ pub(super) fn start_player_melee_swing(
         tx,
         ty,
         target_head,
-        super::stat_sources::is_game_night_now(),
+        super::stat_sources::is_game_night_for(state.npc_world.last_is_night),
     );
     let facing = is_facing(
         tx,
@@ -2199,7 +2199,7 @@ pub(super) fn start_player_melee_swing(
                     cx,
                     cy,
                     cand_head,
-                    super::stat_sources::is_game_night_now(),
+                    super::stat_sources::is_game_night_for(state.npc_world.last_is_night),
                 );
                 let cand_facing = is_facing(
                     cx,
@@ -4028,7 +4028,7 @@ fn tick_single_npc_combat(
             tx,
             ty,
             player_head,
-            super::stat_sources::is_game_night_now(),
+            super::stat_sources::is_game_night_for(state.npc_world.last_is_night),
         );
         let facing = is_facing(
             tx,

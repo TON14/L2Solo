@@ -952,6 +952,7 @@ pub(super) fn build_actor_user_info_with_effects(
         siege_relation,
         is_noble,
         is_hero,
+        is_night: state.npc_world.last_is_night,
     };
     Some(super::packets::build_user_info_and_view_with_context(ch, world_data, &ctx))
 }
