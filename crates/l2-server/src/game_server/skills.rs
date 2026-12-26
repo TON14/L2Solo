@@ -369,7 +369,7 @@ pub(super) fn resolve_known_skill<'a>(
         def.spell,
         f64::from(def.distance),
     );
-    Some((level_def.level, def, level_def, semantic))
+    Some((level, def, level_def, semantic))
 }
 
 fn target_is_valid(
@@ -671,22 +671,30 @@ fn begin_skill_cast(
     let Some(psnap) = state.hot_world.get_entity(player_id) else {
         return;
     };
-    let Some((actor_name, cast_spd, atk_spd, caster_wit, mods)) =
+    let Some((actor_name, cast_spd, atk_spd, caster_wit, mods, gear_magic_mp_mul)) =
         state.sessions.get(&conn_id).and_then(|s| {
         let a = s.actor.as_ref()?;
         let mods = super::effects::compute_modifiers(&s.effects, now_ms);
-        Some((a.name.clone(), a.cast_spd, a.combat.atk_spd, a.combat.wit, mods))
+        Some((
+            a.name.clone(),
+            a.cast_spd,
+            a.combat.atk_spd,
+            a.combat.wit,
+            mods,
+            a.gear_stats.magic_mp_consume_mul,
+        ))
     }) else {
         return;
     };
 
+    let ench_scale = l2_skills_core::skill_enchant::enchant_scaling(skill_level);
     let base_mp = semantic.mp_consume.unwrap_or(level_def.mp);
     let magic_skill = semantic.is_magic.unwrap_or(def.spell);
     let mp_mul = if magic_skill {
-        mods.magic_mp_consume_mul
+        mods.magic_mp_consume_mul * gear_magic_mp_mul
     } else {
         mods.physical_mp_consume_mul
-    };
+    } * ench_scale.mp_cost_mul;
     let stacked_mp = if let Some(group) = music_group_for_skill(skill_id as i32) {
         let active_same_group = state
             .sessions
@@ -890,14 +898,18 @@ fn begin_skill_cast(
         | CastLandingKind::HealStatic
         | CastLandingKind::HealHot
         | CastLandingKind::HealCleanse
-        | CastLandingKind::CombatPointHeal => semantic.heal_power.unwrap_or(base_power),
-        CastLandingKind::ManaHeal | CastLandingKind::ManaRecharge => {
-            semantic.mana_power.unwrap_or(base_power)
+        | CastLandingKind::CombatPointHeal => {
+            semantic.heal_power.unwrap_or(base_power) * ench_scale.power_mul
         }
-        CastLandingKind::ManaHealPercent => semantic.mana_heal_percent.unwrap_or(base_power),
+        CastLandingKind::ManaHeal | CastLandingKind::ManaRecharge => {
+            semantic.mana_power.unwrap_or(base_power) * ench_scale.power_mul
+        }
+        CastLandingKind::ManaHealPercent => {
+            semantic.mana_heal_percent.unwrap_or(base_power) * ench_scale.power_mul
+        }
         _ => effective_skill_power(
             semantic,
-            base_power,
+            base_power * ench_scale.power_mul,
             f64::from(psnap.hp),
             f64::from(psnap.max_hp),
         ),
@@ -937,9 +949,13 @@ fn begin_skill_cast(
                 caster_wit,
             )
         } else {
+            let base_lv = l2_skills_core::skill_enchant::enchant_base_level(
+                skill_level,
+                level_def.level,
+            );
             let resolved = l2_cold_world_core::resurrect::resurrect_recovery_percent(
                 skill_id,
-                u32::try_from(skill_level).unwrap_or(0),
+                u32::try_from(base_lv).unwrap_or(0),
                 caster_wit,
             );
             resolved.unwrap_or(if matches!(skill_id, 1016 | 1254) {
@@ -2773,17 +2789,31 @@ fn apply_skill_cleanse(
     removed
 }
 
+#[cfg(test)]
+pub(super) fn target_gain_hp_mul_for_test(state: &WorldState, target_id: u32, now_ms: u64) -> f64 {
+    target_gain_hp_mul(state, target_id, now_ms)
+}
+
 fn target_gain_hp_mul(state: &WorldState, target_id: u32, now_ms: u64) -> f64 {
-    let effs = if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
-        state.sessions.get(&tconn).map(|s| s.effects.as_slice())
+    let (effs, gear_mul) = if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
+        match state.sessions.get(&tconn) {
+            Some(s) => {
+                let g = s
+                    .actor
+                    .as_ref()
+                    .map(|a| a.gear_stats.gain_hp_mul)
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(1.0);
+                (Some(s.effects.as_slice()), g)
+            }
+            None => (None, 1.0),
+        }
     } else {
-        state.npc_world.npc_effects.get(&target_id).map(Vec::as_slice)
+        (state.npc_world.npc_effects.get(&target_id).map(Vec::as_slice), 1.0)
     };
-    let Some(effs) = effs else {
-        return 1.0;
-    };
-    let mul = effs
-        .iter()
+    let eff_mul = effs
+        .into_iter()
+        .flat_map(|list| list.iter())
         .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
         .flat_map(|e| e.stats.iter())
         .filter(|(k, _)| k == "gainHpMul" || k == "gainHp")
@@ -2794,6 +2824,7 @@ fn target_gain_hp_mul(state: &WorldState, target_id: u32, now_ms: u64) -> f64 {
                 acc
             }
         });
+    let mul = eff_mul * gear_mul;
     if mul.is_finite() && mul > 0.0 {
         mul
     } else {
@@ -5389,6 +5420,7 @@ mod tests {
             critical: false,
             critical_anger_hp_cost: 0.0,
             reflected: 0,
+            weapon_self_id: 0,
         });
         let mut out = Vec::new();
         tick_combat(&world_data, &store, &mut state, now + 20, &mut out);
@@ -5405,6 +5437,7 @@ mod tests {
             critical: false,
             critical_anger_hp_cost: 0.0,
             reflected: 0,
+            weapon_self_id: 0,
         });
         let mut out2 = Vec::new();
         tick_combat(&world_data, &store, &mut state, now + 40, &mut out2);

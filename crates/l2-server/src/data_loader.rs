@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use l2_cold_world_core::rng::js_round;
 use l2_hot_combat_core::{is_undead_trait, DamageModifierStats, EffectStatModifiers};
-use l2_items_core::equipment_skills::weapon_sa_hp_drain_correction;
+use l2_items_core::equipment_skills::{is_weapon_sa_hp_drain, weapon_sa_hp_drain_correction};
 use l2_items_core::extractable_items::{parse_extractable_csv, ExtractableEntry};
 use l2_items_core::recipe_items::{parse_recipes_csv, RecipeEntry};
 use l2_world_data::{
@@ -182,8 +182,58 @@ pub struct ItemWireMeta {
 
 /// Passive part of one C4 weapon special ability (`data/Items/weapon_sa.json`).
 ///
-/// Mirrors `C4WeaponSA.effect`: the base passive skill stats plus inline
-/// modifiers and conditional blocks (dual-sword +4 bonuses, Rsk. HP thresholds).
+/// Weapon SA bow MP cost modifier (`cheapShot` in `weapon_sa.json`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponSaCheapShot {
+    pub mp: i64,
+    pub chance: f64,
+}
+
+/// Weapon SA soulshot cost modifier (`miser` in `weapon_sa.json`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponSaMiser {
+    pub count: i64,
+    pub chance: f64,
+}
+
+/// Weapon SA proc trigger descriptor (`oncrit` / `oncast` in `weapon_sa.json`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponSaProcRef {
+    pub skill_id: u32,
+    pub level: i32,
+    pub chance: f64,
+}
+
+/// Weapon SA DoT tick payload from `weapon_sa.json["procs"]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponSaDot {
+    pub count: i32,
+    pub interval_ms: i32,
+    pub damage: f64,
+}
+
+/// Parsed proc skill definition from `weapon_sa.json["procs"]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeaponSaProcDef {
+    pub self_id: u32,
+    pub level: i32,
+    pub name: String,
+    pub spell: bool,
+    pub base_land_rate: Option<f64>,
+    pub level_depend: Option<f64>,
+    pub magic_level: Option<f64>,
+    pub duration_ms: u64,
+    pub effect: Option<String>,
+    pub effect_type: Option<String>,
+    pub trait_name: String,
+    pub dot: Option<WeaponSaDot>,
+    pub stack_family: Option<String>,
+    pub stack_order: Option<f64>,
+    pub stats: Vec<(String, f64)>,
+}
+
+/// Mirrors `C4WeaponSA.effect`: stats, conditions, `attackAngle`,
+/// `cheapShot`, `miser`, and `oncrit`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WeaponSaDef {
     pub name: String,
@@ -193,6 +243,12 @@ pub struct WeaponSaDef {
     pub conditional_stats: Vec<WeaponSaConditionalStat>,
     /// Optional cone attack angle in degrees (`attackAngle`, e.g., Wide Blow 180°).
     pub attack_angle: Option<f64>,
+    /// Optional Cheap Shot bow MP modifier (`cheapShot`).
+    pub cheap_shot: Option<WeaponSaCheapShot>,
+    /// Optional Miser soulshot count modifier (`miser`).
+    pub miser: Option<WeaponSaMiser>,
+    /// Optional on-critical proc descriptor (`oncrit`), skipped for HP Drain ids.
+    pub oncrit: Option<WeaponSaProcRef>,
 }
 
 /// One condition-guarded stat block of a weapon SA passive.
@@ -572,9 +628,11 @@ pub struct LoadedWorldData {
     pub extractable_items: HashMap<u32, ExtractableEntry>,
     /// Gatekeeper Dimensional Diamond exchange catalog (`data/Items/dimensional_diamond_exchanges.json`).
     pub diamond_exchanges: DiamondExchangeTable,
-    /// Weapon SA passive definitions keyed by item `selfId` (empty when the
+    /// Weapon SA definitions keyed by item `selfId` (empty when the
     /// data directory has no `weapon_sa.json`).
     pub weapon_sa: HashMap<u32, WeaponSaDef>,
+    /// Weapon SA proc skill definitions keyed by `(skill_id, level)`.
+    pub weapon_sa_procs: HashMap<(u32, i32), WeaponSaProcDef>,
     /// C4 per-NPC aggro range (`data/Npcs/aggro-ranges.json`); missing ids fall
     /// back to the 500-unit default used by `NpcAggroRange`.
     pub npc_aggro_ranges: HashMap<u32, f32>,
@@ -801,7 +859,7 @@ impl LoadedWorldData {
         let (recipes_by_id, recipes_by_item_id) = load_recipes(data_dir)?;
         let extractable_items = load_extractable_items(data_dir)?;
         let diamond_exchanges = load_diamond_exchanges(data_dir)?;
-        let weapon_sa = load_weapon_sa(data_dir)?;
+        let (weapon_sa, weapon_sa_procs) = load_weapon_sa(data_dir)?;
         let pet_catalog = load_pet_catalog(data_dir)?;
         let (henna_by_symbol, henna_trees_by_class) = load_henna_catalog(data_dir)?;
         let wolf_quiz_path = data_dir.join("Pets").join("c4-wolf-quiz.json");
@@ -864,6 +922,7 @@ impl LoadedWorldData {
             extractable_items,
             diamond_exchanges,
             weapon_sa,
+            weapon_sa_procs,
             npc_aggro_ranges,
             npc_wander_exclusions,
             npc_clans,
@@ -1388,6 +1447,7 @@ impl LoadedWorldData {
             extractable_items: HashMap::new(),
             diamond_exchanges: DiamondExchangeTable::default(),
             weapon_sa: HashMap::new(),
+            weapon_sa_procs: HashMap::new(),
             npc_aggro_ranges: HashMap::new(),
             npc_wander_exclusions: HashSet::new(),
             npc_clans: HashMap::new(),
@@ -2814,14 +2874,15 @@ fn load_diamond_exchanges(data_dir: &Path) -> Result<DiamondExchangeTable, DataL
     Ok(DiamondExchangeTable { npcs, recipes })
 }
 
-/// Loads the passive part of `data/Items/weapon_sa.json` (`C4WeaponSA.effect`).
-///
-/// Only stats and conditions relevant to stat calculation are retained; proc
-/// definitions (critical/cast triggers, shot cost modifiers) belong to combat.
-fn load_weapon_sa(data_dir: &Path) -> Result<HashMap<u32, WeaponSaDef>, DataLoadError> {
+/// Loads `data/Items/weapon_sa.json` weapon entries (stats, conditions,
+/// `attackAngle`, `cheapShot`, `miser`, `oncrit`) and proc skill definitions.
+#[allow(clippy::type_complexity)]
+fn load_weapon_sa(
+    data_dir: &Path,
+) -> Result<(HashMap<u32, WeaponSaDef>, HashMap<(u32, i32), WeaponSaProcDef>), DataLoadError> {
     let path = data_dir.join("Items").join("weapon_sa.json");
     if !path.exists() {
-        return Ok(HashMap::new());
+        return Ok((HashMap::new(), HashMap::new()));
     }
     let root = read_json_file(&path)?;
     let Some(weapons) = root.get("weapons").and_then(JsonValue::as_object) else {
@@ -2882,6 +2943,39 @@ fn load_weapon_sa(data_dir: &Path) -> Result<HashMap<u32, WeaponSaDef>, DataLoad
             .get("attackAngle")
             .and_then(JsonValue::as_f64)
             .filter(|v| v.is_finite() && *v > 0.0);
+        let cheap_shot = raw.get("cheapShot").and_then(|c| {
+            let mp = c.get("mp").and_then(JsonValue::as_i64)?;
+            let chance = c.get("chance").and_then(JsonValue::as_f64)?;
+            (mp >= 0 && chance.is_finite() && chance > 0.0)
+                .then_some(WeaponSaCheapShot { mp, chance })
+        });
+        let miser = raw.get("miser").and_then(|m| {
+            let count = m.get("count").and_then(JsonValue::as_i64)?;
+            let chance = m.get("chance").and_then(JsonValue::as_f64)?;
+            (count >= 0 && chance.is_finite() && chance > 0.0)
+                .then_some(WeaponSaMiser { count, chance })
+        });
+        // HP Drain ids (6584/6591/6598) are continuous 3% melee drain, never on-crit procs.
+        let oncrit = if is_weapon_sa_hp_drain(self_id) {
+            None
+        } else {
+            raw.get("oncrit").and_then(|p| {
+                let skill_id = p.get("skillId").and_then(JsonValue::as_u32)?;
+                let level = i32::try_from(
+                    p.get("level")
+                        .and_then(JsonValue::as_i64)
+                        .unwrap_or(1)
+                        .clamp(1, i64::from(i32::MAX)),
+                )
+                .unwrap_or(1);
+                let chance = p.get("chance").and_then(JsonValue::as_f64)?;
+                (skill_id > 0 && chance.is_finite() && chance > 0.0).then_some(WeaponSaProcRef {
+                    skill_id,
+                    level: level.max(1),
+                    chance,
+                })
+            })
+        };
         out.insert(
             self_id,
             WeaponSaDef {
@@ -2891,10 +2985,110 @@ fn load_weapon_sa(data_dir: &Path) -> Result<HashMap<u32, WeaponSaDef>, DataLoad
                 stats,
                 conditional_stats,
                 attack_angle,
+                cheap_shot,
+                miser,
+                oncrit,
             },
         );
     }
-    Ok(out)
+    let mut procs = HashMap::new();
+    if let Some(raw_procs) = root.get("procs").and_then(JsonValue::as_object) {
+        procs.reserve(raw_procs.len());
+        for raw in raw_procs.values() {
+            let Some(self_id) = raw.get("selfId").and_then(JsonValue::as_u32) else {
+                continue;
+            };
+            let level = i32::try_from(
+                raw.get("level")
+                    .and_then(JsonValue::as_i64)
+                    .unwrap_or(1)
+                    .clamp(1, i64::from(i32::MAX)),
+            )
+            .unwrap_or(1);
+            let name = raw
+                .get("name")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let spell = raw.get("spell").and_then(JsonValue::as_bool).unwrap_or(false);
+            let sem = raw.get("semantic");
+            let base_land_rate = sem
+                .and_then(|s| s.get("baseLandRate"))
+                .and_then(JsonValue::as_f64)
+                .or_else(|| raw.get("power").and_then(JsonValue::as_f64));
+            let level_depend = sem
+                .and_then(|s| s.get("levelDepend"))
+                .and_then(JsonValue::as_f64);
+            let magic_level = sem
+                .and_then(|s| s.get("magicLevel"))
+                .and_then(JsonValue::as_f64);
+            let duration_ms = sem
+                .and_then(|s| s.get("durationMs"))
+                .and_then(JsonValue::as_f64)
+                .or_else(|| raw.get("buffTime").and_then(JsonValue::as_f64))
+                .map(|v| {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let ms = v.round().clamp(0.0, 86_400_000.0) as u64;
+                    ms
+                })
+                .unwrap_or(0);
+            let effect = sem
+                .and_then(|s| s.get("effect"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            let effect_type = sem
+                .and_then(|s| s.get("effectType"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            let trait_name = sem
+                .and_then(|s| s.get("trait"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let dot = sem.and_then(|s| s.get("dot")).and_then(|d| {
+                let count = i32::try_from(d.get("count").and_then(JsonValue::as_i64)?).ok()?;
+                let interval_ms =
+                    i32::try_from(d.get("intervalMs").and_then(JsonValue::as_i64)?).ok()?;
+                let damage = d.get("damage").and_then(JsonValue::as_f64)?;
+                (count > 0 && interval_ms > 0 && damage.is_finite() && damage > 0.0)
+                    .then_some(WeaponSaDot { count, interval_ms, damage })
+            });
+            let stack_family = sem
+                .and_then(|s| s.get("stackFamily"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            let stack_order = sem
+                .and_then(|s| s.get("stackOrder"))
+                .and_then(JsonValue::as_f64);
+            let stats = numeric_stat_pairs(sem.and_then(|s| s.get("stats")));
+            procs.insert(
+                (self_id, level),
+                WeaponSaProcDef {
+                    self_id,
+                    level,
+                    name,
+                    spell,
+                    base_land_rate,
+                    level_depend,
+                    magic_level,
+                    duration_ms,
+                    effect,
+                    effect_type,
+                    trait_name,
+                    dot,
+                    stack_family,
+                    stack_order,
+                    stats,
+                },
+            );
+        }
+    }
+    Ok((out, procs))
+}
+
+#[cfg(test)]
+fn load_weapon_sa_weapons_only(data_dir: &Path) -> Result<HashMap<u32, WeaponSaDef>, DataLoadError> {
+    load_weapon_sa(data_dir).map(|(weapons, _)| weapons)
 }
 
 /// Collects finite numeric entries of a JSON stat object as `(key, value)`.
@@ -6314,7 +6508,7 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        let sa_res = load_weapon_sa(&root);
+        let sa_res = load_weapon_sa_weapons_only(&root);
         std::fs::write(
             items.join("weapon_sa.json"),
             r#"{"weapons":{
@@ -6322,7 +6516,7 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        let sa_override_res = load_weapon_sa(&root);
+        let sa_override_res = load_weapon_sa_weapons_only(&root);
         let _ = std::fs::remove_dir_all(&root);
         let sa = sa_res.unwrap();
         let hammer = sa.get(&6584).expect("6584 loaded");
@@ -6360,10 +6554,32 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        let sa = load_weapon_sa(&root).unwrap();
+        let sa = load_weapon_sa_weapons_only(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(sa.get(&4842).unwrap().attack_angle, Some(180.0));
         assert_eq!(sa.get(&4841).unwrap().attack_angle, None);
+    }
+
+    #[test]
+    fn load_weapon_sa_and_procs_loads_economy_and_filters_hp_drain_and_5602() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let (sa, procs) = load_weapon_sa(&data_dir).expect("load weapon_sa.json");
+        let cheap_count = sa.values().filter(|w| w.cheap_shot.is_some()).count();
+        let miser_count = sa.values().filter(|w| w.miser.is_some()).count();
+        assert_eq!(cheap_count, 6, "expected 6 Cheap Shot bows");
+        assert_eq!(miser_count, 5, "expected 5 Miser bows");
+        assert_eq!(sa.get(&4818).unwrap().cheap_shot, Some(WeaponSaCheapShot { mp: 2, chance: 46.0 }));
+        assert_eq!(sa.get(&4827).unwrap().miser, Some(WeaponSaMiser { count: 2, chance: 30.0 }));
+        assert!(sa.get(&5600).unwrap().oncrit.is_some(), "5600 Critical Bleed keeps oncrit");
+        assert!(sa.get(&5602).unwrap().oncrit.is_none(), "5602 Elysian - Health has no oncrit");
+        for drain_id in [6584u32, 6591, 6598] {
+            assert!(sa.get(&drain_id).unwrap().oncrit.is_none(), "{drain_id} HP Drain skips oncrit");
+        }
+        assert!(procs.contains_key(&(3021, 5)), "Critical Bleed 3021-5 proc loaded");
+        assert!(procs.contains_key(&(3024, 6)), "Critical Poison 3024-6 proc loaded");
+        assert!(procs.contains_key(&(3070, 1)), "Critical Stun 3070-1 proc loaded");
+        assert!(procs.contains_key(&(3571, 1)), "Crt. Stun 3571-1 proc loaded");
+        assert!(procs.contains_key(&(3574, 1)), "Crt. Slow 3574-1 proc loaded");
     }
 
     #[test]

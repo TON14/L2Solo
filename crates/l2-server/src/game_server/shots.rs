@@ -178,17 +178,33 @@ pub(super) fn try_load_shot(
 ) -> Option<ShotLoadOutcome> {
     let kind = ShotKind::from_item_id(item_id)?;
     let skill_id = shot_item_skill_id(item_id, kind);
-    let Some((char_id, rank, cost)) = state.sessions.get(&conn_id).and_then(|session| {
-        if session.phase != ConnPhase::InWorld {
-            return None;
-        }
-        let actor = session.actor.as_ref()?;
-        let rank = actor_weapon_rank(world_data, actor);
-        let cost = weapon_per_action(world_data, actor, kind);
-        Some((actor.char_id, rank, cost))
-    }) else {
+    let Some((char_id, rank, mut cost, miser_cfg)) =
+        state.sessions.get(&conn_id).and_then(|session| {
+            if session.phase != ConnPhase::InWorld {
+                return None;
+            }
+            let actor = session.actor.as_ref()?;
+            let rank = actor_weapon_rank(world_data, actor);
+            let cost = weapon_per_action(world_data, actor, kind);
+            let miser_cfg = if kind.is_soulshot() {
+                equipped_weapon_self_id(actor)
+                    .and_then(|wid| world_data.weapon_sa.get(&wid))
+                    .and_then(|sa| sa.miser)
+            } else {
+                None
+            };
+            Some((actor.char_id, rank, cost, miser_cfg))
+        })
+    else {
         return None;
     };
+    if let Some(miser) = miser_cfg {
+        let roll = state.npc_world.rng.next_f64();
+        cost = u32::try_from(
+            rules::roll_miser_shots(i64::from(cost), miser.count, miser.chance, roll).max(0),
+        )
+        .unwrap_or(cost);
+    }
     if !rules::is_compatible(kind, item_id, rank.as_str()) {
         return Some(ShotLoadOutcome {
             kind,

@@ -172,6 +172,17 @@ pub struct EffectStatModifiers {
     /// Fall-damage modifiers (`fallAdd` / `fallMul`).
     pub fall_add: f64,
     pub fall_mul: f64,
+    /// Bow attack-reuse multiplier (`atkReuseMul`, Quick Recovery SA).
+    pub atk_reuse_mul: f64,
+    /// Incoming active-heal multiplier (`gainHpMul` / `gainHp`, Dark Crystal Heavy Set 3530).
+    pub gain_hp_mul: f64,
+    /// Trait vulnerability multipliers (armor sets and equipment skills; `< 1.0` resists).
+    pub bleed_vuln_mul: f64,
+    pub poison_vuln_mul: f64,
+    pub sleep_vuln_mul: f64,
+    pub root_vuln_mul: f64,
+    pub stun_vuln_mul: f64,
+    pub paralyze_vuln_mul: f64,
 }
 
 impl Default for EffectStatModifiers {
@@ -280,6 +291,14 @@ impl Default for EffectStatModifiers {
             breath_mul: 1.0,
             fall_add: 0.0,
             fall_mul: 1.0,
+            atk_reuse_mul: 1.0,
+            gain_hp_mul: 1.0,
+            bleed_vuln_mul: 1.0,
+            poison_vuln_mul: 1.0,
+            sleep_vuln_mul: 1.0,
+            root_vuln_mul: 1.0,
+            stun_vuln_mul: 1.0,
+            paralyze_vuln_mul: 1.0,
         }
     }
 }
@@ -386,7 +405,9 @@ impl EffectStatModifiers {
             "mReuseDiv" => self.m_reuse_div *= value,
             "pReuseMul" => self.p_reuse_mul *= value,
             "pReuseDiv" => self.p_reuse_div *= value,
-            "magicalMpConsumeMul" => self.magic_mp_consume_mul *= value,
+            "magicalMpConsumeMul" | "magicalMpConsumeRateMul" => {
+                self.magic_mp_consume_mul *= value
+            }
             "physicalMpConsumeMul" => self.physical_mp_consume_mul *= value,
             "expMul" => self.exp_mul *= value,
             "atkCountMaxAdd" => self.atk_count_max_add += value,
@@ -394,7 +415,34 @@ impl EffectStatModifiers {
             "breathMul" => self.breath_mul *= value,
             "fallAdd" => self.fall_add += value,
             "fallMul" => self.fall_mul *= value,
+            "atkReuseMul" => self.atk_reuse_mul *= value,
+            "gainHpMul" | "gainHp" => self.gain_hp_mul *= value,
+            "bleedVuln" => self.bleed_vuln_mul *= value,
+            "poisonVuln" => self.poison_vuln_mul *= value,
+            "sleepVuln" => self.sleep_vuln_mul *= value,
+            "rootVuln" => self.root_vuln_mul *= value,
+            "stunVuln" => self.stun_vuln_mul *= value,
+            "paralyzeVuln" => self.paralyze_vuln_mul *= value,
             _ => {}
+        }
+    }
+
+    /// Trait vulnerability multiplier for a lowercased `*vuln` key (`1.0` when absent).
+    #[inline]
+    pub fn trait_vuln_mul(&self, vuln_key_lower: &str) -> f64 {
+        let raw = match vuln_key_lower {
+            "bleedvuln" => self.bleed_vuln_mul,
+            "poisonvuln" => self.poison_vuln_mul,
+            "sleepvuln" => self.sleep_vuln_mul,
+            "rootvuln" => self.root_vuln_mul,
+            "stunvuln" => self.stun_vuln_mul,
+            "paralyzevuln" => self.paralyze_vuln_mul,
+            _ => 1.0,
+        };
+        if raw.is_finite() && raw >= 0.0 {
+            raw
+        } else {
+            1.0
         }
     }
 
@@ -951,6 +999,25 @@ mod tests {
         assert_eq!(mods.stun_resist, 20.0);
         assert_eq!(mods.cancel_resist, 5.0);
         assert_eq!(mods.cancel_add, -43.0);
+        let mut gear = EffectStatModifiers::default();
+        gear.apply_stat("atkReuseMul", 0.8);
+        gear.apply_stat("magicalMpConsumeRateMul", 1.15);
+        gear.apply_stat("gainHpMul", 1.04);
+        gear.apply_stat("bleedVuln", 0.2);
+        gear.apply_stat("poisonVuln", 0.8);
+        gear.apply_stat("sleepVuln", 0.3);
+        gear.apply_stat("rootVuln", 0.3);
+        gear.apply_stat("stunVuln", 0.5);
+        gear.apply_stat("paralyzeVuln", 0.5);
+        assert!((gear.atk_reuse_mul - 0.8).abs() < 1e-12);
+        assert!((gear.magic_mp_consume_mul - 1.15).abs() < 1e-12);
+        assert!((gear.gain_hp_mul - 1.04).abs() < 1e-12);
+        assert!((gear.trait_vuln_mul("bleedvuln") - 0.2).abs() < 1e-12);
+        assert!((gear.trait_vuln_mul("poisonvuln") - 0.8).abs() < 1e-12);
+        assert!((gear.trait_vuln_mul("sleepvuln") - 0.3).abs() < 1e-12);
+        assert!((gear.trait_vuln_mul("rootvuln") - 0.3).abs() < 1e-12);
+        assert!((gear.trait_vuln_mul("stunvuln") - 0.5).abs() < 1e-12);
+        assert!((gear.trait_vuln_mul("paralyzevuln") - 0.5).abs() < 1e-12);
         assert_eq!(mods.fire_resist, 15.0);
         assert_eq!(mods.water_resist, 16.0);
         assert_eq!(mods.wind_resist, 17.0);

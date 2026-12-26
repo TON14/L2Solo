@@ -435,6 +435,23 @@ fn trait_resist_keys(effect_trait: Option<&str>, trait_name: &str) -> (String, S
     }
 }
 
+#[cfg(test)]
+pub(super) fn trait_resist_modifier_for_test(
+    state: &WorldState,
+    target_id: u32,
+    trait_name: &str,
+    now_ms: u64,
+) -> f64 {
+    let Some(&conn_id) = state.char_to_conn.get(&i64::from(target_id)) else {
+        return 1.0;
+    };
+    let Some(s) = state.sessions.get(&conn_id) else {
+        return 1.0;
+    };
+    let gs = s.actor.as_ref().map(|a| &a.gear_stats);
+    trait_resist_modifier_for(&s.effects, now_ms, Some(trait_name), trait_name, gs)
+}
+
 /// Target's trait resistance multiplier from active effect stats
 /// (`max(0, 1 - resist/100) * max(0, vulnerability)`).
 fn trait_resist_modifier_for(
@@ -442,10 +459,13 @@ fn trait_resist_modifier_for(
     now_ms: u64,
     effect_trait: Option<&str>,
     trait_name: &str,
+    gear_stats: Option<&super::stat_sources::GearCombatMultipliers>,
 ) -> f64 {
     let (resist_key, vuln_key) = trait_resist_keys(effect_trait, trait_name);
     let mut resist = 0.0;
-    let mut vuln = 1.0;
+    let mut vuln = gear_stats
+        .map(|g| g.trait_mods.trait_vuln_mul(&vuln_key))
+        .unwrap_or(1.0);
     for eff in effects {
         if eff.expires_at_ms.is_some_and(|exp| exp <= now_ms) {
             continue;
@@ -504,6 +524,7 @@ fn effect_target_land_info(
                 now_ms,
                 effect_trait,
                 trait_name,
+                None,
             ),
             is_attackable_npc: tmpl.is_attackable(),
             is_undead: tmpl.undead,
@@ -540,6 +561,7 @@ fn effect_target_land_info(
                 now_ms,
                 effect_trait,
                 trait_name,
+                Some(&actor.gear_stats),
             ),
             is_attackable_npc: false,
             is_undead: false,
@@ -593,6 +615,7 @@ fn roll_effect_land(
     magic: bool,
     semantic: &SkillSemantic,
     level_magic_level: Option<i32>,
+    ignore_shots: bool,
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
@@ -629,7 +652,11 @@ fn roll_effect_land(
     // `HitRules.effectLandChance`: loaded shot flags transform the land rate
     // (150 soulshot/spiritshot, 200 blessed); the flags are read before the
     // landing branch clears them.
-    let shots = super::shots::loaded_shots_for_actor(state, caster_id);
+    let shots = if ignore_shots {
+        l2_hot_combat_core::shots::LoadedShots::default()
+    } else {
+        super::shots::loaded_shots_for_actor(state, caster_id)
+    };
     let (stat_code, stat_val) = match resist_stat {
         STAT_CON => (STAT_CON, js_round(target_info.base_con).clamp(0.0, 99.0) as i32),
         STAT_MEN => (STAT_MEN, js_round(target_info.base_men).clamp(0.0, 99.0) as i32),
@@ -1492,7 +1519,8 @@ pub(super) fn apply_skill_effect_to_target(
     let Some(level_def) = def.resolve_level_def(skill_level) else {
         return false;
     };
-    let semantic = resolve_rule(
+    let ench_scale = l2_skills_core::skill_enchant::enchant_scaling(skill_level);
+    let mut semantic = resolve_rule(
         skill_id as i32,
         level_def.level,
         &def.name,
@@ -1501,6 +1529,11 @@ pub(super) fn apply_skill_effect_to_target(
         def.spell,
         f64::from(def.distance),
     );
+    if ench_scale.land_rate_add_pct > 0.0 {
+        if let Some(rate) = semantic.base_land_rate {
+            semantic.base_land_rate = Some((rate + ench_scale.land_rate_add_pct).min(100.0));
+        }
+    }
     let magic = semantic.is_magic.unwrap_or(def.spell);
     // Offensive effects roll the C4 land chance before touching the target:
     // resistance from trait resists/vulnerabilities and CON/MEN/WIT base stats,
@@ -1513,6 +1546,7 @@ pub(super) fn apply_skill_effect_to_target(
         magic,
         &semantic,
         level_def.magic_level,
+        false,
         now_ms,
         outbound,
     ) {
@@ -1535,6 +1569,12 @@ pub(super) fn apply_skill_effect_to_target(
             duration_ms = 1_200_000;
         }
     }
+    if (ench_scale.duration_mul - 1.0).abs() > f64::EPSILON {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            duration_ms = (duration_ms as f64 * ench_scale.duration_mul).round().max(0.0) as u64;
+        }
+    }
     let Some(mut effect) = build_effect_from_semantic(
         skill_id,
         level_def.level,
@@ -1546,6 +1586,140 @@ pub(super) fn apply_skill_effect_to_target(
         return false;
     };
     effect.source_id = caster_id;
+    apply_built_effect_to_target(
+        world_data,
+        store,
+        state,
+        caster_id,
+        target_id,
+        effect,
+        now_ms,
+        show_monster_level,
+        outbound,
+    )
+}
+
+/// Applies a parsed `weapon_sa.json["procs"]` debuff/effect without inheriting
+/// loaded shots, consuming MP/items, or recursing into another weapon proc.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_weapon_sa_proc_to_target(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    proc_def: &crate::data_loader::WeaponSaProcDef,
+    now_ms: u64,
+    show_monster_level: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(effect_key) = proc_def.effect.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    let mut semantic = resolve_rule(
+        proc_def.self_id as i32,
+        proc_def.level,
+        &proc_def.name,
+        proc_def.base_land_rate.unwrap_or(100.0),
+        proc_def.duration_ms as f64,
+        proc_def.spell,
+        0.0,
+    );
+    semantic.skill_type = "effect".to_string();
+    semantic.target = "enemy".to_string();
+    semantic.effect = Some(effect_key.to_string());
+    semantic.effect_type = proc_def
+        .effect_type
+        .clone()
+        .or_else(|| Some("debuff".to_string()));
+    if !proc_def.trait_name.is_empty() {
+        semantic.trait_name = proc_def.trait_name.clone();
+        semantic.effect_trait = Some(proc_def.trait_name.clone());
+    }
+    semantic.is_magic = Some(proc_def.spell);
+    if proc_def.base_land_rate.is_some() {
+        semantic.base_land_rate = proc_def.base_land_rate;
+    }
+    if proc_def.level_depend.is_some() {
+        semantic.level_depend = proc_def.level_depend;
+    }
+    if proc_def.magic_level.is_some() {
+        semantic.magic_level = proc_def.magic_level;
+    }
+    if proc_def.duration_ms > 0 {
+        semantic.duration_ms = Some(proc_def.duration_ms as f64);
+    }
+    if let Some(dot) = proc_def.dot {
+        semantic.dot = Some(ResolvedTick {
+            count: dot.count,
+            interval_ms: dot.interval_ms,
+            amount: Some(dot.damage),
+            amount_by_level: &[],
+        });
+    }
+    if proc_def.stack_family.is_some() {
+        semantic.stack_family = proc_def.stack_family.clone();
+    }
+    if proc_def.stack_order.is_some() {
+        semantic.stack_order = proc_def.stack_order;
+    }
+    if !proc_def.stats.is_empty() {
+        semantic.stats = proc_def
+            .stats
+            .iter()
+            .map(|(k, v)| (k.clone(), StatValue::Num(*v)))
+            .collect();
+    }
+    if !roll_effect_land(
+        world_data,
+        state,
+        caster_id,
+        target_id,
+        proc_def.spell,
+        &semantic,
+        proc_def.magic_level.map(super::f64_to_i32),
+        true,
+        now_ms,
+        outbound,
+    ) {
+        return false;
+    }
+    let Some(mut effect) = build_effect_from_semantic(
+        proc_def.self_id,
+        proc_def.level,
+        &proc_def.name,
+        proc_def.duration_ms,
+        &semantic,
+        now_ms,
+    ) else {
+        return false;
+    };
+    effect.source_id = caster_id;
+    apply_built_effect_to_target(
+        world_data,
+        store,
+        state,
+        caster_id,
+        target_id,
+        effect,
+        now_ms,
+        show_monster_level,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_built_effect_to_target(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    effect: ActiveEffect,
+    now_ms: u64,
+    show_monster_level: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
     let new_has_stats = effect.has_stats();
 
     if let Some(&target_conn) = state.char_to_conn.get(&i64::from(target_id)) {
