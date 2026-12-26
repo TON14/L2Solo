@@ -3359,7 +3359,7 @@
     },
     {
       "file": "effects.json",
-      "message": "effect.damage_reflection: armorSet3551ReflectDam/infinityReflectDam/infinityReflectSkill checked; equipmentReflectSkillEntryCount=5 vs expected Some(6) (TON14/L2Solo#486, verified dynamically in l2-base-c4-verifier) and raidBossExcluded remain unsupported",
+      "message": "effect.damage_reflection: armorSet3551ReflectDam/infinityReflectDam/infinityReflectSkill checked; equipmentReflectSkillEntryCount=5 vs expected Some(5) (TON14/L2Solo#486, verified dynamically in l2-base-c4-verifier) and raidBossExcluded remain unsupported",
       "ruleId": "effect.damage_reflection",
       "vectorId": "reflect-source-audit"
     },

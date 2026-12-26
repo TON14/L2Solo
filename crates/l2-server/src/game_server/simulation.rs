@@ -154,6 +154,8 @@ pub(super) struct WorldSim {
     /// Active persisted player clan wars `(attacker_clan_id, defender_clan_id)`.
     pub player_clan_wars: std::collections::HashSet<(i64, i64)>,
     pub next_clan_hall_tick_ms: i64,
+    /// Active SA procs, Cheap Shot, and Miser tables loaded from `config.data_dir`.
+    pub weapon_sa_procs: Arc<super::combat::WeaponSaProcCatalog>,
 }
 
 impl WorldSim {
@@ -163,6 +165,7 @@ impl WorldSim {
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let epoch_origin_ms = now_epoch_ms.saturating_sub(wall_clock_elapsed_ms as i64);
+        let weapon_sa_procs = Arc::new(super::combat::load_weapon_sa_proc_catalog(&config.data_dir));
         Self {
             config,
             seven_signs: SevenSignsState::default(),
@@ -180,6 +183,7 @@ impl WorldSim {
             rift: Default::default(),
             player_clan_wars: std::collections::HashSet::new(),
             next_clan_hall_tick_ms: 0,
+            weapon_sa_procs,
         }
     }
 }

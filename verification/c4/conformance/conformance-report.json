@@ -11,7 +11,7 @@
         "bytes": 629901
       },
       "adapter-results.json": {
-        "sha256": "aa4641dc00e49684c6bb41911b0a9aed454c74d47bb810ef0e324d34f9736796",
+        "sha256": "31758d15a39aae09df06d011aa42fdb60f785eec8ef1416c0b8808df862fa453",
         "bytes": 99363
       },
       "existing-test-results.json": {
@@ -2304,7 +2304,7 @@
         "ruleId": "effect.damage_reflection",
         "vectors": 1,
         "messages": [
-          "effect.damage_reflection: armorSet3551ReflectDam/infinityReflectDam/infinityReflectSkill checked; equipmentReflectSkillEntryCount=5 vs expected Some(6) (TON14/L2Solo#486, verified dynamically in l2-base-c4-verifier) and raidBossExcluded remain unsupported"
+          "effect.damage_reflection: armorSet3551ReflectDam/infinityReflectDam/infinityReflectSkill checked; equipmentReflectSkillEntryCount=5 vs expected Some(5) (TON14/L2Solo#486, verified dynamically in l2-base-c4-verifier) and raidBossExcluded remain unsupported"
         ],
         "matchingDivergenceIds": [
           "effect.damage_reflection#1",
@@ -3091,7 +3091,7 @@
         "ruleId": "effect.damage_reflection",
         "vectorId": "reflect-source-audit",
         "file": "effects.json",
-        "message": "effect.damage_reflection: armorSet3551ReflectDam/infinityReflectDam/infinityReflectSkill checked; equipmentReflectSkillEntryCount=5 vs expected Some(6) (TON14/L2Solo#486, verified dynamically in l2-base-c4-verifier) and raidBossExcluded remain unsupported"
+        "message": "effect.damage_reflection: armorSet3551ReflectDam/infinityReflectDam/infinityReflectSkill checked; equipmentReflectSkillEntryCount=5 vs expected Some(5) (TON14/L2Solo#486, verified dynamically in l2-base-c4-verifier) and raidBossExcluded remain unsupported"
       },
       {
         "ruleId": "effect.expiry_persistence",

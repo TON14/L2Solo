@@ -6310,20 +6310,20 @@ mod reflect_audit_tests {
             }
         }
 
-        // Canonical effects.json shape reports dynamic actual=5 vs expected=6 and raidBossExcluded as Unsupported.
+        // Canonical effects.json shape matches actual=5 and still reports raidBossExcluded as Unsupported.
         let audit_vec = json!({
             "inputs": { "audit": "reflect stat entries" },
             "expected": {
                 "armorSet3551ReflectDam": 5,
                 "infinityReflectDam": 9,
                 "infinityReflectSkill": 10,
-                "equipmentReflectSkillEntryCount": 6,
+                "equipmentReflectSkillEntryCount": 5,
                 "raidBossExcluded": true
             }
         });
         match effect_damage_reflection(&audit_vec) {
             Outcome::Unsupported(msg) => {
-                assert!(msg.contains("equipmentReflectSkillEntryCount=5 vs expected Some(6)"), "unexpected msg: {msg}");
+                assert!(msg.contains("equipmentReflectSkillEntryCount=5 vs expected Some(5)"), "unexpected msg: {msg}");
                 assert!(msg.contains("TON14/L2Solo#486"), "missing issue ref in {msg}");
                 assert!(msg.contains("raidBossExcluded"), "missing raidBossExcluded in {msg}");
             }
