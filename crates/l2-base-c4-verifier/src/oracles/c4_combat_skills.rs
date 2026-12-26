@@ -3834,60 +3834,103 @@ fn check_new_1_8_operators_and_territory(
             gaps.push("medusa_367_without_dual_swords_not_rejected".to_string());
         }
 
-        // Positive control: equip dual swords, land Medusa -> 0x800 abnormal mask & 0 damage!
-        let _ = buy_and_equip_item(&mut bd, "weapon-d", SABER_DUAL_ID, timeout)?;
-        let cast_medusa_and_wait = |client: &mut C4WireClient| -> Result<bool, String> {
+        // Positive control: equip dual swords + D soulshots, refresh a live mob
+        // immediately before casting (avoiding stale coords/patrol drift), and
+        // allow fresh BD fallback attempts to rule out Medusa 367's base 40%
+        // (76.5% raw / 84.4% SS-boosted) resist roll at Lv77 vs Lv16.
+        let equip_medusa_kit = |client: &mut C4WireClient| -> Result<(), String> {
+            let _ = buy_and_equip_item(client, "weapon-d", SABER_DUAL_ID, timeout)?;
+            let _ = admin_shop_buy(client, "supply-soulshots", 1463, 20, timeout)?;
+            client.auto_soulshot(1463, true)?;
+            Ok(())
+        };
+        let cast_medusa_and_wait = |client: &mut C4WireClient, target_oid: i32| -> Result<(bool, String), String> {
             let seq_m = client.next_seq();
             client.skill_use(367, false, false)?;
-            let _ = client.wait_packet(seq_m, Duration::from_secs(4), |p| {
-                p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 367)
-            });
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let msu_ok = client
+                .wait_packet(seq_m, timeout.max(Duration::from_secs(6)), |p| {
+                    p.opcode == Some(0x48) && decode_magic_skill_use(&p.body).is_ok_and(|m| m.skill_id == 367)
+                })
+                .is_ok();
+            if !msu_ok {
+                return Ok((false, "no_msu_0x48".to_string()));
+            }
+            let deadline = Instant::now() + Duration::from_secs(7);
+            let mut last_mask: Option<u32> = None;
+            let mut saw_resist = false;
             while Instant::now() < deadline {
-                let _ = client.poll_packet(Duration::from_millis(120));
-                if client.packets_from(seq_m).any(|p| {
-                    p.opcode == Some(0x16)
-                        && decode_npc_abnormal_mask(&p.body)
-                            .is_ok_and(|(oid, mask)| oid == mob.object_id && (mask & ABNORMAL_PETRIFICATION) != 0)
-                }) {
-                    return Ok(true);
+                let _ = client.poll_packet(Duration::from_millis(100));
+                for p in client.packets_from(seq_m) {
+                    if p.opcode == Some(0x16) {
+                        if let Ok((oid, mask)) = decode_npc_abnormal_mask(&p.body) {
+                            if oid == target_oid {
+                                last_mask = Some(mask);
+                                if (mask & ABNORMAL_PETRIFICATION) != 0 {
+                                    return Ok((true, format!("mask=0x{mask:x}")));
+                                }
+                            }
+                        }
+                    } else if p.opcode == Some(0x64)
+                        && decode_system_message(&p.body).is_ok_and(|sm| sm.message_id == 158)
+                    {
+                        saw_resist = true;
+                    }
                 }
             }
-            Ok(false)
+            Ok((false, format!("saw_resist={saw_resist} last_mask={last_mask:?}")))
         };
-        let mut petrified = cast_medusa_and_wait(&mut bd)?;
-        if !petrified {
-            for idx in 2..=3 {
+        let verify_petrified_immunity = |client: &mut C4WireClient, target_oid: i32, tx: i32, ty: i32, tz: i32| -> Result<bool, String> {
+            let seq_hit = client.next_seq();
+            let _ = client.attack(target_oid, tx, ty, tz, false);
+            client.pump(Duration::from_millis(1800));
+            let _ = stop_auto_attack(client, (tx + 25, ty, tz));
+            Ok(client.packets_from(seq_hit).any(|p| {
+                p.opcode == Some(0x0e)
+                    && decode_status_update(&p.body)
+                        .is_ok_and(|su| su.object_id == target_oid && su.attrs.iter().any(|&(a, _)| a == 0x09))
+            }))
+        };
+        equip_medusa_kit(&mut bd)?;
+        let mob1 = wait_for_mob(&mut bd, GORA_WEREWOLF_ID, true, &std::collections::HashSet::new(), 3500.0, timeout)?;
+        admin_teleport_and_appear(&mut bd, mob1.x + 25, mob1.y, mob1.z, timeout)?;
+        let (mut petrified, diag1) = cast_medusa_and_wait(&mut bd, mob1.object_id)?;
+        let mut attempt_diags = vec![format!("try1({}):{diag1}", mob1.object_id)];
+        if petrified {
+            if verify_petrified_immunity(&mut bd, mob1.object_id, mob1.x, mob1.y, mob1.z)? {
+                gaps.push("petrified_mob_took_hp_damage_instead_of_immunity".to_string());
+            }
+        } else {
+            for idx in 2..=6 {
                 let acct = format!("headless_op1_{idx}");
                 let ch = format!("HeadlessOp1{idx}");
                 let (mut bd2, _) = login_or_create_char(game_port, &acct, &ch, 31, timeout)?;
-                admin_set_level(&mut bd2, 77, timeout)?;
-                admin_change_class(&mut bd2, 32, timeout)?;
-                admin_change_class(&mut bd2, BLADE_DANCER_CLASS_ID, timeout)?;
-                admin_change_class(&mut bd2, 107, timeout)?;
-                admin_give_adena(&mut bd2, &ch, 5_000_000, timeout)?;
-                admin_teleport_and_appear(&mut bd2, mob.x + 25, mob.y, mob.z, timeout)?;
-                let _ = buy_and_equip_item(&mut bd2, "weapon-d", SABER_DUAL_ID, timeout)?;
-                petrified = cast_medusa_and_wait(&mut bd2)?;
+                let try_res: Result<(bool, String), String> = (|| {
+                    admin_set_level(&mut bd2, 77, timeout)?;
+                    admin_change_class(&mut bd2, 32, timeout)?;
+                    admin_change_class(&mut bd2, BLADE_DANCER_CLASS_ID, timeout)?;
+                    admin_change_class(&mut bd2, 107, timeout)?;
+                    admin_give_adena(&mut bd2, &ch, 5_000_000, timeout)?;
+                    equip_medusa_kit(&mut bd2)?;
+                    admin_teleport_and_appear(&mut bd2, GORA_WEREWOLF_SPOT.0, GORA_WEREWOLF_SPOT.1, GORA_WEREWOLF_SPOT.2, timeout)?;
+                    let mob_n = wait_for_mob(&mut bd2, GORA_WEREWOLF_ID, true, &std::collections::HashSet::new(), 3500.0, timeout)?;
+                    admin_teleport_and_appear(&mut bd2, mob_n.x + 25, mob_n.y, mob_n.z, timeout)?;
+                    let (ok, diag) = cast_medusa_and_wait(&mut bd2, mob_n.object_id)?;
+                    if ok && verify_petrified_immunity(&mut bd2, mob_n.object_id, mob_n.x, mob_n.y, mob_n.z)? {
+                        gaps.push("petrified_mob_took_hp_damage_instead_of_immunity".to_string());
+                    }
+                    Ok((ok, format!("try{idx}({}):{diag}", mob_n.object_id)))
+                })();
                 bd2.logout_graceful(Duration::from_secs(1));
-                if petrified { break; }
+                let (ok, diag) = try_res?;
+                attempt_diags.push(diag);
+                if ok {
+                    petrified = true;
+                    break;
+                }
             }
         }
         if !petrified {
-            gaps.push("medusa_367_did_not_set_petrification_mask_0x800".to_string());
-        } else {
-            let seq_hit = bd.next_seq();
-            let _ = bd.attack(mob.object_id, mob.x, mob.y, mob.z, false);
-            bd.pump(Duration::from_millis(1800));
-            let _ = stop_auto_attack(&mut bd, (mob.x + 25, mob.y, mob.z));
-            let dmg_dealt = bd.packets_from(seq_hit).any(|p| {
-                p.opcode == Some(0x0e)
-                    && decode_status_update(&p.body)
-                        .is_ok_and(|su| su.object_id == mob.object_id && su.attrs.iter().any(|&(a, _)| a == 0x09))
-            });
-            if dmg_dealt {
-                gaps.push("petrified_mob_took_hp_damage_instead_of_immunity".to_string());
-            }
+            gaps.push(format!("medusa_367_did_not_set_petrification_mask_0x800({})", attempt_diags.join(", ")));
         }
         Ok("medusa_ok".to_string())
     })();
