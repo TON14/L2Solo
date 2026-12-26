@@ -440,6 +440,9 @@ fn apply_damage_to_npc(
     if is_dead {
         return 0;
     }
+    if !l2_hot_combat_core::can_take_damage(&super::effects::npc_impairments(state, npc_id, now_ms)) {
+        return 0;
+    }
     // `QuestService.onAttack` (kill-adjacent quest hook): deliver the hit with
     // its resolved damage before HP/death state changes, matching
     // `Npc/Generics/ReceivedHit.receivedHit`.
@@ -814,6 +817,13 @@ fn apply_damage_to_player(
         .sessions
         .get(&target_conn)
         .is_some_and(super::toggle_skills::is_fake_dead)
+    {
+        return 0;
+    }
+    if state
+        .sessions
+        .get(&target_conn)
+        .is_some_and(|s| !l2_hot_combat_core::can_take_damage(&super::effects::player_impairments(s, now_ms)))
     {
         return 0;
     }
@@ -3995,8 +4005,76 @@ fn tick_single_npc_combat(
         );
         broadcast_to_npc_viewers(state, npc_id, Some(target_id), &stop, outbound);
     }
+    if npc_impairments.afraid {
+        let source_id = super::effects::npc_fear_source_id(state, npc_id, now_ms).unwrap_or(target_id);
+        if let Some(src_snap) = state.hot_world.get_entity(source_id) {
+            let nx = f64::from(nsnap.x);
+            let ny = f64::from(nsnap.y);
+            let nz = f64::from(nsnap.z);
+            if (nsnap.flags & l2_hot_world_core::FLAG_MOVING) == 0 {
+                let (fx, fy) = l2_hot_combat_core::fear_flee_destination(
+                    nx,
+                    ny,
+                    f64::from(src_snap.x),
+                    f64::from(src_snap.y),
+                    350.0,
+                );
+                let _ = state.hot_world.set_destination(
+                    npc_id,
+                    fx as f32,
+                    fy as f32,
+                    nz as f32,
+                    tmpl.run_spd as f32,
+                );
+                let mv = l2_c4_protocol::game_responses::encode_move_to_location(
+                    npc_id as i32,
+                    f64_to_i32(fx),
+                    f64_to_i32(fy),
+                    f64_to_i32(nz),
+                    f64_to_i32(nx),
+                    f64_to_i32(ny),
+                    f64_to_i32(nz),
+                );
+                broadcast_to_npc_viewers(state, npc_id, Some(source_id), &mv, outbound);
+            }
+        }
+        return true;
+    }
     if !l2_hot_combat_core::can_attack(&npc_impairments) {
         return true;
+    }
+    let mut target_id = target_id;
+    if npc_impairments.confused {
+        let nx = f64::from(nsnap.x);
+        let ny = f64::from(nsnap.y);
+        let is_target_npc = state.npc_world.npcs.contains_key(&target_id);
+        if !is_target_npc {
+            let alt_npc = state
+                .npc_world
+                .npcs
+                .iter()
+                .filter(|&(&oid, ref n)| oid != npc_id && !n.dead && n.template.is_attackable())
+                .filter_map(|(&oid, _)| {
+                    let s = state.hot_world.get_entity(oid)?;
+                    let d = distance_2d(nx, ny, f64::from(s.x), f64::from(s.y));
+                    (d <= 600.0).then_some((oid, d))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(oid, _)| oid);
+            if let Some(new_tid) = alt_npc {
+                if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                    if let Some(c) = n.combat.as_mut() {
+                        c.target_id = new_tid;
+                        c.pending_hit = None;
+                        c.combat_active_at_ms = now_ms;
+                    }
+                }
+                target_id = new_tid;
+            } else {
+                end_npc_fight(state, npc_id, outbound);
+                return false;
+            }
+        }
     }
 
     let nx = f64::from(nsnap.x);
@@ -7040,6 +7118,9 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             is_drain_skill: false,
             is_cleanse_skill: false,
             is_create_item_skill: false,
+            is_aura_enemy: false,
+            is_seed_skill: false,
+            unlock_door_chance: 0.0,
             landing_kind: super::super::skills::CastLandingKind::None,
             area_radius: 0.0,
             target_is_party: false,

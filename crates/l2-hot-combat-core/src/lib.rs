@@ -20,7 +20,7 @@ pub mod damage_modifiers;
 pub use effects::{
     abnormal_mask_for_key, apply_base_stat_mod, can_attack, can_cast, can_move,
     control_suspend_transition, ControlSuspendOutcome,
-    can_use_basic_action, check_effect_displacement, cubic_slots, included_in_buff_count,
+    can_take_damage, can_use_basic_action, check_effect_displacement, cubic_slots, fear_flee_destination, included_in_buff_count,
     HP_REGEN_UP_SKILL_IDS, STACK_FAMILY_ORDER_STATS,
     is_effect_active,
     limit_packet_effects, npc_effect_adjusted, ordered_effect_indices, resolve_effect_stack_order,

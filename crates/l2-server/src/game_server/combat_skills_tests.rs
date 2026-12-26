@@ -1746,9 +1746,9 @@ fn toggle_equipment_sync_drops_invalid_toggles() {
 
 #[test]
 fn create_item_quiver_recipes_consume_crystal_and_create_arrows() {
-    // Quiver of Arrow: Grade A (323): 1 Crystal: A-Grade (1461) -> 450 Mithril
-    // Arrows (1344). Grade S (324): 1 Crystal: S Grade (1462) -> 650 Shining
-    // Arrows (1345).
+    // Quiver of Arrow: Grade A (323): 1 Crystal: A-Grade (1461) -> weighted
+    // 450 (30%) / 900 (50%) / 1800 (20%) Mithril Arrows (1344). Grade S (324):
+    // 1 Crystal: S Grade (1462) -> 650 Shining Arrows (1345).
     let mut w = build_world(
         "create_item_quiver",
         WorldSpec {
@@ -1777,7 +1777,11 @@ fn create_item_quiver_recipes_consume_crystal_and_create_arrows() {
         .iter()
         .find(|item| item.self_id == MITHRIL_ARROW_ID)
         .expect("Mithril Arrow (1344) created");
-    assert_eq!(created.amount, 450, "createItemCount 450");
+    assert!(
+        matches!(created.amount, 450 | 900 | 1800),
+        "Quiver A (323) must roll 450/900/1800 Mithril Arrows, got {}",
+        created.amount
+    );
     let ops = opcodes(&pkts);
     assert!(ops.contains(&0x1b), "ItemsList after material consume/create: {ops:?}");
     assert!(ops.contains(&0x04), "UserInfo after award: {ops:?}");

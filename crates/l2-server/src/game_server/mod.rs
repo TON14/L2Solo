@@ -1625,6 +1625,10 @@ impl GameRuntime {
                 })
                 .collect();
             siege::ensure_castles_initialized(&mut state.sim, &self.store, epoch_now_i64);
+            let castle_ids: Vec<u32> = state.sim.sieges.iter().map(|c| c.id).collect();
+            for cid in castle_ids {
+                siege::ensure_castle_doors(&mut state, cid);
+            }
             let newly_activated =
                 siege::tick_base_siege_start_and_missed(&mut state.sim, epoch_now_i64);
             state.sim.last_siege_tick_ms = epoch_now_i64;

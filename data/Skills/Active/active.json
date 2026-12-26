@@ -51195,5 +51195,31 @@
       "reuse": 20000,
       "buff": 1200000
     }
+  },
+  {
+    "selfId": 1325,
+    "template": {
+      "name": "Fortune of Noblesse",
+      "passive": false,
+      "spell": true,
+      "distance": -1
+    },
+    "time": {
+      "hitTime": 4000,
+      "reuse": 300000,
+      "buff": 3600000
+    },
+    "levels": [
+      {
+        "level": 1,
+        "power": 1,
+        "mp": 275,
+        "hp": 0,
+        "mpConsume1": 55,
+        "mpConsume2": 220,
+        "itemId": 5806,
+        "itemCount": 4
+      }
+    ]
   }
 ]

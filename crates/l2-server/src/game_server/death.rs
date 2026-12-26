@@ -150,7 +150,7 @@ fn derive_death_context_inputs(
     } else {
         0
     };
-    let (clan_war_outgoing, _) = clan_war_between(state, killer_clan_id, victim_clan_id);
+    let (clan_war_outgoing, clan_war_incoming) = clan_war_between(state, killer_clan_id, victim_clan_id);
     let (x, y, z) = state
         .hot_world
         .get_entity(player_id)
@@ -166,6 +166,7 @@ fn derive_death_context_inputs(
         victim_clan_id,
         killer_clan_id,
         clan_war_outgoing,
+        clan_war_incoming,
         active_siege_participant,
         // Unwired flags: no native duel, event, festival participant,
         // PvP-zone or killer-siege-NPC model; no explicit no-penalty caller.
@@ -239,8 +240,7 @@ pub(super) fn on_player_died(
     );
     let derived = derive_death_penalty_context(inputs);
     let ctx = derived.context;
-    let (_, clan_war_incoming) =
-        clan_war_between(state, inputs.killer_clan_id, inputs.victim_clan_id);
+    let clan_war_incoming = inputs.clan_war_incoming;
     let pk_drop_guards = PkDeathDropContext {
         // Die.js: `!siege && !duelForActor(actor)` (plus ephemeral arena sessions).
         siege_or_arena: derived.pk_drop_suppressed,
@@ -625,6 +625,16 @@ fn apply_npc_death_drop(
         .npcs
         .get(&attacker_id)
         .is_some_and(|n| n.template.raid_boss);
+    let has_fortune_of_noblesse = state
+        .sessions
+        .get(&conn_id)
+        .is_some_and(|s| {
+            super::effects::has_active_effect_key(
+                &s.effects,
+                "fortune_of_noblesse",
+                state.wall_clock.now_ms(),
+            )
+        });
     let outcome = plan_npc_death_drop(&NpcDeathDropInput {
         killer_kind: "npc",
         level: i64::from(ch.level),
@@ -632,7 +642,7 @@ fn apply_npc_death_drop(
         mutual_clan_war: guards.clan_war_either_direction,
         pvp_zone_playable_killer: guards.pvp_zone_with_playable_killer,
         festival: ctx.festival,
-        lucky_vs_raid: ctx.lucky_skill && killer_is_raid,
+        lucky_vs_raid: (ctx.lucky_skill || has_fortune_of_noblesse) && killer_is_raid,
         player_rate_drop_pct: rate_pct,
         player_drop_limit: limit,
         candidates: &candidates,
@@ -2357,7 +2367,7 @@ mod tests {
     }
 
     #[test]
-    fn player_clan_war_outgoing_quarters_death_exp_and_incoming_does_not() {
+    fn player_clan_war_both_directions_quarter_death_exp() {
         let (_temp, runtime, conn_id, char_id) = setup_runtime(10, 55_000, 0, 0, false);
         let world_data = Arc::clone(&runtime.world_data);
         let store = Arc::clone(&runtime.store);
@@ -2387,7 +2397,7 @@ mod tests {
         assert!(row.death_context.contains("\"clanWar\":true"));
         drop(st);
 
-        // Negative control: incoming-only war does not quarter.
+        // Incoming-only one-sided war also quarters death EXP in C4.
         let (_temp2, runtime2, conn_id2, char_id2) = setup_runtime(10, 55_000, 0, 0, false);
         let wd2 = Arc::clone(&runtime2.world_data);
         let st2 = Arc::clone(&runtime2.store);
@@ -2409,13 +2419,33 @@ mod tests {
             &mut out2,
         )
         .expect("incoming death outcome");
-        assert_eq!(outcome2.exp_lost, 2_038);
+        assert_eq!(outcome2.exp_lost, 509);
         let st2_locked = st2.lock().unwrap();
         let row2 = st2_locked
             .fetch_character_death_experience(char_id2)
             .unwrap()
             .unwrap();
-        assert!(row2.death_context.contains("\"clanWar\":false"));
+        assert!(row2.death_context.contains("\"clanWar\":true"));
+        drop(st2_locked);
+        drop(state2);
+
+        // Negative control: neutral playable killer keeps full death EXP loss.
+        let (_temp3, runtime3, conn_id3, char_id3) = setup_runtime(10, 55_000, 0, 0, false);
+        let wd3 = Arc::clone(&runtime3.world_data);
+        let st3 = Arc::clone(&runtime3.store);
+        let mut state3 = runtime3.state.lock().unwrap();
+        set_actor_clan(&mut state3, conn_id3, 100);
+        let killer_id3 =
+            add_other_player(&runtime3, &mut state3, 2, "headless_2", "NeutralHero", 10, 200);
+        let now3 = state3.wall_clock.now_ms() + 10;
+        let mut out3 = Vec::new();
+        let outcome3 = on_player_died(
+            &wd3, &st3, &mut state3, conn_id3, char_id3 as u32, killer_id3 as u32, now3, &mut out3,
+        )
+        .expect("neutral death outcome");
+        assert_eq!(outcome3.exp_lost, 2_038);
+        let row3 = st3.lock().unwrap().fetch_character_death_experience(char_id3).unwrap().unwrap();
+        assert!(row3.death_context.contains("\"clanWar\":false"));
     }
 
     #[test]
@@ -2518,7 +2548,7 @@ mod tests {
     }
 
     #[test]
-    fn incoming_only_clan_war_does_not_quarter() {
+    fn incoming_only_clan_war_quarters_death_exp() {
         let (_temp, runtime, conn_id, char_id) = setup_runtime(10, 55_000, 0, 0, false);
         let world_data = Arc::clone(&runtime.world_data);
         let store = Arc::clone(&runtime.store);
@@ -2526,7 +2556,8 @@ mod tests {
         set_actor_clan(&mut state, conn_id, 100);
         let killer_id =
             add_other_player(&runtime, &mut state, 2, "headless_2", "KillerHero", 10, 200);
-        // Only the victim's clan lists the killer's clan: JS `between.outgoing` is false.
+        // One-sided war (victim's clan declared on killer's clan): C4Spec/Proofs/Clan.lean
+        // and death-context-derivation.json ("incoming-only-clan-war") quarter loss either way.
         add_sim_clan(&mut state, 100, char_id, vec![200]);
         let now_ms = state.wall_clock.now_ms() + 10;
         let mut out = Vec::new();
@@ -2542,15 +2573,15 @@ mod tests {
         )
         .expect("death outcome");
         assert!(outcome.eligible);
-        assert_eq!(outcome.exp_lost, 2_038, "incoming-only war does not quarter");
+        assert_eq!(outcome.exp_lost, 509, "incoming-only war quarters death EXP 2038 -> 509");
         let st = store.lock().unwrap();
         let row = st
             .fetch_character_death_experience(char_id)
             .unwrap()
             .expect("pending row");
         assert!(
-            row.death_context.contains("\"clanWar\":false"),
-            "incoming-only war must not set clanWar: {}",
+            row.death_context.contains("\"clanWar\":true"),
+            "incoming-only war must set clanWar: {}",
             row.death_context
         );
         assert!(

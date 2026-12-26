@@ -1183,6 +1183,41 @@ fn build_admin_buff_effect(
     )
 }
 
+/// Grants Noblesse status through the real `olympiad::grant_noblesse_if_eligible`
+/// pipeline (still enforces Lv75+ and persists `olympiad_nobles` + `NOBLESSE_SKILL_IDS`).
+pub(super) fn handle_bypass_admin_grant_noblesse(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    _parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((char_id, actor_name, level)) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        Some((actor.char_id, actor.name.clone(), actor.level))
+    }) else {
+        return;
+    };
+    let msg = match super::olympiad::grant_noblesse_if_eligible(
+        &runtime.world_data,
+        &runtime.store,
+        state,
+        conn_id,
+        i64::from(level),
+        true,
+        outbound,
+    ) {
+        Ok((_elig, true)) => "Noblesse status granted.".to_string(),
+        Ok((_elig, false)) => "Noblesse requires level 75 or higher.".to_string(),
+        Err(err) => format!("Failed to grant Noblesse: {err}"),
+    };
+    let speak = encode_speak(char_id as i32, CHAT_ALL, &actor_name, &msg);
+    queue_send(&mut state.sessions, conn_id, &speak, outbound);
+}
+
 /// Handles `bypass admin-full-buff` (`AdminFullBuff.js`).
 pub(super) fn handle_bypass_admin_full_buff(
     runtime: &GameRuntime,

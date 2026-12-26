@@ -2296,6 +2296,38 @@ pub struct NpcInfoPacket {
     pub title: String,
 }
 
+/// Decodes `(object_id, abnormal_mask)` from `NpcInfo` (`0x16`).
+pub fn decode_npc_abnormal_mask(buf: &[u8]) -> Result<(i32, u32), DecodeError> {
+    let mut r = begin_decode(buf, 0x16)?;
+    let object_id = r.read_d()?;
+    let _npc_id = r.read_d()?;
+    let _attackable = r.read_d()?;
+    let _x = r.read_d()?;
+    let _y = r.read_d()?;
+    let _z = r.read_d()?;
+    let _head = r.read_d()?;
+    let _ = r.read_d()?;
+    for _ in 0..10 {
+        let _ = r.read_d()?;
+    }
+    for _ in 0..4 {
+        let _ = r.read_f()?;
+    }
+    for _ in 0..3 {
+        let _ = r.read_d()?;
+    }
+    for _ in 0..5 {
+        let _ = r.read_c()?;
+    }
+    let _name = r.read_s()?;
+    let _title = r.read_s()?;
+    for _ in 0..3 {
+        let _ = r.read_d()?;
+    }
+    let abnormal_mask = r.read_d()? as u32;
+    Ok((object_id, abnormal_mask))
+}
+
 pub fn decode_npc_info(buf: &[u8]) -> Result<NpcInfoPacket, DecodeError> {
     let mut r = begin_decode(buf, 0x16)?;
     let object_id = r.read_d()?;
