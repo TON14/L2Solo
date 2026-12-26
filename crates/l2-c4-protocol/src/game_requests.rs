@@ -549,6 +549,7 @@ pub enum GameRequest {
     QuestAbort { quest_id: i32 },
     RequestPledgeInfo { clan_id: i32 },
     RequestPledgeCrest { crest_id: i32, clan_id: i32 },
+    AcquireSkill { skill_id: i32, level: i32, skill_type: i32 },
     RestartPoint { location: i32 },
     CrystallizeItem { object_id: i32, count: i32 },
     PrivateStoreManageSell,
@@ -664,6 +665,7 @@ impl GameRequest {
             Self::QuestAbort { .. } => "QuestAbort",
             Self::RequestPledgeInfo { .. } => "RequestPledgeInfo",
             Self::RequestPledgeCrest { .. } => "RequestPledgeCrest",
+            Self::AcquireSkill { .. } => "AcquireSkill",
             Self::RestartPoint { .. } => "RestartPoint",
             Self::CrystallizeItem { .. } => "CrystallizeItem",
             Self::PrivateStoreManageSell => "PrivateStoreManageSell",
@@ -887,6 +889,11 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             let (crest_id, clan_id) = decode_pledge_crest(buf)?;
             Ok(GameRequest::RequestPledgeCrest { crest_id, clan_id })
         }
+        0x6c => Ok(GameRequest::AcquireSkill {
+            skill_id: r.read_d()?,
+            level: r.read_d()?,
+            skill_type: r.read_d()?,
+        }),
         0x6d => Ok(GameRequest::RestartPoint { location: r.read_d()? }),
         0x72 => Ok(GameRequest::CrystallizeItem {
             object_id: r.read_d()?,
@@ -1330,6 +1337,15 @@ mod tests {
             decode_game_request(&make_self.finish(false)).unwrap(),
             GameRequest::RecipeItemMakeSelf { recipe_id: 1 }
         );
+        // RequestAcquireSkill (0x6c) roundtrip + truncation guard.
+        let mut acq = PacketWriter::new(0x6c);
+        acq.write_d(1011).write_d(1).write_d(0);
+        assert_eq!(
+            decode_game_request(&acq.finish(false)).unwrap(),
+            GameRequest::AcquireSkill { skill_id: 1011, level: 1, skill_type: 0 }
+        );
+        assert!(decode_game_request(&[0x6c, 1, 0, 0, 0]).is_err());
+
         // Truncated 0x58/0xac/0xae/0xaf must error cleanly.
         for op in [0x58u8, 0xac, 0xae, 0xaf] {
             assert!(decode_game_request(&[op, 1, 0]).is_err());

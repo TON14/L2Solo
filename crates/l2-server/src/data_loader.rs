@@ -139,6 +139,7 @@ impl SkillDef {
 pub struct SkillTreeLevel {
     pub level: i32,
     pub p_level: i32,
+    pub sp: i32,
 }
 
 /// Skill entry for a class in `data/Skills/Tree/tree.json`.
@@ -546,6 +547,82 @@ impl PetCatalog {
 }
 
 /// Fully loaded static C4 world catalog and protocol metadata.
+/// Chronicle 4 first-profession branch map (`starter_class -> [first_prof_classes]`).
+pub const FIRST_PROFESSION_OPTIONS: &[(u32, &[u32])] = &[
+    (0, &[1, 4, 7]),
+    (10, &[11, 15]),
+    (18, &[19, 22]),
+    (25, &[26, 29]),
+    (31, &[32, 35]),
+    (38, &[39, 42]),
+    (44, &[45, 47]),
+    (49, &[50]),
+    (53, &[54, 56]),
+];
+
+/// Chronicle 4 second-profession branch map (`first_class -> [second_prof_classes]`).
+const SECOND_PROFESSION_OPTIONS: &[(u32, &[u32])] = &[
+    (1, &[2, 3]),
+    (4, &[5, 6]),
+    (7, &[8, 9]),
+    (11, &[12, 13, 14]),
+    (15, &[16, 17]),
+    (19, &[20, 21]),
+    (22, &[23, 24]),
+    (26, &[27, 28]),
+    (29, &[30]),
+    (32, &[33, 34]),
+    (35, &[36, 37]),
+    (39, &[40, 41]),
+    (42, &[43]),
+    (45, &[46]),
+    (47, &[48]),
+    (50, &[51, 52]),
+    (54, &[55]),
+    (56, &[57]),
+];
+
+/// Parent class lookup walking third -> second -> first -> starter C4 tables.
+pub fn parent_profession_class(class_id: u32) -> Option<u32> {
+    if let Some(route) = l2_quest_core::third_profession::ROUTES
+        .iter()
+        .find(|route| u32::try_from(route.class_id).ok() == Some(class_id))
+    {
+        return u32::try_from(route.parent_class_id).ok();
+    }
+    for &(parent, options) in SECOND_PROFESSION_OPTIONS {
+        if options.contains(&class_id) {
+            return Some(parent);
+        }
+    }
+    for &(starter, options) in FIRST_PROFESSION_OPTIONS {
+        if options.contains(&class_id) {
+            return Some(starter);
+        }
+    }
+    None
+}
+
+/// Returns the full C4 class lineage from starter class to `class_id`
+/// (root-to-leaf, deduped, max 4 entries). `data/Skills/Tree/tree.json` stores
+/// only delta levels added at each profession tier, so skill/passive lookups
+/// walk this chain.
+pub fn class_lineage(class_id: u32) -> Vec<u32> {
+    let mut chain = vec![class_id];
+    let mut cur = class_id;
+    for _ in 0..3 {
+        match parent_profession_class(cur) {
+            Some(parent) if !chain.contains(&parent) => {
+                chain.push(parent);
+                cur = parent;
+            }
+            _ => break,
+        }
+    }
+    chain.reverse();
+    chain
+}
+
 pub struct LoadedWorldData {
     pub static_world: Arc<StaticWorldData>,
     pub class_spawns: HashMap<u32, Vec<SpawnPoint>>,
@@ -553,6 +630,8 @@ pub struct LoadedWorldData {
     pub starter_shortcuts: HashMap<u32, Vec<ShortcutTemplate>>,
     pub skill_trees: HashMap<u32, Vec<SkillTreeEntry>>,
     pub skill_defs: HashMap<u32, SkillDef>,
+    /// Canonical C4 spellbook item id required to learn level 1 of a skill (`data/Skills/c4-skill-books.json`).
+    pub skill_books: HashMap<u32, i32>,
     pub class_motion: HashMap<u32, ClassMotionMeta>,
     pub item_wire: HashMap<u32, ItemWireMeta>,
     pub npc_templates: HashMap<u32, Arc<NpcTemplate>>,
@@ -718,6 +797,7 @@ impl fmt::Debug for LoadedWorldData {
             .field("pet_catalog_npcs_len", &self.pet_catalog.stats_by_npc.len())
             .field("henna_symbols_len", &self.henna_by_symbol.len())
             .field("henna_trees_len", &self.henna_trees_by_class.len())
+            .field("skill_books_len", &self.skill_books.len())
             .finish_non_exhaustive()
     }
 }
@@ -752,6 +832,7 @@ impl LoadedWorldData {
         let starter_shortcuts = load_starter_shortcuts(&shortcuts_path)?;
         let skill_trees = load_skill_trees(&skill_tree_path)?;
         let skill_defs = load_skill_defs(data_dir)?;
+        let skill_books = load_skill_books(&data_dir.join("Skills").join("c4-skill-books.json"))?;
 
         let mut items: HashMap<u32, ItemTemplate> = HashMap::with_capacity(8192);
         let mut item_meta: HashMap<u32, ItemTextMeta> = HashMap::with_capacity(8192);
@@ -850,6 +931,7 @@ impl LoadedWorldData {
             starter_shortcuts,
             skill_trees,
             skill_defs,
+            skill_books,
             class_motion,
             item_wire,
             npc_templates,
@@ -1374,6 +1456,7 @@ impl LoadedWorldData {
             starter_shortcuts,
             skill_trees,
             skill_defs,
+            skill_books: HashMap::new(),
             class_motion,
             item_wire,
             npc_templates: HashMap::new(),
@@ -1501,6 +1584,34 @@ impl LoadedWorldData {
             .get(&class_id)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// Required spellbook item id for learning level 1 of `skill_id`, if any.
+    pub fn skill_book_for(&self, skill_id: u32) -> Option<i32> {
+        self.skill_books.get(&skill_id).copied()
+    }
+
+    /// Looks up `(tree_entry, level_spec)` for `(class_id, skill_id, level)`,
+    /// walking the full C4 profession lineage leaf-to-root because
+    /// `data/Skills/Tree/tree.json` stores only each tier's delta skill levels.
+    pub fn skill_tree_level(
+        &self,
+        class_id: u32,
+        skill_id: u32,
+        level: i32,
+    ) -> Option<(&SkillTreeEntry, SkillTreeLevel)> {
+        for cid in class_lineage(class_id).into_iter().rev() {
+            let Some(entries) = self.skill_trees.get(&cid) else {
+                continue;
+            };
+            let Some(entry) = entries.iter().find(|e| e.self_id == skill_id) else {
+                continue;
+            };
+            if let Some(lv) = entry.levels.iter().copied().find(|l| l.level == level) {
+                return Some((entry, lv));
+            }
+        }
+        None
     }
 
     /// Compute level-1 starter skills for `class_id` mirroring `CreateNewChar.awardBaseSkills`.
@@ -2063,9 +2174,10 @@ fn load_skill_trees(path: &Path) -> Result<HashMap<u32, Vec<SkillTreeEntry>>, Da
                     lv_arr
                         .iter()
                         .filter_map(|lv| {
-                            let level = lv.get("level").and_then(JsonValue::as_i64)? as i32;
-                            let p_level = lv.get("pLevel").and_then(JsonValue::as_i64)? as i32;
-                            Some(SkillTreeLevel { level, p_level })
+                            let level = i32::try_from(lv.get("level").and_then(JsonValue::as_i64)?).ok()?;
+                            let p_level = i32::try_from(lv.get("pLevel").and_then(JsonValue::as_i64)?).ok()?;
+                            let sp = i32::try_from(lv.get("sp").and_then(JsonValue::as_i64).unwrap_or(0).max(0)).unwrap_or(i32::MAX);
+                            Some(SkillTreeLevel { level, p_level, sp })
                         })
                         .collect()
                 })
@@ -2077,6 +2189,30 @@ fn load_skill_trees(path: &Path) -> Result<HashMap<u32, Vec<SkillTreeEntry>>, Da
             });
         }
         out.entry(class_id).or_insert(skills);
+    }
+    Ok(out)
+}
+
+fn load_skill_books(path: &Path) -> Result<HashMap<u32, i32>, DataLoadError> {
+    if !path.is_file() {
+        return Ok(HashMap::new());
+    }
+    let root = read_json_file(path)?;
+    let Some(arr) = root.get("skills").and_then(JsonValue::as_array) else {
+        return Ok(HashMap::new());
+    };
+    let mut out = HashMap::with_capacity(arr.len());
+    for entry in arr {
+        if let Some(pair) = entry.as_array()
+            && pair.len() >= 2
+            && let (Some(skill_id), Some(item_id)) = (
+                pair[0].as_u32(),
+                pair[1].as_i64().and_then(|v| i32::try_from(v).ok()),
+            )
+            && item_id > 0
+        {
+            out.entry(skill_id).or_insert(item_id);
+        }
     }
     Ok(out)
 }
@@ -2276,7 +2412,7 @@ fn builtin_skills_and_shortcuts() -> (
     let tree_entry = |self_id: u32, name: &str| SkillTreeEntry {
         self_id,
         name: name.to_string(),
-        levels: vec![SkillTreeLevel { level: 1, p_level: 1 }],
+        levels: vec![SkillTreeLevel { level: 1, p_level: 1, sp: 0 }],
     };
 
     let fighter_base = vec![
@@ -5321,6 +5457,7 @@ fn load_npc_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadError> 
             "c4_low_level_raid_bosses.json",
             "c4_raid_bosses.json",
             "c4_quest_content.json",
+            "c4_quest_600_spawns.json",
             "clan_halls.json",
             "c4_heine.json",
             "c4_goddard_rune.json",
@@ -5773,7 +5910,8 @@ mod tests {
         // 12 existing placeholder rows, so the count is unchanged (no duplicate
         // ids appended).
         // + 2 service NPCs (90001, 90002; 8126 now backed by c4_service_npcs.json) = 3,880.
-        assert_eq!(world.npc_templates.len(), 3880);
+        // + 9 C4 600-series quest NPCs (8388, 8517, 8518, 8519, 8521, 8522, 8539, 8540, 8683) = 3,889.
+        assert_eq!(world.npc_templates.len(), 3889);
 
         let overlay = read_json_file(&data_dir.join("RaidBoss").join("c4_grand_bosses.json"))
             .expect("read grand boss overlay");
@@ -6120,9 +6258,10 @@ mod tests {
         // + 17 race 'undead' only) and 960 carry bound passive vulnerability
         // stats, including grand-boss rows from c4_grand_bosses.json#skillRows.
         // Synthetic gatekeeper/Seven Signs templates add none of these.
+        // + 9 C4 600-series quest NPCs carrying traits.race = 2,374.
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
-            2365,
+            2374,
             "templates with traits.race"
         );
         assert_eq!(
@@ -6446,5 +6585,62 @@ mod tests {
         assert_eq!(minion_scaled, (minion_raw * 0.75).round().max(1.0));
         assert_eq!(gb_minion_scaled, (gb_minion_raw * 0.75).round().max(1.0));
         assert!((normal_after - normal_raw).abs() < 1e-6, "normal mob must not be scaled");
+    }
+
+    #[test]
+    fn skill_tree_level_walks_full_c4_class_lineage() {
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = LoadedWorldData::load_from_dir(&data_dir).expect("load world data");
+        assert_eq!(class_lineage(97), vec![10, 15, 16, 97]);
+        assert_eq!(class_lineage(16), vec![10, 15, 16]);
+        assert_eq!(class_lineage(17), vec![10, 15, 17]);
+        assert_eq!(class_lineage(0), vec![0]);
+
+        // Bishop (16) & Cardinal (97) inherit Heal (1011) lv 1..=6 from Human Mystic (10)
+        // and lv 7..=18 from Cleric (15), plus Resurrection (1016) lv 1..=2 from Cleric (15).
+        let (_, heal_1) = world.skill_tree_level(16, 1011, 1).expect("bishop inherits heal 1");
+        assert_eq!((heal_1.level, heal_1.p_level, heal_1.sp), (1, 7, 160));
+        let (_, heal_7) = world.skill_tree_level(16, 1011, 7).expect("bishop inherits heal 7");
+        assert_eq!(heal_7.p_level, 20);
+        let (_, card_heal_1) = world.skill_tree_level(97, 1011, 1).expect("cardinal inherits heal 1");
+        assert_eq!(card_heal_1.sp, 160);
+        let (_, res_1) = world.skill_tree_level(97, 1016, 1).expect("cardinal inherits res 1");
+        assert_eq!(res_1.p_level, 20);
+        let (_, res_3) = world.skill_tree_level(16, 1016, 3).expect("bishop owns res 3");
+        assert_eq!(res_3.p_level, 40);
+        assert!(world.skill_tree_level(17, 1068, 1).is_some(), "prophet inherits might 1");
+        assert!(world.skill_tree_level(17, 1068, 2).is_some(), "prophet inherits might 2");
+        assert!(world.skill_tree_level(17, 1068, 3).is_some(), "prophet owns might 3");
+
+        // Negative controls: unrelated class and non-existent rank remain rejected.
+        assert!(world.skill_tree_level(0, 1011, 1).is_none());
+        assert!(world.skill_tree_level(16, 1011, 99).is_none());
+    }
+
+    #[test]
+    fn loaded_skill_catalog_excludes_placeholder_rows() {
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = LoadedWorldData::load_from_dir(&data_dir).expect("load world data");
+        assert!(world.skill_defs.len() >= 1800, "loaded skill_defs={}", world.skill_defs.len());
+        for (&sid, def) in &world.skill_defs {
+            if sid == 2004 {
+                continue; // pre-existing notDone rule entry in skill_rules_data.rs
+            }
+            let lower = def.name.trim().to_ascii_lowercase();
+            assert!(!lower.is_empty(), "empty skill name for {sid}");
+            assert!(
+                lower != "none" && lower != "null" && lower != "deleted" && !lower.contains("deleted"),
+                "placeholder/deleted skill loaded: {sid} {:?}",
+                def.name
+            );
+        }
+        assert!(!world.skill_defs.contains_key(&4217));
+        assert!(!world.skill_defs.contains_key(&4235));
+        for id in 240..=243 {
+            assert!(!world.skill_defs.contains_key(&id));
+        }
+        assert_eq!(world.skill_defs.get(&1323).map(|d| d.name.as_str()), Some("Blessing of Noblesse"));
+        assert_eq!(world.skill_defs.get(&1262).map(|d| d.name.as_str()), Some("Transfer Pain"));
+        assert_eq!(world.skill_defs.get(&1283).map(|d| d.name.as_str()), Some("Soul Guard"));
     }
 }

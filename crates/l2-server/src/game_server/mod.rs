@@ -1105,6 +1105,9 @@ impl GameRuntime {
             GameRequest::SkillsList => {
                 self.on_skills_list(state, conn_id, outbound);
             }
+            GameRequest::AcquireSkill { skill_id, level, skill_type } => {
+                self.on_acquire_skill(state, conn_id, skill_id, level, skill_type, outbound);
+            }
             GameRequest::StartRotating => {
                 self.on_start_rotating();
             }

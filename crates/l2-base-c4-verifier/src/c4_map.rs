@@ -1029,9 +1029,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d2.skill_books_and_catalog",
         domain: DomainId::Domain2,
         title: "Spellbook requirements & core C4 skill catalog",
-        status: ContractStatus::OracleReadyRed,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_services_world::skill_books_and_catalog"],
-        gap_reason: "RequestAcquireSkill (0x6c) is unimplemented (tracked under d6.skill_trainer_learning); data/Skills catalog has 758/1800 unique C4 skill IDs (19/31 mandatory IDs missing) and 5 c4-skill-books.json entries reference missing skills/items.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {
@@ -1900,9 +1900,9 @@ pub const C4_CONTRACTS: &[C4Contract] = &[
         id: "d6.quest_registry_completeness",
         domain: DomainId::Domain6,
         title: "Quest registry completeness",
-        status: ContractStatus::OracleReadyRed,
+        status: ContractStatus::VerifiedE2eGreen,
         linked_checks: &["c4_services_world::quest_registry_completeness"],
-        gap_reason: "Only 2 of 34 C4 600-699 repeatable quests (Q634, Q635) exist; most 600-series NPC templates/spawns are absent from data/Npcs/.",
+        gap_reason: "",
         temporary_shortcut: None,
     },
     C4Contract {

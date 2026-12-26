@@ -8,7 +8,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use l2_c4_protocol::game_responses::encode_skill_cool_time;
+use l2_c4_protocol::game_responses::{encode_console_text, encode_skill_cool_time, ConsoleParam};
 use l2_c4_protocol::social_responses::encode_skills_list;
 use l2_items_core::armor_sets::{active_set_indices, resolve_skill, ARMOR_SETS};
 
@@ -330,6 +330,171 @@ impl GameRuntime {
         }
         send_skill_cool_time(state, conn_id, outbound);
     }
+
+    /// Handles `RequestAcquireSkill` (`0x6c`) with canonical C4 class-tree,
+    /// player-level, sequential-rank, SP, and level-1 spellbook validation.
+    pub(super) fn on_acquire_skill(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        skill_id: i32,
+        level: i32,
+        skill_type: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        const SYSMSG_NOT_ENOUGH_ITEMS: i32 = 276;
+        const SYSMSG_LEARNED_SKILL: i32 = 277;
+        const SYSMSG_NOT_ENOUGH_SP: i32 = 278;
+        const SYSMSG_S1_S2: i32 = 614;
+
+        let Some((char_id, dead, busy)) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| {
+                let actor = s.actor.as_ref()?;
+                let cid = actor.char_id;
+                let dead = u32::try_from(cid)
+                    .ok()
+                    .and_then(|eid| state.hot_world.get_entity(eid))
+                    .is_none_or(|snap| (snap.flags & FLAG_ALIVE) == 0);
+                let busy = actor.private_store_type != 0
+                    || s.private_store.is_some()
+                    || s.active_trade.is_some()
+                    || s.active_merchant_trade.is_some()
+                    || s.active_enchant_item.is_some();
+                Some((cid, dead, busy))
+            })
+        else {
+            return;
+        };
+        if dead || busy {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+
+        let reject = |sessions: &mut HashMap<u64, ConnSession>, out: &mut Vec<OutboundCmd>, msg_id: i32, text: Option<&str>| {
+            let pkt = match text {
+                Some(t) => encode_console_text(msg_id, &[ConsoleParam::Text(t)]),
+                None => encode_console_text(msg_id, &[]),
+            };
+            queue_send(sessions, conn_id, &pkt, out);
+        };
+
+        if skill_id <= 0 || level < 1 || skill_type != 0 {
+            reject(&mut state.sessions, outbound, SYSMSG_S1_S2, Some("Cannot acquire this skill."));
+            return;
+        }
+        let Ok(skill_u32) = u32::try_from(skill_id) else {
+            return;
+        };
+        let (class_id, char_level, char_sp, current_level) = {
+            let Ok(store) = self.store.lock() else {
+                return;
+            };
+            let Some(ch) = store.character_by_id(char_id) else {
+                return;
+            };
+            let Ok(cid) = u32::try_from(ch.class_id) else {
+                return;
+            };
+            let cur = store
+                .skills_for_character(char_id)
+                .into_iter()
+                .find(|&(id, _, _)| id == skill_id)
+                .map(|(_, lv, _)| lv)
+                .unwrap_or(0);
+            (cid, ch.level, ch.sp, cur)
+        };
+        let Some((tree_entry, tree_lv)) = self.world_data.skill_tree_level(class_id, skill_u32, level) else {
+            reject(&mut state.sessions, outbound, SYSMSG_S1_S2, Some("This skill is not available for your class."));
+            return;
+        };
+        if char_level < tree_lv.p_level {
+            reject(&mut state.sessions, outbound, SYSMSG_S1_S2, Some("Your level is too low to learn this skill."));
+            return;
+        }
+        if current_level.checked_add(1) != Some(level) {
+            reject(&mut state.sessions, outbound, SYSMSG_S1_S2, Some("You cannot learn that skill level yet."));
+            return;
+        }
+        let sp_cost = i64::from(tree_lv.sp);
+        if char_sp < sp_cost {
+            reject(&mut state.sessions, outbound, SYSMSG_NOT_ENOUGH_SP, None);
+            return;
+        }
+        // In Chronicle 4, spellbooks are consumed when acquiring level 1 of a spellbook skill.
+        let book_item_id: Option<u32> = if level == 1 {
+            self.world_data
+                .skill_book_for(skill_u32)
+                .and_then(|id| u32::try_from(id).ok())
+        } else {
+            None
+        };
+        let def = self.world_data.skill_defs.get(&skill_u32);
+        let is_passive = def.is_some_and(|d| d.passive);
+        let skill_name = def
+            .map(|d| d.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| tree_entry.name.clone());
+        let spec = crate::persistence::NewSkillSpec {
+            self_id: skill_u32,
+            name: skill_name,
+            passive: is_passive,
+            level,
+        };
+        let res = match self.store.lock() {
+            Ok(mut store) => store.acquire_skill_atomic(char_id, &spec, sp_cost, book_item_id),
+            Err(_) => {
+                reject(&mut state.sessions, outbound, SYSMSG_S1_S2, Some("Storage unavailable."));
+                return;
+            }
+        };
+        match res {
+            Ok(_new_sp) => {
+                if let Some(session) = state.sessions.get_mut(&conn_id) {
+                    session.known_skills.insert(skill_id, (level, is_passive));
+                }
+                if let Some((ch, _)) = super::items::refresh_actor_equipment_and_stats(
+                    &self.world_data,
+                    &self.store,
+                    state,
+                    conn_id,
+                    true,
+                    false,
+                    book_item_id.is_some(),
+                    outbound,
+                ) {
+                    let learned = self
+                        .store
+                        .lock()
+                        .map(|st| st.skills_for_character(char_id))
+                        .unwrap_or_default();
+                    let armor_set_ids = armor_set_skill_ids_for_items(&ch.items);
+                    let sl_pkt = build_skills_list_packet(&learned, &armor_set_ids);
+                    queue_send(&mut state.sessions, conn_id, &sl_pkt, outbound);
+                }
+                let msg = encode_console_text(
+                    SYSMSG_LEARNED_SKILL,
+                    &[ConsoleParam::Skill { id: skill_id, level }],
+                );
+                queue_send(&mut state.sessions, conn_id, &msg, outbound);
+            }
+            Err(crate::persistence::AcquireSkillError::MissingBook) => {
+                reject(&mut state.sessions, outbound, SYSMSG_NOT_ENOUGH_ITEMS, None);
+            }
+            Err(crate::persistence::AcquireSkillError::InsufficientSp) => {
+                reject(&mut state.sessions, outbound, SYSMSG_NOT_ENOUGH_SP, None);
+            }
+            Err(crate::persistence::AcquireSkillError::UnexpectedLevel { .. }) => {
+                reject(&mut state.sessions, outbound, SYSMSG_S1_S2, Some("You cannot learn that skill level yet."));
+            }
+            Err(crate::persistence::AcquireSkillError::Other(_)) => {
+                reject(&mut state.sessions, outbound, SYSMSG_S1_S2, Some("Failed to learn skill."));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -533,5 +698,214 @@ mod tests {
         assert!(fresh.skill_reuse_until.is_empty());
         assert!(fresh.skill_reuse_duration_ms.is_empty());
         assert!(fresh.skill_reuse_level.is_empty());
+    }
+
+    #[test]
+    fn on_acquire_skill_rejects_dead_or_busy_states_without_mutating_sp_or_book() {
+        use std::sync::{Arc, Condvar, Mutex};
+        use crate::persistence::{AddItemSpec, NewCharacterSpec, WorldStore};
+        use super::super::packets::build_user_info_and_view_with_stats;
+        use l2_hot_world_core::{EntitySpec, HotWorldEngine, DEFAULT_SPATIAL_CELL_SIZE};
+
+        let dir = std::env::temp_dir().join(format!("l2_acq_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.sqlite");
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data = Arc::new(crate::data_loader::LoadedWorldData::load_from_dir(&data_dir).unwrap());
+        let (mut store, _) = WorldStore::open(&db_path).unwrap();
+        store.set_world_data(Arc::clone(&world_data));
+        store.ensure_account("headless_acqg", "pw").unwrap();
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless_acqg".to_string(),
+                name: "HeadlessAcqG".to_string(),
+                race: 0,
+                sex: 0,
+                class_id: 15, // Cleric: verifies parent-class Heal 1011 lv 1 inheritance too
+                hair: 0,
+                hair_color: 0,
+                face: 0,
+                level: 20,
+                hp: 300.0,
+                max_hp: 300.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 100.0,
+                max_cp: 100.0,
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                starter_items: Vec::new(),
+                starter_skills: Vec::new(),
+                starter_shortcuts: Vec::new(),
+            })
+            .unwrap();
+        store.record_experience(ch.id, 20, 426_284, 500, true).unwrap();
+        store
+            .add_item(
+                ch.id,
+                AddItemSpec {
+                    self_id: 1152,
+                    name: "Spellbook: Heal".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        let (_, view) = build_user_info_and_view_with_stats(
+            &store.character_by_id(ch.id).unwrap(),
+            &world_data,
+            0,
+            true,
+        );
+        let store = Arc::new(Mutex::new(store));
+
+        let make_state = |wd: &Arc<crate::data_loader::LoadedWorldData>| {
+            let wall_clock = WallClock::new();
+            let start_ms = wall_clock.now_ms();
+            WorldState {
+                sim: WorldSim::default(),
+                sessions: HashMap::new(),
+                char_to_conn: HashMap::new(),
+                hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+                aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+                npc_world: NpcWorld::new(start_ms),
+                ground_items: GroundItemWorld::new(),
+                geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+                arena_duel: None,
+                clock: MultiRateClock::new(start_ms),
+                wall_clock,
+                tick_count: 0,
+                last_committed_pos: HashMap::new(),
+                last_checkpoint_ms: start_ms,
+                closing: false,
+                scratch_combat_conns: Vec::new(),
+                aoi_online_scratch: Vec::new(),
+                aoi_scratch_ids: Vec::new(),
+                aoi_desired_actors: HashSet::new(),
+                aoi_desired_npcs: HashSet::new(),
+                aoi_desired_ground_items: HashSet::new(),
+                aoi_arrived_actors: Vec::new(),
+                aoi_departed_actors: Vec::new(),
+                aoi_arrived_npcs: Vec::new(),
+                aoi_departed_npcs: Vec::new(),
+                aoi_arrived_ground_items: Vec::new(),
+                aoi_departed_ground_items: Vec::new(),
+            }
+            .tap_with_unused(wd)
+        };
+        trait TapUnused: Sized {
+            fn tap_with_unused(self, _wd: &Arc<crate::data_loader::LoadedWorldData>) -> Self { self }
+        }
+        impl TapUnused for WorldState {}
+
+        let mut state = make_state(&world_data);
+        let conn_id = 77;
+        let mut session = ConnSession::new([0u8; 8]);
+        session.phase = ConnPhase::InWorld;
+        session.actor = Some(view);
+        state.sessions.insert(conn_id, session);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: ch.id as u32,
+            flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+            hp: 300.0,
+            max_hp: 300.0,
+            mp: 200.0,
+            max_mp: 200.0,
+            cp: 100.0,
+            max_cp: 100.0,
+            hp_regen: 2.0,
+            mp_regen: 1.0,
+            cp_regen: 1.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            move_speed: 115.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data: Arc::clone(&world_data),
+            store: Arc::clone(&store),
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(make_state(&world_data)),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+
+        let assert_blocked = |rt: &GameRuntime, st: &mut WorldState, label: &str| {
+            let mut out = Vec::new();
+            rt.on_acquire_skill(st, conn_id, 1011, 1, 0, &mut out);
+            let guard = rt.store.lock().unwrap();
+            let rec = guard.character_by_id(ch.id).unwrap();
+            assert_eq!(rec.sp, 500, "{label}: SP mutated");
+            assert_eq!(
+                rec.items.iter().filter(|i| i.self_id == 1152).map(|i| i.amount).sum::<i64>(),
+                1,
+                "{label}: book mutated"
+            );
+            assert!(guard.skills_for_character(ch.id).is_empty(), "{label}: skill granted");
+        };
+
+        // 1. Dead
+        assert!(state.hot_world.set_flags(ch.id as u32, FLAG_REAL_PLAYER));
+        assert_blocked(&runtime, &mut state, "dead");
+        assert!(state.hot_world.set_flags(ch.id as u32, FLAG_ALIVE | FLAG_REAL_PLAYER));
+
+        // 2. private_store_type != 0
+        state.sessions.get_mut(&conn_id).unwrap().actor.as_mut().unwrap().private_store_type = 1;
+        assert_blocked(&runtime, &mut state, "private_store_type");
+        state.sessions.get_mut(&conn_id).unwrap().actor.as_mut().unwrap().private_store_type = 0;
+
+        // 3. private_store.is_some()
+        state.sessions.get_mut(&conn_id).unwrap().private_store =
+            Some(super::private_store::PlayerPrivateStore::default());
+        assert_blocked(&runtime, &mut state, "private_store");
+        state.sessions.get_mut(&conn_id).unwrap().private_store = None;
+
+        // 4. active_trade.is_some()
+        state.sessions.get_mut(&conn_id).unwrap().active_trade = Some(super::trade::ActiveTrade {
+            partner_char_id: 99,
+            items: Vec::new(),
+            confirmed: false,
+        });
+        assert_blocked(&runtime, &mut state, "active_trade");
+        state.sessions.get_mut(&conn_id).unwrap().active_trade = None;
+
+        // 5. active_merchant_trade.is_some()
+        state.sessions.get_mut(&conn_id).unwrap().active_merchant_trade =
+            Some(super::private_store::ActiveMerchantTrade {
+                merchant_char_id: 99,
+                revision: 1,
+                package_sale: false,
+            });
+        assert_blocked(&runtime, &mut state, "active_merchant_trade");
+        state.sessions.get_mut(&conn_id).unwrap().active_merchant_trade = None;
+
+        // 6. active_enchant_item.is_some()
+        state.sessions.get_mut(&conn_id).unwrap().active_enchant_item =
+            Some(super::enchant::ActiveEnchantItem {
+                item_id: 1,
+                self_id: 956,
+            });
+        assert_blocked(&runtime, &mut state, "active_enchant_item");
+        state.sessions.get_mut(&conn_id).unwrap().active_enchant_item = None;
+
+        // Positive control: alive & idle Cleric (15) learns Heal (1011) lv 1 from ancestor Mystic (10).
+        let mut out = Vec::new();
+        runtime.on_acquire_skill(&mut state, conn_id, 1011, 1, 0, &mut out);
+        let guard = store.lock().unwrap();
+        let rec = guard.character_by_id(ch.id).unwrap();
+        assert_eq!(rec.sp, 340);
+        assert_eq!(rec.items.iter().filter(|i| i.self_id == 1152).map(|i| i.amount).sum::<i64>(), 0);
+        assert_eq!(guard.skills_for_character(ch.id), vec![(1011, 1, false)]);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

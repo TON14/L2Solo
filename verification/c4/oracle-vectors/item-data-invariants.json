@@ -47,12 +47,12 @@
         ],
         "unexpectedSubdirectories": [],
         "missingSubdirectories": [],
-        "files": 77,
+        "files": 79,
         "nonArrayFiles": [],
-        "arrayRows": 6265,
+        "arrayRows": 6288,
         "rowsWithoutValidSelfId": 0,
-        "uniqueSelfIds": 6265,
-        "fullCatalogSelfIds": 6268,
+        "uniqueSelfIds": 6288,
+        "fullCatalogSelfIds": 6291,
         "grandBossItemIds": [
           6660,
           6661,
@@ -101,8 +101,8 @@
         "scope": "unique data/Items templates plus the grand-boss overlay"
       },
       "expected": {
-        "explicitTrue": 3903,
-        "explicitFalse": 681,
+        "explicitTrue": 3925,
+        "explicitFalse": 682,
         "missingInDataItems": 1681,
         "missingByKind": {
           "Armor.Chain": 71,
@@ -470,7 +470,7 @@
         "unreferencedLists": [
           71
         ],
-        "npcSourceFiles": 66,
+        "npcSourceFiles": 67,
         "inlineLateTownNpcIds": [
           8275,
           8320,
