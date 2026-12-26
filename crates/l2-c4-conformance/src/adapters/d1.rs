@@ -1943,14 +1943,14 @@ fn death_npc_kill_item_drop(vector: &Value) -> Outcome {
         return Outcome::Unsupported("death.npc_kill_item_drop: invalid bool flag".into());
     };
     let rate_pct = match inputs.get("playerRateDrop") {
-        None => 5.0,
+        None => l2_c4_rules_core::DEFAULT_PLAYER_RATE_DROP_PCT,
         Some(v) => match as_f64(v) {
             Some(n) if n.is_finite() => n,
             _ => return Outcome::Unsupported("death.npc_kill_item_drop: invalid playerRateDrop".into()),
         },
     };
     let limit = match inputs.get("playerDropLimit") {
-        None => 3usize,
+        None => l2_c4_rules_core::DEFAULT_PLAYER_DROP_LIMIT,
         Some(v) => match as_i64(v).and_then(|n| usize::try_from(n).ok()) {
             Some(n) => n,
             None => return Outcome::Unsupported("death.npc_kill_item_drop: invalid playerDropLimit".into()),

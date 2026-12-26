@@ -2551,7 +2551,7 @@
         },
         {
           "file": "crates/l2-server/src/game_server/skills.rs",
-          "symbol": "select_cancel_effects_with_prob"
+          "symbol": "select_cancel_effects_with_vuln"
         },
         {
           "file": "crates/l2-server/src/game_server/skills.rs",

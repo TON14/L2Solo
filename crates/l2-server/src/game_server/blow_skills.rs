@@ -35,6 +35,7 @@ struct BlowTarget {
     shield_p_def: f64,
     shield_rate: f64,
     shield_dex: i32,
+    shield_def_angle: f64,
     head: i32,
     npc_attackable: bool,
     /// Target weakness/race/undead/PvP terms from the shared resolver.
@@ -52,6 +53,7 @@ fn resolve_blow_target(state: &WorldState, target_id: u32, now_ms: u64) -> Optio
             shield_p_def: 0.0,
             shield_rate: 0.0,
             shield_dex: 0,
+            shield_def_angle: DEFAULT_SHIELD_DEFENCE_ANGLE,
             head: npc.head,
             npc_attackable: npc.template.is_attackable(),
             terms,
@@ -64,6 +66,7 @@ fn resolve_blow_target(state: &WorldState, target_id: u32, now_ms: u64) -> Optio
             shield_p_def: target.combat.shield_p_def,
             shield_rate: target.combat.shield_rate,
             shield_dex: target.combat.dex,
+            shield_def_angle: target.combat.shield_def_angle,
             head: target.head,
             npc_attackable: false,
             terms,
@@ -78,6 +81,7 @@ fn resolve_blow_target(state: &WorldState, target_id: u32, now_ms: u64) -> Optio
             shield_p_def: 0.0,
             shield_rate: 0.0,
             shield_dex: dex as i32,
+            shield_def_angle: DEFAULT_SHIELD_DEFENCE_ANGLE,
             head,
             npc_attackable: false,
             terms,
@@ -92,6 +96,7 @@ fn resolve_blow_target(state: &WorldState, target_id: u32, now_ms: u64) -> Optio
         shield_p_def: bot.shield_p_def,
         shield_rate: bot.shield_rate,
         shield_dex: bot.dex,
+        shield_def_angle: DEFAULT_SHIELD_DEFENCE_ANGLE,
         head: bot.head,
         npc_attackable: false,
         terms,
@@ -122,7 +127,7 @@ fn apply_cast_hit(
             }],
         );
         queue_send(&mut state.sessions, conn_id, &hit_msg, outbound);
-        super::combat::apply_damage_with_stats(
+        super::combat::apply_damage_with_stats_overhit_flags(
             world_data,
             store,
             state,
@@ -130,6 +135,9 @@ fn apply_cast_hit(
             cast.target_id,
             damage,
             now_ms,
+            cast.over_hit,
+            false,
+            false,
             outbound,
         );
     } else if cast.is_enemy_target && npc_attackable {
@@ -263,6 +271,26 @@ fn apply_blow_damage(
     let ty = f64::from(tsnap.y);
     let behind = is_behind_target(px, py, tx, ty, target.head);
     let front = !behind && is_facing(tx, ty, target.head, px, py, 120.0);
+    let sit_pos = if behind {
+        "behind"
+    } else if front {
+        "front"
+    } else {
+        "side"
+    };
+    let sit_mods = state
+        .sessions
+        .get(&conn_id)
+        .map(|s| {
+            super::effects::compute_situational_modifiers(
+                world_data,
+                &s.effects,
+                now_ms,
+                sit_pos,
+                combat_stats.weapon_kind,
+            )
+        })
+        .unwrap_or_default();
     let condition = semantic
         .requires
         .as_ref()
@@ -273,7 +301,7 @@ fn apply_blow_damage(
     let landed = blow_lands(
         condition,
         f64::from(combat_stats.dex),
-        mods.blow_rate_mul,
+        mods.blow_rate_mul * sit_mods.blow_rate_mul,
         behind,
         front,
         land_roll,
@@ -290,14 +318,7 @@ fn apply_blow_damage(
         return;
     }
     let bow = combat_stats.weapon_kind.is_bow();
-    let facing = is_facing(
-        tx,
-        ty,
-        target.head,
-        px,
-        py,
-        DEFAULT_SHIELD_DEFENCE_ANGLE,
-    );
+    let facing = is_facing(tx, ty, target.head, px, py, target.shield_def_angle);
     let (roll_block, roll_perfect) = if shield_block_rate(
         target.shield_rate,
         target.shield_dex,
@@ -363,10 +384,10 @@ fn apply_blow_damage(
         cast.power,
         if soulshot { 2.0 } else { 1.0 },
         spread,
-        combat_stats.crit_damage_mul,
+        combat_stats.crit_damage_mul * sit_mods.p_crit_damage_mul,
         1.0,
         0.0,
-        combat_stats.crit_damage_add,
+        combat_stats.crit_damage_add + sit_mods.p_crit_damage_add,
         1.0,
         1.0,
         1.0,
