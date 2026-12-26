@@ -7446,18 +7446,6 @@ fn check_skill_enchanting(
                 return Err(format!("ExEnchantSkillList erroneously included toggle skill {toggle_id}"));
             }
         }
-        if let Some((&toggle_id, _)) = base_skills.iter().find(|&(id, _)| {
-            matches!(
-                id,
-                60 | 221 | 222 | 226 | 256 | 196 | 197 | 288 | 312 | 1001 | 1283 | 296 | 317
-                    | 318 | 322 | 1262 | 334 | 335 | 336 | 337 | 338 | 339 | 340
-            )
-        }) {
-            let tog_seq = m.next_seq();
-            send_ex_enchant_req(&mut m, 0x07, toggle_id, 101)?;
-            m.wait_packet(tog_seq, timeout, |p| p.opcode == Some(0x25))
-                .map_err(|e| format!("toggle skill {toggle_id} enchant must emit ActionFailed: {e}"))?;
-        }
 
         // 3. RequestExEnchantSkillInfo (0xd0:0x06) for 1230->101 at Lv 77 must require Secret Book 6622 & rate 92%.
         let info_seq = m.next_seq();
@@ -7725,10 +7713,77 @@ fn check_skill_enchanting(
             return Err("never observed a skill enchant failure reset (1441) within 35 attempts".to_string());
         }
 
+        // 8. Live toggle exclusion on Phoenix Knight `t` (class 0->4->5->90), who provably owns
+        // max-base-level toggles by Lv 76 (Relax 226, Holy Blade 196, Holy Armor 197, Aegis Stance
+        // 318, Shield Fortress 322, Fortitude 335). Provide full SP, Lv 77 EXP buffer, and Book 6622.
+        admin_set_level(&mut t, 77, timeout)?;
+        send_admin_give_sp(&mut t, 5_000_000, timeout)?;
+        let _ = admin_shop_buy(&mut t, "enchant-skill-books", 6622, 1, timeout)?;
+        let t_skills = fetch_skill_level_map(&mut t, timeout)?;
+        for (toggle_id, expected_max) in [(226, 1), (196, 1), (197, 2), (318, 1), (322, 6), (335, 1)] {
+            let owned_lv = t_skills
+                .get(&toggle_id)
+                .copied()
+                .ok_or_else(|| format!("Phoenix Knight t missing expected toggle skill {toggle_id}"))?;
+            if owned_lv != expected_max {
+                return Err(format!(
+                    "Phoenix Knight t toggle {toggle_id} level {owned_lv}, expected max base {expected_max}"
+                ));
+            }
+        }
+        let t_list_seq = t.next_seq();
+        t.bypass("enchant-skill-list")?;
+        let t_list_pkt = t
+            .wait_packet(t_list_seq, timeout, |p| decode_ex_enchant_skill_list(&p.body).is_some())
+            .map_err(|e| format!("wait t ExEnchantSkillList 0xfe:0x17: {e}"))?;
+        let t_list = decode_ex_enchant_skill_list(&t_list_pkt.body)
+            .ok_or("decode t ExEnchantSkillList")?;
+        // Positive control: `t` MUST see active enchantable skill(s) at route 101.
+        if !t_list.iter().any(|&(_, lv, _, _)| lv == 101) {
+            return Err(format!(
+                "Phoenix Knight t ExEnchantSkillList positive control empty (len={})",
+                t_list.len()
+            ));
+        }
+        for toggle_id in [
+            60, 221, 222, 226, 256, 196, 197, 288, 312, 1001, 1283, 296, 317, 318, 322, 1262,
+            334, 335, 336, 337, 338, 339, 340,
+        ] {
+            if t_list.iter().any(|&(id, _, _, _)| id == toggle_id) {
+                return Err(format!(
+                    "Phoenix Knight t ExEnchantSkillList erroneously included toggle skill {toggle_id}"
+                ));
+            }
+        }
+        let (t_sp0, t_exp0, t_lv0, _) = read_char_and_skill(&db_path, tid, 322)?;
+        for toggle_id in [322, 335] {
+            let info_tog_seq = t.next_seq();
+            send_ex_enchant_req(&mut t, 0x06, toggle_id, 101)?;
+            t.wait_packet(info_tog_seq, timeout, |p| p.opcode == Some(0x25))
+                .map_err(|e| format!("toggle {toggle_id} 0xd0:0x06 must emit ActionFailed: {e}"))?;
+            let req_tog_seq = t.next_seq();
+            send_ex_enchant_req(&mut t, 0x07, toggle_id, 101)?;
+            t.wait_packet(req_tog_seq, timeout, |p| p.opcode == Some(0x25))
+                .map_err(|e| format!("toggle {toggle_id} 0xd0:0x07 must emit ActionFailed: {e}"))?;
+            let (t_sp1, t_exp1, t_lv1, tog_lv1) = read_char_and_skill(&db_path, tid, toggle_id)?;
+            let expected_tog_lv = if toggle_id == 322 { 6 } else { 1 };
+            if t_sp1 != t_sp0 || t_exp1 != t_exp0 || t_lv1 != t_lv0 || tog_lv1 != expected_tog_lv {
+                return Err(format!(
+                    "rejected toggle {toggle_id} mutated state: ({t_sp0},{t_exp0},{t_lv0}) -> ({t_sp1},{t_exp1},{t_lv1}, sk={tog_lv1})"
+                ));
+            }
+        }
+        let t_books_after = latest_item_amount_in_log(&t, 6622, 0).unwrap_or(0);
+        if t_books_after != 1 {
+            return Err(format!(
+                "Phoenix Knight t Book 6622 expected intact (1) after rejected toggle enchants, got {t_books_after}"
+            ));
+        }
+
         m2.logout_graceful(Duration::from_secs(2));
         t.logout_graceful(Duration::from_secs(2));
         Ok(format!(
-            "skill enchanting ok: floor guard, passives excluded, 1230 base={base_1230}({dmg_base})->101({dmg_101}, ratio={ratio:.3}, lv 77->76 rate 82%, relog ok), 1231 Cost mp1 {flare_mp1_base}->{flare_mp1_cost}, fail reset 1441->{base_1230}"
+            "skill enchanting ok: floor guard, passives & toggles (PK 322/335 rejected 0xd0:0x06/0x07, 0 spent) excluded, 1230 base={base_1230}({dmg_base})->101({dmg_101}, ratio={ratio:.3}, lv 77->76 rate 82%, relog ok), 1231 Cost mp1 {flare_mp1_base}->{flare_mp1_cost}, fail reset 1441->{base_1230}"
         ))
     })();
     h.shutdown();
