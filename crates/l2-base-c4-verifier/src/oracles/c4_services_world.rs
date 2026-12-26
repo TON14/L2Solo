@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
     admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy, admin_teleport_and_appear,
-    fail_ev, fail_msg, finalize_harness, latest_hp_mp_for, latest_user_info_for,
+    ATTR_CUR_MP, fail_ev, fail_msg, finalize_harness, latest_hp_mp_for, latest_user_info_for,
     login_or_create_char, read_char_adena_ro, read_char_ro, record_check, send_purchase_raw,
     spawn_parity_harness, talk_to_npc_at,
 };
@@ -35,7 +35,7 @@ use crate::wire_client::{
     decode_door_status_update, decode_etc_status_update, decode_friend_list,
     decode_friend_recv_request, decode_items_list, decode_magic_skill_use,
     decode_multi_sell_list, decode_npc_html_message, decode_purchase_list, decode_quest_list,
-    decode_skills_list, decode_social_action, decode_speak, decode_stop_move_loc,
+    decode_skills_list, decode_social_action, decode_speak, decode_status_update, decode_stop_move_loc,
     decode_system_message, decode_user_info, decode_walk_and_run, C4WireClient, SysMsgParam,
 };
 
@@ -2471,7 +2471,9 @@ fn check_4_13_skill_books_and_catalog(
                 // Pos 2: actually cast the newly learned Heal (1011) live and verify MagicSkillUse (0x48) + MP deduction.
                 let (ax, ay, az) = sb.actor_loc();
                 select_target(&mut sb, sb_actor_id, ax, ay, az, timeout)?;
-                let mp_before = latest_hp_mp_for(&sb, sb_actor_id, 0).1;
+                let mp_before = latest_hp_mp_for(&sb, sb_actor_id, 0)
+                    .1
+                    .ok_or_else(|| "heal_1011_cast_missing_mp_before_status_update".to_string())?;
                 let seq_cast = sb.next_seq();
                 sb.skill_use(HEAL_SKILL_ID, false, false)?;
                 let msu_pkt = sb
@@ -2483,12 +2485,24 @@ fn check_4_13_skill_books_and_catalog(
                     .map_err(|e| format!("wait MagicSkillUse (0x48) for acquired Heal (1011) lv 1: {e}"))?;
                 let _ = decode_magic_skill_use(&msu_pkt.body)
                     .map_err(|e| format!("decode Heal 0x48: {e}"))?;
-                sb.pump(Duration::from_millis(600));
-                let mp_after = latest_hp_mp_for(&sb, sb_actor_id, seq_cast).1;
-                if let (Some(b), Some(a)) = (mp_before, mp_after)
-                    && a >= b
-                {
-                    return Err(format!("heal_1011_cast_did_not_consume_mp({b}->{a})"));
+                let su_pkt = sb
+                    .wait_packet(msu_pkt.seq.saturating_add(1), timeout, |p| {
+                        p.opcode == Some(0x0e)
+                            && decode_status_update(&p.body).is_ok_and(|su| {
+                                su.object_id == sb_actor_id
+                                    && su.attrs.iter().any(|(a, _)| *a == ATTR_CUR_MP)
+                            })
+                    })
+                    .map_err(|e| format!("wait StatusUpdate (0x0e) MP deduction for Heal (1011): {e}"))?;
+                let mp_after = decode_status_update(&su_pkt.body)
+                    .map_err(|e| format!("decode Heal StatusUpdate (0x0e): {e}"))?
+                    .attrs
+                    .iter()
+                    .find(|(a, _)| *a == ATTR_CUR_MP)
+                    .map(|&(_, v)| v)
+                    .ok_or_else(|| "heal_1011_cast_missing_mp_after_status_update".to_string())?;
+                if mp_after >= mp_before {
+                    return Err(format!("heal_1011_cast_did_not_consume_mp({mp_before}->{mp_after})"));
                 }
 
                 // Neg 3: re-acquiring Heal level 1 must be rejected without deducting SP.
