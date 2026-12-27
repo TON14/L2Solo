@@ -25115,7 +25115,7 @@ mod native_persistence_tests {
             })
             .expect("char")
             .id;
-        store.record_experience(ch, 77, 10_000_000, 500_000, true).unwrap();
+        store.record_experience(ch, 77, 11_000_000, 600_000, true).unwrap();
         let book = store
             .add_item(
                 ch,
@@ -25136,19 +25136,19 @@ mod native_persistence_tests {
             passive: false,
             level: 101,
         };
-        let floors = [(76, 5_000_000i64), (77, 10_000_000i64), (78, 20_000_000i64)];
-        assert!(store.enchant_skill_atomic(ch, 600_000, 3_060_000, 5_000_000, &floors, Some(book), &skill_101).is_err());
-        assert!(store.enchant_skill_atomic(ch, 250_000, 3_060_000, 8_000_000, &floors, Some(book), &skill_101).is_err());
-        assert!(store.enchant_skill_atomic(ch, 250_000, 3_060_000, 5_000_000, &floors, Some(999_999), &skill_101).is_err());
+        let floors = [(76, 5_000_000i64), (77, 11_000_000i64), (78, 20_000_000i64)];
+        assert!(store.enchant_skill_atomic(ch, 700_000, 5_500_000, 5_000_000, &floors, Some(book), &skill_101).is_err());
+        assert!(store.enchant_skill_atomic(ch, 550_000, 5_500_000, 8_000_000, &floors, Some(book), &skill_101).is_err());
+        assert!(store.enchant_skill_atomic(ch, 550_000, 5_500_000, 5_000_000, &floors, Some(999_999), &skill_101).is_err());
         let after_fail = store.character_by_id(ch).unwrap();
-        assert_eq!((after_fail.sp, after_fail.exp, after_fail.level), (500_000, 10_000_000, 77));
+        assert_eq!((after_fail.sp, after_fail.exp, after_fail.level), (600_000, 11_000_000, 77));
         assert_eq!(after_fail.items.iter().filter(|i| i.self_id == 6622).count(), 1);
         assert_eq!(store.skills_for_character(ch)[0].1, 28);
 
         let (sp, exp, char_lv, lv) = store
-            .enchant_skill_atomic(ch, 250_000, 3_060_000, 5_000_000, &floors, Some(book), &skill_101)
+            .enchant_skill_atomic(ch, 550_000, 5_500_000, 5_000_000, &floors, Some(book), &skill_101)
             .expect("commit");
-        assert_eq!((sp, exp, char_lv, lv), (250_000, 6_940_000, 76, 101));
+        assert_eq!((sp, exp, char_lv, lv), (50_000, 5_500_000, 76, 101));
         assert_eq!(store.character_by_id(ch).unwrap().level, 76);
         assert_eq!(store.character_by_id(ch).unwrap().items.iter().filter(|i| i.self_id == 6622).count(), 0);
         assert_eq!(store.skills_for_character(ch)[0].1, 101);

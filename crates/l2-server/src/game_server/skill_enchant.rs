@@ -856,9 +856,9 @@ mod tests {
         on_request_ex_enchant_skill(&wd, &store, &mut state, 1, 1230, 101, &mut out);
         assert!(!is_action_failed(&out), "clear guards positive control must not reject");
         let after_pos = store.lock().unwrap().character_by_id(char_id).unwrap();
-        assert_eq!(after_pos.sp, before.sp - 250_000);
-        assert_eq!(after_pos.exp, before.exp - 3_060_000);
-        assert_eq!(after_pos.level, 76, "Lv 77 0% minus 3.06M EXP must delevel to 76");
+        assert_eq!(after_pos.sp, before.sp - 550_000);
+        assert_eq!(after_pos.exp, before.exp - 5_500_000);
+        assert_eq!(after_pos.level, 76, "Lv 77 0% minus 5.50M EXP must delevel to 76");
         assert_eq!(
             after_pos.items.iter().filter(|i| i.self_id == 6622).count(),
             0
@@ -980,11 +980,75 @@ mod tests {
         assert_eq!((after_rej.sp, after_rej.exp, after_rej.level), (before.sp, before.exp, before.level));
         assert_eq!(after_rej.items.iter().filter(|i| i.self_id == 6622).count(), 1);
 
-        // 4. Positive control: back in range with Grand Master 7026 dialog -> info succeeds.
+        // 4. Positive control: back in range with Grand Master 7026 dialog -> info succeeds with canonical Tier 3 cost.
         let _ = state.hot_world.set_position(char_id as u32, 0.0, 0.0, 0.0);
         out.clear();
         on_request_ex_enchant_skill_info(&wd, &store, &mut state, 1, 1230, 101, &mut out);
-        assert!(has_opcode(&out, 0xfe) && !is_action_failed(&out), "in-range trainer info must succeed");
+        let info_body = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(1, frame) => {
+                    let b = l2_c4_protocol::unframe_body(frame).ok()?;
+                    (b.first() == Some(&0xfe)).then_some(b)
+                }
+                _ => None,
+            })
+            .expect("in-range trainer info must emit ExEnchantSkillInfo");
+        let mut ir = l2_c4_protocol::PacketReader::new(&info_body);
+        assert_eq!(ir.opcode(), Some(0xfe));
+        assert_eq!(ir.read_h().unwrap(), 0x18);
+        assert_eq!(ir.read_d().unwrap(), 1230);
+        assert_eq!(ir.read_d().unwrap(), 101);
+        assert_eq!(ir.read_d().unwrap(), 550_000);
+        let ilo = ir.read_d().unwrap() as u32;
+        let ihi = ir.read_d().unwrap() as u32;
+        assert_eq!((i64::from(ihi) << 32) | i64::from(ilo), 5_500_000);
+        assert_eq!(ir.read_d().unwrap(), 92);
+
+        // 5. Route-1-only skill (Summon Kat the Cat 1111, Tier 1) allows 101 (306k/3.06M) and rejects Cost route 141.
+        let kat_base = wd.skill_def(1111).unwrap().level_defs.iter().map(|l| l.level).max().unwrap();
+        store
+            .lock()
+            .unwrap()
+            .enchant_skill_atomic(
+                char_id,
+                0,
+                0,
+                0,
+                &[],
+                None,
+                &NewSkillSpec {
+                    self_id: 1111,
+                    name: "Summon Kat the Cat".to_string(),
+                    passive: false,
+                    level: kat_base,
+                },
+            )
+            .unwrap();
+        out.clear();
+        on_request_ex_enchant_skill_info(&wd, &store, &mut state, 1, 1111, 141, &mut out);
+        assert!(is_action_failed(&out) && !has_opcode(&out, 0xfe), "route-1-only 1111 must reject route 2");
+        out.clear();
+        on_request_ex_enchant_skill_info(&wd, &store, &mut state, 1, 1111, 101, &mut out);
+        let kat_info = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(1, frame) => {
+                    let b = l2_c4_protocol::unframe_body(frame).ok()?;
+                    (b.first() == Some(&0xfe)).then_some(b)
+                }
+                _ => None,
+            })
+            .expect("route-1-only 1111 must accept route 1");
+        let mut kr = l2_c4_protocol::PacketReader::new(&kat_info);
+        assert_eq!(kr.opcode(), Some(0xfe));
+        assert_eq!(kr.read_h().unwrap(), 0x18);
+        assert_eq!(kr.read_d().unwrap(), 1111);
+        assert_eq!(kr.read_d().unwrap(), 101);
+        assert_eq!(kr.read_d().unwrap(), 306_000);
+        let klo = kr.read_d().unwrap() as u32;
+        let khi = kr.read_d().unwrap() as u32;
+        assert_eq!((i64::from(khi) << 32) | i64::from(klo), 3_060_000);
         let _ = std::fs::remove_file(&db);
     }
 }

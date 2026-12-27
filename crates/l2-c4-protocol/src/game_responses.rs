@@ -1097,8 +1097,8 @@ mod tests {
         let list = encode_ex_enchant_skill_list(&[EnchantSkillListEntry {
             skill_id: 1230,
             skill_level: 101,
-            sp_cost: 250_000,
-            exp_cost: 3_060_000,
+            sp_cost: 550_000,
+            exp_cost: 5_500_000,
         }]);
         let mut r = PacketReader::new(&list);
         assert_eq!(r.opcode(), Some(0xfe));
@@ -1106,16 +1106,16 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1);
         assert_eq!(r.read_d().unwrap(), 1230);
         assert_eq!(r.read_d().unwrap(), 101);
-        assert_eq!(r.read_d().unwrap(), 250_000);
+        assert_eq!(r.read_d().unwrap(), 550_000);
         let lo = r.read_d().unwrap() as u32;
         let hi = r.read_d().unwrap() as u32;
-        assert_eq!((i64::from(hi) << 32) | i64::from(lo), 3_060_000);
+        assert_eq!((i64::from(hi) << 32) | i64::from(lo), 5_500_000);
 
         let info = encode_ex_enchant_skill_info(
             1230,
             101,
-            250_000,
-            3_060_000,
+            550_000,
+            5_500_000,
             92,
             &[EnchantSkillRequirement {
                 req_type: 4,
@@ -1129,10 +1129,10 @@ mod tests {
         assert_eq!(ir.read_h().unwrap(), 0x18);
         assert_eq!(ir.read_d().unwrap(), 1230);
         assert_eq!(ir.read_d().unwrap(), 101);
-        assert_eq!(ir.read_d().unwrap(), 250_000);
+        assert_eq!(ir.read_d().unwrap(), 550_000);
         let ilo = ir.read_d().unwrap() as u32;
         let ihi = ir.read_d().unwrap() as u32;
-        assert_eq!((i64::from(ihi) << 32) | i64::from(ilo), 3_060_000);
+        assert_eq!((i64::from(ihi) << 32) | i64::from(ilo), 5_500_000);
         assert_eq!(ir.read_d().unwrap(), 92);
         assert_eq!(ir.read_d().unwrap(), 1);
         assert_eq!(ir.read_d().unwrap(), 4);
