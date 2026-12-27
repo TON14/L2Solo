@@ -848,8 +848,33 @@ pub fn ordered_effect_indices(effects: &[EffectStackMeta<'_>]) -> Vec<usize> {
     out
 }
 
-/// Selects oldest buff indices to evict to satisfy `BUFF_LIMIT` and `DEBUFF_RESERVED_SLOTS`
-/// (`EffectStore.js::enforceSlotLimits`).
+/// Returns `true` when `incoming` is a buff competing for the 20-slot pool
+/// and at least `BUFF_LIMIT` debuffs survive after removing `displaced_indices`.
+///
+/// In Chronicle 4, debuffs share the 20-slot effect pool with normal buffs,
+/// songs, and dances. When all 20 slots are occupied by surviving debuffs, an
+/// incoming counted buff is rejected without evicting any debuff, while
+/// debuffs, toggles, item passives, and excluded recovery families are allowed.
+pub fn incoming_blocked_by_debuff_cap(
+    existing: &[EffectStackMeta<'_>],
+    displaced_indices: &[usize],
+    incoming: &EffectStackMeta<'_>,
+) -> bool {
+    if !included_in_buff_count(incoming) {
+        return false;
+    }
+    let surviving_debuffs = existing
+        .iter()
+        .enumerate()
+        .filter(|(idx, entry)| {
+            entry.kind == EffectKind::Debuff && !displaced_indices.contains(idx)
+        })
+        .count();
+    surviving_debuffs >= BUFF_LIMIT
+}
+
+/// Selects oldest buff (and overflowing debuff) indices to evict to satisfy
+/// `BUFF_LIMIT` and `DEBUFF_RESERVED_SLOTS` in the shared Chronicle 4 effect pool.
 pub fn select_slot_evictions(effects: &[EffectStackMeta<'_>]) -> Vec<usize> {
     let ordered = ordered_effect_indices(effects);
     let debuff_count = ordered
@@ -857,12 +882,23 @@ pub fn select_slot_evictions(effects: &[EffectStackMeta<'_>]) -> Vec<usize> {
         .filter(|&&idx| effects[idx].kind == EffectKind::Debuff)
         .count();
     let allowed_buffs = BUFF_LIMIT.saturating_sub(debuff_count.saturating_sub(DEBUFF_RESERVED_SLOTS));
-    let counted: Vec<usize> = ordered
-        .into_iter()
+    let debuff_excess = debuff_count.saturating_sub(BUFF_LIMIT);
+    let mut evictions: Vec<usize> = ordered
+        .iter()
+        .copied()
         .filter(|&idx| included_in_buff_count(&effects[idx]))
         .collect();
-    let excess = counted.len().saturating_sub(allowed_buffs);
-    counted.into_iter().take(excess).collect()
+    let buff_excess = evictions.len().saturating_sub(allowed_buffs);
+    evictions.truncate(buff_excess);
+    if debuff_excess > 0 {
+        evictions.extend(
+            ordered
+                .into_iter()
+                .filter(|&idx| effects[idx].kind == EffectKind::Debuff)
+                .take(debuff_excess),
+        );
+    }
+    evictions
 }
 
 /// Limits packet-visible effects to `capacity` via circular overwrite (`EffectStore.js::limitPacketEffects`).
@@ -1015,6 +1051,99 @@ mod tests {
             });
         }
         assert_eq!(select_slot_evictions(&buffs), vec![0]);
+    }
+
+    #[test]
+    fn all_debuffs_20_overflow_blocks_buffs_and_evicts_oldest_debuff() {
+        let mk_debuff = |i: u32, seq: u64| EffectStackMeta {
+            key: "d",
+            id: 2000 + i,
+            level: 1,
+            kind: EffectKind::Debuff,
+            toggle: false,
+            stack_family: None,
+            stack_order: 1.0,
+            sequence: seq,
+        };
+        let mk_buff = |id: u32, seq: u64| EffectStackMeta {
+            key: "b",
+            id,
+            level: 1,
+            kind: EffectKind::Buff,
+            toggle: false,
+            stack_family: None,
+            stack_order: 1.0,
+            sequence: seq,
+        };
+
+        let debuffs20: Vec<EffectStackMeta<'_>> =
+            (0..20u32).map(|i| mk_debuff(i, u64::from(i + 1))).collect();
+        let incoming_buff = mk_buff(1999, 21);
+        assert!(incoming_blocked_by_debuff_cap(&debuffs20, &[], &incoming_buff));
+
+        // If a buff is forced into a 20-debuff pool, only the buff is evicted.
+        let mut debuffs20_plus_buff = debuffs20.clone();
+        debuffs20_plus_buff.push(incoming_buff.clone());
+        assert_eq!(select_slot_evictions(&debuffs20_plus_buff), vec![20]);
+
+        // 21st debuff is allowed and evicts the oldest debuff (lowest sequence).
+        let mut debuffs21 = debuffs20.clone();
+        debuffs21[0].sequence = 50; // index 1 now holds the lowest sequence (2)
+        let incoming_debuff = mk_debuff(20, 100);
+        assert!(!incoming_blocked_by_debuff_cap(&debuffs20, &[], &incoming_debuff));
+        debuffs21.push(incoming_debuff);
+        assert_eq!(select_slot_evictions(&debuffs21), vec![1]);
+
+        // 22 debuffs evicts the 2 oldest debuffs in ascending sequence order.
+        let mut debuffs22: Vec<EffectStackMeta<'_>> =
+            (0..22u32).map(|i| mk_debuff(i, u64::from(i + 1))).collect();
+        debuffs22[0].sequence = 90;
+        debuffs22[3].sequence = 1; // oldest
+        debuffs22[7].sequence = 2; // second oldest
+        debuffs22[1].sequence = 5;
+        assert_eq!(select_slot_evictions(&debuffs22), vec![3, 7]);
+
+        // Toggles, item passives, and excluded recovery families are not blocked.
+        let toggle = EffectStackMeta {
+            toggle: true,
+            ..incoming_buff.clone()
+        };
+        let item_passive = EffectStackMeta {
+            kind: EffectKind::ItemPassive,
+            ..incoming_buff.clone()
+        };
+        let hp_recover = EffectStackMeta {
+            stack_family: Some("hp_recover"),
+            ..incoming_buff.clone()
+        };
+        assert!(!incoming_blocked_by_debuff_cap(&debuffs20, &[], &toggle));
+        assert!(!incoming_blocked_by_debuff_cap(&debuffs20, &[], &item_passive));
+        assert!(!incoming_blocked_by_debuff_cap(&debuffs20, &[], &hp_recover));
+
+        // Positive controls: 19 debuffs + 1 buff, or 20 debuffs with 1 displaced.
+        let mut mixed_19_1: Vec<EffectStackMeta<'_>> =
+            (0..19u32).map(|i| mk_debuff(i, u64::from(i + 1))).collect();
+        mixed_19_1.push(mk_buff(1500, 20));
+        assert!(!incoming_blocked_by_debuff_cap(&mixed_19_1, &[], &incoming_buff));
+        assert!(!incoming_blocked_by_debuff_cap(&debuffs20, &[0], &incoming_buff));
+
+        // Regression guard: 20 buffs + 10 debuffs evicts only oldest 10 buffs.
+        let mut buffs20_debuffs10: Vec<EffectStackMeta<'_>> =
+            (0..20u32).map(|i| mk_buff(1000 + i, u64::from(i + 1))).collect();
+        for i in 0..10u32 {
+            buffs20_debuffs10.push(mk_debuff(i, u64::from(100 + i)));
+        }
+        assert_eq!(
+            select_slot_evictions(&buffs20_debuffs10),
+            (0..10).collect::<Vec<_>>()
+        );
+
+        // Regression guard: songs (264) and dances (274) share the 20-slot pool.
+        let mut buffs20_plus_music: Vec<EffectStackMeta<'_>> =
+            (0..20u32).map(|i| mk_buff(1000 + i, u64::from(i + 1))).collect();
+        buffs20_plus_music.push(mk_buff(264, 21));
+        buffs20_plus_music.push(mk_buff(274, 22));
+        assert_eq!(select_slot_evictions(&buffs20_plus_music), vec![0, 1]);
     }
 
     #[test]

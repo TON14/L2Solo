@@ -23,6 +23,7 @@ pub use effects::{
     CUBIC_HEAL_SKILL_ID, CubicActionSpec, MAX_CUBIC_SLOTS, can_take_damage,
     can_use_basic_action, check_effect_displacement, cubic_action_spec, cubic_slots,
     cubic_slots_capped, fear_flee_destination, included_in_buff_count,
+    incoming_blocked_by_debuff_cap,
     life_cubic_heal_chance_pct,
     HP_REGEN_UP_SKILL_IDS, STACK_FAMILY_ORDER_STATS,
     is_effect_active,

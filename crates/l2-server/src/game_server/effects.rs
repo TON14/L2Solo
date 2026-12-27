@@ -16,9 +16,10 @@ use l2_c4_rules_core::{
 use l2_cold_world_core::hit_rules::{dot_tick_damage, trait_resist_modifier};
 use l2_hot_world_core::FLAG_MOVING;
 use l2_hot_combat_core::{
-    abnormal_mask_for_key, apply_base_stat_mod, check_effect_displacement, is_effect_active,
-    js_round, limit_packet_effects, ordered_effect_indices, resolve_effect_stack_order,
-    select_slot_evictions, EffectImpairments, EffectKind, EffectStackMeta, EffectStatModifiers,
+    abnormal_mask_for_key, apply_base_stat_mod, check_effect_displacement,
+    incoming_blocked_by_debuff_cap, is_effect_active, js_round, limit_packet_effects,
+    ordered_effect_indices, resolve_effect_stack_order, select_slot_evictions, EffectImpairments,
+    EffectKind, EffectStackMeta, EffectStatModifiers, BUFF_LIMIT,
     HP_REGEN_UP_SKILL_IDS as HP_REGEN_SKILL_IDS, SELF_PACKET_LIMIT,
 };
 use l2_quest_core::json::JsonValue as OutJson;
@@ -141,7 +142,8 @@ pub(super) fn apply_to_store(
 ) -> Option<Vec<ActiveEffect>> {
     let mut removed = prune_expired(effects, now_ms);
 
-    let displaced_indices = if incoming.stack_family.is_none()
+    let incoming_meta = incoming.as_stack_meta();
+    let (displaced_indices, existing_metas) = if incoming.stack_family.is_none()
         && (l2_skills_core::skill_enchant::is_enchanted_skill_level(incoming.level)
             || effects.iter().any(|e| {
                 e.stack_family.is_none()
@@ -159,13 +161,26 @@ pub(super) fn apply_to_store(
                 break;
             }
         }
-        found
+        (found, None)
     } else {
         let metas: Vec<EffectStackMeta<'_>> =
             effects.iter().map(ActiveEffect::as_stack_meta).collect();
-        let incoming_meta = incoming.as_stack_meta();
-        check_effect_displacement(&metas, &incoming_meta)?
+        let displaced = check_effect_displacement(&metas, &incoming_meta)?;
+        (displaced, Some(metas))
     };
+
+    let blocked_by_debuff_cap = match existing_metas {
+        Some(metas) => incoming_blocked_by_debuff_cap(&metas, &displaced_indices, &incoming_meta),
+        None if effects.len() >= BUFF_LIMIT => {
+            let metas: Vec<EffectStackMeta<'_>> =
+                effects.iter().map(ActiveEffect::as_stack_meta).collect();
+            incoming_blocked_by_debuff_cap(&metas, &displaced_indices, &incoming_meta)
+        }
+        None => false,
+    };
+    if blocked_by_debuff_cap {
+        return None;
+    }
 
     if !displaced_indices.is_empty() {
         let mut sorted = displaced_indices;
@@ -4102,5 +4117,75 @@ mod tests {
         assert_eq!(ench_eff.level, 101, "wire level preserved on ActiveEffect");
         assert_eq!(ench_dur, (base_dur as f64 * 1.10).round() as u64, "Bluff 101 must scale duration by 1.10x: {base_dur} -> {ench_dur}");
         let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn apply_to_store_20_debuffs_rejects_buff_and_evicts_oldest_debuff() {
+        let now = 10_000u64;
+        let mk_effect = |id: u32, key: &str, kind: EffectKind, seq: u64, expires_at_ms: u64| {
+            ActiveEffect {
+                key: key.to_string(),
+                id,
+                level: 1,
+                name: key.to_string(),
+                kind,
+                category: if kind == EffectKind::Debuff { "debuff" } else { "buff" }.to_string(),
+                stack_family: None,
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: 0,
+                expires_at_ms: Some(expires_at_ms),
+                sequence: seq,
+            }
+        };
+
+        // 20 active debuffs + incoming regular buff -> rejected, debuffs and next_seq unchanged.
+        let mut store: Vec<ActiveEffect> = (1..=20u32)
+            .map(|i| mk_effect(2000 + i, &format!("d{i}"), EffectKind::Debuff, u64::from(i), now + 60_000))
+            .collect();
+        let mut next_seq = 20u64;
+        let inc_buff = mk_effect(1040, "inc_buff", EffectKind::Buff, 0, now + 60_000);
+        assert!(apply_to_store(&mut store, &mut next_seq, inc_buff.clone(), now).is_none());
+        assert_eq!(store.len(), 20);
+        assert_eq!(next_seq, 20);
+        assert!(store.iter().all(|e| e.kind == EffectKind::Debuff));
+
+        // Enchanted regular buff (level 101 fast path) is also rejected when 20 debuffs occupy the pool.
+        let mut inc_ench_buff = inc_buff.clone();
+        inc_ench_buff.level = 101;
+        assert!(apply_to_store(&mut store, &mut next_seq, inc_ench_buff, now).is_none());
+        assert_eq!(store.len(), 20);
+        assert_eq!(next_seq, 20);
+
+        // Positive control: 20 debuffs where d1 is already expired -> pruning frees slot for buff.
+        let mut store_with_expired = store.clone();
+        store_with_expired[0].expires_at_ms = Some(now - 1);
+        let mut next_seq_exp = 20u64;
+        let removed_exp = apply_to_store(&mut store_with_expired, &mut next_seq_exp, inc_buff, now)
+            .expect("pruning expired debuff must allow incoming buff");
+        assert_eq!(removed_exp.len(), 1);
+        assert_eq!(removed_exp[0].key, "d1");
+        assert_eq!(store_with_expired.len(), 20);
+        assert_eq!(next_seq_exp, 21);
+        assert!(store_with_expired.iter().any(|e| e.key == "inc_buff"));
+
+        // 20 active debuffs + 21st debuff -> accepted, evicts oldest debuff (d1), leaves 20 debuffs.
+        let inc_debuff = mk_effect(2021, "d21", EffectKind::Debuff, 0, now + 60_000);
+        let removed = apply_to_store(&mut store, &mut next_seq, inc_debuff, now)
+            .expect("21st debuff must be accepted");
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].key, "d1");
+        assert_eq!(store.len(), 20);
+        assert_eq!(next_seq, 21);
+        assert!(store.iter().any(|e| e.key == "d21"));
+        assert!(!store.iter().any(|e| e.key == "d1"));
     }
 }
