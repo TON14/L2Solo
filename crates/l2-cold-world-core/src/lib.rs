@@ -694,11 +694,11 @@ mod tests {
             RESIST_STAT_NONE, Some(43.0),
         );
         // Linear target-stat subtraction: (50 + 30 - 43) * sqrt(100)/100 * 11 = 40.7;
-        // STAT_NONE skips stat subtraction -> (50 + 30) * 1.1 = 88.0.
+        // STAT_NONE stays neutral (30 - 30 = 0) -> 50 * 1.1 = 55.0.
         assert!((con_ch - 40.7).abs() < 1e-9, "CON resist mismatch: {}", con_ch);
         assert!((men_ch - 40.7).abs() < 1e-9, "MEN resist mismatch: {}", men_ch);
         assert!((wit_ch - 40.7).abs() < 1e-9, "WIT resist mismatch: {}", wit_ch);
-        assert!((none_ch - 88.0).abs() < 1e-9, "NONE resist mismatch: {}", none_ch);
+        assert!((none_ch - 55.0).abs() < 1e-9, "NONE resist mismatch: {}", none_ch);
 
         // levelDepend: explicit 0 disables the level penalty; missing/non-finite
         // still resolves to the C4 default 2; explicit 2 applies the penalty.
@@ -714,8 +714,8 @@ mod tests {
             50.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, f64::NAN, 1.0,
             RESIST_STAT_NONE, None,
         );
-        assert!((zero_dep - 80.0).abs() < 1e-9, "explicit levelDepend 0 got {zero_dep}");
-        assert!((two_dep - 66.0).abs() < 1e-9, "levelDepend 2 got {two_dep}");
+        assert!((zero_dep - 50.0).abs() < 1e-9, "explicit levelDepend 0 got {zero_dep}");
+        assert!((two_dep - 36.0).abs() < 1e-9, "levelDepend 2 got {two_dep}");
         assert!((nan_dep - two_dep).abs() < 1e-9, "non-finite levelDepend must default to 2, got {nan_dep}");
 
         let mut fast = FastRng::from_seed(42);

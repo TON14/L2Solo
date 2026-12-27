@@ -122,10 +122,11 @@ pub(super) fn apply_karma_wash_after_exp_gain(
     state: &mut WorldState,
     conn_id: u64,
     ch_before: &crate::persistence::CharacterRecord,
+    level: i32,
     accepted_exp: i64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> Option<i32> {
-    let lost = karma_lost_for_experience(ch_before.karma, accepted_exp, ch_before.level);
+    let lost = karma_lost_for_experience(ch_before.karma, accepted_exp, level);
     if lost <= 0 {
         return None;
     }
@@ -721,6 +722,7 @@ pub(super) fn grant_kill_experience(
         state,
         conn_id,
         &ch_before,
+        persisted_level,
         accepted_exp,
         outbound,
     );

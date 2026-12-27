@@ -606,7 +606,7 @@
       "expected": {
         "pvp": 0,
         "pk": 3,
-        "karma": 610
+        "karma": 490
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -902,7 +902,7 @@
         "tally": {
           "pvp": 0,
           "pk": 0,
-          "karma": 240
+          "karma": 120
         }
       },
       "provenance": {

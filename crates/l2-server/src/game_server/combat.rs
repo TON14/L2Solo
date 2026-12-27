@@ -8832,7 +8832,8 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             &mut out,
         );
         assert_eq!(dealt, 10);
-        // Base 29 * 10 = 290 EXP; 2 * 10 = 20 SP. Lv 1 karma wash = floor(290 / 0.772184315 / 15) = 25.
+        // Base 29 * 10 = 290 EXP; 2 * 10 = 20 SP (levels 1 -> 2).
+        // Post-level-up lv 2 karma wash = floor(290 / 2.069377971 / 15) = 9.
         let texts = console_texts(&out);
         assert_eq!(
             texts.iter().find(|(id, _)| *id == 95).map(|(_, p)| p.clone()),
@@ -8842,7 +8843,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             let st = store.lock().unwrap();
             let ch = st.character_by_id(i64::from(player_id)).unwrap();
             assert_eq!(ch.exp, 290);
-            assert_eq!(ch.karma, 475, "lv 1 karma washed 25 from 290 accepted EXP");
+            assert_eq!(ch.karma, 491, "lv 2 karma washed 9 from 290 accepted EXP");
             let uis = player_user_info_states(&out, player_id as i32);
             assert!(uis
                 .iter()
@@ -8856,7 +8857,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             .as_ref()
             .unwrap()
             .karma;
-        assert_eq!(actor_karma, 475, "session actor karma refreshed");
+        assert_eq!(actor_karma, 491, "session actor karma refreshed");
 
         // Negative control: no karma means no wash.
         let (world_data, store, mut state, player_id, gremlin_id, _helper_id) =

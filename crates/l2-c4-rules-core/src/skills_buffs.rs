@@ -126,7 +126,7 @@ pub fn c4_cast_break_rolls(
     cancel_add: f64,
     roll_0_to_100: f64,
 ) -> bool {
-    if !roll_0_to_100.is_finite() {
+    if !roll_0_to_100.is_finite() || roll_0_to_100 < 0.0 {
         return false;
     }
     let pct = c4_cast_break_chance_pct(
@@ -276,11 +276,12 @@ mod tests {
         // Tiny hit from Lv1 on Lv60 stays at 5.0% floor branch.
         assert_eq!(c4_cast_break_chance_pct(5.0, 1500.0, 60, 1, 20, 1.0, 0.0), 5.0);
 
+        assert!(c4_cast_break_rolls(50.0, 500.0, 40, 40, 20, 1.0, 0.0, 0.0));
+        assert!(!c4_cast_break_rolls(50.0, 500.0, 40, 40, 20, 1.0, 0.0, -1.0));
         assert!(c4_cast_break_rolls(50.0, 500.0, 40, 40, 20, 1.0, 0.0, 19.99));
         assert!(!c4_cast_break_rolls(50.0, 500.0, 40, 40, 20, 1.0, 0.0, 20.0));
         assert!(!c4_cast_break_rolls(250.0, 500.0, 40, 40, 20, 1.0, -250.0, 50.0));
         assert!(!c4_cast_break_rolls(0.0, 500.0, 40, 40, 20, 1.0, 0.0, 0.0));
-        assert!(!c4_cast_break_rolls(0.0, 500.0, 40, 40, 20, 1.0, 0.0, -1.0));
         assert!(!c4_cast_break_rolls(500.0, 500.0, 40, 40, 20, 1.0, 0.0, f64::NAN));
     }
 

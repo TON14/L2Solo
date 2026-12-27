@@ -4598,7 +4598,8 @@
         "pvpProperties": {
           "MinKarma": 240,
           "MaxKarma": 14400,
-          "XPDivider": 260,
+          "KarmaWashDivisor": 15,
+          "KarmaWashLevelTableSize": 80,
           "PvPVsPvPTime": 20000,
           "PvPFlagBlinkTime": 5000,
           "MinimumPKRequiredToDrop": 6

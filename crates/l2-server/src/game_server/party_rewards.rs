@@ -407,6 +407,7 @@ pub(super) fn grant_party_kill_experience(
             state,
             member_conn,
             &ch_before,
+            new_level,
             accepted_exp,
             outbound,
         );

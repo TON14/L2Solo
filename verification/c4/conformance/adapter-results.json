@@ -1033,14 +1033,14 @@
       "vectors": 20
     },
     {
-      "executed": 12,
+      "executed": 17,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 12,
+      "pass": 17,
       "ruleId": "hit.cast_break",
-      "supported": 12,
+      "supported": 17,
       "unsupported": 0,
-      "vectors": 12
+      "vectors": 17
     },
     {
       "executed": 28,
@@ -1193,14 +1193,14 @@
       "vectors": 6
     },
     {
-      "executed": 16,
+      "executed": 23,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 16,
+      "pass": 23,
       "ruleId": "karma.exp_wash",
-      "supported": 16,
+      "supported": 23,
       "unsupported": 0,
-      "vectors": 16
+      "vectors": 23
     },
     {
       "executed": 9,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7394,
+    "executed": 7406,
     "fail": 0,
-    "pass": 7394,
+    "pass": 7406,
     "rules": 316,
     "rulesWithAdapter": 313,
     "rulesWithAdapterExecution": 313,
-    "supported": 7394,
+    "supported": 7406,
     "unsupported": 0,
-    "vectors": 7467
+    "vectors": 7479
   },
   "unsupported": [],
   "vectorsDir": "verification/c4/oracle-vectors"

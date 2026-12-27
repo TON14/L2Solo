@@ -361,7 +361,7 @@ pub(super) fn on_player_died(
     let washed = death_karma_wash(
         ch_before.karma,
         outcome.exp_lost,
-        ch_before.level,
+        new_level,
         ctx.pvp_zone,
     );
     let karma_after = if washed > 0 {

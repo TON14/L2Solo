@@ -480,12 +480,17 @@ pub fn calc_skill_effect_success_rate(
         STAT_STR | STAT_DEX | STAT_CON | STAT_INT | STAT_MEN | STAT_WIT => {
             f64::from(target_base_stat)
         }
-        _ => 0.0,
+        // Keep unmapped/unknown STAT_NONE neutral (30.0 - 30.0 = 0.0) so callers
+        // without a save stat do not receive an unmitigated +30% activation boost.
+        _ => 30.0,
     };
     let base = lv_diff * resolved_level_depend + activate_rate + 30.0 - tgt_stat;
     let mut rate = base * resist;
 
     if magic {
+        if m_def.is_infinite() && m_def.is_sign_positive() {
+            return 0.0;
+        }
         let mut eff_atk = if m_atk.is_finite() {
             m_atk.max(1.0)
         } else {
@@ -1031,8 +1036,21 @@ mod tests {
         let half_resist = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 0.5, STAT_NONE, 20,
         );
-        // (50 + 30 - 0) * 0.5 = 40.0
-        assert!((half_resist - 40.0).abs() < 1e-9, "half_resist={half_resist}");
+        // STAT_NONE is neutral (30 - 30 = 0): 50 * 0.5 = 25.0
+        assert!((half_resist - 25.0).abs() < 1e-9, "half_resist={half_resist}");
+
+        // Infinite M.Def returns 0.0 while finite M.Def yields a positive chance.
+        assert_eq!(
+            calc_skill_effect_success_rate(
+                60.0, true, 400.0, f64::INFINITY, false, false, false, 50.0, 50.0, 50.0, 2.0, 1.0, STAT_MEN, 25,
+            ),
+            0.0
+        );
+        assert!(
+            calc_skill_effect_success_rate(
+                60.0, true, 400.0, 200.0, false, false, false, 50.0, 50.0, 50.0, 2.0, 1.0, STAT_MEN, 25,
+            ) > 0.0
+        );
 
         // Non-finite base_power in resurrect_restore_pct returns 0.0.
         assert_eq!(calc_resurrect_restore_pct(f64::NAN, 20), 0.0);
@@ -1045,27 +1063,27 @@ mod tests {
         let p_ss = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, true, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
         );
-        assert!((p_ss - 80.0).abs() < 1e-9, "p_ss={p_ss}");
+        assert!((p_ss - 50.0).abs() < 1e-9, "p_ss={p_ss}");
 
         // Negative level difference starts below -3 (mlv - tlv + 3 < 0).
         let neg_m3 = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 37.0, 40.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
         );
-        assert!((neg_m3 - 80.0).abs() < 1e-9, "neg_m3={neg_m3}");
+        assert!((neg_m3 - 50.0).abs() < 1e-9, "neg_m3={neg_m3}");
         let neg_m4 = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 36.0, 40.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
         );
-        // lv_diff = -1, lv_bonus_rate = 2 -> -2 + 50 + 30 = 78
-        assert!((neg_m4 - 78.0).abs() < 1e-9, "neg_m4={neg_m4}");
+        // lv_diff = -1, lv_bonus_rate = 2 -> -2 + 50 = 48
+        assert!((neg_m4 - 48.0).abs() < 1e-9, "neg_m4={neg_m4}");
         let lv_zero = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 0.0, 0.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
         );
-        assert!((lv_zero - 80.0).abs() < 1e-9, "lv_zero={lv_zero}");
+        assert!((lv_zero - 50.0).abs() < 1e-9, "lv_zero={lv_zero}");
         assert_eq!(
             calc_skill_effect_success_rate(
                 f64::NAN, false, 0.0, 1.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
             ),
-            30.0
+            0.0
         );
     }
 
@@ -1083,18 +1101,18 @@ mod tests {
 
     #[test]
     fn explicit_zero_level_depend_is_not_replaced_by_default_two() {
-        // Explicit levelDepend=0 disables the level penalty:
-        // lv_diff = -7, base = (-7 * 0) + 50 + 30 - 0 = 80%.
+        // Explicit levelDepend=0 disables the level penalty; STAT_NONE is neutral (30 - 30 = 0):
+        // lv_diff = -7, base = (-7 * 0) + 50 = 50%.
         let zero = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, 0.0, 1.0, STAT_NONE, 20,
         );
-        assert!((zero - 80.0).abs() < 1e-9, "explicit levelDepend=0 must keep 80%, got {zero}");
+        assert!((zero - 50.0).abs() < 1e-9, "explicit levelDepend=0 must keep 50%, got {zero}");
 
-        // Positive control: explicit levelDepend=2 applies lv_diff * 2 = -14 -> 66%.
+        // Positive control: explicit levelDepend=2 applies lv_diff * 2 = -14 -> 36%.
         let two = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
         );
-        assert!((two - 66.0).abs() < 1e-9, "got {two}");
+        assert!((two - 36.0).abs() < 1e-9, "got {two}");
 
         // Negative/default control: a non-finite levelDepend still falls back to 2.
         let fallback = calc_skill_effect_success_rate(

@@ -1078,11 +1078,13 @@ fn check_4_7_cast_interrupt_maxhp_and_level(
             ));
         }
         // Keep Sword of Revolution equipped on Lv45 Warrior for the low-chance control:
-        // ~80 dmg vs Lv60 Mystic (1278 maxHp) gives (80/1278)*180 + (45-60)*1.5 = 0.0% interrupt
-        // while reliably punching past CP regen so hp_lost > 0 exercises c4_cast_break_rolls!
+        // Under C4 cast-break rules, ~80 dmg vs Lv60 Mystic (MEN 25, maxHp 1278) satisfies
+        // 60 + 25*0.125 - 45 = 18.125 >= 6.26%, yielding the 5% floor interrupt chance per hit.
+        // Fail only if >=2 of the 3 attempts cancel (0.7% false-positive rate vs ~9.75%/attempt).
         select_target(&mut caster, hitter_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         select_target(&mut hitter, caster_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let mut saw_hp_drop_without_cancel = false;
+        let mut tiny_cancels = 0usize;
         let mut last_tiny_diag = String::new();
         for attempt in 0..3 {
             if attempt > 0 {
@@ -1123,16 +1125,19 @@ fn check_4_7_cast_interrupt_maxhp_and_level(
             let _ = stop_auto_attack(&mut hitter, OPEN_SPOT);
             last_tiny_diag = format!("attempt={attempt}, hp={hp_before_tiny}->{hp_after_tiny}, completed={tiny_completed}, canceled={tiny_canceled}");
             if tiny_canceled {
-                gaps.push(format!("tiny_hit_wrongly_interrupted_lv60_caster_with_0x49({last_tiny_diag})"));
-                saw_hp_drop_without_cancel = true;
-                break;
+                tiny_cancels += 1;
+                if tiny_cancels >= 2 {
+                    gaps.push(format!("tiny_hit_repeatedly_interrupted_lv60_caster_with_0x49(cancels={tiny_cancels},{last_tiny_diag})"));
+                    break;
+                }
+                continue;
             }
             if hp_after_tiny < hp_before_tiny && tiny_completed {
                 saw_hp_drop_without_cancel = true;
                 break;
             }
         }
-        if !saw_hp_drop_without_cancel {
+        if !saw_hp_drop_without_cancel && tiny_cancels < 2 {
             gaps.push(format!("tiny_hit_control_did_not_verify_hp_drop_and_0x76({last_tiny_diag})"));
         }
 

@@ -1653,7 +1653,7 @@ function buildPvpFlags(ctx) {
   }
   // config defaults data audit
   push("pvp.config_defaults", "lisvus-and-native-config-audit", { source: "l2-c4-rules-core/pvp.rs + l2-cold-world-core/{karma,pk_drop}.rs + l2-party-core/{shares,roster}.rs" }, {
-    pvpProperties: { MinKarma: 240, MaxKarma: 10000, XPDivider: 260, PvPVsPvPTime: 20000, PvPFlagBlinkTime: 5000, MinimumPKRequiredToDrop: 6 },
+    pvpProperties: { MinKarma: 240, MaxKarma: 14400, KarmaWashDivisor: 15, KarmaWashLevelTableSize: 80, PvPVsPvPTime: 20000, PvPFlagBlinkTime: 5000, MinimumPKRequiredToDrop: 6 },
     ratesProperties: { KarmaDropLimit: 5, KarmaRateDrop: 70, KarmaRateDropItem: 50, KarmaRateDropEquip: 40, KarmaRateDropEquipWeapon: 10 },
     altSettings: { AltKarmaPlayerCanUseGK: false, AltKarmaPlayerCanBeKilledInPeaceZone: false, AltKarmaPlayerCanUseTownServicesOutsideFloran: false, AltKarmaPlayerCanUseTownServicesInFloran: true },
     requestTimeoutSeconds: 15,
@@ -1666,10 +1666,11 @@ function buildPvpFlags(ctx) {
 }
 
 // ---- D5: karma state, guard, access, bot travel ----
-function refPkKillKarma(pk, level, victimLevel) {
-  const pkMultiplier = Math.max(1, Math.floor(pk / 2));
-  const levelMultiplier = Math.max(1, Math.floor(Math.max(1, level) / Math.max(1, victimLevel)));
-  return Math.min(10000, 240 * pkMultiplier * levelMultiplier);
+function refPkKillKarma(pk, _level, _victimLevel) {
+  const after = Math.min(10000, Math.max(0, Math.max(0, Number(pk) || 0) + 1));
+  if (after < 100) return Math.trunc(((after - 1) * 0.5 + 1.0) * 240.0);
+  if (after < 180) return Math.trunc(((after + 1) * 0.125 + 37.5) * 240.0);
+  return 14400;
 }
 function buildKarmaPk(ctx) {
   const { vec, makeFile, addFile } = ctx;
@@ -1680,13 +1681,13 @@ function buildKarmaPk(ctx) {
     vectors.push({ ...vec(ruleId, id, inputs, expected, arithmetic, cite, method), ...extra });
   // pk state: award, thresholds, total caps, overflow, no decay
   for (const [id, pk, level, victimLevel] of [["award-pk0", 0, 10, 10], ["award-pk1", 1, 10, 10], ["award-pk2", 2, 10, 10], ["award-pk4", 4, 10, 10], ["award-level-ratio", 0, 50, 10], ["award-victim-higher", 0, 10, 60], ["award-cap", 100, 78, 1], ["award-negative-pk", -3, 10, 10]]) {
-    push("karma.pk_state", id, { pk, killerLevel: level, victimLevel }, { award: refPkKillKarma(pk, level, victimLevel), minKarma: 240, maxKarma: 10000 }, "integer");
+    push("karma.pk_state", id, { pk, killerLevel: level, victimLevel }, { award: refPkKillKarma(pk, level, victimLevel), minKarma: 240, maxKarma: 14400 }, "integer");
   }
   for (const [id, karma, pk] of [["threshold-karma-0", 0, 6], ["threshold-karma-1", 1, 0], ["threshold-karma-240", 240, 5], ["threshold-pk-4", 240, 4], ["threshold-pk-5", 240, 5], ["threshold-pk-6", 240, 6], ["threshold-karma-10000", 10000, 6], ["threshold-karma-10001", 10001, 6]]) {
     push("karma.pk_state", "pred-" + id, { karma, pk }, { chaotic: karma > 0, pkDropEnabled: karma > 0 && pk >= 6, targetFreeToAttack: !(karma > 0), minimumPkRequiredToDrop: 6 }, "boolean+integer");
   }
   for (const [id, karma, award] of [["total-exceeds-per-award-cap", 10000, 10000], ["overflow-saturates", 2147483646, 240], ["normal-add", 240, 240], ["no-decay-on-death", 500, 0]]) {
-    push("karma.pk_state", id, { karma, award }, { after: Math.min(2147483647, karma + award), perAwardCap: 10000, deathKeeps: karma }, "integer", "reference_formula", {
+    push("karma.pk_state", id, { karma, award }, { after: Math.min(2147483647, karma + award), perAwardCap: 14400, deathKeeps: karma }, "integer", "reference_formula", {
       note: "MAX_KARMA caps one award, not the character total; Lisvus overflow guard limits the award to i32::MAX-currentKarma, matching i32-saturating addition in normal C4 ranges.",
     });
   }
@@ -2205,8 +2206,12 @@ export function crossCheckD45({ loadPreCutover, readRepoJson, assertClose, files
   for (const v of byRule("karma-pk.json", "karma.pk_state")) {
     if (v.id.startsWith("award-")) {
       const i = v.inputs;
+      const jsPkMul = Math.max(1, Math.floor(i.pk / 2));
+      const jsLvMul = Math.max(1, Math.floor(Math.max(1, i.killerLevel) / Math.max(1, i.victimLevel)));
+      const jsExpected = Math.min(10000, 240 * jsPkMul * jsLvMul);
       const actual = realKarma.pkKillKarma({ fetchPk: () => i.pk, fetchLevel: () => i.killerLevel }, { fetchLevel: () => i.victimLevel });
-      assertClose(actual, v.expected.award, "Karma.pkKillKarma " + v.id);
+      assertClose(actual, jsExpected, "pre-cutover js Karma.pkKillKarma " + v.id);
+      assertClose(v.expected.award, refPkKillKarma(i.pk, i.killerLevel, i.victimLevel), "c4 canonical pkKillKarma " + v.id);
     } else if (v.id === "total-exceeds-per-award-cap" || v.id === "overflow-saturates" || v.id === "normal-add") {
       const i = v.inputs;
       assertClose(Math.min(2147483647, i.karma + i.award), v.expected.after, "karma-after-award " + v.id);

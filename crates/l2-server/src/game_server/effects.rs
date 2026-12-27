@@ -11,7 +11,7 @@ use l2_c4_protocol::game_responses::{
 use l2_c4_protocol::social_responses::encode_abnormal_status_update;
 use l2_c4_rules_core::{
     calc_skill_effect_success_rate, debuff_resist_stat_code, resolve_effect_level_depend, STAT_CON,
-    STAT_MEN, STAT_NONE, STAT_WIT,
+    STAT_DEX, STAT_INT, STAT_MEN, STAT_NONE, STAT_STR, STAT_WIT,
 };
 use l2_cold_world_core::hit_rules::{dot_tick_damage, trait_resist_modifier};
 use l2_hot_world_core::FLAG_MOVING;
@@ -651,7 +651,10 @@ fn trait_resist_modifier_for(
 struct EffectTargetLandInfo {
     level: f64,
     m_def: f64,
+    base_str: f64,
+    base_dex: f64,
     base_con: f64,
+    base_int: f64,
     base_men: f64,
     base_wit: f64,
     trait_resist_modifier: f64,
@@ -680,7 +683,10 @@ fn effect_target_land_info(
         return Some(EffectTargetLandInfo {
             level: f64::from(tmpl.level.max(1)),
             m_def: tmpl.m_def,
+            base_str: f64::from(apply_base_stat_mod(tmpl.base_str, mods.str_add, mods.str_mul)),
+            base_dex: f64::from(apply_base_stat_mod(tmpl.base_dex, mods.dex_add, mods.dex_mul)),
             base_con: f64::from(apply_base_stat_mod(tmpl.base_con, mods.con_add, mods.con_mul)),
+            base_int: f64::from(apply_base_stat_mod(tmpl.base_int, mods.int_add, mods.int_mul)),
             base_men: f64::from(apply_base_stat_mod(tmpl.base_men, mods.men_add, mods.men_mul)),
             base_wit: f64::from(apply_base_stat_mod(tmpl.base_wit, mods.wit_add, mods.wit_mul)),
             trait_resist_modifier: trait_resist_modifier_for(
@@ -701,16 +707,31 @@ fn effect_target_land_info(
         let actor = session.actor.as_ref()?;
         let mods = compute_modifiers(&session.effects, now_ms);
         let tmpl = world_data.static_world.get_class_template(actor.class_id as u32);
-        let (base_con, base_men, base_wit) = tmpl
-            .map(|t| (t.base_con, t.base_men, t.base_wit))
-            .unwrap_or((43.0, 25.0, 11.0));
+        let (base_str, base_dex, base_con, base_int, base_men, base_wit) = tmpl
+            .map(|t| (t.base_str, t.base_dex, t.base_con, t.base_int, t.base_men, t.base_wit))
+            .unwrap_or((40.0, 30.0, 43.0, 21.0, 25.0, 11.0));
         return Some(EffectTargetLandInfo {
             level: f64::from(actor.level.max(1)),
             m_def: actor.combat.m_def,
+            base_str: f64::from(apply_base_stat_mod(
+                base_str as i32,
+                mods.str_add,
+                mods.str_mul,
+            )),
+            base_dex: f64::from(apply_base_stat_mod(
+                base_dex as i32,
+                mods.dex_add,
+                mods.dex_mul,
+            )),
             base_con: f64::from(apply_base_stat_mod(
                 base_con as i32,
                 mods.con_add,
                 mods.con_mul,
+            )),
+            base_int: f64::from(apply_base_stat_mod(
+                base_int as i32,
+                mods.int_add,
+                mods.int_mul,
             )),
             base_men: f64::from(apply_base_stat_mod(
                 base_men as i32,
@@ -739,7 +760,10 @@ fn effect_target_land_info(
     Some(EffectTargetLandInfo {
         level: f64::from(level.max(1)),
         m_def,
+        base_str: 40.0,
+        base_dex: 30.0,
         base_con: 20.0,
+        base_int: 21.0,
         base_men: 20.0,
         base_wit: 20.0,
         trait_resist_modifier: 1.0,
@@ -839,7 +863,10 @@ pub(super) fn roll_effect_land(
         (shots.soulshot, shots.spiritshot, shots.blessed_active())
     };
     let (stat_code, stat_val) = match resist_stat {
+        STAT_STR => (STAT_STR, js_round(target_info.base_str).clamp(0.0, 99.0) as i32),
+        STAT_DEX => (STAT_DEX, js_round(target_info.base_dex).clamp(0.0, 99.0) as i32),
         STAT_CON => (STAT_CON, js_round(target_info.base_con).clamp(0.0, 99.0) as i32),
+        STAT_INT => (STAT_INT, js_round(target_info.base_int).clamp(0.0, 99.0) as i32),
         STAT_MEN => (STAT_MEN, js_round(target_info.base_men).clamp(0.0, 99.0) as i32),
         STAT_WIT => (STAT_WIT, js_round(target_info.base_wit).clamp(0.0, 99.0) as i32),
         _ => (STAT_NONE, 20),

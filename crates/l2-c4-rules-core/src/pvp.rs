@@ -248,14 +248,14 @@ pub fn flags_attacker(target_karma: i32) -> bool {
     target_karma <= 0
 }
 
-/// Chronicle 4 PK-kill karma award based on the killer's post-kill PK count
-/// (`pk = clamp(actor_pk + 1, 0, 10_000)`):
+/// Chronicle 4 PK-kill karma award evaluated directly at post-kill PK count
+/// `pk = clamp(pk_count, 0, 10_000)`:
 /// - `pk < 100`: `int(((pk - 1) * 0.5 + 1.0) * 240.0)`
 /// - `pk < 180`: `int(((pk + 1) * 0.125 + 37.5) * 240.0)`
 /// - `pk >= 180`: `14_400`
 #[inline]
-pub fn pk_kill_karma(actor_pk: i32, _actor_level: i32, _victim_level: i32) -> i32 {
-    let pk = actor_pk.max(0).saturating_add(1).clamp(0, 10_000);
+pub fn pk_kill_karma_for_count(pk_count: i32) -> i32 {
+    let pk = pk_count.clamp(0, 10_000);
     if pk < 100 {
         ((f64::from(pk - 1) * 0.5 + 1.0) * 240.0) as i32
     } else if pk < 180 {
@@ -263,6 +263,13 @@ pub fn pk_kill_karma(actor_pk: i32, _actor_level: i32, _victim_level: i32) -> i3
     } else {
         PK_KILL_MAX_KARMA
     }
+}
+
+/// Chronicle 4 PK-kill karma award for a killer whose pre-kill PK count is
+/// `actor_pk` (`bWithPKCount = true`, so PK increments before lookup).
+#[inline]
+pub fn pk_kill_karma(actor_pk: i32, _actor_level: i32, _victim_level: i32) -> i32 {
+    pk_kill_karma_for_count(actor_pk.max(0).saturating_add(1))
 }
 
 /// `PvpRules.killOutcome`:
@@ -320,9 +327,10 @@ pub fn tally_after_kill(
     victim_level: i32,
 ) -> PvpTally {
     let award = match outcome {
-        KillOutcome::Pk | KillOutcome::Karma => {
-            pk_kill_karma(killer_pk, killer_level, victim_level)
-        }
+        // Player PK increments PK count before evaluating the karma curve;
+        // summon/pet kills (`Karma`) do not increment PK count.
+        KillOutcome::Pk => pk_kill_karma(killer_pk, killer_level, victim_level),
+        KillOutcome::Karma => pk_kill_karma_for_count(killer_pk.max(0)),
         _ => 0,
     };
     PvpTally {
@@ -490,9 +498,11 @@ mod tests {
         assert_eq!(pk, PvpTally { pvp: 0, pk: 1, karma: 240 });
         let pvp = tally_after_kill(2, 1, 0, 40, KillOutcome::Pvp, 20);
         assert_eq!(pvp, PvpTally { pvp: 3, pk: 1, karma: 0 });
-        // Karma-only outcome: no PK count change, karma award reads PK before kill.
+        // Karma-only outcome: PK count is NOT incremented before curve lookup.
         let karma = tally_after_kill(0, 3, 10, 40, KillOutcome::Karma, 20);
-        assert_eq!(karma, PvpTally { pvp: 0, pk: 3, karma: 10 + 600 });
+        assert_eq!(karma, PvpTally { pvp: 0, pk: 3, karma: 10 + 480 });
+        let karma_pk0 = tally_after_kill(0, 0, 0, 40, KillOutcome::Karma, 20);
+        assert_eq!(karma_pk0, PvpTally { pvp: 0, pk: 0, karma: 120 });
         assert_eq!(
             tally_after_kill(1, 2, 30, 40, KillOutcome::None, 20),
             PvpTally { pvp: 1, pk: 2, karma: 30 }
