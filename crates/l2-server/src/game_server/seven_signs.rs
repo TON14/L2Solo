@@ -3872,8 +3872,21 @@ pub(super) fn seven_signs_bypass(
             if !super::teleport::teleport_to(runtime, state, conn_id, dest.x, dest.y, dest.z, 0, false, outbound) {
                 if dest.price > 0 {
                     let refund = ssq_item_spec(&runtime.world_data, ssq_core::ANCIENT_ADENA, dest.price);
-                    if let Ok(mut st) = runtime.store.lock() {
-                        let _ = st.add_items_atomic(&[(actor_id, refund)]);
+                    match runtime.store.lock() {
+                        Ok(mut st) => {
+                            if let Err(err) = st.add_items_atomic(&[(actor_id, refund)]) {
+                                eprintln!(
+                                    "[seven-signs] failed to refund {} AA to char {actor_id} after teleport failure: {err}",
+                                    dest.price
+                                );
+                            }
+                        }
+                        Err(_) => {
+                            eprintln!(
+                                "[seven-signs] store lock poisoned; could not refund {} AA to char {actor_id}",
+                                dest.price
+                            );
+                        }
                     }
                 }
                 let fail = encode_action_failed();

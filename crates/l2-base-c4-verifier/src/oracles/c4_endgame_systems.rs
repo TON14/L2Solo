@@ -13370,6 +13370,7 @@ fn check_d7_clan_hall_teleport_item_banish(
             return Err(fail_ev("teleport Lv2 menu missing Ruins of Agony", tp_menu2));
         }
         // Insufficient Adena negative control for paid Lv2 teleport (Ruins of Agony, id 9, 500 Adena).
+        admin_give_adena(&mut mem_b, "ChTibMemB1", 1_000, timeout).map_err(fail_msg)?;
         let _ = trash_adena_to_target(&mut mem_b, &db_path, "ChTibMemB1", 499, timeout)?;
         talk_to_npc_at(&mut mem_b, MOONSTONE_HALL_MGR_ID, MOONSTONE_HALL_MGR_SPOT, timeout).map_err(fail_msg)?;
         let seq_mtp_fail = mem_b.next_seq();

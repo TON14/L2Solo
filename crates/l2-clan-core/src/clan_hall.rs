@@ -454,7 +454,7 @@ pub fn clan_hall_deco_for_function(kind: &str, level: i64) -> Option<&'static Cl
             }),
         "teleport" => match level {
             1 => clan_hall_deco_by_id(45),
-            2 => clan_hall_deco_by_id(81),
+            2 => clan_hall_deco_by_id(46),
             _ => None,
         },
         "support" => CLAN_HALL_DECOS
@@ -972,6 +972,7 @@ mod tests {
         assert_eq!(clan_hall_deco_for_function("mp", 30).unwrap().name, "rug_130");
         assert_eq!(clan_hall_deco_for_function("exp", 50).unwrap().name, "chandelier_50");
         assert_eq!(clan_hall_deco_for_function("teleport", 1).unwrap().name, "mirror_1");
+        assert_eq!(clan_hall_deco_for_function("teleport", 2).unwrap().name, "mirror_2");
         assert_eq!(clan_hall_deco_for_function("support", 8).unwrap().name, "bunting_8");
         assert!(clan_hall_deco_for_function("hp", 0).is_none());
         assert!(clan_hall_deco_by_id(999).is_none());
