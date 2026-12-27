@@ -1032,6 +1032,7 @@ pub(super) fn on_npc_talk(
     }
 
     if super::teleport::on_npc_talk_teleport(
+        world_data,
         store,
         state,
         conn_id,

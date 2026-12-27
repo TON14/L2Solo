@@ -447,6 +447,166 @@ impl ManorCastleDef {
     }
 }
 
+/// Per-NPC town gatekeeper destination loaded from `data/World/c4_teleports.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatekeeperDestDef {
+    pub id: u32,
+    pub name: String,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub loc_z: i32,
+    pub price: i64,
+    pub list: String,
+}
+
+/// Per-NPC Noblesse teleport destination supporting Gate Pass (`6651`) or Adena (`57`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoblesseDestDef {
+    pub id: u32,
+    pub name: String,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub loc_z: i32,
+    pub adena_price: i64,
+    pub pass_item_id: u32,
+    pub pass_cost: i64,
+}
+
+/// Quick Noblesse Gate Pass teleport destination (`noble-1`..`noble-5`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyNoblesseDestDef {
+    pub id: u32,
+    pub name: String,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub loc_z: i32,
+    pub pass_item_id: u32,
+    pub pass_cost: i64,
+}
+
+/// Town/tower/outpost gatekeeper teleport lists loaded from `data/World/c4_teleports.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TownGatekeeperDef {
+    pub npc_id: u32,
+    pub destinations: Vec<GatekeeperDestDef>,
+    pub noblesse_town: Vec<NoblesseDestDef>,
+    pub noblesse_field: Vec<NoblesseDestDef>,
+    pub noblesse_ssq: Vec<NoblesseDestDef>,
+}
+
+impl TownGatekeeperDef {
+    pub fn destination(&self, dest_id: u32) -> Option<&GatekeeperDestDef> {
+        self.destinations.iter().find(|d| d.id == dest_id)
+    }
+
+    pub fn has_noblesse_lists(&self) -> bool {
+        !self.noblesse_town.is_empty()
+            || !self.noblesse_field.is_empty()
+            || !self.noblesse_ssq.is_empty()
+    }
+
+    pub fn noblesse_list(&self, category: &str) -> Option<&[NoblesseDestDef]> {
+        match category {
+            "town" => Some(&self.noblesse_town),
+            "field" => Some(&self.noblesse_field),
+            "ssq" => Some(&self.noblesse_ssq),
+            _ => None,
+        }
+    }
+}
+
+/// Cruma Tower teleport destination entry loaded from `data/World/c4_teleports.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrumaRouteDestDef {
+    pub id: u32,
+    pub name: String,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub loc_z: i32,
+    pub price: i64,
+}
+
+/// Cruma Tower gatekeeper definition loaded from `data/World/c4_teleports.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrumaGatekeeperDef {
+    pub npc_id: u32,
+    pub title: String,
+    pub routes: Vec<CrumaRouteDestDef>,
+}
+
+/// Seven Signs Ziggurat teleport endpoint loaded from `data/World/c4_teleports.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZigguratEndpointDef {
+    pub npc_id: u32,
+    pub dungeon_name: String,
+    pub outside: bool,
+    pub seal: u8,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub loc_z: i32,
+}
+
+/// Grand Boss lair entry portal loaded from `data/World/c4_teleports.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrandBossLairDef {
+    pub npc_id: u32,
+    pub key: String,
+    pub boss_id: u32,
+    pub item_id: u32,
+    pub item_count: i64,
+    pub item_name: String,
+    pub npc_title: String,
+    pub boss_name: String,
+    pub lair_name: String,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub loc_z: i32,
+}
+
+/// Data-driven C4 teleport catalog loaded from `data/World/c4_teleports.json`.
+#[derive(Debug, Clone, Default)]
+pub struct TeleportCatalog {
+    pub town_gatekeepers: HashMap<u32, TownGatekeeperDef>,
+    pub legacy_noblesse: Vec<LegacyNoblesseDestDef>,
+    pub cruma_tower: HashMap<u32, CrumaGatekeeperDef>,
+    pub ziggurats: HashMap<u32, ZigguratEndpointDef>,
+    pub grand_boss_lairs: Vec<GrandBossLairDef>,
+}
+
+impl TeleportCatalog {
+    #[inline]
+    pub fn town_gatekeeper(&self, npc_id: u32) -> Option<&TownGatekeeperDef> {
+        self.town_gatekeepers.get(&npc_id)
+    }
+
+    #[inline]
+    pub fn cruma_gatekeeper(&self, npc_id: u32) -> Option<&CrumaGatekeeperDef> {
+        self.cruma_tower.get(&npc_id)
+    }
+
+    #[inline]
+    pub fn ziggurat(&self, npc_id: u32) -> Option<&ZigguratEndpointDef> {
+        self.ziggurats.get(&npc_id)
+    }
+
+    #[inline]
+    pub fn legacy_noblesse_by_id(&self, id: u32) -> Option<&LegacyNoblesseDestDef> {
+        self.legacy_noblesse.iter().find(|d| d.id == id)
+    }
+
+    #[inline]
+    pub fn grand_boss_lair_by_npc(&self, npc_id: u32) -> Option<&GrandBossLairDef> {
+        self.grand_boss_lairs.iter().find(|g| g.npc_id == npc_id)
+    }
+
+    #[inline]
+    pub fn grand_boss_lair_by_key(&self, npc_id: u32, key: &str) -> Option<&GrandBossLairDef> {
+        self.grand_boss_lairs
+            .iter()
+            .find(|g| g.npc_id == npc_id && g.key == key)
+    }
+}
+
 /// Gatekeeper Dimensional Diamond exchange catalog (`data/Items/dimensional_diamond_exchanges.json`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiamondExchangeTable {
@@ -716,6 +876,8 @@ pub struct LoadedWorldData {
     pub garden_of_eva_doors: Vec<GardenOfEvaDoorDef>,
     /// C4 castle services catalog (`data/World/c4_castle_services.json`).
     pub castle_services: CastleServicesCatalog,
+    /// C4 data-driven teleport catalog (`data/World/c4_teleports.json`).
+    pub teleports: TeleportCatalog,
     /// C4 pet stats and collision catalog (`data/Pets/c4-stats.json`, `c4-collision.json`).
     pub pet_catalog: PetCatalog,
     /// C4 Henna symbol catalog (`data/Henna/c4-henna.json`).
@@ -879,6 +1041,7 @@ impl fmt::Debug for LoadedWorldData {
             .field("pet_catalog_npcs_len", &self.pet_catalog.stats_by_npc.len())
             .field("henna_symbols_len", &self.henna_by_symbol.len())
             .field("henna_trees_len", &self.henna_trees_by_class.len())
+            .field("town_gatekeepers_len", &self.teleports.town_gatekeepers.len())
             .finish_non_exhaustive()
     }
 }
@@ -987,6 +1150,7 @@ impl LoadedWorldData {
         let garden_of_eva_doors = load_garden_of_eva_doors(data_dir)?;
         let env_zones = load_environmental_zones(data_dir)?;
         let castle_services = load_castle_services(data_dir)?;
+        let teleports = load_teleports(data_dir)?;
 
         let fingerprint = compute_fingerprint(
             items.len(),
@@ -1050,6 +1214,7 @@ impl LoadedWorldData {
             world_doors,
             garden_of_eva_doors,
             castle_services,
+            teleports,
             pet_catalog,
             henna_by_symbol,
             henna_trees_by_class,
@@ -1580,6 +1745,7 @@ impl LoadedWorldData {
             world_doors: Vec::new(),
             garden_of_eva_doors: Vec::new(),
             castle_services: CastleServicesCatalog::default(),
+            teleports: TeleportCatalog::default(),
             pet_catalog: PetCatalog::default(),
             henna_by_symbol: HashMap::new(),
             henna_trees_by_class: HashMap::new(),
@@ -4411,6 +4577,338 @@ fn load_castle_services(data_dir: &Path) -> Result<CastleServicesCatalog, DataLo
         }
     }
     Ok(CastleServicesCatalog { support, castles })
+}
+
+fn tp_schema_err(path: &Path, message: impl Into<String>) -> DataLoadError {
+    DataLoadError::InvalidSchema {
+        path: path.to_path_buf(),
+        message: message.into(),
+    }
+}
+
+fn tp_req_u32(val: &JsonValue, key: &str, path: &Path, ctx: &str) -> Result<u32, DataLoadError> {
+    val.get(key)
+        .and_then(JsonValue::as_u32)
+        .ok_or_else(|| tp_schema_err(path, format!("{ctx}: missing or invalid u32 field '{key}'")))
+}
+
+fn tp_req_i32(val: &JsonValue, key: &str, path: &Path, ctx: &str) -> Result<i32, DataLoadError> {
+    val.get(key)
+        .and_then(JsonValue::as_i64)
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(|| tp_schema_err(path, format!("{ctx}: missing or invalid i32 field '{key}'")))
+}
+
+fn tp_req_i64(val: &JsonValue, key: &str, path: &Path, ctx: &str) -> Result<i64, DataLoadError> {
+    val.get(key)
+        .and_then(JsonValue::as_i64)
+        .ok_or_else(|| tp_schema_err(path, format!("{ctx}: missing or invalid i64 field '{key}'")))
+}
+
+fn tp_req_str(val: &JsonValue, key: &str, path: &Path, ctx: &str) -> Result<String, DataLoadError> {
+    let s = val
+        .get(key)
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| tp_schema_err(path, format!("{ctx}: missing or invalid string field '{key}'")))?;
+    if s.is_empty() {
+        return Err(tp_schema_err(path, format!("{ctx}: field '{key}' must not be empty")));
+    }
+    Ok(s.to_string())
+}
+
+fn parse_noblesse_entries(
+    path: &Path,
+    arr: &[JsonValue],
+    ctx: &str,
+) -> Result<Vec<NoblesseDestDef>, DataLoadError> {
+    let mut out = Vec::with_capacity(arr.len());
+    let mut seen_ids = HashSet::with_capacity(arr.len());
+    for (idx, row) in arr.iter().enumerate() {
+        let rctx = format!("{ctx}[{idx}]");
+        let id = tp_req_u32(row, "id", path, &rctx)?;
+        if !seen_ids.insert(id) {
+            return Err(tp_schema_err(path, format!("{rctx}: duplicate noblesse id {id}")));
+        }
+        let name = tp_req_str(row, "name", path, &rctx)?;
+        let loc_x = tp_req_i32(row, "x", path, &rctx)?;
+        let loc_y = tp_req_i32(row, "y", path, &rctx)?;
+        let loc_z = tp_req_i32(row, "z", path, &rctx)?;
+        let adena_price = tp_req_i64(row, "adenaPrice", path, &rctx)?;
+        let pass_item_id = tp_req_u32(row, "passItemId", path, &rctx)?;
+        let pass_cost = tp_req_i64(row, "passCost", path, &rctx)?;
+        if adena_price < 0 {
+            return Err(tp_schema_err(path, format!("{rctx}: negative adenaPrice {adena_price}")));
+        }
+        if pass_item_id != 6651 || pass_cost <= 0 {
+            return Err(tp_schema_err(
+                path,
+                format!("{rctx}: invalid passItemId={pass_item_id} (expected 6651) passCost={pass_cost}"),
+            ));
+        }
+        out.push(NoblesseDestDef {
+            id,
+            name,
+            loc_x,
+            loc_y,
+            loc_z,
+            adena_price,
+            pass_item_id,
+            pass_cost,
+        });
+    }
+    Ok(out)
+}
+
+fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
+    let path = data_dir.join("World").join("c4_teleports.json");
+    let root = read_json_file(&path)?;
+    let schema_version = tp_req_u32(&root, "schemaVersion", &path, "root")?;
+    if schema_version != 1 {
+        return Err(tp_schema_err(
+            &path,
+            format!("unsupported schemaVersion {schema_version}, expected 1"),
+        ));
+    }
+
+    let gk_rows = root
+        .get("townGatekeepers")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'townGatekeepers' array"))?;
+    if gk_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'townGatekeepers' array must not be empty"));
+    }
+    let mut town_gatekeepers = HashMap::with_capacity(gk_rows.len());
+    for (idx, row) in gk_rows.iter().enumerate() {
+        let gctx = format!("townGatekeepers[{idx}]");
+        let npc_id = tp_req_u32(row, "npcId", &path, &gctx)?;
+        if town_gatekeepers.contains_key(&npc_id) {
+            return Err(tp_schema_err(&path, format!("{gctx}: duplicate npcId {npc_id}")));
+        }
+        let dest_rows = row
+            .get("destinations")
+            .and_then(JsonValue::as_array)
+            .ok_or_else(|| tp_schema_err(&path, format!("{gctx}: missing 'destinations' array")))?;
+        if dest_rows.is_empty() {
+            return Err(tp_schema_err(&path, format!("{gctx}: 'destinations' array must not be empty")));
+        }
+        let mut destinations = Vec::with_capacity(dest_rows.len());
+        let mut seen_dest_ids = HashSet::with_capacity(dest_rows.len());
+        for (didx, drow) in dest_rows.iter().enumerate() {
+            let dctx = format!("{gctx}.destinations[{didx}]");
+            let id = tp_req_u32(drow, "id", &path, &dctx)?;
+            if !seen_dest_ids.insert(id) {
+                return Err(tp_schema_err(&path, format!("{dctx}: duplicate destination id {id}")));
+            }
+            let name = tp_req_str(drow, "name", &path, &dctx)?;
+            let loc_x = tp_req_i32(drow, "x", &path, &dctx)?;
+            let loc_y = tp_req_i32(drow, "y", &path, &dctx)?;
+            let loc_z = tp_req_i32(drow, "z", &path, &dctx)?;
+            let price = tp_req_i64(drow, "price", &path, &dctx)?;
+            if price < 0 {
+                return Err(tp_schema_err(&path, format!("{dctx}: negative price {price}")));
+            }
+            let list = tp_req_str(drow, "list", &path, &dctx)?;
+            destinations.push(GatekeeperDestDef {
+                id,
+                name,
+                loc_x,
+                loc_y,
+                loc_z,
+                price,
+                list,
+            });
+        }
+        let nob_obj = row
+            .get("noblesse")
+            .ok_or_else(|| tp_schema_err(&path, format!("{gctx}: missing 'noblesse' object")))?;
+        let nob_town = nob_obj
+            .get("town")
+            .and_then(JsonValue::as_array)
+            .ok_or_else(|| tp_schema_err(&path, format!("{gctx}.noblesse: missing 'town' array")))?;
+        let nob_field = nob_obj
+            .get("field")
+            .and_then(JsonValue::as_array)
+            .ok_or_else(|| tp_schema_err(&path, format!("{gctx}.noblesse: missing 'field' array")))?;
+        let nob_ssq = nob_obj
+            .get("ssq")
+            .and_then(JsonValue::as_array)
+            .ok_or_else(|| tp_schema_err(&path, format!("{gctx}.noblesse: missing 'ssq' array")))?;
+        town_gatekeepers.insert(
+            npc_id,
+            TownGatekeeperDef {
+                npc_id,
+                destinations,
+                noblesse_town: parse_noblesse_entries(&path, nob_town, &format!("{gctx}.noblesse.town"))?,
+                noblesse_field: parse_noblesse_entries(&path, nob_field, &format!("{gctx}.noblesse.field"))?,
+                noblesse_ssq: parse_noblesse_entries(&path, nob_ssq, &format!("{gctx}.noblesse.ssq"))?,
+            },
+        );
+    }
+
+    let legacy_rows = root
+        .get("legacyNoblesse")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'legacyNoblesse' array"))?;
+    if legacy_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'legacyNoblesse' array must not be empty"));
+    }
+    let mut legacy_noblesse = Vec::with_capacity(legacy_rows.len());
+    let mut seen_legacy_ids = HashSet::with_capacity(legacy_rows.len());
+    for (idx, row) in legacy_rows.iter().enumerate() {
+        let ctx = format!("legacyNoblesse[{idx}]");
+        let id = tp_req_u32(row, "id", &path, &ctx)?;
+        if !seen_legacy_ids.insert(id) {
+            return Err(tp_schema_err(&path, format!("{ctx}: duplicate id {id}")));
+        }
+        let pass_item_id = tp_req_u32(row, "passItemId", &path, &ctx)?;
+        let pass_cost = tp_req_i64(row, "passCost", &path, &ctx)?;
+        if pass_item_id != 6651 || pass_cost <= 0 {
+            return Err(tp_schema_err(
+                &path,
+                format!("{ctx}: invalid passItemId={pass_item_id} (expected 6651) passCost={pass_cost}"),
+            ));
+        }
+        legacy_noblesse.push(LegacyNoblesseDestDef {
+            id,
+            name: tp_req_str(row, "name", &path, &ctx)?,
+            loc_x: tp_req_i32(row, "x", &path, &ctx)?,
+            loc_y: tp_req_i32(row, "y", &path, &ctx)?,
+            loc_z: tp_req_i32(row, "z", &path, &ctx)?,
+            pass_item_id,
+            pass_cost,
+        });
+    }
+
+    let cruma_rows = root
+        .get("crumaTower")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'crumaTower' array"))?;
+    if cruma_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'crumaTower' array must not be empty"));
+    }
+    let mut cruma_tower = HashMap::with_capacity(cruma_rows.len());
+    for (idx, row) in cruma_rows.iter().enumerate() {
+        let ctx = format!("crumaTower[{idx}]");
+        let npc_id = tp_req_u32(row, "npcId", &path, &ctx)?;
+        if cruma_tower.contains_key(&npc_id) {
+            return Err(tp_schema_err(&path, format!("{ctx}: duplicate npcId {npc_id}")));
+        }
+        let title = tp_req_str(row, "title", &path, &ctx)?;
+        let route_rows = row
+            .get("routes")
+            .and_then(JsonValue::as_array)
+            .ok_or_else(|| tp_schema_err(&path, format!("{ctx}: missing 'routes' array")))?;
+        if route_rows.is_empty() {
+            return Err(tp_schema_err(&path, format!("{ctx}: 'routes' array must not be empty")));
+        }
+        let mut routes = Vec::with_capacity(route_rows.len());
+        let mut seen_route_ids = HashSet::with_capacity(route_rows.len());
+        for (ridx, rrow) in route_rows.iter().enumerate() {
+            let rctx = format!("{ctx}.routes[{ridx}]");
+            let id = tp_req_u32(rrow, "id", &path, &rctx)?;
+            if !seen_route_ids.insert(id) {
+                return Err(tp_schema_err(&path, format!("{rctx}: duplicate route id {id}")));
+            }
+            let price = tp_req_i64(rrow, "price", &path, &rctx)?;
+            if price != 0 {
+                return Err(tp_schema_err(&path, format!("{rctx}: expected free Cruma route (price=0), got {price}")));
+            }
+            routes.push(CrumaRouteDestDef {
+                id,
+                name: tp_req_str(rrow, "name", &path, &rctx)?,
+                loc_x: tp_req_i32(rrow, "x", &path, &rctx)?,
+                loc_y: tp_req_i32(rrow, "y", &path, &rctx)?,
+                loc_z: tp_req_i32(rrow, "z", &path, &rctx)?,
+                price,
+            });
+        }
+        cruma_tower.insert(npc_id, CrumaGatekeeperDef { npc_id, title, routes });
+    }
+
+    let zig_rows = root
+        .get("ziggurats")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'ziggurats' array"))?;
+    if zig_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'ziggurats' array must not be empty"));
+    }
+    let mut ziggurats = HashMap::with_capacity(zig_rows.len());
+    for (idx, row) in zig_rows.iter().enumerate() {
+        let ctx = format!("ziggurats[{idx}]");
+        let npc_id = tp_req_u32(row, "npcId", &path, &ctx)?;
+        if ziggurats.contains_key(&npc_id) {
+            return Err(tp_schema_err(&path, format!("{ctx}: duplicate npcId {npc_id}")));
+        }
+        let outside = row
+            .get("outside")
+            .and_then(JsonValue::as_bool)
+            .ok_or_else(|| tp_schema_err(&path, format!("{ctx}: missing 'outside' bool")))?;
+        let seal_raw = tp_req_u32(row, "seal", &path, &ctx)?;
+        let seal = match seal_raw {
+            1 | 2 => seal_raw as u8,
+            _ => return Err(tp_schema_err(&path, format!("{ctx}: invalid seal {seal_raw}, expected 1 or 2"))),
+        };
+        ziggurats.insert(
+            npc_id,
+            ZigguratEndpointDef {
+                npc_id,
+                dungeon_name: tp_req_str(row, "dungeonName", &path, &ctx)?,
+                outside,
+                seal,
+                loc_x: tp_req_i32(row, "x", &path, &ctx)?,
+                loc_y: tp_req_i32(row, "y", &path, &ctx)?,
+                loc_z: tp_req_i32(row, "z", &path, &ctx)?,
+            },
+        );
+    }
+
+    let gb_rows = root
+        .get("grandBossLairs")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'grandBossLairs' array"))?;
+    if gb_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'grandBossLairs' array must not be empty"));
+    }
+    let mut grand_boss_lairs = Vec::with_capacity(gb_rows.len());
+    let mut seen_gb_npcs = HashSet::with_capacity(gb_rows.len());
+    for (idx, row) in gb_rows.iter().enumerate() {
+        let ctx = format!("grandBossLairs[{idx}]");
+        let npc_id = tp_req_u32(row, "npcId", &path, &ctx)?;
+        if !seen_gb_npcs.insert(npc_id) {
+            return Err(tp_schema_err(&path, format!("{ctx}: duplicate npcId {npc_id}")));
+        }
+        let key = tp_req_str(row, "key", &path, &ctx)?;
+        let item_id = tp_req_u32(row, "itemId", &path, &ctx)?;
+        let item_count = tp_req_i64(row, "itemCount", &path, &ctx)?;
+        if item_id == 0 || item_count <= 0 {
+            return Err(tp_schema_err(
+                &path,
+                format!("{ctx}: invalid itemId={item_id} itemCount={item_count}"),
+            ));
+        }
+        grand_boss_lairs.push(GrandBossLairDef {
+            npc_id,
+            key,
+            boss_id: tp_req_u32(row, "bossId", &path, &ctx)?,
+            item_id,
+            item_count,
+            item_name: tp_req_str(row, "itemName", &path, &ctx)?,
+            npc_title: tp_req_str(row, "npcTitle", &path, &ctx)?,
+            boss_name: tp_req_str(row, "bossName", &path, &ctx)?,
+            lair_name: tp_req_str(row, "lairName", &path, &ctx)?,
+            loc_x: tp_req_i32(row, "x", &path, &ctx)?,
+            loc_y: tp_req_i32(row, "y", &path, &ctx)?,
+            loc_z: tp_req_i32(row, "z", &path, &ctx)?,
+        });
+    }
+
+    Ok(TeleportCatalog {
+        town_gatekeepers,
+        legacy_noblesse,
+        cruma_tower,
+        ziggurats,
+        grand_boss_lairs,
+    })
 }
 
 fn load_water_zones(
@@ -7743,5 +8241,68 @@ mod tests {
         assert!(!got.contains(&(1, 9999, 1)), "legacy row in skills.json must be excluded");
         assert!(!got.contains(&(500, 8888, 1)), "phantom row in skills.json must be excluded");
         assert_eq!(got.len(), 3);
+    }
+
+    #[test]
+    fn c4_teleports_loads_per_npc_pricing_and_noblesse() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let cat = load_teleports(&data_dir).expect("load c4_teleports.json");
+        assert_eq!(cat.town_gatekeepers.len(), 28);
+        assert_eq!(cat.legacy_noblesse.len(), 5);
+        assert_eq!(cat.cruma_tower.len(), 6);
+        assert_eq!(cat.ziggurats.len(), 28);
+        assert_eq!(cat.grand_boss_lairs.len(), 2);
+
+        let verona_oren = cat.town_gatekeeper(7727).unwrap().destination(43).unwrap();
+        let minevea_oren = cat.town_gatekeeper(7836).unwrap().destination(43).unwrap();
+        assert_eq!(verona_oren.price, 4400);
+        assert_eq!(minevea_oren.price, 7300);
+        assert_eq!(cat.town_gatekeeper(7878).unwrap().destination(59).unwrap().price, 6300);
+        assert_eq!(cat.town_gatekeeper(7878).unwrap().destination(65).unwrap().price, 6500);
+        assert_eq!(cat.town_gatekeeper(7878).unwrap().destination(70).unwrap().price, 8500);
+        assert_eq!(cat.town_gatekeeper(8376).unwrap().destinations.len(), 2);
+        assert_eq!(cat.town_gatekeeper(8383).unwrap().destinations.len(), 2);
+        assert!(cat.town_gatekeeper(7080).unwrap().has_noblesse_lists());
+        assert_eq!(cat.town_gatekeeper(7080).unwrap().noblesse_town.len(), 19);
+        assert_eq!(cat.town_gatekeeper(7080).unwrap().noblesse_field.len(), 11);
+        assert_eq!(cat.town_gatekeeper(7080).unwrap().noblesse_ssq.len(), 14);
+        assert!(cat.cruma_tower.values().all(|c| c.routes.iter().all(|r| r.price == 0)));
+    }
+
+    #[test]
+    fn c4_teleports_malformed_json_fails_loudly() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2solo_bad_tp_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let world_dir = dir.join("World");
+        fs::create_dir_all(&world_dir).unwrap();
+        fs::write(world_dir.join("c4_teleports.json"), "{ invalid json").unwrap();
+        let res = load_teleports(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(matches!(res, Err(DataLoadError::Json { .. })));
+
+        let dir2 = std::env::temp_dir().join(format!(
+            "l2solo_bad_tp_schema_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let world_dir2 = dir2.join("World");
+        fs::create_dir_all(&world_dir2).unwrap();
+        fs::write(
+            world_dir2.join("c4_teleports.json"),
+            r#"{"schemaVersion": 99, "townGatekeepers": [], "legacyNoblesse": [], "crumaTower": [], "ziggurats": [], "grandBossLairs": []}"#,
+        )
+        .unwrap();
+        let res2 = load_teleports(&dir2);
+        let _ = fs::remove_dir_all(&dir2);
+        assert!(matches!(res2, Err(DataLoadError::InvalidSchema { .. })));
     }
 }

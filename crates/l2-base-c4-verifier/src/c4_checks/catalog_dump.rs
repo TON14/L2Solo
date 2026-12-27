@@ -2857,22 +2857,8 @@ fn syn_expr_i64(expr: &syn::Expr) -> Option<i64> {
     }
 }
 
-fn syn_expr_u32(expr: &syn::Expr) -> Option<u32> {
-    syn_expr_i64(expr).and_then(|v| u32::try_from(v).ok())
-}
-
 fn syn_expr_i32(expr: &syn::Expr) -> Option<i32> {
     syn_expr_i64(expr).and_then(|v| i32::try_from(v).ok())
-}
-
-fn syn_expr_bool(expr: &syn::Expr) -> Option<bool> {
-    match unwrap_syn_expr(expr) {
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Bool(lb),
-            ..
-        }) => Some(lb.value),
-        _ => None,
-    }
 }
 
 fn syn_expr_str(expr: &syn::Expr) -> Option<String> {
@@ -3500,13 +3486,12 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     })
 }
 
-/// Collects all server teleport definitions across gatekeepers, castles, clan halls,
-/// Seven Signs (priest travel, ziggurats, festival), and special teleports (Cruma Tower,
-/// Grand Boss lairs, Dimensional Rift, Olympiad stadiums) into one sorted catalog.
+/// Collects all server teleport definitions across gatekeepers (`data/World/c4_teleports.json`),
+/// castles, clan halls, Seven Signs (priest travel, ziggurats, festival), and special teleports
+/// (Cruma Tower, Grand Boss lairs, Dimensional Rift, Olympiad stadiums) into one sorted catalog.
 fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>, String> {
     const ADENA_ID: u32 = 57;
     const ANCIENT_ADENA_ID: u32 = 5575;
-    const NOBLESSE_GATE_PASS_ID: u32 = 6651;
 
     let mut out: Vec<TeleportDump> = Vec::new();
     let server_gs = repo_root
@@ -3515,305 +3500,340 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
         .join("src")
         .join("game_server");
 
-    // 1. Parse full `teleport.rs` via `syn::parse_file` (skipping `#[cfg(test)]` items).
-    let teleport_rs_path = server_gs.join("teleport.rs");
-    let raw_src = fs::read_to_string(&teleport_rs_path)
-        .map_err(|e| format!("failed to read {}: {e}", teleport_rs_path.display()))?;
-    let file = syn::parse_file(&raw_src)
-        .map_err(|e| format!("failed to parse {}: {e}", teleport_rs_path.display()))?;
-
-    // DESTINATIONS: &[(u32, i32, i32, i32, i64)]
-    let mut gk_dests: HashMap<u32, (i32, i32, i32, i64)> = HashMap::new();
-    let dests_expr = find_const_expr(&file, "DESTINATIONS")
-        .ok_or_else(|| format!("missing DESTINATIONS const in {}", teleport_rs_path.display()))?;
-    if let syn::Expr::Array(arr) = unwrap_syn_expr(dests_expr) {
-        for elem in &arr.elems {
-            if let syn::Expr::Tuple(t) = unwrap_syn_expr(elem) {
-                if t.elems.len() == 5 {
-                    if let (Some(id), Some(x), Some(y), Some(z), Some(price)) = (
-                        syn_expr_u32(&t.elems[0]),
-                        syn_expr_i32(&t.elems[1]),
-                        syn_expr_i32(&t.elems[2]),
-                        syn_expr_i32(&t.elems[3]),
-                        syn_expr_i64(&t.elems[4]),
-                    ) {
-                        gk_dests.insert(id, (x, y, z, price));
-                    }
-                }
-            }
+    // 1. Load data-driven gatekeepers, Noblesse lists, Cruma Tower, Ziggurats, and Grand Boss lairs
+    // from `data/World/c4_teleports.json` (fail loudly on missing or malformed schema).
+    const NOBLESSE_GATE_PASS_ID: u32 = 6651;
+    let tp_path = data_dir.join("World").join("c4_teleports.json");
+    let tp = read_json_value(&tp_path)?;
+    let tp_req_u32 = |val: &Value, key: &str, ctx: &str| -> Result<u32, String> {
+        val_u32(val.get(key))
+            .ok_or_else(|| format!("{ctx}: missing or invalid u32 '{key}' in {}", tp_path.display()))
+    };
+    let tp_req_i32 = |val: &Value, key: &str, ctx: &str| -> Result<i32, String> {
+        val.get(key)
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| format!("{ctx}: missing or invalid i32 '{key}' in {}", tp_path.display()))
+    };
+    let tp_req_i64 = |val: &Value, key: &str, ctx: &str| -> Result<i64, String> {
+        val.get(key)
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("{ctx}: missing or invalid i64 '{key}' in {}", tp_path.display()))
+    };
+    let tp_req_nonempty_str = |val: &Value, key: &str, ctx: &str| -> Result<String, String> {
+        let s = val
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{ctx}: missing or invalid string '{key}' in {}", tp_path.display()))?;
+        if s.is_empty() {
+            return Err(format!("{ctx}: empty string '{key}' in {}", tp_path.display()));
         }
-    }
-    if gk_dests.is_empty() {
-        return Err(format!("DESTINATIONS parsed 0 entries in {}", teleport_rs_path.display()));
-    }
+        Ok(s.to_string())
+    };
 
-    // GATEKEEPER_LISTS: &[(u32, &[(u32, &str)])]
-    let gk_lists_expr = find_const_expr(&file, "GATEKEEPER_LISTS")
-        .ok_or_else(|| format!("missing GATEKEEPER_LISTS const in {}", teleport_rs_path.display()))?;
-    if let syn::Expr::Array(arr) = unwrap_syn_expr(gk_lists_expr) {
-        for elem in &arr.elems {
-            if let syn::Expr::Tuple(t) = unwrap_syn_expr(elem) {
-                if t.elems.len() == 2 {
-                    if let (Some(npc_id), syn::Expr::Array(rows)) = (
-                        syn_expr_i32(&t.elems[0]),
-                        unwrap_syn_expr(&t.elems[1]),
-                    ) {
-                        for row in &rows.elems {
-                            if let syn::Expr::Tuple(rt) = unwrap_syn_expr(row) {
-                                if rt.elems.len() == 2 {
-                                    if let (Some(dest_id), Some(label)) = (
-                                        syn_expr_u32(&rt.elems[0]),
-                                        syn_expr_str(&rt.elems[1]),
-                                    ) {
-                                        let &(x, y, z, price) = gk_dests.get(&dest_id).ok_or_else(|| {
-                                            format!(
-                                                "unresolved gatekeeper dest_id {dest_id} for npc {npc_id} in {}",
-                                                teleport_rs_path.display()
-                                            )
-                                        })?;
-                                        out.push(TeleportDump {
-                                            source: "gatekeeper".to_string(),
-                                            npc_id: Some(npc_id),
-                                            list_name: Some(format!("gatekeeper_{npc_id}")),
-                                            dest_name: label,
-                                            x,
-                                            y,
-                                            z,
-                                            price,
-                                            noblesse: false,
-                                            item_id: (price > 0).then_some(ADENA_ID),
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    if tp_req_u32(&tp, "schemaVersion", "root")? != 1 {
+        return Err(format!("invalid or missing schemaVersion in {}", tp_path.display()));
     }
 
-    // NOBLESSE_DESTINATIONS: &[(u32, &str, i32, i32, i32, i64)]
-    let noblesse_expr = find_const_expr(&file, "NOBLESSE_DESTINATIONS")
-        .ok_or_else(|| format!("missing NOBLESSE_DESTINATIONS const in {}", teleport_rs_path.display()))?;
-    if let syn::Expr::Array(arr) = unwrap_syn_expr(noblesse_expr) {
-        for elem in &arr.elems {
-            if let syn::Expr::Tuple(t) = unwrap_syn_expr(elem) {
-                if t.elems.len() == 6 {
-                    if let (Some(label), Some(x), Some(y), Some(z), Some(cost)) = (
-                        syn_expr_str(&t.elems[1]),
-                        syn_expr_i32(&t.elems[2]),
-                        syn_expr_i32(&t.elems[3]),
-                        syn_expr_i32(&t.elems[4]),
-                        syn_expr_i64(&t.elems[5]),
-                    ) {
-                        out.push(TeleportDump {
-                            source: "gatekeeper".to_string(),
-                            npc_id: None,
-                            list_name: Some("noblesse".to_string()),
-                            dest_name: label,
-                            x,
-                            y,
-                            z,
-                            price: cost,
-                            noblesse: true,
-                            item_id: Some(NOBLESSE_GATE_PASS_ID),
-                        });
-                    }
-                }
-            }
-        }
+    let town_gks = tp
+        .get("townGatekeepers")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing townGatekeepers array in {}", tp_path.display()))?;
+    if town_gks.is_empty() {
+        return Err(format!("townGatekeepers is empty in {}", tp_path.display()));
     }
-
-    // CRUMA_DESTINATIONS + CRUMA_ROUTES
-    let mut cruma_dests: HashMap<u32, (i32, i32, i32)> = HashMap::new();
-    let cruma_dests_expr = find_const_expr(&file, "CRUMA_DESTINATIONS")
-        .ok_or_else(|| format!("missing CRUMA_DESTINATIONS const in {}", teleport_rs_path.display()))?;
-    if let syn::Expr::Array(arr) = unwrap_syn_expr(cruma_dests_expr) {
-        for elem in &arr.elems {
-            if let syn::Expr::Tuple(t) = unwrap_syn_expr(elem) {
-                if t.elems.len() == 4 {
-                    if let (Some(id), Some(x), Some(y), Some(z)) = (
-                        syn_expr_u32(&t.elems[0]),
-                        syn_expr_i32(&t.elems[1]),
-                        syn_expr_i32(&t.elems[2]),
-                        syn_expr_i32(&t.elems[3]),
-                    ) {
-                        cruma_dests.insert(id, (x, y, z));
-                    }
-                }
-            }
+    let mut seen_town_npcs: BTreeSet<i32> = BTreeSet::new();
+    for (idx, gk) in town_gks.iter().enumerate() {
+        let gctx = format!("townGatekeepers[{idx}]");
+        let npc_id = i32::try_from(tp_req_u32(gk, "npcId", &gctx)?)
+            .map_err(|_| format!("{gctx}: npcId out of i32 range in {}", tp_path.display()))?;
+        if !seen_town_npcs.insert(npc_id) {
+            return Err(format!("{gctx}: duplicate npcId {npc_id} in {}", tp_path.display()));
         }
-    }
-    let cruma_routes_expr = find_const_expr(&file, "CRUMA_ROUTES")
-        .ok_or_else(|| format!("missing CRUMA_ROUTES const in {}", teleport_rs_path.display()))?;
-    if let syn::Expr::Array(arr) = unwrap_syn_expr(cruma_routes_expr) {
-        for elem in &arr.elems {
-            if let syn::Expr::Tuple(t) = unwrap_syn_expr(elem) {
-                if t.elems.len() == 3 {
-                    if let (Some(npc_id), syn::Expr::Array(routes)) = (
-                        syn_expr_i32(&t.elems[0]),
-                        unwrap_syn_expr(&t.elems[2]),
-                    ) {
-                        for route in &routes.elems {
-                            if let syn::Expr::Tuple(rt) = unwrap_syn_expr(route) {
-                                if rt.elems.len() == 2 {
-                                    if let (Some(tp_id), Some(label)) = (
-                                        syn_expr_u32(&rt.elems[0]),
-                                        syn_expr_str(&rt.elems[1]),
-                                    ) {
-                                        let &(x, y, z) = cruma_dests.get(&tp_id).ok_or_else(|| {
-                                            format!(
-                                                "unresolved cruma dest_id {tp_id} for npc {npc_id} in {}",
-                                                teleport_rs_path.display()
-                                            )
-                                        })?;
-                                        out.push(TeleportDump {
-                                            source: "special".to_string(),
-                                            npc_id: Some(npc_id),
-                                            list_name: Some("cruma_tower".to_string()),
-                                            dest_name: label,
-                                            x,
-                                            y,
-                                            z,
-                                            price: 0,
-                                            noblesse: false,
-                                            item_id: None,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
+        let dests = gk
+            .get("destinations")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{gctx}: missing destinations for npc {npc_id} in {}", tp_path.display()))?;
+        if dests.is_empty() {
+            return Err(format!("{gctx}: empty destinations for npc {npc_id} in {}", tp_path.display()));
+        }
+        let mut seen_dest_ids: BTreeSet<u32> = BTreeSet::new();
+        for (didx, dest) in dests.iter().enumerate() {
+            let dctx = format!("{gctx}.destinations[{didx}]");
+            let id = tp_req_u32(dest, "id", &dctx)?;
+            if !seen_dest_ids.insert(id) {
+                return Err(format!("{dctx}: duplicate destination id {id} for npc {npc_id} in {}", tp_path.display()));
+            }
+            let dest_name = tp_req_nonempty_str(dest, "name", &dctx)?;
+            let x = tp_req_i32(dest, "x", &dctx)?;
+            let y = tp_req_i32(dest, "y", &dctx)?;
+            let z = tp_req_i32(dest, "z", &dctx)?;
+            let price = tp_req_i64(dest, "price", &dctx)?;
+            if price < 0 {
+                return Err(format!("{dctx}: negative price {price} for npc {npc_id} in {}", tp_path.display()));
+            }
+            let list_name = tp_req_nonempty_str(dest, "list", &dctx)?;
+            out.push(TeleportDump {
+                source: "gatekeeper".to_string(),
+                npc_id: Some(npc_id),
+                list_name: Some(list_name),
+                dest_name,
+                x,
+                y,
+                z,
+                price,
+                noblesse: false,
+                item_id: (price > 0).then_some(ADENA_ID),
+            });
+        }
+        let nob = gk
+            .get("noblesse")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{gctx}: missing noblesse object for npc {npc_id} in {}", tp_path.display()))?;
+        for cat in ["town", "field", "ssq"] {
+            let rows = nob
+                .get(cat)
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    format!("{gctx}: missing noblesse.{cat} array for npc {npc_id} in {}", tp_path.display())
+                })?;
+            let mut seen_nob_ids: BTreeSet<u32> = BTreeSet::new();
+            for (nidx, entry) in rows.iter().enumerate() {
+                let nctx = format!("{gctx}.noblesse.{cat}[{nidx}]");
+                let id = tp_req_u32(entry, "id", &nctx)?;
+                if !seen_nob_ids.insert(id) {
+                    return Err(format!("{nctx}: duplicate noblesse id {id} for npc {npc_id} in {}", tp_path.display()));
                 }
+                let dest_name = tp_req_nonempty_str(entry, "name", &nctx)?;
+                let x = tp_req_i32(entry, "x", &nctx)?;
+                let y = tp_req_i32(entry, "y", &nctx)?;
+                let z = tp_req_i32(entry, "z", &nctx)?;
+                let pass_item_id = tp_req_u32(entry, "passItemId", &nctx)?;
+                if pass_item_id != NOBLESSE_GATE_PASS_ID {
+                    return Err(format!(
+                        "{nctx}: invalid passItemId {pass_item_id}, expected {NOBLESSE_GATE_PASS_ID} in {}",
+                        tp_path.display()
+                    ));
+                }
+                let pass_cost = tp_req_i64(entry, "passCost", &nctx)?;
+                if pass_cost <= 0 {
+                    return Err(format!("{nctx}: non-positive passCost {pass_cost} in {}", tp_path.display()));
+                }
+                let adena_price = tp_req_i64(entry, "adenaPrice", &nctx)?;
+                if adena_price < 0 {
+                    return Err(format!("{nctx}: negative adenaPrice {adena_price} in {}", tp_path.display()));
+                }
+                out.push(TeleportDump {
+                    source: "gatekeeper".to_string(),
+                    npc_id: Some(npc_id),
+                    list_name: Some(format!("noblesse_{cat}_pass")),
+                    dest_name: dest_name.clone(),
+                    x,
+                    y,
+                    z,
+                    price: pass_cost,
+                    noblesse: true,
+                    item_id: Some(pass_item_id),
+                });
+                out.push(TeleportDump {
+                    source: "gatekeeper".to_string(),
+                    npc_id: Some(npc_id),
+                    list_name: Some(format!("noblesse_{cat}_adena")),
+                    dest_name,
+                    x,
+                    y,
+                    z,
+                    price: adena_price,
+                    noblesse: true,
+                    item_id: (adena_price > 0).then_some(ADENA_ID),
+                });
             }
         }
     }
 
-    // ZIGGURAT_ENDPOINTS: &[ZigguratEndpoint]
-    let zigg_expr = find_const_expr(&file, "ZIGGURAT_ENDPOINTS")
-        .ok_or_else(|| format!("missing ZIGGURAT_ENDPOINTS const in {}", teleport_rs_path.display()))?;
-    if let syn::Expr::Array(arr) = unwrap_syn_expr(zigg_expr) {
-        for elem in &arr.elems {
-            if let syn::Expr::Struct(st) = unwrap_syn_expr(elem) {
-                let mut npc_id = None;
-                let mut dungeon_name = None;
-                let mut outside = None;
-                let mut loc_x = None;
-                let mut loc_y = None;
-                let mut loc_z = None;
-                for field in &st.fields {
-                    if let syn::Member::Named(ident) = &field.member {
-                        match ident.to_string().as_str() {
-                            "npc_id" => npc_id = syn_expr_i32(&field.expr),
-                            "dungeon_name" => dungeon_name = syn_expr_str(&field.expr),
-                            "outside" => outside = syn_expr_bool(&field.expr),
-                            "loc_x" => loc_x = syn_expr_i32(&field.expr),
-                            "loc_y" => loc_y = syn_expr_i32(&field.expr),
-                            "loc_z" => loc_z = syn_expr_i32(&field.expr),
-                            _ => {}
-                        }
-                    }
-                }
-                if let (Some(npc_id), Some(name), Some(outside), Some(x), Some(y), Some(z)) =
-                    (npc_id, dungeon_name, outside, loc_x, loc_y, loc_z)
-                {
-                    let (list_name, dir) = if outside {
-                        ("ziggurat_enter", "Enter")
-                    } else {
-                        ("ziggurat_exit", "Exit")
-                    };
-                    out.push(TeleportDump {
-                        source: "seven_signs".to_string(),
-                        npc_id: Some(npc_id),
-                        list_name: Some(list_name.to_string()),
-                        dest_name: format!("{name} ({dir})"),
-                        x,
-                        y,
-                        z,
-                        price: 0,
-                        noblesse: false,
-                        item_id: None,
-                    });
-                }
+    let legacy_nob = tp
+        .get("legacyNoblesse")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing legacyNoblesse array in {}", tp_path.display()))?;
+    if legacy_nob.is_empty() {
+        return Err(format!("legacyNoblesse is empty in {}", tp_path.display()));
+    }
+    let mut seen_legacy_ids: BTreeSet<u32> = BTreeSet::new();
+    for (idx, entry) in legacy_nob.iter().enumerate() {
+        let ctx = format!("legacyNoblesse[{idx}]");
+        let id = tp_req_u32(entry, "id", &ctx)?;
+        if !seen_legacy_ids.insert(id) {
+            return Err(format!("{ctx}: duplicate id {id} in {}", tp_path.display()));
+        }
+        let dest_name = tp_req_nonempty_str(entry, "name", &ctx)?;
+        let x = tp_req_i32(entry, "x", &ctx)?;
+        let y = tp_req_i32(entry, "y", &ctx)?;
+        let z = tp_req_i32(entry, "z", &ctx)?;
+        let pass_item_id = tp_req_u32(entry, "passItemId", &ctx)?;
+        if pass_item_id != NOBLESSE_GATE_PASS_ID {
+            return Err(format!(
+                "{ctx}: invalid passItemId {pass_item_id}, expected {NOBLESSE_GATE_PASS_ID} in {}",
+                tp_path.display()
+            ));
+        }
+        let pass_cost = tp_req_i64(entry, "passCost", &ctx)?;
+        if pass_cost <= 0 {
+            return Err(format!("{ctx}: non-positive passCost {pass_cost} in {}", tp_path.display()));
+        }
+        out.push(TeleportDump {
+            source: "gatekeeper".to_string(),
+            npc_id: None,
+            list_name: Some("noblesse".to_string()),
+            dest_name,
+            x,
+            y,
+            z,
+            price: pass_cost,
+            noblesse: true,
+            item_id: Some(pass_item_id),
+        });
+    }
+
+    let cruma_arr = tp
+        .get("crumaTower")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing crumaTower array in {}", tp_path.display()))?;
+    if cruma_arr.is_empty() {
+        return Err(format!("crumaTower is empty in {}", tp_path.display()));
+    }
+    let mut seen_cruma_npcs: BTreeSet<i32> = BTreeSet::new();
+    for (idx, gk) in cruma_arr.iter().enumerate() {
+        let ctx = format!("crumaTower[{idx}]");
+        let npc_id = i32::try_from(tp_req_u32(gk, "npcId", &ctx)?)
+            .map_err(|_| format!("{ctx}: npcId out of i32 range in {}", tp_path.display()))?;
+        if !seen_cruma_npcs.insert(npc_id) {
+            return Err(format!("{ctx}: duplicate npcId {npc_id} in {}", tp_path.display()));
+        }
+        let _title = tp_req_nonempty_str(gk, "title", &ctx)?;
+        let routes = gk
+            .get("routes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{ctx}: missing crumaTower routes for {npc_id} in {}", tp_path.display()))?;
+        if routes.is_empty() {
+            return Err(format!("{ctx}: empty crumaTower routes for {npc_id} in {}", tp_path.display()));
+        }
+        let mut seen_route_ids: BTreeSet<u32> = BTreeSet::new();
+        for (ridx, route) in routes.iter().enumerate() {
+            let rctx = format!("{ctx}.routes[{ridx}]");
+            let id = tp_req_u32(route, "id", &rctx)?;
+            if !seen_route_ids.insert(id) {
+                return Err(format!("{rctx}: duplicate route id {id} for npc {npc_id} in {}", tp_path.display()));
             }
+            let dest_name = tp_req_nonempty_str(route, "name", &rctx)?;
+            let x = tp_req_i32(route, "x", &rctx)?;
+            let y = tp_req_i32(route, "y", &rctx)?;
+            let z = tp_req_i32(route, "z", &rctx)?;
+            let price = tp_req_i64(route, "price", &rctx)?;
+            if price != 0 {
+                return Err(format!("{rctx}: expected free Cruma route (price=0), got {price} in {}", tp_path.display()));
+            }
+            out.push(TeleportDump {
+                source: "special".to_string(),
+                npc_id: Some(npc_id),
+                list_name: Some("cruma_tower".to_string()),
+                dest_name,
+                x,
+                y,
+                z,
+                price,
+                noblesse: false,
+                item_id: None,
+            });
         }
     }
 
-    // grand_boss_lair_entry match arms (non-test fn)
-    for item in &file.items {
-        if let syn::Item::Fn(func) = item {
-            if !has_cfg_test_attr(&func.attrs) && func.sig.ident == "grand_boss_lair_entry" {
-                for stmt in &func.block.stmts {
-                    if let syn::Stmt::Expr(syn::Expr::Match(m), _) = stmt {
-                        for arm in &m.arms {
-                            let npc_opt = match &arm.pat {
-                                syn::Pat::Tuple(pt) if pt.elems.len() == 2 => {
-                                    if let syn::Pat::Lit(pl) = &pt.elems[0] {
-                                        if let syn::Lit::Int(li) = &pl.lit {
-                                            li.base10_parse::<i32>().ok()
-                                        } else {
-                                            None
-                                        }
-                                    } else {
-                                        None
-                                    }
-                                }
-                                _ => None,
-                            };
-                            let Some(npc_id) = npc_opt else {
-                                continue;
-                            };
-                            if let syn::Expr::Call(call) = unwrap_syn_expr(&arm.body) {
-                                if let Some(arg) = call.args.first() {
-                                    if let syn::Expr::Struct(st) = unwrap_syn_expr(arg) {
-                                        let mut stone_id = None;
-                                        let mut lair_name = None;
-                                        let mut dest = None;
-                                        for field in &st.fields {
-                                            if let syn::Member::Named(ident) = &field.member {
-                                                match ident.to_string().as_str() {
-                                                    "stone_id" => stone_id = syn_expr_u32(&field.expr),
-                                                    "lair_name" => lair_name = syn_expr_str(&field.expr),
-                                                    "dest" => {
-                                                        if let syn::Expr::Tuple(dt) = unwrap_syn_expr(&field.expr) {
-                                                            if dt.elems.len() == 3 {
-                                                                if let (Some(x), Some(y), Some(z)) = (
-                                                                    syn_expr_i32(&dt.elems[0]),
-                                                                    syn_expr_i32(&dt.elems[1]),
-                                                                    syn_expr_i32(&dt.elems[2]),
-                                                                ) {
-                                                                    dest = Some((x, y, z));
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    _ => {}
-                                                }
-                                            }
-                                        }
-                                        if let (Some(lair_name), Some((x, y, z))) = (lair_name, dest) {
-                                            out.push(TeleportDump {
-                                                source: "special".to_string(),
-                                                npc_id: Some(npc_id),
-                                                list_name: Some("grand_boss_lair".to_string()),
-                                                dest_name: lair_name,
-                                                x,
-                                                y,
-                                                z,
-                                                price: if stone_id.is_some() { 1 } else { 0 },
-                                                noblesse: false,
-                                                item_id: stone_id,
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    let zig_arr = tp
+        .get("ziggurats")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing ziggurats array in {}", tp_path.display()))?;
+    if zig_arr.is_empty() {
+        return Err(format!("ziggurats is empty in {}", tp_path.display()));
+    }
+    let mut seen_zig_npcs: BTreeSet<i32> = BTreeSet::new();
+    for (idx, ep) in zig_arr.iter().enumerate() {
+        let ctx = format!("ziggurats[{idx}]");
+        let npc_id = i32::try_from(tp_req_u32(ep, "npcId", &ctx)?)
+            .map_err(|_| format!("{ctx}: npcId out of i32 range in {}", tp_path.display()))?;
+        if !seen_zig_npcs.insert(npc_id) {
+            return Err(format!("{ctx}: duplicate npcId {npc_id} in {}", tp_path.display()));
         }
+        let dungeon_name = tp_req_nonempty_str(ep, "dungeonName", &ctx)?;
+        let outside = ep
+            .get("outside")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("{ctx}: invalid ziggurat outside bool for {npc_id} in {}", tp_path.display()))?;
+        let seal = tp_req_u32(ep, "seal", &ctx)?;
+        if !matches!(seal, 1 | 2) {
+            return Err(format!("{ctx}: invalid seal {seal}, expected 1 or 2 in {}", tp_path.display()));
+        }
+        let x = tp_req_i32(ep, "x", &ctx)?;
+        let y = tp_req_i32(ep, "y", &ctx)?;
+        let z = tp_req_i32(ep, "z", &ctx)?;
+        let (list_name, dir) = if outside {
+            ("ziggurat_enter", "Enter")
+        } else {
+            ("ziggurat_exit", "Exit")
+        };
+        out.push(TeleportDump {
+            source: "seven_signs".to_string(),
+            npc_id: Some(npc_id),
+            list_name: Some(list_name.to_string()),
+            dest_name: format!("{dungeon_name} ({dir})"),
+            x,
+            y,
+            z,
+            price: 0,
+            noblesse: false,
+            item_id: None,
+        });
+    }
+
+    let gb_arr = tp
+        .get("grandBossLairs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing grandBossLairs array in {}", tp_path.display()))?;
+    if gb_arr.is_empty() {
+        return Err(format!("grandBossLairs is empty in {}", tp_path.display()));
+    }
+    let mut seen_gb_npcs: BTreeSet<i32> = BTreeSet::new();
+    for (idx, lair) in gb_arr.iter().enumerate() {
+        let ctx = format!("grandBossLairs[{idx}]");
+        let npc_id = i32::try_from(tp_req_u32(lair, "npcId", &ctx)?)
+            .map_err(|_| format!("{ctx}: npcId out of i32 range in {}", tp_path.display()))?;
+        if !seen_gb_npcs.insert(npc_id) {
+            return Err(format!("{ctx}: duplicate npcId {npc_id} in {}", tp_path.display()));
+        }
+        let _key = tp_req_nonempty_str(lair, "key", &ctx)?;
+        let _boss_id = tp_req_u32(lair, "bossId", &ctx)?;
+        let lair_name = tp_req_nonempty_str(lair, "lairName", &ctx)?;
+        let x = tp_req_i32(lair, "x", &ctx)?;
+        let y = tp_req_i32(lair, "y", &ctx)?;
+        let z = tp_req_i32(lair, "z", &ctx)?;
+        let item_id = tp_req_u32(lair, "itemId", &ctx)?;
+        let item_count = tp_req_i64(lair, "itemCount", &ctx)?;
+        if item_id == 0 || item_count <= 0 {
+            return Err(format!(
+                "{ctx}: invalid itemId={item_id} itemCount={item_count} in {}",
+                tp_path.display()
+            ));
+        }
+        out.push(TeleportDump {
+            source: "special".to_string(),
+            npc_id: Some(npc_id),
+            list_name: Some("grand_boss_lair".to_string()),
+            dest_name: lair_name,
+            x,
+            y,
+            z,
+            price: item_count,
+            noblesse: false,
+            item_id: Some(item_id),
+        });
     }
 
     // 2. Castle teleports from required `data/World/c4_castle_services.json`
