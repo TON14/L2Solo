@@ -1010,7 +1010,7 @@ mod tests {
         q70.variables.insert("cond".to_owned(), "6".to_owned());
         q70.item_counts.insert(7485, 705);
         let mark_conv = on_kill(70, &q70, 1646, &mut fixed_rng(0.0));
-        assert!(mark_conv.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7485, 700)] && s.gives == vec![(7361, 1)] && s.variables.get("cond").map(String::as_str) == Some("7"))), "have>=700 must convert 700 marks instead of returning none()");
+        assert!(mark_conv.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7485, 705)] && s.gives == vec![(7361, 1)] && s.variables.get("cond").map(String::as_str) == Some("7"))), "have>=700 must convert all marks instead of returning none()");
         q70.variables.insert("cond".to_owned(), "8".to_owned());
         q70.active_npc_talk_id = 8277;
         assert!(on_event(70, &q70, "wisdom_step", &mut fixed_rng(0.0)).actions.is_empty(), "wisdom_step must reject missing 7081");

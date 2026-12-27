@@ -189,6 +189,15 @@ pub(super) trait QuestHandler: Send + Sync {
     ) -> bool {
         self.can_talk(ctx, npc_id)
     }
+    fn can_talk_with_subclass(
+        &self,
+        ctx: &ActorContext,
+        npc_id: i32,
+        quest_states: &[CharacterQuestRecord],
+        _is_subclass: bool,
+    ) -> bool {
+        self.can_talk_with_states(ctx, npc_id, quest_states)
+    }
     fn event_permits_npc(&self, event: &str, npc_id: i32) -> bool;
     fn on_talk(
         &self,
@@ -1645,6 +1654,13 @@ fn talk_quests_for_npc<'a>(
 ) -> Vec<&'a dyn QuestHandler> {
     let reg = QuestRegistry::global();
     let mut out = Vec::new();
+    let on_subclass = store
+        .lock()
+        .map(|st| st.active_subclass_index(char_id) != 0)
+        .unwrap_or_else(|e| {
+            eprintln!("l2-server: warning: store mutex poisoned reading subclass index for char {char_id}: {e}");
+            false
+        });
     for handler in reg.for_npc(npc_id) {
         if check_subclass_quest_gate(store, char_id, handler.id()).is_some() {
             continue;
@@ -1658,7 +1674,7 @@ fn talk_quests_for_npc<'a>(
         let Some(ctx) = build_actor_context(store, char_id, row, quest_adena) else {
             continue;
         };
-        if handler.can_talk_with_states(&ctx, npc_id, quest_states) {
+        if handler.can_talk_with_subclass(&ctx, npc_id, quest_states, on_subclass) {
             out.push(handler);
         }
     }
@@ -2237,7 +2253,17 @@ pub(super) fn has_started_quest_at_npc(
         return false;
     };
     let reg = QuestRegistry::global();
+    let on_subclass = store
+        .lock()
+        .map(|st| st.active_subclass_index(char_id) != 0)
+        .unwrap_or_else(|e| {
+            eprintln!("l2-server: warning: store mutex poisoned reading subclass index for char {char_id}: {e}");
+            false
+        });
     for handler in reg.for_npc(npc_id) {
+        if check_subclass_quest_gate(store, char_id, handler.id()).is_some() {
+            continue;
+        }
         let Some(row) = quest_record(&session.quest_states, handler.id()) else {
             continue;
         };
@@ -2247,7 +2273,7 @@ pub(super) fn has_started_quest_at_npc(
         let Some(ctx) = build_actor_context(store, char_id, Some(row), quest_adena) else {
             continue;
         };
-        if handler.can_talk_with_states(&ctx, npc_id, &session.quest_states) {
+        if handler.can_talk_with_subclass(&ctx, npc_id, &session.quest_states, on_subclass) {
             return true;
         }
     }
@@ -5469,23 +5495,35 @@ mod tests {
             assert_eq!(adena, 5_000_000, "Q70 must award 5,000,000 Adena");
             assert_eq!(ch.exp - exp_before, 2_299_404, "Q70 must award 2,299,404 EXP");
         }
-        // Negative control: Q70 refuses active subclass on start.
+        // Negative control: Q70 refuses active subclass on start and hides started quest from Sedrick (7849).
         let (_d0s, rt0s, conn0s, char0s, obj0s) = setup_quest_runtime(76);
         {
             let mut db = rt0s.store.lock().unwrap();
             db.update_class_and_vitals(char0s, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
-            db.add_subclass_atomic(char0s, 75, 3, 2, 76, 0, 2500.0, 1200.0, 800.0, "[]", &[]).unwrap();
+            let mut vars = BTreeMap::new();
+            vars.insert("cond".to_string(), "1".to_string());
+            let _ = db.apply_quest_step(char0s, 70, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
         }
         {
             let mut st = rt0s.state.lock().unwrap();
+            assert!(
+                has_started_quest_at_npc(&rt0s.store, &mut st, conn0s, 7849),
+                "has_started_quest_at_npc must return true on main class with started Q70"
+            );
+            rt0s.store.lock().unwrap().add_subclass_atomic(char0s, 75, 3, 2, 76, 0, 2500.0, 1200.0, 800.0, "[]", &[]).unwrap();
+            assert!(
+                !has_started_quest_at_npc(&rt0s.store, &mut st, conn0s, 7849),
+                "has_started_quest_at_npc must hide started Q70 on active subclass so Sedrick opens Guild Master dialog"
+            );
             st.sessions.get_mut(&conn0s).unwrap().active_npc_talk = Some(ActiveNpcTalk {
                 object_id: obj0s, self_id: 7849, name: "Sedrick".to_string(), title: String::new(),
             });
             let mut out = Vec::new();
-            handle_bypass_quest(&rt0s, &mut st, conn0s, &["quest", "70", "start"], &mut out);
-            assert!(
-                quest_record(&st.sessions[&conn0s].quest_states, 70).is_none(),
-                "Q70 must refuse starting on an active subclass"
+            handle_bypass_quest(&rt0s, &mut st, conn0s, &["quest", "70", "advance"], &mut out);
+            assert_eq!(
+                quest_record(&st.sessions[&conn0s].quest_states, 70).unwrap().variables.get("cond").map(String::as_str),
+                Some("1"),
+                "Q70 must refuse progression on an active subclass"
             );
         }
 

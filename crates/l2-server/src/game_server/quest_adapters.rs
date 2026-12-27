@@ -1554,13 +1554,23 @@ impl QuestHandler for MidQuestHandler {
     fn kill_npcs(&self) -> &[i32] {
         self.meta.kill_npcs
     }
-    fn can_talk(&self, ctx: &ActorContext, _npc_id: i32) -> bool {
+    fn can_talk(&self, ctx: &ActorContext, npc_id: i32) -> bool {
+        self.can_talk_with_subclass(ctx, npc_id, &[], false)
+    }
+    fn can_talk_with_subclass(
+        &self,
+        ctx: &ActorContext,
+        _npc_id: i32,
+        _quest_states: &[CharacterQuestRecord],
+        is_subclass: bool,
+    ) -> bool {
         let mctx = MidQuestContext {
             status: ctx.status,
             variables: ctx.variables.clone(),
             level: ctx.level,
             race: ctx.race,
             class_id: ctx.class_id,
+            is_subclass,
             quest_adena_rate: ctx.quest_adena_rate,
             item_counts: ctx.item_counts.clone(),
             unequipped_item_counts: ctx.unequipped_item_counts.clone(),

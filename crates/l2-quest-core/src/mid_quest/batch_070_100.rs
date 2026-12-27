@@ -46,14 +46,13 @@ const SAGA_SHRINE_MOBS: &[i32] = &[1646, 1647, 1648, 1649, 1650, 1651];
 const SAGA_HALISHA_BOSSES: &[i32] = &[
     5219, 5220, 5221, 5222, 5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234,
     5235, 5236, 5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
-    10339, 10342, 10346, 10349, 13047, 13049, 13050, 13051, 13052, 13053, 13054,
+    10339, 10342, 10346, 10349,
 ];
 const SAGA_GUARDIANS: &[i32] = &[5214, 5215, 5216];
 const SAGA_KILL_NPCS: &[i32] = &[
     1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222, 5223, 5224,
     5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236, 5237, 5238, 5239, 5240,
-    5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249, 10339, 10342, 10346, 10349, 13047,
-    13049, 13050, 13051, 13052, 13053, 13054,
+    5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249, 10339, 10342, 10346, 10349,
 ];
 
 const Q70_START_NPCS: &[i32] = &[7849];
@@ -838,7 +837,7 @@ pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     let Some(spec) = spec_for(id) else {
         return MidQuestOutcome::none();
     };
-    if !ctx.is_started() {
+    if !ctx.is_started() || ctx.is_subclass {
         return MidQuestOutcome::none();
     }
     let cond = ctx.cond();
@@ -878,7 +877,7 @@ pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             let mut out = MidQuestOutcome::none();
             if have >= HALISHA_MARK_CAP {
                 out.apply_step(step_spec(
-                    vec![(mark_id, HALISHA_MARK_CAP)],
+                    vec![(mark_id, have)],
                     vec![(a4, 1)],
                     0,
                     0,

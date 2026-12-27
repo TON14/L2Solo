@@ -120,7 +120,7 @@
           "501": true,
           "1002": true
         },
-        "registryHandlers": 190
+        "registryHandlers": 228
       },
       "expected": {
         "handlesNpcForNonDeclarative": true,
