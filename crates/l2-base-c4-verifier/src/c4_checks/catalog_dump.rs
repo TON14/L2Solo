@@ -3281,6 +3281,9 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     let stat_sources_ast = extract_non_test_ast_symbols(&server_gs.join("stat_sources.rs"))?;
     let packets_ast = extract_non_test_ast_symbols(&server_gs.join("packets.rs"))?;
     let client_requests_ast = extract_non_test_ast_symbols(&server_gs.join("client_requests.rs"))?;
+    let summon_ast = extract_non_test_ast_symbols(&server_gs.join("summon.rs"))?;
+    let siege_ast = extract_non_test_ast_symbols(&server_gs.join("siege.rs"))?;
+    let mod_ast = extract_non_test_ast_symbols(&server_gs.join("mod.rs"))?;
 
     // Per-file call-edge checks evaluated before moving the three ASTs into `ast` (zero clone).
     // Note: `p_block_getdamage` and `p_area_damage` are intentionally omitted until environmental
@@ -3402,17 +3405,153 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && (client_requests_ast.called_fns.contains("start_recall_cast")
             || items_ast.called_fns.contains("start_recall_cast"));
 
+    // All 8 cubic summon ops (1..=8) and all 8 cub_* effect ops require live
+    // call/read edges in summon.rs plus matching compiled core specifications.
+    let cubic_summon_wired = skills_ast.called_fns.contains("place_cubic")
+        && summon_ast.called_fns.contains("cubic_slots_capped")
+        && summon_ast.called_fns.contains("cubic_action_spec")
+        && mod_ast.called_fns.contains("tick_cubics")
+        && (1..=8).all(|cid| l2_hot_combat_core::cubic_action_spec(cid, 1, 0).is_some());
+    if cubic_summon_wired {
+        for op in [
+            "i_summon_dd_cubic",
+            "i_summon_drain_cubic",
+            "i_summon_heal_cubic",
+            "i_summon_poison_cubic",
+            "i_summon_debuff_cubic",
+            "i_summon_paralyze_cubic",
+            "i_summon_water_dot_cubic",
+            "i_summon_shock_cubic",
+        ] {
+            effect_ops.insert(op.to_string());
+        }
+        if summon_ast.called_fns.contains("c4_magic_raw_damage") {
+            effect_ops.insert("cub_m_attack".to_string());
+        }
+        if summon_ast.called_fns.contains("c4_magic_raw_damage")
+            && summon_ast.read_members.contains("absorb_part")
+            && (resolve_rule(4050, 1, "Cubic Drain", 29.0, 0.0, true, 0.0).absorb_part - 0.4).abs()
+                < 1e-9
+        {
+            effect_ops.insert("cub_hp_drain".to_string());
+        }
+        if summon_ast.called_fns.contains("try_fire_life_cubic")
+            && summon_ast.called_fns.contains("life_cubic_heal_chance_pct")
+            && l2_hot_combat_core::life_cubic_heal_chance_pct(0.2) == 53
+        {
+            effect_ops.insert("cub_heal".to_string());
+        }
+        if summon_ast.called_fns.contains("apply_cubic_npc_debuff") {
+            if summon_ast.read_members.contains("dot")
+                && summon_ast.all_str_lits.contains("poison")
+                && resolve_rule(4052, 1, "Poison", 0.0, 0.0, true, 0.0)
+                    .dot
+                    .is_some_and(|d| d.interval_ms == 3000 && d.amount_by_level.first() == Some(&31.0))
+                && resolve_rule(4165, 1, "Icy Air", 0.0, 0.0, true, 0.0)
+                    .dot
+                    .is_some_and(|d| d.interval_ms == 1000 && d.amount_by_level.first() == Some(&77.0))
+                && resolve_rule(4165, 1, "Icy Air", 0.0, 0.0, true, 0.0).base_land_rate == Some(70.0)
+            {
+                effect_ops.insert("cub_hp".to_string());
+            }
+            if summon_ast.idents.contains("CUBIC_P_ATK_DOWN_STATS")
+                && summon_ast.all_str_lits.contains("pAtkMul")
+                && stat_key_mutates_modifiers("pAtkMul")
+            {
+                effect_ops.insert("cub_physical_attack".to_string());
+            }
+            if summon_ast.idents.contains("CUBIC_P_DEF_DOWN_STATS")
+                && summon_ast.all_str_lits.contains("pDefMul")
+                && stat_key_mutates_modifiers("pDefMul")
+            {
+                effect_ops.insert("cub_physical_defence".to_string());
+            }
+            if summon_ast.idents.contains("CUBIC_ATK_SPD_DOWN_STATS")
+                && summon_ast.all_str_lits.contains("pAtkSpdMul")
+                && stat_key_mutates_modifiers("pAtkSpdMul")
+            {
+                effect_ops.insert("cub_attack_speed".to_string());
+            }
+            if summon_ast.idents.contains("CUBIC_BLOCK_ACT_BOOLS")
+                && summon_ast.all_str_lits.contains("stunned")
+                && control_key_mutates_impairments("stun")
+            {
+                effect_ops.insert("cub_block_act".to_string());
+            }
+        }
+    }
+
+    // Operate condition edges evaluated before extending `ast`.
+    let build_camp_edges_ok = skills_ast.called_fns.contains("validate_siege_skill_target")
+        && siege_ast.called_fns.contains("check_hq_placement")
+        && !l2_siege_core::rules::check_hq_placement(false, true, true, 5, true, false, false, true, false)
+        && l2_siege_core::rules::check_hq_placement(true, true, true, 5, true, false, false, true, false);
+    let siege_golem_edges_ok = summon_ast.called_fns.contains("is_siege_golem_summon_skill")
+        && summon_ast.called_fns.contains("can_summon_siege_golem")
+        && siege_ast.called_fns.contains("active_siege_participant")
+        && siege_ast.called_fns.contains("battlefield_for_castle")
+        && l2_skills_core::lifecycle::is_siege_golem_summon_skill(13)
+        && !l2_skills_core::lifecycle::is_siege_golem_summon_skill(1128);
+    let consume_body_edges_ok = skills_ast.called_fns.contains("validate_consume_body_target")
+        && skills_ast.called_fns.contains("consume_npc_corpse")
+        && summon_ast.called_fns.contains("validate_consume_body_target")
+        && l2_skills_core::lifecycle::validate_consume_body_target(true, true, false)
+        && !l2_skills_core::lifecycle::validate_consume_body_target(true, true, true);
+    let item_cond_hook_ok = items_ast.called_fns.contains("reject_item_skill_cond_if_unmet");
+    let op_alignment_edges_ok = item_cond_hook_ok
+        && skill_requirements_ast
+            .called_fns
+            .contains("alignment_requirement_for_skill")
+        && l2_skills_core::lifecycle::alignment_requirement_for_skill(2213) == Some(false)
+        && !l2_skills_core::lifecycle::alignment_satisfied(false, 100)
+        && l2_skills_core::lifecycle::alignment_satisfied(false, 0);
+    let op_home_edges_ok = item_cond_hook_ok
+        && skill_requirements_ast
+            .called_fns
+            .contains("home_requirement_for_skill")
+        && skill_requirements_ast
+            .called_fns
+            .contains("actor_home_ownership")
+        && siege_ast.called_fns.contains("clan_hall_id_for_clan")
+        && l2_skills_core::lifecycle::home_requirement_for_skill(2177)
+            == Some(l2_skills_core::lifecycle::HomeRequirement::ClanHall)
+        && !l2_skills_core::lifecycle::home_requirement_satisfied(
+            l2_skills_core::lifecycle::HomeRequirement::ClanHall,
+            false,
+            false,
+        );
+    let op_wyvern_edges_ok = skill_requirements_ast
+        .called_fns
+        .contains("requires_wyvern_mount")
+        && l2_skills_core::lifecycle::requires_wyvern_mount(4289)
+        && !l2_skills_core::lifecycle::requires_wyvern_mount(327);
+    let firecracker_edges_ok = item_cond_hook_ok
+        && skill_requirements_ast
+            .called_fns
+            .contains("firecracker_clearance_for_skill")
+        && skill_requirements_ast
+            .called_fns
+            .contains("firecracker_clearance_ok")
+        && skill_requirements_ast
+            .called_fns
+            .contains("has_ceiling_within")
+        && l2_skills_core::lifecycle::firecracker_clearance_for_skill(2025) == Some(300)
+        && !l2_skills_core::lifecycle::firecracker_clearance_ok(Some(true))
+        && l2_skills_core::lifecycle::firecracker_clearance_ok(Some(false));
+    let check_level_edges_ok = item_cond_hook_ok
+        && skill_requirements_ast
+            .called_fns
+            .contains("check_level_range_for_skill")
+        && l2_skills_core::lifecycle::check_level_range_for_skill(2168, 1) == Some((1, 19))
+        && !l2_skills_core::lifecycle::target_level_range_holds(20, 1, 19);
+
     let mut ast = NonTestAstSymbols::default();
     ast.extend_from(skills_ast);
     ast.extend_from(effects_ast);
     ast.extend_from(skill_requirements_ast);
-    for file_name in [
-        "blow_skills.rs",
-        "toggle_skills.rs",
-        "spoil_sweep.rs",
-        "summon.rs",
-        "siege.rs",
-    ] {
+    ast.extend_from(summon_ast);
+    ast.extend_from(siege_ast);
+    for file_name in ["blow_skills.rs", "toggle_skills.rs", "spoil_sweep.rs"] {
         let sym = extract_non_test_ast_symbols(&server_gs.join(file_name))?;
         ast.extend_from(sym);
     }
@@ -4128,6 +4267,20 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         .is_none()
     {
         operate_conds.insert("op_not_territory".to_string());
+    }
+    for (name, ok) in [
+        ("build_camp", build_camp_edges_ok),
+        ("can_summon_siege_golem", siege_golem_edges_ok),
+        ("consume_body", consume_body_edges_ok),
+        ("op_alignment", op_alignment_edges_ok),
+        ("op_home", op_home_edges_ok),
+        ("op_wyvern", op_wyvern_edges_ok),
+        ("op_use_firecracker", firecracker_edges_ok),
+        ("check_level", check_level_edges_ok),
+    ] {
+        if ok {
+            operate_conds.insert(name.to_string());
+        }
     }
 
     if effect_ops.is_empty() {
@@ -5041,6 +5194,22 @@ mod tests {
             "p_avoid_rate_by_hp2",
             "p_attack_speed_by_hp2",
             "i_restoration_random",
+            "cub_attack_speed",
+            "cub_block_act",
+            "cub_heal",
+            "cub_hp",
+            "cub_hp_drain",
+            "cub_m_attack",
+            "cub_physical_attack",
+            "cub_physical_defence",
+            "i_summon_dd_cubic",
+            "i_summon_debuff_cubic",
+            "i_summon_drain_cubic",
+            "i_summon_heal_cubic",
+            "i_summon_paralyze_cubic",
+            "i_summon_poison_cubic",
+            "i_summon_shock_cubic",
+            "i_summon_water_dot_cubic",
         ] {
             assert!(eff_ops.contains(&want_op), "missing expected effect op `{want_op}`");
         }
@@ -5061,6 +5230,14 @@ mod tests {
             "op_2h_weapon",
             "possess_holything",
             "op_not_territory",
+            "build_camp",
+            "can_summon_siege_golem",
+            "consume_body",
+            "op_alignment",
+            "op_home",
+            "op_wyvern",
+            "op_use_firecracker",
+            "check_level",
         ] {
             assert!(op_conds.contains(&want_cond), "missing expected operate cond `{want_cond}`");
         }
@@ -5081,7 +5258,16 @@ mod tests {
         ] {
             assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
         }
-        for forbid_cond in ["consume_body", "op_unlock", "op_resurrection"] {
+        for forbid_cond in [
+            "op_unlock",
+            "op_resurrection",
+            "op_siege_hammer",
+            "check_sex",
+            "target_race",
+            "op_companion",
+            "target_my_pledge",
+            "target_item_crystal_type",
+        ] {
             assert!(!op_conds.contains(&forbid_cond), "must not emit unimplemented or partial operate cond `{forbid_cond}`");
         }
 
@@ -5422,6 +5608,7 @@ const SKILL_REELING: i32 = 1314;
             "stat_sources.rs",
             "packets.rs",
             "client_requests.rs",
+            "mod.rs",
         ] {
             fs::write(gs.join(name), stub).expect("write dummy source file");
         }
@@ -5477,6 +5664,22 @@ const SKILL_REELING: i32 = 1314;
             "p_avoid_rate_by_hp2",
             "p_attack_speed_by_hp2",
             "i_restoration_random",
+            "cub_attack_speed",
+            "cub_block_act",
+            "cub_heal",
+            "cub_hp",
+            "cub_hp_drain",
+            "cub_m_attack",
+            "cub_physical_attack",
+            "cub_physical_defence",
+            "i_summon_dd_cubic",
+            "i_summon_debuff_cubic",
+            "i_summon_drain_cubic",
+            "i_summon_heal_cubic",
+            "i_summon_paralyze_cubic",
+            "i_summon_poison_cubic",
+            "i_summon_shock_cubic",
+            "i_summon_water_dot_cubic",
         ] {
             assert!(
                 !caps.implemented_effect_ops.iter().any(|op| op == forbid_op),
@@ -5496,6 +5699,14 @@ const SKILL_REELING: i32 = 1314;
             "op_fishing_pumping",
             "op_fishing_reeling",
             "op_not_territory",
+            "build_camp",
+            "can_summon_siege_golem",
+            "consume_body",
+            "op_alignment",
+            "op_home",
+            "op_wyvern",
+            "op_use_firecracker",
+            "check_level",
         ] {
             assert!(
                 !caps.implemented_operate_conds.iter().any(|c| c == forbid_cond),

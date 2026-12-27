@@ -2764,6 +2764,68 @@ fn actor_clan_leader_level(
     res.or(Some((char_id as u32, clan_id, false, 0)))
 }
 
+/// Returns `(has_castle, has_clan_hall)` for the actor on `conn_id` (`op_home`).
+pub(super) fn actor_home_ownership(
+    store: &Arc<Mutex<WorldStore>>,
+    state: &WorldState,
+    conn_id: u64,
+) -> (bool, bool) {
+    let clan_id = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref())
+        .map(|a| a.clan_id)
+        .unwrap_or(0);
+    if clan_id <= 0 {
+        return (false, false);
+    }
+    let has_castle = state
+        .sim
+        .sieges
+        .iter()
+        .any(|c| c.owner_clan_id == Some(clan_id));
+    let has_clan_hall = match store.lock() {
+        Ok(st) => super::clan_hall::clan_hall_id_for_clan(&st, clan_id) > 0,
+        Err(err) => {
+            eprintln!("l2-server: actor_home_ownership store lock poisoned: {err}");
+            false
+        }
+    };
+    (has_castle, has_clan_hall)
+}
+
+/// Validates `can_summon_siege_golem`: caster belongs to an attacking clan on
+/// an active siege, stands in that castle's battlefield, and is outside the
+/// castle residence interior.
+pub(super) fn can_summon_siege_golem(state: &WorldState, char_id: i64) -> bool {
+    let Some(&conn_id) = state.char_to_conn.get(&char_id) else {
+        return false;
+    };
+    let Some(actor) = state.sessions.get(&conn_id).and_then(|s| s.actor.as_ref()) else {
+        return false;
+    };
+    if actor.clan_id <= 0 {
+        return false;
+    }
+    let Ok(player_id) = u32::try_from(char_id) else {
+        return false;
+    };
+    let Some(psnap) = state.hot_world.get_entity(player_id) else {
+        return false;
+    };
+    let (px, py, pz) = (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z));
+    let Some((castle_id, SiegeFaction::Attacker)) =
+        active_siege_participant(state, actor.clan_id, px, py, pz)
+    else {
+        return false;
+    };
+    let in_battlefield =
+        battlefield_for_castle(castle_id).is_some_and(|z| zone_contains(z, px, py, pz));
+    let in_residence =
+        castle_grounds_zone(castle_id).is_some_and(|z| zone_contains(z, px, py, pz));
+    in_battlefield && !in_residence
+}
+
 /// Validates and places a Siege HQ flag (skill `247` = 1x HP, `326` = 2x HP, NPC `12024`).
 /// Calls `l2_siege_core::rules::check_hq_placement` and `siege_hq_max_hp`.
 #[allow(clippy::too_many_arguments)]

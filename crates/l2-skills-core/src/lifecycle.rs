@@ -93,6 +93,7 @@ pub struct SkillRequirementState {
     pub max_hp: f64,
     pub is_summon: bool,
     pub mounted: bool,
+    pub on_wyvern: bool,
     pub summon_valid: bool,
     pub item_count: i64,
     pub material_count: i64,
@@ -105,6 +106,19 @@ pub struct SkillRequirementState {
     pub is_night: bool,
     pub siege_attacker: bool,
     pub in_restricted_territory: bool,
+    pub actor_karma: i32,
+    pub target_level: i32,
+    pub has_castle: bool,
+    pub has_clan_hall: bool,
+    pub firecracker_open_sky: bool,
+}
+
+/// Clan residence requirement evaluated by `op_home`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeRequirement {
+    Homeless,
+    Castle,
+    ClanHall,
 }
 
 /// Active-skill requirements checked by [`evaluate_active_skill_requirements`].
@@ -127,6 +141,116 @@ pub struct SkillRequirementInput {
     pub night: bool,
     pub siege_attacker: bool,
     pub not_territory: bool,
+    pub require_wyvern: bool,
+    pub alignment_chaotic: Option<bool>,
+    pub home: Option<HomeRequirement>,
+    pub level_range: Option<(i32, i32)>,
+    pub firecracker_clearance: bool,
+}
+
+/// Returns `true` when `skill_id` summons a siege golem or siege cannon
+/// (`can_summon_siege_golem`: `13` Siege Golem, `299` Wild Hog Cannon).
+#[inline]
+pub const fn is_siege_golem_summon_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 13 | 299)
+}
+
+/// Validates a corpse-consumption target (`consume_body`): must be a dead,
+/// attackable non-boss NPC (corpse removal prevents double consumption).
+#[inline]
+pub const fn validate_consume_body_target(
+    is_attackable_npc: bool,
+    is_dead: bool,
+    is_raid_boss: bool,
+) -> bool {
+    is_attackable_npc && is_dead && !is_raid_boss
+}
+
+/// Returns the alignment requirement for `op_alignment`: `Some(false)` requires
+/// lawful (`karma == 0`), `Some(true)` requires chaotic (`karma > 0`).
+#[inline]
+pub const fn alignment_requirement_for_skill(skill_id: i32) -> Option<bool> {
+    match skill_id {
+        2213 => Some(false),
+        _ => None,
+    }
+}
+
+/// Checks whether `karma` satisfies `op_alignment`.
+#[inline]
+pub const fn alignment_satisfied(requires_chaotic: bool, karma: i32) -> bool {
+    if requires_chaotic {
+        karma > 0
+    } else {
+        karma == 0
+    }
+}
+
+/// Returns the clan-residence requirement (`op_home`) for `skill_id`.
+#[inline]
+pub const fn home_requirement_for_skill(skill_id: i32) -> Option<HomeRequirement> {
+    match skill_id {
+        2177 => Some(HomeRequirement::ClanHall),
+        2178 => Some(HomeRequirement::Castle),
+        _ => None,
+    }
+}
+
+/// Checks whether a player's clan ownership satisfies `op_home`.
+#[inline]
+pub const fn home_requirement_satisfied(
+    req: HomeRequirement,
+    has_castle: bool,
+    has_clan_hall: bool,
+) -> bool {
+    match req {
+        HomeRequirement::Homeless => !has_castle && !has_clan_hall,
+        HomeRequirement::Castle => has_castle,
+        HomeRequirement::ClanHall => has_clan_hall,
+    }
+}
+
+/// Returns `true` when `skill_id` requires being mounted on a wyvern (`op_wyvern`).
+#[inline]
+pub const fn requires_wyvern_mount(skill_id: i32) -> bool {
+    skill_id == 4289
+}
+
+/// Returns the vertical open-sky clearance in world units required by `op_use_firecracker`.
+#[inline]
+pub const fn firecracker_clearance_for_skill(skill_id: i32) -> Option<i32> {
+    match skill_id {
+        2025 => Some(300),
+        _ => None,
+    }
+}
+
+/// Checks whether geodata confirms open sky above a firecracker user.
+/// Returns `false` only when loaded geodata reports a ceiling layer in
+/// `(z, z + clearance]`; fails open when the region is unloaded (`None`).
+#[inline]
+pub const fn firecracker_clearance_ok(has_ceiling_within: Option<bool>) -> bool {
+    !matches!(has_ceiling_within, Some(true))
+}
+
+/// Returns the inclusive `(min_level, max_level)` target bracket for `check_level`.
+#[inline]
+pub const fn check_level_range_for_skill(skill_id: i32, level: i32) -> Option<(i32, i32)> {
+    match (skill_id, level) {
+        (2168, 1) => Some((1, 19)),
+        (2168, 2) => Some((20, 39)),
+        (2168, 3) => Some((40, 51)),
+        (2168, 4) => Some((52, 60)),
+        (2168, 5) => Some((61, 75)),
+        (2168, 6) => Some((76, 80)),
+        _ => None,
+    }
+}
+
+/// Checks whether `target_level` falls within inclusive `[min_level, max_level]`.
+#[inline]
+pub const fn target_level_range_holds(target_level: i32, min_level: i32, max_level: i32) -> bool {
+    target_level >= min_level && target_level <= max_level
 }
 
 /// Canonical C4 `op_not_territory` polygons shared by the 12 player/item
@@ -308,6 +432,44 @@ pub fn evaluate_active_skill_requirements(
         return Some(SkillRequirementFailure {
             reason: "not_territory",
             message: "You cannot use this skill in this area.".to_string(),
+        });
+    }
+    if req.require_wyvern && !state.on_wyvern {
+        return Some(SkillRequirementFailure {
+            reason: "wyvern",
+            message: "Can only be used while riding a wyvern.".to_string(),
+        });
+    }
+    if let Some(requires_chaotic) = req.alignment_chaotic {
+        if !alignment_satisfied(requires_chaotic, state.actor_karma) {
+            return Some(SkillRequirementFailure {
+                reason: "alignment",
+                message: "You cannot use this skill with your current alignment.".to_string(),
+            });
+        }
+    }
+    if let Some(home_req) = req.home {
+        if !home_requirement_satisfied(home_req, state.has_castle, state.has_clan_hall) {
+            return Some(SkillRequirementFailure {
+                reason: "home",
+                message: "Your clan does not own the required residence.".to_string(),
+            });
+        }
+    }
+    if let Some((min_lv, max_lv)) = req.level_range {
+        if !target_level_range_holds(state.target_level, min_lv, max_lv) {
+            return Some(SkillRequirementFailure {
+                reason: "level_range",
+                message: format!(
+                    "Can only be used by characters between levels {min_lv} and {max_lv}."
+                ),
+            });
+        }
+    }
+    if req.firecracker_clearance && !state.firecracker_open_sky {
+        return Some(SkillRequirementFailure {
+            reason: "firecracker",
+            message: "You cannot use a firecracker here.".to_string(),
         });
     }
     None
@@ -1265,5 +1427,96 @@ mod tests {
             ..restricted_state
         };
         assert_eq!(evaluate_active_skill_requirements(&free_state, &req), None);
+    }
+
+    #[test]
+    fn extended_operate_cond_helpers_and_controls() {
+        // can_summon_siege_golem
+        assert!(is_siege_golem_summon_skill(13));
+        assert!(is_siege_golem_summon_skill(299));
+        assert!(!is_siege_golem_summon_skill(1128));
+
+        // consume_body
+        assert!(validate_consume_body_target(true, true, false));
+        assert!(!validate_consume_body_target(true, false, false));
+        assert!(!validate_consume_body_target(false, true, false));
+        assert!(!validate_consume_body_target(true, true, true));
+
+        // op_alignment
+        assert_eq!(alignment_requirement_for_skill(2213), Some(false));
+        assert_eq!(alignment_requirement_for_skill(1050), None);
+        assert!(alignment_satisfied(false, 0));
+        assert!(!alignment_satisfied(false, 500));
+        assert!(alignment_satisfied(true, 1));
+        assert!(!alignment_satisfied(true, 0));
+
+        // op_home
+        assert_eq!(home_requirement_for_skill(2177), Some(HomeRequirement::ClanHall));
+        assert_eq!(home_requirement_for_skill(2178), Some(HomeRequirement::Castle));
+        assert_eq!(home_requirement_for_skill(1050), None);
+        assert!(home_requirement_satisfied(HomeRequirement::ClanHall, false, true));
+        assert!(!home_requirement_satisfied(HomeRequirement::ClanHall, true, false));
+        assert!(home_requirement_satisfied(HomeRequirement::Castle, true, false));
+        assert!(!home_requirement_satisfied(HomeRequirement::Castle, false, true));
+        assert!(home_requirement_satisfied(HomeRequirement::Homeless, false, false));
+        assert!(!home_requirement_satisfied(HomeRequirement::Homeless, false, true));
+
+        // op_wyvern, check_level, op_use_firecracker
+        assert!(requires_wyvern_mount(4289));
+        assert!(!requires_wyvern_mount(327));
+        assert_eq!(check_level_range_for_skill(2168, 1), Some((1, 19)));
+        assert_eq!(check_level_range_for_skill(2168, 5), Some((61, 75)));
+        assert_eq!(check_level_range_for_skill(2168, 6), Some((76, 80)));
+        assert_eq!(check_level_range_for_skill(2168, 7), None);
+        assert!(target_level_range_holds(19, 1, 19));
+        assert!(!target_level_range_holds(20, 1, 19));
+        assert_eq!(firecracker_clearance_for_skill(2025), Some(300));
+        assert_eq!(firecracker_clearance_for_skill(1050), None);
+        assert!(firecracker_clearance_ok(Some(false)));
+        assert!(!firecracker_clearance_ok(Some(true)));
+        assert!(firecracker_clearance_ok(None));
+
+        // Integrated evaluator checks (positive and negative controls).
+        let base = SkillRequirementState { hp: 100.0, max_hp: 100.0, ..SkillRequirementState::default() };
+        assert_eq!(
+            evaluate_active_skill_requirements(&base, &SkillRequirementInput { require_wyvern: true, ..SkillRequirementInput::default() }).map(|f| f.reason),
+            Some("wyvern")
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&SkillRequirementState { on_wyvern: true, ..base.clone() }, &SkillRequirementInput { require_wyvern: true, ..SkillRequirementInput::default() }),
+            None
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&SkillRequirementState { actor_karma: 100, ..base.clone() }, &SkillRequirementInput { alignment_chaotic: Some(false), ..SkillRequirementInput::default() }).map(|f| f.reason),
+            Some("alignment")
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&base, &SkillRequirementInput { alignment_chaotic: Some(false), ..SkillRequirementInput::default() }),
+            None
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&base, &SkillRequirementInput { home: Some(HomeRequirement::ClanHall), ..SkillRequirementInput::default() }).map(|f| f.reason),
+            Some("home")
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&SkillRequirementState { has_clan_hall: true, ..base.clone() }, &SkillRequirementInput { home: Some(HomeRequirement::ClanHall), ..SkillRequirementInput::default() }),
+            None
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&base, &SkillRequirementInput { level_range: Some((1, 19)), ..SkillRequirementInput::default() }).map(|f| f.reason),
+            Some("level_range")
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&SkillRequirementState { target_level: 15, ..base.clone() }, &SkillRequirementInput { level_range: Some((1, 19)), ..SkillRequirementInput::default() }),
+            None
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&base, &SkillRequirementInput { firecracker_clearance: true, ..SkillRequirementInput::default() }).map(|f| f.reason),
+            Some("firecracker")
+        );
+        assert_eq!(
+            evaluate_active_skill_requirements(&SkillRequirementState { firecracker_open_sky: true, ..base }, &SkillRequirementInput { firecracker_clearance: true, ..SkillRequirementInput::default() }),
+            None
+        );
     }
 }

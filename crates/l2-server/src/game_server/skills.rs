@@ -512,11 +512,23 @@ fn target_is_valid(
             return Err(None);
         };
         let corpse_target = is_corpse_target_kind(&semantic.target);
-        if semantic.target == "corpse_mob" && !npc.template.is_attackable() {
-            return Err(Some(CONSOLE_INCORRECT_TARGET));
-        }
         if corpse_target != npc.dead {
             return Err(None);
+        }
+        if semantic.target == "corpse_mob" {
+            let consumes_body = !matches!(semantic.skill_type.as_str(), "sweep" | "harvest");
+            let valid = if consumes_body {
+                l2_skills_core::lifecycle::validate_consume_body_target(
+                    npc.template.is_attackable(),
+                    npc.dead,
+                    npc.template.raid_boss || npc.template.kind == "Boss",
+                )
+            } else {
+                npc.template.is_attackable()
+            };
+            if !valid {
+                return Err(Some(CONSOLE_INCORRECT_TARGET));
+            }
         }
         if semantic.target == "enemy" && !npc.template.is_attackable() && !ctrl {
             return Err(None);
