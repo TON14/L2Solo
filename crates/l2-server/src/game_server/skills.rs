@@ -458,6 +458,11 @@ fn target_is_valid(
         }
         return Err(Some(CONSOLE_INCORRECT_TARGET));
     }
+    if semantic.target == "enemy" && super::siege::is_siege_hammer_target(state, target_id) {
+        if let Some(coords) = super::siege::castle_door_target(state, target_id) {
+            return Ok(coords);
+        }
+    }
     if session.known_bots.contains(&target_i64) {
         // Corpse-target skills only accept their own corpse domain; bot corpses
         // are not player resurrection targets (and cannot be revived by scrolls).
@@ -499,7 +504,13 @@ fn target_is_valid(
                 .npc_world
                 .summons
                 .get(&target_id)
-                .is_some_and(|s| s.is_pet && s.pet_dead)
+                .is_some_and(|s| {
+                    l2_skills_core::lifecycle::companion_target_matches(
+                        l2_skills_core::lifecycle::CompanionRequirement::Pet,
+                        s.is_pet,
+                        true,
+                    ) && s.pet_dead
+                })
                 && state.npc_world.npcs.get(&target_id).is_some_and(|n| n.dead);
             if !is_dead_pet {
                 return Err(Some(CONSOLE_INCORRECT_TARGET));
@@ -512,11 +523,17 @@ fn target_is_valid(
             return Err(None);
         };
         let corpse_target = is_corpse_target_kind(&semantic.target);
-        if semantic.target == "corpse_mob" && !npc.template.is_attackable() {
-            return Err(Some(CONSOLE_INCORRECT_TARGET));
-        }
         if corpse_target != npc.dead {
             return Err(None);
+        }
+        if semantic.target == "corpse_mob"
+            && !l2_skills_core::lifecycle::validate_consume_body_target(
+                npc.template.is_attackable(),
+                npc.dead,
+                npc.template.raid_boss || npc.template.kind == "Boss",
+            )
+        {
+            return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
         if semantic.target == "enemy" && !npc.template.is_attackable() && !ctrl {
             return Err(None);
@@ -524,8 +541,16 @@ fn target_is_valid(
         if semantic.target == "friendly" && npc.template.is_attackable() {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
-        if semantic.undead_only && !npc.template.undead {
-            return Err(Some(CONSOLE_INCORRECT_TARGET));
+        if let Some(want_race) =
+            l2_skills_core::lifecycle::required_target_race(semantic.undead_only, None)
+        {
+            if !l2_skills_core::lifecycle::target_race_matches(
+                want_race,
+                &npc.template.race,
+                npc.template.undead,
+            ) {
+                return Err(Some(CONSOLE_INCORRECT_TARGET));
+            }
         }
         return Ok((
             f64::from(tsnap.x),
@@ -576,6 +601,17 @@ fn target_is_valid(
             let Some(tactor) = state.sessions.get(&tconn).and_then(|s| s.actor.as_ref()) else {
                 return Err(None);
             };
+            if let Some(want_race) =
+                l2_skills_core::lifecycle::required_target_race(semantic.undead_only, None)
+            {
+                if !l2_skills_core::lifecycle::target_race_matches(
+                    want_race,
+                    l2_skills_core::lifecycle::player_race_name(tactor.race),
+                    false,
+                ) {
+                    return Err(Some(CONSOLE_INCORRECT_TARGET));
+                }
+            }
             if semantic.skill_type != "seed"
                 && !ctrl
                 && !super::pvp::is_player_auto_attackable_no_peace(state, conn_id, tconn, state.wall_clock.now_ms())

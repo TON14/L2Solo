@@ -1116,6 +1116,13 @@ pub(super) fn validate_summon_use(
         if state.npc_world.active_summon_for_owner(char_id).is_some() {
             return Err("You already have a servitor.");
         }
+        if l2_skills_core::lifecycle::is_siege_golem_summon_skill(def.self_id)
+            && !super::siege::can_summon_siege_golem(store, state, char_id)
+        {
+            return Err(
+                "A siege golem can only be summoned on a castle battlefield during an active siege.",
+            );
+        }
     }
     let item_id = semantic
         .item_consume_id
@@ -5326,18 +5333,43 @@ fn apply_cubic_npc_debuff(
         return;
     }
     let (key, name, stats, bool_stats, dot) = match cubic_id {
-        4 => (
-            "poison",
-            "Poison",
-            vec![],
-            vec![],
-            Some(l2_hot_combat_core::effects::PeriodicTick {
-                interval_ms: 3_000,
-                remaining: u32::try_from((buff_ms / 3_000).max(1)).unwrap_or(u32::MAX),
-                amount: 12.0 + f64::from(level.max(1)) * 4.0,
-                next_at_ms: now_ms.saturating_add(3_000),
-            }),
-        ),
+        4 => {
+            let dot_spec = l2_skills_core::skill_rules::resolve_rule(
+                skill_id, level, "Poison", 0.0, 0.0, true, 0.0,
+            )
+            .dot;
+            let (interval_ms, remaining, amount) = if let Some(d) = dot_spec {
+                let iv = u64::try_from(d.interval_ms.max(1000)).unwrap_or(3_000);
+                let idx = usize::try_from(level.max(1).saturating_sub(1)).unwrap_or(0);
+                let amt = d
+                    .amount_by_level
+                    .get(idx)
+                    .or_else(|| d.amount_by_level.last())
+                    .copied()
+                    .or(d.amount)
+                    .unwrap_or(31.0);
+                let cnt = u32::try_from(d.count.max(1)).unwrap_or(10);
+                (iv, cnt, amt)
+            } else {
+                (
+                    3_000,
+                    u32::try_from((buff_ms / 3_000).max(1)).unwrap_or(u32::MAX),
+                    31.0,
+                )
+            };
+            (
+                "poison",
+                "Poison",
+                vec![],
+                vec![],
+                Some(l2_hot_combat_core::effects::PeriodicTick {
+                    interval_ms,
+                    remaining,
+                    amount,
+                    next_at_ms: now_ms.saturating_add(interval_ms),
+                }),
+            )
+        }
         5 if skill_id == 4053 => (
             "p_atk_down",
             "Decrease P. Atk.",
@@ -5366,18 +5398,43 @@ fn apply_cubic_npc_debuff(
             vec![("immobile".to_string(), true)],
             None,
         ),
-        7 => (
-            "dot",
-            "Icy Air",
-            vec![],
-            vec![],
-            Some(l2_hot_combat_core::effects::PeriodicTick {
-                interval_ms: 3_000,
-                remaining: u32::try_from((buff_ms / 3_000).max(1)).unwrap_or(u32::MAX),
-                amount: 15.0 + f64::from(level.max(1)) * 5.0,
-                next_at_ms: now_ms.saturating_add(3_000),
-            }),
-        ),
+        7 => {
+            let dot_spec = l2_skills_core::skill_rules::resolve_rule(
+                skill_id, level, "Icy Air", 0.0, 0.0, true, 0.0,
+            )
+            .dot;
+            let (interval_ms, remaining, amount) = if let Some(d) = dot_spec {
+                let iv = u64::try_from(d.interval_ms.max(1000)).unwrap_or(1_000);
+                let idx = usize::try_from(level.max(1).saturating_sub(1)).unwrap_or(0);
+                let amt = d
+                    .amount_by_level
+                    .get(idx)
+                    .or_else(|| d.amount_by_level.last())
+                    .copied()
+                    .or(d.amount)
+                    .unwrap_or(77.0);
+                let cnt = u32::try_from(d.count.max(1)).unwrap_or(15);
+                (iv, cnt, amt)
+            } else {
+                (
+                    1_000,
+                    u32::try_from((buff_ms / 1_000).max(1)).unwrap_or(u32::MAX),
+                    77.0,
+                )
+            };
+            (
+                "dot",
+                "Icy Air",
+                vec![],
+                vec![],
+                Some(l2_hot_combat_core::effects::PeriodicTick {
+                    interval_ms,
+                    remaining,
+                    amount,
+                    next_at_ms: now_ms.saturating_add(interval_ms),
+                }),
+            )
+        }
         8 => (
             "stun",
             "Shock",
@@ -5722,7 +5779,25 @@ pub(super) fn tick_cubics(
                             .filter(|s| (s.flags & FLAG_ALIVE) != 0)
                         {
                             let old_hp = f64::from(osnap.hp);
-                            let heal = (f64::from(dealt) * 0.8).round();
+                            // C4 Vampiric Cubic (4050) drains 40% of magic damage dealt.
+                            let drain_ratio = {
+                                let part = l2_skills_core::skill_rules::resolve_rule(
+                                    spec.action_skill_id,
+                                    skill_level,
+                                    "Cubic Drain",
+                                    eff_power,
+                                    0.0,
+                                    true,
+                                    0.0,
+                                )
+                                .absorb_part;
+                                if part > 0.0 {
+                                    part
+                                } else {
+                                    0.4
+                                }
+                            };
+                            let heal = (f64::from(dealt) * drain_ratio).round();
                             let new_hp = (old_hp + heal).min(f64::from(osnap.max_hp));
                             let _ = state.hot_world.set_vitals(
                                 owner_id,
@@ -5757,7 +5832,21 @@ pub(super) fn tick_cubics(
                 4 | 5 | 6 | 7 | 8 => {
                     // C4 Poison (4052), Icy Air (4165), Phantom (4053-4055), Binding (4164),
                     // and Spark (4166) apply resisted debuffs/DoTs without raw instant nukes.
-                    let base_land = if cubic_id == 7 { 80.0 } else { eff_power };
+                    let base_land = if cubic_id == 7 {
+                        l2_skills_core::skill_rules::resolve_rule(
+                            spec.action_skill_id,
+                            skill_level,
+                            "Icy Air",
+                            0.0,
+                            0.0,
+                            true,
+                            0.0,
+                        )
+                        .base_land_rate
+                        .unwrap_or(70.0)
+                    } else {
+                        eff_power
+                    };
                     apply_cubic_npc_debuff(
                         state,
                         owner_id,
@@ -10100,6 +10189,73 @@ mod tests {
         assert!(
             matches!((atk_idx, su_idx, die_idx), (Some(a), Some(su), Some(d)) if a < su && su < d),
             "killing pet swing must emit 0x05 < 0x0e < 0x06 (got atk={atk_idx:?}, su={su_idx:?}, die={die_idx:?})"
+        );
+    }
+
+    #[test]
+    fn cubic_c4_rates_and_siege_golem_gate_match_rules() {
+        // Vampiric Cubic (4050) drains 40% (not 80%), Viper Cubic (4052) uses
+        // rule DoT (31/3000ms x 10), and Aqua Cubic (4165) uses (77/1000ms x 15).
+        let (world_data, store, mut state, player_id) = pet_test_world();
+        let now_ms = state.wall_clock.now_ms();
+        let mut out = Vec::new();
+        let _ = state.hot_world.set_position(player_id, 116_500.0, 145_000.0, -2500.0);
+        let def22 = world_data.skill_def(22).unwrap();
+        let ld22 = def22.resolve_level_def(1).unwrap();
+        assert!(place_cubic(&world_data, &store, &mut state, 1, i64::from(player_id), def22, ld22, 2, now_ms, &mut out));
+        let p_snap = state.hot_world.get_entity(player_id).unwrap();
+        let _ = state.hot_world.set_vitals(player_id, 400.0, 2000.0, p_snap.mp, p_snap.max_mp, 0.0, 0.0);
+        if let Some(c) = state.sessions.get_mut(&1).unwrap().cubics.iter_mut().find(|c| c.cubic_id == 2) {
+            c.expires_at_ms = now_ms + 10_000_000;
+            c.activation_chance = 100;
+        }
+        let mob_id = insert_test_monster(&mut state, 20001, 20, 5000.0, 20.0, 10, 116_550, 145_000, -2500);
+        state.sessions.get_mut(&1).unwrap().combat.auto_target_id = Some(mob_id);
+        out.clear();
+        tick_cubics(&world_data, &store, &mut state, now_ms + 20_000, &mut out);
+        let dealt = (5000.0 - f64::from(state.hot_world.get_entity(mob_id).unwrap().hp)).round();
+        let healed = (f64::from(state.hot_world.get_entity(player_id).unwrap().hp) - 400.0).round();
+        assert!(dealt > 0.0, "Vampiric Cubic must deal magic damage");
+        assert_eq!(healed, (dealt * 0.4).round(), "Vampiric Cubic (4050) must drain 40% of damage dealt");
+
+        // Viper Cubic (4052) DoT parameters from l2-skills-core rule.
+        state.npc_world.npc_effects.remove(&mob_id);
+        apply_cubic_npc_debuff(&mut state, player_id, 4, 4052, 1, 10_000.0, 100.0, 30_000, mob_id, now_ms + 30_000, &mut out);
+        let poison_dot = state.npc_world.npc_effects[&mob_id]
+            .iter()
+            .find(|e| e.id == 4052)
+            .and_then(|e| e.dot)
+            .expect("Viper 4052 must attach poison DoT");
+        assert_eq!(poison_dot.interval_ms, 3_000);
+        assert_eq!(poison_dot.remaining, 10);
+        assert_eq!(poison_dot.amount, 31.0);
+
+        // Aqua Cubic (4165) DoT parameters from l2-skills-core rule.
+        state.npc_world.npc_effects.remove(&mob_id);
+        apply_cubic_npc_debuff(&mut state, player_id, 7, 4165, 1, 10_000.0, 100.0, 15_000, mob_id, now_ms + 40_000, &mut out);
+        let icy_dot = state.npc_world.npc_effects[&mob_id]
+            .iter()
+            .find(|e| e.id == 4165)
+            .and_then(|e| e.dot)
+            .expect("Aqua 4165 must attach icy air DoT");
+        assert_eq!(icy_dot.interval_ms, 1_000);
+        assert_eq!(icy_dot.remaining, 15);
+        assert_eq!(icy_dot.amount, 77.0);
+
+        // can_summon_siege_golem: rejected without active attacker siege registration.
+        let golem_def = world_data.skill_def(13).unwrap();
+        let golem_lv = golem_def.resolve_level_def(1).unwrap();
+        let golem_sem = l2_skills_core::skill_rules::resolve_rule(13, 1, "Summon Siege Golem", 1.0, 0.0, false, 0.0);
+        assert!(
+            validate_summon_use(&world_data, &store, &state, i64::from(player_id), golem_def, golem_lv, &golem_sem).is_err(),
+            "Summon Siege Golem (13) must reject outside active siege battlefield"
+        );
+        let hog_def = world_data.skill_def(299).unwrap();
+        let hog_lv = hog_def.resolve_level_def(1).unwrap();
+        let hog_sem = l2_skills_core::skill_rules::resolve_rule(299, 1, "Summon Wild Hog Cannon", 1.0, 0.0, false, 0.0);
+        assert!(
+            validate_summon_use(&world_data, &store, &state, i64::from(player_id), hog_def, hog_lv, &hog_sem).is_err(),
+            "Summon Wild Hog Cannon (299) must reject outside active siege battlefield"
         );
     }
 }
