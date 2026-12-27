@@ -1993,6 +1993,7 @@ mod tests {
                 name: "test_swamp".to_string(),
                 shape: l2_world_data::zones::PolygonZone::new(-100, 100, sq(400, 500, 0, 100)),
                 move_bonus: 0.5,
+                default_enabled: true,
             }],
             mother_tree: vec![l2_world_data::zones::MotherTreeZoneDef {
                 id: 1,

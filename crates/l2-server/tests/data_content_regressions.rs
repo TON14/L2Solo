@@ -832,3 +832,147 @@ fn c4_skills_exclude_non_c4_leaks_and_match_canonical_params() {
     }
     assert_eq!(mp_of(7006, 13), 239.0);
 }
+
+#[test]
+fn c4_world_doors_and_environmental_zones_load_with_vanilla_stats_and_guards() {
+    use std::collections::HashSet;
+
+    let world = load_world();
+    let env = &world.env_zones;
+    assert_eq!(env.poison.len(), 156, "poison zone count");
+    assert_eq!(env.damage.len(), 50, "damage zone count");
+    assert_eq!(env.swamp.len(), 22, "swamp zone count");
+    assert_eq!(env.mother_tree.len(), 16, "mother tree zone count");
+
+    let check_poly = |label: &str, name: &str, s: &l2_world_data::zones::PolygonZone| {
+        assert!(!name.is_empty(), "{label}: empty zone name");
+        assert!(s.outline.len() >= 3, "{label} ({name}): < 3 outline points");
+        assert!(
+            s.min_x.is_finite()
+                && s.max_x.is_finite()
+                && s.min_y.is_finite()
+                && s.max_y.is_finite()
+                && s.min_z.is_finite()
+                && s.max_z.is_finite(),
+            "{label} ({name}): non-finite bounds"
+        );
+        assert!(s.min_z <= s.max_z, "{label} ({name}): inverted z bounds");
+        assert!(
+            s.min_x <= s.max_x && s.min_y <= s.max_y,
+            "{label} ({name}): inverted xy bounds"
+        );
+    };
+    let centroid = |s: &l2_world_data::zones::PolygonZone| {
+        let n = s.outline.len() as f64;
+        let x = s.outline.iter().map(|p| f64::from(p.x)).sum::<f64>() / n;
+        let y = s.outline.iter().map(|p| f64::from(p.y)).sum::<f64>() / n;
+        (x, y, (s.min_z + s.max_z) * 0.5)
+    };
+
+    let mut seen_ids = HashSet::new();
+    let mut seen_names = HashSet::new();
+    for z in &env.poison {
+        assert!(seen_ids.insert(z.id), "duplicate poison id {}", z.id);
+        assert!(seen_names.insert(z.name.as_str()), "duplicate poison name {}", z.name);
+        check_poly("poison", &z.name, &z.shape);
+    }
+    seen_ids.clear();
+    seen_names.clear();
+    for z in &env.damage {
+        assert!(seen_ids.insert(z.id), "duplicate damage id {}", z.id);
+        assert!(seen_names.insert(z.name.as_str()), "duplicate damage name {}", z.name);
+        check_poly("damage", &z.name, &z.shape);
+    }
+    seen_ids.clear();
+    seen_names.clear();
+    for z in &env.swamp {
+        assert!(seen_ids.insert(z.id), "duplicate swamp id {}", z.id);
+        assert!(seen_names.insert(z.name.as_str()), "duplicate swamp name {}", z.name);
+        check_poly("swamp", &z.name, &z.shape);
+    }
+    seen_ids.clear();
+    seen_names.clear();
+    for z in &env.mother_tree {
+        assert!(seen_ids.insert(z.id), "duplicate mother_tree id {}", z.id);
+        assert!(
+            seen_names.insert(z.name.as_str()),
+            "duplicate mother_tree name {}",
+            z.name
+        );
+        check_poly("mother_tree", &z.name, &z.shape);
+    }
+
+    // Positive controls for newly added active zones.
+    let lava = env.poison.iter().find(|z| z.name == "balakas_lava_1").expect("balakas_lava_1");
+    assert!(lava.default_enabled && lava.skill_id == 4150 && lava.skill_level == 7);
+    let (lx, ly, lz) = centroid(&lava.shape);
+    assert!(env.active_poison_zones_at(lx, ly, lz).any(|z| z.name == "balakas_lava_1"));
+
+    let swamp_pc = env.poison.iter().find(|z| z.name == "godad_swamp_pc1").expect("godad_swamp_pc1");
+    assert!(swamp_pc.default_enabled && swamp_pc.skill_id == 4148 && swamp_pc.skill_level == 7);
+
+    let spa11 = env.poison.iter().find(|z| z.name == "spa_11").expect("spa_11");
+    assert!(spa11.default_enabled && spa11.skill_id == 4559 && spa11.chance_pct == 100);
+
+    let ssq_mt = env
+        .mother_tree
+        .iter()
+        .find(|z| z.name == "ssq_main_event_17_20_01")
+        .expect("ssq_main_event_17_20_01");
+    let (mx, my, mz) = centroid(&ssq_mt.shape);
+    assert_eq!(ssq_mt.affected_race, None);
+    assert_eq!(ssq_mt.hp_regen_bonus, 0.0);
+    assert_eq!(ssq_mt.mp_regen_bonus, 2.0);
+    assert!(env.mother_tree_at(mx, my, mz, 0).is_some());
+    assert!(env.mother_tree_at(mx, my, mz, 1).is_some());
+
+    // Negative controls: inactive castle traps, NPC-only poison zones, and damage-backed fire zones stay off.
+    let aden_dmg = env.damage.iter().find(|z| z.name == "aden_damage_1").expect("aden_damage_1");
+    assert!(!aden_dmg.default_enabled && aden_dmg.dmg_hp_per_sec == 200.0);
+    let (dx, dy, dz) = centroid(&aden_dmg.shape);
+    assert!(env.active_damage_zones_at(dx, dy, dz).all(|z| z.name != "aden_damage_1"));
+
+    let aden_slow = env.swamp.iter().find(|z| z.name == "aden_slow_1").expect("aden_slow_1");
+    assert!(!aden_slow.default_enabled && aden_slow.move_bonus == 0.2);
+    let (sx, sy, sz) = centroid(&aden_slow.shape);
+    assert_eq!(env.swamp_move_mul_at(sx, sy, sz), 1.0);
+
+    for name in [
+        "godad_swamp_monster1",
+        "fire_pot_god_hp_regen1",
+        "fireswamp_1",
+        "godad_fire_zone3",
+        "conquerors_weakness",
+    ] {
+        let z = env.poison.iter().find(|z| z.name == name).unwrap_or_else(|| panic!("missing {name}"));
+        assert!(!z.default_enabled, "poison zone {name} must remain disabled for PC ticks");
+    }
+
+    // World doors: 34 existing + 38 newly added = 72; timed Garden of Eva stays exactly 24.
+    assert_eq!(world.world_doors.len(), 72, "total loaded world doors");
+    assert_eq!(world.garden_of_eva_doors.len(), 24, "timed GoE door count");
+
+    let extra_json = read_json("World/world_doors.json");
+    let extra_doors = array(&extra_json, "doors");
+    assert_eq!(extra_doors.len(), 38, "World/world_doors.json count");
+    let goe_ids: HashSet<u32> = world.garden_of_eva_doors.iter().map(|d| d.id).collect();
+    let loaded_world_ids: HashSet<u32> = world.world_doors.iter().map(|d| d.id).collect();
+    for raw in extra_doors {
+        let id = raw.get("id").and_then(Value::as_u64).expect("door id") as u32;
+        let max_hp = raw.get("maxHp").and_then(Value::as_i64).expect("maxHp");
+        let p_def = raw.get("pDef").and_then(Value::as_i64).expect("pDef");
+        let m_def = raw.get("mDef").and_then(Value::as_i64).expect("mDef");
+        let b = raw.get("bounds").and_then(Value::as_object).expect("bounds");
+        assert!(loaded_world_ids.contains(&id), "door {id} not loaded via load_world_doors");
+        assert!(!goe_ids.contains(&id), "door {id} must not collide with timed GoE doors");
+        assert!(matches!(max_hp, 126_600 | 150_000), "door {id} unexpected HP {max_hp}");
+        assert!(p_def > 0 && m_def > 0, "door {id} missing positive defenses");
+        assert!(b["minX"].as_i64().unwrap() <= b["maxX"].as_i64().unwrap());
+        assert!(b["minY"].as_i64().unwrap() <= b["maxY"].as_i64().unwrap());
+        assert!(b["minZ"].as_i64().unwrap() <= b["maxZ"].as_i64().unwrap());
+    }
+    for eva_secret in 22_250_025_u32..=22_250_028 {
+        assert!(loaded_world_ids.contains(&eva_secret), "Eva secret door {eva_secret} missing");
+        assert!(!goe_ids.contains(&eva_secret), "Eva secret door {eva_secret} must not be timed");
+    }
+}

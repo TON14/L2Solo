@@ -2101,7 +2101,13 @@ fn audit_all_door_catalogs(data_dir: &Path) -> Result<(usize, usize, usize, usiz
     };
     let goe_n = check_world_file("garden_of_eva_doors.json", false, &mut global_ids)?;
     let mut world_n = 0usize;
-    for fname in ["cruma_doors.json", "sepulcher_doors.json", "colosseum_doors.json", "valakas_doors.json"] {
+    for fname in [
+        "cruma_doors.json",
+        "sepulcher_doors.json",
+        "colosseum_doors.json",
+        "valakas_doors.json",
+        "world_doors.json",
+    ] {
         world_n += check_world_file(fname, true, &mut global_ids)?;
     }
     let mut castle_n = 0usize;

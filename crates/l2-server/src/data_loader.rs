@@ -3830,6 +3830,7 @@ fn load_world_doors(data_dir: &Path) -> Result<Vec<WorldDoorDef>, DataLoadError>
         "sepulcher_doors.json",
         "colosseum_doors.json",
         "valakas_doors.json",
+        "world_doors.json",
     ] {
         let path = data_dir.join("World").join(filename);
         if !path.exists() {
@@ -4109,11 +4110,16 @@ fn load_environmental_zones(
             .and_then(JsonValue::as_f64)
             .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
             .unwrap_or(0.5);
+        let default_enabled = raw
+            .get("defaultEnabled")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true);
         env.swamp.push(l2_world_data::zones::SwampZoneDef {
             id,
             name,
             shape,
             move_bonus,
+            default_enabled,
         });
     }
 
