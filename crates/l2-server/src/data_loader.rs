@@ -1005,6 +1005,7 @@ pub struct ClanHallDef {
     pub name: String,
     pub town: String,
     pub grade: i64,
+    pub auctionable: bool,
     pub minimum_bid: i64,
     pub weekly_rent: i64,
     pub spawn: (i32, i32, i32),
@@ -3720,6 +3721,10 @@ fn load_clan_halls(data_dir: &Path) -> Result<Vec<ClanHallDef>, DataLoadError> {
             .unwrap_or("")
             .to_string();
         let grade = raw.get("grade").and_then(JsonValue::as_i64).unwrap_or(1);
+        let auctionable = raw
+            .get("auctionable")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true);
         let minimum_bid = raw
             .get("minimumBid")
             .and_then(JsonValue::as_i64)
@@ -3771,6 +3776,7 @@ fn load_clan_halls(data_dir: &Path) -> Result<Vec<ClanHallDef>, DataLoadError> {
             name,
             town,
             grade,
+            auctionable,
             minimum_bid,
             weekly_rent,
             spawn,

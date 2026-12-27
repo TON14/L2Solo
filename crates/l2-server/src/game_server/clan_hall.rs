@@ -230,7 +230,7 @@ fn ensure_hall_row(store: &mut WorldStore, def: &ClanHallDef) -> io::Result<Clan
     let row = ClanHallRow {
         hall_id: def.id,
         owner_clan_id: 0,
-        state: 1,
+        state: i64::from(def.auctionable),
         auction_end_at: 0,
         minimum_bid: def.minimum_bid,
         deposit: 0,
@@ -769,7 +769,12 @@ fn render_auction_list_html(
     store: &Arc<Mutex<WorldStore>>,
     page: usize,
 ) -> String {
-    let total = world_data.clan_halls.len();
+    let auctionable: Vec<&ClanHallDef> = world_data
+        .clan_halls
+        .iter()
+        .filter(|h| h.auctionable)
+        .collect();
+    let total = auctionable.len();
     let max_page = total.saturating_sub(1) / AUCTION_LIST_PAGE_SIZE;
     let current = page.min(max_page);
     let start = current * AUCTION_LIST_PAGE_SIZE;
@@ -780,7 +785,7 @@ fn render_auction_list_html(
         max_page + 1
     );
     let rows = store.lock().map(|s| s.fetch_clan_halls()).unwrap_or_default();
-    for def in &world_data.clan_halls[start..end] {
+    for def in &auctionable[start..end] {
         let row = rows.iter().find(|r| r.hall_id == def.id);
         let status = match row {
             Some(r) if r.owner_clan_id != 0 => format!("Owned (#{})", r.owner_clan_id),
@@ -991,6 +996,15 @@ fn show_hall_info(
         ch_fail(state, conn_id, "Unknown clan hall.", outbound);
         return;
     };
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
+            outbound,
+        );
+        return;
+    }
     let body = {
         let Ok(mut st) = runtime.store.lock() else {
             return;
@@ -1044,6 +1058,15 @@ fn open_auction(
         ch_fail(state, conn_id, "Unknown clan hall.", outbound);
         return;
     };
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
+            outbound,
+        );
+        return;
+    }
     let end_at = clan_hall_auction_end(now_sec, days);
     let result = {
         let Ok(mut st) = runtime.store.lock() else {
@@ -1090,6 +1113,15 @@ pub(super) fn place_bid(
         ch_fail(state, conn_id, "Unknown clan hall.", outbound);
         return;
     };
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
+            outbound,
+        );
+        return;
+    }
     let result = {
         let Ok(mut st) = runtime.store.lock() else {
             return;
@@ -1224,6 +1256,15 @@ pub(super) fn list_for_sale(
             state,
             conn_id,
             "Auction duration must be between 1 and 30 days.",
+            outbound,
+        );
+        return;
+    }
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
             outbound,
         );
         return;
@@ -2207,6 +2248,9 @@ pub(super) fn tick_clan_halls(
         return true;
     };
     for def in &world_data.clan_halls {
+        if !def.auctionable {
+            continue;
+        }
         let Ok(mut row) = ensure_hall_row(&mut st, def) else {
             continue;
         };
@@ -2519,10 +2563,35 @@ mod tests {
         set_talk(&mut state, 1, auc_obj, AUCTIONEER_NPC_ID);
         set_talk(&mut state, 2, auc_obj, AUCTIONEER_NPC_ID);
 
-        // Auctioneer list paginates across all halls (last page reachable).
-        let last_page = (runtime.world_data.clan_halls.len() - 1) / AUCTION_LIST_PAGE_SIZE;
+        // Auctioneer list paginates across all auctionable halls (last page reachable).
+        let auctionable_halls: Vec<_> = runtime
+            .world_data
+            .clan_halls
+            .iter()
+            .filter(|h| h.auctionable)
+            .collect();
+        let last_page = (auctionable_halls.len() - 1) / AUCTION_LIST_PAGE_SIZE;
         let html_last = render_auction_list_html(&runtime.world_data, &runtime.store, last_page);
-        assert!(html_last.contains(&runtime.world_data.clan_halls.last().unwrap().name));
+        assert!(html_last.contains(&auctionable_halls.last().unwrap().name));
+        // Contestable halls (21, 34, 35) are loaded but excluded from auctioneer listing & bidding.
+        for contestable_id in [21_i64, 34, 35] {
+            let contestable = runtime
+                .world_data
+                .clan_halls
+                .iter()
+                .find(|h| h.id == contestable_id)
+                .expect("contestable hall loaded from catalog.json");
+            assert!(!contestable.auctionable);
+            assert!(!html_last.contains(&contestable.name));
+            handle_bypass_clan_hall(
+                &runtime,
+                &mut state,
+                1,
+                &["clan-hall", "bid", &contestable_id.to_string(), "1000"],
+                &mut out,
+            );
+            assert!(runtime.store.lock().unwrap().clan_hall_by_id(contestable_id).is_none());
+        }
 
         // Negative control: out-of-range days (0 and 999) rejected.
         handle_bypass_clan_hall(
