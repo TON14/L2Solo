@@ -83901,6 +83901,14 @@
         "total": 2,
         "respawn": 40,
         "bias": 15
+      },
+      {
+        "selfId": 1397,
+        "name": "Carrion Scarab",
+        "coords": [],
+        "total": 3,
+        "respawn": 0,
+        "bias": 0
       }
     ]
   },
@@ -83948,6 +83956,14 @@
         "total": 2,
         "respawn": 40,
         "bias": 15
+      },
+      {
+        "selfId": 1397,
+        "name": "Carrion Scarab",
+        "coords": [],
+        "total": 3,
+        "respawn": 0,
+        "bias": 0
       }
     ]
   },
@@ -83995,6 +84011,14 @@
         "total": 2,
         "respawn": 40,
         "bias": 15
+      },
+      {
+        "selfId": 1396,
+        "name": "Carrion Scarab",
+        "coords": [],
+        "total": 3,
+        "respawn": 0,
+        "bias": 0
       }
     ]
   },
@@ -84042,6 +84066,14 @@
         "total": 2,
         "respawn": 40,
         "bias": 15
+      },
+      {
+        "selfId": 1396,
+        "name": "Carrion Scarab",
+        "coords": [],
+        "total": 3,
+        "respawn": 0,
+        "bias": 0
       }
     ]
   },

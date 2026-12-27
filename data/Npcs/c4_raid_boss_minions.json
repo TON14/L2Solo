@@ -14261,8 +14261,8 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "",
-      "helpRadius": 0
+      "clanName": "timiniel_clan",
+      "helpRadius": 300
     },
     "rewards": {
       "exp": 0,
@@ -14322,8 +14322,8 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "",
-      "helpRadius": 0
+      "clanName": "timiniel_clan",
+      "helpRadius": 300
     },
     "rewards": {
       "exp": 0,

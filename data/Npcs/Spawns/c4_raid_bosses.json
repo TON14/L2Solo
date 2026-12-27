@@ -1801,7 +1801,8 @@
         ],
         "total": 1,
         "respawn": 10800,
-        "bias": 3600
+        "bias": 3600,
+        "period": "night"
       },
       {
         "selfId": 10352,

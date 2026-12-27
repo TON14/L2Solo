@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 
 use l2_c4_protocol::economy_responses::{
-    encode_multi_sell_list_with_enchants, MULTISELL_ENTRY_I32_STRIDE,
+    encode_multi_sell_list_with_products, MULTISELL_MULTI_ENTRY_I32_STRIDE,
+    MULTISELL_PROD_I32_STRIDE,
 };
 use l2_c4_protocol::game_responses::{encode_action_failed, encode_speak};
 use l2_items_core::multisell;
@@ -245,7 +246,7 @@ fn plan_multisell_requirements_and_tax(
     castle_tax: Option<ShopTaxQuote>,
 ) -> Option<(
     Vec<(u32, i64)>,
-    i64,
+    Vec<(u32, i64)>,
     Vec<crate::persistence::CastleFinanceUpdate>,
     Vec<crate::persistence::CastleTaxIncomeEntry>,
 )> {
@@ -266,7 +267,17 @@ fn plan_multisell_requirements_and_tax(
             required.push((r.self_id, tot));
         }
     }
-    let prod_amt = recipe.result.amount.checked_mul(i64::from(amount))?;
+    let mut products = Vec::with_capacity(1 + recipe.extra_results.len());
+    products.push((
+        recipe.result.self_id,
+        recipe.result.amount.checked_mul(i64::from(amount))?,
+    ));
+    for extra in &recipe.extra_results {
+        products.push((
+            extra.self_id,
+            extra.amount.checked_mul(i64::from(amount))?,
+        ));
+    }
     let (finance_updates, income_entries) = if let Some(quote) = castle_tax {
         if !duty_free {
             if let Some(slot) = adena_idx {
@@ -296,7 +307,7 @@ fn plan_multisell_requirements_and_tax(
     } else {
         (Vec::new(), Vec::new())
     };
-    Some((required, prod_amt, finance_updates, income_entries))
+    Some((required, products, finance_updates, income_entries))
 }
 
 /// Handles `bypass -h multisell <listId>`.
@@ -433,7 +444,8 @@ pub(super) fn send_multisell_list_def(
     let chunks = expanded.chunks(MULTISELL_PAGE_SIZE);
     let total_pages = chunks.len();
     for (page_idx, page_rows) in chunks.enumerate() {
-        let mut entries = Vec::with_capacity(page_rows.len() * MULTISELL_ENTRY_I32_STRIDE);
+        let mut headers = Vec::with_capacity(page_rows.len() * MULTISELL_MULTI_ENTRY_I32_STRIDE);
+        let mut products = Vec::with_capacity(page_rows.len() * MULTISELL_PROD_I32_STRIDE);
         let mut prod_enchants = Vec::with_capacity(page_rows.len());
         let mut ingredients = Vec::new();
         let mut ing_enchants = Vec::new();
@@ -441,7 +453,6 @@ pub(super) fn send_multisell_list_def(
             let Some(entry_id) = multisell::encode_entry_id(entry_idx, i32::from(enchant)) else {
                 continue;
             };
-            let prod_id = row.result.self_id;
             let Some((ing_count, row_ings, row_ing_enchants)) = encode_multisell_entry_ingredients(
                 &runtime.world_data,
                 row,
@@ -452,25 +463,31 @@ pub(super) fn send_multisell_list_def(
             ) else {
                 continue;
             };
-            entries.extend_from_slice(&[
-                entry_id,
-                prod_id as i32,
-                item_body_part_wire(&runtime.world_data, prod_id),
-                item_class2(&runtime.world_data, prod_id),
-                row.result.amount.clamp(1, i64::from(i32::MAX)) as i32,
-                ing_count,
-            ]);
-            prod_enchants.push(enchant);
+            let prod_count = 1 + row.extra_results.len();
+            headers.extend_from_slice(&[entry_id, prod_count as i32, ing_count]);
+            for (prod_idx, prod) in std::iter::once(&row.result)
+                .chain(row.extra_results.iter())
+                .enumerate()
+            {
+                products.extend_from_slice(&[
+                    prod.self_id as i32,
+                    item_body_part_wire(&runtime.world_data, prod.self_id),
+                    item_class2(&runtime.world_data, prod.self_id),
+                    prod.amount.clamp(1, i64::from(i32::MAX)) as i32,
+                ]);
+                prod_enchants.push(if prod_idx == 0 { enchant } else { 0 });
+            }
             ingredients.extend_from_slice(&row_ings);
             ing_enchants.extend_from_slice(&row_ing_enchants);
         }
         let finished = page_idx + 1 >= total_pages;
-        let pkt = encode_multi_sell_list_with_enchants(
+        let pkt = encode_multi_sell_list_with_products(
             list_id as i32,
             (page_idx + 1) as i32,
             finished,
             MULTISELL_PAGE_SIZE as i32,
-            &entries,
+            &headers,
+            &products,
             &prod_enchants,
             &ingredients,
             &ing_enchants,
@@ -618,7 +635,7 @@ impl GameRuntime {
         keep_enchant: Option<i16>,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let Some((required, prod_amt, finance_updates, income_entries)) =
+        let Some((required, products, finance_updates, income_entries)) =
             plan_multisell_requirements_and_tax(
                 &self.world_data,
                 state,
@@ -654,11 +671,10 @@ impl GameRuntime {
             let Ok(mut st) = self.store.lock() else {
                 return;
             };
-            st.exchange_multisell_atomic_with_options(
+            st.exchange_multisell_atomic_multi_product(
                 char_id,
                 &required,
-                recipe.result.self_id,
-                prod_amt,
+                &products,
                 max_load,
                 require_zero_enchant,
                 keep_enchant,
@@ -1888,10 +1904,12 @@ mod tests {
 
         let non_adena_entry = multisell::MultiSellEntry {
             result: multisell::MultiSellItem { self_id: 156, amount: 1 },
+            extra_results: Vec::new(),
             required: vec![multisell::MultiSellItem { self_id: 1864, amount: 100 }],
         };
         let explicit_adena_entry = multisell::MultiSellEntry {
             result: multisell::MultiSellItem { self_id: 156, amount: 1 },
+            extra_results: Vec::new(),
             required: vec![
                 multisell::MultiSellItem { self_id: 1864, amount: 10 },
                 multisell::MultiSellItem { self_id: multisell::ADENA_ITEM_ID, amount: 1_000 },
@@ -1899,10 +1917,12 @@ mod tests {
         };
         let huge_entry = multisell::MultiSellEntry {
             result: multisell::MultiSellItem { self_id: 156, amount: 1 },
+            extra_results: Vec::new(),
             required: vec![multisell::MultiSellItem { self_id: 1864, amount: huge_count }],
         };
         let overflow_entry = multisell::MultiSellEntry {
             result: multisell::MultiSellItem { self_id: 156, amount: 1 },
+            extra_results: Vec::new(),
             required: vec![multisell::MultiSellItem { self_id: 1864, amount: MAX_ADENA }],
         };
 
@@ -2045,6 +2065,269 @@ mod tests {
         {
             let st = store.lock().unwrap();
             assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_treasury));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_511_multi_product_exchange_grants_bonus_adena_and_enforces_capacity() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load data"));
+        let seq = MS_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("l2_ms_511_{}_{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut store, _) = WorldStore::open(&dir.join("world.sqlite")).unwrap();
+        store.set_world_data(Arc::clone(&world_data));
+        store.ensure_account("headless_1", "test").unwrap();
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless_1".to_string(),
+                name: "VergaraTester".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 40,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 200.0,
+                max_cp: 200.0,
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let wall_clock = WallClock::new();
+        let start_ms = wall_clock.now_ms();
+        let state = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(start_ms),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(start_ms),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: start_ms,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data: Arc::clone(&world_data),
+            store: Arc::clone(&store),
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(state),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        let mut state = runtime.state.lock().unwrap();
+        let (_, view) = {
+            let st = store.lock().unwrap();
+            let ch_now = st.character_by_id(ch.id).unwrap();
+            build_user_info_and_view_with_stats(&ch_now, &world_data, 0, true)
+        };
+        let mut sess = ConnSession::new([0u8; 8]);
+        sess.phase = ConnPhase::InWorld;
+        sess.username = Some("headless_1".to_string());
+        sess.selected_char_id = Some(ch.id);
+        sess.actor = Some(view);
+        state.char_to_conn.insert(ch.id, 1);
+        state.sessions.insert(1, sess);
+
+        let list_511 = multisell::fetch_list(511).expect("list 511");
+        assert_eq!(list_511.entries.len(), 14);
+        let mut out = Vec::new();
+        send_multisell_list_def(&runtime, &mut state, 1, ch.id, 999, &list_511, None, &mut out);
+        let ms_frame = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0xd0 => Some(f.as_slice()),
+                _ => None,
+            })
+            .expect("0xd0 MultiSellList");
+        let mut r = PacketReader::new(&ms_frame[2..]);
+        assert_eq!(r.opcode(), Some(0xd0));
+        assert_eq!(r.read_d().unwrap(), 511);
+        let _page = r.read_d().unwrap();
+        let _finished = r.read_d().unwrap();
+        let _page_size = r.read_d().unwrap();
+        assert_eq!(r.read_d().unwrap(), 14);
+        let mut saw_entry_10 = false;
+        for _ in 0..14 {
+            let eid = r.read_d().unwrap();
+            assert_eq!(r.read_c().unwrap(), 1);
+            let pcount = r.read_h().unwrap();
+            let icount = r.read_h().unwrap();
+            let mut prods = Vec::new();
+            for _ in 0..pcount {
+                let pid = r.read_h().unwrap() as u16;
+                let _body = r.read_d().unwrap();
+                let _c2 = r.read_h().unwrap();
+                let amt = r.read_d().unwrap();
+                let ench = r.read_h().unwrap();
+                prods.push((pid, amt, ench));
+            }
+            for _ in 0..icount {
+                let _iid = r.read_h().unwrap();
+                let _c2 = r.read_h().unwrap();
+                let _amt = r.read_d().unwrap();
+                let _ench = r.read_h().unwrap();
+            }
+            if eid == 1_100_000 {
+                saw_entry_10 = true;
+                assert_eq!(prods, vec![(1894, 1, 0), (57, 210, 0)]);
+            }
+        }
+        assert!(saw_entry_10, "expected entry 10 (1_100_000) in list 511 wire frame");
+
+        // Seed 18 Bills of Iason (4407) and 100 Adena (57) -> exchange 2x entry 10.
+        {
+            let mut st = store.lock().unwrap();
+            st.add_item(
+                ch.id,
+                AddItemSpec {
+                    self_id: 4407,
+                    name: "Bill of Iason Heine".to_string(),
+                    amount: 18,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+            st.add_item(
+                ch.id,
+                AddItemSpec {
+                    self_id: 57,
+                    name: "Adena".to_string(),
+                    amount: 100,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        }
+        let recipe_10 = &list_511.entries[10];
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, recipe_10, 2, true, None, f64::MAX, false, None, &mut out,
+        );
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 4407).map(|i| i.amount).sum::<i64>(), 6);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1894).map(|i| i.amount).sum::<i64>(), 2);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 520);
+        }
+
+        // Fill remaining inventory slots (human slot limit = 80; currently 3 stack rows: 4407, 1894, 57)
+        // with 77 unstackable items so adding a brand-new product (1888) rejects atomically.
+        {
+            let mut st = store.lock().unwrap();
+            for _ in 0..77 {
+                st.add_item(
+                    ch.id,
+                    AddItemSpec {
+                        self_id: 156,
+                        name: "Hand Axe".to_string(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap();
+            }
+        }
+        let recipe_11 = &list_511.entries[11];
+        out.clear();
+        // Add 2 more Bills (6 -> 8 total) to test full-slot guards cleanly.
+        {
+            let mut st = store.lock().unwrap();
+            st.add_item(
+                ch.id,
+                AddItemSpec {
+                    self_id: 4407,
+                    name: "Bill of Iason Heine".to_string(),
+                    amount: 2,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        }
+        // 80/80 slots used; consuming 7 of 8 Bills keeps the 4407 stack alive (0 freed slots),
+        // so adding new stackable 1888 must fail atomically without touching 4407 or 57.
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, recipe_11, 1, true, None, f64::MAX, false, None, &mut out,
+        );
+        assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 4407).map(|i| i.amount).sum::<i64>(), 8);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1888).map(|i| i.amount).sum::<i64>(), 0);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 520);
+        }
+        // Consuming the entire 4407 stack frees 1 slot while bonus Adena merges into existing 57,
+        // so even a 2-new-product exchange (1888 + 1887) rejects while 1888 + existing 57 succeeds.
+        let two_new_products = multisell::MultiSellEntry {
+            result: multisell::MultiSellItem { self_id: 1888, amount: 1 },
+            extra_results: vec![multisell::MultiSellItem { self_id: 1887, amount: 1 }],
+            required: vec![multisell::MultiSellItem { self_id: 4407, amount: 8 }],
+        };
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, &two_new_products, 1, true, None, f64::MAX, false, None, &mut out,
+        );
+        assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 4407).map(|i| i.amount).sum::<i64>(), 8);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1888).map(|i| i.amount).sum::<i64>(), 0);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1887).map(|i| i.amount).sum::<i64>(), 0);
+        }
+        // Entry 10 (amount 1: consumes 6 of 8 Bills, merges into existing 1894 and 57 -> 0 added slots) succeeds.
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, recipe_10, 1, true, None, f64::MAX, false, None, &mut out,
+        );
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 4407).map(|i| i.amount).sum::<i64>(), 2);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1894).map(|i| i.amount).sum::<i64>(), 3);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 730);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

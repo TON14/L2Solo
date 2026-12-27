@@ -40,6 +40,8 @@ pub struct MultiSellItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MultiSellEntry {
     pub result: MultiSellItem,
+    /// Additional products granted alongside `result` (e.g. bonus Adena in list 511).
+    pub extra_results: Vec<MultiSellItem>,
     pub required: Vec<MultiSellItem>,
 }
 
@@ -128,6 +130,7 @@ pub fn fetch_for_npc(list_id: u32) -> Vec<MultiSellEntry> {
             .iter()
             .map(|&(prod, c_amt, d_amt)| MultiSellEntry {
                 result: item(prod, 1),
+                extra_results: Vec::new(),
                 required: vec![item(CRYSTAL_C_ID, c_amt), item(CRYSTAL_D_ID, d_amt)],
             })
             .collect(),
@@ -135,6 +138,7 @@ pub fn fetch_for_npc(list_id: u32) -> Vec<MultiSellEntry> {
             .iter()
             .map(|&(prod, c_amt, d_amt)| MultiSellEntry {
                 result: item(prod, 1),
+                extra_results: Vec::new(),
                 required: vec![item(CRYSTAL_C_ID, c_amt), item(CRYSTAL_D_ID, d_amt)],
             })
             .collect(),
@@ -150,20 +154,24 @@ pub fn fetch_for_npc(list_id: u32) -> Vec<MultiSellEntry> {
             let mut out = Vec::with_capacity(3 + CAROLS.len());
             out.push(MultiSellEntry {
                 result: item(TREE, 1),
+                extra_results: Vec::new(),
                 required: vec![item(STAR, 4), item(BEAD, 4), item(BRANCH, 10), item(POT, 1)],
             });
             out.push(MultiSellEntry {
                 result: item(SPECIAL_TREE, 1),
+                extra_results: Vec::new(),
                 required: vec![item(TREE, 10)],
             });
             for &carol in CAROLS {
                 out.push(MultiSellEntry {
                     result: item(carol, 1),
+                    extra_results: Vec::new(),
                     required: vec![item(STAR, 1), item(BEAD, 1), item(POT, 2)],
                 });
             }
             out.push(MultiSellEntry {
                 result: item(SANTA_HAT, 1),
+                extra_results: Vec::new(),
                 required: vec![item(TREE, 10)],
             });
             out
@@ -196,6 +204,7 @@ pub fn fetch_for_npc(list_id: u32) -> Vec<MultiSellEntry> {
                     }
                     MultiSellEntry {
                         result: item(c.product_id as u32, 1),
+                        extra_results: Vec::new(),
                         required: req,
                     }
                 })
@@ -267,6 +276,7 @@ pub fn fetch_list(list_id: u32) -> Option<MultiSellListDef> {
             .iter()
             .map(|&(src, dst)| MultiSellEntry {
                 result: item(dst, 1),
+                extra_results: Vec::new(),
                 required: vec![item(src, 1), item(ADENA_ITEM_ID, D_GRADE_EXCHANGE_FEE)],
             })
             .collect();
@@ -290,8 +300,13 @@ pub fn fetch_list(list_id: u32) -> Option<MultiSellListDef> {
     let entries = raw
         .entries
         .iter()
-        .map(|e| MultiSellEntry {
+        .enumerate()
+        .map(|(idx, e)| MultiSellEntry {
             result: item(e.result.self_id, e.result.amount),
+            extra_results: multisell_data::extra_results(raw.list_id, idx)
+                .iter()
+                .map(|r| item(r.self_id, r.amount))
+                .collect(),
             required: e
                 .required
                 .iter()
@@ -437,7 +452,19 @@ mod tests {
         let ssq_s = fetch_list(216).expect("list 216");
         assert_eq!(ssq_s.entries.len(), 1);
         assert_eq!(ssq_s.entries[0].result.self_id, 6580);
-        assert_eq!(fetch_list(511).expect("list 511").entries.len(), 11);
+        let list_511 = fetch_list(511).expect("list 511");
+        assert_eq!(list_511.entries.len(), 14);
+        assert_eq!(list_511.entries[10].result, item(1894, 1));
+        assert_eq!(list_511.entries[10].extra_results, vec![item(57, 210)]);
+        assert_eq!(list_511.entries[10].required, vec![item(4407, 6)]);
+        assert_eq!(list_511.entries[11].result, item(1888, 1));
+        assert_eq!(list_511.entries[11].extra_results, vec![item(57, 280)]);
+        assert_eq!(list_511.entries[11].required, vec![item(4407, 7)]);
+        assert_eq!(list_511.entries[12].result, item(1887, 1));
+        assert_eq!(list_511.entries[12].extra_results, vec![item(57, 630)]);
+        assert_eq!(list_511.entries[12].required, vec![item(4407, 9)]);
+        assert_eq!(list_511.entries[13].result, item(1882, 10));
+        assert!(list_511.entries[13].extra_results.is_empty());
         // Every ID in CATALOG_LIST_IDS is strictly sorted and resolves to a valid non-empty list.
         assert_eq!(CATALOG_LIST_IDS.len(), 73);
         assert!(CATALOG_LIST_IDS.windows(2).all(|w| w[0] < w[1]));
@@ -446,6 +473,7 @@ mod tests {
             assert!(!def.entries.is_empty(), "empty list {lid}");
             for entry in &def.entries {
                 assert!(entry.result.self_id > 0 && entry.result.amount > 0);
+                assert!(entry.extra_results.iter().all(|p| p.self_id > 0 && p.amount > 0));
                 assert!(!entry.required.is_empty());
                 assert!(entry.required.iter().all(|r| r.self_id > 0 && r.amount > 0));
             }
