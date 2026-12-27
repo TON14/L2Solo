@@ -533,6 +533,19 @@ pub struct DamageZoneDef {
     pub default_enabled: bool,
 }
 
+/// Additional skill applied serially by a C4 poison/effect zone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoisonZoneExtraSkill {
+    pub skill_id: u32,
+    pub skill_level: i32,
+    pub duration_ms: u64,
+    pub tick_ms: u64,
+    pub dmg_per_tick: f64,
+    pub p_atk_spd_mul: Option<f64>,
+    pub p_def_mul: Option<f64>,
+    pub abnormal: Option<String>,
+}
+
 /// C4 periodic effect/poison zone (`data/World/c4_poison_zones.json`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoisonZoneDef {
@@ -550,6 +563,7 @@ pub struct PoisonZoneDef {
     pub dmg_per_tick: f64,
     pub p_atk_spd_mul: Option<f64>,
     pub abnormal: Option<String>,
+    pub extra_skills: Vec<PoisonZoneExtraSkill>,
 }
 
 /// C4 movement-slowing swamp zone (`data/World/c4_swamp_zones.json`).
@@ -559,6 +573,7 @@ pub struct SwampZoneDef {
     pub name: String,
     pub shape: PolygonZone,
     pub move_bonus: f64,
+    pub default_enabled: bool,
 }
 
 /// C4 Mother Tree / healing sanctuary zone (`data/World/c4_mother_tree_zones.json`).
@@ -589,11 +604,11 @@ impl EnvironmentalZones {
         self.damage.len() + self.poison.len() + self.swamp.len() + self.mother_tree.len()
     }
 
-    /// Returns the strongest swamp speed multiplier active at `(x, y, z)`, or `1.0`.
+    /// Returns the strongest active swamp speed multiplier at `(x, y, z)`, or `1.0`.
     pub fn swamp_move_mul_at(&self, x: f64, y: f64, z: f64) -> f64 {
         let mut mul = 1.0_f64;
         for zone in &self.swamp {
-            if zone.shape.contains(x, y, z) && zone.move_bonus.is_finite() {
+            if zone.default_enabled && zone.shape.contains(x, y, z) && zone.move_bonus.is_finite() {
                 mul = mul.min(zone.move_bonus.clamp(0.05, 1.0));
             }
         }
@@ -714,6 +729,7 @@ mod arena_tests {
                     dmg_per_tick: 0.0,
                     p_atk_spd_mul: Some(0.77),
                     abnormal: None,
+                    extra_skills: Vec::new(),
                 },
                 PoisonZoneDef {
                     id: 2,
@@ -730,6 +746,7 @@ mod arena_tests {
                     dmg_per_tick: 49.0,
                     p_atk_spd_mul: None,
                     abnormal: Some("poison".to_string()),
+                    extra_skills: Vec::new(),
                 },
             ],
             swamp: vec![
@@ -738,12 +755,21 @@ mod arena_tests {
                     name: "swamp_half".to_string(),
                     shape: PolygonZone::new(-100, 100, sq(0, 100, 0, 100)),
                     move_bonus: 0.5,
+                    default_enabled: true,
                 },
                 SwampZoneDef {
                     id: 2,
                     name: "swamp_heavy".to_string(),
                     shape: PolygonZone::new(-100, 100, sq(40, 80, 40, 80)),
                     move_bonus: 0.2,
+                    default_enabled: true,
+                },
+                SwampZoneDef {
+                    id: 3,
+                    name: "swamp_disabled_trap".to_string(),
+                    shape: PolygonZone::new(-100, 100, sq(0, 100, 0, 100)),
+                    move_bonus: 0.1,
+                    default_enabled: false,
                 },
             ],
             mother_tree: vec![MotherTreeZoneDef {
@@ -757,7 +783,7 @@ mod arena_tests {
                 leave_msg_id: 115,
             }],
         };
-        assert_eq!(zones.total_len(), 7);
+        assert_eq!(zones.total_len(), 8);
         assert_eq!(zones.active_damage_zones_at(50.0, 50.0, 0.0).count(), 1);
         assert_eq!(zones.active_damage_zones_at(50.0, 50.0, 200.0).count(), 0);
         assert_eq!(zones.active_damage_zones_at(f64::NAN, 50.0, 0.0).count(), 0);

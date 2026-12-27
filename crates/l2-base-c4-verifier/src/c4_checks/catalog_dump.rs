@@ -2189,6 +2189,7 @@ pub(crate) fn load_doors(data_dir: &Path) -> Result<DoorsDump, String> {
         "sepulcher_doors.json",
         "colosseum_doors.json",
         "valakas_doors.json",
+        "world_doors.json",
     ] {
         if let Some(doc) = read_json_value_optional(&data_dir.join("World").join(fname))? {
             if let Some(arr) = doc.get("doors").and_then(Value::as_array) {

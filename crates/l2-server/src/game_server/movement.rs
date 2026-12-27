@@ -569,108 +569,141 @@ pub(super) fn tick_environmental_zones(
             s.env_poison_next_ms
                 .insert(zid, now_ms.saturating_add(zone.reuse_ms.max(100)));
             if landed {
-                let mut stats = Vec::new();
-                if let Some(mul) = zone.p_atk_spd_mul {
-                    stats.push(("pAtkSpdMul".to_string(), mul));
-                }
-                let dot = (zone.tick_ms > 0 && zone.dmg_per_tick > 0.0).then(|| {
-                    super::effects::PeriodicTick {
-                        interval_ms: zone.tick_ms,
-                        remaining: (zone.duration_ms / zone.tick_ms).max(1) as u32,
-                        amount: zone.dmg_per_tick,
-                        next_at_ms: now_ms.saturating_add(zone.tick_ms),
+                let primary_skill = l2_world_data::zones::PoisonZoneExtraSkill {
+                    skill_id: zone.skill_id,
+                    skill_level: zone.skill_level,
+                    duration_ms: zone.duration_ms,
+                    tick_ms: zone.tick_ms,
+                    dmg_per_tick: zone.dmg_per_tick,
+                    p_atk_spd_mul: zone.p_atk_spd_mul,
+                    p_def_mul: None,
+                    abnormal: zone.abnormal.clone(),
+                };
+                for skill in std::iter::once(&primary_skill).chain(zone.extra_skills.iter()) {
+                    let mut stats = Vec::new();
+                    if let Some(mul) = skill.p_atk_spd_mul {
+                        stats.push(("pAtkSpdMul".to_string(), mul));
                     }
-                });
-                let (def_name, def_power, def_buff, def_spell, def_dist) = world_data
-                    .skill_def(zone.skill_id)
-                    .map(|d| {
-                        let power = d
-                            .resolve_level_def(zone.skill_level)
-                            .map_or(0.0, |lv| lv.power);
-                        (
-                            d.name.as_str(),
-                            power,
-                            f64::from(d.buff),
-                            d.spell,
-                            f64::from(d.distance),
-                        )
-                    })
-                    .unwrap_or((
-                        if zone.skill_id == 4070 {
-                            "Decrease Atk. Spd."
-                        } else {
-                            "Poison"
-                        },
-                        0.0,
-                        zone.duration_ms as f64,
-                        true,
-                        0.0,
-                    ));
-                let semantic = l2_skills_core::skill_rules::resolve_rule(
-                    zone.skill_id as i32,
-                    zone.skill_level,
-                    def_name,
-                    def_power,
-                    def_buff,
-                    def_spell,
-                    def_dist,
-                );
-                let key = zone
-                    .abnormal
-                    .as_deref()
-                    .or(semantic.effect.as_deref())
-                    .unwrap_or("area_debuff")
-                    .to_string();
-                let category = if semantic.effect.is_some() {
-                    let raw = semantic
-                        .effect_trait
+                    if let Some(mul) = skill.p_def_mul {
+                        stats.push(("pDefMul".to_string(), mul));
+                    }
+                    let dot = (skill.tick_ms > 0 && skill.dmg_per_tick > 0.0).then(|| {
+                        super::effects::PeriodicTick {
+                            interval_ms: skill.tick_ms,
+                            remaining: (skill.duration_ms / skill.tick_ms).max(1) as u32,
+                            amount: skill.dmg_per_tick,
+                            next_at_ms: now_ms.saturating_add(skill.tick_ms),
+                        }
+                    });
+                    let (def_name, def_power, def_buff, def_spell, def_dist) = world_data
+                        .skill_def(skill.skill_id)
+                        .map(|d| {
+                            let power = d
+                                .resolve_level_def(skill.skill_level)
+                                .map_or(0.0, |lv| lv.power);
+                            (
+                                d.name.as_str(),
+                                power,
+                                f64::from(d.buff),
+                                d.spell,
+                                f64::from(d.distance),
+                            )
+                        })
+                        .unwrap_or((
+                            zone_skill_fallback_name(skill.skill_id),
+                            0.0,
+                            skill.duration_ms as f64,
+                            true,
+                            0.0,
+                        ));
+                    let semantic = l2_skills_core::skill_rules::resolve_rule(
+                        skill.skill_id as i32,
+                        skill.skill_level,
+                        def_name,
+                        def_power,
+                        def_buff,
+                        def_spell,
+                        def_dist,
+                    );
+                    // Area skills 4145/4146/4150/4698 have no explicit entry in
+                    // skill_rules_data.rs, so infer() defaults them to "buff".
+                    // Classify known hazard/stat-reduction zone skills as Debuff,
+                    // otherwise derive EffectKind from semantic.effect_type.
+                    let kind = if matches!(
+                        skill.skill_id,
+                        4070 | 4145 | 4146 | 4148 | 4150 | 4624 | 4698
+                    ) || skill.dmg_per_tick > 0.0
+                        || skill.p_atk_spd_mul.is_some_and(|m| m < 1.0)
+                        || skill.p_def_mul.is_some_and(|m| m < 1.0)
+                    {
+                        l2_hot_combat_core::EffectKind::Debuff
+                    } else {
+                        match semantic.effect_type.as_deref() {
+                            Some("buff") => l2_hot_combat_core::EffectKind::Buff,
+                            Some("item_passive") => l2_hot_combat_core::EffectKind::ItemPassive,
+                            _ => l2_hot_combat_core::EffectKind::Debuff,
+                        }
+                    };
+                    let key = skill
+                        .abnormal
                         .as_deref()
-                        .unwrap_or(semantic.trait_name.as_str());
-                    if !raw.is_empty() && raw != "none" {
-                        raw.to_string()
+                        .or(semantic.effect.as_deref())
+                        .unwrap_or(if kind == l2_hot_combat_core::EffectKind::Buff {
+                            "area_buff"
+                        } else {
+                            "area_debuff"
+                        })
+                        .to_string();
+                    let category = if semantic.effect.is_some() {
+                        let raw = semantic
+                            .effect_trait
+                            .as_deref()
+                            .unwrap_or(semantic.trait_name.as_str());
+                        if !raw.is_empty() && raw != "none" {
+                            raw.to_string()
+                        } else {
+                            key.clone()
+                        }
                     } else {
                         key.clone()
+                    };
+                    let stack_family = semantic.stack_family.clone();
+                    let stats_refs: Vec<(&str, f64)> =
+                        stats.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+                    let stack_order = l2_hot_combat_core::effects::resolve_effect_stack_order(
+                        semantic.stack_order,
+                        stack_family.as_deref(),
+                        &stats_refs,
+                        skill.skill_level,
+                    );
+                    let incoming = super::effects::ActiveEffect {
+                        key,
+                        id: skill.skill_id,
+                        level: skill.skill_level,
+                        name: def_name.to_string(),
+                        kind,
+                        category,
+                        stack_family,
+                        stack_order,
+                        dispellable: true,
+                        toggle: false,
+                        stats,
+                        conditional_stats: Vec::new(),
+                        bool_stats: Vec::new(),
+                        dot,
+                        hot: None,
+                        mana_dot: None,
+                        mana_hot: None,
+                        source_id: 0,
+                        expires_at_ms: Some(now_ms.saturating_add(skill.duration_ms)),
+                        sequence: 0,
+                    };
+                    if super::effects::apply_to_store(&mut s.effects, next_seq, incoming, now_ms)
+                        .is_some()
+                    {
+                        s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+                        applied = true;
                     }
-                } else {
-                    key.clone()
-                };
-                let stack_family = semantic.stack_family.clone();
-                let stats_refs: Vec<(&str, f64)> =
-                    stats.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-                let stack_order = l2_hot_combat_core::effects::resolve_effect_stack_order(
-                    semantic.stack_order,
-                    stack_family.as_deref(),
-                    &stats_refs,
-                    zone.skill_level,
-                );
-                let name = def_name.to_string();
-                let incoming = super::effects::ActiveEffect {
-                    key,
-                    id: zone.skill_id,
-                    level: zone.skill_level,
-                    name,
-                    kind: l2_hot_combat_core::EffectKind::Debuff,
-                    category,
-                    stack_family,
-                    stack_order,
-                    dispellable: true,
-                    toggle: false,
-                    stats,
-                    conditional_stats: Vec::new(),
-                    bool_stats: Vec::new(),
-                    dot,
-                    hot: None,
-                    mana_dot: None,
-                    mana_hot: None,
-                    source_id: 0,
-                    expires_at_ms: Some(now_ms.saturating_add(zone.duration_ms)),
-                    sequence: 0,
-                };
-                if super::effects::apply_to_store(&mut s.effects, next_seq, incoming, now_ms)
-                    .is_some()
-                {
-                    s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
-                    applied = true;
                 }
             }
         }
@@ -679,6 +712,19 @@ pub(super) fn tick_environmental_zones(
                 world_data, store, state, conn_id, now_ms, true, outbound,
             );
         }
+    }
+}
+
+fn zone_skill_fallback_name(skill_id: u32) -> &'static str {
+    match skill_id {
+        4070 => "Decrease Atk. Spd.",
+        4145 => "Decrease P. Atk.",
+        4146 => "Decrease P. Def.",
+        4148 => "Poison",
+        4150 => "Lava Burn",
+        4559 => "Big Head",
+        4624 => "Decrease HP Regen",
+        _ => "Area Effect",
     }
 }
 
@@ -1970,6 +2016,7 @@ mod tests {
                     dmg_per_tick: 31.0,
                     p_atk_spd_mul: None,
                     abnormal: Some("poison".to_string()),
+                    extra_skills: Vec::new(),
                 },
                 l2_world_data::zones::PoisonZoneDef {
                     id: 2,
@@ -1986,6 +2033,7 @@ mod tests {
                     dmg_per_tick: 49.0,
                     p_atk_spd_mul: None,
                     abnormal: Some("poison".to_string()),
+                    extra_skills: Vec::new(),
                 },
             ],
             swamp: vec![l2_world_data::zones::SwampZoneDef {
@@ -1993,6 +2041,7 @@ mod tests {
                 name: "test_swamp".to_string(),
                 shape: l2_world_data::zones::PolygonZone::new(-100, 100, sq(400, 500, 0, 100)),
                 move_bonus: 0.5,
+                default_enabled: true,
             }],
             mother_tree: vec![l2_world_data::zones::MotherTreeZoneDef {
                 id: 1,
@@ -2301,6 +2350,7 @@ mod tests {
             dmg_per_tick: 0.0,
             p_atk_spd_mul: Some(0.77),
             abnormal: None,
+            extra_skills: Vec::new(),
         });
         let wd2 = Arc::new(wd2);
         let prev_flags = state.hot_world.get_entity(elf_id as u32).unwrap().flags;
@@ -2370,5 +2420,95 @@ mod tests {
             state.sessions[&1].pending_death_effect_recompute,
             "lethal env damage inside Mother Tree with no effects must set pending_death_effect_recompute"
         );
+
+        // 8. Hot Springs spa_11 (4559:1) applies as EffectKind::Buff with non-Poison name.
+        let mut wd_spa = LoadedWorldData::minimal_builtin();
+        wd_spa.env_zones.poison.push(l2_world_data::zones::PoisonZoneDef {
+            id: 101,
+            name: "spa_11".to_string(),
+            shape: l2_world_data::zones::PolygonZone::new(-100, 100, sq(1000, 1100, 0, 100)),
+            skill_id: 4559,
+            skill_level: 1,
+            chance_pct: 100,
+            initial_delay_ms: 0,
+            reuse_ms: 9000,
+            default_enabled: true,
+            duration_ms: 600_000,
+            tick_ms: 0,
+            dmg_per_tick: 0.0,
+            p_atk_spd_mul: None,
+            abnormal: Some("big_head".to_string()),
+            extra_skills: Vec::new(),
+        });
+        let wd_spa = Arc::new(wd_spa);
+        let prev_flags = state.hot_world.get_entity(elf_id as u32).unwrap().flags;
+        let _ = state.hot_world.set_flags(elf_id as u32, prev_flags | FLAG_ALIVE);
+        let _ = state.hot_world.set_vitals(elf_id as u32, 100.0, 100.0, 50.0, 50.0, 40.0, 40.0);
+        let _ = state.hot_world.set_position(elf_id as u32, 1050.0, 50.0, 0.0);
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.effects.clear();
+            s.env_poison_next_ms.clear();
+            s.env_damage_next_ms.clear();
+        }
+        sync_environmental_zones(&wd_spa, &store, &mut state, 1, 1050, 50, 0, start_ms + 400, &mut out);
+        tick_environmental_zones(&wd_spa, &store, &mut state, start_ms + 410, &mut out);
+        let spa_effs = &state.sessions[&1].effects;
+        assert_eq!(spa_effs.len(), 1);
+        assert_eq!(spa_effs[0].id, 4559);
+        assert_eq!(spa_effs[0].kind, l2_hot_combat_core::EffectKind::Buff);
+        assert_ne!(spa_effs[0].name, "Poison");
+        assert_eq!(spa_effs[0].name, "Big Head");
+        assert_eq!(spa_effs[0].key, "big_head");
+
+        // 9. Serial poison zone (godad_swamp_pc1) applies both 4148:7 poison and 4146:3 pd_down.
+        let mut wd_sw = LoadedWorldData::minimal_builtin();
+        wd_sw.env_zones.poison.push(l2_world_data::zones::PoisonZoneDef {
+            id: 102,
+            name: "godad_swamp_pc1".to_string(),
+            shape: l2_world_data::zones::PolygonZone::new(-100, 100, sq(1200, 1300, 0, 100)),
+            skill_id: 4148,
+            skill_level: 7,
+            chance_pct: 100,
+            initial_delay_ms: 0,
+            reuse_ms: 9000,
+            default_enabled: true,
+            duration_ms: 5000,
+            tick_ms: 5000,
+            dmg_per_tick: 48.0,
+            p_atk_spd_mul: None,
+            abnormal: Some("poison".to_string()),
+            extra_skills: vec![l2_world_data::zones::PoisonZoneExtraSkill {
+                skill_id: 4146,
+                skill_level: 3,
+                duration_ms: 5000,
+                tick_ms: 0,
+                dmg_per_tick: 0.0,
+                p_atk_spd_mul: None,
+                p_def_mul: Some(0.77),
+                abnormal: Some("pd_down".to_string()),
+            }],
+        });
+        let wd_sw = Arc::new(wd_sw);
+        let _ = state.hot_world.set_position(elf_id as u32, 1250.0, 50.0, 0.0);
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.effects.clear();
+            s.env_poison_next_ms.clear();
+            s.env_damage_next_ms.clear();
+        }
+        sync_environmental_zones(&wd_sw, &store, &mut state, 1, 1250, 50, 0, start_ms + 500, &mut out);
+        tick_environmental_zones(&wd_sw, &store, &mut state, start_ms + 510, &mut out);
+        let sw_effs = &state.sessions[&1].effects;
+        assert_eq!(sw_effs.len(), 2, "serial poison zone must apply both 4148:7 and 4146:3");
+        let e_poison = sw_effs.iter().find(|e| e.id == 4148).expect("4148:7 poison");
+        assert_eq!(e_poison.kind, l2_hot_combat_core::EffectKind::Debuff);
+        assert_eq!(e_poison.level, 7);
+        assert_eq!(e_poison.key, "poison");
+        assert_eq!(e_poison.dot.as_ref().map(|d| (d.amount, d.remaining)), Some((48.0, 1)));
+        let e_pd = sw_effs.iter().find(|e| e.id == 4146).expect("4146:3 pd_down");
+        assert_eq!(e_pd.kind, l2_hot_combat_core::EffectKind::Debuff);
+        assert_eq!(e_pd.level, 3);
+        assert_eq!(e_pd.key, "pd_down");
+        assert_eq!(e_pd.stats, vec![("pDefMul".to_string(), 0.77)]);
+        assert_eq!(e_pd.name, "Decrease P. Def.");
     }
 }
