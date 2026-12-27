@@ -3861,6 +3861,16 @@ mod tests {
                     "attacker_level": 40,
                     "men": 20,
                     "roll": -0.1
+                },
+                {
+                    "id": "cb_roll_tenth",
+                    "kind": "cast_break",
+                    "damage": 100.0,
+                    "target_max_hp": 500.0,
+                    "target_level": 40,
+                    "attacker_level": 40,
+                    "men": 20,
+                    "roll": 0.1
                 }
             ]
         });
@@ -3879,6 +3889,8 @@ mod tests {
         assert_eq!(cb_resp.results[6].output["hot_chance_pct"], 2.0);
         assert_eq!(cb_resp.results[6].output["hot_rolls"], false);
         assert_eq!(cb_resp.results[7].output["hot_rolls"], false);
+        assert_eq!(cb_resp.results[8].output["c4_rolls"], true);
+        assert_eq!(cb_resp.results[8].output["hot_rolls"], true);
 
         // MagicDamage verifies percent->permille (* 10.0) conversion for non-zero m_crit_add.
         let md_req = serde_json::json!({
