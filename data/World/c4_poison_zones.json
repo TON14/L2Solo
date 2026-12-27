@@ -4736,6 +4736,17 @@
           "x": 70566,
           "y": -60601
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -4795,6 +4806,17 @@
           "x": 83086,
           "y": -41823
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -4850,6 +4872,17 @@
           "x": 81094,
           "y": -45271
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -4896,6 +4929,17 @@
         {
           "x": 79214,
           "y": -51898
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -4947,6 +4991,17 @@
         {
           "x": 83535,
           "y": -51204
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5007,6 +5062,17 @@
           "x": 82738,
           "y": -54227
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5053,6 +5119,17 @@
         {
           "x": 77966,
           "y": -58870
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5101,6 +5178,17 @@
           "x": 77368,
           "y": -62213
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5148,6 +5236,17 @@
           "x": 81552,
           "y": -60955
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5190,6 +5289,17 @@
         {
           "x": 85101,
           "y": -63443
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5237,6 +5347,17 @@
         {
           "x": 88544,
           "y": -61437
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5293,6 +5414,17 @@
           "x": 72986,
           "y": -60085
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5340,6 +5472,17 @@
           "x": 85950,
           "y": -55020
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5386,6 +5529,17 @@
         {
           "x": 93025,
           "y": -53439
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5438,6 +5592,17 @@
           "x": 95211,
           "y": -52546
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5484,6 +5649,17 @@
         {
           "x": 85229,
           "y": -59869
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5532,6 +5708,17 @@
           "x": 80946,
           "y": -63769
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5578,6 +5765,17 @@
         {
           "x": 93365,
           "y": -54760
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5634,6 +5832,17 @@
           "x": 72132,
           "y": -56258
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5685,6 +5894,17 @@
           "x": 76339,
           "y": -54281
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5735,6 +5955,17 @@
         {
           "x": 73995,
           "y": -52025
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5791,6 +6022,17 @@
           "x": 73034,
           "y": -45800
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5841,6 +6083,17 @@
         {
           "x": 73641,
           "y": -42942
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },
@@ -5897,6 +6150,17 @@
           "x": 77641,
           "y": -43006
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5952,6 +6216,17 @@
           "x": 79930,
           "y": -42834
         }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
+        }
       ]
     },
     {
@@ -5998,6 +6273,17 @@
         {
           "x": 89688,
           "y": -52723
+        }
+      ],
+      "extraSkills": [
+        {
+          "skillId": 4146,
+          "skillLevel": 3,
+          "durationMs": 5000,
+          "tickMs": 0,
+          "dmgPerTick": 0.0,
+          "pDefMul": 0.77,
+          "abnormal": "pd_down"
         }
       ]
     },

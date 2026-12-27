@@ -533,6 +533,19 @@ pub struct DamageZoneDef {
     pub default_enabled: bool,
 }
 
+/// Additional skill applied serially by a C4 poison/effect zone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoisonZoneExtraSkill {
+    pub skill_id: u32,
+    pub skill_level: i32,
+    pub duration_ms: u64,
+    pub tick_ms: u64,
+    pub dmg_per_tick: f64,
+    pub p_atk_spd_mul: Option<f64>,
+    pub p_def_mul: Option<f64>,
+    pub abnormal: Option<String>,
+}
+
 /// C4 periodic effect/poison zone (`data/World/c4_poison_zones.json`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoisonZoneDef {
@@ -550,6 +563,7 @@ pub struct PoisonZoneDef {
     pub dmg_per_tick: f64,
     pub p_atk_spd_mul: Option<f64>,
     pub abnormal: Option<String>,
+    pub extra_skills: Vec<PoisonZoneExtraSkill>,
 }
 
 /// C4 movement-slowing swamp zone (`data/World/c4_swamp_zones.json`).
@@ -715,6 +729,7 @@ mod arena_tests {
                     dmg_per_tick: 0.0,
                     p_atk_spd_mul: Some(0.77),
                     abnormal: None,
+                    extra_skills: Vec::new(),
                 },
                 PoisonZoneDef {
                     id: 2,
@@ -731,6 +746,7 @@ mod arena_tests {
                     dmg_per_tick: 49.0,
                     p_atk_spd_mul: None,
                     abnormal: Some("poison".to_string()),
+                    extra_skills: Vec::new(),
                 },
             ],
             swamp: vec![

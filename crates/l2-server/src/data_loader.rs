@@ -4071,6 +4071,60 @@ fn load_environmental_zones(
             .get("abnormal")
             .and_then(JsonValue::as_str)
             .map(str::to_string);
+        let mut extra_skills = Vec::new();
+        if let Some(extra_val) = raw.get("extraSkills") {
+            let Some(extra_rows) = extra_val.as_array() else {
+                return Err(DataLoadError::InvalidSchema {
+                    path: poison_path.clone(),
+                    message: format!("poison zone {id} extraSkills must be an array"),
+                });
+            };
+            for extra in extra_rows {
+                let extra_skill_id = extra
+                    .get("skillId")
+                    .and_then(JsonValue::as_i64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| DataLoadError::InvalidSchema {
+                        path: poison_path.clone(),
+                        message: format!("poison zone {id} extraSkills entry missing valid skillId"),
+                    })?;
+                extra_skills.push(l2_world_data::zones::PoisonZoneExtraSkill {
+                    skill_id: extra_skill_id,
+                    skill_level: extra
+                        .get("skillLevel")
+                        .and_then(JsonValue::as_i64)
+                        .unwrap_or(1)
+                        .max(1) as i32,
+                    duration_ms: extra
+                        .get("durationMs")
+                        .and_then(JsonValue::as_i64)
+                        .unwrap_or(duration_ms as i64)
+                        .max(1_000) as u64,
+                    tick_ms: extra
+                        .get("tickMs")
+                        .and_then(JsonValue::as_i64)
+                        .unwrap_or(0)
+                        .max(0) as u64,
+                    dmg_per_tick: extra
+                        .get("dmgPerTick")
+                        .and_then(JsonValue::as_f64)
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .unwrap_or(0.0),
+                    p_atk_spd_mul: extra
+                        .get("pAtkSpdMul")
+                        .and_then(JsonValue::as_f64)
+                        .filter(|v| v.is_finite() && *v > 0.0),
+                    p_def_mul: extra
+                        .get("pDefMul")
+                        .and_then(JsonValue::as_f64)
+                        .filter(|v| v.is_finite() && *v > 0.0),
+                    abnormal: extra
+                        .get("abnormal")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string),
+                });
+            }
+        }
         env.poison.push(l2_world_data::zones::PoisonZoneDef {
             id,
             name,
@@ -4086,6 +4140,7 @@ fn load_environmental_zones(
             dmg_per_tick,
             p_atk_spd_mul,
             abnormal,
+            extra_skills,
         });
     }
 

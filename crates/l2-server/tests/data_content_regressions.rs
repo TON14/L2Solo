@@ -910,9 +910,33 @@ fn c4_world_doors_and_environmental_zones_load_with_vanilla_stats_and_guards() {
 
     let swamp_pc = env.poison.iter().find(|z| z.name == "godad_swamp_pc1").expect("godad_swamp_pc1");
     assert!(swamp_pc.default_enabled && swamp_pc.skill_id == 4148 && swamp_pc.skill_level == 7);
+    assert_eq!(swamp_pc.extra_skills.len(), 1, "godad_swamp_pc1 serial pd_down extra skill");
+    assert_eq!(swamp_pc.extra_skills[0].skill_id, 4146);
+    assert_eq!(swamp_pc.extra_skills[0].skill_level, 3);
+    assert_eq!(swamp_pc.extra_skills[0].p_def_mul, Some(0.77));
+    assert_eq!(swamp_pc.extra_skills[0].abnormal.as_deref(), Some("pd_down"));
+    let serial_swamp_count = env
+        .poison
+        .iter()
+        .filter(|z| z.name.starts_with("godad_swamp_pc"))
+        .inspect(|z| {
+            assert_eq!(z.extra_skills.len(), 1, "{} missing extraSkills", z.name);
+            assert_eq!(z.extra_skills[0].skill_id, 4146);
+        })
+        .count();
+    assert_eq!(serial_swamp_count, 26, "all 26 godad_swamp_pc* zones carry 4146:3");
 
     let spa11 = env.poison.iter().find(|z| z.name == "spa_11").expect("spa_11");
     assert!(spa11.default_enabled && spa11.skill_id == 4559 && spa11.chance_pct == 100);
+
+    let spore_swamp = env
+        .swamp
+        .iter()
+        .find(|z| z.name == "spore_boss_swamp_zone")
+        .expect("spore_boss_swamp_zone");
+    assert!(spore_swamp.default_enabled && spore_swamp.move_bonus == 0.5);
+    let (bsx, bsy, bsz) = centroid(&spore_swamp.shape);
+    assert_eq!(env.swamp_move_mul_at(bsx, bsy, bsz), 0.5);
 
     let ssq_mt = env
         .mother_tree
