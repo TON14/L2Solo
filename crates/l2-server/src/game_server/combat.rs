@@ -13288,7 +13288,18 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             s.combat.active_cast = None;
             s.effects.push(fear_eff.clone());
         }
+        // Pre-fear movement toward the fear source (-X) must be stopped by
+        // interrupt_player_on_effect so the next tick immediately flees (+X).
+        let _ = state.hot_world.set_destination(player_id, psnap.x - 400.0, psnap.y, psnap.z, 115.0);
+        assert_ne!(state.hot_world.get_entity(player_id).unwrap().flags & l2_hot_world_core::FLAG_MOVING, 0);
         let mut out = Vec::new();
+        super::effects::interrupt_player_on_effect(&mut state, 1, player_id, now_ms, &mut out);
+        assert_eq!(
+            state.hot_world.get_entity(player_id).unwrap().flags & l2_hot_world_core::FLAG_MOVING,
+            0,
+            "interrupt_player_on_effect must clear pre-fear movement so fear flee starts immediately"
+        );
+        out.clear();
         tick_combat(&world_data, &store, &mut state, now_ms, &mut out);
         let moved_away = out.iter().any(|cmd| {
             let OutboundCmd::Send(_, frame) = cmd else { return false; };

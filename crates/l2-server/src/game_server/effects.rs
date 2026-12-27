@@ -2042,7 +2042,7 @@ pub(super) fn refresh_player_after_effect_change(
 /// C4 `EffectRestrictions.interruptOnApply` for a player target: control
 /// interrupts attacks/casts/travel; root stops travel only; a matching skill
 /// mute aborts the cast in progress.
-fn interrupt_player_on_effect(
+pub(super) fn interrupt_player_on_effect(
     state: &mut WorldState,
     conn_id: u64,
     player_id: u32,
@@ -2088,7 +2088,7 @@ fn interrupt_player_on_effect(
         }
     }
 
-    if !l2_hot_combat_core::can_move(&imp) && !l2_hot_combat_core::can_fear_flee(&imp) {
+    if !l2_hot_combat_core::can_move(&imp) {
         let _ = state.hot_world.stop_movement(player_id);
         if was_moving {
             let stop = encode_stop_move(
