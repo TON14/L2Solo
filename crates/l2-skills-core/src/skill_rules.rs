@@ -1478,7 +1478,7 @@ mod abnormal_slot_level_tests {
         assert_eq!(d4088.interval_ms, 2000);
         assert!(i64::from(d4088.count) * i64::from(d4088.interval_ms) <= 20_000);
         assert_eq!(d4088.amount_by_level[0], 9.0);
-        assert_eq!(s4088_12.dot.unwrap().amount_by_level[11], 36.0);
+        assert_eq!(s4088_12.dot.expect("4088 lv12 dot").amount_by_level[11], 36.0);
 
         let s4104 = resolve_rule(4104, 1, "Flame", 0.0, 45_000.0, true, 600.0);
         let d4104 = s4104.dot.expect("4104 dot");
@@ -1501,8 +1501,13 @@ mod abnormal_slot_level_tests {
 
         // 4539/4540/4541 carry real C4 debuff penalties rather than zero-stat buff-evicting stubs.
         let s4539 = resolve_rule(4539, 1, "Curse of Vague", 0.0, 600_000.0, true, 400.0);
-        assert_eq!(s4539.stack_family.as_deref(), Some("AccuracyUp"));
+        let s1240_3 = resolve_rule(1240, 3, "Guidance", 0.0, 1_200_000.0, true, 400.0);
+        assert_eq!(s4539.stack_family.as_deref(), Some("accuracyUp"));
+        assert_eq!(s4539.stack_family, s1240_3.stack_family);
         assert_eq!(s4539.stack_order, Some(3.0));
+        assert_eq!(s1240_3.stack_order, Some(4.0));
+        // Same stack family with 4.0 >= 3.0 satisfies check_effect_displacement (Guidance lv3 displaces 4539).
+        assert!(s1240_3.stack_order.expect("1240 lv3 order") > s4539.stack_order.expect("4539 order"));
         assert!(has_stat(&s4539, "runSpdMul", 0.5));
         assert!(has_stat(&s4539, "pAccuracyCombatAdd", -40.0));
 
@@ -1531,12 +1536,22 @@ mod abnormal_slot_level_tests {
         let s4607 = resolve_rule(4607, 1, "Magma Attack", 0.0, 0.0, false, 600.0);
         assert_eq!(s4607.is_magic, Some(false));
 
-        // 7029 Super Haste lv4 C4 GM-utility profile: +100% atk/cast speed, neutral run speed.
+        // 7029 Super Haste lv1..4 C4 GM-utility profile and strictly monotonic stack order above Haste (1.33).
+        let s7029_1 = resolve_rule(7029, 1, "Super Haste", 0.0, 0.0, false, -1.0);
+        let s7029_2 = resolve_rule(7029, 2, "Super Haste", 0.0, 0.0, false, -1.0);
+        let s7029_3 = resolve_rule(7029, 3, "Super Haste", 0.0, 0.0, false, -1.0);
         let s7029_4 = resolve_rule(7029, 4, "Super Haste", 0.0, 0.0, false, -1.0);
+        let s1086_2 = resolve_rule(1086, 2, "Haste", 0.0, 1_200_000.0, true, 400.0);
+        assert_eq!(s7029_1.stack_family, s1086_2.stack_family);
+        assert!(s7029_1.stack_order.expect("7029 lv1") > s1086_2.stack_order.expect("1086 lv2"));
+        assert_eq!(s7029_1.stack_order, Some(2.0));
+        assert_eq!(s7029_2.stack_order, Some(3.0));
+        assert_eq!(s7029_3.stack_order, Some(4.0));
+        assert_eq!(s7029_4.stack_order, Some(5.0));
+        assert!(s7029_4.stack_order.expect("7029 lv4") > s7029_3.stack_order.expect("7029 lv3"));
         assert!(has_stat(&s7029_4, "runSpdMul", 1.0));
         assert!(has_stat(&s7029_4, "pAtkSpdMul", 2.0));
         assert!(has_stat(&s7029_4, "castSpdMul", 2.0));
-        assert_eq!(s7029_4.stack_order, Some(2.0));
 
         // 4258 Anti Strider Slow canonical duration and stack priority.
         let s4258 = resolve_rule(4258, 1, "Anti Strider Slow", 0.0, 1_200_000.0, false, 1000.0);
