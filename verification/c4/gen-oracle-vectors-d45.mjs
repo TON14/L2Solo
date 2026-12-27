@@ -708,16 +708,16 @@ function buildZonesWater(ctx) {
 
   // Giran Arena
   push("zone.arena_giran", "arena-bounds-audit", { source: "data/World/c4_castle_services.json + data/Npcs/Spawns/spawns.json" }, {
-    bounds: { minX: 72496, maxX: 73472, minY: 142272, maxY: 143248, minZ: -3800, maxZ: -3600 },
+    bounds: { minX: 72496, maxX: 73472, minY: 142272, maxY: 143248, minZ: -3850, maxZ: -3350 },
     restart: { locX: 73890, locY: 142656, locZ: -3778 }, npc: { locX: 73579, locY: 142709, locZ: -3768 },
     managerNpc: 8225, managerSpawnGroup: "giran_arena_manager",
   }, "integer", "reference_data_comparison");
   for (const [id, x, y, z] of [
-    ["lower-corner", 72496, 142272, -3800], ["upper-corner", 73472, 143248, -3600], ["center", 73000, 142760, -3700],
-    ["x-plus-one", 73473, 142400, -3700], ["x-minus-one", 72495, 142400, -3700], ["z-above", 73000, 142400, -3599], ["z-below", 73000, 142400, -3801],
+    ["lower-corner", 72496, 142272, -3850], ["upper-corner", 73472, 143248, -3350], ["center", 73000, 142760, -3700],
+    ["x-plus-one", 73473, 142400, -3700], ["x-minus-one", 72495, 142400, -3700], ["z-above", 73000, 142400, -3349], ["z-below", 73000, 142400, -3851],
     ["restart-point-outside", 73890, 142656, -3778], ["manager-outside", 73579, 142709, -3768],
   ]) {
-    push("zone.arena_giran", id, { x, y, z }, { inside: x >= 72496 && x <= 73472 && y >= 142272 && y <= 143248 && z >= -3800 && z <= -3600 }, "boolean+integer");
+    push("zone.arena_giran", id, { x, y, z }, { inside: x >= 72496 && x <= 73472 && y >= 142272 && y <= 143248 && z >= -3850 && z <= -3350 }, "boolean+integer");
   }
   addFile("zones-water.json", makeFile(rules, { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: ctx.JS_REF_COMMIT, methods: ["reference_formula", "reference_data_comparison"], citationIds: [] }, vectors));
 }
@@ -1751,7 +1751,7 @@ function buildKarmaPk(ctx) {
 // ---- D5: arena/duel extension ----
 function refArenaInside(x, y, z) {
   return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
-    && x >= 72496 && x <= 73472 && y >= 142272 && y <= 143248 && z >= -3800 && z <= -3600;
+    && x >= 72496 && x <= 73472 && y >= 142272 && y <= 143248 && z >= -3850 && z <= -3350;
 }
 function refDuelTransition(state, action) {
   if (action === "release") return state === "NONE" ? null : "NONE";
@@ -1781,15 +1781,15 @@ function buildArenaDuel(ctx) {
     vectors.push({ ...vec(ruleId, id, inputs, expected, arithmetic, cite, method), ...extra });
   const nativeNote = "native has no arena/duel runtime or arena-zone loader; Arena Manager NPC 8225/spawn exist as inert data; arena/duel death contexts are never set.";
   for (const [id, x, y, z] of [
-    ["lower-corner", 72496, 142272, -3800], ["upper-corner", 73472, 143248, -3600], ["center", 73000, 142760, -3700],
+    ["lower-corner", 72496, 142272, -3850], ["upper-corner", 73472, 143248, -3350], ["center", 73000, 142760, -3700],
     ["x-plus-1", 73473, 142400, -3700], ["x-minus-1", 72495, 142400, -3700], ["y-plus-1", 73000, 143249, -3700],
-    ["z-above", 73000, 142400, -3599], ["z-below", 73000, 142400, -3801], ["nan-x", NaN, 142400, -3700],
+    ["z-above", 73000, 142400, -3349], ["z-below", 73000, 142400, -3851], ["nan-x", NaN, 142400, -3700],
     ["restart-point-outside", 73890, 142656, -3778], ["manager-outside", 73579, 142709, -3768],
   ]) {
     push("arena.giran_zone", id, { x, y, z }, { inside: refArenaInside(x, y, z) }, "boolean+integer", "reference_formula", { note: "L2Solo Giran Arena extension; pinned C4/Lisvus has no formal duel system, only arenaZones.xml geometry." });
   }
   push("arena.giran_zone", "arena-data-audit", { source: "data/World/c4_castle_services.json + data/Npcs/Spawns/spawns.json + Lisvus arenaZones.xml" }, {
-    bounds: { minX: 72496, maxX: 73472, minY: 142272, maxY: 143248, minZ: -3800, maxZ: -3600 }, restart: { locX: 73890, locY: 142656, locZ: -3778 },
+    bounds: { minX: 72496, maxX: 73472, minY: 142272, maxY: 143248, minZ: -3850, maxZ: -3350 }, restart: { locX: 73890, locY: 142656, locZ: -3778 },
     npc: { locX: 73579, locY: 142709, locZ: -3768 }, managerNpcSelfId: 8225, managerSpawnGroup: "giran_arena_manager",
     lisvusArenaZones: [11010, 11011, 11012, 11013],
   }, "integer", "reference_data_comparison");
