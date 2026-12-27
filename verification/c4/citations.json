@@ -7827,7 +7827,7 @@
       ]
     },
     "oracle-vectors/exp-level-gap.json": {
-      "sha256": "7757963e0ac121e426c8c08a9cea1c7b2d90b694149f3f58077fc31fe786b552",
+      "sha256": "ccffeb882cf3bdc7aa49bd708fea5d52cf2933bbf4dde88ee800f30d42084d0a",
       "rules": [
         "exp.level_gap_factor"
       ],

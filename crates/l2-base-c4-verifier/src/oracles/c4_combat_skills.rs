@@ -1407,11 +1407,11 @@ fn check_4_8_death_drop_pk6_and_white_mob(
         let sword = swords.iter().find(|i| i.item_id == 2).ok_or("Long Sword (2) missing")?;
         pkk.use_item(sword.object_id)?;
         pkk.pump(Duration::from_millis(120));
-        // Buy 60 non-starter Cotton Cloaks (53, mass=250, price=607) -> P(<5 raw hits at 30%)=8.4e-7.
-        let _ = buy_n_nonstackable(&mut pkk, "armor-none", 53, 60, timeout)?;
+        // Buy 70 non-starter Cotton Cloaks (53, mass=250, price=607) -> P(<5 raw hits at 30%)<1e-6.
+        let _ = buy_n_nonstackable(&mut pkk, "armor-none", 53, 70, timeout)?;
         let before_pk_items = count_non_adena_items_ro(&db_path, "HeadlessPkK")?;
-        if before_pk_items < 60 {
-            return Err(format!("HeadlessPkK expected >=60 non-adena items, got {before_pk_items}"));
+        if before_pk_items < 70 {
+            return Err(format!("HeadlessPkK expected >=70 non-adena items, got {before_pk_items}"));
         }
 
         admin_set_level(&mut pka, 20, timeout)?;

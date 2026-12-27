@@ -344,6 +344,30 @@ pub(super) fn handle_bypass_multisell(
     } else {
         None
     };
+    send_multisell_list_def(
+        runtime,
+        state,
+        conn_id,
+        char_id,
+        npc_obj_id,
+        &list_def,
+        castle_tax,
+        outbound,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn send_multisell_list_def(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    npc_obj_id: u32,
+    list_def: &multisell::MultiSellListDef,
+    castle_tax: Option<ShopTaxQuote>,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let list_id = list_def.list_id;
 
     // For `keep_enchanted` lists, snapshot unequipped non-pet-locked enchant levels per item selfId.
     let owned_enchants: HashMap<u32, BTreeSet<i16>> = if list_def.keep_enchanted {
@@ -564,14 +588,44 @@ impl GameRuntime {
             && (multisell::is_dual_sword_smith(ctx.list_id)
                 || (ctx.list_id == npc_self_id && is_blacksmith_npc(&npc_kind, &npc_title)));
 
+        self.execute_multisell_choose_entry(
+            state,
+            conn_id,
+            char_id,
+            &recipe,
+            amount,
+            ctx.duty_free,
+            ctx.castle_tax,
+            max_load,
+            require_zero_enchant,
+            keep_enchant,
+            outbound,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute_multisell_choose_entry(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        recipe: &multisell::MultiSellEntry,
+        amount: i32,
+        duty_free: bool,
+        castle_tax: Option<ShopTaxQuote>,
+        max_load: f64,
+        require_zero_enchant: bool,
+        keep_enchant: Option<i16>,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
         let Some((required, prod_amt, finance_updates, income_entries)) =
             plan_multisell_requirements_and_tax(
                 &self.world_data,
                 state,
-                &recipe,
+                recipe,
                 amount,
-                ctx.duty_free,
-                ctx.castle_tax,
+                duty_free,
+                castle_tax,
             )
         else {
             let fail = encode_action_failed();
@@ -1671,21 +1725,82 @@ mod tests {
             multisell::MultiSellItem { self_id: multisell::ADENA_ITEM_ID, amount: 500 },
             multisell::MultiSellItem { self_id: 1864, amount: -3 },
         ];
-        // Positive control: taxable non-Adena items contribute ref_price * count; negative amounts skipped.
         assert_eq!(
             non_adena_tax_ref_base(&world_data, &req_mixed, false),
             Some(i128::from(stem_price) * 2)
         );
-        // Negative control: duty-free list contributes zero taxable reference base.
         assert_eq!(non_adena_tax_ref_base(&world_data, &req_mixed, true), Some(0));
 
-        // Build isolated runtime with Giran owned at 15% tax and non-Adena Stem entry.
+        // Build isolated runtime with Giran owned at 15% tax and a seeded player in SQLite.
         let seq = MS_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("l2_ms_non_adena_{}_{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (mut store, _) = WorldStore::open(&dir.join("world.sqlite")).unwrap();
         store.set_world_data(Arc::clone(&world_data));
+        store.ensure_account("headless_1", "test").unwrap();
+        let ch = store
+            .create_character(NewCharacterSpec {
+                username: "headless_1".to_string(),
+                name: "NonAdenaTax".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 40,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 200.0,
+                max_cp: 200.0,
+                loc_x: 77_458,
+                loc_y: 148_169,
+                loc_z: -3_595,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        let expected_tax = (i128::from(stem_price) * 100 * 15 / 100) as i64;
+        assert!(expected_tax > 0);
+        let huge_count = (MAX_ADENA / stem_price) + 1_000;
+        let huge_ref_base = i128::from(stem_price) * i128::from(huge_count);
+        assert!(huge_ref_base > i128::from(MAX_ADENA));
+        let huge_expected_tax = (huge_ref_base * 15 / 100) as i64;
+        assert!(huge_expected_tax <= MAX_ADENA);
+        // Seed exact materials + Adena for normal, explicit-Adena, and over-MAX_ADENA exchanges.
+        let total_stems = 100 + 10 + huge_count;
+        let total_adena = expected_tax + 1_150 + huge_expected_tax;
+        store
+            .add_item(
+                ch.id,
+                AddItemSpec {
+                    self_id: 1864,
+                    name: "Stem".to_string(),
+                    amount: total_stems,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        store
+            .add_item(
+                ch.id,
+                AddItemSpec {
+                    self_id: multisell::ADENA_ITEM_ID,
+                    name: "Adena".to_string(),
+                    amount: total_adena,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
         let wall_clock = WallClock::new();
         let start_ms = wall_clock.now_ms();
         let mut sim = WorldSim::default();
@@ -1696,11 +1811,44 @@ mod tests {
             c.tax_percent = 15;
             c.treasury = 0;
         }
+        let mut hot_world = HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: ch.id as u32,
+                flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 200.0,
+                max_cp: 200.0,
+                hp_regen: 1.0,
+                mp_regen: 1.0,
+                cp_regen: 1.0,
+                x: 77_458.0,
+                y: 148_169.0,
+                z: -3_595.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        let (_, view) = {
+            let st = store.lock().unwrap();
+            let ch_now = st.character_by_id(ch.id).unwrap();
+            build_user_info_and_view_with_stats(&ch_now, &world_data, 0, true)
+        };
+        let mut s = ConnSession::new([0u8; 8]);
+        s.phase = ConnPhase::InWorld;
+        s.username = Some("headless_1".to_string());
+        s.selected_char_id = Some(ch.id);
+        s.actor = Some(view);
         let state = WorldState {
             sim,
-            sessions: HashMap::new(),
-            char_to_conn: HashMap::new(),
-            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            sessions: HashMap::from([(1, s)]),
+            char_to_conn: HashMap::from([(ch.id, 1)]),
+            hot_world,
             aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
             npc_world: NpcWorld::new(start_ms),
             ground_items: GroundItemWorld::new(),
@@ -1725,38 +1873,23 @@ mod tests {
             aoi_arrived_ground_items: Vec::new(),
             aoi_departed_ground_items: Vec::new(),
         };
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data: Arc::clone(&world_data),
+            store: Arc::clone(&store),
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(state),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        let mut state = runtime.state.lock().unwrap();
         let quote = l2_siege_core::tax::shop_tax_quote(giran_id, Some(42), 15, 15).expect("quote");
 
-        // (a) Non-Adena preview emits extra Adena tax line and preserves exact item count.
         let non_adena_entry = multisell::MultiSellEntry {
             result: multisell::MultiSellItem { self_id: 156, amount: 1 },
             required: vec![multisell::MultiSellItem { self_id: 1864, amount: 100 }],
         };
-        let expected_tax = (i128::from(stem_price) * 100 * 15 / 100) as i64;
-        assert!(expected_tax > 0);
-        let (ing_count, ings, enchants) = encode_multisell_entry_ingredients(
-            &world_data, &non_adena_entry, false, false, 0, Some(quote),
-        )
-        .expect("non-adena preview");
-        assert_eq!(ing_count, 2);
-        assert_eq!(ings[0], 1864);
-        assert_eq!(ings[2], 100, "non-Adena count must not be inflated");
-        assert_eq!(ings[3], multisell::ADENA_ITEM_ID as i32);
-        assert_eq!(ings[5], expected_tax as i32);
-        assert_eq!(enchants, vec![0, 0]);
-
-        // (b) Settlement debits exact non-Adena count + Adena tax and emits castle treasury update.
-        let (required, prod_amt, finance_updates, income_entries) =
-            plan_multisell_requirements_and_tax(
-                &world_data, &state, &non_adena_entry, 1, false, Some(quote),
-            )
-            .expect("non-adena settlement");
-        assert_eq!(prod_amt, 1);
-        assert_eq!(required, vec![(1864, 100), (multisell::ADENA_ITEM_ID, expected_tax)]);
-        assert_eq!(finance_updates.iter().map(|u| u.treasury).sum::<i64>(), expected_tax);
-        assert_eq!(income_entries.iter().map(|e| e.amount).sum::<i64>(), expected_tax);
-
-        // (c) Explicit Adena ingredient positive control: no extra Adena tax line (zero double-tax).
         let explicit_adena_entry = multisell::MultiSellEntry {
             result: multisell::MultiSellItem { self_id: 156, amount: 1 },
             required: vec![
@@ -1764,55 +1897,155 @@ mod tests {
                 multisell::MultiSellItem { self_id: multisell::ADENA_ITEM_ID, amount: 1_000 },
             ],
         };
-        let (exp_count, exp_ings, _) = encode_multisell_entry_ingredients(
-            &world_data, &explicit_adena_entry, false, false, 0, Some(quote),
-        )
-        .expect("explicit adena preview");
-        assert_eq!(exp_count, 2);
-        assert_eq!(exp_ings[2], 10);
-        assert_eq!(exp_ings[5], 1_150);
-        let (exp_req, _, exp_fin, _) = plan_multisell_requirements_and_tax(
-            &world_data, &state, &explicit_adena_entry, 1, false, Some(quote),
-        )
-        .expect("explicit adena settlement");
-        assert_eq!(exp_req, vec![(1864, 10), (multisell::ADENA_ITEM_ID, 1_150)]);
-        assert_eq!(exp_fin.iter().map(|u| u.treasury).sum::<i64>(), 150);
-
-        // (d) Large non-Adena valuation > MAX_ADENA whose resulting Adena tax fits in MAX_ADENA succeeds.
-        let huge_count = (MAX_ADENA / stem_price) + 1_000;
-        let huge_ref_base = i128::from(stem_price) * i128::from(huge_count);
-        assert!(huge_ref_base > i128::from(MAX_ADENA));
-        let huge_expected_tax = (huge_ref_base * 15 / 100) as i64;
-        assert!(huge_expected_tax <= MAX_ADENA);
         let huge_entry = multisell::MultiSellEntry {
             result: multisell::MultiSellItem { self_id: 156, amount: 1 },
             required: vec![multisell::MultiSellItem { self_id: 1864, amount: huge_count }],
         };
-        let (huge_ing_count, huge_ings, _) = encode_multisell_entry_ingredients(
-            &world_data, &huge_entry, false, false, 0, Some(quote),
-        )
-        .expect("huge ref base preview must succeed");
-        assert_eq!(huge_ing_count, 2);
-        assert_eq!(huge_ings[5], huge_expected_tax.clamp(1, i64::from(i32::MAX)) as i32);
-        let (huge_req, _, huge_fin, _) = plan_multisell_requirements_and_tax(
-            &world_data, &state, &huge_entry, 1, false, Some(quote),
-        )
-        .expect("huge ref base settlement must succeed");
-        assert_eq!(huge_req, vec![(1864, huge_count), (multisell::ADENA_ITEM_ID, huge_expected_tax)]);
-        assert_eq!(huge_fin.iter().map(|u| u.treasury).sum::<i64>(), huge_expected_tax);
+        let overflow_entry = multisell::MultiSellEntry {
+            result: multisell::MultiSellItem { self_id: 156, amount: 1 },
+            required: vec![multisell::MultiSellItem { self_id: 1864, amount: MAX_ADENA }],
+        };
 
-        // Tax overflow (> MAX_ADENA) is rejected consistently in both preview and settlement.
-        let huge_rate_quote = l2_siege_core::tax::shop_tax_quote(giran_id, Some(42), 15, 15).unwrap();
-        let mut overflow_entry = huge_entry;
-        overflow_entry.required[0].amount = MAX_ADENA; // stem_price * MAX_ADENA * 15% > MAX_ADENA
-        assert!(encode_multisell_entry_ingredients(
-            &world_data, &overflow_entry, false, false, 0, Some(huge_rate_quote),
-        )
-        .is_none());
-        assert!(plan_multisell_requirements_and_tax(
-            &world_data, &state, &overflow_entry, 1, false, Some(huge_rate_quote),
-        )
-        .is_none());
+        // (a) `send_multisell_list_def` wire encoding (0xd0): non-Adena extra Adena tax line,
+        // explicit-Adena single tax line, over-MAX_ADENA included, overflow entry omitted.
+        let list_def = multisell::MultiSellListDef {
+            list_id: 900_001,
+            duty_free: false,
+            keep_enchanted: false,
+            entries: vec![
+                non_adena_entry.clone(),
+                explicit_adena_entry.clone(),
+                huge_entry.clone(),
+                overflow_entry.clone(),
+            ],
+        };
+        let mut out = Vec::new();
+        send_multisell_list_def(&runtime, &mut state, 1, ch.id, 999, &list_def, Some(quote), &mut out);
+        let ms_frame = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0xd0 => Some(f),
+                _ => None,
+            })
+            .expect("0xd0 multisell wire frame");
+        let mut r = PacketReader::new(&ms_frame[2..]);
+        assert_eq!(r.read_d().unwrap(), 900_001);
+        let _ = r.read_d().unwrap(); // page
+        let _ = r.read_d().unwrap(); // finished
+        let _ = r.read_d().unwrap(); // pageSize
+        assert_eq!(r.read_d().unwrap(), 3, "overflow entry must be omitted from 0xd0");
+
+        // Entry 1: non-Adena 100 Stem + extra Adena tax line.
+        assert_eq!(r.read_d().unwrap(), 100_000);
+        let _ = r.read_c().unwrap();
+        assert_eq!(r.read_h().unwrap(), 1); // prod count
+        assert_eq!(r.read_h().unwrap(), 2); // ing count (100 Stem + extra Adena tax)
+        assert_eq!(r.read_h().unwrap(), 156);
+        let _ = r.read_d().unwrap();
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), 1);
+        assert_eq!(r.read_h().unwrap(), 0);
+        assert_eq!(r.read_h().unwrap(), 1864);
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), 100, "Stem count must not be inflated");
+        assert_eq!(r.read_h().unwrap(), 0);
+        assert_eq!(r.read_h().unwrap(), 57);
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), expected_tax as i32);
+        assert_eq!(r.read_h().unwrap(), 0);
+
+        // Entry 2: explicit Adena ingredient -> no double-tax.
+        assert_eq!(r.read_d().unwrap(), 200_000);
+        let _ = r.read_c().unwrap();
+        assert_eq!(r.read_h().unwrap(), 1);
+        assert_eq!(r.read_h().unwrap(), 2);
+        assert_eq!(r.read_h().unwrap(), 156);
+        let _ = r.read_d().unwrap();
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), 1);
+        assert_eq!(r.read_h().unwrap(), 0);
+        assert_eq!(r.read_h().unwrap(), 1864);
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), 10);
+        assert_eq!(r.read_h().unwrap(), 0);
+        assert_eq!(r.read_h().unwrap(), 57);
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), 1_150);
+        assert_eq!(r.read_h().unwrap(), 0);
+
+        // Entry 3: ref_base_total > MAX_ADENA whose resulting tax fits in MAX_ADENA.
+        assert_eq!(r.read_d().unwrap(), 300_000);
+        let _ = r.read_c().unwrap();
+        assert_eq!(r.read_h().unwrap(), 1);
+        assert_eq!(r.read_h().unwrap(), 2);
+        assert_eq!(r.read_h().unwrap(), 156);
+        let _ = r.read_d().unwrap();
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), 1);
+        assert_eq!(r.read_h().unwrap(), 0);
+        assert_eq!(r.read_h().unwrap(), 1864);
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), huge_count.clamp(1, i64::from(i32::MAX)) as i32);
+        assert_eq!(r.read_h().unwrap(), 0);
+        assert_eq!(r.read_h().unwrap(), 57);
+        let _ = r.read_h().unwrap();
+        assert_eq!(r.read_d().unwrap(), huge_expected_tax as i32);
+        assert_eq!(r.read_h().unwrap(), 0);
+
+        // (b) Real SQLite settlement for non-Adena entry (debit Stem + Adena tax + treasury/income).
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, &non_adena_entry, 1, false, Some(quote), f64::MAX, false, None, &mut out,
+        );
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1864).map(|i| i.amount).sum::<i64>(), total_stems - 100);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), total_adena - expected_tax);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 156).count(), 1);
+            assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_tax));
+            assert_eq!(state.sim.sieges.iter().find(|c| c.id == giran_id).unwrap().treasury, expected_tax);
+        }
+
+        // (c) Real SQLite settlement for explicit Adena entry (no double-tax: +150 only).
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, &explicit_adena_entry, 1, false, Some(quote), f64::MAX, false, None, &mut out,
+        );
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1864).map(|i| i.amount).sum::<i64>(), total_stems - 110);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), total_adena - expected_tax - 1_150);
+            assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_tax + 150));
+        }
+
+        // (d) Real SQLite settlement for ref_base_total > MAX_ADENA whose tax fits in MAX_ADENA.
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, &huge_entry, 1, false, Some(quote), f64::MAX, false, None, &mut out,
+        );
+        let expected_treasury = expected_tax + 150 + huge_expected_tax;
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1864).map(|i| i.amount).sum::<i64>(), 0);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 0);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 156).count(), 3);
+            assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_treasury));
+            assert_eq!(state.sim.sieges.iter().find(|c| c.id == giran_id).unwrap().treasury, expected_treasury);
+        }
+
+        // (e) Tax overflow (> MAX_ADENA) emits 0x25 ActionFailed with no state mutation.
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, &overflow_entry, 1, false, Some(quote), f64::MAX, false, None, &mut out,
+        );
+        assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+        {
+            let st = store.lock().unwrap();
+            assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_treasury));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
