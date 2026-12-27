@@ -2405,6 +2405,39 @@ pub(super) fn handle_bypass_quest(
         return;
     }
 
+    if matches!(quest_id, 241 | 242 | 246 | 247) && event_name != "show_quest" {
+        let on_subclass = runtime
+            .store
+            .lock()
+            .ok()
+            .is_some_and(|st| st.active_subclass_index(char_id) != 0);
+        if !on_subclass {
+            send_npc_html(
+                &mut state.sessions,
+                conn_id,
+                talk.object_id,
+                "<html><body>Possessor of a Precious Soul requires an active subclass.</body></html>",
+                outbound,
+            );
+            return;
+        }
+    }
+
+    let before_completion_ctx = if matches!(quest_id, 70..=100 | 247) && event_name == "finish" {
+        let was_started = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| quest_record(&s.quest_states, quest_id))
+            .is_some_and(|r| r.state == "started");
+        let char_snap = runtime.store.lock().ok().and_then(|st| {
+            let ch = st.character_by_id(char_id)?;
+            Some((ch.class_id, ch.level, st.active_subclass_index(char_id)))
+        });
+        char_snap.map(|(cid, lvl, sub_idx)| (was_started, cid, lvl, sub_idx))
+    } else {
+        None
+    };
+
     let html_opt = if event_name == "show_quest" {
         let can_show = {
             let sess = state.sessions.get(&conn_id).unwrap();
@@ -2489,6 +2522,64 @@ pub(super) fn handle_bypass_quest(
     let Some(html) = html_opt else {
         return;
     };
+
+    if let Some((was_started, before_class_id, before_level, sub_idx)) = before_completion_ctx {
+        let now_completed = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| quest_record(&s.quest_states, quest_id))
+            .is_some_and(|r| r.state == "completed");
+        if was_started && now_completed {
+            if let Some((parent_class_id, target_class_id)) =
+                l2_quest_core::mid_quest::saga_target_class(quest_id)
+            {
+                if sub_idx == 0 && before_level >= 76 && before_class_id == parent_class_id {
+                    let row = state
+                        .sessions
+                        .get(&conn_id)
+                        .and_then(|s| quest_record(&s.quest_states, quest_id).cloned());
+                    if let Some(expected) = row {
+                        let promo_step = QuestStepSpec {
+                            takes: Vec::new(),
+                            gives: Vec::new(),
+                            exp: 0,
+                            sp: 0,
+                            status: QuestStatus::Completed,
+                            variables: expected.variables.clone(),
+                            beginner_received: None,
+                        };
+                        let extras = QuestStepExtras {
+                            promote_class_to: Some(target_class_id),
+                            ..Default::default()
+                        };
+                        let _ = apply_step_with_extras_and_notify(
+                            &runtime.world_data,
+                            &runtime.store,
+                            state,
+                            conn_id,
+                            char_id,
+                            quest_id,
+                            Some(&expected),
+                            &promo_step,
+                            &extras,
+                            None,
+                            outbound,
+                        );
+                    }
+                }
+            } else if quest_id == 247 && sub_idx != 0 && before_level >= 75 {
+                let _ = super::olympiad::grant_noblesse_if_eligible(
+                    &runtime.world_data,
+                    &runtime.store,
+                    state,
+                    conn_id,
+                    i64::from(before_level),
+                    true,
+                    outbound,
+                );
+            }
+        }
+    }
 
     let after_active = state
         .sessions
@@ -4315,8 +4406,8 @@ mod tests {
         );
         assert_eq!(
             active_ids.len(),
-            190,
-            "expected all 190 active quests registered in QuestRegistry, got {}",
+            228,
+            "expected all 228 active quests registered in QuestRegistry, got {}",
             active_ids.len()
         );
 
@@ -4329,7 +4420,7 @@ mod tests {
         }
 
         // Exact per-family reachability counts:
-        // 5 beginner + 36 low-level + 82 scripted + 27 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 190
+        // 5 beginner + 36 low-level + 82 scripted + 65 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 228
         let beginner: usize = l2_quest_core::beginner_defs::definitions()
             .iter()
             .filter(|d| active_ids.contains(&d.id))
@@ -4359,7 +4450,7 @@ mod tests {
         let clan = usize::from(active_ids.contains(&501)) + usize::from(active_ids.contains(&503));
         assert_eq!(
             (beginner, low_level, scripted, mid, second_prof, forest, recipe, third_prof, clan),
-            (5, 36, 82, 27, 25, 5, 7, 1, 2),
+            (5, 36, 82, 65, 25, 5, 7, 1, 2),
             "per-family active quest counts mismatch"
         );
 
@@ -5400,5 +5491,78 @@ mod tests {
             broken_html_targets.len(),
             broken_html_targets.join("\n")
         );
+    }
+
+    #[test]
+    fn high_quests_saga_noblesse_and_fishing_live_runtime_controls() {
+        // 1. Q70 Saga of the Phoenix Knight promotes Lv76 Paladin (5) -> Phoenix Knight (90) + rewards.
+        let (_d0, rt0, conn0, char0, obj0) = setup_quest_runtime(76);
+        {
+            let mut db = rt0.store.lock().unwrap();
+            let _ = db.update_class_and_vitals(char0, 5, 2500.0, 2500.0, 1200.0, 1200.0);
+            let mut vars = BTreeMap::new();
+            vars.insert("cond".to_string(), "11".to_string());
+            let _ = db.apply_quest_step(char0, 70, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
+        }
+        {
+            let mut st = rt0.state.lock().unwrap();
+            let s = st.sessions.get_mut(&conn0).unwrap();
+            s.quest_states_loaded = false;
+            s.active_npc_talk = Some(ActiveNpcTalk { object_id: obj0, self_id: 7849, name: "Sedrick".to_string(), title: String::new() });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt0, &mut st, conn0, &["quest", "70", "finish"], &mut out);
+            assert_eq!(quest_record(&st.sessions[&conn0].quest_states, 70).unwrap().state, "completed");
+            let db = rt0.store.lock().unwrap();
+            let ch = db.character_by_id(char0).unwrap();
+            assert_eq!(ch.class_id, 90, "Q70 completion must promote Paladin (5) -> Phoenix Knight (90)");
+            let bog: i64 = ch.items.iter().filter(|it| it.self_id == 6622).map(|it| it.amount).sum();
+            assert_eq!(bog, 1, "Q70 must award Secret Book of Giants (6622)");
+        }
+
+        // 2. Q247 refuses main class (active_subclass_index == 0).
+        let (_d1, rt1, conn1, _char1, obj1) = setup_quest_runtime(75);
+        {
+            let mut st = rt1.state.lock().unwrap();
+            st.sessions.get_mut(&conn1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj1, self_id: 8740, name: "Caradine".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt1, &mut st, conn1, &["quest", "247", "start"], &mut out);
+            assert!(
+                quest_record(&st.sessions[&conn1].quest_states, 247).is_none(),
+                "Q247 must refuse starting on main class"
+            );
+        }
+
+        // 3. Q426 Fishing Shot accepts at Lv1, rejects 0 fluid, exchanges Sweet Fluid (7586) -> D shots (6536 x40).
+        let (_d2, rt2, conn2, char2, obj2) = setup_quest_runtime(1);
+        {
+            let mut st = rt2.state.lock().unwrap();
+            st.sessions.get_mut(&conn2).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj2, self_id: 8576, name: "Fisher Berix".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt2, &mut st, conn2, &["quest", "426", "start"], &mut out);
+            assert_eq!(quest_record(&st.sessions[&conn2].quest_states, 426).unwrap().state, "started");
+            handle_bypass_quest(&rt2, &mut st, conn2, &["quest", "426", "exchange_d"], &mut out);
+            assert_eq!(
+                rt2.store.lock().unwrap().character_by_id(char2).unwrap().items.iter().filter(|it| it.self_id == 6536).map(|it| it.amount).sum::<i64>(),
+                0,
+                "Q426 must not grant fishing shots without Sweet Fluid"
+            );
+            {
+                let mut db = rt2.store.lock().unwrap();
+                let wire = rt2.world_data.item_wire.get(&7586).unwrap().clone();
+                db.add_item(char2, AddItemSpec {
+                    self_id: 7586, name: wire.name, amount: 1, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+                }).unwrap();
+            }
+            handle_bypass_quest(&rt2, &mut st, conn2, &["quest", "426", "exchange_d"], &mut out);
+            assert_eq!(
+                rt2.store.lock().unwrap().character_by_id(char2).unwrap().items.iter().filter(|it| it.self_id == 6536).map(|it| it.amount).sum::<i64>(),
+                40,
+                "Q426 must exchange 1 Sweet Fluid for 40 D-grade Fishing Shots"
+            );
+        }
     }
 }
