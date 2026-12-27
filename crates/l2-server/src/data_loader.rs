@@ -7420,7 +7420,8 @@ mod tests {
         // + 24 net new C4 quest NPCs in c4_quest_content.json (8256 replaces synthetic entry) = 3,920.
         // + 3 Grand Bosses (12372, 12374, 12899) + 8 Innadril/Goddard castle NPCs (12600, 12601, 12606, 12613, 12790, 12791, 12792, 12824) = 3,931.
         // + 2 Seven Signs Gnosis herald NPCs (8093 Preacher of Doom, 8094 Orator of Revelations) = 3,933.
-        assert_eq!(world.npc_templates.len(), 3933);
+        // + 600 enchanted summon templates (13253..=13852) in summons.json = 4,533.
+        assert_eq!(world.npc_templates.len(), 4533);
         // Added quest NPCs must carry collision.size (not silently fall back to 16.0).
         for &(id, expected_size) in &[
             (8147_u32, 17.5_f64),

@@ -6,6 +6,36 @@
     "max": 3
   },
   {
+    "bossId": 376,
+    "minionId": 377,
+    "min": 4,
+    "max": 4
+  },
+  {
+    "bossId": 398,
+    "minionId": 399,
+    "min": 2,
+    "max": 2
+  },
+  {
+    "bossId": 520,
+    "minionId": 445,
+    "min": 3,
+    "max": 3
+  },
+  {
+    "bossId": 522,
+    "minionId": 524,
+    "min": 3,
+    "max": 3
+  },
+  {
+    "bossId": 738,
+    "minionId": 739,
+    "min": 3,
+    "max": 3
+  },
+  {
     "bossId": 745,
     "minionId": 746,
     "min": 2,

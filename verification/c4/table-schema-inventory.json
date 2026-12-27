@@ -52,7 +52,7 @@
   ],
   "counts": {
     "tables": 14,
-    "totalBytes": 9270245,
+    "totalBytes": 9264237,
     "ruleConsumers": 28
   },
   "tables": [
@@ -203,8 +203,8 @@
     },
     {
       "path": "data/Npcs/npcs.json",
-      "sha256": "a55d1d0952e50d2b6f09d817b743f67e2a6ac22895ff6349b702cf8b116fcf61",
-      "bytes": 1754224,
+      "sha256": "6c9f512c81da5c502297f95682fd1475c652ef9f693ce992e44f8d32e9b7d69d",
+      "bytes": 1748216,
       "rows": 2247,
       "consumers": [
         "exp.strong_type_reward",
