@@ -535,8 +535,8 @@ struct ParsedMacro {
 fn parse_macro_list_packet(pkt: &[u8]) -> (i32, u8, Option<ParsedMacro>) {
     let mut r = PacketReader::new(pkt);
     assert_eq!(r.opcode(), Some(0xe7), "expected MacroList");
-    let revision = r.read_d().unwrap();
     assert_eq!(r.read_c().unwrap(), 0);
+    let revision = r.read_d().unwrap();
     let count = r.read_c().unwrap();
     let present = r.read_c().unwrap();
     let entry = if present == 1 {

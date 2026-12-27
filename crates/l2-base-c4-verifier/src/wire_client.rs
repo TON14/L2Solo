@@ -2867,8 +2867,8 @@ pub struct MacroListPacket {
 
 pub fn decode_macro_list(buf: &[u8]) -> Result<MacroListPacket, DecodeError> {
     let mut r = begin_decode(buf, 0xe7)?;
-    let revision = r.read_d()?;
     let _ = r.read_c()?;
+    let revision = r.read_d()?;
     let count = r.read_c()?;
     let present = r.read_c()? != 0;
     let entry = if present {
@@ -3047,6 +3047,7 @@ pub struct TeleportToLocationPacket {
     pub x: i32,
     pub y: i32,
     pub z: i32,
+    pub fast_tp: i32,
 }
 
 pub fn decode_teleport_to_location(buf: &[u8]) -> Result<TeleportToLocationPacket, DecodeError> {
@@ -3056,6 +3057,7 @@ pub fn decode_teleport_to_location(buf: &[u8]) -> Result<TeleportToLocationPacke
         x: r.read_d()?,
         y: r.read_d()?,
         z: r.read_d()?,
+        fast_tp: r.read_d()?,
     })
 }
 
@@ -3138,36 +3140,20 @@ pub fn decode_friend_recv_request(buf: &[u8]) -> Result<(String, i32), DecodeErr
     Ok((name, trailing))
 }
 
-pub fn decode_friend_list(buf: &[u8]) -> Result<Vec<(i32, String, bool)>, DecodeError> {
+pub fn decode_friend_list(buf: &[u8]) -> Result<Vec<(i32, String, bool, i32)>, DecodeError> {
     let mut r = begin_decode(buf, 0xfa)?;
-    if r.remaining() < 2 {
-        return Ok(Vec::new());
-    }
-    let raw_count = r.read_h()?;
+    let raw_count = r.read_d()?;
     if raw_count == 0 {
         return Ok(Vec::new());
     }
-    let count = checked_count(i32::from(raw_count), "friend_list.count", r.remaining(), 14)?;
+    let count = checked_count(raw_count, "friend_list.count", r.remaining(), 14)?;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        let pad0 = r.read_h()?;
-        if pad0 != 0 {
-            return Err(DecodeError::InvalidCount {
-                field: "friend_list.pad0",
-                count: i64::from(pad0),
-            });
-        }
         let id = r.read_d()?;
         let name = r.read_s()?;
         let online = r.read_d()? != 0;
-        let pad1 = r.read_h()?;
-        if pad1 != 0 {
-            return Err(DecodeError::InvalidCount {
-                field: "friend_list.pad1",
-                count: i64::from(pad1),
-            });
-        }
-        out.push((id, name, online));
+        let object_id = r.read_d()?;
+        out.push((id, name, online, object_id));
     }
     Ok(out)
 }
@@ -3823,40 +3809,14 @@ pub fn decode_multi_sell_list(buf: &[u8]) -> Result<MultiSellListPacket, DecodeE
 pub struct DoorInfoPacket {
     pub object_id: i32,
     pub door_id: i32,
-    pub is_open: Option<bool>,
-    pub max_hp: Option<i32>,
-    pub hp: Option<i32>,
 }
 
-/// Decodes `DoorInfo` (`0x4c`).
+/// Decodes `DoorInfo` (`0x4c`): canonical C4 `"cdd"` (`object_id`, `door_id`).
 pub fn decode_door_info(buf: &[u8]) -> Result<DoorInfoPacket, DecodeError> {
     let mut r = begin_decode(buf, 0x4c)?;
     let object_id = r.read_d()?;
     let door_id = r.read_d()?;
-    if r.remaining() >= 28 {
-        let _static_flag = r.read_d()?;
-        let _damage = r.read_d()?;
-        let closed_flag = r.read_d()?;
-        let max_hp = r.read_d()?;
-        let hp = r.read_d()?;
-        let _a = r.read_d()?;
-        let _b = r.read_d()?;
-        Ok(DoorInfoPacket {
-            object_id,
-            door_id,
-            is_open: Some(closed_flag == 0),
-            max_hp: Some(max_hp),
-            hp: Some(hp),
-        })
-    } else {
-        Ok(DoorInfoPacket {
-            object_id,
-            door_id,
-            is_open: None,
-            max_hp: None,
-            hp: None,
-        })
-    }
+    Ok(DoorInfoPacket { object_id, door_id })
 }
 
 /// Decoded `DoorStatusUpdate` (`0x4d`).

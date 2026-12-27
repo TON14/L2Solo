@@ -758,9 +758,6 @@ fn begin_skill_approach(
             px_i,
             py_i,
             pz_i,
-            f64_to_i32(tx),
-            f64_to_i32(ty),
-            f64_to_i32(tz),
         )
     };
     broadcast_to_player_and_viewers(state, conn_id, &move_pkt, outbound);

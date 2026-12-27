@@ -1576,7 +1576,7 @@ fn teleport_olympiad_actor(
                 )
             })
             .unwrap_or_default();
-        let pkt = encode_teleport_to_location(entity_id as i32, dest.0, dest.1, dest.2, dest.3);
+        let pkt = encode_teleport_to_location(entity_id as i32, dest.0, dest.1, dest.2, false);
         broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
         for door_id in old_doors.into_iter().chain(old_ch_doors) {
             let del_door = super::encode_delete_ob(door_id as i32);

@@ -88,13 +88,15 @@ pub(super) fn notify_online_friends_presence(
             .iter()
             .map(|&(fid, f_conn)| {
                 let rows = st.list_friends(fid).unwrap_or_default();
-                let entries: Vec<(i32, &str, bool)> = rows
+                let entries: Vec<(i32, &str, bool, i32)> = rows
                     .iter()
                     .map(|(other_id, other_name)| {
+                        let is_online = state.char_to_conn.contains_key(other_id);
                         (
                             *other_id as i32,
                             other_name.as_str(),
-                            state.char_to_conn.contains_key(other_id),
+                            is_online,
+                            if is_online { *other_id as i32 } else { 0 },
                         )
                     })
                     .collect();
@@ -428,13 +430,15 @@ impl GameRuntime {
             let footer = encode_console_text(SYSMSG_LIST_FOOTER, &[]);
             queue_send(&mut state.sessions, conn_id, &footer, outbound);
         }
-        let entries: Vec<(i32, &str, bool)> = rows
+        let entries: Vec<(i32, &str, bool, i32)> = rows
             .iter()
             .map(|(fid, fname)| {
+                let is_online = state.char_to_conn.contains_key(fid);
                 (
                     *fid as i32,
                     fname.as_str(),
-                    state.char_to_conn.contains_key(fid),
+                    is_online,
+                    if is_online { *fid as i32 } else { 0 },
                 )
             })
             .collect();
@@ -1679,7 +1683,7 @@ impl GameRuntime {
             dest_x,
             dest_y,
             dest_z,
-            head,
+            false,
         );
         broadcast_to_player_and_viewers(state, conn_id, &tp_pkt, outbound);
 

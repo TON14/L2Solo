@@ -238,7 +238,7 @@ pub fn encode_delete_ob(id: i32) -> Vec<u8> {
 }
 
 pub fn encode_dest_deselected(actor_id: i32, x: i32, y: i32, z: i32) -> Vec<u8> {
-    encode_four_d(0x2a, actor_id, x, y, z)
+    encode_five_d(0x2a, actor_id, x, y, z, 0)
 }
 
 pub fn encode_dest_selected(id: i32, lvl_diff: i16) -> Vec<u8> {
@@ -493,7 +493,6 @@ pub fn encode_move_to_location(
     w.finish(true)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn encode_move_to_pawn(
     src_id: i32,
     dst_id: i32,
@@ -501,20 +500,14 @@ pub fn encode_move_to_pawn(
     from_x: i32,
     from_y: i32,
     from_z: i32,
-    dst_x: i32,
-    dst_y: i32,
-    dst_z: i32,
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0x60, 48);
+    let mut w = PacketWriter::with_capacity(0x60, 32);
     w.write_d(src_id)
         .write_d(dst_id)
         .write_d(distance)
         .write_d(from_x)
         .write_d(from_y)
-        .write_d(from_z)
-        .write_d(dst_x)
-        .write_d(dst_y)
-        .write_d(dst_z);
+        .write_d(from_z);
     w.finish(true)
 }
 
@@ -552,9 +545,10 @@ pub fn encode_pickup_item(actor_id: i32, item_id: i32, x: i32, y: i32, z: i32) -
 }
 
 pub fn encode_play_sound(sound: &str) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0x98, 40 + sound.len() * 2);
+    let mut w = PacketWriter::with_capacity(0x98, 48 + sound.len() * 2);
     w.write_d(0)
         .write_s(sound)
+        .write_d(0)
         .write_d(0)
         .write_d(0)
         .write_d(0)
@@ -800,15 +794,8 @@ pub fn encode_sunset() -> Vec<u8> {
     encode_empty(0x1d)
 }
 
-pub fn encode_teleport_to_location(id: i32, x: i32, y: i32, z: i32, head: i32) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0x28, 32);
-    w.write_d(id)
-        .write_d(x)
-        .write_d(y)
-        .write_d(z)
-        .write_d(0)
-        .write_d(head);
-    w.finish(true)
+pub fn encode_teleport_to_location(id: i32, x: i32, y: i32, z: i32, fast_tp: bool) -> Vec<u8> {
+    encode_five_d(0x28, id, x, y, z, i32::from(fast_tp))
 }
 
 pub fn encode_trade_done(result: bool) -> Vec<u8> {
@@ -1216,5 +1203,84 @@ mod tests {
         assert_eq!(cr.read_d().unwrap(), 5);
         assert_eq!(cr.read_b(5).unwrap(), &payload);
         assert_eq!(cr.remaining(), 10); assert!(cr.read_b(10).unwrap().iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn teleport_deselect_move_to_pawn_and_play_sound_match_c4_wire() {
+        let tp = encode_teleport_to_location(101, 10, -20, 30, false);
+        let mut tr = PacketReader::new(&tp);
+        assert_eq!(tr.opcode(), Some(0x28));
+        assert_eq!(
+            (
+                tr.read_d().unwrap(),
+                tr.read_d().unwrap(),
+                tr.read_d().unwrap(),
+                tr.read_d().unwrap(),
+                tr.read_d().unwrap(),
+            ),
+            (101, 10, -20, 30, 0)
+        );
+        // 21B body pads to 24B + 8B checksum tail = 32B.
+        assert_eq!(tp.len(), 32);
+        assert_eq!(tr.remaining(), 11);
+        assert!(tr.read_b(11).unwrap().iter().all(|&b| b == 0));
+
+        let tp_fast = encode_teleport_to_location(101, 10, -20, 30, true);
+        let mut tfr = PacketReader::new(&tp_fast);
+        assert_eq!(tfr.opcode(), Some(0x28));
+        for _ in 0..4 {
+            let _ = tfr.read_d().unwrap();
+        }
+        assert_eq!(tfr.read_d().unwrap(), 1);
+        assert_ne!(tp, tp_fast);
+
+        let desel = encode_dest_deselected(202, 11, 22, 33);
+        let mut dr = PacketReader::new(&desel);
+        assert_eq!(dr.opcode(), Some(0x2a));
+        assert_eq!(
+            (
+                dr.read_d().unwrap(),
+                dr.read_d().unwrap(),
+                dr.read_d().unwrap(),
+                dr.read_d().unwrap(),
+                dr.read_d().unwrap(),
+            ),
+            (202, 11, 22, 33, 0)
+        );
+        assert_eq!(desel.len(), 32);
+        assert_eq!(dr.remaining(), 11);
+        assert!(dr.read_b(11).unwrap().iter().all(|&b| b == 0));
+
+        let mtp = encode_move_to_pawn(10, 20, 54, 1, 2, 3);
+        let mut mr = PacketReader::new(&mtp);
+        assert_eq!(mr.opcode(), Some(0x60));
+        assert_eq!(
+            (
+                mr.read_d().unwrap(),
+                mr.read_d().unwrap(),
+                mr.read_d().unwrap(),
+                mr.read_d().unwrap(),
+                mr.read_d().unwrap(),
+                mr.read_d().unwrap(),
+            ),
+            (10, 20, 54, 1, 2, 3)
+        );
+        // 25B body pads to 28B + 4B checksum tail = 32B.
+        assert_eq!(mtp.len(), 32);
+        assert_eq!(mr.remaining(), 7);
+        assert!(mr.read_b(7).unwrap().iter().all(|&b| b == 0));
+
+        let snd = encode_play_sound("ItemSound.quest_accept");
+        let mut sr = PacketReader::new(&snd);
+        assert_eq!(sr.opcode(), Some(0x98));
+        assert_eq!(sr.read_d().unwrap(), 0);
+        assert_eq!(sr.read_s().unwrap(), "ItemSound.quest_accept");
+        for _ in 0..6 {
+            assert_eq!(sr.read_d().unwrap(), 0);
+        }
+        // 1 + 4 + 2*(22+1) + 6*4 = 75B body -> 76B -> +4B checksum tail = 80B.
+        assert_eq!(snd.len(), 80);
+        assert_eq!(sr.remaining(), 5);
+        assert!(sr.read_b(5).unwrap().iter().all(|&b| b == 0));
     }
 }

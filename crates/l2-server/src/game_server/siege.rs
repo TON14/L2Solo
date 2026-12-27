@@ -2428,39 +2428,30 @@ pub(super) fn sync_door_aoi(
     for door in arrived {
         let max_hp = door.max_hp.clamp(0, i32::MAX as i64) as i32;
         let cur_hp = door.hp.clamp(0, i32::MAX as i64) as i32;
-        let pkt = encode_door_info(
-            door.object_id as i32,
-            door.door_id as i32,
-            true,
-            door.open,
-            max_hp,
-            cur_hp,
-        );
+        let pkt = encode_door_info(door.object_id as i32, door.door_id as i32);
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
         if let Some(s) = state.sessions.get_mut(&conn_id) {
             s.known_doors.insert(door.object_id);
         }
         let siege_active = is_castle_siege_active(state, door.castle_id);
-        if siege_active || door.hp < door.max_hp {
-            let attackable = siege_active && !door.invulnerable && !door.is_destroyed();
-            let damage = if door.is_destroyed() {
-                6
-            } else if door.max_hp > 0 && door.hp < door.max_hp {
-                (((door.max_hp - door.hp) * 6) / door.max_hp).clamp(1, 5) as i32
-            } else {
-                0
-            };
-            let status = encode_door_status_update(
-                door.object_id as i32,
-                door.open,
-                damage,
-                attackable,
-                door.door_id as i32,
-                max_hp,
-                cur_hp,
-            );
-            queue_send(&mut state.sessions, conn_id, &status, outbound);
-        }
+        let attackable = siege_active && !door.invulnerable && !door.is_destroyed();
+        let damage = if door.is_destroyed() {
+            6
+        } else if door.max_hp > 0 && door.hp < door.max_hp {
+            (((door.max_hp - door.hp) * 6) / door.max_hp).clamp(1, 5) as i32
+        } else {
+            0
+        };
+        let status = encode_door_status_update(
+            door.object_id as i32,
+            door.open,
+            damage,
+            attackable,
+            door.door_id as i32,
+            max_hp,
+            cur_hp,
+        );
+        queue_send(&mut state.sessions, conn_id, &status, outbound);
     }
     for oid in departed {
         let del = encode_delete_ob(oid as i32);

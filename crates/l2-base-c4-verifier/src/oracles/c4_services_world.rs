@@ -3385,10 +3385,18 @@ fn wait_ch_door_info_exact(
         .filter_map(|p| decode_door_info(&p.body).ok())
         .find(|d| d.door_id == door_id)
         .ok_or_else(|| fail_msg(format!("{label}: missing DoorInfo(0x4c) for door {door_id}")))?;
-    if info.is_open != Some(want_open) || info.max_hp != Some(want_hp) || info.hp != Some(want_hp) {
+    let status = client
+        .packets_from(seq)
+        .filter(|p| p.opcode == Some(0x4d))
+        .filter_map(|p| decode_door_status_update(&p.body).ok())
+        .find(|d| d.door_id == door_id && d.object_id == info.object_id)
+        .ok_or_else(|| {
+            fail_msg(format!("{label}: missing DoorStatusUpdate(0x4d) for door {door_id}"))
+        })?;
+    if status.is_open != want_open || status.max_hp != want_hp || status.hp != want_hp {
         return Err(fail_ev(
-            format!("{label}: DoorInfo(0x4c) state mismatch for door {door_id}"),
-            format!("got={info:?} want_open={want_open} want_hp={want_hp}"),
+            format!("{label}: DoorStatusUpdate(0x4d) state mismatch for door {door_id}"),
+            format!("got={status:?} want_open={want_open} want_hp={want_hp}"),
         ));
     }
     Ok(info.object_id)
@@ -3555,10 +3563,18 @@ fn check_4_16_clan_hall_doors_and_catalog(
                 .filter_map(|p| decode_door_info(&p.body).ok())
                 .find(|d| d.door_id == door_id)
                 .ok_or_else(|| fail_msg(format!("live_{label}_door_{door_id}_missing_DoorInfo_0x4c")))?;
-            if info.is_open != Some(want_open) || info.max_hp != Some(want_hp) || info.hp != Some(want_hp) {
+            let status = owner
+                .packets_from(seq)
+                .filter(|p| p.opcode == Some(0x4d))
+                .filter_map(|p| decode_door_status_update(&p.body).ok())
+                .find(|d| d.door_id == door_id && d.object_id == info.object_id)
+                .ok_or_else(|| {
+                    fail_msg(format!("live_{label}_door_{door_id}_missing_DoorStatusUpdate_0x4d"))
+                })?;
+            if status.is_open != want_open || status.max_hp != want_hp || status.hp != want_hp {
                 return Err(fail_ev(
                     format!("live_{label}_door_{door_id}_unexpected_state"),
-                    format!("got={info:?} want_open={want_open} want_hp={want_hp}"),
+                    format!("got={status:?} want_open={want_open} want_hp={want_hp}"),
                 ));
             }
         }
@@ -5683,9 +5699,9 @@ fn check_d9_friend_list(
         let fl_a0 = a.wait_packet(sa, timeout, |p| p.opcode == Some(0xfa)).map_err(fail_msg)?;
         let fl_b0 = b.wait_packet(sb_ans, timeout, |p| p.opcode == Some(0xfa)).map_err(fail_msg)?;
         if decode_friend_list(&fl_a0.body).map_err(|e| fail_msg(format!("{e}")))?
-            != vec![(b_id, "HeadlessFrTwo".to_string(), true)]
+            != vec![(b_id, "HeadlessFrTwo".to_string(), true, b_id)]
             || decode_friend_list(&fl_b0.body).map_err(|e| fail_msg(format!("{e}")))?
-                != vec![(a_id, "HeadlessFrOne".to_string(), true)]
+                != vec![(a_id, "HeadlessFrOne".to_string(), true, a_id)]
         {
             return Err(fail_msg("FriendList(0xfa) mismatch on accept"));
         }
@@ -5697,7 +5713,7 @@ fn check_d9_friend_list(
         wait_sysmsg(a, ls_a, 490, "a friend list footer")?;
         let fl_a = a.wait_packet(ls_a, timeout, |p| p.opcode == Some(0xfa)).map_err(fail_msg)?;
         let rows_a = decode_friend_list(&fl_a.body).map_err(|e| fail_msg(format!("{e}")))?;
-        if rows_a != vec![(b_id, "HeadlessFrTwo".to_string(), true)] {
+        if rows_a != vec![(b_id, "HeadlessFrTwo".to_string(), true, b_id)] {
             return Err(fail_ev("a FriendList mismatch after accept", format!("{rows_a:?}")));
         }
 
@@ -5721,7 +5737,7 @@ fn check_d9_friend_list(
             .wait_packet(sa, timeout, |p| p.opcode == Some(0xfa))
             .map_err(|e| fail_ev("missing offline FriendList(0xfa)", e))?;
         if decode_friend_list(&off_list.body).map_err(|e| fail_msg(format!("{e}")))?
-            != vec![(b_id, "HeadlessFrTwo".to_string(), false)]
+            != vec![(b_id, "HeadlessFrTwo".to_string(), false, 0)]
         {
             return Err(fail_msg("offline FriendList(0xfa) mismatch"));
         }
@@ -5741,7 +5757,7 @@ fn check_d9_friend_list(
         wait_sysmsg(&mut a2, ls, 490, "relog friend list footer")?;
         let fl_off = a2.wait_packet(ls, timeout, |p| p.opcode == Some(0xfa)).map_err(fail_msg)?;
         let rows_off = decode_friend_list(&fl_off.body).map_err(|e| fail_msg(format!("{e}")))?;
-        if rows_off != vec![(b_id, "HeadlessFrTwo".to_string(), false)] {
+        if rows_off != vec![(b_id, "HeadlessFrTwo".to_string(), false, 0)] {
             a_slot = Some(a2);
             return Err(fail_ev("FriendList did not persist offline friend across relog", format!("{rows_off:?}")));
         }
@@ -5759,7 +5775,7 @@ fn check_d9_friend_list(
             .wait_packet(sa, timeout, |p| p.opcode == Some(0xfa))
             .map_err(|e| fail_ev("missing online FriendList(0xfa)", e))?;
         if decode_friend_list(&on_list.body).map_err(|e| fail_msg(format!("{e}")))?
-            != vec![(b_id, "HeadlessFrTwo".to_string(), true)]
+            != vec![(b_id, "HeadlessFrTwo".to_string(), true, b_id)]
         {
             a_slot = Some(a2);
             return Err(fail_msg("online FriendList(0xfa) mismatch"));

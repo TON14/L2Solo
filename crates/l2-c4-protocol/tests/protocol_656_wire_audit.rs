@@ -640,25 +640,24 @@ fn party_pledge_and_door_packets_exact_c4_656_layouts() {
         assert_eq!(cir.read_d().unwrap(), expected);
     }
     assert_eq!(cir.read_s().unwrap(), "AllyA");
-    assert_eq!((cir.read_d().unwrap(), cir.read_d().unwrap()), (400, 0));
+    assert_eq!(
+        (
+            cir.read_d().unwrap(),
+            cir.read_d().unwrap(),
+            cir.read_d().unwrap(),
+        ),
+        (400, 0, 0)
+    );
     assert_checksum_padding(&cl_info, &cir);
 
-    let door_bare = encode_door_info(7001, 19160001, false, true, 0, 0);
-    let mut dbr = PacketReader::new(&door_bare);
-    assert_eq!(dbr.opcode(), Some(0x4c));
+    let door = encode_door_info(7001, 19160001);
+    let mut dr = PacketReader::new(&door);
+    assert_eq!(dr.opcode(), Some(0x4c));
     assert_eq!(
-        (dbr.read_d().unwrap(), dbr.read_d().unwrap()),
+        (dr.read_d().unwrap(), dr.read_d().unwrap()),
         (7001, 19160001)
     );
-    assert_checksum_padding(&door_bare, &dbr);
-
-    let door_open = encode_door_info(7001, 19160001, true, true, 10000, 9000);
-    let mut dor = PacketReader::new(&door_open);
-    assert_eq!(dor.opcode(), Some(0x4c));
-    for expected in [7001, 19160001, 1, 1, 0, 10000, 9000, 0, 0] {
-        assert_eq!(dor.read_d().unwrap(), expected);
-    }
-    assert_checksum_padding(&door_open, &dor);
+    assert_checksum_padding(&door, &dr);
 
     let door_closed = encode_door_status_update(7001, false, 3, true, 19160001, 10000, 7000);
     let mut dcr = PacketReader::new(&door_closed);

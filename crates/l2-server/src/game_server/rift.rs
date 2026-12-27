@@ -148,11 +148,6 @@ fn move_member_entity(
     };
     super::fishing::cancel_fishing(state, conn_id, "", outbound);
     let player_id = char_id as u32;
-    let head = state
-        .sessions
-        .get(&conn_id)
-        .and_then(|s| s.actor.as_ref().map(|a| a.head))
-        .unwrap_or(0);
     let _ = state.hot_world.stop_movement(player_id);
     let _ = state
         .hot_world
@@ -173,7 +168,7 @@ fn move_member_entity(
         session.active_multisell = None;
         session.in_rift = in_rift;
     }
-    let tp_pkt = encode_teleport_to_location(player_id as i32, dest.0, dest.1, dest.2, head);
+    let tp_pkt = encode_teleport_to_location(player_id as i32, dest.0, dest.1, dest.2, false);
     broadcast_to_player_and_viewers(state, conn_id, &tp_pkt, outbound);
     true
 }
