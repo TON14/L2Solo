@@ -34491,7 +34491,7 @@
         "hp": 0,
         "itemId": 0,
         "itemCount": 0,
-        "mpConsume1": 11,
+        "mpConsume1": 12,
         "mpConsume2": 45
       },
       {
@@ -34541,7 +34541,7 @@
         "hp": 0,
         "itemId": 0,
         "itemCount": 0,
-        "mpConsume1": 13,
+        "mpConsume1": 14,
         "mpConsume2": 53
       },
       {
@@ -37391,7 +37391,7 @@
         "itemCount": 5,
         "npcId": 7,
         "reuse": 20000,
-        "mpConsume1": 11,
+        "mpConsume1": 12,
         "mpConsume2": 46
       },
       {
@@ -37403,7 +37403,7 @@
         "itemCount": 6,
         "npcId": 7,
         "reuse": 20000,
-        "mpConsume1": 12,
+        "mpConsume1": 13,
         "mpConsume2": 49
       },
       {
@@ -51008,7 +51008,7 @@
     "time": {
       "hitTime": 1000,
       "reuse": 10000,
-      "buff": 3000
+      "buff": 2000
     }
   },
   {
@@ -53344,7 +53344,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 0
+      "buff": 10000
     },
     "levels": [
       {
@@ -55904,7 +55904,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 5000
+      "buff": 20000
     },
     "levels": [
       {
@@ -55968,7 +55968,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 5000
+      "buff": 20000
     },
     "levels": [
       {
@@ -56104,7 +56104,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 12000,
-      "buff": 3000
+      "buff": 30000
     },
     "levels": [
       {
@@ -56296,7 +56296,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 3000
+      "buff": 30000
     },
     "levels": [
       {
@@ -56360,7 +56360,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 3000
+      "buff": 30000
     },
     "levels": [
       {
@@ -56424,7 +56424,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 5000
+      "buff": 20000
     },
     "levels": [
       {
@@ -56456,7 +56456,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 5000
+      "buff": 20000
     },
     "levels": [
       {
@@ -56488,7 +56488,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 5000
+      "buff": 20000
     },
     "levels": [
       {
@@ -56520,7 +56520,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 5000
+      "buff": 20000
     },
     "levels": [
       {
@@ -56616,7 +56616,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 3000
+      "buff": 30000
     },
     "levels": [
       {
@@ -56656,7 +56656,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 3000
+      "buff": 30000
     },
     "levels": [
       {
@@ -56728,7 +56728,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 30000
+      "buff": 120000
     },
     "levels": [
       {
@@ -56792,7 +56792,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 30000
+      "buff": 120000
     },
     "levels": [
       {
@@ -57064,7 +57064,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 120000
+      "buff": 60000
     },
     "levels": [
       {
@@ -57160,7 +57160,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 30000
+      "buff": 120000
     },
     "levels": [
       {
