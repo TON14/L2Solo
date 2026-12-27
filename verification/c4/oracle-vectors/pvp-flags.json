@@ -4597,7 +4597,7 @@
       "expected": {
         "pvpProperties": {
           "MinKarma": 240,
-          "MaxKarma": 10000,
+          "MaxKarma": 14400,
           "XPDivider": 260,
           "PvPVsPvPTime": 20000,
           "PvPFlagBlinkTime": 5000,

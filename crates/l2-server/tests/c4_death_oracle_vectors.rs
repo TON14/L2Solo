@@ -322,7 +322,8 @@ fn karma_death_wash_vectors_match_rust() {
             .unwrap_or(false);
         let karma = i(inputs, "karmaHeld") as i32;
         let exp = i(inputs, "exp");
-        let applied = death_karma_wash(karma, exp, pvp_zone);
+        let level = inputs.get("level").and_then(Value::as_i64).unwrap_or(1) as i32;
+        let applied = death_karma_wash(karma, exp, level, pvp_zone);
         assert_eq!(applied, i(expected, "appliedKarmaLost") as i32, "{id}: appliedKarmaLost");
         let after = (i64::from(karma) - i64::from(applied)).max(0);
         assert_eq!(after, i(expected, "karmaAfter"), "{id}: karmaAfter");

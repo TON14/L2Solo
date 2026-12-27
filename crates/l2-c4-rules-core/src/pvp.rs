@@ -9,8 +9,8 @@ pub const PVP_FLAG_MS: u64 = 20_000;
 pub const PVP_FLAG_BLINK_MS: u64 = 5_000;
 /// `Karma.MIN_KARMA`: base karma awarded for a PK kill.
 pub const PK_KILL_MIN_KARMA: i32 = 240;
-/// `Karma.MAX_KARMA`: cap for one PK kill karma award.
-pub const PK_KILL_MAX_KARMA: i32 = 10_000;
+/// `Karma.MAX_KARMA`: cap for one PK kill karma award (`14_400` in Chronicle 4).
+pub const PK_KILL_MAX_KARMA: i32 = 14_400;
 
 /// C4 `RelationChanged` bitmask constants.
 pub const RELATION_PVP_FLAG: u32 = 0x00002;
@@ -248,17 +248,21 @@ pub fn flags_attacker(target_karma: i32) -> bool {
     target_karma <= 0
 }
 
-/// `Karma.pkKillKarma`: `min(10000, 240 * max(1, floor(pk/2)) * max(1, floor(actorLevel/victimLevel)))`.
+/// Chronicle 4 PK-kill karma award based on the killer's post-kill PK count
+/// (`pk = clamp(actor_pk + 1, 0, 10_000)`):
+/// - `pk < 100`: `int(((pk - 1) * 0.5 + 1.0) * 240.0)`
+/// - `pk < 180`: `int(((pk + 1) * 0.125 + 37.5) * 240.0)`
+/// - `pk >= 180`: `14_400`
 #[inline]
-pub fn pk_kill_karma(actor_pk: i32, actor_level: i32, victim_level: i32) -> i32 {
-    let pk_multiplier = (actor_pk.max(0) / 2).max(1);
-    let actor_level = actor_level.max(1);
-    let victim_level = victim_level.max(1);
-    let level_multiplier = (actor_level / victim_level).max(1);
-    i64::from(PK_KILL_MIN_KARMA)
-        .saturating_mul(i64::from(pk_multiplier))
-        .saturating_mul(i64::from(level_multiplier))
-        .min(i64::from(PK_KILL_MAX_KARMA)) as i32
+pub fn pk_kill_karma(actor_pk: i32, _actor_level: i32, _victim_level: i32) -> i32 {
+    let pk = actor_pk.max(0).saturating_add(1).clamp(0, 10_000);
+    if pk < 100 {
+        ((f64::from(pk - 1) * 0.5 + 1.0) * 240.0) as i32
+    } else if pk < 180 {
+        ((f64::from(pk + 1) * 0.125 + 37.5) * 240.0) as i32
+    } else {
+        PK_KILL_MAX_KARMA
+    }
 }
 
 /// `PvpRules.killOutcome`:
@@ -443,13 +447,20 @@ mod tests {
 
     #[test]
     fn pk_kill_karma_matches_js_reference_vectors() {
-        // Karma.pkKillKarma parity: min(10000, 240 * max(1,floor(pk/2)) * max(1,floor(level/victim)))
-        assert_eq!(pk_kill_karma(0, 40, 20), 480);
-        assert_eq!(pk_kill_karma(1, 40, 20), 480);
-        assert_eq!(pk_kill_karma(5, 50, 10), 2_400);
-        assert_eq!(pk_kill_karma(20, 80, 1), 10_000);
+        // Post-kill PK count: actor_pk + 1 clamped to [0, 10_000].
+        assert_eq!(pk_kill_karma(-3, 10, 10), 240);
+        assert_eq!(pk_kill_karma(0, 40, 20), 240);
         assert_eq!(pk_kill_karma(0, 10, 80), 240);
         assert_eq!(pk_kill_karma(0, 0, 0), 240);
+        assert_eq!(pk_kill_karma(1, 40, 20), 360);
+        assert_eq!(pk_kill_karma(2, 40, 20), 480);
+        assert_eq!(pk_kill_karma(5, 50, 10), 840);
+        assert_eq!(pk_kill_karma(98, 40, 40), 12_000);
+        assert_eq!(pk_kill_karma(99, 40, 40), 12_030);
+        assert_eq!(pk_kill_karma(178, 40, 40), 14_400);
+        assert_eq!(pk_kill_karma(179, 40, 40), 14_400);
+        assert_eq!(pk_kill_karma(200, 80, 1), 14_400);
+        assert_eq!(pk_kill_karma(i32::MAX, 80, 1), 14_400);
     }
 
     #[test]
@@ -476,12 +487,12 @@ mod tests {
     #[test]
     fn tally_after_kill_applies_pk_pvp_and_karma() {
         let pk = tally_after_kill(0, 0, 0, 40, KillOutcome::Pk, 20);
-        assert_eq!(pk, PvpTally { pvp: 0, pk: 1, karma: 480 });
+        assert_eq!(pk, PvpTally { pvp: 0, pk: 1, karma: 240 });
         let pvp = tally_after_kill(2, 1, 0, 40, KillOutcome::Pvp, 20);
         assert_eq!(pvp, PvpTally { pvp: 3, pk: 1, karma: 0 });
         // Karma-only outcome: no PK count change, karma award reads PK before kill.
         let karma = tally_after_kill(0, 3, 10, 40, KillOutcome::Karma, 20);
-        assert_eq!(karma, PvpTally { pvp: 0, pk: 3, karma: 10 + 480 });
+        assert_eq!(karma, PvpTally { pvp: 0, pk: 3, karma: 10 + 600 });
         assert_eq!(
             tally_after_kill(1, 2, 30, 40, KillOutcome::None, 20),
             PvpTally { pvp: 1, pk: 2, karma: 30 }

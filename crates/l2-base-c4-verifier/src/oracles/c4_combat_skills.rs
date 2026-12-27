@@ -1007,23 +1007,24 @@ fn check_4_7_cast_interrupt_maxhp_and_level(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Core double-lock: c4_cast_break_chance_pct scales with damage/maxHp, level gap, and cancel_add.
-    let small_dmg_chance = c4_cast_break_chance_pct(10.0, 500.0, 40, 40, false, false, 0.0);
-    let huge_dmg_chance = c4_cast_break_chance_pct(500.0, 500.0, 40, 40, false, false, 0.0);
-    let heavy_half_hp = c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, false, 0.0);
-    let lvl_up = c4_cast_break_chance_pct(50.0, 500.0, 40, 50, false, false, 0.0);
-    let lvl_dn = c4_cast_break_chance_pct(50.0, 500.0, 50, 40, false, false, 0.0);
-    let suppressed = c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, false, -100.0);
+    // Core double-lock: c4_cast_break_chance_pct follows ratio = trunc(max(0, dmg * mul + add)) / maxHp,
+    // threshold = target_lv + MEN * 0.125 - attacker_lv.
+    let small_dmg_chance = c4_cast_break_chance_pct(10.0, 500.0, 40, 40, 20, 1.0, 0.0);
+    let huge_dmg_chance = c4_cast_break_chance_pct(500.0, 500.0, 40, 40, 20, 1.0, 0.0);
+    let heavy_half_hp = c4_cast_break_chance_pct(250.0, 500.0, 40, 40, 20, 1.0, 0.0);
+    let lvl_up = c4_cast_break_chance_pct(50.0, 500.0, 40, 50, 20, 1.0, 0.0);
+    let lvl_dn = c4_cast_break_chance_pct(50.0, 500.0, 50, 40, 20, 1.0, 0.0);
+    let suppressed = c4_cast_break_chance_pct(250.0, 500.0, 40, 40, 20, 1.0, -250.0);
     if huge_dmg_chance <= small_dmg_chance {
         gaps.push(format!("cast_break_did_not_increase_with_damage(small={small_dmg_chance:.2}%,huge={huge_dmg_chance:.2}%)"));
     }
-    if small_dmg_chance > 12.0 {
+    if small_dmg_chance > 5.0 {
         gaps.push(format!("10_dmg_ignores_maxHp_and_level_gap(chance={small_dmg_chance:.2}%)"));
     }
-    if heavy_half_hp < 90.0 {
+    if heavy_half_hp < 90.0 || heavy_half_hp > 98.0 {
         gaps.push(format!("50pct_maxHp_hit_under_interrupts(chance={heavy_half_hp:.2}%)"));
     }
-    if lvl_up <= lvl_dn || suppressed > 0.0 {
+    if lvl_up <= lvl_dn || suppressed > 5.0 {
         gaps.push(format!("cast_break_level_or_cancel_add_failed(up={lvl_up:.2},dn={lvl_dn:.2},supp={suppressed:.2})"));
     }
 

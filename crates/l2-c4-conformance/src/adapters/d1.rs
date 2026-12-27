@@ -3807,11 +3807,12 @@ fn karma_exp_wash(vector: &Value) -> Outcome {
         return Outcome::Unsupported("exp_wash needs path".to_string());
     };
     let pvp_zone = inputs.get("context").and_then(|c| jbool(c, "pvpZone"));
-    let wash = c4_karma_wash_for_experience(exp);
-    let lost = i64::from(karma_lost_for_experience(karma_held as i32, exp));
+    let level = ji(inputs, "level").unwrap_or(1) as i32;
+    let wash = c4_karma_wash_for_experience(exp, level);
+    let lost = i64::from(karma_lost_for_experience(karma_held as i32, exp, level));
     let applied = match path {
         "death_exp_loss" => match pvp_zone {
-            Some(flag) => i64::from(death_karma_wash(karma_held as i32, exp, flag)),
+            Some(flag) => i64::from(death_karma_wash(karma_held as i32, exp, level, flag)),
             None => lost,
         },
         "exp_gain" => lost,

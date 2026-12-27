@@ -188,8 +188,8 @@ fn pvp_zone_suppression(vector: &Value) -> Outcome {
         || (gm && !gm_can_drop)
         || (!victim_has_karma && killer_playable && both_clans && either_war);
     // death_karma_wash suppresses the wash for a PvP-zone victim unless the
-    // killer/target actor is a GM (exp 260 washes exactly 1 karma when not suppressed).
-    let karma_wash_suppressed = death_karma_wash(100, 260, victim_pvp && !gm) == 0;
+    // killer/target actor is a GM (exp 260 washes > 0 karma when not suppressed).
+    let karma_wash_suppressed = death_karma_wash(100, 260, 1, victim_pvp && !gm) == 0;
     // death_no_penalty_reason encodes the PvP-zone/siege-participant exemption
     // rule (PvP-zone playable killer outside siege, or siege participant killed
     // by a playable/siege-NPC killer).

@@ -1118,8 +1118,8 @@ mod tests {
     #[test]
     fn party_kill_washes_karma_per_member_from_accepted_exp() {
         // Level-20 members vs a level-20 mob with template EXP 1.0: acquired base
-        // = 20^2 * 1.0 = 400; 2-member bonus 1.3 -> 260 EXP / 1 SP each. Karma
-        // wash = floor(260/260) = 1 per member.
+        // = 20^2 * 1.0 = 400; 2-member bonus 1.3 -> 260 EXP / 1 SP each.
+        // Lv 20 karma wash = floor((260 / 5.124704707) / 15.0) = 3 per member.
         let mut f = fixture_with_mob(&[20, 20], &[0, 0], crate::config::C4_MAX_LEVEL, 20, 1.0, 1);
         {
             let mut st = f.store.lock().unwrap();
@@ -1143,10 +1143,10 @@ mod tests {
             let b = st.character_by_id(f.chars[1]).unwrap();
             assert_eq!(a.level, 20);
             assert_eq!(a.exp, 260, "A accepted its full 260 share");
-            assert_eq!(a.karma, 4, "A washed 1 karma from 260 accepted EXP");
+            assert_eq!(a.karma, 2, "A washed 3 karma from 260 accepted EXP at lv 20");
             assert_eq!(b.level, 20);
             assert_eq!(b.exp, 260, "B accepted its full 260 share");
-            assert_eq!(b.karma, 2, "B washed 1 karma from 260 accepted EXP");
+            assert_eq!(b.karma, 0, "B washed 3 karma from 260 accepted EXP at lv 20");
             assert_eq!(a.sp + b.sp, 1, "1 SP remainder conserved between A and B");
             let earned = earned_messages(&out);
             assert_eq!(earned.len(), 2, "{earned:?}");

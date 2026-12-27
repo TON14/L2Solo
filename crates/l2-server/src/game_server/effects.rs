@@ -844,6 +844,7 @@ pub(super) fn roll_effect_land(
         STAT_WIT => (STAT_WIT, js_round(target_info.base_wit).clamp(0.0, 99.0) as i32),
         _ => (STAT_NONE, 20),
     };
+    let resist_mod = target_info.trait_resist_modifier * target_info.debuff_vuln_mul;
     let chance = calc_skill_effect_success_rate(
         semantic.base_land_rate.unwrap_or(100.0),
         magic,
@@ -859,15 +860,10 @@ pub(super) fn roll_effect_land(
             .or(semantic.magic_level)
             .unwrap_or(0.0),
         effect_depend,
-        target_info.trait_resist_modifier,
+        resist_mod,
         stat_code,
         stat_val,
     );
-    let chance = if chance > 0.0 && target_info.debuff_vuln_mul != 1.0 {
-        (chance * target_info.debuff_vuln_mul).clamp(0.0, 95.0)
-    } else {
-        chance
-    };
     let roll = state.npc_world.rng.next_f64();
     if chance > 0.0 && chance >= roll * 100.0 {
         return true;

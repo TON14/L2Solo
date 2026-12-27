@@ -82,10 +82,10 @@ pub fn c4_split_mp_consume(
     }
 }
 
-/// Chronicle 4 cast-interrupt chance in percent (`[0.0, 99.0]`), scaling with
-/// `damage / target_max_hp`, attacker-vs-target level difference, critical hits,
-/// magic damage, and additive `cancel_add` (e.g. Concentration reduces break chance).
-/// Heavy hits (`damage >= 50%` of `target_max_hp`) start at `95%` before `cancel_add`.
+/// Chronicle 4 cast-interrupt chance in percent (`[0.0, 98.0]`):
+/// `ratio = trunc(max(0, damage * cancel_mul + cancel_add)) / target_max_hp`;
+/// if `target_level + target_men * 0.125 - attacker_level < ratio * 100.0`,
+/// returns `clamp(floor(ratio * 200.0), 0.0, 98.0)`, otherwise `5.0`.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub fn c4_cast_break_chance_pct(
@@ -93,22 +93,24 @@ pub fn c4_cast_break_chance_pct(
     target_max_hp: f64,
     target_level: i32,
     attacker_level: i32,
-    is_crit: bool,
-    is_magic: bool,
+    target_men: i32,
+    cancel_mul: f64,
     cancel_add: f64,
 ) -> f64 {
     if !damage.is_finite() || !target_max_hp.is_finite() || damage <= 0.0 || target_max_hp <= 0.0 {
         return 0.0;
     }
-    let crit_adj = if is_crit { 15.0 } else { 0.0 };
-    let magic_adj = if is_magic { 5.0 } else { 0.0 };
-    let cancel = if cancel_add.is_finite() { cancel_add } else { 0.0 };
-    if damage >= target_max_hp * 0.5 {
-        return (95.0_f64 + crit_adj + magic_adj + cancel).clamp(0.0, 99.0);
+    let mul = if cancel_mul.is_finite() { cancel_mul } else { 1.0 };
+    let add = if cancel_add.is_finite() { cancel_add } else { 0.0 };
+    let adj_damage = (damage * mul + add).trunc().max(0.0);
+    let ratio = adj_damage / target_max_hp;
+    let threshold =
+        f64::from(target_level) + f64::from(target_men) * 0.125 - f64::from(attacker_level);
+    if threshold < ratio * 100.0 {
+        (ratio * 200.0).floor().clamp(0.0, 98.0)
+    } else {
+        5.0
     }
-    let base = (damage / target_max_hp) * 180.0;
-    let level_adj = f64::from(attacker_level.saturating_sub(target_level)) * 1.5;
-    (base + level_adj + crit_adj + magic_adj + cancel).clamp(0.0, 99.0)
 }
 
 /// Evaluates whether a hit interrupts an active player cast for `roll_0_to_100` in `[0, 100)`.
@@ -119,8 +121,8 @@ pub fn c4_cast_break_rolls(
     target_max_hp: f64,
     target_level: i32,
     attacker_level: i32,
-    is_crit: bool,
-    is_magic: bool,
+    target_men: i32,
+    cancel_mul: f64,
     cancel_add: f64,
     roll_0_to_100: f64,
 ) -> bool {
@@ -132,8 +134,8 @@ pub fn c4_cast_break_rolls(
         target_max_hp,
         target_level,
         attacker_level,
-        is_crit,
-        is_magic,
+        target_men,
+        cancel_mul,
         cancel_add,
     );
     pct > 0.0 && roll_0_to_100 < pct
@@ -246,44 +248,40 @@ mod tests {
 
     #[test]
     fn cast_break_scales_with_max_hp_level_crit_magic_and_cancel_add() {
-        assert_eq!(c4_cast_break_chance_pct(0.0, 500.0, 40, 40, false, false, 0.0), 0.0);
-        assert_eq!(c4_cast_break_chance_pct(50.0, 0.0, 40, 40, false, false, 0.0), 0.0);
-        assert_eq!(c4_cast_break_chance_pct(f64::NAN, 500.0, 40, 40, false, false, 0.0), 0.0);
-        assert_eq!(c4_cast_break_chance_pct(50.0, f64::NAN, 40, 40, false, false, 0.0), 0.0);
+        assert_eq!(c4_cast_break_chance_pct(0.0, 500.0, 40, 40, 20, 1.0, 0.0), 0.0);
+        assert_eq!(c4_cast_break_chance_pct(50.0, 0.0, 40, 40, 20, 1.0, 0.0), 0.0);
+        assert_eq!(c4_cast_break_chance_pct(f64::NAN, 500.0, 40, 40, 20, 1.0, 0.0), 0.0);
+        assert_eq!(c4_cast_break_chance_pct(50.0, f64::NAN, 40, 40, 20, 1.0, 0.0), 0.0);
 
-        let tiny = c4_cast_break_chance_pct(10.0, 500.0, 40, 40, false, false, 0.0);
-        assert!((tiny - 3.6).abs() < 1e-9);
-        assert!(tiny < 12.0);
+        // Positive/negative controls around threshold = target_lv + MEN*0.125 - attacker_lv.
+        // At equal lv=20 and MEN=24, threshold = 3.0.
+        assert_eq!(c4_cast_break_chance_pct(1.0, 100.0, 20, 20, 24, 1.0, 0.0), 5.0);
+        assert_eq!(c4_cast_break_chance_pct(3.0, 100.0, 20, 20, 24, 1.0, 0.0), 5.0);
+        assert_eq!(c4_cast_break_chance_pct(4.0, 100.0, 20, 20, 24, 1.0, 0.0), 8.0);
+        assert_eq!(c4_cast_break_chance_pct(50.0, 500.0, 50, 40, 20, 1.0, 0.0), 5.0);
+        assert_eq!(c4_cast_break_chance_pct(50.0, 500.0, 40, 40, 20, 1.0, 0.0), 20.0);
+        assert_eq!(c4_cast_break_chance_pct(50.0, 500.0, 40, 50, 20, 1.0, 0.0), 20.0);
+        // Higher MEN raises threshold and prevents scaling past 5%.
+        assert_eq!(c4_cast_break_chance_pct(4.0, 100.0, 20, 20, 40, 1.0, 0.0), 5.0);
 
-        let lower_lvl = c4_cast_break_chance_pct(50.0, 500.0, 50, 40, false, false, 0.0);
-        let equal_lvl = c4_cast_break_chance_pct(50.0, 500.0, 40, 40, false, false, 0.0);
-        let higher_lvl = c4_cast_break_chance_pct(50.0, 500.0, 40, 50, false, false, 0.0);
-        assert!((equal_lvl - 18.0).abs() < 1e-9);
-        assert!((lower_lvl - 3.0).abs() < 1e-9);
-        assert!((higher_lvl - 33.0).abs() < 1e-9);
+        // 50% maxHp caps at 98%; cancel_mul/cancel_add scale and subtract damage before trunc.
+        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, 20, 1.0, 0.0), 98.0);
+        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, 20, 0.5, 0.0), 50.0);
+        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, 20, 1.0, -100.0), 60.0);
+        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, 20, 1.0, -250.0), 5.0);
+        assert_eq!(c4_cast_break_chance_pct(50.0, 500.0, 40, 40, 20, 1.0, -18.0), 12.0);
+        assert_eq!(c4_cast_break_chance_pct(50.0, 500.0, 40, 40, 20, f64::NAN, f64::NAN), 20.0);
+        // Attacker far above target with tiny damage enters ratio*200 branch (floor=2).
+        assert_eq!(c4_cast_break_chance_pct(1.0, 100.0, 20, 30, 24, 1.0, 0.0), 2.0);
+        // Tiny hit from Lv1 on Lv60 stays at 5.0% floor branch.
+        assert_eq!(c4_cast_break_chance_pct(5.0, 1500.0, 60, 1, 20, 1.0, 0.0), 5.0);
 
-        let crit = c4_cast_break_chance_pct(50.0, 500.0, 40, 40, true, false, 0.0);
-        assert!((crit - 33.0).abs() < 1e-9);
-        let magic = c4_cast_break_chance_pct(50.0, 500.0, 40, 40, false, true, 0.0);
-        assert!((magic - 23.0).abs() < 1e-9);
-
-        // Exactly 50% maxHp triggers the heavy-hit threshold, still respecting cancel_add.
-        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, false, 0.0), 95.0);
-        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, true, false, -10.0), 99.0);
-        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, true, -10.0), 90.0);
-        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, true, true, 0.0), 99.0);
-        assert_eq!(c4_cast_break_chance_pct(250.0, 500.0, 40, 40, false, false, -100.0), 0.0);
-        assert_eq!(c4_cast_break_chance_pct(50.0, 500.0, 40, 40, false, false, -10.0), 8.0);
-        assert_eq!(c4_cast_break_chance_pct(50.0, 500.0, 40, 40, false, false, f64::NAN), 18.0);
-        // Tiny hit from Lv1 on Lv60 clamps to 0.0.
-        assert_eq!(c4_cast_break_chance_pct(5.0, 1500.0, 60, 1, false, false, 0.0), 0.0);
-
-        assert!(c4_cast_break_rolls(50.0, 500.0, 40, 40, false, false, 0.0, 17.99));
-        assert!(!c4_cast_break_rolls(50.0, 500.0, 40, 40, false, false, 0.0, 18.0));
-        assert!(!c4_cast_break_rolls(250.0, 500.0, 40, 40, false, false, -100.0, 50.0));
-        assert!(!c4_cast_break_rolls(0.0, 500.0, 40, 40, false, false, 0.0, 0.0));
-        assert!(!c4_cast_break_rolls(0.0, 500.0, 40, 40, false, false, 0.0, -1.0));
-        assert!(!c4_cast_break_rolls(500.0, 500.0, 40, 40, false, false, 0.0, f64::NAN));
+        assert!(c4_cast_break_rolls(50.0, 500.0, 40, 40, 20, 1.0, 0.0, 19.99));
+        assert!(!c4_cast_break_rolls(50.0, 500.0, 40, 40, 20, 1.0, 0.0, 20.0));
+        assert!(!c4_cast_break_rolls(250.0, 500.0, 40, 40, 20, 1.0, -250.0, 50.0));
+        assert!(!c4_cast_break_rolls(0.0, 500.0, 40, 40, 20, 1.0, 0.0, 0.0));
+        assert!(!c4_cast_break_rolls(0.0, 500.0, 40, 40, 20, 1.0, 0.0, -1.0));
+        assert!(!c4_cast_break_rolls(500.0, 500.0, 40, 40, 20, 1.0, 0.0, f64::NAN));
     }
 
     #[test]

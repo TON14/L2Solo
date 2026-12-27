@@ -8832,7 +8832,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             &mut out,
         );
         assert_eq!(dealt, 10);
-        // Base 29 * 10 = 290 EXP; 2 * 10 = 20 SP. Karma wash = floor(290/260) = 1.
+        // Base 29 * 10 = 290 EXP; 2 * 10 = 20 SP. Lv 1 karma wash = floor(290 / 0.772184315 / 15) = 25.
         let texts = console_texts(&out);
         assert_eq!(
             texts.iter().find(|(id, _)| *id == 95).map(|(_, p)| p.clone()),
@@ -8842,7 +8842,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             let st = store.lock().unwrap();
             let ch = st.character_by_id(i64::from(player_id)).unwrap();
             assert_eq!(ch.exp, 290);
-            assert_eq!(ch.karma, 499, "1 karma washed per 260 accepted EXP");
+            assert_eq!(ch.karma, 475, "lv 1 karma washed 25 from 290 accepted EXP");
             let uis = player_user_info_states(&out, player_id as i32);
             assert!(uis
                 .iter()
@@ -8856,7 +8856,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             .as_ref()
             .unwrap()
             .karma;
-        assert_eq!(actor_karma, 499, "session actor karma refreshed");
+        assert_eq!(actor_karma, 475, "session actor karma refreshed");
 
         // Negative control: no karma means no wash.
         let (world_data, store, mut state, player_id, gremlin_id, _helper_id) =
@@ -9390,14 +9390,14 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             "MagicSkillCanceld (0x49) must be broadcast"
         );
 
-        // Negative control 1: identical seed & damage with cancelAdd = -100 (clamped to 1%)
-        // does not break the cast.
+        // Negative control 1: identical seed & damage with cancelAdd = -200 (reduces
+        // effective damage to 0, leaving 5% floor chance) does not break on mid roll.
         let _ = state
             .hot_world
             .set_vitals(player_id, 500.0, 500.0, 100.0, 100.0, 0.0, 0.0);
         {
             let sess = state.sessions.get_mut(&1).unwrap();
-            sess.actor.as_mut().unwrap().combat.cancel_add = -100.0;
+            sess.actor.as_mut().unwrap().combat.cancel_add = -200.0;
             sess.combat.active_cast = Some(test_active_cast(gremlin_id));
         }
         state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed_for_mid_roll);
@@ -9406,7 +9406,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert_eq!(dealt2, 200);
         assert!(
             state.sessions[&1].combat.active_cast.is_some(),
-            "cancelAdd=-100 clamps chance to 1% and must not break on mid roll"
+            "cancelAdd=-200 clamps effective damage to 0 (5% floor) and must not break on mid roll"
         );
         assert!(
             !outgoing_bodies(&out).iter().any(|b| b.first() == Some(&0x49)),

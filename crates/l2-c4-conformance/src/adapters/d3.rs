@@ -6009,21 +6009,16 @@ fn hit_cast_break(vector: &Value) -> Outcome {
         Some(max_hp),
         Some(target_lv_i),
         Some(attacker_lv_i),
-        Some(is_crit),
-        Some(is_magic),
         Some(cancel_add),
     ) = (
         opt_f(inputs, "damage"),
         opt_f(inputs, "maxHp"),
         i(inputs, "targetLevel"),
         i(inputs, "attackerLevel"),
-        b(inputs, "isCrit"),
-        b(inputs, "isMagic"),
         opt_f(inputs, "cancelAdd"),
     ) else {
         return Outcome::Unsupported(
-            "hit.cast_break: missing damage/maxHp/targetLevel/attackerLevel/isCrit/isMagic/cancelAdd"
-                .into(),
+            "hit.cast_break: missing damage/maxHp/targetLevel/attackerLevel/cancelAdd".into(),
         );
     };
     let (Ok(target_level), Ok(attacker_level)) =
@@ -6031,13 +6026,15 @@ fn hit_cast_break(vector: &Value) -> Outcome {
     else {
         return Outcome::Unsupported("hit.cast_break: level out of i32".into());
     };
+    let target_men = i(inputs, "men").unwrap_or(20) as i32;
+    let cancel_mul = opt_f(inputs, "cancelMul").unwrap_or(1.0);
     let chance = c4_cast_break_chance_pct(
         damage,
         max_hp,
         target_level,
         attacker_level,
-        is_crit,
-        is_magic,
+        target_men,
+        cancel_mul,
         cancel_add,
     );
     let mut diffs = Vec::new();
@@ -6057,8 +6054,8 @@ fn hit_cast_break(vector: &Value) -> Outcome {
                 max_hp,
                 target_level,
                 attacker_level,
-                is_crit,
-                is_magic,
+                target_men,
+                cancel_mul,
                 cancel_add,
                 roll,
             ),
