@@ -4604,10 +4604,10 @@ pub(super) mod tests {
         );
         assert_eq!(state.sessions[&1].expertise_penalty, 1);
 
-        // Level 20 alone does not teach Expertise to a starter class, so the
-        // penalty remains; advancing to Cleric (15) learns Expertise and clears it.
+        // Skipping auto-learn at level 20 keeps the D-grade penalty active on a
+        // starter class; advancing to Cleric (15) learns Expertise (239) and clears it.
         let mut level_out = Vec::new();
-        runtime.on_html_link(&mut state, 1, "admin-set-level 20", &mut level_out);
+        runtime.on_html_link(&mut state, 1, "admin-set-level 20 nolearn", &mut level_out);
         assert_eq!(state.sessions[&1].expertise_penalty, 1);
         state.sessions.get_mut(&1).unwrap().active_admin_panel = true;
         let mut class_out = Vec::new();
@@ -4623,6 +4623,72 @@ pub(super) mod tests {
         assert!(
             ch.passive_skills.iter().any(|&(self_id, _)| self_id == 239),
             "Cleric at level 20 must have learned Expertise (239)"
+        );
+    }
+
+    #[test]
+    fn starter_class_learns_expertise_d_at_level_20_and_clears_penalty() {
+        let (_temp, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let char_id = {
+            let mut st = runtime.store.lock().unwrap();
+            st.ensure_account("headless_1", "test").unwrap();
+            st.create_character(NewCharacterSpec {
+                username: "headless_1".to_string(),
+                name: "AdmGradeBase".to_string(),
+                class_id: 10,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 1,
+                hp: 100.0,
+                max_hp: 100.0,
+                mp: 50.0,
+                max_mp: 50.0,
+                cp: 40.0,
+                max_cp: 40.0,
+                loc_x: 100,
+                loc_y: 100,
+                loc_z: 0,
+                starter_items: vec![NewItemSpec {
+                    self_id: 69,
+                    name: "Bastard Sword".to_string(),
+                    amount: 1,
+                    equipped: true,
+                    slot: 7,
+                    class1: 0,
+                    class2: 0,
+                }],
+                starter_skills: Vec::new(),
+                starter_shortcuts: Vec::new(),
+            })
+            .unwrap()
+            .id
+        };
+        let mut session = ConnSession::new([0u8; 8]);
+        session.phase = ConnPhase::Lobby;
+        session.username = Some("headless_1".to_string());
+        session.selected_char_id = Some(char_id);
+        state.sessions.insert(1, session);
+
+        let mut out = Vec::new();
+        runtime.on_enter_world(&mut state, 1, &mut out);
+        assert_eq!(state.sessions[&1].expertise_penalty, 1);
+
+        // In canonical C4, base classes acquire Expertise D (239 lv1) at level 20.
+        let mut lv19_out = Vec::new();
+        runtime.on_html_link(&mut state, 1, "admin-set-level 19", &mut lv19_out);
+        assert_eq!(state.sessions[&1].expertise_penalty, 1, "level 19 must stay penalized");
+
+        let mut lv20_out = Vec::new();
+        runtime.on_html_link(&mut state, 1, "admin-set-level 20", &mut lv20_out);
+        assert_eq!(state.sessions[&1].expertise_penalty, 0, "level 20 must learn Expertise D");
+        let ch = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+        assert!(
+            ch.passive_skills.iter().any(|&(self_id, lv)| self_id == 239 && lv == 1),
+            "Human Mystic at level 20 must know Expertise D (239 lv1)"
         );
     }
 

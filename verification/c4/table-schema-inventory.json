@@ -52,7 +52,7 @@
   ],
   "counts": {
     "tables": 14,
-    "totalBytes": 9165891,
+    "totalBytes": 9258366,
     "ruleConsumers": 28
   },
   "tables": [
@@ -86,8 +86,8 @@
     },
     {
       "path": "data/Skills/Active/active.json",
-      "sha256": "7b75badc1168c1733e6e8d57fa0d6d29934c5600de3c51ef5a5072230c53ad4a",
-      "bytes": 1661000,
+      "sha256": "b97e8eade504272ddd9f3cb6a0c6fc31baadd075fed63bd2e736f009c066d8df",
+      "bytes": 1686872,
       "rows": 1270,
       "consumers": [
         "resurrect.skill_recovery",
@@ -114,9 +114,9 @@
     },
     {
       "path": "data/Skills/Passive/passive.json",
-      "sha256": "1e79d77fe9dd574934107c31e960e0b8603ec12881521ee85b60e86b9c5b733e",
-      "bytes": 338845,
-      "rows": 563,
+      "sha256": "86815683c03eecc3f9c97eb3307174bd78fccca9373999d40daaaf396c7ea50e",
+      "bytes": 400311,
+      "rows": 564,
       "consumers": [
         "progression.level_up_skills",
         "resurrect.pet"
@@ -155,8 +155,8 @@
     },
     {
       "path": "data/Skills/Tree/tree.json",
-      "sha256": "0f1b0e81ba65b94dc2a3dffd375bc023158b5f75f47b2d6d0b5caa81b42c20ec",
-      "bytes": 670061,
+      "sha256": "9b160404158bb2412c81c22235d2f3f98bef5206eaf16fa215d11a133997f8ca",
+      "bytes": 675198,
       "rows": 89,
       "consumers": [
         "progression.level_up_skills"
@@ -164,7 +164,7 @@
       "invariants": [
         "89 class trees",
         "510 distinct skill ids",
-        "1,638 tree level entries",
+        "1,647 tree level entries",
         "0 tree ids missing from active+passive+switch definitions",
         "each row has level and pLevel"
       ],

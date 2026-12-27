@@ -258,3 +258,207 @@ fn all_active_skills_have_explicit_rules_in_skill_rules_data() {
     // Negative control: unknown skill ID is absent from RULES
     assert!(RULES.binary_search_by_key(&999_999, |r| r.skill_id).is_err());
 }
+
+#[test]
+fn c4_skill_tree_base_classes_include_expertise_and_common_craft_only() {
+    let tree = read_json("Skills/Tree/tree.json");
+    let classes = tree.as_array().expect("tree.json array");
+    let base_classes = [0_i64, 10, 18, 25, 31, 38, 44, 49, 53];
+    let expected_expertise: Vec<(i64, i64, i64)> =
+        vec![(1, 20, 0), (2, 40, 0), (3, 52, 0), (4, 61, 0), (5, 76, 0)];
+    let expected_common_craft: Vec<(i64, i64, i64)> = vec![
+        (1, 5, 0),
+        (2, 20, 0),
+        (3, 28, 0),
+        (4, 36, 0),
+        (5, 43, 0),
+        (6, 49, 0),
+        (7, 55, 0),
+        (8, 62, 0),
+        (9, 70, 0),
+    ];
+
+    let levels_of = |class_id: i64, skill_id: i64| -> Option<Vec<(i64, i64, i64)>> {
+        let cls = classes
+            .iter()
+            .find(|c| c.get("classId").and_then(Value::as_i64) == Some(class_id))?;
+        let skill = cls["skills"]
+            .as_array()?
+            .iter()
+            .find(|s| s.get("selfId").and_then(Value::as_i64) == Some(skill_id))?;
+        Some(
+            skill["levels"]
+                .as_array()?
+                .iter()
+                .map(|lv| {
+                    (
+                        lv["level"].as_i64().unwrap(),
+                        lv["pLevel"].as_i64().unwrap(),
+                        lv["sp"].as_i64().unwrap(),
+                    )
+                })
+                .collect(),
+        )
+    };
+
+    for cid in base_classes {
+        assert_eq!(
+            levels_of(cid, 239).as_deref(),
+            Some(expected_expertise.as_slice()),
+            "base class {cid} Expertise (239)"
+        );
+        assert_eq!(
+            levels_of(cid, 1320).as_deref(),
+            Some(expected_common_craft.as_slice()),
+            "base class {cid} Create Common Item (1320)"
+        );
+    }
+    // Expand Dwarven Craft (1368) requires Proof of Catching a Fish (7609) and must stay out of
+    // auto-learn / 0-SP tree.json until fishing-ticket acquisition gating is modeled.
+    assert!(levels_of(53, 1368).is_none());
+    assert!(levels_of(0, 1368).is_none());
+}
+
+#[test]
+fn c4_truncated_skills_reach_max_levels_and_added_skills_load() {
+    use l2_server::data_loader::LoadedWorldData;
+    use l2_skills_core::skill_rules_data::RULES;
+
+    let world = LoadedWorldData::load_from_dir(&data_dir()).expect("load world data");
+    let expected_levels: &[(u32, i32)] = &[
+        (101, 40),
+        (102, 16),
+        (105, 24),
+        (115, 17),
+        (122, 15),
+        (129, 5),
+        (144, 37),
+        (146, 45),
+        (147, 51),
+        (148, 8),
+        (171, 8),
+        (172, 9),
+        (191, 6),
+        (193, 6),
+        (205, 45),
+        (208, 52),
+        (209, 45),
+        (210, 45),
+        (211, 10),
+        (212, 8),
+        (213, 8),
+        (216, 45),
+        (217, 45),
+        (227, 50),
+        (229, 7),
+        (231, 50),
+        (233, 47),
+        (234, 41),
+        (235, 41),
+        (236, 41),
+        (249, 42),
+        (250, 42),
+        (251, 45),
+        (252, 45),
+        (253, 43),
+        (257, 45),
+        (258, 33),
+        (259, 33),
+        (263, 37),
+        (285, 27),
+        (1069, 42),
+        (4012, 6),
+        (4051, 20),
+        (4071, 6),
+        (4084, 10),
+        (4116, 10),
+        (4118, 12),
+        (4262, 2),
+        (4265, 3),
+        (4266, 3),
+        (4710, 12),
+        (4711, 12),
+        (4712, 12),
+        (4713, 12),
+    ];
+    for &(sid, expected_lv) in expected_levels {
+        let def = world
+            .skill_def(sid)
+            .unwrap_or_else(|| panic!("missing loaded skill {sid}"));
+        assert!(
+            def.levels.contains(&expected_lv),
+            "skill {sid} missing canonical level {expected_lv} (max={:?})",
+            def.levels.iter().max()
+        );
+    }
+    // Check Stun Shot (101) lv40 exact C4 values and negative control lv41.
+    let stun = world.skill_def(101).unwrap();
+    let lv40 = stun.level_defs.iter().find(|l| l.level == 40).unwrap();
+    assert_eq!(lv40.power as i64, 1827);
+    assert_eq!(lv40.mp as i64, 166);
+    assert!(!stun.levels.contains(&41));
+
+    // Cubic Heal (4051) lv20 carries newbie magicLevel 18; Holiday buffs are active spells
+    // sharing exact stack families and resolved stack orders with Wind Walk / Might / Shield.
+    let cubic = world.skill_def(4051).unwrap();
+    let c20 = cubic.level_defs.iter().find(|l| l.level == 20).unwrap();
+    assert_eq!(c20.magic_level, Some(18));
+    assert_eq!(c20.power as i64, 68);
+    for (sid, expected_lv, base_id, base_lv, fam, order) in [
+        (4262_u32, 2, 1204_i32, 2, "SpeedUp", 33.0_f64),
+        (4265, 3, 1068, 3, "pAtk", 1.15),
+        (4266, 3, 1040, 3, "pDef", 1.15),
+    ] {
+        let def = world.skill_def(sid).unwrap();
+        assert!(!def.passive, "holiday buff {sid} must be active");
+        assert!(def.spell, "holiday buff {sid} must be magic");
+        assert!(def.levels.contains(&expected_lv));
+        let h_rule = l2_skills_core::skill_rules::resolve_rule(
+            sid as i32, expected_lv, &def.name, 0.0, 1_200_000.0, true, 400.0,
+        );
+        let b_rule = l2_skills_core::skill_rules::resolve_rule(
+            base_id, base_lv, "", 0.0, 1_200_000.0, true, 400.0,
+        );
+        assert_eq!(h_rule.stack_family.as_deref(), Some(fam));
+        assert_eq!(h_rule.stack_order, Some(order));
+        assert_eq!(h_rule.stack_family, b_rule.stack_family);
+        assert_eq!(h_rule.stack_order, b_rule.stack_order);
+    }
+
+    // Pet skills 4710..4713 stay synchronized across Skills/Active and Npcs/Skills/active.
+    let npc_active = read_json("Npcs/Skills/active.json");
+    let npc_rows = descendants(&npc_active, "skills");
+    for sid in 4710_i64..=4713 {
+        let row = find_self_id(npc_rows, sid);
+        let levels = row["levels"].as_array().unwrap();
+        assert_eq!(levels.len(), 12, "npc active pet skill {sid} level count");
+        assert!(levels.iter().any(|l| l["level"].as_i64() == Some(12)));
+        assert!(!levels.iter().any(|l| l["level"].as_i64() == Some(13)));
+    }
+
+    // All 6 newly added real C4 skills load cleanly and 4217/4235 have explicit rules.
+    for (sid, passive) in [
+        (1316_u32, true),
+        (1317, true),
+        (1318, true),
+        (1319, true),
+        (4217, false),
+        (4235, false),
+    ] {
+        let def = world
+            .skill_def(sid)
+            .unwrap_or_else(|| panic!("missing newly added skill {sid}"));
+        assert_eq!(def.passive, passive, "skill {sid} passive flag");
+        assert!(def.levels.contains(&1), "skill {sid} level 1");
+    }
+    for sid in [4217_i32, 4235] {
+        assert!(
+            RULES.binary_search_by_key(&sid, |r| r.skill_id).is_ok(),
+            "missing rule entry for {sid}"
+        );
+    }
+    // Negative control: deleted/unused skills remain excluded.
+    for sid in 240_u32..=243 {
+        assert!(world.skill_def(sid).is_none());
+    }
+}

@@ -189,7 +189,7 @@
       "expected": {
         "classes": 89,
         "distinctSkillIds": 510,
-        "entries": 1638,
+        "entries": 1647,
         "missingDefinitions": 0,
         "pLevelMin": 1,
         "pLevelMax": 78
