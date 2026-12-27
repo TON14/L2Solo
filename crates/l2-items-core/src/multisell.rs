@@ -14,6 +14,9 @@ pub const GALLADUCCI_NPC_ID: u32 = 7097;
 pub const ALEXANDRIA_NPC_ID: u32 = 7098;
 pub const SANTA_NPC_ID: u32 = 12617;
 const PUSHKIN_NPC_ID: u32 = 7300;
+/// Duty-free Seven Signs A/S dual-sword products served strictly by lists `211` and `216`
+/// (excluded from taxable Pushkin list `7300` so castle tax never hits duty-free SSQ crafts).
+const SSQ_DUTY_FREE_DUAL_IDS: &[u32] = &[5233, 5705, 5706, 6580];
 /// Canonical C4 town-blacksmith equal-tier D-grade weapon exchange list:
 /// taxable (`duty_free = false`, Adena fee) and preserves enchantment (`keep_enchanted = true`).
 pub const BLACKSMITH_D_EXCHANGE_LIST_ID: u32 = 1001;
@@ -175,7 +178,11 @@ pub fn fetch_for_npc(list_id: u32) -> Vec<MultiSellEntry> {
             };
             dual_swords::COMBINATIONS
                 .iter()
-                .filter(|c| c.station_key == station.key)
+                .filter(|c| {
+                    c.station_key == station.key
+                        && (other != PUSHKIN_NPC_ID
+                            || !SSQ_DUTY_FREE_DUAL_IDS.contains(&(c.product_id as u32)))
+                })
                 .map(|c| {
                     let extras = multisell_data::dual_sword_extra_ingredients(c.product_id as u32);
                     let mut req = Vec::with_capacity(2 + extras.len());
@@ -336,7 +343,13 @@ mod tests {
         assert!(is_dual_sword_smith(7300));
         assert!(!is_dual_sword_smith(GALLADUCCI_NPC_ID));
         let pushkin = fetch_for_npc(7300);
-        assert_eq!(pushkin.len(), 64);
+        assert_eq!(pushkin.len(), 60);
+        assert!(
+            pushkin
+                .iter()
+                .all(|e| !SSQ_DUTY_FREE_DUAL_IDS.contains(&e.result.self_id)),
+            "duty-free SSQ duals (211/216) must not appear on taxable Pushkin 7300"
+        );
         assert_eq!(pushkin[0].result.self_id, 2516);
         assert_eq!(
             pushkin[0].required,
@@ -364,7 +377,8 @@ mod tests {
         assert_eq!(town_blacksmith_dual_swords(), pushkin);
         assert_eq!(fetch_for_npc(SANTA_NPC_ID).len(), 13);
 
-        // Catalog metadata: 1001 is taxable + keep_enchanted; 7097/7098/7300/12617 are duty-free + +0 only.
+        // Catalog metadata: 1001 is taxable + keep_enchanted; 7300/7678/7846 are taxable + +0 only;
+        // 7097/7098/12617 are duty-free + +0 only.
         let exch = fetch_list(BLACKSMITH_D_EXCHANGE_LIST_ID).expect("list 1001");
         assert!(!exch.duty_free);
         assert!(exch.keep_enchanted);

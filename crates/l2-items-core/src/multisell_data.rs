@@ -29,8 +29,8 @@ const fn ri(self_id: u32, amount: i64) -> RawMultiSellItem {
     RawMultiSellItem { self_id, amount }
 }
 
-/// Non-sword ingredients required for each dual-sword product ID across
-/// Pushkin (`7300`), Helton (`7678`), and Wilbert (`7846`).
+/// Non-sword ingredients required for each taxable dual-sword product ID across
+/// Pushkin (`7300`, list `3`), Helton (`7678`, list `5`), and Wilbert (`7846`, list `6`).
 pub(crate) fn dual_sword_extra_ingredients(product_id: u32) -> &'static [RawMultiSellItem] {
     match DUAL_SWORD_EXTRAS.binary_search_by_key(&product_id, |&(pid, _)| pid) {
         Ok(idx) => DUAL_SWORD_EXTRAS[idx].1,
@@ -150,10 +150,6 @@ const DUAL_SWORD_EXTRAS: &[(u32, &[RawMultiSellItem])] = &[
     (2624, &[ri(1875, 45)]),
     (2625, &[ri(1875, 490)]),
     (2626, &[ri(1875, 500)]),
-    (5233, &[ri(5126, 1), ri(5575, 1953000)]),
-    (5705, &[ri(5126, 1), ri(5575, 3989000)]),
-    (5706, &[ri(5126, 1), ri(5575, 2310000)]),
-    (6580, &[ri(5126, 1), ri(5575, 3600000)]),
 ];
 
 const LIST_4: &[RawMultiSellEntry] = &[

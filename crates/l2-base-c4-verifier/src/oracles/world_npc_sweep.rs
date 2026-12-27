@@ -2147,6 +2147,18 @@ fn run_double_lock_transactions(
             return Err(format!("7084 Saber DB qty mismatch: {saber_pre} -> {saber_mid}"));
         }
         let (_, _, dcry_pre) = db_char_adena_and_item(db_path, ch, 1458)?;
+        let seq_adm_dcry = client.next_seq();
+        client.say(".admin", 0, None)?;
+        let adm_dcry_html = client
+            .wait_packet(seq_adm_dcry, timeout, |p| p.opcode == Some(0x0f))
+            .map_err(|e| format!("7300 reopen .admin before D-crystals no 0x0f: {e}"))?;
+        client
+            .wait_packet(
+                adm_dcry_html.seq.saturating_add(1),
+                timeout,
+                |p| p.opcode == Some(0x25),
+            )
+            .map_err(|e| format!("7300 reopen .admin trailing 0x25: {e}"))?;
         let seq_dcry = client.next_seq();
         client.bypass(&format!("admin-give-item {ch} 1458 145"))?;
         let _ = client.wait_packet(seq_dcry, timeout, |p| p.opcode == Some(0x1b))?;
