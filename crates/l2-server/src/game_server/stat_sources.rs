@@ -1642,6 +1642,31 @@ mod source_tests {
         close(add_with(&rsk, &situation(61.0, 100.0)).mods.p_evasion_rate_add, 0.0);
         close(add_with(&rsk, &situation(60.0, 100.0)).mods.p_evasion_rate_add, 5.87);
 
+        // SA passive 3028/3031/3069 (p_avoid_rate_by_hp2) and 3032/3033/3034/3056
+        // (p_attack_speed_by_hp2) apply strictly when HP <= 60%, with no double-count on 7705.
+        for (weapon_id, slot, want_evas) in [
+            (4721, 7, 7.63), // 3028 lv1
+            (4686, 7, 7.29), // 3028 lv2
+            (4867, 14, 7.63), // 3031 lv1
+            (5623, 14, 6.8), // 3069 lv1
+            (7705, 7, 6.95), // 3030 lv3 (must not double-count inline +7)
+        ] {
+            let ch = character(vec![gear(1, weapon_id, slot, 0)], vec![(239, 5)]);
+            close(add_with(&ch, &situation(61.0, 100.0)).mods.p_evasion_rate_add, 0.0);
+            close(add_with(&ch, &situation(60.0, 100.0)).mods.p_evasion_rate_add, want_evas);
+        }
+        for (weapon_id, slot, want_spd) in [
+            (4722, 7, 1.12), // 3032 lv2
+            (4701, 7, 1.12), // 3032 lv3
+            (4761, 7, 1.13), // 3033 lv1
+            (4791, 14, 1.13), // 3034 lv1
+            (5601, 7, 1.11), // 3056 lv1
+        ] {
+            let ch = character(vec![gear(1, weapon_id, slot, 0)], vec![(239, 5)]);
+            close(add_with(&ch, &situation(61.0, 100.0)).mods.p_atk_spd_mul, 1.0);
+            close(add_with(&ch, &situation(60.0, 100.0)).mods.p_atk_spd_mul, want_spd);
+        }
+
         // Dual-sword SA conditional: 2558 grants maxHpMul 1.25 only at +4.
         close(add(&character(vec![gear(1, 2558, 14, 3)], vec![])).mods.max_hp_mul, 1.0);
         close(add(&character(vec![gear(1, 2558, 14, 4)], vec![])).mods.max_hp_mul, 1.25);

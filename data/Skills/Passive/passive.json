@@ -13907,7 +13907,8 @@
     "selfId": 3049,
     "template": {
       "name": "Special Ability: Increase Critical",
-      "passive": true
+      "passive": true,
+      "spell": true
     },
     "levels": [
       {

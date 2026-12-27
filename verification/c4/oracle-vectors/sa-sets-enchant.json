@@ -350,12 +350,12 @@
         "weaponCount": 443,
         "passiveCount": 243,
         "inlineStatsCount": 62,
-        "conditionalCount": 77,
+        "conditionalCount": 76,
         "oncritCount": 48,
-        "oncastCount": 55,
+        "oncastCount": 56,
         "cheapShotCount": 6,
         "miserCount": 5,
-        "procCount": 62,
+        "procCount": 63,
         "attackAngleCount": 7
       },
       "provenance": {
@@ -380,9 +380,9 @@
         "audit": "weapon_sa proc fields"
       },
       "expected": {
-        "procCount": 62,
+        "procCount": 63,
         "oncritCount": 48,
-        "oncastCount": 55,
+        "oncastCount": 56,
         "cheapShotCount": 6,
         "miserCount": 5,
         "criticalDrain": {
@@ -445,9 +445,9 @@
               "target": "enemy",
               "trait": "poison",
               "dot": {
-                "count": 7,
-                "intervalMs": 3000,
-                "damage": 31
+                "count": 6,
+                "intervalMs": 5000,
+                "damage": 38
               }
             }
           },
@@ -482,9 +482,9 @@
               "target": "enemy",
               "trait": "bleed",
               "dot": {
-                "count": 7,
+                "count": 4,
                 "intervalMs": 5000,
-                "damage": 22
+                "damage": 27
               }
             }
           },
@@ -506,7 +506,7 @@
               "target": "enemy",
               "trait": "bleed",
               "dot": {
-                "count": 7,
+                "count": 4,
                 "intervalMs": 5000,
                 "damage": 27
               }

@@ -3459,6 +3459,10 @@ fn skillreq_conditions_and_reagents(vector: &Value) -> Outcome {
                 .get("siegeAttacker")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            in_restricted_territory: state_obj
+                .get("inRestrictedTerritory")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         };
         let req = l2_skills_core::lifecycle::SkillRequirementInput {
             hp_cost: req_obj.get("hpCost").and_then(as_f64),
@@ -3512,6 +3516,10 @@ fn skillreq_conditions_and_reagents(vector: &Value) -> Outcome {
                 .unwrap_or(false),
             siege_attacker: req_obj
                 .get("siegeAttacker")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            not_territory: req_obj
+                .get("notTerritory")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         };

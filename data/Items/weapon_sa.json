@@ -3260,6 +3260,11 @@
       "passive": {
         "skillId": 3552,
         "level": 1
+      },
+      "oncast": {
+        "skillId": 3049,
+        "level": 1,
+        "chance": 30
       }
     },
     "5607": {
@@ -4459,16 +4464,7 @@
     "7705": {
       "name": "Stick of Eternity - Rsk.,Evasion",
       "stats": {},
-      "conditionalStats": [
-        {
-          "condition": {
-            "actorHpPercentAtMost": 60
-          },
-          "stats": {
-            "pEvasionRateAdd": 7
-          }
-        }
-      ],
+      "conditionalStats": [],
       "passive": {
         "skillId": 3030,
         "level": 3
@@ -4731,9 +4727,9 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
-          "damage": 31
+          "count": 6,
+          "intervalMs": 5000,
+          "damage": 38
         }
       }
     },
@@ -4766,9 +4762,9 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
+          "count": 4,
           "intervalMs": 5000,
-          "damage": 22
+          "damage": 27
         }
       }
     },
@@ -4790,7 +4786,7 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
+          "count": 4,
           "intervalMs": 5000,
           "damage": 27
         }
@@ -4814,8 +4810,8 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 6,
+          "intervalMs": 5000,
           "damage": 38
         }
       }
@@ -4871,8 +4867,8 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 6,
+          "intervalMs": 5000,
           "damage": 44
         }
       }
@@ -5125,9 +5121,9 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
+          "count": 4,
           "intervalMs": 5000,
-          "damage": 31
+          "damage": 27
         }
       }
     },
@@ -5466,9 +5462,9 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
-          "damage": 22
+          "count": 4,
+          "intervalMs": 5000,
+          "damage": 27
         }
       }
     },
@@ -5490,9 +5486,9 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
-          "damage": 31
+          "count": 6,
+          "intervalMs": 5000,
+          "damage": 38
         }
       }
     },
@@ -5514,8 +5510,8 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 4,
+          "intervalMs": 5000,
           "damage": 27
         }
       }
@@ -5538,8 +5534,8 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 6,
+          "intervalMs": 5000,
           "damage": 38
         }
       }
@@ -5573,9 +5569,9 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
-          "damage": 31
+          "count": 6,
+          "intervalMs": 5000,
+          "damage": 38
         }
       }
     },
@@ -5608,8 +5604,8 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 6,
+          "intervalMs": 5000,
           "damage": 38
         }
       }
@@ -5643,8 +5639,8 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 6,
+          "intervalMs": 5000,
           "damage": 44
         }
       }
@@ -5733,8 +5729,8 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 4,
+          "intervalMs": 5000,
           "damage": 31
         }
       }
@@ -5757,8 +5753,8 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 4,
+          "intervalMs": 5000,
           "damage": 31
         }
       }
@@ -5781,8 +5777,8 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 6,
+          "intervalMs": 5000,
           "damage": 44
         }
       }
@@ -5805,8 +5801,8 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 4,
+          "intervalMs": 5000,
           "damage": 31
         }
       }
@@ -5829,9 +5825,9 @@
         "target": "enemy",
         "trait": "poison",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
-          "damage": 38
+          "count": 6,
+          "intervalMs": 5000,
+          "damage": 44
         }
       }
     },
@@ -5853,8 +5849,8 @@
         "target": "enemy",
         "trait": "bleed",
         "dot": {
-          "count": 7,
-          "intervalMs": 3000,
+          "count": 4,
+          "intervalMs": 5000,
           "damage": 31
         }
       }
@@ -5868,6 +5864,19 @@
         "isMagic": true,
         "baseLandRate": 100,
         "levelDepend": 1
+      }
+    },
+    "3049-1": {
+      "selfId": 3049,
+      "level": 1,
+      "name": "Special Ability: Increase Critical",
+      "spell": true,
+      "power": 8.39,
+      "semantic": {
+        "isMagic": true,
+        "magicLevel": 64,
+        "skillType": "damage",
+        "target": "enemy"
       }
     }
   }
