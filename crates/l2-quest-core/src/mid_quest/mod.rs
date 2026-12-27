@@ -49,6 +49,7 @@ pub struct MidQuestContext {
     pub level: i32,
     pub race: i32,
     pub class_id: i32,
+    pub is_subclass: bool,
     pub pk_count: i32,
     pub sin_eater_level: i32,
     pub sin_eater_summoned: bool,
@@ -58,6 +59,7 @@ pub struct MidQuestContext {
     pub quest_adena_rate: f64,
     pub owned_spawns: Vec<i32>,
     pub item_counts: HashMap<i32, i64>,
+    pub unequipped_item_counts: HashMap<i32, i64>,
 }
 
 impl MidQuestContext {
@@ -94,6 +96,18 @@ impl MidQuestContext {
         self.count(item_id) > 0
     }
 
+    pub fn unequipped_count(&self, item_id: i32) -> i64 {
+        self.unequipped_item_counts
+            .get(&item_id)
+            .copied()
+            .unwrap_or(0)
+            .max(0)
+    }
+
+    pub fn unequipped_has(&self, item_id: i32) -> bool {
+        self.unequipped_count(item_id) > 0
+    }
+
     pub fn has_owned_spawn(&self, self_id: i32) -> bool {
         self.owned_spawns.contains(&self_id)
     }
@@ -125,6 +139,8 @@ pub struct MidStepSpec {
     /// the same outcome (used when a single kill runs two sequential `QuestStep.apply` calls).
     pub preserve_live_vars: bool,
     pub pk: Option<(i32, i32)>,
+    pub promote_class_to: Option<i32>,
+    pub grant_noblesse: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -415,38 +431,56 @@ pub fn wolf_quiz_data() -> Option<&'static WolfQuizData> {
     WOLF_QUIZ.get()
 }
 
+mod batch_070_100;
+mod batch_234_247;
 mod batch_267_327;
 mod batch_330_334;
 mod batch_340_378;
 mod batch_385_635;
+mod batch_426_fishing;
 mod batch_601_633;
+
+pub use batch_070_100::saga_target_class;
 
 pub fn all_ids() -> Vec<i32> {
     let mut ids = Vec::with_capacity(
-        batch_267_327::IDS.len()
+        batch_070_100::IDS.len()
+            + batch_234_247::IDS.len()
+            + batch_267_327::IDS.len()
             + batch_330_334::IDS.len()
             + batch_340_378::IDS.len()
             + batch_385_635::IDS.len()
+            + batch_426_fishing::IDS.len()
             + batch_601_633::IDS.len(),
     );
+    ids.extend_from_slice(batch_070_100::IDS);
+    ids.extend_from_slice(batch_234_247::IDS);
     ids.extend_from_slice(batch_267_327::IDS);
     ids.extend_from_slice(batch_330_334::IDS);
     ids.extend_from_slice(batch_340_378::IDS);
     ids.extend_from_slice(batch_385_635::IDS);
+    ids.extend_from_slice(batch_426_fishing::IDS);
     ids.extend_from_slice(batch_601_633::IDS);
     ids
 }
 
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
-    batch_267_327::meta(id)
+    batch_070_100::meta(id)
+        .or_else(|| batch_234_247::meta(id))
+        .or_else(|| batch_267_327::meta(id))
         .or_else(|| batch_330_334::meta(id))
         .or_else(|| batch_340_378::meta(id))
         .or_else(|| batch_385_635::meta(id))
+        .or_else(|| batch_426_fishing::meta(id))
         .or_else(|| batch_601_633::meta(id))
 }
 
 pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
-    if batch_267_327::IDS.contains(&id) {
+    if batch_070_100::IDS.contains(&id) {
+        batch_070_100::event_npcs(id, event)
+    } else if batch_234_247::IDS.contains(&id) {
+        batch_234_247::event_npcs(id, event)
+    } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::event_npcs(id, event)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::event_npcs(id, event)
@@ -454,6 +488,8 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         batch_340_378::event_npcs(id, event)
     } else if batch_385_635::IDS.contains(&id) {
         batch_385_635::event_npcs(id, event)
+    } else if batch_426_fishing::IDS.contains(&id) {
+        batch_426_fishing::event_npcs(id, event)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::event_npcs(id, event)
     } else {
@@ -462,7 +498,11 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
 }
 
 pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
-    if batch_267_327::IDS.contains(&id) {
+    if batch_070_100::IDS.contains(&id) {
+        batch_070_100::can_talk(id, ctx)
+    } else if batch_234_247::IDS.contains(&id) {
+        batch_234_247::can_talk(id, ctx)
+    } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::can_talk(id, ctx)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::can_talk(id, ctx)
@@ -470,6 +510,8 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
         batch_340_378::can_talk(id, ctx)
     } else if batch_385_635::IDS.contains(&id) {
         batch_385_635::can_talk(id, ctx)
+    } else if batch_426_fishing::IDS.contains(&id) {
+        batch_426_fishing::can_talk(id, ctx)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::can_talk(id, ctx)
     } else {
@@ -483,7 +525,11 @@ pub fn on_event(
     event: &str,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
-    if batch_267_327::IDS.contains(&id) {
+    if batch_070_100::IDS.contains(&id) {
+        batch_070_100::on_event(id, ctx, event)
+    } else if batch_234_247::IDS.contains(&id) {
+        batch_234_247::on_event(id, ctx, event)
+    } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::on_event(id, ctx, event, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_event(id, ctx, event, rng)
@@ -491,6 +537,8 @@ pub fn on_event(
         batch_340_378::on_event(id, ctx, event, rng)
     } else if batch_385_635::IDS.contains(&id) {
         batch_385_635::on_event(id, ctx, event, rng)
+    } else if batch_426_fishing::IDS.contains(&id) {
+        batch_426_fishing::on_event(id, ctx, event)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::on_event(id, ctx, event, rng)
     } else {
@@ -504,7 +552,11 @@ pub fn on_talk(
     npc_id: i32,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
-    if batch_267_327::IDS.contains(&id) {
+    if batch_070_100::IDS.contains(&id) {
+        batch_070_100::on_talk(id, ctx, npc_id)
+    } else if batch_234_247::IDS.contains(&id) {
+        batch_234_247::on_talk(id, ctx, npc_id)
+    } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::on_talk(id, ctx, npc_id, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_talk(id, ctx, npc_id, rng)
@@ -512,6 +564,8 @@ pub fn on_talk(
         batch_340_378::on_talk(id, ctx, npc_id, rng)
     } else if batch_385_635::IDS.contains(&id) {
         batch_385_635::on_talk(id, ctx, npc_id, rng)
+    } else if batch_426_fishing::IDS.contains(&id) {
+        batch_426_fishing::on_talk(id, ctx, npc_id)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::on_talk(id, ctx, npc_id, rng)
     } else {
@@ -525,7 +579,11 @@ pub fn on_kill(
     npc_id: i32,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
-    if batch_267_327::IDS.contains(&id) {
+    if batch_070_100::IDS.contains(&id) {
+        batch_070_100::on_kill(id, ctx, npc_id)
+    } else if batch_234_247::IDS.contains(&id) {
+        batch_234_247::on_kill(id, ctx, npc_id)
+    } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::on_kill(id, ctx, npc_id, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_kill(id, ctx, npc_id, rng)
@@ -533,6 +591,8 @@ pub fn on_kill(
         batch_340_378::on_kill(id, ctx, npc_id, rng)
     } else if batch_385_635::IDS.contains(&id) {
         batch_385_635::on_kill(id, ctx, npc_id, rng)
+    } else if batch_426_fishing::IDS.contains(&id) {
+        batch_426_fishing::on_kill(id, ctx, npc_id)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::on_kill(id, ctx, npc_id, rng)
     } else {
@@ -541,7 +601,11 @@ pub fn on_kill(
 }
 
 pub fn on_abort(id: i32, ctx: &MidQuestContext) -> MidQuestOutcome {
-    if batch_267_327::IDS.contains(&id) {
+    if batch_070_100::IDS.contains(&id) {
+        batch_070_100::on_abort(id, ctx)
+    } else if batch_234_247::IDS.contains(&id) {
+        batch_234_247::on_abort(id, ctx)
+    } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::on_abort(id, ctx)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_abort(id, ctx)
@@ -549,6 +613,8 @@ pub fn on_abort(id: i32, ctx: &MidQuestContext) -> MidQuestOutcome {
         batch_340_378::on_abort(id, ctx)
     } else if batch_385_635::IDS.contains(&id) {
         batch_385_635::on_abort(id, ctx)
+    } else if batch_426_fishing::IDS.contains(&id) {
+        batch_426_fishing::on_abort(id, ctx)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::on_abort(id, ctx)
     } else {
@@ -565,13 +631,13 @@ mod tests {
     }
 
     #[test]
-    fn all_27_mid_quests_have_unique_ids_and_valid_meta() {
+    fn all_65_mid_quests_have_unique_ids_and_valid_meta() {
         let ids = all_ids();
-        assert_eq!(ids.len(), 27);
+        assert_eq!(ids.len(), 65);
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 27);
+        assert_eq!(sorted.len(), 65);
         for id in ids {
             let m = meta(id).expect("meta must exist for listed mid quest");
             assert_eq!(m.id, id);
@@ -851,5 +917,189 @@ mod tests {
         assert!(on_talk(633, &q633_full, 8388, &mut fixed_rng(0.0)).html.is_some_and(|h| h.contains("quest 633 reward")));
         assert!(on_event(633, &q633_full, "reward", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7544, 200)])));
         assert!(on_event(633, &q633_full, "quit", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7544, 200), (7545, 5)] && s.status == QuestStatus::Created)));
+    }
+
+    #[test]
+    fn saga_quests_70_through_100_gates_progression_and_rewards() {
+        for qid in 70..=100 {
+            let m = meta(qid).unwrap_or_else(|| panic!("missing meta for Q{qid}"));
+            let (parent_cls, target_cls) = saga_target_class(qid).expect("saga class pair");
+            assert_ne!(parent_cls, target_cls);
+            let starter = m.start_npcs[0];
+            assert!(!m.kill_npcs.is_empty(), "Q{qid} missing kill_npcs");
+
+            // Negative controls: under-level & wrong class rejected.
+            let low_lvl = MidQuestContext {
+                status: QuestStatus::Created,
+                level: 75,
+                class_id: parent_cls,
+                active_npc_talk_id: starter,
+                ..Default::default()
+            };
+            assert!(!can_talk(qid, &low_lvl), "Q{qid} must reject Lv75");
+            assert!(on_event(qid, &low_lvl, "start", &mut fixed_rng(0.0)).actions.is_empty());
+
+            let wrong_cls = MidQuestContext {
+                status: QuestStatus::Created,
+                level: 76,
+                class_id: parent_cls + 1,
+                active_npc_talk_id: starter,
+                ..Default::default()
+            };
+            assert!(!can_talk(qid, &wrong_cls), "Q{qid} must reject wrong class");
+            assert!(on_event(qid, &wrong_cls, "start", &mut fixed_rng(0.0)).actions.is_empty());
+
+            // Positive control: accept -> helper -> tablets 1..6 -> Halisha -> finish.
+            let ok_start = MidQuestContext {
+                status: QuestStatus::Created,
+                level: 76,
+                class_id: parent_cls,
+                active_npc_talk_id: starter,
+                ..Default::default()
+            };
+            assert!(can_talk(qid, &ok_start));
+            let acc = on_event(qid, &ok_start, "start", &mut fixed_rng(0.0));
+            assert!(acc.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Started && s.variables.get("cond").map(String::as_str) == Some("1"))));
+
+            // Boss shortcut at cond 6 awards Resonance Amulet 4 and moves to cond 7.
+            let idx = qid - 70;
+            let a4 = 7268 + 3 * 31 + idx;
+            let mut cond6 = MidQuestContext {
+                status: QuestStatus::Started,
+                level: 76,
+                class_id: parent_cls,
+                ..Default::default()
+            };
+            cond6.variables.insert("cond".to_owned(), "6".to_owned());
+            let boss_drop = on_kill(qid, &cond6, 10339, &mut fixed_rng(0.0));
+            assert!(boss_drop.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives.contains(&(a4, 1)) && s.variables.get("cond").map(String::as_str) == Some("7"))));
+
+            // Subclass negative control: Saga refused on active subclass.
+            let sub_ctx = MidQuestContext {
+                status: QuestStatus::Created,
+                level: 76,
+                class_id: parent_cls,
+                is_subclass: true,
+                active_npc_talk_id: starter,
+                ..Default::default()
+            };
+            assert!(!can_talk(qid, &sub_ctx), "Q{qid} must refuse subclass");
+            assert!(on_event(qid, &sub_ctx, "start", &mut fixed_rng(0.0)).actions.is_empty());
+
+            // Finish at cond 11 grants 5M Adena, Book of Giants (6622), 2,299,404 EXP, and atomic class promotion.
+            let mut cond11 = MidQuestContext {
+                status: QuestStatus::Started,
+                level: 76,
+                class_id: parent_cls,
+                active_npc_talk_id: starter,
+                ..Default::default()
+            };
+            cond11.variables.insert("cond".to_owned(), "11".to_owned());
+            let fin = on_event(qid, &cond11, "finish", &mut fixed_rng(0.0));
+            assert!(fin.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.exp == 2_299_404 && s.gives.contains(&(57, 5_000_000)) && s.gives.contains(&(6622, 1)) && s.promote_class_to == Some(target_cls))));
+        }
+
+        // Q70 full tablet chain, wisdom_step 7081 requirement, >=700 mark conversion, and abort preservation.
+        let mut q70 = MidQuestContext { status: QuestStatus::Started, level: 76, class_id: 5, active_npc_talk_id: 8277, ..Default::default() };
+        q70.variables.insert("cond".to_owned(), "1".to_owned());
+        assert!(on_event(70, &q70, "helper_exchange", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7268, 1)])));
+        q70.variables.insert("cond".to_owned(), "2".to_owned());
+        q70.active_npc_talk_id = 8646;
+        q70.item_counts.insert(7268, 1);
+        assert!(on_event(70, &q70, "tablet_1", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7268, 1)] && s.gives == vec![(7299, 1)])));
+        q70.variables.insert("cond".to_owned(), "6".to_owned());
+        q70.item_counts.insert(7485, 705);
+        let mark_conv = on_kill(70, &q70, 1646, &mut fixed_rng(0.0));
+        assert!(mark_conv.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7485, 705)] && s.gives == vec![(7361, 1)] && s.variables.get("cond").map(String::as_str) == Some("7"))), "have>=700 must convert all marks instead of returning none()");
+        q70.variables.insert("cond".to_owned(), "8".to_owned());
+        q70.active_npc_talk_id = 8277;
+        assert!(on_event(70, &q70, "wisdom_step", &mut fixed_rng(0.0)).actions.is_empty(), "wisdom_step must reject missing 7081");
+        q70.item_counts.insert(7081, 1);
+        assert!(on_event(70, &q70, "wisdom_step", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7081, 1)] && s.gives == vec![(7392, 1)])));
+        let abort70 = on_abort(70, &q70);
+        assert!(abort70.actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&7521) && !quest_items.contains(&7081))), "abort must not strip reusable 7521 or 7081");
+    }
+
+    #[test]
+    fn subclass_noblesse_and_fishing_shot_quests_behave_canonically() {
+        // Q234 negative: Lv74 refused; equipped B-grade weapon refused; unequipped swap grants Star of Destiny (5011).
+        let q234_low = MidQuestContext { level: 74, active_npc_talk_id: 8002, ..Default::default() };
+        assert!(!can_talk(234, &q234_low));
+        assert!(on_event(234, &q234_low, "start", &mut fixed_rng(0.0)).actions.is_empty());
+
+        let mut q234_swap = MidQuestContext { status: QuestStatus::Started, level: 75, active_npc_talk_id: 8002, ..Default::default() };
+        q234_swap.variables.insert("cond".to_owned(), "10".to_owned());
+        q234_swap.item_counts.insert(79, 1);
+        q234_swap.item_counts.insert(1460, 984);
+        assert!(on_event(234, &q234_swap, "pick_b_79", &mut fixed_rng(0.0)).html.is_some_and(|h| h.contains("Unequip")), "equipped weapon must be refused");
+        assert!(on_event(234, &q234_swap, "swap_79_80", &mut fixed_rng(0.0)).actions.is_empty(), "equipped weapon swap must fail");
+        q234_swap.unequipped_item_counts.insert(79, 1);
+        q234_swap.item_counts.insert(1460, 983);
+        assert!(on_event(234, &q234_swap, "swap_79_80", &mut fixed_rng(0.0)).actions.is_empty(), "must require 984 B-crystals");
+        q234_swap.item_counts.insert(1460, 984);
+        let swapped = on_event(234, &q234_swap, "swap_79_80", &mut fixed_rng(0.0));
+        assert!(swapped.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.takes == vec![(79, 1), (1460, 984)] && s.gives == vec![(80, 1), (5011, 1)])));
+
+        // Q235 requires Star of Destiny (5011) on both start and finish; full mixing flow -> Scroll: Enchant Weapon (A) (729).
+        let q235_no_star = MidQuestContext { level: 75, active_npc_talk_id: 7721, ..Default::default() };
+        assert!(!can_talk(235, &q235_no_star));
+        let mut q235 = MidQuestContext { status: QuestStatus::Started, level: 75, active_npc_talk_id: 7166, ..Default::default() };
+        q235.variables.insert("cond".to_owned(), "1".to_owned());
+        assert!(on_event(235, &q235, "wesley_tip", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.variables.get("cond").map(String::as_str) == Some("2"))));
+        q235.variables.insert("cond".to_owned(), "2".to_owned());
+        q235.active_npc_talk_id = 8149;
+        q235.item_counts.insert(6029, 1);
+        q235.item_counts.insert(6019, 1);
+        assert!(on_event(235, &q235, "mix_silver", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(6320, 1)])));
+        q235.variables.insert("cond".to_owned(), "6".to_owned());
+        q235.item_counts.insert(6320, 1);
+        q235.item_counts.insert(6321, 1);
+        q235.item_counts.insert(6318, 1);
+        assert!(on_event(235, &q235, "mix_elixir", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(6319, 1)])));
+        q235.variables.insert("cond".to_owned(), "7".to_owned());
+        q235.active_npc_talk_id = 7721;
+        q235.item_counts.insert(6319, 1);
+        assert!(on_event(235, &q235, "finish", &mut fixed_rng(0.0)).actions.is_empty(), "Q235 finish must require 5011");
+        q235.item_counts.insert(5011, 1);
+        let r235 = on_event(235, &q235, "finish", &mut fixed_rng(0.0));
+        assert!(r235.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.takes == vec![(6319, 1), (5011, 1)] && s.gives == vec![(729, 1)])));
+
+        // Q241..Q247 subclass gate, prereq letters retained across start/abort, consumed only on finish.
+        assert!(!can_talk(241, &MidQuestContext { level: 50, is_subclass: false, ..Default::default() }));
+        assert!(!can_talk(241, &MidQuestContext { level: 49, is_subclass: true, ..Default::default() }));
+        assert!(can_talk(241, &MidQuestContext { level: 50, is_subclass: true, ..Default::default() }));
+        for (qid, lvl, npc, letter) in [(242, 60, 8742, 7677), (246, 65, 8740, 7678), (247, 75, 8740, 7679)] {
+            let mut st_ctx = MidQuestContext { level: lvl, is_subclass: true, active_npc_talk_id: npc, ..Default::default() };
+            assert!(!can_talk(qid, &st_ctx), "Q{qid} must require letter {letter}");
+            st_ctx.item_counts.insert(letter, 1);
+            let started = on_event(qid, &st_ctx, "start", &mut fixed_rng(0.0));
+            assert!(started.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes.is_empty())), "Q{qid} start must not consume letter {letter}");
+            assert!(on_abort(qid, &st_ctx).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&letter))), "Q{qid} abort must preserve letter {letter}");
+        }
+        let mut q247_fin = MidQuestContext { status: QuestStatus::Started, level: 75, is_subclass: true, active_npc_talk_id: 8745, ..Default::default() };
+        q247_fin.variables.insert("cond".to_owned(), "1".to_owned());
+        assert!(on_event(247, &q247_fin, "finish", &mut fixed_rng(0.0)).actions.is_empty(), "Q247 finish must require 7679");
+        q247_fin.item_counts.insert(7679, 1);
+        let r247_fin = on_event(247, &q247_fin, "finish", &mut fixed_rng(0.0));
+        assert!(r247_fin.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.takes == vec![(7679, 1)] && s.gives == vec![(7694, 1)] && s.exp == 93_836 && s.grant_noblesse)));
+
+        // Q242 cond=10 at Fallen Unicorn (8746) allows re-summoning White Unicorn (8747) to prevent soft-locks.
+        let mut q242_respawn = MidQuestContext { status: QuestStatus::Started, level: 60, is_subclass: true, active_npc_talk_id: 8746, ..Default::default() };
+        q242_respawn.variables.insert("cond".to_owned(), "10".to_owned());
+        assert!(on_talk(242, &q242_respawn, 8746, &mut fixed_rng(0.0)).html.is_some_and(|h| h.contains("summon_white_unicorn")));
+        let r242_spawn = on_event(242, &q242_respawn, "summon_white_unicorn", &mut fixed_rng(0.0));
+        assert!(r242_spawn.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 8747, despawn_delay: 120_000 })));
+
+        // Q426 Fishing Shot: repeatable, drops Sweet Fluid (7586), exchanges exact rates, rejects 0 fluid.
+        let mut q426 = MidQuestContext { status: QuestStatus::Started, level: 1, active_npc_talk_id: 8578, ..Default::default() };
+        q426.variables.insert("cond".to_owned(), "1".to_owned());
+        assert!(on_event(426, &q426, "exchange_d", &mut fixed_rng(0.0)).actions.is_empty(), "must refuse 0 Sweet Fluid");
+        let drop = on_kill(426, &q426, 74, &mut fixed_rng(0.0));
+        assert!(drop.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7586, 1)])));
+        q426.item_counts.insert(7586, 2);
+        let ex_d = on_event(426, &q426, "exchange_d", &mut fixed_rng(0.0));
+        assert!(ex_d.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7586, 1)] && s.gives == vec![(6536, 40)])));
+        let ex_all_s = on_event(426, &q426, "exchange_all_s", &mut fixed_rng(0.0));
+        assert!(ex_all_s.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7586, 2)] && s.gives == vec![(6540, 8)])));
     }
 }

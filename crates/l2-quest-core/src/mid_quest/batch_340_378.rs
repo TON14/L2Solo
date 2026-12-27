@@ -28,6 +28,8 @@ fn step_with(
         variables,
         preserve_live_vars: false,
         pk: None,
+        promote_class_to: None,
+        grant_noblesse: false,
     }
 }
 

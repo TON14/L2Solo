@@ -454,8 +454,9 @@ impl NpcWorld {
     }
 
     /// Returns whether `npc_id` is visible to `viewer_char_id` at `now_ms`.
-    /// Regular world NPCs are visible to everyone; personal quest spawns are
-    /// gated by `l2_quest_core::runtime_rules::evaluate_quest_spawn_ownership`.
+    /// Regular world NPCs and public temporary event spawns (`owner_char_id < 0`)
+    /// are visible to everyone while unexpired; personal quest spawns are gated
+    /// by `l2_quest_core::runtime_rules::evaluate_quest_spawn_ownership`.
     pub(super) fn is_quest_spawn_visible_to(
         &self,
         npc_id: u32,
@@ -465,6 +466,9 @@ impl NpcWorld {
         let Some(meta) = self.quest_spawns.get(&npc_id) else {
             return true;
         };
+        if meta.owner_char_id < 0 {
+            return meta.despawn_at_ms == u64::MAX || now_ms < meta.despawn_at_ms;
+        }
         let (despawn_delay, elapsed) = if meta.despawn_at_ms == u64::MAX {
             (None, None)
         } else {
@@ -2103,6 +2107,62 @@ pub(super) fn tick_npc_lifecycle_with_store(
 
 const MAX_QUEST_SPAWNS_PER_OWNER_QUEST: usize = 8;
 
+/// Sentinel owner ID marking temporary event NPCs (such as Q234 raid boss chests)
+/// that are visible to all nearby players and unaffected by single-player logout/abort cleanup.
+pub(super) const PUBLIC_TEMP_SPAWN_OWNER: i64 = -1;
+
+/// Spawns a temporary public event NPC (visible to all nearby players) with TTL `despawn_delay_ms`.
+/// If a living public spawn for `(quest_id, template_id)` already exists, refreshes its TTL instead
+/// of stacking duplicates.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_public_temp_npc(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    quest_id: i32,
+    template_id: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    despawn_delay_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Option<u32> {
+    if let Some((&existing_id, _)) = state.npc_world.quest_spawns.iter().find(|(nid, meta)| {
+        meta.owner_char_id == PUBLIC_TEMP_SPAWN_OWNER
+            && meta.quest_id == quest_id
+            && meta.template_id == template_id
+            && state.npc_world.npcs.get(*nid).is_some_and(|n| !n.dead)
+    }) {
+        if despawn_delay_ms > 0 {
+            let now_ms = state.wall_clock.now_ms();
+            let despawn_at_ms = now_ms.saturating_add(despawn_delay_ms);
+            if let Some(meta) = state.npc_world.quest_spawns.get_mut(&existing_id) {
+                meta.despawn_at_ms = despawn_at_ms;
+            }
+            state
+                .npc_world
+                .pending_quest_despawns
+                .push(Reverse(ScheduledDecay {
+                    at_ms: despawn_at_ms,
+                    npc_id: existing_id,
+                    retry_count: 0,
+                }));
+        }
+        return Some(existing_id);
+    }
+    spawn_temp_npc_inner(
+        world_data,
+        state,
+        PUBLIC_TEMP_SPAWN_OWNER,
+        quest_id,
+        template_id,
+        x,
+        y,
+        z,
+        despawn_delay_ms,
+        outbound,
+    )
+}
+
 /// Spawns a temporary quest-owned personal NPC at `(x, y, z)` and schedules its
 /// automatic despawn after `despawn_delay_ms` (0 disables auto-despawn until
 /// explicit clear or owner disconnect). Enforces a per-owner/per-quest cap to
@@ -2129,6 +2189,33 @@ pub(super) fn spawn_quest_npc(
     if existing_count >= MAX_QUEST_SPAWNS_PER_OWNER_QUEST {
         return None;
     }
+    spawn_temp_npc_inner(
+        world_data,
+        state,
+        owner_char_id,
+        quest_id,
+        template_id,
+        x,
+        y,
+        z,
+        despawn_delay_ms,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_temp_npc_inner(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    owner_char_id: i64,
+    quest_id: i32,
+    template_id: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    despawn_delay_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Option<u32> {
     let tmpl = world_data.npc_templates.get(&template_id)?;
     let npc_id = state.npc_world.next_npc_id;
     state.npc_world.next_npc_id = state.npc_world.next_npc_id.wrapping_add(1).max(INITIAL_NPC_OBJECT_ID);

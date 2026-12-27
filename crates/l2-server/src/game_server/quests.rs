@@ -189,6 +189,15 @@ pub(super) trait QuestHandler: Send + Sync {
     ) -> bool {
         self.can_talk(ctx, npc_id)
     }
+    fn can_talk_with_subclass(
+        &self,
+        ctx: &ActorContext,
+        npc_id: i32,
+        quest_states: &[CharacterQuestRecord],
+        _is_subclass: bool,
+    ) -> bool {
+        self.can_talk_with_states(ctx, npc_id, quest_states)
+    }
     fn event_permits_npc(&self, event: &str, npc_id: i32) -> bool;
     fn on_talk(
         &self,
@@ -1610,6 +1619,32 @@ pub(super) fn effective_quest_adena_rate(general: &crate::config::GeneralConfig)
     )
 }
 
+fn check_subclass_quest_gate(
+    store: &Arc<Mutex<WorldStore>>,
+    char_id: i64,
+    quest_id: i32,
+) -> Option<&'static str> {
+    if !matches!(quest_id, 70..=100 | 241 | 242 | 246 | 247) {
+        return None;
+    }
+    let on_subclass = match store.lock() {
+        Ok(st) => st.active_subclass_index(char_id) != 0,
+        Err(e) => {
+            eprintln!(
+                "l2-server: warning: store mutex poisoned checking subclass gate for Q{quest_id} char {char_id}: {e}"
+            );
+            return Some("<html><body>Unable to verify your class state right now.</body></html>");
+        }
+    };
+    if matches!(quest_id, 241 | 242 | 246 | 247) && !on_subclass {
+        return Some("<html><body>Possessor of a Precious Soul requires an active subclass.</body></html>");
+    }
+    if matches!(quest_id, 70..=100) && on_subclass {
+        return Some("<html><body>Third-profession Saga trials may only be undertaken on your main class.</body></html>");
+    }
+    None
+}
+
 fn talk_quests_for_npc<'a>(
     npc_id: i32,
     store: &Arc<Mutex<WorldStore>>,
@@ -1619,7 +1654,17 @@ fn talk_quests_for_npc<'a>(
 ) -> Vec<&'a dyn QuestHandler> {
     let reg = QuestRegistry::global();
     let mut out = Vec::new();
+    let on_subclass = store
+        .lock()
+        .map(|st| st.active_subclass_index(char_id) != 0)
+        .unwrap_or_else(|e| {
+            eprintln!("l2-server: warning: store mutex poisoned reading subclass index for char {char_id}: {e}");
+            false
+        });
     for handler in reg.for_npc(npc_id) {
+        if check_subclass_quest_gate(store, char_id, handler.id()).is_some() {
+            continue;
+        }
         let row = quest_record(quest_states, handler.id());
         let is_started = row.is_some_and(|r| r.state == "started");
         let is_completed = row.is_some_and(|r| r.state == "completed");
@@ -1629,7 +1674,7 @@ fn talk_quests_for_npc<'a>(
         let Some(ctx) = build_actor_context(store, char_id, row, quest_adena) else {
             continue;
         };
-        if handler.can_talk_with_states(&ctx, npc_id, quest_states) {
+        if handler.can_talk_with_subclass(&ctx, npc_id, quest_states, on_subclass) {
             out.push(handler);
         }
     }
@@ -2208,7 +2253,17 @@ pub(super) fn has_started_quest_at_npc(
         return false;
     };
     let reg = QuestRegistry::global();
+    let on_subclass = store
+        .lock()
+        .map(|st| st.active_subclass_index(char_id) != 0)
+        .unwrap_or_else(|e| {
+            eprintln!("l2-server: warning: store mutex poisoned reading subclass index for char {char_id}: {e}");
+            false
+        });
     for handler in reg.for_npc(npc_id) {
+        if check_subclass_quest_gate(store, char_id, handler.id()).is_some() {
+            continue;
+        }
         let Some(row) = quest_record(&session.quest_states, handler.id()) else {
             continue;
         };
@@ -2218,7 +2273,7 @@ pub(super) fn has_started_quest_at_npc(
         let Some(ctx) = build_actor_context(store, char_id, Some(row), quest_adena) else {
             continue;
         };
-        if handler.can_talk_with_states(&ctx, npc_id, &session.quest_states) {
+        if handler.can_talk_with_subclass(&ctx, npc_id, &session.quest_states, on_subclass) {
             return true;
         }
     }
@@ -2405,7 +2460,22 @@ pub(super) fn handle_bypass_quest(
         return;
     }
 
+    if let Some(msg) = check_subclass_quest_gate(&runtime.store, char_id, quest_id) {
+        send_npc_html(&mut state.sessions, conn_id, talk.object_id, msg, outbound);
+        return;
+    }
+
     let html_opt = if event_name == "show_quest" {
+        let on_subclass = runtime
+            .store
+            .lock()
+            .map(|st| st.active_subclass_index(char_id) != 0)
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "l2-server: warning: store mutex poisoned reading subclass index for char {char_id}: {e}"
+                );
+                false
+            });
         let can_show = {
             let sess = state.sessions.get(&conn_id).unwrap();
             let row = quest_record(&sess.quest_states, quest_id);
@@ -2415,7 +2485,9 @@ pub(super) fn handle_bypass_quest(
                 row,
                 effective_quest_adena_rate(&state.sim.config.general),
             )
-                .is_some_and(|ctx| handler.can_talk_with_states(&ctx, npc_id, &sess.quest_states))
+            .is_some_and(|ctx| {
+                handler.can_talk_with_subclass(&ctx, npc_id, &sess.quest_states, on_subclass)
+            })
         };
         if !l2_quest_core::runtime_rules::check_quest_bypass_gate(
             npc_in_quest,
@@ -2545,6 +2617,9 @@ pub(super) fn on_npc_kill(
     };
 
     for qid in active_kill_ids {
+        if check_subclass_quest_gate(store, char_id, qid).is_some() {
+            continue;
+        }
         let Some(handler) = QuestRegistry::global().get(qid) else {
             continue;
         };
@@ -4300,7 +4375,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_activates_all_190_c4_quests_with_zero_disabled() {
+    fn registry_activates_all_228_c4_quests_with_zero_disabled() {
         let reg = QuestRegistry::global();
         let active_ids: std::collections::BTreeSet<i32> = reg
             .by_id
@@ -4315,8 +4390,8 @@ mod tests {
         );
         assert_eq!(
             active_ids.len(),
-            190,
-            "expected all 190 active quests registered in QuestRegistry, got {}",
+            228,
+            "expected all 228 active quests registered in QuestRegistry, got {}",
             active_ids.len()
         );
 
@@ -4329,7 +4404,7 @@ mod tests {
         }
 
         // Exact per-family reachability counts:
-        // 5 beginner + 36 low-level + 82 scripted + 27 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 190
+        // 5 beginner + 36 low-level + 82 scripted + 65 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 228
         let beginner: usize = l2_quest_core::beginner_defs::definitions()
             .iter()
             .filter(|d| active_ids.contains(&d.id))
@@ -4359,7 +4434,7 @@ mod tests {
         let clan = usize::from(active_ids.contains(&501)) + usize::from(active_ids.contains(&503));
         assert_eq!(
             (beginner, low_level, scripted, mid, second_prof, forest, recipe, third_prof, clan),
-            (5, 36, 82, 27, 25, 5, 7, 1, 2),
+            (5, 36, 82, 65, 25, 5, 7, 1, 2),
             "per-family active quest counts mismatch"
         );
 
@@ -5400,5 +5475,348 @@ mod tests {
             broken_html_targets.len(),
             broken_html_targets.join("\n")
         );
+    }
+
+    #[test]
+    fn high_quests_saga_noblesse_and_fishing_live_runtime_controls() {
+        // 1. Q70 Saga of the Phoenix Knight atomically promotes Lv76 Paladin (5) -> Phoenix Knight (90)
+        //    with full rewards (5M Adena, 2,299,404 EXP, Book of Giants 6622) and refuses active subclass.
+        let (_d0, rt0, conn0, char0, obj0) = setup_quest_runtime(76);
+        let exp_before = {
+            let mut db = rt0.store.lock().unwrap();
+            db.update_class_and_vitals(char0, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
+            let mut vars = BTreeMap::new();
+            vars.insert("cond".to_string(), "11".to_string());
+            let _ = db.apply_quest_step(char0, 70, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
+            db.character_by_id(char0).unwrap().exp
+        };
+        {
+            let mut st = rt0.state.lock().unwrap();
+            let s = st.sessions.get_mut(&conn0).unwrap();
+            s.quest_states_loaded = false;
+            s.active_npc_talk = Some(ActiveNpcTalk { object_id: obj0, self_id: 7849, name: "Sedrick".to_string(), title: String::new() });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt0, &mut st, conn0, &["quest", "70", "finish"], &mut out);
+            assert_eq!(quest_record(&st.sessions[&conn0].quest_states, 70).unwrap().state, "completed");
+            let db = rt0.store.lock().unwrap();
+            let ch = db.character_by_id(char0).unwrap();
+            assert_eq!(ch.class_id, 90, "Q70 completion must promote Paladin (5) -> Phoenix Knight (90)");
+            let bog: i64 = ch.items.iter().filter(|it| it.self_id == 6622).map(|it| it.amount).sum();
+            assert_eq!(bog, 1, "Q70 must award Secret Book of Giants (6622)");
+            let adena: i64 = ch.items.iter().filter(|it| it.self_id == 57).map(|it| it.amount).sum();
+            assert_eq!(adena, 5_000_000, "Q70 must award 5,000,000 Adena");
+            assert_eq!(ch.exp - exp_before, 2_299_404, "Q70 must award 2,299,404 EXP");
+        }
+        // Negative control: Q70 refuses active subclass on finish (cond=11), hides started quest from Sedrick (7849),
+        // and keeps class_id + cond unchanged while emitting refusal HTML.
+        let (_d0s, rt0s, conn0s, char0s, obj0s) = setup_quest_runtime(76);
+        {
+            let mut db = rt0s.store.lock().unwrap();
+            db.update_class_and_vitals(char0s, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
+            let mut vars = BTreeMap::new();
+            vars.insert("cond".to_string(), "11".to_string());
+            let _ = db.apply_quest_step(char0s, 70, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
+        }
+        {
+            let mut st = rt0s.state.lock().unwrap();
+            assert!(
+                has_started_quest_at_npc(&rt0s.store, &mut st, conn0s, 7849),
+                "has_started_quest_at_npc must return true on main class with started Q70"
+            );
+            rt0s.store.lock().unwrap().add_subclass_atomic(char0s, 75, 3, 2, 76, 0, 2500.0, 1200.0, 800.0, "[]", &[]).unwrap();
+            assert!(
+                !has_started_quest_at_npc(&rt0s.store, &mut st, conn0s, 7849),
+                "has_started_quest_at_npc must hide started Q70 on active subclass so Sedrick opens Guild Master dialog"
+            );
+            st.sessions.get_mut(&conn0s).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj0s, self_id: 7849, name: "Sedrick".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt0s, &mut st, conn0s, &["quest", "70", "finish"], &mut out);
+            let rec = quest_record(&st.sessions[&conn0s].quest_states, 70).unwrap();
+            assert_eq!(rec.state, "started", "Q70 finish on active subclass must not complete");
+            assert_eq!(rec.variables.get("cond").map(String::as_str), Some("11"), "Q70 cond must remain 11");
+            assert_eq!(rt0s.store.lock().unwrap().character_by_id(char0s).unwrap().class_id, 2, "Q70 finish on subclass must not promote class");
+            let html_texts: Vec<String> = packets_from(&out)
+                .into_iter()
+                .filter(|p| p.first() == Some(&0x0f) && p.len() >= 7)
+                .map(|p| {
+                    let units: Vec<u16> = p[5..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|&u| u != 0)
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                })
+                .collect();
+            assert!(
+                html_texts
+                    .iter()
+                    .any(|h| h.contains("Third-profession Saga trials may only be undertaken on your main class")),
+                "Q70 subclass refusal must emit main-class-only refusal HTML, got {html_texts:?}"
+            );
+        }
+
+        // 2. Q247 negative control: with Caradine's Letter (7679) present, main class MUST be refused on both start and show_quest.
+        let (_d1, rt1, conn1, char1, obj1) = setup_quest_runtime(75);
+        {
+            let mut db = rt1.store.lock().unwrap();
+            let wire = rt1.world_data.item_wire.get(&7679).unwrap().clone();
+            db.add_item(char1, AddItemSpec {
+                self_id: 7679, name: wire.name, amount: 1, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+            }).unwrap();
+        }
+        {
+            let mut st = rt1.state.lock().unwrap();
+            st.sessions.get_mut(&conn1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj1, self_id: 8740, name: "Caradine".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt1, &mut st, conn1, &["quest", "247", "show_quest"], &mut out);
+            let show_htmls: Vec<String> = packets_from(&out)
+                .into_iter()
+                .filter(|p| p.first() == Some(&0x0f) && p.len() >= 7)
+                .map(|p| {
+                    let units: Vec<u16> = p[5..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|&u| u != 0)
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                })
+                .collect();
+            assert!(
+                show_htmls
+                    .iter()
+                    .any(|h| h.contains("Possessor of a Precious Soul requires an active subclass")),
+                "Q247 show_quest on main class must emit subclass refusal HTML, got {show_htmls:?}"
+            );
+            out.clear();
+            handle_bypass_quest(&rt1, &mut st, conn1, &["quest", "247", "start"], &mut out);
+            assert!(
+                quest_record(&st.sessions[&conn1].quest_states, 247).is_none(),
+                "Q247 must refuse starting on main class even when holding Caradine's Letter (7679)"
+            );
+        }
+
+        // 2b. Q247 show_quest positive control on active Lv75 subclass holding Caradine's Letter (7679).
+        let (_d1s, rt1s, conn1s, char1s, obj1s) = setup_quest_runtime(75);
+        {
+            let mut db = rt1s.store.lock().unwrap();
+            db.update_class_and_vitals(char1s, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
+            db.add_subclass_atomic(char1s, 75, 3, 2, 75, 0, 2500.0, 1200.0, 800.0, "[]", &[]).unwrap();
+            let wire = rt1s.world_data.item_wire.get(&7679).unwrap().clone();
+            db.add_item(char1s, AddItemSpec {
+                self_id: 7679, name: wire.name, amount: 1, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+            }).unwrap();
+        }
+        {
+            let mut st = rt1s.state.lock().unwrap();
+            st.sessions.get_mut(&conn1s).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj1s, self_id: 8740, name: "Caradine".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt1s, &mut st, conn1s, &["quest", "247", "show_quest"], &mut out);
+            let show_htmls: Vec<String> = packets_from(&out)
+                .into_iter()
+                .filter(|p| p.first() == Some(&0x0f) && p.len() >= 7)
+                .map(|p| {
+                    let units: Vec<u16> = p[5..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|&u| u != 0)
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                })
+                .collect();
+            assert!(
+                show_htmls.iter().any(|h| h.contains("Caradine") && !h.contains("requires an active subclass")),
+                "Q247 show_quest on active Lv75 subclass with 7679 must render quest dialog, got {show_htmls:?}"
+            );
+        }
+
+        // 3. Q247 positive control: active Lv75 subclass completes atomically -> Tiara (7694), 93,836 EXP, is_noblesse=1.
+        let (_d1p, rt1p, conn1p, char1p, obj1p) = setup_quest_runtime(75);
+        let sub_exp_before = {
+            let mut db = rt1p.store.lock().unwrap();
+            db.update_class_and_vitals(char1p, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
+            db.add_subclass_atomic(char1p, 75, 3, 2, 75, 0, 2500.0, 1200.0, 800.0, "[]", &[]).unwrap();
+            let wire = rt1p.world_data.item_wire.get(&7679).unwrap().clone();
+            db.add_item(char1p, AddItemSpec {
+                self_id: 7679, name: wire.name, amount: 1, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+            }).unwrap();
+            let mut vars = BTreeMap::new();
+            vars.insert("cond".to_string(), "1".to_string());
+            let _ = db.apply_quest_step(char1p, 247, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
+            db.character_by_id(char1p).unwrap().exp
+        };
+        {
+            let mut st = rt1p.state.lock().unwrap();
+            let s = st.sessions.get_mut(&conn1p).unwrap();
+            s.quest_states_loaded = false;
+            s.active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj1p, self_id: 8745, name: "Lady of the Lake".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt1p, &mut st, conn1p, &["quest", "247", "finish"], &mut out);
+            assert_eq!(quest_record(&st.sessions[&conn1p].quest_states, 247).unwrap().state, "completed");
+            assert!(st.sim.olympiad.noblesse_chars.contains(&char1p), "Q247 must insert char into noblesse_chars cache");
+            let mut db = rt1p.store.lock().unwrap();
+            let ch = db.character_by_id(char1p).unwrap();
+            let tiara: i64 = ch.items.iter().filter(|it| it.self_id == 7694).map(|it| it.amount).sum();
+            assert_eq!(tiara, 1, "Q247 must award exactly 1 Noblesse Tiara (7694)");
+            assert_eq!(ch.exp - sub_exp_before, 93_836, "Q247 must award 93,836 EXP");
+            let letter: i64 = ch.items.iter().filter(|it| it.self_id == 7679).map(|it| it.amount).sum();
+            assert_eq!(letter, 0, "Q247 finish must consume Caradine's Letter (7679)");
+            let noble = db.olympiad_noble(char1p).unwrap().expect("Q247 must persist olympiad_nobles row");
+            assert!(noble.is_noblesse, "Q247 must persist is_noblesse=1");
+            assert_eq!(noble.class_id, 5, "Q247 must record main class id (5), not subclass (2)");
+            let sub_skill_ids: std::collections::HashSet<i32> = db
+                .skills_for_character(char1p)
+                .into_iter()
+                .map(|(sid, _, _)| sid)
+                .collect();
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                assert!(sub_skill_ids.contains(&sid), "Q247 must grant Noblesse skill {sid} on subclass");
+            }
+            let main_rec = db.switch_subclass_atomic(char1p, 0, "[]").unwrap();
+            assert_eq!(main_rec.class_id, 5);
+            let main_skill_ids: std::collections::HashSet<i32> = db
+                .skills_for_character(char1p)
+                .into_iter()
+                .map(|(sid, _, _)| sid)
+                .collect();
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                assert!(
+                    main_skill_ids.contains(&sid),
+                    "switching back to main class must retain Noblesse skill {sid}"
+                );
+            }
+            // Cancel/replace slot 1 while active and verify Noblesse skills survive on both the
+            // replaced subclass and after switching back to main class.
+            let _ = db.switch_subclass_atomic(char1p, 1, "[]").unwrap();
+            let was_active = db
+                .cancel_and_replace_subclass_atomic(char1p, 1, 3, 40, 0, 1000.0, 500.0, 400.0, "[]", &[])
+                .unwrap();
+            assert!(was_active);
+            let replaced_skill_ids: std::collections::HashSet<i32> = db
+                .skills_for_character(char1p)
+                .into_iter()
+                .map(|(sid, _, _)| sid)
+                .collect();
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                assert!(
+                    replaced_skill_ids.contains(&sid),
+                    "cancelling/replacing active subclass must retain Noblesse skill {sid}"
+                );
+            }
+            let _ = db.switch_subclass_atomic(char1p, 0, "[]").unwrap();
+            let post_cancel_main_skills: std::collections::HashSet<i32> = db
+                .skills_for_character(char1p)
+                .into_iter()
+                .map(|(sid, _, _)| sid)
+                .collect();
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                assert!(
+                    post_cancel_main_skills.contains(&sid),
+                    "main class must retain Noblesse skill {sid} after cancelling subclass slot 1"
+                );
+            }
+        }
+
+        // 4. Q426 Fishing Shot on spawned Fisher Hilgendorf (8578): accept at Lv1, reject 0 fluid,
+        //    earn Sweet Fluid (7586) via on_npc_kill on real mob 74 (Androscorpio), exchange -> 40 D shots.
+        let (_d2, rt2, conn2, char2, obj2) = setup_quest_runtime(1);
+        {
+            let mut st = rt2.state.lock().unwrap();
+            st.sessions.get_mut(&conn2).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj2, self_id: 8578, name: "Hilgendorf".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt2, &mut st, conn2, &["quest", "426", "start"], &mut out);
+            assert_eq!(quest_record(&st.sessions[&conn2].quest_states, 426).unwrap().state, "started");
+            handle_bypass_quest(&rt2, &mut st, conn2, &["quest", "426", "exchange_d"], &mut out);
+            assert_eq!(
+                rt2.store.lock().unwrap().character_by_id(char2).unwrap().items.iter().filter(|it| it.self_id == 6536).map(|it| it.amount).sum::<i64>(),
+                0,
+                "Q426 must not grant fishing shots without Sweet Fluid"
+            );
+            on_npc_kill(&rt2.world_data, &rt2.store, &mut st, conn2, 74, QuestHookTarget::none(), &mut out);
+            assert_eq!(
+                rt2.store.lock().unwrap().character_by_id(char2).unwrap().items.iter().filter(|it| it.self_id == 7586).map(|it| it.amount).sum::<i64>(),
+                1,
+                "Q426 on_npc_kill on Androscorpio (74) must drop 1 Sweet Fluid (7586)"
+            );
+            handle_bypass_quest(&rt2, &mut st, conn2, &["quest", "426", "exchange_d"], &mut out);
+            assert_eq!(
+                rt2.store.lock().unwrap().character_by_id(char2).unwrap().items.iter().filter(|it| it.self_id == 6536).map(|it| it.amount).sum::<i64>(),
+                40,
+                "Q426 must exchange 1 Sweet Fluid for 40 D-grade Fishing Shots"
+            );
+        }
+
+        // 5. Q242 free_unicorn dynamically spawns White Unicorn (8747) at Fallen Unicorn (8746) with 120s TTL.
+        let (_d3, rt3, conn3, char3, obj3) = setup_quest_runtime(60);
+        {
+            let mut db = rt3.store.lock().unwrap();
+            db.update_class_and_vitals(char3, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
+            db.add_subclass_atomic(char3, 60, 3, 2, 60, 0, 2500.0, 1200.0, 800.0, "[]", &[]).unwrap();
+            let wire = rt3.world_data.item_wire.get(&7595).unwrap().clone();
+            db.add_item(char3, AddItemSpec {
+                self_id: 7595, name: wire.name, amount: 4, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+            }).unwrap();
+            let mut vars = BTreeMap::new();
+            vars.insert("cond".to_string(), "9".to_string());
+            let _ = db.apply_quest_step(char3, 242, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
+        }
+        {
+            let mut st = rt3.state.lock().unwrap();
+            let s = st.sessions.get_mut(&conn3).unwrap();
+            s.quest_states_loaded = false;
+            s.active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj3, self_id: 8746, name: "Fallen Unicorn".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt3, &mut st, conn3, &["quest", "242", "free_unicorn"], &mut out);
+            assert_eq!(
+                quest_record(&st.sessions[&conn3].quest_states, 242).unwrap().variables.get("cond").map(String::as_str),
+                Some("10")
+            );
+            assert!(
+                st.npc_world.has_living_quest_spawn(char3, 242, 8747),
+                "Q242 free_unicorn must spawn living White Unicorn (8747) in npc_world"
+            );
+        }
+
+        // 6. Q234 killing Shilen's Messenger Cabrio (10035) dynamically spawns public Coffer of the Dead (8027) (120s TTL).
+        let (_d4, rt4, conn4, char4, _obj4) = setup_quest_runtime(75);
+        {
+            let mut st = rt4.state.lock().unwrap();
+            st.char_to_conn.insert(char4, conn4);
+            let mut out = Vec::new();
+            let cabrio_oid = super::npc_world::spawn_public_temp_npc(
+                &rt4.world_data, &mut st, 234, 10035, 180_000, 20_000, -3_000, 0, &mut out,
+            )
+            .expect("Cabrio template 10035 must exist");
+            let attacker_id = u32::try_from(char4).unwrap();
+            let now_ms = st.wall_clock.now_ms();
+            super::kill_rewards::on_npc_killed(&rt4.world_data, &rt4.store, &mut st, attacker_id, cabrio_oid, now_ms, &mut out);
+            let chest_oid = st
+                .npc_world
+                .quest_spawns
+                .iter()
+                .find_map(|(&nid, meta)| {
+                    (meta.quest_id == 234
+                        && meta.template_id == 8027
+                        && st.npc_world.npcs.get(&nid).is_some_and(|n| !n.dead))
+                    .then_some(nid)
+                })
+                .expect("killing Cabrio (10035) must spawn living Coffer of the Dead (8027)");
+            assert!(st.npc_world.is_quest_spawn_visible_to(chest_oid, char4, now_ms));
+            assert!(st.npc_world.is_quest_spawn_visible_to(chest_oid, char4 + 999, now_ms), "boss chest must be public");
+            assert!(!st.npc_world.is_quest_spawn_visible_to(chest_oid, char4, now_ms + 120_001), "boss chest must expire after 120s");
+            super::npc_world::clear_quest_spawns_for_owner(&mut st, char4, None, None, &mut out);
+            assert!(st.npc_world.npcs.contains_key(&chest_oid), "single-player cleanup must not despawn public boss chest");
+        }
     }
 }

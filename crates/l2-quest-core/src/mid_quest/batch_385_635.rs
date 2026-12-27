@@ -35,6 +35,8 @@ fn step_spec(
         variables,
         preserve_live_vars: false,
         pk,
+        promote_class_to: None,
+        grant_noblesse: false,
     }
 }
 
