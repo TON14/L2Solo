@@ -875,17 +875,7 @@ pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         if SAGA_SHRINE_MOBS.contains(&npc_id) {
             let have = ctx.count(mark_id);
             let mut out = MidQuestOutcome::none();
-            if have >= HALISHA_MARK_CAP {
-                out.apply_step(step_spec(
-                    vec![(mark_id, have)],
-                    vec![(a4, 1)],
-                    0,
-                    0,
-                    QuestStatus::Started,
-                    with_cond(ctx, 7),
-                ))
-                .sound(SOUND_MIDDLE);
-            } else if have + 1 >= HALISHA_MARK_CAP {
+            if have + 1 >= HALISHA_MARK_CAP {
                 out.apply_step(step_spec(
                     vec![(mark_id, have)],
                     vec![(a4, 1)],

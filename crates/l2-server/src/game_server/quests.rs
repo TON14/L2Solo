@@ -2466,6 +2466,16 @@ pub(super) fn handle_bypass_quest(
     }
 
     let html_opt = if event_name == "show_quest" {
+        let on_subclass = runtime
+            .store
+            .lock()
+            .map(|st| st.active_subclass_index(char_id) != 0)
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "l2-server: warning: store mutex poisoned reading subclass index for char {char_id}: {e}"
+                );
+                false
+            });
         let can_show = {
             let sess = state.sessions.get(&conn_id).unwrap();
             let row = quest_record(&sess.quest_states, quest_id);
@@ -2475,7 +2485,9 @@ pub(super) fn handle_bypass_quest(
                 row,
                 effective_quest_adena_rate(&state.sim.config.general),
             )
-                .is_some_and(|ctx| handler.can_talk_with_states(&ctx, npc_id, &sess.quest_states))
+            .is_some_and(|ctx| {
+                handler.can_talk_with_subclass(&ctx, npc_id, &sess.quest_states, on_subclass)
+            })
         };
         if !l2_quest_core::runtime_rules::check_quest_bypass_gate(
             npc_in_quest,
@@ -5495,13 +5507,14 @@ mod tests {
             assert_eq!(adena, 5_000_000, "Q70 must award 5,000,000 Adena");
             assert_eq!(ch.exp - exp_before, 2_299_404, "Q70 must award 2,299,404 EXP");
         }
-        // Negative control: Q70 refuses active subclass on start and hides started quest from Sedrick (7849).
+        // Negative control: Q70 refuses active subclass on finish (cond=11), hides started quest from Sedrick (7849),
+        // and keeps class_id + cond unchanged while emitting refusal HTML.
         let (_d0s, rt0s, conn0s, char0s, obj0s) = setup_quest_runtime(76);
         {
             let mut db = rt0s.store.lock().unwrap();
             db.update_class_and_vitals(char0s, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
             let mut vars = BTreeMap::new();
-            vars.insert("cond".to_string(), "1".to_string());
+            vars.insert("cond".to_string(), "11".to_string());
             let _ = db.apply_quest_step(char0s, 70, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
         }
         {
@@ -5519,15 +5532,32 @@ mod tests {
                 object_id: obj0s, self_id: 7849, name: "Sedrick".to_string(), title: String::new(),
             });
             let mut out = Vec::new();
-            handle_bypass_quest(&rt0s, &mut st, conn0s, &["quest", "70", "advance"], &mut out);
-            assert_eq!(
-                quest_record(&st.sessions[&conn0s].quest_states, 70).unwrap().variables.get("cond").map(String::as_str),
-                Some("1"),
-                "Q70 must refuse progression on an active subclass"
+            handle_bypass_quest(&rt0s, &mut st, conn0s, &["quest", "70", "finish"], &mut out);
+            let rec = quest_record(&st.sessions[&conn0s].quest_states, 70).unwrap();
+            assert_eq!(rec.state, "started", "Q70 finish on active subclass must not complete");
+            assert_eq!(rec.variables.get("cond").map(String::as_str), Some("11"), "Q70 cond must remain 11");
+            assert_eq!(rt0s.store.lock().unwrap().character_by_id(char0s).unwrap().class_id, 2, "Q70 finish on subclass must not promote class");
+            let html_texts: Vec<String> = packets_from(&out)
+                .into_iter()
+                .filter(|p| p.first() == Some(&0x0f) && p.len() >= 7)
+                .map(|p| {
+                    let units: Vec<u16> = p[5..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|&u| u != 0)
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                })
+                .collect();
+            assert!(
+                html_texts
+                    .iter()
+                    .any(|h| h.contains("Third-profession Saga trials may only be undertaken on your main class")),
+                "Q70 subclass refusal must emit main-class-only refusal HTML, got {html_texts:?}"
             );
         }
 
-        // 2. Q247 negative control: with Caradine's Letter (7679) present, main class MUST be refused.
+        // 2. Q247 negative control: with Caradine's Letter (7679) present, main class MUST be refused on both start and show_quest.
         let (_d1, rt1, conn1, char1, obj1) = setup_quest_runtime(75);
         {
             let mut db = rt1.store.lock().unwrap();
@@ -5542,10 +5572,66 @@ mod tests {
                 object_id: obj1, self_id: 8740, name: "Caradine".to_string(), title: String::new(),
             });
             let mut out = Vec::new();
+            handle_bypass_quest(&rt1, &mut st, conn1, &["quest", "247", "show_quest"], &mut out);
+            let show_htmls: Vec<String> = packets_from(&out)
+                .into_iter()
+                .filter(|p| p.first() == Some(&0x0f) && p.len() >= 7)
+                .map(|p| {
+                    let units: Vec<u16> = p[5..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|&u| u != 0)
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                })
+                .collect();
+            assert!(
+                show_htmls
+                    .iter()
+                    .any(|h| h.contains("Possessor of a Precious Soul requires an active subclass")),
+                "Q247 show_quest on main class must emit subclass refusal HTML, got {show_htmls:?}"
+            );
+            out.clear();
             handle_bypass_quest(&rt1, &mut st, conn1, &["quest", "247", "start"], &mut out);
             assert!(
                 quest_record(&st.sessions[&conn1].quest_states, 247).is_none(),
                 "Q247 must refuse starting on main class even when holding Caradine's Letter (7679)"
+            );
+        }
+
+        // 2b. Q247 show_quest positive control on active Lv75 subclass holding Caradine's Letter (7679).
+        let (_d1s, rt1s, conn1s, char1s, obj1s) = setup_quest_runtime(75);
+        {
+            let mut db = rt1s.store.lock().unwrap();
+            db.update_class_and_vitals(char1s, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
+            db.add_subclass_atomic(char1s, 75, 3, 2, 75, 0, 2500.0, 1200.0, 800.0, "[]", &[]).unwrap();
+            let wire = rt1s.world_data.item_wire.get(&7679).unwrap().clone();
+            db.add_item(char1s, AddItemSpec {
+                self_id: 7679, name: wire.name, amount: 1, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+            }).unwrap();
+        }
+        {
+            let mut st = rt1s.state.lock().unwrap();
+            st.sessions.get_mut(&conn1s).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj1s, self_id: 8740, name: "Caradine".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt1s, &mut st, conn1s, &["quest", "247", "show_quest"], &mut out);
+            let show_htmls: Vec<String> = packets_from(&out)
+                .into_iter()
+                .filter(|p| p.first() == Some(&0x0f) && p.len() >= 7)
+                .map(|p| {
+                    let units: Vec<u16> = p[5..]
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|&u| u != 0)
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                })
+                .collect();
+            assert!(
+                show_htmls.iter().any(|h| h.contains("Caradine") && !h.contains("requires an active subclass")),
+                "Q247 show_quest on active Lv75 subclass with 7679 must render quest dialog, got {show_htmls:?}"
             );
         }
 
