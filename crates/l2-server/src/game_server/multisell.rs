@@ -54,7 +54,7 @@ fn resolve_multisell_list(
         if !entries.is_empty() {
             return Some(multisell::MultiSellListDef {
                 list_id,
-                duty_free: true,
+                duty_free: false,
                 keep_enchanted: false,
                 entries,
             });
