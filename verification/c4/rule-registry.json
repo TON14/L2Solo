@@ -67093,7 +67093,7 @@
       ]
     },
     "oracle-vectors/content-audit.json": {
-      "sha256": "1505f3f3ae2b4c703d733e1c951f6b0d521e1eab73a02b7db01939188469737f",
+      "sha256": "ebd8044aff8fab904a46c1602838c56c011cc13277f72e070826dfd13fabf74b",
       "rules": [
         "content.cross_reference_integrity",
         "content.hash_manifest",
