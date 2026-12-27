@@ -1340,19 +1340,20 @@ impl GameRuntime {
         queue_send(&mut state.sessions, conn_id, &done_pkt, outbound);
     }
 
-    /// Handles `RequestRecipeShopManagePrev` (`0xb7`).
+    /// Handles `RequestRecipeShopSellList` (`0xb7`, wire format `d(crafter_id)`).
     pub(super) fn on_recipe_shop_manage_prev(
         &self,
         state: &mut WorldState,
         conn_id: u64,
+        crafter_id_wire: i32,
         outbound: &mut Vec<OutboundCmd>,
     ) {
         let Some((buyer_id, crafter_id, shop)) = state.sessions.get(&conn_id).and_then(|s| {
-            if s.phase != ConnPhase::InWorld {
+            if s.phase != ConnPhase::InWorld || crafter_id_wire <= 0 {
                 return None;
             }
             let buyer_id = s.actor.as_ref()?.char_id;
-            let crafter_id = s.viewed_manufacture_crafter?;
+            let crafter_id = i64::from(crafter_id_wire);
             if buyer_id == crafter_id {
                 return None;
             }

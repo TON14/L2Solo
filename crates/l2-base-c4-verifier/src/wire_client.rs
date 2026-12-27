@@ -730,10 +730,15 @@ impl C4WireClient {
         self.actor_loc
     }
 
-    /// Sends GameServer `AuthLogin (0x08)` (note C4 wire order: username, key2, key1).
+    /// Sends GameServer `AuthLogin (0x08)` (`Sddddd`: username, play_key2, play_key1, login_key1, login_key2, language).
     pub fn game_auth_login(&mut self, username: &str, key1: i32, key2: i32) -> Result<(), String> {
         let mut w = PacketWriter::new(0x08);
-        w.write_s(username).write_d(key2).write_d(key1);
+        w.write_s(username)
+            .write_d(key2)
+            .write_d(key1)
+            .write_d(key1)
+            .write_d(key2)
+            .write_d(0);
         self.send_packet(w)
     }
 
@@ -1775,10 +1780,10 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
-    /// Sends `ChangePartyLeader (0xee)`.
+    /// Sends `ChangePartyLeader` (`0xd0:0x0004`, `ReplyHandOverPartyMaster`).
     pub fn change_party_leader(&mut self, name: &str) -> Result<(), String> {
-        let mut w = PacketWriter::new(0xee);
-        w.write_s(name);
+        let mut w = PacketWriter::new(0xd0);
+        w.write_h(0x0004).write_s(name);
         self.send_packet(w)
     }
 
@@ -1968,9 +1973,11 @@ impl C4WireClient {
         self.send_packet(w)
     }
 
-    /// Sends `RequestRecipeShopManagePrev (0xb7)`.
-    pub fn recipe_shop_manage_prev(&mut self) -> Result<(), String> {
-        self.send_raw(&[0xb7])
+    /// Sends `RequestRecipeShopSellList (0xb7)` (`d(crafter_id)`).
+    pub fn recipe_shop_manage_prev(&mut self, crafter_id: i32) -> Result<(), String> {
+        let mut w = PacketWriter::new(0xb7);
+        w.write_d(crafter_id);
+        self.send_packet(w)
     }
 
     /// Sends `CrystallizeItem (0x72)`.

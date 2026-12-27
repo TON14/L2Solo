@@ -9071,7 +9071,16 @@ fn run_party_invite_accept_dismiss(
             ));
         }
 
-        // 6. Explicit leader transfer (0xee) negative + positive + authority swap
+        // 6. Explicit leader transfer (0xd0:0x0004) negative + positive + authority swap.
+        // Paired negative control: raw non-C4 C->S 0xee must be ignored without transferring leadership.
+        let seq_legacy_ee = c1.next_seq();
+        let mut legacy_ee = PacketWriter::new(0xee);
+        legacy_ee.write_s(CHAR_2);
+        c1.send_packet(legacy_ee)?;
+        c1.pump(Duration::from_millis(120));
+        if c1.packets_from(seq_legacy_ee).any(|p| p.opcode == Some(0x50)) {
+            return Err("raw non-C4 C->S 0xee unexpectedly triggered party leader transfer (0x50)".to_string());
+        }
         assert_party_action_failed(c1, "transfer-leader-to-self", |cl| {
             cl.change_party_leader(CHAR_1)
         })?;
@@ -9232,7 +9241,7 @@ fn run_party_invite_accept_dismiss(
         fresh_c2.pump(Duration::from_millis(150));
         *c2_slot = Some(fresh_c2);
 
-        Ok("verified solo/pending/non-leader/self/dup neg controls, clamp(9->4), reject(0/-1), accept(dist=3 preserved on 3rd join), 0xee leader transfer+authority swap, 0x2c oust(201), 0x2b leader-leave auto-transfer(108/1384)+2-member disband, 0x2d dismiss, and logout cleanup".to_string())
+        Ok("verified solo/pending/non-leader/self/dup neg controls, clamp(9->4), reject(0/-1), accept(dist=3 preserved on 3rd join), 0xd0:0x0004 leader transfer+authority swap (raw 0xee rejected), 0x2c oust(201), 0x2b leader-leave auto-transfer(108/1384)+2-member disband, 0x2d dismiss, and logout cleanup".to_string())
     })();
     let _ = c3.logout_and_close_ack(timeout);
     res

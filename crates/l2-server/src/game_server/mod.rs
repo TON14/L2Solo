@@ -950,6 +950,7 @@ impl GameRuntime {
                 username,
                 key2,
                 key1,
+                ..
             } => {
                 self.on_auth_login(state, conn_id, &username, key1, key2, outbound);
             }
@@ -1404,8 +1405,8 @@ impl GameRuntime {
                     state, conn_id, crafter_id, recipe_id, unknown, outbound,
                 );
             }
-            GameRequest::RecipeShopManagePrev => {
-                self.on_recipe_shop_manage_prev(state, conn_id, outbound);
+            GameRequest::RecipeShopManagePrev { crafter_id } => {
+                self.on_recipe_shop_manage_prev(state, conn_id, crafter_id, outbound);
             }
             GameRequest::Recommend { target_id } => {
                 self.on_recommend(state, conn_id, target_id, outbound);
@@ -2766,7 +2767,12 @@ mod tests {
 
     pub(super) fn send_auth_login(client: &mut RawClient, account: &str, key1: i32, key2: i32) {
         let mut w = PacketWriter::new(0x08);
-        w.write_s(account).write_d(key2).write_d(key1);
+        w.write_s(account)
+            .write_d(key2)
+            .write_d(key1)
+            .write_d(key1)
+            .write_d(key2)
+            .write_d(0);
         client.send_packet(w.finish(false));
     }
 

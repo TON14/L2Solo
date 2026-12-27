@@ -4427,7 +4427,7 @@ mod tests {
             .iter()
             .filter_map(|e| Some((e["opcode"].as_str()?, e["name"].as_str()?)))
             .collect();
-        for op in ["0x0b", "0x5c", "0x5d", "0x68", "0x74", "0x79", "0x91", "0x96", "0xc5"] {
+        for op in ["0x0b", "0x42", "0x43", "0x5c", "0x5d", "0x68", "0x74", "0x79", "0x91", "0x96", "0xc5"] {
             let name = c2s_by_op.get(op).copied().unwrap_or("");
             assert!(
                 !name.is_empty() && !name.starts_with("Opcode0x"),

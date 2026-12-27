@@ -661,7 +661,7 @@ fn party_membership_invariants(vector: &Value) -> Outcome {
                 cmp_i("newLeader", enl, new_leader, &mut diffs);
             }
             // Note: oracle `nativeMissing` is a pre-cutover runtime snapshot tag,
-            // omitted here since C->S `0xee` ChangePartyLeader is now wired.
+            // omitted here since C->S `0xd0:0x0004` ChangePartyLeader is now wired.
             finish(diffs)
         }
         "chat" => {

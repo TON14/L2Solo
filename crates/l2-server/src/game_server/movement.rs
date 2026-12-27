@@ -929,7 +929,7 @@ impl GameRuntime {
             return;
         };
 
-        // Land movement is blocked while aboard a scheduled boat; use 0x5c/0x5d.
+        // Land movement is blocked while aboard a scheduled boat; use 0x42/0x43/0x5c/0x5d.
         if state.sim.vehicles.boat_id_for_char(char_id) != 0 {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);

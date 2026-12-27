@@ -1426,7 +1426,7 @@ fn check_private_manufacture_store(
             return Err(fail_ev("0xb5 unexpected status/max_mp", format!("{info_dec:?}")));
         }
         let seq_prev = buyer.next_seq();
-        buyer.recipe_shop_manage_prev().map_err(fail_msg)?;
+        buyer.recipe_shop_manage_prev(crafter_obj).map_err(fail_msg)?;
         let prev_pkt = buyer
             .wait_packet(seq_prev, timeout, |p| {
                 p.opcode == Some(0xd9)

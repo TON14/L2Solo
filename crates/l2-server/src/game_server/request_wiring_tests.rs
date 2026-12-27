@@ -1912,7 +1912,7 @@ fn live_unimplemented_request_families_return_correct_guards_over_tcp() {
     }
     failed.push(dd_packet(0xb5, 1, 50)); // RecipeShopMakeInfo
     failed.push(ddd_packet(0xb6, 1, 50, 0)); // RecipeShopMakeItem
-    failed.push(packet(0xb7, &[])); // RecipeShopManagePrev (no viewed crafter)
+    failed.push(d_packet(0xb7, 999_999)); // RequestRecipeShopSellList (non-existent crafter)
     // Recommend (0xb9) with invalid target 123 emits ActionFailed (0x25) + SystemMessage(144).
     send_expect_action_failed(&mut c, d_packet(0xb9, 123));
     let rec_msg = c.recv_packet();

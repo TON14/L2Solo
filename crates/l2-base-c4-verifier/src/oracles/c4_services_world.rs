@@ -8017,11 +8017,11 @@ fn send_raw_i32s(client: &mut C4WireClient, opcode: u8, fields: &[i32]) -> Resul
 }
 
 fn send_get_on_vehicle(client: &mut C4WireClient, vehicle_id: i32, x: i32, y: i32, z: i32) -> Result<(), String> {
-    send_raw_i32s(client, 0x5c, &[vehicle_id, x, y, z])
+    send_raw_i32s(client, 0x42, &[vehicle_id, x, y, z])
 }
 
 fn send_get_off_vehicle(client: &mut C4WireClient, vehicle_id: i32, x: i32, y: i32, z: i32) -> Result<(), String> {
-    send_raw_i32s(client, 0x5d, &[vehicle_id, x, y, z])
+    send_raw_i32s(client, 0x43, &[vehicle_id, x, y, z])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8267,7 +8267,7 @@ fn check_d4_boats_vehicles(
         let _ = p1.wait_packet(s_land, timeout, |p| p.opcode == Some(0x25))
             .map_err(|e| fail_ev("land MoveToLocation while aboard boat not rejected", e))?;
 
-        // 8. In-vehicle movement (0x5c 29B -> 0x71 clamped + authoritative orig), stop (0x72), validate (0x73).
+        // 8. In-vehicle movement (C->S 0x5c 29B -> S->C 0x71 clamped + authoritative orig), stop (C->S 0x5d -> S->C 0x72), validate (0x73).
         let s_mv = p1.next_seq();
         let s_p2_mv = p2.next_seq();
         send_move_in_vehicle(&mut p1, BOAT_TI_GLUDIN, 900, -25, 0, 0, 0, 0).map_err(fail_msg)?;

@@ -740,7 +740,12 @@ impl LiveClient {
         };
 
         let mut al = PacketWriter::new(0x08);
-        al.write_s(account).write_d(0).write_d(0);
+        al.write_s(account)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0);
         client.send(&al.finish(false));
 
         let csi = client.wait_opcode(0x13, IO_TIMEOUT).expect("CharSelectInfo (0x13)");
