@@ -652,22 +652,22 @@
         "kind": "hit",
         "id": "hit-z-diff-modifier",
         "accuracy": 20,
-        "evasion": 20,
-        "roll": 0.9,
+        "evasion": 40,
+        "roll": 0.33,
         "mode": "hot",
         "context": {
           "behind": true,
           "front": false,
           "night": false
         },
-        "zDiff": 60
+        "zDiff": -300
       },
       "expected": {
-        "chance": 0.98,
+        "chance": 0.33054938617411656,
         "hit": true
       },
       "provenance": {
-        "method": "reference_formula_checked_against_js",
+        "method": "reference_formula",
         "citationIds": [
           "l2solo-js-progression-rates",
           "l2solo-js-hit-rules",

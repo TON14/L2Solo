@@ -849,8 +849,11 @@ pub fn hit_chance(accuracy: f64, evasion: f64, context: PositionContext, z_diff:
     } else {
         0.0
     };
+    if height_bonus == 0.0 {
+        return f64::from(clamp_hit_chance_permille(0) as u32) / 1000.0;
+    }
     let raw_permille = height_bonus * loc_bonus * base * 10.0;
-    if raw_permille <= 0.0 {
+    if raw_permille <= 0.0 || raw_permille.is_nan() {
         return f64::from(clamp_hit_chance_permille(0) as u32) / 1000.0;
     }
     let whole = raw_permille.floor();
@@ -2076,6 +2079,7 @@ mod tests {
         assert!((hit_chance(20.0, 20.0, neutral, 700.0) - 0.45423076923076915).abs() < 1e-12);
         assert!((hit_chance(20.0, 20.0, neutral, -501.0) - 0.30).abs() < 1e-12);
         assert!((hit_chance(20.0, 20.0, neutral, 1100.0) - 0.30).abs() < 1e-12);
+        assert_eq!(hit_chance(1e308, 0.0, neutral, -501.0), 0.30);
 
         // C4 has no global night hit penalty in normal attacks.
         let night = PositionContext {
