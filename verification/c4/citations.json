@@ -9027,7 +9027,7 @@
       ]
     },
     "oracle-vectors/skill-restore.json": {
-      "sha256": "301ddfc6c43538d57052bc49b196eca9a977a7025fae92fc780760afff5140b5",
+      "sha256": "d632b57b126ff8cbf8d65f6c1dcb4acb7fbf0df43c9e31597b25c2900b0b3063",
       "rules": [
         "skill.cast_timeline",
         "skill.heal",

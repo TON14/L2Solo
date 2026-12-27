@@ -12628,7 +12628,7 @@ function buildSkillRestore() {
   }
   // skill.item_skill_use
   const itemSkills = d3ParseItemSkills();
-  for (const selfId of [65, 725, 726, 736, 737, 1060, 1061, 1062, 1538, 1539, 1540, 5587, 5707]) {
+  for (const selfId of [729, 736, 737, 1060, 1061, 1538, 1539, 1540, 5587, 5707]) {
     const row = itemSkills.find((r) => r.selfId === selfId);
     if (!row) continue;
     vectors.push(vec(
@@ -12642,7 +12642,7 @@ function buildSkillRestore() {
     "integer+data", citations, "data_scan",
   ));
   for (const [id, input] of [
-    ["potion-hot-2031", { itemId: 1060, skillId: 2031, hotTicks: 7 }], ["potion-fail-no-consume", { itemId: 1060, success: false, owned: 1 }],
+    ["potion-hot-2031", { itemId: 1060, skillId: 2031, hotTicks: 5 }], ["potion-fail-no-consume", { itemId: 1060, success: false, owned: 1 }],
     ["potion-success-consume-one", { itemId: 1060, success: true, owned: 1 }],
   ]) {
     if (input.hotTicks) {

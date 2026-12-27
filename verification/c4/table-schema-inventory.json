@@ -52,7 +52,7 @@
   ],
   "counts": {
     "tables": 14,
-    "totalBytes": 9266157,
+    "totalBytes": 9266171,
     "ruleConsumers": 28
   },
   "tables": [
@@ -86,8 +86,8 @@
     },
     {
       "path": "data/Skills/Active/active.json",
-      "sha256": "20c8f9940fa1be3815a167b736a2b2be0021d83264e172561843846ce205d63c",
-      "bytes": 1687124,
+      "sha256": "4a30ca45ac5de54ab5e88a87e80781736be7267f444b54ec91e9e62d933a1714",
+      "bytes": 1687138,
       "rows": 1270,
       "consumers": [
         "resurrect.skill_recovery",

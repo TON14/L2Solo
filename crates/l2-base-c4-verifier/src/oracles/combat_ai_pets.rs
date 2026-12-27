@@ -28,7 +28,7 @@ use l2_stat_core::regen_posture_multiplier;
 use l2_world_data::spawn::{decay_failure_policy, effective_corpse_time_ms};
 use serde_json::Value;
 
-use crate::oracles::parity_helpers::talk_to_npc_at;
+use crate::oracles::parity_helpers::{admin_restore_mp, talk_to_npc_at};
 use crate::oracles::{
     dir_has_geodata_file, open_db_readonly, oracle_base_ini_content, oracle_env_with_geodata,
     OracleConfig, OracleCtx, OracleModuleResult,
@@ -4974,17 +4974,8 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                             }
                             admin_shop_buy(&mut ar, "supply-potions", 1061, 20, timeout)?;
                             let hp_pot_obj = query_item_obj_id_ro(&db_path, CHAR_SA_ARCHER, 1061)?;
-                            admin_shop_buy(&mut ar, "supply-potions", 728, 3, timeout)?;
-                            let mp_pot_obj = query_item_obj_id_ro(&db_path, CHAR_SA_ARCHER, 728)?;
                             if latest_status_attr(&ar, 0, ar_id, 0x0b).unwrap_or(500) < 200 {
-                                let seq_pot = ar.next_seq();
-                                ar.use_item(mp_pot_obj)?;
-                                let _ = ar.wait_packet(seq_pot, timeout, |p| {
-                                    p.opcode == Some(0x0e)
-                                        && decode_status_update(&p.body).is_ok_and(|su| {
-                                            su.object_id == ar_id && su.attrs.iter().any(|&(k, _)| k == 0x0b)
-                                        })
-                                });
+                                let _ = admin_restore_mp(&mut ar, ar_id, timeout)?;
                             }
 
                             // Cheap Shot: stand at bow range (300u) from immobile Abyssal Jewel 1 (5165: run=0, atkRadius=40, 27486 HP).

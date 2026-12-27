@@ -3131,7 +3131,7 @@ mod tests {
             Vec::new(),
             500.0,
         );
-        let (hp_pot, mana_pot, cp_pot, r1, r2, r3, antidote) = {
+        let (hp_pot, unlinked_pots, cp_pot, r1, r2, r3, antidote) = {
             let mut st = store.lock().unwrap();
             let add = |st: &mut WorldStore, sid: u32, name: &str, amount: i64, stack: bool| -> i64 {
                 st.add_item(
@@ -3152,25 +3152,47 @@ mod tests {
                 .id
             };
             let hp = add(&mut st, 1061, "Healing Potion", 2, true);
-            let mp = add(&mut st, 728, "Mana Potion", 2, true);
+            let unlinked = vec![
+                (65_u32, add(&mut st, 65, "Red Potion", 2, true)),
+                (725_u32, add(&mut st, 725, "Healing Drug", 2, true)),
+                (726_u32, add(&mut st, 726, "Mana Drug", 2, true)),
+                (727_u32, add(&mut st, 727, "Healing Potion", 2, true)),
+                (728_u32, add(&mut st, 728, "Mana Potion", 2, true)),
+                (1062_u32, add(&mut st, 1062, "Haste Potion", 2, true)),
+            ];
             let cp = add(&mut st, 5591, "CP Potion", 2, true);
             let r1 = add(&mut st, 116, "Ring of Magic", 1, false);
             let r2 = add(&mut st, 875, "Ring of Knowledge", 1, false);
             let r3 = add(&mut st, 876, "Ring of Anguish", 1, false);
             let antidote = add(&mut st, 1831, "Antidote", 2, true);
-            (hp, mp, cp, r1, r2, r3, antidote)
+            (hp, unlinked, cp, r1, r2, r3, antidote)
         };
         let pid = char_id as u32;
         let _ = state.hot_world.set_vitals(pid, 100.0, 500.0, 50.0, 500.0, 10.0, 300.0);
 
-        // HP Potion (1061 -> skill 2032 HoT): consumes 1, emits 0x48, adds active HoT effect.
+        // HP Potion (1061 -> skill 2032 HoT: 5x3s @ 24 HP, 0ms reuse, 15s duration).
+        let now_before_hp = state.wall_clock.now_ms();
         let mut out = Vec::new();
         rt.on_use_item(&mut state, 1, hp_pot as i32, &mut out);
         assert!(opcodes_of(&out).contains(&0x48), "1061 must emit MagicSkillUse 0x48");
+        let hot_eff = state.sessions[&1]
+            .effects
+            .iter()
+            .find(|e| e.id == 2032)
+            .expect("1061 must attach HoT effect 2032");
+        let hot_dur = hot_eff
+            .expires_at_ms
+            .expect("2032 must set expires_at_ms")
+            .saturating_sub(now_before_hp);
         assert!(
-            state.sessions[&1].effects.iter().any(|e| e.id == 2032 && e.hot.is_some()),
-            "1061 must attach HoT effect 2032"
+            (14_500..=15_500).contains(&hot_dur),
+            "2032 canonical duration must be ~15000ms, got {hot_dur}ms"
         );
+        let hot_tick = hot_eff.hot.as_ref().expect("2032 must carry HoT ticker");
+        assert_eq!(hot_tick.interval_ms, 3000, "2032 canonical interval must be 3000ms");
+        assert_eq!(hot_tick.remaining, 5, "2032 canonical tick count must be 5");
+        assert!((hot_tick.amount - 24.0).abs() < 1e-6, "2032 canonical tick amount must be 24 HP");
+        assert!(!state.sessions[&1].skill_reuse_until.contains_key(&2032), "2032 must have 0ms reuse");
         let hot_expiry = state.sessions[&1]
             .next_effect_expiry_ms
             .expect("1061 HoT must schedule next_effect_expiry_ms");
@@ -3230,15 +3252,32 @@ mod tests {
             "next_effect_expiry_ms must clear after Antidote removes the only timed effect"
         );
 
-        // Mana Potion (728 -> skill 2005 instant +400 MP): consumes 1, restores MP.
-        out.clear();
-        rt.on_use_item(&mut state, 1, mana_pot as i32, &mut out);
-        assert!(opcodes_of(&out).contains(&0x48), "728 must emit MagicSkillUse 0x48");
-        assert!(opcodes_of(&out).contains(&0x0e), "728 must emit StatusUpdate 0x0e");
-        assert!(state.hot_world.get_entity(pid).unwrap().mp > 50.0);
-        assert_eq!(
-            store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().find(|i| i.id == mana_pot).unwrap().amount,
-            1
+        // Canonical C4 legacy potions (65, 725, 726, 727, 728, 1062) have no item_skill:
+        // using them emits ActionFailed (0x25), preserves MP/effects, and consumes 0 items.
+        for (self_id, obj_id) in unlinked_pots {
+            out.clear();
+            rt.on_use_item(&mut state, 1, obj_id as i32, &mut out);
+            assert!(
+                opcodes_of(&out).contains(&0x25),
+                "unlinked item {self_id} must emit ActionFailed 0x25"
+            );
+            assert!(
+                !opcodes_of(&out).contains(&0x48),
+                "unlinked item {self_id} must not emit MagicSkillUse 0x48"
+            );
+            assert_eq!(
+                store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().find(|i| i.id == obj_id).unwrap().amount,
+                2,
+                "unlinked item {self_id} must not be consumed"
+            );
+        }
+        assert!(
+            (state.hot_world.get_entity(pid).unwrap().mp - 50.0).abs() < 0.01,
+            "unlinked items must not alter MP"
+        );
+        assert!(
+            state.sessions[&1].effects.is_empty(),
+            "unlinked items must not attach effects"
         );
 
         // CP Potion (5591 -> skill 2166 instant +50 CP): consumes 1, restores CP.

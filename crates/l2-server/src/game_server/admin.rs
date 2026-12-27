@@ -1860,6 +1860,66 @@ pub(super) fn handle_bypass_admin_full_buff(
     queue_send(&mut state.sessions, conn_id, &speak, outbound);
 }
 
+/// Handles `bypass admin-restore-mp` (strictly restricted to zero-auth sandbox
+/// sessions with an active `.admin` panel or GM duty).
+pub(super) fn handle_bypass_admin_restore_mp(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if !runtime.opts.allow_direct_zero_auth || parts.len() != 1 {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+    let Some(char_id) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld || !(s.active_admin_panel || s.gm_duty) {
+            return None;
+        }
+        Some(s.actor.as_ref()?.char_id)
+    }) else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+
+    let Ok(player_id) = u32::try_from(char_id) else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let Some(snap) = state.hot_world.get_entity(player_id) else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    if !state.hot_world.set_vitals(
+        player_id,
+        snap.hp,
+        snap.max_hp,
+        snap.max_mp,
+        snap.max_mp,
+        snap.cp,
+        snap.max_cp,
+    ) {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+    let status = build_vitals_status_update(
+        player_id as i32,
+        f64::from(snap.hp),
+        f64::from(snap.max_hp),
+        f64::from(snap.max_mp),
+        f64::from(snap.max_mp),
+        f64::from(snap.cp),
+        f64::from(snap.max_cp),
+    );
+    queue_send(&mut state.sessions, conn_id, &status, outbound);
+}
+
 fn check_class_transfer_eligibility(current_class_id: i32, target_class_id: i32) -> Option<i32> {
     if FIRST_PROF_MAP
         .iter()
@@ -5273,6 +5333,90 @@ pub(super) mod tests {
         out.clear();
         handle_bypass_change_class(&runtime, &mut state, 2, &["change-class", "97"], &mut out);
         assert_eq!(runtime.store.lock().unwrap().character_by_id(p2).unwrap().class_id, 16);
+    }
+
+    #[test]
+    fn admin_restore_mp_requires_zero_auth_and_gm_gate() {
+        let (_tmp, mut runtime) = setup_runtime();
+        let pid = {
+            let mut state = runtime.state.lock().unwrap();
+            let char_id = spawn_player(
+                &runtime,
+                &mut state,
+                1,
+                "headless_mp",
+                "AdminMpChar",
+                0,
+                1,
+                100,
+                100,
+                0,
+            );
+            let pid = char_id as u32;
+            let _ = state.hot_world.set_vitals(pid, 100.0, 500.0, 42.0, 320.0, 10.0, 200.0);
+            state.sessions.get_mut(&1).unwrap().active_admin_panel = true;
+            pid
+        };
+
+        // Negative control 1: allow_direct_zero_auth=false with panel open -> ActionFailed, MP unchanged.
+        runtime.opts.allow_direct_zero_auth = false;
+        {
+            let mut state = runtime.state.lock().unwrap();
+            let mut out = Vec::new();
+            runtime.on_html_link(&mut state, 1, "admin-restore-mp", &mut out);
+            assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+            assert!((state.hot_world.get_entity(pid).unwrap().mp - 42.0).abs() < 0.01);
+        }
+
+        // Negative control 2: zero-auth enabled, neither .admin panel nor gm_duty -> ActionFailed, MP unchanged.
+        runtime.opts.allow_direct_zero_auth = true;
+        {
+            let mut state = runtime.state.lock().unwrap();
+            state.sessions.get_mut(&1).unwrap().active_admin_panel = false;
+            state.sessions.get_mut(&1).unwrap().gm_duty = false;
+            let mut out = Vec::new();
+            runtime.on_html_link(&mut state, 1, "admin-restore-mp", &mut out);
+            assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+            assert!((state.hot_world.get_entity(pid).unwrap().mp - 42.0).abs() < 0.01);
+
+            // Negative control 3: unexpected argument -> ActionFailed, MP unchanged.
+            state.sessions.get_mut(&1).unwrap().active_admin_panel = true;
+            out.clear();
+            runtime.on_html_link(&mut state, 1, "admin-restore-mp extra", &mut out);
+            assert_eq!(packets_for(&out, 1).iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0x25]);
+            assert!((state.hot_world.get_entity(pid).unwrap().mp - 42.0).abs() < 0.01);
+
+            // Positive control: zero-auth + .admin panel restores MP to max_mp and emits StatusUpdate (0x0e).
+            out.clear();
+            runtime.on_html_link(&mut state, 1, "admin-restore-mp", &mut out);
+            let pkts = packets_for(&out, 1);
+            let su_pkt = pkts
+                .iter()
+                .find(|p| p[0] == 0x0e)
+                .expect("admin-restore-mp must emit StatusUpdate 0x0e");
+            let mut sr = PacketReader::new(su_pkt);
+            let _obj = sr.read_d().unwrap();
+            let count = sr.read_d().unwrap();
+            let mut mp_attr = None;
+            for _ in 0..count {
+                let attr = sr.read_d().unwrap();
+                let val = sr.read_d().unwrap();
+                if attr == 0x0b {
+                    mp_attr = Some(val);
+                }
+            }
+            assert_eq!(mp_attr, Some(320), "StatusUpdate attr 0x0b must equal restored max_mp");
+            assert!((state.hot_world.get_entity(pid).unwrap().mp - 320.0).abs() < 0.01);
+            assert!((state.hot_world.get_entity(pid).unwrap().hp - 100.0).abs() < 0.01);
+
+            // Positive control 2: gm_duty alone also authorizes after .admin closes.
+            let _ = state.hot_world.set_vitals(pid, 100.0, 500.0, 55.0, 320.0, 10.0, 200.0);
+            state.sessions.get_mut(&1).unwrap().active_admin_panel = false;
+            state.sessions.get_mut(&1).unwrap().gm_duty = true;
+            out.clear();
+            runtime.on_html_link(&mut state, 1, "admin-restore-mp", &mut out);
+            assert!((state.hot_world.get_entity(pid).unwrap().mp - 320.0).abs() < 0.01);
+        }
     }
 
 }

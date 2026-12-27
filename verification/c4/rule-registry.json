@@ -61041,7 +61041,7 @@
     {
       "id": "skill.hot_mana_hot",
       "title": "HoT and mana-HoT periodic effect applications and tick schedules",
-      "description": "HOT (Chant of Life 1229, Heart of Paagrio 1256, potions 2001/2002/2031/2032/2037, NPC 4097, 4210/4784-4788) applies an effect whose hot tick heals amount every interval_ms for count ticks; MANA_HOT (mana drug 2003) applies mana_hot restoring MP. Amount resolves by level array then fixed amount then skill power; default intervals HoT/mana 1000 ms; tick state is wall-clock next_at_ms with expiry owned by expires_at_ms; final periodic heal is due at expiry; ticks stop at death. Party/ally fanout is skill.area_and_party_targets and potion reachability is skill.item_skill_use; periodic tick engine/persistence semantics are effect.periodic_ticks.",
+      "description": "HOT (Chant of Life 1229, Heart of Paagrio 1256, potions 2001/2002/2031/2032/2037, NPC 4097, 4210/4784-4788) applies an effect whose hot tick heals amount every interval_ms for count ticks; canonical healing potions 2031/2032/2037 tick 5x3000ms (8/24/50 HP). Amount resolves by level array then fixed amount then skill power; default intervals HoT/mana 1000 ms; tick state is wall-clock next_at_ms with expiry owned by expires_at_ms; final periodic heal is due at expiry; ticks stop at death. Party/ally fanout is skill.area_and_party_targets and potion reachability is skill.item_skill_use; periodic tick engine/persistence semantics are effect.periodic_ticks.",
       "formula": "tick = {count, intervalMs, amount}; amount = levelArray[level-1] ?? fixedAmount ?? skillPower; each interval while remaining>0: heal/mana += amount, clamp to max; next_at += intervalMs; final tick due at expiry; stop at death",
       "authority": "pre-cutover L2Solo JS C4SkillEffects HOT/MANA_HOT branches, EffectTicker.applyHot/applyManaHot and C4SkillRules hot tick mapping > C4 skill/item regeneration data",
       "referenceSources": [
@@ -61222,7 +61222,7 @@
           "MANA_HOT"
         ]
       },
-      "dataAudit": "Actual oracle-vector coverage: oracle-vectors/skill-restore.json (19 vectors): hot-tick-1229, hot-tick-1256, hot-tick-2001, hot-tick-2002, hot-tick-2031, hot-tick-2032, hot-tick-2037, hot-tick-4097, hot-tick-4210, hot-tick-4784, hot-tick-4785, hot-tick-4786, hot-tick-4788, manahot-tick-2003, tick-schedule-hot-schedule, tick-schedule-hot-partial, tick-schedule-manahot-schedule, tick-schedule-hot-cap, tick-schedule-hot-stalled-once-per-tick. Provenance/method/citation ids are recorded per vector in the file and citations.json; expected values come from the reference formulas, pinned reference data or pre-cutover JS as stated there.",
+      "dataAudit": "Actual oracle-vector coverage: oracle-vectors/skill-restore.json (18 vectors): hot-tick-1229, hot-tick-1256, hot-tick-2001, hot-tick-2002, hot-tick-2031, hot-tick-2032, hot-tick-2037, hot-tick-4097, hot-tick-4210, hot-tick-4784, hot-tick-4785, hot-tick-4786, hot-tick-4788, tick-schedule-hot-schedule, tick-schedule-hot-partial, tick-schedule-manahot-schedule, tick-schedule-hot-cap, tick-schedule-hot-stalled-once-per-tick. Provenance/method/citation ids are recorded per vector in the file and citations.json; expected values come from the reference formulas, pinned reference data or pre-cutover JS as stated there.",
       "leanSpecModule": "formal/c4-spec/C4Spec/Skills.lean",
       "leanStatus": "proven-component",
       "refinementStatus": "none",
@@ -61412,7 +61412,7 @@
           "resolve"
         ]
       },
-      "dataAudit": "Actual oracle-vector coverage: oracle-vectors/skill-restore.json (16 vectors): item-skill-65, item-skill-725, item-skill-726, item-skill-736, item-skill-737, item-skill-1060, item-skill-1061, item-skill-1062, item-skill-1538, item-skill-1539, item-skill-1540, item-skill-5587, item-skill-audit-totals, item-use-potion-hot-2031, item-use-potion-fail-no-consume, item-use-potion-success-consume-one. Provenance/method/citation ids are recorded per vector in the file and citations.json; expected values come from the reference formulas, pinned reference data or pre-cutover JS as stated there.",
+      "dataAudit": "Actual oracle-vector coverage: oracle-vectors/skill-restore.json (13 vectors): item-skill-729, item-skill-736, item-skill-737, item-skill-1060, item-skill-1061, item-skill-1538, item-skill-1539, item-skill-1540, item-skill-5587, item-skill-audit-totals, item-use-potion-hot-2031, item-use-potion-fail-no-consume, item-use-potion-success-consume-one. Provenance/method/citation ids are recorded per vector in the file and citations.json; expected values come from the reference formulas, pinned reference data or pre-cutover JS as stated there.",
       "leanSpecModule": "formal/c4-spec/C4Spec/SkillTargets.lean",
       "leanStatus": "proven-component",
       "refinementStatus": "none",
@@ -68630,7 +68630,7 @@
       ]
     },
     "oracle-vectors/skill-restore.json": {
-      "sha256": "301ddfc6c43538d57052bc49b196eca9a977a7025fae92fc780760afff5140b5",
+      "sha256": "d632b57b126ff8cbf8d65f6c1dcb4acb7fbf0df43c9e31597b25c2900b0b3063",
       "rules": [
         "skill.cast_timeline",
         "skill.heal",

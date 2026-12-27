@@ -2703,24 +2703,24 @@
       "vectors": 18
     },
     {
-      "executed": 19,
+      "executed": 18,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 19,
+      "pass": 18,
       "ruleId": "skill.hot_mana_hot",
-      "supported": 19,
+      "supported": 18,
       "unsupported": 0,
-      "vectors": 19
+      "vectors": 18
     },
     {
-      "executed": 16,
+      "executed": 13,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 16,
+      "pass": 13,
       "ruleId": "skill.item_skill_use",
-      "supported": 16,
+      "supported": 13,
       "unsupported": 0,
-      "vectors": 16
+      "vectors": 13
     },
     {
       "executed": 7,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7446,
+    "executed": 7442,
     "fail": 0,
-    "pass": 7446,
+    "pass": 7442,
     "rules": 316,
     "rulesWithAdapter": 313,
     "rulesWithAdapterExecution": 313,
-    "supported": 7446,
+    "supported": 7442,
     "unsupported": 0,
-    "vectors": 7519
+    "vectors": 7515
   },
   "unsupported": [],
   "vectorsDir": "verification/c4/oracle-vectors"

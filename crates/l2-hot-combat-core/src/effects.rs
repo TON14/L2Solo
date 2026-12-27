@@ -1540,8 +1540,17 @@ impl PeriodicTick {
     #[inline]
     pub fn fire(&mut self, now_ms: u64) -> (f64, bool) {
         let amount = self.amount;
+        let step = self.interval_ms.max(1);
         self.remaining = self.remaining.saturating_sub(1);
-        self.next_at_ms = now_ms.saturating_add(self.interval_ms.max(1));
+        // Keep phase anchored to the scheduled due time so minor tick jitter
+        // never drifts the final periodic tick past expires_at_ms, while still
+        // firing at most once per stall if the clock jumped past an interval.
+        let anchored = self.next_at_ms.saturating_add(step);
+        self.next_at_ms = if anchored <= now_ms {
+            now_ms.saturating_add(step)
+        } else {
+            anchored
+        };
         (amount, self.remaining > 0)
     }
 }
@@ -1771,5 +1780,31 @@ mod periodic_tick_tests {
         mods.apply_stat("musicMpConsumeRate", 0.5);
         assert!((mods.dance_mp_consume_mul - 0.4).abs() < 1e-12);
         assert!((mods.song_mp_consume_mul - 0.35).abs() < 1e-12);
+    }
+
+    #[test]
+    fn periodic_tick_anchors_jitter_and_caps_stall_burst() {
+        let mut tick = PeriodicTick {
+            interval_ms: 1000,
+            remaining: 3,
+            amount: 10.0,
+            next_at_ms: 1000,
+        };
+        let (a, more) = tick.fire(100_000);
+        assert_eq!((a, more, tick.remaining, tick.next_at_ms), (10.0, true, 2, 101_000));
+
+        // Minor tick jitter stays phase-anchored so tick #5 remains due at 15_000ms.
+        let mut pot = PeriodicTick {
+            interval_ms: 3000,
+            remaining: 5,
+            amount: 24.0,
+            next_at_ms: 3000,
+        };
+        for (now, exp_next) in [(3029, 6000), (6029, 9000), (9029, 12_000), (12_029, 15_000)] {
+            let (amt, more) = pot.fire(now);
+            assert_eq!((amt, more, pot.next_at_ms), (24.0, true, exp_next));
+        }
+        let (last_amt, last_more) = pot.fire(15_029);
+        assert_eq!((last_amt, last_more, pot.remaining), (24.0, false, 0));
     }
 }

@@ -71,10 +71,10 @@ use l2_siege_core::tax::{
 use serde_json::Value;
 
 use crate::oracles::parity_helpers::{
-    admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
-    admin_teleport_and_appear, count_table_rows_ro, fail_ev, fail_msg, finalize_harness,
-    form_party, login_or_create_char, open_admin_panel, read_char_adena_ro, read_char_ro,
-    read_clan_ro, record_check, send_purchase_raw, talk_to_npc_at,
+    admin_change_class, admin_full_buff, admin_give_adena, admin_restore_mp, admin_set_level,
+    admin_shop_buy, admin_teleport_and_appear, count_table_rows_ro, fail_ev, fail_msg,
+    finalize_harness, form_party, login_or_create_char, open_admin_panel, read_char_adena_ro,
+    read_char_ro, read_clan_ro, record_check, send_purchase_raw, talk_to_npc_at,
 };
 use crate::oracles::{
     open_db_readonly, oracle_base_ini_content, oracle_env, OracleConfig, OracleCtx,
@@ -9388,7 +9388,6 @@ fn check_d8_grand_epic_bosses_live(
             rotation: Vec<i32>,
             hp_pot_oid: Option<i32>,
             cp_pot_oid: Option<i32>,
-            mp_pot_oid: Option<i32>,
             combat_seq: u64,
         }
         let give_get_oid = |client: &mut C4WireClient, ch: &str, item_id: i32, qty: i32| -> Result<Option<i32>, String> {
@@ -9437,7 +9436,6 @@ fn check_d8_grand_epic_bosses_live(
             admin_give_item_cmd(&mut r, &ch, 2508, 120, timeout).map_err(fail_msg)?;
             let hp_pot_oid = give_get_oid(&mut r, &ch, 1539, 20).map_err(fail_msg)?;
             let cp_pot_oid = give_get_oid(&mut r, &ch, 5592, 20).map_err(fail_msg)?;
-            let mp_pot_oid = give_get_oid(&mut r, &ch, 728, 20).map_err(fail_msg)?;
             r.auto_soulshot(3950, true).map_err(fail_msg)?;
             admin_full_buff(&mut r, timeout).map_err(fail_msg)?;
             raiders.push(Raider {
@@ -9446,7 +9444,6 @@ fn check_d8_grand_epic_bosses_live(
                 rotation,
                 hp_pot_oid,
                 cp_pot_oid,
-                mp_pot_oid,
                 combat_seq: 0,
             });
         }
@@ -9487,8 +9484,8 @@ fn check_d8_grand_epic_bosses_live(
                     if let Some(oid) = raider.cp_pot_oid {
                         let _ = raider.client.use_item(oid);
                     }
-                    if let Some(oid) = raider.mp_pot_oid {
-                        let _ = raider.client.use_item(oid);
+                    if let Some(aid) = raider.client.actor_id() {
+                        let _ = admin_restore_mp(&mut raider.client, aid, timeout);
                     }
                     last_pot[i] = Instant::now();
                 }
