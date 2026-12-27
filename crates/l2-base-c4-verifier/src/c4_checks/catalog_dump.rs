@@ -3001,6 +3001,19 @@ struct NonTestAstSymbols {
     has_slot_eq_14: bool,
 }
 
+impl NonTestAstSymbols {
+    fn extend_from(&mut self, other: Self) {
+        self.matched_str_lits.extend(other.matched_str_lits);
+        self.all_str_lits.extend(other.all_str_lits);
+        self.idents.extend(other.idents);
+        self.field_names.extend(other.field_names);
+        self.called_fns.extend(other.called_fns);
+        self.read_members.extend(other.read_members);
+        self.apply_target_disruptions_turns_back |= other.apply_target_disruptions_turns_back;
+        self.has_slot_eq_14 |= other.has_slot_eq_14;
+    }
+}
+
 fn expr_is_int_lit(expr: &syn::Expr, want: &str) -> bool {
     matches!(expr, syn::Expr::Lit(l) if matches!(&l.lit, syn::Lit::Int(i) if i.base10_digits() == want))
 }
@@ -3255,28 +3268,10 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         .join("l2-server")
         .join("src")
         .join("game_server");
-    let mut ast = NonTestAstSymbols::default();
-    for file_name in [
-        "skills.rs",
-        "effects.rs",
-        "blow_skills.rs",
-        "toggle_skills.rs",
-        "skill_requirements.rs",
-        "spoil_sweep.rs",
-        "summon.rs",
-        "siege.rs",
-    ] {
-        let sym = extract_non_test_ast_symbols(&server_gs.join(file_name))?;
-        ast.matched_str_lits.extend(sym.matched_str_lits);
-        ast.all_str_lits.extend(sym.all_str_lits);
-        ast.idents.extend(sym.idents);
-        ast.field_names.extend(sym.field_names);
-        ast.called_fns.extend(sym.called_fns);
-        ast.read_members.extend(sym.read_members);
-        ast.apply_target_disruptions_turns_back |= sym.apply_target_disruptions_turns_back;
-        ast.has_slot_eq_14 |= sym.has_slot_eq_14;
-    }
-
+    let skills_ast = extract_non_test_ast_symbols(&server_gs.join("skills.rs"))?;
+    let effects_ast = extract_non_test_ast_symbols(&server_gs.join("effects.rs"))?;
+    let skill_requirements_ast =
+        extract_non_test_ast_symbols(&server_gs.join("skill_requirements.rs"))?;
     let combat_ast = extract_non_test_ast_symbols(&server_gs.join("combat.rs"))?;
     let fishing_ast = extract_non_test_ast_symbols(&server_gs.join("fishing.rs"))?;
     let items_ast = extract_non_test_ast_symbols(&server_gs.join("items.rs"))?;
@@ -3285,6 +3280,141 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     let stat_sources_ast = extract_non_test_ast_symbols(&server_gs.join("stat_sources.rs"))?;
     let packets_ast = extract_non_test_ast_symbols(&server_gs.join("packets.rs"))?;
     let client_requests_ast = extract_non_test_ast_symbols(&server_gs.join("client_requests.rs"))?;
+
+    // Per-file call-edge checks evaluated before moving the three ASTs into `ast` (zero clone).
+    // Note: `p_block_getdamage` and `p_area_damage` are intentionally omitted until environmental
+    // zones, fall damage, and passive regen enforce them uniformly.
+    let mut imp_pet = EffectImpairments::default();
+    imp_pet.absorb_control("petrification", "paralyze");
+    let mut imp_bb = EffectImpairments::default();
+    imp_bb.absorb_bool_stat("blockBuff", true);
+    if imp_bb.block_buff
+        && imp_pet.block_buff
+        && !l2_hot_combat_core::can_apply_effect(
+            &imp_bb,
+            l2_hot_combat_core::effects::EffectKind::Buff,
+        )
+        && l2_hot_combat_core::can_apply_effect(
+            &imp_bb,
+            l2_hot_combat_core::effects::EffectKind::Debuff,
+        )
+        && effects_ast.called_fns.contains("can_apply_effect")
+        && effects_ast.read_members.contains("block_buff")
+    {
+        effect_ops.insert("p_block_buff".to_string());
+    }
+    let mut imp_bd = EffectImpairments::default();
+    imp_bd.absorb_bool_stat("blockDebuff", true);
+    if imp_bd.block_debuff
+        && imp_pet.block_debuff
+        && !l2_hot_combat_core::can_apply_effect(
+            &imp_bd,
+            l2_hot_combat_core::effects::EffectKind::Debuff,
+        )
+        && l2_hot_combat_core::can_apply_effect(
+            &imp_bd,
+            l2_hot_combat_core::effects::EffectKind::Buff,
+        )
+        && effects_ast.called_fns.contains("can_apply_effect")
+        && effects_ast.read_members.contains("block_debuff")
+    {
+        effect_ops.insert("p_block_debuff".to_string());
+    }
+    let mut imp_bc = EffectImpairments::default();
+    imp_bc.absorb_bool_stat("blockControl", true);
+    if imp_bc.block_control
+        && !l2_hot_combat_core::can_move(&imp_bc)
+        && !l2_hot_combat_core::can_attack(&imp_bc)
+        && !l2_hot_combat_core::can_cast(&imp_bc, true)
+        && !l2_hot_combat_core::can_cast(&imp_bc, false)
+        && effects_ast.called_fns.contains("can_use_basic_action")
+        && effects_ast.read_members.contains("block_control")
+    {
+        effect_ops.insert("p_block_controll".to_string());
+    }
+    if stat_key_mutates_modifiers("skillMastery")
+        && stat_key_mutates_modifiers("skillMasteryMul")
+        && (l2_hot_combat_core::skill_mastery_chance_pct(2.0, 2.0, 1.5) - 6.0).abs() < 1e-9
+        && l2_hot_combat_core::skill_mastery_duration_ms(10_000, true) == 20_000
+        && l2_hot_combat_core::skill_mastery_duration_ms(10_000, false) == 10_000
+        && skills_ast.called_fns.contains("skill_mastery_chance_pct")
+        && skills_ast
+            .called_fns
+            .contains("roll_player_skill_mastery_double_duration")
+        && skills_ast.read_members.contains("skill_mastery")
+        && skills_ast.read_members.contains("skill_mastery_mul")
+        && effects_ast.called_fns.contains("skill_mastery_duration_ms")
+    {
+        effect_ops.insert("p_skill_critical".to_string());
+        effect_ops.insert("p_skill_critical_probability".to_string());
+    }
+    if skills_ast
+        .called_fns
+        .contains("apply_instant_hate_and_distrust_op")
+        && skills_ast.called_fns.contains("apply_npc_distrust")
+        && combat_ast.called_fns.contains("pick_random_nearby_npc_3d")
+    {
+        effect_ops.insert("i_distrust".to_string());
+    }
+    if skills_ast
+        .called_fns
+        .contains("apply_instant_hate_and_distrust_op")
+        && skills_ast.called_fns.contains("randomize_npc_hate")
+    {
+        effect_ops.insert("i_randomize_hate".to_string());
+    }
+    if (l2_hot_combat_core::magic_distance_damage_factor(0.0, 700.0) - 1.0).abs() < 1e-9
+        && (l2_hot_combat_core::magic_distance_damage_factor(700.1, 700.0) - 0.3).abs() < 1e-9
+        && skills_ast.called_fns.contains("magic_distance_damage_factor")
+        && combat_ast.called_fns.contains("magic_distance_damage_factor")
+    {
+        effect_ops.insert("i_m_attack_by_dist".to_string());
+    }
+    if skills_ast.called_fns.contains("consume_npc_corpse")
+        && skills_ast.read_members.contains("is_corpse_target")
+    {
+        effect_ops.insert("i_consume_body".to_string());
+    }
+    if l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.1) == 450
+        && l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.5) == 900
+        && l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.9) == 1800
+        && skill_requirements_ast
+            .called_fns
+            .contains("quiver_grade_a_arrow_count")
+        && skills_ast.called_fns.contains("apply_create_item")
+    {
+        effect_ops.insert("i_restoration_random".to_string());
+    }
+    let not_territory_edges_ok = skill_requirements_ast
+        .called_fns
+        .contains("has_escape_not_territory_cond")
+        && skill_requirements_ast
+            .called_fns
+            .contains("is_in_escape_restricted_territory")
+        && skills_ast
+            .called_fns
+            .contains("has_escape_not_territory_cond")
+        && skills_ast
+            .called_fns
+            .contains("is_in_escape_restricted_territory")
+        && skills_ast.called_fns.contains("apply_skill_recall")
+        && (client_requests_ast.called_fns.contains("start_recall_cast")
+            || items_ast.called_fns.contains("start_recall_cast"));
+
+    let mut ast = NonTestAstSymbols::default();
+    ast.extend_from(skills_ast);
+    ast.extend_from(effects_ast);
+    ast.extend_from(skill_requirements_ast);
+    for file_name in [
+        "blow_skills.rs",
+        "toggle_skills.rs",
+        "spoil_sweep.rs",
+        "summon.rs",
+        "siege.rs",
+    ] {
+        let sym = extract_non_test_ast_symbols(&server_gs.join(file_name))?;
+        ast.extend_from(sym);
+    }
 
     // Active / instant skill_type handlers actually dispatched in l2-server.
     let skill_type_to_ops: &[(&str, &[&str])] = &[
@@ -3432,7 +3562,8 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     {
         effect_ops.insert("p_physical_polarm_target_single".to_string());
     }
-    if (stat_key_mutates_modifiers("sDefMul") || stat_key_mutates_modifiers("sDefAdd"))
+    if stat_key_mutates_modifiers("sDefMul")
+        && stat_key_mutates_modifiers("sDefAdd")
         && combat_ast.read_members.contains("shield_p_def")
         && packets_ast
             .called_fns
@@ -3504,17 +3635,71 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
             effect_ops.insert("p_critical_rate_by_hp2".to_string());
         }
     }
-    if stat_sources_ast.matched_str_lits.contains("Weapon.Blunt")
-        && stat_sources_ast.all_str_lits.contains("Weapon.BigBlunt")
-        && stat_sources_ast.has_slot_eq_14
-        && stat_sources_ast.called_fns.contains("passive_requires_met")
+    if stat_sources_ast.called_fns.contains("apply_weapon_sa")
+        && stat_sources_ast.called_fns.contains("conditional_stats_for")
+        && stat_sources_ast
+            .called_fns
+            .contains("apply_effect_conditional_stats")
+        && stat_sources_ast.called_fns.contains("cond_stat_condition_met")
+        && stat_sources_ast.read_members.contains("actor_hp_percent_at_most")
+    {
+        let low_hp = l2_items_core::equipment_skills::EvalContext {
+            hp: Some(50.0),
+            max_hp: Some(100.0),
+            behind_target: None,
+        };
+        let high_hp = l2_items_core::equipment_skills::EvalContext {
+            hp: Some(80.0),
+            max_hp: Some(100.0),
+            behind_target: None,
+        };
+        if stat_key_mutates_modifiers("pEvasionRateAdd")
+            && l2_items_core::equipment_skills::conditional_stats_for(3028, 1, low_hp)
+                .iter()
+                .any(|(k, _)| *k == "pEvasionRateAdd")
+            && l2_items_core::equipment_skills::conditional_stats_for(3028, 1, high_hp).is_empty()
+        {
+            effect_ops.insert("p_avoid_rate_by_hp2".to_string());
+        }
+        if stat_key_mutates_modifiers("pAtkSpdMul")
+            && l2_items_core::equipment_skills::conditional_stats_for(3032, 2, low_hp)
+                .iter()
+                .any(|(k, _)| *k == "pAtkSpdMul")
+            && l2_items_core::equipment_skills::conditional_stats_for(3032, 2, high_hp).is_empty()
+        {
+            effect_ops.insert("p_attack_speed_by_hp2".to_string());
+        }
+    }
+    if stat_sources_ast.called_fns.contains("passive_requires_met")
         && stat_sources_ast.called_fns.contains("eval_gear_requirements")
         && stat_sources_ast.read_members.contains("weapon_kinds")
         && stat_key_mutates_modifiers("pAtkAdd")
         && stat_key_mutates_modifiers("pAccuracyCombatAdd")
     {
-        effect_ops.insert("p_2h_sword_bonus".to_string());
-        effect_ops.insert("p_2h_blunt_bonus".to_string());
+        let rule_293 =
+            resolve_rule(293, 1, "Two-Handed Weapon Mastery", 0.0, 0.0, false, -1.0);
+        let rule_293_has_stats = rule_293.stats.iter().any(|(k, _)| k == "pAtkAdd")
+            && rule_293
+                .stats
+                .iter()
+                .any(|(k, _)| k == "pAccuracyCombatAdd");
+        if rule_293_has_stats {
+            if stat_sources_ast.matched_str_lits.contains("Weapon.Blunt")
+                && stat_sources_ast.all_str_lits.contains("Weapon.BigBlunt")
+                && stat_sources_ast.has_slot_eq_14
+                && rule_293
+                    .requires
+                    .is_some_and(|r| r.weapon_kinds.contains(&"Weapon.BigBlunt"))
+            {
+                effect_ops.insert("p_2h_blunt_bonus".to_string());
+            }
+            if rule_293
+                .requires
+                .is_some_and(|r| r.weapon_kinds.contains(&"Weapon.GreatSword"))
+            {
+                effect_ops.insert("p_2h_sword_bonus".to_string());
+            }
+        }
     }
     if items_ast.idents.contains("SKILL_CRYSTALLIZE_ID")
         && items_ast.called_fns.contains("crystal_count")
@@ -3571,6 +3756,29 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && ast.field_names.contains("summon_skill_id")
     {
         effect_ops.insert("i_summon_pet".to_string());
+    }
+
+    // Verified fear flee and confusion handlers.
+    let mut imp_fear = EffectImpairments::default();
+    imp_fear.absorb_control("fear", "derangement");
+    let mut imp_fear_rooted = imp_fear;
+    imp_fear_rooted.absorb_control("root", "root");
+    if l2_hot_combat_core::can_fear_flee(&imp_fear)
+        && !l2_hot_combat_core::can_fear_flee(&imp_fear_rooted)
+        && l2_hot_combat_core::fear_flee_destination(10.0, 0.0, 0.0, 0.0, 350.0) == (360.0, 0.0)
+        && combat_ast.called_fns.contains("can_fear_flee")
+        && combat_ast.called_fns.contains("fear_flee_destination")
+        && combat_ast.called_fns.contains("player_fear_source_id")
+    {
+        effect_ops.insert("i_run_away".to_string());
+    }
+    let mut imp_conf = EffectImpairments::default();
+    imp_conf.absorb_control("confusion", "derangement");
+    if imp_conf.confused
+        && combat_ast.called_fns.contains("pick_random_nearby_npc_3d")
+        && combat_ast.read_members.contains("confused")
+    {
+        effect_ops.insert("i_confuse".to_string());
     }
 
     // 2. Dynamically verify passive/buff stat modifiers handled by compiled `EffectStatModifiers::apply_stat`.
@@ -3889,6 +4097,36 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         if fishing_ast.idents.contains("SKILL_REELING") {
             operate_conds.insert("op_fishing_reeling".to_string());
         }
+    }
+    if not_territory_edges_ok
+        && l2_skills_core::lifecycle::has_escape_not_territory_cond(1050)
+        && !l2_skills_core::lifecycle::has_escape_not_territory_cond(4235)
+        && l2_skills_core::lifecycle::is_in_escape_restricted_territory(-114500, -249900, -2950)
+        && !l2_skills_core::lifecycle::is_in_escape_restricted_territory(82698, 148638, -3473)
+        && evaluate_active_skill_requirements(
+            &SkillRequirementState {
+                in_restricted_territory: true,
+                ..base_state
+            },
+            &SkillRequirementInput {
+                not_territory: true,
+                ..SkillRequirementInput::default()
+            },
+        )
+        .is_some()
+        && evaluate_active_skill_requirements(
+            &SkillRequirementState {
+                in_restricted_territory: false,
+                ..base_state
+            },
+            &SkillRequirementInput {
+                not_territory: true,
+                ..SkillRequirementInput::default()
+            },
+        )
+        .is_none()
+    {
+        operate_conds.insert("op_not_territory".to_string());
     }
 
     if effect_ops.is_empty() {
@@ -4788,6 +5026,20 @@ mod tests {
             "i_fishing_pumping",
             "i_fishing_reeling",
             "i_summon_pet",
+            "p_block_buff",
+            "p_block_debuff",
+            "p_block_controll",
+            "p_skill_critical",
+            "p_skill_critical_probability",
+            "i_distrust",
+            "i_randomize_hate",
+            "i_m_attack_by_dist",
+            "i_run_away",
+            "i_confuse",
+            "i_consume_body",
+            "p_avoid_rate_by_hp2",
+            "p_attack_speed_by_hp2",
+            "i_restoration_random",
         ] {
             assert!(eff_ops.contains(&want_op), "missing expected effect op `{want_op}`");
         }
@@ -4807,22 +5059,18 @@ mod tests {
             "energy_saved",
             "op_2h_weapon",
             "possess_holything",
+            "op_not_territory",
         ] {
             assert!(op_conds.contains(&want_cond), "missing expected operate cond `{want_cond}`");
         }
         // Negative controls: unimplemented or partial operations must never be emitted.
         for forbid_op in [
-            "p_block_buff",
-            "p_skill_critical",
-            "p_skill_critical_probability",
-            "i_run_away",
-            "i_confuse",
             "p_block_getdamage",
+            "p_area_damage",
             "p_attack_attribute",
             "i_dispel_all",
             "p_enlarge_storage",
             "p_physical_armor_hit",
-            "i_consume_body",
             "p_resist_abnormal_by_category",
             "p_resist_dispel_by_category",
             "p_weight_penalty",
@@ -4832,7 +5080,7 @@ mod tests {
         ] {
             assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
         }
-        for forbid_cond in ["op_not_territory", "consume_body", "op_unlock", "op_resurrection"] {
+        for forbid_cond in ["consume_body", "op_unlock", "op_resurrection"] {
             assert!(!op_conds.contains(&forbid_cond), "must not emit unimplemented or partial operate cond `{forbid_cond}`");
         }
 
@@ -5024,11 +5272,19 @@ mod tests {
 
     #[test]
     fn unused_fields_and_uncalled_fns_do_not_trigger_capabilities() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
         let tmp_repo = std::env::temp_dir().join(format!("l2solo_dummy_repo_{unique}"));
+        let _tmp_guard = TempDirGuard(tmp_repo.clone());
         let gs = tmp_repo
             .join("crates")
             .join("l2-server")
@@ -5063,6 +5319,17 @@ struct Dummy {
     p_crit_damage_add: f64,
     p_crit_rate_mul: f64,
     blow_rate_mul: f64,
+    block_buff: bool,
+    block_debuff: bool,
+    block_control: bool,
+    block_hp: bool,
+    block_mp: bool,
+    area_damage_mul: f64,
+    area_damage_diff: f64,
+    skill_mastery: f64,
+    skill_mastery_mul: f64,
+    confused: bool,
+    is_corpse_target: bool,
 }
 fn start_fake_death() {}
 fn stop_fake_death() {}
@@ -5073,6 +5340,8 @@ fn eval_gear_requirements() {}
 fn passive_condition_met() {}
 fn cond_stat_condition_met() {}
 fn apply_effect_conditional_stats() {}
+fn apply_weapon_sa() {}
+fn conditional_stats_for() {}
 fn apply_armor_sets() {}
 fn active_armor_set_skill_ids() {}
 fn apply_grade_penalty() {}
@@ -5104,6 +5373,30 @@ fn validate_summon_use() {}
 fn validate_sweep_cast_target() {}
 fn cast_seal_of_ruler() {}
 fn check_seal_of_ruler() {}
+fn can_apply_effect() {}
+fn can_use_basic_action() {}
+fn can_change_hp() {}
+fn can_change_mp() {}
+fn player_area_damage_modifiers() {}
+fn evaluate_fall_with_area_damage() {}
+fn skill_mastery_chance_pct() {}
+fn roll_player_skill_mastery_double_duration() {}
+fn skill_mastery_duration_ms() {}
+fn apply_instant_hate_and_distrust_op() {}
+fn apply_npc_distrust() {}
+fn randomize_npc_hate() {}
+fn magic_distance_damage_factor() {}
+fn can_fear_flee() {}
+fn fear_flee_destination() {}
+fn player_fear_source_id() {}
+fn pick_random_nearby_npc_3d() {}
+fn consume_npc_corpse() {}
+fn has_escape_not_territory_cond() {}
+fn is_in_escape_restricted_territory() {}
+fn start_recall_cast() {}
+fn apply_skill_recall() {}
+fn quiver_grade_a_arrow_count() {}
+fn apply_create_item() {}
 const SKILL_CRYSTALLIZE_ID: i32 = 248;
 const LUCKY_SKILL_ID: i32 = 194;
 const SKILL_FISHING: i32 = 1312;
@@ -5120,6 +5413,7 @@ const SKILL_REELING: i32 = 1314;
             "summon.rs",
             "siege.rs",
             "combat.rs",
+            "movement.rs",
             "fishing.rs",
             "items.rs",
             "skills_list.rs",
@@ -5132,7 +5426,6 @@ const SKILL_REELING: i32 = 1314;
         }
 
         let caps = load_skill_engine_capabilities(&tmp_repo).expect("extract dummy capabilities");
-        let _ = fs::remove_dir_all(&tmp_repo);
 
         for forbid_op in [
             "i_align_direction",
@@ -5167,6 +5460,22 @@ const SKILL_REELING: i32 = 1314;
             "i_fishing_pumping",
             "i_fishing_reeling",
             "i_summon_pet",
+            "p_block_buff",
+            "p_block_debuff",
+            "p_block_controll",
+            "p_block_getdamage",
+            "p_area_damage",
+            "p_skill_critical",
+            "p_skill_critical_probability",
+            "i_distrust",
+            "i_randomize_hate",
+            "i_m_attack_by_dist",
+            "i_run_away",
+            "i_confuse",
+            "i_consume_body",
+            "p_avoid_rate_by_hp2",
+            "p_attack_speed_by_hp2",
+            "i_restoration_random",
         ] {
             assert!(
                 !caps.implemented_effect_ops.iter().any(|op| op == forbid_op),
@@ -5185,6 +5494,7 @@ const SKILL_REELING: i32 = 1314;
             "op_fishing_cast",
             "op_fishing_pumping",
             "op_fishing_reeling",
+            "op_not_territory",
         ] {
             assert!(
                 !caps.implemented_operate_conds.iter().any(|c| c == forbid_cond),
