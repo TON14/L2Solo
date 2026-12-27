@@ -50697,7 +50697,7 @@
       "name": "Partisan Court Guard",
       "title": "",
       "level": 40,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
@@ -50758,7 +50758,7 @@
       "name": "Partisan Court Guard",
       "title": "",
       "level": 40,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
@@ -50819,7 +50819,7 @@
       "name": "Partisan Soldier",
       "title": "",
       "level": 35,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
@@ -50941,7 +50941,7 @@
       "name": "Partisan Archer",
       "title": "",
       "level": 35,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
@@ -51124,7 +51124,7 @@
       "name": "Partisan Court Guard",
       "title": "",
       "level": 40,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
@@ -51185,7 +51185,7 @@
       "name": "Partisan Court Guard",
       "title": "",
       "level": 40,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
@@ -51246,7 +51246,7 @@
       "name": "Partisan Soldier",
       "title": "",
       "level": 35,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
@@ -51307,7 +51307,7 @@
       "name": "Partisan Sorcerer",
       "title": "",
       "level": 35,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
@@ -51368,7 +51368,7 @@
       "name": "Partisan Archer",
       "title": "",
       "level": 35,
-      "hostile": false
+      "hostile": true
     },
     "traits": {
       "race": "humanoid",
