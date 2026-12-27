@@ -13,6 +13,23 @@ pub const SKILL_REELING: i32 = 1314;
 /// Passive skill: Fishing Expertise (determines fish grade/level tier).
 pub const SKILL_FISHING_EXPERTISE: i32 = 1315;
 
+/// C4 `p_fishing_mastery` bonus power by Fishing Expertise (`1315`) level `1..=27`.
+pub const FISHING_MASTERY_POWER_BY_LEVEL: [f64; 27] = [
+    0.66, 0.9375, 1.26, 1.55, 1.70, 1.85, 2.00, 2.15, 2.30, 2.45, 2.60, 2.75, 2.90, 3.05, 3.20,
+    3.35, 3.50, 3.65, 3.80, 3.95, 4.10, 4.25, 4.40, 4.55, 4.70, 4.85, 5.00,
+];
+
+/// Returns the C4 `p_fishing_mastery` additive power for Fishing Expertise level `1..=27`
+/// (`0.0` when unlearned / `level <= 0`, clamped at level `27`).
+#[inline]
+pub fn fishing_mastery_power(level: i32) -> f64 {
+    if level <= 0 {
+        return 0.0;
+    }
+    let idx = (level as usize).saturating_sub(1).min(FISHING_MASTERY_POWER_BY_LEVEL.len() - 1);
+    FISHING_MASTERY_POWER_BY_LEVEL[idx]
+}
+
 /// All C4 fishing rod item IDs in ascending order.
 pub const FISHING_ROD_IDS: [i32; 7] = [6529, 6530, 6531, 6532, 6533, 6534, 7560];
 /// All C4 fishing shot item IDs in grade order (none..=s).
@@ -398,7 +415,24 @@ impl FishingFightState {
         rod_grade: FishingGrade,
         rng: f64,
     ) -> FishingActionOutcome {
-        self.apply_action(FishBehavior::Resting, skill_level, rod_grade, rng)
+        self.apply_action(FishBehavior::Resting, skill_level, rod_grade, 0.0, rng)
+    }
+
+    /// Applies **Pumping** (`1313`) including the actor's `p_fishing_mastery` (`1315`) bonus.
+    pub fn apply_pump_with_mastery(
+        &mut self,
+        skill_level: i32,
+        rod_grade: FishingGrade,
+        expertise_level: i32,
+        rng: f64,
+    ) -> FishingActionOutcome {
+        self.apply_action(
+            FishBehavior::Resting,
+            skill_level,
+            rod_grade,
+            fishing_mastery_power(expertise_level),
+            rng,
+        )
     }
 
     /// Applies **Reeling** (`1314`) — effective while fish is [`FishBehavior::Pulling`].
@@ -408,7 +442,24 @@ impl FishingFightState {
         rod_grade: FishingGrade,
         rng: f64,
     ) -> FishingActionOutcome {
-        self.apply_action(FishBehavior::Pulling, skill_level, rod_grade, rng)
+        self.apply_action(FishBehavior::Pulling, skill_level, rod_grade, 0.0, rng)
+    }
+
+    /// Applies **Reeling** (`1314`) including the actor's `p_fishing_mastery` (`1315`) bonus.
+    pub fn apply_reel_with_mastery(
+        &mut self,
+        skill_level: i32,
+        rod_grade: FishingGrade,
+        expertise_level: i32,
+        rng: f64,
+    ) -> FishingActionOutcome {
+        self.apply_action(
+            FishBehavior::Pulling,
+            skill_level,
+            rod_grade,
+            fishing_mastery_power(expertise_level),
+            rng,
+        )
     }
 
     fn apply_action(
@@ -416,13 +467,19 @@ impl FishingFightState {
         expected_behavior: FishBehavior,
         skill_level: i32,
         rod_grade: FishingGrade,
+        mastery_bonus: f64,
         rng: f64,
     ) -> FishingActionOutcome {
         if self.phase != FishingPhase::Fighting {
             return FishingActionOutcome::NotFighting;
         }
         let lvl = skill_level.max(1);
-        let base_power = rod_grade.rod_power() + lvl * 8;
+        let bonus = if mastery_bonus.is_finite() && mastery_bonus > 0.0 {
+            mastery_bonus.trunc() as i32
+        } else {
+            0
+        };
+        let base_power = rod_grade.rod_power() + lvl * 8 + bonus;
         if self.behavior == expected_behavior {
             let shot_used = self.shot_charged;
             self.shot_charged = false;
@@ -696,5 +753,33 @@ mod tests {
         assert!(!can_award_fish_catch(80, 80, false, 100.0, 50.0, 1000.0));
         assert!(can_award_fish_catch(80, 80, true, 100.0, 50.0, 1000.0));
         assert!(!can_award_fish_catch(10, 80, true, 960.0, 50.0, 1000.0));
+    }
+
+    #[test]
+    fn fishing_mastery_power_matches_c4_and_boosts_fight_actions() {
+        assert_eq!(fishing_mastery_power(0), 0.0);
+        assert_eq!(fishing_mastery_power(-1), 0.0);
+        assert!((fishing_mastery_power(1) - 0.66).abs() < 1e-9);
+        assert!((fishing_mastery_power(2) - 0.9375).abs() < 1e-9);
+        assert!((fishing_mastery_power(3) - 1.26).abs() < 1e-9);
+        assert!((fishing_mastery_power(4) - 1.55).abs() < 1e-9);
+        assert!((fishing_mastery_power(27) - 5.0).abs() < 1e-9);
+        assert!((fishing_mastery_power(99) - 5.0).abs() < 1e-9);
+
+        let mut f_base = FishingFightState::new_waiting(20, false, 0.0);
+        f_base.phase = FishingPhase::Fighting;
+        f_base.behavior = FishBehavior::Resting;
+        let mut f_master = f_base;
+        let FishingActionOutcome::Hit { damage: d_base, .. } =
+            f_base.apply_pump_with_mastery(1, FishingGrade::None, 0, 0.0)
+        else {
+            panic!("expected Hit");
+        };
+        let FishingActionOutcome::Hit { damage: d_master, .. } =
+            f_master.apply_pump_with_mastery(1, FishingGrade::None, 27, 0.0)
+        else {
+            panic!("expected Hit");
+        };
+        assert_eq!(d_master, d_base + 5);
     }
 }

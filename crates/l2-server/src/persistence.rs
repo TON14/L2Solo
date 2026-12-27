@@ -2974,6 +2974,38 @@ impl WorldStore {
         Ok(())
     }
 
+    /// Updates a character's persisted cosmetic appearance fields (`face`,
+    /// `hair`, `hairColor`) used by `i_change_face`, `i_change_hair_style`, and
+    /// `i_change_hair_color`.
+    pub fn update_character_appearance(
+        &mut self,
+        character_id: i64,
+        face: Option<i32>,
+        hair: Option<i32>,
+        hair_color: Option<i32>,
+    ) -> io::Result<()> {
+        let ch = self.character_by_id(character_id).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "character not found")
+        })?;
+        let next_face = face.unwrap_or(ch.face);
+        let next_hair = hair.unwrap_or(ch.hair);
+        let next_hair_color = hair_color.unwrap_or(ch.hair_color);
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE characters SET face = ?1, hair = ?2, hairColor = ?3 WHERE id = ?4",
+                params![next_face, next_hair, next_hair_color, character_id],
+            )
+            .map_err(sql_err)?;
+        if updated == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "character not found",
+            ));
+        }
+        Ok(())
+    }
+
     /// Reads one `clan_crests` row by id (server-side crest id stored in `clans.crestId`).
     pub fn fetch_clan_crest(&self, crest_id: i32) -> Option<ClanCrestRecord> {
         self.conn

@@ -719,15 +719,13 @@ fn apply_npc_death_drop(
         .npcs
         .get(&attacker_id)
         .is_some_and(|n| n.template.raid_boss);
-    let has_fortune_of_noblesse = state
+    let has_drop_penalty_reduction = state
         .sessions
         .get(&conn_id)
         .is_some_and(|s| {
-            super::effects::has_active_effect_key(
-                &s.effects,
-                "fortune_of_noblesse",
-                state.wall_clock.now_ms(),
-            )
+            let now_ms = state.wall_clock.now_ms();
+            super::effects::has_active_effect_key(&s.effects, "fortune_of_noblesse", now_ms)
+                || super::effects::has_active_effect_key(&s.effects, "charm_of_luck", now_ms)
         });
     let outcome = plan_npc_death_drop(&NpcDeathDropInput {
         killer_kind: "npc",
@@ -736,7 +734,7 @@ fn apply_npc_death_drop(
         mutual_clan_war: guards.clan_war_either_direction,
         pvp_zone_playable_killer: guards.pvp_zone_with_playable_killer,
         festival: ctx.festival,
-        lucky_vs_raid: (ctx.lucky_skill || has_fortune_of_noblesse) && killer_is_raid,
+        lucky_vs_raid: (ctx.lucky_skill || has_drop_penalty_reduction) && killer_is_raid,
         player_rate_drop_pct: rate_pct,
         player_drop_limit: limit,
         candidates: &candidates,
@@ -3866,7 +3864,30 @@ mod tests {
             protected.items.iter().any(|i| i.self_id == 1872 && i.amount == 2),
             "Fortune of Noblesse must protect items from raid-boss death drop"
         );
-        // Negative control: without Fortune of Noblesse, raid-boss death drops Animal Bone (1872).
+        // Second positive control: Charm of Luck (2168) also suppresses raid-boss death item drop.
+        state.sessions.get_mut(&conn_id).unwrap().effects[0].key = "charm_of_luck".to_string();
+        state.sessions.get_mut(&conn_id).unwrap().effects[0].id = 2168;
+        state.sessions.get_mut(&conn_id).unwrap().effects[0].name = "Charm of Luck".to_string();
+        for seed in 1..32u64 {
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            apply_npc_death_drop(
+                &runtime.world_data,
+                &runtime.store,
+                &mut state,
+                conn_id,
+                raid_id,
+                &ch,
+                &ctx,
+                guards,
+                &mut out,
+            );
+        }
+        let protected_charm = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+        assert!(
+            protected_charm.items.iter().any(|i| i.self_id == 1872 && i.amount == 2),
+            "Charm of Luck must protect items from raid-boss death drop"
+        );
+        // Negative control: without Fortune of Noblesse or Charm of Luck, raid-boss death drops Animal Bone (1872).
         state.sessions.get_mut(&conn_id).unwrap().effects.clear();
         let mut dropped = false;
         for seed in 1..64u64 {

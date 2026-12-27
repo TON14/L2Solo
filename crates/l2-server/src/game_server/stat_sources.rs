@@ -279,7 +279,11 @@ fn apply_weight_penalty(
     // l2-c4-conformance (`C4Spec.Stats.weightGrade`, 333/500 = 66.6%):
     // grades 1-3 use 50% regen, grade 4 uses 10%; grades 2-3 use 50% speed, grade 4 uses 0%.
     let (grade, run_spd_pct, regen_pct, _, _) =
-        l2_c4_rules_core::canonical_weight_penalty_effects(load, max_load);
+        l2_c4_rules_core::canonical_weight_penalty_effects_with_bonus(
+            load,
+            max_load,
+            mods.weight_penalty_bonus,
+        );
     if grade == 0 {
         return 0;
     }
@@ -1593,7 +1597,8 @@ mod source_tests {
         let bow = add(&character(bow_items, vec![])).mods;
         let sword = add(&character(sword_items, vec![])).mods;
         close(bow.max_mp_add, 240.0);
-        close(bow.max_load_add, 5759.0);
+        close(bow.max_load_add, 0.0);
+        close(bow.weight_penalty_bonus, 5759.0);
         close(bow.dex_add, 1.0);
         close(bow.con_add, -1.0);
         close(bow.p_atk_mul, 1.08);
@@ -1988,6 +1993,27 @@ mod source_tests {
         assert!(!weight_penalty_blocks_move(3));
         assert!(weight_penalty_blocks_move(4));
         assert!(!weight_penalty_blocks_combat(0));
+
+        // Decrease Weight (1257, p_weight_penalty;3000) shifts penalty cutoffs by +3000
+        // without changing UserInfo max_load.
+        let mut dw_mods = EffectStatModifiers::default();
+        dw_mods.apply_stat("weightPenaltyBonus", 3000.0);
+        let ch = character(vec![], vec![]);
+        let base_load = real_world().max_load_for_con(43);
+        let (grade_under, _, _, _, _) = l2_c4_rules_core::canonical_weight_penalty_effects_with_bonus(
+            base_load * 0.5 + 2999.0,
+            base_load,
+            dw_mods.weight_penalty_bonus,
+        );
+        let (grade_at, _, _, _, _) = l2_c4_rules_core::canonical_weight_penalty_effects_with_bonus(
+            base_load * 0.5 + 3000.0,
+            base_load,
+            dw_mods.weight_penalty_bonus,
+        );
+        assert_eq!(grade_under, 0);
+        assert_eq!(grade_at, 1);
+        assert_eq!(dw_mods.max_load_add, 0.0);
+        let _ = ch;
         assert!(!weight_penalty_blocks_move(0));
     }
 

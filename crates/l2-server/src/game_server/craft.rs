@@ -186,6 +186,70 @@ fn send_make_info_packet(
     queue_send(&mut state.sessions, conn_id, &pkt, outbound);
 }
 
+/// Opens the Dwarven (`1321`) or Common (`1322`) recipe book from either the
+/// `RecipeBookOpen (0xac)` client request or direct active-skill invocation.
+pub(super) fn open_recipe_book_from_skill(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    conn_id: u64,
+    dwarven: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some((can_open, max_mp, recipe_ids)) = state
+        .sessions
+        .get(&conn_id)
+        .filter(|s| s.phase == ConnPhase::InWorld)
+        .and_then(|s| {
+            let actor = s.actor.as_ref()?;
+            let snap = state.hot_world.get_entity(actor.char_id as u32)?;
+            let level = craft_level_for(world_data, s, actor, dwarven);
+            let can_open = actor.private_store_type == 0 && level > 0;
+            let ids = if dwarven {
+                s.dwarven_recipes.clone()
+            } else {
+                s.common_recipes.clone()
+            };
+            Some((can_open, f64::from(snap.max_mp), ids))
+        })
+    else {
+        return false;
+    };
+
+    if !can_open {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return false;
+    }
+
+    let pkt = encode_recipe_book_item_list(
+        dwarven,
+        js_num_to_wire_i32(max_mp.max(0.0)),
+        &recipe_ids,
+    );
+    queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    true
+}
+
+/// Opens the Dwarven recipe book for skill `1321` (`i_open_dwarf_recipebook`).
+pub(super) fn open_dwarf_recipe_book_from_skill(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    open_recipe_book_from_skill(world_data, state, conn_id, true, outbound)
+}
+
+/// Opens the Common recipe book for skill `1322` (`i_open_common_recipebook`).
+pub(super) fn open_common_recipe_book_from_skill(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    conn_id: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    open_recipe_book_from_skill(world_data, state, conn_id, false, outbound)
+}
+
 impl GameRuntime {
     pub(super) fn on_use_recipe_item(
         &self,
@@ -284,38 +348,7 @@ impl GameRuntime {
         dwarven: bool,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let Some((can_open, max_mp, recipe_ids)) = state
-            .sessions
-            .get(&conn_id)
-            .filter(|s| s.phase == ConnPhase::InWorld)
-            .and_then(|s| {
-                let actor = s.actor.as_ref()?;
-                let snap = state.hot_world.get_entity(actor.char_id as u32)?;
-                let level = craft_level_for(&self.world_data, s, actor, dwarven);
-                let can_open = actor.private_store_type == 0 && level > 0;
-                let ids = if dwarven {
-                    s.dwarven_recipes.clone()
-                } else {
-                    s.common_recipes.clone()
-                };
-                Some((can_open, f64::from(snap.max_mp), ids))
-            })
-        else {
-            return;
-        };
-
-        if !can_open {
-            let fail = encode_action_failed();
-            queue_send(&mut state.sessions, conn_id, &fail, outbound);
-            return;
-        }
-
-        let pkt = encode_recipe_book_item_list(
-            dwarven,
-            js_num_to_wire_i32(max_mp.max(0.0)),
-            &recipe_ids,
-        );
-        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        let _ = open_recipe_book_from_skill(&self.world_data, state, conn_id, dwarven, outbound);
     }
 
     pub(super) fn on_recipe_item_make_info(
@@ -402,10 +435,14 @@ impl GameRuntime {
                 let level_ok = craft_level_for(&self.world_data, s, actor, dwarven) >= recipe.level;
                 let known = has_recipe(s, recipe.recipe_id);
                 let can_craft = alive && !busy && known && level_ok;
-                let expand_lv = s
-                    .known_skills
-                    .get(&EXPAND_INVENTORY_SKILL_ID)
-                    .map_or(0, |&(lv, _)| lv);
+                let expand_lv = crate::warehouse_limits::effective_expand_inventory_level(
+                    s.known_skills
+                        .get(&EXPAND_INVENTORY_SKILL_ID)
+                        .map_or(0, |&(lv, _)| lv),
+                    s.known_skills
+                        .get(&crate::warehouse_limits::EXTRA_INVENTORY_SKILL_ID)
+                        .map_or(0, |&(lv, _)| lv),
+                );
                 Some((
                     actor.char_id,
                     actor.race,
@@ -1087,10 +1124,14 @@ impl GameRuntime {
                     return None;
                 }
                 let c_conn = *state.char_to_conn.get(&crafter_id_i64)?;
-                let expand_lv = s
-                    .known_skills
-                    .get(&EXPAND_INVENTORY_SKILL_ID)
-                    .map_or(0, |&(lv, _)| lv);
+                let expand_lv = crate::warehouse_limits::effective_expand_inventory_level(
+                    s.known_skills
+                        .get(&EXPAND_INVENTORY_SKILL_ID)
+                        .map_or(0, |&(lv, _)| lv),
+                    s.known_skills
+                        .get(&crate::warehouse_limits::EXTRA_INVENTORY_SKILL_ID)
+                        .map_or(0, |&(lv, _)| lv),
+                );
                 Some((
                     actor.char_id,
                     actor.race,

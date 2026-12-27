@@ -3281,6 +3281,14 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     let stat_sources_ast = extract_non_test_ast_symbols(&server_gs.join("stat_sources.rs"))?;
     let packets_ast = extract_non_test_ast_symbols(&server_gs.join("packets.rs"))?;
     let client_requests_ast = extract_non_test_ast_symbols(&server_gs.join("client_requests.rs"))?;
+    let shots_ast = extract_non_test_ast_symbols(&server_gs.join("shots.rs"))?;
+    let enchant_ast = extract_non_test_ast_symbols(&server_gs.join("enchant.rs"))?;
+    let craft_ast = extract_non_test_ast_symbols(&server_gs.join("craft.rs"))?;
+    let warehouse_ast = extract_non_test_ast_symbols(&server_gs.join("warehouse.rs"))?;
+    let private_store_ast = extract_non_test_ast_symbols(&server_gs.join("private_store.rs"))?;
+    let spoil_sweep_ast = extract_non_test_ast_symbols(&server_gs.join("spoil_sweep.rs"))?;
+    let summon_ast = extract_non_test_ast_symbols(&server_gs.join("summon.rs"))?;
+    let siege_ast = extract_non_test_ast_symbols(&server_gs.join("siege.rs"))?;
 
     // Per-file call-edge checks evaluated before moving the three ASTs into `ast` (zero clone).
     // Note: `p_block_getdamage` and `p_area_damage` are intentionally omitted until environmental
@@ -3401,6 +3409,214 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && skills_ast.called_fns.contains("apply_skill_recall")
         && (client_requests_ast.called_fns.contains("start_recall_cast")
             || items_ast.called_fns.contains("start_recall_cast"));
+
+    // Resource restore, shots, fishing mastery, pet food, enchant, siege, craft,
+    // storage/weight/drop-penalty, cosmetic appearance, recipe book, and fixed teleport ops.
+    if skills_ast.matched_str_lits.contains("healStatic")
+        && items_ast.matched_str_lits.contains("healStatic")
+        && skills_ast.called_fns.contains("apply_skill_heal")
+    {
+        effect_ops.insert("i_hp".to_string());
+    }
+    if combat_ast.called_fns.contains("critical_anger_proc")
+        && l2_hot_combat_core::critical_anger_proc(4681, 100.0).1 == 12.0
+        && l2_hot_combat_core::critical_anger_proc(4681, 12.0).1 == 0.0
+    {
+        effect_ops.insert("i_hp_self".to_string());
+    }
+    let restore_by_level_ok = (l2_skills_core::lifecycle::restore_by_level_self(260.0, 50, 50)
+        - 260.0)
+        .abs()
+        < 1e-9
+        && (l2_skills_core::lifecycle::restore_by_level_self(260.0, 55, 50) - 130.0).abs() < 1e-9
+        && l2_skills_core::lifecycle::restore_by_level_self(260.0, 60, 50) == 0.0;
+    if restore_by_level_ok
+        && skills_ast.called_fns.contains("restore_by_level_self")
+        && skills_ast.called_fns.contains("apply_skill_drain")
+    {
+        effect_ops.insert("i_hp_by_level_self".to_string());
+    }
+    if skills_ast.matched_str_lits.contains("manaHeal")
+        && items_ast.matched_str_lits.contains("manaHeal")
+        && skills_ast.called_fns.contains("mana_heal_amount")
+    {
+        effect_ops.insert("i_mp".to_string());
+    }
+    if restore_by_level_ok
+        && spoil_sweep_ast.called_fns.contains("restore_by_level_self")
+        && spoil_sweep_ast.called_fns.contains("apply_sweeper_mp_restore")
+        && skills_ast.called_fns.contains("land_sweep_with_level")
+    {
+        effect_ops.insert("i_mp_by_level_self".to_string());
+    }
+    if skills_ast.matched_str_lits.contains("giveSp")
+        && items_ast.matched_str_lits.contains("giveSp")
+        && skills_ast.called_fns.contains("apply_give_sp_skill")
+        && items_ast.called_fns.contains("apply_give_sp")
+    {
+        effect_ops.insert("i_sp".to_string());
+    }
+    if skills_ast.called_fns.contains("apply_create_item")
+        && items_ast.called_fns.contains("on_use_extractable_item")
+        && items_ast.called_fns.contains("roll_products")
+        && resolve_rule(1324, 1, "Summon CP Potion", 0.0, 0.0, true, -1.0).create_item_id
+            == Some(5592.0)
+    {
+        effect_ops.insert("i_restoration".to_string());
+    }
+    if items_ast.called_fns.contains("try_load_shot")
+        && combat_ast.called_fns.contains("charge_soulshot_for_swing")
+        && shots_ast.idents.contains("Soulshot")
+    {
+        effect_ops.insert("i_soul_shot".to_string());
+    }
+    if items_ast.called_fns.contains("try_load_shot")
+        && skills_ast.called_fns.contains("charge_shot_for_skill")
+        && shots_ast.idents.contains("Spiritshot")
+        && shots_ast.idents.contains("BlessedSpiritshot")
+    {
+        effect_ops.insert("i_spirit_shot".to_string());
+    }
+    if items_ast.called_fns.contains("try_load_beast_shot")
+        && summon_ast.called_fns.contains("charge_beast_shot_for_attack")
+        && shots_ast.idents.contains("BEAST_SOULSHOT_ID")
+    {
+        effect_ops.insert("i_summon_soul_shot".to_string());
+    }
+    if items_ast.called_fns.contains("try_load_beast_shot")
+        && summon_ast.called_fns.contains("charge_beast_shot_for_skill")
+        && shots_ast.idents.contains("BEAST_SPIRITSHOT_ID")
+        && shots_ast.idents.contains("BLESSED_BEAST_SPIRITSHOT_ID")
+    {
+        effect_ops.insert("i_summon_spirit_shot".to_string());
+    }
+    if items_ast.called_fns.contains("try_use_fishing_item")
+        && fishing_ast.called_fns.contains("try_charge_fishing_shot")
+        && fishing_ast.called_fns.contains("fishing_shot_grade")
+    {
+        effect_ops.insert("i_fishing_shot".to_string());
+    }
+    if fishing_ast.idents.contains("SKILL_FISHING_EXPERTISE")
+        && fishing_ast.called_fns.contains("apply_pump_with_mastery")
+        && fishing_ast.called_fns.contains("apply_reel_with_mastery")
+        && (l2_items_core::fishing::fishing_mastery_power(1) - 0.66).abs() < 1e-9
+        && (l2_items_core::fishing::fishing_mastery_power(27) - 5.0).abs() < 1e-9
+    {
+        effect_ops.insert("p_fishing_mastery".to_string());
+    }
+    if summon_ast.called_fns.contains("consume_pet_food_item")
+        && summon_ast.called_fns.contains("pet_food_gain")
+        && client_requests_ast.called_fns.contains("on_pet_use_item")
+    {
+        effect_ops.insert("i_food_for_pet".to_string());
+    }
+    if items_ast.called_fns.contains("on_use_enchant_scroll")
+        && enchant_ast.called_fns.contains("validate_enchant_plan")
+    {
+        if enchant_ast.idents.contains("Armor") {
+            effect_ops.insert("i_enchant_armor".to_string());
+        }
+        if enchant_ast.idents.contains("Weapon") {
+            effect_ops.insert("i_enchant_weapon".to_string());
+        }
+    }
+    if siege_ast.called_fns.contains("cast_seal_of_ruler")
+        && siege_ast.called_fns.contains("check_seal_of_ruler")
+    {
+        effect_ops.insert("i_holything_possess".to_string());
+    }
+    if siege_ast.called_fns.contains("place_siege_hq") {
+        if siege_ast.idents.contains("HEADQUARTERS") {
+            effect_ops.insert("i_install_camp".to_string());
+        }
+        if siege_ast.idents.contains("ADVANCED_HEADQUARTERS") {
+            effect_ops.insert("i_install_camp_ex".to_string());
+        }
+    }
+    if craft_ast.called_fns.contains("craft_level_for")
+        && items_ast.called_fns.contains("on_use_recipe_item")
+    {
+        if craft_ast.idents.contains("CREATE_ITEM_SKILL_ID") {
+            effect_ops.insert("p_create_item".to_string());
+        }
+        if craft_ast.idents.contains("CREATE_COMMON_ITEM_SKILL_ID") {
+            effect_ops.insert("p_create_common_item".to_string());
+        }
+    }
+    if warehouse_ast
+        .called_fns
+        .contains("effective_personal_warehouse_capacity")
+        && warehouse_ast.idents.contains("EXPAND_STORAGE_SKILL_ID")
+        && items_ast
+            .called_fns
+            .contains("effective_expand_inventory_level")
+        && private_store_ast
+            .called_fns
+            .contains("effective_expand_trade_level")
+        && private_store_ast.called_fns.contains("ex_storage_max_count")
+    {
+        effect_ops.insert("p_enlarge_storage".to_string());
+    }
+    if death_ast.called_fns.contains("has_active_effect_key")
+        && death_ast.all_str_lits.contains("fortune_of_noblesse")
+        && death_ast.all_str_lits.contains("charm_of_luck")
+    {
+        effect_ops.insert("p_reduce_drop_penalty".to_string());
+    }
+    if stat_key_mutates_modifiers("weightPenaltyBonus")
+        && stat_sources_ast
+            .called_fns
+            .contains("canonical_weight_penalty_effects_with_bonus")
+        && stat_sources_ast
+            .read_members
+            .contains("weight_penalty_bonus")
+        && l2_c4_rules_core::canonical_weight_penalty_grade_with_bonus(7999.0, 10000.0, 3000.0) == 0
+        && l2_c4_rules_core::canonical_weight_penalty_grade_with_bonus(8000.0, 10000.0, 3000.0) == 1
+        && l2_c4_rules_core::canonical_weight_penalty_grade_with_bonus(9660.0, 10000.0, 3000.0) == 2
+        && l2_c4_rules_core::canonical_weight_penalty_grade_with_bonus(11000.0, 10000.0, 3000.0)
+            == 3
+        && l2_c4_rules_core::canonical_weight_penalty_grade_with_bonus(13000.0, 10000.0, 3000.0)
+            == 4
+    {
+        effect_ops.insert("p_weight_penalty".to_string());
+    }
+    if items_ast.called_fns.contains("update_character_appearance") {
+        if items_ast.matched_str_lits.contains("cosmeticFaceLift") {
+            effect_ops.insert("i_change_face".to_string());
+        }
+        if items_ast.matched_str_lits.contains("cosmeticHairColor") {
+            effect_ops.insert("i_change_hair_color".to_string());
+        }
+        if items_ast.matched_str_lits.contains("cosmeticHairStyle") {
+            effect_ops.insert("i_change_hair_style".to_string());
+        }
+    }
+    if craft_ast
+        .called_fns
+        .contains("open_recipe_book_from_skill")
+        && skills_ast
+            .called_fns
+            .contains("open_dwarf_recipe_book_from_skill")
+    {
+        effect_ops.insert("i_open_dwarf_recipebook".to_string());
+    }
+    if craft_ast
+        .called_fns
+        .contains("open_recipe_book_from_skill")
+        && skills_ast
+            .called_fns
+            .contains("open_common_recipe_book_from_skill")
+    {
+        effect_ops.insert("i_open_common_recipebook".to_string());
+    }
+    if skills_ast.called_fns.contains("scroll_teleport_coords")
+        && skills_ast.called_fns.contains("teleport_to_with_deps")
+        && l2_items_core::item_skills::scroll_teleport_coords(2213, 1)
+            == Some((-84_200, 244_566, -3_728))
+        && l2_items_core::item_skills::scroll_teleport_coords(2213, 19).is_none()
+    {
+        effect_ops.insert("i_teleport".to_string());
+    }
 
     let mut ast = NonTestAstSymbols::default();
     ast.extend_from(skills_ast);
@@ -5041,6 +5257,36 @@ mod tests {
             "p_avoid_rate_by_hp2",
             "p_attack_speed_by_hp2",
             "i_restoration_random",
+            "i_hp",
+            "i_hp_self",
+            "i_hp_by_level_self",
+            "i_mp",
+            "i_mp_by_level_self",
+            "i_sp",
+            "i_restoration",
+            "i_soul_shot",
+            "i_spirit_shot",
+            "i_summon_soul_shot",
+            "i_summon_spirit_shot",
+            "i_fishing_shot",
+            "p_fishing_mastery",
+            "i_food_for_pet",
+            "i_enchant_armor",
+            "i_enchant_weapon",
+            "i_holything_possess",
+            "i_install_camp",
+            "i_install_camp_ex",
+            "p_create_common_item",
+            "p_create_item",
+            "p_enlarge_storage",
+            "p_reduce_drop_penalty",
+            "p_weight_penalty",
+            "i_change_face",
+            "i_change_hair_color",
+            "i_change_hair_style",
+            "i_open_common_recipebook",
+            "i_open_dwarf_recipebook",
+            "i_teleport",
         ] {
             assert!(eff_ops.contains(&want_op), "missing expected effect op `{want_op}`");
         }
@@ -5070,14 +5316,17 @@ mod tests {
             "p_area_damage",
             "p_attack_attribute",
             "i_dispel_all",
-            "p_enlarge_storage",
             "p_physical_armor_hit",
             "p_resist_abnormal_by_category",
             "p_resist_dispel_by_category",
-            "p_weight_penalty",
             "c_chameleon_rest",
             "i_death",
             "p_preserve_abnormal",
+            "i_give_contribution",
+            "i_register_siege_golem",
+            "i_fly_away",
+            "i_save_position",
+            "i_summon_npc",
         ] {
             assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
         }
@@ -5398,11 +5647,62 @@ fn start_recall_cast() {}
 fn apply_skill_recall() {}
 fn quiver_grade_a_arrow_count() {}
 fn apply_create_item() {}
+fn apply_skill_heal() {}
+fn critical_anger_proc() {}
+fn restore_by_level_self() {}
+fn apply_skill_drain() {}
+fn mana_heal_amount() {}
+fn land_sweep_with_level() {}
+fn apply_sweeper_mp_restore() {}
+fn apply_give_sp_skill() {}
+fn apply_give_sp() {}
+fn on_use_extractable_item() {}
+fn roll_products() {}
+fn try_load_shot() {}
+fn charge_soulshot_for_swing() {}
+fn charge_shot_for_skill() {}
+fn try_load_beast_shot() {}
+fn charge_beast_shot_for_attack() {}
+fn charge_beast_shot_for_skill() {}
+fn try_use_fishing_item() {}
+fn try_charge_fishing_shot() {}
+fn fishing_shot_grade() {}
+fn apply_pump_with_mastery() {}
+fn apply_reel_with_mastery() {}
+fn consume_pet_food_item() {}
+fn pet_food_gain() {}
+fn on_pet_use_item() {}
+fn on_use_enchant_scroll() {}
+fn validate_enchant_plan() {}
+fn place_siege_hq() {}
+fn craft_level_for() {}
+fn on_use_recipe_item() {}
+fn effective_personal_warehouse_capacity() {}
+fn effective_expand_inventory_level() {}
+fn effective_expand_trade_level() {}
+fn ex_storage_max_count() {}
+fn has_active_effect_key() {}
+fn canonical_weight_penalty_effects_with_bonus() {}
+fn update_character_appearance() {}
+fn open_recipe_book_from_skill() {}
+fn open_dwarf_recipe_book_from_skill() {}
+fn open_common_recipe_book_from_skill() {}
+fn scroll_teleport_coords() {}
+fn teleport_to_with_deps() {}
 const SKILL_CRYSTALLIZE_ID: i32 = 248;
 const LUCKY_SKILL_ID: i32 = 194;
 const SKILL_FISHING: i32 = 1312;
 const SKILL_PUMPING: i32 = 1313;
 const SKILL_REELING: i32 = 1314;
+const SKILL_FISHING_EXPERTISE: i32 = 1315;
+const BEAST_SOULSHOT_ID: i32 = 6645;
+const BEAST_SPIRITSHOT_ID: i32 = 6646;
+const BLESSED_BEAST_SPIRITSHOT_ID: i32 = 6647;
+const HEADQUARTERS: i32 = 247;
+const ADVANCED_HEADQUARTERS: i32 = 326;
+const CREATE_ITEM_SKILL_ID: i32 = 172;
+const CREATE_COMMON_ITEM_SKILL_ID: i32 = 1320;
+const EXPAND_STORAGE_SKILL_ID: i32 = 1371;
 "#;
         for name in [
             "skills.rs",
@@ -5422,6 +5722,11 @@ const SKILL_REELING: i32 = 1314;
             "stat_sources.rs",
             "packets.rs",
             "client_requests.rs",
+            "shots.rs",
+            "enchant.rs",
+            "craft.rs",
+            "warehouse.rs",
+            "private_store.rs",
         ] {
             fs::write(gs.join(name), stub).expect("write dummy source file");
         }
@@ -5477,6 +5782,36 @@ const SKILL_REELING: i32 = 1314;
             "p_avoid_rate_by_hp2",
             "p_attack_speed_by_hp2",
             "i_restoration_random",
+            "i_hp",
+            "i_hp_self",
+            "i_hp_by_level_self",
+            "i_mp",
+            "i_mp_by_level_self",
+            "i_sp",
+            "i_restoration",
+            "i_soul_shot",
+            "i_spirit_shot",
+            "i_summon_soul_shot",
+            "i_summon_spirit_shot",
+            "i_fishing_shot",
+            "p_fishing_mastery",
+            "i_food_for_pet",
+            "i_enchant_armor",
+            "i_enchant_weapon",
+            "i_holything_possess",
+            "i_install_camp",
+            "i_install_camp_ex",
+            "p_create_common_item",
+            "p_create_item",
+            "p_enlarge_storage",
+            "p_reduce_drop_penalty",
+            "p_weight_penalty",
+            "i_change_face",
+            "i_change_hair_color",
+            "i_change_hair_style",
+            "i_open_common_recipebook",
+            "i_open_dwarf_recipebook",
+            "i_teleport",
         ] {
             assert!(
                 !caps.implemented_effect_ops.iter().any(|op| op == forbid_op),

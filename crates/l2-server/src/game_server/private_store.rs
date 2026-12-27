@@ -130,7 +130,10 @@ pub(super) fn send_ex_storage_max_count(
         let caps = crate::warehouse_limits::ex_storage_max_count(
             actor.race,
             actor.expand_inventory_level,
-            skill_level(s, EXPAND_TRADE_SKILL_ID),
+            crate::warehouse_limits::effective_expand_trade_level(
+                skill_level(s, EXPAND_TRADE_SKILL_ID),
+                skill_level(s, crate::warehouse_limits::EXTRA_SALES_SLOT_SKILL_ID),
+            ),
             skill_level(s, EXPAND_WAREHOUSE_SKILL_ID),
             skill_level(s, EXPAND_DWARVEN_CRAFT_SKILL_ID),
             skill_level(s, EXPAND_COMMON_CRAFT_SKILL_ID),
@@ -515,7 +518,10 @@ impl GameRuntime {
                 Some((
                     actor.char_id,
                     actor.race,
-                    skill_level(s, EXPAND_TRADE_SKILL_ID),
+                    crate::warehouse_limits::effective_expand_trade_level(
+                        skill_level(s, EXPAND_TRADE_SKILL_ID),
+                        skill_level(s, crate::warehouse_limits::EXTRA_SALES_SLOT_SKILL_ID),
+                    ),
                     actor.private_store_type,
                 ))
             })
@@ -994,7 +1000,10 @@ impl GameRuntime {
                 Some((
                     actor.char_id,
                     actor.race,
-                    skill_level(s, EXPAND_TRADE_SKILL_ID),
+                    crate::warehouse_limits::effective_expand_trade_level(
+                        skill_level(s, EXPAND_TRADE_SKILL_ID),
+                        skill_level(s, crate::warehouse_limits::EXTRA_SALES_SLOT_SKILL_ID),
+                    ),
                     actor.private_store_type,
                 ))
             })

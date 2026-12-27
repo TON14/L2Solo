@@ -1843,10 +1843,14 @@ pub(super) fn refresh_player_after_effect_change(
         mount_npc_id,
     )) = state.sessions.get(&conn_id).and_then(|s| {
         let a = s.actor.as_ref()?;
-        let expand_inv = s
-            .known_skills
-            .get(&EXPAND_INVENTORY_SKILL_ID)
-            .map_or(0, |&(lv, _)| lv);
+        let expand_inv = crate::warehouse_limits::effective_expand_inventory_level(
+            s.known_skills
+                .get(&EXPAND_INVENTORY_SKILL_ID)
+                .map_or(0, |&(lv, _)| lv),
+            s.known_skills
+                .get(&crate::warehouse_limits::EXTRA_INVENTORY_SKILL_ID)
+                .map_or(0, |&(lv, _)| lv),
+        );
         let mut mods = compute_modifiers(&s.effects, now_ms);
         super::movement::apply_env_zone_mods(
             &mut mods,

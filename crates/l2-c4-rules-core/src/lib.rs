@@ -113,7 +113,58 @@ pub fn canonical_weight_penalty_grade_f64(load: f64, max_load: f64) -> u8 {
 /// combat never blocked, Lv4 blocks movement.
 #[inline]
 pub fn canonical_weight_penalty_effects(load: f64, max_load: f64) -> (u8, u32, u32, bool, bool) {
-    let grade = canonical_weight_penalty_grade_f64(load, max_load);
+    canonical_weight_penalty_effects_with_bonus(load, max_load, 0.0)
+}
+
+/// Canonical C4 v2.1 Weight Penalty grade with a `p_weight_penalty` threshold
+/// offset bonus (e.g. Decrease Weight `1257` / `4343` and heavy/light/robe set
+/// bonuses `3512`/`3521`/`3531`/`3539`/`3555`/`3556`).
+///
+/// The bonus is added directly to all four inclusive thresholds
+/// (`50%`, `floor(66.6%)`, `floor(80%)`, `floor(100%)` of `max_load`) without
+/// inflating `max_load` itself. When `bonus <= 0` it delegates to
+/// [`canonical_weight_penalty_grade_f64`].
+#[inline]
+pub fn canonical_weight_penalty_grade_with_bonus(load: f64, max_load: f64, bonus: f64) -> u8 {
+    if load.is_nan() || max_load.is_nan() || load <= 0.0 || max_load <= 0.0 {
+        return 0;
+    }
+    if max_load.is_infinite() {
+        return 0;
+    }
+    if load.is_infinite() {
+        return 4;
+    }
+    let b = if bonus.is_finite() { bonus.max(0.0) } else { 0.0 };
+    if b == 0.0 {
+        return canonical_weight_penalty_grade_f64(load, max_load);
+    }
+    let t1 = max_load * 0.5 + b;
+    let t2 = (max_load * 0.666).trunc() + b;
+    let t3 = (max_load * 0.8).trunc() + b;
+    let t4 = max_load.trunc() + b;
+    if load >= t4 {
+        4
+    } else if load >= t3 {
+        3
+    } else if load >= t2 {
+        2
+    } else if load >= t1 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Canonical C4 v2.1 Weight Penalty effects with a `p_weight_penalty` bonus
+/// added to the four threshold cutoffs.
+#[inline]
+pub fn canonical_weight_penalty_effects_with_bonus(
+    load: f64,
+    max_load: f64,
+    bonus: f64,
+) -> (u8, u32, u32, bool, bool) {
+    let grade = canonical_weight_penalty_grade_with_bonus(load, max_load, bonus);
     let (run_spd_pct, regen_pct, blocks_move) = match grade {
         0 => (100, 100, false),
         1 => (100, 50, false),
@@ -1233,6 +1284,31 @@ mod tests {
         assert_eq!(canonical_weight_penalty_effects(666.0, 1000.0), (2, 50, 50, false, false));
         assert_eq!(canonical_weight_penalty_effects(80.0, 100.0), (3, 50, 50, false, false));
         assert_eq!(canonical_weight_penalty_effects(100.0, 100.0), (4, 0, 10, false, true));
+    }
+
+    #[test]
+    fn weight_penalty_bonus_shifts_thresholds_without_scaling_ratios() {
+        // With max_load = 10000 and Decrease Weight Lv1 bonus = 3000:
+        // cutoffs are 8000 / 9660 / 11000 / 13000 (not 6500 / 8658 / 10400 / 13000).
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(7999.0, 10000.0, 3000.0), 0);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(8000.0, 10000.0, 3000.0), 1);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(9659.0, 10000.0, 3000.0), 1);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(9660.0, 10000.0, 3000.0), 2);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(10999.0, 10000.0, 3000.0), 2);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(11000.0, 10000.0, 3000.0), 3);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(12999.0, 10000.0, 3000.0), 3);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(13000.0, 10000.0, 3000.0), 4);
+        assert_eq!(
+            canonical_weight_penalty_effects_with_bonus(9660.0, 10000.0, 3000.0),
+            (2, 50, 50, false, false)
+        );
+        // Truncated grade 2-4 cutoffs on fractional max_load.
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(3665.0, 1001.0, 3000.0), 1);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(3666.0, 1001.0, 3000.0), 2);
+        // Negative controls: zero, negative, or NaN bonus fall back safely.
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(5000.0, 10000.0, 0.0), 1);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(5000.0, 10000.0, -500.0), 1);
+        assert_eq!(canonical_weight_penalty_grade_with_bonus(5000.0, 10000.0, f64::NAN), 1);
     }
 
     #[test]

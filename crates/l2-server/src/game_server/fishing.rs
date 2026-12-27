@@ -672,13 +672,22 @@ fn handle_fight_action(
         let Some(session) = state.sessions.get_mut(&conn_id) else {
             return true;
         };
+        let expertise_level = session
+            .known_skills
+            .get(&SKILL_FISHING_EXPERTISE)
+            .map(|&(lvl, _)| lvl)
+            .unwrap_or(0);
         let Some(active) = session.fishing.as_mut() else {
             return true;
         };
         let outcome = if skill_id == SKILL_PUMPING {
-            active.fight.apply_pump(skill_level, active.rod_grade, rng)
+            active
+                .fight
+                .apply_pump_with_mastery(skill_level, active.rod_grade, expertise_level, rng)
         } else {
-            active.fight.apply_reel(skill_level, active.rod_grade, rng)
+            active
+                .fight
+                .apply_reel_with_mastery(skill_level, active.rod_grade, expertise_level, rng)
         };
         (
             outcome,

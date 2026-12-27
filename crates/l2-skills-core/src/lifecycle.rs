@@ -39,6 +39,22 @@ pub fn apply_give_sp(current_sp: i64, power: f64) -> (i64, i64) {
     (gained, current_sp.saturating_add(gained))
 }
 
+/// Computes the C4 `i_hp_by_level_self` / `i_mp_by_level_self` self-restore
+/// amount scaled by the caster-minus-target level gap:
+/// `diff = max(0, caster_level - target_level)`,
+/// `pct = max(0, (10 - diff) * 10)`,
+/// `floor((power * pct) / 100)`.
+/// Returns `0.0` for non-finite or non-positive `power`.
+#[inline]
+pub fn restore_by_level_self(power: f64, caster_level: i32, target_level: i32) -> f64 {
+    if !power.is_finite() || power <= 0.0 {
+        return 0.0;
+    }
+    let diff = caster_level.saturating_sub(target_level).max(0);
+    let pct = (10i32.saturating_sub(diff)).saturating_mul(10).max(0);
+    ((power * f64::from(pct)) / 100.0).floor().max(0.0)
+}
+
 /// C4 `Attack.shouldConsumeSkillItems`: only `damage`, `effect`, `healPercent`,
 /// `siegeFlag`, and `resurrect` casts consume generic reagents at landing.
 #[inline]
@@ -1265,5 +1281,19 @@ mod tests {
             ..restricted_state
         };
         assert_eq!(evaluate_active_skill_requirements(&free_state, &req), None);
+    }
+
+    #[test]
+    fn restore_by_level_self_scales_by_caster_minus_target_level() {
+        assert_eq!(restore_by_level_self(260.0, 50, 50), 260.0);
+        assert_eq!(restore_by_level_self(260.0, 45, 50), 260.0);
+        assert_eq!(restore_by_level_self(260.0, 53, 50), 182.0);
+        assert_eq!(restore_by_level_self(260.0, 55, 50), 130.0);
+        assert_eq!(restore_by_level_self(260.0, 60, 50), 0.0);
+        assert_eq!(restore_by_level_self(260.0, 75, 50), 0.0);
+        assert_eq!(restore_by_level_self(15.0, 62, 60), 12.0);
+        assert_eq!(restore_by_level_self(0.0, 50, 50), 0.0);
+        assert_eq!(restore_by_level_self(-10.0, 50, 50), 0.0);
+        assert_eq!(restore_by_level_self(f64::NAN, 50, 50), 0.0);
     }
 }

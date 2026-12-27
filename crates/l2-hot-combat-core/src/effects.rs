@@ -81,6 +81,9 @@ pub struct EffectStatModifiers {
     pub m_crit_rate_add: f64,
     pub max_load_mul: f64,
     pub max_load_add: f64,
+    /// Flat `p_weight_penalty` threshold reduction bonus (Decrease Weight
+    /// `1257`/`4343` and armor sets `3512`/`3521`/`3531`/`3539`/`3555`/`3556`).
+    pub weight_penalty_bonus: f64,
     pub run_spd_add: f64,
     pub run_spd_mul: f64,
     pub reg_hp_mul: f64,
@@ -246,6 +249,7 @@ impl Default for EffectStatModifiers {
             m_crit_rate_add: 0.0,
             max_load_mul: 1.0,
             max_load_add: 0.0,
+            weight_penalty_bonus: 0.0,
             run_spd_add: 0.0,
             run_spd_mul: 1.0,
             reg_hp_mul: 1.0,
@@ -379,6 +383,7 @@ impl EffectStatModifiers {
             "mCritRateAdd" => self.m_crit_rate_add += value,
             "maxLoadMul" => self.max_load_mul *= value,
             "maxLoad" => self.max_load_add += value,
+            "weightPenaltyBonus" => self.weight_penalty_bonus += value,
             "runSpdAdd" => self.run_spd_add += value,
             "runSpdMul" => self.run_spd_mul *= value,
             "regHp" => self.reg_hp_mul *= value,

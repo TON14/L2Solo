@@ -740,6 +740,35 @@ pub fn resolve(self_id: i32) -> Option<ItemSkillDef> {
         .map(|idx| ITEM_SKILLS[idx])
 }
 
+/// Exact C4 destination coordinates `(x, y, z)` for fixed-destination Escape
+/// scrolls (`i_teleport`, skill `2213` levels `1..=18, 20, 21` and quest escape
+/// skill `2214` levels `1..=5, 10`). Level `19` is intentionally absent (`0,0,0`).
+pub fn scroll_teleport_coords(skill_id: i32, level: i32) -> Option<(i32, i32, i32)> {
+    match (skill_id, level) {
+        (2213 | 2214, 1) => Some((-84_200, 244_566, -3_728)),
+        (2213 | 2214, 2) => Some((46_915, 51_441, -2_976)),
+        (2213 | 2214, 3) => Some((9_723, 15_576, -4_568)),
+        (2213 | 2214, 4) => Some((-45_208, -112_502, -240)),
+        (2213 | 2214, 5) => Some((115_158, -178_170, -880)),
+        (2213, 6) => Some((-80_831, 149_808, -3_040)),
+        (2213, 7) => Some((-12_728, 122_726, -3_112)),
+        (2213, 8) => Some((15_633, 142_962, -2_696)),
+        (2213, 9) => Some((17_860, 170_191, -3_496)),
+        (2213 | 2214, 10) => Some((83_378, 147_999, -3_400)),
+        (2213, 11) => Some((105_760, 113_064, -3_176)),
+        (2213, 12) => Some((111_388, 219_331, -3_544)),
+        (2213, 13) => Some((82_916, 53_210, -1_488)),
+        (2213, 14) => Some((84_930, 15_967, -4_288)),
+        (2213, 15) => Some((117_052, 76_884, -2_688)),
+        (2213, 16) => Some((146_818, 25_807, -2_008)),
+        (2213, 17) => Some((147_922, -55_316, -2_728)),
+        (2213, 18) => Some((43_840, -47_779, -792)),
+        (2213, 20) => Some((149_800, -79_999, -5_568)),
+        (2213, 21) => Some((107_946, -52_280, -2_408)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,5 +790,17 @@ mod tests {
             );
         }
         assert!(resolve(-1).is_none());
+    }
+
+    #[test]
+    fn resolves_fixed_scroll_teleport_coordinates() {
+        assert_eq!(scroll_teleport_coords(2213, 1), Some((-84_200, 244_566, -3_728)));
+        assert_eq!(scroll_teleport_coords(2213, 10), Some((83_378, 147_999, -3_400)));
+        assert_eq!(scroll_teleport_coords(2213, 18), Some((43_840, -47_779, -792)));
+        assert_eq!(scroll_teleport_coords(2213, 21), Some((107_946, -52_280, -2_408)));
+        assert_eq!(scroll_teleport_coords(2214, 10), Some((83_378, 147_999, -3_400)));
+        assert_eq!(scroll_teleport_coords(2213, 19), None);
+        assert_eq!(scroll_teleport_coords(2214, 6), None);
+        assert_eq!(scroll_teleport_coords(2013, 1), None);
     }
 }
