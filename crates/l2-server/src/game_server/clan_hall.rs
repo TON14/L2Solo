@@ -620,9 +620,6 @@ pub(super) fn sync_actor_clan_hall_regen_from_cache(
         || (cur_mp_r - target_mp).abs() > 1e-4
         || (cur_cp_r - target_cp).abs() > 1e-4
     {
-        let _ = state
-            .hot_world
-            .get_regen(char_id as u32);
         super::effects::set_player_regen_gated(
             state,
             char_id as u32,

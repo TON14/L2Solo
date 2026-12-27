@@ -4988,21 +4988,29 @@ mod tests {
         // and clears pending_resurrect / elemental_seeds.
         let sem_4082 = l2_skills_core::skill_rules::resolve_rule(4082, 1, "Poison of Death", 0.0, 4_200_000.0, true, 600.0);
         assert!(sem_4082.fatal_dot, "skill 4082 must resolve with fatal_dot = true");
-        let eff_4082 = build_effect_from_semantic_with_base_level(4082, 1, 1, "Poison of Death", 4_200_000, &sem_4082, now).expect("build 4082");
+        let mut eff_4082 = build_effect_from_semantic_with_base_level(4082, 1, 1, "Poison of Death", 4_200_000, &sem_4082, now).expect("build 4082");
+        eff_4082.source_id = 777;
         assert!(eff_4082.bool_stats.iter().any(|(k, v)| k == "fatalDot" && *v));
         let due_4082 = eff_4082.dot.as_ref().expect("4082 dot").next_at_ms;
         {
             let s = state.sessions.get_mut(&1).unwrap();
+            s.pending_resurrect = Some(l2_c4_rules_core::skills_buffs::PendingResurrectOffer {
+                requester_id: 999,
+                restore_pct: 70.0,
+                expires_at_ms: (due_4082 + 10_000) as i64,
+            });
             s.elemental_seeds.push(("fire".to_string(), due_4082 + 10_000));
             s.effects.push(eff_4082.clone());
         }
         let fatal_events = collect_player_periodic_events(&mut state, due_4082);
         assert_eq!(fatal_events.len(), 1);
         assert!(fatal_events[0].2.fatal_dot);
+        assert_eq!(fatal_events[0].2.source_id, 777, "fatal DoT tick must preserve non-self source_id");
         apply_player_periodic_events(&wd, &store_m, &mut state, due_4082, fatal_events, &mut out);
         let snap_fatal = state.hot_world.get_entity(pid).unwrap();
         assert_eq!(snap_fatal.hp, 0.0, "fatal t_hp_fatal DoT must drop HP to 0");
         assert_eq!(snap_fatal.flags & FLAG_ALIVE, 0, "fatal t_hp_fatal DoT must kill player");
+        assert!(state.sessions[&1].pending_resurrect.is_none(), "fatal DoT death must clear pending_resurrect");
         assert!(state.sessions[&1].elemental_seeds.is_empty(), "fatal DoT death must clear elemental_seeds");
 
         // Positive control: fatal DoT kills a killable NPC through the real collect/apply pipeline.

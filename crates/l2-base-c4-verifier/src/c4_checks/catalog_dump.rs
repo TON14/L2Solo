@@ -3347,23 +3347,10 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         effect_ops.insert("p_preserve_abnormal".to_string());
     }
     let mut cat_mods = EffectStatModifiers::default();
-    cat_mods.apply_stat("buffVuln", 0.5);
-    cat_mods.apply_stat("debuffVuln", 0.7);
     cat_mods.apply_stat("cancelVuln", 0.4);
     cat_mods.apply_stat("cancelDebuffVuln", 1.3);
     let rule_341 = resolve_rule(341, 1, "Touch of Life", 0.0, 0.0, false, 40.0);
     let rule_1338 = resolve_rule(1338, 1, "Arcane Chaos", 0.0, 0.0, true, 600.0);
-    if stat_key_mutates_modifiers("buffVuln")
-        && stat_key_mutates_modifiers("debuffVuln")
-        && (cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Buff) - 0.5).abs() < 1e-9
-        && (cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Debuff) - 0.7).abs() < 1e-9
-        && rule_341.stats.iter().any(|(k, _)| k == "debuffVuln")
-        && rule_1338.stats.iter().any(|(k, _)| k == "debuffVuln")
-        && effects_ast.read_members.contains("debuff_vuln_mul")
-        && effects_ast.called_fns.contains("abnormal_vuln_for_kind")
-    {
-        effect_ops.insert("p_resist_abnormal_by_category".to_string());
-    }
     if stat_key_mutates_modifiers("cancelVuln")
         && stat_key_mutates_modifiers("cancelDebuffVuln")
         && (cat_mods.dispel_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Buff) - 0.4).abs() < 1e-9
@@ -5221,7 +5208,6 @@ mod tests {
             "p_block_getdamage",
             "p_physical_armor_hit",
             "p_preserve_abnormal",
-            "p_resist_abnormal_by_category",
             "p_resist_dispel_by_category",
             "p_avoid_by_move_mode",
             "c_chameleon_rest",
@@ -5258,6 +5244,7 @@ mod tests {
             "p_abnormal_rate_limit",
             "p_attack_attribute",
             "p_enlarge_storage",
+            "p_resist_abnormal_by_category",
             "p_weight_penalty",
         ] {
             assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
@@ -5686,10 +5673,8 @@ const SKILL_REELING: i32 = 1314;
             "p_avoid_rate_by_hp2",
             "p_attack_speed_by_hp2",
             "i_restoration_random",
-            "p_area_damage",
             "p_physical_armor_hit",
             "p_preserve_abnormal",
-            "p_resist_abnormal_by_category",
             "p_resist_dispel_by_category",
             "p_avoid_by_move_mode",
             "c_chameleon_rest",

@@ -122,7 +122,7 @@ fn apply_cast_hit(
     npc_attackable: bool,
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
-) -> i32 {
+) -> bool {
     if damage > 0 {
         let hit_msg = encode_console_text(
             CONSOLE_ACTOR_HIT,
@@ -132,7 +132,11 @@ fn apply_cast_hit(
             }],
         );
         queue_send(&mut state.sessions, conn_id, &hit_msg, outbound);
-        super::combat::apply_damage_with_stats_overhit_flags(
+        let before = state
+            .hot_world
+            .get_entity(cast.target_id)
+            .map(|e| (e.hp, e.cp));
+        let applied = super::combat::apply_damage_with_stats_overhit_flags(
             world_data,
             store,
             state,
@@ -144,19 +148,20 @@ fn apply_cast_hit(
             false,
             false,
             outbound,
-        )
+        );
+        super::skills::damage_hit_landed(state, cast.target_id, before, applied)
     } else if cast.is_enemy_target && npc_attackable {
         super::combat::enter_npc_combat(state, cast.target_id, player_id, now_ms, outbound);
-        0
+        false
     } else if cast.is_enemy_target {
         if super::bots::is_bot_id(state, cast.target_id) {
             super::bots::notify_bot_attacked(state, cast.target_id, player_id);
         } else if npc_attackable {
             super::combat::enter_npc_combat(state, cast.target_id, player_id, now_ms, outbound);
         }
-        0
+        false
     } else {
-        0
+        false
     }
 }
 
@@ -427,11 +432,11 @@ fn apply_blow_damage(
         state.npc_world.rng.next_f64(),
     );
     let damage = f64_to_i32((raw * eff_modifier * if critical { 2.0 } else { 1.0 }).trunc()).max(0);
-    let applied = apply_cast_hit(
+    let landed = apply_cast_hit(
         world_data, store, state, conn_id, player_id, cast, damage, target.npc_attackable,
         now_ms, outbound,
     );
-    if applied > 0 {
+    if landed {
         super::skills::try_apply_lethal_strike(world_data, store, state, player_id, cast, outbound);
     }
 }

@@ -3859,6 +3859,7 @@ fn apply_skill_damage(
                 }],
             );
             queue_send(&mut state.sessions, conn_id, &hit_msg, outbound);
+            let before_vitals = state.hot_world.get_entity(tid).map(|e| (e.hp, e.cp));
             let applied = super::combat::apply_damage_with_stats_overhit_flags(
                 world_data,
                 store,
@@ -3872,7 +3873,7 @@ fn apply_skill_damage(
                 cast.magic_skill,
                 outbound,
             );
-            if applied > 0 {
+            if damage_hit_landed(state, tid, before_vitals, applied) {
                 if tid == cast.target_id {
                     try_apply_lethal_strike(world_data, store, state, player_id, cast, outbound);
                 } else {
@@ -5478,6 +5479,22 @@ impl l2_cold_world_core::rng::ColdRng for CombatColdRng<'_> {
     fn next_f64(&mut self) -> f64 {
         self.0.next_f64()
     }
+}
+
+/// Returns `true` if a damaging hit reduced either target HP (`applied_hp > 0`
+/// or lower snapshot HP) or target CP (e.g. 100% CP absorb in PvP), and
+/// `false` for blocked or zero-damage hits.
+pub(super) fn damage_hit_landed(
+    state: &WorldState,
+    target_id: u32,
+    before: Option<(f32, f32)>,
+    applied_hp: i32,
+) -> bool {
+    if applied_hp > 0 {
+        return true;
+    }
+    let after = state.hot_world.get_entity(target_id).map(|e| (e.hp, e.cp));
+    matches!((before, after), (Some((bhp, bcp)), Some((ahp, acp))) if ahp < bhp || acp < bcp)
 }
 
 /// Applies C4 lethal / half-kill (`skill.lethal_strike` / `hit.lethal_strike`)
@@ -12520,7 +12537,7 @@ mod tests {
 
     #[test]
     fn dispel_all_removes_buffs_and_debuffs_respects_immunity_and_category_vuln() {
-        let (mut wd, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, 50);
+        let (mut wd, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, -90550);
         wd.add_test_skill(SkillDef {
             self_id: 4094, name: "NPC Cancel".to_string(), passive: false, spell: true,
             distance: 600, hit_time: 1000, reuse: 6000, buff: 0, summon_total_life_time: 0,
@@ -12623,8 +12640,9 @@ mod tests {
         boss_cancel.skill_id = 4177;
         boss_cancel.skill_level = 12;
         boss_cancel.magic_level = 99.0;
+        boss_cancel.area_radius = 200.0;
         let removed_cap = apply_skill_dispel(&wd, &store, &mut state, mob_id, &boss_cancel, now, &mut out);
-        assert!(removed_cap <= 5, "4177 must enforce max_cancelled=5 cap (got {removed_cap})");
+        assert_eq!(removed_cap, 5, "4177 must enforce max_cancelled=5 cap (got {removed_cap})");
         assert!(state.sessions[&1].effects.iter().any(|e| e.key == "ml_neg1"), "magic_level == -1 effect must survive i_dispel_all");
         assert_eq!(resolve_rule(4334, 1, "SSQ Cancel", 0.0, 0.0, false, 1000.0).magic_level, Some(99.0));
         assert_eq!(resolve_rule(4334, 1, "SSQ Cancel", 0.0, 0.0, false, 1000.0).max_cancelled, Some(25.0));
@@ -12688,6 +12706,93 @@ mod tests {
         assert!(try_apply_lethal_strike(&wd, &store, &mut state, player_id, &lethal_cast, &mut out).is_none(), "blockHp must block i_death");
         assert_eq!(state.hot_world.get_entity(victim).unwrap().hp, 5000.0);
         let _ = mob_id;
+    }
+
+    #[test]
+    fn i_death_apply_skill_damage_procs_on_full_cp_absorb_and_respects_block_hp() {
+        let (wd, store, mut state, player_id, _mob_id) = mystic_test_world(10_000.0, -90400);
+        {
+            let a = state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap();
+            a.combat.p_atk = 100.0;
+            a.combat.p_atk_rnd = 0.0;
+            a.combat.crit_damage_mul = 1.0;
+            a.combat.crit_damage_add = 0.0;
+        }
+        let victim = add_second_player(&mut state, &store, &wd, 2, "HeadlessCpLethal", 5000.0, 2000.0);
+        // Physical skill with base_crit_rate = 0 draws 1 RNG value (spread) in
+        // compute_skill_damage, then 1 RNG value in try_apply_lethal_strike.
+        let winning_seed = (1u64..100_000)
+            .find(|&seed| {
+                let mut rng = l2_hot_combat_core::CombatRng::new(seed);
+                let _spread = rng.next_f64();
+                rng.next_f64() < 0.01
+            })
+            .expect("winning seed for post-spread lethal roll");
+        let mut lethal_cast = drain_cast(victim, 50.0);
+        lethal_cast.skill_id = 344;
+        lethal_cast.magic_skill = false;
+        lethal_cast.is_drain_skill = false;
+        lethal_cast.is_damage_skill = true;
+        lethal_cast.is_enemy_target = true;
+        lethal_cast.base_crit_rate = 0.0;
+        lethal_cast.lethal = Some(l2_skills_core::skill_rules::LethalDef::KillChance(6.0));
+        let now = state.wall_clock.now_ms();
+        let mut reflected = false;
+        let mut out = Vec::new();
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(winning_seed);
+        assert!(apply_skill_damage(
+            &wd,
+            &store,
+            &mut state,
+            1,
+            player_id,
+            &lethal_cast,
+            now,
+            &mut reflected,
+            &mut out
+        ));
+        let vsnap = state.hot_world.get_entity(victim).unwrap();
+        assert_eq!(vsnap.cp, 0.0, "full-CP absorbed i_death hit must still zero CP");
+        assert_eq!(vsnap.hp, 1.0, "full-CP absorbed i_death hit must still drop HP to 1");
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(c, f) if *c == 1 && f.get(2) == Some(&0x64) && f.len() >= 7 && i32::from_le_bytes([f[3], f[4], f[5], f[6]]) == 1667)),
+            "full-CP i_death proc must send SystemMessage 1667 to attacker"
+        );
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(c, f) if *c == 1 && f.get(2) == Some(&0x64) && f.len() >= 7 && i32::from_le_bytes([f[3], f[4], f[5], f[6]]) == 1668)),
+            "full-CP i_death proc on player must send SystemMessage 1668 to attacker"
+        );
+
+        // Negative control: blockHp blocks both damage and lethal proc on winning roll.
+        let _ = state.hot_world.set_vitals(victim, 5000.0, 5000.0, 100.0, 100.0, 2000.0, 2000.0);
+        state.sessions.get_mut(&2).unwrap().effects.push(super::super::effects::ActiveEffect {
+            key: "blk_hp".to_string(), id: 9010, level: 1, name: "blk_hp".to_string(),
+            kind: l2_hot_combat_core::EffectKind::Buff, category: "buff".to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle: false,
+            stats: vec![], conditional_stats: vec![], bool_stats: vec![("blockHp".to_string(), true)],
+            dot: None, hot: None, mana_dot: None, mana_hot: None,
+            source_id: 0, expires_at_ms: Some(now + 60_000), sequence: 1,
+        });
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(winning_seed);
+        out.clear();
+        assert!(apply_skill_damage(
+            &wd,
+            &store,
+            &mut state,
+            1,
+            player_id,
+            &lethal_cast,
+            now,
+            &mut reflected,
+            &mut out
+        ));
+        let blocked = state.hot_world.get_entity(victim).unwrap();
+        assert_eq!(blocked.cp, 2000.0, "blockHp must prevent CP damage through apply_skill_damage");
+        assert_eq!(blocked.hp, 5000.0, "blockHp must prevent HP drop and i_death proc");
+        assert!(
+            !out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(c, f) if *c == 1 && f.get(2) == Some(&0x64) && f.len() >= 7 && matches!(i32::from_le_bytes([f[3], f[4], f[5], f[6]]), 1667 | 1668))),
+            "blocked i_death hit must not emit 1667 or 1668"
+        );
     }
 
     #[test]
