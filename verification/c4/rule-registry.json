@@ -67351,7 +67351,7 @@
       ]
     },
     "oracle-vectors/enchant-rules.json": {
-      "sha256": "32a14959f34c17b5d7333982df1c8f3e6e7abe4acae192f4b7cec3d4b753f079",
+      "sha256": "6305a4225707fbc7f34745fbc3f1710e9c4b2273996b48822eddac7ac9f68d4f",
       "rules": [
         "enchant.valid_target",
         "enchant.chance_and_safe",

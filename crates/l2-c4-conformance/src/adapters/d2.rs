@@ -1715,7 +1715,7 @@ fn enchant_chance_and_safe(vector: &Value) -> Outcome {
     let Some(expected) = full.get("expected") else {
         return Outcome::Unsupported("enchant.chance_and_safe: missing expected".into());
     };
-    if vector.get("slot").is_some() {
+    if vector.get("slot").is_some() && expected.get("chance").is_none() {
         let cat = s(vector, "category");
         let slot = i(vector, "slot").unwrap_or(0) as i32;
         let level = i(vector, "level").unwrap_or(0) as i32;

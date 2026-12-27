@@ -251,7 +251,7 @@ pub fn armor_enchant_chance_pct(
     } else {
         safe_max
     };
-    if enchant_level < safe {
+    if enchant_level < 0 || enchant_level < safe {
         return 100.0;
     }
     if enchant_level >= 20 {
@@ -538,6 +538,7 @@ mod tests {
             enchant_chance(EnchantCategory::Armor, EnchantScrollType::Normal, false, 2, false, 20, &cfg),
             0.0
         );
+        assert_eq!(armor_enchant_chance_pct(-1, false, -5, -5), 100.0);
         assert!(
             (enchant_chance(EnchantCategory::Accessory, EnchantScrollType::Crystal, false, 2, false, 4, &cfg)
                 - (100.0 / 3.0))

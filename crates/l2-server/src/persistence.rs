@@ -20737,6 +20737,64 @@ mod tests {
             after.items.iter().find(|i| i.self_id == 1458).unwrap().amount,
             50
         );
+
+        // Zero-crystal break deletes target and scroll atomically without creating a 0-amount row.
+        let sword2 = s
+            .add_item(
+                hero.id,
+                AddItemSpec {
+                    self_id: 129,
+                    name: "Sword of Revolution".to_string(),
+                    amount: 1,
+                    enchant: 3,
+                    slot: 0,
+                    stackable: false,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|i| i.self_id == 129)
+            .unwrap();
+        let scroll2 = s
+            .add_item(
+                hero.id,
+                AddItemSpec {
+                    self_id: 955,
+                    name: "Scroll: Enchant Weapon (D)".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|i| i.self_id == 955)
+            .unwrap();
+        let zero_brk = s
+            .enchant_inventory_item(
+                hero.id,
+                scroll2.id,
+                955,
+                sword2.id,
+                129,
+                3,
+                EnchantPersistAction::BreakToCrystals {
+                    crystal_self_id: 1458,
+                    crystal_name: "Crystal: D-Grade".to_string(),
+                    crystal_amount: 0,
+                },
+            )
+            .unwrap();
+        assert!(matches!(zero_brk.scroll, ConsumeItemOutcome::Deleted { .. }));
+        assert!(zero_brk.crystals.is_none());
+        let after_zero = s.character_by_id(hero.id).unwrap();
+        assert!(after_zero.items.iter().all(|i| i.id != sword2.id && i.id != scroll2.id));
+        assert!(after_zero.items.iter().all(|i| i.amount > 0));
+        assert_eq!(
+            after_zero.items.iter().find(|i| i.self_id == 1458).unwrap().amount,
+            50
+        );
     }
 
     #[test]

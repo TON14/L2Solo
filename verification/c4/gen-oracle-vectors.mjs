@@ -7250,17 +7250,41 @@ function refEnchantMax(configured, fallback) {
   const raw = Number(configured || 0);
   return raw < 1 ? 32767 : Math.min(raw, 32767);
 }
-function refEnchantChance(category, scrollType, magic, config) {
+function refEnchantChance(category, scrollType, magic, config, grade = "C", isFullBody = false, level = null) {
   const cfg = Object.assign({}, D2_ENCHANT_DEFAULTS, config || {});
   const prefix = scrollType === "blessed" ? "blessed" : scrollType === "crystal" ? "crystal" : "";
-  if (category === "weapon" && magic) {
-    const key = prefix ? prefix + "MageWeaponChance" : "mageWeaponChance";
-    if (cfg[key] !== undefined) return Number(cfg[key]);
-    return 40;
+  const gradeMap = { NONE: 0, NG: 0, D: 1, C: 2, B: 3, A: 4, S: 5 };
+  const gid = gradeMap[String(grade || "C").toUpperCase()] ?? 2;
+  if (category === "weapon") {
+    const effLevel = level === null ? cfg.safeMax : Number(level);
+    if (effLevel < cfg.safeMax) return 100;
+    const useMagic = !!magic && gid >= 2;
+    let base;
+    if (useMagic) {
+      const key = prefix ? prefix + "MageWeaponChance" : "mageWeaponChance";
+      base = cfg[key] !== undefined ? Number(cfg[key]) : 40;
+    } else {
+      const key = prefix ? prefix + "WeaponChance" : "weaponChance";
+      base = Number(cfg[key] !== undefined ? cfg[key] : cfg.weaponChance);
+    }
+    return effLevel >= 15 ? base * 0.5 : base;
   }
-  const base = category === "weapon" ? "weapon" : category === "armor" ? "armor" : "accessory";
+  const fullBody = isFullBody && category === "armor";
+  const safe = fullBody ? cfg.safeMaxFull : cfg.safeMax;
+  const effLevel = level === null ? safe : Number(level);
+  if (effLevel < safe) return 100;
+  const base = category === "armor" ? "armor" : "accessory";
   const key = prefix ? prefix + base[0].toUpperCase() + base.slice(1) + "Chance" : base + "Chance";
-  return Number(cfg[key] !== undefined ? cfg[key] : cfg[base + "Chance"]);
+  const configured = Number(cfg[key] !== undefined ? cfg[key] : cfg[base + "Chance"]);
+  if (Math.abs(configured - D2_ENCHANT_ARMOR_BASE_PCT) <= 1e-9) {
+    if (effLevel >= 20) return 0;
+    const failTable = fullBody
+      ? [0, 0, 0, 0, 1 / 3, 2 / 3, 3 / 4, 4 / 5, 5 / 6, 6 / 7, 7 / 8, 8 / 9, 9 / 10, 10 / 11, 11 / 12, 12 / 13, 13 / 14, 14 / 15, 15 / 16, 16 / 17]
+      : [0, 0, 0, 1 / 3, 2 / 3, 3 / 4, 4 / 5, 5 / 6, 6 / 7, 7 / 8, 8 / 9, 9 / 10, 10 / 11, 11 / 12, 12 / 13, 13 / 14, 14 / 15, 15 / 16, 16 / 17, 17 / 18];
+    const prob = 100 - failTable[effLevel] * 100;
+    return effLevel >= 15 ? prob * 0.5 : prob;
+  }
+  return configured;
 }
 function refEnchantSafe(category, slot, level, safeMax, safeMaxFull) {
   const safe = safeMax === undefined ? D2_ENCHANT_DEFAULTS.safeMax : Number(safeMax);
@@ -7856,6 +7880,26 @@ function buildEnchantRules() {
     const expected = { chance: c.safe ? 100 : refEnchantChance(c.category, c.scrollType, c.magic, c.config) };
     vectors.push(vec("enchant.chance_and_safe", "chance-" + c.category + "-" + c.scrollType + "-" + (c.magic ? "magic" : "fighter") + "-" + (c.safe ? "safe" : "roll") + "-" + JSON.stringify(c.config), c, expected, "integer_percent", chanceCitations, "reference_formula_checked_against_js"));
   }
+  // C4 per-grade / per-level enchant curve cases (+15 halving, D/NG magic = 70%, armor +4..+20, full-body slot 15).
+  const curveChanceCases = [
+    { id: "wpn-magic-D-lv3", category: "weapon", magic: true, scrollType: "normal", safe: false, grade: "D", level: 3, config: {} },
+    { id: "wpn-magic-NONE-lv3", category: "weapon", magic: true, scrollType: "normal", safe: false, grade: "NONE", level: 3, config: {} },
+    { id: "wpn-fighter-D-lv15", category: "weapon", magic: false, scrollType: "normal", safe: false, grade: "D", level: 15, config: {} },
+    { id: "wpn-magic-C-lv15", category: "weapon", magic: true, scrollType: "normal", safe: false, grade: "C", level: 15, config: {} },
+    { id: "armor-full-slot15-lv3", category: "armor", magic: false, scrollType: "normal", safe: false, grade: "D", slot: 15, level: 3, config: {} },
+    { id: "armor-full-slot15-lv4", category: "armor", magic: false, scrollType: "normal", safe: false, grade: "D", slot: 15, level: 4, config: {} },
+    { id: "armor-full-slot15-lv15", category: "armor", magic: false, scrollType: "normal", safe: false, grade: "D", slot: 15, level: 15, config: {} },
+    { id: "armor-full-slot15-lv20", category: "armor", magic: false, scrollType: "normal", safe: false, grade: "D", slot: 15, level: 20, config: {} },
+    { id: "armor-norm-slot10-lv20", category: "armor", magic: false, scrollType: "normal", safe: false, grade: "D", slot: 10, level: 20, config: {} },
+  ];
+  for (let lv = 4; lv <= 19; lv += 1) {
+    curveChanceCases.push({ id: "armor-norm-slot10-lv" + lv, category: "armor", magic: false, scrollType: "normal", safe: false, grade: "D", slot: 10, level: lv, config: {} });
+  }
+  for (const c of curveChanceCases) {
+    const { id, ...inputs } = c;
+    const expected = { chance: refEnchantChance(c.category, c.scrollType, c.magic, c.config, c.grade, c.slot === 15, c.level) };
+    vectors.push(vec("enchant.chance_and_safe", "curve-" + id, inputs, expected, "f64_percent", chanceCitations, "reference_formula"));
+  }
   const safeCases = [
     { category: "weapon", slot: 7, level: 0, safeMax: 3, safeMaxFull: 4 },
     { category: "weapon", slot: 7, level: 2, safeMax: 3, safeMaxFull: 4 },
@@ -7894,17 +7938,33 @@ function buildEnchantRules() {
       for (const level of [0, 1, 3, 4, 5, 10]) crystalCases.push({ base: 100, grade, isWeapon, level });
     }
   }
-  crystalCases.push({ base: 0, grade: "D", isWeapon: true, level: 4 }, { base: 0, grade: "S", isWeapon: false, level: 0 }, { base: 50, grade: "A", isWeapon: false, level: 4 });
+  crystalCases.push(
+    { base: 0, grade: "D", isWeapon: true, level: 4 },
+    { base: 0, grade: "S", isWeapon: false, level: 0 },
+    { base: 50, grade: "A", isWeapon: false, level: 4 },
+    { base: 400, grade: "A", isWeapon: false, slot: 15, level: 3 },
+    { base: 400, grade: "A", isWeapon: false, slot: 15, level: 4 },
+    { base: 400, grade: "A", isWeapon: false, slot: 15, level: 5 },
+    { base: 400, grade: "A", isWeapon: false, slot: 15, level: 6 },
+  );
   for (const c of crystalCases) {
-    const key = "crystal-" + c.base + "-" + c.grade + "-" + (c.isWeapon ? "weapon" : "armor") + "-" + c.level;
-    vectors.push(vec("enchant.crystal_yield", key, c, { crystals: refCrystalCount(c.base, c.grade, c.isWeapon, c.level), breakYield: refBreakCrystalYield(c.base, c.grade, c.isWeapon, c.level) }, "integer", crystalCitations, "reference_formula"));
+    const key = "crystal-" + c.base + "-" + c.grade + "-" + (c.isWeapon ? "weapon" : (c.slot === 15 ? "armor-full" : "armor")) + "-" + c.level;
+    vectors.push(vec("enchant.crystal_yield", key, c, { crystals: refCrystalCount(c.base, c.grade, c.isWeapon, c.level), breakYield: refBreakCrystalYield(c.base, c.grade, c.isWeapon, c.level, c.slot === 15) }, "integer", crystalCitations, "reference_formula"));
   }
   const gradeMap = [ { grade: "D", crystalId: 1458 }, { grade: "C", crystalId: 1459 }, { grade: "B", crystalId: 1460 }, { grade: "A", crystalId: 1461 }, { grade: "S", crystalId: 1462 }, { grade: "NONE", crystalId: null } ];
   for (const c of gradeMap) vectors.push(vec("enchant.crystal_yield", "crystal-id-" + c.grade, { grade: c.grade }, { crystalId: c.crystalId }, "integer", crystalCitations, "reference_formula"));
   const breakCases = [
-    { base: 100, grade: "D", isWeapon: true, level: 3 }, { base: 100, grade: "B", isWeapon: true, level: 4 }, { base: 50, grade: "A", isWeapon: false, level: 4 }, { base: 0, grade: "D", isWeapon: true, level: 0 },
+    { base: 100, grade: "D", isWeapon: true, level: 3 },
+    { base: 100, grade: "B", isWeapon: true, level: 4 },
+    { base: 50, grade: "A", isWeapon: false, level: 4 },
+    { base: 0, grade: "D", isWeapon: true, level: 0 },
+    { base: 400, grade: "A", isWeapon: false, slot: 15, level: 4 },
+    { base: 400, grade: "A", isWeapon: false, slot: 15, level: 5 },
   ];
-  for (const c of breakCases) vectors.push(vec("enchant.crystal_yield", "break-" + c.base + "-" + c.grade + "-" + c.level, c, { breakYield: refBreakCrystalYield(c.base, c.grade, c.isWeapon, c.level) }, "integer", crystalCitations, "reference_formula"));
+  for (const c of breakCases) {
+    const key = "break-" + c.base + "-" + c.grade + "-" + (c.slot === 15 ? "full-" : "") + c.level;
+    vectors.push(vec("enchant.crystal_yield", key, c, { breakYield: refBreakCrystalYield(c.base, c.grade, c.isWeapon, c.level, c.slot === 15) }, "integer", crystalCitations, "reference_formula"));
+  }
   addFile("enchant-rules.json", makeFile(["enchant.valid_target", "enchant.chance_and_safe", "enchant.outcome_and_break", "enchant.crystal_yield"], { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: JS_REF_COMMIT, methods: ["reference_formula", "reference_formula_checked_against_js", "data_catalog"], citationIds: [] }, vectors));
 }
 
