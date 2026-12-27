@@ -7791,9 +7791,10 @@ mod tests {
         // + 9 C4 600-series quest NPCs carrying traits.race = 2,374.
         // + 25 C4 quest NPCs carrying traits.race = 2,399 (incl. +1 animal 8706, +2 undead 8453/8538).
         // + 3 Grand Bosses carrying traits.race (12372 construct, 12374 undead, 12899 dragon) = 2,402.
+        // + 600 enchanted summon templates (13253..=13852) carrying traits.race = 3,002.
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
-            2402,
+            3002,
             "templates with traits.race"
         );
         assert_eq!(

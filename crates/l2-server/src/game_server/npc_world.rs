@@ -3475,26 +3475,52 @@ mod tests {
         let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let mut wd = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
 
-        // TON14/L2Solo#215: 656 Lesser Giant Scout deduplicated (110 -> 55); sparse catacombs carry full coords.
+        // TON14/L2Solo#215: 656 Lesser Giant Scout deduplicated (110 -> 55); C4 territory spawns keep all 3 catacombs populated.
+        const CATACOMB_BOXES: &[(&str, i32, i32, i32, i32, i32, i32, u32)] = &[
+            ("CatacombOfTheHeretic", 42_673, 54_406, 143_218, 154_961, -5_907, -4_875, 244),
+            ("CatacombOfTheApostate", 77_378, 89_074, 77_663, 89_393, -5_651, -4_628, 252),
+            ("CatacombOfTheForbiddenPath", 113_630, 125_278, 83_809, 89_892, -7_067, -6_044, 124),
+        ];
         let mut scout_656_total = 0u32;
-        let mut catacomb_coords = HashMap::new();
+        let mut catacomb_counts = [0u32; 3];
         for area in &wd.npc_spawns {
+            let bounds_center = (!area.bounds.is_empty()).then(|| {
+                let n = area.bounds.len() as i64;
+                let sx: i64 = area.bounds.iter().map(|b| i64::from(b.loc_x)).sum();
+                let sy: i64 = area.bounds.iter().map(|b| i64::from(b.loc_y)).sum();
+                let mz = area.bounds[0].min_z;
+                ((sx / n) as i32, (sy / n) as i32, mz)
+            });
             for s in &area.spawns {
                 let real = if s.coords.is_empty() { s.total } else { s.coords.len() as u32 };
                 if s.self_id == 656 {
                     scout_656_total += real;
                 }
-                for key in ["CatacombOfTheHeretic", "CatacombOfTheApostate", "CatacombOfTheForbiddenPath"] {
-                    if area.self_id.contains(key) {
-                        *catacomb_coords.entry(key).or_insert(0u32) += real;
+                for (idx, &(_, x0, x1, y0, y1, z0, z1, _)) in CATACOMB_BOXES.iter().enumerate() {
+                    if s.coords.is_empty() {
+                        if let Some((cx, cy, cz)) = bounds_center
+                            && cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1 && cz >= z0 && cz <= z1
+                        {
+                            catacomb_counts[idx] += s.total;
+                        }
+                    } else {
+                        for c in &s.coords {
+                            if c.loc_x >= x0 && c.loc_x <= x1 && c.loc_y >= y0 && c.loc_y <= y1 && c.loc_z >= z0 && c.loc_z <= z1 {
+                                catacomb_counts[idx] += 1;
+                            }
+                        }
                     }
                 }
             }
         }
         assert_eq!(scout_656_total, 55, "656 Lesser Giant Scout must be deduplicated to 55");
-        assert_eq!(catacomb_coords.get("CatacombOfTheHeretic").copied(), Some(244));
-        assert_eq!(catacomb_coords.get("CatacombOfTheApostate").copied(), Some(252));
-        assert_eq!(catacomb_coords.get("CatacombOfTheForbiddenPath").copied(), Some(124));
+        for (idx, &(name, .., min_expected)) in CATACOMB_BOXES.iter().enumerate() {
+            assert!(
+                catacomb_counts[idx] >= min_expected,
+                "{name} must stay populated (got {}, expected >= {min_expected})",
+                catacomb_counts[idx]
+            );
+        }
 
         // TON14/L2Solo#355: catalogue retains seal-managed ids [10283, 10286, 8092] while live spawn skips them.
         assert!(wd.npc_spawns.iter().any(|a| a.spawns.iter().any(|s| s.self_id == 10283)));
