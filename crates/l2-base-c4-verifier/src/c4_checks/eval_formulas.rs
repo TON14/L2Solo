@@ -69,8 +69,8 @@ use l2_geodata_core::{
     WalkStraightOutcome,
 };
 use l2_hot_combat_core::effects::{
-    check_effect_displacement, included_in_buff_count, select_slot_evictions, EffectKind,
-    EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
+    check_effect_displacement, included_in_buff_count, incoming_blocked_by_debuff_cap,
+    select_slot_evictions, EffectKind, EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
 };
 use l2_hot_combat_core::shots::{magic_m_atk_multiplier, melee_p_atk_multiplier};
 use l2_hot_combat_core::{
@@ -1742,16 +1742,21 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                         incoming_blocked = true;
                     }
                     Some(disp) => {
-                        displaced_indices = disp;
-                        let disp_set: HashSet<usize> = displaced_indices.iter().copied().collect();
-                        let mut filtered = Vec::with_capacity(owned.len() + 1);
-                        for (idx, item) in owned.into_iter().enumerate() {
-                            if !disp_set.contains(&idx) {
-                                filtered.push(item);
+                        if incoming_blocked_by_debuff_cap(&existing_metas, &disp, &inc_meta) {
+                            incoming_blocked = true;
+                        } else {
+                            displaced_indices = disp;
+                            let disp_set: HashSet<usize> =
+                                displaced_indices.iter().copied().collect();
+                            let mut filtered = Vec::with_capacity(owned.len() + 1);
+                            for (idx, item) in owned.into_iter().enumerate() {
+                                if !disp_set.contains(&idx) {
+                                    filtered.push(item);
+                                }
                             }
+                            filtered.push(inc_slot);
+                            owned = filtered;
                         }
-                        filtered.push(inc_slot);
-                        owned = filtered;
                     }
                 }
             }
@@ -3870,6 +3875,65 @@ mod tests {
         assert_eq!(bev_resp.results[0].output["evicted_keys"], serde_json::json!(["b100"]));
         let surviving = bev_resp.results[0].output["surviving_keys"].as_array().unwrap();
         assert!(surviving.iter().any(|v| v == "incoming_new"));
+
+        // 20 active debuffs: incoming regular buff is blocked, while a 21st debuff evicts d1.
+        let debuffs20: Vec<serde_json::Value> = (1..=20u32)
+            .map(|i| {
+                serde_json::json!({
+                    "key": format!("d{i}"),
+                    "id": 2000 + i,
+                    "level": 1,
+                    "kind": "debuff",
+                    "sequence": u64::from(i)
+                })
+            })
+            .collect();
+        let overflow_req = serde_json::json!({
+            "queries": [
+                {
+                    "id": "debuffs_block_buff",
+                    "kind": "buff_eviction",
+                    "effects": debuffs20,
+                    "incoming": {
+                        "key": "inc_buff",
+                        "id": 1040,
+                        "level": 1,
+                        "kind": "buff"
+                    }
+                },
+                {
+                    "id": "debuffs_evict_oldest",
+                    "kind": "buff_eviction",
+                    "effects": debuffs20,
+                    "incoming": {
+                        "key": "d21",
+                        "id": 2021,
+                        "level": 1,
+                        "kind": "debuff"
+                    }
+                }
+            ]
+        });
+        let ov_resp = eval_formulas_json(&overflow_req.to_string(), dir).expect("overflow eval");
+        let blocked_out = &ov_resp.results[0].output;
+        assert_eq!(blocked_out["incoming_blocked"], true);
+        assert_eq!(blocked_out["debuff_count"], 20);
+        assert_eq!(blocked_out["evicted_keys"], serde_json::json!([]));
+        assert_eq!(blocked_out["displaced_indices"], serde_json::json!([]));
+        assert!(!blocked_out["surviving_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "inc_buff"));
+        let debuff_out = &ov_resp.results[1].output;
+        assert_eq!(debuff_out["incoming_blocked"], false);
+        assert_eq!(debuff_out["debuff_count"], 20);
+        assert_eq!(debuff_out["evicted_keys"], serde_json::json!(["d1"]));
+        assert!(debuff_out["surviving_keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "d21"));
 
         // Non-finite float input or overflow output is rejected cleanly instead of serializing null.
         let inf_out_req = serde_json::json!({
