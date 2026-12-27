@@ -174,6 +174,9 @@ pub struct EffectStatModifiers {
     /// Fall-damage modifiers (`fallAdd` / `fallMul`).
     pub fall_add: f64,
     pub fall_mul: f64,
+    /// Environmental/area-damage modifiers (`areaDamageMul` / `areaDamageDiff`).
+    pub area_damage_mul: f64,
+    pub area_damage_diff: f64,
     /// Additive bow/attack range bonus (`pAtkRangeAdd`, e.g. Long Shot 113).
     pub p_atk_range_add: f64,
     /// Bow attack-reuse multiplier (`atkReuseMul`, Quick Recovery SA).
@@ -310,6 +313,8 @@ impl Default for EffectStatModifiers {
             breath_mul: 1.0,
             fall_add: 0.0,
             fall_mul: 1.0,
+            area_damage_mul: 1.0,
+            area_damage_diff: 0.0,
             p_atk_range_add: 0.0,
             atk_reuse_mul: 1.0,
             gain_hp_mul: 1.0,
@@ -451,6 +456,8 @@ impl EffectStatModifiers {
             "breathMul" => self.breath_mul *= value,
             "fallAdd" => self.fall_add += value,
             "fallMul" => self.fall_mul *= value,
+            "areaDamageMul" => self.area_damage_mul *= value,
+            "areaDamageDiff" => self.area_damage_diff += value,
             "pAtkRangeAdd" => self.p_atk_range_add += value,
             "atkReuseMul" => self.atk_reuse_mul *= value,
             "gainHpMul" | "gainHp" => self.gain_hp_mul *= value,
@@ -573,6 +580,40 @@ pub fn abnormal_mask_for_key(key_or_category: &str) -> u32 {
     }
 }
 
+/// Applies environmental/area damage modifiers (`mul` percentage factor + flat `diff`),
+/// clamping the resulting damage at zero.
+#[inline]
+pub fn apply_area_damage_mod(base_damage: f64, area_damage_mul: f64, area_damage_diff: f64) -> f64 {
+    let base = if base_damage.is_finite() { base_damage } else { 0.0 };
+    let mul = if area_damage_mul.is_finite() { area_damage_mul } else { 1.0 };
+    let diff = if area_damage_diff.is_finite() { area_damage_diff } else { 0.0 };
+    (base * mul + diff).max(0.0)
+}
+
+/// Computes Skill Mastery proc probability percentage (`stat_factor * mastery_base * mastery_mul`),
+/// clamped to `[0.0, 100.0]`.
+#[inline]
+pub fn skill_mastery_chance_pct(stat_factor: f64, mastery_base: f64, mastery_mul: f64) -> f64 {
+    if !stat_factor.is_finite() || !mastery_base.is_finite() || !mastery_mul.is_finite() {
+        return 0.0;
+    }
+    let factor = mastery_base * mastery_mul;
+    if factor <= 0.0 || stat_factor <= 0.0 {
+        return 0.0;
+    }
+    (stat_factor * factor).clamp(0.0, 100.0)
+}
+
+/// Applies Skill Mastery double duration when triggered on a timed non-toggle effect.
+#[inline]
+pub const fn skill_mastery_duration_ms(duration_ms: u64, proc_triggered: bool) -> u64 {
+    if proc_triggered && duration_ms > 0 {
+        duration_ms.saturating_mul(2)
+    } else {
+        duration_ms
+    }
+}
+
 /// C4 abnormal-effect control/impairment flags derived from active debuffs
 /// (`EffectStore.impairments`). Physical and magic mutes are deliberately
 /// separate: `physicalMute` silences physical skills only and never blocks a
@@ -580,6 +621,7 @@ pub fn abnormal_mask_for_key(key_or_category: &str) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EffectImpairments {
     pub disabled: bool,
+    pub non_fear_disabled: bool,
     pub petrified: bool,
     pub afraid: bool,
     pub confused: bool,
@@ -589,6 +631,11 @@ pub struct EffectImpairments {
     pub magic_muted: bool,
     pub immobile: bool,
     pub fake_death: bool,
+    pub block_control: bool,
+    pub block_buff: bool,
+    pub block_debuff: bool,
+    pub block_hp: bool,
+    pub block_mp: bool,
 }
 
 impl EffectImpairments {
@@ -597,15 +644,22 @@ impl EffectImpairments {
         let k = key.trim();
         let c = category.trim();
         let is = |needle: &str| k == needle || c == needle;
-        if ["stun", "sleep", "paralyze", "fear"].iter().any(|n| is(n)) {
+        if ["stun", "sleep", "paralyze"].iter().any(|n| is(n)) {
             self.disabled = true;
+            self.non_fear_disabled = true;
+        }
+        if is("fear") {
+            self.disabled = true;
+            self.afraid = true;
         }
         if is("petrification") {
             self.disabled = true;
+            self.non_fear_disabled = true;
             self.petrified = true;
-        }
-        if is("fear") {
-            self.afraid = true;
+            self.block_hp = true;
+            self.block_mp = true;
+            self.block_buff = true;
+            self.block_debuff = true;
         }
         if is("confusion") {
             self.confused = true;
@@ -618,7 +672,8 @@ impl EffectImpairments {
         }
     }
 
-    /// Folds one boolean effect stat (`physicalMute`, `magicMute`, `immobile`, ...).
+    /// Folds one boolean effect stat (`physicalMute`, `magicMute`, `immobile`,
+    /// `blockControl`, `blockBuff`, `blockDebuff`, `blockHp`, `blockMp`, ...).
     pub fn absorb_bool_stat(&mut self, key: &str, value: bool) {
         if !value {
             return;
@@ -627,7 +682,15 @@ impl EffectImpairments {
             "physicalMute" => self.physical_muted = true,
             "magicMute" => self.magic_muted = true,
             "immobile" => self.immobile = true,
-            "stunned" => self.disabled = true,
+            "stunned" => {
+                self.disabled = true;
+                self.non_fear_disabled = true;
+            }
+            "blockControl" => self.block_control = true,
+            "blockBuff" => self.block_buff = true,
+            "blockDebuff" => self.block_debuff = true,
+            "blockHp" => self.block_hp = true,
+            "blockMp" => self.block_mp = true,
             _ => {}
         }
     }
@@ -638,22 +701,30 @@ impl EffectImpairments {
 /// `physicalMute` must not block it (TON14/L2Solo#193).
 #[inline]
 pub fn can_attack(impairments: &EffectImpairments) -> bool {
-    !(impairments.disabled || impairments.fake_death)
+    !(impairments.disabled || impairments.fake_death || impairments.block_control)
 }
 
-/// Movement permission (`EffectRestrictions.canMove`): control and root/immobile
-/// stop travel; `physicalMute`/`magicMute` do not.
+/// Movement permission (`EffectRestrictions.canMove`): control, root, immobile,
+/// and `blockControl` stop travel; `physicalMute`/`magicMute` do not.
 #[inline]
 pub fn can_move(impairments: &EffectImpairments) -> bool {
-    !(impairments.disabled || impairments.fake_death || impairments.rooted || impairments.immobile)
+    !(impairments.disabled
+        || impairments.fake_death
+        || impairments.rooted
+        || impairments.immobile
+        || impairments.block_control)
 }
 
 /// Skill cast permission (`EffectRestrictions.canCast` + physical/magic mute split):
-/// `silence`/control block every cast, `magicMute` blocks magic skills and
-/// `physicalMute` blocks physical skills only.
+/// `silence`/control/`blockControl` block every cast, `magicMute` blocks magic skills
+/// and `physicalMute` blocks physical skills only.
 #[inline]
 pub fn can_cast(impairments: &EffectImpairments, magic_skill: bool) -> bool {
-    if impairments.disabled || impairments.fake_death || impairments.silenced {
+    if impairments.disabled
+        || impairments.fake_death
+        || impairments.silenced
+        || impairments.block_control
+    {
         return false;
     }
     if magic_skill {
@@ -699,14 +770,52 @@ pub const fn control_suspend_transition(
 /// Basic social/pickup action permission (`EffectRestrictions.canUseBasicAction`).
 #[inline]
 pub fn can_use_basic_action(impairments: &EffectImpairments) -> bool {
-    !(impairments.disabled || impairments.fake_death)
+    !(impairments.disabled || impairments.fake_death || impairments.block_control)
 }
 
-/// Incoming damage permission: C4 petrification (`Dance of Medusa` 367)
-/// renders the target immune to damage while turned to stone.
+/// Incoming HP-change permission (damage, healing, HP DoT/HoT): blocked by
+/// petrification (`Dance of Medusa` 367) or an explicit `blockHp` flag.
+#[inline]
+pub fn can_change_hp(impairments: &EffectImpairments) -> bool {
+    !(impairments.petrified || impairments.block_hp)
+}
+
+/// Incoming MP-change permission (MP burn, MP restore, MP DoT/HoT): blocked by
+/// petrification or an explicit `blockMp` flag.
+#[inline]
+pub fn can_change_mp(impairments: &EffectImpairments) -> bool {
+    !(impairments.petrified || impairments.block_mp)
+}
+
+/// Incoming abnormal-effect permission: `blockBuff` rejects new buffs and
+/// `blockDebuff` rejects new debuffs; item passives are unaffected.
+#[inline]
+pub fn can_apply_effect(impairments: &EffectImpairments, kind: EffectKind) -> bool {
+    match kind {
+        EffectKind::Buff => !impairments.block_buff,
+        EffectKind::Debuff => !impairments.block_debuff,
+        EffectKind::ItemPassive => true,
+    }
+}
+
+/// Incoming damage permission: C4 petrification (`Dance of Medusa` 367) or
+/// `blockHp` renders the target immune to HP damage while active.
 #[inline]
 pub fn can_take_damage(impairments: &EffectImpairments) -> bool {
-    !impairments.petrified
+    can_change_hp(impairments)
+}
+
+/// Fear-flee permission: only a purely feared actor flees away from the source;
+/// root, immobile, petrification, fake death, and non-fear hard control
+/// (`stun`/`sleep`/`paralyze`) pin the actor in place.
+#[inline]
+pub fn can_fear_flee(impairments: &EffectImpairments) -> bool {
+    impairments.afraid
+        && !impairments.rooted
+        && !impairments.immobile
+        && !impairments.petrified
+        && !impairments.fake_death
+        && !impairments.non_fear_disabled
 }
 
 /// Computes one flee step directly away from `source` for a feared actor.
@@ -1806,5 +1915,96 @@ mod periodic_tick_tests {
         }
         let (last_amt, last_more) = pot.fire(15_029);
         assert_eq!((last_amt, last_more, pot.remaining), (24.0, false, 0));
+    }
+
+    #[test]
+    fn block_flags_gate_hp_mp_effects_and_control_independently() {
+        let mut pet = EffectImpairments::default();
+        pet.absorb_control("petrification", "paralyze");
+        assert!(!can_change_hp(&pet));
+        assert!(!can_change_mp(&pet));
+        assert!(!can_take_damage(&pet));
+        assert!(!can_apply_effect(&pet, EffectKind::Buff));
+        assert!(!can_apply_effect(&pet, EffectKind::Debuff));
+        assert!(can_apply_effect(&pet, EffectKind::ItemPassive));
+
+        let mut hp_only = EffectImpairments::default();
+        hp_only.absorb_bool_stat("blockHp", true);
+        assert!(!can_change_hp(&hp_only));
+        assert!(!can_take_damage(&hp_only));
+        assert!(can_change_mp(&hp_only));
+        assert!(can_attack(&hp_only));
+
+        let mut mp_only = EffectImpairments::default();
+        mp_only.absorb_bool_stat("blockMp", true);
+        assert!(can_change_hp(&mp_only));
+        assert!(!can_change_mp(&mp_only));
+
+        let mut buff_blk = EffectImpairments::default();
+        buff_blk.absorb_bool_stat("blockBuff", true);
+        assert!(!can_apply_effect(&buff_blk, EffectKind::Buff));
+        assert!(can_apply_effect(&buff_blk, EffectKind::Debuff));
+
+        let mut debuff_blk = EffectImpairments::default();
+        debuff_blk.absorb_bool_stat("blockDebuff", true);
+        assert!(can_apply_effect(&debuff_blk, EffectKind::Buff));
+        assert!(!can_apply_effect(&debuff_blk, EffectKind::Debuff));
+
+        let mut ctrl_blk = EffectImpairments::default();
+        ctrl_blk.absorb_bool_stat("blockControl", true);
+        assert!(!can_attack(&ctrl_blk));
+        assert!(!can_move(&ctrl_blk));
+        assert!(!can_cast(&ctrl_blk, false));
+        assert!(!can_cast(&ctrl_blk, true));
+        assert!(!can_use_basic_action(&ctrl_blk));
+        assert!(can_take_damage(&ctrl_blk));
+    }
+
+    #[test]
+    fn area_damage_and_skill_mastery_helpers_match_c4_bounds() {
+        let mut mods = EffectStatModifiers::default();
+        mods.apply_stat("areaDamageMul", 0.6);
+        mods.apply_stat("areaDamageDiff", -30.0);
+        mods.apply_stat("areaDamageMul", f64::NAN);
+        mods.apply_stat("areaDamageDiff", f64::INFINITY);
+        assert!((apply_area_damage_mod(100.0, mods.area_damage_mul, mods.area_damage_diff) - 30.0).abs() < 1e-9);
+        assert_eq!(apply_area_damage_mod(20.0, 0.5, -30.0), 0.0);
+        assert_eq!(apply_area_damage_mod(100.0, f64::NAN, f64::INFINITY), 100.0);
+
+        assert_eq!(skill_mastery_chance_pct(1.0, 0.0, 2.0), 0.0);
+        assert!((skill_mastery_chance_pct(1.2, 2.0, 11.0) - 26.4).abs() < 1e-9);
+        assert_eq!(skill_mastery_chance_pct(2.0, 50.0, 2.0), 100.0);
+        assert_eq!(skill_mastery_chance_pct(f64::NAN, 2.0, 1.0), 0.0);
+        assert_eq!(skill_mastery_duration_ms(60_000, false), 60_000);
+        assert_eq!(skill_mastery_duration_ms(60_000, true), 120_000);
+        assert_eq!(skill_mastery_duration_ms(0, true), 0);
+    }
+
+    #[test]
+    fn can_fear_flee_blocks_root_immobile_petrified_hard_control_and_fake_death() {
+        let mut fear = EffectImpairments::default();
+        fear.absorb_control("fear", "fear");
+        assert!(fear.disabled && fear.afraid && !fear.non_fear_disabled);
+        assert!(can_fear_flee(&fear));
+
+        let mut fear_root = fear;
+        fear_root.absorb_control("root", "root");
+        assert!(!can_fear_flee(&fear_root));
+
+        let mut fear_immobile = fear;
+        fear_immobile.absorb_bool_stat("immobile", true);
+        assert!(!can_fear_flee(&fear_immobile));
+
+        let mut fear_pet = fear;
+        fear_pet.absorb_control("petrification", "paralyze");
+        assert!(!can_fear_flee(&fear_pet));
+
+        let mut fear_stun = fear;
+        fear_stun.absorb_control("stun", "shock");
+        assert!(!can_fear_flee(&fear_stun));
+
+        let mut fear_fd = fear;
+        fear_fd.fake_death = true;
+        assert!(!can_fear_flee(&fear_fd));
     }
 }

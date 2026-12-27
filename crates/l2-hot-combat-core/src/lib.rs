@@ -18,13 +18,15 @@ pub mod effects;
 pub mod shots;
 pub mod damage_modifiers;
 pub use effects::{
-    abnormal_mask_for_key, apply_base_stat_mod, can_attack, can_cast, can_move,
+    abnormal_mask_for_key, apply_area_damage_mod, apply_base_stat_mod, can_apply_effect,
+    can_attack, can_cast, can_change_hp, can_change_mp, can_fear_flee, can_move,
     control_suspend_transition, ControlSuspendOutcome,
     CUBIC_HEAL_SKILL_ID, CubicActionSpec, MAX_CUBIC_SLOTS, can_take_damage,
     can_use_basic_action, check_effect_displacement, cubic_action_spec, cubic_slots,
     cubic_slots_capped, fear_flee_destination, included_in_buff_count,
     incoming_blocked_by_debuff_cap,
     life_cubic_heal_chance_pct,
+    skill_mastery_chance_pct, skill_mastery_duration_ms,
     HP_REGEN_UP_SKILL_IDS, STACK_FAMILY_ORDER_STATS,
     is_effect_active,
     limit_packet_effects, npc_effect_adjusted, ordered_effect_indices, resolve_effect_stack_order,
@@ -1254,6 +1256,17 @@ pub fn c4_additive_melee_reflection(raw_damage: i32, reflect_pct: f64, is_bow: b
     let pct = reflect_pct.clamp(0.0, 100.0);
     let reflected = ((f64::from(raw_damage) * (pct / 100.0)).floor()).clamp(0.0, f64::from(i32::MAX)) as i32;
     (raw_damage, reflected)
+}
+
+/// Distance-attenuated magic attack multiplier (`1.0 - min(1.0, dist / (range + 0.1)) * 0.7`):
+/// full damage at point blank, scaling linearly down to a 0.3 floor at `cast_range`.
+#[inline]
+pub fn magic_distance_damage_factor(distance: f64, cast_range: f64) -> f64 {
+    if !cast_range.is_finite() || cast_range <= 0.0 || !distance.is_finite() || distance <= 0.0 {
+        return 1.0;
+    }
+    let ratio = (distance / (cast_range + 0.1)).clamp(0.0, 1.0);
+    1.0 - ratio * 0.7
 }
 
 /// Raw skill cast time scaling (`Formulas.calcRemoteAtkTime`).
@@ -3074,5 +3087,74 @@ mod blow_tests {
         assert_eq!(c4_additive_melee_reflection(105, 20.0, false), (105, 21));
         assert_eq!(c4_additive_melee_reflection(99, 10.0, false), (99, 9));
         assert_eq!(c4_additive_melee_reflection(100, 150.0, false), (100, 100));
+    }
+
+    #[test]
+    fn magic_distance_damage_factor_scales_from_1_to_0_3_floor() {
+        close(magic_distance_damage_factor(0.0, 700.0), 1.0, "point blank");
+        close(magic_distance_damage_factor(-50.0, 700.0), 1.0, "negative dist");
+        close(magic_distance_damage_factor(350.05, 700.0), 0.65, "half range");
+        close(magic_distance_damage_factor(700.1, 700.0), 0.3, "full range");
+        close(magic_distance_damage_factor(2000.0, 700.0), 0.3, "beyond range floor");
+        close(magic_distance_damage_factor(100.0, 0.0), 1.0, "zero range fallback");
+        close(magic_distance_damage_factor(f64::NAN, 700.0), 1.0, "nan dist fallback");
+    }
+
+    #[test]
+    fn area_damage_mods_do_not_mix_into_fall_add_or_fall_mul() {
+        let input = PlayerGearInputs {
+            level: 1,
+            is_spellcaster: false,
+            base_str: 40,
+            base_dex: 30,
+            base_con: 43,
+            base_int: 21,
+            base_wit: 11,
+            base_men: 25,
+            tmpl_p_atk: 4.0,
+            tmpl_m_atk: 6.0,
+            tmpl_p_def: 80.0,
+            tmpl_m_def: 41.0,
+            tmpl_crit: 40.0,
+            tmpl_atk_spd: 300.0,
+            tmpl_walk_spd: 80,
+            tmpl_run_spd: 115,
+            tmpl_swim_spd: 50,
+            weapon_equipped: false,
+            weapon_kind: WeaponKind::Unarmed,
+            weapon_p_atk: 0.0,
+            weapon_p_atk_rnd: 0.0,
+            weapon_m_atk: 0.0,
+            weapon_atk_spd: 300.0,
+            weapon_crit: 0.0,
+            weapon_accur: 0.0,
+            weapon_attack_range: 0.0,
+            weapon_reuse_delay: 0.0,
+            head_p_def: None,
+            chest_p_def: None,
+            pants_p_def: None,
+            full_armor_p_def: None,
+            hands_p_def: None,
+            feet_p_def: None,
+            underwear_p_def: None,
+            cloak_p_def: None,
+            shield_p_def: 0.0,
+            shield_rate: 0.0,
+            neck_m_def: None,
+            ear_r_m_def: None,
+            ear_l_m_def: None,
+            ring_r_m_def: None,
+            ring_l_m_def: None,
+            armor_evasion: 0.0,
+        };
+        let mut mods = EffectStatModifiers::default();
+        mods.apply_stat("fallAdd", -60.0);
+        mods.apply_stat("fallMul", 0.5);
+        mods.apply_stat("areaDamageDiff", -30.0);
+        mods.apply_stat("areaDamageMul", 0.6);
+        let stats = compute_player_combat_stats_with_effects(&input, &mods);
+        close(stats.fall_add, -60.0, "fall_add stays separate from areaDamageDiff");
+        close(stats.fall_mul, 0.5, "fall_mul stays separate from areaDamageMul");
+        close(apply_area_damage_mod(100.0, mods.area_damage_mul, mods.area_damage_diff), 30.0, "mul before diff");
     }
 }

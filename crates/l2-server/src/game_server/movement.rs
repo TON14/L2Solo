@@ -1510,12 +1510,19 @@ impl GameRuntime {
         if within_tol {
             let fall_params = state.sessions.get(&conn_id).and_then(|s| {
                 let a = s.actor.as_ref()?;
-                Some((a.combat.fall_add, a.combat.fall_mul, s.falling_until_ms))
+                let (area_mul, area_diff) = super::effects::player_area_damage_modifiers(s, now_ms);
+                Some((
+                    a.combat.fall_add,
+                    a.combat.fall_mul,
+                    area_mul,
+                    area_diff,
+                    s.falling_until_ms,
+                ))
             });
-            if let (Some((fall_add, fall_mul, falling_until_ms)), Some(cur_snap)) =
+            if let (Some((fall_add, fall_mul, area_mul, area_diff, falling_until_ms)), Some(cur_snap)) =
                 (fall_params, state.hot_world.get_entity(entity_id))
             {
-                match l2_world_data::movement::evaluate_fall(
+                match l2_world_data::movement::evaluate_fall_with_area_damage(
                     &l2_world_data::movement::FallInput {
                         previous_z: cur_z,
                         next_z: reply_z,
@@ -1529,6 +1536,8 @@ impl GameRuntime {
                         falling_until_ms,
                         now_ms,
                     },
+                    area_mul,
+                    area_diff,
                 ) {
                     l2_world_data::movement::FallOutcome::Fall {
                         damage,

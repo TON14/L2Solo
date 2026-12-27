@@ -3990,7 +3990,16 @@ pub(super) fn tick_combat(
         if session.phase == ConnPhase::InWorld
             && (session.player_approach.is_some()
                 || session.skill_approach.is_some()
-                || session.combat.is_active())
+                || session.combat.is_active()
+                || (!session.effects.is_empty() && {
+                    let imp = super::effects::player_impairments(session, now_ms);
+                    l2_hot_combat_core::can_fear_flee(&imp)
+                        || (imp.confused
+                            && (session.combat.auto_target_id.is_some()
+                                || session.combat.repeat_target_id.is_some()
+                                || session.combat.pending_hit.is_some()
+                                || session.player_approach.is_some_and(|a| !a.talk)))
+                }))
         {
             state.scratch_combat_conns.push(conn_id);
         }
@@ -4040,6 +4049,127 @@ fn tick_player_combat(
         return;
     };
     let player_alive = (psnap.flags & FLAG_ALIVE) != 0;
+
+    // Feared player (`i_run_away` / `p_fear`): continuously flee away from the fear
+    // source unless pinned by root, immobile, petrification, fake death, or hard control.
+    if player_alive && l2_hot_combat_core::can_fear_flee(&impairments) {
+        let (source_id, run_speed, was_moving) = state
+            .sessions
+            .get_mut(&conn_id)
+            .map(|s| {
+                s.player_approach = None;
+                s.skill_approach = None;
+                s.pickup_approach = None;
+                s.combat.auto_target_id = None;
+                s.combat.repeat_target_id = None;
+                s.combat.swing_end_ms = 0;
+                s.combat.clear_pending_hits();
+                s.combat.queued_skill = None;
+                s.combat.queued_move = None;
+                s.combat.active_cast = None;
+                let src = super::effects::player_fear_source_id(s, now_ms)
+                    .filter(|&id| state.hot_world.get_entity(id).is_some())
+                    .or_else(|| {
+                        s.target_id
+                            .and_then(|t| u32::try_from(t).ok())
+                            .filter(|&id| state.hot_world.get_entity(id).is_some())
+                    })
+                    .unwrap_or(player_id);
+                let spd = s
+                    .actor
+                    .as_ref()
+                    .map(|a| a.combat.run_speed.max(1) as f32)
+                    .unwrap_or(115.0);
+                (src, spd, (psnap.flags & l2_hot_world_core::FLAG_MOVING) != 0)
+            })
+            .unwrap_or((player_id, 115.0, false));
+        if !was_moving {
+            let (sx, sy) = state
+                .hot_world
+                .get_entity(source_id)
+                .map(|src| (f64::from(src.x), f64::from(src.y)))
+                .unwrap_or((f64::from(psnap.x), f64::from(psnap.y)));
+            let px = f64::from(psnap.x);
+            let py = f64::from(psnap.y);
+            let pz = f64::from(psnap.z);
+            let (fx, fy) = l2_hot_combat_core::fear_flee_destination(px, py, sx, sy, 350.0);
+            let _ = state.hot_world.set_destination(player_id, fx as f32, fy as f32, pz as f32, run_speed);
+            let mv = l2_c4_protocol::game_responses::encode_move_to_location(
+                player_id as i32,
+                f64_to_i32(fx),
+                f64_to_i32(fy),
+                f64_to_i32(pz),
+                f64_to_i32(px),
+                f64_to_i32(py),
+                f64_to_i32(pz),
+            );
+            broadcast_to_player_and_viewers(state, conn_id, &mv, outbound);
+        }
+        return;
+    }
+
+    // Confused player (`i_confuse`): redirect only an active attack/auto-attack
+    // lock on a non-NPC target onto a random nearby attackable NPC within 500u 3D.
+    if player_alive && impairments.confused && !impairments.disabled {
+        let cur_target = state.sessions.get(&conn_id).and_then(|s| {
+            let actively_attacking = s.combat.auto_target_id.is_some()
+                || s.combat.repeat_target_id.is_some()
+                || s.combat.pending_hit.is_some()
+                || s.player_approach.is_some_and(|a| !a.talk);
+            if !actively_attacking {
+                return None;
+            }
+            s.combat
+                .auto_target_id
+                .or(s.combat.repeat_target_id)
+                .or_else(|| s.combat.pending_hit.map(|h| h.target_id))
+                .or_else(|| s.player_approach.filter(|a| !a.talk).map(|a| a.target_id))
+        });
+        let targeting_non_npc = cur_target.is_some_and(|tid| {
+            !state
+                .npc_world
+                .npcs
+                .get(&tid)
+                .is_some_and(|n| !n.dead && n.template.is_attackable())
+        });
+        if targeting_non_npc {
+            let new_tid = pick_random_nearby_npc_3d(
+                state,
+                None,
+                f64::from(psnap.x),
+                f64::from(psnap.y),
+                f64::from(psnap.z),
+                500.0,
+            );
+            let cleared_tid = cur_target.unwrap_or(0);
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.player_approach = None;
+                s.combat.clear_pending_hits();
+                if let Some(alt) = new_tid {
+                    s.target_id = Some(alt as i32);
+                    s.combat.auto_target_id = Some(alt);
+                    s.combat.repeat_target_id = Some(alt);
+                } else {
+                    s.target_id = None;
+                    s.combat.auto_target_id = None;
+                    s.combat.repeat_target_id = None;
+                }
+            }
+            if let Some(alt) = new_tid {
+                let sel = l2_c4_protocol::game_responses::encode_dest_selected(alt as i32, 0);
+                queue_send(&mut state.sessions, conn_id, &sel, outbound);
+            } else if cleared_tid != 0 {
+                let unsel = l2_c4_protocol::game_responses::encode_dest_deselected(
+                    cleared_tid as i32,
+                    f64_to_i32(f64::from(psnap.x)),
+                    f64_to_i32(f64::from(psnap.y)),
+                    f64_to_i32(f64::from(psnap.z)),
+                );
+                queue_send(&mut state.sessions, conn_id, &unsel, outbound);
+            }
+            return;
+        }
+    }
 
     // C4 Weight Penalty Lv3+ (skill 4270 physical/magic mute): a load change can
     // mute an actor that is already chasing or swinging. Stop the chase/swing
@@ -5225,7 +5355,9 @@ fn try_cast_npc_combat_skill(
                 );
                 handle_post_npc_skill_deaths(state, npc_id, tmpl, target_id, now_ms, outbound);
             } else {
-                let raw_dmg = if is_magic {
+                let is_dist_magic = matches!(sk.self_id, 4139 | 4289);
+                let effective_magic = is_magic || is_dist_magic;
+                let mut raw_dmg = if effective_magic {
                     l2_hot_combat_core::calc_magic_damage(
                         tmpl.m_atk,
                         sk.power.max(1.0),
@@ -5248,9 +5380,23 @@ fn try_cast_npc_combat_skill(
                         spread_roll,
                     )
                 };
+                if is_dist_magic {
+                    if let Some(tsnap) = state.hot_world.get_entity(target_id) {
+                        let dx = f64::from(nsnap.x) - f64::from(tsnap.x);
+                        let dy = f64::from(nsnap.y) - f64::from(tsnap.y);
+                        let dz = f64::from(nsnap.z) - f64::from(tsnap.z);
+                        let dist_3d = (dx * dx + dy * dy + dz * dz).sqrt();
+                        let range = if sk.raw_distance > 0.0 {
+                            sk.raw_distance
+                        } else {
+                            200.0
+                        };
+                        raw_dmg *= l2_hot_combat_core::magic_distance_damage_factor(dist_3d, range);
+                    }
+                }
                 let dmg = raw_dmg.round().max(1.0).min(i32::MAX as f64) as i32;
                 apply_damage_with_stats_flags(
-                    world_data, store, state, npc_id, target_id, dmg, now_ms, false, is_magic, outbound,
+                    world_data, store, state, npc_id, target_id, dmg, now_ms, false, effective_magic, outbound,
                 );
                 handle_post_npc_skill_deaths(state, npc_id, tmpl, target_id, now_ms, outbound);
             }
@@ -5448,6 +5594,7 @@ fn pick_engageable_hate_target(
             return None;
         };
         let is_summon_cand = state.npc_world.summons.contains_key(&cand);
+        let is_npc_cand = !is_summon_cand && state.npc_world.npcs.contains_key(&cand);
         let t_state = match state.char_to_conn.get(&i64::from(cand)).copied() {
             None if is_summon_cand => match (
                 state.npc_world.npcs.get(&cand),
@@ -5474,6 +5621,17 @@ fn pick_engageable_hate_target(
                     AggroTargetState::Dead
                 }
             }
+            None if is_npc_cand => match (
+                state.npc_world.npcs.get(&cand),
+                state.hot_world.get_entity(cand),
+            ) {
+                (Some(n), Some(ts))
+                    if !n.dead && n.template.is_attackable() && (ts.flags & FLAG_ALIVE) != 0 =>
+                {
+                    AggroTargetState::Alive
+                }
+                _ => AggroTargetState::Dead,
+            },
             None => AggroTargetState::Offline,
             Some(tc) => match state.sessions.get(&tc) {
                 None => AggroTargetState::Stale,
@@ -5488,6 +5646,8 @@ fn pick_engageable_hate_target(
         let valid = evaluate_aggro_target_validity(&AggroTargetValidityInput {
             target_class: if is_summon_cand {
                 AggroTargetClass::Summon
+            } else if is_npc_cand {
+                AggroTargetClass::ConfusionNpc
             } else {
                 AggroTargetClass::Player
             },
@@ -5498,7 +5658,7 @@ fn pick_engageable_hate_target(
             passive_grand_boss,
             non_guard_siege_type: super::siege::is_passive_siege_structure(state, npc_id),
         });
-        if valid.can_engage {
+        if valid.can_engage || (is_npc_cand && valid.valid) {
             return Some(cand);
         }
         if t_state == AggroTargetState::FakeDead {
@@ -5507,6 +5667,142 @@ fn pick_engageable_hate_target(
         }
         let _ = state.npc_world.remove_npc_hate_target(npc_id, cand);
     }
+}
+
+/// Picks a random living attackable NPC within `radius` 3D units of `(ox, oy, oz)`
+/// using the spatial AOI grid and sorted IDs for deterministic simulation RNG.
+fn pick_random_nearby_npc_3d(
+    state: &mut WorldState,
+    exclude_npc_id: Option<u32>,
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    radius: f64,
+) -> Option<u32> {
+    let radius_sq = radius * radius;
+    let mut candidates: Vec<u32> = state
+        .aoi_grid
+        .query_radius(ox, oy, radius)
+        .into_iter()
+        .filter(|&oid| {
+            exclude_npc_id != Some(oid)
+                && state
+                    .npc_world
+                    .npcs
+                    .get(&oid)
+                    .is_some_and(|n| !n.dead && n.template.is_attackable())
+        })
+        .filter(|&oid| {
+            state.hot_world.get_entity(oid).is_some_and(|s| {
+                if (s.flags & FLAG_ALIVE) == 0 {
+                    return false;
+                }
+                let dx = f64::from(s.x) - ox;
+                let dy = f64::from(s.y) - oy;
+                let dz = f64::from(s.z) - oz;
+                dx * dx + dy * dy + dz * dz <= radius_sq
+            })
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_unstable();
+    let idx = (state.npc_world.rng.next_f64().clamp(0.0, 0.999_999_9) * candidates.len() as f64)
+        as usize;
+    candidates.get(idx).copied()
+}
+
+/// Applies `i_distrust` (Curse Discord 1163 / Infinity Axe proc 3581): picks a random
+/// living attackable NPC within 500u 3D of `target_npc_id` and forces `target_npc_id`
+/// to switch hate/target onto that nearby monster.
+pub(super) fn apply_npc_distrust(
+    state: &mut WorldState,
+    caster_id: u32,
+    target_npc_id: u32,
+    hate_bonus: f64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let is_valid_npc = state
+        .npc_world
+        .npcs
+        .get(&target_npc_id)
+        .is_some_and(|n| !n.dead && n.template.is_attackable());
+    if !is_valid_npc {
+        return false;
+    }
+    let Some(tsnap) = state.hot_world.get_entity(target_npc_id) else {
+        return false;
+    };
+    let Some(chosen_npc) = pick_random_nearby_npc_3d(
+        state,
+        Some(target_npc_id),
+        f64::from(tsnap.x),
+        f64::from(tsnap.y),
+        f64::from(tsnap.z),
+        500.0,
+    ) else {
+        let _ = caster_id;
+        return false;
+    };
+    let top_hate = state
+        .npc_world
+        .npc_hate
+        .get(&target_npc_id)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|(_, h)| if h.is_finite() { *h } else { 0.0 })
+                .fold(0.0f64, f64::max)
+        })
+        .unwrap_or(0.0);
+    let bump = top_hate + hate_bonus.max(20.0);
+    let _ = state.npc_world.record_npc_hate(target_npc_id, chosen_npc, bump);
+    enter_npc_combat_skip_aggro(state, target_npc_id, chosen_npc, now_ms, outbound);
+    if let Some(n) = state.npc_world.npcs.get_mut(&target_npc_id) {
+        if let Some(c) = n.combat.as_mut() {
+            c.target_id = chosen_npc;
+            c.pending_hit = None;
+            c.combat_active_at_ms = now_ms;
+        }
+    }
+    true
+}
+
+/// Applies `i_randomize_hate` (Confusion 2 / Switch 12 / Scroll of Critical Escape 2074):
+/// Fisher-Yates shuffles hate amounts across existing entries in `npc_hate[target_npc_id]`
+/// and retargets the NPC to the new highest-hate attacker.
+pub(super) fn randomize_npc_hate(
+    state: &mut WorldState,
+    target_npc_id: u32,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let entry_count = state
+        .npc_world
+        .npc_hate
+        .get(&target_npc_id)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if entry_count < 2 {
+        return false;
+    }
+    let mut values: Vec<f64> = state.npc_world.npc_hate[&target_npc_id]
+        .iter()
+        .map(|(_, h)| *h)
+        .collect();
+    for i in (1..values.len()).rev() {
+        let j = (state.npc_world.rng.next_f64().clamp(0.0, 0.999_999_9) * (i + 1) as f64) as usize;
+        values.swap(i, j);
+    }
+    if let Some(entries) = state.npc_world.npc_hate.get_mut(&target_npc_id) {
+        for ((_, h), new_h) in entries.iter_mut().zip(values.into_iter()) {
+            *h = new_h;
+        }
+    }
+    retarget_npc_after_aggro_change(state, target_npc_id, now_ms, outbound);
+    true
 }
 
 fn tick_single_npc_combat(
@@ -5776,6 +6072,9 @@ c.unreachable_since_ms = None;
         broadcast_to_npc_viewers(state, npc_id, Some(target_id), &stop, outbound);
     }
     if npc_impairments.afraid {
+        if !l2_hot_combat_core::can_fear_flee(&npc_impairments) {
+            return true;
+        }
         let source_id = super::effects::npc_fear_source_id(state, npc_id, now_ms)
             .filter(|&id| state.hot_world.get_entity(id).is_some())
             .unwrap_or(target_id);
@@ -5815,37 +6114,29 @@ c.unreachable_since_ms = None;
     if !l2_hot_combat_core::can_attack(&npc_impairments) {
         return true;
     }
-    if npc_impairments.confused {
-        let nx = f64::from(nsnap.x);
-        let ny = f64::from(nsnap.y);
-        if !is_npc_target {
-            let alt_npc = state
-                .npc_world
-                .npcs
-                .iter()
-                .filter(|&(&oid, ref n)| oid != npc_id && !n.dead && n.template.is_attackable())
-                .filter_map(|(&oid, _)| {
-                    let s = state.hot_world.get_entity(oid)?;
-                    let d = distance_2d(nx, ny, f64::from(s.x), f64::from(s.y));
-                    (d <= 600.0).then_some((oid, d))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(oid, _)| oid);
-            if let Some(new_tid) = alt_npc {
-                if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
-                    if let Some(c) = n.combat.as_mut() {
-                        c.target_id = new_tid;
-                        c.pending_hit = None;
-                        c.combat_active_at_ms = now_ms;
-                    }
+    if npc_impairments.confused && !is_npc_target {
+        let alt_npc = pick_random_nearby_npc_3d(
+            state,
+            Some(npc_id),
+            f64::from(nsnap.x),
+            f64::from(nsnap.y),
+            f64::from(nsnap.z),
+            500.0,
+        );
+        if let Some(new_tid) = alt_npc {
+            if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                if let Some(c) = n.combat.as_mut() {
+                    c.target_id = new_tid;
+                    c.pending_hit = None;
+                    c.combat_active_at_ms = now_ms;
                 }
-                // Stop this tick so the next tick resolves target snapshot/stats
-                // from the newly selected NPC instead of the previous player.
-                return true;
-            } else {
-                end_npc_fight(state, npc_id, outbound);
-                return false;
             }
+            // Stop this tick so the next tick resolves target snapshot/stats
+            // from the newly selected NPC instead of the previous player.
+            return true;
+        } else {
+            end_npc_fight(state, npc_id, outbound);
+            return false;
         }
     }
 
@@ -11183,6 +11474,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 home_z: 0,
             },
         );
+        state.aoi_grid.upsert(npc_b, f64::from(a_snap.x + 25.0), f64::from(a_snap.y));
         // Apply confusion debuff to npc_a while it is targeting player_id.
         let mut out = Vec::new();
         enter_npc_combat(&mut state, npc_a, player_id, now_ms, &mut out);
@@ -12792,5 +13084,328 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    #[test]
+    fn distrust_and_randomize_hate_behave_per_c4_bounds() {
+        let (_wd, _store, mut state, player_id, npc_a, _helper) = test_world_state(5_000.0);
+        let now_ms = state.wall_clock.now_ms() + 100;
+        let base_tmpl = Arc::clone(&state.npc_world.npcs[&npc_a].template);
+        let a_snap = state.hot_world.get_entity(npc_a).unwrap();
+        for (&oid, n) in state.npc_world.npcs.iter_mut() {
+            if oid != npc_a {
+                n.dead = true;
+            }
+        }
+        let spawn_mob = |st: &mut WorldState, dx: f32, dz: f32, dead: bool| -> u32 {
+            let oid = st.npc_world.allocate_id();
+            let _ = st.hot_world.upsert_entity(EntitySpec {
+                entity_id: oid,
+                flags: if dead { l2_hot_world_core::FLAG_NPC } else { FLAG_ALIVE | l2_hot_world_core::FLAG_NPC },
+                hp: if dead { 0.0 } else { 5_000.0 },
+                max_hp: 5_000.0, mp: 0.0, max_mp: 0.0, cp: 0.0, max_cp: 0.0,
+                hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
+                x: a_snap.x + dx, y: a_snap.y, z: a_snap.z + dz,
+                move_speed: 0.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+            });
+            st.npc_world.npcs.insert(oid, super::npc_world::NpcInstance {
+                id: oid, template: Arc::clone(&base_tmpl), blueprint: None, head: 0, dead,
+                state_run: false, state_attack: false, show_summon_animation: false, combat: None,
+                spoil: None, sown: None, home_x: 0, home_y: 0, home_z: 0,
+            });
+            st.aoi_grid.upsert(oid, f64::from(a_snap.x + dx), f64::from(a_snap.y));
+            oid
+        };
+        let _dead_near = spawn_mob(&mut state, 20.0, 0.0, true);
+        let _far_3d = spawn_mob(&mut state, 400.0, 350.0, false); // sqrt(160000+122500) > 500
+        let mut out = Vec::new();
+        enter_npc_combat(&mut state, npc_a, player_id, now_ms, &mut out);
+        // Negative control: no living attackable NPC within 500u 3D.
+        assert!(!apply_npc_distrust(&mut state, player_id, npc_a, 20.0, now_ms, &mut out));
+        assert_eq!(state.npc_world.npcs[&npc_a].combat.unwrap().target_id, player_id);
+
+        // Positive control: living NPC within 500u 3D becomes the new target with hate above player.
+        let valid_near = spawn_mob(&mut state, 100.0, 0.0, false);
+        assert!(apply_npc_distrust(&mut state, player_id, npc_a, 20.0, now_ms, &mut out));
+        assert_eq!(state.npc_world.npcs[&npc_a].combat.unwrap().target_id, valid_near);
+        assert!(state.npc_world.get_npc_hate(npc_a, valid_near) >= 20.0);
+
+        // randomize_hate negative control: < 2 entries returns false.
+        state.npc_world.npc_hate.clear();
+        state.npc_world.record_npc_hate(npc_a, player_id, 100.0);
+        assert!(!randomize_npc_hate(&mut state, npc_a, now_ms, &mut out));
+
+        // Positive control: 3 live entries preserve exact sorted multiset of hate values.
+        let extra_b = spawn_mob(&mut state, 120.0, 0.0, false);
+        let extra_c = spawn_mob(&mut state, 140.0, 0.0, false);
+        state.npc_world.record_npc_hate(npc_a, extra_b, 250.0);
+        state.npc_world.record_npc_hate(npc_a, extra_c, 50.0);
+        let mut before: Vec<i64> = state.npc_world.npc_hate[&npc_a].iter().map(|(_, h)| *h as i64).collect();
+        before.sort_unstable();
+        assert!(randomize_npc_hate(&mut state, npc_a, now_ms, &mut out));
+        let mut after: Vec<i64> = state.npc_world.npc_hate[&npc_a].iter().map(|(_, h)| *h as i64).collect();
+        after.sort_unstable();
+        assert_eq!(before, after, "randomize_hate must preserve exact hate multiset");
+
+        // Skill 2/12/2074 (i_randomize_hate) tagged as "confusion" must NOT trigger NPC confusion retargeting/reset on next tick.
+        let (wd_tick, store_tick, mut st_tick, p_tick, npc_t, _) = test_world_state(5_000.0);
+        let now_t = st_tick.wall_clock.now_ms() + 100;
+        let base_t = Arc::clone(&st_tick.npc_world.npcs[&npc_t].template);
+        let snap_t = st_tick.hot_world.get_entity(npc_t).unwrap();
+        let dec_npc = st_tick.npc_world.allocate_id();
+        let _ = st_tick.hot_world.upsert_entity(EntitySpec {
+            entity_id: dec_npc, flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+            hp: 5_000.0, max_hp: 5_000.0, mp: 0.0, max_mp: 0.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
+            x: snap_t.x + 30.0, y: snap_t.y, z: snap_t.z,
+            move_speed: 0.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        });
+        st_tick.npc_world.npcs.insert(dec_npc, super::npc_world::NpcInstance {
+            id: dec_npc, template: base_t, blueprint: None, head: 0, dead: false,
+            state_run: false, state_attack: false, show_summon_animation: false, combat: None,
+            spoil: None, sown: None, home_x: 0, home_y: 0, home_z: 0,
+        });
+        st_tick.aoi_grid.upsert(dec_npc, f64::from(snap_t.x + 30.0), f64::from(snap_t.y));
+        let mut out_t = Vec::new();
+        enter_npc_combat(&mut st_tick, npc_t, p_tick, now_t, &mut out_t);
+        st_tick.npc_world.record_npc_hate(npc_t, p_tick, 200.0);
+        st_tick.npc_world.record_npc_hate(npc_t, dec_npc, 50.0);
+        st_tick.npc_world.npc_effects.entry(npc_t).or_default().push(super::effects::ActiveEffect {
+            key: "confusion".to_string(), id: 2, level: 1, name: "Confusion".to_string(),
+            kind: l2_hot_combat_core::effects::EffectKind::Debuff, category: "confusion".to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle: false,
+            stats: Vec::new(), conditional_stats: Vec::new(), bool_stats: Vec::new(),
+            dot: None, hot: None, mana_dot: None, mana_hot: None,
+            source_id: p_tick, expires_at_ms: Some(now_t + 30_000), sequence: 1,
+        });
+        assert!(randomize_npc_hate(&mut st_tick, npc_t, now_t, &mut out_t));
+        assert!(!super::effects::npc_impairments(&st_tick, npc_t, now_t + 100).confused);
+        let shuffled_target = st_tick.npc_world.npcs[&npc_t].combat.unwrap().target_id;
+        assert!(tick_single_npc_combat(&wd_tick, &store_tick, &mut st_tick, npc_t, now_t + 100, &mut out_t));
+        assert_eq!(
+            st_tick.npc_world.npcs[&npc_t].combat.unwrap().target_id,
+            shuffled_target,
+            "i_randomize_hate (skill 2) must keep its shuffled target on the next combat tick"
+        );
+    }
+
+    #[test]
+    fn npc_boom_attack_4139_uses_distance_magic_even_without_spell_flag() {
+        let cast_at_dist = |dist_x: f32| -> f32 {
+            let (mut wd, store, mut state, player_id, npc_a, _helper) = test_world_state(5_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let psnap = state.hot_world.get_entity(player_id).unwrap();
+            let _ = state.hot_world.set_position(npc_a, psnap.x + dist_x, psnap.y, psnap.z);
+            let _ = state.hot_world.set_vitals(npc_a, 500.0, 500.0, 100.0, 100.0, 0.0, 0.0);
+            let _ = state.hot_world.set_vitals(player_id, 5_000.0, 5_000.0, 100.0, 100.0, 0.0, 0.0);
+            let mut tmpl = (*state.npc_world.npcs[&npc_a].template).clone();
+            tmpl.m_atk = 500.0;
+            tmpl.p_atk = 1.0;
+            let tmpl_arc = Arc::new(tmpl);
+            state.npc_world.npcs.get_mut(&npc_a).unwrap().template = Arc::clone(&tmpl_arc);
+            let boom = l2_world_data::NpcCombatSkill {
+                self_id: 4139,
+                level: 1,
+                target_kind: l2_world_data::SKILL_TARGET_ENEMY,
+                category: l2_world_data::SKILL_CAT_DAMAGE,
+                flags: 0, // intentionally NOT setting NPC_SKILL_FLAG_SPELL
+                vuln_idx: 0,
+                resist_stat_code: 0,
+                consumed_mp: 0.0,
+                power: 120.0,
+                hit_time_ms: 0.0,
+                reuse_ms: 0.0,
+                distance: 200.0,
+                raw_distance: -1.0,
+                duration_ms: 0.0,
+                magic_level: 10.0,
+                level_depend: 0.0,
+                eff_level_depend: 0.0,
+                base_land_rate: 100.0,
+                dot_count: 0,
+                dot_interval_ms: 0.0,
+                dot_damage: 0.0,
+                effect_name: String::new(),
+                resist_stat_name: String::new(),
+                vuln_stat_name: String::new(),
+                buff_muls: [1.0; 7],
+                buff_adds: [0.0; 3],
+            };
+            wd.npc_combat_skills.insert(tmpl_arc.self_id, Arc::from(vec![boom]));
+            let nsnap = state.hot_world.get_entity(npc_a).unwrap();
+            let no_imp = l2_hot_combat_core::EffectImpairments::default();
+            let mut out = Vec::new();
+            enter_npc_combat(&mut state, npc_a, player_id, now_ms, &mut out);
+            let mut cast = false;
+            for step in 0..500u64 {
+                if try_cast_npc_combat_skill(
+                    &wd,
+                    &store,
+                    &mut state,
+                    npc_a,
+                    &tmpl_arc,
+                    player_id,
+                    1,
+                    &no_imp,
+                    nsnap,
+                    f64::from(dist_x),
+                    now_ms + step * 1_000,
+                    &mut out,
+                ) {
+                    cast = true;
+                    break;
+                }
+            }
+            assert!(cast, "expected NPC to cast 4139 Boom Attack");
+            5_000.0 - state.hot_world.get_entity(player_id).unwrap().hp
+        };
+        let dmg_close = cast_at_dist(0.0);
+        let dmg_far = cast_at_dist(200.0);
+        assert!(dmg_close > 0.0 && dmg_far > 0.0, "expected positive damage: close={dmg_close}, far={dmg_far}");
+        assert!(
+            dmg_close > dmg_far * 2.5,
+            "Boom Attack 4139 must use distance-scaled magic formula without spell flag: close={dmg_close}, far={dmg_far}"
+        );
+    }
+
+    #[test]
+    fn feared_player_flees_away_and_confused_player_retargets_npc() {
+        let (world_data, store, mut state, player_id, npc_a, _helper) = test_world_state(5_000.0);
+        let now_ms = state.wall_clock.now_ms() + 100;
+        let psnap = state.hot_world.get_entity(player_id).unwrap();
+        let _ = state.hot_world.set_position(npc_a, psnap.x - 50.0, psnap.y, psnap.z);
+        state.aoi_grid.upsert(npc_a, f64::from(psnap.x - 50.0), f64::from(psnap.y));
+        for (&oid, n) in state.npc_world.npcs.iter_mut() {
+            if oid != npc_a {
+                n.dead = true;
+            }
+        }
+        // Apply fear from npc_a; clear all approaches/combat so tick_combat must still tick player!
+        let fear_eff = super::effects::ActiveEffect {
+            key: "fear".to_string(), id: 1092, level: 1, name: "Fear".to_string(),
+            kind: l2_hot_combat_core::effects::EffectKind::Debuff, category: "fear".to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle: false,
+            stats: Vec::new(), conditional_stats: Vec::new(), bool_stats: Vec::new(),
+            dot: None, hot: None, mana_dot: None, mana_hot: None,
+            source_id: npc_a, expires_at_ms: Some(now_ms + 20_000), sequence: 1,
+        };
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.player_approach = None;
+            s.skill_approach = None;
+            s.combat.auto_target_id = None;
+            s.combat.pending_hit = None;
+            s.combat.active_cast = None;
+            s.effects.push(fear_eff.clone());
+        }
+        // Pre-fear movement toward the fear source (-X) must be stopped by
+        // interrupt_player_on_effect so the next tick immediately flees (+X).
+        let _ = state.hot_world.set_destination(player_id, psnap.x - 400.0, psnap.y, psnap.z, 115.0);
+        assert_ne!(state.hot_world.get_entity(player_id).unwrap().flags & l2_hot_world_core::FLAG_MOVING, 0);
+        let mut out = Vec::new();
+        super::effects::interrupt_player_on_effect(&mut state, 1, player_id, now_ms, &mut out);
+        assert_eq!(
+            state.hot_world.get_entity(player_id).unwrap().flags & l2_hot_world_core::FLAG_MOVING,
+            0,
+            "interrupt_player_on_effect must clear pre-fear movement so fear flee starts immediately"
+        );
+        out.clear();
+        tick_combat(&world_data, &store, &mut state, now_ms, &mut out);
+        let moved_away = out.iter().any(|cmd| {
+            let OutboundCmd::Send(_, frame) = cmd else { return false; };
+            frame.len() >= 19 && frame[2] == 0x01
+                && i32::from_le_bytes([frame[7], frame[8], frame[9], frame[10]]) > psnap.x.round() as i32
+        });
+        assert!(moved_away, "feared player must receive MoveToLocation fleeing away from fear source (+X)");
+
+        // Negative controls: Fear combined with Root, Immobile, Petrified, Stun, or Fake Death must NOT flee.
+        let mk_debuff = |id: u32, key: &str, cat: &str, bools: Vec<(&str, bool)>, toggle: bool| super::effects::ActiveEffect {
+            key: key.to_string(), id, level: 1, name: key.to_string(),
+            kind: l2_hot_combat_core::effects::EffectKind::Debuff, category: cat.to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle,
+            stats: Vec::new(), conditional_stats: Vec::new(),
+            bool_stats: bools.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            dot: None, hot: None, mana_dot: None, mana_hot: None,
+            source_id: npc_a, expires_at_ms: Some(now_ms + 20_000), sequence: u64::from(id),
+        };
+        for (label, extra, add_fd_toggle) in [
+            ("root", mk_debuff(1201, "root", "root", vec![], false), false),
+            ("immobile", mk_debuff(368, "vengeance", "buff", vec![("immobile", true)], false), false),
+            ("petrified", mk_debuff(367, "petrification", "paralyze", vec![], false), false),
+            ("stun", mk_debuff(100, "stun", "shock", vec![], false), false),
+            ("fake_death", mk_debuff(60, "fake_death", "buff", vec![], true), true),
+        ] {
+            let _ = state.hot_world.stop_movement(player_id);
+            {
+                let s = state.sessions.get_mut(&1).unwrap();
+                s.effects = vec![fear_eff.clone(), extra];
+                s.toggle_states.clear();
+                if add_fd_toggle {
+                    s.toggle_states.push(super::toggle_skills::ToggleState {
+                        skill_id: 60, level: 1, key: "fake_death".to_string(),
+                        interval_ms: 1000, next_tick_ms: now_ms + 1000,
+                        mana_consume: 1.0, health_consume: 0.0, mana_per_level: false,
+                        requires_seated: false, stop_at_full_hp: false,
+                        silent_moving: false, fake_death: true, relaxing: false,
+                    });
+                }
+            }
+            out.clear();
+            tick_combat(&world_data, &store, &mut state, now_ms + 20, &mut out);
+            assert!(
+                !out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, frame) if frame.len() >= 3 && frame[2] == 0x01)),
+                "feared player with {label} must NOT flee"
+            );
+        }
+        state.sessions.get_mut(&1).unwrap().toggle_states.clear();
+
+        // Passive selection (merchant/player click with no auto-attack) must NOT redirect under confusion.
+        let confuse_eff = super::effects::ActiveEffect {
+            key: "confusion".to_string(), id: 1105, level: 1, name: "Madness".to_string(),
+            kind: l2_hot_combat_core::effects::EffectKind::Debuff, category: "confusion".to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle: false,
+            stats: Vec::new(), conditional_stats: Vec::new(), bool_stats: Vec::new(),
+            dot: None, hot: None, mana_dot: None, mana_hot: None,
+            source_id: npc_a, expires_at_ms: Some(now_ms + 20_000), sequence: 2,
+        };
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.effects = vec![confuse_eff.clone()];
+            s.target_id = Some(player_id as i32);
+            s.combat.auto_target_id = None;
+            s.combat.repeat_target_id = None;
+            s.combat.pending_hit = None;
+            s.player_approach = None;
+        }
+        out.clear();
+        tick_combat(&world_data, &store, &mut state, now_ms + 50, &mut out);
+        assert_eq!(
+            state.sessions[&1].target_id,
+            Some(player_id as i32),
+            "passive target selection must not auto-attack nearby NPC under confusion"
+        );
+
+        // Confused player actively attacking non-NPC (self/player) redirects to nearby attackable NPC (npc_a).
+        let _ = state.hot_world.stop_movement(player_id);
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.effects = vec![confuse_eff];
+            s.target_id = Some(player_id as i32);
+            s.combat.auto_target_id = Some(player_id);
+        }
+        out.clear();
+        tick_combat(&world_data, &store, &mut state, now_ms + 100, &mut out);
+        assert_eq!(state.sessions[&1].target_id, Some(npc_a as i32), "confused player must retarget nearby NPC");
+
+        // Negative control: with no living attackable NPC nearby, confused player clears non-NPC target.
+        state.npc_world.npcs.get_mut(&npc_a).unwrap().dead = true;
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.target_id = Some(player_id as i32);
+            s.combat.auto_target_id = Some(player_id);
+        }
+        out.clear();
+        tick_combat(&world_data, &store, &mut state, now_ms + 200, &mut out);
+        assert_eq!(state.sessions[&1].target_id, None, "confused player must clear non-NPC lock when no NPC nearby");
     }
 }
