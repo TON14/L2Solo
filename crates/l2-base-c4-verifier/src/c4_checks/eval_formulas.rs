@@ -1395,7 +1395,15 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                 *is_magic,
                 *cancel_add,
             );
-            let hot_chance_pct = cast_break_chance_pct(*damage, *men, *cancel_add);
+            let hot_chance_pct = cast_break_chance_pct(
+                *damage,
+                *target_max_hp,
+                *target_level,
+                *attacker_level,
+                *men,
+                1.0,
+                *cancel_add,
+            );
             require_finite("c4_chance_pct", c4_chance_pct)?;
             require_finite("hot_chance_pct", hot_chance_pct)?;
             // `roll` is standardized in unit [0.0, 1.0); c4_cast_break_rolls expects [0.0, 100.0).
@@ -1411,7 +1419,18 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                     r * 100.0,
                 )
             });
-            let hot_rolls = roll.map(|r| cast_break_rolls(*damage, *men, *cancel_add, r));
+            let hot_rolls = roll.map(|r| {
+                cast_break_rolls(
+                    *damage,
+                    *target_max_hp,
+                    *target_level,
+                    *attacker_level,
+                    *men,
+                    1.0,
+                    *cancel_add,
+                    r,
+                )
+            });
             Ok(serde_json::json!({
                 "c4_chance_pct": c4_chance_pct,
                 "hot_chance_pct": hot_chance_pct,
@@ -2554,8 +2573,12 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             let target_wit_factor = base_stat_mod(STAT_WIT, (*target_wit).clamp(1, 99));
             let magic_crit_rate_pct =
                 c4_magic_crit_rate_pct(caster_wit_factor, *m_crit_mul, *m_crit_add);
-            let magic_crit_permille =
-                magic_critical_rate(*m_crit_mul, *m_crit_add, (*caster_wit).clamp(1, 99), true);
+            let magic_crit_permille = magic_critical_rate(
+                *m_crit_mul,
+                *m_crit_add * 10.0,
+                (*caster_wit).clamp(1, 99),
+                true,
+            );
             let eff_magic_lv = if *magic_level > 0.0 {
                 *magic_level
             } else {
@@ -3676,7 +3699,7 @@ mod tests {
         let ds_melee = &resp.results[0].output;
         assert_eq!(ds_melee["hot_target_damage"], 1000);
         assert_eq!(ds_melee["hot_reflected"], 200);
-        assert_eq!(ds_melee["cold_target_damage"], 800.0);
+        assert_eq!(ds_melee["cold_target_damage"], 1000.0);
         assert_eq!(ds_melee["cold_reflected"], 150.0);
         assert_eq!(ds_melee["verified_out_damage"], 800);
         assert_eq!(ds_melee["verified_reflected"], 150);
@@ -3686,8 +3709,9 @@ mod tests {
 
         // 2. cast_break
         assert!(resp.results[2].output["c4_chance_pct"].as_f64().unwrap() > 30.0);
-        assert!(resp.results[2].output["hot_chance_pct"].as_f64().unwrap() > 20.0);
+        assert_eq!(resp.results[2].output["hot_chance_pct"], 40.0);
         assert_eq!(resp.results[3].output["c4_chance_pct"], 0.0);
+        assert_eq!(resp.results[3].output["hot_chance_pct"], 5.0);
 
         // 3. death_drop
         assert_eq!(resp.results[4].output["pk_drop_enabled"], true);
@@ -3752,7 +3776,8 @@ mod tests {
     fn regression_fixes_cast_break_damage_shield_death_drop_resurrect_debuff_buff_and_non_finite() {
         let dir = Path::new(".");
 
-        // CastBreak unit [0.0, 1.0) roll scale for both c4_cast_break_rolls and hot cast_break_rolls.
+        // CastBreak unit [0.0, 1.0) roll scale, exact hot_chance_pct, cancel_add,
+        // threshold crossing, and negative-roll guard.
         let cb_req = serde_json::json!({
             "queries": [
                 {
@@ -3764,6 +3789,78 @@ mod tests {
                     "attacker_level": 40,
                     "men": 20,
                     "roll": 0.5
+                },
+                {
+                    "id": "cb_roll_edge_hit",
+                    "kind": "cast_break",
+                    "damage": 100.0,
+                    "target_max_hp": 500.0,
+                    "target_level": 40,
+                    "attacker_level": 40,
+                    "men": 20,
+                    "roll": 0.3999
+                },
+                {
+                    "id": "cb_roll_edge_miss",
+                    "kind": "cast_break",
+                    "damage": 100.0,
+                    "target_max_hp": 500.0,
+                    "target_level": 40,
+                    "attacker_level": 40,
+                    "men": 20,
+                    "roll": 0.40
+                },
+                {
+                    "id": "cb_cancel_add_hit",
+                    "kind": "cast_break",
+                    "damage": 100.0,
+                    "target_max_hp": 500.0,
+                    "target_level": 40,
+                    "attacker_level": 40,
+                    "men": 20,
+                    "cancel_add": -20.0,
+                    "roll": 0.3199
+                },
+                {
+                    "id": "cb_cancel_add_miss",
+                    "kind": "cast_break",
+                    "damage": 100.0,
+                    "target_max_hp": 500.0,
+                    "target_level": 40,
+                    "attacker_level": 40,
+                    "men": 20,
+                    "cancel_add": -20.0,
+                    "roll": 0.32
+                },
+                {
+                    "id": "cb_below_threshold",
+                    "kind": "cast_break",
+                    "damage": 1.0,
+                    "target_max_hp": 100.0,
+                    "target_level": 20,
+                    "attacker_level": 20,
+                    "men": 24,
+                    "roll": 0.0499
+                },
+                {
+                    "id": "cb_over_threshold_low_ratio",
+                    "kind": "cast_break",
+                    "damage": 1.0,
+                    "target_max_hp": 100.0,
+                    "target_level": 20,
+                    "attacker_level": 40,
+                    "men": 24,
+                    "roll": 0.02
+                },
+                {
+                    "id": "cb_negative_roll",
+                    "kind": "cast_break",
+                    "damage": 100.0,
+                    "target_max_hp": 500.0,
+                    "target_level": 40,
+                    "attacker_level": 40,
+                    "men": 20,
+                    "roll": -0.1
                 },
                 {
                     "id": "cb_roll_tenth",
@@ -3779,10 +3876,56 @@ mod tests {
         });
         let cb_resp = eval_formulas_json(&cb_req.to_string(), dir).expect("cb eval");
         assert_eq!(cb_resp.results[0].output["c4_chance_pct"], 36.0);
+        assert_eq!(cb_resp.results[0].output["hot_chance_pct"], 40.0);
         assert_eq!(cb_resp.results[0].output["c4_rolls"], false);
         assert_eq!(cb_resp.results[0].output["hot_rolls"], false);
-        assert_eq!(cb_resp.results[1].output["c4_rolls"], true);
         assert_eq!(cb_resp.results[1].output["hot_rolls"], true);
+        assert_eq!(cb_resp.results[2].output["hot_rolls"], false);
+        assert_eq!(cb_resp.results[3].output["hot_chance_pct"], 32.0);
+        assert_eq!(cb_resp.results[3].output["hot_rolls"], true);
+        assert_eq!(cb_resp.results[4].output["hot_rolls"], false);
+        assert_eq!(cb_resp.results[5].output["hot_chance_pct"], 5.0);
+        assert_eq!(cb_resp.results[5].output["hot_rolls"], true);
+        assert_eq!(cb_resp.results[6].output["hot_chance_pct"], 2.0);
+        assert_eq!(cb_resp.results[6].output["hot_rolls"], false);
+        assert_eq!(cb_resp.results[7].output["hot_rolls"], false);
+        assert_eq!(cb_resp.results[8].output["c4_rolls"], true);
+        assert_eq!(cb_resp.results[8].output["hot_rolls"], true);
+
+        // MagicDamage verifies percent->permille (* 10.0) conversion for non-zero m_crit_add.
+        let md_req = serde_json::json!({
+            "queries": [
+                {
+                    "id": "md_add_pct",
+                    "kind": "magic_damage",
+                    "m_atk": 400.0,
+                    "power": 100.0,
+                    "m_def": 200.0,
+                    "caster_wit": 20,
+                    "target_wit": 20,
+                    "m_crit_mul": 1.0,
+                    "m_crit_add": 2.5
+                },
+                {
+                    "id": "md_wit10_zero_add",
+                    "kind": "magic_damage",
+                    "m_atk": 400.0,
+                    "power": 100.0,
+                    "m_def": 200.0,
+                    "caster_wit": 10,
+                    "target_wit": 20,
+                    "m_crit_mul": 1.0,
+                    "m_crit_add": 0.0
+                }
+            ]
+        });
+        let md_resp = eval_formulas_json(&md_req.to_string(), dir).expect("md eval");
+        assert_eq!(md_resp.results[0].output["magic_crit_rate_pct"], 3.0);
+        assert_eq!(md_resp.results[0].output["magic_crit_permille"], 30.0);
+        let pct10 = md_resp.results[1].output["magic_crit_rate_pct"].as_f64().unwrap();
+        let pm10 = md_resp.results[1].output["magic_crit_permille"].as_f64().unwrap();
+        assert!((pct10 - 0.305).abs() < 1e-12);
+        assert!((pm10 - 3.05).abs() < 1e-12);
 
         // DamageShield extreme reflect_pct must not overflow u64 in melee_reflection_split.
         let ds_req = serde_json::json!({

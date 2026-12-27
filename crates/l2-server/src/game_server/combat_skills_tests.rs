@@ -862,7 +862,8 @@ fn blow_skills_require_a_dagger_and_land_by_position() {
 fn blow_dex_crit_80_cap_and_90_deg_front_side_behind_sectors() {
     use l2_c4_rules_core::{base_stat_mod, STAT_DEX};
 
-    // 1. Backstab behind 80% hard cap with high DEX (40): uncapped rate is 1.3 * 1.20 * 70 = 109.2%.
+    // 1. Backstab (30) behind caps at 100% (DEX 40: 1.3 * 1.20 * 70 = 109.2%),
+    //    while non-Backstab Mortal Blow (16) behind caps at 80% (DEX 50 pushes uncapped rate > 80%).
     let find_seed_land = |target_lo: f64, target_hi: f64| -> u64 {
         for seed in 1..200_000u64 {
             let mut r = CombatRng::new(seed);
@@ -875,28 +876,8 @@ fn blow_dex_crit_80_cap_and_90_deg_front_side_behind_sectors() {
     };
     let cap_hit_seed = find_seed_land(0.75, 0.795);
     let cap_miss_seed = find_seed_land(0.805, 0.85);
-    let mut w_cap_hit = build_world(
-        "blow_80_hit",
-        WorldSpec {
-            equipped: &[(DAGGER_ID, 7)],
-            skills: &[(30, 6)],
-            seed: cap_hit_seed,
-            ..base_spec()
-        },
-    );
-    if let Some(s) = w_cap_hit.state.sessions.get_mut(&1)
-        && let Some(actor) = s.actor.as_mut()
-    {
-        actor.combat.dex = 40;
-    }
-    let hp_before = w_cap_hit.entity_hp(w_cap_hit.mob_id);
-    let pkts = request_skill(&mut w_cap_hit, 30);
-    w_cap_hit.state.npc_world.rng = CombatRng::new(cap_hit_seed);
-    let _ = land_skill(&mut w_cap_hit, skill_started_hit_time(&pkts));
-    assert!(w_cap_hit.entity_hp(w_cap_hit.mob_id) < hp_before, "roll < 0.80 must land behind");
-
-    let mut w_cap_miss = build_world(
-        "blow_80_miss",
+    let mut w_bs_high = build_world(
+        "blow_bs_100_hit",
         WorldSpec {
             equipped: &[(DAGGER_ID, 7)],
             skills: &[(30, 6)],
@@ -904,16 +885,59 @@ fn blow_dex_crit_80_cap_and_90_deg_front_side_behind_sectors() {
             ..base_spec()
         },
     );
-    if let Some(s) = w_cap_miss.state.sessions.get_mut(&1)
+    if let Some(s) = w_bs_high.state.sessions.get_mut(&1)
         && let Some(actor) = s.actor.as_mut()
     {
         actor.combat.dex = 40;
     }
+    let hp_before = w_bs_high.entity_hp(w_bs_high.mob_id);
+    let pkts = request_skill(&mut w_bs_high, 30);
+    w_bs_high.state.npc_world.rng = CombatRng::new(cap_miss_seed);
+    let _ = land_skill(&mut w_bs_high, skill_started_hit_time(&pkts));
+    assert!(
+        w_bs_high.entity_hp(w_bs_high.mob_id) < hp_before,
+        "Backstab roll in [0.805, 0.85) must land behind (100% rear cap)"
+    );
+
+    let mut w_cap_hit = build_world(
+        "blow_80_hit",
+        WorldSpec {
+            equipped: &[(DAGGER_ID, 7)],
+            skills: &[(16, 6)],
+            seed: cap_hit_seed,
+            ..base_spec()
+        },
+    );
+    if let Some(s) = w_cap_hit.state.sessions.get_mut(&1)
+        && let Some(actor) = s.actor.as_mut()
+    {
+        actor.combat.dex = 50;
+    }
+    let hp_before = w_cap_hit.entity_hp(w_cap_hit.mob_id);
+    let pkts = request_skill(&mut w_cap_hit, 16);
+    w_cap_hit.state.npc_world.rng = CombatRng::new(cap_hit_seed);
+    let _ = land_skill(&mut w_cap_hit, skill_started_hit_time(&pkts));
+    assert!(w_cap_hit.entity_hp(w_cap_hit.mob_id) < hp_before, "Mortal Blow roll < 0.80 must land behind");
+
+    let mut w_cap_miss = build_world(
+        "blow_80_miss",
+        WorldSpec {
+            equipped: &[(DAGGER_ID, 7)],
+            skills: &[(16, 6)],
+            seed: cap_miss_seed,
+            ..base_spec()
+        },
+    );
+    if let Some(s) = w_cap_miss.state.sessions.get_mut(&1)
+        && let Some(actor) = s.actor.as_mut()
+    {
+        actor.combat.dex = 50;
+    }
     let hp_before = w_cap_miss.entity_hp(w_cap_miss.mob_id);
-    let pkts = request_skill(&mut w_cap_miss, 30);
+    let pkts = request_skill(&mut w_cap_miss, 16);
     w_cap_miss.state.npc_world.rng = CombatRng::new(cap_miss_seed);
     let _ = land_skill(&mut w_cap_miss, skill_started_hit_time(&pkts));
-    assert_eq!(w_cap_miss.entity_hp(w_cap_miss.mob_id), hp_before, "roll >= 0.80 must miss behind (80% cap)");
+    assert_eq!(w_cap_miss.entity_hp(w_cap_miss.mob_id), hp_before, "Mortal Blow roll >= 0.80 must miss behind (80% cap)");
 
     // 2. Live `apply_blow_damage` DEX-scaled 2x blow crit (without setting SkillSemantic::base_crit_rate).
     // DEX 20 (dex_factor=1.01) -> crit pct = 0.4545% (roll 0.004545).

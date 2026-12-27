@@ -18,7 +18,7 @@ use l2_c4_rules_core::{
     base_stat_mod, calc_magic_success_rate, debuff_resist_stat_code, enchant_stat_bonus,
     is_magic_weapon, magic_resist_outcome, resolve_effect_level_depend, weapon_enchant_class,
     MAGIC_WEAPON_IDS, STAT_CON, STAT_DEX, STAT_INT, STAT_MEN, STAT_WIT, MAGIC_OUTCOME_FULL,
-    MAGIC_OUTCOME_HALF, MAGIC_OUTCOME_RESISTED, MAX_CAST_SPD, MAX_CRIT_RATE, MAX_PATK_SPD,
+    MAGIC_OUTCOME_HALF, MAGIC_OUTCOME_RESISTED, MAX_CAST_SPD, MAX_PATK_SPD,
     MAX_RUN_SPD,
 };
 use l2_c4_rules_verified::{
@@ -54,7 +54,7 @@ use l2_hot_combat_core::{
     attack_times, c4_blow_crit_chance_pct, c4_blow_crit_rolls, c4_blow_land_chance, c4_blow_lands, c4_blow_raw_damage, c4_calc_melee_damage,
     c4_magic_crit_rate_pct, c4_magic_outcome, c4_magic_outcome_damage, c4_roll_shield,
     c4_shield_chances, calc_accur, calc_atk_spd, calc_blow_damage, calc_bow_attack_times,
-    calc_cast_spd, calc_critical, calc_critical_with_mods, calc_evasion, calc_level_mod, calc_magic_damage,
+    calc_cast_spd, calc_critical_with_mods, calc_evasion, calc_level_mod, calc_magic_damage,
     calc_melee_damage, calc_m_def, calc_p_atk, calc_p_def, calc_skill_hit_time,
     calc_skill_mp_cost, calc_speed, critical_anger_add, critical_anger_proc, hit_chance,
     is_playable_entity_id, js_round, magic_crit_and_damage, physical_skill_crit_rate,
@@ -2185,10 +2185,12 @@ fn stats_accuracy_evasion_crit_speed(vector: &Value) -> Outcome {
             compare_f(exp, "evasion", evasion, &mut diffs);
         }
         "critical" => {
-            let raw = calc_critical(dex, f_or(inputs, "weaponCrit", 0.0))
-                * f_or(inputs, "pCritRateMul", 1.0)
-                + f_or(inputs, "pCritRateAdd", 0.0);
-            let crit = raw.clamp(0.0, f64::from(MAX_CRIT_RATE));
+            let crit = calc_critical_with_mods(
+                dex,
+                f_or(inputs, "weaponCrit", 0.0),
+                f_or(inputs, "pCritRateMul", 1.0),
+                f_or(inputs, "pCritRateAdd", 0.0),
+            );
             compare_f(exp, "critical", crit, &mut diffs);
         }
         "atkSpd" => {

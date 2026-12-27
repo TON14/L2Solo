@@ -313,7 +313,7 @@ fn apply_blow_damage(
         // On flat ground (`z_diff == 0`) `height_bonus` is `1.1`, so dividing the
         // skill's base blow chance by `1.1` keeps flat-ground rates anchored to the
         // skill data while preserving full C4 elevation, positional, DEX, buff and
-        // cap (`80%` general / `3%` Backstab front+side) scaling.
+        // cap (`80%` general / `100%` Backstab rear / `3%` Backstab front+side) scaling.
         let land_chance = c4_blow_land_chance_with_mode(
             attacker_dex_factor,
             base_blow_chance / 1.1,
