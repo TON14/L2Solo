@@ -218,6 +218,8 @@ pub(super) struct PlayerActiveCast {
     pub recall_where: RecallWhere,
     /// `semantic.over_hit`: this skill is eligible for the C4 overhit EXP bonus.
     pub over_hit: bool,
+    /// `semantic.hp_link`: scales final hit damage by missing HP (`i_physical_attack_hp_link`).
+    pub hp_link: bool,
     /// `semantic.turn_back`: flips target heading by 180 degrees (e.g. Bluff 358).
     pub turn_back: bool,
     /// `semantic.remove_target`: clears target lock on affected enemies (347/353/358).
@@ -1280,6 +1282,7 @@ fn begin_skill_cast(
             mana_heal_percent,
             recall_where,
             over_hit: semantic.over_hit,
+            hp_link: semantic.hp_link,
             turn_back: semantic.turn_back,
             remove_target: semantic.remove_target,
             is_seed_skill: semantic.skill_type == "seed",
@@ -3774,7 +3777,7 @@ fn apply_skill_damage(
             &combat_stats.damage_modifiers,
             &target_terms,
         );
-        if l2_skills_core::skill_rules::resolve_rule(cast.skill_id as i32, cast.skill_level, "", 0.0, 0.0, false, 0.0).hp_link {
+        if cast.hp_link {
             let att_snap = state.hot_world.get_entity(player_id);
             let (cur_hp, max_hp) = att_snap
                 .map(|s| (f64::from(s.hp), f64::from(s.max_hp)))
@@ -3856,7 +3859,7 @@ fn apply_skill_damage(
                 }],
             );
             queue_send(&mut state.sessions, conn_id, &hit_msg, outbound);
-            super::combat::apply_damage_with_stats_overhit_flags(
+            let applied = super::combat::apply_damage_with_stats_overhit_flags(
                 world_data,
                 store,
                 state,
@@ -3869,12 +3872,14 @@ fn apply_skill_damage(
                 cast.magic_skill,
                 outbound,
             );
-            if tid == cast.target_id {
-                try_apply_lethal_strike(world_data, store, state, player_id, cast, outbound);
-            } else {
-                let mut t_cast = cast.clone();
-                t_cast.target_id = tid;
-                try_apply_lethal_strike(world_data, store, state, player_id, &t_cast, outbound);
+            if applied > 0 {
+                if tid == cast.target_id {
+                    try_apply_lethal_strike(world_data, store, state, player_id, cast, outbound);
+                } else {
+                    let mut t_cast = cast.clone();
+                    t_cast.target_id = tid;
+                    try_apply_lethal_strike(world_data, store, state, player_id, &t_cast, outbound);
+                }
             }
         } else if cast.is_enemy_target && npc_attackable {
             enter_npc_combat(state, tid, player_id, now_ms, outbound);
@@ -3945,20 +3950,13 @@ fn apply_skill_drain(
         else {
             return;
         };
-        let mut modifier = super::damage_modifiers::skill_cast_modifier(
+        let modifier = super::damage_modifiers::skill_cast_modifier(
             cast.magic_skill,
             cast.trait_kind,
             combat_stats.weapon_kind,
             &combat_stats.damage_modifiers,
             &target_terms,
         );
-        if l2_skills_core::skill_rules::resolve_rule(cast.skill_id as i32, cast.skill_level, "", 0.0, 0.0, false, 0.0).hp_link {
-            let att_snap = state.hot_world.get_entity(player_id);
-            let (cur_hp, max_hp) = att_snap
-                .map(|s| (f64::from(s.hp), f64::from(s.max_hp)))
-                .unwrap_or((1.0, 1.0));
-            modifier *= l2_hot_combat_core::physical_attack_hp_link_multiplier(cur_hp, max_hp);
-        }
         target_hp_before = state
             .hot_world
             .get_entity(cast.target_id)
@@ -4763,6 +4761,7 @@ fn apply_skill_dispel(
                 .collect();
             if is_dispel_all {
                 let cml = caster_ml.unwrap_or(0);
+                let max_c = semantic.max_cancelled.unwrap_or(0.0).max(0.0) as usize;
                 let eff_mods = if let Some(tconn) = target_conn_opt {
                     state
                         .sessions
@@ -4794,6 +4793,9 @@ fn apply_skill_dispel(
                         (c4_dispel_all_chance(cml, entry.magic_level) * cat_vuln).clamp(0.0, 100.0);
                     if chance > 0.0 && state.npc_world.rng.next_f64() * 100.0 < chance {
                         keys.push(entry.key.to_string());
+                        if max_c > 0 && keys.len() >= max_c {
+                            break;
+                        }
                     }
                 }
                 keys
@@ -4829,31 +4831,41 @@ fn apply_skill_dispel(
                             .unwrap_or(0.0)
                     })
                     .collect();
-                let cancel_vuln = if let Some(tconn) = target_conn_opt {
+                let eff_mods = if let Some(tconn) = target_conn_opt {
                     state
                         .sessions
                         .get(&tconn)
-                        .and_then(|s| s.actor.as_ref())
-                        .map(|a| a.combat.cancel_vuln_mul)
-                        .unwrap_or(1.0)
-                        .max(0.0)
+                        .map(|s| {
+                            let mut m = super::effects::compute_modifiers(&s.effects, now_ms);
+                            if let Some(a) = s.actor.as_ref() {
+                                m.cancel_vuln_mul = a.combat.cancel_vuln_mul.max(0.0);
+                                m.cancel_debuff_vuln_mul = a.combat.cancel_debuff_vuln_mul.max(0.0);
+                            }
+                            m
+                        })
+                        .unwrap_or_default()
                 } else {
                     super::effects::compute_modifiers(effs, now_ms)
-                        .cancel_vuln_mul
-                        .max(0.0)
                 };
+                let cancel_vuln = eff_mods.dispel_vuln_for_kind(l2_hot_combat_core::EffectKind::Buff);
                 if let Some(cml) = caster_ml.filter(|_| base_prob.is_finite() && base_prob > 0.0) {
                     let mut keys: Vec<String> = Vec::new();
                     for (entry, &rem_sec) in entries.iter().zip(rem_secs.iter()) {
                         if entry.debuff || !entry.dispellable {
                             continue;
                         }
+                        let kind = if entry.debuff {
+                            l2_hot_combat_core::EffectKind::Debuff
+                        } else {
+                            l2_hot_combat_core::EffectKind::Buff
+                        };
+                        let cat_vuln = eff_mods.dispel_vuln_for_kind(kind);
                         let chance = (c4_dispel_effect_chance(
                             cml,
                             entry.magic_level,
                             base_prob,
                             rem_sec,
-                        ) * cancel_vuln)
+                        ) * cat_vuln)
                             .clamp(0.0, 100.0);
                         if chance > 0.0 && state.npc_world.rng.next_f64() * 100.0 < chance {
                             keys.push(entry.key.to_string());
@@ -5494,6 +5506,28 @@ pub(super) fn try_apply_lethal_strike(
     if (tsnap.flags & FLAG_ALIVE) == 0 || tsnap.hp <= 1.0 {
         return None;
     }
+    let now_ms = state.wall_clock.now_ms();
+    if player_id != cast.target_id
+        && (!super::arena::check_arena_interaction(state, player_id, cast.target_id).0
+            || super::olympiad::check_olympiad_interaction(state, player_id, cast.target_id)
+                .is_some_and(|(can_interact, _)| !can_interact))
+    {
+        return None;
+    }
+    let target_blocked = if let Some(npc_id) = state.npc_world.npcs.contains_key(&cast.target_id).then_some(cast.target_id) {
+        let imp = super::effects::npc_impairments(state, npc_id, now_ms);
+        !l2_hot_combat_core::can_take_damage(&imp) || !l2_hot_combat_core::can_change_hp(&imp)
+    } else if let Some(&tconn) = state.char_to_conn.get(&i64::from(cast.target_id)) {
+        state.sessions.get(&tconn).is_some_and(|s| {
+            let imp = super::effects::player_impairments(s, now_ms);
+            !l2_hot_combat_core::can_take_damage(&imp) || !l2_hot_combat_core::can_change_hp(&imp)
+        })
+    } else {
+        false
+    };
+    if target_blocked {
+        return None;
+    }
 
     enum TargetKind {
         Npc,
@@ -5561,14 +5595,13 @@ pub(super) fn try_apply_lethal_strike(
         outcome.cp_after
     };
     let new_cp = (raw_cp_after as f32).min(target_cp as f32).max(0.0);
-    // C4 SystemMessages: 1667 on lethal hit, 1668 on lethal strike against player.
-    let lethal_msg_id = if matches!(kind, TargetKind::Npc) {
-        1667
-    } else {
-        1668
-    };
-    let lethal_msg = encode_console_text(lethal_msg_id, &[]);
-    queue_send(&mut state.sessions, attacker_conn, &lethal_msg, outbound);
+    // C4 lethal messages: 1667 to caster on every lethal proc; 1668 to caster on player target.
+    let lethal_msg_1667 = encode_console_text(1667, &[]);
+    queue_send(&mut state.sessions, attacker_conn, &lethal_msg_1667, outbound);
+    if !matches!(kind, TargetKind::Npc) {
+        let lethal_msg_1668 = encode_console_text(1668, &[]);
+        queue_send(&mut state.sessions, attacker_conn, &lethal_msg_1668, outbound);
+    }
     let _ = state.hot_world.set_vitals(
         cast.target_id,
         new_hp,
@@ -7865,6 +7898,7 @@ mod tests {
             is_harvest: false,
             spoil_on_hit: false,
             over_hit: false,
+            hp_link: false,
             turn_back: false,
             remove_target: false,
             is_aura: false,
@@ -8591,6 +8625,7 @@ mod tests {
             mana_heal_percent: 0.0,
             recall_where: RecallWhere::Town,
             over_hit: false,
+            hp_link: false,
             turn_back: false,
             remove_target: false,
             is_aura: false,
@@ -9533,6 +9568,7 @@ mod tests {
             mana_heal_percent: 0.0,
             recall_where: RecallWhere::Town,
             over_hit: false,
+            hp_link: false,
             turn_back: false,
             remove_target: false,
             is_aura: false,
@@ -10862,6 +10898,7 @@ mod tests {
             mana_heal_percent: 0.0,
             recall_where: RecallWhere::Town,
             over_hit: false,
+            hp_link: false,
             turn_back: false,
             remove_target: false,
             is_seed_skill: false,
@@ -11269,6 +11306,7 @@ mod tests {
             mana_heal_percent: 0.0,
             recall_where: RecallWhere::Town,
             over_hit: false,
+            hp_link: false,
             turn_back: false,
             remove_target: false,
             is_seed_skill: false,
@@ -11458,6 +11496,7 @@ mod tests {
             mana_heal_percent: 0.0,
             recall_where: RecallWhere::Town,
             over_hit: false,
+            hp_link: false,
             turn_back: false,
             remove_target: false,
             is_seed_skill: false,
@@ -11661,6 +11700,7 @@ mod tests {
             mana_heal_percent: 0.0,
             recall_where: RecallWhere::Town,
             over_hit: false,
+            hp_link: false,
             turn_back: true,
             remove_target: true,
             is_seed_skill: false,
@@ -11850,6 +11890,7 @@ mod tests {
             mana_heal_percent: 0.0,
             recall_where: RecallWhere::Town,
             over_hit: false,
+            hp_link: false,
             turn_back: false,
             remove_target: false,
             is_seed_skill: false,
@@ -12544,6 +12585,50 @@ mod tests {
         let removed2 = apply_skill_dispel(&wd, &store, &mut state, mob_id, &dispel_cast, now, &mut out);
         assert_eq!(removed2, 1, "cancelVuln=0 must protect buff while debuff is dispelled");
         assert_eq!(state.sessions[&1].effects[0].key, "might");
+
+        // Cap enforcement: 4177 caps at 5, 4334 caps at 25, and magic_level == -1 (4082) stays immune.
+        wd.add_test_skill(SkillDef {
+            self_id: 4177, name: "BOSS Cancel Magic".to_string(), passive: false, spell: true,
+            distance: -1, hit_time: 1500, reuse: 6000, buff: 0, summon_total_life_time: 0,
+            summon_time_lost_idle: 0, summon_time_lost_active: 0, summon_item_id_ot: 0,
+            summon_item_consume_steps: 0, summon_is_cubic: false, summon_activation_time_s: 0,
+            summon_activation_chance: 0, summon_save_cubic_on_exit: false, levels: vec![12],
+            level_defs: vec![SkillLevelDef {
+                level: 12, power: 0.0, mp: 0.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0,
+                magic_level: Some(99), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None,
+            }],
+        });
+        wd.add_test_skill(SkillDef {
+            self_id: 4082, name: "Poison of Death".to_string(), passive: false, spell: true,
+            distance: 600, hit_time: 0, reuse: 0, buff: 4_200_000, summon_total_life_time: 0,
+            summon_time_lost_idle: 0, summon_time_lost_active: 0, summon_item_id_ot: 0,
+            summon_item_consume_steps: 0, summon_is_cubic: false, summon_activation_time_s: 0,
+            summon_activation_chance: 0, summon_save_cubic_on_exit: false, levels: vec![1],
+            level_defs: vec![SkillLevelDef {
+                level: 1, power: 0.0, mp: 0.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0,
+                magic_level: Some(-1), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None,
+            }],
+        });
+        let mut many_effs: Vec<_> = (0..8u32)
+            .map(|i| mk(1068 + i, &format!("b{i}"), l2_hot_combat_core::EffectKind::Buff, true, false, vec![]))
+            .collect();
+        many_effs.push(mk(4082, "ml_neg1", l2_hot_combat_core::EffectKind::Debuff, true, false, vec![]));
+        state.sessions.get_mut(&1).unwrap().effects = many_effs;
+        {
+            let a = state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap();
+            a.combat.cancel_vuln_mul = 1.0;
+            a.combat.cancel_debuff_vuln_mul = 1.0;
+        }
+        let mut boss_cancel = dispel_cast.clone();
+        boss_cancel.skill_id = 4177;
+        boss_cancel.skill_level = 12;
+        boss_cancel.magic_level = 99.0;
+        let removed_cap = apply_skill_dispel(&wd, &store, &mut state, mob_id, &boss_cancel, now, &mut out);
+        assert!(removed_cap <= 5, "4177 must enforce max_cancelled=5 cap (got {removed_cap})");
+        assert!(state.sessions[&1].effects.iter().any(|e| e.key == "ml_neg1"), "magic_level == -1 effect must survive i_dispel_all");
+        assert_eq!(resolve_rule(4334, 1, "SSQ Cancel", 0.0, 0.0, false, 1000.0).magic_level, Some(99.0));
+        assert_eq!(resolve_rule(4334, 1, "SSQ Cancel", 0.0, 0.0, false, 1000.0).max_cancelled, Some(25.0));
+        assert!(resolve_rule(4147, 1, "Area Dispel", 0.0, 0.0, false, 200.0).dispel_all);
     }
 
     #[test]
@@ -12589,38 +12674,71 @@ mod tests {
         state.npc_world.rng = l2_hot_combat_core::CombatRng::new(losing_seed);
         out.clear();
         assert!(try_apply_lethal_strike(&wd, &store, &mut state, player_id, &lethal_cast, &mut out).is_none());
+        // Negative control: blockHp protects player from lethal strike even on winning roll.
+        state.sessions.get_mut(&2).unwrap().effects.push(super::super::effects::ActiveEffect {
+            key: "blk_hp".to_string(), id: 9010, level: 1, name: "blk_hp".to_string(),
+            kind: l2_hot_combat_core::EffectKind::Buff, category: "buff".to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle: false,
+            stats: vec![], conditional_stats: vec![], bool_stats: vec![("blockHp".to_string(), true)],
+            dot: None, hot: None, mana_dot: None, mana_hot: None,
+            source_id: 0, expires_at_ms: Some(state.wall_clock.now_ms() + 60_000), sequence: 1,
+        });
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(winning_seed);
+        out.clear();
+        assert!(try_apply_lethal_strike(&wd, &store, &mut state, player_id, &lethal_cast, &mut out).is_none(), "blockHp must block i_death");
+        assert_eq!(state.hot_world.get_entity(victim).unwrap().hp, 5000.0);
         let _ = mob_id;
     }
 
     #[test]
     fn hp_link_skill_314_scales_by_missing_hp_and_zeroes_at_full_hp() {
         let sem = resolve_rule(314, 1, "Fatal Counter", 2908.0, 0.0, false, 900.0);
+        assert!(sem.hp_link);
         assert_eq!(effective_skill_power(&sem, 2908.0, 1000.0, 1000.0), 2908.0);
         assert_eq!(effective_skill_power(&sem, 2908.0, 100.0, 1000.0), 2908.0);
-        let mul_full = l2_hot_combat_core::physical_attack_hp_link_multiplier(1000.0, 1000.0);
-        let mul_40 = l2_hot_combat_core::physical_attack_hp_link_multiplier(400.0, 1000.0);
-        let mul_10 = l2_hot_combat_core::physical_attack_hp_link_multiplier(100.0, 1000.0);
-        assert_eq!(mul_full, 0.0);
-        assert!((mul_40 - 1.0).abs() < 1e-12);
-        assert!((mul_10 - 1.6).abs() < 1e-12);
-        // Full-HP Fatal Counter yields 0 damage; 10% HP yields > 40% HP damage.
-        let (_, _, state_tmp, player_id_tmp, _) = mystic_test_world(1000.0, 50);
-        let mut stats = state_tmp.sessions[&1].actor.as_ref().unwrap().combat;
-        stats.p_atk = 500.0;
-        stats.p_atk_rnd = 0.0;
-        stats.crit_damage_mul = 1.0;
-        stats.crit_damage_add = 0.0;
-        let _ = player_id_tmp;
-        let mut cast = drain_cast(2, 2908.0);
+
+        let (wd, store, mut state, player_id, mob_id) = mystic_test_world(50_000.0, 50);
+        {
+            let a = state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap();
+            a.combat.p_atk = 500.0;
+            a.combat.p_atk_rnd = 0.0;
+            a.combat.crit_damage_mul = 1.0;
+            a.combat.crit_damage_add = 0.0;
+        }
+        let mut cast = drain_cast(mob_id, 2908.0);
         cast.skill_id = 314;
+        cast.skill_level = 1;
         cast.magic_skill = false;
+        cast.is_drain_skill = false;
+        cast.is_damage_skill = true;
         cast.base_crit_rate = 0.0;
-        let shots = l2_hot_combat_core::shots::LoadedShots::default();
-        let (d_full, _) = compute_skill_damage(76, stats, 76, 300.0, 300.0, &cast, shots, mul_full, &mut l2_hot_combat_core::CombatRng::new(1));
-        let (d_40, _) = compute_skill_damage(76, stats, 76, 300.0, 300.0, &cast, shots, mul_40, &mut l2_hot_combat_core::CombatRng::new(1));
-        let (d_10, _) = compute_skill_damage(76, stats, 76, 300.0, 300.0, &cast, shots, mul_10, &mut l2_hot_combat_core::CombatRng::new(1));
-        assert_eq!(d_full, 0);
-        assert!(d_40 > 0);
-        assert!(d_10 > d_40);
+        cast.hp_link = true;
+        let now = state.wall_clock.now_ms();
+        let mut reflected = false;
+        let mut out = Vec::new();
+
+        // Full HP (100%) -> real apply_skill_damage deals 0 damage.
+        let _ = state.hot_world.set_vitals(player_id, 1000.0, 1000.0, 100.0, 100.0, 0.0, 0.0);
+        let _ = state.hot_world.set_vitals(mob_id, 50_000.0, 50_000.0, 0.0, 0.0, 0.0, 0.0);
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(1);
+        assert!(apply_skill_damage(&wd, &store, &mut state, 1, player_id, &cast, now, &mut reflected, &mut out));
+        let dmg_full = 50_000.0 - state.hot_world.get_entity(mob_id).unwrap().hp;
+        assert_eq!(dmg_full, 0.0, "Fatal Counter at 100% HP must deal 0 damage via apply_skill_damage");
+
+        // 40% HP -> deals positive baseline damage.
+        let _ = state.hot_world.set_vitals(player_id, 400.0, 1000.0, 100.0, 100.0, 0.0, 0.0);
+        let _ = state.hot_world.set_vitals(mob_id, 50_000.0, 50_000.0, 0.0, 0.0, 0.0, 0.0);
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(1);
+        assert!(apply_skill_damage(&wd, &store, &mut state, 1, player_id, &cast, now, &mut reflected, &mut out));
+        let dmg_40 = 50_000.0 - state.hot_world.get_entity(mob_id).unwrap().hp;
+        assert!(dmg_40 > 0.0, "Fatal Counter at 40% HP must deal positive damage");
+
+        // 10% HP -> deals ~1.6x the 40% HP damage.
+        let _ = state.hot_world.set_vitals(player_id, 100.0, 1000.0, 100.0, 100.0, 0.0, 0.0);
+        let _ = state.hot_world.set_vitals(mob_id, 50_000.0, 50_000.0, 0.0, 0.0, 0.0, 0.0);
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(1);
+        assert!(apply_skill_damage(&wd, &store, &mut state, 1, player_id, &cast, now, &mut reflected, &mut out));
+        let dmg_10 = 50_000.0 - state.hot_world.get_entity(mob_id).unwrap().hp;
+        assert!(dmg_10 > dmg_40 * 1.4, "Fatal Counter at 10% HP ({dmg_10}) must exceed 1.4x 40% HP damage ({dmg_40})");
     }
 }

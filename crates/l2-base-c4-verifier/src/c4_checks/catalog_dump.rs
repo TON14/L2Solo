@@ -3282,16 +3282,20 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     let packets_ast = extract_non_test_ast_symbols(&server_gs.join("packets.rs"))?;
     let client_requests_ast = extract_non_test_ast_symbols(&server_gs.join("client_requests.rs"))?;
     let movement_ast = extract_non_test_ast_symbols(&server_gs.join("movement.rs"))?;
-    let damage_modifiers_ast =
-        extract_non_test_ast_symbols(&server_gs.join("damage_modifiers.rs"))?;
+    let clan_hall_ast = extract_non_test_ast_symbols(&server_gs.join("clan_hall.rs"))?;
+    let interaction_ast = extract_non_test_ast_symbols(&server_gs.join("interaction.rs"))?;
+    let skill_enchant_ast = extract_non_test_ast_symbols(&server_gs.join("skill_enchant.rs"))?;
+    let subclass_ast = extract_non_test_ast_symbols(&server_gs.join("subclass.rs"))?;
 
     // Per-file call-edge checks evaluated before moving the three ASTs into `ast` (zero clone).
-    let mut imp_pet = EffectImpairments::default();
-    imp_pet.absorb_control("petrification", "paralyze");
     let mut imp_bh = EffectImpairments::default();
     imp_bh.absorb_bool_stat("blockHp", true);
     let mut imp_bm = EffectImpairments::default();
     imp_bm.absorb_bool_stat("blockMp", true);
+    let regen_gated = |sym: &NonTestAstSymbols| {
+        sym.called_fns.contains("set_player_regen_gated")
+            || sym.called_fns.contains("set_player_regen_gated_at")
+    };
     if imp_bh.block_hp
         && imp_bm.block_mp
         && !l2_hot_combat_core::can_change_hp(&imp_bh)
@@ -3302,8 +3306,16 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && effects_ast.called_fns.contains("can_change_hp")
         && effects_ast.called_fns.contains("can_change_mp")
         && effects_ast.called_fns.contains("gate_regen_by_block_flags")
+        && regen_gated(&effects_ast)
+        && regen_gated(&clan_hall_ast)
+        && regen_gated(&interaction_ast)
+        && regen_gated(&items_ast)
+        && regen_gated(&skill_enchant_ast)
+        && regen_gated(&skills_list_ast)
+        && regen_gated(&subclass_ast)
         && skills_ast.called_fns.contains("can_change_hp")
         && skills_ast.called_fns.contains("can_change_mp")
+        && skills_ast.called_fns.contains("can_take_damage")
         && movement_ast.called_fns.contains("can_change_hp")
         && movement_ast.called_fns.contains("can_change_mp")
     {
@@ -3347,7 +3359,6 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && (cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Debuff) - 0.7).abs() < 1e-9
         && rule_341.stats.iter().any(|(k, _)| k == "debuffVuln")
         && rule_1338.stats.iter().any(|(k, _)| k == "debuffVuln")
-        && effects_ast.read_members.contains("buff_vuln_mul")
         && effects_ast.read_members.contains("debuff_vuln_mul")
         && effects_ast.called_fns.contains("abnormal_vuln_for_kind")
     {
@@ -3372,7 +3383,7 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && stat_sources_ast.called_fns.contains("eval_gear_requirements")
         && rule_319
             .requires
-            .is_some_and(|r| r.armor_kind == Some("Armor.Light"))
+            .is_some_and(|r| r.armor_kind == Some("Armor.Leather"))
         && rule_319.stats.iter().any(|(k, _)| k == "pAccuracyCombatAdd")
     {
         effect_ops.insert("p_physical_armor_hit".to_string());
@@ -3389,18 +3400,6 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
             .any(|c| c.condition.moving == Some(true) && c.condition.walking == Some(false))
     {
         effect_ops.insert("p_avoid_by_move_mode".to_string());
-    }
-    let rule_1043 = resolve_rule(1043, 1, "Holy Weapon", 0.0, 0.0, true, 400.0);
-    let rule_359 = resolve_rule(359, 1, "Eye of Hunter", 0.0, 0.0, false, 0.0);
-    let rule_360 = resolve_rule(360, 1, "Eye of Slayer", 0.0, 0.0, false, 0.0);
-    if stat_key_mutates_modifiers("pAtkUndeadMul")
-        && stat_key_mutates_modifiers("pAtk-dragons")
-        && damage_modifiers_ast.called_fns.contains("target_modifier_from_parts")
-        && rule_1043.stats.iter().any(|(k, _)| k == "pAtkUndeadMul")
-        && rule_359.stats.iter().any(|(k, _)| k == "pAtk-insects")
-        && rule_360.stats.iter().any(|(k, _)| k == "pAtk-dragons")
-    {
-        effect_ops.insert("p_attack_attribute".to_string());
     }
     let rule_4094 = resolve_rule(4094, 1, "NPC Cancel", 0.0, 0.0, true, 600.0);
     let rule_4147 = resolve_rule(4147, 1, "Area Dispel", 0.0, 0.0, false, 200.0);
@@ -3427,7 +3426,7 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     let rule_4082 = resolve_rule(4082, 1, "Poison of Death", 0.0, 0.0, true, 600.0);
     if rule_4082.fatal_dot
         && effects_ast.read_members.contains("fatal_dot")
-        && effects_ast.called_fns.contains("apply_lethal_env_damage")
+        && effects_ast.called_fns.contains("apply_lethal_non_combat_death")
     {
         effect_ops.insert("t_hp_fatal".to_string());
     }
@@ -5224,7 +5223,6 @@ mod tests {
             "p_preserve_abnormal",
             "p_resist_abnormal_by_category",
             "p_resist_dispel_by_category",
-            "p_attack_attribute",
             "p_avoid_by_move_mode",
             "c_chameleon_rest",
             "i_death",
@@ -5258,6 +5256,7 @@ mod tests {
         // Negative controls: unimplemented or partial operations must never be emitted.
         for forbid_op in [
             "p_abnormal_rate_limit",
+            "p_attack_attribute",
             "p_enlarge_storage",
             "p_weight_penalty",
         ] {
@@ -5590,6 +5589,8 @@ fn quiver_grade_a_arrow_count() {}
 fn apply_create_item() {}
 fn can_take_damage() {}
 fn gate_regen_by_block_flags() {}
+fn set_player_regen_gated() {}
+fn set_player_regen_gated_at() {}
 fn apply_area_damage_mod() {}
 fn can_preserve_abnormal() {}
 fn clear_effects_on_death() {}
@@ -5599,7 +5600,7 @@ fn select_cancel_effects_with_vuln() {}
 fn target_modifier_from_parts() {}
 fn c4_dispel_all_chance() {}
 fn physical_attack_hp_link_multiplier() {}
-fn apply_lethal_env_damage() {}
+fn apply_lethal_non_combat_death() {}
 fn try_apply_lethal_strike() {}
 fn lethal_strike_with_cp() {}
 const SKILL_CRYSTALLIZE_ID: i32 = 248;
@@ -5626,7 +5627,10 @@ const SKILL_REELING: i32 = 1314;
             "stat_sources.rs",
             "packets.rs",
             "client_requests.rs",
-            "damage_modifiers.rs",
+            "clan_hall.rs",
+            "interaction.rs",
+            "skill_enchant.rs",
+            "subclass.rs",
         ] {
             fs::write(gs.join(name), stub).expect("write dummy source file");
         }
@@ -5687,7 +5691,6 @@ const SKILL_REELING: i32 = 1314;
             "p_preserve_abnormal",
             "p_resist_abnormal_by_category",
             "p_resist_dispel_by_category",
-            "p_attack_attribute",
             "p_avoid_by_move_mode",
             "c_chameleon_rest",
             "i_death",

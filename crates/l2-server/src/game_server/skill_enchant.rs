@@ -462,12 +462,13 @@ pub(super) fn on_request_ex_enchant_skill(
             if let Ok(eid) = u32::try_from(char_id)
                 && state.hot_world.get_entity(eid).is_some()
             {
-                #[allow(clippy::cast_possible_truncation)]
-                let _ = state.hot_world.set_regen(
+                super::effects::set_player_regen_gated_at(
+                    state,
                     eid,
-                    view.hp_regen_per_s as f32,
-                    view.mp_regen_per_s as f32,
-                    view.cp_regen_per_s as f32,
+                    now_ms,
+                    view.hp_regen_per_s,
+                    view.mp_regen_per_s,
+                    view.cp_regen_per_s,
                 );
             }
             if let Some(s) = state.sessions.get_mut(&conn_id) {

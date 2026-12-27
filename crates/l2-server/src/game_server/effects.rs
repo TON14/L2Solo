@@ -654,6 +654,39 @@ pub(super) fn gate_regen_by_block_flags(
     )
 }
 
+/// Applies `hot_world.set_regen` for `entity_id` after gating HP/MP regen through
+/// active `p_block_getdamage` flags at `now_ms`.
+pub(super) fn set_player_regen_gated_at(
+    state: &mut WorldState,
+    entity_id: u32,
+    now_ms: u64,
+    hp_regen: f64,
+    mp_regen: f64,
+    cp_regen: f64,
+) {
+    let (gated_hp, gated_mp) = state
+        .char_to_conn
+        .get(&i64::from(entity_id))
+        .and_then(|cid| state.sessions.get(cid))
+        .map(|s| gate_regen_by_block_flags(s, now_ms, hp_regen, mp_regen))
+        .unwrap_or((hp_regen, mp_regen));
+    let _ = state
+        .hot_world
+        .set_regen(entity_id, gated_hp as f32, gated_mp as f32, cp_regen as f32);
+}
+
+/// Convenience wrapper for call sites that do not hold an explicit tick timestamp.
+pub(super) fn set_player_regen_gated(
+    state: &mut WorldState,
+    entity_id: u32,
+    hp_regen: f64,
+    mp_regen: f64,
+    cp_regen: f64,
+) {
+    let now_ms = state.wall_clock.now_ms();
+    set_player_regen_gated_at(state, entity_id, now_ms, hp_regen, mp_regen, cp_regen);
+}
+
 pub(super) fn player_impairments(session: &ConnSession, now_ms: u64) -> EffectImpairments {
     let mut imp = compute_impairments(&session.effects, now_ms);
     imp.fake_death = super::toggle_skills::is_fake_dead(session);
@@ -750,7 +783,6 @@ struct EffectTargetLandInfo {
     base_men: f64,
     base_wit: f64,
     trait_resist_modifier: f64,
-    buff_vuln_mul: f64,
     debuff_vuln_mul: f64,
     is_attackable_npc: bool,
     is_undead: bool,
@@ -790,7 +822,6 @@ fn effect_target_land_info(
                 None,
             ),
             // Note: NPC templates in l2-world-data do not currently attach passive skills (e.g. 4122).
-            buff_vuln_mul: mods.buff_vuln_mul.max(0.0),
             debuff_vuln_mul: mods.debuff_vuln_mul.max(0.0),
             is_attackable_npc: tmpl.is_attackable(),
             is_undead: tmpl.undead,
@@ -844,7 +875,6 @@ fn effect_target_land_info(
                 trait_name,
                 Some(&actor.gear_stats),
             ),
-            buff_vuln_mul: actor.combat.buff_vuln_mul.max(0.0),
             debuff_vuln_mul: actor.combat.debuff_vuln_mul.max(0.0),
             is_attackable_npc: false,
             is_undead: false,
@@ -862,7 +892,6 @@ fn effect_target_land_info(
         base_men: 20.0,
         base_wit: 20.0,
         trait_resist_modifier: 1.0,
-        buff_vuln_mul: 1.0,
         debuff_vuln_mul: 1.0,
         is_attackable_npc: false,
         is_undead: false,
@@ -967,13 +996,12 @@ pub(super) fn roll_effect_land(
         STAT_WIT => (STAT_WIT, js_round(target_info.base_wit).clamp(0.0, 99.0) as i32),
         _ => (STAT_NONE, 20),
     };
-    let incoming_kind = match semantic.effect_type.as_deref() {
-        Some("buff") => EffectKind::Buff,
-        Some("item_passive") => EffectKind::ItemPassive,
-        _ => EffectKind::Debuff,
+    let incoming_kind = if semantic.effect_type.as_deref() == Some("item_passive") {
+        EffectKind::ItemPassive
+    } else {
+        EffectKind::Debuff
     };
     let cat_mods = EffectStatModifiers {
-        buff_vuln_mul: target_info.buff_vuln_mul,
         debuff_vuln_mul: target_info.debuff_vuln_mul,
         ..EffectStatModifiers::default()
     };
@@ -2003,16 +2031,13 @@ pub(super) fn refresh_player_after_effect_change(
                     view.hp_regen_per_s,
                     view.mp_regen_per_s,
                 );
-                let (ch_hp_regen, ch_mp_regen) = state
-                    .sessions
-                    .get(&conn_id)
-                    .map(|s| gate_regen_by_block_flags(s, now_ms, ch_hp_regen, ch_mp_regen))
-                    .unwrap_or((ch_hp_regen, ch_mp_regen));
-                let _ = state.hot_world.set_regen(
+                set_player_regen_gated_at(
+                    state,
                     entity_id,
-                    ch_hp_regen as f32,
-                    ch_mp_regen as f32,
-                    view.cp_regen_per_s as f32,
+                    now_ms,
+                    ch_hp_regen,
+                    ch_mp_regen,
+                    view.cp_regen_per_s,
                 );
                 if (snap.flags & FLAG_MOVING) != 0 {
                     let _ = state.hot_world.set_destination(
@@ -2884,8 +2909,8 @@ pub(super) fn clear_effects_preserving_henna(effects: &mut Vec<ActiveEffect>) ->
     effects.len() != before
 }
 
-/// Returns `true` when `eff` carries an active `p_preserve_abnormal` flag
-/// (`bool_stats` `"preserveAbnormal"` or legacy `Blessing of Noblesse` 1323).
+/// Returns `true` when `eff` is an active unexpired buff carrying
+/// `bool_stats` `"preserveAbnormal" = true` (`p_preserve_abnormal`).
 fn effect_preserves_abnormal(eff: &ActiveEffect, now_ms: u64) -> bool {
     eff.kind == EffectKind::Buff
         && !eff.toggle
@@ -3229,13 +3254,19 @@ fn apply_player_periodic_events(
                 );
                 queue_send(&mut state.sessions, target_conn, &status, outbound);
                 if tick.fatal_dot && new_hp <= 0.0 {
-                    super::movement::apply_lethal_env_damage(
+                    let killer_id = if tick.source_id != 0 {
+                        tick.source_id
+                    } else {
+                        char_id
+                    };
+                    super::movement::apply_lethal_non_combat_death(
                         world_data,
                         store,
                         state,
                         target_conn,
                         i64::from(char_id),
                         char_id,
+                        killer_id,
                         snap.flags,
                         now_ms,
                         false,
@@ -4805,7 +4836,7 @@ mod tests {
     #[test]
     fn fatal_dot_kills_player_while_normal_dot_clamps_to_1hp_and_regen_respects_block() {
         let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
-        let wd = LoadedWorldData::load_from_dir(&data_dir).expect("load data");
+        let wd = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load data"));
         let now = 20_000u64;
         let db = std::env::temp_dir().join(format!(
             "l2solo_fatal_dot_{}_{}.sqlite",
@@ -4815,11 +4846,39 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let (store, _) = WorldStore::open(&db).expect("open temp store");
-        let store_m = Arc::new(Mutex::new(store));
+        let (mut raw_store, _) = WorldStore::open(&db).expect("open temp store");
+        raw_store.set_world_data(Arc::clone(&wd));
+        raw_store.ensure_account("headless_dot", "test").unwrap();
+        let ch = raw_store
+            .create_character(NewCharacterSpec {
+                username: "headless_dot".to_string(),
+                name: "HeadlessDotA".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 10,
+                hp: 10.0,
+                max_hp: 500.0,
+                mp: 100.0,
+                max_mp: 200.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        let (_, view) = super::super::packets::build_user_info_and_view(&ch, &wd, 0);
+        let store_m = Arc::new(Mutex::new(raw_store));
         let mut hot_world =
             l2_hot_world_core::HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
-        let pid = 2_000_202u32;
+        let pid = ch.id as u32;
         let _ = hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
             entity_id: pid,
             flags: FLAG_ALIVE,
@@ -4872,12 +4931,14 @@ mod tests {
         };
         let mut sess = ConnSession::new([0u8; 8]);
         sess.phase = ConnPhase::InWorld;
+        sess.actor = Some(view);
         state.sessions.insert(1, sess);
         state.char_to_conn.insert(i64::from(pid), 1);
         let mut out = Vec::new();
 
-        // Check gate_regen_by_block_flags positive and negative controls.
-        assert_eq!(gate_regen_by_block_flags(&state.sessions[&1], now, 5.0, 3.0), (5.0, 3.0));
+        // Check set_player_regen_gated_at positive and negative controls through step_vitals.
+        set_player_regen_gated_at(&mut state, pid, now, 5.0, 3.0, 0.0);
+        assert_eq!(state.hot_world.get_regen(pid), Some((5.0, 3.0, 0.0)));
         state.sessions.get_mut(&1).unwrap().effects.push(ActiveEffect {
             key: "blk_hp".to_string(),
             id: 9010,
@@ -4900,36 +4961,102 @@ mod tests {
             expires_at_ms: Some(now + 10_000),
             sequence: 1,
         });
-        assert_eq!(gate_regen_by_block_flags(&state.sessions[&1], now, 5.0, 3.0), (0.0, 3.0));
+        set_player_regen_gated_at(&mut state, pid, now, 5.0, 3.0, 0.0);
+        assert_eq!(state.hot_world.get_regen(pid), Some((0.0, 3.0, 0.0)));
+        let _ = state.hot_world.step_vitals(1.0, false);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, 10.0, "blockHp must keep HP flat across step_vitals");
+        assert!(state.hot_world.get_entity(pid).unwrap().mp > 100.0, "blockHp must still allow MP regen");
         state.sessions.get_mut(&1).unwrap().effects.clear();
+        let _ = state.hot_world.set_vitals(pid, 5.0, 500.0, 100.0, 200.0, 0.0, 0.0);
 
-        // Negative control: normal DoT (fatal_dot=false) clamps HP at 1 and leaves player alive.
-        apply_player_periodic_events(
-            &wd,
-            &store_m,
-            &mut state,
-            now,
-            vec![(1, pid, PendingPeriodicTick { kind: PeriodicKind::Dot, amount: 50.0, source_id: 0, effect_id: 1168, fatal_dot: false })],
-            &mut out,
-        );
+        // Negative control: normal DoT built from real semantic clamps HP at 1 and leaves player alive.
+        let sem_1168 = l2_skills_core::skill_rules::resolve_rule(1168, 1, "Curse: Poison", 0.0, 30_000.0, true, 600.0);
+        let eff_1168 = build_effect_from_semantic_with_base_level(1168, 1, 1, "Curse: Poison", 30_000, &sem_1168, now).expect("build 1168");
+        assert!(!eff_1168.bool_stats.iter().any(|(k, v)| k == "fatalDot" && *v));
+        let due_1168 = eff_1168.dot.as_ref().expect("1168 dot").next_at_ms;
+        state.sessions.get_mut(&1).unwrap().effects.push(eff_1168);
+        let normal_events = collect_player_periodic_events(&mut state, due_1168);
+        assert_eq!(normal_events.len(), 1);
+        apply_player_periodic_events(&wd, &store_m, &mut state, due_1168, normal_events, &mut out);
         let snap_normal = state.hot_world.get_entity(pid).unwrap();
-        assert_eq!(snap_normal.hp, 1.0, "normal t_hp DoT must clamp at 1 HP");
-        assert_ne!(snap_normal.flags & l2_hot_world_core::FLAG_ALIVE, 0, "normal t_hp DoT must not kill");
+        assert_eq!(snap_normal.hp, 1.0, "normal t_hp DoT (8 dmg from 5 HP) must clamp at 1 HP");
+        assert_ne!(snap_normal.flags & FLAG_ALIVE, 0, "normal t_hp DoT must not kill");
+        state.sessions.get_mut(&1).unwrap().effects.clear();
+        let _ = state.hot_world.set_vitals(pid, 10.0, 500.0, 100.0, 200.0, 0.0, 0.0);
 
-        // Positive control: Quest Fatal Poison (4082) carries fatalDot bool stat and kills at 0 HP.
-        let sem_4082 = l2_skills_core::skill_rules::resolve_rule(4082, 1, "Poison of Death", 0.0, 4200000.0, true, 600.0);
+        // Positive control: Quest Fatal Poison (4082) built via real pipeline kills player at 0 HP
+        // and clears pending_resurrect / elemental_seeds.
+        let sem_4082 = l2_skills_core::skill_rules::resolve_rule(4082, 1, "Poison of Death", 0.0, 4_200_000.0, true, 600.0);
         assert!(sem_4082.fatal_dot, "skill 4082 must resolve with fatal_dot = true");
-        apply_player_periodic_events(
-            &wd,
-            &store_m,
-            &mut state,
-            now,
-            vec![(1, pid, PendingPeriodicTick { kind: PeriodicKind::Dot, amount: 50.0, source_id: 0, effect_id: 4082, fatal_dot: true })],
-            &mut out,
-        );
+        let eff_4082 = build_effect_from_semantic_with_base_level(4082, 1, 1, "Poison of Death", 4_200_000, &sem_4082, now).expect("build 4082");
+        assert!(eff_4082.bool_stats.iter().any(|(k, v)| k == "fatalDot" && *v));
+        let due_4082 = eff_4082.dot.as_ref().expect("4082 dot").next_at_ms;
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.elemental_seeds.push(("fire".to_string(), due_4082 + 10_000));
+            s.effects.push(eff_4082.clone());
+        }
+        let fatal_events = collect_player_periodic_events(&mut state, due_4082);
+        assert_eq!(fatal_events.len(), 1);
+        assert!(fatal_events[0].2.fatal_dot);
+        apply_player_periodic_events(&wd, &store_m, &mut state, due_4082, fatal_events, &mut out);
         let snap_fatal = state.hot_world.get_entity(pid).unwrap();
         assert_eq!(snap_fatal.hp, 0.0, "fatal t_hp_fatal DoT must drop HP to 0");
-        assert_eq!(snap_fatal.flags & l2_hot_world_core::FLAG_ALIVE, 0, "fatal t_hp_fatal DoT must kill player");
+        assert_eq!(snap_fatal.flags & FLAG_ALIVE, 0, "fatal t_hp_fatal DoT must kill player");
+        assert!(state.sessions[&1].elemental_seeds.is_empty(), "fatal DoT death must clear elemental_seeds");
+
+        // Positive control: fatal DoT kills a killable NPC through the real collect/apply pipeline.
+        let npc_id = 12345u32;
+        let tmpl = Arc::clone(
+            wd.npc_templates
+                .values()
+                .find(|t| t.is_attackable() && t.is_killable())
+                .expect("killable npc"),
+        );
+        let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: npc_id,
+            flags: FLAG_ALIVE,
+            hp: 10.0,
+            max_hp: 100.0,
+            mp: 0.0,
+            max_mp: 0.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            move_speed: 100.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state.npc_world.npcs.insert(
+            npc_id,
+            super::super::npc_world::NpcInstance {
+                id: npc_id,
+                template: tmpl,
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                show_summon_animation: false,
+                state_attack: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: 0,
+                home_y: 0,
+                home_z: 0,
+            },
+        );
+        state.npc_world.npc_effects.insert(npc_id, vec![eff_4082]);
+        let npc_events = collect_npc_periodic_events(&mut state, due_4082);
+        assert_eq!(npc_events.len(), 1);
+        apply_npc_periodic_events(&wd, &store_m, &mut state, due_4082, npc_events, &mut out);
+        assert!(state.npc_world.npcs[&npc_id].dead, "fatal DoT must kill killable NPC");
 
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db.display()));

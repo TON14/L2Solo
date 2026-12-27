@@ -6829,10 +6829,10 @@ fn check_new_1_8_operators_and_territory(
     const ABNORMAL_PETRIFICATION: u32 = 0x800;
 
     let mut gaps = Vec::new();
-    // Iron Body (295) fallMul=0.6 & 4139 fire aura rule check.
+    // Iron Body (295) areaDamageMul=0.6 (p_area_damage; avoids double-applying with fallMul) & 4139 fire aura rule check.
     let iron = resolve_rule(295, 1, "Iron Body", 0.0, 0.0, false, -1.0);
-    if !iron.stats.iter().any(|(k, v)| k == "fallMul" && matches!(v, StatValue::Num(n) if (*n - 0.6).abs() < 1e-6)) {
-        gaps.push("iron_body_295_missing_fall_mul_0_6".to_string());
+    if !iron.stats.iter().any(|(k, v)| k == "areaDamageMul" && matches!(v, StatValue::Num(n) if (*n - 0.6).abs() < 1e-6)) {
+        gaps.push("iron_body_295_missing_area_damage_mul_0_6".to_string());
     }
     let s4139 = resolve_rule(4139, 1, "Area Fire", 0.0, 0.0, true, 150.0);
     if s4139.skill_type != "damage" || s4139.source_target.as_deref() != Some("aura") {

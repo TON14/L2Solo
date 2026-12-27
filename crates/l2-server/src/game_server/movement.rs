@@ -255,12 +255,45 @@ pub(super) fn apply_lethal_env_damage(
     clear_breath_gauge: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
+    apply_lethal_non_combat_death(
+        world_data,
+        store,
+        state,
+        conn_id,
+        char_id,
+        entity_id,
+        entity_id,
+        snap_flags,
+        now_ms,
+        clear_breath_gauge,
+        outbound,
+    );
+}
+
+/// Completes a non-melee lethal player death (environmental zone, drowning, or
+/// fatal DoT) with arena/olympiad hooks, killer attribution, and full session cleanup.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_lethal_non_combat_death(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    entity_id: u32,
+    killer_id: u32,
+    snap_flags: u32,
+    now_ms: u64,
+    clear_breath_gauge: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
     let _ = state
         .hot_world
         .set_flags(entity_id, snap_flags & !(FLAG_ALIVE | FLAG_COMBAT));
     let _ = state.hot_world.stop_movement(entity_id);
+    super::arena::on_player_death(state, entity_id, killer_id);
+    super::olympiad::on_player_death(state, entity_id, killer_id);
     let _ = super::death::on_player_died(
-        world_data, store, state, conn_id, entity_id, entity_id, now_ms, outbound,
+        world_data, store, state, conn_id, entity_id, killer_id, now_ms, outbound,
     );
     let mut had_effects = false;
     let mut had_water = false;
@@ -269,6 +302,8 @@ pub(super) fn apply_lethal_env_damage(
         session.in_water = false;
         session.drown_at_ms = None;
         session.next_drown_tick_ms = None;
+        session.pending_resurrect = None;
+        session.elemental_seeds.clear();
         let had_env_mods = (session.env_swamp_move_mul - 1.0).abs() > 1e-6
             || session.env_mother_tree.is_some();
         session.env_swamp_move_mul = 1.0;

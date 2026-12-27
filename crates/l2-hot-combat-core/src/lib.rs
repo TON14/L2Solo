@@ -772,10 +772,10 @@ pub fn compute_player_combat_stats_with_effects(
         hit_main_target: mods.hit_main_target,
         skill_mastery: mods.skill_mastery.max(0.0),
         skill_mastery_mul: mods.skill_mastery_mul.max(0.0),
-        buff_vuln_mul: mods.buff_vuln_mul.max(0.0),
-        debuff_vuln_mul: mods.debuff_vuln_mul.max(0.0),
-        cancel_vuln_mul: mods.cancel_vuln_mul.max(0.0),
-        cancel_debuff_vuln_mul: mods.cancel_debuff_vuln_mul.max(0.0),
+        buff_vuln_mul: if mods.buff_vuln_mul.is_finite() { mods.buff_vuln_mul.max(0.0) } else { 1.0 },
+        debuff_vuln_mul: if mods.debuff_vuln_mul.is_finite() { mods.debuff_vuln_mul.max(0.0) } else { 1.0 },
+        cancel_vuln_mul: if mods.cancel_vuln_mul.is_finite() { mods.cancel_vuln_mul.max(0.0) } else { 1.0 },
+        cancel_debuff_vuln_mul: if mods.cancel_debuff_vuln_mul.is_finite() { mods.cancel_debuff_vuln_mul.max(0.0) } else { 1.0 },
         atk_reuse_mul: if mods.atk_reuse_mul.is_finite() && mods.atk_reuse_mul > 0.0 {
             mods.atk_reuse_mul
         } else {

@@ -5544,6 +5544,7 @@ pub(in crate::game_server) mod tests {
                 mana_heal_percent: 0.0,
                 recall_where: crate::game_server::skills::RecallWhere::Town,
                 over_hit: false,
+                hp_link: false,
                 turn_back: false,
                 remove_target: false,
                 is_seed_skill: false,

@@ -277,11 +277,13 @@ pub(super) fn refresh_actor_equipment_and_stats(
             view.hp_regen_per_s,
             view.mp_regen_per_s,
         );
-        let _ = state.hot_world.set_regen(
+        super::effects::set_player_regen_gated_at(
+            state,
             entity_id,
-            ch_hp_regen as f32,
-            ch_mp_regen as f32,
-            view.cp_regen_per_s as f32,
+            now_ms,
+            ch_hp_regen,
+            ch_mp_regen,
+            view.cp_regen_per_s,
         );
     }
 
@@ -508,11 +510,13 @@ pub(super) fn refresh_player_conditional_stats_after_hp_change(
         view.hp_regen_per_s,
         view.mp_regen_per_s,
     );
-    let _ = state.hot_world.set_regen(
+    super::effects::set_player_regen_gated_at(
+        state,
         char_id as u32,
-        ch_hp_regen as f32,
-        ch_mp_regen as f32,
-        view.cp_regen_per_s as f32,
+        now_ms,
+        ch_hp_regen,
+        ch_mp_regen,
+        view.cp_regen_per_s,
     );
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.actor = Some(view.clone());
