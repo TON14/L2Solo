@@ -11181,7 +11181,7 @@ impl WorldStore {
                 crystal_amount,
                 ..
             } => {
-                if crystal_amount <= 0 || crystal_amount > i64::from(i32::MAX) {
+                if crystal_amount < 0 || crystal_amount > i64::from(i32::MAX) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "invalid crystal yield",
@@ -11192,25 +11192,29 @@ impl WorldStore {
                     params![target_item_id, character_id],
                 )
                 .map_err(sql_err)?;
-                let crystal_record = tx_add_item(
-                    &tx,
-                    world_data.as_deref(),
-                    character_id,
-                    AddItemSpec {
-                        self_id: crystal_self_id,
-                        name: if default_crystal_name.is_empty() {
-                            format!("Crystal {crystal_self_id}")
-                        } else {
-                            default_crystal_name
+                let crystal_record = if crystal_amount == 0 {
+                    None
+                } else {
+                    tx_add_item(
+                        &tx,
+                        world_data.as_deref(),
+                        character_id,
+                        AddItemSpec {
+                            self_id: crystal_self_id,
+                            name: if default_crystal_name.is_empty() {
+                                format!("Crystal {crystal_self_id}")
+                            } else {
+                                default_crystal_name
+                            },
+                            amount: crystal_amount,
+                            enchant: 0,
+                            slot: 0,
+                            stackable: true,
                         },
-                        amount: crystal_amount,
-                        enchant: 0,
-                        slot: 0,
-                        stackable: true,
-                    },
-                )?
-                .into_iter()
-                .next();
+                    )?
+                    .into_iter()
+                    .next()
+                };
                 (None, crystal_record)
             }
         };

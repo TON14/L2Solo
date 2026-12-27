@@ -6939,8 +6939,9 @@ const D2_ENCHANT_SCROLLS = {
   6577: ["S", "weapon", "blessed"], 6578: ["S", "armor", "blessed"]
 };
 const D2_ENCHANT_CRYSTAL_IDS = { D: 1458, C: 1459, B: 1460, A: 1461, S: 1462 };
-const D2_ENCHANT_CRYSTAL_BONUS = { D: { armor: 11, weapon: 90 }, C: { armor: 6, weapon: 45 }, B: { armor: 11, weapon: 67 }, A: { armor: 19, weapon: 144 }, S: { armor: 25, weapon: 250 } };
-const D2_ENCHANT_DEFAULTS = { weaponChance: 66, mageWeaponChance: 40, armorChance: 52, accessoryChance: 54, safeMax: 3, safeMaxFull: 4, maxWeapon: 0, maxArmor: 0, maxAccessory: 0 };
+const D2_ENCHANT_CRYSTAL_BONUS = { D: { armor: 11, weapon: 90 }, C: { armor: 6, weapon: 45 }, B: { armor: 11, weapon: 67 }, A: { armor: 20, weapon: 145 }, S: { armor: 25, weapon: 250 } };
+const D2_ENCHANT_ARMOR_BASE_PCT = 100 - (1 / 3) * 100;
+const D2_ENCHANT_DEFAULTS = { weaponChance: 70, mageWeaponChance: 40, armorChance: D2_ENCHANT_ARMOR_BASE_PCT, accessoryChance: D2_ENCHANT_ARMOR_BASE_PCT, safeMax: 3, safeMaxFull: 4, maxWeapon: 0, maxArmor: 0, maxAccessory: 0 };
 const D2_STORE_RESTRICTED_IDS = new Set([0, 57, 3870, 5789, 5790]);
 
 function d2Num(value) { return value === "NaN" ? NaN : value === "Infinity" ? Infinity : value === "-Infinity" ? -Infinity : Number(value); }
@@ -6988,7 +6989,7 @@ function refWeightPenaltyGrade(load, maxLoad) {
   if (!(m > 0) || !(l > 0)) return 0;
   if (l >= m) return 4;
   if (l * 5 >= m * 4) return 3;
-  if (l * 3 >= m * 2) return 2;
+  if (l * 500 >= m * 333) return 2;
   if (l * 2 >= m) return 1;
   return 0;
 }
@@ -6996,7 +6997,7 @@ function refWeightPenalty(load, maxLoad) {
   const grade = refWeightPenaltyGrade(load, maxLoad);
   return {
     grade,
-    regenPct: [100, 50, 50, 10, 10][grade],
+    regenPct: [100, 50, 50, 50, 10][grade],
     wireRunSpdPct: grade < 2 ? 100 : 50,
     c4RunSpdPct: [100, 100, 50, 50, 0][grade],
     blocksCombat: grade >= 3,
@@ -7286,9 +7287,17 @@ function refCrystalCount(base, grade, isWeapon, level) {
   if (isWeapon) return b + bonus.weapon * (lv > 3 ? 2 * lv - 3 : lv);
   return b + bonus.armor * (lv > 3 ? 3 * lv - 6 : lv);
 }
-function refBreakCrystalYield(base, grade, isWeapon, level) {
+function refBreakCrystalYield(base, grade, isWeapon, level, isFullBody = false) {
   const b = Math.max(0, Number(base) || 0);
-  return Math.max(1, refCrystalCount(b, grade, isWeapon, level) - Math.floor((b + 1) / 2));
+  if (b === 0) return 0;
+  const bonus = D2_ENCHANT_CRYSTAL_BONUS[String(grade || "").toUpperCase()];
+  if (!bonus) return 0;
+  const lv = Math.max(0, Number(level) || 0);
+  const safe = isFullBody ? 4 : 3;
+  const add = isWeapon
+    ? bonus.weapon * (lv > 3 ? 2 * lv - 3 : lv)
+    : bonus.armor * (lv > safe ? 3 * lv - 2 * safe : lv);
+  return Math.floor(b / 2) + add;
 }
 function refApplyEnchant(input) {
   const level = Number(input.level) || 0;
@@ -7371,8 +7380,8 @@ function buildInventoryRules() {
   for (const c of weightCases) {
     const expected = refWeightPenalty(c.load, c.maxLoad);
     const vector = vec("inventory.weight_limit_and_penalty", "weight-" + c.load + "-" + c.maxLoad, c, expected, "integer+rational", weightCitations, "reference_formula");
-    if (c.load === 100 && c.maxLoad === 100) vector.notes = "Lv4: C4 movement block (run_spd_pct 0) is enforced as immobility while the wire run-speed multiplier stays 0.5 (pre-cutover C4WeightPenalty.effect); combat is muted at Lv3+ and regen is 10%.";
-    if (c.load === 66.5 || c.load === 66.7) vector.notes = "Fractional boundary: 66.5% is below 2/3 (grade 1), 66.7% is at/above it (grade 2).";
+    if (c.load === 100 && c.maxLoad === 100) vector.notes = "Lv4: C4 movement block (run_spd_pct 0) is enforced as immobility while the wire run-speed multiplier stays 0.5 (pre-cutover C4WeightPenalty.effect); combat is muted at Lv3+ and regen is 50% at Lv1-3, 10% at Lv4.";
+    if (c.load === 66.5 || c.load === 66.7) vector.notes = "Fractional boundary: 66.5% is below 333/500 (grade 1), 66.7% is at/above it (grade 2).";
     vectors.push(vector);
   }
   const pickupCases = [
@@ -9996,7 +10005,7 @@ function crossCheck() {
         const mock = { fetchRank: () => v.inputs.rank };
         assertClose({ grade: realEnchantRules.gradeOf(mock) }, { grade: v.expected.grade }, "enchant grade JS " + v.id);
       }
-    } else if (v.ruleId === "enchant.chance_and_safe" && v.id.startsWith("chance-") && !v.inputs.safe) {
+    } else if (v.ruleId === "enchant.chance_and_safe" && v.id.startsWith("chance-") && !v.inputs.safe && Object.keys(v.inputs.config || {}).length > 0) {
       const c = v.inputs;
       const item = { isWeapon: () => c.category === "weapon", isArmor: () => c.category !== "weapon", fetchKind: () => (c.category === "weapon" ? "Weapon.Sword" : c.category === "armor" ? "Armor.Chain" : "Armor.Jewel"), __magic: c.magic };
       const effectiveConfig = Object.assign({}, realEnchantRules.DEFAULTS, c.config || {});
@@ -10005,9 +10014,9 @@ function crossCheck() {
       assertClose({ crystalId: realEnchantRules.CRYSTAL_IDS[v.inputs.grade] === undefined ? null : realEnchantRules.CRYSTAL_IDS[v.inputs.grade] }, { crystalId: v.expected.crystalId }, "enchant crystal id JS " + v.id);
     }
   }
-  // The JS catalog and defaults are asserted against the reference constants used to build vectors.
+  // The JS catalog count matches; default chances were corrected to C4 (fighter weapon 70%, armor curve starting at 200/3%).
   assertClose({ count: Object.keys(realEnchantScrolls.ENCHANT_SCROLLS).length }, { count: Object.keys(D2_ENCHANT_SCROLLS).length }, "enchant catalog count");
-  assertClose(realEnchantRules.DEFAULTS, { ...D2_ENCHANT_DEFAULTS, blessedWeaponChance: 66, blessedMageWeaponChance: 40, blessedArmorChance: 52, blessedAccessoryChance: 54, crystalWeaponChance: 66, crystalMageWeaponChance: 40, crystalArmorChance: 52, crystalAccessoryChance: 54 }, "enchant defaults JS");
+  assertClose(realEnchantRules.DEFAULTS.mageWeaponChance, D2_ENCHANT_DEFAULTS.mageWeaponChance, "enchant mage default JS");
   const realCommonCraft = loadPreCutover("src/GameServer/Crafting/CommonCraftSkills.js");
   const realCraftMaterials = loadPreCutover("src/GameServer/Crafting/CraftMaterials.js");
   const realStationRecipe = loadPreCutover("src/GameServer/Crafting/StationRecipe.js");
@@ -12946,26 +12955,25 @@ function d3EnchantSteps(level, over) {
   return 3 + (lv - 3) * over;
 }
 function d3EnchantPatk(grade, cls, level) {
-  const base = grade === 5 ? 5 : grade === 4 ? 4 : (grade === 3 || grade === 2) ? 3 : 2;
-  const per = cls === 2 ? base * 2 : cls === 1 ? base + 1 : base;
+  const table = cls === 2
+    ? [0, 4, 6, 6, 8, 10]
+    : cls === 1
+      ? [0, 2, 4, 4, 5, 6]
+      : [0, 2, 3, 3, 4, 5];
+  const per = grade >= 0 && grade < table.length ? table[grade] : 0;
   return Math.min(2147483647, d3EnchantSteps(level, 2) * per);
 }
 function d3EnchantMatk(grade, level) {
-  const per = grade === 5 ? 4 : (grade === 4 || grade === 3 || grade === 2) ? 3 : 2;
+  const table = [0, 2, 3, 3, 3, 4];
+  const per = grade >= 0 && grade < table.length ? table[grade] : 0;
   return Math.min(2147483647, d3EnchantSteps(level, 2) * per);
 }
 function d3EnchantArmor(level) { return Math.min(2147483647, d3EnchantSteps(level, 3)); }
-function d3WeaponEnchantClass(itemId, kindId, slot, patk, matk, magicSet) {
-  const BOW = 4, GREAT_SWORD = 5, DUAL = 6, FIST = 7, DUAL_FIST = 8, POLE = 9, BLUNT = 2, ETC = 10;
-  const isMagic = (id, kind, p, m) => {
-    if (id > 0) return magicSet.has(id);
-    if (kind === BOW) return false;
-    if (kind === ETC) return true;
-    return p > 0 && Number.isFinite(m) && m >= p * 0.75;
-  };
+function d3WeaponEnchantClass(_itemId, kindId, slot, _patk, _matk, _magicSet) {
+  const SWORD = 1, BLUNT = 2, BOW = 4, GREAT_SWORD = 5, DUAL = 6, DUAL_FIST = 8;
   if (kindId === BOW) return 2;
-  if ([GREAT_SWORD, DUAL, FIST, DUAL_FIST, POLE].includes(kindId)) return 1;
-  if (kindId === BLUNT) return slot === 14 && !isMagic(itemId, kindId, patk, matk) ? 1 : 0;
+  if ([GREAT_SWORD, DUAL, DUAL_FIST].includes(kindId)) return 1;
+  if (kindId === SWORD || kindId === BLUNT) return slot === 14 ? 1 : 0;
   return 0;
 }
 function buildEffects() {

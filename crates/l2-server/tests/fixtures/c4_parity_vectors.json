@@ -255,7 +255,7 @@
         "killerLevel": 78,
         "npcLevel": 5,
         "expectedExp": 0.010318469325182753,
-        "expectedSp": 0.00004127387730073101
+        "expectedSp": 4.127387730073101e-05
       },
       {
         "label": "mob10_killer10",
@@ -4517,7 +4517,7 @@
         "maxLoad": 100,
         "expectedGrade": 3,
         "expectedRunSpdPct": 50,
-        "expectedRegenPct": 10,
+        "expectedRegenPct": 50,
         "expectedBlocksCombat": true,
         "expectedBlocksMove": false
       },
@@ -4526,7 +4526,7 @@
         "maxLoad": 100,
         "expectedGrade": 3,
         "expectedRunSpdPct": 50,
-        "expectedRegenPct": 10,
+        "expectedRegenPct": 50,
         "expectedBlocksCombat": true,
         "expectedBlocksMove": false
       },
@@ -4749,7 +4749,7 @@
     "weaponEnchantChancePct": [
       {
         "isMagic": false,
-        "expected": 66
+        "expected": 70
       },
       {
         "isMagic": true,

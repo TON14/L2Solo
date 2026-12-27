@@ -1655,7 +1655,7 @@
         "level": 1
       },
       "expected": {
-        "bonus": 2
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1682,7 +1682,7 @@
         "level": 2
       },
       "expected": {
-        "bonus": 4
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1709,7 +1709,7 @@
         "level": 3
       },
       "expected": {
-        "bonus": 6
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1736,7 +1736,7 @@
         "level": 4
       },
       "expected": {
-        "bonus": 10
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1763,7 +1763,7 @@
         "level": 5
       },
       "expected": {
-        "bonus": 14
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1790,7 +1790,7 @@
         "level": 6
       },
       "expected": {
-        "bonus": 18
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1817,7 +1817,7 @@
         "level": 8
       },
       "expected": {
-        "bonus": 26
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1844,7 +1844,7 @@
         "level": 10
       },
       "expected": {
-        "bonus": 34
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1871,7 +1871,7 @@
         "level": 12
       },
       "expected": {
-        "bonus": 42
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1898,7 +1898,7 @@
         "level": 16
       },
       "expected": {
-        "bonus": 58
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1979,7 +1979,7 @@
         "level": 1
       },
       "expected": {
-        "bonus": 3
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2006,7 +2006,7 @@
         "level": 2
       },
       "expected": {
-        "bonus": 6
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2033,7 +2033,7 @@
         "level": 3
       },
       "expected": {
-        "bonus": 9
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2060,7 +2060,7 @@
         "level": 4
       },
       "expected": {
-        "bonus": 15
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2087,7 +2087,7 @@
         "level": 5
       },
       "expected": {
-        "bonus": 21
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2114,7 +2114,7 @@
         "level": 6
       },
       "expected": {
-        "bonus": 27
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2141,7 +2141,7 @@
         "level": 8
       },
       "expected": {
-        "bonus": 39
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2168,7 +2168,7 @@
         "level": 10
       },
       "expected": {
-        "bonus": 51
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2195,7 +2195,7 @@
         "level": 12
       },
       "expected": {
-        "bonus": 63
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2222,7 +2222,7 @@
         "level": 16
       },
       "expected": {
-        "bonus": 87
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2303,7 +2303,7 @@
         "level": 1
       },
       "expected": {
-        "bonus": 4
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2330,7 +2330,7 @@
         "level": 2
       },
       "expected": {
-        "bonus": 8
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2357,7 +2357,7 @@
         "level": 3
       },
       "expected": {
-        "bonus": 12
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2384,7 +2384,7 @@
         "level": 4
       },
       "expected": {
-        "bonus": 20
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2411,7 +2411,7 @@
         "level": 5
       },
       "expected": {
-        "bonus": 28
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2438,7 +2438,7 @@
         "level": 6
       },
       "expected": {
-        "bonus": 36
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2465,7 +2465,7 @@
         "level": 8
       },
       "expected": {
-        "bonus": 52
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2492,7 +2492,7 @@
         "level": 10
       },
       "expected": {
-        "bonus": 68
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2519,7 +2519,7 @@
         "level": 12
       },
       "expected": {
-        "bonus": 84
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2546,7 +2546,7 @@
         "level": 16
       },
       "expected": {
-        "bonus": 116
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2951,7 +2951,7 @@
         "level": 1
       },
       "expected": {
-        "bonus": 3
+        "bonus": 2
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2978,7 +2978,7 @@
         "level": 2
       },
       "expected": {
-        "bonus": 6
+        "bonus": 4
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -3005,7 +3005,7 @@
         "level": 3
       },
       "expected": {
-        "bonus": 9
+        "bonus": 6
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -3032,7 +3032,7 @@
         "level": 4
       },
       "expected": {
-        "bonus": 15
+        "bonus": 10
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -3059,7 +3059,7 @@
         "level": 5
       },
       "expected": {
-        "bonus": 21
+        "bonus": 14
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -3086,7 +3086,7 @@
         "level": 6
       },
       "expected": {
-        "bonus": 27
+        "bonus": 18
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -3113,7 +3113,7 @@
         "level": 8
       },
       "expected": {
-        "bonus": 39
+        "bonus": 26
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -3140,7 +3140,7 @@
         "level": 10
       },
       "expected": {
-        "bonus": 51
+        "bonus": 34
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -3167,7 +3167,7 @@
         "level": 12
       },
       "expected": {
-        "bonus": 63
+        "bonus": 42
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -3194,7 +3194,7 @@
         "level": 16
       },
       "expected": {
-        "bonus": 87
+        "bonus": 58
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7484,7 +7484,7 @@
         "level": 1
       },
       "expected": {
-        "bonus": 2
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7510,7 +7510,7 @@
         "level": 2
       },
       "expected": {
-        "bonus": 4
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7536,7 +7536,7 @@
         "level": 3
       },
       "expected": {
-        "bonus": 6
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7562,7 +7562,7 @@
         "level": 4
       },
       "expected": {
-        "bonus": 10
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7588,7 +7588,7 @@
         "level": 5
       },
       "expected": {
-        "bonus": 14
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7614,7 +7614,7 @@
         "level": 6
       },
       "expected": {
-        "bonus": 18
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7640,7 +7640,7 @@
         "level": 8
       },
       "expected": {
-        "bonus": 26
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7666,7 +7666,7 @@
         "level": 10
       },
       "expected": {
-        "bonus": 34
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7692,7 +7692,7 @@
         "level": 12
       },
       "expected": {
-        "bonus": 42
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -7718,7 +7718,7 @@
         "level": 16
       },
       "expected": {
-        "bonus": 58
+        "bonus": 0
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -9720,7 +9720,7 @@
         "matk": 0
       },
       "expected": {
-        "weaponClass": 1,
+        "weaponClass": 0,
         "isMagicWeapon": false
       },
       "provenance": {
@@ -9778,7 +9778,7 @@
         "matk": 100
       },
       "expected": {
-        "weaponClass": 0,
+        "weaponClass": 1,
         "isMagicWeapon": true
       },
       "provenance": {
@@ -9807,7 +9807,7 @@
         "matk": 0
       },
       "expected": {
-        "weaponClass": 0,
+        "weaponClass": 1,
         "isMagicWeapon": true
       },
       "provenance": {

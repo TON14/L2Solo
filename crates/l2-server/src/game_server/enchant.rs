@@ -107,10 +107,27 @@ pub(super) fn validate_enchant_plan<'a>(
             tmpl.p_atk,
             tmpl.m_atk,
         );
+    let grade_id = match grade.as_str() {
+        "D" => 1,
+        "C" => 2,
+        "B" => 3,
+        "A" => 4,
+        "S" => 5,
+        _ => 0,
+    };
+    let is_full_body = category == EnchantCategory::Armor && canonical_slot == 15;
     let chance = if is_safe {
         100.0
     } else {
-        enchant_chance(category, scroll_rule.scroll_type, is_magic, config)
+        enchant_chance(
+            category,
+            scroll_rule.scroll_type,
+            is_magic,
+            grade_id,
+            is_full_body,
+            old_level,
+            config,
+        )
     };
     let blessed = scroll_rule.scroll_type == EnchantScrollType::Blessed;
 
@@ -285,10 +302,13 @@ impl GameRuntime {
                     .get_item(target_self_id)
                     .map(|it| it.cristals)
                     .unwrap_or(0);
+                let is_full_body = category == EnchantCategory::Armor
+                    && super::items::item_canonical_slot(&self.world_data, target) == 15;
                 let crystal_amount = break_crystal_yield(
                     base_crystals,
                     &grade,
                     category == EnchantCategory::Weapon,
+                    is_full_body,
                     old_level,
                 );
                 let crystal_name = self
@@ -411,20 +431,22 @@ impl GameRuntime {
                     )
                 };
                 queue_send(&mut state.sessions, conn_id, &break_msg, outbound);
-                let crystal_msg = encode_console_text(
-                    CONSOLE_EARNED_AMOUNT_OF,
-                    &[
-                        ConsoleParam::Int {
-                            kind: CONSOLE_PARAM_ITEM,
-                            value: crystal_id as i32,
-                        },
-                        ConsoleParam::Int {
-                            kind: CONSOLE_PARAM_NUMBER,
-                            value: crystal_amount,
-                        },
-                    ],
-                );
-                queue_send(&mut state.sessions, conn_id, &crystal_msg, outbound);
+                if crystal_amount > 0 {
+                    let crystal_msg = encode_console_text(
+                        CONSOLE_EARNED_AMOUNT_OF,
+                        &[
+                            ConsoleParam::Int {
+                                kind: CONSOLE_PARAM_ITEM,
+                                value: crystal_id as i32,
+                            },
+                            ConsoleParam::Int {
+                                kind: CONSOLE_PARAM_NUMBER,
+                                value: crystal_amount,
+                            },
+                        ],
+                    );
+                    queue_send(&mut state.sessions, conn_id, &crystal_msg, outbound);
+                }
                 let res = encode_enchant_result(ENCHANT_RESULT_BREAK);
                 queue_send(&mut state.sessions, conn_id, &res, outbound);
             }

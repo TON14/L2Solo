@@ -1635,7 +1635,7 @@
         "config": {}
       },
       "expected": {
-        "chance": 66
+        "chance": 70
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -1685,7 +1685,7 @@
         "config": {}
       },
       "expected": {
-        "chance": 66
+        "chance": 70
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -1735,7 +1735,7 @@
         "config": {}
       },
       "expected": {
-        "chance": 52
+        "chance": 66.66666666666667
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -1760,7 +1760,7 @@
         "config": {}
       },
       "expected": {
-        "chance": 54
+        "chance": 66.66666666666667
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -3235,8 +3235,8 @@
         "level": 1
       },
       "expected": {
-        "crystals": 244,
-        "breakYield": 194
+        "crystals": 245,
+        "breakYield": 195
       },
       "provenance": {
         "method": "reference_formula",
@@ -3259,8 +3259,8 @@
         "level": 3
       },
       "expected": {
-        "crystals": 532,
-        "breakYield": 482
+        "crystals": 535,
+        "breakYield": 485
       },
       "provenance": {
         "method": "reference_formula",
@@ -3283,8 +3283,8 @@
         "level": 4
       },
       "expected": {
-        "crystals": 820,
-        "breakYield": 770
+        "crystals": 825,
+        "breakYield": 775
       },
       "provenance": {
         "method": "reference_formula",
@@ -3307,8 +3307,8 @@
         "level": 5
       },
       "expected": {
-        "crystals": 1108,
-        "breakYield": 1058
+        "crystals": 1115,
+        "breakYield": 1065
       },
       "provenance": {
         "method": "reference_formula",
@@ -3331,8 +3331,8 @@
         "level": 10
       },
       "expected": {
-        "crystals": 2548,
-        "breakYield": 2498
+        "crystals": 2565,
+        "breakYield": 2515
       },
       "provenance": {
         "method": "reference_formula",
@@ -3379,8 +3379,8 @@
         "level": 1
       },
       "expected": {
-        "crystals": 119,
-        "breakYield": 69
+        "crystals": 120,
+        "breakYield": 70
       },
       "provenance": {
         "method": "reference_formula",
@@ -3403,8 +3403,8 @@
         "level": 3
       },
       "expected": {
-        "crystals": 157,
-        "breakYield": 107
+        "crystals": 160,
+        "breakYield": 110
       },
       "provenance": {
         "method": "reference_formula",
@@ -3427,8 +3427,8 @@
         "level": 4
       },
       "expected": {
-        "crystals": 214,
-        "breakYield": 164
+        "crystals": 220,
+        "breakYield": 170
       },
       "provenance": {
         "method": "reference_formula",
@@ -3451,8 +3451,8 @@
         "level": 5
       },
       "expected": {
-        "crystals": 271,
-        "breakYield": 221
+        "crystals": 280,
+        "breakYield": 230
       },
       "provenance": {
         "method": "reference_formula",
@@ -3475,8 +3475,8 @@
         "level": 10
       },
       "expected": {
-        "crystals": 556,
-        "breakYield": 506
+        "crystals": 580,
+        "breakYield": 530
       },
       "provenance": {
         "method": "reference_formula",
@@ -3788,7 +3788,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -3812,7 +3812,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -3836,7 +3836,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -3860,7 +3860,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -3884,7 +3884,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -3908,7 +3908,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -3932,7 +3932,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -3956,7 +3956,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -3980,7 +3980,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -4004,7 +4004,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -4028,7 +4028,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -4052,7 +4052,7 @@
       },
       "expected": {
         "crystals": 100,
-        "breakYield": 50
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -4076,7 +4076,7 @@
       },
       "expected": {
         "crystals": 0,
-        "breakYield": 1
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -4100,7 +4100,7 @@
       },
       "expected": {
         "crystals": 0,
-        "breakYield": 1
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",
@@ -4123,8 +4123,8 @@
         "level": 4
       },
       "expected": {
-        "crystals": 164,
-        "breakYield": 139
+        "crystals": 170,
+        "breakYield": 145
       },
       "provenance": {
         "method": "reference_formula",
@@ -4313,7 +4313,7 @@
         "level": 4
       },
       "expected": {
-        "breakYield": 139
+        "breakYield": 145
       },
       "provenance": {
         "method": "reference_formula",
@@ -4336,7 +4336,7 @@
         "level": 0
       },
       "expected": {
-        "breakYield": 1
+        "breakYield": 0
       },
       "provenance": {
         "method": "reference_formula",

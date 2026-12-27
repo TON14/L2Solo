@@ -3309,8 +3309,17 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                 cfg.safe_max,
                 cfg.safe_max_full,
             );
+            let is_full_body = category == Some(EnchantCategory::Armor) && *slot == 15;
             let success_chance_pct = category.map(|cat| {
-                enchant_chance(cat, parsed_scroll_type, magic_wpn, &cfg)
+                enchant_chance(
+                    cat,
+                    parsed_scroll_type,
+                    magic_wpn,
+                    grade_id,
+                    is_full_body,
+                    *enchant_level,
+                    &cfg,
+                )
             });
             let default_weapon_chance_pct = default_weapon_enchant_chance_pct(magic_wpn);
             let grade_upper = grade.trim().to_ascii_uppercase();
@@ -3321,7 +3330,13 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                 *is_weapon,
                 *enchant_level,
             );
-            let break_yield = break_crystal_yield(*base_crystals, &grade_upper, *is_weapon, *enchant_level);
+            let break_yield = break_crystal_yield(
+                *base_crystals,
+                &grade_upper,
+                *is_weapon,
+                is_full_body,
+                *enchant_level,
+            );
             let scroll_resolved = scroll_id.and_then(resolve_enchant_scroll).map(|spec| {
                 serde_json::json!({
                     "grade": spec.grade,
@@ -4420,7 +4435,7 @@ mod tests {
         assert_eq!(extra_resp.results[0].output["p_def_bonus"], 3);
         assert_eq!(extra_resp.results[1].output["is_safe_next_step"], false);
         assert_eq!(extra_resp.results[2].output["is_magic_weapon"], true);
-        assert_eq!(extra_resp.results[2].output["enchant_class"], l2_c4_rules_core::ENCHANT_CLASS_ONE_HAND_OR_STAFF);
+        assert_eq!(extra_resp.results[2].output["enchant_class"], l2_c4_rules_core::ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE);
         assert_eq!(extra_resp.results[3].output["is_magic_weapon"], false);
         assert_eq!(extra_resp.results[3].output["enchant_class"], l2_c4_rules_core::ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE);
 
