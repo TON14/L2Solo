@@ -237215,45 +237215,6 @@
     ]
   },
   {
-    "selfId": "c4_terr_0325",
-    "bounds": [
-      {
-        "locX": -62772,
-        "locY": 180058,
-        "minZ": -4848,
-        "maxZ": -4648
-      },
-      {
-        "locX": -62539,
-        "locY": 180058,
-        "minZ": -4848,
-        "maxZ": -4648
-      },
-      {
-        "locX": -62531,
-        "locY": 182219,
-        "minZ": -4848,
-        "maxZ": -4648
-      },
-      {
-        "locX": -62764,
-        "locY": 182219,
-        "minZ": -4848,
-        "maxZ": -4648
-      }
-    ],
-    "spawns": [
-      {
-        "selfId": 610,
-        "name": "Sentinel Of Water",
-        "coords": [],
-        "total": 1,
-        "respawn": 80,
-        "bias": 0
-      }
-    ]
-  },
-  {
     "selfId": "c4_terr_0326",
     "bounds": [
       {
@@ -237403,45 +237364,6 @@
     ]
   },
   {
-    "selfId": "c4_terr_0329",
-    "bounds": [
-      {
-        "locX": -54028,
-        "locY": 190074,
-        "minZ": -4544,
-        "maxZ": -4344
-      },
-      {
-        "locX": -53631,
-        "locY": 190074,
-        "minZ": -4544,
-        "maxZ": -4344
-      },
-      {
-        "locX": -53631,
-        "locY": 190476,
-        "minZ": -4544,
-        "maxZ": -4344
-      },
-      {
-        "locX": -54028,
-        "locY": 190476,
-        "minZ": -4544,
-        "maxZ": -4344
-      }
-    ],
-    "spawns": [
-      {
-        "selfId": 613,
-        "name": "Lafi Lizardman",
-        "coords": [],
-        "total": 1,
-        "respawn": 80,
-        "bias": 0
-      }
-    ]
-  },
-  {
     "selfId": "c4_terr_0330",
     "bounds": [
       {
@@ -237516,210 +237438,6 @@
         "total": 3,
         "respawn": 80,
         "bias": 25
-      }
-    ]
-  },
-  {
-    "selfId": "c4_terr_0332",
-    "bounds": [
-      {
-        "locX": -60659,
-        "locY": 188028,
-        "minZ": -4548,
-        "maxZ": -4348
-      },
-      {
-        "locX": -60204,
-        "locY": 188028,
-        "minZ": -4548,
-        "maxZ": -4348
-      },
-      {
-        "locX": -60204,
-        "locY": 188498,
-        "minZ": -4548,
-        "maxZ": -4348
-      },
-      {
-        "locX": -60659,
-        "locY": 188498,
-        "minZ": -4548,
-        "maxZ": -4348
-      }
-    ],
-    "spawns": [
-      {
-        "selfId": 613,
-        "name": "Lafi Lizardman",
-        "coords": [],
-        "total": 1,
-        "respawn": 80,
-        "bias": 0
-      }
-    ]
-  },
-  {
-    "selfId": "c4_terr_0333",
-    "bounds": [
-      {
-        "locX": -54654,
-        "locY": 188040,
-        "minZ": -4552,
-        "maxZ": -4352
-      },
-      {
-        "locX": -54197,
-        "locY": 188040,
-        "minZ": -4552,
-        "maxZ": -4352
-      },
-      {
-        "locX": -54193,
-        "locY": 188497,
-        "minZ": -4552,
-        "maxZ": -4352
-      },
-      {
-        "locX": -54650,
-        "locY": 188497,
-        "minZ": -4552,
-        "maxZ": -4352
-      }
-    ],
-    "spawns": [
-      {
-        "selfId": 613,
-        "name": "Lafi Lizardman",
-        "coords": [],
-        "total": 1,
-        "respawn": 80,
-        "bias": 0
-      }
-    ]
-  },
-  {
-    "selfId": "c4_terr_0334",
-    "bounds": [
-      {
-        "locX": -55871,
-        "locY": 180444,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55696,
-        "locY": 180444,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55581,
-        "locY": 180586,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55585,
-        "locY": 180693,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55698,
-        "locY": 180806,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55853,
-        "locY": 180806,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55968,
-        "locY": 180683,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55968,
-        "locY": 180585,
-        "minZ": -4556,
-        "maxZ": -4356
-      }
-    ],
-    "spawns": [
-      {
-        "selfId": 613,
-        "name": "Lafi Lizardman",
-        "coords": [],
-        "total": 1,
-        "respawn": 80,
-        "bias": 0
-      }
-    ]
-  },
-  {
-    "selfId": "c4_terr_0335",
-    "bounds": [
-      {
-        "locX": -55059,
-        "locY": 180446,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -54883,
-        "locY": 180446,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -54769,
-        "locY": 180589,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -54772,
-        "locY": 180695,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -54885,
-        "locY": 180808,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55041,
-        "locY": 180808,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55155,
-        "locY": 180685,
-        "minZ": -4556,
-        "maxZ": -4356
-      },
-      {
-        "locX": -55155,
-        "locY": 180587,
-        "minZ": -4556,
-        "maxZ": -4356
-      }
-    ],
-    "spawns": [
-      {
-        "selfId": 613,
-        "name": "Lafi Lizardman",
-        "coords": [],
-        "total": 1,
-        "respawn": 80,
-        "bias": 0
       }
     ]
   },
@@ -241536,57 +241254,6 @@
         "locY": 15913,
         "minZ": 5958,
         "maxZ": 6158
-      }
-    ],
-    "spawns": [
-      {
-        "selfId": 1070,
-        "name": "Seal Archangel",
-        "coords": [],
-        "total": 1,
-        "respawn": 250,
-        "bias": 80
-      }
-    ]
-  },
-  {
-    "selfId": "c4_terr_0416",
-    "bounds": [
-      {
-        "locX": 114389,
-        "locY": 14852,
-        "minZ": 5959,
-        "maxZ": 6159
-      },
-      {
-        "locX": 114880,
-        "locY": 14839,
-        "minZ": 5959,
-        "maxZ": 6159
-      },
-      {
-        "locX": 115326,
-        "locY": 15015,
-        "minZ": 5959,
-        "maxZ": 6159
-      },
-      {
-        "locX": 115012,
-        "locY": 15366,
-        "minZ": 5959,
-        "maxZ": 6159
-      },
-      {
-        "locX": 114259,
-        "locY": 15374,
-        "minZ": 5959,
-        "maxZ": 6159
-      },
-      {
-        "locX": 114057,
-        "locY": 14979,
-        "minZ": 5959,
-        "maxZ": 6159
       }
     ],
     "spawns": [
@@ -301606,14 +301273,6 @@
     ],
     "spawns": [
       {
-        "selfId": 1396,
-        "name": "Carrion Scarab",
-        "coords": [],
-        "total": 3,
-        "respawn": 60,
-        "bias": 0
-      },
-      {
         "selfId": 1398,
         "name": "Soldier Scarab",
         "coords": [],
@@ -301630,28 +301289,12 @@
         "bias": 40
       },
       {
-        "selfId": 1399,
-        "name": "Soldier Scarab",
-        "coords": [],
-        "total": 1,
-        "respawn": 60,
-        "bias": 0
-      },
-      {
         "selfId": 1403,
         "name": "Katraxis",
         "coords": [],
         "total": 2,
         "respawn": 90,
         "bias": 25
-      },
-      {
-        "selfId": 1403,
-        "name": "Katraxis",
-        "coords": [],
-        "total": 3,
-        "respawn": 60,
-        "bias": 0
       }
     ]
   },
@@ -301685,14 +301328,6 @@
     ],
     "spawns": [
       {
-        "selfId": 1396,
-        "name": "Carrion Scarab",
-        "coords": [],
-        "total": 3,
-        "respawn": 60,
-        "bias": 0
-      },
-      {
         "selfId": 1398,
         "name": "Soldier Scarab",
         "coords": [],
@@ -301709,28 +301344,12 @@
         "bias": 40
       },
       {
-        "selfId": 1399,
-        "name": "Soldier Scarab",
-        "coords": [],
-        "total": 1,
-        "respawn": 60,
-        "bias": 0
-      },
-      {
         "selfId": 1403,
         "name": "Katraxis",
         "coords": [],
         "total": 2,
         "respawn": 90,
         "bias": 25
-      },
-      {
-        "selfId": 1403,
-        "name": "Katraxis",
-        "coords": [],
-        "total": 3,
-        "respawn": 60,
-        "bias": 0
       }
     ]
   },
@@ -301764,14 +301383,6 @@
     ],
     "spawns": [
       {
-        "selfId": 1397,
-        "name": "Carrion Scarab",
-        "coords": [],
-        "total": 3,
-        "respawn": 60,
-        "bias": 0
-      },
-      {
         "selfId": 1398,
         "name": "Soldier Scarab",
         "coords": [],
@@ -301788,28 +301399,12 @@
         "bias": 40
       },
       {
-        "selfId": 1399,
-        "name": "Soldier Scarab",
-        "coords": [],
-        "total": 1,
-        "respawn": 60,
-        "bias": 0
-      },
-      {
         "selfId": 1403,
         "name": "Katraxis",
         "coords": [],
         "total": 2,
         "respawn": 90,
         "bias": 25
-      },
-      {
-        "selfId": 1403,
-        "name": "Katraxis",
-        "coords": [],
-        "total": 3,
-        "respawn": 60,
-        "bias": 0
       }
     ]
   },
@@ -301843,14 +301438,6 @@
     ],
     "spawns": [
       {
-        "selfId": 1397,
-        "name": "Carrion Scarab",
-        "coords": [],
-        "total": 3,
-        "respawn": 60,
-        "bias": 0
-      },
-      {
         "selfId": 1398,
         "name": "Soldier Scarab",
         "coords": [],
@@ -301867,28 +301454,12 @@
         "bias": 40
       },
       {
-        "selfId": 1399,
-        "name": "Soldier Scarab",
-        "coords": [],
-        "total": 1,
-        "respawn": 60,
-        "bias": 0
-      },
-      {
         "selfId": 1403,
         "name": "Katraxis",
         "coords": [],
         "total": 2,
         "respawn": 90,
         "bias": 25
-      },
-      {
-        "selfId": 1403,
-        "name": "Katraxis",
-        "coords": [],
-        "total": 3,
-        "respawn": 60,
-        "bias": 0
       }
     ]
   },
