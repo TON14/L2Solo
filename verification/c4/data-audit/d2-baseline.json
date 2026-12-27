@@ -18,7 +18,7 @@
   ],
   "sourceFiles": {
     "crates/l2-items-core/src/npc_shop_buy_lists_data.rs": "8c2aa31186b7737885b9f990bd85479f35bcf932aecf761aa2db536cec415a7b",
-    "crates/l2-server/src/data_loader.rs": "03724da40e163a9700dd05f73acc9410212a890b6b20086dbe01063dc1a0664f",
+    "crates/l2-server/src/data_loader.rs": "21b1a8a4a6daa3ded325ae460f6a7c6b8fef9bbb5c918f1e328224bb31e1550d",
     "data/Items/Armors/armors.json": "c1a57ac1ed43e88720eb29d574a46966f6a1d2b0b02a6272500d861afe53c231",
     "data/Items/Armors/c4_a_grade.json": "4d09b9ba9779a57e884ecd0817d7b982a8f7f69c1039d8f246f682a76464266d",
     "data/Items/Armors/c4_b_grade.json": "48df418caf80ef4fa74c79379005ca22fd02bd19d109014e88bfcdd86b4d3779",
@@ -138,6 +138,7 @@
     "data/Npcs/Rewards/c4_ketra_orc_outpost.json": "2c2cc7624578dd39618a16894e267284ffadc1cf4a2004648f368e33145408d9",
     "data/Npcs/Rewards/c4_low_level_raid_bosses.json": "ed55318f691e1daa417383467351be1e10147beda8bf8657dd31a593ce01d45d",
     "data/Npcs/Rewards/c4_maille_lizardmen.json": "a21669bb4e69b71e8377de3bd6cccc531dde80682aeab7d29d0c48ce9983bc97",
+    "data/Npcs/Rewards/c4_missing_active_npcs.json": "817c93ee620c7cd947a8c438c21ff4a1a00693bcced744c849bacf88ef2a2452",
     "data/Npcs/Rewards/c4_mobius_monsters.json": "66aa9b3e90473423cdb7f722f9d0e0cd6392564c90a57a4f7fcc7540d5b1aa72",
     "data/Npcs/Rewards/c4_necropolis_of_ascetics.json": "80cfe5c2f466bc9b5bb45828521acf14a404e369a34fdae14a22fe8c224a7bab",
     "data/Npcs/Rewards/c4_necropolis_of_martyrs.json": "2c84a01132a27e807e38022bdf02b90d978be2ea9093ac687aa73c9dbe7af746",
@@ -198,6 +199,7 @@
     "data/Npcs/c4_legacy_monsters.json": "3d014d3aea37143edb73e7212ac9c200540235f6713dfe0dafee9e1371e25cd8",
     "data/Npcs/c4_low_level_raid_bosses.json": "6a016eb65d32b6d775da7d6f47f64d17f470cea7b155151eab5b8a00b0d41248",
     "data/Npcs/c4_maille_lizardmen.json": "80310795cff79adc13b429086c047b1373f10621b35c0e546c58d3e881863942",
+    "data/Npcs/c4_missing_active_npcs.json": "f29a0c7fc7ce53e5bec17eca48bb4cbe624ed60a197a1664b233a6383df2e796",
     "data/Npcs/c4_mobius_monsters.json": "9ef7a2f901ee1f50cd4c0c03051614a6ecc85dea7145ac9c2e79f64740c4b7d0",
     "data/Npcs/c4_necropolis_of_ascetics.json": "c6eef8d2dbf83997f53c605f36031ad613fda6a06dfe71f0fe3060ed1f07da39",
     "data/Npcs/c4_necropolis_of_martyrs.json": "14958367b9bdc20312b64a6daca54f039fec71ad26cf98219266034c3dce569e",
@@ -289,7 +291,7 @@
         "missingReferences": 0
       },
       "rewards": {
-        "itemReferences": 19785,
+        "itemReferences": 22329,
         "missingReferences": 0
       },
       "questRewards": {
@@ -459,16 +461,16 @@
     },
     "rewards": {
       "directory": "data/Npcs/Rewards",
-      "files": 51,
-      "loaderManifestFiles": 51,
+      "files": 52,
+      "loaderManifestFiles": 52,
       "unlistedRewardFiles": [],
       "missingLoaderFiles": [],
-      "rows": 3371,
+      "rows": 3610,
       "rowsWithoutSelfId": 0,
-      "groups": 8199,
-      "rewardGroups": 4605,
-      "spoilGroups": 3594,
-      "itemReferences": 19785,
+      "groups": 9308,
+      "rewardGroups": 5222,
+      "spoilGroups": 4086,
+      "itemReferences": 22329,
       "missingItemReferences": 0,
       "emptyItemGroups": 0,
       "badGroupLists": 0,
@@ -654,7 +656,7 @@
       "unreferencedLists": [
         71
       ],
-      "npcSourceFiles": 67,
+      "npcSourceFiles": 68,
       "inlineLateTownNpcIds": [
         8275,
         8320,

@@ -5014,6 +5014,7 @@ const NPC_REWARD_ZONE_FILES: &[&str] = &[
     "c4_raid_bosses.json",
     "c4_raid_boss_minions.json",
     "c4_group_leader_minions.json",
+    "c4_missing_active_npcs.json",
 ];
 
 fn parse_reward_groups(value: Option<&JsonValue>) -> Vec<DropGroup> {
@@ -7273,11 +7274,11 @@ mod tests {
         assert_eq!(gremlin_area.spawns[0].total, 10);
 
         // Verify the NPC reward catalog is loaded in DataCache.npcRewards order:
-        // quest-NPC rewards, rewards.json (minus 135), all 50 per-zone files, and
-        // the GrandBosses.epicDrops overlay. The catalog has 3378 unique NPC rows
-        // (+3 Grand Bosses: Baium 12372, Zaken 12374, Valakas 12899).
-        assert_eq!(world.static_world.reward_rows_len(), 3378);
-        assert_eq!(world.static_world.rewards_len(), 3378);
+        // quest-NPC rewards, rewards.json (minus 135), all 51 per-zone files, and
+        // the GrandBosses.epicDrops overlay. The catalog has 3617 unique NPC rows
+        // (+3 Grand Bosses: Baium 12372, Zaken 12374, Valakas 12899; +239 c4_missing_active_npcs.json).
+        assert_eq!(world.static_world.reward_rows_len(), 3617);
+        assert_eq!(world.static_world.rewards_len(), 3617);
         let gremlin_reward = world.static_world.get_reward(5198).expect("Gremlin reward");
         assert_eq!(gremlin_reward.rewards.len(), 1);
         let gremlin_adena = &gremlin_reward.rewards[0];
@@ -7421,7 +7422,8 @@ mod tests {
         // + 3 Grand Bosses (12372, 12374, 12899) + 8 Innadril/Goddard castle NPCs (12600, 12601, 12606, 12613, 12790, 12791, 12792, 12824) = 3,931.
         // + 2 Seven Signs Gnosis herald NPCs (8093 Preacher of Doom, 8094 Orator of Revelations) = 3,933.
         // + 600 enchanted summon templates (13253..=13852) in summons.json = 4,533.
-        assert_eq!(world.npc_templates.len(), 4533);
+        // + 1,048 active C4 NPC templates in c4_missing_active_npcs.json = 5,581.
+        assert_eq!(world.npc_templates.len(), 5581);
         // Added quest NPCs must carry collision.size (not silently fall back to 16.0).
         for &(id, expected_size) in &[
             (8147_u32, 17.5_f64),
@@ -7793,9 +7795,11 @@ mod tests {
         // + 3 Grand Bosses carrying traits.race (12372 construct, 12374 undead, 12899 dragon) = 2,402.
         // + 600 enchanted summon templates (13253..=13852) carrying traits.race = 3,002
         // (+150 animal, +60 construct -> +210 race bonus stat = 1,009; +90 undead = 458).
+        // + 1,048 active C4 NPC templates in c4_missing_active_npcs.json carrying traits.race = 4,050
+        // (+229 race bonus stat = 1,238; +586 undead = 1,044).
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
-            3002,
+            4050,
             "templates with traits.race"
         );
         assert_eq!(
@@ -7803,12 +7807,12 @@ mod tests {
                 .iter()
                 .filter(|t| l2_hot_combat_core::race_stat(&t.race).is_some())
                 .count(),
-            1009,
+            1238,
             "templates mapping to a race bonus stat"
         );
         assert_eq!(
             templates.iter().filter(|t| t.undead).count(),
-            458,
+            1044,
             "undead templates under NpcTraits.isUndead"
         );
         assert_eq!(
