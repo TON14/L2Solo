@@ -16993,6 +16993,7 @@ const CANONICAL_CLAN_HALL_IDS: [i64; 27] = [
     22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
     48, 49, 50,
 ];
+const CANONICAL_CONTESTABLE_CLAN_HALL_IDS: [i64; 3] = [21, 34, 35];
 const CANONICAL_CLAN_HALL_DOOR_COUNT: usize = 58;
 const CANONICAL_CLAN_HALL_SUPPORT_TIERS: usize = 8;
 const CLAN_HALL_PAGE_SIZE: usize = 10;
@@ -17015,23 +17016,39 @@ fn audit_clan_hall_catalog_static(
         .get("halls")
         .and_then(Value::as_array)
         .ok_or_else(|| "data/ClanHalls/catalog.json missing halls array".to_string())?;
-    if halls.len() != CANONICAL_CLAN_HALL_IDS.len() {
+    let expected_total = CANONICAL_CLAN_HALL_IDS.len() + CANONICAL_CONTESTABLE_CLAN_HALL_IDS.len();
+    if halls.len() != expected_total {
         return Err(format!(
-            "data/ClanHalls/catalog.json defines {} clan halls, expected canonical {}",
+            "data/ClanHalls/catalog.json defines {} clan halls, expected canonical {} ({} auctionable + {} contestable)",
             halls.len(),
-            CANONICAL_CLAN_HALL_IDS.len()
+            expected_total,
+            CANONICAL_CLAN_HALL_IDS.len(),
+            CANONICAL_CONTESTABLE_CLAN_HALL_IDS.len()
         ));
     }
-    let mut specs = Vec::with_capacity(halls.len());
-    let mut seen_ids = HashSet::new();
+    let mut specs = Vec::with_capacity(CANONICAL_CLAN_HALL_IDS.len());
+    let mut seen_all_ids = HashSet::new();
+    let mut seen_auctionable_ids = HashSet::new();
+    let mut seen_contestable_ids = HashSet::new();
     for h in halls {
         let id = h
             .get("id")
             .and_then(Value::as_i64)
             .filter(|&v| v > 0)
             .ok_or_else(|| format!("catalog hall missing positive id: {h}"))?;
-        if !seen_ids.insert(id) {
+        let auctionable = h
+            .get("auctionable")
+            .map_or(Ok(true), |v| {
+                v.as_bool()
+                    .ok_or_else(|| format!("hall {id} invalid non-boolean auctionable: {v}"))
+            })?;
+        if !seen_all_ids.insert(id) {
             return Err(format!("duplicate clan hall id={id} in catalog.json"));
+        }
+        if auctionable {
+            seen_auctionable_ids.insert(id);
+        } else {
+            seen_contestable_ids.insert(id);
         }
         let name = h
             .get("name")
@@ -17048,17 +17065,23 @@ fn audit_clan_hall_catalog_static(
         let grade = h
             .get("grade")
             .and_then(Value::as_i64)
-            .filter(|&g| (1..=3).contains(&g))
+            .filter(|&g| {
+                if auctionable {
+                    (1..=3).contains(&g)
+                } else {
+                    (31..=33).contains(&g)
+                }
+            })
             .ok_or_else(|| format!("hall {id} invalid grade"))?;
         let minimum_bid = h
             .get("minimumBid")
             .and_then(Value::as_i64)
-            .filter(|&v| v > 0)
+            .filter(|&v| if auctionable { v > 0 } else { v == 0 })
             .ok_or_else(|| format!("hall {id} invalid minimumBid"))?;
         let weekly_rent = h
             .get("weeklyRent")
             .and_then(Value::as_i64)
-            .filter(|&v| v > 0)
+            .filter(|&v| if auctionable { v > 0 } else { v == 0 })
             .ok_or_else(|| format!("hall {id} invalid weeklyRent"))?;
         let _ = h
             .get("managerIds")
@@ -17095,24 +17118,35 @@ fn audit_clan_hall_catalog_static(
         if !(min_x..=max_x).contains(&sx) || !(min_y..=max_y).contains(&sy) || !(min_z..=max_z).contains(&sz) {
             return Err(format!("hall {id} spawn ({sx},{sy},{sz}) outside bounds"));
         }
-        specs.push(ClanHallCatalogSpec {
-            id,
-            name,
-            town,
-            grade,
-            minimum_bid,
-            weekly_rent,
-        });
+        if auctionable {
+            specs.push(ClanHallCatalogSpec {
+                id,
+                name,
+                town,
+                grade,
+                minimum_bid,
+                weekly_rent,
+            });
+        }
     }
 
     let expected_ids: HashSet<i64> = CANONICAL_CLAN_HALL_IDS.into_iter().collect();
-    if seen_ids != expected_ids {
-        let missing: Vec<i64> = expected_ids.difference(&seen_ids).copied().collect();
-        let extra: Vec<i64> = seen_ids.difference(&expected_ids).copied().collect();
+    if seen_auctionable_ids != expected_ids {
+        let missing: Vec<i64> = expected_ids.difference(&seen_auctionable_ids).copied().collect();
+        let extra: Vec<i64> = seen_auctionable_ids.difference(&expected_ids).copied().collect();
         return Err(format!(
-            "data/ClanHalls/catalog.json hall ID set mismatch: missing={missing:?} extra={extra:?}"
+            "data/ClanHalls/catalog.json auctionable hall ID set mismatch: missing={missing:?} extra={extra:?}"
         ));
     }
+    let expected_contestable: HashSet<i64> = CANONICAL_CONTESTABLE_CLAN_HALL_IDS.into_iter().collect();
+    if seen_contestable_ids != expected_contestable {
+        let missing: Vec<i64> = expected_contestable.difference(&seen_contestable_ids).copied().collect();
+        let extra: Vec<i64> = seen_contestable_ids.difference(&expected_contestable).copied().collect();
+        return Err(format!(
+            "data/ClanHalls/catalog.json contestable hall ID set mismatch: missing={missing:?} extra={extra:?}"
+        ));
+    }
+    let seen_ids = seen_auctionable_ids;
 
     let doors_doc = read_json_file(&ch_dir.join("doors.json"))?;
     let doors = doors_doc
@@ -19117,6 +19151,35 @@ mod tests {
         let one_hall = serde_json::json!({ "halls": [full_cat["halls"][0].clone()] });
         let one_door = serde_json::json!([full_doors[0].clone()]);
         assert!(audit_clan_hall_catalog_static(&mk_fixture("trunc", one_hall, one_door)).is_err());
+
+        let mut bad_contestable_grade = full_cat.clone();
+        if let Some(h) = bad_contestable_grade["halls"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|h| h["id"] == 21)
+        {
+            h["grade"] = serde_json::json!(1);
+        }
+        assert!(
+            audit_clan_hall_catalog_static(&mk_fixture(
+                "bad_contestable_grade",
+                bad_contestable_grade,
+                full_doors.clone()
+            ))
+            .is_err()
+        );
+
+        let mut bad_auctionable = full_cat.clone();
+        bad_auctionable["halls"][0]["auctionable"] = serde_json::json!("false");
+        assert!(
+            audit_clan_hall_catalog_static(&mk_fixture(
+                "bad_auctionable",
+                bad_auctionable,
+                full_doors.clone()
+            ))
+            .is_err()
+        );
 
         let mut doors_57 = full_doors.as_array().unwrap().clone();
         doors_57.pop();

@@ -1177,7 +1177,7 @@ pub(super) fn handle_bypass_fisherman(
 fn render_fisherman_html(
     state: &WorldState,
     conn_id: u64,
-    _npc_self_id: u32,
+    npc_self_id: u32,
     notice: Option<&str>,
 ) -> String {
     let mut html = String::from("<html><body><font color=\"LEVEL\">Fishermen's Guild</font><br>");
@@ -1208,6 +1208,9 @@ fn render_fisherman_html(
     ));
     html.push_str("<a action=\"bypass -h buy-shop npc\">Buy fishing supplies</a><br>");
     html.push_str("<a action=\"bypass -h sell-shop\">Sell items</a><br>");
+    html.push_str(&format!(
+        "<a action=\"bypass -h html {npc_self_id}-quest\">Quest</a><br>"
+    ));
     html.push_str("<a action=\"bypass -h fisherman info\">Refresh status</a><br>");
     html.push_str("</body></html>");
     html

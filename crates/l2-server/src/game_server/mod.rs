@@ -5850,7 +5850,7 @@ mod tests {
         assert_matches_inventory_golden("drop.SpawnItem.arrivingPeer", "SpawnItem", &spawn_self);
 
         let status_load = build_self_vitals_and_load_status_update(
-            2_000_000, 50.0, 126.4, 25.0, 38.4, 50.56, 50.56, 11831.0, 109020.0,
+            2_000_000, 50.0, 126.4, 25.0, 38.4, 50.56, 50.56, 11841.0, 109020.0,
         );
         assert_matches_inventory_golden(
             "drop.StatusUpdate.curLoad",
@@ -6237,13 +6237,14 @@ mod tests {
         let purchase_pkt = encode_purchase_list(55747.0, 1.0, &buy_rows);
         assert_matches_quests_golden("shop.PurchaseList", "PurchaseList", &purchase_pkt);
 
-        // 3. shop.SellList (adena=54864, items 10, 129, 955, 1060x14, 1835x1000, 1)
-        let sell_specs: [(u32, i64, i64); 6] = [
+        // 3. shop.SellList (adena=54864, items 10, 129, 955, 1060x14, 1835x1000, 5588, 1)
+        let sell_specs: [(u32, i64, i64); 7] = [
             (10, 1, 69),
             (129, 1, 700_000),
             (955, 1, 25_000),
             (1060, 14, 45),
             (1835, 1000, 3),
+            (5588, 1, 1),
             (1, 1, 384),
         ];
         let mut sell_rows = Vec::new();
