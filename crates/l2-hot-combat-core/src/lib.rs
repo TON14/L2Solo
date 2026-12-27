@@ -817,26 +817,39 @@ pub fn attack_times(atk_spd: f64, bow: bool, reuse_delay: f64, reuse_mul: f64) -
     }
 }
 
-/// Hit probability in `[0.2, 0.98]` (`Formulas.hitChance`).
+/// Chronicle 4 physical hit probability in `[0.30, 0.98]`
+/// (https://l2hub.info/c4/guides/combat-mechanics).
+///
+/// Uses the cube-root accuracy/evasion curve, positional multipliers
+/// (front `1.0`, side `1.2`, behind `1.3`), and elevation bonus on
+/// `dz = target_z - actor_z` (`z_diff` across callers is `actor_z - target_z`).
+/// Normal attacks have no global night hit penalty (night penalties come only
+/// from specific skills).
 pub fn hit_chance(accuracy: f64, evasion: f64, context: PositionContext, z_diff: f64) -> f64 {
-    let mut modifier: f64 = 100.0;
-    if z_diff > 50.0 {
-        modifier += 3.0;
-    } else if z_diff < -50.0 {
-        modifier -= 3.0;
-    }
-    if context.behind {
-        modifier += 10.0;
-    } else if !context.front {
-        modifier += 5.0;
-    }
-    if context.night {
-        modifier -= 10.0;
-    }
-    let raw_permille = (80.0 + 2.0 * (finite_or_zero(accuracy) - finite_or_zero(evasion)))
-        * 10.0
-        * modifier
-        / 100.0;
+    let acc = finite_or_zero(accuracy);
+    let eva = finite_or_zero(evasion);
+    let d = ((eva - 23.595812471552115 - acc) * -26811.9).max(0.0);
+    let base = d.cbrt() + 5.0;
+    let loc_bonus = if context.behind {
+        1.3
+    } else if context.front {
+        1.0
+    } else {
+        1.2
+    };
+    let dz = if z_diff.is_finite() { -z_diff } else { 0.0 };
+    let height_bonus = if dz <= -1100.0 {
+        0.0
+    } else if dz <= -300.0 {
+        (dz * 0.125 + 37.5) / 100.0 + 1.0
+    } else if dz <= 100.0 {
+        1.0
+    } else if dz <= 500.0 {
+        (dz * -0.25 + 25.0) / 100.0 + 1.0
+    } else {
+        0.0
+    };
+    let raw_permille = height_bonus * loc_bonus * base * 10.0;
     if raw_permille <= 0.0 {
         return f64::from(clamp_hit_chance_permille(0) as u32) / 1000.0;
     }
@@ -845,7 +858,7 @@ pub fn hit_chance(accuracy: f64, evasion: f64, context: PositionContext, z_diff:
     if frac == 0.0 && whole <= (u64::MAX as f64) {
         (clamp_hit_chance_permille(whole as u64) as f64) / 1000.0
     } else {
-        raw_permille.clamp(200.0, 980.0) / 1000.0
+        raw_permille.clamp(300.0, 980.0) / 1000.0
     }
 }
 
@@ -2038,25 +2051,39 @@ mod tests {
             front: true,
             night: false,
         };
-        assert!((hit_chance(20.0, 20.0, neutral, 0.0) - 0.80).abs() < 1e-12);
-        assert!((hit_chance(200.0, 10.0, neutral, 0.0) - 0.98).abs() < 1e-12);
-        assert!((hit_chance(1.0, 200.0, neutral, 0.0) - 0.20).abs() < 1e-12);
-
-        // Positive control: behind + high ground boosts hit chance over neutral
+        let side = PositionContext {
+            behind: false,
+            front: false,
+            night: false,
+        };
         let behind = PositionContext {
             behind: true,
             front: false,
             night: false,
         };
-        assert!((hit_chance(20.0, 20.0, behind, 60.0) - 0.904).abs() < 1e-12);
+        let base_80_100 = 0.5085375171909481;
+        assert!((hit_chance(80.0, 100.0, neutral, 0.0) - base_80_100).abs() < 1e-12);
+        assert!((hit_chance(80.0, 100.0, side, 0.0) - base_80_100 * 1.2).abs() < 1e-12);
+        assert!((hit_chance(80.0, 100.0, behind, 0.0) - base_80_100 * 1.3).abs() < 1e-12);
+        assert!((hit_chance(20.0, 20.0, neutral, 0.0) - 0.9084615384615383).abs() < 1e-12);
+        assert!((hit_chance(200.0, 10.0, neutral, 0.0) - 0.98).abs() < 1e-12);
+        assert!((hit_chance(1.0, 200.0, neutral, 0.0) - 0.30).abs() < 1e-12);
 
-        // Negative control: night lowers hit chance
+        // Height bonus uses dz = target_z - actor_z = -z_diff.
+        assert!((hit_chance(20.0, 20.0, neutral, -100.0) - 0.9084615384615383).abs() < 1e-12);
+        assert!((hit_chance(20.0, 20.0, neutral, 300.0) - 0.9084615384615383).abs() < 1e-12);
+        assert!((hit_chance(20.0, 20.0, neutral, -300.0) - 0.45423076923076915).abs() < 1e-12);
+        assert!((hit_chance(20.0, 20.0, neutral, 700.0) - 0.45423076923076915).abs() < 1e-12);
+        assert!((hit_chance(20.0, 20.0, neutral, -501.0) - 0.30).abs() < 1e-12);
+        assert!((hit_chance(20.0, 20.0, neutral, 1100.0) - 0.30).abs() < 1e-12);
+
+        // C4 has no global night hit penalty in normal attacks.
         let night = PositionContext {
             behind: false,
             front: true,
             night: true,
         };
-        assert!((hit_chance(20.0, 20.0, night, 0.0) - 0.72).abs() < 1e-12);
+        assert!((hit_chance(80.0, 100.0, night, 0.0) - base_80_100).abs() < 1e-12);
     }
 
     #[test]
@@ -2874,8 +2901,8 @@ mod blow_tests {
         let night = position_context(200.0, 0.0, 100.0, 0.0, 0, true);
         assert!(!day.night);
         assert!(night.night);
-        close(hit_chance(20.0, 20.0, day, 0.0), 0.80, "day neutral hit");
-        close(hit_chance(20.0, 20.0, night, 0.0), 0.72, "night -10% hit");
+        close(hit_chance(20.0, 20.0, day, 0.0), 0.9084615384615383, "day neutral hit");
+        close(hit_chance(20.0, 20.0, night, 0.0), 0.9084615384615383, "no global night hit penalty");
         close(c4_blow_crit_chance_pct(1.01, 45.0), 0.4545, "blow crit pct");
         assert!(c4_blow_crit_rolls(1.01, 45.0, 0.004));
         assert!(!c4_blow_crit_rolls(1.01, 45.0, 0.005));

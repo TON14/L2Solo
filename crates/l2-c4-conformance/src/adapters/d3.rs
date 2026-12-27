@@ -7302,4 +7302,44 @@ mod w6_d3_closure_tests {
         });
         assert!(matches!(summon_pet_cubic(&cubic_bad_id), Outcome::Fail(_)));
     }
+
+    #[test]
+    fn hit_physical_c4_curve_positional_height_and_no_night_penalty() {
+        let base_80_100 = 0.5085375171909481;
+        let front = json!({
+            "inputs": { "accuracy": 80.0, "evasion": 100.0, "context": { "behind": false, "front": true, "night": false }, "zDiff": 0.0 },
+            "expected": { "chance": base_80_100 }
+        });
+        let side = json!({
+            "inputs": { "accuracy": 80.0, "evasion": 100.0, "context": { "behind": false, "front": false, "night": false }, "zDiff": 0.0 },
+            "expected": { "chance": base_80_100 * 1.2 }
+        });
+        let behind = json!({
+            "inputs": { "accuracy": 80.0, "evasion": 100.0, "context": { "behind": true, "front": false, "night": false }, "zDiff": 0.0 },
+            "expected": { "chance": base_80_100 * 1.3 }
+        });
+        let night = json!({
+            "inputs": { "accuracy": 80.0, "evasion": 100.0, "context": { "behind": false, "front": true, "night": true }, "zDiff": 0.0 },
+            "expected": { "chance": base_80_100 }
+        });
+        let uphill = json!({
+            "inputs": { "accuracy": 20.0, "evasion": 20.0, "context": { "behind": false, "front": true, "night": false }, "zDiff": -300.0 },
+            "expected": { "chance": 0.45423076923076915 }
+        });
+        let low_clamp = json!({
+            "inputs": { "accuracy": 0.0, "evasion": 500.0, "context": { "behind": false, "front": true, "night": false }, "zDiff": 0.0 },
+            "expected": { "chance": 0.30 }
+        });
+        let neg_old_linear = json!({
+            "inputs": { "accuracy": 80.0, "evasion": 100.0, "context": { "behind": false, "front": true, "night": false }, "zDiff": 0.0 },
+            "expected": { "chance": 0.40 }
+        });
+        assert_eq!(hit_physical(&front), Outcome::Pass);
+        assert_eq!(hit_physical(&side), Outcome::Pass);
+        assert_eq!(hit_physical(&behind), Outcome::Pass);
+        assert_eq!(hit_physical(&night), Outcome::Pass);
+        assert_eq!(hit_physical(&uphill), Outcome::Pass);
+        assert_eq!(hit_physical(&low_clamp), Outcome::Pass);
+        assert!(matches!(hit_physical(&neg_old_linear), Outcome::Fail(_)));
+    }
 }

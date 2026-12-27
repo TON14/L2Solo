@@ -7937,10 +7937,10 @@ fn check_new_1_10_positional_90_deg_sectors(
         ));
     }
     // Diverging combat formulas across ±45° front/side and ±45° rear/side boundaries:
-    let h_f40 = hit_chance(20.0, 20.0, p_front_40, 0.0);
-    let h_f50 = hit_chance(20.0, 20.0, p_front_50, 0.0);
-    let h_b50 = hit_chance(20.0, 20.0, p_back_50, 0.0);
-    let h_b40 = hit_chance(20.0, 20.0, p_back_40, 0.0);
+    let h_f40 = hit_chance(80.0, 100.0, p_front_40, 0.0);
+    let h_f50 = hit_chance(80.0, 100.0, p_front_50, 0.0);
+    let h_b50 = hit_chance(80.0, 100.0, p_back_50, 0.0);
+    let h_b40 = hit_chance(80.0, 100.0, p_back_40, 0.0);
     if !(h_f40 < h_f50 && (h_f50 - h_b50).abs() < 1e-9 && h_b50 < h_b40) {
         gaps.push(format!(
             "melee_hit_chance_sector_divergence_failed(f40={h_f40:.4}, f50={h_f50:.4}, b50={h_b50:.4}, b40={h_b40:.4})"

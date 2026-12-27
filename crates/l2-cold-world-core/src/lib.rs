@@ -562,8 +562,10 @@ mod tests {
         assert_eq!(mix_no_mdef.spell_per_action, 0.0);
         assert_eq!(expected_hit_chance(f64::NAN, 80.0), 1.0);
         assert_eq!(expected_hit_chance(80.0, f64::NAN), 1.0);
-        assert!((expected_hit_chance(80.0, 80.0) - 0.8).abs() < 1e-12);
-        let mut boundary_rng = SliceRng::new(&[0.8, 0.7999999], 0.8);
+        let expected_80_80 = expected_hit_chance(80.0, 80.0);
+        assert!((expected_80_80 - 0.9084615384615383).abs() < 1e-12);
+        let rolls = [expected_80_80, expected_80_80 - 1e-7];
+        let mut boundary_rng = SliceRng::new(&rolls, expected_80_80);
         assert!(!hit_succeeds(80.0, 80.0, &mut boundary_rng), "rng == hitChance must miss");
         assert!(hit_succeeds(80.0, 80.0, &mut boundary_rng), "rng < hitChance must hit");
 

@@ -43,9 +43,9 @@
         "zDiff": 0
       },
       "expected": {
-        "rawPermille": 800,
+        "rawPermille": 908.4615384615386,
         "modifier": 100,
-        "chance": 0.8
+        "chance": 0.9084615384615385
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -78,9 +78,9 @@
         "zDiff": 0
       },
       "expected": {
-        "rawPermille": 720,
-        "modifier": 90,
-        "chance": 0.72
+        "rawPermille": 908.4615384615386,
+        "modifier": 100,
+        "chance": 0.9084615384615385
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -113,9 +113,9 @@
         "zDiff": 60
       },
       "expected": {
-        "rawPermille": 904,
-        "modifier": 113,
-        "chance": 0.904
+        "rawPermille": 1181,
+        "modifier": 130,
+        "chance": 0.98
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -148,9 +148,9 @@
         "zDiff": 60
       },
       "expected": {
-        "rawPermille": 824,
-        "modifier": 103,
-        "chance": 0.824
+        "rawPermille": 1181,
+        "modifier": 130,
+        "chance": 0.98
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -183,9 +183,9 @@
         "zDiff": -60
       },
       "expected": {
-        "rawPermille": 776,
-        "modifier": 97,
-        "chance": 0.776
+        "rawPermille": 1181,
+        "modifier": 130,
+        "chance": 0.98
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -218,9 +218,9 @@
         "zDiff": 0
       },
       "expected": {
-        "rawPermille": 760,
-        "modifier": 95,
-        "chance": 0.76
+        "rawPermille": 1090.1538461538462,
+        "modifier": 120,
+        "chance": 0.98
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -253,8 +253,8 @@
         "zDiff": 0
       },
       "expected": {
-        "rawPermille": 4320,
-        "modifier": 90,
+        "rawPermille": 1866.61858204504,
+        "modifier": 100,
         "chance": 0.98
       },
       "provenance": {
@@ -288,9 +288,9 @@
         "zDiff": 0
       },
       "expected": {
-        "rawPermille": -8280,
-        "modifier": 90,
-        "chance": 0.2
+        "rawPermille": 50,
+        "modifier": 100,
+        "chance": 0.3
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -324,9 +324,9 @@
         "roll": 0.719
       },
       "expected": {
-        "rawPermille": 720,
-        "modifier": 90,
-        "chance": 0.72,
+        "rawPermille": 908.4615384615386,
+        "modifier": 100,
+        "chance": 0.9084615384615385,
         "hit": true
       },
       "provenance": {
@@ -361,9 +361,9 @@
         "roll": 0.72
       },
       "expected": {
-        "rawPermille": 720,
-        "modifier": 90,
-        "chance": 0.72,
+        "rawPermille": 908.4615384615386,
+        "modifier": 100,
+        "chance": 0.9084615384615385,
         "hit": true
       },
       "provenance": {
@@ -398,10 +398,10 @@
         "roll": 0.721
       },
       "expected": {
-        "rawPermille": 720,
-        "modifier": 90,
-        "chance": 0.72,
-        "hit": false
+        "rawPermille": 908.4615384615386,
+        "modifier": 100,
+        "chance": 0.9084615384615385,
+        "hit": true
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",

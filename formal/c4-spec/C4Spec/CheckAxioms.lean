@@ -680,6 +680,9 @@ import C4Spec.WeaponSets
 #print axioms C4Spec.Proofs.Combat.hitLands_iff
 #print axioms C4Spec.Proofs.Combat.hitLands_inclusive_boundary
 #print axioms C4Spec.Proofs.Combat.hitLands_neutral_boundary
+#print axioms C4Spec.Proofs.Combat.hitLocBonus_values
+#print axioms C4Spec.Proofs.Combat.hitHeightBonus_values
+#print axioms C4Spec.Proofs.Combat.hitChanceC4_bounds
 #print axioms C4Spec.Proofs.Combat.shieldBlockRate_melee
 #print axioms C4Spec.Proofs.Combat.shieldBlockRate_bow
 #print axioms C4Spec.Proofs.Combat.shieldBlockRate_not_facing

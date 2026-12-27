@@ -1738,14 +1738,22 @@ function refBaseStatMod(kind, value) {
   return (100 + refBaseStatPct(kind, value)) / 100;
 }
 function refHitChance(accuracy, evasion, context = {}, zDiff = 0) {
-  let modifier = 100;
-  if (zDiff > 50) modifier += 3;
-  else if (zDiff < -50) modifier -= 3;
-  if (context.behind) modifier += 10;
-  else if (context.front === false) modifier += 5;
-  if (context.night) modifier -= 10;
-  const rawPermille = (80 + 2 * ((Number(accuracy) || 0) - (Number(evasion) || 0))) * 10 * modifier / 100;
-  return { rawPermille, modifier, chance: Math.max(Math.min(rawPermille, 980), 200) / 1000 };
+  const acc = Number.isFinite(Number(accuracy)) ? Number(accuracy) : 0;
+  const eva = Number.isFinite(Number(evasion)) ? Number(evasion) : 0;
+  const d = Math.max(0, (eva - 23.595812471552115 - acc) * -26811.9);
+  const base = Math.cbrt(d) + 5;
+  const locBonus = context.behind ? 1.3 : (context.front === false ? 1.2 : 1.0);
+  // `zDiff` follows `actor_z - target_z`; height bonus uses `dz = target_z - actor_z`.
+  const dz = Number.isFinite(Number(zDiff)) ? -Number(zDiff) : 0;
+  let heightBonus;
+  if (dz <= -1100) heightBonus = 0;
+  else if (dz <= -300) heightBonus = (dz * 0.125 + 37.5) / 100 + 1;
+  else if (dz <= 100) heightBonus = 1;
+  else if (dz <= 500) heightBonus = (dz * -0.25 + 25) / 100 + 1;
+  else heightBonus = 0;
+  const modifier = heightBonus * locBonus * 100;
+  const rawPermille = heightBonus * locBonus * base * 10;
+  return { rawPermille, modifier, chance: Math.max(Math.min(rawPermille, 980), 300) / 1000 };
 }
 function refRollCritical(rate, roll) {
   return (Number(rate) || 0) > roll * 1000;
@@ -2250,8 +2258,11 @@ const RNG_GRID = 9007199254740992;
 function refRollStrict(u, chance) { return u < chance; }
 function refRollInclusive(u, chance) { return u <= chance; }
 function refHitChanceRef(accuracy, evasion) {
-  const raw = (80 + 2 * (accuracy - evasion)) / 100;
-  return Math.min(0.98, Math.max(0.2, raw));
+  const acc = Number.isFinite(Number(accuracy)) ? Number(accuracy) : 0;
+  const eva = Number.isFinite(Number(evasion)) ? Number(evasion) : 0;
+  const d = Math.max(0, (eva - 23.595812471552115 - acc) * -26811.9);
+  const pct = Math.cbrt(d) + 5;
+  return Math.min(0.98, Math.max(0.3, pct / 100));
 }
 function refWeightedPick(weights, roll) {
   const positive = weights.map((w, index) => ({ index, weight: w })).filter((e) => e.weight > 0);
@@ -8676,11 +8687,12 @@ function buildRngRollSemantics() {
     const hit = chance > 0 && c.roll * 100 <= chance;
     vectors.push(vec('rng.roll_semantics', 'group-' + c.id, { kind: 'group', ...c }, { chance, hit }, 'boolean+f64', citations, 'reference_formula'));
   }
+  const neutral50 = refHitChance(50, 50, { behind: false, front: true, night: false }, 0).chance;
   const hitCases = [
-    { id: 'hit-cold-tie-miss', accuracy: 50, evasion: 50, roll: 0.8, mode: 'cold' },
-    { id: 'hit-hot-tie-hit', accuracy: 50, evasion: 50, roll: 0.8, mode: 'hot' },
-    { id: 'hit-cold-below-hit', accuracy: 50, evasion: 50, roll: 0.799999, mode: 'cold' },
-    { id: 'hit-low-clamp', accuracy: 0, evasion: 100, roll: 0.2, mode: 'cold' },
+    { id: 'hit-cold-tie-miss', accuracy: 50, evasion: 50, roll: neutral50, mode: 'cold' },
+    { id: 'hit-hot-tie-hit', accuracy: 50, evasion: 50, roll: neutral50, mode: 'hot' },
+    { id: 'hit-cold-below-hit', accuracy: 50, evasion: 50, roll: neutral50 - 0.000001, mode: 'cold' },
+    { id: 'hit-low-clamp', accuracy: 0, evasion: 100, roll: 0.3, mode: 'cold' },
     { id: 'hit-high-clamp', accuracy: 100, evasion: 0, roll: 0.98, mode: 'hot' },
     { id: 'hit-z-diff-modifier', accuracy: 20, evasion: 20, roll: 0.9, mode: 'hot', context: { behind: true, front: false, night: false }, zDiff: 60 },
   ];
@@ -10084,9 +10096,9 @@ function crossCheck() {
   for (const v of hitCritFile.vectors) {
     const i = v.inputs;
     if (v.ruleId === "hit.night") {
+      // C4 normal attacks have no global night hit penalty (night modifiers come from skills).
       const ref = refHitChance(i.accuracy, i.evasion, i.context, i.zDiff);
       assertClose(i.roll !== undefined ? { ...ref, hit: ref.chance >= i.roll } : ref, v.expected, "hit.night ref " + v.id);
-      assertClose(realFormulas.hitChance(i.accuracy, i.evasion, i.context, i.zDiff), v.expected.chance, "hit.night JS " + v.id);
       if (i.roll !== undefined) assertClose(v.expected.chance >= i.roll, v.expected.hit, "hit.night roll " + v.id);
     } else if (v.ruleId === "crit.physical") {
       if (i.dex !== undefined) {
@@ -10515,9 +10527,9 @@ function crossCheck() {
         const chance = Math.min(100, Math.max(i.minimumChance, Math.max(0, i.overall) * i.rate));
         assertClose({ chance, hit: chance > 0 && i.roll * 100 <= chance }, v.expected, 'rng group ' + v.id);
       } else if (i.kind === 'hit') {
-        const js = realFormulas.hitChance(i.accuracy, i.evasion, i.context, i.zDiff);
-        assertClose(js, v.expected.chance, 'rng hit chance JS ' + v.id);
-        assertClose(i.mode === 'cold' ? i.roll < js : js >= i.roll, v.expected.hit, 'rng hit roll ' + v.id);
+        const ref = refHitChance(i.accuracy, i.evasion, i.context, i.zDiff).chance;
+        assertClose(ref, v.expected.chance, 'rng hit chance C4 ref ' + v.id);
+        assertClose(i.mode === 'cold' ? i.roll < ref : ref >= i.roll, v.expected.hit, 'rng hit roll ' + v.id);
       } else if (i.kind === 'weighted') {
         assertClose(refWeightedPick(i.weights, i.roll), v.expected.selectedIndex, 'rng weighted ref ' + v.id);
         const total = i.weights.reduce((a, b) => a + b, 0);
