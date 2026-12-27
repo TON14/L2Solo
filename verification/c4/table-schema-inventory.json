@@ -86,8 +86,8 @@
     },
     {
       "path": "data/Skills/Active/active.json",
-      "sha256": "b97e8eade504272ddd9f3cb6a0c6fc31baadd075fed63bd2e736f009c066d8df",
-      "bytes": 1686872,
+      "sha256": "87ff294db6767b14a8b29b8696385046246f9670321880aad848ca5c5a9558fb",
+      "bytes": 1686918,
       "rows": 1270,
       "consumers": [
         "resurrect.skill_recovery",
@@ -114,8 +114,8 @@
     },
     {
       "path": "data/Skills/Passive/passive.json",
-      "sha256": "86815683c03eecc3f9c97eb3307174bd78fccca9373999d40daaaf396c7ea50e",
-      "bytes": 400311,
+      "sha256": "45383857ab814bc21ca8370fe329e58747d901e302cc2c0a1e7487fe6efbddab",
+      "bytes": 400313,
       "rows": 564,
       "consumers": [
         "progression.level_up_skills",

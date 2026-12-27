@@ -67911,7 +67911,7 @@
       ]
     },
     "oracle-vectors/olympiad-noblesse.json": {
-      "sha256": "0bb1fe1b7a84c4ea2906e058cb35092c43a805eedefb30cbdf5f4d19ecdc1987",
+      "sha256": "c2fc1c860fe860178c4d951dacd8630c5465830bdaf0d96d0ae1123b5cafb926",
       "rules": [
         "olympiad.competition",
         "olympiad.hero_selection_and_status",

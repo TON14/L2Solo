@@ -736,7 +736,7 @@
     "time": {
       "hitTime": 1000,
       "reuse": 600000,
-      "buff": 15000
+      "buff": 10000
     },
     "levels": [
       {
@@ -894,7 +894,7 @@
       {
         "level": 16,
         "power": 1908,
-        "mp": 92,
+        "mp": 93,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -902,7 +902,7 @@
       {
         "level": 17,
         "power": 1988,
-        "mp": 93,
+        "mp": 94,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -918,7 +918,7 @@
       {
         "level": 19,
         "power": 2153,
-        "mp": 96,
+        "mp": 97,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -4408,7 +4408,7 @@
     "template": {
       "name": "Summon Mechanic Golem",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": -1
     },
     "time": {
@@ -9792,7 +9792,7 @@
       },
       {
         "level": 2,
-        "power": 6332,
+        "power": 6632,
         "mp": 0,
         "hp": 455,
         "itemId": 0,
@@ -9888,7 +9888,7 @@
     "levels": [
       {
         "level": 1,
-        "power": 6,
+        "power": 1,
         "mp": 100,
         "hp": 0,
         "itemId": 0,
@@ -9896,7 +9896,7 @@
       },
       {
         "level": 2,
-        "power": 7,
+        "power": 1,
         "mp": 110,
         "hp": 0,
         "itemId": 0,
@@ -9904,7 +9904,7 @@
       },
       {
         "level": 3,
-        "power": 8,
+        "power": 1,
         "mp": 133,
         "hp": 0,
         "itemId": 0,
@@ -10757,7 +10757,7 @@
     "time": {
       "hitTime": 1500,
       "reuse": 8000,
-      "buff": 60000
+      "buff": 15000
     },
     "levels": [
       {
@@ -10882,7 +10882,7 @@
       },
       {
         "level": 3,
-        "power": 321,
+        "power": 332,
         "mp": 142,
         "hp": 0,
         "itemId": 0,
@@ -13721,7 +13721,7 @@
     "time": {
       "hitTime": 1080,
       "reuse": 11000,
-      "buff": 21000
+      "buff": 20000
     },
     "levels": [
       {
@@ -17418,7 +17418,7 @@
     "template": {
       "name": "Summon Big Boom",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": -1
     },
     "time": {
@@ -20584,7 +20584,7 @@
         "itemCount": 0,
         "mpConsume1": 10,
         "mpConsume2": 38,
-        "magicLevel": 50
+        "magicLevel": 52
       },
       {
         "level": 3,
@@ -20595,7 +20595,7 @@
         "itemCount": 0,
         "mpConsume1": 10,
         "mpConsume2": 42,
-        "magicLevel": 52
+        "magicLevel": 56
       },
       {
         "level": 4,
@@ -20606,7 +20606,7 @@
         "itemCount": 0,
         "mpConsume1": 11,
         "mpConsume2": 43,
-        "magicLevel": 54
+        "magicLevel": 58
       },
       {
         "level": 5,
@@ -20617,7 +20617,7 @@
         "itemCount": 0,
         "mpConsume1": 11,
         "mpConsume2": 44,
-        "magicLevel": 56
+        "magicLevel": 60
       },
       {
         "level": 6,
@@ -20628,7 +20628,7 @@
         "itemCount": 0,
         "mpConsume1": 12,
         "mpConsume2": 46,
-        "magicLevel": 58
+        "magicLevel": 62
       },
       {
         "level": 7,
@@ -20639,7 +20639,7 @@
         "itemCount": 0,
         "mpConsume1": 12,
         "mpConsume2": 48,
-        "magicLevel": 60
+        "magicLevel": 64
       },
       {
         "level": 8,
@@ -20650,7 +20650,7 @@
         "itemCount": 0,
         "mpConsume1": 12,
         "mpConsume2": 50,
-        "magicLevel": 62
+        "magicLevel": 66
       },
       {
         "level": 9,
@@ -20661,7 +20661,7 @@
         "itemCount": 0,
         "mpConsume1": 13,
         "mpConsume2": 51,
-        "magicLevel": 64
+        "magicLevel": 68
       },
       {
         "level": 10,
@@ -20672,7 +20672,7 @@
         "itemCount": 0,
         "mpConsume1": 13,
         "mpConsume2": 52,
-        "magicLevel": 66
+        "magicLevel": 70
       },
       {
         "level": 11,
@@ -20683,7 +20683,7 @@
         "itemCount": 0,
         "mpConsume1": 13,
         "mpConsume2": 54,
-        "magicLevel": 68
+        "magicLevel": 72
       },
       {
         "level": 12,
@@ -20694,7 +20694,7 @@
         "itemCount": 0,
         "mpConsume1": 14,
         "mpConsume2": 55,
-        "magicLevel": 70
+        "magicLevel": 74
       }
     ]
   },
@@ -29861,7 +29861,7 @@
     "time": {
       "hitTime": 4000,
       "reuse": 20000,
-      "buff": 15000
+      "buff": 30000
     },
     "levels": [
       {
@@ -34487,7 +34487,7 @@
       {
         "level": 9,
         "power": 41,
-        "mp": 56,
+        "mp": 57,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0,
@@ -34537,7 +34537,7 @@
       {
         "level": 14,
         "power": 50,
-        "mp": 66,
+        "mp": 67,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0,
@@ -37385,7 +37385,7 @@
       {
         "level": 6,
         "power": 1141,
-        "mp": 57,
+        "mp": 58,
         "hp": 0,
         "itemId": 1458,
         "itemCount": 5,
@@ -37397,7 +37397,7 @@
       {
         "level": 7,
         "power": 1394,
-        "mp": 61,
+        "mp": 62,
         "hp": 0,
         "itemId": 1458,
         "itemCount": 6,
@@ -38647,8 +38647,8 @@
       "distance": -1
     },
     "time": {
-      "hitTime": 0,
-      "reuse": 0,
+      "hitTime": 1500,
+      "reuse": 10000,
       "buff": 0
     },
     "levels": [
@@ -38737,7 +38737,7 @@
   {
     "selfId": 2008,
     "template": {
-      "name": "Crystal scroll of enchant weapon-A grade",
+      "name": "Item - Beast Spirit Shot",
       "passive": false,
       "spell": false,
       "distance": -1
@@ -38761,7 +38761,7 @@
   {
     "selfId": 2009,
     "template": {
-      "name": "Crystal scroll of enchant armor-A grade",
+      "name": "Item - Beast Blessed Spirit Shot",
       "passive": false,
       "spell": false,
       "distance": -1
@@ -39104,7 +39104,7 @@
     },
     "time": {
       "hitTime": 0,
-      "reuse": 0,
+      "reuse": 700,
       "buff": 0
     },
     "levels": [
@@ -39128,7 +39128,7 @@
     },
     "time": {
       "hitTime": 0,
-      "reuse": 0,
+      "reuse": 1500,
       "buff": 0
     },
     "levels": [
@@ -39152,7 +39152,7 @@
     },
     "time": {
       "hitTime": 0,
-      "reuse": 0,
+      "reuse": 3000,
       "buff": 0
     },
     "levels": [
@@ -39169,7 +39169,7 @@
   {
     "selfId": 2026,
     "template": {
-      "name": "Crystal scroll of enchant armor-C grade",
+      "name": "Blessed Scroll of Enchant Weapon (Grade S)",
       "passive": false,
       "spell": false,
       "distance": -1
@@ -39193,7 +39193,7 @@
   {
     "selfId": 2027,
     "template": {
-      "name": "Crystal scroll of enchant weapon-D grade",
+      "name": "Blessed Scroll of Enchant Weapon (Grade A)",
       "passive": false,
       "spell": false,
       "distance": -1
@@ -39217,7 +39217,7 @@
   {
     "selfId": 2028,
     "template": {
-      "name": "Crystal scroll of enchant armor-D grade",
+      "name": "Blessed Scroll of Enchant Weapon (Grade B)",
       "passive": false,
       "spell": false,
       "distance": -1
@@ -39241,7 +39241,7 @@
   {
     "selfId": 2029,
     "template": {
-      "name": "Crystal scroll of enchant weapon-S grade",
+      "name": "Blessed Scroll of Enchant Weapon (Grade C)",
       "passive": false,
       "spell": false,
       "distance": -1
@@ -39265,7 +39265,7 @@
   {
     "selfId": 2030,
     "template": {
-      "name": "Crystal scroll of enchant armor-S grade",
+      "name": "Blessed Scroll of Enchant Weapon (Grade D)",
       "passive": false,
       "spell": false,
       "distance": -1
@@ -39296,7 +39296,7 @@
     },
     "time": {
       "hitTime": 0,
-      "reuse": 9000,
+      "reuse": 0,
       "buff": 14000
     },
     "levels": [
@@ -39448,7 +39448,7 @@
     },
     "time": {
       "hitTime": 0,
-      "reuse": 9000,
+      "reuse": 0,
       "buff": 14000
     },
     "levels": [
@@ -39659,7 +39659,7 @@
     "template": {
       "name": "Wolves' necklace",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": -1
     },
     "time": {
@@ -40120,7 +40120,7 @@
     },
     "time": {
       "hitTime": 500,
-      "reuse": 0,
+      "reuse": 3000,
       "buff": 0
     },
     "levels": [
@@ -40387,13 +40387,13 @@
     "template": {
       "name": "Potion of Critical Escape",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": 600
     },
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 30000
+      "buff": 10000
     },
     "levels": [
       {
@@ -40920,7 +40920,7 @@
     },
     "time": {
       "hitTime": 1200,
-      "reuse": 1300,
+      "reuse": 3000,
       "buff": 0
     },
     "levels": [
@@ -40944,7 +40944,7 @@
     },
     "time": {
       "hitTime": 1800,
-      "reuse": 8000,
+      "reuse": 10000,
       "buff": 0
     },
     "levels": [
@@ -40984,7 +40984,7 @@
     },
     "time": {
       "hitTime": 500,
-      "reuse": 8000,
+      "reuse": 1000,
       "buff": 0
     },
     "levels": [
@@ -41081,7 +41081,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 1200000
+      "buff": 300000
     },
     "levels": [
       {
@@ -42203,12 +42203,12 @@
     "template": {
       "name": "Raid Blessing",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": -1
     },
     "time": {
       "hitTime": 2000,
-      "reuse": 0,
+      "reuse": 10000,
       "buff": 3600000
     },
     "levels": [
@@ -42267,7 +42267,7 @@
     "template": {
       "name": "Magic Haste Potion",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": -1
     },
     "time": {
@@ -42592,7 +42592,7 @@
     },
     "time": {
       "hitTime": 1000,
-      "reuse": 0,
+      "reuse": 500,
       "buff": 0
     },
     "levels": [
@@ -42616,7 +42616,7 @@
     },
     "time": {
       "hitTime": 1000,
-      "reuse": 0,
+      "reuse": 500,
       "buff": 0
     },
     "levels": [
@@ -43117,7 +43117,7 @@
     },
     "time": {
       "hitTime": 1000,
-      "reuse": 0,
+      "reuse": 1000,
       "buff": 1200000
     },
     "levels": [
@@ -43141,7 +43141,7 @@
     },
     "time": {
       "hitTime": 1000,
-      "reuse": 0,
+      "reuse": 1000,
       "buff": 1200000
     },
     "levels": [
@@ -43190,7 +43190,7 @@
     "time": {
       "hitTime": 0,
       "reuse": 0,
-      "buff": 21000
+      "buff": 20000
     },
     "levels": [
       {
@@ -48286,7 +48286,7 @@
     "template": {
       "name": "Soul of Sagittarius",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": -1
     },
     "time": {
@@ -49563,7 +49563,7 @@
     },
     "time": {
       "hitTime": 4000,
-      "reuse": 150000,
+      "reuse": 15000,
       "buff": 0
     },
     "levels": [
@@ -50472,12 +50472,12 @@
     "template": {
       "name": "Quiver of Arrow: Grade A",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": -1
     },
     "time": {
       "hitTime": 3000,
-      "reuse": 0,
+      "reuse": 1800000,
       "buff": 0
     },
     "levels": [
@@ -50496,12 +50496,12 @@
     "template": {
       "name": "Quiver of Arrow: Grade S",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": -1
     },
     "time": {
       "hitTime": 3000,
-      "reuse": 0,
+      "reuse": 1800000,
       "buff": 0
     },
     "levels": [
@@ -50709,8 +50709,8 @@
     },
     "time": {
       "hitTime": 1500,
-      "reuse": 180000,
-      "buff": 120000
+      "reuse": 600000,
+      "buff": 60000
     },
     "levels": [
       {
@@ -50767,7 +50767,7 @@
     ],
     "time": {
       "hitTime": 1800,
-      "reuse": 1200000,
+      "reuse": 600000,
       "buff": 120000
     }
   },
@@ -50911,7 +50911,7 @@
     ],
     "time": {
       "hitTime": 1800,
-      "reuse": 30000,
+      "reuse": 10000,
       "buff": 0
     }
   },
@@ -51441,7 +51441,7 @@
     ],
     "time": {
       "hitTime": 5000,
-      "reuse": 60000,
+      "reuse": 120000,
       "buff": 0
     }
   },
@@ -51710,7 +51710,7 @@
     "template": {
       "name": "Warrior Servitor",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": 400
     },
     "levels": [
@@ -51734,7 +51734,7 @@
     "template": {
       "name": "Wizard Servitor",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": 400
     },
     "levels": [
@@ -51784,7 +51784,7 @@
     "template": {
       "name": "Final Servitor",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": 400
     },
     "levels": [
@@ -52279,7 +52279,7 @@
     },
     "time": {
       "hitTime": 0,
-      "reuse": 0,
+      "reuse": 1000,
       "buff": 0
     },
     "levels": [
@@ -52786,7 +52786,7 @@
     "template": {
       "name": "Summon CP Potion",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": -1
     },
     "time": {
@@ -52815,7 +52815,7 @@
     },
     "time": {
       "hitTime": 4000,
-      "reuse": 8000,
+      "reuse": 20000,
       "buff": 3600000
     },
     "levels": [
@@ -56031,7 +56031,7 @@
     },
     "time": {
       "hitTime": 3000,
-      "reuse": 0,
+      "reuse": 15000,
       "buff": 0
     },
     "levels": [
@@ -56103,7 +56103,7 @@
     },
     "time": {
       "hitTime": 0,
-      "reuse": 0,
+      "reuse": 12000,
       "buff": 3000
     },
     "levels": [
@@ -56262,7 +56262,7 @@
       {
         "level": 4,
         "power": 10.8,
-        "mp": 0,
+        "mp": 12,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -56939,7 +56939,7 @@
       "name": "Special Ability: Crt. Slow",
       "passive": false,
       "spell": false,
-      "distance": -1
+      "distance": 1000
     },
     "time": {
       "hitTime": 0,
@@ -56963,7 +56963,7 @@
       "name": "Special Ability: Magic Hold",
       "passive": false,
       "spell": true,
-      "distance": -1
+      "distance": 1000
     },
     "time": {
       "hitTime": 0,
@@ -57178,7 +57178,7 @@
     "template": {
       "name": "Full Recover",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": -1
     },
     "time": {
@@ -57202,7 +57202,7 @@
     "template": {
       "name": "Full Recover",
       "passive": false,
-      "spell": true,
+      "spell": false,
       "distance": -1
     },
     "time": {

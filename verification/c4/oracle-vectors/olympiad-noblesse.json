@@ -2490,7 +2490,7 @@
           "name": "Fortune of Noblesse",
           "spell": true,
           "castRange": -1,
-          "reuseMs": 8000,
+          "reuseMs": 20000,
           "buffMs": 3600000,
           "reagentItemId": 5806,
           "reagentCount": 4,
