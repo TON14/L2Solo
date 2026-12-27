@@ -1450,7 +1450,14 @@ mod abnormal_slot_level_tests {
                 .any(|(k, v)| k == key && *v == StatValue::Num(val))
         };
 
-        // 4625 & 4583 RunSpeedDown stack order matches sibling 4187/4203 across all 12 levels.
+        // 4625 & 4583 RunSpeedDown stack order matches sibling 4187/4203 and 1160 ordinal tiers
+        // (15% slow -> 1.0, 30% slow -> 2.0, 50% slow -> 3.0; higher replaces weaker).
+        let s1160_1 = resolve_rule(1160, 1, "Decrease Speed", 0.0, 120_000.0, true, 600.0);
+        let s1160_2 = resolve_rule(1160, 2, "Decrease Speed", 0.0, 120_000.0, true, 600.0);
+        let s4258 = resolve_rule(4258, 1, "Anti Strider Slow", 0.0, 1_200_000.0, true, 1000.0);
+        assert_eq!(s1160_1.stack_order, Some(2.0));
+        assert_eq!(s1160_2.stack_order, Some(3.0));
+        assert_eq!(s4258.stack_order, Some(99.0));
         for lv in 1..=12 {
             let s4187 = resolve_rule(4187, lv, "Decrease Speed", 0.0, 120_000.0, false, -1.0);
             let s4203 = resolve_rule(4203, lv, "Decrease Speed", 0.0, 120_000.0, false, 750.0);
@@ -1460,13 +1467,37 @@ mod abnormal_slot_level_tests {
             assert_eq!(s4583.stack_family.as_deref(), Some("RunSpeedDown"));
             assert_eq!(s4625.stack_order, s4187.stack_order, "4625 lv {lv}");
             assert_eq!(s4583.stack_order, s4203.stack_order, "4583 lv {lv}");
-            let exp_mul = match lv {
-                1 => 0.85,
-                2 | 3 => 0.7,
-                _ => 0.5,
+            let (exp_mul, exp_order) = match lv {
+                1 => (0.85, 1.0),
+                2 | 3 => (0.7, 2.0),
+                _ => (0.5, 3.0),
             };
+            assert_eq!(s4625.stack_order, Some(exp_order), "4625 lv {lv} order");
+            assert_eq!(s4583.stack_order, Some(exp_order), "4583 lv {lv} order");
             assert!(has_stat(&s4625, "runSpdMul", exp_mul), "4625 lv {lv}");
             assert!(has_stat(&s4583, "runSpdMul", exp_mul), "4583 lv {lv}");
+        }
+        // Stronger slows strictly displace weaker slows (50% = 3.0 > 30% = 2.0 > 15% = 1.0).
+        let slow_15 = resolve_rule(4187, 1, "Decrease Speed", 0.0, 120_000.0, false, -1.0);
+        let slow_30 = resolve_rule(4187, 2, "Decrease Speed", 0.0, 120_000.0, false, -1.0);
+        let slow_50 = resolve_rule(4187, 4, "Decrease Speed", 0.0, 120_000.0, false, -1.0);
+        assert!(slow_50.stack_order.unwrap() > slow_30.stack_order.unwrap());
+        assert!(slow_30.stack_order.unwrap() > slow_15.stack_order.unwrap());
+        assert!(s4258.stack_order.unwrap() > slow_50.stack_order.unwrap());
+        for (sid, exp_order) in [
+            (3574, 3.0),
+            (3594, 3.0),
+            (4018, 3.0),
+            (4019, 3.0),
+            (4034, 2.0),
+            (4153, 2.0),
+            (4196, 2.0),
+            (4237, 3.0),
+            (4249, 2.0),
+        ] {
+            let sem = resolve_rule(sid, 1, "Decrease Speed", 0.0, 120_000.0, false, 600.0);
+            assert_eq!(sem.stack_family.as_deref(), Some("RunSpeedDown"), "skill {sid}");
+            assert_eq!(sem.stack_order, Some(exp_order), "skill {sid} stack_order");
         }
 
         // 4088 Bleed (20s = 10 * 2000ms) and 4104 Flame (45s = 45 * 1000ms) never truncate DoT ticks.
