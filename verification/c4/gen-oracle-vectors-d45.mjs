@@ -1654,7 +1654,7 @@ function buildPvpFlags(ctx) {
   // config defaults data audit
   push("pvp.config_defaults", "lisvus-and-native-config-audit", { source: "l2-c4-rules-core/pvp.rs + l2-cold-world-core/{karma,pk_drop}.rs + l2-party-core/{shares,roster}.rs" }, {
     pvpProperties: { MinKarma: 240, MaxKarma: 10000, XPDivider: 260, PvPVsPvPTime: 20000, PvPFlagBlinkTime: 5000, MinimumPKRequiredToDrop: 6 },
-    ratesProperties: { KarmaDropLimit: 5, KarmaRateDrop: 70, KarmaRateDropItem: 50, KarmaRateDropEquip: 40, KarmaRateDropEquipWeapon: 10 },
+    ratesProperties: { KarmaDropLimit: 5, KarmaRateDrop: 100, KarmaRateDropItem: 30, KarmaRateDropEquip: 30, KarmaRateDropEquipWeapon: 10 },
     altSettings: { AltKarmaPlayerCanUseGK: false, AltKarmaPlayerCanBeKilledInPeaceZone: false, AltKarmaPlayerCanUseTownServicesOutsideFloran: false, AltKarmaPlayerCanUseTownServicesInFloran: true },
     requestTimeoutSeconds: 15,
     nativeVsReference: {

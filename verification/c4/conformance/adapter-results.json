@@ -553,14 +553,14 @@
       "vectors": 12
     },
     {
-      "executed": 52,
+      "executed": 57,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 52,
+      "pass": 57,
       "ruleId": "death.karma_item_drop",
-      "supported": 52,
+      "supported": 57,
       "unsupported": 0,
-      "vectors": 52
+      "vectors": 57
     },
     {
       "executed": 27,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7394,
+    "executed": 7399,
     "fail": 0,
-    "pass": 7394,
+    "pass": 7399,
     "rules": 316,
     "rulesWithAdapter": 313,
     "rulesWithAdapterExecution": 313,
-    "supported": 7394,
+    "supported": 7399,
     "unsupported": 0,
-    "vectors": 7467
+    "vectors": 7472
   },
   "unsupported": [],
   "vectorsDir": "verification/c4/oracle-vectors"

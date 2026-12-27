@@ -7827,7 +7827,7 @@
       ]
     },
     "oracle-vectors/exp-level-gap.json": {
-      "sha256": "ccffeb882cf3bdc7aa49bd708fea5d52cf2933bbf4dde88ee800f30d42084d0a",
+      "sha256": "7757963e0ac121e426c8c08a9cea1c7b2d90b694149f3f58077fc31fe786b552",
       "rules": [
         "exp.level_gap_factor"
       ],
@@ -8416,7 +8416,7 @@
       ]
     },
     "oracle-vectors/pk-item-drop.json": {
-      "sha256": "29c2da0c3d8f44a5d3d3265216212810a0faaf8b3a08cc63945c09329a651887",
+      "sha256": "21fd1d664c5cfd19dd3acb285bf9ccdaa2b8a077e83217cb3d08db4d4b9797ae",
       "rules": [
         "death.karma_item_drop"
       ],
@@ -8463,7 +8463,7 @@
       ]
     },
     "oracle-vectors/pvp-flags.json": {
-      "sha256": "cf1bbd1be6b2f161f3a0457658382b10c83c9d10210539989e5fac23bc87495b",
+      "sha256": "0e6534294be7eb35a325b9adf86f2ef192e5c63149ab8ba96f3c248bc67a8cb3",
       "rules": [
         "pvp.flag_state",
         "pvp.flag_trigger",
@@ -8788,7 +8788,7 @@
       ]
     },
     "oracle-vectors/resurrect-mass-pet.json": {
-      "sha256": "6387871e6422eee6b144c308d1a8017f6e069c9a5d25dd41adfab953e67b12ae",
+      "sha256": "e8043c5b27bd78d05a883fcd9265a828bc0098a34e4efd8c18f21cf307facfd0",
       "rules": [
         "resurrect.skill_recovery",
         "resurrect.mass",

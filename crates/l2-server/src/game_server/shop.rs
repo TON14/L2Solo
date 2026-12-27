@@ -126,19 +126,18 @@ pub(super) fn npc_shop_tax_quote(state: &WorldState, npc_object_id: u32) -> Opti
     shop_tax_quote(castle.id, castle.owner_clan_id, castle.tax_percent, limit)
 }
 
-/// Computes the aggregate castle-tax charge and persistence records for an
-/// Adena subtotal under `quote` (shared by NPC shops and taxed multi-sell lists).
-pub(super) fn plan_castle_tax_settlement(
+/// Distributes a precomputed castle tax amount (capped at `MAX_ADENA`) into
+/// seller and Aden treasury update records.
+pub(super) fn plan_castle_tax_distribution(
     state: &WorldState,
     quote: ShopTaxQuote,
-    base_subtotal: i64,
-) -> Option<(i64, Vec<CastleFinanceUpdate>, Vec<CastleTaxIncomeEntry>)> {
+    tax: i64,
+) -> Option<(Vec<CastleFinanceUpdate>, Vec<CastleTaxIncomeEntry>)> {
     let tax_limit_now = tax_limit_pct(state.sim.seven_signs.strife());
     let tax_minute_now = tax_income_minute(state.epoch_now_ms());
     let seller = castle_finance_for(state, quote.castle_id)?;
     let aden_finance = castle_finance_for(state, ADEN_CASTLE_ID);
-    let charge = purchase_charge(base_subtotal, quote.rate, quote.rate)?;
-    let distribution = distribute_tax(seller, aden_finance, tax_limit_now, charge.tax)?;
+    let distribution = distribute_tax(seller, aden_finance, tax_limit_now, tax)?;
 
     let mut finance_updates = vec![CastleFinanceUpdate {
         castle_id: i64::from(seller.castle_id),
@@ -171,6 +170,18 @@ pub(super) fn plan_castle_tax_settlement(
             });
         }
     }
+    Some((finance_updates, income_entries))
+}
+
+/// Computes the aggregate castle-tax charge and persistence records for an
+/// Adena subtotal under `quote` (shared by NPC shops and taxed multi-sell lists).
+pub(super) fn plan_castle_tax_settlement(
+    state: &WorldState,
+    quote: ShopTaxQuote,
+    base_subtotal: i64,
+) -> Option<(i64, Vec<CastleFinanceUpdate>, Vec<CastleTaxIncomeEntry>)> {
+    let charge = purchase_charge(base_subtotal, quote.rate, quote.rate)?;
+    let (finance_updates, income_entries) = plan_castle_tax_distribution(state, quote, charge.tax)?;
     Some((charge.charge, finance_updates, income_entries))
 }
 

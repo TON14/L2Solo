@@ -1188,11 +1188,10 @@ fn begin_skill_cast(
     // (1016, 1254, and scrolls 2014/2049/2062). 2179 uses
     // `pet_resurrect_recovery_percent` with canonical C4 effect power 200
     // (100% recovery for all WIT >= 6, scaling down to 80%..96% for WIT 1..5).
-    const PET_RESURRECT_2179_EFFECT_POWER: f64 = 200.0;
     let resurrect_percent = if is_resurrect_skill {
         if skill_id == 2179 {
             l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(
-                PET_RESURRECT_2179_EFFECT_POWER,
+                l2_cold_world_core::resurrect::PET_RESURRECT_2179_EFFECT_POWER,
                 caster_wit,
             )
         } else {

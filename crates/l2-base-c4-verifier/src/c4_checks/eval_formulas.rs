@@ -58,6 +58,7 @@ use l2_cold_world_core::pk_drop::{
 };
 use l2_cold_world_core::resurrect::{
     c4_resurrect_recovery_percent, pet_resurrect_recovery_percent,
+    PET_RESURRECT_2179_EFFECT_POWER,
 };
 use l2_cold_world_core::rewards::{
     c4_resolve_overhit, capture_overhit, mob_experience_rewards, resolve_overhit,
@@ -1554,7 +1555,6 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             skill_level,
         } => {
             require_finite("base_restore_pct", *base_restore_pct)?;
-            const PET_RESURRECT_2179_EFFECT_POWER: f64 = 200.0;
             let wit_scaled_pct = calc_resurrect_restore_pct(*base_restore_pct, *wit);
             let pet_wit_scaled_pct = pet_resurrect_recovery_percent(*base_restore_pct, *wit);
             let skill_recovery_pct = match *skill_id {

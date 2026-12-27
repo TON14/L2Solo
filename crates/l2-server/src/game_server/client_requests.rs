@@ -2167,4 +2167,164 @@ mod d9_social_tests {
         assert!(seen_32, "pagination must expose petition #32");
         assert!(page0.contains("petition-gm list 1"), "page 0 must link to Next page");
     }
+
+    #[test]
+    fn on_basic_walk_run_toggles_flag_walking_and_step_vitals_regen_multiplier() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data = Arc::new(LoadedWorldData::load_from_dir(&data_dir).expect("load data"));
+        let dir = std::env::temp_dir().join(format!("l2_walk_run_regen_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut store, _) = WorldStore::open(&dir.join("world.sqlite")).unwrap();
+        store.set_world_data(Arc::clone(&world_data));
+        store.ensure_account("headless_1", "test").unwrap();
+        let ch = store
+            .create_character(crate::persistence::NewCharacterSpec {
+                username: "headless_1".to_string(),
+                name: "WalkRegen".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 20,
+                hp: 500.0,
+                max_hp: 1000.0,
+                mp: 200.0,
+                max_mp: 500.0,
+                cp: 200.0,
+                max_cp: 500.0,
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        let (_, view) = build_user_info_and_view_with_stats(&ch, &world_data, 0, true);
+        let store = Arc::new(Mutex::new(store));
+        let wall_clock = WallClock::new();
+        let start_ms = wall_clock.now_ms();
+        let mut hot_world = HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        hot_world
+            .upsert_entity(EntitySpec {
+                entity_id: ch.id as u32,
+                flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+                hp: 500.0,
+                max_hp: 1000.0,
+                mp: 200.0,
+                max_mp: 500.0,
+                cp: 200.0,
+                max_cp: 500.0,
+                hp_regen: 100.0,
+                mp_regen: 0.0,
+                cp_regen: 0.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        assert!(hot_world.set_destination(ch.id as u32, 5000.0, 0.0, 0.0, 120.0));
+        let mut session = ConnSession::new([0u8; 8]);
+        session.phase = ConnPhase::InWorld;
+        session.username = Some("headless_1".to_string());
+        session.selected_char_id = Some(ch.id);
+        session.actor = Some(view);
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::from([(1, session)]),
+            char_to_conn: HashMap::from([(ch.id, 1)]),
+            hot_world,
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(start_ms),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(start_ms),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: start_ms,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let state_wall = WallClock::new();
+        let state_start = state_wall.now_ms();
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data,
+            store,
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(WorldState {
+                sim: WorldSim::default(),
+                sessions: HashMap::new(),
+                char_to_conn: HashMap::new(),
+                hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+                aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+                npc_world: NpcWorld::new(state_start),
+                ground_items: GroundItemWorld::new(),
+                geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+                arena_duel: None,
+                clock: MultiRateClock::new(state_start),
+                wall_clock: state_wall,
+                tick_count: 0,
+                last_committed_pos: HashMap::new(),
+                last_checkpoint_ms: state_start,
+                closing: false,
+                scratch_combat_conns: Vec::new(),
+                aoi_online_scratch: Vec::new(),
+                aoi_scratch_ids: Vec::new(),
+                aoi_desired_actors: HashSet::new(),
+                aoi_desired_npcs: HashSet::new(),
+                aoi_desired_ground_items: HashSet::new(),
+                aoi_arrived_actors: Vec::new(),
+                aoi_departed_actors: Vec::new(),
+                aoi_arrived_npcs: Vec::new(),
+                aoi_departed_npcs: Vec::new(),
+                aoi_arrived_ground_items: Vec::new(),
+                aoi_departed_ground_items: Vec::new(),
+            }),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        // Toggle off -> walking (FLAG_WALKING set, step_vitals uses x1.0).
+        let mut out = Vec::new();
+        runtime.on_basic_walk_run(&mut state, 1, &mut out);
+        let snap_walk = state.hot_world.get_entity(ch.id as u32).unwrap();
+        assert_ne!(snap_walk.flags & l2_hot_world_core::FLAG_WALKING, 0);
+        let _ = state.hot_world.set_vitals(ch.id as u32, 500.0, 1000.0, 200.0, 500.0, 200.0, 500.0);
+        // Set explicit regen after refresh_actor_equipment_and_stats recomputed it.
+        let _ = state.hot_world.set_regen(ch.id as u32, 100.0, 0.0, 0.0);
+        let _ = state.hot_world.step_vitals(1.0, false);
+        assert_eq!(state.hot_world.get_entity(ch.id as u32).unwrap().hp, 600.0, "walking regen x1.0");
+
+        // Toggle back -> running (FLAG_WALKING cleared, step_vitals uses x0.7).
+        out.clear();
+        runtime.on_basic_walk_run(&mut state, 1, &mut out);
+        let snap_run = state.hot_world.get_entity(ch.id as u32).unwrap();
+        assert_eq!(snap_run.flags & l2_hot_world_core::FLAG_WALKING, 0);
+        let _ = state.hot_world.set_vitals(ch.id as u32, 500.0, 1000.0, 200.0, 500.0, 200.0, 500.0);
+        let _ = state.hot_world.set_regen(ch.id as u32, 100.0, 0.0, 0.0);
+        let _ = state.hot_world.step_vitals(1.0, false);
+        assert_eq!(state.hot_world.get_entity(ch.id as u32).unwrap().hp, 570.0, "running regen x0.7");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
