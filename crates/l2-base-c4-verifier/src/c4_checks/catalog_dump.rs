@@ -103,6 +103,7 @@ const NPC_REWARD_ZONE_FILES: &[&str] = &[
     "c4_raid_bosses.json",
     "c4_raid_boss_minions.json",
     "c4_group_leader_minions.json",
+    "c4_missing_active_npcs.json",
 ];
 
 const NPC_SPAWN_FILES: &[&str] = &[
@@ -1320,45 +1321,111 @@ pub(crate) fn load_npc_spawns_map(
     area_count += 3;
 
     // Grand Boss ambient spawns (`data/RaidBoss/c4_grand_bosses.json#ambientSpawns`).
+    // Mirror `data_loader::load_npc_minions_and_ambient`: deduct static spawns already covering
+    // the same template IDs (e.g. Guard Ant 12004 = 25, Riba Iren 12173 = 2) so catalog spawn
+    // counts match live runtime spawns instead of double-counting.
+    let mut static_counts: HashMap<u32, u32> = by_npc
+        .iter()
+        .map(|(&nid, entries)| {
+            let cnt: u32 = entries
+                .iter()
+                .map(|sp| {
+                    if sp.coords.is_empty() {
+                        sp.total
+                    } else {
+                        u32::try_from(sp.coords.len()).unwrap_or(u32::MAX)
+                    }
+                })
+                .sum();
+            (nid, cnt)
+        })
+        .collect();
     if let Some(gb) =
         read_json_value_optional(&data_dir.join("RaidBoss").join("c4_grand_bosses.json"))?
     {
         if let Some(ambient) = gb.get("ambientSpawns").and_then(Value::as_array) {
-            if !ambient.is_empty() {
-                area_count += 1;
-                for sp in ambient {
-                    let Some(npc_id) = val_u32(sp.get("selfId")) else {
+            let mut added_any = false;
+            for sp in ambient {
+                let Some(npc_id) = val_u32(sp.get("selfId")) else {
+                    continue;
+                };
+                let total = val_u32(sp.get("total")).unwrap_or(1);
+                let respawn_sec = val_u32(sp.get("respawn")).unwrap_or(60);
+                let coords = sp
+                    .get("coords")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|c| NpcSpawnCoordDump {
+                                x: val_i32(c.get("locX"), 0),
+                                y: val_i32(c.get("locY"), 0),
+                                z: val_i32(c.get("locZ"), 0),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let needed = if coords.is_empty() {
+                    total
+                } else {
+                    u32::try_from(coords.len()).unwrap_or(u32::MAX)
+                };
+                if let Some(cov) = static_counts.get_mut(&npc_id) {
+                    if *cov >= needed {
+                        *cov -= needed;
                         continue;
-                    };
-                    let total = val_u32(sp.get("total")).unwrap_or(1);
-                    let respawn_sec = val_u32(sp.get("respawn")).unwrap_or(60);
-                    let coords = sp
-                        .get("coords")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .map(|c| NpcSpawnCoordDump {
-                                    x: val_i32(c.get("locX"), 0),
-                                    y: val_i32(c.get("locY"), 0),
-                                    z: val_i32(c.get("locZ"), 0),
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let count_add = if total > 0 {
-                        u64::from(total)
-                    } else {
-                        coords.len() as u64
-                    };
-                    total_spawned += count_add;
+                    }
+                    let skip = *cov as usize;
+                    *cov = 0;
+                    if !coords.is_empty() {
+                        let rest: Vec<NpcSpawnCoordDump> =
+                            coords.into_iter().skip(skip).collect();
+                        if rest.is_empty() {
+                            continue;
+                        }
+                        let rest_len = rest.len() as u64;
+                        total_spawned += rest_len;
+                        by_npc.entry(npc_id).or_default().push(NpcSpawnEntryDump {
+                            area_id: "c4_grand_boss_ambient".to_string(),
+                            total: u32::try_from(rest_len).unwrap_or(u32::MAX),
+                            respawn_sec,
+                            period: "always".to_string(),
+                            coords: rest,
+                        });
+                        added_any = true;
+                        continue;
+                    }
+                    let left = needed - u32::try_from(skip).unwrap_or(needed);
+                    if left == 0 {
+                        continue;
+                    }
+                    total_spawned += u64::from(left);
                     by_npc.entry(npc_id).or_default().push(NpcSpawnEntryDump {
                         area_id: "c4_grand_boss_ambient".to_string(),
-                        total,
+                        total: left,
                         respawn_sec,
                         period: "always".to_string(),
                         coords,
                     });
+                    added_any = true;
+                    continue;
                 }
+                let count_add = if total > 0 {
+                    u64::from(total)
+                } else {
+                    coords.len() as u64
+                };
+                total_spawned += count_add;
+                by_npc.entry(npc_id).or_default().push(NpcSpawnEntryDump {
+                    area_id: "c4_grand_boss_ambient".to_string(),
+                    total,
+                    respawn_sec,
+                    period: "always".to_string(),
+                    coords,
+                });
+                added_any = true;
+            }
+            if added_any {
+                area_count += 1;
             }
         }
     }
