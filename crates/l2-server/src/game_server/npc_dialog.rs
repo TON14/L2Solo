@@ -238,6 +238,7 @@ pub(super) enum BypassCommand {
     AdminSavedLocations,
     AdminShop,
     AdminFullBuff,
+    AdminRestoreMp,
     AdminGiveItem,
     AdminGrantNoblesse,
     AdminSettleOlympiad,
@@ -299,6 +300,7 @@ impl BypassCommand {
         Self::AdminSavedLocations,
         Self::AdminShop,
         Self::AdminFullBuff,
+        Self::AdminRestoreMp,
         Self::AdminGiveItem,
         Self::AdminGrantNoblesse,
         Self::AdminSettleOlympiad,
@@ -361,6 +363,7 @@ impl BypassCommand {
             "admin-saved-locations" => Some(Self::AdminSavedLocations),
             "admin-shop" => Some(Self::AdminShop),
             "admin-full-buff" => Some(Self::AdminFullBuff),
+            "admin-restore-mp" => Some(Self::AdminRestoreMp),
             "admin-give-item" => Some(Self::AdminGiveItem),
             "admin-grant-noblesse" => Some(Self::AdminGrantNoblesse),
             "admin-settle-olympiad" => Some(Self::AdminSettleOlympiad),
@@ -426,6 +429,7 @@ impl BypassCommand {
             Self::AdminSavedLocations => "admin-saved-locations",
             Self::AdminShop => "admin-shop",
             Self::AdminFullBuff => "admin-full-buff",
+            Self::AdminRestoreMp => "admin-restore-mp",
             Self::AdminGiveItem => "admin-give-item",
             Self::AdminGrantNoblesse => "admin-grant-noblesse",
             Self::AdminSettleOlympiad => "admin-settle-olympiad",
@@ -491,6 +495,7 @@ impl BypassCommand {
             Self::AdminSavedLocations => super::admin::handle_bypass_admin_saved_locations,
             Self::AdminShop => super::admin::handle_bypass_admin_shop,
             Self::AdminFullBuff => super::admin::handle_bypass_admin_full_buff,
+            Self::AdminRestoreMp => super::admin::handle_bypass_admin_restore_mp,
             Self::AdminGiveItem => super::admin::handle_bypass_admin_give_item,
             Self::AdminGrantNoblesse => super::admin::handle_bypass_admin_grant_noblesse,
             Self::AdminSettleOlympiad => super::admin::handle_bypass_admin_settle_olympiad,
@@ -1919,7 +1924,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 57);
+        assert_eq!(BypassCommand::ALL.len(), 58);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");

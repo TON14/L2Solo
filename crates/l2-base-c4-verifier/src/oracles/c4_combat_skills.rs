@@ -70,9 +70,9 @@ use crate::oracles::c4_skills_buffs_ext::{
     read_char_exp_and_pending_res_ro, run_extra_checks, wait_for_effect,
 };
 use crate::oracles::parity_helpers::{
-    admin_change_class, admin_full_buff, admin_give_adena, admin_set_level, admin_shop_buy,
-    admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness, latest_actor_hp,
-    latest_user_info_for, login_or_create_char, open_admin_panel, record_check,
+    admin_change_class, admin_full_buff, admin_give_adena, admin_restore_mp, admin_set_level,
+    admin_shop_buy, admin_teleport_and_appear, fail_ev, fail_msg, finalize_harness,
+    latest_actor_hp, latest_user_info_for, login_or_create_char, open_admin_panel, record_check,
     send_purchase_raw, spawn_parity_harness, stop_auto_attack, talk_to_npc_at,
 };
 use crate::oracles::{
@@ -2271,14 +2271,8 @@ fn check_4_10_mp_consume_split(
     Ok("split mpConsume1/mpConsume2 verified in catalog and live Wind Strike (1177) cancel+complete".to_string())
 }
 
-fn refill_mp_with_potion(c: &mut C4WireClient, char_name: &str, timeout: Duration) -> Result<(), String> {
-    admin_give_adena(c, char_name, 200_000, timeout)?;
-    let items = admin_shop_buy(c, "supply-potions", 728, 1, timeout)?;
-    if let Some(obj) = items.into_iter().find(|it| it.item_id == 728).map(|it| it.object_id) {
-        c.use_item(obj)?;
-        c.pump(Duration::from_millis(250));
-    }
-    Ok(())
+fn refill_mp_fixture(c: &mut C4WireClient, actor_id: i32, timeout: Duration) -> Result<u32, String> {
+    admin_restore_mp(c, actor_id, timeout)
 }
 
 fn kill_war_player(
@@ -7412,7 +7406,7 @@ fn check_new_1_8_operators_and_territory(
             for attempt in 0..8 {
                 let mp = latest_actor_mp(&c, aid, 0).unwrap_or(999);
                 if mp < 30 {
-                    refill_mp_with_potion(&mut c, ch, timeout)?;
+                    refill_mp_fixture(&mut c, aid, timeout)?;
                 }
                 let seq = c.next_seq();
                 c.skill_use(skill_id, false, false)?;
@@ -8949,7 +8943,7 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
         let sws_id = sws.actor_id().ok_or("missing sws actor_id")?;
         let measure_self_skill = |c: &mut C4WireClient, skill_id: i32, is_magic: bool, label: &str| -> Result<(i32, i64), String> {
             if latest_actor_mp(c, sws_id, 0).unwrap_or(500) < 200 {
-                refill_mp_with_potion(c, "HeadlessBk1p", timeout)?;
+                refill_mp_fixture(c, sws_id, timeout)?;
             }
             let mp0 = latest_actor_mp(c, sws_id, 0).map(i64::from).ok_or_else(|| format!("missing sws mp before {label}"))?;
             let seq = c.next_seq();
@@ -9030,7 +9024,7 @@ fn check_new_1_12_buckets_quiver_race_fortune_unlock(
         for i in 0..10 {
             let aid = he.actor_id().ok_or("missing he actor_id")?;
             if latest_actor_mp(&he, aid, 0).unwrap_or(500) < 180 {
-                refill_mp_with_potion(&mut he, "HeadlessBk2", timeout)?;
+                refill_mp_fixture(&mut he, aid, timeout)?;
             }
             let c_before = read_item_amount_ro(db_path, "HeadlessBk2", CRYSTAL_A_ID)?;
             let a_before = read_item_amount_ro(db_path, "HeadlessBk2", MITHRIL_ARROW_ID)?;
@@ -10163,9 +10157,6 @@ fn check_live_shots_and_arrows(
                 cli.pump(Duration::from_millis(6500));
                 Ok((hit_time, dmg, cur_hp_after.unwrap_or(0)))
             };
-            let inv_mps = admin_shop_buy(&mut m, "supply-potions", 728, 3, timeout)?;
-            let mut mp_objs: Vec<i32> = inv_mps.into_iter().filter(|i| i.item_id == 728).map(|i| i.object_id).collect();
-            let mp_obj = mp_objs.pop();
             let mut used_wolves = std::collections::HashSet::new();
             let mut spot_idx = 0usize;
             let mut sample_mode = |cli: &mut C4WireClient, label: &str| -> Result<(i32, i32, i32, usize), String> {
@@ -10200,10 +10191,7 @@ fn check_live_shots_and_arrows(
                 Ok((hts[0], med_dmg, min_hp_left, casts))
             };
             let (bare_ht, bare_mdmg, bare_hp_left, _bare_casts) = sample_mode(&mut m, "bare")?;
-            if let Some(oid) = mp_obj {
-                let _ = m.use_item(oid);
-                m.pump(Duration::from_millis(250));
-            }
+            let _ = refill_mp_fixture(&mut m, mid, timeout)?;
 
             let sps_db0 = read_item_amount_ro(&db_path, CHAR_3, 2509)?;
             let seq_auto_sps = m.next_seq();
@@ -10216,10 +10204,7 @@ fn check_live_shots_and_arrows(
             let _ = m.auto_soulshot(2509, false);
             m.pump(Duration::from_millis(150));
             let sps_db1 = read_item_amount_ro(&db_path, CHAR_3, 2509)?;
-            if let Some(oid) = mp_obj {
-                let _ = m.use_item(oid);
-                m.pump(Duration::from_millis(250));
-            }
+            let _ = refill_mp_fixture(&mut m, mid, timeout)?;
 
             let bsps_db0 = read_item_amount_ro(&db_path, CHAR_3, 3947)?;
             let seq_auto_bsps = m.next_seq();
@@ -11099,12 +11084,6 @@ fn check_weapon_sa_stat_and_economy(
         // 3. Stat SA: Nirvana Axe - Magic Power (7707, mAtkAdd +99, magicalMpConsumeRateMul 1.15) vs Sage Staff (200)
         admin_teleport_and_appear(&mut m, OPEN_SPOT.0 + 200, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         m.pump(Duration::from_millis(200));
-        let m_inv_mp = admin_shop_buy(&mut m, "supply-potions", 728, 20, timeout)?;
-        let m_mp_pot = m_inv_mp
-            .iter()
-            .find(|i| i.item_id == 728)
-            .map(|i| i.object_id)
-            .ok_or("mystic Mana Potion 728 missing")?;
         let staff_200 = buy_item_obj(&mut m, "weapon-c", 200, timeout)?;
         let nirvana = buy_item_obj(&mut m, "weapon-c", 7707, timeout)?;
         let (m_base_ui, _, _, _, _) = toggle_equip_and_read(&mut m, staff_200, timeout)?;
@@ -11115,18 +11094,8 @@ fn check_weapon_sa_stat_and_economy(
             .find(|id| m_skills.contains(id))
             .unwrap_or(1177);
         let measure_wind_strike_mp = |m: &mut C4WireClient| -> Result<u32, String> {
-            // Top MP to exact max_mp with Mana Potion (728) so silent 3s passive regen is 0.0.
-            let top_seq = m.next_seq();
-            m.use_item(m_mp_pot)?;
-            let _ = m.wait_packet(top_seq, Duration::from_secs(3), |p| {
-                p.opcode == Some(0x0e)
-                    && decode_status_update(&p.body)
-                        .is_ok_and(|su| su.object_id == mid && su.attrs.iter().any(|&(a, _)| a == 11))
-            });
-            let mut prev = latest_user_info_for(m, mid, 0)
-                .map(|u| u32::try_from(u.max_mp.max(0)).unwrap_or(0))
-                .or_else(|| latest_actor_mp(m, mid, 0))
-                .ok_or("missing mystic MP before cast")?;
+            // Top MP to exact max_mp via GM fixture helper so silent 3s passive regen is 0.0.
+            let mut prev = refill_mp_fixture(m, mid, timeout)?;
             let seq = m.next_seq();
             m.skill_use(nuke_id, true, false)?;
             m.wait_packet(seq, Duration::from_secs(8), |p| p.opcode == Some(0x76))
@@ -11170,12 +11139,6 @@ fn check_weapon_sa_stat_and_economy(
         let _ = admin_shop_buy(&mut f, "supply-arrows", 1342, 120, timeout)?;
         let _ = admin_shop_buy(&mut f, "supply-arrows", 1343, 120, timeout)?;
         let _ = admin_shop_buy(&mut f, "supply-soulshots", 1465, 300, timeout)?;
-        let inv_pot = admin_shop_buy(&mut f, "supply-potions", 728, 80, timeout)?;
-        let mp_pot_obj = inv_pot
-            .iter()
-            .find(|i| i.item_id == 728)
-            .map(|i| i.object_id)
-            .ok_or("Mana Potion 728 missing")?;
         let bow_282 = buy_item_obj(&mut f, "weapon-c", 282, timeout)?;
         let bow_4815 = buy_item_obj(&mut f, "weapon-c", 4815, timeout)?;
         let bow_4818 = buy_item_obj(&mut f, "weapon-c", 4818, timeout)?;
@@ -11208,19 +11171,13 @@ fn check_weapon_sa_stat_and_economy(
         }
 
         // 5. Cheap Shot SA: 4818 (normal mp=7, cheap={mp:2, chance:46}) vs negative control 282 (always 7 MP).
-        // Top MP to exact max_mp with Mana Potion (728, reuse=0, zero buffs) before each shot so
+        // Top MP to exact max_mp via GM fixture helper before each shot so
         // silent 3-second passive MP regen is strictly 0.0 and never masks a 2 or 7 MP deduction.
         let collect_bow_mp_drops = |f: &mut C4WireClient, t: &mut C4WireClient, shots: usize, stop_when_both: bool| -> Result<Vec<i32>, String> {
             admin_full_buff(t, timeout)?;
             let f_max_mp = latest_user_info_for(f, fid, 0).map(|u| u32::try_from(u.max_mp.max(0)).unwrap_or(0)).ok_or("missing fighter max_mp")?;
             let mut drops = Vec::new();
-            let seq_pot0 = f.next_seq();
-            f.use_item(mp_pot_obj)?;
-            let _ = f.wait_packet(seq_pot0, timeout, |p| {
-                p.opcode == Some(0x0e)
-                    && decode_status_update(&p.body)
-                        .is_ok_and(|su| su.object_id == fid && su.attrs.iter().any(|&(a, _)| a == 11))
-            });
+            let _ = refill_mp_fixture(f, fid, timeout)?;
             let mut cursor = f.next_seq();
             f.attack(tid, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, true)?;
             let mut saw_2 = false;
@@ -11240,13 +11197,7 @@ fn check_weapon_sa_stat_and_economy(
                 if stop_when_both && saw_2 && saw_7 {
                     break;
                 }
-                let seq_pot = f.next_seq();
-                f.use_item(mp_pot_obj)?;
-                let _ = f.wait_packet(seq_pot, Duration::from_secs(3), |p| {
-                    p.opcode == Some(0x0e)
-                        && decode_status_update(&p.body)
-                            .is_ok_and(|su| su.object_id == fid && su.attrs.iter().any(|&(a, _)| a == 11))
-                });
+                let _ = refill_mp_fixture(f, fid, timeout)?;
                 cursor = f.next_seq();
                 t.pump(Duration::from_millis(20));
                 if shot_idx % 5 == 4 || latest_actor_hp(t, tid, 0).unwrap_or(1000) < 2500 {
@@ -11843,12 +11794,6 @@ fn check_weapon_archetype_mechanics(
         let fist_262 = buy_item_obj(&mut f, "weapon-d", 262, timeout)?; // Scallop Jamadhr (DualFist)
         let bow_282 = buy_item_obj(&mut f, "weapon-c", 282, timeout)?; // Elemental Bow (Bow)
         let _ = admin_shop_buy(&mut f, "supply-arrows", 1342, 40, timeout)?;
-        let inv_mp = admin_shop_buy(&mut f, "supply-potions", 728, 20, timeout)?;
-        let f_mp_pot = inv_mp
-            .iter()
-            .find(|i| i.item_id == 728)
-            .map(|i| i.object_id)
-            .ok_or("Mana Potion 728 missing")?;
 
         // 1. Polearm multi-target cone vs behind exclusion & unflagged bystander exclusion & Sword control.
         let _ = toggle_equip_and_read(&mut f, pole_294, timeout)?;
@@ -11998,13 +11943,7 @@ fn check_weapon_archetype_mechanics(
         }
         admin_teleport_and_appear(&mut f, bow_pos.0, bow_pos.1, bow_pos.2, timeout)?;
         let _ = toggle_equip_and_read(&mut f, bow_282, timeout)?;
-        let top_seq = f.next_seq();
-        f.use_item(f_mp_pot)?;
-        let _ = f.wait_packet(top_seq, Duration::from_secs(3), |p| {
-            p.opcode == Some(0x0e)
-                && decode_status_update(&p.body)
-                    .is_ok_and(|su| su.object_id == fid && su.attrs.iter().any(|&(a, _)| a == 11))
-        });
+        let _ = refill_mp_fixture(&mut f, fid, timeout)?;
         let f_max_mp = latest_user_info_for(&f, fid, 0)
             .map(|u| u32::try_from(u.max_mp.max(0)).unwrap_or(0))
             .ok_or("missing fighter max_mp")?;
@@ -12154,15 +12093,9 @@ fn check_skill_enchanting(
         m.wait_packet(no_sp_seq, timeout, |p| p.opcode == Some(0x25))
             .map_err(|e| format!("0 SP / 0 Book enchant must emit ActionFailed: {e}"))?;
 
-        // Grant SP, buy books & Mana Potions; Lv 76 at 0% EXP MUST still reject (EXP floor) even at Bitz 7026.
+        // Grant SP & books; Lv 76 at 0% EXP MUST still reject (EXP floor) even at Bitz 7026.
         send_admin_give_sp(&mut m, CHAR_1, 20_000_000, timeout)?;
         let _ = admin_shop_buy(&mut m, "enchant-skill-books", 6622, 6, timeout)?;
-        let m_inv_mp = admin_shop_buy(&mut m, "supply-potions", 728, 20, timeout)?;
-        let m_mp_pot = m_inv_mp
-            .iter()
-            .find(|i| i.item_id == 728)
-            .map(|i| i.object_id)
-            .ok_or("Mana Potion 728 missing")?;
         let (_, exp_at_76, lv_at_76, base_1230) = read_char_and_skill(&db_path, mid, 1230)?;
         if lv_at_76 != 76 {
             return Err(format!("expected Lv 76 before floor check, got {lv_at_76}"));
@@ -12394,33 +12327,15 @@ fn check_skill_enchanting(
         }
 
         // 5. Cost-route live scaling check (zero silent-regen false positives):
-        // top MP to exact max_mp with Mana Potion (728), then assert exact synchronous mpConsume1
+        // top MP to exact max_mp via GM fixture helper, then assert exact synchronous mpConsume1
         // deduction immediately after SkillStarted (0x48): 14 (base) vs 13 (Cost +1..+3: floor(14 * 0.98)).
         let measure_aura_flare_mp1 = |m: &mut C4WireClient, expected_lv: i32, label: &str| -> Result<u32, String> {
             let max_mp = latest_user_info_for(m, mid, 0)
                 .map(|u| u32::try_from(u.max_mp.max(0)).unwrap_or(0))
                 .ok_or("missing mystic max_mp")?;
-            let mut topped = false;
-            let mut last_cur = None;
-            for _ in 0..4 {
-                let top_seq = m.next_seq();
-                m.use_item(m_mp_pot)?;
-                if let Ok(su_pkt) = m.wait_packet(top_seq, Duration::from_secs(3), |p| {
-                    p.opcode == Some(0x0e)
-                        && decode_status_update(&p.body)
-                            .is_ok_and(|su| su.object_id == mid && su.attrs.iter().any(|&(a, _)| a == 11))
-                }) && let Ok(su) = decode_status_update(&su_pkt.body)
-                    && let Some(&(_, cur)) = su.attrs.iter().find(|&&(a, _)| a == 11)
-                {
-                    last_cur = Some(cur);
-                    if cur == max_mp {
-                        topped = true;
-                        break;
-                    }
-                }
-            }
-            if !topped {
-                return Err(format!("{label}: failed to top MP to exact max_mp ({max_mp}) before cast (last={last_cur:?})"));
+            let last_cur = refill_mp_fixture(m, mid, timeout)?;
+            if last_cur != max_mp {
+                return Err(format!("{label}: failed to top MP to exact max_mp ({max_mp}) before cast (last={last_cur})"));
             }
             let mut seq = m.next_seq();
             let mut msu_pkt = None;

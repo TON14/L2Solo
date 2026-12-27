@@ -15,11 +15,6 @@ pub struct ItemSkillDef {
 }
 
 pub const ITEM_SKILLS: &[ItemSkillDef] = &[
-    ItemSkillDef { self_id: 65, skill_id: 2001, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
-    ItemSkillDef { self_id: 725, skill_id: 2002, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
-    ItemSkillDef { self_id: 726, skill_id: 2003, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
-    ItemSkillDef { self_id: 727, skill_id: 2032, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
-    ItemSkillDef { self_id: 728, skill_id: 2005, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 729, skill_id: 2006, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 730, skill_id: 2007, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 734, skill_id: 2011, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
@@ -36,7 +31,6 @@ pub const ITEM_SKILLS: &[ItemSkillDef] = &[
     ItemSkillDef { self_id: 960, skill_id: 2022, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 1060, skill_id: 2031, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 1061, skill_id: 2032, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
-    ItemSkillDef { self_id: 1062, skill_id: 2033, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 1073, skill_id: 2031, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 1374, skill_id: 2034, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 1375, skill_id: 2035, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
@@ -755,6 +749,17 @@ mod tests {
         let scroll = resolve(736).unwrap();
         assert_eq!(scroll.skill_id, 2013);
         assert!(scroll.consume);
+        assert_eq!(resolve(729).unwrap().skill_id, 2006);
+        assert_eq!(resolve(1060).unwrap().skill_id, 2031);
+        assert_eq!(resolve(1061).unwrap().skill_id, 2032);
+        assert_eq!(resolve(1073).unwrap().skill_id, 2031);
+        assert_eq!(resolve(1539).unwrap().skill_id, 2037);
+        for unlinked in [65, 725, 726, 727, 728, 1062] {
+            assert!(
+                resolve(unlinked).is_none(),
+                "item {unlinked} has no item_skill in canonical C4"
+            );
+        }
         assert!(resolve(-1).is_none());
     }
 }

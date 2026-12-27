@@ -184,6 +184,31 @@ pub(crate) fn admin_full_buff(client: &mut C4WireClient, timeout: Duration) -> R
     Ok(())
 }
 
+/// Restores the current character's MP to `max_mp` via `.admin` (`admin-restore-mp`).
+/// Test-fixture setup only; never substitutes for or weakens the skill under test.
+pub(crate) fn admin_restore_mp(
+    client: &mut C4WireClient,
+    actor_id: i32,
+    timeout: Duration,
+) -> Result<u32, String> {
+    open_admin_panel(client, timeout)?;
+    let seq = client.next_seq();
+    client.bypass("admin-restore-mp")?;
+    let pkt = client
+        .wait_packet(seq, timeout, |p| {
+            p.opcode == Some(0x0e)
+                && crate::wire_client::decode_status_update(&p.body)
+                    .is_ok_and(|su| su.object_id == actor_id && su.attrs.iter().any(|&(a, _)| a == 0x0b))
+        })
+        .map_err(|e| format!("admin-restore-mp wait StatusUpdate: {e}"))?;
+    let su = crate::wire_client::decode_status_update(&pkt.body)
+        .map_err(|e| format!("decode StatusUpdate: {e}"))?;
+    su.attrs
+        .iter()
+        .find_map(|&(a, v)| (a == 0x0b).then_some(v))
+        .ok_or_else(|| "admin-restore-mp StatusUpdate missing MP attr 0x0b".to_string())
+}
+
 /// Spawns a real NPC template via `.admin` panel (`admin-spawn`) and waits for its `NpcInfo (0x16)`.
 pub(crate) fn admin_spawn_npc(
     client: &mut C4WireClient,

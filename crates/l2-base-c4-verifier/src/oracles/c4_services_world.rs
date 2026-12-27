@@ -2297,7 +2297,7 @@ fn read_item_amount_ro(db_path: &Path, char_name: &str, self_id: i32) -> Result<
 }
 
 fn check_4_12_consumable_skill_integrity(
-    game_port: u16,
+    _game_port: u16,
     c1: &mut C4WireClient,
     c2: &mut C4WireClient,
     db_path: &Path,
@@ -2359,12 +2359,12 @@ fn check_4_12_consumable_skill_integrity(
     for (sid, label) in [
         (2001, "red_potion_2001"),
         (2002, "healing_drug_2002"),
-        (2003, "mana_drug_2003"),
-        (2005, "mana_potion_2005"),
+        (2003, "small_gourd_seed_2003"),
+        (2005, "gourd_nectar_2005"),
         (2011, "haste_potion_2011"),
         (2031, "lesser_healing_potion_2031"),
         (2032, "healing_potion_2032"),
-        (2033, "greater_haste_potion_2033"),
+        (2033, "beast_soul_shot_2033"),
         (2034, "greater_haste_potion_2034"),
         (2037, "greater_healing_potion_2037"),
         (2166, "cp_potion_2166"),
@@ -2395,7 +2395,7 @@ fn check_4_12_consumable_skill_integrity(
             }
         }
     }
-    for iid in [65, 725, 726, 1060, 1061, 1062, 1539] {
+    for iid in [729, 1060, 1061, 1539] {
         match vec_bindings.get(&iid) {
             Some(&(exp_sid, exp_lv, exp_cons)) => match l2_items_core::item_skills::resolve(iid) {
                 Some(def) if def.skill_id == exp_sid && def.level == exp_lv && def.consume == exp_cons => {}
@@ -2408,10 +2408,17 @@ fn check_4_12_consumable_skill_integrity(
             None => issues.push(format!("skill_restore_vector_missing_item_skill_{iid}")),
         }
     }
+    for unlinked_iid in [65, 725, 726, 727, 728, 1062] {
+        if let Some(def) = l2_items_core::item_skills::resolve(unlinked_iid) {
+            issues.push(format!(
+                "item_skill_unlinked_must_be_none({unlinked_iid}): got {}:{}",
+                def.skill_id, def.level
+            ));
+        }
+    }
     for (iid, exp_sid, exp_lv) in [
-        (727, 2032, 1),
-        (728, 2005, 1),
         (734, 2011, 1),
+        (1073, 2031, 1),
         (1374, 2034, 1),
         (5591, 2166, 1),
         (5592, 2166, 2),
@@ -2544,7 +2551,8 @@ fn check_4_12_consumable_skill_integrity(
     {
         let seq_use = c1.next_seq();
         c1.use_item(pot.object_id).map_err(fail_msg)?;
-        c1.pump(Duration::from_millis(2600));
+        // Canonical C4 Healing Potion (2032): 5 ticks of 24 HP every 3000ms (15s total).
+        c1.pump(Duration::from_millis(3600));
         let msu_2032 = c1
             .packets_from(seq_use)
             .filter(|p| p.opcode == Some(0x48))
@@ -2579,165 +2587,89 @@ fn check_4_12_consumable_skill_integrity(
             .filter(|su| su.object_id == c1_id)
             .filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x09).map(|(_, v)| *v))
             .max();
-        if hp_before_pot.zip(hp_after_pot).is_none_or(|(b, a)| a < b.saturating_add(35).min(max_hp)) {
+        if hp_before_pot.zip(hp_after_pot).is_none_or(|(b, a)| a < b.saturating_add(20).min(max_hp)) {
             issues.push(format!("live_healing_potion_1061_hp_gain_too_low({hp_before_pot:?}->{hp_after_pot:?}, max_hp={max_hp})"));
         }
     } else {
         issues.push("live_healing_potion_1061_missing_from_inventory".to_string());
     }
 
-    // 4. Live Mana Potion (728 -> 2005 instant +400 MP + max_mp clamp), phase-locked Mana Drug (726 -> 2003 manaHot tick #1 at 5000ms),
-    //    and Greater Haste Potion (1062 -> 2033 +33 runSpd via move_speed_mul).
-    // Use a fresh Lv60 Human Bishop (class 16, max_mp > 1200) for Mana Potion & Mana Drug so +400 MP is strictly verifiable without clamping.
-    let (mut bishop, _b_ui) = login_or_create_char(game_port, "headless_mp", "HeadlessMp", 10, timeout).map_err(fail_msg)?;
-    let bishop_id = bishop.actor_id().ok_or_else(|| fail_msg("missing bishop actor_id"))?;
-    admin_set_level(&mut bishop, 20, timeout).map_err(fail_msg)?;
-    bishop.bypass("change-class 15").map_err(fail_msg)?;
-    bishop.pump(Duration::from_millis(200));
-    admin_set_level(&mut bishop, 40, timeout).map_err(fail_msg)?;
-    bishop.bypass("change-class 16").map_err(fail_msg)?;
-    bishop.pump(Duration::from_millis(200));
-    admin_set_level(&mut bishop, 70, timeout).map_err(fail_msg)?;
-    admin_give_adena(&mut bishop, "HeadlessMp", 50_000, timeout).map_err(fail_msg)?;
-    admin_teleport_and_appear(&mut bishop, OPEN_FIELD_SPOT.0 + 1400, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
-    select_target(&mut bishop, bishop_id, OPEN_FIELD_SPOT.0 + 1400, OPEN_FIELD_SPOT.1, OPEN_FIELD_SPOT.2, timeout).map_err(fail_msg)?;
-    let bishop_max_mp = latest_user_info_for(&bishop, bishop_id, 0).map(|u| u.max_mp as u32).unwrap_or(0);
-    if bishop_max_mp < 600 {
-        issues.push(format!("live_bishop_max_mp_too_low({bishop_max_mp} < 600)"));
+    // 4. Live negative controls: canonical C4 legacy potions (65, 725, 726, 727, 728, 1062) have no item_skill
+    //    and must return ActionFailed (0x25) with zero stack decrement and zero 0x48 cast.
+    let unlinked_ids = [65, 725, MANA_DRUG_ID, 727, MANA_POTION_ID, 1062];
+    open_admin_panel(c2, timeout).map_err(fail_msg)?;
+    for iid in unlinked_ids {
+        let seq_g = c2.next_seq();
+        c2.bypass(&format!("admin-give-item {CHAR_2} {iid} 2")).map_err(fail_msg)?;
+        if c2.wait_packet(seq_g, timeout, |p| p.opcode == Some(0x1b)).is_err() {
+            issues.push(format!("live_unlinked_{iid}_admin_give_failed"));
+            continue;
+        }
     }
-    let drain_bishop_mp = |cli: &mut C4WireClient, min_missing: u32| -> Option<u32> {
-        let mut cur = latest_hp_mp_for(cli, bishop_id, 0).1;
-        // Lv70 Bishop self-casts (targeting self): Prayer 1307 (pLevel 66), Greater Battle Heal 1218,
-        // Greater Heal 1217, Vitalize 1020, Battle Heal 1015.
-        for (sid, wait_ms) in [
-            (1307, 4600),
-            (1218, 2800),
-            (1217, 5400),
-            (1218, 2800),
-            (1020, 5400),
-            (1015, 2800),
-        ] {
-            if cur.is_some_and(|v| v.saturating_add(min_missing) <= bishop_max_mp) {
-                break;
+    let seq_il_u = c2.next_seq();
+    c2.send_raw(&[0x0f]).map_err(fail_msg)?;
+    if let Ok(il_pkt) = c2.wait_packet(seq_il_u, timeout, |p| p.opcode == Some(0x1b))
+        && let Ok(il) = decode_items_list(&il_pkt.body)
+    {
+        for iid in unlinked_ids {
+            let Some(entry) = il.items.iter().find(|i| i.item_id == iid) else {
+                issues.push(format!("live_unlinked_{iid}_missing_from_inventory"));
+                continue;
+            };
+            let db0 = read_item_amount_ro(db_path, CHAR_2, iid).map_err(fail_msg)?;
+            let seq_u = c2.next_seq();
+            c2.use_item(entry.object_id).map_err(fail_msg)?;
+            let saw_af = c2
+                .wait_packet(seq_u, Duration::from_secs(2), |p| p.opcode == Some(0x25))
+                .is_ok();
+            let saw_msu = c2.packets_from(seq_u).any(|p| p.opcode == Some(0x48));
+            let db1 = read_item_amount_ro(db_path, CHAR_2, iid).map_err(fail_msg)?;
+            if !saw_af {
+                issues.push(format!("live_unlinked_{iid}_missing_action_failed_0x25"));
             }
-            let seq_s = cli.next_seq();
-            let _ = cli.skill_use(sid, false, false);
-            cli.pump(Duration::from_millis(wait_ms));
-            if let Some(mp) = latest_hp_mp_for(cli, bishop_id, seq_s).1 {
-                cur = Some(mp);
+            if saw_msu {
+                issues.push(format!("live_unlinked_{iid}_unexpected_0x48_cast"));
             }
-        }
-        cur
-    };
-    let inv_mp = admin_shop_buy(&mut bishop, "supply-potions", MANA_POTION_ID, 3, timeout).map_err(fail_msg)?;
-    let inv_md = admin_shop_buy(&mut bishop, "supply-potions", MANA_DRUG_ID, 2, timeout).map_err(fail_msg)?;
-    let mut mp_objs: Vec<i32> = inv_mp.into_iter().filter(|i| i.item_id == MANA_POTION_ID).map(|i| i.object_id).collect();
-    let mp_obj_1 = mp_objs.pop();
-    let inv_hs = admin_shop_buy(c2, "supply-potions", 1062, 2, timeout).map_err(fail_msg)?;
-
-    // 4a. Mana Potion (728 -> 2005 instant +400 MP + <= max_mp clamp), run BEFORE Mana Drug so manaHot 2003 is inactive.
-    let mp_before = drain_bishop_mp(&mut bishop, 450);
-    if mp_before.is_none_or(|cur| cur.saturating_add(450) > bishop_max_mp) {
-        issues.push(format!("live_mana_potion_728_setup_mp_not_drained_450(mp={mp_before:?}, max_mp={bishop_max_mp})"));
-    } else if let Some(mp_item_id) = mp_obj_1 {
-        let mp_pot_db0 = read_item_amount_ro(db_path, "HeadlessMp", MANA_POTION_ID).map_err(fail_msg)?;
-        let seq_mp = bishop.next_seq();
-        bishop.use_item(mp_item_id).map_err(fail_msg)?;
-        bishop.pump(Duration::from_millis(400));
-        let msu_2005 = bishop.packets_from(seq_mp).filter(|p| p.opcode == Some(0x48)).filter_map(|p| decode_magic_skill_use(&p.body).ok()).any(|m| m.skill_id == 2005);
-        let mp_after = bishop.packets_from(seq_mp).filter(|p| p.opcode == Some(0x0e)).filter_map(|p| crate::wire_client::decode_status_update(&p.body).ok()).filter(|su| su.object_id == bishop_id).filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x0b).map(|(_, v)| *v)).max();
-        let mp_pot_db1 = read_item_amount_ro(db_path, "HeadlessMp", MANA_POTION_ID).map_err(fail_msg)?;
-        if !msu_2005 { issues.push("live_mana_potion_728_missing_0x48_skill_2005".to_string()); }
-        if mp_pot_db1 != mp_pot_db0 - 1 { issues.push(format!("live_mana_potion_728_stack_mismatch({mp_pot_db0}->{mp_pot_db1})")); }
-        let b = mp_before.unwrap_or(0);
-        if mp_after.is_none_or(|a| a < b.saturating_add(395) || a > b.saturating_add(425) || a > bishop_max_mp) {
-            issues.push(format!("live_mana_potion_728_mp_gain_out_of_band({b}->{mp_after:?}, want +[395..=425], max_mp={bishop_max_mp})"));
-        }
-        // Verify upper-bound clamp <= max_mp when near full MP.
-        if let Some(cur_mp) = mp_after
-            && cur_mp.saturating_add(400) > bishop_max_mp
-        {
-            let seq_clamp = bishop.next_seq();
-            bishop.use_item(mp_item_id).map_err(fail_msg)?;
-            bishop.pump(Duration::from_millis(400));
-            let mp_clamped = bishop.packets_from(seq_clamp).filter(|p| p.opcode == Some(0x0e)).filter_map(|p| crate::wire_client::decode_status_update(&p.body).ok()).filter(|su| su.object_id == bishop_id).filter_map(|su| su.attrs.iter().find(|(a, _)| *a == 0x0b).map(|(_, v)| *v)).max();
-            if mp_clamped != Some(bishop_max_mp) {
-                issues.push(format!("live_mana_potion_728_clamp_mismatch({cur_mp}->{mp_clamped:?}, max_mp={bishop_max_mp})"));
+            if db1 != db0 {
+                issues.push(format!("live_unlinked_{iid}_consumed({db0}->{db1})"));
             }
         }
     } else {
-        issues.push("live_mana_potion_728_missing_from_inventory".to_string());
+        issues.push("live_unlinked_could_not_read_inventory".to_string());
     }
 
-    // 4b. Mana Drug (726 -> 2003 manaHot: interval=5000ms, amount=1.5), phase-locked to passive 3s regen pulse.
-    let md_mp_before = drain_bishop_mp(&mut bishop, 120);
-    if md_mp_before.is_none_or(|cur| cur.saturating_add(100) > bishop_max_mp) {
-        issues.push(format!("live_mana_drug_726_setup_mp_not_drained(mp={md_mp_before:?}, max_mp={bishop_max_mp})"));
-    } else if let Some(md_item) = inv_md.iter().find(|i| i.item_id == MANA_DRUG_ID) {
-        // Phase-lock `t0` to a passive 3s regen StatusUpdate (0x0e) so the next passive pulses land near t0+3000ms and t0+6000ms.
-        let seq_sync = bishop.next_seq();
-        let sync_ok = bishop.wait_packet(seq_sync, Duration::from_secs(4), |p| {
-            p.opcode == Some(0x0e)
-                && crate::wire_client::decode_status_update(&p.body)
-                    .is_ok_and(|su| su.object_id == bishop_id && su.attrs.iter().any(|(a, _)| *a == 0x0b))
-        }).is_ok();
-        let t0 = Instant::now();
-        let md_db0 = read_item_amount_ro(db_path, "HeadlessMp", MANA_DRUG_ID).map_err(fail_msg)?;
-        let seq_md = bishop.next_seq();
-        bishop.use_item(md_item.object_id).map_err(fail_msg)?;
-        let t_use = Instant::now();
-        let mut cursor = seq_md;
-        let mut mp_timeline: Vec<(u128, u32)> = Vec::new();
-        let end_at = t0 + Duration::from_millis(5700);
-        while Instant::now() < end_at {
-            let _ = bishop.poll_packet(Duration::from_millis(80));
-            for p in bishop.packets_from(cursor) {
-                cursor = p.seq.saturating_add(1);
-                if p.opcode == Some(0x0e)
-                    && let Ok(su) = crate::wire_client::decode_status_update(&p.body)
-                    && su.object_id == bishop_id
-                    && let Some((_, v)) = su.attrs.iter().find(|(a, _)| *a == 0x0b)
-                {
-                    mp_timeline.push((t_use.elapsed().as_millis(), *v));
-                }
-            }
-        }
-        let msu_2003 = bishop.packets_from(seq_md).filter(|p| p.opcode == Some(0x48)).filter_map(|p| decode_magic_skill_use(&p.body).ok()).any(|m| m.skill_id == 2003);
-        let eff_2003 = bishop.packets_from(seq_md).filter(|p| p.opcode == Some(0x7f)).filter_map(|p| decode_abnormal_status_entries(&p.body).ok()).any(|ents| ents.iter().any(|(sid, _, _)| *sid == 2003));
-        let md_db1 = read_item_amount_ro(db_path, "HeadlessMp", MANA_DRUG_ID).map_err(fail_msg)?;
-        let prev_mp_before_tick = mp_timeline.iter().filter(|(ms, _)| *ms < 4500).map(|(_, v)| *v).last().or(md_mp_before);
-        let manahot_tick_seen = mp_timeline
-            .iter()
-            .any(|(ms, v)| (4500..=5650).contains(ms) && prev_mp_before_tick.is_some_and(|p| *v > p));
-        if !sync_ok { issues.push("live_mana_drug_726_failed_to_sync_passive_regen_phase".to_string()); }
-        if !msu_2003 { issues.push("live_mana_drug_726_missing_0x48_skill_2003".to_string()); }
-        if !eff_2003 { issues.push("live_mana_drug_726_missing_0x7f_effect_2003".to_string()); }
-        if md_db1 != md_db0 - 1 { issues.push(format!("live_mana_drug_726_stack_mismatch({md_db0}->{md_db1})")); }
-        if !manahot_tick_seen {
-            issues.push(format!("live_mana_drug_726_no_manahot_tick_in_4500_5650ms(timeline={mp_timeline:?}, prev={prev_mp_before_tick:?})"));
-        }
-    } else {
-        issues.push("live_mana_drug_726_missing_from_inventory".to_string());
-    }
-    bishop.logout_graceful(Duration::from_secs(2));
-
-    // 4c. Greater Haste Potion (1062 -> 2033 +33 runSpd; C4 sends boost via UserInfo.move_speed_mul).
-    if let Some(hs_item) = inv_hs.iter().find(|i| i.item_id == 1062) {
-        let hs_db0 = read_item_amount_ro(db_path, CHAR_2, 1062).map_err(fail_msg)?;
+    // 5. Live Greater Haste Potion (1374 -> 2034 +33 runSpd; C4 sends boost via UserInfo.move_speed_mul)
+    //    and CP Potion (5591 -> 2166 instant +50 CP clamp).
+    let inv_hs = admin_shop_buy(c2, "supply-potions", 1374, 2, timeout).map_err(fail_msg)?;
+    if let Some(hs_item) = inv_hs.iter().find(|i| i.item_id == 1374) {
+        let hs_db0 = read_item_amount_ro(db_path, CHAR_2, 1374).map_err(fail_msg)?;
         let mul_before = latest_user_info_for(c2, c2_id, 0).map(|u| u.move_speed_mul).unwrap_or(1.0);
         let seq_hs = c2.next_seq();
         c2.use_item(hs_item.object_id).map_err(fail_msg)?;
         c2.pump(Duration::from_millis(400));
-        let msu_2033 = c2.packets_from(seq_hs).filter(|p| p.opcode == Some(0x48)).filter_map(|p| decode_magic_skill_use(&p.body).ok()).any(|m| m.skill_id == 2033);
-        let eff_2033 = c2.packets_from(seq_hs).filter(|p| p.opcode == Some(0x7f)).filter_map(|p| decode_abnormal_status_entries(&p.body).ok()).any(|ents| ents.iter().any(|(sid, _, _)| *sid == 2033));
+        let msu_2034 = c2.packets_from(seq_hs).filter(|p| p.opcode == Some(0x48)).filter_map(|p| decode_magic_skill_use(&p.body).ok()).any(|m| m.skill_id == 2034);
+        let eff_2034 = c2.packets_from(seq_hs).filter(|p| p.opcode == Some(0x7f)).filter_map(|p| decode_abnormal_status_entries(&p.body).ok()).any(|ents| ents.iter().any(|(sid, _, _)| *sid == 2034));
         let mul_after = latest_user_info_for(c2, c2_id, seq_hs).map(|u| u.move_speed_mul).unwrap_or(0.0);
-        let hs_db1 = read_item_amount_ro(db_path, CHAR_2, 1062).map_err(fail_msg)?;
-        if !msu_2033 { issues.push("live_haste_potion_1062_missing_0x48_skill_2033".to_string()); }
-        if !eff_2033 { issues.push("live_haste_potion_1062_missing_0x7f_effect_2033".to_string()); }
-        if mul_after <= mul_before + 0.15 { issues.push(format!("live_haste_potion_1062_move_speed_mul_unchanged({mul_before:.3}->{mul_after:.3})")); }
-        if hs_db1 != hs_db0 - 1 { issues.push(format!("live_haste_potion_1062_stack_mismatch({hs_db0}->{hs_db1})")); }
+        let hs_db1 = read_item_amount_ro(db_path, CHAR_2, 1374).map_err(fail_msg)?;
+        if !msu_2034 { issues.push("live_greater_haste_potion_1374_missing_0x48_skill_2034".to_string()); }
+        if !eff_2034 { issues.push("live_greater_haste_potion_1374_missing_0x7f_effect_2034".to_string()); }
+        if mul_after <= mul_before + 0.15 { issues.push(format!("live_greater_haste_potion_1374_move_speed_mul_unchanged({mul_before:.3}->{mul_after:.3})")); }
+        if hs_db1 != hs_db0 - 1 { issues.push(format!("live_greater_haste_potion_1374_stack_mismatch({hs_db0}->{hs_db1})")); }
     } else {
-        issues.push("live_haste_potion_1062_missing_from_inventory".to_string());
+        issues.push("live_greater_haste_potion_1374_missing_from_inventory".to_string());
+    }
+    let inv_cp = admin_shop_buy(c2, "supply-potions", 5591, 2, timeout).map_err(fail_msg)?;
+    if let Some(cp_item) = inv_cp.iter().find(|i| i.item_id == 5591) {
+        let cp_db0 = read_item_amount_ro(db_path, CHAR_2, 5591).map_err(fail_msg)?;
+        let seq_cp = c2.next_seq();
+        c2.use_item(cp_item.object_id).map_err(fail_msg)?;
+        c2.pump(Duration::from_millis(400));
+        let msu_2166 = c2.packets_from(seq_cp).filter(|p| p.opcode == Some(0x48)).filter_map(|p| decode_magic_skill_use(&p.body).ok()).any(|m| m.skill_id == 2166);
+        let cp_db1 = read_item_amount_ro(db_path, CHAR_2, 5591).map_err(fail_msg)?;
+        if !msu_2166 { issues.push("live_cp_potion_5591_missing_0x48_skill_2166".to_string()); }
+        if cp_db1 != cp_db0 - 1 { issues.push(format!("live_cp_potion_5591_stack_mismatch({cp_db0}->{cp_db1})")); }
+    } else {
+        issues.push("live_cp_potion_5591_missing_from_inventory".to_string());
     }
 
     if !issues.is_empty() {
@@ -2746,7 +2678,7 @@ fn check_4_12_consumable_skill_integrity(
             issues.join("; "),
         ));
     }
-    Ok("consumable disk catalog + live HP (1061), Mana Drug (726), Mana Potion (728 +400), Haste Potion (1062 +33 runSpd), exact stack decrements, and Adena (57) negative control verified".to_string())
+    Ok("consumable disk catalog + live HP (1061 5x3s@24), Greater Haste (1374 +33 runSpd), CP (5591), unlinked negative controls (65/725/726/727/728/1062), and Adena (57) verified".to_string())
 }
 
 fn check_4_13_skill_books_and_catalog(

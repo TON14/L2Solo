@@ -86,8 +86,8 @@
     },
     {
       "path": "data/Skills/Active/active.json",
-      "sha256": "319302fb4882a9c0c2a94179c5694687c31fa200376b594e30d0e3f217aa6113",
-      "bytes": 1686935,
+      "sha256": "6a01408579cf521081071ca1dd98c93a47278518e7ab7fface9807306ce80fe7",
+      "bytes": 1686949,
       "rows": 1270,
       "consumers": [
         "resurrect.skill_recovery",

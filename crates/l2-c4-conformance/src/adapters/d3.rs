@@ -2800,8 +2800,10 @@ fn skill_item_skill_use(vector: &Value) -> Outcome {
     if exp.get("totalEntries").is_some() {
         compare_i(exp, "totalEntries", ITEM_SKILLS.len() as i64, &mut diffs);
         if let Some(first) = exp.get("sampleFirst") {
-            if let Some(def) = resolve_item_skill(65) {
+            if let Some(def) = resolve_item_skill(729) {
                 compare_item_skill_fields(first, &def, &mut diffs);
+            } else {
+                diffs.push("sampleFirst item 729 missing".to_string());
             }
         }
         if let Some(last) = exp.get("sampleLast") {
