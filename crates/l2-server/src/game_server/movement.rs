@@ -2646,6 +2646,17 @@ mod tests {
             default_enabled: false,
             dispel_skill_ids: vec![4551, 4554],
         });
+        wd_inst.special_zones.instant_skill.push(l2_world_data::zones::InstantSkillZoneDef {
+            id: 3,
+            name: "spa_zero_prob_test".to_string(),
+            shape: l2_world_data::zones::PolygonZone::new(-100, 100, sq(1800, 1900, 0, 100)),
+            skill_id: 4556,
+            skill_prob: 0,
+            unit_tick_ms: 9_000,
+            initial_delay_ms: 1_000,
+            default_enabled: true,
+            dispel_skill_ids: vec![4551, 4554],
+        });
         let wd_inst = Arc::new(wd_inst);
         let _ = state.hot_world.set_position(elf_id as u32, 1650.0, 50.0, 0.0);
         if let Some(s) = state.sessions.get_mut(&1) {
@@ -2663,7 +2674,14 @@ mod tests {
         sync_environmental_zones(&wd_inst, &store, &mut state, 1, 1650, 50, 0, start_ms + 600, &mut out);
         tick_environmental_zones(&wd_inst, &store, &mut state, start_ms + 2_000, &mut out);
         assert_eq!(state.sessions[&1].effects.len(), 4);
-        // Positive control: active spa_12 dispels 4552 and 4554 after initial_delay_ms, keeps 4551 & 4559.
+        assert!(state.sessions[&1].env_instant_skill_next_ms.is_empty());
+        // Negative control: 0%-chance zone arms timer and re-arms unit_tick_ms, never dispels.
+        let _ = state.hot_world.set_position(elf_id as u32, 1850.0, 50.0, 0.0);
+        sync_environmental_zones(&wd_inst, &store, &mut state, 1, 1850, 50, 0, start_ms + 1_000, &mut out);
+        tick_environmental_zones(&wd_inst, &store, &mut state, start_ms + 2_000, &mut out);
+        assert_eq!(state.sessions[&1].effects.len(), 4, "0%-chance zone must never dispel");
+        assert_eq!(state.sessions[&1].env_instant_skill_next_ms.get(&3), Some(&(start_ms + 11_000)));
+        // Positive control: active spa_12 dispels 4552 and 4554 after initial_delay_ms, re-arms unit_tick_ms, keeps 4551 & 4559.
         let _ = state.hot_world.set_position(elf_id as u32, 1450.0, 50.0, 0.0);
         sync_environmental_zones(&wd_inst, &store, &mut state, 1, 1450, 50, 0, start_ms + 2_000, &mut out);
         tick_environmental_zones(&wd_inst, &store, &mut state, start_ms + 2_500, &mut out);
@@ -2671,5 +2689,10 @@ mod tests {
         tick_environmental_zones(&wd_inst, &store, &mut state, start_ms + 3_000, &mut out);
         let remaining_ids: Vec<u32> = state.sessions[&1].effects.iter().map(|e| e.id).collect();
         assert_eq!(remaining_ids, vec![4551, 4559]);
+        assert_eq!(state.sessions[&1].env_instant_skill_next_ms.get(&1), Some(&(start_ms + 12_000)));
+        // Zone exit clears pending instant-skill timer.
+        let _ = state.hot_world.set_position(elf_id as u32, 3000.0, 50.0, 0.0);
+        sync_environmental_zones(&wd_inst, &store, &mut state, 1, 3000, 50, 0, start_ms + 3_500, &mut out);
+        assert!(state.sessions[&1].env_instant_skill_next_ms.is_empty());
     }
 }

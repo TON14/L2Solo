@@ -1721,27 +1721,40 @@ impl GameRuntime {
         );
     }
 
+    fn is_in_active_no_restart(&self, state: &WorldState, conn_id: u64) -> bool {
+        let Some(entity_id) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+        else {
+            return false;
+        };
+        let Ok(eid) = u32::try_from(entity_id) else {
+            return false;
+        };
+        state.hot_world.get_entity(eid).is_some_and(|snap| {
+            self.world_data
+                .special_zones
+                .active_no_restart_at(f64::from(snap.x), f64::from(snap.y), f64::from(snap.z))
+                .is_some()
+        })
+    }
+
     pub(super) fn on_restart(
         &self,
         state: &mut WorldState,
         conn_id: u64,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let (username, actor_char_id) = match state.sessions.get(&conn_id) {
+        let username = match state.sessions.get(&conn_id) {
             Some(s) if s.phase == ConnPhase::InWorld => match s.username.clone() {
-                Some(u) => (u, s.actor.as_ref().map(|a| a.char_id as u32)),
+                Some(u) => u,
                 None => return,
             },
             _ => return,
         };
-        if let Some(entity_id) = actor_char_id
-            && let Some(snap) = state.hot_world.get_entity(entity_id)
-            && self
-                .world_data
-                .special_zones
-                .active_no_restart_at(f64::from(snap.x), f64::from(snap.y), f64::from(snap.z))
-                .is_some()
-        {
+        if self.is_in_active_no_restart(state, conn_id) {
             let deny_pkt = l2_c4_protocol::game_responses::encode_restart_denied();
             queue_send(&mut state.sessions, conn_id, &deny_pkt, outbound);
             return;
@@ -1773,6 +1786,11 @@ impl GameRuntime {
         outbound: &mut Vec<OutboundCmd>,
     ) {
         if !state.sessions.contains_key(&conn_id) {
+            return;
+        }
+        if self.is_in_active_no_restart(state, conn_id) {
+            let deny_pkt = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &deny_pkt, outbound);
             return;
         }
         despawn_session_actor(state, &self.store, conn_id, outbound);
@@ -1977,5 +1995,102 @@ mod tests {
                 assert_eq!(opcodes_for(&out, 4), vec![0x4a], "unblocked recipient sees kind {kind}");
             }
         }
+    }
+
+    #[test]
+    fn active_no_restart_blocks_restart_and_logout_with_controls() {
+        use l2_world_data::zones::{NoRestartZoneDef, PolygonZone, ZonePoint};
+
+        let sq = |min_x, max_x, min_y, max_y| {
+            vec![
+                ZonePoint { x: min_x, y: min_y },
+                ZonePoint { x: max_x, y: min_y },
+                ZonePoint { x: max_x, y: max_y },
+                ZonePoint { x: min_x, y: max_y },
+            ]
+        };
+        let (_dir, mut runtime) = super::super::clan::tests::setup_clan_runtime("no_restart");
+        let mut wd = LoadedWorldData::minimal_builtin();
+        wd.special_zones.no_restart = vec![
+            NoRestartZoneDef {
+                id: 1,
+                name: "active_rift".to_string(),
+                shape: PolygonZone::new(-100, 100, sq(0, 100, 0, 100)),
+                restart_time_sec: 0,
+                restart_allowed_time_sec: 0,
+                default_enabled: true,
+            },
+            NoRestartZoneDef {
+                id: 2,
+                name: "disabled_lair".to_string(),
+                shape: PolygonZone::new(-100, 100, sq(200, 300, 0, 100)),
+                restart_time_sec: 1800,
+                restart_allowed_time_sec: 1800,
+                default_enabled: false,
+            },
+        ];
+        runtime.world_data = Arc::new(wd);
+        let mut state = runtime.state.lock().unwrap();
+        insert_player(&mut state, &runtime.world_data, 1, 201, "RiftPlayer", 0, 0);
+        insert_player(&mut state, &runtime.world_data, 2, 202, "LairPlayer", 0, 0);
+        insert_player(&mut state, &runtime.world_data, 3, 203, "FieldPlayer", 0, 0);
+        for (conn_id, cid) in [(1u64, 201), (2, 202), (3, 203)] {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.username = Some(format!("headless_{cid}"));
+            }
+        }
+        let _ = state.hot_world.set_position(201, 50.0, 50.0, 0.0);
+        let _ = state.hot_world.set_position(202, 250.0, 50.0, 0.0);
+        let _ = state.hot_world.set_position(203, 500.0, 50.0, 0.0);
+        let mut out = Vec::new();
+
+        // Active no_restart: both on_restart (0x5f ok=0) and on_logout (0x25) denied, stays InWorld.
+        runtime.on_restart(&mut state, 1, &mut out);
+        let restart_pkt = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(1, packet) => Some(packet.as_slice()),
+                _ => None,
+            })
+            .expect("restart deny packet");
+        assert_eq!(&restart_pkt[2..7], &[0x5f, 0, 0, 0, 0]);
+        assert_eq!(state.sessions[&1].phase, ConnPhase::InWorld);
+
+        out.clear();
+        runtime.on_logout(&mut state, 1, &mut out);
+        assert_eq!(opcodes_for(&out, 1), vec![0x25]);
+        assert_eq!(state.sessions[&1].phase, ConnPhase::InWorld);
+
+        // Disabled boss lair: both restart (0x5f ok=1 -> Lobby) and logout (0x7e -> removed) allowed.
+        out.clear();
+        runtime.on_restart(&mut state, 2, &mut out);
+        let lair_pkt = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(2, packet) => Some(packet.as_slice()),
+                _ => None,
+            })
+            .expect("lair restart packet");
+        assert_eq!(&lair_pkt[2..7], &[0x5f, 1, 0, 0, 0]);
+        assert_eq!(state.sessions[&2].phase, ConnPhase::Lobby);
+        out.clear();
+        runtime.on_logout(&mut state, 2, &mut out);
+        assert!(!state.sessions.contains_key(&2));
+
+        // Outside all no_restart zones: restart and logout succeed.
+        out.clear();
+        runtime.on_restart(&mut state, 3, &mut out);
+        let field_pkt = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(3, packet) => Some(packet.as_slice()),
+                _ => None,
+            })
+            .expect("field restart packet");
+        assert_eq!(&field_pkt[2..7], &[0x5f, 1, 0, 0, 0]);
+        assert_eq!(state.sessions[&3].phase, ConnPhase::Lobby);
+        out.clear();
+        runtime.on_logout(&mut state, 3, &mut out);
+        assert!(!state.sessions.contains_key(&3));
     }
 }

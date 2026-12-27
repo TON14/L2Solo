@@ -303,20 +303,38 @@ pub(super) fn on_player_died(
             && (inputs.clan_war_outgoing || clan_war_incoming),
     };
 
+    let (death_x, death_y, death_z) = state
+        .hot_world
+        .get_entity(player_id)
+        .map(|snap| (f64::from(snap.x), f64::from(snap.y), f64::from(snap.z)))
+        .unwrap_or((
+            f64::from(ch_before.loc_x),
+            f64::from(ch_before.loc_y),
+            f64::from(ch_before.loc_z),
+        ));
+    let ssq_no_item_drop = world_data
+        .special_zones
+        .ssq_zone_at(death_x, death_y, death_z)
+        .is_some_and(|sz| !sz.item_drop);
+
     // 2. PK death drop (JS Die -> PkDeathDrop.drop before the EXP penalty).
-    apply_pk_death_drop(
-        world_data,
-        store,
-        state,
-        conn_id,
-        &ch_before,
-        pk_drop_guards,
-        outbound,
-    );
+    // C4 `ssq_zone` entries with `item_drop=off` suppress both PK and NPC drops.
+    if !ssq_no_item_drop {
+        apply_pk_death_drop(
+            world_data,
+            store,
+            state,
+            conn_id,
+            &ch_before,
+            pk_drop_guards,
+            outbound,
+        );
+    }
 
     // 2b. Non-karma NPC-kill item drop (`death.npc_kill_item_drop`, default 1% / max 5 / Lv>4).
     if ch_before.karma <= 0
         && !derived.pk_drop_suppressed
+        && !ssq_no_item_drop
         && attacker_id != 0
         && attacker_id != player_id
         && !ctx.killer_playable
@@ -3273,6 +3291,111 @@ mod tests {
         .expect("outside death outcome");
         assert!(outside.eligible);
         assert!(outside.exp_lost > 0);
+    }
+
+    #[test]
+    fn ssq_zone_suppresses_pk_and_npc_drops_and_distinguishes_25_vs_100_exp_penalty() {
+        use l2_cold_world_core::pk_drop::{roll_pk_drop_plan_for_karma, PkDropCandidate};
+        use l2_cold_world_core::rng::FnRng;
+        use l2_world_data::zones::{PolygonZone, SsqZoneDef, ZonePoint};
+
+        let sq = |min_x, max_x, min_y, max_y| {
+            vec![
+                ZonePoint { x: min_x, y: min_y },
+                ZonePoint { x: max_x, y: min_y },
+                ZonePoint { x: max_x, y: max_y },
+                ZonePoint { x: min_x, y: max_y },
+            ]
+        };
+        let ssq_wd = || {
+            let mut wd = LoadedWorldData::minimal_builtin();
+            wd.special_zones.ssq = vec![
+                SsqZoneDef {
+                    id: 1,
+                    name: "ssq_quarter_test".to_string(),
+                    shape: PolygonZone::new(-100, 100, sq(0, 100, 0, 100)),
+                    exp_penalty_pct: 25,
+                    item_drop: false,
+                },
+                SsqZoneDef {
+                    id: 2,
+                    name: "ssq_full_test".to_string(),
+                    shape: PolygonZone::new(-100, 100, sq(200, 300, 0, 100)),
+                    exp_penalty_pct: 100,
+                    item_drop: false,
+                },
+            ];
+            Arc::new(wd)
+        };
+        let pk_seed = (1u64..10_000)
+            .find(|&s| {
+                let mut probe = l2_hot_combat_core::CombatRng::new(s);
+                let mut rng = FnRng(|| probe.next_f64());
+                let cands = [
+                    PkDropCandidate { equipped: false, is_weapon: false },
+                    PkDropCandidate { equipped: false, is_weapon: false },
+                ];
+                !roll_pk_drop_plan_for_karma(&cands, 240, false, 1.0, &mut rng).is_empty()
+            })
+            .expect("deterministic PK drop seed");
+
+        let run_npc_case = |x: f32| -> (i64, i64) {
+            let (_tmp, runtime, conn_id, char_id) = setup_runtime(10, 55_000, 0, 0, false);
+            let wd = ssq_wd();
+            let st = Arc::clone(&runtime.store);
+            let mut state = runtime.state.lock().unwrap();
+            let _ = state.hot_world.set_position(char_id as u32, x, 50.0, 0.0);
+            state.sim.config.general.player_rate_drop = 100.0;
+            state.sim.config.general.player_drop_limit = 3;
+            add_char_items(&st, char_id, &[(1872, "Animal Bone", 2, true)]);
+            let now_ms = state.wall_clock.now_ms() + 10;
+            let mut out = Vec::new();
+            let res = on_player_died(&wd, &st, &mut state, conn_id, char_id as u32, 9_999_012, now_ms, &mut out)
+                .expect("npc death outcome");
+            (res.exp_lost, item_count(&st, char_id, 1872))
+        };
+        let (npc_loss_25, npc_items_25) = run_npc_case(50.0);
+        let (npc_loss_100, npc_items_100) = run_npc_case(250.0);
+        let (npc_loss_out, npc_items_out) = run_npc_case(500.0);
+        assert!(npc_loss_out > 0 && npc_loss_100 == npc_loss_out, "100% ssq_zone keeps full EXP loss");
+        assert!(npc_loss_25 > 0 && npc_loss_25 * 4 <= npc_loss_out + 3, "25% ssq_zone quarters EXP loss");
+        assert!(npc_loss_25 < npc_loss_100);
+        assert_eq!(npc_items_25, 2, "25% ssq_zone suppresses NPC drop");
+        assert_eq!(npc_items_100, 2, "100% ssq_zone suppresses NPC drop");
+        assert!(npc_items_out < 2, "outside ssq_zone allows NPC drop");
+
+        let run_pk_case = |x: f32| -> (i64, i64) {
+            let (_tmp, runtime, conn_id, char_id) = setup_runtime(10, 55_000, 240, 6, false);
+            let wd = ssq_wd();
+            let st = Arc::clone(&runtime.store);
+            let mut state = runtime.state.lock().unwrap();
+            let killer_id = add_other_player(&runtime, &mut state, 2, "headless_2", "SsqKiller", 10, 0);
+            let _ = state.hot_world.set_position(char_id as u32, x, 50.0, 0.0);
+            add_char_items(
+                &st,
+                char_id,
+                &[
+                    (1060, "Lesser Healing Potion", 2, true),
+                    (1835, "Soulshot: No Grade", 1, true),
+                ],
+            );
+            state.sim.config.general.pk_death_drop_chance = 1.0;
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(pk_seed);
+            let now_ms = state.wall_clock.now_ms() + 10;
+            let mut out = Vec::new();
+            let res = on_player_died(&wd, &st, &mut state, conn_id, char_id as u32, killer_id as u32, now_ms, &mut out)
+                .expect("pk death outcome");
+            let total_left = item_count(&st, char_id, 1060) + item_count(&st, char_id, 1835);
+            (res.exp_lost, total_left)
+        };
+        let (pk_loss_25, pk_items_25) = run_pk_case(50.0);
+        let (pk_loss_100, pk_items_100) = run_pk_case(250.0);
+        let (pk_loss_out, pk_items_out) = run_pk_case(500.0);
+        assert!(pk_loss_out > 0 && pk_loss_100 == pk_loss_out, "100% ssq_zone keeps full PK EXP loss");
+        assert!(pk_loss_25 > 0 && pk_loss_25 < pk_loss_100, "25% ssq_zone quarters PK EXP loss");
+        assert_eq!(pk_items_25, 3, "25% ssq_zone suppresses PK drop");
+        assert_eq!(pk_items_100, 3, "100% ssq_zone suppresses PK drop");
+        assert!(pk_items_out < 3, "outside ssq_zone allows PK drop");
     }
 
     #[test]

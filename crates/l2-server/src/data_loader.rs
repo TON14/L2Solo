@@ -3668,7 +3668,7 @@ fn load_world_zones(data_dir: &Path) -> Result<l2_world_data::zones::ZoneIndex, 
                 .collect()
         })
         .unwrap_or_default();
-    let peace_zones = root
+    let mut peace_zones: Vec<TownZone> = root
         .get("peaceZones")
         .and_then(JsonValue::as_array)
         .map(|rows| {
@@ -3677,6 +3677,16 @@ fn load_world_zones(data_dir: &Path) -> Result<l2_world_data::zones::ZoneIndex, 
                 .collect()
         })
         .unwrap_or_default();
+    let sub_path = data_dir
+        .join("World")
+        .join("c4_town_peace_subpolygons.json");
+    if sub_path.exists() {
+        for raw in load_env_zone_array(&sub_path)? {
+            if let Some(zone) = parse_zone(&raw, true) {
+                peace_zones.push(zone);
+            }
+        }
+    }
     Ok(ZoneIndex {
         towns,
         peace_zones,
@@ -4408,6 +4418,7 @@ fn load_special_zones(
 ) -> Result<l2_world_data::zones::SpecialZones, DataLoadError> {
     let world_dir = data_dir.join("World");
     let mut special = l2_world_data::zones::SpecialZones::default();
+    let mut seen_ids = HashSet::new();
 
     let nr_path = world_dir.join("c4_no_restart_zones.json");
     for raw in load_env_zone_array(&nr_path)? {
@@ -4419,6 +4430,12 @@ fn load_special_zones(
                 path: nr_path.clone(),
                 message: "no_restart zone missing valid u32 id".to_string(),
             })?;
+        if !seen_ids.insert(id) {
+            return Err(DataLoadError::InvalidSchema {
+                path: nr_path.clone(),
+                message: format!("duplicate no_restart zone id {id}"),
+            });
+        }
         let name = raw
             .get("name")
             .and_then(JsonValue::as_str)
@@ -4428,13 +4445,13 @@ fn load_special_zones(
         let restart_time_sec = raw
             .get("restartTimeSec")
             .and_then(JsonValue::as_i64)
-            .unwrap_or(0)
-            .max(0) as u64;
+            .and_then(|v| u64::try_from(v).ok())
+            .unwrap_or(0);
         let restart_allowed_time_sec = raw
             .get("restartAllowedTimeSec")
             .and_then(JsonValue::as_i64)
-            .unwrap_or(0)
-            .max(0) as u64;
+            .and_then(|v| u64::try_from(v).ok())
+            .unwrap_or(0);
         let default_enabled = raw
             .get("defaultEnabled")
             .and_then(JsonValue::as_bool)
@@ -4451,6 +4468,7 @@ fn load_special_zones(
             });
     }
 
+    seen_ids.clear();
     let ssq_path = world_dir.join("c4_ssq_zones.json");
     for raw in load_env_zone_array(&ssq_path)? {
         let id = raw
@@ -4461,6 +4479,12 @@ fn load_special_zones(
                 path: ssq_path.clone(),
                 message: "ssq zone missing valid u32 id".to_string(),
             })?;
+        if !seen_ids.insert(id) {
+            return Err(DataLoadError::InvalidSchema {
+                path: ssq_path.clone(),
+                message: format!("duplicate ssq zone id {id}"),
+            });
+        }
         let name = raw
             .get("name")
             .and_then(JsonValue::as_str)
@@ -4470,8 +4494,7 @@ fn load_special_zones(
         let exp_penalty_pct = raw
             .get("expPenaltyPct")
             .and_then(JsonValue::as_i64)
-            .unwrap_or(100)
-            .clamp(0, 100) as u32;
+            .map_or(100, |v| u32::try_from(v.clamp(0, 100)).unwrap_or(0));
         let item_drop = raw
             .get("itemDrop")
             .and_then(JsonValue::as_bool)
@@ -4485,6 +4508,7 @@ fn load_special_zones(
         });
     }
 
+    seen_ids.clear();
     let inst_path = world_dir.join("c4_instant_skill_zones.json");
     for raw in load_env_zone_array(&inst_path)? {
         let id = raw
@@ -4495,6 +4519,12 @@ fn load_special_zones(
                 path: inst_path.clone(),
                 message: "instant_skill zone missing valid u32 id".to_string(),
             })?;
+        if !seen_ids.insert(id) {
+            return Err(DataLoadError::InvalidSchema {
+                path: inst_path.clone(),
+                message: format!("duplicate instant_skill zone id {id}"),
+            });
+        }
         let skill_id = raw
             .get("skillId")
             .and_then(JsonValue::as_i64)
@@ -4512,31 +4542,43 @@ fn load_special_zones(
         let skill_prob = raw
             .get("skillProb")
             .and_then(JsonValue::as_i64)
-            .unwrap_or(100)
-            .clamp(0, 100) as u32;
+            .map_or(100, |v| u32::try_from(v.clamp(0, 100)).unwrap_or(0));
         let unit_tick_ms = raw
             .get("unitTickMs")
             .and_then(JsonValue::as_i64)
-            .unwrap_or(9_000)
-            .max(100) as u64;
+            .map_or(9_000, |v| u64::try_from(v.max(100)).unwrap_or(100));
         let initial_delay_ms = raw
             .get("initialDelayMs")
             .and_then(JsonValue::as_i64)
-            .unwrap_or(1_000)
-            .max(0) as u64;
+            .map_or(1_000, |v| u64::try_from(v.max(0)).unwrap_or(0));
         let default_enabled = raw
             .get("defaultEnabled")
             .and_then(JsonValue::as_bool)
             .unwrap_or(true);
-        let dispel_skill_ids = raw
-            .get("dispelSkillIds")
-            .and_then(JsonValue::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_i64().and_then(|n| u32::try_from(n).ok()))
-                    .collect::<Vec<u32>>()
-            })
-            .unwrap_or_default();
+        let dispel_skill_ids = match raw.get("dispelSkillIds") {
+            None => Vec::new(),
+            Some(val) => {
+                let Some(arr) = val.as_array() else {
+                    return Err(DataLoadError::InvalidSchema {
+                        path: inst_path.clone(),
+                        message: format!("instant_skill zone {id} dispelSkillIds must be an array"),
+                    });
+                };
+                let mut ids = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let Some(sid) = item.as_i64().and_then(|n| u32::try_from(n).ok()) else {
+                        return Err(DataLoadError::InvalidSchema {
+                            path: inst_path.clone(),
+                            message: format!(
+                                "instant_skill zone {id} dispelSkillIds entry must be a valid u32"
+                            ),
+                        });
+                    };
+                    ids.push(sid);
+                }
+                ids
+            }
+        };
         special
             .instant_skill
             .push(l2_world_data::zones::InstantSkillZoneDef {
