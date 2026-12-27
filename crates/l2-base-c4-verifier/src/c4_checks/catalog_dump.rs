@@ -2306,7 +2306,7 @@ pub(crate) fn load_zones(data_dir: &Path) -> Result<ZonesDump, String> {
         .as_ref()
         .and_then(|v| v.get("towns").and_then(Value::as_array).cloned())
         .unwrap_or_default();
-    let peace_zones = town_doc
+    let mut peace_zones = town_doc
         .as_ref()
         .and_then(|v| v.get("peaceZones").and_then(Value::as_array).cloned())
         .unwrap_or_default();
@@ -2316,6 +2316,7 @@ pub(crate) fn load_zones(data_dir: &Path) -> Result<ZonesDump, String> {
             .and_then(|v| v.get("zones").and_then(Value::as_array).cloned())
             .unwrap_or_default())
     };
+    peace_zones.extend(read_zones_key("c4_town_peace_subpolygons.json")?);
 
     Ok(ZonesDump {
         towns,

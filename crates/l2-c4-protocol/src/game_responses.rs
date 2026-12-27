@@ -614,6 +614,11 @@ pub fn encode_restart() -> Vec<u8> {
     encode_single_d(0x5f, 1)
 }
 
+/// Encodes `RestartResponse(ok = 0)` to deny restart inside active `no_restart` zones.
+pub fn encode_restart_denied() -> Vec<u8> {
+    encode_single_d(0x5f, 0)
+}
+
 pub fn encode_revive(id: i32) -> Vec<u8> {
     encode_single_d(0x07, id)
 }

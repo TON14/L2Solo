@@ -493,6 +493,8 @@ struct ConnSession {
     env_damage_next_ms: HashMap<u32, u64>,
     /// Next trigger deadline (`now_ms`) per active C4 poison/effect zone ID.
     env_poison_next_ms: HashMap<u32, u64>,
+    /// Next trigger deadline (`now_ms`) per active C4 instant-skill zone ID.
+    env_instant_skill_next_ms: HashMap<u32, u64>,
     effects: Vec<ActiveEffect>,
     next_effect_expiry_ms: Option<u64>,
     pending_death_effect_recompute: bool,
@@ -602,6 +604,7 @@ impl ConnSession {
             env_mother_tree: None,
             env_damage_next_ms: HashMap::new(),
             env_poison_next_ms: HashMap::new(),
+            env_instant_skill_next_ms: HashMap::new(),
             effects: Vec::new(),
             next_effect_expiry_ms: None,
             pending_death_effect_recompute: false,
