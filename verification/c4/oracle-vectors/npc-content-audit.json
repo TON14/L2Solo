@@ -771,19 +771,19 @@
       },
       "expected": {
         "files": 10,
-        "areas": 3341,
-        "definitions": 10347,
-        "instances": 22334,
+        "areas": 3939,
+        "definitions": 20565,
+        "instances": 38893,
         "missingTemplates": 0,
         "discoveryExpected": {
           "files": 10,
-          "areas": 3341,
-          "definitions": 10347,
-          "instances": 22334,
+          "areas": 3939,
+          "definitions": 20565,
+          "instances": 38893,
           "missingTemplates": 0,
           "noRespawnDefinitions": 3,
-          "day": 21,
-          "night": 35
+          "day": 126,
+          "night": 428
         }
       },
       "provenance": {

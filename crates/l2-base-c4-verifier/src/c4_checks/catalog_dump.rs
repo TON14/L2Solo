@@ -1995,16 +1995,7 @@ fn load_shops() -> Vec<ShopDump> {
 }
 
 fn load_multisell() -> Vec<MultiSellListDump> {
-    let mut list_ids: BTreeSet<u32> = BTreeSet::new();
-    list_ids.insert(BLACKSMITH_D_EXCHANGE_LIST_ID);
-    list_ids.insert(GALLADUCCI_NPC_ID);
-    list_ids.insert(ALEXANDRIA_NPC_ID);
-    list_ids.insert(SANTA_NPC_ID);
-    for st in dual_swords::STATIONS {
-        if let Ok(id) = u32::try_from(st.npc_id) {
-            list_ids.insert(id);
-        }
-    }
+    let list_ids: BTreeSet<u32> = multisell::CATALOG_LIST_IDS.iter().copied().collect();
 
     let mut out = Vec::new();
     for list_id in list_ids {

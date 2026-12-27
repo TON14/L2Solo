@@ -976,14 +976,14 @@
       },
       "expected": {
         "files": 10,
-        "areas": 3341,
-        "definitions": 10347,
-        "instances": 22334,
-        "nightDefinitions": 35,
-        "dayDefinitions": 21,
-        "alwaysDefinitions": 10291,
-        "nightInstances": 35,
-        "dayInstances": 21
+        "areas": 3939,
+        "definitions": 20565,
+        "instances": 38893,
+        "nightDefinitions": 428,
+        "dayDefinitions": 126,
+        "alwaysDefinitions": 20011,
+        "nightInstances": 541,
+        "dayInstances": 378
       },
       "provenance": {
         "method": "reference_data_comparison",
