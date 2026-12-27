@@ -16344,11 +16344,45 @@ impl WorldStore {
         castle_finances: &[CastleFinanceUpdate],
         castle_tax_income: &[CastleTaxIncomeEntry],
     ) -> Result<(), WarehouseError> {
-        if required.is_empty() || product_self_id == 0 || product_amount <= 0 {
+        self.exchange_multisell_atomic_multi_product(
+            character_id,
+            required,
+            &[(product_self_id, product_amount)],
+            max_load,
+            require_zero_enchant,
+            keep_enchant,
+            locked_item_ids,
+            castle_finances,
+            castle_tax_income,
+        )
+    }
+
+    /// Atomic multi-sell exchange granting one or more products (e.g. list `511`
+    /// material plus bonus Adena) inside one `IMMEDIATE` SQLite transaction.
+    /// When `keep_enchant` is `Some(e)`, `e` applies to the primary product (`index 0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn exchange_multisell_atomic_multi_product(
+        &mut self,
+        character_id: i64,
+        required: &[(u32, i64)],
+        products: &[(u32, i64)],
+        max_load: f64,
+        require_zero_enchant: bool,
+        keep_enchant: Option<i16>,
+        locked_item_ids: &HashSet<i64>,
+        castle_finances: &[CastleFinanceUpdate],
+        castle_tax_income: &[CastleTaxIncomeEntry],
+    ) -> Result<(), WarehouseError> {
+        if required.is_empty() || products.is_empty() {
             return Err(WarehouseError::InvalidTransfer);
         }
         if let Some(e) = keep_enchant {
             if e < 0 {
+                return Err(WarehouseError::InvalidTransfer);
+            }
+        }
+        for &(prod_sid, prod_amt) in products {
+            if prod_sid == 0 || prod_amt <= 0 {
                 return Err(WarehouseError::InvalidTransfer);
             }
         }
@@ -16408,7 +16442,10 @@ impl WorldStore {
             }
             let req_wire = world_data.as_deref().and_then(|wd| wd.item_wire.get(&req_sid));
             let req_stackable = req_wire.is_some_and(|w| w.stackable);
-            if keep_enchant.is_some() && !req_stackable && (req_amt != 1 || product_amount != 1) {
+            if keep_enchant.is_some()
+                && !req_stackable
+                && (req_amt != 1 || products.len() != 1 || products[0].1 != 1)
+            {
                 return Err(WarehouseError::InvalidTransfer);
             }
             let mut need = req_amt;
@@ -16448,27 +16485,22 @@ impl WorldStore {
             }
         }
 
-        let prod_wire = world_data
-            .as_deref()
-            .and_then(|wd| wd.item_wire.get(&product_self_id));
-        let prod_stackable = prod_wire.is_some_and(|w| w.stackable);
-        let prod_name = prod_wire
-            .map(|w| w.name.as_str())
-            .unwrap_or("");
-        let prod_mass = prod_wire
-            .map(|w| w.mass)
-            .filter(|m| m.is_finite() && *m > 0.0)
-            .unwrap_or(0.0);
-        let prod_enchant = keep_enchant.map_or(0i64, i64::from);
-        if !prod_stackable && product_amount > i64::from(i32::MAX) {
-            return Err(WarehouseError::StackOverflow);
+        // Aggregate duplicate stackable products on `(self_id, enchant)` preserving order.
+        struct PlannedProduct<'a> {
+            self_id: u32,
+            amount: i64,
+            enchant: i64,
+            stackable: bool,
+            name: &'a str,
+            mass: f64,
+            existing_row: Option<(i64, i64)>,
+            merged_amount: i64,
         }
 
         let mut cur_slots = 0usize;
         let mut cur_load = 0.0f64;
         let mut freed_slots = 0usize;
-        let mut existing_prod: Option<(i64, i64)> = None;
-        for &(row_id, sid, amt, enchant, _eq, ref pet_data) in &inv {
+        for &(row_id, sid, amt, _enchant, _eq, ref _pet_data) in &inv {
             let wire = world_data.as_deref().and_then(|wd| wd.item_wire.get(&sid));
             let row_stackable = wire.is_some_and(|w| w.stackable);
             let row_mass = wire
@@ -16482,30 +16514,83 @@ impl WorldStore {
             let rem = amt - take;
             if rem <= 0 {
                 freed_slots = freed_slots.saturating_add(slot_cost);
-            } else {
-                if !row_stackable {
-                    freed_slots = freed_slots.saturating_add(take as usize);
-                }
-                if prod_stackable
-                    && sid == product_self_id
-                    && enchant == prod_enchant
-                    && pet_data.is_none()
-                    && existing_prod.is_none()
-                {
-                    existing_prod = Some((row_id, rem));
-                }
+            } else if !row_stackable {
+                freed_slots = freed_slots.saturating_add(take as usize);
             }
         }
 
-        let added_slots = if prod_stackable {
-            usize::from(existing_prod.is_none())
-        } else {
-            product_amount as usize
-        };
+        let mut planned: Vec<PlannedProduct<'_>> = Vec::with_capacity(products.len());
+        for (idx, &(prod_sid, prod_amt)) in products.iter().enumerate() {
+            let prod_wire = world_data.as_deref().and_then(|wd| wd.item_wire.get(&prod_sid));
+            let prod_stackable = prod_wire.is_some_and(|w| w.stackable);
+            let prod_name = prod_wire.map(|w| w.name.as_str()).unwrap_or("");
+            let prod_mass = prod_wire
+                .map(|w| w.mass)
+                .filter(|m| m.is_finite() && *m > 0.0)
+                .unwrap_or(0.0);
+            let prod_enchant = if idx == 0 {
+                keep_enchant.map_or(0i64, i64::from)
+            } else {
+                0i64
+            };
+            if prod_stackable {
+                if let Some(existing) = planned
+                    .iter_mut()
+                    .find(|p| p.stackable && p.self_id == prod_sid && p.enchant == prod_enchant)
+                {
+                    existing.amount = existing
+                        .amount
+                        .checked_add(prod_amt)
+                        .ok_or(WarehouseError::StackOverflow)?;
+                    continue;
+                }
+            }
+            planned.push(PlannedProduct {
+                self_id: prod_sid,
+                amount: prod_amt,
+                enchant: prod_enchant,
+                stackable: prod_stackable,
+                name: prod_name,
+                mass: prod_mass,
+                existing_row: None,
+                merged_amount: 0,
+            });
+        }
+
+        let mut added_slots = 0usize;
+        let mut added_load = 0.0f64;
+        for plan in &mut planned {
+            if !plan.stackable && plan.amount > i64::from(i32::MAX) {
+                return Err(WarehouseError::StackOverflow);
+            }
+            if plan.stackable {
+                let found = inv.iter().find_map(|&(row_id, sid, amt, enchant, _eq, ref pet_data)| {
+                    let take = consumed.get(&row_id).copied().unwrap_or(0);
+                    let rem = amt - take;
+                    if rem > 0 && sid == plan.self_id && enchant == plan.enchant && pet_data.is_none() {
+                        Some((row_id, rem))
+                    } else {
+                        None
+                    }
+                });
+                let existing_amt = found.map_or(0, |(_, a)| a.max(0)) as u64;
+                let merged = merge_stacks(existing_amt, plan.amount as u64, MAX_STACK)
+                    .filter(|m| m.second == 0)
+                    .ok_or(WarehouseError::StackOverflow)?;
+                plan.existing_row = found;
+                plan.merged_amount = merged.first as i64;
+                if found.is_none() {
+                    added_slots = added_slots.saturating_add(1);
+                }
+            } else {
+                added_slots = added_slots.saturating_add(plan.amount as usize);
+            }
+            added_load += plan.mass * (plan.amount as f64);
+        }
+
         if cur_slots.saturating_sub(freed_slots).saturating_add(added_slots) > slot_limit {
             return Err(WarehouseError::InventoryFull);
         }
-        let added_load = prod_mass * (product_amount as f64);
         if max_load.is_finite() && max_load > 0.0 {
             let next_load = (cur_load - removed_load).max(0.0) + added_load;
             if !next_load.is_finite() || next_load > max_load {
@@ -16513,74 +16598,54 @@ impl WorldStore {
             }
         }
 
-        if prod_stackable {
-            let existing_amt = existing_prod.map_or(0, |(_, a)| a.max(0)) as u64;
-            let merged = merge_stacks(existing_amt, product_amount as u64, MAX_STACK)
-                .filter(|m| m.second == 0)
-                .ok_or(WarehouseError::StackOverflow)?;
-            let new_amt = merged.first as i64;
-            for (&row_id, &take) in &consumed {
-                let row_amt = inv.iter().find(|r| r.0 == row_id).map(|r| r.2).unwrap_or(0);
-                let rem = row_amt - take;
-                if rem > 0 {
-                    tx.execute(
-                        "UPDATE items SET amount = ?1 WHERE id = ?2 AND characterId = ?3",
-                        params![rem, row_id, character_id],
-                    )
-                    .map_err(|e| WarehouseError::Io(sql_err(e)))?;
-                } else {
-                    tx.execute(
-                        "DELETE FROM items WHERE id = ?1 AND characterId = ?2",
-                        params![row_id, character_id],
-                    )
-                    .map_err(|e| WarehouseError::Io(sql_err(e)))?;
-                }
-            }
-            if let Some((pid, _)) = existing_prod {
+        for (&row_id, &take) in &consumed {
+            let row_amt = inv.iter().find(|r| r.0 == row_id).map(|r| r.2).unwrap_or(0);
+            let rem = row_amt - take;
+            if rem > 0 {
                 tx.execute(
                     "UPDATE items SET amount = ?1 WHERE id = ?2 AND characterId = ?3",
-                    params![new_amt, pid, character_id],
+                    params![rem, row_id, character_id],
                 )
                 .map_err(|e| WarehouseError::Io(sql_err(e)))?;
             } else {
                 tx.execute(
-                    "INSERT INTO items(selfId, name, amount, enchant, petData, equipped, slot, characterId) \
-                     VALUES (?1, ?2, ?3, ?4, NULL, 0, 0, ?5)",
-                    params![
-                        i64::from(product_self_id),
-                        prod_name,
-                        product_amount,
-                        prod_enchant,
-                        character_id
-                    ],
+                    "DELETE FROM items WHERE id = ?1 AND characterId = ?2",
+                    params![row_id, character_id],
                 )
                 .map_err(|e| WarehouseError::Io(sql_err(e)))?;
             }
-        } else {
-            for (&row_id, &take) in &consumed {
-                let row_amt = inv.iter().find(|r| r.0 == row_id).map(|r| r.2).unwrap_or(0);
-                let rem = row_amt - take;
-                if rem > 0 {
+        }
+        for plan in &planned {
+            if plan.stackable {
+                if let Some((pid, _)) = plan.existing_row {
                     tx.execute(
                         "UPDATE items SET amount = ?1 WHERE id = ?2 AND characterId = ?3",
-                        params![rem, row_id, character_id],
+                        params![plan.merged_amount, pid, character_id],
                     )
                     .map_err(|e| WarehouseError::Io(sql_err(e)))?;
                 } else {
                     tx.execute(
-                        "DELETE FROM items WHERE id = ?1 AND characterId = ?2",
-                        params![row_id, character_id],
+                        "INSERT INTO items(selfId, name, amount, enchant, petData, equipped, slot, characterId) \
+                         VALUES (?1, ?2, ?3, ?4, NULL, 0, 0, ?5)",
+                        params![
+                            i64::from(plan.self_id),
+                            plan.name,
+                            plan.amount,
+                            plan.enchant,
+                            character_id
+                        ],
                     )
                     .map_err(|e| WarehouseError::Io(sql_err(e)))?;
                 }
-            }
-            for _ in 0..product_amount {
-                tx.execute(
-                    "INSERT INTO items(selfId, name, amount, enchant, petData, equipped, slot, characterId) \
-                     VALUES (?1, ?2, 1, ?3, NULL, 0, 0, ?4)",
-                    params![i64::from(product_self_id), prod_name, prod_enchant, character_id],
-                )
-                .map_err(|e| WarehouseError::Io(sql_err(e)))?;
+            } else {
+                for _ in 0..plan.amount {
+                    tx.execute(
+                        "INSERT INTO items(selfId, name, amount, enchant, petData, equipped, slot, characterId) \
+                         VALUES (?1, ?2, 1, ?3, NULL, 0, 0, ?4)",
+                        params![i64::from(plan.self_id), plan.name, plan.enchant, character_id],
+                    )
+                    .map_err(|e| WarehouseError::Io(sql_err(e)))?;
+                }
             }
         }
 

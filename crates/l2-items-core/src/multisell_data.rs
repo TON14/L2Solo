@@ -1,9 +1,5 @@
 //! Generated typed Chronicle 4 multi-sell exchange catalogs and dual-sword
 //! forging ingredient supplements (zero runtime JSON parsing).
-//!
-//! Note: 3 multi-product rows in list 511 (entries 10-12: material plus
-//! bonus Adena) are deferred until multi-product exchange settlement is
-//! implemented in persistence.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RawMultiSellItem {
@@ -6947,8 +6943,26 @@ const LIST_511: &[RawMultiSellEntry] = &[
     RawMultiSellEntry { result: ri(1875, 1), required: &[ri(4407, 3)] },
     RawMultiSellEntry { result: ri(5220, 1), required: &[ri(4407, 5)] },
     RawMultiSellEntry { result: ri(1879, 6), required: &[ri(4407, 5)] },
+    RawMultiSellEntry { result: ri(1894, 1), required: &[ri(4407, 6)] },
+    RawMultiSellEntry { result: ri(1888, 1), required: &[ri(4407, 7)] },
+    RawMultiSellEntry { result: ri(1887, 1), required: &[ri(4407, 9)] },
     RawMultiSellEntry { result: ri(1882, 10), required: &[ri(4407, 9)] },
 ];
+
+/// Additional products granted atomically alongside the primary product for
+/// multi-product exchange rows, keyed by `(list_id, entry_index)`.
+const EXTRA_RESULTS: &[(u32, usize, &[RawMultiSellItem])] = &[
+    (511, 10, &[ri(57, 210)]),
+    (511, 11, &[ri(57, 280)]),
+    (511, 12, &[ri(57, 630)]),
+];
+
+pub(crate) fn extra_results(list_id: u32, entry_idx: usize) -> &'static [RawMultiSellItem] {
+    match EXTRA_RESULTS.binary_search_by_key(&(list_id, entry_idx), |&(lid, idx, _)| (lid, idx)) {
+        Ok(pos) => EXTRA_RESULTS[pos].2,
+        Err(_) => &[],
+    }
+}
 
 const LIST_512: &[RawMultiSellEntry] = &[
     RawMultiSellEntry { result: ri(5434, 1), required: &[ri(3474, 3), ri(5961, 10), ri(5962, 10), ri(5963, 10)] },

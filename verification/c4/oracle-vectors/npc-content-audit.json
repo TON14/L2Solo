@@ -772,18 +772,18 @@
       "expected": {
         "files": 10,
         "areas": 3939,
-        "definitions": 20565,
-        "instances": 38893,
+        "definitions": 20569,
+        "instances": 38905,
         "missingTemplates": 0,
         "discoveryExpected": {
           "files": 10,
           "areas": 3939,
-          "definitions": 20565,
-          "instances": 38893,
+          "definitions": 20569,
+          "instances": 38905,
           "missingTemplates": 0,
-          "noRespawnDefinitions": 3,
+          "noRespawnDefinitions": 7,
           "day": 126,
-          "night": 428
+          "night": 429
         }
       },
       "provenance": {

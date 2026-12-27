@@ -977,12 +977,12 @@
       "expected": {
         "files": 10,
         "areas": 3939,
-        "definitions": 20565,
-        "instances": 38893,
-        "nightDefinitions": 428,
+        "definitions": 20569,
+        "instances": 38905,
+        "nightDefinitions": 429,
         "dayDefinitions": 126,
-        "alwaysDefinitions": 20011,
-        "nightInstances": 541,
+        "alwaysDefinitions": 20014,
+        "nightInstances": 542,
         "dayInstances": 378
       },
       "provenance": {
