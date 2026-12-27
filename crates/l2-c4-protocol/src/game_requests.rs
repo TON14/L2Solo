@@ -513,7 +513,7 @@ pub enum GameRequest {
     MoveToLocation { dst_x: i32, dst_y: i32, dst_z: i32, src_x: i32, src_y: i32, src_z: i32 },
     EnterWorld,
     Action { id: i32, loc_x: i32, loc_y: i32, loc_z: i32, action_id: u8 },
-    /// C4 client opcode `0x08` (`LoginPacket`: `Sddddd` — username, play keys, login keys, language).
+    /// C4 client opcode `0x08` (`LoginPacket`: `Sddddd` / `Sdddd` — username, play keys, login keys, optional language).
     AuthLogin {
         username: String,
         key2: i32,
@@ -844,7 +844,7 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             key1: r.read_d()?,
             login_key1: r.read_d()?,
             login_key2: r.read_d()?,
-            language: r.read_d()?,
+            language: if r.remaining() >= 4 { r.read_d()? } else { 0 },
         }),
         0x09 => Ok(GameRequest::Logout),
         0x0a => Ok(GameRequest::Attack {
@@ -1680,7 +1680,7 @@ mod tests {
             );
         }
 
-        // AuthLogin (0x08): canonical Sddddd format; shorter Sdd/Sdddd rejected.
+        // AuthLogin (0x08): canonical Sddddd and Sdddd (optional language omitted); shorter Sdd/Sddd rejected.
         let mut auth = PacketWriter::new(0x08);
         auth.write_s("headless_1")
             .write_d(22)
@@ -1699,9 +1699,6 @@ mod tests {
                 language: 1,
             }
         );
-        let mut auth_short = PacketWriter::new(0x08);
-        auth_short.write_s("headless_1").write_d(22).write_d(11);
-        assert!(decode_game_request(&auth_short.finish(false)).is_err());
         let mut auth_sdddd = PacketWriter::new(0x08);
         auth_sdddd
             .write_s("headless_1")
@@ -1709,7 +1706,27 @@ mod tests {
             .write_d(11)
             .write_d(33)
             .write_d(44);
-        assert!(decode_game_request(&auth_sdddd.finish(false)).is_err());
+        assert_eq!(
+            decode_game_request(&auth_sdddd.finish(false)).unwrap(),
+            GameRequest::AuthLogin {
+                username: "headless_1".to_string(),
+                key2: 22,
+                key1: 11,
+                login_key1: 33,
+                login_key2: 44,
+                language: 0,
+            }
+        );
+        let mut auth_sdd = PacketWriter::new(0x08);
+        auth_sdd.write_s("headless_1").write_d(22).write_d(11);
+        assert!(decode_game_request(&auth_sdd.finish(false)).is_err());
+        let mut auth_sddd = PacketWriter::new(0x08);
+        auth_sddd
+            .write_s("headless_1")
+            .write_d(22)
+            .write_d(11)
+            .write_d(33);
+        assert!(decode_game_request(&auth_sddd.finish(false)).is_err());
 
         // RequestRecipeShopSellList (0xb7): reads crafter_id (d); empty body rejected.
         let mut sell_list = PacketWriter::new(0xb7);
@@ -2244,15 +2261,15 @@ mod proofs {
             }
             1 => {
                 let res = decode_game_request(&buf[..3]);
-                if matches!(sub, 5 | 6 | 7) {
+                if matches!(sub, 4 | 5 | 6 | 7) {
                     assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                    kani::cover!(true, "ext sub=5/6/7 truncated");
+                    kani::cover!(true, "ext sub=4/5/6/7 truncated");
                 } else {
                     match res {
                         Ok(GameRequest::ExtendedOther { sub_opcode }) => {
                             assert_eq!(sub_opcode, sub);
                         }
-                        _ => panic!("ext sub!=5/6/7 must decode ExtendedOther"),
+                        _ => panic!("ext sub!=4/5/6/7 must decode ExtendedOther"),
                     }
                     kani::cover!(true, "ext other decoded");
                 }
@@ -2262,6 +2279,19 @@ mod proofs {
                 let exp_a = i32::from_le_bytes([buf[3], buf[4], buf[5], buf[6]]);
                 let exp_b = i32::from_le_bytes([buf[7], buf[8], buf[9], buf[10]]);
                 match sub {
+                    4 => {
+                        let has_nul = (buf[3] == 0 && buf[4] == 0)
+                            || (buf[5] == 0 && buf[6] == 0)
+                            || (buf[7] == 0 && buf[8] == 0)
+                            || (buf[9] == 0 && buf[10] == 0);
+                        if has_nul {
+                            assert!(matches!(res, Ok(GameRequest::ChangePartyLeader { .. })));
+                            kani::cover!(true, "ext sub=4 decoded");
+                        } else {
+                            assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
+                            kani::cover!(true, "ext sub=4 unterminated");
+                        }
+                    }
                     5 => {
                         match res {
                             Ok(GameRequest::ExtendedAutoSoulShot { item_id, enabled }) => {
@@ -2294,7 +2324,7 @@ mod proofs {
                         Ok(GameRequest::ExtendedOther { sub_opcode }) => {
                             assert_eq!(sub_opcode, sub);
                         }
-                        _ => panic!("ext sub!=5/6/7 must decode ExtendedOther"),
+                        _ => panic!("ext sub!=4/5/6/7 must decode ExtendedOther"),
                     },
                 }
             }

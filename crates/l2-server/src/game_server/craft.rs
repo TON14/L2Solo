@@ -1354,15 +1354,16 @@ impl GameRuntime {
             }
             let buyer_id = s.actor.as_ref()?.char_id;
             let crafter_id = i64::from(crafter_id_wire);
-            if buyer_id == crafter_id {
+            if buyer_id == crafter_id || s.fishing.is_some() {
                 return None;
             }
             let c_conn = *state.char_to_conn.get(&crafter_id)?;
             let cs = state.sessions.get(&c_conn)?;
-            if cs
-                .actor
-                .as_ref()
-                .is_none_or(|a| a.private_store_type != PRIVATE_STORE_MANUFACTURE)
+            if cs.phase != ConnPhase::InWorld
+                || cs
+                    .actor
+                    .as_ref()
+                    .is_none_or(|a| a.private_store_type != PRIVATE_STORE_MANUFACTURE)
             {
                 return None;
             }
@@ -1395,6 +1396,9 @@ impl GameRuntime {
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         };
+        if let Some(s) = state.sessions.get_mut(&conn_id) {
+            s.viewed_manufacture_crafter = Some(crafter_id);
+        }
         queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
     }
 }
