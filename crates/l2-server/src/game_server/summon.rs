@@ -1117,7 +1117,7 @@ pub(super) fn validate_summon_use(
             return Err("You already have a servitor.");
         }
         if l2_skills_core::lifecycle::is_siege_golem_summon_skill(def.self_id)
-            && !super::siege::can_summon_siege_golem(store, state, char_id)
+            && !super::siege::can_summon_siege_golem(state, char_id)
         {
             return Err(
                 "A siege golem can only be summoned on a castle battlefield during an active siege.",
@@ -1753,9 +1753,13 @@ pub(super) fn consume_npc_corpse(
     let Some(npc) = state.npc_world.npcs.get(&npc_id) else {
         return;
     };
-    // Corpse-mob summons consume only dead attackable monster corpses; dead
-    // summons/pets are killable but never valid corpse targets.
-    if !npc.dead || !npc.template.is_attackable() {
+    // Corpse-mob consumption removes only dead attackable non-boss monster corpses;
+    // dead summons/pets and raid/grand bosses are never valid consume_body targets.
+    if !l2_skills_core::lifecycle::validate_consume_body_target(
+        npc.template.is_attackable(),
+        npc.dead,
+        npc.template.raid_boss || npc.template.kind == "Boss",
+    ) {
         return;
     }
     state.npc_world.remove_npc_runtime_state(npc_id);
@@ -5332,6 +5336,10 @@ fn apply_cubic_npc_debuff(
     if !(land_chance > 0.0 && roll < land_chance) {
         return;
     }
+    const CUBIC_P_ATK_DOWN_STATS: &[(&str, f64)] = &[("pAtkMul", 0.77)];
+    const CUBIC_P_DEF_DOWN_STATS: &[(&str, f64)] = &[("pDefMul", 0.77)];
+    const CUBIC_ATK_SPD_DOWN_STATS: &[(&str, f64)] = &[("pAtkSpdMul", 0.77)];
+    const CUBIC_BLOCK_ACT_BOOLS: &[(&str, bool)] = &[("stunned", true)];
     let (key, name, stats, bool_stats, dot) = match cubic_id {
         4 => {
             let dot_spec = l2_skills_core::skill_rules::resolve_rule(
@@ -5373,21 +5381,30 @@ fn apply_cubic_npc_debuff(
         5 if skill_id == 4053 => (
             "p_atk_down",
             "Decrease P. Atk.",
-            vec![("pAtkMul".to_string(), 0.77)],
+            CUBIC_P_ATK_DOWN_STATS
+                .iter()
+                .map(|&(k, v)| (k.to_string(), v))
+                .collect(),
             vec![],
             None,
         ),
         5 if skill_id == 4054 => (
             "p_def_down",
             "Decrease P. Def.",
-            vec![("pDefMul".to_string(), 0.77)],
+            CUBIC_P_DEF_DOWN_STATS
+                .iter()
+                .map(|&(k, v)| (k.to_string(), v))
+                .collect(),
             vec![],
             None,
         ),
         5 => (
             "atk_spd_down",
             "Decrease Atk. Spd.",
-            vec![("pAtkSpdMul".to_string(), 0.77)],
+            CUBIC_ATK_SPD_DOWN_STATS
+                .iter()
+                .map(|&(k, v)| (k.to_string(), v))
+                .collect(),
             vec![],
             None,
         ),
@@ -5439,7 +5456,10 @@ fn apply_cubic_npc_debuff(
             "stun",
             "Shock",
             vec![],
-            vec![("stunned".to_string(), true)],
+            CUBIC_BLOCK_ACT_BOOLS
+                .iter()
+                .map(|&(k, v)| (k.to_string(), v))
+                .collect(),
             None,
         ),
         _ => return,
@@ -10230,32 +10250,100 @@ mod tests {
         assert_eq!(poison_dot.remaining, 10);
         assert_eq!(poison_dot.amount, 31.0);
 
-        // Aqua Cubic (4165) DoT parameters from l2-skills-core rule.
+        // Aqua Cubic (4165) exercised through tick_cubics (real resolve_rule base_land_rate path).
         state.npc_world.npc_effects.remove(&mob_id);
-        apply_cubic_npc_debuff(&mut state, player_id, 7, 4165, 1, 10_000.0, 100.0, 15_000, mob_id, now_ms + 40_000, &mut out);
-        let icy_dot = state.npc_world.npc_effects[&mob_id]
-            .iter()
-            .find(|e| e.id == 4165)
-            .and_then(|e| e.dot)
-            .expect("Aqua 4165 must attach icy air DoT");
-        assert_eq!(icy_dot.interval_ms, 1_000);
-        assert_eq!(icy_dot.remaining, 15);
-        assert_eq!(icy_dot.amount, 77.0);
+        state.sessions.get_mut(&1).unwrap().cubics.clear();
+        let def1280 = world_data.skill_def(1280).unwrap();
+        let ld1280 = def1280.resolve_level_def(1).unwrap();
+        assert!(place_cubic(&world_data, &store, &mut state, 1, i64::from(player_id), def1280, ld1280, 7, now_ms + 30_000, &mut out));
+        if let Some(c) = state.sessions.get_mut(&1).unwrap().cubics.iter_mut().find(|c| c.cubic_id == 7) {
+            c.expires_at_ms = now_ms + 10_000_000;
+            c.activation_chance = 100;
+            c.m_atk = 10_000.0;
+        }
+        let mut icy_landed = false;
+        for step in 1..=30u64 {
+            out.clear();
+            tick_cubics(&world_data, &store, &mut state, now_ms + 31_000 * step, &mut out);
+            if let Some(icy_dot) = state
+                .npc_world
+                .npc_effects
+                .get(&mob_id)
+                .and_then(|v| v.iter().find(|e| e.id == 4165))
+                .and_then(|e| e.dot)
+            {
+                assert_eq!(icy_dot.interval_ms, 1_000);
+                assert_eq!(icy_dot.remaining, 15);
+                assert_eq!(icy_dot.amount, 77.0);
+                icy_landed = true;
+                break;
+            }
+        }
+        assert!(icy_landed, "Aqua Cubic (4165) must land via tick_cubics using rule base_land_rate");
 
-        // can_summon_siege_golem: rejected without active attacker siege registration.
+        // can_summon_siege_golem: supply required crystals so rejection MUST be the siege gate,
+        // then verify positive control inside Gludio's active attacker siege battlefield.
+        {
+            let mut st = store.lock().unwrap();
+            let _ = st.add_item(
+                i64::from(player_id),
+                AddItemSpec {
+                    self_id: 1459,
+                    name: "Crystal: C-Grade".to_string(),
+                    amount: 300,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            );
+            let _ = st.add_item(
+                i64::from(player_id),
+                AddItemSpec {
+                    self_id: 1460,
+                    name: "Crystal: B-Grade".to_string(),
+                    amount: 120,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            );
+        }
         let golem_def = world_data.skill_def(13).unwrap();
         let golem_lv = golem_def.resolve_level_def(1).unwrap();
         let golem_sem = l2_skills_core::skill_rules::resolve_rule(13, 1, "Summon Siege Golem", 1.0, 0.0, false, 0.0);
-        assert!(
-            validate_summon_use(&world_data, &store, &state, i64::from(player_id), golem_def, golem_lv, &golem_sem).is_err(),
-            "Summon Siege Golem (13) must reject outside active siege battlefield"
+        assert_eq!(
+            validate_summon_use(&world_data, &store, &state, i64::from(player_id), golem_def, golem_lv, &golem_sem).err(),
+            Some("A siege golem can only be summoned on a castle battlefield during an active siege.")
         );
         let hog_def = world_data.skill_def(299).unwrap();
         let hog_lv = hog_def.resolve_level_def(1).unwrap();
         let hog_sem = l2_skills_core::skill_rules::resolve_rule(299, 1, "Summon Wild Hog Cannon", 1.0, 0.0, false, 0.0);
+        assert_eq!(
+            validate_summon_use(&world_data, &store, &state, i64::from(player_id), hog_def, hog_lv, &hog_sem).err(),
+            Some("A siege golem can only be summoned on a castle battlefield during an active siege.")
+        );
+
+        // Positive control: active Gludio attacker standing on battlefield outside castle interior.
+        let epoch_ms = state.epoch_now_ms();
+        super::siege::ensure_castles_initialized(&mut state.sim, &store, epoch_ms);
+        let gludio_id = l2_siege_core::catalog_data::GLUDIO_DEF.id;
+        let b = l2_siege_core::catalog_data::GLUDIO_DEF.battlefield.bounds;
+        let bf_x = ((b[0] + b[3]) / 2.0) as f32;
+        let bf_y = (b[1] + 50.0) as f32;
+        let bf_z = ((b[2] + b[5]) / 2.0) as f32;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = 777;
+        let castle = state
+            .sim
+            .sieges
+            .iter_mut()
+            .find(|c| c.id == gludio_id)
+            .expect("GLUDIO castle initialized");
+        castle.active = true;
+        castle.registrations.push((777, "attacker".to_string()));
+        let _ = state.hot_world.set_position(player_id, bf_x, bf_y, bf_z);
         assert!(
-            validate_summon_use(&world_data, &store, &state, i64::from(player_id), hog_def, hog_lv, &hog_sem).is_err(),
-            "Summon Wild Hog Cannon (299) must reject outside active siege battlefield"
+            validate_summon_use(&world_data, &store, &state, i64::from(player_id), golem_def, golem_lv, &golem_sem).is_ok(),
+            "Summon Siege Golem (13) must succeed for attacker inside Gludio battlefield outside castle grounds"
         );
     }
 }

@@ -691,6 +691,28 @@ impl NativeGeodata {
         out
     }
 
+    /// Returns `Some(true)` if any geodata layer at `(x, y)` lies strictly
+    /// above `z` within `clearance` units (inclusive), `Some(false)` when
+    /// loaded and open sky, or `None` when the region is unloaded/missing.
+    pub(super) fn has_ceiling_within(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        clearance: i32,
+    ) -> Option<bool> {
+        let t0 = self.perf_start();
+        let rx = l2_geodata_core::region_x_of(x);
+        let ry = l2_geodata_core::region_y_of(y);
+        let out = if !self.ensure_region_inner(rx, ry, false) {
+            None
+        } else {
+            self.world.has_ceiling_within(x, y, z, clearance)
+        };
+        self.record_perf_since(t0);
+        out
+    }
+
     /// Snaps a waypoint to the nearest walkable stand point outside virtual
     /// obstacles (probing cardinal/diagonal rings `32..=128u`). When the origin
     /// region is loaded, probes the origin and ring neighbors at `max_z_diff = 128`

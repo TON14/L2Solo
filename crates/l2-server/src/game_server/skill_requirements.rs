@@ -9,9 +9,8 @@ use l2_hot_world_core::FLAG_ALIVE;
 use l2_skills_core::lifecycle::{
     alignment_requirement_for_skill, check_level_range_for_skill, clear_charges_state,
     evaluate_active_skill_requirements, firecracker_clearance_for_skill, firecracker_clearance_ok,
-    home_requirement_for_skill, next_charge_add, next_charge_consume, required_sex_for_skill,
-    requires_siege_hammer_target, requires_wyvern_mount, resolve_create_item_outcome,
-    target_my_pledge_for_skill, SkillRequirementInput, SkillRequirementState,
+    home_requirement_for_skill, next_charge_add, next_charge_consume, requires_wyvern_mount,
+    resolve_create_item_outcome, SkillRequirementInput, SkillRequirementState,
     CHARGE_EXPIRY_MS as CORE_CHARGE_EXPIRY_MS,
 };
 use l2_skills_core::skill_rules::{resolve_rule, SkillSemantic};
@@ -87,10 +86,7 @@ fn inventory_item_count(store: &Arc<Mutex<WorldStore>>, char_id: i64, item_id: u
 #[derive(Clone, Copy, Debug, Default)]
 struct ExtendedRequirementContext {
     skill_level: i32,
-    actor_sex: i32,
     actor_karma: i32,
-    actor_clan_id: i64,
-    target_clan_id: i64,
     target_level: i32,
     on_wyvern: bool,
     has_castle: bool,
@@ -154,10 +150,7 @@ fn requirement_failure_text(
         elemental_seeds: elemental_seed_count >= 2,
         in_restricted_territory,
         on_wyvern: ext.on_wyvern,
-        actor_sex: ext.actor_sex,
         actor_karma: ext.actor_karma,
-        actor_clan_id: ext.actor_clan_id,
-        target_clan_id: ext.target_clan_id,
         target_level: ext.target_level,
         has_castle: ext.has_castle,
         has_clan_hall: ext.has_clan_hall,
@@ -177,11 +170,9 @@ fn requirement_failure_text(
         elemental_seeds: semantic.condition.is_some_and(|c| !c.elemental_seeds.is_empty()),
         not_territory: l2_skills_core::lifecycle::has_escape_not_territory_cond(skill_id),
         require_wyvern: requires_wyvern_mount(skill_id),
-        required_sex: required_sex_for_skill(skill_id),
         alignment_chaotic: alignment_requirement_for_skill(skill_id),
         home: home_requirement_for_skill(skill_id),
         level_range: check_level_range_for_skill(skill_id, ext.skill_level),
-        target_my_pledge: target_my_pledge_for_skill(skill_id, ext.skill_level),
         firecracker_clearance: firecracker_clearance_for_skill(skill_id).is_some(),
         ..SkillRequirementInput::default()
     };
@@ -198,119 +189,244 @@ fn requirement_failure_text(
     evaluate_active_skill_requirements(&state, &req).map(|f| f.message)
 }
 
-/// Resolves and checks the active skill's requirements for an in-world, live actor.
-/// Returns `Some(message)` when the request must be rejected before the cast.
-pub(super) fn active_skill_requirement_failure(
-    world_data: &LoadedWorldData,
+/// Evaluates the item-triggered operate conditions (`op_alignment`, `op_home`,
+/// `check_level`, `op_use_firecracker`) shared by active-skill casts and
+/// consumable skill items (`items.rs::on_use_consumable_skill_item`).
+fn evaluate_item_and_env_conds(
     store: &Arc<Mutex<WorldStore>>,
-    state: &WorldState,
+    state: &mut WorldState,
     conn_id: u64,
     skill_id: i32,
+    skill_level: i32,
 ) -> Option<String> {
-    let session = state.sessions.get(&conn_id)?;
-    if session.phase != ConnPhase::InWorld {
-        return None;
-    }
-    let actor = session.actor.as_ref()?;
-    let player_id = actor.char_id as u32;
-    let snap = state.hot_world.get_entity(player_id)?;
-    if (snap.flags & FLAG_ALIVE) == 0 {
-        return None;
-    }
-    let (level, _def, level_def, semantic) = super::skills::resolve_known_skill(world_data, session, skill_id)?;
-    if semantic.operate_type.as_deref() == Some("toggle") {
-        // Toggle activation has its own (smaller) requirement set in toggle_skills.
-        return None;
-    }
-    if let Some(cond) = semantic.condition.as_ref() {
-        if !cond.elemental_seeds.is_empty()
-            && !l2_skills_core::lifecycle::elemental_seeds_satisfied(
-                &session.elemental_seeds,
-                state.wall_clock.now_ms(),
-                cond.elemental_seeds,
-            )
-        {
-            return Some("Not enough elemental seeds.".to_string());
+    let (char_id, actor_level, actor_karma, mount_npc_id, target_sel) = {
+        let session = state.sessions.get(&conn_id)?;
+        if session.phase != ConnPhase::InWorld {
+            return None;
         }
-    }
-    let gear = GearRequirementContext::from_actor(world_data, actor);
-    let now_ms = state.wall_clock.now_ms();
-    let seed_count = session
-        .elemental_seeds
-        .iter()
-        .filter(|(_, exp)| *exp > now_ms)
-        .count()
-        .max(super::effects::active_elemental_seed_count(&session.effects, now_ms));
-    let in_restricted_territory = l2_skills_core::lifecycle::is_in_escape_restricted_territory(
-        f64_to_i32(f64::from(snap.x)),
-        f64_to_i32(f64::from(snap.y)),
-        f64_to_i32(f64::from(snap.z)),
-    );
-    let self_centered = matches!(
-        semantic.target.as_str(),
-        "self" | "party" | "ally" | "corpse_ally"
-    ) || semantic.source_target.as_deref() == Some("aura");
-    let target_sel = session.target_id.and_then(|id| u32::try_from(id).ok());
-    let (target_clan_id, target_level) = if self_centered {
-        (actor.clan_id, actor.level)
-    } else if let Some(tid) = target_sel {
-        if let Some(tactor) = state
-            .char_to_conn
-            .get(&i64::from(tid))
-            .and_then(|tc| state.sessions.get(tc))
-            .and_then(|s| s.actor.as_ref())
-        {
-            (tactor.clan_id, tactor.level)
-        } else if let Some(npc) = state.npc_world.npcs.get(&tid) {
-            (0, npc.template.level)
-        } else {
-            (0, actor.level)
-        }
-    } else {
-        (0, actor.level)
+        let actor = session.actor.as_ref()?;
+        (
+            actor.char_id,
+            actor.level,
+            actor.karma,
+            session.mount_npc_id,
+            session.target_id.and_then(|id| u32::try_from(id).ok()),
+        )
     };
-    if requires_siege_hammer_target(skill_id) {
-        let valid_hammer = target_sel.is_some_and(|tid| super::siege::is_siege_hammer_target(state, tid));
-        if !valid_hammer {
-            return Some("Invalid target.".to_string());
-        }
-    }
+    let player_id = u32::try_from(char_id).ok()?;
+    let snap = state.hot_world.get_entity(player_id)?;
     let (has_castle, has_clan_hall) = if home_requirement_for_skill(skill_id).is_some() {
         super::siege::actor_home_ownership(store, state, conn_id)
     } else {
         (false, false)
     };
-    let ext = ExtendedRequirementContext {
-        skill_level: level,
-        actor_sex: actor.sex,
-        actor_karma: actor.karma,
-        actor_clan_id: actor.clan_id,
-        target_clan_id,
+    let firecracker_open_sky = if let Some(clearance) = firecracker_clearance_for_skill(skill_id) {
+        let px = f64_to_i32(f64::from(snap.x));
+        let py = f64_to_i32(f64::from(snap.y));
+        let pz = f64_to_i32(f64::from(snap.z));
+        let has_ceiling = state.geodata.has_ceiling_within(px, py, pz, clearance);
+        firecracker_clearance_ok(has_ceiling)
+    } else {
+        true
+    };
+    let target_level = if check_level_range_for_skill(skill_id, skill_level).is_some() {
+        target_sel
+            .and_then(|tid| {
+                state
+                    .char_to_conn
+                    .get(&i64::from(tid))
+                    .and_then(|tc| state.sessions.get(tc))
+                    .and_then(|s| s.actor.as_ref().map(|a| a.level))
+                    .or_else(|| state.npc_world.npcs.get(&tid).map(|n| n.template.level))
+            })
+            .unwrap_or(actor_level)
+    } else {
+        actor_level
+    };
+    let req_state = SkillRequirementState {
+        hp: f64::from(snap.hp),
+        max_hp: f64::from(snap.max_hp),
+        on_wyvern: mount_npc_id == l2_siege_core::rules::WYVERN_NPC_ID,
+        actor_karma,
         target_level,
-        on_wyvern: session.mount_npc_id == l2_siege_core::rules::WYVERN_NPC_ID,
         has_castle,
         has_clan_hall,
-        firecracker_open_sky: true,
+        firecracker_open_sky,
+        ..SkillRequirementState::default()
+    };
+    let req = SkillRequirementInput {
+        require_wyvern: requires_wyvern_mount(skill_id),
+        alignment_chaotic: alignment_requirement_for_skill(skill_id),
+        home: home_requirement_for_skill(skill_id),
+        level_range: check_level_range_for_skill(skill_id, skill_level),
+        firecracker_clearance: firecracker_clearance_for_skill(skill_id).is_some(),
+        ..SkillRequirementInput::default()
+    };
+    evaluate_active_skill_requirements(&req_state, &req).map(|f| f.message)
+}
+
+/// Validates item-triggered skill operate conditions before consuming the item
+/// (`items.rs::on_use_consumable_skill_item`). Sends `ActionFailed` + `Speak`
+/// when rejected and returns `true`.
+pub(super) fn reject_item_skill_cond_if_unmet(
+    _world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    skill_id: i32,
+    skill_level: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(message) = evaluate_item_and_env_conds(store, state, conn_id, skill_id, skill_level)
+    else {
+        return false;
+    };
+    let Some((player_id, actor_name)) = state.sessions.get(&conn_id).and_then(|s| {
+        let a = s.actor.as_ref()?;
+        Some((i32::try_from(a.char_id).ok()?, a.name.clone()))
+    }) else {
+        return false;
+    };
+    let fail = encode_action_failed();
+    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+    let speak = encode_speak(player_id, 0, &actor_name, &message);
+    queue_send(&mut state.sessions, conn_id, &speak, outbound);
+    true
+}
+
+/// Resolves and checks the active skill's requirements for an in-world, live actor.
+/// Returns `Some(message)` when the request must be rejected before the cast.
+pub(super) fn active_skill_requirement_failure(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    skill_id: i32,
+) -> Option<String> {
+    let (level, level_def_owned, semantic, gear, char_id, actor_seated, actor_karma, actor_level, charges, seed_count, in_restricted_territory, snap_hp, snap_max_hp, snap_x, snap_y, snap_z, mount_npc_id) = {
+        let session = state.sessions.get(&conn_id)?;
+        if session.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let actor = session.actor.as_ref()?;
+        let player_id = u32::try_from(actor.char_id).ok()?;
+        let snap = state.hot_world.get_entity(player_id)?;
+        if (snap.flags & FLAG_ALIVE) == 0 {
+            return None;
+        }
+        let (level, _def, level_def, semantic) =
+            super::skills::resolve_known_skill(world_data, session, skill_id)?;
+        if semantic.operate_type.as_deref() == Some("toggle") {
+            // Toggle activation has its own (smaller) requirement set in toggle_skills.
+            return None;
+        }
+        if let Some(cond) = semantic.condition.as_ref() {
+            if !cond.elemental_seeds.is_empty()
+                && !l2_skills_core::lifecycle::elemental_seeds_satisfied(
+                    &session.elemental_seeds,
+                    state.wall_clock.now_ms(),
+                    cond.elemental_seeds,
+                )
+            {
+                return Some("Not enough elemental seeds.".to_string());
+            }
+        }
+        let gear = GearRequirementContext::from_actor(world_data, actor);
+        let now_ms = state.wall_clock.now_ms();
+        let seed_count = session
+            .elemental_seeds
+            .iter()
+            .filter(|(_, exp)| *exp > now_ms)
+            .count()
+            .max(super::effects::active_elemental_seed_count(&session.effects, now_ms));
+        let in_restricted_territory = l2_skills_core::lifecycle::is_in_escape_restricted_territory(
+            f64_to_i32(f64::from(snap.x)),
+            f64_to_i32(f64::from(snap.y)),
+            f64_to_i32(f64::from(snap.z)),
+        );
+        (
+            level,
+            level_def.clone(),
+            semantic,
+            gear,
+            actor.char_id,
+            actor.seated,
+            actor.karma,
+            actor.level,
+            session.charges,
+            seed_count,
+            in_restricted_territory,
+            f64::from(snap.hp),
+            f64::from(snap.max_hp),
+            f64_to_i32(f64::from(snap.x)),
+            f64_to_i32(f64::from(snap.y)),
+            f64_to_i32(f64::from(snap.z)),
+            session.mount_npc_id,
+        )
+    };
+    let (has_castle, has_clan_hall) = if home_requirement_for_skill(skill_id).is_some() {
+        super::siege::actor_home_ownership(store, state, conn_id)
+    } else {
+        (false, false)
+    };
+    let firecracker_open_sky = if let Some(clearance) = firecracker_clearance_for_skill(skill_id) {
+        let has_ceiling = state
+            .geodata
+            .has_ceiling_within(snap_x, snap_y, snap_z, clearance);
+        firecracker_clearance_ok(has_ceiling)
+    } else {
+        true
+    };
+    let target_level = if check_level_range_for_skill(skill_id, level).is_some() {
+        state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.target_id.and_then(|id| u32::try_from(id).ok()))
+            .and_then(|tid| {
+                state
+                    .char_to_conn
+                    .get(&i64::from(tid))
+                    .and_then(|tc| state.sessions.get(tc))
+                    .and_then(|s| s.actor.as_ref().map(|a| a.level))
+                    .or_else(|| state.npc_world.npcs.get(&tid).map(|n| n.template.level))
+            })
+            .unwrap_or(actor_level)
+    } else {
+        actor_level
+    };
+    let ext = ExtendedRequirementContext {
+        skill_level: level,
+        actor_karma,
+        target_level,
+        on_wyvern: mount_npc_id == l2_siege_core::rules::WYVERN_NPC_ID,
+        has_castle,
+        has_clan_hall,
+        firecracker_open_sky,
     };
     if let Some(msg) = requirement_failure_text(
         store,
-        actor.seated,
-        f64::from(snap.hp),
-        f64::from(snap.max_hp),
-        session.charges,
+        actor_seated,
+        snap_hp,
+        snap_max_hp,
+        charges,
         seed_count,
         in_restricted_territory,
         ext,
         skill_id,
         &semantic,
-        level_def,
+        &level_def_owned,
         &gear,
-        actor.char_id,
+        char_id,
     ) {
         return Some(msg);
     }
-    if let Some(arrow_id) = bow_skill_arrow_item(world_data, actor, &semantic)
-        && inventory_item_count(store, actor.char_id, arrow_id) < 1
+    let arrow_check = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref())
+        .and_then(|actor| bow_skill_arrow_item(world_data, actor, &semantic));
+    if let Some(arrow_id) = arrow_check
+        && inventory_item_count(store, char_id, arrow_id) < 1
     {
         return Some("You do not have enough arrows.".to_string());
     }
@@ -351,46 +467,12 @@ pub(super) fn reject_if_unmet(
     skill_id: i32,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
-    if let Some(clearance) = firecracker_clearance_for_skill(skill_id) {
-        let coords = state.sessions.get(&conn_id).and_then(|s| {
-            if s.phase != ConnPhase::InWorld {
-                return None;
-            }
-            let actor = s.actor.as_ref()?;
-            let pid = u32::try_from(actor.char_id).ok()?;
-            let snap = state.hot_world.get_entity(pid)?;
-            Some((
-                actor.char_id as i32,
-                actor.name.clone(),
-                f64_to_i32(f64::from(snap.x)),
-                f64_to_i32(f64::from(snap.y)),
-                f64_to_i32(f64::from(snap.z)),
-            ))
-        });
-        if let Some((player_id, actor_name, px, py, pz)) = coords {
-            let gz = state.geodata.floor_z(px, py, pz);
-            let az = state.geodata.floor_z(px, py, pz.saturating_add(clearance));
-            if !firecracker_clearance_ok(gz, az) {
-                let fail = encode_action_failed();
-                queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                let speak = encode_speak(
-                    player_id,
-                    0,
-                    &actor_name,
-                    "You cannot use a firecracker here.",
-                );
-                queue_send(&mut state.sessions, conn_id, &speak, outbound);
-                return true;
-            }
-        }
-    }
     let Some(message) = active_skill_requirement_failure(world_data, store, state, conn_id, skill_id) else {
         return false;
     };
     let Some((player_id, actor_name)) = state.sessions.get(&conn_id).and_then(|s| {
-        s.actor
-            .as_ref()
-            .map(|a| (a.char_id as i32, a.name.clone()))
+        let a = s.actor.as_ref()?;
+        Some((i32::try_from(a.char_id).ok()?, a.name.clone()))
     }) else {
         return false;
     };
@@ -880,50 +962,6 @@ mod tests {
         );
         assert_eq!(
             requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ext_ok, 1050, &recall_sem, &no_item_level, &sword_shield, 1),
-            None
-        );
-
-        // Extended operate_cond positive/negative controls: wyvern, sex, alignment, home,
-        // check_level, target_my_pledge, and op_use_firecracker.
-        let plain_sem = resolve_rule(0, 1, "plain", 0.0, 0.0, false, 0.0);
-        assert!(requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ext_ok, 4289, &plain_sem, &no_item_level, &sword_shield, 1).is_some());
-        assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { on_wyvern: true, ..ext_ok }, 4289, &plain_sem, &no_item_level, &sword_shield, 1),
-            None
-        );
-        assert!(requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { actor_sex: 0, ..ext_ok }, 2134, &plain_sem, &no_item_level, &sword_shield, 1).is_some());
-        assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { actor_sex: 1, ..ext_ok }, 2134, &plain_sem, &no_item_level, &sword_shield, 1),
-            None
-        );
-        assert!(requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { actor_karma: 500, ..ext_ok }, 2213, &plain_sem, &no_item_level, &sword_shield, 1).is_some());
-        assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { actor_karma: 0, ..ext_ok }, 2213, &plain_sem, &no_item_level, &sword_shield, 1),
-            None
-        );
-        assert!(requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { has_clan_hall: false, ..ext_ok }, 2177, &plain_sem, &no_item_level, &sword_shield, 1).is_some());
-        assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { has_clan_hall: true, ..ext_ok }, 2177, &plain_sem, &no_item_level, &sword_shield, 1),
-            None
-        );
-        assert!(requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { has_castle: false, ..ext_ok }, 2178, &plain_sem, &no_item_level, &sword_shield, 1).is_some());
-        assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { has_castle: true, ..ext_ok }, 2178, &plain_sem, &no_item_level, &sword_shield, 1),
-            None
-        );
-        assert!(requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { skill_level: 1, target_level: 20, ..ext_ok }, 2168, &plain_sem, &no_item_level, &sword_shield, 1).is_some());
-        assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { skill_level: 1, target_level: 19, ..ext_ok }, 2168, &plain_sem, &no_item_level, &sword_shield, 1),
-            None
-        );
-        assert!(requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { skill_level: 4, actor_clan_id: 1, target_clan_id: 2, ..ext_ok }, 7005, &plain_sem, &no_item_level, &sword_shield, 1).is_some());
-        assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { skill_level: 4, actor_clan_id: 9, target_clan_id: 9, ..ext_ok }, 7005, &plain_sem, &no_item_level, &sword_shield, 1),
-            None
-        );
-        assert!(requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { firecracker_open_sky: false, ..ext_ok }, 2025, &plain_sem, &no_item_level, &sword_shield, 1).is_some());
-        assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ExtendedRequirementContext { firecracker_open_sky: true, ..ext_ok }, 2025, &plain_sem, &no_item_level, &sword_shield, 1),
             None
         );
     }

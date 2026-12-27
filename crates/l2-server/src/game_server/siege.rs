@@ -2784,21 +2784,20 @@ pub(super) fn actor_home_ownership(
         .sieges
         .iter()
         .any(|c| c.owner_clan_id == Some(clan_id));
-    let has_clan_hall = store
-        .lock()
-        .ok()
-        .is_some_and(|st| super::clan_hall::clan_hall_id_for_clan(&st, clan_id) > 0);
+    let has_clan_hall = match store.lock() {
+        Ok(st) => super::clan_hall::clan_hall_id_for_clan(&st, clan_id) > 0,
+        Err(err) => {
+            eprintln!("l2-server: actor_home_ownership store lock poisoned: {err}");
+            false
+        }
+    };
     (has_castle, has_clan_hall)
 }
 
 /// Validates `can_summon_siege_golem`: caster belongs to an attacking clan on
 /// an active siege, stands in that castle's battlefield, and is outside the
 /// castle residence interior.
-pub(super) fn can_summon_siege_golem(
-    _store: &Arc<Mutex<WorldStore>>,
-    state: &WorldState,
-    char_id: i64,
-) -> bool {
+pub(super) fn can_summon_siege_golem(state: &WorldState, char_id: i64) -> bool {
     let Some(&conn_id) = state.char_to_conn.get(&char_id) else {
         return false;
     };
@@ -2825,22 +2824,6 @@ pub(super) fn can_summon_siege_golem(
     let in_residence =
         castle_grounds_zone(castle_id).is_some_and(|z| zone_contains(z, px, py, pz));
     in_battlefield && !in_residence
-}
-
-/// Returns `true` when `target_id` is a valid siege-hammer target
-/// (`op_siege_hammer`): castle door, siege HQ, control tower, or an NPC with
-/// race `siege_weapon`.
-pub(super) fn is_siege_hammer_target(state: &WorldState, target_id: u32) -> bool {
-    let sr = &state.npc_world.siege_runtime;
-    if sr.doors.contains_key(&target_id)
-        || sr.hq_by_object_id.contains_key(&target_id)
-        || sr.towers.contains_key(&target_id)
-    {
-        return true;
-    }
-    state.npc_world.npcs.get(&target_id).is_some_and(|npc| {
-        l2_skills_core::lifecycle::is_siege_hammer_npc_race(&npc.template.race)
-    })
 }
 
 /// Validates and places a Siege HQ flag (skill `247` = 1x HP, `326` = 2x HP, NPC `12024`).

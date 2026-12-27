@@ -106,10 +106,7 @@ pub struct SkillRequirementState {
     pub is_night: bool,
     pub siege_attacker: bool,
     pub in_restricted_territory: bool,
-    pub actor_sex: i32,
     pub actor_karma: i32,
-    pub actor_clan_id: i64,
-    pub target_clan_id: i64,
     pub target_level: i32,
     pub has_castle: bool,
     pub has_clan_hall: bool,
@@ -122,14 +119,6 @@ pub enum HomeRequirement {
     Homeless,
     Castle,
     ClanHall,
-}
-
-/// Companion target category evaluated by `op_companion`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CompanionRequirement {
-    Any,
-    Pet,
-    Summon,
 }
 
 /// Active-skill requirements checked by [`evaluate_active_skill_requirements`].
@@ -153,11 +142,9 @@ pub struct SkillRequirementInput {
     pub siege_attacker: bool,
     pub not_territory: bool,
     pub require_wyvern: bool,
-    pub required_sex: Option<i32>,
     pub alignment_chaotic: Option<bool>,
     pub home: Option<HomeRequirement>,
     pub level_range: Option<(i32, i32)>,
-    pub target_my_pledge: bool,
     pub firecracker_clearance: bool,
 }
 
@@ -177,48 +164,6 @@ pub const fn validate_consume_body_target(
     is_raid_boss: bool,
 ) -> bool {
     is_attackable_npc && is_dead && !is_raid_boss
-}
-
-/// Maps a playable C4 race ID (`0..=4`) to its lowercase race name.
-#[inline]
-pub const fn player_race_name(race_id: i32) -> &'static str {
-    match race_id {
-        0 => "human",
-        1 => "elf",
-        2 => "dark_elf",
-        3 => "orc",
-        4 => "dwarf",
-        _ => "",
-    }
-}
-
-/// Resolves the required target race string for a skill (`target_race`).
-#[inline]
-pub fn required_target_race(undead_only: bool, race_override: Option<&str>) -> Option<&str> {
-    if let Some(race) = race_override.filter(|r| !r.is_empty()) {
-        Some(race)
-    } else if undead_only {
-        Some("undead")
-    } else {
-        None
-    }
-}
-
-/// Returns `true` when a target's race matches `required_race` (accepting
-/// optional `"race_"` prefixes and the `target_undead` flag for `"undead"`).
-#[inline]
-pub fn target_race_matches(required_race: &str, target_race: &str, target_undead: bool) -> bool {
-    let want = required_race
-        .strip_prefix("race_")
-        .unwrap_or(required_race);
-    let got = target_race.strip_prefix("race_").unwrap_or(target_race);
-    if want.is_empty() {
-        return true;
-    }
-    if want.eq_ignore_ascii_case("undead") && target_undead {
-        return true;
-    }
-    !got.is_empty() && want.eq_ignore_ascii_case(got)
 }
 
 /// Returns the alignment requirement for `op_alignment`: `Some(false)` requires
@@ -265,29 +210,6 @@ pub const fn home_requirement_satisfied(
     }
 }
 
-/// Returns the companion target requirement (`op_companion`) for `skill_id`.
-#[inline]
-pub const fn companion_requirement_for_skill(skill_id: i32) -> Option<CompanionRequirement> {
-    match skill_id {
-        2179 => Some(CompanionRequirement::Pet),
-        _ => None,
-    }
-}
-
-/// Checks whether a target satisfies `op_companion`.
-#[inline]
-pub const fn companion_target_matches(
-    req: CompanionRequirement,
-    is_pet: bool,
-    is_summon: bool,
-) -> bool {
-    match req {
-        CompanionRequirement::Any => is_pet || is_summon,
-        CompanionRequirement::Pet => is_pet,
-        CompanionRequirement::Summon => is_summon && !is_pet,
-    }
-}
-
 /// Returns `true` when `skill_id` requires being mounted on a wyvern (`op_wyvern`).
 #[inline]
 pub const fn requires_wyvern_mount(skill_id: i32) -> bool {
@@ -304,14 +226,11 @@ pub const fn firecracker_clearance_for_skill(skill_id: i32) -> Option<i32> {
 }
 
 /// Checks whether geodata confirms open sky above a firecracker user.
-/// Returns `true` when geodata is unloaded (`None`) or the ceiling query resolves
-/// to the same floor layer as the caster.
+/// Returns `false` only when loaded geodata reports a ceiling layer in
+/// `(z, z + clearance]`; fails open when the region is unloaded (`None`).
 #[inline]
-pub const fn firecracker_clearance_ok(ground_z: Option<i32>, above_z: Option<i32>) -> bool {
-    match (ground_z, above_z) {
-        (Some(gz), Some(az)) => gz == az,
-        _ => true,
-    }
+pub const fn firecracker_clearance_ok(has_ceiling_within: Option<bool>) -> bool {
+    !matches!(has_ceiling_within, Some(true))
 }
 
 /// Returns the inclusive `(min_level, max_level)` target bracket for `check_level`.
@@ -332,41 +251,6 @@ pub const fn check_level_range_for_skill(skill_id: i32, level: i32) -> Option<(i
 #[inline]
 pub const fn target_level_range_holds(target_level: i32, min_level: i32, max_level: i32) -> bool {
     target_level >= min_level && target_level <= max_level
-}
-
-/// Returns the required caster sex (`0` male, `1` female) for `check_sex`.
-#[inline]
-pub const fn required_sex_for_skill(skill_id: i32) -> Option<i32> {
-    match skill_id {
-        2134 | 2135 => Some(1),
-        _ => None,
-    }
-}
-
-/// Returns `true` when `(skill_id, level)` requires the target to share the
-/// caster's clan (`target_my_pledge`).
-#[inline]
-pub const fn target_my_pledge_for_skill(skill_id: i32, level: i32) -> bool {
-    skill_id == 7005 && level == 4
-}
-
-/// Checks whether `actor_clan_id` and `target_clan_id` represent members of the
-/// same clan (`target_my_pledge`).
-#[inline]
-pub const fn is_same_pledge(actor_clan_id: i64, target_clan_id: i64) -> bool {
-    actor_clan_id > 0 && actor_clan_id == target_clan_id
-}
-
-/// Returns `true` when `skill_id` requires a siege-hammer target (`op_siege_hammer`).
-#[inline]
-pub const fn requires_siege_hammer_target(skill_id: i32) -> bool {
-    skill_id == 325
-}
-
-/// Returns `true` when an NPC's race matches siege weaponry (`op_siege_hammer`).
-#[inline]
-pub fn is_siege_hammer_npc_race(race: &str) -> bool {
-    race.eq_ignore_ascii_case("siege_weapon")
 }
 
 /// Canonical C4 `op_not_territory` polygons shared by the 12 player/item
@@ -556,14 +440,6 @@ pub fn evaluate_active_skill_requirements(
             message: "Can only be used while riding a wyvern.".to_string(),
         });
     }
-    if let Some(sex) = req.required_sex {
-        if state.actor_sex != sex {
-            return Some(SkillRequirementFailure {
-                reason: "sex",
-                message: "Your gender cannot use this item.".to_string(),
-            });
-        }
-    }
     if let Some(requires_chaotic) = req.alignment_chaotic {
         if !alignment_satisfied(requires_chaotic, state.actor_karma) {
             return Some(SkillRequirementFailure {
@@ -589,12 +465,6 @@ pub fn evaluate_active_skill_requirements(
                 ),
             });
         }
-    }
-    if req.target_my_pledge && !is_same_pledge(state.actor_clan_id, state.target_clan_id) {
-        return Some(SkillRequirementFailure {
-            reason: "target_my_pledge",
-            message: "Can only be used on a member of your clan.".to_string(),
-        });
     }
     if req.firecracker_clearance && !state.firecracker_open_sky {
         return Some(SkillRequirementFailure {
@@ -1572,18 +1442,6 @@ mod tests {
         assert!(!validate_consume_body_target(false, true, false));
         assert!(!validate_consume_body_target(true, true, true));
 
-        // target_race
-        assert_eq!(required_target_race(true, None), Some("undead"));
-        assert_eq!(required_target_race(true, Some("beast")), Some("beast"));
-        assert_eq!(required_target_race(false, None), None);
-        assert!(target_race_matches("race_undead", "undead", false));
-        assert!(target_race_matches("undead", "etc", true));
-        assert!(target_race_matches("race_beast", "beast", false));
-        assert!(!target_race_matches("race_undead", "beast", false));
-        assert_eq!(player_race_name(0), "human");
-        assert_eq!(player_race_name(4), "dwarf");
-        assert_eq!(player_race_name(99), "");
-
         // op_alignment
         assert_eq!(alignment_requirement_for_skill(2213), Some(false));
         assert_eq!(alignment_requirement_for_skill(1050), None);
@@ -1603,43 +1461,20 @@ mod tests {
         assert!(home_requirement_satisfied(HomeRequirement::Homeless, false, false));
         assert!(!home_requirement_satisfied(HomeRequirement::Homeless, false, true));
 
-        // op_companion
-        assert_eq!(companion_requirement_for_skill(2179), Some(CompanionRequirement::Pet));
-        assert_eq!(companion_requirement_for_skill(1016), None);
-        assert!(companion_target_matches(CompanionRequirement::Pet, true, false));
-        assert!(!companion_target_matches(CompanionRequirement::Pet, false, true));
-        assert!(companion_target_matches(CompanionRequirement::Summon, false, true));
-        assert!(!companion_target_matches(CompanionRequirement::Summon, true, false));
-        assert!(companion_target_matches(CompanionRequirement::Any, true, false));
-        assert!(companion_target_matches(CompanionRequirement::Any, false, true));
-        assert!(!companion_target_matches(CompanionRequirement::Any, false, false));
-
-        // op_wyvern, check_sex, check_level, target_my_pledge, op_use_firecracker, op_siege_hammer
+        // op_wyvern, check_level, op_use_firecracker
         assert!(requires_wyvern_mount(4289));
         assert!(!requires_wyvern_mount(327));
-        assert_eq!(required_sex_for_skill(2134), Some(1));
-        assert_eq!(required_sex_for_skill(2135), Some(1));
-        assert_eq!(required_sex_for_skill(2129), None);
         assert_eq!(check_level_range_for_skill(2168, 1), Some((1, 19)));
         assert_eq!(check_level_range_for_skill(2168, 5), Some((61, 75)));
         assert_eq!(check_level_range_for_skill(2168, 6), Some((76, 80)));
         assert_eq!(check_level_range_for_skill(2168, 7), None);
         assert!(target_level_range_holds(19, 1, 19));
         assert!(!target_level_range_holds(20, 1, 19));
-        assert!(target_my_pledge_for_skill(7005, 4));
-        assert!(!target_my_pledge_for_skill(7005, 3));
-        assert!(is_same_pledge(7, 7));
-        assert!(!is_same_pledge(0, 0));
-        assert!(!is_same_pledge(7, 8));
         assert_eq!(firecracker_clearance_for_skill(2025), Some(300));
         assert_eq!(firecracker_clearance_for_skill(1050), None);
-        assert!(firecracker_clearance_ok(Some(-3000), Some(-3000)));
-        assert!(!firecracker_clearance_ok(Some(-3000), Some(-2800)));
-        assert!(firecracker_clearance_ok(None, None));
-        assert!(requires_siege_hammer_target(325));
-        assert!(!requires_siege_hammer_target(100));
-        assert!(is_siege_hammer_npc_race("siege_weapon"));
-        assert!(!is_siege_hammer_npc_race("beast"));
+        assert!(firecracker_clearance_ok(Some(false)));
+        assert!(!firecracker_clearance_ok(Some(true)));
+        assert!(firecracker_clearance_ok(None));
 
         // Integrated evaluator checks (positive and negative controls).
         let base = SkillRequirementState { hp: 100.0, max_hp: 100.0, ..SkillRequirementState::default() };
@@ -1649,14 +1484,6 @@ mod tests {
         );
         assert_eq!(
             evaluate_active_skill_requirements(&SkillRequirementState { on_wyvern: true, ..base.clone() }, &SkillRequirementInput { require_wyvern: true, ..SkillRequirementInput::default() }),
-            None
-        );
-        assert_eq!(
-            evaluate_active_skill_requirements(&base, &SkillRequirementInput { required_sex: Some(1), ..SkillRequirementInput::default() }).map(|f| f.reason),
-            Some("sex")
-        );
-        assert_eq!(
-            evaluate_active_skill_requirements(&SkillRequirementState { actor_sex: 1, ..base.clone() }, &SkillRequirementInput { required_sex: Some(1), ..SkillRequirementInput::default() }),
             None
         );
         assert_eq!(
@@ -1681,14 +1508,6 @@ mod tests {
         );
         assert_eq!(
             evaluate_active_skill_requirements(&SkillRequirementState { target_level: 15, ..base.clone() }, &SkillRequirementInput { level_range: Some((1, 19)), ..SkillRequirementInput::default() }),
-            None
-        );
-        assert_eq!(
-            evaluate_active_skill_requirements(&base, &SkillRequirementInput { target_my_pledge: true, ..SkillRequirementInput::default() }).map(|f| f.reason),
-            Some("target_my_pledge")
-        );
-        assert_eq!(
-            evaluate_active_skill_requirements(&SkillRequirementState { actor_clan_id: 42, target_clan_id: 42, ..base.clone() }, &SkillRequirementInput { target_my_pledge: true, ..SkillRequirementInput::default() }),
             None
         );
         assert_eq!(

@@ -1010,6 +1010,17 @@ impl GameRuntime {
             def.spell,
             f64::from(def.distance),
         );
+        if super::skill_requirements::reject_item_skill_cond_if_unmet(
+            &self.world_data,
+            &self.store,
+            state,
+            conn_id,
+            item_skill.skill_id,
+            level_def.level,
+            outbound,
+        ) {
+            return;
+        }
         if semantic.skill_type == "harvest" {
             super::skills::handle_harvester_item_use(
                 &self.world_data,
@@ -3489,6 +3500,154 @@ mod tests {
                 .iter()
                 .all(|it| it.id != haste_pot || it.amount == 0),
             "self buff potion 1374 must be consumed"
+        );
+
+        // Live item-skill operate_cond gates (2213 op_alignment, 2177 op_home, 2168 check_level)
+        // must reject BEFORE consuming the item.
+        let scroll_2213 = store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 7117,
+                    name: "Scroll of Escape: Talking Island".to_string(),
+                    amount: 1,
+                    slot: 0,
+                    enchant: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|it| it.self_id == 7117)
+            .unwrap()
+            .id;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().karma = 500;
+        let mut out_2213 = Vec::new();
+        rt.on_use_consumable_skill_item(
+            &mut state,
+            1,
+            char_id,
+            scroll_2213,
+            l2_items_core::item_skills::ItemSkillDef {
+                self_id: 7117,
+                skill_id: 2213,
+                level: 1,
+                consume: true,
+                handler: None,
+                food_for: &[],
+                teleport: None,
+                npc_id: None,
+                summon_type: None,
+                grade: None,
+            },
+            &mut out_2213,
+        );
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .find(|it| it.id == scroll_2213)
+                .map(|it| it.amount),
+            Some(1),
+            "chaotic actor must not consume town escape scroll 7117 (2213)"
+        );
+
+        // Positive + negative controls for op_alignment (2213), op_home (2177/2178),
+        // check_level (2168), op_use_firecracker (2025), and op_wyvern (4289) via real dispatch.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 25;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().karma = 0;
+        let mut out_cond = Vec::new();
+        assert!(!super::skill_requirements::reject_item_skill_cond_if_unmet(
+            &rt.world_data, &rt.store, &mut state, 1, 2213, 1, &mut out_cond
+        ));
+        assert!(super::skill_requirements::reject_item_skill_cond_if_unmet(
+            &rt.world_data, &rt.store, &mut state, 1, 2177, 1, &mut out_cond
+        ));
+        assert!(super::skill_requirements::reject_item_skill_cond_if_unmet(
+            &rt.world_data, &rt.store, &mut state, 1, 2178, 1, &mut out_cond
+        ));
+        assert!(super::skill_requirements::reject_item_skill_cond_if_unmet(
+            &rt.world_data, &rt.store, &mut state, 1, 2168, 1, &mut out_cond
+        ));
+        assert!(!super::skill_requirements::reject_item_skill_cond_if_unmet(
+            &rt.world_data, &rt.store, &mut state, 1, 2168, 2, &mut out_cond
+        ));
+        assert!(!super::skill_requirements::reject_item_skill_cond_if_unmet(
+            &rt.world_data, &rt.store, &mut state, 1, 2025, 1, &mut out_cond
+        ));
+        // Real Raid Blessing (5803 -> 2168 lv1) item use on lv25 actor must NOT consume item.
+        let charm_ng = store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 5703,
+                    name: "Charm of Luck".to_string(),
+                    amount: 1,
+                    slot: 0,
+                    enchant: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|it| it.self_id == 5703)
+            .unwrap()
+            .id;
+        rt.on_use_consumable_skill_item(
+            &mut state,
+            1,
+            char_id,
+            charm_ng,
+            l2_items_core::item_skills::ItemSkillDef {
+                self_id: 5703,
+                skill_id: 2168,
+                level: 1,
+                consume: true,
+                handler: None,
+                food_for: &[],
+                teleport: None,
+                npc_id: None,
+                summon_type: None,
+                grade: None,
+            },
+            &mut out_cond,
+        );
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .find(|it| it.id == charm_ng)
+                .map(|it| it.amount),
+            Some(1),
+            "lv25 actor must not consume lv1-19 Charm of Luck (2168:1)"
+        );
+        // Real op_wyvern (4289) via active_skill_requirement_failure.
+        state.sessions.get_mut(&1).unwrap().known_skills.insert(4289, (1, false));
+        assert_eq!(
+            super::skill_requirements::active_skill_requirement_failure(
+                &rt.world_data, &rt.store, &mut state, 1, 4289
+            )
+            .as_deref(),
+            Some("Can only be used while riding a wyvern.")
+        );
+        state.sessions.get_mut(&1).unwrap().mount_npc_id = l2_siege_core::rules::WYVERN_NPC_ID;
+        assert_eq!(
+            super::skill_requirements::active_skill_requirement_failure(
+                &rt.world_data, &rt.store, &mut state, 1, 4289
+            ),
+            None
         );
     }
 }

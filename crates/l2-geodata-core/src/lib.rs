@@ -986,6 +986,28 @@ impl GeodataWorld {
         slot.nearest_layer(f64::from(z)).map(|l| slot.z[l])
     }
 
+    /// Returns `Some(true)` if any geodata layer at world `(x, y)` lies
+    /// strictly above `z` and at or below `z + clearance` (inclusive),
+    /// `Some(false)` when the region is loaded and the vertical column is
+    /// clear, or `None` when the region is unloaded or marked missing.
+    pub fn has_ceiling_within(&self, x: i32, y: i32, z: i32, clearance: i32) -> Option<bool> {
+        let rx = region_x_of(x);
+        let ry = region_y_of(y);
+        let mut memo = (u64::MAX, usize::MAX);
+        let r_idx = self.resolve_region(rx, ry, &mut memo).ok()?;
+        let region = &self.region_slots[r_idx];
+        if region.missing {
+            return None;
+        }
+        let local_x = x - ((rx - REGION_OFFSET_X) << 15);
+        let local_y = y - ((ry - REGION_OFFSET_Y) << 15);
+        let mut slot = CellSlot::new();
+        Self::decode_cell_from_region(region, local_x, local_y, &mut slot);
+        let upper = z.saturating_add(clearance.max(0));
+        let blocked = (0..slot.n).any(|i| slot.z[i] > z && slot.z[i] <= upper);
+        Some(blocked)
+    }
+
     /// Returns `true` when world `(x, y)` lies inside any virtual obstacle
     /// registered for its region without forcing any disk load.
     #[inline]
@@ -3129,6 +3151,36 @@ mod tests {
         world.register_region(19, 17, nidx, nbytes).unwrap();
         assert!(world.has_loaded_region(-1, -1));
         assert_eq!(world.floor_z(-1, -1, 100), Some(150));
+    }
+
+    #[test]
+    fn has_ceiling_within_checks_exact_layer_range_not_nearest_layer() {
+        let mut world = GeodataWorld::new();
+        assert_eq!(world.has_ceiling_within(100, 100, -300, 300), None);
+        world.register_missing_region(20, 18).unwrap();
+        assert_eq!(world.has_ceiling_within(100, 100, -300, 300), None);
+
+        // Single floor layer at z = -300: open sky.
+        let (idx, bytes) = flat_region(-300);
+        world.register_region(20, 18, idx, bytes).unwrap();
+        assert_eq!(world.has_ceiling_within(100, 100, -300, 300), Some(false));
+
+        // Multilayer cell: Z values quantized to multiples of 8 (-304 and 0 -> delta 304).
+        let cell_two = multilayer_cell_bytes(&[(-304, 15), (0, 15)]);
+        let idx2 = vec![0i32; 65536];
+        let mut bytes2 = Vec::new();
+        bytes2.push(2u8); // TYPE_MULTILAYER
+        bytes2.extend_from_slice(&cell_two);
+        let single = multilayer_cell_bytes(&[(-304, 15)]);
+        for _ in 1..64 {
+            bytes2.extend_from_slice(&single);
+        }
+        world.register_region(20, 18, idx2, bytes2).unwrap();
+        assert_eq!(world.has_ceiling_within(0, 0, -304, 304), Some(true));
+        assert_eq!(world.has_ceiling_within(0, 0, -304, 303), Some(false));
+        assert_eq!(world.has_ceiling_within(0, 0, -504, 300), Some(true));
+        assert_eq!(world.has_ceiling_within(0, 0, -504, 199), Some(false));
+        assert_eq!(world.has_ceiling_within(0, 0, 0, 300), Some(false));
     }
 
     #[test]

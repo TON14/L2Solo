@@ -3205,9 +3205,7 @@ fn extract_non_test_ast_symbols(path: &Path) -> Result<NonTestAstSymbols, String
         }
 
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            let is_matches = mac.path.is_ident("matches");
-            let is_vec = mac.path.is_ident("vec");
-            if is_matches || is_vec {
+            if mac.path.is_ident("matches") {
                 let tokens = mac.tokens.to_string();
                 let mut rest = tokens.as_str();
                 while let Some(start) = rest.find('"') {
@@ -3215,9 +3213,7 @@ fn extract_non_test_ast_symbols(path: &Path) -> Result<NonTestAstSymbols, String
                     if let Some(end) = tail.find('"') {
                         let val = &tail[..end];
                         if !val.is_empty() && !val.contains('\\') {
-                            if is_matches {
-                                self.0.matched_str_lits.insert(val.to_string());
-                            }
+                            self.0.matched_str_lits.insert(val.to_string());
                             self.0.all_str_lits.insert(val.to_string());
                         }
                         rest = &tail[end + 1..];
@@ -3287,7 +3283,6 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     let client_requests_ast = extract_non_test_ast_symbols(&server_gs.join("client_requests.rs"))?;
     let summon_ast = extract_non_test_ast_symbols(&server_gs.join("summon.rs"))?;
     let siege_ast = extract_non_test_ast_symbols(&server_gs.join("siege.rs"))?;
-    let enchant_ast = extract_non_test_ast_symbols(&server_gs.join("enchant.rs"))?;
     let mod_ast = extract_non_test_ast_symbols(&server_gs.join("mod.rs"))?;
 
     // Per-file call-edge checks evaluated before moving the three ASTs into `ast` (zero clone).
@@ -3452,21 +3447,35 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
                 && resolve_rule(4052, 1, "Poison", 0.0, 0.0, true, 0.0)
                     .dot
                     .is_some_and(|d| d.interval_ms == 3000 && d.amount_by_level.first() == Some(&31.0))
+                && resolve_rule(4165, 1, "Icy Air", 0.0, 0.0, true, 0.0)
+                    .dot
+                    .is_some_and(|d| d.interval_ms == 1000 && d.amount_by_level.first() == Some(&77.0))
+                && resolve_rule(4165, 1, "Icy Air", 0.0, 0.0, true, 0.0).base_land_rate == Some(70.0)
             {
                 effect_ops.insert("cub_hp".to_string());
             }
-            if summon_ast.all_str_lits.contains("pAtkMul") && stat_key_mutates_modifiers("pAtkMul") {
+            if summon_ast.idents.contains("CUBIC_P_ATK_DOWN_STATS")
+                && summon_ast.all_str_lits.contains("pAtkMul")
+                && stat_key_mutates_modifiers("pAtkMul")
+            {
                 effect_ops.insert("cub_physical_attack".to_string());
             }
-            if summon_ast.all_str_lits.contains("pDefMul") && stat_key_mutates_modifiers("pDefMul") {
+            if summon_ast.idents.contains("CUBIC_P_DEF_DOWN_STATS")
+                && summon_ast.all_str_lits.contains("pDefMul")
+                && stat_key_mutates_modifiers("pDefMul")
+            {
                 effect_ops.insert("cub_physical_defence".to_string());
             }
-            if summon_ast.all_str_lits.contains("pAtkSpdMul")
+            if summon_ast.idents.contains("CUBIC_ATK_SPD_DOWN_STATS")
+                && summon_ast.all_str_lits.contains("pAtkSpdMul")
                 && stat_key_mutates_modifiers("pAtkSpdMul")
             {
                 effect_ops.insert("cub_attack_speed".to_string());
             }
-            if summon_ast.all_str_lits.contains("stunned") && control_key_mutates_impairments("stun") {
+            if summon_ast.idents.contains("CUBIC_BLOCK_ACT_BOOLS")
+                && summon_ast.all_str_lits.contains("stunned")
+                && control_key_mutates_impairments("stun")
+            {
                 effect_ops.insert("cub_block_act".to_string());
             }
         }
@@ -3485,22 +3494,21 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && !l2_skills_core::lifecycle::is_siege_golem_summon_skill(1128);
     let consume_body_edges_ok = skills_ast.called_fns.contains("validate_consume_body_target")
         && skills_ast.called_fns.contains("consume_npc_corpse")
+        && summon_ast.called_fns.contains("validate_consume_body_target")
         && l2_skills_core::lifecycle::validate_consume_body_target(true, true, false)
         && !l2_skills_core::lifecycle::validate_consume_body_target(true, true, true);
-    let target_race_edges_ok = skills_ast.called_fns.contains("required_target_race")
-        && skills_ast.called_fns.contains("target_race_matches")
-        && skills_ast.read_members.contains("race")
-        && l2_skills_core::lifecycle::target_race_matches("race_beast", "beast", false)
-        && !l2_skills_core::lifecycle::target_race_matches("race_undead", "beast", false);
-    let op_alignment_edges_ok = skill_requirements_ast
-        .called_fns
-        .contains("alignment_requirement_for_skill")
+    let item_cond_hook_ok = items_ast.called_fns.contains("reject_item_skill_cond_if_unmet");
+    let op_alignment_edges_ok = item_cond_hook_ok
+        && skill_requirements_ast
+            .called_fns
+            .contains("alignment_requirement_for_skill")
         && l2_skills_core::lifecycle::alignment_requirement_for_skill(2213) == Some(false)
         && !l2_skills_core::lifecycle::alignment_satisfied(false, 100)
         && l2_skills_core::lifecycle::alignment_satisfied(false, 0);
-    let op_home_edges_ok = skill_requirements_ast
-        .called_fns
-        .contains("home_requirement_for_skill")
+    let op_home_edges_ok = item_cond_hook_ok
+        && skill_requirements_ast
+            .called_fns
+            .contains("home_requirement_for_skill")
         && skill_requirements_ast
             .called_fns
             .contains("actor_home_ownership")
@@ -3512,83 +3520,30 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
             false,
             false,
         );
-    let op_companion_edges_ok = skills_ast.called_fns.contains("companion_target_matches")
-        && l2_skills_core::lifecycle::companion_target_matches(
-            l2_skills_core::lifecycle::CompanionRequirement::Pet,
-            true,
-            false,
-        )
-        && !l2_skills_core::lifecycle::companion_target_matches(
-            l2_skills_core::lifecycle::CompanionRequirement::Pet,
-            false,
-            true,
-        );
     let op_wyvern_edges_ok = skill_requirements_ast
         .called_fns
         .contains("requires_wyvern_mount")
         && l2_skills_core::lifecycle::requires_wyvern_mount(4289)
         && !l2_skills_core::lifecycle::requires_wyvern_mount(327);
-    let firecracker_edges_ok = skill_requirements_ast
-        .called_fns
-        .contains("firecracker_clearance_for_skill")
+    let firecracker_edges_ok = item_cond_hook_ok
+        && skill_requirements_ast
+            .called_fns
+            .contains("firecracker_clearance_for_skill")
         && skill_requirements_ast
             .called_fns
             .contains("firecracker_clearance_ok")
-        && skill_requirements_ast.called_fns.contains("floor_z")
-        && l2_skills_core::lifecycle::firecracker_clearance_for_skill(2025) == Some(300)
-        && !l2_skills_core::lifecycle::firecracker_clearance_ok(Some(-3000), Some(-2800));
-    let check_level_edges_ok = skill_requirements_ast
-        .called_fns
-        .contains("check_level_range_for_skill")
-        && l2_skills_core::lifecycle::check_level_range_for_skill(2168, 1) == Some((1, 19))
-        && !l2_skills_core::lifecycle::target_level_range_holds(20, 1, 19);
-    let check_sex_edges_ok = skill_requirements_ast
-        .called_fns
-        .contains("required_sex_for_skill")
-        && l2_skills_core::lifecycle::required_sex_for_skill(2134) == Some(1);
-    let target_my_pledge_edges_ok = skill_requirements_ast
-        .called_fns
-        .contains("target_my_pledge_for_skill")
-        && l2_skills_core::lifecycle::target_my_pledge_for_skill(7005, 4)
-        && !l2_skills_core::lifecycle::is_same_pledge(0, 0);
-    let op_siege_hammer_edges_ok = skill_requirements_ast
-        .called_fns
-        .contains("requires_siege_hammer_target")
         && skill_requirements_ast
             .called_fns
-            .contains("is_siege_hammer_target")
-        && siege_ast.called_fns.contains("is_siege_hammer_npc_race")
-        && l2_skills_core::lifecycle::requires_siege_hammer_target(325)
-        && !l2_skills_core::lifecycle::is_siege_hammer_npc_race("beast");
-    let target_item_crystal_edges_ok = enchant_ast
-        .called_fns
-        .contains("resolve_enchant_scroll")
-        && enchant_ast.called_fns.contains("enchant_category")
-        && enchant_ast.called_fns.contains("valid_enchant_target")
-        && l2_items_core::enchant_rules::valid_enchant_target(
-            Some("weapon"),
-            Some("weapon"),
-            "A",
-            "A",
-            80,
-            1,
-        )
-        && !l2_items_core::enchant_rules::valid_enchant_target(
-            Some("armor"),
-            Some("weapon"),
-            "A",
-            "A",
-            80,
-            1,
-        )
-        && !l2_items_core::enchant_rules::valid_enchant_target(
-            Some("weapon"),
-            Some("weapon"),
-            "B",
-            "A",
-            80,
-            1,
-        );
+            .contains("has_ceiling_within")
+        && l2_skills_core::lifecycle::firecracker_clearance_for_skill(2025) == Some(300)
+        && !l2_skills_core::lifecycle::firecracker_clearance_ok(Some(true))
+        && l2_skills_core::lifecycle::firecracker_clearance_ok(Some(false));
+    let check_level_edges_ok = item_cond_hook_ok
+        && skill_requirements_ast
+            .called_fns
+            .contains("check_level_range_for_skill")
+        && l2_skills_core::lifecycle::check_level_range_for_skill(2168, 1) == Some((1, 19))
+        && !l2_skills_core::lifecycle::target_level_range_holds(20, 1, 19);
 
     let mut ast = NonTestAstSymbols::default();
     ast.extend_from(skills_ast);
@@ -4317,17 +4272,11 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         ("build_camp", build_camp_edges_ok),
         ("can_summon_siege_golem", siege_golem_edges_ok),
         ("consume_body", consume_body_edges_ok),
-        ("target_race", target_race_edges_ok),
         ("op_alignment", op_alignment_edges_ok),
         ("op_home", op_home_edges_ok),
-        ("op_companion", op_companion_edges_ok),
         ("op_wyvern", op_wyvern_edges_ok),
         ("op_use_firecracker", firecracker_edges_ok),
         ("check_level", check_level_edges_ok),
-        ("check_sex", check_sex_edges_ok),
-        ("target_my_pledge", target_my_pledge_edges_ok),
-        ("op_siege_hammer", op_siege_hammer_edges_ok),
-        ("target_item_crystal_type", target_item_crystal_edges_ok),
     ] {
         if ok {
             operate_conds.insert(name.to_string());
@@ -5284,17 +5233,11 @@ mod tests {
             "build_camp",
             "can_summon_siege_golem",
             "consume_body",
-            "target_race",
             "op_alignment",
             "op_home",
-            "op_companion",
             "op_wyvern",
             "op_use_firecracker",
             "check_level",
-            "check_sex",
-            "target_my_pledge",
-            "op_siege_hammer",
-            "target_item_crystal_type",
         ] {
             assert!(op_conds.contains(&want_cond), "missing expected operate cond `{want_cond}`");
         }
@@ -5315,7 +5258,16 @@ mod tests {
         ] {
             assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
         }
-        for forbid_cond in ["op_unlock", "op_resurrection"] {
+        for forbid_cond in [
+            "op_unlock",
+            "op_resurrection",
+            "op_siege_hammer",
+            "check_sex",
+            "target_race",
+            "op_companion",
+            "target_my_pledge",
+            "target_item_crystal_type",
+        ] {
             assert!(!op_conds.contains(&forbid_cond), "must not emit unimplemented or partial operate cond `{forbid_cond}`");
         }
 
@@ -5656,7 +5608,6 @@ const SKILL_REELING: i32 = 1314;
             "stat_sources.rs",
             "packets.rs",
             "client_requests.rs",
-            "enchant.rs",
             "mod.rs",
         ] {
             fs::write(gs.join(name), stub).expect("write dummy source file");
@@ -5751,17 +5702,11 @@ const SKILL_REELING: i32 = 1314;
             "build_camp",
             "can_summon_siege_golem",
             "consume_body",
-            "target_race",
             "op_alignment",
             "op_home",
-            "op_companion",
             "op_wyvern",
             "op_use_firecracker",
             "check_level",
-            "check_sex",
-            "target_my_pledge",
-            "op_siege_hammer",
-            "target_item_crystal_type",
         ] {
             assert!(
                 !caps.implemented_operate_conds.iter().any(|c| c == forbid_cond),
