@@ -66973,7 +66973,7 @@
       ]
     },
     "oracle-vectors/c4-table-schema.json": {
-      "sha256": "376471961d22e683262179ae7b6babc4c07567484da5284c5eb9a180d3611778",
+      "sha256": "a14f82861077577d907f4c69e5d90d78c7408e393cc675ec6500350fc6955bfb",
       "rules": [
         "data.c4_table_schema"
       ],
@@ -67808,7 +67808,7 @@
       ]
     },
     "oracle-vectors/npc-content-audit.json": {
-      "sha256": "bf5c0090896ec9918cf0daaeade52150e50ad25bc6e39fe0a6652c80d1a4575c",
+      "sha256": "43e30671c8d5d0119d239a0ce72bc72cd482170a94c5b95f8eafae253bc1952c",
       "rules": [
         "npc.template_precedence",
         "npc.raid_entity_balance",
@@ -68053,7 +68053,7 @@
       ]
     },
     "oracle-vectors/progression-level-up.json": {
-      "sha256": "c979ed9ee7674725f46fd7658140eb4ae1e0a71f04b61983128a16be31ca222f",
+      "sha256": "5bfdacec3ec39d949409ff46023353c379b71986223d751de6a94d76ad79aa24",
       "rules": [
         "progression.level_up_skills"
       ],
@@ -68657,7 +68657,7 @@
       ]
     },
     "oracle-vectors/skill-targets-summon.json": {
-      "sha256": "aca148021534253aaa2e882c8887b8bd4892665ad2b811919689a89e4c054fba",
+      "sha256": "12f5163e67e6c0f51e1465624bde910ed815fc800787ffc4a9a86268f6f0a805",
       "rules": [
         "skill.area_and_party_targets",
         "skill.aggro_effects",

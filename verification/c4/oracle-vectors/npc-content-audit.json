@@ -522,7 +522,7 @@
         ]
       },
       "expected": {
-        "distinctSkillTemplates": 472,
+        "distinctSkillTemplates": 477,
         "distinctSkillIds": 518,
         "grandBossSkillTemplates": 11,
         "grandBossTemplatesLoaded": 11,

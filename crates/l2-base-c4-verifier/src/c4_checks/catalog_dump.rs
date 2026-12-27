@@ -876,7 +876,7 @@ fn parse_skill_row(raw: &Value, category: &str) -> Option<SkillDump> {
                     .unwrap_or(f64::from(reuse)),
                 cast_range: sem.cast_range.unwrap_or(f64::from(distance)),
                 base_land_rate: sem.base_land_rate,
-                magic_level: sem.magic_level.or(raw_magic_level),
+                magic_level: raw_magic_level.or(sem.magic_level),
                 duration_ms: sem
                     .duration_ms
                     .or_else(|| if buff > 0 { Some(f64::from(buff)) } else { None }),

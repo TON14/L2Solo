@@ -512,7 +512,7 @@ fn table_specs() -> &'static [TableSpec] {
         TableSpec {
             path: "data/Skills/Tree/tree.json",
             consumers: &["progression.level_up_skills"],
-            invariants: &["89 class trees", "510 distinct skill ids", "1,638 tree level entries", "0 tree ids missing from active+passive+switch definitions", "each row has level and pLevel"],
+            invariants: &["89 class trees", "511 distinct skill ids", "1,648 tree level entries", "0 tree ids missing from active+passive+switch definitions", "each row has level and pLevel"],
             evidence: &["oracle-vectors/progression-level-up.json","oracle-vectors/c4-table-schema.json"],
             citation_ids: &["l2solo-data-skills-tree"],
         },

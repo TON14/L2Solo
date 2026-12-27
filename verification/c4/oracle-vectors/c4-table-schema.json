@@ -188,8 +188,8 @@
       },
       "expected": {
         "classes": 89,
-        "distinctSkillIds": 510,
-        "entries": 1638,
+        "distinctSkillIds": 511,
+        "entries": 1648,
         "missingDefinitions": 0,
         "pLevelMin": 1,
         "pLevelMax": 78

@@ -7609,8 +7609,11 @@ mod tests {
                 def.name
             );
         }
-        assert!(!world.skill_defs.contains_key(&4217));
-        assert!(!world.skill_defs.contains_key(&4235));
+        assert_eq!(world.skill_defs.get(&4217).map(|d| d.name.as_str()), Some("Zaken Range Teleport PC"));
+        assert_eq!(world.skill_defs.get(&4235).map(|d| d.name.as_str()), Some("Devastated Recall"));
+        for id in 1316..=1319 {
+            assert!(world.skill_defs.contains_key(&id), "missing fishing expertise skill {id}");
+        }
         for id in 240..=243 {
             assert!(!world.skill_defs.contains_key(&id));
         }
