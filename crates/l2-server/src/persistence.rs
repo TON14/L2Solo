@@ -6808,17 +6808,49 @@ fn tx_finalize_clan_dissolve(
         params![clan_id],
     )
     .map_err(sql_err)?;
-    // Defensively release any owned clan halls back to unowned open auction so
-    // no hall ever points at a deleted clan ID.
+    // Defensively release any owned clan halls: auctionable halls return to open
+    // auction (state = 1), while non-auctionable contestable halls return idle
+    // (state = 0, auctionEndAt = 0) so no hall points at a deleted clan ID.
+    let non_auctionable_ids: Vec<i64> = match world_data {
+        Some(wd) => wd
+            .clan_halls
+            .iter()
+            .filter(|h| !h.auctionable)
+            .map(|h| h.id)
+            .collect(),
+        None => vec![21, 34, 35],
+    };
     let auction_end_sec = (now_ms / 1000).saturating_add(7 * 86_400);
-    tx.execute(
-        "UPDATE clan_halls SET ownerClanId = 0, state = 1, auctionEndAt = ?2, \
-         deposit = 0, costFail = 0, hpLevel = 0, mpLevel = 0, expLevel = 0, \
-         supportLevel = 0, teleportLevel = 0, itemLevel = 0, nextRentRetryAt = 0 \
-         WHERE ownerClanId = ?1",
-        params![clan_id, auction_end_sec],
-    )
-    .map_err(sql_err)?;
+    let owned_hall_ids: Vec<i64> = {
+        let mut stmt = tx
+            .prepare("SELECT hallId FROM clan_halls WHERE ownerClanId = ?1")
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![clan_id], |r| r.get::<_, i64>(0))
+            .map_err(sql_err)?;
+        rows.filter_map(Result::ok).collect()
+    };
+    for hall_id in owned_hall_ids {
+        if non_auctionable_ids.contains(&hall_id) {
+            tx.execute(
+                "UPDATE clan_halls SET ownerClanId = 0, state = 0, auctionEndAt = 0, \
+                 deposit = 0, costFail = 0, hpLevel = 0, mpLevel = 0, expLevel = 0, \
+                 supportLevel = 0, teleportLevel = 0, itemLevel = 0, nextRentRetryAt = 0 \
+                 WHERE hallId = ?1",
+                params![hall_id],
+            )
+            .map_err(sql_err)?;
+        } else {
+            tx.execute(
+                "UPDATE clan_halls SET ownerClanId = 0, state = 1, auctionEndAt = ?2, \
+                 deposit = 0, costFail = 0, hpLevel = 0, mpLevel = 0, expLevel = 0, \
+                 supportLevel = 0, teleportLevel = 0, itemLevel = 0, nextRentRetryAt = 0 \
+                 WHERE hallId = ?1",
+                params![hall_id, auction_end_sec],
+            )
+            .map_err(sql_err)?;
+        }
+    }
     let mut stmt = tx
         .prepare("SELECT id FROM characters WHERE clanId = ?1 ORDER BY id")
         .map_err(sql_err)?;
@@ -25755,7 +25787,33 @@ mod native_persistence_tests {
         insert_both_skills(&store, leader, i64::from(l2_siege_core::rules::SEAL), "Seal of Ruler");
         insert_both_skills(&store, leader, i64::from(l2_siege_core::rules::HEADQUARTERS), "Build Headquarters");
         insert_both_skills(&store, leader, 1323, "Noblesse Blessing");
+        // Verify non-auctionable contestable hall (21) resets to idle (state=0, auctionEndAt=0)
+        // while auctionable hall (22) resets to open auction (state=1).
+        store
+            .upsert_clan_hall(&ClanHallRow {
+                hall_id: 21,
+                owner_clan_id: clan.id,
+                state: 0,
+                ..Default::default()
+            })
+            .unwrap();
+        let leader2 = make(&mut store, "headless_c2", "ClanLeadTwo", 12, 40);
+        let clan_auc = store.create_clan("HeadlessDissolveAuc", leader2).unwrap();
+        store
+            .upsert_clan_hall(&ClanHallRow {
+                hall_id: 22,
+                owner_clan_id: clan_auc.id,
+                state: 0,
+                ..Default::default()
+            })
+            .unwrap();
         store.dissolve_clan(clan.id, leader).unwrap().expect("clan must dissolve");
+        let h21 = store.clan_hall_by_id(21).unwrap();
+        assert_eq!((h21.owner_clan_id, h21.state, h21.auction_end_at), (0, 0, 0));
+        store.dissolve_clan(clan_auc.id, leader2).unwrap().expect("auction hall clan must dissolve");
+        let h22 = store.clan_hall_by_id(22).unwrap();
+        assert_eq!((h22.owner_clan_id, h22.state), (0, 1));
+        assert!(h22.auction_end_at > 0);
         for sid in [
             i64::from(l2_siege_core::rules::SEAL),
             i64::from(l2_siege_core::rules::HEADQUARTERS),

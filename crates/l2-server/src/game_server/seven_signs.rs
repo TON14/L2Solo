@@ -675,6 +675,7 @@ fn dialog_html_with_notice(
         if i64::from(p.credit).saturating_add(i64::from(p.bonus)) > 0 {
             body.push_str(&link("claim", "Claim Ancient Adena reward"));
         }
+        body.push_str(&link("travel", "Teleport to hunting grounds (Ancient Adena)"));
     }
     if matches!(state.period, SSQ_RESULTS | SSQ_VALIDATE) {
         body.push_str(&link("cash", "Exchange Ancient Adena for Adena (1:1)"));
@@ -3762,6 +3763,136 @@ pub(super) fn seven_signs_bypass(
             );
             send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
         }
+        "travel" => {
+            let Some(side) = side else {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            let p = state.sim.seven_signs.players.get(&actor_id).cloned().unwrap_or_default();
+            if state.sim.seven_signs.period != SSQ_VALIDATE
+                || state.sim.seven_signs.winner != side
+                || p.side != side
+            {
+                let html = dialog_html_with_notice(
+                    &state.sim.seven_signs,
+                    &cfg,
+                    &npc_name,
+                    side,
+                    actor_id,
+                    "Hunting ground teleport is only available to the winning side during Seal Validation.",
+                );
+                send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+                return;
+            }
+            let page = parts
+                .get(2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            const PAGE_SIZE: usize = 20;
+            let dests = &runtime.world_data.seven_signs_catalog.travel_destinations;
+            let max_page = dests.len().saturating_sub(1) / PAGE_SIZE;
+            let current = page.min(max_page);
+            let start = current * PAGE_SIZE;
+            let end = (start + PAGE_SIZE).min(dests.len());
+            let mut body = format!(
+                "Teleport Destinations (Ancient Adena, page {} / {}):<br>",
+                current + 1,
+                max_page + 1
+            );
+            for (idx, d) in dests[start..end].iter().enumerate() {
+                body.push_str(&link(&format!("tp {}", start + idx), &d.name));
+            }
+            if current > 0 {
+                body.push_str(&link(&format!("travel {}", current - 1), "Prev"));
+            }
+            if current < max_page {
+                body.push_str(&link(&format!("travel {}", current + 1), "Next"));
+            }
+            body.push_str(&link("home", "Back"));
+            let html = format!(
+                "<html><body><font color=\"LEVEL\">{}</font><br>{}</body></html>",
+                escape_html(&npc_name),
+                body
+            );
+            send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+        }
+        "tp" => {
+            let (Some(side), Some(idx)) = (side, parts.get(2).and_then(|s| s.parse::<usize>().ok())) else {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            let p = state.sim.seven_signs.players.get(&actor_id).cloned().unwrap_or_default();
+            if state.sim.seven_signs.period != SSQ_VALIDATE
+                || state.sim.seven_signs.winner != side
+                || p.side != side
+            {
+                let html = dialog_html_with_notice(
+                    &state.sim.seven_signs,
+                    &cfg,
+                    &npc_name,
+                    side,
+                    actor_id,
+                    "Hunting ground teleport is only available to the winning side during Seal Validation.",
+                );
+                send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+                return;
+            }
+            let Some(dest) = runtime
+                .world_data
+                .seven_signs_catalog
+                .travel_destinations
+                .get(idx)
+                .cloned()
+            else {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            if dest.price > 0 {
+                let debited = runtime
+                    .store
+                    .lock()
+                    .ok()
+                    .is_some_and(|mut st| st.consume_item_atomic(actor_id, ssq_core::ANCIENT_ADENA, dest.price).is_ok());
+                if !debited {
+                    let html = dialog_html_with_notice(
+                        &state.sim.seven_signs,
+                        &cfg,
+                        &npc_name,
+                        side,
+                        actor_id,
+                        "Not enough Ancient Adena.",
+                    );
+                    send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+                    return;
+                }
+            }
+            if !super::teleport::teleport_to(runtime, state, conn_id, dest.x, dest.y, dest.z, 0, false, outbound) {
+                if dest.price > 0 {
+                    let refund = ssq_item_spec(&runtime.world_data, ssq_core::ANCIENT_ADENA, dest.price);
+                    if let Ok(mut st) = runtime.store.lock() {
+                        let _ = st.add_items_atomic(&[(actor_id, refund)]);
+                    }
+                }
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            if dest.price > 0 {
+                refresh_actor_equipment_and_stats(
+                    &runtime.world_data,
+                    &runtime.store,
+                    state,
+                    conn_id,
+                    false,
+                    false,
+                    true,
+                    outbound,
+                );
+            }
+        }
         _ => {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -5514,5 +5645,71 @@ mod tests {
         state.sim.seven_signs.owners = [0; 4];
         sync_mammon_npcs(world_data, &mut state, 1000.0, false, &mut out);
         assert!(!state.sim.seven_signs.mammon_npcs.iter().any(|&(_, sid)| is_gnosis_priest_npc(sid)));
+    }
+
+    #[test]
+    fn ssq_priest_travel_gates_and_ancient_adena_debit() {
+        let (_tmp, rt, conn_id, char_id) = setup_ssq_runtime("travel", 8078, "Priest of Dawn");
+        let dests = rt.world_data.seven_signs_catalog.travel_destinations.clone();
+        assert_eq!(dests.len(), 71);
+        let dest0 = dests[0].clone();
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        let has_tp = |cmds: &[OutboundCmd]| -> bool {
+            cmds.iter().any(|c| matches!(c, OutboundCmd::Send(_, payload) if payload.get(2) == Some(&0x28)))
+        };
+        let html_has = |cmds: &[OutboundCmd], needle: &str| -> bool {
+            cmds.iter().any(|c| match c {
+                OutboundCmd::Send(_, payload)
+                    if payload.get(2) == Some(&0x0f) && payload.len() >= 7 =>
+                {
+                    let s = String::from_utf16_lossy(
+                        &payload[7..]
+                            .chunks_exact(2)
+                            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                            .collect::<Vec<_>>(),
+                    );
+                    s.contains(needle)
+                }
+                _ => false,
+            })
+        };
+
+        // Negative control 1: competition period blocks travel.
+        state.sim.seven_signs.period = SSQ_COMPETE;
+        state.sim.seven_signs.winner = SIDE_DAWN;
+        state.sim.seven_signs.players.insert(
+            char_id,
+            SsqPlayer { side: SIDE_DAWN, seal: ssq_core::SEAL_AVARICE, ..SsqPlayer::default() },
+        );
+        seven_signs_bypass(&rt, &mut state, conn_id, &["seven-signs", "tp", "0"], &mut out);
+        assert!(!has_tp(&out));
+        assert!(html_has(&out, "winning side during Seal Validation"));
+
+        // Negative control 2: losing side during Seal Validation blocked.
+        out.clear();
+        state.sim.seven_signs.period = SSQ_VALIDATE;
+        state.sim.seven_signs.players.get_mut(&char_id).unwrap().side = SIDE_DUSK;
+        seven_signs_bypass(&rt, &mut state, conn_id, &["seven-signs", "tp", "0"], &mut out);
+        assert!(!has_tp(&out));
+        assert!(html_has(&out, "winning side during Seal Validation"));
+
+        // Winning side menu renders destinations; insufficient AA rejects without teleporting.
+        out.clear();
+        state.sim.seven_signs.players.get_mut(&char_id).unwrap().side = SIDE_DAWN;
+        seven_signs_bypass(&rt, &mut state, conn_id, &["seven-signs", "travel"], &mut out);
+        assert!(html_has(&out, &dest0.name));
+        out.clear();
+        seven_signs_bypass(&rt, &mut state, conn_id, &["seven-signs", "tp", "0"], &mut out);
+        assert!(!has_tp(&out));
+        assert!(html_has(&out, "Not enough Ancient Adena"));
+
+        // Positive control: exact AA debited and teleport packet emitted.
+        let aa_spec = ssq_item_spec(&rt.world_data, ssq_core::ANCIENT_ADENA, dest0.price);
+        rt.store.lock().unwrap().add_items_atomic(&[(char_id, aa_spec)]).unwrap();
+        out.clear();
+        seven_signs_bypass(&rt, &mut state, conn_id, &["seven-signs", "tp", "0"], &mut out);
+        assert!(has_tp(&out), "expected 0x28 teleport packet for SSQ priest travel");
+        assert_eq!(item_count(&rt, char_id, ssq_core::ANCIENT_ADENA), 0);
     }
 }

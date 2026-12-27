@@ -199,13 +199,13 @@ pub fn clan_hall_grade_levels(grade: i64, kind: &str) -> &'static [i64] {
         (2, "mp") => &[5, 15, 30],
         (2, "exp") => &[5, 15, 25, 40],
         (2, "support") => &[3, 4, 5],
-        (3, "hp") => &[80, 120, 180, 240, 300],
-        (3, "mp") => &[5, 15, 30, 40],
-        (3, "exp") => &[15, 25, 35, 50],
-        (3, "support") => &[3, 5, 7, 8],
-        (1 | 2 | 3, "teleport") => &[1, 2],
+        (3, "hp") | (31 | 32 | 33, "hp") => &[80, 120, 180, 240, 300],
+        (3, "mp") | (31 | 32 | 33, "mp") => &[5, 15, 30, 40],
+        (3, "exp") | (31 | 32 | 33, "exp") => &[15, 25, 35, 50],
+        (3, "support") | (31 | 32 | 33, "support") => &[3, 5, 7, 8],
+        (1 | 2 | 3 | 31 | 32 | 33, "teleport") => &[1, 2],
         (1 | 2, "item") => &[1, 2],
-        (3, "item") => &[1, 2, 3],
+        (3 | 31 | 32 | 33, "item") => &[1, 2, 3],
         _ => &[],
     }
 }
@@ -413,6 +413,55 @@ pub fn clan_hall_deco_by_id(id: u32) -> Option<&'static ClanHallDecoDef> {
 #[inline]
 pub fn clan_hall_deco_by_name(name: &str) -> Option<&'static ClanHallDecoDef> {
     CLAN_HALL_DECOS.iter().find(|d| d.name == name)
+}
+
+/// Maps a clan hall function `(kind, level)` to its matching canonical C4 decoration entry.
+#[inline]
+pub fn clan_hall_deco_for_function(kind: &str, level: i64) -> Option<&'static ClanHallDecoDef> {
+    if level <= 0 {
+        return None;
+    }
+    match kind {
+        "hp" => {
+            let pct = 100_i64.checked_add(level)?;
+            CLAN_HALL_DECOS
+                .iter()
+                .find(|d| d.kind == ClanHallDecoKind::HpRegen && d.multiplier_pct == pct && d.period_days == 1)
+                .or_else(|| {
+                    CLAN_HALL_DECOS
+                        .iter()
+                        .find(|d| d.kind == ClanHallDecoKind::HpRegen && d.multiplier_pct == pct)
+                })
+        }
+        "mp" => {
+            let pct = 100_i64.checked_add(level)?;
+            CLAN_HALL_DECOS
+                .iter()
+                .find(|d| d.kind == ClanHallDecoKind::MpRegen && d.multiplier_pct == pct && d.period_days == 1)
+                .or_else(|| {
+                    CLAN_HALL_DECOS
+                        .iter()
+                        .find(|d| d.kind == ClanHallDecoKind::MpRegen && d.multiplier_pct == pct)
+                })
+        }
+        "exp" => CLAN_HALL_DECOS
+            .iter()
+            .find(|d| d.kind == ClanHallDecoKind::ExpRestore && d.multiplier_pct == level && d.period_days == 1)
+            .or_else(|| {
+                CLAN_HALL_DECOS
+                    .iter()
+                    .find(|d| d.kind == ClanHallDecoKind::ExpRestore && d.multiplier_pct == level)
+            }),
+        "teleport" => match level {
+            1 => clan_hall_deco_by_id(45),
+            2 => clan_hall_deco_by_id(81),
+            _ => None,
+        },
+        "support" => CLAN_HALL_DECOS
+            .iter()
+            .find(|d| d.kind == ClanHallDecoKind::Support && d.level == level && d.period_days == 1),
+        _ => None,
+    }
 }
 
 /// Canonical C4 Clan Hall teleport destination entry.
@@ -887,13 +936,51 @@ mod tests {
         assert_eq!((dest.x, dest.y, dest.z, dest.fee), (-41055, 122647, -2889, 500));
 
         assert_eq!(CLAN_HALL_DECOS.len(), 65);
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_names = std::collections::HashSet::new();
+        for d in CLAN_HALL_DECOS {
+            assert!(seen_ids.insert(d.id), "duplicate deco id {}", d.id);
+            assert!(seen_names.insert(d.name), "duplicate deco name {}", d.name);
+            assert!(d.depth > 0 && d.period_days > 0 && d.fee > 0, "invalid deco {:?}", d);
+        }
+        // Monotonic multiplier and single-day fee across fireplace/rug/chandelier tiers.
+        for (kind, range) in [
+            (ClanHallDecoKind::HpRegen, 1_u32..=20),
+            (ClanHallDecoKind::MpRegen, 21_u32..=30),
+            (ClanHallDecoKind::ExpRestore, 33_u32..=44),
+        ] {
+            let mut prev_mult = 0;
+            let mut prev_daily_fee = 0;
+            for id in range {
+                let d = clan_hall_deco_by_id(id).unwrap();
+                assert_eq!(d.kind, kind);
+                assert!(d.multiplier_pct > prev_mult, "non-monotonic mult on {:?}", d);
+                prev_mult = d.multiplier_pct;
+                if d.period_days == 1 {
+                    assert!(d.fee > prev_daily_fee, "non-monotonic 1d fee on {:?}", d);
+                    prev_daily_fee = d.fee;
+                }
+            }
+        }
         let fp1 = clan_hall_deco_by_id(1).unwrap();
         assert_eq!((fp1.name, fp1.kind, fp1.multiplier_pct, fp1.period_days, fp1.fee), ("fireplace_12", ClanHallDecoKind::HpRegen, 120, 1, 700));
         let rug10 = clan_hall_deco_by_name("rug_150").unwrap();
         assert_eq!((rug10.id, rug10.kind, rug10.multiplier_pct, rug10.period_days, rug10.fee), (30, ClanHallDecoKind::MpRegen, 150, 2, 55000));
         let sh2 = clan_hall_deco_by_id(75).unwrap();
         assert_eq!((sh2.name, sh2.kind, sh2.multiplier_pct, sh2.period_days, sh2.fee), ("steward_hpregen_2", ClanHallDecoKind::HpRegen, 500, 7, 20000));
+        assert_eq!(clan_hall_deco_for_function("hp", 180).unwrap().name, "fireplace_28");
+        assert_eq!(clan_hall_deco_for_function("mp", 30).unwrap().name, "rug_130");
+        assert_eq!(clan_hall_deco_for_function("exp", 50).unwrap().name, "chandelier_50");
+        assert_eq!(clan_hall_deco_for_function("teleport", 1).unwrap().name, "mirror_1");
+        assert_eq!(clan_hall_deco_for_function("support", 8).unwrap().name, "bunting_8");
+        assert!(clan_hall_deco_for_function("hp", 0).is_none());
         assert!(clan_hall_deco_by_id(999).is_none());
+        // Contestable hall residence grades (31, 32, 33) support tier-3 function levels.
+        for g in [31_i64, 32, 33] {
+            assert_eq!(clan_hall_grade_levels(g, "teleport"), &[1, 2]);
+            assert_eq!(clan_hall_grade_levels(g, "item"), &[1, 2, 3]);
+            assert!(evaluate_clan_hall_function_set(true, true, true, true, g, "hp", 180).ok);
+        }
 
         assert!(clan_hall_products(0).is_empty());
         assert_eq!(clan_hall_products(1).len(), 6);

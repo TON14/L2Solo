@@ -13335,43 +13335,29 @@ fn check_d7_clan_hall_teleport_item_banish(
             return Err(fail_ev("teleport=1 activation HTML mismatch", tp1_html));
         }
         let tp_menu1 = send_bypass_html(&mut ch_b, &format!("clan-hall teleport {MOONSTONE_HALL_ID}"), timeout).map_err(fail_msg)?;
-        if !tp_menu1.contains("Gludio Town Square") || !tp_menu1.contains("Gludin Village") || tp_menu1.contains("Ruins of Agony") {
+        if !tp_menu1.contains("Center of Gludio Castle Town") || !tp_menu1.contains("West of Gludio Castle Town") || tp_menu1.contains("Ruins of Agony") {
             return Err(fail_ev("teleport Lv1 menu mismatch", tp_menu1));
         }
-        send_bypass_expect_fail_html(&mut ch_b, &format!("clan-hall tp {MOONSTONE_HALL_ID} 3"), "invalid_destination", "tp Lv1 blocks Lv2 dest", timeout)?;
+        send_bypass_expect_fail_html(&mut ch_b, &format!("clan-hall tp {MOONSTONE_HALL_ID} 9"), "invalid_destination", "tp Lv1 blocks Lv2 dest", timeout)?;
 
-        // Non-leader owning clan member executes paid Lv1 teleport (Gludin Village, 500 Adena).
-        admin_give_adena(&mut mem_b, "ChTibMemB1", 1_000, timeout).map_err(fail_msg)?;
+        // Non-leader owning clan member executes free Lv1 teleport (Center of Gludio Castle Town, 0 Adena).
         let mem_adena_pre_tp = read_char_adena_ro(&db_path, "ChTibMemB1").map_err(fail_msg)?;
         talk_to_npc_at(&mut mem_b, MOONSTONE_HALL_MGR_ID, MOONSTONE_HALL_MGR_SPOT, timeout).map_err(fail_msg)?;
         let seq_mtp = mem_b.next_seq();
-        mem_b.bypass(&format!("clan-hall tp {MOONSTONE_HALL_ID} 2")).map_err(fail_msg)?;
+        mem_b.bypass(&format!("clan-hall tp {MOONSTONE_HALL_ID} 1")).map_err(fail_msg)?;
         let tp_pkt = mem_b
             .wait_packet(seq_mtp, timeout, |p| {
                 p.opcode == Some(0x28)
                     && decode_teleport_to_location(&p.body).is_ok_and(|t| t.target_id == mem_b_oid)
             })
-            .map_err(|e| fail_ev("mem_b paid CH teleport missing 0x28", e))?;
+            .map_err(|e| fail_ev("mem_b free CH Lv1 teleport missing 0x28", e))?;
         let tp_loc = decode_teleport_to_location(&tp_pkt.body).map_err(|e| fail_msg(format!("{e:?}")))?;
         let mem_adena_post_tp = read_char_adena_ro(&db_path, "ChTibMemB1").map_err(fail_msg)?;
-        if (tp_loc.x, tp_loc.y, tp_loc.z) != (-80_826, 149_775, -3_045) || mem_adena_post_tp != mem_adena_pre_tp - 500 {
+        if (tp_loc.x, tp_loc.y, tp_loc.z) != (-14_393, 123_671, -3_144) || mem_adena_post_tp != mem_adena_pre_tp {
             return Err(fail_ev(
-                "paid CH Lv1 teleport mismatch",
+                "free CH Lv1 teleport mismatch",
                 format!("loc=({},{},{}) pre={mem_adena_pre_tp} post={mem_adena_post_tp}", tp_loc.x, tp_loc.y, tp_loc.z),
             ));
-        }
-
-        // Insufficient Adena negative control for paid teleport.
-        let _ = trash_adena_to_target(&mut mem_b, &db_path, "ChTibMemB1", 499, timeout)?;
-        talk_to_npc_at(&mut mem_b, MOONSTONE_HALL_MGR_ID, MOONSTONE_HALL_MGR_SPOT, timeout).map_err(fail_msg)?;
-        let seq_mtp_fail = mem_b.next_seq();
-        send_bypass_expect_fail_html(&mut mem_b, &format!("clan-hall tp {MOONSTONE_HALL_ID} 2"), "rejected", "insufficient adena tp", timeout)?;
-        mem_b.pump(Duration::from_millis(200));
-        if mem_b.packets_from(seq_mtp_fail).any(|p| p.opcode == Some(0x28) && decode_teleport_to_location(&p.body).is_ok_and(|t| t.target_id == mem_b_oid)) {
-            return Err(fail_msg("insufficient adena CH teleport erroneously sent 0x28"));
-        }
-        if read_char_adena_ro(&db_path, "ChTibMemB1").map_err(fail_msg)? != 499 {
-            return Err(fail_msg("insufficient adena CH teleport mutated Adena"));
         }
 
         // Upgrade to teleport=2 (weekly fee 14,000) and verify hunting ground teleport (Ruins of Agony, 500 Adena).
@@ -13383,9 +13369,22 @@ fn check_d7_clan_hall_teleport_item_banish(
         if !tp_menu2.contains("Ruins of Agony") {
             return Err(fail_ev("teleport Lv2 menu missing Ruins of Agony", tp_menu2));
         }
+        // Insufficient Adena negative control for paid Lv2 teleport (Ruins of Agony, id 9, 500 Adena).
+        let _ = trash_adena_to_target(&mut mem_b, &db_path, "ChTibMemB1", 499, timeout)?;
+        talk_to_npc_at(&mut mem_b, MOONSTONE_HALL_MGR_ID, MOONSTONE_HALL_MGR_SPOT, timeout).map_err(fail_msg)?;
+        let seq_mtp_fail = mem_b.next_seq();
+        send_bypass_expect_fail_html(&mut mem_b, &format!("clan-hall tp {MOONSTONE_HALL_ID} 9"), "rejected", "insufficient adena tp", timeout)?;
+        mem_b.pump(Duration::from_millis(200));
+        if mem_b.packets_from(seq_mtp_fail).any(|p| p.opcode == Some(0x28) && decode_teleport_to_location(&p.body).is_ok_and(|t| t.target_id == mem_b_oid)) {
+            return Err(fail_msg("insufficient adena CH teleport erroneously sent 0x28"));
+        }
+        if read_char_adena_ro(&db_path, "ChTibMemB1").map_err(fail_msg)? != 499 {
+            return Err(fail_msg("insufficient adena CH teleport mutated Adena"));
+        }
+
         let lead_pre_tp = read_char_adena_ro(&db_path, "ChTibLeadB").map_err(fail_msg)?;
         let seq_ltp = ch_b.next_seq();
-        ch_b.bypass(&format!("clan-hall tp {MOONSTONE_HALL_ID} 3")).map_err(fail_msg)?;
+        ch_b.bypass(&format!("clan-hall tp {MOONSTONE_HALL_ID} 9")).map_err(fail_msg)?;
         let ltp_pkt = ch_b
             .wait_packet(seq_ltp, timeout, |p| {
                 p.opcode == Some(0x28)
@@ -13394,7 +13393,7 @@ fn check_d7_clan_hall_teleport_item_banish(
             .map_err(|e| fail_ev("lead_b Lv2 CH teleport missing 0x28", e))?;
         let ltp_loc = decode_teleport_to_location(&ltp_pkt.body).map_err(|e| fail_msg(format!("{e:?}")))?;
         let lead_post_tp = read_char_adena_ro(&db_path, "ChTibLeadB").map_err(fail_msg)?;
-        if (ltp_loc.x, ltp_loc.y, ltp_loc.z) != (-41_248, 122_848, -2_904) || lead_post_tp != lead_pre_tp - 500 {
+        if (ltp_loc.x, ltp_loc.y, ltp_loc.z) != (-41_055, 122_647, -2_889) || lead_post_tp != lead_pre_tp - 500 {
             return Err(fail_ev(
                 "paid CH Lv2 teleport mismatch",
                 format!("loc=({},{},{}) pre={lead_pre_tp} post={lead_post_tp}", ltp_loc.x, ltp_loc.y, ltp_loc.z),

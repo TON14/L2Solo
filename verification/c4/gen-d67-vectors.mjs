@@ -680,8 +680,8 @@ function buildD67Siege(ctx) {
     spawn: [-14393, 123671, -3112],
     teleports: [
       { id: 'gludio-town-ok', ownerClan: true, serviceActive: true, level: 1, town: 'Gludio', destId: 1 },
-      { id: 'gludio-hunt-ok', ownerClan: true, serviceActive: true, level: 2, town: 'Gludio', destId: 3 },
-      { id: 'gludio-hunt-low-level', ownerClan: true, serviceActive: true, level: 1, town: 'Gludio', destId: 3 },
+      { id: 'gludio-hunt-ok', ownerClan: true, serviceActive: true, level: 2, town: 'Gludio', destId: 9 },
+      { id: 'gludio-hunt-low-level', ownerClan: true, serviceActive: true, level: 1, town: 'Gludio', destId: 9 },
       { id: 'non-owner-denied', ownerClan: false, serviceActive: true, level: 2, town: 'Gludio', destId: 1 },
       { id: 'inactive-denied', ownerClan: true, serviceActive: false, level: 2, town: 'Gludio', destId: 1 },
     ],

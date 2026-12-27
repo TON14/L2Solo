@@ -4000,7 +4000,15 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
     }
 
     // 3. Clan Hall teleports directly from compiled `l2_clan_core::clan_hall`.
-    for town in ["Gludio", "Gludin", "Dion", "Giran", "Aden", "Goddard"] {
+    for town in [
+        "Gludio",
+        "Gludin",
+        "Dion",
+        "Giran",
+        "Aden",
+        "Goddard",
+        "Bandits' Stronghold",
+    ] {
         for dest in clan_hall_teleport_destinations(town, 2) {
             out.push(TeleportDump {
                 source: "clan_hall".to_string(),

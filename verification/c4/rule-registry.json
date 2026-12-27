@@ -66986,7 +66986,7 @@
       ]
     },
     "oracle-vectors/clan-hall.json": {
-      "sha256": "b833cb01f78d10b4e59882232553f7de71ad7de1f8c026f6be854456cbeeab74",
+      "sha256": "a8c6cefe96e374984654db21cda0f12d4baa9e11423e40d2c8aff8a0e0703d29",
       "rules": [
         "clan_hall.auction_and_rent",
         "clan_hall.functions"
@@ -68494,7 +68494,7 @@
       ]
     },
     "oracle-vectors/seven-signs.json": {
-      "sha256": "cb9ba14ea19fcc069b0097fde2a886ffa6f47554cc319ea54940216d8503e432",
+      "sha256": "46564db769be65d491b928e8be4744bce2572642e3408a6bde039ea4fc0643a9",
       "rules": [
         "seven_signs.cycle_periods",
         "seven_signs.standings_and_seals",
