@@ -52,7 +52,7 @@
   ],
   "counts": {
     "tables": 14,
-    "totalBytes": 9170869,
+    "totalBytes": 9168185,
     "ruleConsumers": 28
   },
   "tables": [
@@ -86,9 +86,9 @@
     },
     {
       "path": "data/Skills/Active/active.json",
-      "sha256": "8947139d6e6f498a3557a1d030da3785bbabdd84e638a8ee7b0b2cdba3b7c359",
-      "bytes": 1663012,
-      "rows": 1275,
+      "sha256": "7b75badc1168c1733e6e8d57fa0d6d29934c5600de3c51ef5a5072230c53ad4a",
+      "bytes": 1661000,
+      "rows": 1270,
       "consumers": [
         "resurrect.skill_recovery",
         "resurrect.mass",
@@ -114,9 +114,9 @@
     },
     {
       "path": "data/Skills/Passive/passive.json",
-      "sha256": "aa686a91218717a6b8e9cfa34885ec3ff063f92de998fb481ce4ac741b292ace",
-      "bytes": 339517,
-      "rows": 564,
+      "sha256": "1e79d77fe9dd574934107c31e960e0b8603ec12881521ee85b60e86b9c5b733e",
+      "bytes": 338845,
+      "rows": 563,
       "consumers": [
         "progression.level_up_skills",
         "resurrect.pet"

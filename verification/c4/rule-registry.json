@@ -66973,7 +66973,7 @@
       ]
     },
     "oracle-vectors/c4-table-schema.json": {
-      "sha256": "7e9622ce6aff90c0bf248e57312660111f3db2662ae2aaf38d4d7cbef51ee8cf",
+      "sha256": "376471961d22e683262179ae7b6babc4c07567484da5284c5eb9a180d3611778",
       "rules": [
         "data.c4_table_schema"
       ],
@@ -67199,7 +67199,7 @@
       ]
     },
     "oracle-vectors/damage-modifiers.json": {
-      "sha256": "8e063b7e1e1c8d44374f6d83826aa480478ba51ae0ff95b05a17d57478d8ee29",
+      "sha256": "b7ce08630c86a5053ba8da173f2d58dcad39d932a506094a7be35e6df997f6aa",
       "rules": [
         "stats.effect_stat_keys",
         "damage.target_modifiers",
@@ -67911,7 +67911,7 @@
       ]
     },
     "oracle-vectors/olympiad-noblesse.json": {
-      "sha256": "ea7422c4266d833f79c4c1addad8f663a00090102b4df2243d727ea24515a723",
+      "sha256": "0bb1fe1b7a84c4ea2906e058cb35092c43a805eedefb30cbdf5f4d19ecdc1987",
       "rules": [
         "olympiad.competition",
         "olympiad.hero_selection_and_status",

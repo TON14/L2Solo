@@ -395,9 +395,9 @@
           "poisonResist": 1,
           "rootResist": 2,
           "sleepResist": 2,
-          "mentalResist": 3,
+          "mentalResist": 2,
           "stunResist": 2,
-          "cancelResist": 4
+          "cancelResist": 2
         },
         "handledExistingModifierKeyOccurrences": {
           "reflectDam": {
