@@ -96,6 +96,8 @@ fn requirement_failure_text(
     actor_max_hp: f64,
     charges: i32,
     elemental_seed_count: usize,
+    in_restricted_territory: bool,
+    skill_id: i32,
     semantic: &SkillSemantic,
     level_def: &crate::data_loader::SkillLevelDef,
     gear: &GearRequirementContext,
@@ -132,6 +134,7 @@ fn requirement_failure_text(
         has_shield: gear.has_shield,
         seated: actor_seated,
         elemental_seeds: elemental_seed_count >= 2,
+        in_restricted_territory,
         ..SkillRequirementState::default()
     };
     let req = SkillRequirementInput {
@@ -145,6 +148,7 @@ fn requirement_failure_text(
         standing: semantic.condition.and_then(|c| c.actor_standing) == Some(true),
         hp_percent_at_most: semantic.condition.and_then(|c| c.actor_hp_percent_at_most),
         elemental_seeds: semantic.condition.is_some_and(|c| !c.elemental_seeds.is_empty()),
+        not_territory: l2_skills_core::lifecycle::has_escape_not_territory_cond(skill_id),
         ..SkillRequirementInput::default()
     };
     if semantic.skill_type == "charge" {
@@ -204,6 +208,11 @@ pub(super) fn active_skill_requirement_failure(
         .filter(|(_, exp)| *exp > now_ms)
         .count()
         .max(super::effects::active_elemental_seed_count(&session.effects, now_ms));
+    let in_restricted_territory = l2_skills_core::lifecycle::is_in_escape_restricted_territory(
+        f64_to_i32(f64::from(snap.x)),
+        f64_to_i32(f64::from(snap.y)),
+        f64_to_i32(f64::from(snap.z)),
+    );
     if let Some(msg) = requirement_failure_text(
         store,
         actor.seated,
@@ -211,6 +220,8 @@ pub(super) fn active_skill_requirement_failure(
         f64::from(snap.max_hp),
         session.charges,
         seed_count,
+        in_restricted_territory,
+        skill_id,
         &semantic,
         level_def,
         &gear,
@@ -697,19 +708,19 @@ mod tests {
         };
         // Regression: missing reagent must be rejected BEFORE charges/weapon/shield.
         assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, &semantic, &level_def, &bow_gear, 1)
+            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, 0, &semantic, &level_def, &bow_gear, 1)
                 .as_deref(),
             Some("Not enough required items.")
         );
         // Positive controls: clearing reagent progresses charges -> weapon -> shield -> standing -> hp%.
         let no_item_level = base_level_def(0, 0);
         assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, &semantic, &no_item_level, &bow_gear, 1)
+            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, 0, &semantic, &no_item_level, &bow_gear, 1)
                 .as_deref(),
             Some("Not enough charges.")
         );
         assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 1, 0, &semantic, &no_item_level, &bow_gear, 1)
+            requirement_failure_text(&store, false, 100.0, 100.0, 1, 0, false, 0, &semantic, &no_item_level, &bow_gear, 1)
                 .as_deref(),
             Some("Incorrect weapon.")
         );
@@ -719,7 +730,7 @@ mod tests {
             has_shield: false,
         };
         assert_eq!(
-            requirement_failure_text(&store, false, 100.0, 100.0, 1, 0, &semantic, &no_item_level, &sword_no_shield, 1)
+            requirement_failure_text(&store, false, 100.0, 100.0, 1, 0, false, 0, &semantic, &no_item_level, &sword_no_shield, 1)
                 .as_deref(),
             Some("A shield must be equipped.")
         );
@@ -729,17 +740,29 @@ mod tests {
             has_shield: true,
         };
         assert_eq!(
-            requirement_failure_text(&store, true, 100.0, 100.0, 1, 0, &semantic, &no_item_level, &sword_shield, 1)
+            requirement_failure_text(&store, true, 100.0, 100.0, 1, 0, false, 0, &semantic, &no_item_level, &sword_shield, 1)
                 .as_deref(),
             Some("Cannot use while sitting.")
         );
         assert_eq!(
-            requirement_failure_text(&store, false, 60.0, 100.0, 1, 0, &semantic, &no_item_level, &sword_shield, 1)
+            requirement_failure_text(&store, false, 60.0, 100.0, 1, 0, false, 0, &semantic, &no_item_level, &sword_shield, 1)
                 .as_deref(),
             Some("Can only be used when one's own remaining HP is 50% or less.")
         );
         assert_eq!(
-            requirement_failure_text(&store, false, 50.0, 100.0, 1, 0, &semantic, &no_item_level, &sword_shield, 1),
+            requirement_failure_text(&store, false, 50.0, 100.0, 1, 0, false, 0, &semantic, &no_item_level, &sword_shield, 1),
+            None
+        );
+
+        // Escape/recall skills (op_not_territory) are blocked inside restricted territories only.
+        let recall_sem = resolve_rule(1050, 1, "Return", 0.0, 0.0, true, -1.0);
+        assert_eq!(
+            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, true, 1050, &recall_sem, &no_item_level, &sword_shield, 1)
+                .as_deref(),
+            Some("You cannot use this skill in this area.")
+        );
+        assert_eq!(
+            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, 1050, &recall_sem, &no_item_level, &sword_shield, 1),
             None
         );
     }

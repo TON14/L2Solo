@@ -1559,5 +1559,11 @@ mod abnormal_slot_level_tests {
         assert_eq!(s4258.stack_family.as_deref(), Some("RunSpeedDown"));
         assert_eq!(s4258.stack_order, Some(99.0));
         assert!(has_stat(&s4258, "runSpdMul", 0.5));
+
+        // 298 Totem Spirit Rabbit canonical C4 modifiers: +50% speed, +25 evasion, -99% P.Atk.
+        let s298 = resolve_rule(298, 1, "Totem Spirit Rabbit", 1.0, 60_000.0, false, -1.0);
+        assert!(has_stat(&s298, "runSpdMul", 1.5));
+        assert!(has_stat(&s298, "pEvasionRateAdd", 25.0));
+        assert!(has_stat(&s298, "pAtkMul", 0.01));
     }
 }

@@ -9124,7 +9124,9 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert_eq!(cat.procs.len(), 62);
         // 5602 (Elysian - Health) has no Critical Bleed proc in C4 656; canonical count is 48.
         assert_eq!(cat.oncrit.len(), 48);
-        assert_eq!(cat.oncast.len(), 55);
+        // Includes canonical 5606 -> 3049 lv1 (30%) magic_skill binding alongside the 55 proc-table bindings.
+        assert_eq!(cat.oncast.len(), 56);
+        assert_eq!(cat.oncast.get(&5606).map(|b| (b.skill_id, b.level, b.chance)), Some((3049, 1, 30.0)));
         assert_eq!(cat.cheap_shot.len(), 6);
         assert_eq!(cat.miser.len(), 5);
         // Club of Nature - Magic Mental Shield (7711 -> 1035 lv3) merges base rule effect/stats

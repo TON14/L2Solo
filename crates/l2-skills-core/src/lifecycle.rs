@@ -104,6 +104,7 @@ pub struct SkillRequirementState {
     pub elemental_seeds: bool,
     pub is_night: bool,
     pub siege_attacker: bool,
+    pub in_restricted_territory: bool,
 }
 
 /// Active-skill requirements checked by [`evaluate_active_skill_requirements`].
@@ -125,6 +126,76 @@ pub struct SkillRequirementInput {
     pub elemental_seeds: bool,
     pub night: bool,
     pub siege_attacker: bool,
+    pub not_territory: bool,
+}
+
+/// Canonical C4 `op_not_territory` polygons shared by the 12 player/item
+/// escape and recall skills (`1050, 1255, 2013, 2036, 2040, 2041, 2099, 2100,
+/// 2177, 2178, 2213, 2214`).
+const ESCAPE_RESTRICTED_TERRITORIES: &[(&[(i32, i32)], i32, i32)] = &[
+    (
+        &[
+            (-115727, -251652),
+            (-113365, -251655),
+            (-113365, -248191),
+            (-115727, -248194),
+        ],
+        -3050,
+        -2850,
+    ),
+    (
+        &[
+            (-116299, -251426),
+            (-115745, -251426),
+            (-115745, -250840),
+            (-116296, -250840),
+        ],
+        -3049,
+        -2849,
+    ),
+    (
+        &[
+            (-113350, -251408),
+            (-112797, -251407),
+            (-112798, -250855),
+            (-113353, -250857),
+        ],
+        -3053,
+        -2853,
+    ),
+];
+
+/// Returns `true` when `skill_id` carries the canonical C4 `op_not_territory`
+/// restriction blocking escape and recall skills inside restricted territories.
+#[inline]
+pub const fn has_escape_not_territory_cond(skill_id: i32) -> bool {
+    matches!(
+        skill_id,
+        1050 | 1255 | 2013 | 2036 | 2040 | 2041 | 2099 | 2100 | 2177 | 2178 | 2213 | 2214
+    )
+}
+
+/// Returns `true` when `(x, y, z)` lies inside any canonical C4
+/// `op_not_territory` escape-restricted polygon (inclusive Z range).
+pub fn is_in_escape_restricted_territory(x: i32, y: i32, z: i32) -> bool {
+    ESCAPE_RESTRICTED_TERRITORIES.iter().any(|&(poly, min_z, max_z)| {
+        if z < min_z || z > max_z || poly.len() < 3 {
+            return false;
+        }
+        let mut inside = false;
+        let mut j = poly.len() - 1;
+        for i in 0..poly.len() {
+            let (xi, yi) = (f64::from(poly[i].0), f64::from(poly[i].1));
+            let (xj, yj) = (f64::from(poly[j].0), f64::from(poly[j].1));
+            let (px, py) = (f64::from(x), f64::from(y));
+            let crosses_y = (yi > py) != (yj > py);
+            if crosses_y && px < (xj - xi) * (py - yi) / (yj - yi) + xi {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    })
 }
 
 /// Failure descriptor returned by [`evaluate_active_skill_requirements`].
@@ -231,6 +302,12 @@ pub fn evaluate_active_skill_requirements(
         return Some(SkillRequirementFailure {
             reason: "siege_attacker",
             message: "Can only be used by siege attackers.".to_string(),
+        });
+    }
+    if req.not_territory && state.in_restricted_territory {
+        return Some(SkillRequirementFailure {
+            reason: "not_territory",
+            message: "You cannot use this skill in this area.".to_string(),
         });
     }
     None
@@ -1147,5 +1224,46 @@ mod tests {
         assert!(!unlock_door_succeeds(30.0, 30.0));
         assert!(!unlock_door_succeeds(0.0, 0.0));
         assert!(should_consume_skill_items("unlock"));
+    }
+
+    #[test]
+    fn escape_not_territory_polygons_and_requirement_gate() {
+        // Inside each of the three canonical C4 escape-restricted territories.
+        assert!(is_in_escape_restricted_territory(-114500, -249900, -2950));
+        assert!(is_in_escape_restricted_territory(-116000, -251100, -2950));
+        assert!(is_in_escape_restricted_territory(-113050, -251100, -2950));
+        // Outside XY or outside inclusive Z bounds.
+        assert!(!is_in_escape_restricted_territory(-114500, -249900, -3051));
+        assert!(!is_in_escape_restricted_territory(-114500, -249900, -2849));
+        assert!(!is_in_escape_restricted_territory(-116350, -251100, -2950));
+        assert!(!is_in_escape_restricted_territory(-112700, -251100, -2950));
+        assert!(!is_in_escape_restricted_territory(82698, 148638, -3473));
+
+        // Skill membership matches the 12 canonical recall/escape skills (not NPC recall 4235).
+        for sid in [1050, 1255, 2013, 2036, 2040, 2041, 2099, 2100, 2177, 2178, 2213, 2214] {
+            assert!(has_escape_not_territory_cond(sid), "skill {sid}");
+        }
+        assert!(!has_escape_not_territory_cond(4235));
+        assert!(!has_escape_not_territory_cond(1013));
+
+        let restricted_state = SkillRequirementState {
+            hp: 100.0,
+            max_hp: 100.0,
+            in_restricted_territory: true,
+            ..SkillRequirementState::default()
+        };
+        let req = SkillRequirementInput {
+            not_territory: true,
+            ..SkillRequirementInput::default()
+        };
+        assert_eq!(
+            evaluate_active_skill_requirements(&restricted_state, &req).map(|f| f.reason),
+            Some("not_territory")
+        );
+        let free_state = SkillRequirementState {
+            in_restricted_territory: false,
+            ..restricted_state
+        };
+        assert_eq!(evaluate_active_skill_requirements(&free_state, &req), None);
     }
 }

@@ -52,7 +52,7 @@
   ],
   "counts": {
     "tables": 14,
-    "totalBytes": 9266157,
+    "totalBytes": 9266101,
     "ruleConsumers": 28
   },
   "tables": [
@@ -114,8 +114,8 @@
     },
     {
       "path": "data/Skills/Passive/passive.json",
-      "sha256": "3e1e882280ec210e917f2e6a55d02a9ee2a81decfd46ebf0e90df8ad13f47ea0",
-      "bytes": 401996,
+      "sha256": "c39b5fc414f25b129bd17cc858461b6f86dd20e4fab7ef2e7393097a6041d79a",
+      "bytes": 402017,
       "rows": 564,
       "consumers": [
         "progression.level_up_skills",
@@ -320,8 +320,8 @@
     },
     {
       "path": "data/Items/weapon_sa.json",
-      "sha256": "4d382a3fc62f34bee9fa073c06c45be18ac4d080024ffe6e653c3d10872627b8",
-      "bytes": 123740,
+      "sha256": "9adc03ea6668d225b6a08eb616cbc638ba9209752148a1360f273c316ff7fd7c",
+      "bytes": 123663,
       "rows": 4,
       "consumers": [
         "crit.physical",

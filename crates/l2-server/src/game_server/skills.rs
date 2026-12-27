@@ -1352,6 +1352,12 @@ pub(super) fn start_recall_cast(
     if (snap.flags & FLAG_ALIVE) == 0
         || private_store_type != 0
         || super::olympiad::is_in_active_olympiad_match(state, i64::from(player_id))
+        || (l2_skills_core::lifecycle::has_escape_not_territory_cond(skill_id as i32)
+            && l2_skills_core::lifecycle::is_in_escape_restricted_territory(
+                f64_to_i32(f64::from(snap.x)),
+                f64_to_i32(f64::from(snap.y)),
+                f64_to_i32(f64::from(snap.z)),
+            ))
     {
         return false;
     }
@@ -10657,7 +10663,27 @@ mod tests {
         assert!(!consumed, "pre_consume must not run during active trade");
         state.sessions.get_mut(&1).unwrap().active_trade = None;
 
-        // 3. Positive control: standing player with no active trade starts recall cast cleanly.
+        // 3. Restricted territory (op_not_territory) blocks recall without pre_consume.
+        let saved_pos = state.hot_world.get_entity(_p1).map(|e| (e.x, e.y, e.z)).unwrap();
+        let _ = state.hot_world.set_position(_p1, -114500.0, -249900.0, -2950.0);
+        let started_restricted = start_recall_cast(
+            &world_data,
+            &store,
+            &mut state,
+            1,
+            2099,
+            1,
+            || {
+                consumed = true;
+                true
+            },
+            &mut out,
+        );
+        assert!(!started_restricted, "restricted territory must block recall cast");
+        assert!(!consumed, "pre_consume must not run inside restricted territory");
+        let _ = state.hot_world.set_position(_p1, saved_pos.0, saved_pos.1, saved_pos.2);
+
+        // 4. Positive control: standing player with no active trade outside restricted area starts recall cast cleanly.
         let started_ok = start_recall_cast(
             &world_data,
             &store,

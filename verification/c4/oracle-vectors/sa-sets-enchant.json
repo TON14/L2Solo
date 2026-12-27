@@ -445,9 +445,9 @@
               "target": "enemy",
               "trait": "poison",
               "dot": {
-                "count": 7,
-                "intervalMs": 3000,
-                "damage": 31
+                "count": 6,
+                "intervalMs": 5000,
+                "damage": 38
               }
             }
           },
@@ -482,9 +482,9 @@
               "target": "enemy",
               "trait": "bleed",
               "dot": {
-                "count": 7,
+                "count": 4,
                 "intervalMs": 5000,
-                "damage": 22
+                "damage": 27
               }
             }
           },
@@ -506,7 +506,7 @@
               "target": "enemy",
               "trait": "bleed",
               "dot": {
-                "count": 7,
+                "count": 4,
                 "intervalMs": 5000,
                 "damage": 27
               }
