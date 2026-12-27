@@ -1073,14 +1073,14 @@
       "vectors": 11
     },
     {
-      "executed": 14,
+      "executed": 18,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 14,
+      "pass": 18,
       "ruleId": "hit.physical",
-      "supported": 14,
+      "supported": 18,
       "unsupported": 0,
-      "vectors": 14
+      "vectors": 18
     },
     {
       "executed": 46,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7442,
+    "executed": 7446,
     "fail": 0,
-    "pass": 7442,
+    "pass": 7446,
     "rules": 316,
     "rulesWithAdapter": 313,
     "rulesWithAdapterExecution": 313,
-    "supported": 7442,
+    "supported": 7446,
     "unsupported": 0,
-    "vectors": 7515
+    "vectors": 7519
   },
   "unsupported": [],
   "vectorsDir": "verification/c4/oracle-vectors"

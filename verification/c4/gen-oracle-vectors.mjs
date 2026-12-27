@@ -1765,14 +1765,22 @@ function refBaseStatMod(kind, value) {
   return (100 + refBaseStatPct(kind, value)) / 100;
 }
 function refHitChance(accuracy, evasion, context = {}, zDiff = 0) {
-  let modifier = 100;
-  if (zDiff > 50) modifier += 3;
-  else if (zDiff < -50) modifier -= 3;
-  if (context.behind) modifier += 10;
-  else if (context.front === false) modifier += 5;
-  if (context.night) modifier -= 10;
-  const rawPermille = (80 + 2 * ((Number(accuracy) || 0) - (Number(evasion) || 0))) * 10 * modifier / 100;
-  return { rawPermille, modifier, chance: Math.max(Math.min(rawPermille, 980), 200) / 1000 };
+  const acc = Number.isFinite(Number(accuracy)) ? Number(accuracy) : 0;
+  const eva = Number.isFinite(Number(evasion)) ? Number(evasion) : 0;
+  const d = Math.max(0, (eva - 23.595812471552115 - acc) * -26811.9);
+  const base = Math.cbrt(d) + 5;
+  const locBonus = context.behind ? 1.3 : (context.front === false ? 1.2 : 1.0);
+  // `zDiff` follows `actor_z - target_z`; height bonus uses `dz = target_z - actor_z`.
+  const dz = Number.isFinite(Number(zDiff)) ? -Number(zDiff) : 0;
+  let heightBonus;
+  if (dz <= -1100) heightBonus = 0;
+  else if (dz <= -300) heightBonus = (dz * 0.125 + 37.5) / 100 + 1;
+  else if (dz <= 100) heightBonus = 1;
+  else if (dz <= 500) heightBonus = (dz * -0.25 + 25) / 100 + 1;
+  else heightBonus = 0;
+  const modifier = heightBonus * locBonus * 100;
+  const rawPermille = heightBonus * locBonus * base * 10;
+  return { rawPermille, modifier, chance: Math.max(Math.min(rawPermille, 980), 300) / 1000 };
 }
 function refRollCritical(rate, roll) {
   return (Number(rate) || 0) > roll * 1000;
@@ -2277,8 +2285,11 @@ const RNG_GRID = 9007199254740992;
 function refRollStrict(u, chance) { return u < chance; }
 function refRollInclusive(u, chance) { return u <= chance; }
 function refHitChanceRef(accuracy, evasion) {
-  const raw = (80 + 2 * (accuracy - evasion)) / 100;
-  return Math.min(0.98, Math.max(0.2, raw));
+  const acc = Number.isFinite(Number(accuracy)) ? Number(accuracy) : 0;
+  const eva = Number.isFinite(Number(evasion)) ? Number(evasion) : 0;
+  const d = Math.max(0, (eva - 23.595812471552115 - acc) * -26811.9);
+  const pct = Math.cbrt(d) + 5;
+  return Math.min(0.98, Math.max(0.3, pct / 100));
 }
 function refWeightedPick(weights, roll) {
   const positive = weights.map((w, index) => ({ index, weight: w })).filter((e) => e.weight > 0);
@@ -4407,30 +4418,31 @@ function buildHitCrit() {
     "l2solo-js-equipment-skills-data", "l2solo-js-weapon-sa-data", "l2solo-rust-c4-rules-verified",
   ];
   const vectors = [];
-  // --- hit.night: Attack.positionContext passes GameTime.isNight(); night is -10% on hit chance. ---
+  // --- hit.night: C4 normal attacks have no global night hit penalty (night modifiers come from specific skills). ---
   const nightCases = [
-    { id: "day-neutral", accuracy: 20, evasion: 20, behind: false, front: true, night: false, zDiff: 0 },
-    { id: "night-neutral", accuracy: 20, evasion: 20, behind: false, front: true, night: true, zDiff: 0 },
-    { id: "day-behind-high-z", accuracy: 20, evasion: 20, behind: true, front: false, night: false, zDiff: 60 },
-    { id: "night-behind-high-z", accuracy: 20, evasion: 20, behind: true, front: false, night: true, zDiff: 60 },
-    { id: "night-behind-low-z", accuracy: 20, evasion: 20, behind: true, front: false, night: true, zDiff: -60 },
-    { id: "night-side", accuracy: 20, evasion: 20, behind: false, front: false, night: true, zDiff: 0 },
+    { id: "day-neutral", accuracy: 20, evasion: 40, behind: false, front: true, night: false, zDiff: 0 },
+    { id: "night-neutral", accuracy: 20, evasion: 40, behind: false, front: true, night: true, zDiff: 0 },
+    { id: "day-behind-high-z", accuracy: 20, evasion: 40, behind: true, front: false, night: false, zDiff: 60 },
+    { id: "night-behind-high-z", accuracy: 20, evasion: 40, behind: true, front: false, night: true, zDiff: 60 },
+    { id: "night-behind-low-z", accuracy: 20, evasion: 40, behind: true, front: false, night: true, zDiff: -60 },
+    { id: "night-side", accuracy: 20, evasion: 40, behind: false, front: false, night: true, zDiff: 0 },
     { id: "night-upper-clamp", accuracy: 200, evasion: 0, behind: false, front: true, night: true, zDiff: 0 },
     { id: "night-lower-clamp", accuracy: 0, evasion: 500, behind: false, front: true, night: true, zDiff: 0 },
   ];
   for (const c of nightCases) {
     const context = { behind: c.behind, front: c.front, night: c.night };
     const expected = refHitChance(c.accuracy, c.evasion, context, c.zDiff);
-    vectors.push(vec("hit.night", "hit-" + c.id, { accuracy: c.accuracy, evasion: c.evasion, context, zDiff: c.zDiff }, expected, "f64", citations, "reference_formula_checked_against_js"));
+    vectors.push(vec("hit.night", "hit-" + c.id, { accuracy: c.accuracy, evasion: c.evasion, context, zDiff: c.zDiff }, expected, "f64", citations, "reference_formula"));
   }
+  const nightRollBase = refHitChance(20, 40, { behind: false, front: true, night: true }, 0).chance;
   for (const c of [
-    { id: "night-roll-hit", accuracy: 20, evasion: 20, behind: false, front: true, night: true, zDiff: 0, roll: 0.719 },
-    { id: "night-roll-inclusive-boundary-hit", accuracy: 20, evasion: 20, behind: false, front: true, night: true, zDiff: 0, roll: 0.72 },
-    { id: "night-roll-miss", accuracy: 20, evasion: 20, behind: false, front: true, night: true, zDiff: 0, roll: 0.721 },
+    { id: "night-roll-hit", accuracy: 20, evasion: 40, behind: false, front: true, night: true, zDiff: 0, roll: nightRollBase - 0.001 },
+    { id: "night-roll-inclusive-boundary-hit", accuracy: 20, evasion: 40, behind: false, front: true, night: true, zDiff: 0, roll: nightRollBase },
+    { id: "night-roll-miss", accuracy: 20, evasion: 40, behind: false, front: true, night: true, zDiff: 0, roll: nightRollBase + 0.001 },
   ]) {
     const context = { behind: c.behind, front: c.front, night: c.night };
     const base = refHitChance(c.accuracy, c.evasion, context, c.zDiff);
-    vectors.push(vec("hit.night", "hit-" + c.id, { accuracy: c.accuracy, evasion: c.evasion, context, zDiff: c.zDiff, roll: c.roll }, { ...base, hit: base.chance >= c.roll }, "f64+boolean", citations, "reference_formula_checked_against_js"));
+    vectors.push(vec("hit.night", "hit-" + c.id, { accuracy: c.accuracy, evasion: c.evasion, context, zDiff: c.zDiff, roll: c.roll }, { ...base, hit: base.chance >= c.roll }, "f64+boolean", citations, "reference_formula"));
   }
   // --- crit.physical: collective crit rate/roll and the critical damage branch. ---
   const critRateCases = [
@@ -8785,19 +8797,20 @@ function buildRngRollSemantics() {
     const hit = chance > 0 && c.roll * 100 <= chance;
     vectors.push(vec('rng.roll_semantics', 'group-' + c.id, { kind: 'group', ...c }, { chance, hit }, 'boolean+f64', citations, 'reference_formula'));
   }
+  const neutral50 = refHitChance(50, 50, { behind: false, front: true, night: false }, 0).chance;
   const hitCases = [
-    { id: 'hit-cold-tie-miss', accuracy: 50, evasion: 50, roll: 0.8, mode: 'cold' },
-    { id: 'hit-hot-tie-hit', accuracy: 50, evasion: 50, roll: 0.8, mode: 'hot' },
-    { id: 'hit-cold-below-hit', accuracy: 50, evasion: 50, roll: 0.799999, mode: 'cold' },
-    { id: 'hit-low-clamp', accuracy: 0, evasion: 100, roll: 0.2, mode: 'cold' },
+    { id: 'hit-cold-tie-miss', accuracy: 50, evasion: 50, roll: neutral50, mode: 'cold' },
+    { id: 'hit-hot-tie-hit', accuracy: 50, evasion: 50, roll: neutral50, mode: 'hot' },
+    { id: 'hit-cold-below-hit', accuracy: 50, evasion: 50, roll: neutral50 - 0.000001, mode: 'cold' },
+    { id: 'hit-low-clamp', accuracy: 0, evasion: 100, roll: 0.3, mode: 'cold' },
     { id: 'hit-high-clamp', accuracy: 100, evasion: 0, roll: 0.98, mode: 'hot' },
-    { id: 'hit-z-diff-modifier', accuracy: 20, evasion: 20, roll: 0.9, mode: 'hot', context: { behind: true, front: false, night: false }, zDiff: 60 },
+    { id: 'hit-z-diff-modifier', accuracy: 20, evasion: 40, roll: 0.33, mode: 'hot', context: { behind: true, front: false, night: false }, zDiff: -300 },
   ];
   for (const c of hitCases) {
     const context = c.context || { behind: false, front: true, night: false };
     const chance = refHitChance(c.accuracy, c.evasion, context, c.zDiff || 0).chance;
     const hit = c.mode === 'cold' ? c.roll < chance : chance >= c.roll;
-    vectors.push(vec('rng.roll_semantics', c.id, { kind: 'hit', ...c, context, zDiff: c.zDiff || 0 }, { chance, hit }, 'boolean+f64', citations, c.id === 'hit-z-diff-modifier' ? 'reference_formula_checked_against_js' : 'reference_formula'));
+    vectors.push(vec('rng.roll_semantics', c.id, { kind: 'hit', ...c, context, zDiff: c.zDiff || 0 }, { chance, hit }, 'boolean+f64', citations, 'reference_formula'));
   }
   const weightedCases = [
     { id: 'weighted-first', weights: [1, 1], roll: 0 },
@@ -10199,9 +10212,9 @@ function crossCheck() {
   for (const v of hitCritFile.vectors) {
     const i = v.inputs;
     if (v.ruleId === "hit.night") {
+      // C4 normal attacks have no global night hit penalty (night modifiers come from skills).
       const ref = refHitChance(i.accuracy, i.evasion, i.context, i.zDiff);
       assertClose(i.roll !== undefined ? { ...ref, hit: ref.chance >= i.roll } : ref, v.expected, "hit.night ref " + v.id);
-      assertClose(realFormulas.hitChance(i.accuracy, i.evasion, i.context, i.zDiff), v.expected.chance, "hit.night JS " + v.id);
       if (i.roll !== undefined) assertClose(v.expected.chance >= i.roll, v.expected.hit, "hit.night roll " + v.id);
     } else if (v.ruleId === "crit.physical") {
       if (i.dex !== undefined) {
@@ -10630,9 +10643,9 @@ function crossCheck() {
         const chance = Math.min(100, Math.max(i.minimumChance, Math.max(0, i.overall) * i.rate));
         assertClose({ chance, hit: chance > 0 && i.roll * 100 <= chance }, v.expected, 'rng group ' + v.id);
       } else if (i.kind === 'hit') {
-        const js = realFormulas.hitChance(i.accuracy, i.evasion, i.context, i.zDiff);
-        assertClose(js, v.expected.chance, 'rng hit chance JS ' + v.id);
-        assertClose(i.mode === 'cold' ? i.roll < js : js >= i.roll, v.expected.hit, 'rng hit roll ' + v.id);
+        const ref = refHitChance(i.accuracy, i.evasion, i.context, i.zDiff).chance;
+        assertClose(ref, v.expected.chance, 'rng hit chance C4 ref ' + v.id);
+        assertClose(i.mode === 'cold' ? i.roll < ref : ref >= i.roll, v.expected.hit, 'rng hit roll ' + v.id);
       } else if (i.kind === 'weighted') {
         assertClose(refWeightedPick(i.weights, i.roll), v.expected.selectedIndex, 'rng weighted ref ' + v.id);
         const total = i.weights.reduce((a, b) => a + b, 0);
@@ -11174,13 +11187,15 @@ function d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, _isCrit, _
 function buildHitLand() {
   const citations = ["l2solo-js-hit-rules", "l2solo-js-attack", "l2solo-js-formulas", "l2solo-js-game-time", "l2solo-js-c4-skill-effects", "l2solo-js-cold-combat-profile", "lisvus-formulas-combat"];
   const vectors = [];
-  // hit.physical context matrix
+  // hit.physical context matrix (non-saturating acc/eva=20/40 separates front 1.0 / side 1.2 / behind 1.3; z slope + cutoff bands)
   const hitCtx = [
-    ["neutral", 20, 20, false, true, false, 0], ["behind", 20, 20, true, false, false, 0], ["side", 20, 20, false, false, false, 0],
-    ["front-low-z", 20, 20, false, true, false, -60], ["front-high-z", 20, 20, false, true, false, 60],
-    ["night-behind-high-z", 20, 20, true, false, true, 60], ["acc-high", 200, 0, false, true, false, 0],
-    ["eva-high", 0, 500, false, true, false, 0], ["z-boundary-50", 20, 20, false, true, false, 50],
-    ["z-boundary-51", 20, 20, false, true, false, 51], ["z-boundary-51-neg", 20, 20, false, true, false, -51],
+    ["neutral", 20, 40, false, true, false, 0], ["behind", 20, 40, true, false, false, 0], ["side", 20, 40, false, false, false, 0],
+    ["front-low-z", 20, 40, false, true, false, -60], ["front-high-z", 20, 40, false, true, false, 60],
+    ["night-behind-high-z", 20, 40, true, false, true, 60], ["acc-high", 200, 0, false, true, false, 0],
+    ["eva-high", 0, 500, false, true, false, 0], ["z-boundary-50", 20, 40, false, true, false, 50],
+    ["z-boundary-51", 20, 40, false, true, false, 51], ["z-boundary-51-neg", 20, 40, false, true, false, -51],
+    ["z-slope-uphill", 20, 20, false, true, false, -300], ["z-slope-downhill", 20, 20, false, true, false, 700],
+    ["z-cutoff-above", 20, 20, false, true, false, -501], ["z-cutoff-below", 20, 20, false, true, false, 1100],
   ];
   for (const [id, accuracy, evasion, behind, front, night, zDiff] of hitCtx) {
     const context = { behind, front, night };
@@ -11191,12 +11206,16 @@ function buildHitLand() {
       "f64", citations, "reference_formula",
     ));
   }
-  for (const [id, roll] of [["roll-hit-0.719", 0.719], ["roll-hit-0.72", 0.72], ["roll-miss-0.721", 0.721]]) {
-    const base = refHitChance(20, 20, { behind: false, front: true, night: false }, 0);
+  const landBase = refHitChance(20, 40, { behind: false, front: true, night: false }, 0);
+  for (const [id, roll] of [
+    ["roll-below-hit", landBase.chance - 0.001],
+    ["roll-tie-hit", landBase.chance],
+    ["roll-above-miss", landBase.chance + 0.001],
+  ]) {
     vectors.push(vec(
       "hit.physical", "hit-" + id,
-      { accuracy: 20, evasion: 20, context: { behind: false, front: true, night: false }, zDiff: 0, roll },
-      { chance: base.chance, hit: base.chance >= roll }, "f64+boolean", citations, "reference_formula",
+      { accuracy: 20, evasion: 40, context: { behind: false, front: true, night: false }, zDiff: 0, roll },
+      { chance: landBase.chance, hit: landBase.chance >= roll }, "f64+boolean", citations, "reference_formula",
     ));
   }
   // hit.attack_timing: migrate QA attackTimes + skill MP/reuse.

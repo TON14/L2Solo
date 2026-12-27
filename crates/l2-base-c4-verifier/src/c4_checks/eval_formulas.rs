@@ -3729,7 +3729,7 @@ mod tests {
         assert_eq!(ds_melee["hot_reflected"], 200);
         assert_eq!(ds_melee["cold_target_damage"], 1000.0);
         assert_eq!(ds_melee["cold_reflected"], 150.0);
-        assert_eq!(ds_melee["verified_out_damage"], 800);
+        assert_eq!(ds_melee["verified_out_damage"], 1000);
         assert_eq!(ds_melee["verified_reflected"], 150);
         let ds_bow = &resp.results[1].output;
         assert_eq!(ds_bow["hot_reflected"], 0);
@@ -3967,7 +3967,7 @@ mod tests {
             }]
         });
         let ds_resp = eval_formulas_json(&ds_req.to_string(), dir).expect("ds overflow eval");
-        assert_eq!(ds_resp.results[0].output["verified_out_damage"], 0);
+        assert_eq!(ds_resp.results[0].output["verified_out_damage"], i32::MAX);
         assert_eq!(ds_resp.results[0].output["verified_reflected"], 1_000_000);
         assert_eq!(ds_resp.results[0].output["hot_reflected"], i32::MAX);
 

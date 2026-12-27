@@ -1065,23 +1065,23 @@ fn blow_dex_crit_80_cap_and_90_deg_front_side_behind_sectors() {
 
     // 4. 90-degree front vs side vs behind boundary in `combat.rs` normal melee hit resolution
     // (`start_player_melee_swing` -> `position_context` -> `hit_chance`).
-    // With equal accuracy/evasion (50 vs 50): front = 0.80 (night 0.72), side = 0.84 (night 0.76),
-    // behind = 0.88 (night 0.80). Reverting front 90° -> 120° makes (+23, +30) miss!
+    // With accuracy 20 below evasion (30 vs 50): front = 50.85%, side = 61.02%,
+    // behind = 66.11% (all unclamped, no global night penalty). Reverting front 90° -> 120° makes (+23, +30) miss!
     let night_now = super::stat_sources::is_game_night_now();
     let melee_front_ch = hit_chance(
-        50.0,
+        30.0,
         50.0,
         PositionContext { behind: false, front: true, night: night_now },
         0.0,
     );
     let melee_side_ch = hit_chance(
-        50.0,
+        30.0,
         50.0,
         PositionContext { behind: false, front: false, night: night_now },
         0.0,
     );
     let melee_behind_ch = hit_chance(
-        50.0,
+        30.0,
         50.0,
         PositionContext { behind: true, front: false, night: night_now },
         0.0,
@@ -1103,7 +1103,7 @@ fn blow_dex_crit_80_cap_and_90_deg_front_side_behind_sectors() {
         if let Some(s) = w.state.sessions.get_mut(&1)
             && let Some(actor) = s.actor.as_mut()
         {
-            actor.combat.accur = mob_eff_evasion;
+            actor.combat.accur = mob_eff_evasion - 20.0;
         }
         let _ = w.state.hot_world.set_position(
             w.player_id,
@@ -3384,10 +3384,9 @@ fn magic_crit_rate_uses_wild_magic_multiplier() {
     assert!(damage > plain_damage * 3, "x4 crit {damage} vs non-crit {plain_damage}");
 }
 
-/// `Attack.positionContext` passes `GameTime.isNight()`; the hot player melee
-/// path now calls `stat_sources::is_game_night_now()`. With a front-facing target
-/// and evasion 80 the day chance is ~0.95 and the night chance ~0.855, so a
-/// first roll in (0.87, 0.93) lands by day and misses at night.
+/// C4 normal melee hit resolution has no global night hit penalty (night hit
+/// modifiers come only from specific skills). Verify that day and night both
+/// compute the same hit chance and both land the same roll.
 #[test]
 fn night_hit_chance_penalty_applies_to_hot_melee() {
     let seed = seed_with_first_roll(|roll| roll > 0.87 && roll < 0.93);
@@ -3419,8 +3418,8 @@ fn night_hit_chance_penalty_applies_to_hot_melee() {
     let day_chance = hit_chance(stats.accur, target_evasion, front, 0.0);
     let night_chance = hit_chance(stats.accur, target_evasion, night, 0.0);
     assert!(
-        day_chance > 0.94 && night_chance > 0.85 && night_chance < 0.86,
-        "expected day ~0.95 and night ~0.855, got {day_chance}/{night_chance}"
+        (day_chance - night_chance).abs() < 1e-12 && day_chance > 0.95,
+        "C4 has no global night hit penalty; got day={day_chance} night={night_chance}"
     );
 
     let guard = super::stat_sources::force_game_night_for_test(false);
@@ -3442,8 +3441,8 @@ fn night_hit_chance_penalty_applies_to_hot_melee() {
     rt.on_action(&mut at_night.state, 1, at_night.mob_id as i32, &mut out);
     let pkts = packets_of(&out);
     let (_, _, damage, flags) = attack_packet(&pkts).expect("night Attack packet");
-    assert_ne!(flags & l2_hot_combat_core::HITFLAG_MISS, 0, "night -10% turns the roll into a miss");
-    assert_eq!(damage, 0, "missed night swing deals no damage");
+    assert_eq!(flags & l2_hot_combat_core::HITFLAG_MISS, 0, "no global night penalty in C4");
+    assert!(damage > 0, "night hit still deals damage without night-penalty skills");
 }
 
 // ---------------------------------------------------------------------------

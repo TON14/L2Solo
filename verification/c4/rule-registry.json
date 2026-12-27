@@ -67533,7 +67533,7 @@
       ]
     },
     "oracle-vectors/hit-crit.json": {
-      "sha256": "f122629d45e0d79fd5aa592597497576ee9d9896d65532e97ebf485bd4ca13ed",
+      "sha256": "5c09e9162aad69f04cbd9c70959bbb8b5b2b2c75e82e014f6ac8f71bca08ec58",
       "rules": [
         "crit.magic",
         "crit.physical",
@@ -67555,7 +67555,7 @@
       ]
     },
     "oracle-vectors/hit-land.json": {
-      "sha256": "71029365195e94308f6bf930b9e649160c50a2c25977ba643d10d4b383383be7",
+      "sha256": "f994f2f5cb5cf910502d0a90d1a12ce309fb338e74e952b443cf5074ebfe5f30",
       "rules": [
         "hit.physical",
         "hit.attack_timing",
@@ -68431,7 +68431,7 @@
       ]
     },
     "oracle-vectors/rng-roll-semantics.json": {
-      "sha256": "b06d62efe986cb63b2fab4e2b2e711eb5cc3e35b127a7ae1fd28ed1d28ad5344",
+      "sha256": "75c2e22c04c33f6a062394f7f9a4dfcf9fe42a26bedda03a3a8e4f95a8fd7a08",
       "rules": [
         "rng.roll_semantics"
       ],

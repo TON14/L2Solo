@@ -125,13 +125,14 @@ pub fn calc_skill_hit_time(
     }
 }
 
-/// Exact `Formulas.hitChance(accuracy, evasion)` (cold context: neutral elevation/facing/day).
+/// Neutral-context C4 hit probability in `[0.30, 0.98]` (front facing, flat elevation).
 #[inline]
 pub fn hit_chance(accuracy: f64, evasion: f64) -> f64 {
     let acc = if accuracy.is_finite() { accuracy } else { 0.0 };
     let eva = if evasion.is_finite() { evasion } else { 0.0 };
-    let chance = (80.0 + 2.0 * (acc - eva)) * 10.0;
-    chance.clamp(200.0, 980.0) / 1000.0
+    let d = ((eva - 23.595812471552115 - acc) * -26811.9).max(0.0);
+    let pct = d.cbrt() + 5.0;
+    pct.clamp(30.0, 98.0) / 100.0
 }
 
 /// Expected hit chance for planning (`ColdCombatProfile.expectedHitChance`):
