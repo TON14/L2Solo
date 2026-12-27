@@ -21,15 +21,12 @@ use l2_c4_rules_core::{
 };
 use l2_clan_core::clan_hall::clan_hall_teleport_destinations;
 use l2_hot_combat_core::effects::{EffectImpairments, EffectStatModifiers};
-use l2_items_core::dual_swords;
 use l2_items_core::eligibility::{is_destroyable_item, is_droppable_item, is_tradeable_item};
 use l2_items_core::fishing::{
     FISHING_ROD_IDS, FISHING_SHOT_IDS, FISHING_SHOT_SKILL_IDS, SKILL_FISHING,
     SKILL_FISHING_EXPERTISE, SKILL_PUMPING, SKILL_REELING,
 };
-use l2_items_core::multisell::{
-    self, ALEXANDRIA_NPC_ID, BLACKSMITH_D_EXCHANGE_LIST_ID, GALLADUCCI_NPC_ID, SANTA_NPC_ID,
-};
+use l2_items_core::multisell;
 use l2_items_core::npc_shop_buy_lists_data::{ALL_LISTS, NPC_SHOPS};
 use l2_items_core::recipe_items::parse_recipes_csv;
 use l2_quest_core::beginner_defs;

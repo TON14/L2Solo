@@ -1574,13 +1574,12 @@ pub(super) fn handle_bypass_seven_signs_dungeon_teleport(
             .players
             .get(&actor_id)
             .map_or(0, |p| p.side);
-        let seal = i32::from(ep.seal);
         let (accessible, _) = l2_siege_core::seven_signs::check_dungeon_access(
             state.sim.seven_signs.period,
             state.sim.seven_signs.winner,
             state.sim.seven_signs.owners,
             player_side,
-            seal,
+            ep.seal,
         );
         if !accessible {
             let talk_obj_id = talk.as_ref().map_or(0, |t| t.object_id);
