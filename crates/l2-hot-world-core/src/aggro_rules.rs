@@ -306,7 +306,7 @@ pub struct SocialAssistInput<'a> {
 }
 
 /// Returns `true` when two comma-separated NPC clan lists share at least one
-/// non-empty clan name (ASCII-whitespace trimmed). Zero heap allocations.
+/// non-empty clan name (whitespace trimmed). Zero heap allocations.
 #[inline]
 fn clans_overlap(helper_clan: &str, attacked_clan: &str) -> bool {
     let helper_trim = helper_clan.trim();
