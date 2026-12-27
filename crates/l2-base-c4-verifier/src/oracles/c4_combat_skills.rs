@@ -3790,8 +3790,8 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
     //      stays <= 0.71 * un_med < 0.80 * un_med). Collect >= 10 shielded hits + >= 8 unshielded hits
     //      and assert EVERY shielded hit is blocked (`max(sh) <= un_med * 0.80`): reverting 3x -> 1x fails >99.97%.
     //    - Phase 1b: Frontal Backstab (30) across all 10 THs proves live frontal Backstab is capped (<= 3/10).
-    //    - Phase 2: Behind Backstab (30) across 10 THs x 4 rounds (40 casts) proves the 80% hard cap live
-    //      (`P(0 misses in 40) = 0.80^40 = 0.013%`).
+    //    - Phase 2: Behind Backstab (30) across 10 THs x 4 rounds (40 casts) proves the 100% rear cap live
+    //      (`stats.cap_hits >= 34 && stats.cap_misses == 0`; reverting to 80% fails with `P(0 misses in 40) = 0.013%`).
     const PALADIN_CLASS_ID: i32 = 5;
     const TREASURE_HUNTER_CLASS_ID: i32 = 8;
     const NIGHTMARE_SHIELD_ID: i32 = 2498;
@@ -3960,7 +3960,7 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
         }
         let (unshielded_dmgs, _, _, _) = collect_hits_until(&mut tank, &mut attackers, 16, 10, 2, 5)?;
 
-        // Phase 2: 80% cap live check — move all 10 THs behind tank (-30, 0) and run 4 rounds (40 casts).
+        // Phase 2: 100% Backstab rear cap live check — move all 10 THs behind tank (-30, 0) and run 4 rounds (40 casts).
         for c in attackers.iter_mut() {
             admin_teleport_and_appear(c, tx - 30, ty, tz, timeout)?;
             select_target(c, tank_id, tx, ty, tz, timeout)?;
@@ -4004,7 +4004,7 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
                 un_sorted.sort_unstable();
                 let un_med = un_sorted[un_sorted.len() / 2] as f64;
                 live_summary = format!(
-                    "shielded_max={sh_max}/avg={sh_avg:.1}(n={}) vs unshielded_med={un_med:.0}/avg={un_avg:.1}(n={}), front_bs={}/{}, cap80={}/{}, rejects={}",
+                    "shielded_max={sh_max}/avg={sh_avg:.1}(n={}) vs unshielded_med={un_med:.0}/avg={un_avg:.1}(n={}), front_bs={}/{}, bs_rear_cap100={}/{}, rejects={}",
                     sh.len(),
                     un.len(),
                     stats.front_bs_hits,
@@ -4027,9 +4027,9 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
                 ));
             }
             let cap_total = stats.cap_hits + stats.cap_misses;
-            if cap_total < 34 || stats.cap_hits < 20 || stats.cap_misses < 1 {
+            if cap_total < 34 || stats.cap_hits < 34 || stats.cap_misses != 0 {
                 gaps.push(format!(
-                    "live_blow_80_cap_failed(hits={}, misses={}, rejects={}, total={cap_total})",
+                    "live_backstab_rear_100_cap_failed(hits={}, misses={}, rejects={}, total={cap_total})",
                     stats.cap_hits, stats.cap_misses, stats.cap_rejects
                 ));
             }
@@ -4043,7 +4043,7 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
             gaps.join("; "),
         ));
     }
-    Ok(format!("blow/backstab caps, live 3x shield block + 80% cap ({live_summary}), and DEX crit wiring verified"))
+    Ok(format!("blow/backstab caps, live 3x shield block + 100% Backstab rear cap ({live_summary}), and DEX crit wiring verified"))
 }
 
 fn check_new_1_5_resurrect_confirm_dlg(

@@ -1640,19 +1640,19 @@ pub fn cast_break_rolls(
     cancel_add: f64,
     roll: f64,
 ) -> bool {
-    if !roll.is_finite() {
+    let pct = cast_break_chance_pct(
+        damage,
+        target_max_hp,
+        target_level,
+        attacker_level,
+        men,
+        cancel_mul,
+        cancel_add,
+    );
+    if !roll.is_finite() || roll < 0.0 || pct <= 0.0 {
         return false;
     }
-    roll * 100.0
-        < cast_break_chance_pct(
-            damage,
-            target_max_hp,
-            target_level,
-            attacker_level,
-            men,
-            cancel_mul,
-            cancel_add,
-        )
+    roll * 100.0 < pct
 }
 
 /// Default polearm/melee attack cone angle in degrees (`sa.attack_angle`).
@@ -2366,7 +2366,7 @@ mod tests {
         // 91 * sqrt(64) * 12 / 32 * 4 = 91 * 8 * 12 / 32 * 4 = 1092.0
         assert!((bss_crit - 1092.0).abs() < 1e-12);
 
-        // Magic crit rate: armed WIT 20 -> 8 * 1.0 = 8.0; unarmed -> 8.0; high WIT -> capped <= 300
+        // Magic crit rate: armed WIT 20 -> 5 * 1.0 = 5.0; unarmed -> 5.0; high WIT/mul -> capped <= 300
         assert!((magic_critical_rate(1.0, 0.0, 20, true) - 5.0).abs() < 1e-12);
         assert_eq!(magic_critical_rate(100.0, 0.0, 30, true), 300.0);
     }
@@ -2965,7 +2965,11 @@ mod blow_tests {
         close(cast_break_chance_pct(100.0, 0.0, 40, 40, 20, 1.0, 0.0), 0.0, "cast break zero max_hp");
         close(cast_break_chance_pct(f64::NAN, 500.0, 40, 40, 20, 1.0, 0.0), 0.0, "cast break nan dmg");
         assert!(cast_break_rolls(100.0, 500.0, 40, 40, 20, 1.0, 0.0, 0.3999));
+        assert!(cast_break_rolls(100.0, 500.0, 40, 40, 20, 1.0, 0.0, 0.0));
         assert!(!cast_break_rolls(100.0, 500.0, 40, 40, 20, 1.0, 0.0, 0.40));
+        assert!(!cast_break_rolls(100.0, 500.0, 40, 40, 20, 1.0, 0.0, -0.1));
+        assert!(!cast_break_rolls(100.0, 0.0, 40, 40, 20, 1.0, 0.0, -0.1));
+        assert!(!cast_break_rolls(100.0, 0.0, 40, 40, 20, 1.0, 0.0, 0.0));
         assert!(!cast_break_rolls(100.0, 500.0, 40, 40, 20, 1.0, 0.0, f64::NAN));
 
         assert!(attack_angle_facing(180.0, 0.0));
