@@ -701,3 +701,105 @@ fn full_c4_7849_item_catalog_loads_cleanly_with_explicit_stackable() {
         assert_eq!(wire.slot, expected_slot, "equipment item {id} paperdoll slot");
     }
 }
+
+#[test]
+fn c4_skills_exclude_non_c4_leaks_and_match_canonical_params() {
+    use l2_skills_core::skill_rules::resolve_rule;
+    use l2_skills_core::skill_rules_data::RULES;
+
+    let world = load_world();
+
+    // Negative controls: dead passive 167 and post-C4 Hero skills 395/396/1374/1375/1376
+    // must be absent from loaded skill templates and rule metadata.
+    for absent_id in [167_u32, 395, 396, 1374, 1375, 1376] {
+        assert!(
+            !world.skill_defs.contains_key(&absent_id),
+            "non-C4/dead skill {absent_id} must not be loaded"
+        );
+        assert!(
+            RULES.binary_search_by_key(&(absent_id as i32), |r| r.skill_id).is_err(),
+            "non-C4/dead skill {absent_id} must not remain in SKILL_RULES"
+        );
+        // Positive control on items: removing skill IDs must never drop item IDs.
+        assert!(
+            world.item_wire.contains_key(&absent_id),
+            "item {absent_id} must remain intact in loaded item catalog"
+        );
+    }
+
+    let castle_services = read_json("World/c4_castle_services.json");
+    let castle_raw = castle_services.to_string();
+    for item_id in ["167", "1374", "1375"] {
+        assert!(
+            castle_raw.contains(item_id),
+            "c4_castle_services.json must retain item/row id {item_id}"
+        );
+    }
+
+    // Positive controls for corrected C4 skill parameters (cast_range, mp_consume, hit_time).
+    let def_of = |id: u32| world.skill_defs.get(&id).unwrap_or_else(|| panic!("missing skill {id}"));
+    let mp_of = |id: u32, lv: i32| {
+        def_of(id)
+            .level_defs
+            .iter()
+            .find(|l| l.level == lv)
+            .unwrap_or_else(|| panic!("missing skill {id} lv {lv}"))
+            .mp
+    };
+    let sem_of = |id: u32, lv: i32| {
+        let def = def_of(id);
+        let power = def.level_defs.iter().find(|l| l.level == lv).unwrap().power;
+        resolve_rule(
+            id as i32,
+            lv,
+            &def.name,
+            power,
+            f64::from(def.buff.max(0)),
+            def.spell,
+            f64::from(def.distance),
+        )
+    };
+
+    assert_eq!((def_of(3).distance, def_of(3).hit_time), (40, 1080));
+    assert_eq!(mp_of(4025, 8), 138.0);
+    assert_eq!(mp_of(4178, 6), 89.0);
+    assert_eq!(mp_of(4236, 1), 0.0);
+    assert_eq!((mp_of(4237, 1), def_of(4237).hit_time), (0.0, 4000));
+    for lv in 1..=12 {
+        let expected_range = match lv {
+            1 => 600.0,
+            2..=3 => 750.0,
+            _ => 900.0,
+        };
+        assert_eq!(sem_of(4261, lv).cast_range, Some(expected_range), "4261 lv {lv} cast_range");
+        assert_eq!(sem_of(4261, lv).effect_range, Some(1100.0), "4261 lv {lv} effect_range");
+    }
+    let mp_4315 = [17.0, 29.0, 39.0, 53.0, 67.0, 83.0, 97.0, 103.0, 108.0, 112.0, 115.0, 116.0];
+    for (idx, exp) in mp_4315.into_iter().enumerate() {
+        assert_eq!(mp_of(4315, (idx + 1) as i32), exp, "4315 lv {}", idx + 1);
+    }
+    for sid in [4320_u32, 4586] {
+        assert_eq!(mp_of(sid, 10), 83.0, "{sid} lv 10");
+        assert_eq!(mp_of(sid, 11), 77.0, "{sid} lv 11");
+        assert_eq!(mp_of(sid, 12), 78.0, "{sid} lv 12");
+    }
+    let mp_4353 = [0.0, 200.0, 0.0, 0.0, 0.0, 400.0];
+    for (idx, exp) in mp_4353.into_iter().enumerate() {
+        assert_eq!(mp_of(4353, (idx + 1) as i32), exp, "4353 lv {}", idx + 1);
+    }
+    assert_eq!((def_of(4567).distance, def_of(4567).hit_time), (1000, 2500));
+    assert_eq!(sem_of(4567, 1).cast_range, Some(1000.0));
+    assert_eq!(sem_of(4567, 1).effect_range, Some(1500.0));
+    assert_eq!((def_of(4604).distance, def_of(4604).hit_time), (1000, 2000));
+    assert_eq!(sem_of(4604, 1).cast_range, Some(1000.0));
+    assert_eq!(sem_of(4604, 1).effect_range, Some(1500.0));
+    assert_eq!((mp_of(4607, 1), def_of(4607).hit_time), (0.0, 1500));
+    let mp_4623 = [18.0, 29.0, 40.0, 53.0, 68.0, 83.0, 98.0, 104.0, 109.0, 113.0, 115.0, 117.0];
+    for (idx, exp) in mp_4623.into_iter().enumerate() {
+        assert_eq!(mp_of(4623, (idx + 1) as i32), exp, "4623 lv {}", idx + 1);
+    }
+    for sid in 4657_u32..=4662 {
+        assert_eq!(mp_of(sid, 3), 53.0, "{sid} lv 3");
+    }
+    assert_eq!(mp_of(7006, 13), 239.0);
+}

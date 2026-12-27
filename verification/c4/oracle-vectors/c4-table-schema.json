@@ -108,8 +108,8 @@
         "table": "data/Skills/Active/active.json"
       },
       "expected": {
-        "count": 1275,
-        "uniqueIds": 1275,
+        "count": 1270,
+        "uniqueIds": 1270,
         "skill1016Powers": [
           0,
           20,

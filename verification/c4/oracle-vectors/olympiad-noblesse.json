@@ -2069,13 +2069,7 @@
       },
       "expected": {
         "c4ActiveHeroSkillGrant": false,
-        "activeHeroSkillTemplatesPresentInData": [
-          395,
-          396,
-          1374,
-          1375,
-          1376
-        ],
+        "activeHeroSkillTemplatesPresentInData": [],
         "postC4ExtensionSkillIdsExcluded": [
           395,
           396,

@@ -523,7 +523,7 @@
       "name": "Power Strike",
       "passive": false,
       "spell": false,
-      "distance": 50
+      "distance": 40
     },
     "time": {
       "hitTime": 1080,
@@ -56637,7 +56637,7 @@
       {
         "level": 8,
         "power": 138,
-        "mp": 128,
+        "mp": 138,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -62389,7 +62389,7 @@
       {
         "level": 6,
         "power": 92,
-        "mp": 79,
+        "mp": 89,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -67157,7 +67157,7 @@
       {
         "level": 1,
         "power": 51,
-        "mp": 65,
+        "mp": 0,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -67173,7 +67173,7 @@
       "distance": 40
     },
     "time": {
-      "hitTime": 2300,
+      "hitTime": 4000,
       "reuse": 8000,
       "buff": 120000
     },
@@ -67181,7 +67181,7 @@
       {
         "level": 1,
         "power": 72,
-        "mp": 65,
+        "mp": 0,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69005,7 +69005,7 @@
       {
         "level": 1,
         "power": 70,
-        "mp": 13,
+        "mp": 17,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69013,7 +69013,7 @@
       {
         "level": 2,
         "power": 70,
-        "mp": 20,
+        "mp": 29,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69021,7 +69021,7 @@
       {
         "level": 3,
         "power": 70,
-        "mp": 27,
+        "mp": 39,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69029,7 +69029,7 @@
       {
         "level": 4,
         "power": 70,
-        "mp": 35,
+        "mp": 53,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69037,7 +69037,7 @@
       {
         "level": 5,
         "power": 70,
-        "mp": 45,
+        "mp": 67,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69045,7 +69045,7 @@
       {
         "level": 6,
         "power": 70,
-        "mp": 55,
+        "mp": 83,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69053,7 +69053,7 @@
       {
         "level": 7,
         "power": 70,
-        "mp": 65,
+        "mp": 97,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69061,7 +69061,7 @@
       {
         "level": 8,
         "power": 70,
-        "mp": 69,
+        "mp": 103,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69069,7 +69069,7 @@
       {
         "level": 9,
         "power": 70,
-        "mp": 73,
+        "mp": 108,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69077,7 +69077,7 @@
       {
         "level": 10,
         "power": 70,
-        "mp": 75,
+        "mp": 112,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69085,7 +69085,7 @@
       {
         "level": 11,
         "power": 70,
-        "mp": 77,
+        "mp": 115,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69093,7 +69093,7 @@
       {
         "level": 12,
         "power": 70,
-        "mp": 78,
+        "mp": 116,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69405,7 +69405,7 @@
       {
         "level": 10,
         "power": 13,
-        "mp": 77,
+        "mp": 83,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69413,7 +69413,7 @@
       {
         "level": 11,
         "power": 15,
-        "mp": 78,
+        "mp": 77,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -69421,7 +69421,7 @@
       {
         "level": 12,
         "power": 16,
-        "mp": 83,
+        "mp": 78,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -70309,7 +70309,7 @@
       {
         "level": 1,
         "power": 0,
-        "mp": 35,
+        "mp": 0,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -70317,7 +70317,7 @@
       {
         "level": 2,
         "power": 0,
-        "mp": 44,
+        "mp": 200,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -70325,7 +70325,7 @@
       {
         "level": 3,
         "power": 0,
-        "mp": 52,
+        "mp": 0,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -70333,7 +70333,7 @@
       {
         "level": 4,
         "power": 0,
-        "mp": 58,
+        "mp": 0,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -70341,7 +70341,7 @@
       {
         "level": 5,
         "power": 0,
-        "mp": 62,
+        "mp": 0,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -70349,7 +70349,7 @@
       {
         "level": 6,
         "power": 0,
-        "mp": 65,
+        "mp": 400,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -74546,10 +74546,10 @@
       "name": "NPC Eruption - Slow",
       "passive": false,
       "spell": true,
-      "distance": 500
+      "distance": 1000
     },
     "time": {
-      "hitTime": 5000,
+      "hitTime": 2500,
       "reuse": 6000,
       "buff": 0
     },
@@ -76445,7 +76445,7 @@
       {
         "level": 10,
         "power": 0,
-        "mp": 77,
+        "mp": 83,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -76453,7 +76453,7 @@
       {
         "level": 11,
         "power": 0,
-        "mp": 78,
+        "mp": 77,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -76461,7 +76461,7 @@
       {
         "level": 12,
         "power": 0,
-        "mp": 83,
+        "mp": 78,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -78154,10 +78154,10 @@
       "name": "Decrease P.Atk",
       "passive": false,
       "spell": true,
-      "distance": 600
+      "distance": 1000
     },
     "time": {
-      "hitTime": 4000,
+      "hitTime": 2000,
       "reuse": 0,
       "buff": 0
     },
@@ -78493,7 +78493,7 @@
       "distance": 600
     },
     "time": {
-      "hitTime": 3000,
+      "hitTime": 1500,
       "reuse": 15000,
       "buff": 0
     },
@@ -78501,7 +78501,7 @@
       {
         "level": 1,
         "power": 187,
-        "mp": 78,
+        "mp": 0,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79565,7 +79565,7 @@
       {
         "level": 1,
         "power": 18,
-        "mp": 22,
+        "mp": 18,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79573,7 +79573,7 @@
       {
         "level": 2,
         "power": 26,
-        "mp": 34,
+        "mp": 29,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79581,7 +79581,7 @@
       {
         "level": 3,
         "power": 38,
-        "mp": 48,
+        "mp": 40,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79589,7 +79589,7 @@
       {
         "level": 4,
         "power": 52,
-        "mp": 64,
+        "mp": 53,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79597,7 +79597,7 @@
       {
         "level": 5,
         "power": 68,
-        "mp": 83,
+        "mp": 68,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79605,7 +79605,7 @@
       {
         "level": 6,
         "power": 85,
-        "mp": 102,
+        "mp": 83,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79613,7 +79613,7 @@
       {
         "level": 7,
         "power": 102,
-        "mp": 119,
+        "mp": 98,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79621,7 +79621,7 @@
       {
         "level": 8,
         "power": 110,
-        "mp": 127,
+        "mp": 104,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79629,7 +79629,7 @@
       {
         "level": 9,
         "power": 116,
-        "mp": 133,
+        "mp": 109,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79637,7 +79637,7 @@
       {
         "level": 10,
         "power": 122,
-        "mp": 138,
+        "mp": 113,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79645,7 +79645,7 @@
       {
         "level": 11,
         "power": 126,
-        "mp": 140,
+        "mp": 115,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -79653,7 +79653,7 @@
       {
         "level": 12,
         "power": 129,
-        "mp": 143,
+        "mp": 117,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -81925,7 +81925,7 @@
       {
         "level": 3,
         "power": 38,
-        "mp": 57,
+        "mp": 53,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -82037,7 +82037,7 @@
       {
         "level": 3,
         "power": 38,
-        "mp": 57,
+        "mp": 53,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -82149,7 +82149,7 @@
       {
         "level": 3,
         "power": 19,
-        "mp": 57,
+        "mp": 53,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -82261,7 +82261,7 @@
       {
         "level": 3,
         "power": 38,
-        "mp": 57,
+        "mp": 53,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -82373,7 +82373,7 @@
       {
         "level": 3,
         "power": 38,
-        "mp": 57,
+        "mp": 53,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -82485,7 +82485,7 @@
       {
         "level": 3,
         "power": 19,
-        "mp": 57,
+        "mp": 53,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -94709,7 +94709,7 @@
       {
         "level": 13,
         "power": 0,
-        "mp": 272,
+        "mp": 239,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -94761,126 +94761,6 @@
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
-      }
-    ]
-  },
-  {
-    "selfId": 395,
-    "template": {
-      "name": "Heroic Miracle",
-      "passive": false,
-      "spell": false,
-      "distance": -1
-    },
-    "time": {
-      "hitTime": 1000,
-      "reuse": 1200000,
-      "buff": 30000
-    },
-    "levels": [
-      {
-        "level": 1,
-        "power": 0,
-        "mp": 72,
-        "hp": 0,
-        "itemId": 1785,
-        "itemCount": 40
-      }
-    ]
-  },
-  {
-    "selfId": 396,
-    "template": {
-      "name": "Heroic Berserker",
-      "passive": false,
-      "spell": false,
-      "distance": -1
-    },
-    "time": {
-      "hitTime": 1000,
-      "reuse": 1200000,
-      "buff": 120000
-    },
-    "levels": [
-      {
-        "level": 1,
-        "power": 0,
-        "mp": 72,
-        "hp": 0,
-        "itemId": 1785,
-        "itemCount": 40
-      }
-    ]
-  },
-  {
-    "selfId": 1374,
-    "template": {
-      "name": "Heroic Valor",
-      "passive": false,
-      "spell": true,
-      "distance": 900
-    },
-    "time": {
-      "hitTime": 2500,
-      "reuse": 1200000,
-      "buff": 120000
-    },
-    "levels": [
-      {
-        "level": 1,
-        "power": 0,
-        "mp": 289,
-        "hp": 0,
-        "itemId": 3031,
-        "itemCount": 80
-      }
-    ]
-  },
-  {
-    "selfId": 1375,
-    "template": {
-      "name": "Heroic Grandeur",
-      "passive": false,
-      "spell": true,
-      "distance": 200
-    },
-    "time": {
-      "hitTime": 1500,
-      "reuse": 1200000,
-      "buff": 60000
-    },
-    "levels": [
-      {
-        "level": 1,
-        "power": 0,
-        "mp": 109,
-        "hp": 0,
-        "itemId": 3031,
-        "itemCount": 80
-      }
-    ]
-  },
-  {
-    "selfId": 1376,
-    "template": {
-      "name": "Heroic Dread",
-      "passive": false,
-      "spell": true,
-      "distance": 200
-    },
-    "time": {
-      "hitTime": 1500,
-      "reuse": 1200000,
-      "buff": 30000
-    },
-    "levels": [
-      {
-        "level": 1,
-        "power": 0,
-        "mp": 109,
-        "hp": 0,
-        "itemId": 3031,
-        "itemCount": 80
       }
     ]
   }
