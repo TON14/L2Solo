@@ -4,8 +4,7 @@
 //! exchange catalog in `multisell_data`).
 
 use crate::dual_swords;
-
-mod multisell_data;
+use crate::multisell_data;
 
 pub const CRYSTAL_D_ID: u32 = 1458;
 pub const CRYSTAL_C_ID: u32 = 1459;
