@@ -7791,7 +7791,8 @@ mod tests {
         // + 9 C4 600-series quest NPCs carrying traits.race = 2,374.
         // + 25 C4 quest NPCs carrying traits.race = 2,399 (incl. +1 animal 8706, +2 undead 8453/8538).
         // + 3 Grand Bosses carrying traits.race (12372 construct, 12374 undead, 12899 dragon) = 2,402.
-        // + 600 enchanted summon templates (13253..=13852) carrying traits.race = 3,002.
+        // + 600 enchanted summon templates (13253..=13852) carrying traits.race = 3,002
+        // (+150 animal, +60 construct -> +210 race bonus stat = 1,009; +90 undead = 458).
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
             3002,
@@ -7802,12 +7803,12 @@ mod tests {
                 .iter()
                 .filter(|t| l2_hot_combat_core::race_stat(&t.race).is_some())
                 .count(),
-            799,
+            1009,
             "templates mapping to a race bonus stat"
         );
         assert_eq!(
             templates.iter().filter(|t| t.undead).count(),
-            368,
+            458,
             "undead templates under NpcTraits.isUndead"
         );
         assert_eq!(
