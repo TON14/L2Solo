@@ -429,22 +429,22 @@
       }
     },
     "oracleFiles": 103,
-    "oracleVectors": 7498,
+    "oracleVectors": 7510,
     "existingTestRules": 68,
     "adapterRules": 313,
     "adapterRulesWithExecution": 313,
     "adapterRulesAllUnsupported": 0,
-    "adapterSupportedVectors": 7425,
+    "adapterSupportedVectors": 7437,
     "adapterUnsupportedVectors": 0,
-    "adapterPass": 7425,
+    "adapterPass": 7437,
     "adapterFail": 0,
-    "adapterHandledVectors": 7425,
+    "adapterHandledVectors": 7437,
     "uncovered": 0,
     "handoffP0": 0,
     "handoffP1": 0,
     "handoffP2": 0,
     "existingOracleExecutedVectors": 549,
-    "existingOracleFileLevelVectors": 626,
+    "existingOracleFileLevelVectors": 633,
     "modelCorrections": {
       "decisions": 11,
       "rulesWithDecision": 41,
@@ -1682,7 +1682,7 @@
       "gapStatus": "partial",
       "issue": "https://github.com/TON14/L2Solo/issues/295",
       "conformanceClass": "vector-executable",
-      "reason": "vector-executable: existing oracle-corpus test(s) karma_death_wash_vectors_match_rust execute 2/16 oracle vectors (16 vectors are in linked oracle files; the test filters or audits a subset); existing fixture-corpus test(s) karma_vectors_match_rust exercise this rule; fixture coverage does not execute oracle vectors at vector level; l2-c4-conformance adapter supported 16/16 vectors (pass 16, fail 0, unsupported 0).",
+      "reason": "vector-executable: existing oracle-corpus test(s) karma_death_wash_vectors_match_rust execute 2/23 oracle vectors (23 vectors are in linked oracle files; the test filters or audits a subset); existing fixture-corpus test(s) karma_vectors_match_rust exercise this rule; fixture coverage does not execute oracle vectors at vector level; l2-c4-conformance adapter supported 23/23 vectors (pass 23, fail 0, unsupported 0).",
       "knownDivergences": 3,
       "handoffPriority": "none",
       "modelCorrection": {
@@ -1708,9 +1708,9 @@
       "oracleFiles": [
         "oracle-vectors/karma-exp-wash.json"
       ],
-      "oracleVectors": 16,
+      "oracleVectors": 23,
       "oracleVectorsExecutable": 2,
-      "oracleVectorsFileLevel": 16,
+      "oracleVectorsFileLevel": 23,
       "executor": {
         "existingTests": [
           "karma_death_wash_vectors_match_rust",
@@ -1718,15 +1718,15 @@
         ],
         "adapter": true,
         "adapterRegistered": true,
-        "adapterVectors": 16,
-        "adapterHandled": 16,
-        "adapterSupported": 16,
-        "adapterPass": 16,
+        "adapterVectors": 23,
+        "adapterHandled": 23,
+        "adapterSupported": 23,
+        "adapterPass": 23,
         "adapterFail": 0,
         "adapterUnsupported": 0,
-        "oracleVectors": 16,
+        "oracleVectors": 23,
         "oracleVectorsExecutable": 2,
-        "oracleVectorsFileLevel": 16,
+        "oracleVectorsFileLevel": 23,
         "oracleFiles": [
           "oracle-vectors/karma-exp-wash.json"
         ]
@@ -6799,7 +6799,7 @@
       "gapStatus": "open",
       "issue": "https://github.com/TON14/L2Solo/issues/345",
       "conformanceClass": "vector-executable",
-      "reason": "vector-executable: l2-c4-conformance adapter supported 12/12 vectors (pass 12, fail 0, unsupported 0).",
+      "reason": "vector-executable: l2-c4-conformance adapter supported 17/17 vectors (pass 17, fail 0, unsupported 0).",
       "knownDivergences": 2,
       "handoffPriority": "none",
       "modelCorrection": {
@@ -6815,20 +6815,20 @@
       "oracleFiles": [
         "oracle-vectors/hit-land.json"
       ],
-      "oracleVectors": 12,
+      "oracleVectors": 17,
       "oracleVectorsExecutable": 0,
       "oracleVectorsFileLevel": 0,
       "executor": {
         "existingTests": [],
         "adapter": true,
         "adapterRegistered": true,
-        "adapterVectors": 12,
-        "adapterHandled": 12,
-        "adapterSupported": 12,
-        "adapterPass": 12,
+        "adapterVectors": 17,
+        "adapterHandled": 17,
+        "adapterSupported": 17,
+        "adapterPass": 17,
         "adapterFail": 0,
         "adapterUnsupported": 0,
-        "oracleVectors": 12,
+        "oracleVectors": 17,
         "oracleVectorsExecutable": 0,
         "oracleVectorsFileLevel": 0,
         "oracleFiles": [

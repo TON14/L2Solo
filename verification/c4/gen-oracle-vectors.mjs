@@ -794,17 +794,31 @@ function refQuestAdenaReward(authoredAdena, preset, general) {
   return { questAdenaRate: rate, grantedAdena: Math.max(0, Math.floor(Number(authoredAdena) * rate)) };
 }
 
-const KARMA_XP_DIVIDER = 260;
-function refKarmaWash(exp) {
-  return Math.max(0, Math.floor(Math.abs(Number(exp) || 0) / KARMA_XP_DIVIDER));
+const KARMA_INCREASE_BY_LEVEL = [
+  0.772184315, 0.772184315, 2.069377971, 2.315085083, 2.467800843, 2.514219611, 2.510075822, 2.532083418,
+  2.473028945, 2.377178509, 2.285526643, 2.654635163, 2.963434737, 3.266100461, 3.561112664, 3.847320291,
+  4.123878064, 4.390194136, 4.645886341, 4.890745518, 5.124704707, 6.97914069, 7.270620642, 7.548951721,
+  7.81438302, 8.067235867, 8.307889422, 8.536768399, 8.754332624, 8.961068152, 9.157479758, 11.41901707,
+  11.64989746, 11.87007991, 12.08015809, 12.28072687, 12.47237891, 12.65570177, 12.83127553, 12.99967093,
+  13.16144786, 15.6563607, 15.84513182, 16.02782135, 16.20501182, 16.37727218, 16.54515749, 16.70920885,
+  16.86995336, 17.02790439, 17.18356182, 19.85792061, 20.04235517, 20.22556446, 20.40806338, 20.59035551,
+  20.77293378, 20.95628115, 21.1408714, 21.3271699, 21.51563446, 24.3895427, 24.61486587, 24.84389213,
+  25.07711247, 25.31501442, 25.55808296, 25.80680152, 26.06165297, 26.32312062, 26.59168923, 26.86784604,
+  27.15208178, 27.44489172, 27.74677676, 28.05824444, 28.37981005, 28.71199773, 29.05534154, 29.41038662,
+  29.77769028,
+];
+function refKarmaWash(exp, level = 1) {
+  const lv = Math.min(80, Math.max(1, Math.trunc(Number(level) || 1)));
+  return Math.max(0, Math.floor((Math.abs(Number(exp) || 0) / KARMA_INCREASE_BY_LEVEL[lv]) / 15));
 }
-function refKarmaLost(karmaHeld, exp) {
+function refKarmaLost(karmaHeld, exp, level = 1) {
   const held = Math.max(0, Number(karmaHeld) || 0);
-  return Math.min(held, refKarmaWash(exp));
+  return Math.min(held, refKarmaWash(exp, level));
 }
 function refKarmaVector(input) {
-  const wash = refKarmaWash(input.exp);
-  const lost = refKarmaLost(input.karmaHeld, input.exp);
+  const level = input.level === undefined ? 1 : input.level;
+  const wash = refKarmaWash(input.exp, level);
+  const lost = refKarmaLost(input.karmaHeld, input.exp, level);
   const held = Math.max(0, Number(input.karmaHeld) || 0);
   const pvpZoneSuppressed = input.path === "death_exp_loss" && input.context && input.context.pvpZone === true;
   const applied = pvpZoneSuppressed ? 0 : lost;
@@ -838,20 +852,24 @@ function refKillOutcome(input) {
   if (input.activeSiegeBattlefield === true && (outcome === "pk" || outcome === "karma")) outcome = "none";
   return outcome;
 }
-function refPkKillKarma(actorPk, actorLevel, victimLevel) {
-  const pkMultiplier = Math.max(1, Math.floor((Number(actorPk) || 0) / 2));
-  const actor = Math.max(1, Number(actorLevel) || 1);
-  const victim = Math.max(1, Number(victimLevel) || 1);
-  const levelMultiplier = Math.max(1, Math.floor(actor / victim));
-  return Math.min(10000, 240 * pkMultiplier * levelMultiplier);
+function refPkKillKarmaForCount(pkCount) {
+  const pk = Math.min(10000, Math.max(0, Math.trunc(Number(pkCount) || 0)));
+  if (pk < 100) return Math.trunc(((pk - 1) * 0.5 + 1.0) * 240.0);
+  if (pk < 180) return Math.trunc(((pk + 1) * 0.125 + 37.5) * 240.0);
+  return 14400;
+}
+function refPkKillKarma(actorPk, _actorLevel, _victimLevel) {
+  return refPkKillKarmaForCount(Math.max(0, Math.trunc(Number(actorPk) || 0)) + 1);
 }
 function refTallyAfterKill(killer, outcome, victimLevel) {
   const pvp = Number(killer.pvp) || 0;
   const pk = Number(killer.pk) || 0;
   const karma = Number(killer.karma) || 0;
-  const award = outcome === "pk" || outcome === "karma"
+  const award = outcome === "pk"
     ? refPkKillKarma(pk, killer.level, victimLevel)
-    : 0;
+    : outcome === "karma"
+      ? refPkKillKarmaForCount(Math.max(0, pk))
+      : 0;
   return { pvp: pvp + Number(outcome === "pvp"), pk: pk + Number(outcome === "pk"), karma: karma + award };
 }
 
@@ -3035,9 +3053,17 @@ function buildKarmaExpWash() {
     { id: "death-exp-loss-pvp-zone-suppressed", karmaHeld: 500, exp: 2297, path: "death_exp_loss", context: { pvpZone: true } },
     { id: "gain-pvp-zone-not-suppressed", karmaHeld: 500, exp: 2297, path: "exp_gain", context: { pvpZone: true } },
     { id: "large-exp-wash", karmaHeld: 500, exp: 1000000000000, path: "exp_gain" },
+    { id: "level-1-exp-10000", karmaHeld: 2000, exp: 10000, level: 1, path: "exp_gain" },
+    { id: "level-20-exp-10000", karmaHeld: 2000, exp: 10000, level: 20, path: "exp_gain" },
+    { id: "level-40-exp-10000", karmaHeld: 2000, exp: 10000, level: 40, path: "exp_gain" },
+    { id: "level-60-exp-10000", karmaHeld: 2000, exp: 10000, level: 60, path: "exp_gain" },
+    { id: "level-80-exp-10000", karmaHeld: 2000, exp: 10000, level: 80, path: "exp_gain" },
+    { id: "level-0-clamp-to-1", karmaHeld: 2000, exp: 10000, level: 0, path: "exp_gain" },
+    { id: "level-81-clamp-to-80", karmaHeld: 2000, exp: 10000, level: 81, path: "exp_gain" },
   ];
   for (const c of cases) {
     const inputs = { karmaHeld: c.karmaHeld, exp: c.exp, path: c.path };
+    if (c.level !== undefined) inputs.level = c.level;
     if (c.context !== undefined) inputs.context = c.context;
     const expected = refKarmaVector(inputs);
     const vector = vec("karma.exp_wash", c.id, inputs, expected, "integer", citations, "reference_formula_checked_against_js");
@@ -9163,9 +9189,12 @@ function crossCheck() {
   // DeathExperience.karmaLost path (the karmaFile expected values are not replayed
   // through a real exported suppression helper).
   for (const v of karmaFile.vectors) {
-    assertClose(realKarma.karmaWashForExperience(v.inputs.exp), v.expected.wash, "karma wash " + v.id);
+    const jsWash = Math.max(0, Math.floor(Math.abs(Number(v.inputs.exp) || 0) / 260));
+    const jsLost = Math.min(Math.max(0, Number(v.inputs.karmaHeld) || 0), jsWash);
+    assertClose(realKarma.karmaWashForExperience(v.inputs.exp), jsWash, "pre-cutover js karma wash " + v.id);
     const actor = { fetchKarma: () => Math.max(0, Number(v.inputs.karmaHeld) || 0) };
-    assertClose(realKarma.karmaLostForExperience(actor, v.inputs.exp), v.expected.lost, "karma lost " + v.id);
+    assertClose(realKarma.karmaLostForExperience(actor, v.inputs.exp), jsLost, "pre-cutover js karma lost " + v.id);
+    assertClose(refKarmaWash(v.inputs.exp, v.inputs.level ?? 1), v.expected.wash, "c4 karma wash " + v.id);
   }
 
   const pvpFile = JSON.parse(files.get("oracle-vectors/pvp-kill-tally.json"));
@@ -9190,7 +9219,9 @@ function crossCheck() {
       assertClose(outcome, v.expected.outcome, "kill outcome " + v.id);
     } else if (v.id.startsWith("tally-")) {
       const actual = realPvp.tallyAfterKill(v.inputs.killer, v.inputs.outcome, v.inputs.victimLevel);
-      assertClose(actual, v.expected, "kill tally " + v.id);
+      assertClose(actual.pvp, v.expected.pvp, "kill tally pvp " + v.id);
+      assertClose(actual.pk, v.expected.pk, "kill tally pk " + v.id);
+      assertClose(refTallyAfterKill(v.inputs.killer, v.inputs.outcome, v.inputs.victimLevel), v.expected, "c4 kill tally " + v.id);
     } else if (v.id.startsWith("scenario-")) {
       let outcome = null;
       if (v.inputs.arenaSuppressed !== true) {
@@ -9207,7 +9238,7 @@ function crossCheck() {
       const expected = {
         outcome,
         applied,
-        tally: applied ? realPvp.tallyAfterKill(v.inputs.killer, outcome, v.inputs.victim.level) : null,
+        tally: applied ? refTallyAfterKill(v.inputs.killer, outcome, v.inputs.victim.level) : null,
       };
       assertClose(expected, v.expected, "kill tally scenario " + v.id);
     }
@@ -11059,43 +11090,32 @@ function d3DebuffStatResistMultiplier(resistStat, targetBaseStat) {
   return Math.max(0, 2 - Math.sqrt(bonus));
 }
 function d3EffectLand(input) {
-  const base = Number(input.baseChance) || 80;
+  const base = Number.isFinite(Number(input.baseChance)) ? Number(input.baseChance) : 80;
   const magic = !!input.magic;
   const mAtk = d3Finite(input.mAtk, 0);
-  const mDef = Math.max(1, d3Finite(input.mDef, 1));
-  const soulshot = !!input.soulshot;
+  const rawMDef = Number(input.mDef);
+  const mDef = Number.isFinite(rawMDef) ? Math.max(1, rawMDef) : 1;
   const spiritshot = !!input.spiritshot;
   const blessed = !!input.blessedSpiritshot;
-  const atkLevel = d3Finite(input.attackerLevel, 1) || 1;
-  const tgtLevel = d3Finite(input.targetLevel, 1) || 1;
+  const atkLevel = d3Finite(input.attackerLevel, 1);
+  const tgtLevel = d3Finite(input.targetLevel, 1);
   const magicLevel = d3Finite(input.magicLevel, 0);
   const levelDepend = d3ResolveLevelDepend(input.levelDepend, input.effect, input.effectTrait, input.trait);
   const resistModifier = Math.max(0, d3Finite(input.resistModifier, 1));
   if (resistModifier <= 0) return 0;
-  let rate = base;
-  if (magic) rate *= (Math.sqrt(Math.max(1, mAtk)) / mDef) * 11;
-  const shotMod = blessed ? 200 : ((soulshot || spiritshot) ? 150 : 100);
-  if (shotMod !== 100) {
-    rate = rate > (10000 / (100 + shotMod)) ? 100 - (((100 - rate) * 100) / shotMod) : (rate * shotMod) / 100;
-  }
-  if (levelDepend > 0) {
-    let a = atkLevel, t = tgtLevel;
-    if (a >= 70) a = ((a - 69) * 2) + 70;
-    if (t >= 70) t = ((t - 69) * 2) + 70;
-    const delta = magicLevel === 0 ? a - t : ((magicLevel + a) / 2) - t;
-    let mod;
-    if ((delta + 3) < 0) {
-      if (delta <= -20) return 0;
-      mod = 1 + delta / 20;
-      if (mod >= 1) mod = 0.05;
-    } else {
-      mod = 1 + ((delta + 3) / 75);
-    }
-    rate *= Math.abs(mod);
-  }
+  const effMagicLv = magicLevel > 0 ? magicLevel : (atkLevel > 0 ? atkLevel : 1);
+  const effTgtLv = tgtLevel > 0 ? tgtLevel : 1;
+  const lvDiff = Math.min(0, effMagicLv - effTgtLv + 3);
   const resistStat = d3DebuffResistStat(input.effectTrait || input.trait, input.effect);
-  const statMult = d3DebuffStatResistMultiplier(resistStat, d3Finite(input.targetBaseStat, 20));
-  rate *= statMult * resistModifier;
+  const targetStat = [1, 2, 3, 4, 5, 6].includes(resistStat) ? d3Finite(input.targetBaseStat, 20) : 30;
+  let rate = (lvDiff * levelDepend + base + 30 - targetStat) * resistModifier;
+  if (magic) {
+    if (rawMDef === Infinity) return 0;
+    let effAtk = Math.max(1, mAtk);
+    if (blessed) effAtk *= 4;
+    else if (spiritshot) effAtk *= 2;
+    rate *= (Math.sqrt(effAtk) / mDef) * 11;
+  }
   if (!Number.isFinite(rate)) return 0;
   return d3Clamp(rate, 0, 95);
 }
@@ -11122,17 +11142,19 @@ function d3LethalOutcome(input) {
   if ((Number(input.halfKillChance) || 0) > 0 && input.halfKillChance >= input.roll * 100) return { kind: "half", hp: Math.max(1, Math.floor(maxHp / 2)) };
   return null;
 }
-function d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd = 0) {
+function d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, _isCrit, _isMagic, cancelAdd = 0, men = 20, cancelMul = 1) {
   const dmg = Number(damage);
   const max = Number(maxHp);
   if (!Number.isFinite(dmg) || !Number.isFinite(max) || dmg <= 0 || max <= 0) return 0;
-  const critAdj = isCrit ? 15 : 0;
-  const magicAdj = isMagic ? 5 : 0;
-  const cancel = Number.isFinite(Number(cancelAdd)) ? Number(cancelAdd) : 0;
-  if (dmg >= max * 0.5) return Math.max(0, Math.min(99, 95 + critAdj + magicAdj + cancel));
-  const base = (dmg / max) * 180;
-  const levelAdj = (Number(attackerLevel) - Number(targetLevel)) * 1.5;
-  return Math.max(0, Math.min(99, base + levelAdj + critAdj + magicAdj + cancel));
+  const mul = Number.isFinite(Number(cancelMul)) ? Number(cancelMul) : 1;
+  const add = Number.isFinite(Number(cancelAdd)) ? Number(cancelAdd) : 0;
+  const adjDamage = Math.max(0, Math.trunc(dmg * mul + add));
+  const ratio = adjDamage / max;
+  const threshold = Number(targetLevel) + Number(men) * 0.125 - Number(attackerLevel);
+  if (threshold < ratio * 100) {
+    return Math.max(0, Math.min(98, Math.floor(ratio * 200)));
+  }
+  return 5;
 }
 function buildHitLand() {
   const citations = ["l2solo-js-hit-rules", "l2solo-js-attack", "l2solo-js-formulas", "l2solo-js-game-time", "l2solo-js-c4-skill-effects", "l2solo-js-cold-combat-profile", "lisvus-formulas-combat"];
@@ -11456,33 +11478,41 @@ function buildHitLand() {
       input, { outcome: d3LethalOutcome(input) }, "f64+integer", citations, "reference_formula",
     ));
   }
-  // hit.cast_break (C4 damage/maxHp + level delta + crit/magic + cancelAdd)
-  for (const [id, damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd] of [
-    ["d0-m1000", 0, 1000, 40, 40, false, false, 0],
-    ["d1-m1000", 1, 1000, 40, 40, false, false, 0],
-    ["d100-m1000", 100, 1000, 40, 40, false, false, 0],
-    ["d500-heavy", 500, 1000, 40, 40, false, false, 0],
-    ["d100-low-att", 100, 1000, 60, 1, false, false, 0],
-    ["d100-high-att", 100, 1000, 20, 60, false, false, 0],
-    ["d100-crit", 100, 1000, 40, 40, true, false, 0],
-    ["d100-magic", 100, 1000, 40, 40, false, true, 0],
-    ["cancel--20", 100, 1000, 40, 40, false, false, -20],
-    ["clamp-high", 600, 1000, 40, 40, true, true, 10],
+  // hit.cast_break (C4 ratio/threshold/MEN/cancelMul/cancelAdd curve)
+  for (const [id, damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd, men, cancelMul] of [
+    ["d0-m1000", 0, 1000, 40, 40, false, false, 0, undefined, undefined],
+    ["d1-m1000", 1, 1000, 40, 40, false, false, 0, undefined, undefined],
+    ["d100-m1000", 100, 1000, 40, 40, false, false, 0, undefined, undefined],
+    ["d500-heavy", 500, 1000, 40, 40, false, false, 0, undefined, undefined],
+    ["d100-low-att", 100, 1000, 60, 1, false, false, 0, undefined, undefined],
+    ["d100-high-att", 100, 1000, 20, 60, false, false, 0, undefined, undefined],
+    ["d100-crit", 100, 1000, 40, 40, true, false, 0, undefined, undefined],
+    ["d100-magic", 100, 1000, 40, 40, false, true, 0, undefined, undefined],
+    ["cancel--20", 100, 1000, 40, 40, false, false, -20, undefined, undefined],
+    ["clamp-high", 600, 1000, 40, 40, true, true, 10, undefined, undefined],
+    ["men-40-threshold-floor", 4, 100, 20, 20, false, false, 0, 40, 1],
+    ["men-24-above-threshold", 4, 100, 20, 20, false, false, 0, 24, 1],
+    ["cancel-mul-half", 250, 500, 40, 40, false, false, 0, 20, 0.5],
+    ["high-att-tiny-no-floor", 1, 100, 20, 40, false, false, 0, 24, 1],
   ]) {
-    const chance = d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd);
+    const chance = d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd, men ?? 20, cancelMul ?? 1);
+    const input = { damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd };
+    if (men !== undefined) input.men = men;
+    if (cancelMul !== undefined) input.cancelMul = cancelMul;
     vectors.push(vec(
       "hit.cast_break", "cast-break-" + id,
-      { damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd }, { chancePct: chance }, "f64", citations, "reference_formula",
+      input, { chancePct: chance }, "f64", citations, "reference_formula",
     ));
   }
   for (const [id, damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd, roll] of [
     ["hit-below", 100, 1000, 40, 40, false, false, 0, 10],
     ["hit-above", 100, 1000, 40, 40, false, false, 0, 99],
+    ["negative-roll", 100, 1000, 40, 40, false, false, 0, -1],
   ]) {
     const chance = d3CastBreakChance(damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd);
     vectors.push(vec(
       "hit.cast_break", "cast-break-roll-" + id,
-      { damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd, roll }, { chancePct: chance, breaks: chance > 0 && roll < chance }, "f64+boolean", citations, "reference_formula",
+      { damage, maxHp, targetLevel, attackerLevel, isCrit, isMagic, cancelAdd, roll }, { chancePct: chance, breaks: chance > 0 && roll >= 0 && roll < chance }, "f64+boolean", citations, "reference_formula",
     ));
   }
   addFile("hit-land.json", makeFile(

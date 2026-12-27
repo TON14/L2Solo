@@ -3684,35 +3684,35 @@
       },
       {
         "exp": 259,
-        "expectedWash": 0
+        "expectedWash": 22
       },
       {
         "exp": 260,
-        "expectedWash": 1
+        "expectedWash": 22
       },
       {
         "exp": 519,
-        "expectedWash": 1
+        "expectedWash": 44
       },
       {
         "exp": 977,
-        "expectedWash": 3
+        "expectedWash": 84
       },
       {
         "exp": 2297,
-        "expectedWash": 8
+        "expectedWash": 198
       },
       {
         "exp": 100000,
-        "expectedWash": 384
+        "expectedWash": 8633
       },
       {
         "exp": -260,
-        "expectedWash": 1
+        "expectedWash": 22
       },
       {
         "exp": -519,
-        "expectedWash": 1
+        "expectedWash": 44
       }
     ],
     "lost": [
@@ -3729,7 +3729,7 @@
       {
         "karma": 500,
         "exp": 2297,
-        "expectedLost": 8
+        "expectedLost": 198
       },
       {
         "karma": 5,
@@ -3758,37 +3758,37 @@
         "actorPk": 1,
         "actorLevel": 10,
         "victimLevel": 10,
-        "expected": 240
+        "expected": 360
       },
       {
         "actorPk": 2,
         "actorLevel": 10,
         "victimLevel": 10,
-        "expected": 240
+        "expected": 480
       },
       {
         "actorPk": 3,
         "actorLevel": 10,
         "victimLevel": 10,
-        "expected": 240
+        "expected": 600
       },
       {
         "actorPk": 4,
         "actorLevel": 10,
         "victimLevel": 10,
-        "expected": 480
+        "expected": 720
       },
       {
         "actorPk": 5,
         "actorLevel": 10,
         "victimLevel": 10,
-        "expected": 480
+        "expected": 840
       },
       {
         "actorPk": 0,
         "actorLevel": 50,
         "victimLevel": 10,
-        "expected": 1200
+        "expected": 240
       },
       {
         "actorPk": 0,
@@ -3806,7 +3806,7 @@
         "actorPk": 100,
         "actorLevel": 78,
         "victimLevel": 1,
-        "expected": 10000
+        "expected": 12060
       },
       {
         "actorPk": -3,

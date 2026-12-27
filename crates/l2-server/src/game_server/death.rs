@@ -358,7 +358,12 @@ pub(super) fn on_player_died(
     } else {
         resolved_level
     };
-    let washed = death_karma_wash(ch_before.karma, outcome.exp_lost, ctx.pvp_zone);
+    let washed = death_karma_wash(
+        ch_before.karma,
+        outcome.exp_lost,
+        new_level,
+        ctx.pvp_zone,
+    );
     let karma_after = if washed > 0 {
         Some(ch_before.karma.saturating_sub(washed).max(0))
     } else {
@@ -2314,7 +2319,8 @@ mod tests {
         assert_eq!(state.ground_items.len(), expected.len());
         let st = store.lock().unwrap();
         let ch = st.character_by_id(char_id).unwrap();
-        assert_eq!((ch.level, ch.exp, ch.karma), (10, 55_000 - 2_038, 240 - 7));
+        // lv 10: floor((2038 / 2.285526643) / 15.0) = 59
+        assert_eq!((ch.level, ch.exp, ch.karma), (10, 55_000 - 2_038, 240 - 59));
         for (i, self_id) in [1060u32, 1835].into_iter().enumerate() {
             let present = ch.items.iter().any(|item| item.self_id == self_id);
             assert_eq!(present, !expected.contains(&i), "item {self_id} drop state");
@@ -2825,7 +2831,8 @@ mod tests {
         assert_eq!(outcome.exp_lost, 2_038);
         let st = store.lock().unwrap();
         let ch = st.character_by_id(char_id).unwrap();
-        assert_eq!(ch.karma, 500 - 7, "death EXP loss washes karma by floor(2038/260)=7");
+        // lv 10: floor((2038 / 2.285526643) / 15.0) = 59
+        assert_eq!(ch.karma, 500 - 59, "death EXP loss washes karma by C4 level table");
         let row = st
             .fetch_character_death_experience(char_id)
             .unwrap()

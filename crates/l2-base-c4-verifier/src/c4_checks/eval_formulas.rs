@@ -385,6 +385,8 @@ pub enum FormulaQuery {
         is_crit: bool,
         #[serde(default)]
         is_magic: bool,
+        #[serde(default = "default_one_f64")]
+        cancel_mul: f64,
         #[serde(default)]
         cancel_add: f64,
         #[serde(default = "default_base_stat")]
@@ -1374,14 +1376,16 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             target_max_hp,
             target_level,
             attacker_level,
-            is_crit,
-            is_magic,
+            is_crit: _,
+            is_magic: _,
+            cancel_mul,
             cancel_add,
             men,
             roll,
         } => {
             require_finite("damage", *damage)?;
             require_finite("target_max_hp", *target_max_hp)?;
+            require_finite("cancel_mul", *cancel_mul)?;
             require_finite("cancel_add", *cancel_add)?;
             if let Some(r) = *roll {
                 require_finite("roll", r)?;
@@ -1391,8 +1395,8 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                 *target_max_hp,
                 *target_level,
                 *attacker_level,
-                *is_crit,
-                *is_magic,
+                *men,
+                *cancel_mul,
                 *cancel_add,
             );
             let hot_chance_pct = cast_break_chance_pct(
@@ -1413,8 +1417,8 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                     *target_max_hp,
                     *target_level,
                     *attacker_level,
-                    *is_crit,
-                    *is_magic,
+                    *men,
+                    *cancel_mul,
                     *cancel_add,
                     r * 100.0,
                 )
@@ -3221,11 +3225,13 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
         } => {
             let pk_kill_karma_gain = pk_kill_karma(*actor_pk, *actor_level, *victim_level);
             let karma_after_pk = (*current_karma).max(0).saturating_add(pk_kill_karma_gain);
-            let karma_wash_for_exp = karma_wash_for_experience(*exp_gained);
-            let c4_karma_wash_for_exp = c4_karma_wash_for_experience(*exp_gained);
-            let karma_lost_for_exp = karma_lost_for_experience(*current_karma, *exp_gained);
+            let karma_wash_for_exp = karma_wash_for_experience(*exp_gained, *actor_level);
+            let c4_karma_wash_for_exp = c4_karma_wash_for_experience(*exp_gained, *actor_level);
+            let karma_lost_for_exp =
+                karma_lost_for_experience(*current_karma, *exp_gained, *actor_level);
             let karma_after_exp = (*current_karma).max(0).saturating_sub(karma_lost_for_exp);
-            let death_wash = death_karma_wash(*current_karma, *exp_lost_on_death, *pvp_zone);
+            let death_wash =
+                death_karma_wash(*current_karma, *exp_lost_on_death, *actor_level, *pvp_zone);
 
             Ok(serde_json::json!({
                 "pk_kill_karma_gain": pk_kill_karma_gain,
@@ -3890,7 +3896,7 @@ mod tests {
             ]
         });
         let cb_resp = eval_formulas_json(&cb_req.to_string(), dir).expect("cb eval");
-        assert_eq!(cb_resp.results[0].output["c4_chance_pct"], 36.0);
+        assert_eq!(cb_resp.results[0].output["c4_chance_pct"], 40.0);
         assert_eq!(cb_resp.results[0].output["hot_chance_pct"], 40.0);
         assert_eq!(cb_resp.results[0].output["c4_rolls"], false);
         assert_eq!(cb_resp.results[0].output["hot_rolls"], false);
@@ -4114,6 +4120,7 @@ mod tests {
                     attacker_level: 40,
                     is_crit: false,
                     is_magic: false,
+                    cancel_mul: 1.0,
                     cancel_add: 0.0,
                     men: 20,
                     roll: None,

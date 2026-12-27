@@ -7952,7 +7952,7 @@
       ]
     },
     "oracle-vectors/hit-land.json": {
-      "sha256": "81701fe116618d66c86b9b69697ad967d841dc6eba3f9746caad1dc5dfd42fa4",
+      "sha256": "71029365195e94308f6bf930b9e649160c50a2c25977ba643d10d4b383383be7",
       "rules": [
         "hit.physical",
         "hit.attack_timing",
@@ -8061,7 +8061,7 @@
       ]
     },
     "oracle-vectors/karma-exp-wash.json": {
-      "sha256": "d1e2b08e02f631ff30a4ede353ab8867c4ccd674cf4c10a4f3f520853c633ee9",
+      "sha256": "3d69fc3a7d742c1347e6a0e0baee5ccecbd9ade09a2a610a669d0349b38abd11",
       "rules": [
         "karma.exp_wash"
       ],
@@ -8075,7 +8075,7 @@
       ]
     },
     "oracle-vectors/karma-pk.json": {
-      "sha256": "6041bb1050d501864a500a369f93a984fd65353b27f0125e916f4abc484233c4",
+      "sha256": "05b977d6f80dbbf16bf0bab5a2a9dda6738315b0e528116cad3903bfdb417081",
       "rules": [
         "karma.pk_state",
         "karma.guard_engagement",
@@ -8463,7 +8463,7 @@
       ]
     },
     "oracle-vectors/pvp-flags.json": {
-      "sha256": "cf1bbd1be6b2f161f3a0457658382b10c83c9d10210539989e5fac23bc87495b",
+      "sha256": "113eea88b64a518acb1fb45b9f8c80395116ce115f8589925413bd1ab3c627ec",
       "rules": [
         "pvp.flag_state",
         "pvp.flag_trigger",
@@ -8496,7 +8496,7 @@
       ]
     },
     "oracle-vectors/pvp-kill-tally.json": {
-      "sha256": "b587a5738b24e2c3ac947f6af10793db25ac33d158aaade6b15ab465798de529",
+      "sha256": "cc93668df0394185764331cbb1b7a74ad11e6c29a6beb3491955f7100b2f94c1",
       "rules": [
         "pvp.kill_tally"
       ],
@@ -9054,7 +9054,7 @@
       ]
     },
     "oracle-vectors/skill-targets-summon.json": {
-      "sha256": "25bc36678c5e561906b55eb1cc74dd2d76d5f601c1f294496701f2c79f731b4b",
+      "sha256": "aca148021534253aaa2e882c8887b8bd4892665ad2b811919689a89e4c054fba",
       "rules": [
         "skill.area_and_party_targets",
         "skill.aggro_effects",

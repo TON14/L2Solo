@@ -386,15 +386,20 @@ pub fn resolve_effect_level_depend(
     }
 }
 
-/// Canonical Chronicle 4 `calcSkillEffectSuccessRate` with target CON/MEN/WIT base-stat
-/// resistance and post-resist `[1, 99]` clamping (while preserving `0%` immunity when `resist_modifier <= 0`).
+/// Canonical Chronicle 4 skill effect activation chance (`[0.0, 95.0]`):
+/// - `lv_diff = min(0, eff_magic_level - target_level + 3)`
+/// - `base = lv_diff * level_depend + base_chance + 30.0 - target_stat`
+/// - `rate = base * resist_modifier`
+/// - if `magic`: `rate *= (sqrt(eff_m_atk) / max(1, m_def)) * 11.0`, where
+///   spiritshot scales `eff_m_atk` by `2.0x` and blessed spiritshot by `4.0x`
+/// - clamped to `[0.0, 95.0]`, preserving `0.0` immunity when `resist_modifier <= 0`.
 #[allow(clippy::too_many_arguments)]
 pub fn calc_skill_effect_success_rate(
     base_chance: f64,
     magic: bool,
     m_atk: f64,
     m_def: f64,
-    soulshot: bool,
+    _soulshot: bool,
     spiritshot: bool,
     blessed_spiritshot: bool,
     attacker_level: f64,
@@ -414,96 +419,61 @@ pub fn calc_skill_effect_success_rate(
         return 0.0;
     }
 
-    let mut rate = if base_chance.is_finite() {
+    let activate_rate = if base_chance.is_finite() {
         base_chance
     } else {
         0.0
     };
-    // Preserve an explicit finite levelDepend, including 0 (no level-difference
-    // penalty). Only a non-finite value falls back to the C4 default of 2; the
-    // per-effect default (1 for paralyze/fear, otherwise 2 when absent) is the
-    // caller's responsibility (HitRules.effectLandChance).
     let resolved_level_depend = if level_depend.is_finite() {
         level_depend
     } else {
         2.0
     };
+    let eff_magic_lv = if magic_level.is_finite() && magic_level > 0.0 {
+        magic_level
+    } else if attacker_level.is_finite() && attacker_level > 0.0 {
+        attacker_level
+    } else {
+        1.0
+    };
+    let tgt_lv = if target_level.is_finite() && target_level > 0.0 {
+        target_level
+    } else {
+        1.0
+    };
+    let lv_diff = (eff_magic_lv - tgt_lv + 3.0).min(0.0);
+    let tgt_stat = match resist_stat {
+        STAT_STR | STAT_DEX | STAT_CON | STAT_INT | STAT_MEN | STAT_WIT => {
+            f64::from(target_base_stat)
+        }
+        // Keep unmapped/unknown STAT_NONE neutral (30.0 - 30.0 = 0.0) so callers
+        // without a save stat do not receive an unmitigated +30% activation boost.
+        _ => 30.0,
+    };
+    let base = lv_diff * resolved_level_depend + activate_rate + 30.0 - tgt_stat;
+    let mut rate = base * resist;
 
     if magic {
-        let atk = if m_atk.is_finite() {
+        if m_def.is_infinite() && m_def.is_sign_positive() {
+            return 0.0;
+        }
+        let mut eff_atk = if m_atk.is_finite() {
             m_atk.max(1.0)
         } else {
             1.0
         };
+        if blessed_spiritshot {
+            eff_atk *= 4.0;
+        } else if spiritshot {
+            eff_atk *= 2.0;
+        }
         let def = if m_def.is_finite() {
             m_def.max(1.0)
         } else {
             1.0
         };
-        rate *= (atk.sqrt() / def) * 11.0;
+        rate *= (eff_atk.sqrt() / def) * 11.0;
     }
-
-    let shot_modifier: f64 = if blessed_spiritshot {
-        200.0
-    } else if spiritshot || soulshot {
-        150.0
-    } else {
-        100.0
-    };
-    if shot_modifier != 100.0 {
-        rate = if rate > (10000.0 / (100.0 + shot_modifier)) {
-            100.0 - (((100.0 - rate) * 100.0) / shot_modifier)
-        } else {
-            (rate * shot_modifier) / 100.0
-        };
-    }
-
-    if resolved_level_depend > 0.0 {
-        let mut atk_lv = if attacker_level.is_finite() && attacker_level != 0.0 {
-            attacker_level
-        } else {
-            1.0
-        };
-        let mut tgt_lv = if target_level.is_finite() && target_level != 0.0 {
-            target_level
-        } else {
-            1.0
-        };
-        if atk_lv >= 70.0 {
-            atk_lv = ((atk_lv - 69.0) * 2.0) + 70.0;
-        }
-        if tgt_lv >= 70.0 {
-            tgt_lv = ((tgt_lv - 69.0) * 2.0) + 70.0;
-        }
-
-        let resolved_magic_lv = if magic_level.is_finite() {
-            magic_level
-        } else {
-            0.0
-        };
-        let delta = if resolved_magic_lv == 0.0 {
-            atk_lv - tgt_lv
-        } else {
-            ((resolved_magic_lv + atk_lv) / 2.0) - tgt_lv
-        };
-        let level_modifier = if (delta + 3.0) < 0.0 {
-            if delta <= -20.0 {
-                return 0.0;
-            }
-            let mut m = 1.0 + (delta / 20.0);
-            if m >= 1.0 {
-                m = 0.05;
-            }
-            m
-        } else {
-            1.0 + ((delta + 3.0) / 75.0)
-        };
-        rate *= level_modifier.abs();
-    }
-
-    // Apply C4 CON/MEN/WIT target base-stat resistance and trait resist BEFORE clamping to [0, 95].
-    let stat_mult = debuff_stat_resist_multiplier(resist_stat, target_base_stat);
-    rate *= stat_mult * resist;
 
     if !rate.is_finite() {
         return 0.0;
@@ -989,14 +959,14 @@ mod tests {
 
     #[test]
     fn debuff_con_resist_and_post_clamp() {
-        // CON = 43 -> bonus 1.58 -> mult = 2 - sqrt(1.58) ~= 0.743019
-        let mult = debuff_stat_resist_multiplier(STAT_CON, 43);
-        assert!((mult - 0.743019486).abs() < 1e-6);
+        // Linear stat subtraction: 50 + 30 - 43 = 37 (lvDiff = min(0, 40 - 40 + 3) = 0).
         let rate = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_CON, 43,
         );
-        // 50 * (1 + 3/75) * 0.743019 = 52 * 0.743019 ~= 38.637%
-        assert!((rate - 38.637013).abs() < 1e-4, "got {rate}");
+        assert!((rate - 37.0).abs() < 1e-9, "got {rate}");
+        // Retained helper still computes multiplicative resistance.
+        let mult = debuff_stat_resist_multiplier(STAT_CON, 43);
+        assert!((mult - 0.743019486).abs() < 1e-6);
 
         // Vulnerability 1.2x on high base chance must still clamp to 95.0 (C4 [0%, 95%] range).
         let clamped = calc_skill_effect_success_rate(
@@ -1004,22 +974,37 @@ mod tests {
         );
         assert_eq!(clamped, 95.0);
 
-        // Extreme level gap (delta <= -20) returns 0.0 (no artificial 1% floor).
+        // Extreme level gap clamps to 0.0 (no artificial 1% floor).
         let too_low = calc_skill_effect_success_rate(
             80.0, true, 100.0, 100.0, false, false, false, 10.0, 80.0, 10.0, 2.0, 1.0, STAT_MEN, 20,
         );
         assert_eq!(too_low, 0.0);
 
-        // Magic mAtk/mDef curve: sqrt(mAtk) / mDef * 11.0 (with MEN 20 -> stat_mult).
+        // Magic mAtk/mDef curve: (base + 30 - MEN) * sqrt(mAtk) / mDef * 11.0.
+        // base=60, mAtk=400, mDef=200, mlv=50, tlv=50, MEN=25 -> 65 * (20 / 200) * 11 = 71.5%.
+        let m_exact = calc_skill_effect_success_rate(
+            60.0, true, 400.0, 200.0, false, false, false, 50.0, 50.0, 50.0, 2.0, 1.0, STAT_MEN, 25,
+        );
+        assert!((m_exact - 71.5).abs() < 1e-9, "m_exact={m_exact}");
         let m_base = calc_skill_effect_success_rate(
             50.0, true, 400.0, 400.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
         );
-        let m_expected = 28.6 * debuff_stat_resist_multiplier(STAT_MEN, 20);
-        assert!((m_base - m_expected).abs() < 1e-9, "m_base={m_base} expected={m_expected}");
+        // (50 + 30 - 20) * (20 / 400) * 11 = 33.0
+        assert!((m_base - 33.0).abs() < 1e-9, "m_base={m_base}");
         let m_double = calc_skill_effect_success_rate(
             50.0, true, 400.0, 800.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
         );
         assert!((m_double / m_base - 0.5).abs() < 1e-9);
+
+        // Spiritshot doubles effective mAtk (sqrt(2)x), blessed quadruples (2x).
+        let m_sps = calc_skill_effect_success_rate(
+            50.0, true, 400.0, 400.0, false, true, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
+        );
+        assert!((m_sps - 33.0 * 2.0_f64.sqrt()).abs() < 1e-9, "m_sps={m_sps}");
+        let m_bss = calc_skill_effect_success_rate(
+            50.0, true, 400.0, 400.0, false, false, true, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_MEN, 20,
+        );
+        assert!((m_bss - 66.0).abs() < 1e-9, "m_bss={m_bss}");
 
         // Full immunity (resist = 0.0) stays 0.0; partial resist (0.5) halves rate.
         let immune = calc_skill_effect_success_rate(
@@ -1029,7 +1014,21 @@ mod tests {
         let half_resist = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 0.5, STAT_NONE, 20,
         );
-        assert!((half_resist - 26.0).abs() < 1e-9, "half_resist={half_resist}");
+        // STAT_NONE is neutral (30 - 30 = 0): 50 * 0.5 = 25.0
+        assert!((half_resist - 25.0).abs() < 1e-9, "half_resist={half_resist}");
+
+        // Infinite M.Def returns 0.0 while finite M.Def yields a positive chance.
+        assert_eq!(
+            calc_skill_effect_success_rate(
+                60.0, true, 400.0, f64::INFINITY, false, false, false, 50.0, 50.0, 50.0, 2.0, 1.0, STAT_MEN, 25,
+            ),
+            0.0
+        );
+        assert!(
+            calc_skill_effect_success_rate(
+                60.0, true, 400.0, 200.0, false, false, false, 50.0, 50.0, 50.0, 2.0, 1.0, STAT_MEN, 25,
+            ) > 0.0
+        );
 
         // Non-finite base_power in resurrect_restore_pct returns 0.0.
         assert_eq!(calc_resurrect_restore_pct(f64::NAN, 20), 0.0);
@@ -1038,61 +1037,26 @@ mod tests {
         assert_eq!(calc_resurrect_restore_pct(70.0, 20), 70.0);
         assert!(calc_resurrect_restore_pct(70.0, 25) > 70.0);
 
-        // Exact shot scaling below and above threshold (10000 / (100 + shot_mod)).
-        let bss_low = calc_skill_effect_success_rate(
-            20.0, false, 0.0, 1.0, false, false, true, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
+        // Soulshot on physical skill does not scale activate rate.
+        let p_ss = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, true, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
         );
-        assert!((bss_low - 41.6).abs() < 1e-9, "bss_low={bss_low}");
-        let ss_low = calc_skill_effect_success_rate(
-            20.0, false, 0.0, 1.0, false, true, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((ss_low - 31.2).abs() < 1e-9, "ss_low={ss_low}");
-        let bss_high = calc_skill_effect_success_rate(
-            60.0, false, 0.0, 1.0, false, false, true, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((bss_high - 83.2).abs() < 1e-9, "bss_high={bss_high}");
-        let ss_high = calc_skill_effect_success_rate(
-            60.0, false, 0.0, 1.0, false, true, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((ss_high - (100.0 - 4000.0 / 150.0) * 1.04).abs() < 1e-9, "ss_high={ss_high}");
-        let bss_mid = calc_skill_effect_success_rate(
-            35.0, false, 0.0, 1.0, false, false, true, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((bss_mid - 70.2).abs() < 1e-9, "bss_mid={bss_mid}");
+        assert!((p_ss - 50.0).abs() < 1e-9, "p_ss={p_ss}");
 
-        // Exact level >= 70 scaling, zero-level fallback, and negative delta boundaries.
-        let lv_zero = calc_skill_effect_success_rate(
-            50.0, false, 0.0, 1.0, false, false, false, 0.0, 0.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((lv_zero - 52.0).abs() < 1e-9, "lv_zero={lv_zero}");
-        let lv_72_70 = calc_skill_effect_success_rate(
-            50.0, false, 0.0, 1.0, false, false, false, 72.0, 70.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((lv_72_70 - 50.0 * (82.0 / 75.0)).abs() < 1e-9, "lv_72_70={lv_72_70}");
-        let lv_72_69 = calc_skill_effect_success_rate(
-            50.0, false, 0.0, 1.0, false, false, false, 72.0, 69.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((lv_72_69 - 50.0 * (85.0 / 75.0)).abs() < 1e-9, "lv_72_69={lv_72_69}");
-        let lv_70_70 = calc_skill_effect_success_rate(
-            50.0, false, 0.0, 1.0, false, false, false, 70.0, 70.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((lv_70_70 - 52.0).abs() < 1e-9, "lv_70_70={lv_70_70}");
-        let neg_m19 = calc_skill_effect_success_rate(
-            50.0, false, 0.0, 1.0, false, false, false, 1.0, 20.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((neg_m19 - 2.5).abs() < 1e-9, "neg_m19={neg_m19}");
-        let neg_m20 = calc_skill_effect_success_rate(
-            50.0, false, 0.0, 1.0, false, false, false, 1.0, 21.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert_eq!(neg_m20, 0.0);
-        let neg_m4 = calc_skill_effect_success_rate(
-            50.0, false, 0.0, 1.0, false, false, false, 36.0, 40.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
-        );
-        assert!((neg_m4 - 40.0).abs() < 1e-9, "neg_m4={neg_m4}");
+        // Negative level difference starts below -3 (mlv - tlv + 3 < 0).
         let neg_m3 = calc_skill_effect_success_rate(
             50.0, false, 0.0, 1.0, false, false, false, 37.0, 40.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
         );
         assert!((neg_m3 - 50.0).abs() < 1e-9, "neg_m3={neg_m3}");
+        let neg_m4 = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 36.0, 40.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        // lv_diff = -1, lv_bonus_rate = 2 -> -2 + 50 = 48
+        assert!((neg_m4 - 48.0).abs() < 1e-9, "neg_m4={neg_m4}");
+        let lv_zero = calc_skill_effect_success_rate(
+            50.0, false, 0.0, 1.0, false, false, false, 0.0, 0.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+        );
+        assert!((lv_zero - 50.0).abs() < 1e-9, "lv_zero={lv_zero}");
         assert_eq!(
             calc_skill_effect_success_rate(
                 f64::NAN, false, 0.0, 1.0, false, false, false, 40.0, 40.0, 40.0, 2.0, 1.0, STAT_NONE, 20,
@@ -1115,24 +1079,22 @@ mod tests {
 
     #[test]
     fn explicit_zero_level_depend_is_not_replaced_by_default_two() {
-        // Explicit levelDepend=0 disables the C4 level-difference penalty:
-        // base 80 at attacker 40 vs target 50 stays 80% (clamped 1..99).
+        // Explicit levelDepend=0 disables the level penalty; STAT_NONE is neutral (30 - 30 = 0):
+        // lv_diff = -7, base = (-7 * 0) + 50 = 50%.
         let zero = calc_skill_effect_success_rate(
-            80.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, 0.0, 1.0, STAT_NONE, 20,
+            50.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, 0.0, 1.0, STAT_NONE, 20,
         );
-        assert!((zero - 80.0).abs() < 1e-9, "explicit levelDepend=0 must keep 80%, got {zero}");
+        assert!((zero - 50.0).abs() < 1e-9, "explicit levelDepend=0 must keep 50%, got {zero}");
 
-        // Positive control: explicit levelDepend=2 applies the C4 negative-delta
-        // branch for delta = 40 - 50 = -10 (delta + 3 < 0): 1 + delta/20 = 0.5,
-        // so 80 * 0.5 = 40% (the value issue #133 reports for levelDepend: 0).
+        // Positive control: explicit levelDepend=2 applies lv_diff * 2 = -14 -> 36%.
         let two = calc_skill_effect_success_rate(
-            80.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
+            50.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, 2.0, 1.0, STAT_NONE, 20,
         );
-        assert!((two - 40.0).abs() < 1e-9, "got {two}");
+        assert!((two - 36.0).abs() < 1e-9, "got {two}");
 
         // Negative/default control: a non-finite levelDepend still falls back to 2.
         let fallback = calc_skill_effect_success_rate(
-            80.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, f64::NAN, 1.0,
+            50.0, false, 0.0, 1.0, false, false, false, 40.0, 50.0, 0.0, f64::NAN, 1.0,
             STAT_NONE, 20,
         );
         assert!((fallback - two).abs() < 1e-9, "got {fallback}");

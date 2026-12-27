@@ -5290,11 +5290,20 @@ fn apply_cubic_npc_debuff(
     if buff_ms == 0 {
         return;
     }
-    let Some((target_level, target_m_def, is_alive)) = state
+    let Some((target_level, target_m_def, base_con, base_men, base_wit, is_alive)) = state
         .npc_world
         .npcs
         .get(&target_npc_id)
-        .map(|n| (n.template.level, n.template.m_def, !n.dead))
+        .map(|n| {
+            (
+                n.template.level,
+                n.template.m_def,
+                n.template.base_con,
+                n.template.base_men,
+                n.template.base_wit,
+                !n.dead,
+            )
+        })
     else {
         return;
     };
@@ -5306,7 +5315,13 @@ fn apply_cubic_npc_debuff(
     {
         return;
     }
-    // Roll C4 debuff land rate against target NPC M.Def and level.
+    // Roll C4 debuff land rate using the cubic skill's save stat (MEN/WIT/CON).
+    let (resist_stat, target_stat) = match cubic_id {
+        4 => (l2_c4_rules_core::STAT_MEN, base_men),
+        5 | 6 | 7 => (l2_c4_rules_core::STAT_WIT, base_wit),
+        8 => (l2_c4_rules_core::STAT_CON, base_con),
+        _ => (l2_c4_rules_core::STAT_NONE, 20),
+    };
     let eff_m_def = target_m_def.max(1.0);
     let land_chance = l2_c4_rules_core::calc_skill_effect_success_rate(
         base_land_rate.clamp(1.0, 100.0),
@@ -5321,8 +5336,8 @@ fn apply_cubic_npc_debuff(
         f64::from(target_level),
         1.0,
         1.0,
-        l2_c4_rules_core::STAT_NONE,
-        20,
+        resist_stat,
+        target_stat,
     );
     let roll = state.npc_world.rng.next_f64() * 100.0;
     if !(land_chance > 0.0 && roll < land_chance) {

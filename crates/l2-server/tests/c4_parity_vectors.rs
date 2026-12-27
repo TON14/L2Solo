@@ -492,21 +492,24 @@ fn karma_vectors_match_rust() {
     let root = vectors();
     let karma = obj(&root, "karma");
     for case in arr(karma, "wash") {
+        let level = case.get("level").and_then(Value::as_i64).unwrap_or(1) as i32;
         assert_eq!(
-            i64::from(karma_wash_for_experience(i(case, "exp"))),
+            i64::from(karma_wash_for_experience(i(case, "exp"), level)),
             i(case, "expectedWash"),
-            "karma wash exp={}",
+            "karma wash exp={} level={level}",
             i(case, "exp")
         );
     }
     for case in arr(karma, "lost") {
+        let level = case.get("level").and_then(Value::as_i64).unwrap_or(1) as i32;
         assert_eq!(
             i64::from(karma_lost_for_experience(
                 i(case, "karma") as i32,
-                i(case, "exp")
+                i(case, "exp"),
+                level,
             )),
             i(case, "expectedLost"),
-            "karma lost karma={} exp={}",
+            "karma lost karma={} exp={} level={level}",
             i(case, "karma"),
             i(case, "exp")
         );

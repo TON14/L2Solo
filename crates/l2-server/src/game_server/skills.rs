@@ -6461,8 +6461,8 @@ pub(super) fn maybe_interrupt_player_cast_on_damage(
     attacker_id: u32,
     target_conn: u64,
     hp_lost: i32,
-    is_crit: bool,
-    is_magic: bool,
+    _is_crit: bool,
+    _is_magic: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let info = state.sessions.get(&target_conn).and_then(|s| {
@@ -6473,9 +6473,14 @@ pub(super) fn maybe_interrupt_player_cast_on_damage(
         }
         let actor = s.actor.as_ref()?;
         let tsnap = state.hot_world.get_entity(actor.char_id as u32)?;
-        Some((f64::from(tsnap.max_hp), actor.level, actor.combat.cancel_add))
+        Some((
+            f64::from(tsnap.max_hp),
+            actor.level,
+            actor.combat.men,
+            actor.combat.cancel_add,
+        ))
     });
-    let Some((target_max_hp, target_level, cancel_add)) = info else {
+    let Some((target_max_hp, target_level, target_men, cancel_add)) = info else {
         return;
     };
     let attacker_level = state
@@ -6496,8 +6501,8 @@ pub(super) fn maybe_interrupt_player_cast_on_damage(
         target_max_hp,
         target_level,
         attacker_level,
-        is_crit,
-        is_magic,
+        target_men,
+        1.0,
         cancel_add,
         roll,
     ) {
