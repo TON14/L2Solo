@@ -200,10 +200,14 @@ pub struct EffectStatModifiers {
     pub skill_mastery: f64,
     /// Multiplicative Skill Mastery chance factor (`skillMasteryMul`, e.g. Focus Skill Mastery 334).
     pub skill_mastery_mul: f64,
-    /// Multiplicative debuff vulnerability (`debuffVuln`, e.g. Touch of Life 341 = 0.7).
+    /// Multiplicative buff land-rate vulnerability (`buffVuln`).
+    pub buff_vuln_mul: f64,
+    /// Multiplicative debuff land-rate vulnerability (`debuffVuln`, e.g. Touch of Life 341 = 0.7).
     pub debuff_vuln_mul: f64,
-    /// Multiplicative cancel/dispel vulnerability (`cancelVuln`, e.g. Touch of Life 341 = 0.4).
+    /// Multiplicative buff dispel/cancel vulnerability (`cancelVuln`, e.g. Touch of Life 341 = 0.4).
     pub cancel_vuln_mul: f64,
+    /// Multiplicative debuff dispel/cancel vulnerability (`cancelDebuffVuln`).
+    pub cancel_debuff_vuln_mul: f64,
 }
 
 impl Default for EffectStatModifiers {
@@ -329,8 +333,10 @@ impl Default for EffectStatModifiers {
             hit_main_target: false,
             skill_mastery: 0.0,
             skill_mastery_mul: 1.0,
+            buff_vuln_mul: 1.0,
             debuff_vuln_mul: 1.0,
             cancel_vuln_mul: 1.0,
+            cancel_debuff_vuln_mul: 1.0,
         }
     }
 }
@@ -476,10 +482,34 @@ impl EffectStatModifiers {
             "hitMainTarget" => self.hit_main_target = value != 0.0,
             "skillMastery" => self.skill_mastery += value,
             "skillMasteryMul" => self.skill_mastery_mul *= value,
+            "buffVuln" => self.buff_vuln_mul *= value,
             "debuffVuln" => self.debuff_vuln_mul *= value,
             "cancelVuln" => self.cancel_vuln_mul *= value,
+            "cancelDebuffVuln" => self.cancel_debuff_vuln_mul *= value,
             _ => {}
         }
+    }
+
+    /// Per-category abnormal land-rate vulnerability (`p_resist_abnormal_by_category`).
+    #[inline]
+    pub fn abnormal_vuln_for_kind(&self, kind: EffectKind) -> f64 {
+        let raw = match kind {
+            EffectKind::Buff => self.buff_vuln_mul,
+            EffectKind::Debuff => self.debuff_vuln_mul,
+            _ => 1.0,
+        };
+        if raw.is_finite() { raw.max(0.0) } else { 1.0 }
+    }
+
+    /// Per-category dispel resistance/vulnerability (`p_resist_dispel_by_category`).
+    #[inline]
+    pub fn dispel_vuln_for_kind(&self, kind: EffectKind) -> f64 {
+        let raw = match kind {
+            EffectKind::Buff => self.cancel_vuln_mul,
+            EffectKind::Debuff => self.cancel_debuff_vuln_mul,
+            _ => 1.0,
+        };
+        if raw.is_finite() { raw.max(0.0) } else { 1.0 }
     }
 
     /// Trait vulnerability multiplier for a lowercased `*vuln` key (`1.0` when absent).
@@ -636,6 +666,7 @@ pub struct EffectImpairments {
     pub block_debuff: bool,
     pub block_hp: bool,
     pub block_mp: bool,
+    pub preserve_abnormal: bool,
 }
 
 impl EffectImpairments {
@@ -691,10 +722,18 @@ impl EffectImpairments {
             "blockDebuff" => self.block_debuff = true,
             "blockHp" => self.block_hp = true,
             "blockMp" => self.block_mp = true,
+            "preserveAbnormal" => self.preserve_abnormal = true,
             _ => {}
         }
     }
 
+}
+
+/// Returns `true` when an active effect grants `p_preserve_abnormal`
+/// (preserving buffs across death and consuming the preserving effect).
+#[inline]
+pub fn can_preserve_abnormal(impairments: &EffectImpairments) -> bool {
+    impairments.preserve_abnormal
 }
 
 /// Normal auto-attack / monster AI attack permission (`EffectRestrictions.canAttack`).
@@ -2006,5 +2045,30 @@ mod periodic_tick_tests {
         let mut fear_fd = fear;
         fear_fd.fake_death = true;
         assert!(!can_fear_flee(&fear_fd));
+    }
+
+    #[test]
+    fn category_vuln_and_preserve_abnormal_stay_separated() {
+        let mut mods = EffectStatModifiers::default();
+        mods.apply_stat("buffVuln", 0.5);
+        mods.apply_stat("debuffVuln", 0.7);
+        mods.apply_stat("cancelVuln", 0.4);
+        mods.apply_stat("cancelDebuffVuln", 1.3);
+        mods.apply_stat("buffVuln", f64::NAN);
+        mods.apply_stat("cancelDebuffVuln", f64::INFINITY);
+
+        assert!((mods.abnormal_vuln_for_kind(EffectKind::Buff) - 0.5).abs() < 1e-12);
+        assert!((mods.abnormal_vuln_for_kind(EffectKind::Debuff) - 0.7).abs() < 1e-12);
+        assert_eq!(mods.abnormal_vuln_for_kind(EffectKind::ItemPassive), 1.0);
+        assert!((mods.dispel_vuln_for_kind(EffectKind::Buff) - 0.4).abs() < 1e-12);
+        assert!((mods.dispel_vuln_for_kind(EffectKind::Debuff) - 1.3).abs() < 1e-12);
+        assert_eq!(mods.dispel_vuln_for_kind(EffectKind::ItemPassive), 1.0);
+
+        let mut imp = EffectImpairments::default();
+        assert!(!can_preserve_abnormal(&imp));
+        imp.absorb_bool_stat("preserveAbnormal", false);
+        assert!(!can_preserve_abnormal(&imp));
+        imp.absorb_bool_stat("preserveAbnormal", true);
+        assert!(can_preserve_abnormal(&imp));
     }
 }

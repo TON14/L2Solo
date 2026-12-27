@@ -35,7 +35,6 @@ const CONSOLE_ATTACK_FAILED: i32 = 158;
 const DOT_DEFAULT_INTERVAL_MS: u64 = 3000;
 pub(super) const HOT_DEFAULT_INTERVAL_MS: u64 = 1000;
 pub(super) const RAID_CURSE_SKILL_ID: u32 = 4215;
-pub(super) const BLESSING_OF_NOBLESSE_SKILL_ID: u32 = 1323;
 pub(super) const RAID_PETRIFICATION_SKILL_ID: u32 = 4515;
 const RAID_CURSE_DURATION_MS: u64 = 60 * 60 * 1000;
 const RAID_PETRIFICATION_DURATION_MS: u64 = 120 * 1000;
@@ -357,6 +356,9 @@ pub(super) fn build_effect_from_semantic_with_base_level(
             StatValue::Str(_) => {}
         }
     }
+    if semantic.fatal_dot && !bool_stats.iter().any(|(k, _)| k == "fatalDot") {
+        bool_stats.push(("fatalDot".to_string(), true));
+    }
     let conditional_stats = semantic
         .conditional_stats
         .iter()
@@ -579,7 +581,13 @@ pub(super) fn compute_impairments(effects: &[ActiveEffect], now_ms: u64) -> Effe
             if eff.kind == EffectKind::Debuff
                 || matches!(
                     k.as_str(),
-                    "immobile" | "blockControl" | "blockBuff" | "blockDebuff" | "blockHp" | "blockMp"
+                    "immobile"
+                        | "blockControl"
+                        | "blockBuff"
+                        | "blockDebuff"
+                        | "blockHp"
+                        | "blockMp"
+                        | "preserveAbnormal"
                 )
             {
                 imp.absorb_bool_stat(k, *v);
@@ -629,6 +637,21 @@ pub(super) fn player_area_damage_modifiers(session: &ConnSession, now_ms: u64) -
     }
     let mods = compute_modifiers(&session.effects, now_ms);
     (mods.area_damage_mul, mods.area_damage_diff)
+}
+
+/// Zeroes passive HP/MP regen rates while `p_block_getdamage` (`block_hp` / `block_mp`)
+/// is active on the session.
+pub(super) fn gate_regen_by_block_flags(
+    session: &ConnSession,
+    now_ms: u64,
+    hp_regen: f64,
+    mp_regen: f64,
+) -> (f64, f64) {
+    let imp = player_impairments(session, now_ms);
+    (
+        if can_change_hp(&imp) { hp_regen } else { 0.0 },
+        if can_change_mp(&imp) { mp_regen } else { 0.0 },
+    )
 }
 
 pub(super) fn player_impairments(session: &ConnSession, now_ms: u64) -> EffectImpairments {
@@ -727,6 +750,7 @@ struct EffectTargetLandInfo {
     base_men: f64,
     base_wit: f64,
     trait_resist_modifier: f64,
+    buff_vuln_mul: f64,
     debuff_vuln_mul: f64,
     is_attackable_npc: bool,
     is_undead: bool,
@@ -766,6 +790,7 @@ fn effect_target_land_info(
                 None,
             ),
             // Note: NPC templates in l2-world-data do not currently attach passive skills (e.g. 4122).
+            buff_vuln_mul: mods.buff_vuln_mul.max(0.0),
             debuff_vuln_mul: mods.debuff_vuln_mul.max(0.0),
             is_attackable_npc: tmpl.is_attackable(),
             is_undead: tmpl.undead,
@@ -819,6 +844,7 @@ fn effect_target_land_info(
                 trait_name,
                 Some(&actor.gear_stats),
             ),
+            buff_vuln_mul: actor.combat.buff_vuln_mul.max(0.0),
             debuff_vuln_mul: actor.combat.debuff_vuln_mul.max(0.0),
             is_attackable_npc: false,
             is_undead: false,
@@ -836,6 +862,7 @@ fn effect_target_land_info(
         base_men: 20.0,
         base_wit: 20.0,
         trait_resist_modifier: 1.0,
+        buff_vuln_mul: 1.0,
         debuff_vuln_mul: 1.0,
         is_attackable_npc: false,
         is_undead: false,
@@ -940,7 +967,17 @@ pub(super) fn roll_effect_land(
         STAT_WIT => (STAT_WIT, js_round(target_info.base_wit).clamp(0.0, 99.0) as i32),
         _ => (STAT_NONE, 20),
     };
-    let resist_mod = target_info.trait_resist_modifier * target_info.debuff_vuln_mul;
+    let incoming_kind = match semantic.effect_type.as_deref() {
+        Some("buff") => EffectKind::Buff,
+        Some("item_passive") => EffectKind::ItemPassive,
+        _ => EffectKind::Debuff,
+    };
+    let cat_mods = EffectStatModifiers {
+        buff_vuln_mul: target_info.buff_vuln_mul,
+        debuff_vuln_mul: target_info.debuff_vuln_mul,
+        ..EffectStatModifiers::default()
+    };
+    let resist_mod = target_info.trait_resist_modifier * cat_mods.abnormal_vuln_for_kind(incoming_kind);
     let chance = calc_skill_effect_success_rate(
         semantic.base_land_rate.unwrap_or(100.0),
         magic,
@@ -1966,6 +2003,11 @@ pub(super) fn refresh_player_after_effect_change(
                     view.hp_regen_per_s,
                     view.mp_regen_per_s,
                 );
+                let (ch_hp_regen, ch_mp_regen) = state
+                    .sessions
+                    .get(&conn_id)
+                    .map(|s| gate_regen_by_block_flags(s, now_ms, ch_hp_regen, ch_mp_regen))
+                    .unwrap_or((ch_hp_regen, ch_mp_regen));
                 let _ = state.hot_world.set_regen(
                     entity_id,
                     ch_hp_regen as f32,
@@ -2842,18 +2884,28 @@ pub(super) fn clear_effects_preserving_henna(effects: &mut Vec<ActiveEffect>) ->
     effects.len() != before
 }
 
-/// Clears active effects on player death. If `Blessing of Noblesse` (1323) is
-/// active and unexpired, consumes 1323 and removes debuffs while preserving all
-/// remaining buffs (songs/dances/buffs) and Henna stats.
+/// Returns `true` when `eff` carries an active `p_preserve_abnormal` flag
+/// (`bool_stats` `"preserveAbnormal"` or legacy `Blessing of Noblesse` 1323).
+fn effect_preserves_abnormal(eff: &ActiveEffect, now_ms: u64) -> bool {
+    eff.kind == EffectKind::Buff
+        && !eff.toggle
+        && eff.expires_at_ms.is_none_or(|exp| exp > now_ms)
+        && eff
+            .bool_stats
+            .iter()
+            .any(|(k, v)| k == "preserveAbnormal" && *v)
+}
+
+/// Clears active effects on player death. If any active unexpired buff carries
+/// `p_preserve_abnormal` (e.g. Blessing of Noblesse 1323), consumes the
+/// preserving effect(s) and removes debuffs while preserving all remaining
+/// buffs (songs/dances/buffs) and Henna stats.
 /// Returns `(changed, preserved_buffs)`.
 pub(super) fn clear_effects_on_death(effects: &mut Vec<ActiveEffect>, now_ms: u64) -> (bool, bool) {
-    let has_noblesse_blessing = effects.iter().any(|e| {
-        e.id == BLESSING_OF_NOBLESSE_SKILL_ID
-            && e.kind == EffectKind::Buff
-            && !e.toggle
-            && e.expires_at_ms.is_none_or(|exp| exp > now_ms)
-    });
-    if !has_noblesse_blessing {
+    let imp = compute_impairments(effects, now_ms);
+    let has_preserve = l2_hot_combat_core::can_preserve_abnormal(&imp)
+        && effects.iter().any(|e| effect_preserves_abnormal(e, now_ms));
+    if !has_preserve {
         return (clear_effects_preserving_henna(effects), false);
     }
     let before = effects.len();
@@ -2861,7 +2913,7 @@ pub(super) fn clear_effects_on_death(effects: &mut Vec<ActiveEffect>, now_ms: u6
         if e.kind == EffectKind::ItemPassive && e.key == super::henna::HENNA_EFFECT_KEY {
             return true;
         }
-        if e.id == BLESSING_OF_NOBLESSE_SKILL_ID && e.kind == EffectKind::Buff {
+        if effect_preserves_abnormal(e, now_ms) {
             return false;
         }
         e.kind == EffectKind::Buff
@@ -2909,6 +2961,7 @@ struct PendingPeriodicTick {
     amount: f64,
     source_id: u32,
     effect_id: u32,
+    fatal_dot: bool,
 }
 
 fn advance_periodic_slot(
@@ -2917,6 +2970,7 @@ fn advance_periodic_slot(
     kind: PeriodicKind,
     source_id: u32,
     effect_id: u32,
+    fatal_dot: bool,
     events: &mut Vec<PendingPeriodicTick>,
 ) {
     let Some(tick) = slot.as_mut() else {
@@ -2931,6 +2985,7 @@ fn advance_periodic_slot(
         amount,
         source_id,
         effect_id,
+        fatal_dot,
     });
     if !more {
         *slot = None;
@@ -3011,6 +3066,7 @@ fn collect_player_periodic_events(
         for eff in &mut session.effects {
             let source_id = eff.source_id;
             let effect_id = eff.id;
+            let fatal_dot = eff.bool_stats.iter().any(|(k, v)| k == "fatalDot" && *v);
             let mut local = Vec::new();
             advance_periodic_slot(
                 &mut eff.dot,
@@ -3018,6 +3074,7 @@ fn collect_player_periodic_events(
                 PeriodicKind::Dot,
                 source_id,
                 effect_id,
+                fatal_dot,
                 &mut local,
             );
             advance_periodic_slot(
@@ -3026,6 +3083,7 @@ fn collect_player_periodic_events(
                 PeriodicKind::Hot,
                 source_id,
                 effect_id,
+                false,
                 &mut local,
             );
             advance_periodic_slot(
@@ -3034,6 +3092,7 @@ fn collect_player_periodic_events(
                 PeriodicKind::ManaDot,
                 source_id,
                 effect_id,
+                false,
                 &mut local,
             );
             advance_periodic_slot(
@@ -3042,6 +3101,7 @@ fn collect_player_periodic_events(
                 PeriodicKind::ManaHot,
                 source_id,
                 effect_id,
+                false,
                 &mut local,
             );
             for tick in local {
@@ -3061,6 +3121,7 @@ fn collect_npc_periodic_events(
         for eff in effects.iter_mut() {
             let source_id = eff.source_id;
             let effect_id = eff.id;
+            let fatal_dot = eff.bool_stats.iter().any(|(k, v)| k == "fatalDot" && *v);
             let mut local = Vec::new();
             advance_periodic_slot(
                 &mut eff.dot,
@@ -3068,6 +3129,7 @@ fn collect_npc_periodic_events(
                 PeriodicKind::Dot,
                 source_id,
                 effect_id,
+                fatal_dot,
                 &mut local,
             );
             advance_periodic_slot(
@@ -3076,6 +3138,7 @@ fn collect_npc_periodic_events(
                 PeriodicKind::Hot,
                 source_id,
                 effect_id,
+                false,
                 &mut local,
             );
             advance_periodic_slot(
@@ -3084,6 +3147,7 @@ fn collect_npc_periodic_events(
                 PeriodicKind::ManaDot,
                 source_id,
                 effect_id,
+                false,
                 &mut local,
             );
             advance_periodic_slot(
@@ -3092,6 +3156,7 @@ fn collect_npc_periodic_events(
                 PeriodicKind::ManaHot,
                 source_id,
                 effect_id,
+                false,
                 &mut local,
             );
             for tick in local {
@@ -3135,11 +3200,15 @@ fn apply_player_periodic_events(
                 if !can_change_hp(&target_imp) {
                     continue;
                 }
-                let taken = dot_tick_damage(f64::from(snap.hp), tick.amount, false) as f32;
+                let taken = dot_tick_damage(f64::from(snap.hp), tick.amount, tick.fatal_dot) as f32;
                 if taken <= 0.0 {
                     continue;
                 }
-                let new_hp = (snap.hp - taken).max(1.0);
+                let new_hp = if tick.fatal_dot {
+                    (snap.hp - taken).max(0.0)
+                } else {
+                    (snap.hp - taken).max(1.0)
+                };
                 let _ = state.hot_world.set_vitals(
                     char_id,
                     new_hp,
@@ -3159,6 +3228,21 @@ fn apply_player_periodic_events(
                     f64::from(snap.max_cp),
                 );
                 queue_send(&mut state.sessions, target_conn, &status, outbound);
+                if tick.fatal_dot && new_hp <= 0.0 {
+                    super::movement::apply_lethal_env_damage(
+                        world_data,
+                        store,
+                        state,
+                        target_conn,
+                        i64::from(char_id),
+                        char_id,
+                        snap.flags,
+                        now_ms,
+                        false,
+                        outbound,
+                    );
+                    continue;
+                }
                 if wake_player_sleep(state, target_conn) {
                     refresh_player_after_effect_change(
                         world_data,
@@ -3287,6 +3371,8 @@ fn apply_player_periodic_events(
 /// Applies due periodic ticks on NPC/summon targets. DoT damage is attributed
 /// to `source_id` for aggro/combat entry but does not wake a sleeping NPC.
 fn apply_npc_periodic_events(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     now_ms: u64,
     events: Vec<(u32, PendingPeriodicTick)>,
@@ -3300,6 +3386,7 @@ fn apply_npc_periodic_events(
             continue;
         }
         let attackable = npc.template.is_attackable();
+        let killable = npc.template.is_killable();
         let Some(snap) = state.hot_world.get_entity(npc_id) else {
             continue;
         };
@@ -3309,11 +3396,35 @@ fn apply_npc_periodic_events(
                 if !can_change_hp(&npc_imp) {
                     continue;
                 }
-                let taken = dot_tick_damage(f64::from(snap.hp), tick.amount, false) as f32;
+                let can_kill = tick.fatal_dot && killable;
+                let taken = dot_tick_damage(f64::from(snap.hp), tick.amount, can_kill) as f32;
                 if taken <= 0.0 {
                     continue;
                 }
-                ((snap.hp - taken).max(1.0), snap.mp)
+                if can_kill && snap.hp - taken <= 0.0 {
+                    super::combat::apply_damage_with_stats_overhit_flags(
+                        world_data,
+                        store,
+                        state,
+                        tick.source_id,
+                        npc_id,
+                        taken.ceil().max(1.0) as i32,
+                        now_ms,
+                        false,
+                        false,
+                        false,
+                        outbound,
+                    );
+                    continue;
+                }
+                (
+                    if can_kill {
+                        (snap.hp - taken).max(0.0)
+                    } else {
+                        (snap.hp - taken).max(1.0)
+                    },
+                    snap.mp,
+                )
             }
             PeriodicKind::Hot => {
                 if !can_change_hp(&npc_imp) {
@@ -3402,7 +3513,7 @@ pub(super) fn tick_effects(
     let player_ticks = collect_player_periodic_events(state, now_ms);
     apply_player_periodic_events(world_data, store, state, now_ms, player_ticks, outbound);
     let npc_ticks = collect_npc_periodic_events(state, now_ms);
-    apply_npc_periodic_events(state, now_ms, npc_ticks, outbound);
+    apply_npc_periodic_events(world_data, store, state, now_ms, npc_ticks, outbound);
 
     let mut refresh_conns: Vec<(u64, bool)> = Vec::new();
     for (&conn_id, session) in &mut state.sessions {
@@ -4198,11 +4309,26 @@ mod tests {
             mk(1376, "heroic_dread", EffectKind::Debuff, "fear", false, Some(now + 30_000)),
             mk(312, "vicious_stance", EffectKind::Buff, "buff", true, None),
         ];
+        with_blessing[0].bool_stats.push(("preserveAbnormal".to_string(), true));
         let (changed, preserved) = clear_effects_on_death(&mut with_blessing, now);
         assert!(changed);
         assert!(preserved);
         let kept_keys: Vec<&str> = with_blessing.iter().map(|e| e.key.as_str()).collect();
         assert_eq!(kept_keys, vec!["might", super::super::henna::HENNA_EFFECT_KEY]);
+
+        // Generic non-1323 preserveAbnormal effect also preserves buffs and is consumed itself.
+        let mut custom_preserve = vec![
+            mk(9999, "custom_preserve", EffectKind::Buff, "buff", false, Some(now + 60_000)),
+            mk(1068, "might", EffectKind::Buff, "buff", false, Some(now + 60_000)),
+            mk(129, "poison", EffectKind::Debuff, "poison", false, Some(now + 30_000)),
+        ];
+        custom_preserve[0].bool_stats.push(("preserveAbnormal".to_string(), true));
+        let (c_changed, c_preserved) = clear_effects_on_death(&mut custom_preserve, now);
+        assert!(c_changed && c_preserved);
+        assert_eq!(
+            custom_preserve.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            vec!["might"]
+        );
 
         let mut without_blessing = vec![
             mk(1068, "might", EffectKind::Buff, "buff", false, Some(now + 60_000)),
@@ -4517,9 +4643,9 @@ mod tests {
         state.char_to_conn.insert(i64::from(pid), 1);
         let mut out = Vec::new();
         let events = vec![
-            (1, pid, PendingPeriodicTick { kind: PeriodicKind::Dot, amount: 50.0, source_id: 2, effect_id: 1168 }),
-            (1, pid, PendingPeriodicTick { kind: PeriodicKind::Hot, amount: 50.0, source_id: 2, effect_id: 1077 }),
-            (1, pid, PendingPeriodicTick { kind: PeriodicKind::ManaDot, amount: 40.0, source_id: 2, effect_id: 1167 }),
+            (1, pid, PendingPeriodicTick { kind: PeriodicKind::Dot, amount: 50.0, source_id: 2, effect_id: 1168, fatal_dot: false }),
+            (1, pid, PendingPeriodicTick { kind: PeriodicKind::Hot, amount: 50.0, source_id: 2, effect_id: 1077, fatal_dot: false }),
+            (1, pid, PendingPeriodicTick { kind: PeriodicKind::ManaDot, amount: 40.0, source_id: 2, effect_id: 1167, fatal_dot: false }),
         ];
         apply_player_periodic_events(&wd, &store_m, &mut state, now, events, &mut out);
         let snap1 = state.hot_world.get_entity(pid).unwrap();
@@ -4529,9 +4655,9 @@ mod tests {
         // Switch to blockMp only: MP ticks blocked, HP HoT allowed.
         state.sessions.get_mut(&1).unwrap().effects = vec![mk(9011, "mp_block", EffectKind::Buff, None, vec![("blockMp", true)])];
         let events2 = vec![
-            (1, pid, PendingPeriodicTick { kind: PeriodicKind::Hot, amount: 50.0, source_id: 2, effect_id: 1077 }),
-            (1, pid, PendingPeriodicTick { kind: PeriodicKind::ManaHot, amount: 40.0, source_id: 2, effect_id: 1078 }),
-            (1, pid, PendingPeriodicTick { kind: PeriodicKind::ManaDot, amount: 40.0, source_id: 2, effect_id: 1167 }),
+            (1, pid, PendingPeriodicTick { kind: PeriodicKind::Hot, amount: 50.0, source_id: 2, effect_id: 1077, fatal_dot: false }),
+            (1, pid, PendingPeriodicTick { kind: PeriodicKind::ManaHot, amount: 40.0, source_id: 2, effect_id: 1078, fatal_dot: false }),
+            (1, pid, PendingPeriodicTick { kind: PeriodicKind::ManaDot, amount: 40.0, source_id: 2, effect_id: 1167, fatal_dot: false }),
         ];
         apply_player_periodic_events(&wd, &store_m, &mut state, now, events2, &mut out);
         let snap2 = state.hot_world.get_entity(pid).unwrap();
@@ -4671,6 +4797,140 @@ mod tests {
         let doubled_dur = state.npc_world.npc_effects[&mob_id][0].expires_at_ms.unwrap() - 1_000;
         assert!(base_dur > 0);
         assert_eq!(doubled_dur, base_dur * 2, "double_duration must double timed effect duration");
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(format!("{}-wal", db.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db.display()));
+    }
+
+    #[test]
+    fn fatal_dot_kills_player_while_normal_dot_clamps_to_1hp_and_regen_respects_block() {
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let wd = LoadedWorldData::load_from_dir(&data_dir).expect("load data");
+        let now = 20_000u64;
+        let db = std::env::temp_dir().join(format!(
+            "l2solo_fatal_dot_{}_{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (store, _) = WorldStore::open(&db).expect("open temp store");
+        let store_m = Arc::new(Mutex::new(store));
+        let mut hot_world =
+            l2_hot_world_core::HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let pid = 2_000_202u32;
+        let _ = hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: pid,
+            flags: FLAG_ALIVE,
+            hp: 10.0,
+            max_hp: 500.0,
+            mp: 100.0,
+            max_mp: 200.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 5.0,
+            mp_regen: 3.0,
+            cp_regen: 0.0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        let wall_clock = WallClock::new();
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: std::collections::HashMap::new(),
+            char_to_conn: std::collections::HashMap::new(),
+            hot_world,
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: super::super::npc_world::NpcWorld::new(1),
+            ground_items: super::super::ground_items::GroundItemWorld::new(),
+            geodata: super::super::geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(now),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: std::collections::HashMap::new(),
+            last_checkpoint_ms: now,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: std::collections::HashSet::new(),
+            aoi_desired_npcs: std::collections::HashSet::new(),
+            aoi_desired_ground_items: std::collections::HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let mut sess = ConnSession::new([0u8; 8]);
+        sess.phase = ConnPhase::InWorld;
+        state.sessions.insert(1, sess);
+        state.char_to_conn.insert(i64::from(pid), 1);
+        let mut out = Vec::new();
+
+        // Check gate_regen_by_block_flags positive and negative controls.
+        assert_eq!(gate_regen_by_block_flags(&state.sessions[&1], now, 5.0, 3.0), (5.0, 3.0));
+        state.sessions.get_mut(&1).unwrap().effects.push(ActiveEffect {
+            key: "blk_hp".to_string(),
+            id: 9010,
+            level: 1,
+            name: "blk_hp".to_string(),
+            kind: EffectKind::Buff,
+            category: "buff".to_string(),
+            stack_family: None,
+            stack_order: 1.0,
+            dispellable: true,
+            toggle: false,
+            stats: vec![],
+            conditional_stats: vec![],
+            bool_stats: vec![("blockHp".to_string(), true)],
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: 0,
+            expires_at_ms: Some(now + 10_000),
+            sequence: 1,
+        });
+        assert_eq!(gate_regen_by_block_flags(&state.sessions[&1], now, 5.0, 3.0), (0.0, 3.0));
+        state.sessions.get_mut(&1).unwrap().effects.clear();
+
+        // Negative control: normal DoT (fatal_dot=false) clamps HP at 1 and leaves player alive.
+        apply_player_periodic_events(
+            &wd,
+            &store_m,
+            &mut state,
+            now,
+            vec![(1, pid, PendingPeriodicTick { kind: PeriodicKind::Dot, amount: 50.0, source_id: 0, effect_id: 1168, fatal_dot: false })],
+            &mut out,
+        );
+        let snap_normal = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!(snap_normal.hp, 1.0, "normal t_hp DoT must clamp at 1 HP");
+        assert_ne!(snap_normal.flags & l2_hot_world_core::FLAG_ALIVE, 0, "normal t_hp DoT must not kill");
+
+        // Positive control: Quest Fatal Poison (4082) carries fatalDot bool stat and kills at 0 HP.
+        let sem_4082 = l2_skills_core::skill_rules::resolve_rule(4082, 1, "Poison of Death", 0.0, 4200000.0, true, 600.0);
+        assert!(sem_4082.fatal_dot, "skill 4082 must resolve with fatal_dot = true");
+        apply_player_periodic_events(
+            &wd,
+            &store_m,
+            &mut state,
+            now,
+            vec![(1, pid, PendingPeriodicTick { kind: PeriodicKind::Dot, amount: 50.0, source_id: 0, effect_id: 4082, fatal_dot: true })],
+            &mut out,
+        );
+        let snap_fatal = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!(snap_fatal.hp, 0.0, "fatal t_hp_fatal DoT must drop HP to 0");
+        assert_eq!(snap_fatal.flags & l2_hot_world_core::FLAG_ALIVE, 0, "fatal t_hp_fatal DoT must kill player");
+
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db.display()));

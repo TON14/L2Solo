@@ -425,6 +425,16 @@ pub fn c4_dispel_effect_chance(
     (base_prob + d_lv * 2.0 + time_bonus).clamp(25.0, 75.0)
 }
 
+/// C4 `i_dispel_all` per-effect dispel chance: `max(20, (caster_ml - effect_ml) * 2 + 75)`.
+/// Effects with `target_effect_magic_level < 0` are immune (`0.0`).
+#[inline]
+pub fn c4_dispel_all_chance(caster_magic_level: i64, target_effect_magic_level: i64) -> f64 {
+    if target_effect_magic_level < 0 {
+        return 0.0;
+    }
+    ((caster_magic_level - target_effect_magic_level) * 2 + 75).max(20) as f64
+}
+
 /// `C4Spec.Skills.baneRate`: `clamp(180 / (1 + level), 40, 95)`.
 #[inline]
 pub fn bane_rate(level: i64) -> f64 {
@@ -1265,5 +1275,14 @@ mod tests {
             ..restricted_state
         };
         assert_eq!(evaluate_active_skill_requirements(&free_state, &req), None);
+    }
+
+    #[test]
+    fn c4_dispel_all_chance_handles_immunity_and_level_floor() {
+        assert_eq!(c4_dispel_all_chance(70, -1), 0.0);
+        assert_eq!(c4_dispel_all_chance(70, 70), 75.0);
+        assert_eq!(c4_dispel_all_chance(75, 70), 85.0);
+        assert_eq!(c4_dispel_all_chance(10, 70), 20.0);
+        assert_eq!(c4_dispel_all_chance(50, 70), 35.0);
     }
 }

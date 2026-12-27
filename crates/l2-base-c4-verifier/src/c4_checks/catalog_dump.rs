@@ -3281,10 +3281,156 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     let stat_sources_ast = extract_non_test_ast_symbols(&server_gs.join("stat_sources.rs"))?;
     let packets_ast = extract_non_test_ast_symbols(&server_gs.join("packets.rs"))?;
     let client_requests_ast = extract_non_test_ast_symbols(&server_gs.join("client_requests.rs"))?;
+    let movement_ast = extract_non_test_ast_symbols(&server_gs.join("movement.rs"))?;
+    let damage_modifiers_ast =
+        extract_non_test_ast_symbols(&server_gs.join("damage_modifiers.rs"))?;
 
     // Per-file call-edge checks evaluated before moving the three ASTs into `ast` (zero clone).
-    // Note: `p_block_getdamage` and `p_area_damage` are intentionally omitted until environmental
-    // zones, fall damage, and passive regen enforce them uniformly.
+    let mut imp_pet = EffectImpairments::default();
+    imp_pet.absorb_control("petrification", "paralyze");
+    let mut imp_bh = EffectImpairments::default();
+    imp_bh.absorb_bool_stat("blockHp", true);
+    let mut imp_bm = EffectImpairments::default();
+    imp_bm.absorb_bool_stat("blockMp", true);
+    if imp_bh.block_hp
+        && imp_bm.block_mp
+        && !l2_hot_combat_core::can_change_hp(&imp_bh)
+        && l2_hot_combat_core::can_change_mp(&imp_bh)
+        && l2_hot_combat_core::can_change_hp(&imp_bm)
+        && !l2_hot_combat_core::can_change_mp(&imp_bm)
+        && combat_ast.called_fns.contains("can_take_damage")
+        && effects_ast.called_fns.contains("can_change_hp")
+        && effects_ast.called_fns.contains("can_change_mp")
+        && effects_ast.called_fns.contains("gate_regen_by_block_flags")
+        && skills_ast.called_fns.contains("can_change_hp")
+        && skills_ast.called_fns.contains("can_change_mp")
+        && movement_ast.called_fns.contains("can_change_hp")
+        && movement_ast.called_fns.contains("can_change_mp")
+    {
+        effect_ops.insert("p_block_getdamage".to_string());
+    }
+    let rule_295 = resolve_rule(295, 1, "Iron Body", 0.0, 0.0, false, 0.0);
+    let rule_311 = resolve_rule(311, 1, "Dance of Protection", 0.0, 0.0, false, 0.0);
+    if stat_key_mutates_modifiers("areaDamageMul")
+        && stat_key_mutates_modifiers("areaDamageDiff")
+        && (l2_hot_combat_core::apply_area_damage_mod(100.0, 0.6, -30.0) - 30.0).abs() < 1e-9
+        && rule_295.stats.iter().any(|(k, _)| k == "areaDamageMul")
+        && rule_311.stats.iter().any(|(k, _)| k == "areaDamageDiff")
+        && movement_ast.called_fns.contains("player_area_damage_modifiers")
+        && movement_ast.called_fns.contains("evaluate_fall_with_area_damage")
+        && movement_ast.called_fns.contains("apply_area_damage_mod")
+    {
+        effect_ops.insert("p_area_damage".to_string());
+    }
+    let mut imp_pa = EffectImpairments::default();
+    imp_pa.absorb_bool_stat("preserveAbnormal", true);
+    let rule_1323 = resolve_rule(1323, 1, "Blessing of Noblesse", 0.0, 0.0, true, 400.0);
+    if l2_hot_combat_core::can_preserve_abnormal(&imp_pa)
+        && !l2_hot_combat_core::can_preserve_abnormal(&EffectImpairments::default())
+        && rule_1323.stats.iter().any(|(k, _)| k == "preserveAbnormal")
+        && effects_ast.called_fns.contains("can_preserve_abnormal")
+        && combat_ast.called_fns.contains("clear_effects_on_death")
+        && movement_ast.called_fns.contains("clear_effects_on_death")
+    {
+        effect_ops.insert("p_preserve_abnormal".to_string());
+    }
+    let mut cat_mods = EffectStatModifiers::default();
+    cat_mods.apply_stat("buffVuln", 0.5);
+    cat_mods.apply_stat("debuffVuln", 0.7);
+    cat_mods.apply_stat("cancelVuln", 0.4);
+    cat_mods.apply_stat("cancelDebuffVuln", 1.3);
+    let rule_341 = resolve_rule(341, 1, "Touch of Life", 0.0, 0.0, false, 40.0);
+    let rule_1338 = resolve_rule(1338, 1, "Arcane Chaos", 0.0, 0.0, true, 600.0);
+    if stat_key_mutates_modifiers("buffVuln")
+        && stat_key_mutates_modifiers("debuffVuln")
+        && (cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Buff) - 0.5).abs() < 1e-9
+        && (cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Debuff) - 0.7).abs() < 1e-9
+        && rule_341.stats.iter().any(|(k, _)| k == "debuffVuln")
+        && rule_1338.stats.iter().any(|(k, _)| k == "debuffVuln")
+        && effects_ast.read_members.contains("buff_vuln_mul")
+        && effects_ast.read_members.contains("debuff_vuln_mul")
+        && effects_ast.called_fns.contains("abnormal_vuln_for_kind")
+    {
+        effect_ops.insert("p_resist_abnormal_by_category".to_string());
+    }
+    if stat_key_mutates_modifiers("cancelVuln")
+        && stat_key_mutates_modifiers("cancelDebuffVuln")
+        && (cat_mods.dispel_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Buff) - 0.4).abs() < 1e-9
+        && (cat_mods.dispel_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Debuff) - 1.3).abs() < 1e-9
+        && rule_341.stats.iter().any(|(k, _)| k == "cancelVuln")
+        && rule_1338.stats.iter().any(|(k, _)| k == "cancelVuln")
+        && skills_ast.read_members.contains("cancel_vuln_mul")
+        && skills_ast.read_members.contains("cancel_debuff_vuln_mul")
+        && skills_ast.called_fns.contains("dispel_vuln_for_kind")
+        && skills_ast.called_fns.contains("select_cancel_effects_with_vuln")
+    {
+        effect_ops.insert("p_resist_dispel_by_category".to_string());
+    }
+    let rule_319 = resolve_rule(319, 1, "Agile Movement", 0.0, 0.0, false, 0.0);
+    if stat_key_mutates_modifiers("pAccuracyCombatAdd")
+        && stat_sources_ast.called_fns.contains("passive_requires_met")
+        && stat_sources_ast.called_fns.contains("eval_gear_requirements")
+        && rule_319
+            .requires
+            .is_some_and(|r| r.armor_kind == Some("Armor.Light"))
+        && rule_319.stats.iter().any(|(k, _)| k == "pAccuracyCombatAdd")
+    {
+        effect_ops.insert("p_physical_armor_hit".to_string());
+    }
+    let rule_225 = resolve_rule(225, 1, "Acrobatic Move", 0.0, 0.0, false, 0.0);
+    if stat_key_mutates_modifiers("pEvasionRateAdd")
+        && stat_sources_ast.called_fns.contains("cond_stat_condition_met")
+        && packets_ast.called_fns.contains("has_movement_conditioned_stats")
+        && stat_sources_ast.read_members.contains("moving")
+        && stat_sources_ast.read_members.contains("walking")
+        && rule_225
+            .conditional_stats
+            .iter()
+            .any(|c| c.condition.moving == Some(true) && c.condition.walking == Some(false))
+    {
+        effect_ops.insert("p_avoid_by_move_mode".to_string());
+    }
+    let rule_1043 = resolve_rule(1043, 1, "Holy Weapon", 0.0, 0.0, true, 400.0);
+    let rule_359 = resolve_rule(359, 1, "Eye of Hunter", 0.0, 0.0, false, 0.0);
+    let rule_360 = resolve_rule(360, 1, "Eye of Slayer", 0.0, 0.0, false, 0.0);
+    if stat_key_mutates_modifiers("pAtkUndeadMul")
+        && stat_key_mutates_modifiers("pAtk-dragons")
+        && damage_modifiers_ast.called_fns.contains("target_modifier_from_parts")
+        && rule_1043.stats.iter().any(|(k, _)| k == "pAtkUndeadMul")
+        && rule_359.stats.iter().any(|(k, _)| k == "pAtk-insects")
+        && rule_360.stats.iter().any(|(k, _)| k == "pAtk-dragons")
+    {
+        effect_ops.insert("p_attack_attribute".to_string());
+    }
+    let rule_4094 = resolve_rule(4094, 1, "NPC Cancel", 0.0, 0.0, true, 600.0);
+    let rule_4147 = resolve_rule(4147, 1, "Area Dispel", 0.0, 0.0, false, 200.0);
+    if l2_skills_core::lifecycle::c4_dispel_all_chance(70, -1) == 0.0
+        && (l2_skills_core::lifecycle::c4_dispel_all_chance(70, 70) - 75.0).abs() < 1e-9
+        && (l2_skills_core::lifecycle::c4_dispel_all_chance(10, 70) - 20.0).abs() < 1e-9
+        && rule_4094.dispel_all
+        && rule_4147.dispel_all
+        && skills_ast.read_members.contains("dispel_all")
+        && skills_ast.called_fns.contains("c4_dispel_all_chance")
+    {
+        effect_ops.insert("i_dispel_all".to_string());
+    }
+    let rule_314 = resolve_rule(314, 1, "Fatal Counter", 2908.0, 0.0, false, 900.0);
+    if (l2_hot_combat_core::physical_attack_hp_link_multiplier(1000.0, 1000.0)).abs() < 1e-9
+        && (l2_hot_combat_core::physical_attack_hp_link_multiplier(400.0, 1000.0) - 1.0).abs() < 1e-9
+        && (l2_hot_combat_core::physical_attack_hp_link_multiplier(100.0, 1000.0) - 1.6).abs() < 1e-9
+        && rule_314.hp_link
+        && skills_ast.read_members.contains("hp_link")
+        && skills_ast.called_fns.contains("physical_attack_hp_link_multiplier")
+    {
+        effect_ops.insert("i_physical_attack_hp_link".to_string());
+    }
+    let rule_4082 = resolve_rule(4082, 1, "Poison of Death", 0.0, 0.0, true, 600.0);
+    if rule_4082.fatal_dot
+        && effects_ast.read_members.contains("fatal_dot")
+        && effects_ast.called_fns.contains("apply_lethal_env_damage")
+    {
+        effect_ops.insert("t_hp_fatal".to_string());
+    }
     let mut imp_pet = EffectImpairments::default();
     imp_pet.absorb_control("petrification", "paralyze");
     let mut imp_bb = EffectImpairments::default();
@@ -3493,10 +3639,32 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     if ast.idents.contains("lethal_strike") || ast.idents.contains("lethal_strike_with_cp") {
         effect_ops.insert("i_lethal".to_string());
     }
+    let rule_343 = resolve_rule(343, 1, "Lethal Shot", 0.0, 0.0, false, 900.0);
+    let rule_344 = resolve_rule(344, 1, "Lethal Blow", 0.0, 0.0, false, 40.0);
+    if ast.called_fns.contains("try_apply_lethal_strike")
+        && ast.called_fns.contains("lethal_strike_with_cp")
+        && matches!(
+            rule_343.lethal,
+            Some(l2_skills_core::skill_rules::LethalDef::KillChance(_))
+        )
+        && matches!(
+            rule_344.lethal,
+            Some(l2_skills_core::skill_rules::LethalDef::KillChance(_))
+        )
+    {
+        effect_ops.insert("i_death".to_string());
+    }
     if ast.read_members.contains("over_hit")
         && ast.called_fns.contains("apply_damage_with_stats_overhit_flags")
     {
         effect_ops.insert("i_p_attack_over_hit".to_string());
+        if ast.read_members.contains("magic_skill")
+            && resolve_rule(1264, 1, "Solar Spark", 0.0, 0.0, true, 750.0).over_hit
+            && resolve_rule(1292, 1, "Elemental Symphony", 0.0, 0.0, true, 900.0).over_hit
+            && resolve_rule(1339, 1, "Fire Vortex", 0.0, 0.0, true, 900.0).over_hit
+        {
+            effect_ops.insert("i_m_attack_over_hit".to_string());
+        }
     }
     if ast.field_names.contains("fake_death") || ast.idents.contains("is_fake_dead") {
         effect_ops.insert("i_fake_death".to_string());
@@ -3535,7 +3703,9 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     {
         effect_ops.insert("c_hp".to_string());
     }
+    let rule_296 = resolve_rule(296, 1, "Rest of Chameleon", 0.0, 0.0, false, 0.0);
     if ast.called_fns.contains("should_stop_toggle")
+        && ast.called_fns.contains("toggle_mp_drain")
         && ast.called_fns.contains("set_posture")
         && l2_c4_rules_core::should_stop_toggle(true, false, 100.0, 100.0, 100.0, 0.0, 0.0, true)
         && ast.read_members.contains("stop_at_full_hp")
@@ -3543,6 +3713,13 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && stat_key_mutates_modifiers("regHpAdd")
     {
         effect_ops.insert("c_rest".to_string());
+        if ast.read_members.contains("silent_moving")
+            && rule_296.operate_type.as_deref() == Some("toggle")
+            && rule_296.stats.iter().any(|(k, _)| k == "relaxing")
+            && rule_296.stats.iter().any(|(k, _)| k == "silentMoving")
+        {
+            effect_ops.insert("c_chameleon_rest".to_string());
+        }
     }
     if ast.field_names.contains("mana_dot") || ast.field_names.contains("mana_hot") {
         effect_ops.insert("t_mp".to_string());
@@ -5041,6 +5218,20 @@ mod tests {
             "p_avoid_rate_by_hp2",
             "p_attack_speed_by_hp2",
             "i_restoration_random",
+            "p_area_damage",
+            "p_block_getdamage",
+            "p_physical_armor_hit",
+            "p_preserve_abnormal",
+            "p_resist_abnormal_by_category",
+            "p_resist_dispel_by_category",
+            "p_attack_attribute",
+            "p_avoid_by_move_mode",
+            "c_chameleon_rest",
+            "i_death",
+            "i_dispel_all",
+            "i_m_attack_over_hit",
+            "i_physical_attack_hp_link",
+            "t_hp_fatal",
         ] {
             assert!(eff_ops.contains(&want_op), "missing expected effect op `{want_op}`");
         }
@@ -5066,18 +5257,9 @@ mod tests {
         }
         // Negative controls: unimplemented or partial operations must never be emitted.
         for forbid_op in [
-            "p_block_getdamage",
-            "p_area_damage",
-            "p_attack_attribute",
-            "i_dispel_all",
+            "p_abnormal_rate_limit",
             "p_enlarge_storage",
-            "p_physical_armor_hit",
-            "p_resist_abnormal_by_category",
-            "p_resist_dispel_by_category",
             "p_weight_penalty",
-            "c_chameleon_rest",
-            "i_death",
-            "p_preserve_abnormal",
         ] {
             assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
         }
@@ -5331,6 +5513,14 @@ struct Dummy {
     skill_mastery_mul: f64,
     confused: bool,
     is_corpse_target: bool,
+    buff_vuln_mul: f64,
+    debuff_vuln_mul: f64,
+    cancel_vuln_mul: f64,
+    magic_skill: bool,
+    silent_moving: bool,
+    dispel_all: bool,
+    hp_link: bool,
+    fatal_dot: bool,
 }
 fn start_fake_death() {}
 fn stop_fake_death() {}
@@ -5398,6 +5588,20 @@ fn start_recall_cast() {}
 fn apply_skill_recall() {}
 fn quiver_grade_a_arrow_count() {}
 fn apply_create_item() {}
+fn can_take_damage() {}
+fn gate_regen_by_block_flags() {}
+fn apply_area_damage_mod() {}
+fn can_preserve_abnormal() {}
+fn clear_effects_on_death() {}
+fn abnormal_vuln_for_kind() {}
+fn dispel_vuln_for_kind() {}
+fn select_cancel_effects_with_vuln() {}
+fn target_modifier_from_parts() {}
+fn c4_dispel_all_chance() {}
+fn physical_attack_hp_link_multiplier() {}
+fn apply_lethal_env_damage() {}
+fn try_apply_lethal_strike() {}
+fn lethal_strike_with_cp() {}
 const SKILL_CRYSTALLIZE_ID: i32 = 248;
 const LUCKY_SKILL_ID: i32 = 194;
 const SKILL_FISHING: i32 = 1312;
@@ -5422,6 +5626,7 @@ const SKILL_REELING: i32 = 1314;
             "stat_sources.rs",
             "packets.rs",
             "client_requests.rs",
+            "damage_modifiers.rs",
         ] {
             fs::write(gs.join(name), stub).expect("write dummy source file");
         }
@@ -5477,6 +5682,19 @@ const SKILL_REELING: i32 = 1314;
             "p_avoid_rate_by_hp2",
             "p_attack_speed_by_hp2",
             "i_restoration_random",
+            "p_area_damage",
+            "p_physical_armor_hit",
+            "p_preserve_abnormal",
+            "p_resist_abnormal_by_category",
+            "p_resist_dispel_by_category",
+            "p_attack_attribute",
+            "p_avoid_by_move_mode",
+            "c_chameleon_rest",
+            "i_death",
+            "i_dispel_all",
+            "i_m_attack_over_hit",
+            "i_physical_attack_hp_link",
+            "t_hp_fatal",
         ] {
             assert!(
                 !caps.implemented_effect_ops.iter().any(|op| op == forbid_op),

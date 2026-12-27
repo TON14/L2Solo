@@ -2109,4 +2109,41 @@ mod source_tests {
         };
         assert!(!effect_cond_stat_requires_met(Some(&eff_excl), &gear));
     }
+
+    #[test]
+    fn agile_movement_319_grants_accuracy_only_with_light_armor() {
+        let light = character(vec![gear(1, 23, 6, 0)], vec![(319, 1)]);
+        let heavy = character(vec![gear(1, 24, 6, 0)], vec![(319, 1)]);
+        let unarmored = character(vec![], vec![(319, 1)]);
+        // 319 lv1 (`p_physical_armor_hit;{armor_light};2;diff`) checks exact `Armor.Light` kind.
+        let r319 = resolve_rule(319, 1, "Agile Movement", 0.0, 0.0, false, 0.0);
+        assert_eq!(r319.requires.as_ref().and_then(|r| r.armor_kind), Some("Armor.Light"));
+        let light_gear = GearContext {
+            weapon_kind: String::new(),
+            armor_kinds: vec!["Armor.Light".to_string()],
+            set_kind: "Armor.Light".to_string(),
+            shield: false,
+            equipped_self_ids: Vec::new(),
+        };
+        let heavy_gear = GearContext {
+            weapon_kind: String::new(),
+            armor_kinds: vec!["Armor.Heavy".to_string()],
+            set_kind: "Armor.Heavy".to_string(),
+            shield: false,
+            equipped_self_ids: Vec::new(),
+        };
+        let empty_gear = GearContext {
+            weapon_kind: String::new(),
+            armor_kinds: Vec::new(),
+            set_kind: String::new(),
+            shield: false,
+            equipped_self_ids: Vec::new(),
+        };
+        assert!(passive_requires_met(r319.requires.as_ref(), &light_gear));
+        assert!(!passive_requires_met(r319.requires.as_ref(), &heavy_gear));
+        assert!(!passive_requires_met(r319.requires.as_ref(), &empty_gear));
+        // Also ensure empty/non-light character setups do not leak accuracy.
+        let _ = (light, heavy);
+        close(add(&unarmored).mods.p_accuracy_combat_add, 0.0);
+    }
 }

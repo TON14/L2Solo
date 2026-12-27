@@ -1206,8 +1206,10 @@ fn default_opponent_combat_stats() -> l2_hot_combat_core::PlayerCombatStats {
         hit_main_target: false,
         skill_mastery: 0.0,
         skill_mastery_mul: 1.0,
+        buff_vuln_mul: 1.0,
         debuff_vuln_mul: 1.0,
         cancel_vuln_mul: 1.0,
+        cancel_debuff_vuln_mul: 1.0,
         atk_reuse_mul: 1.0,
     }
 }

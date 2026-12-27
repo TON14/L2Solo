@@ -95,6 +95,9 @@ pub enum BoolProp {
     MobOnly,
     ConfusionMobOnly,
     UndeadOnly,
+    DispelAll,
+    FatalDot,
+    HpLink,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +216,7 @@ pub struct SituationalStatDef {
 pub enum LethalDef {
     Disabled,
     SourceFormula,
+    KillChance(f64),
     HalfKillChance(f64),
 }
 
@@ -368,6 +372,9 @@ pub struct SkillSemantic {
     pub mob_only: bool,
     pub confusion_mob_only: bool,
     pub undead_only: bool,
+    pub dispel_all: bool,
+    pub fatal_dot: bool,
+    pub hp_link: bool,
     pub max_cancelled: Option<f64>,
     pub stack_family: Option<String>,
     pub stack_order: Option<f64>,
@@ -970,6 +977,9 @@ pub fn resolve_rule(
         mob_only: get_bool(BoolProp::MobOnly).unwrap_or(false),
         confusion_mob_only: get_bool(BoolProp::ConfusionMobOnly).unwrap_or(false),
         undead_only: get_bool(BoolProp::UndeadOnly).unwrap_or(false),
+        dispel_all: get_bool(BoolProp::DispelAll).unwrap_or(false),
+        fatal_dot: get_bool(BoolProp::FatalDot).unwrap_or(false),
+        hp_link: get_bool(BoolProp::HpLink).unwrap_or(false),
         max_cancelled: get_num(NumProp::MaxCancelled),
         stack_family,
         stack_order,

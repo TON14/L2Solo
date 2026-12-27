@@ -25,7 +25,8 @@ use l2_c4_rules_core::skills_buffs::{
 };
 use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
 use l2_skills_core::lifecycle::{
-    aggro_hate_for_skill, aggro_reduce_amount, apply_give_sp, c4_dispel_effect_chance,
+    aggro_hate_for_skill, aggro_reduce_amount, apply_give_sp, c4_dispel_all_chance,
+    c4_dispel_effect_chance,
     calc_heal_clamped, calc_heal_percent, calc_heal_with_gain_mul, is_cleanse_skill_type,
     select_bane_effects, select_cancel_effects_with_vuln, select_negate_effects,
     select_skill_targets, CleanEffectEntry, TargetCandidate,
@@ -368,6 +369,7 @@ fn effective_skill_power(
 ) -> f64 {
     match semantic.skill_type.as_str() {
         "deathLink" => calc_death_link_power(base_power, cur_hp, max_hp),
+        "fatal" if semantic.hp_link => base_power,
         "fatal" => calc_fatal_power(base_power, cur_hp, max_hp),
         _ => base_power,
     }
@@ -3772,6 +3774,13 @@ fn apply_skill_damage(
             &combat_stats.damage_modifiers,
             &target_terms,
         );
+        if l2_skills_core::skill_rules::resolve_rule(cast.skill_id as i32, cast.skill_level, "", 0.0, 0.0, false, 0.0).hp_link {
+            let att_snap = state.hot_world.get_entity(player_id);
+            let (cur_hp, max_hp) = att_snap
+                .map(|s| (f64::from(s.hp), f64::from(s.max_hp)))
+                .unwrap_or((1.0, 1.0));
+            modifier *= l2_hot_combat_core::physical_attack_hp_link_multiplier(cur_hp, max_hp);
+        }
         if matches!(cast.skill_id, 4139 | 4289) {
             if let (Some(csnap), Some(tsnap)) = (
                 state.hot_world.get_entity(player_id),
@@ -3936,13 +3945,20 @@ fn apply_skill_drain(
         else {
             return;
         };
-        let modifier = super::damage_modifiers::skill_cast_modifier(
+        let mut modifier = super::damage_modifiers::skill_cast_modifier(
             cast.magic_skill,
             cast.trait_kind,
             combat_stats.weapon_kind,
             &combat_stats.damage_modifiers,
             &target_terms,
         );
+        if l2_skills_core::skill_rules::resolve_rule(cast.skill_id as i32, cast.skill_level, "", 0.0, 0.0, false, 0.0).hp_link {
+            let att_snap = state.hot_world.get_entity(player_id);
+            let (cur_hp, max_hp) = att_snap
+                .map(|s| (f64::from(s.hp), f64::from(s.max_hp)))
+                .unwrap_or((1.0, 1.0));
+            modifier *= l2_hot_combat_core::physical_attack_hp_link_multiplier(cur_hp, max_hp);
+        }
         target_hp_before = state
             .hot_world
             .get_entity(cast.target_id)
@@ -4627,7 +4643,9 @@ fn apply_skill_dispel(
         return 0;
     }
     let has_negate_stats = semantic.negate_stats.is_some_and(|s| !s.is_empty());
-    let is_pure_cancel = cast.landing_kind != CastLandingKind::Bane
+    let is_dispel_all = semantic.dispel_all;
+    let is_pure_cancel = !is_dispel_all
+        && cast.landing_kind != CastLandingKind::Bane
         && cast.landing_kind != CastLandingKind::Negate
         && !has_negate_stats;
     let caster_ml = level_def
@@ -4681,7 +4699,7 @@ fn apply_skill_dispel(
         };
         let landed = match semantic.base_land_rate {
             Some(rate) if !rate.is_finite() || rate <= 0.0 => false,
-            Some(_) if is_pure_cancel && caster_ml.is_some() => true,
+            Some(_) if (is_pure_cancel || is_dispel_all) && caster_ml.is_some() => true,
             Some(rate) if rate < 100.0 => state.npc_world.rng.next_f64() * 100.0 < rate,
             _ => true,
         };
@@ -4743,7 +4761,43 @@ fn apply_skill_dispel(
                     }
                 })
                 .collect();
-            if cast.landing_kind == CastLandingKind::Bane {
+            if is_dispel_all {
+                let cml = caster_ml.unwrap_or(0);
+                let eff_mods = if let Some(tconn) = target_conn_opt {
+                    state
+                        .sessions
+                        .get(&tconn)
+                        .map(|s| {
+                            let mut m = super::effects::compute_modifiers(&s.effects, now_ms);
+                            if let Some(a) = s.actor.as_ref() {
+                                m.cancel_vuln_mul = a.combat.cancel_vuln_mul.max(0.0);
+                                m.cancel_debuff_vuln_mul = a.combat.cancel_debuff_vuln_mul.max(0.0);
+                            }
+                            m
+                        })
+                        .unwrap_or_default()
+                } else {
+                    super::effects::compute_modifiers(effs, now_ms)
+                };
+                let mut keys: Vec<String> = Vec::new();
+                for entry in &entries {
+                    if !entry.dispellable || entry.magic_level < 0 {
+                        continue;
+                    }
+                    let kind = if entry.debuff {
+                        l2_hot_combat_core::EffectKind::Debuff
+                    } else {
+                        l2_hot_combat_core::EffectKind::Buff
+                    };
+                    let cat_vuln = eff_mods.dispel_vuln_for_kind(kind);
+                    let chance =
+                        (c4_dispel_all_chance(cml, entry.magic_level) * cat_vuln).clamp(0.0, 100.0);
+                    if chance > 0.0 && state.npc_world.rng.next_f64() * 100.0 < chance {
+                        keys.push(entry.key.to_string());
+                    }
+                }
+                keys
+            } else if cast.landing_kind == CastLandingKind::Bane {
                 let mut keys: Vec<String> = Vec::new();
                 for fam in semantic.bane_stack_families.unwrap_or(&[]) {
                     let roll = state.npc_world.rng.next_f64();
@@ -5425,10 +5479,11 @@ pub(super) fn try_apply_lethal_strike(
     outbound: &mut Vec<OutboundCmd>,
 ) -> Option<l2_cold_world_core::hit_rules::LethalStrikeOutcome> {
     use l2_skills_core::skill_rules::LethalDef;
-    let (source_formula, half_kill_chance) = match cast.lethal? {
+    let (source_formula, kill_chance, half_kill_chance) = match cast.lethal? {
         LethalDef::Disabled => return None,
-        LethalDef::SourceFormula => (true, 0.0),
-        LethalDef::HalfKillChance(chance) => (false, chance),
+        LethalDef::SourceFormula => (true, 0.0, 0.0),
+        LethalDef::KillChance(chance) => (false, chance, 0.0),
+        LethalDef::HalfKillChance(chance) => (false, 0.0, chance),
     };
     let attacker_conn = *state.char_to_conn.get(&i64::from(player_id))?;
     let attacker_level = state
@@ -5485,7 +5540,7 @@ pub(super) fn try_apply_lethal_strike(
     let outcome = l2_cold_world_core::hit_rules::lethal_strike_with_cp(
         source_formula,
         cast.magic_level,
-        0.0,
+        kill_chance,
         half_kill_chance,
         attacker_level,
         target_level,
@@ -5498,7 +5553,22 @@ pub(super) fn try_apply_lethal_strike(
 
     let new_hp = (outcome.hp_after as f32).min(tsnap.hp).max(1.0);
     // Clamp against authoritative target_cp (not stale hot_world snapshot CP for bots).
-    let new_cp = (outcome.cp_after as f32).min(target_cp as f32).max(0.0);
+    let raw_cp_after = if matches!(cast.lethal, Some(LethalDef::KillChance(_)))
+        && matches!(kind, TargetKind::Player { .. } | TargetKind::Bot { .. })
+    {
+        0.0
+    } else {
+        outcome.cp_after
+    };
+    let new_cp = (raw_cp_after as f32).min(target_cp as f32).max(0.0);
+    // C4 SystemMessages: 1667 on lethal hit, 1668 on lethal strike against player.
+    let lethal_msg_id = if matches!(kind, TargetKind::Npc) {
+        1667
+    } else {
+        1668
+    };
+    let lethal_msg = encode_console_text(lethal_msg_id, &[]);
+    queue_send(&mut state.sessions, attacker_conn, &lethal_msg, outbound);
     let _ = state.hot_world.set_vitals(
         cast.target_id,
         new_hp,
@@ -12405,5 +12475,152 @@ mod tests {
         // Negative control: instant damage skill without timed effect returns false.
         assert!(!roll_player_skill_mastery_double_duration(&world_data, &mut state, 1, 1177, 1, true, now_ms));
         let _ = (store, player_id);
+    }
+
+    #[test]
+    fn dispel_all_removes_buffs_and_debuffs_respects_immunity_and_category_vuln() {
+        let (mut wd, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, 50);
+        wd.add_test_skill(SkillDef {
+            self_id: 4094, name: "NPC Cancel".to_string(), passive: false, spell: true,
+            distance: 600, hit_time: 1000, reuse: 6000, buff: 0, summon_total_life_time: 0,
+            summon_time_lost_idle: 0, summon_time_lost_active: 0, summon_item_id_ot: 0,
+            summon_item_consume_steps: 0, summon_is_cubic: false, summon_activation_time_s: 0,
+            summon_activation_chance: 0, summon_save_cubic_on_exit: false, levels: vec![12],
+            level_defs: vec![SkillLevelDef {
+                level: 12, power: 0.0, mp: 0.0, mp_consume1: 0.0, mp_consume2: 0.0, hp: 0.0,
+                magic_level: Some(95), item_id: 0, item_count: 0, item_count_ot: 0, npc_id: 0, reuse: None,
+            }],
+        });
+        let now = 50_000u64;
+        let mk = |id: u32, key: &str, kind: l2_hot_combat_core::EffectKind, dispellable: bool, toggle: bool, stats: Vec<(&str, f64)>| {
+            super::super::effects::ActiveEffect {
+                key: key.to_string(), id, level: 1, name: key.to_string(), kind,
+                category: "buff".to_string(), stack_family: None, stack_order: 1.0,
+                dispellable, toggle,
+                stats: stats.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                conditional_stats: Vec::new(), bool_stats: Vec::new(),
+                dot: None, hot: None, mana_dot: None, mana_hot: None,
+                source_id: 0, expires_at_ms: Some(now + 60_000), sequence: u64::from(id),
+            }
+        };
+        let mut dispel_cast = drain_cast(player_id, 0.0);
+        dispel_cast.skill_id = 4094;
+        dispel_cast.skill_level = 12;
+        dispel_cast.landing_kind = CastLandingKind::Cancel;
+        dispel_cast.is_drain_skill = false;
+        dispel_cast.is_damage_skill = false;
+        dispel_cast.magic_level = 95.0;
+
+        // Positive: removes dispellable buff and debuff, keeps toggle and non-dispellable.
+        state.sessions.get_mut(&1).unwrap().effects = vec![
+            mk(1068, "might", l2_hot_combat_core::EffectKind::Buff, true, false, vec![]),
+            mk(1168, "poison", l2_hot_combat_core::EffectKind::Debuff, true, false, vec![]),
+            mk(312, "toggle_eff", l2_hot_combat_core::EffectKind::Buff, true, true, vec![]),
+            mk(4082, "undispellable", l2_hot_combat_core::EffectKind::Debuff, false, false, vec![]),
+        ];
+        // Set cancel_vuln_mul/cancel_debuff_vuln_mul to 1.0 on actor combat stats.
+        {
+            let a = state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap();
+            a.combat.cancel_vuln_mul = 1.0;
+            a.combat.cancel_debuff_vuln_mul = 1.0;
+        }
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(1);
+        let mut out = Vec::new();
+        let removed = apply_skill_dispel(&wd, &store, &mut state, mob_id, &dispel_cast, now, &mut out);
+        assert_eq!(removed, 2, "i_dispel_all must dispel both buff and debuff");
+        let kept: Vec<&str> = state.sessions[&1].effects.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(kept, vec!["toggle_eff", "undispellable"]);
+
+        // Negative control: category-scoped cancelVuln=0 protects buffs while debuffs remain dispellable.
+        state.sessions.get_mut(&1).unwrap().effects = vec![
+            mk(1068, "might", l2_hot_combat_core::EffectKind::Buff, true, false, vec![]),
+            mk(1168, "poison", l2_hot_combat_core::EffectKind::Debuff, true, false, vec![]),
+        ];
+        {
+            let a = state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap();
+            a.combat.cancel_vuln_mul = 0.0;
+            a.combat.cancel_debuff_vuln_mul = 1.0;
+        }
+        let removed2 = apply_skill_dispel(&wd, &store, &mut state, mob_id, &dispel_cast, now, &mut out);
+        assert_eq!(removed2, 1, "cancelVuln=0 must protect buff while debuff is dispelled");
+        assert_eq!(state.sessions[&1].effects[0].key, "might");
+    }
+
+    #[test]
+    fn i_death_kill_chance_sets_player_cp_zero_and_emits_sysmsg_and_overhit_flags() {
+        // Verify C4 skill rules for magic overhit (1264, 1292, 1339), i_death (343, 344), and hp_link (314).
+        for sid in [1264, 1265, 1266, 1267, 1292, 1293, 1294, 1339, 1340, 1341] {
+            let sem = resolve_rule(sid, 1, "", 0.0, 0.0, true, 900.0);
+            assert!(sem.over_hit, "magic skill {sid} must enable over_hit");
+        }
+        assert!(matches!(resolve_rule(343, 1, "", 0.0, 0.0, false, 900.0).lethal, Some(l2_skills_core::skill_rules::LethalDef::KillChance(c)) if (c - 2.0).abs() < 1e-9));
+        assert!(matches!(resolve_rule(344, 1, "", 0.0, 0.0, false, 40.0).lethal, Some(l2_skills_core::skill_rules::LethalDef::KillChance(c)) if (c - 6.0).abs() < 1e-9));
+        assert!(resolve_rule(314, 1, "", 0.0, 0.0, false, 900.0).hp_link);
+        assert!(!resolve_rule(1177, 1, "", 0.0, 0.0, true, 600.0).over_hit);
+
+        let (wd, store, mut state, player_id, mob_id) = mystic_test_world(10_000.0, -90400);
+        let winning_seed = (1u64..10_000)
+            .find(|&seed| l2_hot_combat_core::CombatRng::new(seed).next_f64() < 0.01)
+            .expect("winning seed");
+        let victim = add_second_player(&mut state, &store, &wd, 2, "HeadlessLethal", 5000.0, 2000.0);
+        let mut lethal_cast = drain_cast(victim, 10.0);
+        lethal_cast.skill_id = 344;
+        lethal_cast.magic_skill = false;
+        lethal_cast.is_drain_skill = false;
+        lethal_cast.is_damage_skill = true;
+        lethal_cast.lethal = Some(l2_skills_core::skill_rules::LethalDef::KillChance(6.0));
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(winning_seed);
+        let mut out = Vec::new();
+        let res = try_apply_lethal_strike(&wd, &store, &mut state, player_id, &lethal_cast, &mut out)
+            .expect("KillChance(6.0) must proc on low roll");
+        assert_eq!(res.hp_after, 1.0);
+        let vsnap = state.hot_world.get_entity(victim).unwrap();
+        assert_eq!(vsnap.hp, 1.0);
+        assert_eq!(vsnap.cp, 0.0, "i_death player hit must zero CP");
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(c, f) if *c == 1 && f.get(2) == Some(&0x64) && f.len() >= 7 && i32::from_le_bytes([f[3], f[4], f[5], f[6]]) == 1668)),
+            "i_death on player must send SystemMessage 1668"
+        );
+        // Negative control: high roll > 6% does not proc.
+        let losing_seed = (1u64..10_000)
+            .find(|&seed| l2_hot_combat_core::CombatRng::new(seed).next_f64() > 0.5)
+            .expect("losing seed");
+        let _ = state.hot_world.set_vitals(victim, 5000.0, 5000.0, 100.0, 100.0, 2000.0, 2000.0);
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(losing_seed);
+        out.clear();
+        assert!(try_apply_lethal_strike(&wd, &store, &mut state, player_id, &lethal_cast, &mut out).is_none());
+        let _ = mob_id;
+    }
+
+    #[test]
+    fn hp_link_skill_314_scales_by_missing_hp_and_zeroes_at_full_hp() {
+        let sem = resolve_rule(314, 1, "Fatal Counter", 2908.0, 0.0, false, 900.0);
+        assert_eq!(effective_skill_power(&sem, 2908.0, 1000.0, 1000.0), 2908.0);
+        assert_eq!(effective_skill_power(&sem, 2908.0, 100.0, 1000.0), 2908.0);
+        let mul_full = l2_hot_combat_core::physical_attack_hp_link_multiplier(1000.0, 1000.0);
+        let mul_40 = l2_hot_combat_core::physical_attack_hp_link_multiplier(400.0, 1000.0);
+        let mul_10 = l2_hot_combat_core::physical_attack_hp_link_multiplier(100.0, 1000.0);
+        assert_eq!(mul_full, 0.0);
+        assert!((mul_40 - 1.0).abs() < 1e-12);
+        assert!((mul_10 - 1.6).abs() < 1e-12);
+        // Full-HP Fatal Counter yields 0 damage; 10% HP yields > 40% HP damage.
+        let (_, _, state_tmp, player_id_tmp, _) = mystic_test_world(1000.0, 50);
+        let mut stats = state_tmp.sessions[&1].actor.as_ref().unwrap().combat;
+        stats.p_atk = 500.0;
+        stats.p_atk_rnd = 0.0;
+        stats.crit_damage_mul = 1.0;
+        stats.crit_damage_add = 0.0;
+        let _ = player_id_tmp;
+        let mut cast = drain_cast(2, 2908.0);
+        cast.skill_id = 314;
+        cast.magic_skill = false;
+        cast.base_crit_rate = 0.0;
+        let shots = l2_hot_combat_core::shots::LoadedShots::default();
+        let (d_full, _) = compute_skill_damage(76, stats, 76, 300.0, 300.0, &cast, shots, mul_full, &mut l2_hot_combat_core::CombatRng::new(1));
+        let (d_40, _) = compute_skill_damage(76, stats, 76, 300.0, 300.0, &cast, shots, mul_40, &mut l2_hot_combat_core::CombatRng::new(1));
+        let (d_10, _) = compute_skill_damage(76, stats, 76, 300.0, 300.0, &cast, shots, mul_10, &mut l2_hot_combat_core::CombatRng::new(1));
+        assert_eq!(d_full, 0);
+        assert!(d_40 > 0);
+        assert!(d_10 > d_40);
     }
 }
