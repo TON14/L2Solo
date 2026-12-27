@@ -3002,13 +3002,13 @@ struct NonTestAstSymbols {
 }
 
 impl NonTestAstSymbols {
-    fn extend_from(&mut self, other: &Self) {
-        self.matched_str_lits.extend(other.matched_str_lits.iter().cloned());
-        self.all_str_lits.extend(other.all_str_lits.iter().cloned());
-        self.idents.extend(other.idents.iter().cloned());
-        self.field_names.extend(other.field_names.iter().cloned());
-        self.called_fns.extend(other.called_fns.iter().cloned());
-        self.read_members.extend(other.read_members.iter().cloned());
+    fn extend_from(&mut self, other: Self) {
+        self.matched_str_lits.extend(other.matched_str_lits);
+        self.all_str_lits.extend(other.all_str_lits);
+        self.idents.extend(other.idents);
+        self.field_names.extend(other.field_names);
+        self.called_fns.extend(other.called_fns);
+        self.read_members.extend(other.read_members);
         self.apply_target_disruptions_turns_back |= other.apply_target_disruptions_turns_back;
         self.has_slot_eq_14 |= other.has_slot_eq_14;
     }
@@ -3272,10 +3272,139 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     let effects_ast = extract_non_test_ast_symbols(&server_gs.join("effects.rs"))?;
     let skill_requirements_ast =
         extract_non_test_ast_symbols(&server_gs.join("skill_requirements.rs"))?;
+    let combat_ast = extract_non_test_ast_symbols(&server_gs.join("combat.rs"))?;
+    let fishing_ast = extract_non_test_ast_symbols(&server_gs.join("fishing.rs"))?;
+    let items_ast = extract_non_test_ast_symbols(&server_gs.join("items.rs"))?;
+    let skills_list_ast = extract_non_test_ast_symbols(&server_gs.join("skills_list.rs"))?;
+    let death_ast = extract_non_test_ast_symbols(&server_gs.join("death.rs"))?;
+    let stat_sources_ast = extract_non_test_ast_symbols(&server_gs.join("stat_sources.rs"))?;
+    let packets_ast = extract_non_test_ast_symbols(&server_gs.join("packets.rs"))?;
+    let client_requests_ast = extract_non_test_ast_symbols(&server_gs.join("client_requests.rs"))?;
+
+    // Per-file call-edge checks evaluated before moving the three ASTs into `ast` (zero clone).
+    // Note: `p_block_getdamage` and `p_area_damage` are intentionally omitted until environmental
+    // zones, fall damage, and passive regen enforce them uniformly.
+    let mut imp_pet = EffectImpairments::default();
+    imp_pet.absorb_control("petrification", "paralyze");
+    let mut imp_bb = EffectImpairments::default();
+    imp_bb.absorb_bool_stat("blockBuff", true);
+    if imp_bb.block_buff
+        && imp_pet.block_buff
+        && !l2_hot_combat_core::can_apply_effect(
+            &imp_bb,
+            l2_hot_combat_core::effects::EffectKind::Buff,
+        )
+        && l2_hot_combat_core::can_apply_effect(
+            &imp_bb,
+            l2_hot_combat_core::effects::EffectKind::Debuff,
+        )
+        && effects_ast.called_fns.contains("can_apply_effect")
+        && effects_ast.read_members.contains("block_buff")
+    {
+        effect_ops.insert("p_block_buff".to_string());
+    }
+    let mut imp_bd = EffectImpairments::default();
+    imp_bd.absorb_bool_stat("blockDebuff", true);
+    if imp_bd.block_debuff
+        && imp_pet.block_debuff
+        && !l2_hot_combat_core::can_apply_effect(
+            &imp_bd,
+            l2_hot_combat_core::effects::EffectKind::Debuff,
+        )
+        && l2_hot_combat_core::can_apply_effect(
+            &imp_bd,
+            l2_hot_combat_core::effects::EffectKind::Buff,
+        )
+        && effects_ast.called_fns.contains("can_apply_effect")
+        && effects_ast.read_members.contains("block_debuff")
+    {
+        effect_ops.insert("p_block_debuff".to_string());
+    }
+    let mut imp_bc = EffectImpairments::default();
+    imp_bc.absorb_bool_stat("blockControl", true);
+    if imp_bc.block_control
+        && !l2_hot_combat_core::can_move(&imp_bc)
+        && !l2_hot_combat_core::can_attack(&imp_bc)
+        && !l2_hot_combat_core::can_cast(&imp_bc, true)
+        && !l2_hot_combat_core::can_cast(&imp_bc, false)
+        && effects_ast.called_fns.contains("can_use_basic_action")
+        && effects_ast.read_members.contains("block_control")
+    {
+        effect_ops.insert("p_block_controll".to_string());
+    }
+    if stat_key_mutates_modifiers("skillMastery")
+        && stat_key_mutates_modifiers("skillMasteryMul")
+        && (l2_hot_combat_core::skill_mastery_chance_pct(2.0, 2.0, 1.5) - 6.0).abs() < 1e-9
+        && l2_hot_combat_core::skill_mastery_duration_ms(10_000, true) == 20_000
+        && l2_hot_combat_core::skill_mastery_duration_ms(10_000, false) == 10_000
+        && skills_ast.called_fns.contains("skill_mastery_chance_pct")
+        && skills_ast
+            .called_fns
+            .contains("roll_player_skill_mastery_double_duration")
+        && skills_ast.read_members.contains("skill_mastery")
+        && skills_ast.read_members.contains("skill_mastery_mul")
+        && effects_ast.called_fns.contains("skill_mastery_duration_ms")
+    {
+        effect_ops.insert("p_skill_critical".to_string());
+        effect_ops.insert("p_skill_critical_probability".to_string());
+    }
+    if skills_ast
+        .called_fns
+        .contains("apply_instant_hate_and_distrust_op")
+        && skills_ast.called_fns.contains("apply_npc_distrust")
+        && combat_ast.called_fns.contains("pick_random_nearby_npc_3d")
+    {
+        effect_ops.insert("i_distrust".to_string());
+    }
+    if skills_ast
+        .called_fns
+        .contains("apply_instant_hate_and_distrust_op")
+        && skills_ast.called_fns.contains("randomize_npc_hate")
+    {
+        effect_ops.insert("i_randomize_hate".to_string());
+    }
+    if (l2_hot_combat_core::magic_distance_damage_factor(0.0, 700.0) - 1.0).abs() < 1e-9
+        && (l2_hot_combat_core::magic_distance_damage_factor(700.1, 700.0) - 0.3).abs() < 1e-9
+        && skills_ast.called_fns.contains("magic_distance_damage_factor")
+        && combat_ast.called_fns.contains("magic_distance_damage_factor")
+    {
+        effect_ops.insert("i_m_attack_by_dist".to_string());
+    }
+    if skills_ast.called_fns.contains("consume_npc_corpse")
+        && skills_ast.read_members.contains("is_corpse_target")
+    {
+        effect_ops.insert("i_consume_body".to_string());
+    }
+    if l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.1) == 450
+        && l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.5) == 900
+        && l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.9) == 1800
+        && skill_requirements_ast
+            .called_fns
+            .contains("quiver_grade_a_arrow_count")
+        && skills_ast.called_fns.contains("apply_create_item")
+    {
+        effect_ops.insert("i_restoration_random".to_string());
+    }
+    let not_territory_edges_ok = skill_requirements_ast
+        .called_fns
+        .contains("has_escape_not_territory_cond")
+        && skill_requirements_ast
+            .called_fns
+            .contains("is_in_escape_restricted_territory")
+        && skills_ast
+            .called_fns
+            .contains("has_escape_not_territory_cond")
+        && skills_ast
+            .called_fns
+            .contains("is_in_escape_restricted_territory")
+        && skills_ast.called_fns.contains("apply_skill_recall")
+        && (client_requests_ast.called_fns.contains("start_recall_cast")
+            || items_ast.called_fns.contains("start_recall_cast"));
+
     let mut ast = NonTestAstSymbols::default();
-    ast.extend_from(&skills_ast);
-    ast.extend_from(&effects_ast);
-    ast.extend_from(&skill_requirements_ast);
+    ast.extend_from(skills_ast);
+    ast.extend_from(effects_ast);
+    ast.extend_from(skill_requirements_ast);
     for file_name in [
         "blow_skills.rs",
         "toggle_skills.rs",
@@ -3284,18 +3413,8 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         "siege.rs",
     ] {
         let sym = extract_non_test_ast_symbols(&server_gs.join(file_name))?;
-        ast.extend_from(&sym);
+        ast.extend_from(sym);
     }
-
-    let combat_ast = extract_non_test_ast_symbols(&server_gs.join("combat.rs"))?;
-    let movement_ast = extract_non_test_ast_symbols(&server_gs.join("movement.rs"))?;
-    let fishing_ast = extract_non_test_ast_symbols(&server_gs.join("fishing.rs"))?;
-    let items_ast = extract_non_test_ast_symbols(&server_gs.join("items.rs"))?;
-    let skills_list_ast = extract_non_test_ast_symbols(&server_gs.join("skills_list.rs"))?;
-    let death_ast = extract_non_test_ast_symbols(&server_gs.join("death.rs"))?;
-    let stat_sources_ast = extract_non_test_ast_symbols(&server_gs.join("stat_sources.rs"))?;
-    let packets_ast = extract_non_test_ast_symbols(&server_gs.join("packets.rs"))?;
-    let client_requests_ast = extract_non_test_ast_symbols(&server_gs.join("client_requests.rs"))?;
 
     // Active / instant skill_type handlers actually dispatched in l2-server.
     let skill_type_to_ops: &[(&str, &[&str])] = &[
@@ -3557,14 +3676,29 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && stat_key_mutates_modifiers("pAtkAdd")
         && stat_key_mutates_modifiers("pAccuracyCombatAdd")
     {
-        if stat_sources_ast.matched_str_lits.contains("Weapon.Blunt")
-            && stat_sources_ast.all_str_lits.contains("Weapon.BigBlunt")
-            && stat_sources_ast.has_slot_eq_14
-        {
-            effect_ops.insert("p_2h_blunt_bonus".to_string());
-        }
-        if l2_skills_core::weapon_mask::mask_for_kind("Weapon.GreatSword") != 0 {
-            effect_ops.insert("p_2h_sword_bonus".to_string());
+        let rule_293 =
+            resolve_rule(293, 1, "Two-Handed Weapon Mastery", 0.0, 0.0, false, -1.0);
+        let rule_293_has_stats = rule_293.stats.iter().any(|(k, _)| k == "pAtkAdd")
+            && rule_293
+                .stats
+                .iter()
+                .any(|(k, _)| k == "pAccuracyCombatAdd");
+        if rule_293_has_stats {
+            if stat_sources_ast.matched_str_lits.contains("Weapon.Blunt")
+                && stat_sources_ast.all_str_lits.contains("Weapon.BigBlunt")
+                && stat_sources_ast.has_slot_eq_14
+                && rule_293
+                    .requires
+                    .is_some_and(|r| r.weapon_kinds.contains(&"Weapon.BigBlunt"))
+            {
+                effect_ops.insert("p_2h_blunt_bonus".to_string());
+            }
+            if rule_293
+                .requires
+                .is_some_and(|r| r.weapon_kinds.contains(&"Weapon.GreatSword"))
+            {
+                effect_ops.insert("p_2h_sword_bonus".to_string());
+            }
         }
     }
     if items_ast.idents.contains("SKILL_CRYSTALLIZE_ID")
@@ -3624,144 +3758,7 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         effect_ops.insert("i_summon_pet".to_string());
     }
 
-    // Verified effect restriction, area damage, skill mastery, hate/distrust,
-    // distance magic, fear flee, confusion, corpse consume, and random quiver ops.
-    let mut imp_pet = EffectImpairments::default();
-    imp_pet.absorb_control("petrification", "paralyze");
-    let mut imp_bb = EffectImpairments::default();
-    imp_bb.absorb_bool_stat("blockBuff", true);
-    if imp_bb.block_buff
-        && imp_pet.block_buff
-        && !l2_hot_combat_core::can_apply_effect(
-            &imp_bb,
-            l2_hot_combat_core::effects::EffectKind::Buff,
-        )
-        && l2_hot_combat_core::can_apply_effect(
-            &imp_bb,
-            l2_hot_combat_core::effects::EffectKind::Debuff,
-        )
-        && effects_ast.called_fns.contains("can_apply_effect")
-        && effects_ast.read_members.contains("block_buff")
-    {
-        effect_ops.insert("p_block_buff".to_string());
-    }
-    let mut imp_bd = EffectImpairments::default();
-    imp_bd.absorb_bool_stat("blockDebuff", true);
-    if imp_bd.block_debuff
-        && imp_pet.block_debuff
-        && !l2_hot_combat_core::can_apply_effect(
-            &imp_bd,
-            l2_hot_combat_core::effects::EffectKind::Debuff,
-        )
-        && l2_hot_combat_core::can_apply_effect(
-            &imp_bd,
-            l2_hot_combat_core::effects::EffectKind::Buff,
-        )
-        && effects_ast.called_fns.contains("can_apply_effect")
-        && effects_ast.read_members.contains("block_debuff")
-    {
-        effect_ops.insert("p_block_debuff".to_string());
-    }
-    let mut imp_bc = EffectImpairments::default();
-    imp_bc.absorb_bool_stat("blockControl", true);
-    if imp_bc.block_control
-        && !l2_hot_combat_core::can_move(&imp_bc)
-        && !l2_hot_combat_core::can_attack(&imp_bc)
-        && !l2_hot_combat_core::can_cast(&imp_bc, true)
-        && effects_ast.called_fns.contains("can_use_basic_action")
-        && effects_ast.read_members.contains("block_control")
-    {
-        effect_ops.insert("p_block_controll".to_string());
-    }
-    let mut imp_hp = EffectImpairments::default();
-    imp_hp.absorb_bool_stat("blockHp", true);
-    let mut imp_mp = EffectImpairments::default();
-    imp_mp.absorb_bool_stat("blockMp", true);
-    if imp_hp.block_hp
-        && imp_mp.block_mp
-        && imp_pet.block_hp
-        && imp_pet.block_mp
-        && !l2_hot_combat_core::can_change_hp(&imp_hp)
-        && l2_hot_combat_core::can_change_mp(&imp_hp)
-        && !l2_hot_combat_core::can_change_mp(&imp_mp)
-        && l2_hot_combat_core::can_change_hp(&imp_mp)
-        && !l2_hot_combat_core::can_change_hp(&imp_pet)
-        && !l2_hot_combat_core::can_change_mp(&imp_pet)
-        && effects_ast.called_fns.contains("can_change_hp")
-        && effects_ast.called_fns.contains("can_change_mp")
-        && skills_ast.called_fns.contains("can_change_hp")
-        && skills_ast.called_fns.contains("can_change_mp")
-    {
-        effect_ops.insert("p_block_getdamage".to_string());
-    }
-    let fall_probe = l2_world_data::movement::FallInput {
-        previous_z: 0,
-        next_z: -500,
-        max_hp: 200.0,
-        current_hp: 200.0,
-        fall_add: 0.0,
-        fall_mul: 1.0,
-        has_geodata: true,
-        dead: false,
-        flying: false,
-        falling_until_ms: 0,
-        now_ms: 1_000,
-    };
-    if stat_key_mutates_modifiers("areaDamageMul")
-        && stat_key_mutates_modifiers("areaDamageDiff")
-        && (l2_hot_combat_core::apply_area_damage_mod(100.0, 0.6, -30.0) - 30.0).abs() < 1e-9
-        && matches!(
-            l2_world_data::movement::evaluate_fall_with_area_damage(&fall_probe, 0.6, -30.0),
-            l2_world_data::movement::FallOutcome::Fall { damage: 30, .. }
-        )
-        && effects_ast.read_members.contains("area_damage_mul")
-        && effects_ast.read_members.contains("area_damage_diff")
-        && movement_ast
-            .called_fns
-            .contains("player_area_damage_modifiers")
-        && movement_ast
-            .called_fns
-            .contains("evaluate_fall_with_area_damage")
-    {
-        effect_ops.insert("p_area_damage".to_string());
-    }
-    if stat_key_mutates_modifiers("skillMastery")
-        && (l2_hot_combat_core::skill_mastery_chance_pct(2.0, 2.0, 1.5) - 6.0).abs() < 1e-9
-        && l2_hot_combat_core::skill_mastery_duration_ms(10_000, true) == 20_000
-        && l2_hot_combat_core::skill_mastery_duration_ms(10_000, false) == 10_000
-        && skills_ast.called_fns.contains("skill_mastery_chance_pct")
-        && skills_ast
-            .called_fns
-            .contains("roll_player_skill_mastery_double_duration")
-        && skills_ast.read_members.contains("skill_mastery")
-        && skills_ast.read_members.contains("skill_mastery_mul")
-        && effects_ast.called_fns.contains("skill_mastery_duration_ms")
-    {
-        effect_ops.insert("p_skill_critical".to_string());
-        effect_ops.insert("p_skill_critical_probability".to_string());
-    }
-    if skills_ast
-        .called_fns
-        .contains("apply_instant_hate_and_distrust_op")
-        && skills_ast.called_fns.contains("apply_npc_distrust")
-        && combat_ast.called_fns.contains("pick_random_nearby_npc_3d")
-    {
-        effect_ops.insert("i_distrust".to_string());
-    }
-    if skills_ast
-        .called_fns
-        .contains("apply_instant_hate_and_distrust_op")
-        && skills_ast.called_fns.contains("randomize_npc_hate")
-    {
-        effect_ops.insert("i_randomize_hate".to_string());
-    }
-    if (l2_hot_combat_core::magic_distance_damage_factor(0.0, 700.0) - 1.0).abs() < 1e-9
-        && (l2_hot_combat_core::magic_distance_damage_factor(700.1, 700.0) - 0.3).abs() < 1e-9
-        && skills_ast.called_fns.contains("magic_distance_damage_factor")
-        && combat_ast.called_fns.contains("magic_distance_damage_factor")
-    {
-        effect_ops.insert("i_m_attack_by_dist".to_string());
-    }
+    // Verified fear flee and confusion handlers.
     let mut imp_fear = EffectImpairments::default();
     imp_fear.absorb_control("fear", "derangement");
     let mut imp_fear_rooted = imp_fear;
@@ -3782,20 +3779,6 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && combat_ast.read_members.contains("confused")
     {
         effect_ops.insert("i_confuse".to_string());
-    }
-    if skills_ast.called_fns.contains("consume_npc_corpse")
-        && skills_ast.read_members.contains("is_corpse_target")
-    {
-        effect_ops.insert("i_consume_body".to_string());
-    }
-    if l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.1) == 450
-        && l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.5) == 900
-        && l2_skills_core::lifecycle::quiver_grade_a_arrow_count(0.9) == 1800
-        && skill_requirements_ast
-            .called_fns
-            .contains("quiver_grade_a_arrow_count")
-    {
-        effect_ops.insert("i_restoration_random".to_string());
     }
 
     // 2. Dynamically verify passive/buff stat modifiers handled by compiled `EffectStatModifiers::apply_stat`.
@@ -4115,7 +4098,8 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
             operate_conds.insert("op_fishing_reeling".to_string());
         }
     }
-    if l2_skills_core::lifecycle::has_escape_not_territory_cond(1050)
+    if not_territory_edges_ok
+        && l2_skills_core::lifecycle::has_escape_not_territory_cond(1050)
         && !l2_skills_core::lifecycle::has_escape_not_territory_cond(4235)
         && l2_skills_core::lifecycle::is_in_escape_restricted_territory(-114500, -249900, -2950)
         && !l2_skills_core::lifecycle::is_in_escape_restricted_territory(82698, 148638, -3473)
@@ -4141,21 +4125,6 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
             },
         )
         .is_none()
-        && skill_requirements_ast
-            .called_fns
-            .contains("has_escape_not_territory_cond")
-        && skill_requirements_ast
-            .called_fns
-            .contains("is_in_escape_restricted_territory")
-        && skills_ast
-            .called_fns
-            .contains("has_escape_not_territory_cond")
-        && skills_ast
-            .called_fns
-            .contains("is_in_escape_restricted_territory")
-        && skills_ast.called_fns.contains("apply_skill_recall")
-        && (client_requests_ast.called_fns.contains("start_recall_cast")
-            || items_ast.called_fns.contains("start_recall_cast"))
     {
         operate_conds.insert("op_not_territory".to_string());
     }
@@ -5060,8 +5029,6 @@ mod tests {
             "p_block_buff",
             "p_block_debuff",
             "p_block_controll",
-            "p_block_getdamage",
-            "p_area_damage",
             "p_skill_critical",
             "p_skill_critical_probability",
             "i_distrust",
@@ -5098,6 +5065,8 @@ mod tests {
         }
         // Negative controls: unimplemented or partial operations must never be emitted.
         for forbid_op in [
+            "p_block_getdamage",
+            "p_area_damage",
             "p_attack_attribute",
             "i_dispel_all",
             "p_enlarge_storage",
@@ -5427,6 +5396,7 @@ fn is_in_escape_restricted_territory() {}
 fn start_recall_cast() {}
 fn apply_skill_recall() {}
 fn quiver_grade_a_arrow_count() {}
+fn apply_create_item() {}
 const SKILL_CRYSTALLIZE_ID: i32 = 248;
 const LUCKY_SKILL_ID: i32 = 194;
 const SKILL_FISHING: i32 = 1312;
