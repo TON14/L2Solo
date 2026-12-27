@@ -369,8 +369,8 @@
         "source": "data/Npcs/Skills/*.json and data/Pets/c4-quest-npcs.json skills[] where skillId in 4303..=4311"
       },
       "expected": {
-        "uniqueNpcs": 588,
-        "bindings": 588,
+        "uniqueNpcs": 848,
+        "bindings": 848,
         "skills": [
           4303,
           4304,
@@ -441,16 +441,16 @@
       "ruleId": "npc.skill_binding_integrity",
       "arithmetic": "data_census",
       "inputs": {
-        "source": "data/Npcs/Skills/*.json (74 files)"
+        "source": "data/Npcs/Skills/*.json (75 files)"
       },
       "expected": {
-        "files": 74,
-        "rows": 9781,
-        "distinctTriples": 9314,
+        "files": 75,
+        "rows": 13568,
+        "distinctTriples": 13101,
         "duplicateTriples": 467,
-        "npcs": 2367,
-        "skills": 513,
-        "npcTemplateLessSkillIds": 48,
+        "npcs": 3415,
+        "skills": 594,
+        "npcTemplateLessSkillIds": 129,
         "petOnlyNpcIds": [
           12526,
           12527
@@ -523,7 +523,7 @@
       },
       "expected": {
         "distinctSkillTemplates": 477,
-        "distinctSkillIds": 518,
+        "distinctSkillIds": 598,
         "grandBossSkillTemplates": 11,
         "grandBossTemplatesLoaded": 11,
         "phantomSkillTemplates": 8,

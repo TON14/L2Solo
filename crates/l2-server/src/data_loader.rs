@@ -7455,22 +7455,23 @@ mod tests {
                 "NPC {npc_id} Strong Type effective max HP"
             );
         }
-        // 588 loaded templates carry a Strong Type maxHpMul: 584 from
-        // data/Npcs/Skills and 4 quest NPCs from data/Pets/c4-quest-npcs.json.
+        // 848 loaded templates carry a Strong Type maxHpMul: 844 from
+        // data/Npcs/Skills (including 260 in c4_missing_active_npcs.json)
+        // and 4 quest NPCs from data/Pets/c4-quest-npcs.json.
         let strong: Vec<_> = world
             .npc_templates
             .values()
             .filter(|template| template.strong_type_max_hp_mul != 1.0)
             .collect();
-        assert_eq!(strong.len(), 588, "expected 588 Strong Type NPC templates");
+        assert_eq!(strong.len(), 848, "expected 848 Strong Type NPC templates");
         for (mul, expected) in [
-            (0.5_f64, 95_usize),
-            (2.0, 222),
-            (3.0, 41),
-            (4.0, 149),
+            (0.5_f64, 101_usize),
+            (2.0, 233),
+            (3.0, 108),
+            (4.0, 160),
             (5.0, 54),
-            (6.0, 24),
-            (9.0, 3),
+            (6.0, 157),
+            (9.0, 35),
         ] {
             assert_eq!(
                 strong
@@ -8057,12 +8058,14 @@ mod tests {
             1044,
             "undead templates under NpcTraits.isUndead"
         );
+        // + 243 active C4 NPC templates with bound passive vulnerability/resistance
+        // skills from data/Npcs/Skills/c4_missing_active_npcs.json = 1,203.
         assert_eq!(
             templates
                 .iter()
                 .filter(|t| t.passive_damage_modifiers != DamageModifierStats::default())
                 .count(),
-            960,
+            1203,
             "templates with passive target/PvP damage modifiers"
         );
 

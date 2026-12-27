@@ -305,6 +305,32 @@ pub struct SocialAssistInput<'a> {
     pub los: bool,
 }
 
+/// Returns `true` when two comma-separated NPC clan lists share at least one
+/// non-empty clan name (whitespace trimmed). Zero heap allocations.
+#[inline]
+fn clans_overlap(helper_clan: &str, attacked_clan: &str) -> bool {
+    let helper_trim = helper_clan.trim();
+    let attacked_trim = attacked_clan.trim();
+    if helper_trim.is_empty() || attacked_trim.is_empty() {
+        return false;
+    }
+    if !helper_trim.contains(',') && !attacked_trim.contains(',') {
+        return helper_trim == attacked_trim;
+    }
+    for h in helper_trim.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        for a in attacked_trim
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if h == a {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Evaluates whether a helper NPC joins a same-clan social assist (`aggro.social_assist`).
 pub fn can_social_assist(input: &SocialAssistInput<'_>) -> bool {
     if input.helper_is_attacked || input.helper_id == input.attacked_id {
@@ -316,7 +342,7 @@ pub fn can_social_assist(input: &SocialAssistInput<'_>) -> bool {
     if !input.script_call && input.helper_in_combat {
         return false;
     }
-    if input.helper_clan.is_empty() || input.helper_clan != input.attacked_clan {
+    if !clans_overlap(input.helper_clan, input.attacked_clan) {
         return false;
     }
     if !input.script_call && input.attacker_id != 0 && input.helper_dest_id == input.attacker_id {
@@ -687,6 +713,42 @@ mod tests {
         assert!(!can_social_assist(&SocialAssistInput { dz: 601.0, ..base }));
         assert!(!can_social_assist(&SocialAssistInput { dz: -601.0, ..base }));
         assert!(!can_social_assist(&SocialAssistInput { helper_clan: "", attacked_clan: "", ..base }));
+        assert!(!can_social_assist(&SocialAssistInput { helper_clan: " , ", attacked_clan: " , ", ..base }));
+        assert!(can_social_assist(&SocialAssistInput {
+            helper_clan: "door_clan, dion_siege_clan",
+            attacked_clan: "door_clan",
+            ..base
+        }));
+        assert!(can_social_assist(&SocialAssistInput {
+            helper_clan: "Door, Dion Siege",
+            attacked_clan: "Door, Gludio Siege",
+            ..base
+        }));
+        assert!(can_social_assist(&SocialAssistInput {
+            helper_clan: "orc_clan, goblin_clan",
+            attacked_clan: "goblin_clan, lizard_clan",
+            ..base
+        }));
+        assert!(can_social_assist(&SocialAssistInput {
+            helper_clan: "Ol Mahum",
+            attacked_clan: "Ol Mahum",
+            ..base
+        }));
+        assert!(!can_social_assist(&SocialAssistInput {
+            helper_clan: "door_clan, dion_siege_clan",
+            attacked_clan: "door",
+            ..base
+        }));
+        assert!(!can_social_assist(&SocialAssistInput {
+            helper_clan: "Ol Mahum",
+            attacked_clan: "Mahum",
+            ..base
+        }));
+        assert!(!can_social_assist(&SocialAssistInput {
+            helper_clan: "door_clan, dion_siege_clan",
+            attacked_clan: "giran_siege_clan",
+            ..base
+        }));
         assert!(!can_social_assist(&SocialAssistInput { radius: f64::NAN, ..base }));
         assert!(!can_social_assist(&SocialAssistInput { radius: 0.0, ..base }));
         assert!(!can_social_assist(&SocialAssistInput { helper_in_combat: true, ..base }));

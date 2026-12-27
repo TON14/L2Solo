@@ -2001,36 +2001,38 @@
         "raceBonusRule": "only animal, beast, construct, dragon, giant, insect and plant map to an attacker race-bonus stat"
       },
       "expected": {
-        "loadedTemplates": 3912,
-        "baseTemplates": 3790,
+        "loadedTemplates": 5560,
+        "baseTemplates": 5438,
         "syntheticGatekeeperTemplates": 31,
         "sevenSignsStaticTemplates": 91,
-        "racePresent": 2402,
-        "raceMapped": 799,
+        "racePresent": 4050,
+        "raceMapped": 1238,
         "raceMappedByRace": {
           "plant": 38,
-          "insect": 164,
-          "beast": 194,
-          "construct": 197,
-          "dragon": 30,
-          "animal": 152,
+          "insect": 184,
+          "beast": 198,
+          "construct": 419,
+          "dragon": 31,
+          "animal": 344,
           "giant": 24
         },
         "raceUnmappedByRace": {
-          "humanoid": 633,
-          "undead": 368,
+          "humanoid": 674,
+          "undead": 1044,
           "fairy": 41,
-          "demonic": 209,
+          "demonic": 472,
           "castle_guard": 141,
           "etc": 19,
           "human": 20,
-          "spirit": 58,
-          "divine": 100,
+          "spirit": 79,
+          "divine": 128,
           "mercenary": 10,
-          "dwarf": 4
+          "dwarf": 4,
+          "elemental": 120,
+          "siege_weapon": 60
         },
-        "undeadFlag": 348,
-        "undeadJs": 368,
+        "undeadFlag": 1024,
+        "undeadJs": 1044,
         "raceOnlyUndead": 20,
         "examples": [
           {
@@ -2181,17 +2183,17 @@
         "formula": "per template: multiply every bound passive target-bonus/vulnerability stat (default 1)"
       },
       "expected": {
-        "passiveModifiedTemplates": 960,
+        "passiveModifiedTemplates": 1203,
         "modifierKeyTemplateCounts": {
-          "bowWpnVuln": 300,
-          "holyVuln": 389,
-          "fireVuln": 139,
-          "darkVuln": 235,
-          "daggerWpnVuln": 136,
-          "bluntWpnVuln": 249,
-          "windVuln": 117,
+          "bowWpnVuln": 325,
+          "holyVuln": 557,
+          "fireVuln": 147,
+          "darkVuln": 319,
+          "daggerWpnVuln": 140,
+          "bluntWpnVuln": 290,
+          "windVuln": 118,
           "earthVuln": 12,
-          "waterVuln": 26
+          "waterVuln": 32
         },
         "contributingSkills": [
           "4009:2",

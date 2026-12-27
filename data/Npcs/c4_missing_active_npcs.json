@@ -258,7 +258,7 @@
       "name": "R00 Invader Soldier a",
       "title": "",
       "level": 30,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -286,7 +286,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 2863,
+      "maxHp": 954,
       "maxMp": 366,
       "revHp": 10.5,
       "revMp": 1.5,
@@ -306,8 +306,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.857454,
-      "sp": 239
+      "exp": 1.619151333333,
+      "sp": 80
     },
     "traits": {
       "race": "undead",
@@ -349,7 +349,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3663,
+      "maxHp": 1221,
       "maxMp": 447,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -369,8 +369,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.078227,
-      "sp": 368
+      "exp": 1.692742333333,
+      "sp": 123
     },
     "traits": {
       "race": "undead",
@@ -412,7 +412,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3328,
+      "maxHp": 1109,
       "maxMp": 414,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -432,8 +432,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.111828,
-      "sp": 257
+      "exp": 1.370609333333,
+      "sp": 86
     },
     "traits": {
       "race": "undead",
@@ -475,7 +475,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3663,
+      "maxHp": 1221,
       "maxMp": 447,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -495,8 +495,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.226952,
-      "sp": 306
+      "exp": 1.408984,
+      "sp": 102
     },
     "traits": {
       "race": "undead",
@@ -538,7 +538,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3328,
+      "maxHp": 1109,
       "maxMp": 414,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -558,8 +558,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.191689,
-      "sp": 324
+      "exp": 1.730563,
+      "sp": 108
     },
     "traits": {
       "race": "undead",
@@ -573,7 +573,7 @@
       "name": "R01 Invader Priest",
       "title": "",
       "level": 30,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -601,7 +601,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 1909,
+      "maxHp": 954,
       "maxMp": 366,
       "revHp": 7,
       "revMp": 1.5,
@@ -621,8 +621,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.358501,
-      "sp": 165
+      "exp": 1.6792505,
+      "sp": 83
     },
     "traits": {
       "race": "undead",
@@ -664,7 +664,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3663,
+      "maxHp": 1221,
       "maxMp": 447,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -684,8 +684,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 242
+      "exp": 1.112616,
+      "sp": 81
     },
     "traits": {
       "race": "undead",
@@ -699,7 +699,7 @@
       "name": "R02 Invader Martyr",
       "title": "",
       "level": 30,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -727,7 +727,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 2863,
+      "maxHp": 954,
       "maxMp": 366,
       "revHp": 10.5,
       "revMp": 1.5,
@@ -747,8 +747,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.3936,
-      "sp": 167
+      "exp": 1.1312,
+      "sp": 56
     },
     "traits": {
       "race": "undead",
@@ -790,7 +790,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3328,
+      "maxHp": 1109,
       "maxMp": 414,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -810,8 +810,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 209
+      "exp": 1.112616,
+      "sp": 70
     },
     "traits": {
       "race": "undead",
@@ -853,7 +853,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 2863,
+      "maxHp": 954,
       "maxMp": 366,
       "revHp": 10.5,
       "revMp": 1.5,
@@ -873,8 +873,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.572734,
-      "sp": 176
+      "exp": 1.190911333333,
+      "sp": 59
     },
     "traits": {
       "race": "undead",
@@ -888,7 +888,7 @@
       "name": "R03 Invader Zealot",
       "title": "",
       "level": 33,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -916,7 +916,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3328,
+      "maxHp": 1109,
       "maxMp": 414,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -936,8 +936,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.5148,
-      "sp": 220
+      "exp": 1.1716,
+      "sp": 73
     },
     "traits": {
       "race": "undead",
@@ -979,7 +979,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3663,
+      "maxHp": 1221,
       "maxMp": 447,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -999,8 +999,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.372581,
-      "sp": 317
+      "exp": 1.457527,
+      "sp": 106
     },
     "traits": {
       "race": "undead",
@@ -1105,7 +1105,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7326,
+      "maxHp": 1221,
       "maxMp": 447,
       "revHp": 27,
       "revMp": 1.8,
@@ -1125,8 +1125,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.832817,
-      "sp": 568
+      "exp": 1.3054695,
+      "sp": 95
     },
     "traits": {
       "race": "undead",
@@ -1168,7 +1168,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7326,
+      "maxHp": 1221,
       "maxMp": 447,
       "revHp": 27,
       "revMp": 1.8,
@@ -1188,8 +1188,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.981166,
-      "sp": 579
+      "exp": 1.330194333333,
+      "sp": 97
     },
     "traits": {
       "race": "undead",
@@ -1203,7 +1203,7 @@
       "name": "R05 Invader Elite D",
       "title": "",
       "level": 35,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -1266,7 +1266,7 @@
       "name": "R05 Invader Elite E",
       "title": "",
       "level": 30,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -1294,7 +1294,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 477,
+      "maxHp": 954,
       "maxMp": 366,
       "revHp": 1.75,
       "revMp": 1.5,
@@ -1314,8 +1314,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 0.863914,
-      "sp": 42
+      "exp": 1.727828,
+      "sp": 84
     },
     "traits": {
       "race": "undead",
@@ -1357,7 +1357,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 6657,
+      "maxHp": 1109,
       "maxMp": 414,
       "revHp": 27,
       "revMp": 1.8,
@@ -1377,8 +1377,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 8.003418,
-      "sp": 500
+      "exp": 1.333903,
+      "sp": 83
     },
     "traits": {
       "race": "undead",
@@ -1420,7 +1420,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5727,
+      "maxHp": 954,
       "maxMp": 366,
       "revHp": 21,
       "revMp": 1.5,
@@ -1440,8 +1440,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 382
+      "exp": 1.294096,
+      "sp": 64
     },
     "traits": {
       "race": "undead",
@@ -1483,7 +1483,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 6657,
+      "maxHp": 1109,
       "maxMp": 414,
       "revHp": 27,
       "revMp": 1.8,
@@ -1503,8 +1503,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 485
+      "exp": 1.294096,
+      "sp": 81
     },
     "traits": {
       "race": "undead",
@@ -1546,7 +1546,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5727,
+      "maxHp": 954,
       "maxMp": 366,
       "revHp": 21,
       "revMp": 1.5,
@@ -1566,8 +1566,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 376
+      "exp": 1.275799833333,
+      "sp": 63
     },
     "traits": {
       "race": "undead",
@@ -1609,7 +1609,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7326,
+      "maxHp": 1221,
       "maxMp": 447,
       "revHp": 27,
       "revMp": 1.8,
@@ -1629,8 +1629,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 555
+      "exp": 1.275799833333,
+      "sp": 93
     },
     "traits": {
       "race": "undead",
@@ -1644,7 +1644,7 @@
       "name": "R07 Invader Mage B",
       "title": "",
       "level": 33,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -1672,7 +1672,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 6657,
+      "maxHp": 1109,
       "maxMp": 414,
       "revHp": 27,
       "revMp": 1.8,
@@ -1692,8 +1692,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.402896,
-      "sp": 463
+      "exp": 1.233816,
+      "sp": 77
     },
     "traits": {
       "race": "undead",
@@ -1707,7 +1707,7 @@
       "name": "R10 Invader Soldier a",
       "title": "",
       "level": 40,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -1735,7 +1735,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 4582,
+      "maxHp": 1527,
       "maxMp": 531,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -1755,8 +1755,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.857454,
-      "sp": 502
+      "exp": 1.619151333333,
+      "sp": 167
     },
     "traits": {
       "race": "undead",
@@ -1798,7 +1798,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5611,
+      "maxHp": 1870,
       "maxMp": 678,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -1818,8 +1818,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.078227,
-      "sp": 715
+      "exp": 1.692742333333,
+      "sp": 238
     },
     "traits": {
       "race": "undead",
@@ -1861,7 +1861,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5187,
+      "maxHp": 1729,
       "maxMp": 619,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -1881,8 +1881,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.111828,
-      "sp": 514
+      "exp": 1.370609333333,
+      "sp": 171
     },
     "traits": {
       "race": "undead",
@@ -1924,7 +1924,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5611,
+      "maxHp": 1870,
       "maxMp": 678,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -1944,8 +1944,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.226952,
-      "sp": 595
+      "exp": 1.408984,
+      "sp": 198
     },
     "traits": {
       "race": "undead",
@@ -1987,7 +1987,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5187,
+      "maxHp": 1729,
       "maxMp": 619,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -2007,8 +2007,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.191689,
-      "sp": 649
+      "exp": 1.730563,
+      "sp": 216
     },
     "traits": {
       "race": "undead",
@@ -2022,7 +2022,7 @@
       "name": "R11 Invader Priest",
       "title": "",
       "level": 40,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -2050,7 +2050,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 3054,
+      "maxHp": 1527,
       "maxMp": 531,
       "revHp": 9,
       "revMp": 1.8,
@@ -2070,8 +2070,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.358501,
-      "sp": 347
+      "exp": 1.6792505,
+      "sp": 174
     },
     "traits": {
       "race": "undead",
@@ -2113,7 +2113,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5611,
+      "maxHp": 1870,
       "maxMp": 678,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -2133,8 +2133,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 470
+      "exp": 1.112616,
+      "sp": 157
     },
     "traits": {
       "race": "undead",
@@ -2148,7 +2148,7 @@
       "name": "R12 Invader Martyr",
       "title": "",
       "level": 40,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -2176,7 +2176,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 4582,
+      "maxHp": 1527,
       "maxMp": 531,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -2196,8 +2196,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.3936,
-      "sp": 351
+      "exp": 1.1312,
+      "sp": 117
     },
     "traits": {
       "race": "undead",
@@ -2239,7 +2239,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5187,
+      "maxHp": 1729,
       "maxMp": 619,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -2259,8 +2259,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 417
+      "exp": 1.112616,
+      "sp": 139
     },
     "traits": {
       "race": "undead",
@@ -2302,7 +2302,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 4582,
+      "maxHp": 1527,
       "maxMp": 531,
       "revHp": 13.5,
       "revMp": 1.8,
@@ -2322,8 +2322,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.572734,
-      "sp": 369
+      "exp": 1.190911333333,
+      "sp": 123
     },
     "traits": {
       "race": "undead",
@@ -2337,7 +2337,7 @@
       "name": "R13 Invader Zealot",
       "title": "",
       "level": 43,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -2365,7 +2365,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5187,
+      "maxHp": 1729,
       "maxMp": 619,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -2385,8 +2385,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.5148,
-      "sp": 439
+      "exp": 1.1716,
+      "sp": 146
     },
     "traits": {
       "race": "undead",
@@ -2428,7 +2428,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 5611,
+      "maxHp": 1870,
       "maxMp": 678,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -2448,8 +2448,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.372581,
-      "sp": 616
+      "exp": 1.457527,
+      "sp": 205
     },
     "traits": {
       "race": "undead",
@@ -2554,7 +2554,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 11222,
+      "maxHp": 1870,
       "maxMp": 678,
       "revHp": 33,
       "revMp": 2.1,
@@ -2574,8 +2574,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.832817,
-      "sp": 1103
+      "exp": 1.3054695,
+      "sp": 184
     },
     "traits": {
       "race": "undead",
@@ -2617,7 +2617,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 11222,
+      "maxHp": 1870,
       "maxMp": 678,
       "revHp": 33,
       "revMp": 2.1,
@@ -2637,8 +2637,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.981166,
-      "sp": 1124
+      "exp": 1.330194333333,
+      "sp": 187
     },
     "traits": {
       "race": "undead",
@@ -2652,7 +2652,7 @@
       "name": "R15 Invader Elite D",
       "title": "",
       "level": 45,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -2715,7 +2715,7 @@
       "name": "R15 Invader Elite E",
       "title": "",
       "level": 40,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -2743,7 +2743,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 764,
+      "maxHp": 1527,
       "maxMp": 531,
       "revHp": 2.25,
       "revMp": 1.8,
@@ -2763,8 +2763,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 0.863914,
-      "sp": 89
+      "exp": 1.727828,
+      "sp": 178
     },
     "traits": {
       "race": "undead",
@@ -2806,7 +2806,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 10374,
+      "maxHp": 1729,
       "maxMp": 619,
       "revHp": 33,
       "revMp": 2.1,
@@ -2826,8 +2826,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 8.003418,
-      "sp": 1000
+      "exp": 1.333903,
+      "sp": 167
     },
     "traits": {
       "race": "undead",
@@ -2869,7 +2869,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9163,
+      "maxHp": 1527,
       "maxMp": 531,
       "revHp": 27,
       "revMp": 1.8,
@@ -2889,8 +2889,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 802
+      "exp": 1.294096,
+      "sp": 134
     },
     "traits": {
       "race": "undead",
@@ -2932,7 +2932,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 10374,
+      "maxHp": 1729,
       "maxMp": 619,
       "revHp": 33,
       "revMp": 2.1,
@@ -2952,8 +2952,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 971
+      "exp": 1.294096,
+      "sp": 162
     },
     "traits": {
       "race": "undead",
@@ -2995,7 +2995,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9163,
+      "maxHp": 1527,
       "maxMp": 531,
       "revHp": 27,
       "revMp": 1.8,
@@ -3015,8 +3015,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 791
+      "exp": 1.275799833333,
+      "sp": 132
     },
     "traits": {
       "race": "undead",
@@ -3058,7 +3058,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 11222,
+      "maxHp": 1870,
       "maxMp": 678,
       "revHp": 33,
       "revMp": 2.1,
@@ -3078,8 +3078,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 1078
+      "exp": 1.275799833333,
+      "sp": 180
     },
     "traits": {
       "race": "undead",
@@ -3093,7 +3093,7 @@
       "name": "R17 Invader Mage B",
       "title": "",
       "level": 43,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -3121,7 +3121,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 10374,
+      "maxHp": 1729,
       "maxMp": 619,
       "revHp": 33,
       "revMp": 2.1,
@@ -3141,8 +3141,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.402896,
-      "sp": 925
+      "exp": 1.233816,
+      "sp": 154
     },
     "traits": {
       "race": "undead",
@@ -3156,7 +3156,7 @@
       "name": "R20 Invader Soldier a",
       "title": "",
       "level": 50,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -3184,7 +3184,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 6736,
+      "maxHp": 2245,
       "maxMp": 830,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -3204,8 +3204,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.857454,
-      "sp": 915
+      "exp": 1.619151333333,
+      "sp": 305
     },
     "traits": {
       "race": "demonic",
@@ -3247,7 +3247,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7930,
+      "maxHp": 2643,
       "maxMp": 988,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -3267,8 +3267,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.078227,
-      "sp": 1240
+      "exp": 1.692742333333,
+      "sp": 413
     },
     "traits": {
       "race": "demonic",
@@ -3310,7 +3310,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7446,
+      "maxHp": 2482,
       "maxMp": 924,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -3330,8 +3330,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.111828,
-      "sp": 908
+      "exp": 1.370609333333,
+      "sp": 303
     },
     "traits": {
       "race": "undead",
@@ -3373,7 +3373,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7930,
+      "maxHp": 2643,
       "maxMp": 988,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -3393,8 +3393,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.226952,
-      "sp": 1032
+      "exp": 1.408984,
+      "sp": 344
     },
     "traits": {
       "race": "demonic",
@@ -3436,7 +3436,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7446,
+      "maxHp": 2482,
       "maxMp": 924,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -3456,8 +3456,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.191689,
-      "sp": 1146
+      "exp": 1.730563,
+      "sp": 382
     },
     "traits": {
       "race": "demonic",
@@ -3471,7 +3471,7 @@
       "name": "R21 Invader Priest",
       "title": "",
       "level": 50,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -3499,7 +3499,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 4490,
+      "maxHp": 2245,
       "maxMp": 830,
       "revHp": 11,
       "revMp": 2.1,
@@ -3519,8 +3519,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.358501,
-      "sp": 633
+      "exp": 1.6792505,
+      "sp": 317
     },
     "traits": {
       "race": "demonic",
@@ -3562,7 +3562,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7930,
+      "maxHp": 2643,
       "maxMp": 988,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -3582,8 +3582,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 815
+      "exp": 1.112616,
+      "sp": 272
     },
     "traits": {
       "race": "demonic",
@@ -3597,7 +3597,7 @@
       "name": "R22 Invader Martyr",
       "title": "",
       "level": 50,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -3625,7 +3625,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 6736,
+      "maxHp": 2245,
       "maxMp": 830,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -3645,8 +3645,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.3936,
-      "sp": 639
+      "exp": 1.1312,
+      "sp": 213
     },
     "traits": {
       "race": "demonic",
@@ -3688,7 +3688,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7446,
+      "maxHp": 2482,
       "maxMp": 924,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -3708,8 +3708,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 737
+      "exp": 1.112616,
+      "sp": 246
     },
     "traits": {
       "race": "undead",
@@ -3751,7 +3751,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 6736,
+      "maxHp": 2245,
       "maxMp": 830,
       "revHp": 16.5,
       "revMp": 2.1,
@@ -3771,8 +3771,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.572734,
-      "sp": 673
+      "exp": 1.190911333333,
+      "sp": 224
     },
     "traits": {
       "race": "demonic",
@@ -3786,7 +3786,7 @@
       "name": "R23 Invader Zealot",
       "title": "",
       "level": 53,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -3814,7 +3814,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7446,
+      "maxHp": 2482,
       "maxMp": 924,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -3834,8 +3834,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.5148,
-      "sp": 776
+      "exp": 1.1716,
+      "sp": 259
     },
     "traits": {
       "race": "undead",
@@ -3877,7 +3877,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7930,
+      "maxHp": 2643,
       "maxMp": 988,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -3897,8 +3897,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.372581,
-      "sp": 1068
+      "exp": 1.457527,
+      "sp": 356
     },
     "traits": {
       "race": "undead",
@@ -4003,7 +4003,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 15861,
+      "maxHp": 2643,
       "maxMp": 988,
       "revHp": 39,
       "revMp": 2.4,
@@ -4023,8 +4023,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.832817,
-      "sp": 1913
+      "exp": 1.3054695,
+      "sp": 319
     },
     "traits": {
       "race": "demonic",
@@ -4066,7 +4066,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 15861,
+      "maxHp": 2643,
       "maxMp": 988,
       "revHp": 39,
       "revMp": 2.4,
@@ -4086,8 +4086,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.981166,
-      "sp": 1949
+      "exp": 1.330194333333,
+      "sp": 325
     },
     "traits": {
       "race": "demonic",
@@ -4101,7 +4101,7 @@
       "name": "R25 Invader Elite D",
       "title": "",
       "level": 55,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -4164,7 +4164,7 @@
       "name": "R25 Invader Elite E",
       "title": "",
       "level": 50,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -4192,7 +4192,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 1123,
+      "maxHp": 2245,
       "maxMp": 830,
       "revHp": 2.75,
       "revMp": 2.1,
@@ -4212,8 +4212,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 0.863914,
-      "sp": 163
+      "exp": 1.727828,
+      "sp": 326
     },
     "traits": {
       "race": "demonic",
@@ -4255,7 +4255,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14892,
+      "maxHp": 2482,
       "maxMp": 924,
       "revHp": 39,
       "revMp": 2.4,
@@ -4275,8 +4275,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 8.003418,
-      "sp": 1767
+      "exp": 1.333903,
+      "sp": 295
     },
     "traits": {
       "race": "undead",
@@ -4318,7 +4318,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 13471,
+      "maxHp": 2245,
       "maxMp": 830,
       "revHp": 33,
       "revMp": 2.1,
@@ -4338,8 +4338,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 1462
+      "exp": 1.294096,
+      "sp": 244
     },
     "traits": {
       "race": "demonic",
@@ -4381,7 +4381,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14892,
+      "maxHp": 2482,
       "maxMp": 924,
       "revHp": 39,
       "revMp": 2.4,
@@ -4401,8 +4401,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 1715
+      "exp": 1.294096,
+      "sp": 286
     },
     "traits": {
       "race": "demonic",
@@ -4444,7 +4444,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 13471,
+      "maxHp": 2245,
       "maxMp": 830,
       "revHp": 33,
       "revMp": 2.1,
@@ -4464,8 +4464,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 1442
+      "exp": 1.275799833333,
+      "sp": 240
     },
     "traits": {
       "race": "demonic",
@@ -4507,7 +4507,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 15861,
+      "maxHp": 2643,
       "maxMp": 988,
       "revHp": 39,
       "revMp": 2.4,
@@ -4527,8 +4527,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 1869
+      "exp": 1.275799833333,
+      "sp": 312
     },
     "traits": {
       "race": "demonic",
@@ -4542,7 +4542,7 @@
       "name": "R27 Invader Mage B",
       "title": "",
       "level": 53,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -4570,7 +4570,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14892,
+      "maxHp": 2482,
       "maxMp": 924,
       "revHp": 39,
       "revMp": 2.4,
@@ -4590,8 +4590,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.402896,
-      "sp": 1635
+      "exp": 1.233816,
+      "sp": 273
     },
     "traits": {
       "race": "demonic",
@@ -4605,7 +4605,7 @@
       "name": "R30 Invader Soldier a",
       "title": "",
       "level": 60,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -4633,7 +4633,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9164,
+      "maxHp": 3055,
       "maxMp": 1151,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -4653,8 +4653,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.857454,
-      "sp": 1518
+      "exp": 1.619151333333,
+      "sp": 506
     },
     "traits": {
       "race": "demonic",
@@ -4696,7 +4696,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 10397,
+      "maxHp": 3466,
       "maxMp": 1320,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -4716,8 +4716,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.078227,
-      "sp": 1993
+      "exp": 1.692742333333,
+      "sp": 664
     },
     "traits": {
       "race": "demonic",
@@ -4759,7 +4759,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9906,
+      "maxHp": 3302,
       "maxMp": 1251,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -4779,8 +4779,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.111828,
-      "sp": 1473
+      "exp": 1.370609333333,
+      "sp": 491
     },
     "traits": {
       "race": "undead",
@@ -4822,7 +4822,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 10397,
+      "maxHp": 3466,
       "maxMp": 1320,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -4842,8 +4842,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.226952,
-      "sp": 1659
+      "exp": 1.408984,
+      "sp": 553
     },
     "traits": {
       "race": "demonic",
@@ -4885,7 +4885,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9906,
+      "maxHp": 3302,
       "maxMp": 1251,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -4905,8 +4905,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.191689,
-      "sp": 1860
+      "exp": 1.730563,
+      "sp": 620
     },
     "traits": {
       "race": "demonic",
@@ -4920,7 +4920,7 @@
       "name": "R31 Invader Priest",
       "title": "",
       "level": 60,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -4948,7 +4948,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 6109,
+      "maxHp": 3055,
       "maxMp": 1151,
       "revHp": 13,
       "revMp": 2.4,
@@ -4968,8 +4968,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.358501,
-      "sp": 1050
+      "exp": 1.6792505,
+      "sp": 525
     },
     "traits": {
       "race": "demonic",
@@ -5011,7 +5011,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 10397,
+      "maxHp": 3466,
       "maxMp": 1320,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -5031,8 +5031,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 1310
+      "exp": 1.112616,
+      "sp": 437
     },
     "traits": {
       "race": "demonic",
@@ -5046,7 +5046,7 @@
       "name": "R32 Invader Martyr",
       "title": "",
       "level": 60,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -5074,7 +5074,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9164,
+      "maxHp": 3055,
       "maxMp": 1151,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -5094,8 +5094,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.3936,
-      "sp": 1060
+      "exp": 1.1312,
+      "sp": 353
     },
     "traits": {
       "race": "demonic",
@@ -5137,7 +5137,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9906,
+      "maxHp": 3302,
       "maxMp": 1251,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -5157,8 +5157,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 1196
+      "exp": 1.112616,
+      "sp": 399
     },
     "traits": {
       "race": "undead",
@@ -5200,7 +5200,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9164,
+      "maxHp": 3055,
       "maxMp": 1151,
       "revHp": 19.5,
       "revMp": 2.4,
@@ -5220,8 +5220,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.572734,
-      "sp": 1116
+      "exp": 1.190911333333,
+      "sp": 372
     },
     "traits": {
       "race": "demonic",
@@ -5235,7 +5235,7 @@
       "name": "R33 Invader Zealot",
       "title": "",
       "level": 63,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -5263,7 +5263,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9906,
+      "maxHp": 3302,
       "maxMp": 1251,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -5283,8 +5283,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.5148,
-      "sp": 1259
+      "exp": 1.1716,
+      "sp": 420
     },
     "traits": {
       "race": "undead",
@@ -5326,7 +5326,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 10397,
+      "maxHp": 3466,
       "maxMp": 1320,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -5346,8 +5346,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.372581,
-      "sp": 1716
+      "exp": 1.457527,
+      "sp": 572
     },
     "traits": {
       "race": "undead",
@@ -5452,7 +5452,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 20794,
+      "maxHp": 3466,
       "maxMp": 1320,
       "revHp": 45,
       "revMp": 2.7,
@@ -5472,8 +5472,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.832817,
-      "sp": 3074
+      "exp": 1.3054695,
+      "sp": 512
     },
     "traits": {
       "race": "demonic",
@@ -5515,7 +5515,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 20794,
+      "maxHp": 3466,
       "maxMp": 1320,
       "revHp": 45,
       "revMp": 2.7,
@@ -5535,8 +5535,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.981166,
-      "sp": 3133
+      "exp": 1.330194333333,
+      "sp": 522
     },
     "traits": {
       "race": "demonic",
@@ -5550,7 +5550,7 @@
       "name": "R35 Invader Elite D",
       "title": "",
       "level": 65,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -5613,7 +5613,7 @@
       "name": "R35 Invader Elite E",
       "title": "",
       "level": 60,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -5641,7 +5641,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 1527,
+      "maxHp": 3054,
       "maxMp": 1151,
       "revHp": 3.25,
       "revMp": 2.4,
@@ -5661,8 +5661,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 0.863914,
-      "sp": 270
+      "exp": 1.727828,
+      "sp": 540
     },
     "traits": {
       "race": "demonic",
@@ -5704,7 +5704,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 19812,
+      "maxHp": 3302,
       "maxMp": 1251,
       "revHp": 45,
       "revMp": 2.7,
@@ -5724,8 +5724,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 8.003418,
-      "sp": 2868
+      "exp": 1.333903,
+      "sp": 478
     },
     "traits": {
       "race": "undead",
@@ -5767,7 +5767,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 18327,
+      "maxHp": 3055,
       "maxMp": 1151,
       "revHp": 39,
       "revMp": 2.4,
@@ -5787,8 +5787,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 2426
+      "exp": 1.294096,
+      "sp": 404
     },
     "traits": {
       "race": "demonic",
@@ -5830,7 +5830,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 19812,
+      "maxHp": 3302,
       "maxMp": 1251,
       "revHp": 45,
       "revMp": 2.7,
@@ -5850,8 +5850,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 2782
+      "exp": 1.294096,
+      "sp": 464
     },
     "traits": {
       "race": "demonic",
@@ -5893,7 +5893,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 18327,
+      "maxHp": 3055,
       "maxMp": 1151,
       "revHp": 39,
       "revMp": 2.4,
@@ -5913,8 +5913,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 2392
+      "exp": 1.275799833333,
+      "sp": 399
     },
     "traits": {
       "race": "demonic",
@@ -5956,7 +5956,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 20794,
+      "maxHp": 3466,
       "maxMp": 1320,
       "revHp": 45,
       "revMp": 2.7,
@@ -5976,8 +5976,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 3005
+      "exp": 1.275799833333,
+      "sp": 501
     },
     "traits": {
       "race": "demonic",
@@ -5991,7 +5991,7 @@
       "name": "R37 Invader Mage B",
       "title": "",
       "level": 63,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -6019,7 +6019,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 19812,
+      "maxHp": 3302,
       "maxMp": 1251,
       "revHp": 45,
       "revMp": 2.7,
@@ -6039,8 +6039,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.402896,
-      "sp": 2653
+      "exp": 1.233816,
+      "sp": 442
     },
     "traits": {
       "race": "demonic",
@@ -6054,7 +6054,7 @@
       "name": "R40 Invader Soldier a",
       "title": "",
       "level": 70,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -6082,7 +6082,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 11587,
+      "maxHp": 3862,
       "maxMp": 1494,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -6102,8 +6102,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.857454,
-      "sp": 2360
+      "exp": 1.619151333333,
+      "sp": 787
     },
     "traits": {
       "race": "undead",
@@ -6145,7 +6145,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 12687,
+      "maxHp": 4229,
       "maxMp": 1674,
       "revHp": 25.5,
       "revMp": 3,
@@ -6165,8 +6165,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.078227,
-      "sp": 3013
+      "exp": 1.692742333333,
+      "sp": 1004
     },
     "traits": {
       "race": "undead",
@@ -6208,7 +6208,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 12261,
+      "maxHp": 4087,
       "maxMp": 1601,
       "revHp": 25.5,
       "revMp": 3,
@@ -6228,8 +6228,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.111828,
-      "sp": 2255
+      "exp": 1.370609333333,
+      "sp": 752
     },
     "traits": {
       "race": "undead",
@@ -6271,7 +6271,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 12687,
+      "maxHp": 4229,
       "maxMp": 1674,
       "revHp": 25.5,
       "revMp": 3,
@@ -6291,8 +6291,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.226952,
-      "sp": 2508
+      "exp": 1.408984,
+      "sp": 836
     },
     "traits": {
       "race": "undead",
@@ -6334,7 +6334,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 12261,
+      "maxHp": 4087,
       "maxMp": 1601,
       "revHp": 25.5,
       "revMp": 3,
@@ -6354,8 +6354,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.191689,
-      "sp": 2847
+      "exp": 1.730563,
+      "sp": 949
     },
     "traits": {
       "race": "undead",
@@ -6369,7 +6369,7 @@
       "name": "R41 Invader Priest",
       "title": "",
       "level": 70,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -6397,7 +6397,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 7725,
+      "maxHp": 3862,
       "maxMp": 1494,
       "revHp": 15,
       "revMp": 2.7,
@@ -6417,8 +6417,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.358501,
-      "sp": 1632
+      "exp": 1.6792505,
+      "sp": 816
     },
     "traits": {
       "race": "undead",
@@ -6460,7 +6460,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 12687,
+      "maxHp": 4229,
       "maxMp": 1674,
       "revHp": 25.5,
       "revMp": 3,
@@ -6480,8 +6480,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 1980
+      "exp": 1.112616,
+      "sp": 660
     },
     "traits": {
       "race": "undead",
@@ -6495,7 +6495,7 @@
       "name": "R42 Invader Martyr",
       "title": "",
       "level": 70,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -6523,7 +6523,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 11587,
+      "maxHp": 3862,
       "maxMp": 1494,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -6543,8 +6543,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.3936,
-      "sp": 1649
+      "exp": 1.1312,
+      "sp": 550
     },
     "traits": {
       "race": "undead",
@@ -6586,7 +6586,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 12261,
+      "maxHp": 4087,
       "maxMp": 1601,
       "revHp": 25.5,
       "revMp": 3,
@@ -6606,8 +6606,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 1830
+      "exp": 1.112616,
+      "sp": 610
     },
     "traits": {
       "race": "undead",
@@ -6649,7 +6649,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 11587,
+      "maxHp": 3862,
       "maxMp": 1494,
       "revHp": 22.5,
       "revMp": 2.7,
@@ -6669,8 +6669,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.572734,
-      "sp": 1736
+      "exp": 1.190911333333,
+      "sp": 579
     },
     "traits": {
       "race": "undead",
@@ -6684,7 +6684,7 @@
       "name": "R43 Invader Zealot",
       "title": "",
       "level": 73,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -6712,7 +6712,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 12261,
+      "maxHp": 4087,
       "maxMp": 1601,
       "revHp": 25.5,
       "revMp": 3,
@@ -6732,8 +6732,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.5148,
-      "sp": 1927
+      "exp": 1.1716,
+      "sp": 642
     },
     "traits": {
       "race": "undead",
@@ -6775,7 +6775,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 12687,
+      "maxHp": 4229,
       "maxMp": 1674,
       "revHp": 25.5,
       "revMp": 3,
@@ -6795,8 +6795,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.372581,
-      "sp": 2594
+      "exp": 1.457527,
+      "sp": 865
     },
     "traits": {
       "race": "undead",
@@ -6901,7 +6901,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 25375,
+      "maxHp": 4229,
       "maxMp": 1674,
       "revHp": 51,
       "revMp": 3,
@@ -6921,8 +6921,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.832817,
-      "sp": 4647
+      "exp": 1.3054695,
+      "sp": 775
     },
     "traits": {
       "race": "undead",
@@ -6964,7 +6964,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 25375,
+      "maxHp": 4229,
       "maxMp": 1674,
       "revHp": 51,
       "revMp": 3,
@@ -6984,8 +6984,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.981166,
-      "sp": 4735
+      "exp": 1.330194333333,
+      "sp": 789
     },
     "traits": {
       "race": "undead",
@@ -6999,7 +6999,7 @@
       "name": "R45 Invader Elite D",
       "title": "",
       "level": 75,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -7062,7 +7062,7 @@
       "name": "R45 Invader Elite E",
       "title": "",
       "level": 70,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -7090,7 +7090,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 1931,
+      "maxHp": 3862,
       "maxMp": 1494,
       "revHp": 3.75,
       "revMp": 2.7,
@@ -7110,8 +7110,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 0.863914,
-      "sp": 420
+      "exp": 1.727828,
+      "sp": 840
     },
     "traits": {
       "race": "undead",
@@ -7153,7 +7153,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 24522,
+      "maxHp": 4087,
       "maxMp": 1601,
       "revHp": 51,
       "revMp": 3,
@@ -7173,8 +7173,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 8.003418,
-      "sp": 4389
+      "exp": 1.333903,
+      "sp": 732
     },
     "traits": {
       "race": "undead",
@@ -7216,7 +7216,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 23174,
+      "maxHp": 3862,
       "maxMp": 1494,
       "revHp": 45,
       "revMp": 2.7,
@@ -7236,8 +7236,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 3772
+      "exp": 1.294096,
+      "sp": 629
     },
     "traits": {
       "race": "undead",
@@ -7279,7 +7279,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 24522,
+      "maxHp": 4087,
       "maxMp": 1601,
       "revHp": 51,
       "revMp": 3,
@@ -7299,8 +7299,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 4258
+      "exp": 1.294096,
+      "sp": 710
     },
     "traits": {
       "race": "undead",
@@ -7342,7 +7342,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 23174,
+      "maxHp": 3862,
       "maxMp": 1494,
       "revHp": 45,
       "revMp": 2.7,
@@ -7362,8 +7362,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 3719
+      "exp": 1.275799833333,
+      "sp": 620
     },
     "traits": {
       "race": "undead",
@@ -7405,7 +7405,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 25375,
+      "maxHp": 4229,
       "maxMp": 1674,
       "revHp": 51,
       "revMp": 3,
@@ -7425,8 +7425,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 4542
+      "exp": 1.275799833333,
+      "sp": 757
     },
     "traits": {
       "race": "undead",
@@ -7440,7 +7440,7 @@
       "name": "R47 Invader Mage B",
       "title": "",
       "level": 73,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -7468,7 +7468,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 24522,
+      "maxHp": 4087,
       "maxMp": 1601,
       "revHp": 51,
       "revMp": 3,
@@ -7488,8 +7488,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.402896,
-      "sp": 4059
+      "exp": 1.233816,
+      "sp": 677
     },
     "traits": {
       "race": "undead",
@@ -7503,7 +7503,7 @@
       "name": "R50 Invader Soldier a",
       "title": "",
       "level": 80,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -7531,7 +7531,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 13653,
+      "maxHp": 4551,
       "maxMp": 1859,
       "revHp": 25.5,
       "revMp": 3,
@@ -7551,8 +7551,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.857454,
-      "sp": 3489
+      "exp": 1.619151333333,
+      "sp": 1163
     },
     "traits": {
       "race": "undead",
@@ -7594,7 +7594,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14441,
+      "maxHp": 4814,
       "maxMp": 2050,
       "revHp": 25.5,
       "revMp": 3,
@@ -7614,8 +7614,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.078227,
-      "sp": 4367
+      "exp": 1.692742333333,
+      "sp": 1456
     },
     "traits": {
       "race": "undead",
@@ -7657,7 +7657,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14150,
+      "maxHp": 4717,
       "maxMp": 1973,
       "revHp": 25.5,
       "revMp": 3,
@@ -7677,8 +7677,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.111828,
-      "sp": 3293
+      "exp": 1.370609333333,
+      "sp": 1098
     },
     "traits": {
       "race": "undead",
@@ -7720,7 +7720,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14441,
+      "maxHp": 4814,
       "maxMp": 2050,
       "revHp": 25.5,
       "revMp": 3,
@@ -7740,8 +7740,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.226952,
-      "sp": 3635
+      "exp": 1.408984,
+      "sp": 1212
     },
     "traits": {
       "race": "undead",
@@ -7783,7 +7783,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14150,
+      "maxHp": 4717,
       "maxMp": 1973,
       "revHp": 25.5,
       "revMp": 3,
@@ -7803,8 +7803,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 5.191689,
-      "sp": 4158
+      "exp": 1.730563,
+      "sp": 1386
     },
     "traits": {
       "race": "undead",
@@ -7818,7 +7818,7 @@
       "name": "R51 Invader Priest",
       "title": "",
       "level": 80,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -7846,7 +7846,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 9102,
+      "maxHp": 4551,
       "maxMp": 1859,
       "revHp": 17,
       "revMp": 3,
@@ -7866,8 +7866,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.358501,
-      "sp": 2413
+      "exp": 1.6792505,
+      "sp": 1207
     },
     "traits": {
       "race": "undead",
@@ -7909,7 +7909,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14441,
+      "maxHp": 4814,
       "maxMp": 2050,
       "revHp": 25.5,
       "revMp": 3,
@@ -7929,8 +7929,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 2871
+      "exp": 1.112616,
+      "sp": 957
     },
     "traits": {
       "race": "undead",
@@ -7944,7 +7944,7 @@
       "name": "R52 Invader Martyr",
       "title": "",
       "level": 80,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -7972,7 +7972,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 13653,
+      "maxHp": 4551,
       "maxMp": 1859,
       "revHp": 25.5,
       "revMp": 3,
@@ -7992,8 +7992,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.3936,
-      "sp": 2438
+      "exp": 1.1312,
+      "sp": 813
     },
     "traits": {
       "race": "undead",
@@ -8035,7 +8035,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14150,
+      "maxHp": 4717,
       "maxMp": 1973,
       "revHp": 25.5,
       "revMp": 3,
@@ -8055,8 +8055,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.337848,
-      "sp": 2673
+      "exp": 1.112616,
+      "sp": 891
     },
     "traits": {
       "race": "undead",
@@ -8098,7 +8098,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 13653,
+      "maxHp": 4551,
       "maxMp": 1859,
       "revHp": 25.5,
       "revMp": 3,
@@ -8118,8 +8118,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.572734,
-      "sp": 2566
+      "exp": 1.190911333333,
+      "sp": 855
     },
     "traits": {
       "race": "undead",
@@ -8133,7 +8133,7 @@
       "name": "R53 Invader Zealot",
       "title": "",
       "level": 83,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -8161,7 +8161,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14150,
+      "maxHp": 4717,
       "maxMp": 1973,
       "revHp": 25.5,
       "revMp": 3,
@@ -8181,8 +8181,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 3.5148,
-      "sp": 2815
+      "exp": 1.1716,
+      "sp": 938
     },
     "traits": {
       "race": "undead",
@@ -8224,7 +8224,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 14441,
+      "maxHp": 4814,
       "maxMp": 2050,
       "revHp": 25.5,
       "revMp": 3,
@@ -8244,8 +8244,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 4.372581,
-      "sp": 3760
+      "exp": 1.457527,
+      "sp": 1253
     },
     "traits": {
       "race": "undead",
@@ -8350,7 +8350,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 28883,
+      "maxHp": 4814,
       "maxMp": 2050,
       "revHp": 51,
       "revMp": 3,
@@ -8370,8 +8370,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.832817,
-      "sp": 6736
+      "exp": 1.3054695,
+      "sp": 1123
     },
     "traits": {
       "race": "undead",
@@ -8413,7 +8413,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 28883,
+      "maxHp": 4814,
       "maxMp": 2050,
       "revHp": 51,
       "revMp": 3,
@@ -8433,8 +8433,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.981166,
-      "sp": 6864
+      "exp": 1.330194333333,
+      "sp": 1144
     },
     "traits": {
       "race": "undead",
@@ -8448,7 +8448,7 @@
       "name": "R55 Invader Elite D",
       "title": "",
       "level": 85,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -8511,7 +8511,7 @@
       "name": "R55 Invader Elite E",
       "title": "",
       "level": 80,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -8539,7 +8539,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 2275,
+      "maxHp": 4550,
       "maxMp": 1859,
       "revHp": 4.25,
       "revMp": 3,
@@ -8559,8 +8559,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 0.863914,
-      "sp": 621
+      "exp": 1.727828,
+      "sp": 1242
     },
     "traits": {
       "race": "undead",
@@ -8602,7 +8602,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 28300,
+      "maxHp": 4717,
       "maxMp": 1973,
       "revHp": 51,
       "revMp": 3,
@@ -8622,8 +8622,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 8.003418,
-      "sp": 6409
+      "exp": 1.333903,
+      "sp": 1068
     },
     "traits": {
       "race": "undead",
@@ -8665,7 +8665,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 27306,
+      "maxHp": 4551,
       "maxMp": 1859,
       "revHp": 51,
       "revMp": 3,
@@ -8685,8 +8685,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 5578
+      "exp": 1.294096,
+      "sp": 930
     },
     "traits": {
       "race": "undead",
@@ -8728,7 +8728,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 28300,
+      "maxHp": 4717,
       "maxMp": 1973,
       "revHp": 51,
       "revMp": 3,
@@ -8748,8 +8748,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.764576,
-      "sp": 6218
+      "exp": 1.294096,
+      "sp": 1036
     },
     "traits": {
       "race": "undead",
@@ -8791,7 +8791,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 27306,
+      "maxHp": 4551,
       "maxMp": 1859,
       "revHp": 51,
       "revMp": 3,
@@ -8811,8 +8811,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 5499
+      "exp": 1.275799833333,
+      "sp": 917
     },
     "traits": {
       "race": "undead",
@@ -8854,7 +8854,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 28883,
+      "maxHp": 4814,
       "maxMp": 2050,
       "revHp": 51,
       "revMp": 3,
@@ -8874,8 +8874,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.654799,
-      "sp": 6583
+      "exp": 1.275799833333,
+      "sp": 1097
     },
     "traits": {
       "race": "undead",
@@ -8889,7 +8889,7 @@
       "name": "R57 Invader Mage B",
       "title": "",
       "level": 83,
-      "hostile": true
+      "hostile": false
     },
     "base": {
       "str": 40,
@@ -8917,7 +8917,7 @@
       "run": 182
     },
     "vitals": {
-      "maxHp": 28300,
+      "maxHp": 4717,
       "maxMp": 1973,
       "revHp": 51,
       "revMp": 3,
@@ -8937,8 +8937,8 @@
       "helpRadius": 300
     },
     "rewards": {
-      "exp": 7.402896,
-      "sp": 5928
+      "exp": 1.233816,
+      "sp": 988
     },
     "traits": {
       "race": "undead",
@@ -10492,7 +10492,7 @@
       "run": 220
     },
     "vitals": {
-      "maxHp": 27491,
+      "maxHp": 3055,
       "maxMp": 1151,
       "revHp": 58.5,
       "revMp": 2.4,
@@ -12634,7 +12634,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 8595,
+      "maxHp": 4298,
       "maxMp": 1710,
       "revHp": 17,
       "revMp": 3,
@@ -12697,7 +12697,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 8595,
+      "maxHp": 4298,
       "maxMp": 1710,
       "revHp": 17,
       "revMp": 3,
@@ -12760,7 +12760,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 8595,
+      "maxHp": 4298,
       "maxMp": 1710,
       "revHp": 17,
       "revMp": 3,
@@ -12823,7 +12823,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -12886,7 +12886,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -12949,7 +12949,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -13327,7 +13327,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -13390,7 +13390,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -13453,7 +13453,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -13516,7 +13516,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -13579,7 +13579,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 8595,
+      "maxHp": 4298,
       "maxMp": 1710,
       "revHp": 17,
       "revMp": 3,
@@ -13642,7 +13642,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 8595,
+      "maxHp": 4298,
       "maxMp": 1710,
       "revHp": 17,
       "revMp": 3,
@@ -14020,7 +14020,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14083,7 +14083,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14146,7 +14146,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14209,7 +14209,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14272,7 +14272,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14335,7 +14335,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14398,7 +14398,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14461,7 +14461,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14524,7 +14524,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14587,7 +14587,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14650,7 +14650,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14713,7 +14713,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -14776,7 +14776,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -15343,7 +15343,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 17190,
+      "maxHp": 4298,
       "maxMp": 1710,
       "revHp": 34,
       "revMp": 3,
@@ -15406,7 +15406,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 17190,
+      "maxHp": 4298,
       "maxMp": 1710,
       "revHp": 34,
       "revMp": 3,
@@ -15847,7 +15847,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -15910,7 +15910,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -15973,7 +15973,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -16036,7 +16036,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -16099,7 +16099,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -16162,7 +16162,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -16225,7 +16225,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -16288,7 +16288,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -16351,7 +16351,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -16414,7 +16414,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -16477,7 +16477,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 41478,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 76.5,
       "revMp": 3,
@@ -48152,7 +48152,7 @@
       "name": "Archangel",
       "title": "",
       "level": 74,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 60,
@@ -50231,7 +50231,7 @@
       "name": "Oel Mahum Berserker",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 60,
@@ -50294,7 +50294,7 @@
       "name": "Oel Mahum Scout",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 60,
@@ -50357,7 +50357,7 @@
       "name": "Oel Mahum Leader",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 60,
@@ -50420,7 +50420,7 @@
       "name": "Oel Mahum Cleric",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 60,
@@ -50483,7 +50483,7 @@
       "name": "Oel Mahum Thief",
       "title": "",
       "level": 60,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 60,
@@ -56055,7 +56055,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56075,8 +56075,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.929188,
-      "sp": 6652
+      "exp": 1.488198,
+      "sp": 1109
     },
     "traits": {
       "race": "undead",
@@ -56118,7 +56118,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56138,8 +56138,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.468604,
-      "sp": 6309
+      "exp": 1.411434,
+      "sp": 1052
     },
     "traits": {
       "race": "undead",
@@ -56181,7 +56181,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56201,8 +56201,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.467616,
-      "sp": 4818
+      "exp": 1.077936,
+      "sp": 803
     },
     "traits": {
       "race": "undead",
@@ -56244,7 +56244,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56264,8 +56264,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.929188,
-      "sp": 6652
+      "exp": 1.488198,
+      "sp": 1109
     },
     "traits": {
       "race": "undead",
@@ -56307,7 +56307,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56327,8 +56327,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.468604,
-      "sp": 6309
+      "exp": 1.411434,
+      "sp": 1052
     },
     "traits": {
       "race": "undead",
@@ -56370,7 +56370,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56390,8 +56390,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.467616,
-      "sp": 4818
+      "exp": 1.077936,
+      "sp": 803
     },
     "traits": {
       "race": "undead",
@@ -56433,7 +56433,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56453,8 +56453,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.929188,
-      "sp": 6652
+      "exp": 1.488198,
+      "sp": 1109
     },
     "traits": {
       "race": "undead",
@@ -56496,7 +56496,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56516,8 +56516,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.468604,
-      "sp": 6309
+      "exp": 1.411434,
+      "sp": 1052
     },
     "traits": {
       "race": "undead",
@@ -56559,7 +56559,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56579,8 +56579,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.467616,
-      "sp": 4818
+      "exp": 1.077936,
+      "sp": 803
     },
     "traits": {
       "race": "undead",
@@ -56622,7 +56622,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56642,8 +56642,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.929188,
-      "sp": 6652
+      "exp": 1.488198,
+      "sp": 1109
     },
     "traits": {
       "race": "undead",
@@ -56685,7 +56685,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56705,8 +56705,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.468604,
-      "sp": 6309
+      "exp": 1.411434,
+      "sp": 1052
     },
     "traits": {
       "race": "undead",
@@ -56748,7 +56748,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56768,8 +56768,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.467616,
-      "sp": 4818
+      "exp": 1.077936,
+      "sp": 803
     },
     "traits": {
       "race": "undead",
@@ -56811,7 +56811,7 @@
       "run": 187
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56831,8 +56831,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 9.099108,
-      "sp": 6779
+      "exp": 1.516518,
+      "sp": 1130
     },
     "traits": {
       "race": "insect",
@@ -56874,7 +56874,7 @@
       "run": 187
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56894,8 +56894,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.404332,
-      "sp": 6261
+      "exp": 1.400722,
+      "sp": 1044
     },
     "traits": {
       "race": "insect",
@@ -56937,7 +56937,7 @@
       "run": 187
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -56957,8 +56957,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.31584,
-      "sp": 4705
+      "exp": 1.05264,
+      "sp": 784
     },
     "traits": {
       "race": "insect",
@@ -57000,7 +57000,7 @@
       "run": 187
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -57020,8 +57020,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.367612,
-      "sp": 6234
+      "exp": 1.394602,
+      "sp": 1039
     },
     "traits": {
       "race": "insect",
@@ -57063,7 +57063,7 @@
       "run": 187
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -57083,8 +57083,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.404332,
-      "sp": 6261
+      "exp": 1.400722,
+      "sp": 1044
     },
     "traits": {
       "race": "insect",
@@ -57126,7 +57126,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -57146,8 +57146,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.23016,
-      "sp": 4641
+      "exp": 1.03836,
+      "sp": 774
     },
     "traits": {
       "race": "insect",
@@ -57189,7 +57189,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -57209,8 +57209,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.294172,
-      "sp": 6179
+      "exp": 1.382362,
+      "sp": 1030
     },
     "traits": {
       "race": "insect",
@@ -57252,7 +57252,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -57272,8 +57272,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.171772,
-      "sp": 6088
+      "exp": 1.361962,
+      "sp": 1015
     },
     "traits": {
       "race": "insect",
@@ -57315,7 +57315,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -57335,8 +57335,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.2905,
-      "sp": 6176
+      "exp": 1.38175,
+      "sp": 1029
     },
     "traits": {
       "race": "insect",
@@ -57378,7 +57378,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57398,8 +57398,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 5.331744,
-      "sp": 3972
+      "exp": 1.332936,
+      "sp": 993
     },
     "traits": {
       "race": "insect",
@@ -57441,7 +57441,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57461,8 +57461,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 5.331744,
-      "sp": 3972
+      "exp": 1.332936,
+      "sp": 993
     },
     "traits": {
       "race": "insect",
@@ -57504,7 +57504,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57524,8 +57524,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 5.331744,
-      "sp": 3972
+      "exp": 1.332936,
+      "sp": 993
     },
     "traits": {
       "race": "insect",
@@ -57567,7 +57567,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57587,8 +57587,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 5.331744,
-      "sp": 3972
+      "exp": 1.332936,
+      "sp": 993
     },
     "traits": {
       "race": "insect",
@@ -57630,7 +57630,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57650,8 +57650,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 4.511052,
-      "sp": 3361
+      "exp": 1.127763,
+      "sp": 840
     },
     "traits": {
       "race": "insect",
@@ -57693,7 +57693,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57713,8 +57713,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 4.61448,
-      "sp": 3438
+      "exp": 1.15362,
+      "sp": 860
     },
     "traits": {
       "race": "insect",
@@ -57756,7 +57756,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57776,8 +57776,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 4.29624,
-      "sp": 3201
+      "exp": 1.07406,
+      "sp": 800
     },
     "traits": {
       "race": "insect",
@@ -57819,7 +57819,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57839,8 +57839,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 5.001384,
-      "sp": 3726
+      "exp": 1.250346,
+      "sp": 932
     },
     "traits": {
       "race": "insect",
@@ -57882,7 +57882,7 @@
       "run": 198
     },
     "vitals": {
-      "maxHp": 18435,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 34,
       "revMp": 3,
@@ -57902,8 +57902,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 4.41864,
-      "sp": 3292
+      "exp": 1.10466,
+      "sp": 823
     },
     "traits": {
       "race": "insect",
@@ -58449,7 +58449,7 @@
       "run": 121
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58469,8 +58469,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.406416,
-      "sp": 4773
+      "exp": 1.067736,
+      "sp": 796
     },
     "traits": {
       "race": "undead",
@@ -58512,7 +58512,7 @@
       "run": 121
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58532,8 +58532,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.31584,
-      "sp": 4705
+      "exp": 1.05264,
+      "sp": 784
     },
     "traits": {
       "race": "undead",
@@ -58575,7 +58575,7 @@
       "run": 121
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58595,8 +58595,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.492096,
-      "sp": 4837
+      "exp": 1.082016,
+      "sp": 806
     },
     "traits": {
       "race": "undead",
@@ -58638,7 +58638,7 @@
       "run": 121
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58658,8 +58658,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.28524,
-      "sp": 4683
+      "exp": 1.04754,
+      "sp": 781
     },
     "traits": {
       "race": "undead",
@@ -58701,7 +58701,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58721,8 +58721,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.29136,
-      "sp": 4687
+      "exp": 1.04856,
+      "sp": 781
     },
     "traits": {
       "race": "undead",
@@ -58764,7 +58764,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58784,8 +58784,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.53616,
-      "sp": 4869
+      "exp": 1.08936,
+      "sp": 812
     },
     "traits": {
       "race": "undead",
@@ -58827,7 +58827,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58847,8 +58847,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.23016,
-      "sp": 4641
+      "exp": 1.03836,
+      "sp": 774
     },
     "traits": {
       "race": "undead",
@@ -58890,7 +58890,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58910,8 +58910,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.911292,
-      "sp": 5149
+      "exp": 1.151882,
+      "sp": 858
     },
     "traits": {
       "race": "demonic",
@@ -58953,7 +58953,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -58973,8 +58973,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.524908,
-      "sp": 6351
+      "exp": 1.420818,
+      "sp": 1059
     },
     "traits": {
       "race": "demonic",
@@ -59016,7 +59016,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59036,8 +59036,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.52392,
-      "sp": 4860
+      "exp": 1.08732,
+      "sp": 810
     },
     "traits": {
       "race": "demonic",
@@ -59079,7 +59079,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59099,8 +59099,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.911292,
-      "sp": 5149
+      "exp": 1.151882,
+      "sp": 858
     },
     "traits": {
       "race": "demonic",
@@ -59142,7 +59142,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59162,8 +59162,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.524908,
-      "sp": 6351
+      "exp": 1.420818,
+      "sp": 1059
     },
     "traits": {
       "race": "demonic",
@@ -59205,7 +59205,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59225,8 +59225,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.52392,
-      "sp": 4860
+      "exp": 1.08732,
+      "sp": 810
     },
     "traits": {
       "race": "demonic",
@@ -59268,7 +59268,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59288,8 +59288,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.911292,
-      "sp": 5149
+      "exp": 1.151882,
+      "sp": 858
     },
     "traits": {
       "race": "demonic",
@@ -59331,7 +59331,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59351,8 +59351,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.524908,
-      "sp": 6351
+      "exp": 1.420818,
+      "sp": 1059
     },
     "traits": {
       "race": "demonic",
@@ -59394,7 +59394,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59414,8 +59414,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.52392,
-      "sp": 4860
+      "exp": 1.08732,
+      "sp": 810
     },
     "traits": {
       "race": "demonic",
@@ -59457,7 +59457,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59477,8 +59477,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.911292,
-      "sp": 5149
+      "exp": 1.151882,
+      "sp": 858
     },
     "traits": {
       "race": "demonic",
@@ -59520,7 +59520,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59540,8 +59540,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.524908,
-      "sp": 6351
+      "exp": 1.420818,
+      "sp": 1059
     },
     "traits": {
       "race": "demonic",
@@ -59583,7 +59583,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59603,8 +59603,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.52392,
-      "sp": 4860
+      "exp": 1.08732,
+      "sp": 810
     },
     "traits": {
       "race": "demonic",
@@ -59646,7 +59646,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59666,8 +59666,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.60874,
-      "sp": 6414
+      "exp": 1.43479,
+      "sp": 1069
     },
     "traits": {
       "race": "demonic",
@@ -59709,7 +59709,7 @@
       "run": 165
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59729,8 +59729,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.6577,
-      "sp": 6450
+      "exp": 1.44295,
+      "sp": 1075
     },
     "traits": {
       "race": "demonic",
@@ -59772,7 +59772,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59792,8 +59792,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.404332,
-      "sp": 6261
+      "exp": 1.400722,
+      "sp": 1044
     },
     "traits": {
       "race": "undead",
@@ -59835,7 +59835,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59855,8 +59855,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.31584,
-      "sp": 4705
+      "exp": 1.05264,
+      "sp": 784
     },
     "traits": {
       "race": "undead",
@@ -59898,7 +59898,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59918,8 +59918,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.367612,
-      "sp": 6234
+      "exp": 1.394602,
+      "sp": 1039
     },
     "traits": {
       "race": "undead",
@@ -59961,7 +59961,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -59981,8 +59981,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.404332,
-      "sp": 6261
+      "exp": 1.400722,
+      "sp": 1044
     },
     "traits": {
       "race": "undead",
@@ -60024,7 +60024,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60044,8 +60044,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.23016,
-      "sp": 4641
+      "exp": 1.03836,
+      "sp": 774
     },
     "traits": {
       "race": "demonic",
@@ -60087,7 +60087,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60107,8 +60107,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.294172,
-      "sp": 6179
+      "exp": 1.382362,
+      "sp": 1030
     },
     "traits": {
       "race": "demonic",
@@ -60150,7 +60150,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60170,8 +60170,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.171772,
-      "sp": 6088
+      "exp": 1.361962,
+      "sp": 1015
     },
     "traits": {
       "race": "demonic",
@@ -60213,7 +60213,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60233,8 +60233,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.2905,
-      "sp": 6176
+      "exp": 1.38175,
+      "sp": 1029
     },
     "traits": {
       "race": "demonic",
@@ -60276,7 +60276,7 @@
       "run": 66
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60296,8 +60296,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.35256,
-      "sp": 4733
+      "exp": 1.05876,
+      "sp": 789
     },
     "traits": {
       "race": "insect",
@@ -60339,7 +60339,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60359,8 +60359,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60402,7 +60402,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60422,8 +60422,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60465,7 +60465,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60485,8 +60485,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60528,7 +60528,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60548,8 +60548,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60591,7 +60591,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60611,8 +60611,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60654,7 +60654,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60674,8 +60674,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60717,7 +60717,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60737,8 +60737,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60780,7 +60780,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60800,8 +60800,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60843,7 +60843,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60863,8 +60863,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60906,7 +60906,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60926,8 +60926,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -60969,7 +60969,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -60989,8 +60989,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -61032,7 +61032,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61052,8 +61052,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -61095,7 +61095,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61115,8 +61115,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -61158,7 +61158,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61178,8 +61178,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -61221,7 +61221,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61241,8 +61241,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -61284,7 +61284,7 @@
       "run": 1
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61304,8 +61304,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 20.750328,
-      "sp": 15459
+      "exp": 3.458388,
+      "sp": 2577
     },
     "traits": {
       "race": "construct",
@@ -61347,7 +61347,7 @@
       "run": 204
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61367,8 +61367,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 26.460972,
-      "sp": 19713
+      "exp": 4.410162,
+      "sp": 3286
     },
     "traits": {
       "race": "demonic",
@@ -61410,7 +61410,7 @@
       "run": 204
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61430,8 +61430,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 26.460972,
-      "sp": 19713
+      "exp": 4.410162,
+      "sp": 3286
     },
     "traits": {
       "race": "demonic",
@@ -61473,7 +61473,7 @@
       "run": 204
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61493,8 +61493,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 26.460972,
-      "sp": 19713
+      "exp": 4.410162,
+      "sp": 3286
     },
     "traits": {
       "race": "demonic",
@@ -61536,7 +61536,7 @@
       "run": 204
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61556,8 +61556,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 26.460972,
-      "sp": 19713
+      "exp": 4.410162,
+      "sp": 3286
     },
     "traits": {
       "race": "demonic",
@@ -61599,7 +61599,7 @@
       "run": 204
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61619,8 +61619,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 26.460972,
-      "sp": 19713
+      "exp": 4.410162,
+      "sp": 3286
     },
     "traits": {
       "race": "demonic",
@@ -61662,7 +61662,7 @@
       "run": 204
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61682,8 +61682,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 26.460972,
-      "sp": 19713
+      "exp": 4.410162,
+      "sp": 3286
     },
     "traits": {
       "race": "demonic",
@@ -61725,7 +61725,7 @@
       "run": 204
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61745,8 +61745,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 26.460972,
-      "sp": 19713
+      "exp": 4.410162,
+      "sp": 3286
     },
     "traits": {
       "race": "demonic",
@@ -61788,7 +61788,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61808,8 +61808,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.6577,
-      "sp": 6450
+      "exp": 1.44295,
+      "sp": 1075
     },
     "traits": {
       "race": "demonic",
@@ -61851,7 +61851,7 @@
       "run": 176
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61871,8 +61871,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.89026,
-      "sp": 6623
+      "exp": 1.48171,
+      "sp": 1104
     },
     "traits": {
       "race": "demonic",
@@ -61914,7 +61914,7 @@
       "run": 209
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61934,8 +61934,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.422692,
-      "sp": 6275
+      "exp": 1.403782,
+      "sp": 1046
     },
     "traits": {
       "race": "demonic",
@@ -61977,7 +61977,7 @@
       "run": 209
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -61997,8 +61997,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.31584,
-      "sp": 4705
+      "exp": 1.05264,
+      "sp": 784
     },
     "traits": {
       "race": "demonic",
@@ -62040,7 +62040,7 @@
       "run": 209
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -62060,8 +62060,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.508372,
-      "sp": 6339
+      "exp": 1.418062,
+      "sp": 1057
     },
     "traits": {
       "race": "demonic",
@@ -62103,7 +62103,7 @@
       "run": 209
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -62123,8 +62123,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.422692,
-      "sp": 6275
+      "exp": 1.403782,
+      "sp": 1046
     },
     "traits": {
       "race": "demonic",
@@ -62166,7 +62166,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -62186,8 +62186,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 6.23016,
-      "sp": 4641
+      "exp": 1.03836,
+      "sp": 774
     },
     "traits": {
       "race": "demonic",
@@ -62229,7 +62229,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -62249,8 +62249,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 10.705656,
-      "sp": 7976
+      "exp": 1.784276,
+      "sp": 1329
     },
     "traits": {
       "race": "demonic",
@@ -62292,7 +62292,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -62312,8 +62312,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.049372,
-      "sp": 5997
+      "exp": 1.341562,
+      "sp": 1000
     },
     "traits": {
       "race": "demonic",
@@ -62355,7 +62355,7 @@
       "run": 170
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -62375,8 +62375,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 8.2905,
-      "sp": 6176
+      "exp": 1.38175,
+      "sp": 1029
     },
     "traits": {
       "race": "demonic",
@@ -62418,7 +62418,7 @@
       "run": 66
     },
     "vitals": {
-      "maxHp": 13826,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 25.5,
       "revMp": 3,
@@ -62438,8 +62438,8 @@
       "helpRadius": 600
     },
     "rewards": {
-      "exp": 3.4272,
-      "sp": 2553
+      "exp": 1.1424,
+      "sp": 851
     },
     "traits": {
       "race": "insect",
@@ -62453,7 +62453,7 @@
       "name": "R6 Guard Statue",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -62481,7 +62481,7 @@
       "run": 154
     },
     "vitals": {
-      "maxHp": 27652,
+      "maxHp": 4609,
       "maxMp": 1897,
       "revHp": 51,
       "revMp": 3,
@@ -62501,8 +62501,8 @@
       "helpRadius": 0
     },
     "rewards": {
-      "exp": 10.195872,
-      "sp": 7596
+      "exp": 1.699312,
+      "sp": 1266
     },
     "traits": {
       "race": "construct",
