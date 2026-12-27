@@ -200,7 +200,7 @@
       {
         "level": 10,
         "power": 122,
-        "mp": 112,
+        "mp": 113,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -233,7 +233,7 @@
     },
     "time": {
       "hitTime": 1300,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -257,7 +257,7 @@
     },
     "time": {
       "hitTime": 2200,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 120000
     },
     "levels": [
@@ -281,7 +281,7 @@
     },
     "time": {
       "hitTime": 1700,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 120000
     },
     "levels": [
@@ -368,7 +368,7 @@
       {
         "level": 8,
         "power": 138,
-        "mp": 128,
+        "mp": 138,
         "hp": 0,
         "itemId": 0,
         "itemCount": 0
@@ -2281,7 +2281,7 @@
     },
     "time": {
       "hitTime": 4000,
-      "reuse": 3000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -2393,7 +2393,7 @@
     },
     "time": {
       "hitTime": 4000,
-      "reuse": 3000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -2505,7 +2505,7 @@
     },
     "time": {
       "hitTime": 3100,
-      "reuse": 3000,
+      "reuse": 0,
       "buff": 120000
     },
     "levels": [
@@ -2617,7 +2617,7 @@
     },
     "time": {
       "hitTime": 4000,
-      "reuse": 3000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -2729,7 +2729,7 @@
     },
     "time": {
       "hitTime": 4000,
-      "reuse": 3000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -2841,7 +2841,7 @@
     },
     "time": {
       "hitTime": 4000,
-      "reuse": 3000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -2953,7 +2953,7 @@
     },
     "time": {
       "hitTime": 4000,
-      "reuse": 3000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -3065,7 +3065,7 @@
     },
     "time": {
       "hitTime": 1500,
-      "reuse": 1000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -3225,7 +3225,7 @@
     },
     "time": {
       "hitTime": 2000,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -3337,7 +3337,7 @@
     },
     "time": {
       "hitTime": 2000,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -3444,12 +3444,12 @@
     "template": {
       "name": "Decrease Speed",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": 1000
     },
     "time": {
       "hitTime": 1500,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 120000
     },
     "levels": [
@@ -3561,7 +3561,7 @@
     },
     "time": {
       "hitTime": 2000,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -3673,7 +3673,7 @@
     },
     "time": {
       "hitTime": 2000,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -3785,7 +3785,7 @@
     },
     "time": {
       "hitTime": 2000,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
@@ -3897,7 +3897,7 @@
     },
     "time": {
       "hitTime": 2000,
-      "reuse": 8000,
+      "reuse": 0,
       "buff": 0
     },
     "levels": [
