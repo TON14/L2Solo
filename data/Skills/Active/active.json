@@ -45932,7 +45932,7 @@
     "template": {
       "name": "Mouth Odor Attack",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": 500
     },
     "time": {
@@ -61827,7 +61827,7 @@
     "template": {
       "name": "Summon PC",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": 600
     },
     "time": {
@@ -63235,7 +63235,7 @@
     "template": {
       "name": "BOSS Cancel Magic",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": -1
     },
     "time": {
@@ -63795,7 +63795,7 @@
     "template": {
       "name": "Poison",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": -1
     },
     "time": {
@@ -70115,7 +70115,7 @@
     "template": {
       "name": "Boss Lilim Drain",
       "passive": false,
-      "spell": false,
+      "spell": true,
       "distance": 750
     },
     "time": {
