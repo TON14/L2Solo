@@ -35,6 +35,8 @@ fn step_spec(
         variables,
         preserve_live_vars: false,
         pk: None,
+        promote_class_to: None,
+        grant_noblesse: false,
     }
 }
 
@@ -274,14 +276,14 @@ fn q234_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         (10, Q234_REORIN) => {
             let mut links = Vec::new();
             for &(b_id, b_name) in Q234_B_WEAPONS {
-                if ctx.has(b_id) {
+                if ctx.unequipped_has(b_id) {
                     links.push(link(234, &format!("pick_b_{b_id}"), &format!("Offer {b_name}")));
                 }
             }
             let body = if links.is_empty() {
-                "Bring one qualifying unaugmented B-grade weapon and 984 Crystal: B-Grade.".to_owned()
+                "Bring one qualifying unequipped B-grade weapon and 984 Crystal: B-Grade.".to_owned()
             } else {
-                "Choose the B-grade weapon to sacrifice with 984 Crystal: B-Grade:".to_owned()
+                "Choose the unequipped B-grade weapon to sacrifice with 984 Crystal: B-Grade:".to_owned()
             };
             MidQuestOutcome::html_only(page("Maestro Reorin", &body, &links.join("<br>")))
         }
@@ -415,8 +417,12 @@ fn q234_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             let Ok(b_id) = ev.trim_start_matches("pick_b_").parse::<i32>() else {
                 return MidQuestOutcome::none();
             };
-            if !Q234_B_WEAPONS.iter().any(|&(id, _)| id == b_id) || !ctx.has(b_id) {
-                return MidQuestOutcome::none();
+            if !Q234_B_WEAPONS.iter().any(|&(id, _)| id == b_id) || !ctx.unequipped_has(b_id) {
+                return MidQuestOutcome::html_only(page(
+                    "Maestro Reorin",
+                    "Unequip the selected B-grade weapon before offering it for exchange.",
+                    "",
+                ));
             }
             let links: Vec<String> = Q234_A_WEAPONS
                 .iter()
@@ -438,12 +444,12 @@ fn q234_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             };
             if !Q234_B_WEAPONS.iter().any(|&(id, _)| id == b_id)
                 || !Q234_A_WEAPONS.iter().any(|&(id, _)| id == a_id)
-                || !ctx.has(b_id)
+                || !ctx.unequipped_has(b_id)
                 || ctx.count(Q234_CRYSTAL_B) < 984
             {
                 return MidQuestOutcome::html_only(page(
                     "Maestro Reorin",
-                    "You need the selected B-grade weapon and 984 Crystal: B-Grade.",
+                    "You need the selected B-grade weapon (unequipped) and 984 Crystal: B-Grade.",
                     "",
                 ));
             }
@@ -682,13 +688,16 @@ fn q235_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             out.with_html(page("Alchemical Mixing Jar", "You brewed Mimir's Elixir. Bring it to Magister Ladd.", ""))
         }
         "finish" if ctx.is_started() && cond == 7 && npc == Q235_LADD && ctx.has(Q235_MIMIRS_ELIXIR) => {
-            let mut takes = vec![(Q235_MIMIRS_ELIXIR, 1)];
-            if ctx.has(Q235_STAR_OF_DESTINY) {
-                takes.push((Q235_STAR_OF_DESTINY, 1));
+            if !ctx.has(Q235_STAR_OF_DESTINY) {
+                return MidQuestOutcome::html_only(page(
+                    "Magister Ladd",
+                    "You must carry the Star of Destiny to complete Mimir's Elixir.",
+                    "",
+                ));
             }
             let mut out = MidQuestOutcome::none();
             out.apply_step(step_spec(
-                takes,
+                vec![(Q235_MIMIRS_ELIXIR, 1), (Q235_STAR_OF_DESTINY, 1)],
                 vec![(Q235_REWARD_EWA, 1)],
                 0,
                 0,
@@ -873,6 +882,8 @@ fn q241_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 variables: BTreeMap::new(),
                 preserve_live_vars: false,
                 pk: None,
+                promote_class_to: None,
+                grant_noblesse: false,
             })
             .sound(SOUND_FINISH);
             out.with_html(page("Caradine", "Chapter 1 is complete. You received Virgil's Letter.", ""))
@@ -992,7 +1003,7 @@ fn q242_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
     match event {
         "start" if !ctx.is_started() && !ctx.is_completed() && ctx.level >= Q242_MIN_LEVEL && ctx.has(Q242_VIRGIL_LETTER) && npc == Q242_VIRGIL => {
             let mut out = MidQuestOutcome::none();
-            out.apply_step(step_spec(vec![(Q242_VIRGIL_LETTER, 1)], Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 1)))
+            out.apply_step(step_spec(Vec::new(), Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 1)))
                 .sound(SOUND_ACCEPT);
             out.with_html(page("Virgil", "Speak with Kasandra beside me.", ""))
         }
@@ -1008,10 +1019,10 @@ fn q242_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             advance(vec![(Q242_ORB_OF_BINDING, 4)], vec![], 10, "Fallen Unicorn", "The seals shatter! Speak with the White Unicorn.")
         }
         "white_unicorn" if ctx.is_started() && cond == 10 && npc == Q242_WHITE_UNICORN => advance(vec![], vec![], 11, "White Unicorn", "Return to Virgil in Rune."),
-        "finish" if ctx.is_started() && cond == 11 && npc == Q242_VIRGIL => {
+        "finish" if ctx.is_started() && cond == 11 && npc == Q242_VIRGIL && ctx.has(Q242_VIRGIL_LETTER) => {
             let mut out = MidQuestOutcome::none();
             out.apply_step(MidStepSpec {
-                takes: Vec::new(),
+                takes: vec![(Q242_VIRGIL_LETTER, 1)],
                 gives: vec![(Q242_CARADINE_LETTER_2, 1)],
                 exp: Q242_EXP_REWARD,
                 sp: 0,
@@ -1019,6 +1030,8 @@ fn q242_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 variables: BTreeMap::new(),
                 preserve_live_vars: false,
                 pk: None,
+                promote_class_to: None,
+                grant_noblesse: false,
             })
             .sound(SOUND_FINISH);
             out.with_html(page("Virgil", "Chapter 2 complete. Take Caradine's Letter to Goddard.", ""))
@@ -1097,7 +1110,7 @@ fn q246_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
     match event {
         "start" if !ctx.is_started() && !ctx.is_completed() && ctx.level >= Q246_MIN_LEVEL && ctx.has(Q246_CARADINE_LETTER_2) && npc == Q246_CARADINE => {
             let mut out = MidQuestOutcome::none();
-            out.apply_step(step_spec(vec![(Q246_CARADINE_LETTER_2, 1)], Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 1)))
+            out.apply_step(step_spec(Vec::new(), Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 1)))
                 .sound(SOUND_ACCEPT);
             out.with_html(page("Caradine", "Speak with Ossian right beside me.", ""))
         }
@@ -1126,10 +1139,10 @@ fn q246_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             .sound(SOUND_MIDDLE);
             out.with_html(page("Ossian", "Bring the Relic Box to Magister Ladd in the Ivory Tower.", ""))
         }
-        "finish" if ctx.is_started() && cond == 4 && npc == Q246_LADD && ctx.has(Q246_RELIC_BOX) => {
+        "finish" if ctx.is_started() && cond == 4 && npc == Q246_LADD && ctx.has(Q246_RELIC_BOX) && ctx.has(Q246_CARADINE_LETTER_2) => {
             let mut out = MidQuestOutcome::none();
             out.apply_step(MidStepSpec {
-                takes: vec![(Q246_RELIC_BOX, 1)],
+                takes: vec![(Q246_RELIC_BOX, 1), (Q246_CARADINE_LETTER_2, 1)],
                 gives: vec![(Q246_CARADINE_LETTER_3, 1)],
                 exp: Q246_EXP_REWARD,
                 sp: 0,
@@ -1137,6 +1150,8 @@ fn q246_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 variables: BTreeMap::new(),
                 preserve_live_vars: false,
                 pk: None,
+                promote_class_to: None,
+                grant_noblesse: false,
             })
             .sound(SOUND_FINISH);
             out.with_html(page("Magister Ladd", "Chapter 3 is complete. Bring Caradine's Letter back at level 75.", ""))
@@ -1224,7 +1239,7 @@ fn q247_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
     match event {
         "start" if !ctx.is_started() && !ctx.is_completed() && ctx.level >= Q247_MIN_LEVEL && ctx.has(Q247_CARADINE_LETTER_3) && npc == Q247_CARADINE => {
             let mut out = MidQuestOutcome::none();
-            out.apply_step(step_spec(vec![(Q247_CARADINE_LETTER_3, 1)], Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 1)))
+            out.apply_step(step_spec(Vec::new(), Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 1)))
                 .sound(SOUND_ACCEPT)
                 .teleport(Q247_LAKE_COORDS.0, Q247_LAKE_COORDS.1, Q247_LAKE_COORDS.2);
             out.with_html(page("Caradine", "Speak with the Lady of the Lake before you.", ""))
@@ -1234,10 +1249,10 @@ fn q247_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             out.teleport(Q247_LAKE_COORDS.0, Q247_LAKE_COORDS.1, Q247_LAKE_COORDS.2);
             out.with_html(page("Caradine", "May the Lady bless you.", ""))
         }
-        "finish" if ctx.is_started() && ctx.cond() == 1 && npc == Q247_LADY_OF_LAKE && ctx.level >= Q247_MIN_LEVEL => {
+        "finish" if ctx.is_started() && ctx.cond() == 1 && npc == Q247_LADY_OF_LAKE && ctx.level >= Q247_MIN_LEVEL && ctx.has(Q247_CARADINE_LETTER_3) => {
             let mut out = MidQuestOutcome::none();
             out.apply_step(MidStepSpec {
-                takes: Vec::new(),
+                takes: vec![(Q247_CARADINE_LETTER_3, 1)],
                 gives: vec![(Q247_NOBLESSE_TIARA, 1)],
                 exp: Q247_EXP_REWARD,
                 sp: 0,
@@ -1245,6 +1260,8 @@ fn q247_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 variables: BTreeMap::new(),
                 preserve_live_vars: false,
                 pk: None,
+                promote_class_to: None,
+                grant_noblesse: true,
             })
             .sound(SOUND_FINISH);
             out.with_html(page("Lady of the Lake", "Rise as a Noblesse of the realm!", ""))
@@ -1415,6 +1432,9 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
     if ctx.is_completed() {
         return false;
     }
+    if matches!(id, 241 | 242 | 246 | 247) && !ctx.is_subclass {
+        return false;
+    }
     if ctx.is_started() {
         return true;
     }
@@ -1430,6 +1450,13 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
 }
 
 pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
+    if matches!(id, 241 | 242 | 246 | 247) && !ctx.is_subclass {
+        return MidQuestOutcome::html_only(page(
+            "Possessor of a Precious Soul",
+            "This chapter requires an active subclass.",
+            "",
+        ));
+    }
     match id {
         234 => q234_on_talk(ctx, npc_id),
         235 => q235_on_talk(ctx, npc_id),
@@ -1442,6 +1469,13 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
 }
 
 pub fn on_event(id: i32, ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
+    if matches!(id, 241 | 242 | 246 | 247) && !ctx.is_subclass {
+        return MidQuestOutcome::html_only(page(
+            "Possessor of a Precious Soul",
+            "This chapter requires an active subclass.",
+            "",
+        ));
+    }
     match id {
         234 => q234_on_event(ctx, event),
         235 => q235_on_event(ctx, event),
@@ -1454,6 +1488,9 @@ pub fn on_event(id: i32, ctx: &MidQuestContext, event: &str) -> MidQuestOutcome 
 }
 
 pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
+    if matches!(id, 241 | 242 | 246 | 247) && !ctx.is_subclass {
+        return MidQuestOutcome::none();
+    }
     match id {
         234 => q234_on_kill(ctx, npc_id),
         235 => q235_on_kill(ctx, npc_id),

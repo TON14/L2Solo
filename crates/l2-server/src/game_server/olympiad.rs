@@ -690,7 +690,7 @@ fn verify_talk_npc_distance(
     Ok(actor.char_id)
 }
 
-fn build_noblesse_skill_specs(world_data: &LoadedWorldData) -> Vec<NewSkillSpec> {
+pub(super) fn build_noblesse_skill_specs(world_data: &LoadedWorldData) -> Vec<NewSkillSpec> {
     NOBLESSE_SKILL_IDS
         .iter()
         .map(|&id| {
@@ -770,24 +770,37 @@ pub(super) fn grant_noblesse_if_eligible(
         )?
     };
     if granted && noblesse_available_on_class(true, true, false) {
-        state.sim.olympiad.noblesse_chars.insert(char_id);
-        let learned: Vec<(i32, i32, bool)> = store
-            .lock()
-            .ok()
-            .map(|st| st.skills_for_character(char_id))
-            .unwrap_or_default();
-        if let Some(session) = state.sessions.get_mut(&conn_id) {
-            for &(sid, lvl, passive) in &learned {
-                session.known_skills.insert(sid, (lvl, passive));
-            }
-        }
-        let skills_pkt = build_skills_list_packet(&learned, &[]);
-        queue_send(&mut state.sessions, conn_id, &skills_pkt, outbound);
-        refresh_actor_equipment_and_stats(
-            world_data, store, state, conn_id, true, true, true, outbound,
-        );
+        notify_noblesse_granted(world_data, store, state, conn_id, char_id, outbound);
     }
     Ok((eligible, granted))
+}
+
+/// Refreshes in-memory noblesse cache, known skills, `SkillsList`, and actor stats
+/// after an atomic `olympiad_nobles.is_noblesse = 1` commit.
+pub(super) fn notify_noblesse_granted(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    state.sim.olympiad.noblesse_chars.insert(char_id);
+    let learned: Vec<(i32, i32, bool)> = store
+        .lock()
+        .ok()
+        .map(|st| st.skills_for_character(char_id))
+        .unwrap_or_default();
+    if let Some(session) = state.sessions.get_mut(&conn_id) {
+        for &(sid, lvl, passive) in &learned {
+            session.known_skills.insert(sid, (lvl, passive));
+        }
+    }
+    let skills_pkt = build_skills_list_packet(&learned, &[]);
+    queue_send(&mut state.sessions, conn_id, &skills_pkt, outbound);
+    refresh_actor_equipment_and_stats(
+        world_data, store, state, conn_id, true, true, true, outbound,
+    );
 }
 
 fn render_manager_html(

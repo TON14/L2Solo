@@ -23,11 +23,13 @@ use l2_world_data::ADENA_ITEM_ID;
 
 use crate::data_loader::LoadedWorldData;
 use crate::persistence::{
-    AddItemSpec, CharacterQuestRecord, PetDataRecord, QuestStepExtras, WorldStore,
+    AddItemSpec, CharacterQuestRecord, NoblesseGrantSpec, PetDataRecord, QuestStepExtras,
+    WorldStore,
 };
 
 use super::admin::{refresh_character_class_skills, TEMPLE_PRIEST_IDS};
 use super::npc_world::{clear_quest_spawns_for_owner, spawn_quest_npc};
+use super::olympiad;
 use super::quests::{
     apply_step_and_notify, apply_step_with_extras_and_notify, build_actor_context,
     effective_quest_adena_rate, quest_cond, quest_record, QuestHandler, WorldNameLookup,
@@ -979,12 +981,20 @@ impl MidQuestHandler {
         } else {
             Vec::new()
         };
+        let is_subclass = store
+            .lock()
+            .map(|st| st.active_subclass_index(char_id) != 0)
+            .unwrap_or_else(|e| {
+                eprintln!("l2-server: warning: store mutex poisoned reading subclass index for char {char_id}: {e}");
+                false
+            });
         Some(MidQuestContext {
             status: base.status,
             variables: base.variables,
             level: base.level,
             race: base.race,
             class_id: base.class_id,
+            is_subclass,
             pk_count,
             sin_eater_level,
             sin_eater_summoned,
@@ -994,6 +1004,7 @@ impl MidQuestHandler {
             quest_adena_rate: base.quest_adena_rate,
             owned_spawns,
             item_counts: base.item_counts,
+            unequipped_item_counts: base.unequipped_item_counts,
         })
     }
 
@@ -1119,11 +1130,45 @@ impl MidQuestHandler {
                         spec.exp,
                         spec.sp,
                     );
+                    let grant_noblesse = if spec.grant_noblesse {
+                        let ch_snap = match store.lock() {
+                            Ok(st) => st.character_by_id(char_id).map(|ch| {
+                                (ch.class_id, ch.name.clone(), ch.level, st.active_subclass_index(char_id) != 0)
+                            }),
+                            Err(e) => {
+                                eprintln!("l2-server: Q{} noblesse store lock poisoned for char {}: {}", self.id, char_id, e);
+                                return (false, None);
+                            }
+                        };
+                        let Some((class_id, char_name, level, is_sub)) = ch_snap else {
+                            eprintln!("l2-server: Q{} missing character {} for noblesse grant", self.id, char_id);
+                            return (false, None);
+                        };
+                        if !is_sub {
+                            eprintln!("l2-server: Q{} refused noblesse grant on main class for char {}", self.id, char_id);
+                            return (false, None);
+                        }
+                        Some(NoblesseGrantSpec {
+                            params: state.sim.olympiad.noblesse_params,
+                            class_id,
+                            char_name,
+                            subclass_level: i64::from(level),
+                            third_class: third_profession::by_third_class(class_id).is_some(),
+                            path_quest_done: true,
+                            skills_to_grant: olympiad::build_noblesse_skill_specs(world_data),
+                            now_ms: state.epoch_now_ms(),
+                        })
+                    } else {
+                        None
+                    };
+                    let noblesse_requested = grant_noblesse.is_some();
                     let extras = QuestStepExtras {
                         pk_cas: spec.pk,
+                        promote_class_to: spec.promote_class_to,
+                        grant_noblesse,
                         ..Default::default()
                     };
-                    if apply_step_with_extras_and_notify(
+                    if let Err(err) = apply_step_with_extras_and_notify(
                         world_data,
                         store,
                         state,
@@ -1135,10 +1180,17 @@ impl MidQuestHandler {
                         &extras,
                         None,
                         outbound,
-                    )
-                    .is_err()
-                    {
+                    ) {
+                        eprintln!(
+                            "l2-server: Q{} apply_step failed for char {}: {}",
+                            self.id, char_id, err
+                        );
                         return (false, None);
+                    }
+                    if noblesse_requested {
+                        olympiad::notify_noblesse_granted(
+                            world_data, store, state, conn_id, char_id, outbound,
+                        );
                     }
                     live_row = state
                         .sessions
@@ -1511,6 +1563,7 @@ impl QuestHandler for MidQuestHandler {
             class_id: ctx.class_id,
             quest_adena_rate: ctx.quest_adena_rate,
             item_counts: ctx.item_counts.clone(),
+            unequipped_item_counts: ctx.unequipped_item_counts.clone(),
             ..Default::default()
         };
         mid_quest::can_talk(self.id, &mctx)

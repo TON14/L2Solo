@@ -91,6 +91,8 @@ fn step_spec(
         variables,
         preserve_live_vars: false,
         pk: None,
+        promote_class_to: None,
+        grant_noblesse: false,
     }
 }
 
@@ -144,7 +146,7 @@ fn exchange_links(fluid: i64) -> String {
             lines.push(link(
                 426,
                 &format!("exchange_all_{suffix}"),
-                &format!("Trade all {fluid} (x{})", fluid * rate),
+                &format!("Trade all {fluid} (x{})", fluid.saturating_mul(rate)),
             ));
         }
     }
@@ -230,7 +232,7 @@ fn q426_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
         ));
     }
     let used = if trade_all { have } else { 1 };
-    let shots = used * rate;
+    let shots = used.saturating_mul(rate);
     let mut out = MidQuestOutcome::none();
     out.apply_step(step_spec(
         vec![(Q426_SWEET_FLUID, used)],

@@ -32,7 +32,6 @@ pub const SAGA_MIN_LEVEL: i32 = 76;
 const REWARD_BOOK_OF_GIANTS: i32 = 6622;
 const REWARD_ADENA: i64 = 5_000_000;
 const REWARD_EXP: i64 = 2_299_404;
-const ICE_CRYSTAL_GEMSTONE: i32 = 7521;
 const DIVINE_STONE_OF_WISDOM: i32 = 7081;
 const HALISHA_MARK_CAP: i64 = 700;
 
@@ -47,14 +46,14 @@ const SAGA_SHRINE_MOBS: &[i32] = &[1646, 1647, 1648, 1649, 1650, 1651];
 const SAGA_HALISHA_BOSSES: &[i32] = &[
     5219, 5220, 5221, 5222, 5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234,
     5235, 5236, 5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
-    10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+    10339, 10342, 10346, 10349, 13047, 13049, 13050, 13051, 13052, 13053, 13054,
 ];
 const SAGA_GUARDIANS: &[i32] = &[5214, 5215, 5216];
 const SAGA_KILL_NPCS: &[i32] = &[
-    1296, 1297, 1301, 1302, 1304, 1305, 1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216,
-    5219, 5220, 5221, 5222, 5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234,
-    5235, 5236, 5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
-    10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222, 5223, 5224,
+    5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236, 5237, 5238, 5239, 5240,
+    5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249, 10339, 10342, 10346, 10349, 13047,
+    13049, 13050, 13051, 13052, 13053, 13054,
 ];
 
 const Q70_START_NPCS: &[i32] = &[7849];
@@ -280,8 +279,6 @@ fn halisha_mark(quest_id: i32) -> i32 {
 
 fn saga_items_buf(quest_id: i32) -> Vec<i32> {
     vec![
-        ICE_CRYSTAL_GEMSTONE,
-        DIVINE_STONE_OF_WISDOM,
         amulet(quest_id, 1),
         amulet(quest_id, 2),
         amulet(quest_id, 3),
@@ -309,6 +306,8 @@ fn step_spec(
         variables,
         preserve_live_vars: false,
         pk: None,
+        promote_class_to: None,
+        grant_noblesse: false,
     }
 }
 
@@ -412,7 +411,7 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
     let Some(spec) = spec_for(id) else {
         return false;
     };
-    if ctx.is_completed() {
+    if ctx.is_completed() || ctx.is_subclass {
         return false;
     }
     ctx.is_started() || (ctx.level >= SAGA_MIN_LEVEL && ctx.class_id == spec.parent_class_id)
@@ -426,6 +425,13 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         return MidQuestOutcome::html_only(page(
             spec.name,
             "You have already completed this pilgrimage and claimed the legend.",
+            "",
+        ));
+    }
+    if ctx.is_subclass {
+        return MidQuestOutcome::html_only(page(
+            spec.name,
+            "Switch back to your main class to undertake or complete this third-profession trial.",
             "",
         ));
     }
@@ -505,9 +511,16 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         ));
     }
     if cond == 8 && npc_id == spec.helper_npc {
+        if !ctx.has(DIVINE_STONE_OF_WISDOM) {
+            return MidQuestOutcome::html_only(page(
+                spec.name,
+                "Bring a Divine Stone of Wisdom before I can entrust you with Resonance Amulet 5.",
+                "",
+            ));
+        }
         return MidQuestOutcome::html_only(page(
             spec.name,
-            "Bring the proof of wisdom to receive the fifth Resonance Amulet.",
+            "Hand over the Divine Stone of Wisdom to receive the fifth Resonance Amulet.",
             &link(spec.id, "wisdom_step", "Receive Resonance Amulet 5"),
         ));
     }
@@ -555,6 +568,13 @@ pub fn on_event(id: i32, ctx: &MidQuestContext, event: &str) -> MidQuestOutcome 
         return MidQuestOutcome::none();
     };
     let cond = ctx.cond();
+    if ctx.is_subclass {
+        return MidQuestOutcome::html_only(page(
+            spec.name,
+            "Third-profession Saga trials may only be progressed on your main class.",
+            "",
+        ));
+    }
     match event {
         "start" => {
             if ctx.is_started()
@@ -716,14 +736,16 @@ pub fn on_event(id: i32, ctx: &MidQuestContext, event: &str) -> MidQuestOutcome 
             if !ctx.is_started() || cond != 8 || ctx.active_npc_talk_id != spec.helper_npc {
                 return MidQuestOutcome::none();
             }
-            let takes = if ctx.has(DIVINE_STONE_OF_WISDOM) {
-                vec![(DIVINE_STONE_OF_WISDOM, 1)]
-            } else {
-                Vec::new()
-            };
+            if !ctx.has(DIVINE_STONE_OF_WISDOM) {
+                return MidQuestOutcome::html_only(page(
+                    spec.name,
+                    "You must bring a Divine Stone of Wisdom to obtain Resonance Amulet 5.",
+                    "",
+                ));
+            }
             let mut out = MidQuestOutcome::none();
             out.apply_step(step_spec(
-                takes,
+                vec![(DIVINE_STONE_OF_WISDOM, 1)],
                 vec![(amulet(spec.id, 5), 1)],
                 0,
                 0,
@@ -789,14 +811,18 @@ pub fn on_event(id: i32, ctx: &MidQuestContext, event: &str) -> MidQuestOutcome 
                 return MidQuestOutcome::none();
             }
             let mut out = MidQuestOutcome::none();
-            out.apply_step(step_spec(
-                Vec::new(),
-                vec![(ADENA_ITEM_ID, REWARD_ADENA), (REWARD_BOOK_OF_GIANTS, 1)],
-                REWARD_EXP,
-                0,
-                QuestStatus::Completed,
-                BTreeMap::new(),
-            ))
+            out.apply_step(MidStepSpec {
+                takes: Vec::new(),
+                gives: vec![(ADENA_ITEM_ID, REWARD_ADENA), (REWARD_BOOK_OF_GIANTS, 1)],
+                exp: REWARD_EXP,
+                sp: 0,
+                status: QuestStatus::Completed,
+                variables: BTreeMap::new(),
+                preserve_live_vars: false,
+                pk: None,
+                promote_class_to: Some(spec.target_class_id),
+                grant_noblesse: false,
+            })
             .sound(SOUND_FINISH);
             out.with_html(page(
                 spec.name,
@@ -849,12 +875,18 @@ pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         }
         if SAGA_SHRINE_MOBS.contains(&npc_id) {
             let have = ctx.count(mark_id);
-            if have >= HALISHA_MARK_CAP {
-                return MidQuestOutcome::none();
-            }
-            let next = have + 1;
             let mut out = MidQuestOutcome::none();
-            if next >= HALISHA_MARK_CAP {
+            if have >= HALISHA_MARK_CAP {
+                out.apply_step(step_spec(
+                    vec![(mark_id, HALISHA_MARK_CAP)],
+                    vec![(a4, 1)],
+                    0,
+                    0,
+                    QuestStatus::Started,
+                    with_cond(ctx, 7),
+                ))
+                .sound(SOUND_MIDDLE);
+            } else if have + 1 >= HALISHA_MARK_CAP {
                 out.apply_step(step_spec(
                     vec![(mark_id, have)],
                     vec![(a4, 1)],
