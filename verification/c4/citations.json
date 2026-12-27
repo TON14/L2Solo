@@ -7490,7 +7490,7 @@
       ]
     },
     "oracle-vectors/content-audit.json": {
-      "sha256": "2906f680afd46b1b3091d7102682ca597eadacb18a62295ac5ca48384b8004d8",
+      "sha256": "7e0deed2c10c457d61d5665982b0a3c0e1d751c48d00693db3981f056b10e69c",
       "rules": [
         "content.cross_reference_integrity",
         "content.hash_manifest",
@@ -8205,7 +8205,7 @@
       ]
     },
     "oracle-vectors/npc-content-audit.json": {
-      "sha256": "d62bbf0f61f81dd921b49ecb7c1c30033c18d25642d42d1f24abb30fbf91fa3c",
+      "sha256": "942085b63ad0b1c0f851445cc52ff81a90af8a60d93b6d75929a8b10908311b6",
       "rules": [
         "npc.template_precedence",
         "npc.raid_entity_balance",
@@ -9105,7 +9105,7 @@
       ]
     },
     "oracle-vectors/spawn-respawn.json": {
-      "sha256": "3060c1040849e5d66fa3a7bff292bd91a5df4456e2c86ec68f8eab748ec9ac04",
+      "sha256": "7006ddf22a10519a21eb25c74a57682173b3b1f386b3c39aa1a7f573aa7bba5c",
       "rules": [
         "spawn.territory_point",
         "spawn.respawn_delay",

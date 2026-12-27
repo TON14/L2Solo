@@ -2329,6 +2329,53 @@ mod tests {
             assert_eq!(after.items.iter().filter(|i| i.self_id == 1894).map(|i| i.amount).sum::<i64>(), 3);
             assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 730);
         }
+        // Weight-limit rejection and duplicate stackable product aggregation.
+        {
+            let mut st = store.lock().unwrap();
+            st.add_item(
+                ch.id,
+                AddItemSpec {
+                    self_id: 4407,
+                    name: "Bill of Iason Heine".to_string(),
+                    amount: 10,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap();
+        }
+        let dup_stack = multisell::MultiSellEntry {
+            result: multisell::MultiSellItem { self_id: 1894, amount: 1 },
+            extra_results: vec![
+                multisell::MultiSellItem { self_id: 57, amount: 50 },
+                multisell::MultiSellItem { self_id: 57, amount: 25 },
+            ],
+            required: vec![multisell::MultiSellItem { self_id: 4407, amount: 6 }],
+        };
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, &dup_stack, 1, true, None, 1.0, false, None, &mut out,
+        );
+        assert!(out.iter().any(|c| matches!(c, OutboundCmd::Send(1, f) if f.len() >= 3 && f[2] == 0x25)));
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 4407).map(|i| i.amount).sum::<i64>(), 12);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1894).map(|i| i.amount).sum::<i64>(), 3);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 730);
+        }
+        out.clear();
+        runtime.execute_multisell_choose_entry(
+            &mut state, 1, ch.id, &dup_stack, 1, true, None, f64::MAX, false, None, &mut out,
+        );
+        {
+            let st = store.lock().unwrap();
+            let after = st.character_by_id(ch.id).unwrap();
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 4407).map(|i| i.amount).sum::<i64>(), 6);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 1894).map(|i| i.amount).sum::<i64>(), 4);
+            assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 805);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1082,9 +1082,11 @@ pub(super) fn sync_day_night_spawns(
         }
     }
 
-    // Count already-living NPCs keyed by (self_id, period[, fixed_coord]) so:
+    // Count already-living NPCs and active non-minion pending respawns keyed by
+    // (self_id, period[, fixed_coord]) so:
     // - surviving mobs of one period never suppress the opposite period for mixed Day/Night self_ids,
-    // - a single surviving mob on a multi-coord spawn skips only its own occupied coord/slot.
+    // - a single surviving mob on a multi-coord spawn skips only its own occupied coord/slot,
+    // - a killed Day/Night boss or mob on respawn cooldown never respawns early at dusk/dawn.
     let mut alive_fixed: HashMap<(u32, SpawnPeriod, i32, i32, i32), u32> = HashMap::new();
     let mut alive_fixed_by_period: HashMap<(u32, SpawnPeriod), u32> = HashMap::new();
     let mut alive_territory: HashMap<(u32, SpawnPeriod), u32> = HashMap::new();
@@ -1105,6 +1107,27 @@ pub(super) fn sync_day_night_spawns(
         } else {
             *alive_territory
                 .entry((npc.template.self_id, bp.period))
+                .or_default() += 1;
+        }
+    }
+    let mut pending_fixed: HashMap<(u32, SpawnPeriod, i32, i32, i32), u32> = HashMap::new();
+    let mut pending_fixed_by_period: HashMap<(u32, SpawnPeriod), u32> = HashMap::new();
+    let mut pending_territory: HashMap<(u32, SpawnPeriod), u32> = HashMap::new();
+    for Reverse(ev) in &state.npc_world.pending_respawns {
+        if state.npc_world.minion_respawn_leader_by_seq.contains_key(&ev.seq) {
+            continue;
+        }
+        let bp = &ev.blueprint;
+        if let Some(coord) = bp.fixed_coord {
+            *pending_fixed
+                .entry((bp.template.self_id, bp.period, coord.loc_x, coord.loc_y, coord.loc_z))
+                .or_default() += 1;
+            *pending_fixed_by_period
+                .entry((bp.template.self_id, bp.period))
+                .or_default() += 1;
+        } else {
+            *pending_territory
+                .entry((bp.template.self_id, bp.period))
                 .or_default() += 1;
         }
     }
@@ -1210,7 +1233,13 @@ pub(super) fn sync_day_night_spawns(
                     let already = alive_fixed_by_period
                         .get(&(spawn_def.self_id, target_period))
                         .copied()
-                        .unwrap_or(0);
+                        .unwrap_or(0)
+                        .saturating_add(
+                            pending_fixed_by_period
+                                .get(&(spawn_def.self_id, target_period))
+                                .copied()
+                                .unwrap_or(0),
+                        );
                     if already < spawn_def.total {
                         let mut capped_def = spawn_def.clone();
                         capped_def.total = spawn_def.total - already;
@@ -1244,7 +1273,11 @@ pub(super) fn sync_day_night_spawns(
                             coord.loc_y,
                             coord.loc_z,
                         );
-                        let already = alive_fixed.get(&ck).copied().unwrap_or(0);
+                        let already = alive_fixed
+                            .get(&ck)
+                            .copied()
+                            .unwrap_or(0)
+                            .saturating_add(pending_fixed.get(&ck).copied().unwrap_or(0));
                         if already >= spawn_def.total {
                             continue;
                         }
@@ -1278,7 +1311,13 @@ pub(super) fn sync_day_night_spawns(
                 let already = alive_territory
                     .get(&(spawn_def.self_id, target_period))
                     .copied()
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                    .saturating_add(
+                        pending_territory
+                            .get(&(spawn_def.self_id, target_period))
+                            .copied()
+                            .unwrap_or(0),
+                    );
                 if already < spawn_def.total {
                     let mut capped_def = spawn_def.clone();
                     capped_def.total = spawn_def.total - already;
@@ -1983,6 +2022,26 @@ pub(super) fn tick_npc_lifecycle_with_store(
         state.npc_world.aggro_spawn_at_ms = now_ms;
         let bp = ev.blueprint;
         let boss_id = bp.template.self_id;
+        // Guard against duplicate fixed-slot raid bosses if one is already alive.
+        if minion_leader_opt.is_none() && bp.template.raid_boss {
+            if let Some(coord) = bp.fixed_coord {
+                let already_alive = state.npc_world.npcs.values().any(|n| {
+                    !n.dead
+                        && n.template.self_id == boss_id
+                        && n.blueprint.as_ref().is_some_and(|existing| {
+                            existing.period == bp.period
+                                && existing.fixed_coord.is_some_and(|c| {
+                                    c.loc_x == coord.loc_x
+                                        && c.loc_y == coord.loc_y
+                                        && c.loc_z == coord.loc_z
+                                })
+                        })
+                });
+                if already_alive {
+                    continue;
+                }
+            }
+        }
         // Re-sample territory spawn with loaded geodata when no fixed coordinate is configured.
         let spawn_result = spawn_instance_from_blueprint_with_geodata(
             &mut state.npc_world,
@@ -4122,6 +4181,133 @@ mod tests {
             "quest NPC mp_regen={quest_mp} must divide rev_mp by 3.0"
         );
         assert!(quest_hp < 9.0 && quest_mp < 3.0);
+    }
+
+    #[test]
+    fn night_raid_boss_10328_respects_pending_respawn_across_day_night_flips() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let real_data = LoadedWorldData::load_from_dir(&data_dir).expect("load data");
+        let real_area = real_data
+            .npc_spawns
+            .iter()
+            .find(|a| a.spawns.iter().any(|s| s.self_id == 10328))
+            .expect("10328 spawn area");
+        let real_def = real_area
+            .spawns
+            .iter()
+            .find(|s| s.self_id == 10328)
+            .expect("10328 spawn def")
+            .clone();
+        assert_eq!(real_def.period, SpawnPeriod::Night);
+        assert_eq!(real_def.total, 1);
+        assert_eq!(real_def.respawn_sec, 10800);
+        assert_eq!(real_def.bias_sec, 3600);
+        let tmpl = Arc::clone(real_data.npc_templates.get(&10328).expect("10328 template"));
+        assert!(tmpl.raid_boss);
+
+        let mut world_data = LoadedWorldData::minimal_builtin();
+        world_data.npc_templates.insert(10328, Arc::clone(&tmpl));
+        world_data.npc_spawns = vec![crate::data_loader::NpcSpawnArea {
+            self_id: real_area.self_id.clone(),
+            bounds: real_area.bounds.clone(),
+            spawns: vec![real_def],
+        }];
+
+        let t0 = 1_000_000u64;
+        let t_kill = t0 + 50 * 60_000;
+        let t_respawn = t0 + 4 * 3_600_000 + 10 * 60_000;
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(t0),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(t0),
+            wall_clock: WallClock::new(),
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: t0,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let mut out = Vec::new();
+        let count_10328 = |st: &WorldState| {
+            st.npc_world
+                .npcs
+                .values()
+                .filter(|n| !n.dead && n.template.self_id == 10328)
+                .count()
+        };
+
+        // Positive control: unkilled 10328 spawns on Night 1, despawns at Dawn, respawns at Dusk.
+        sync_day_night_spawns(&world_data, &mut state, true, 3200.0, true, &mut out);
+        assert_eq!(count_10328(&state), 1);
+        sync_day_night_spawns(&world_data, &mut state, false, 3200.0, true, &mut out);
+        assert_eq!(count_10328(&state), 0);
+        sync_day_night_spawns(&world_data, &mut state, true, 3200.0, true, &mut out);
+        assert_eq!(count_10328(&state), 1);
+
+        // Kill 10328 at t = 0:50 with pending respawn at t = 4:10 (Night 2).
+        let boss_oid = state
+            .npc_world
+            .npcs
+            .values()
+            .find(|n| n.template.self_id == 10328)
+            .unwrap()
+            .id;
+        let boss_bp = Arc::clone(
+            state
+                .npc_world
+                .npcs
+                .get(&boss_oid)
+                .unwrap()
+                .blueprint
+                .as_ref()
+                .unwrap(),
+        );
+        state.npc_world.remove_npc_runtime_state(boss_oid);
+        let _ = state.hot_world.remove_entity(boss_oid);
+        state.aoi_grid.remove(boss_oid);
+        state.npc_world.schedule_respawn_at(Arc::clone(&boss_bp), t_respawn);
+        assert_eq!(count_10328(&state), 0);
+        assert_eq!(state.npc_world.pending_respawns.len(), 1);
+        let _ = t_kill;
+
+        // Dawn at t = 1:00 must keep pending_respawns intact.
+        sync_day_night_spawns(&world_data, &mut state, false, 3200.0, true, &mut out);
+        assert_eq!(state.npc_world.pending_respawns.len(), 1);
+        assert_eq!(count_10328(&state), 0);
+
+        // Dusk at t = 4:00 must NOT spawn 10328 early while respawn cooldown is pending.
+        sync_day_night_spawns(&world_data, &mut state, true, 3200.0, true, &mut out);
+        assert_eq!(count_10328(&state), 0, "10328 must not spawn early at dusk while on cooldown");
+        assert_eq!(state.npc_world.pending_respawns.len(), 1);
+
+        // Before 4:10: still 0. At 4:10: exactly 1.
+        tick_npc_lifecycle(&mut state, t_respawn - 60_000, 3200.0, true, &mut out);
+        assert_eq!(count_10328(&state), 0);
+        tick_npc_lifecycle(&mut state, t_respawn, 3200.0, true, &mut out);
+        assert_eq!(count_10328(&state), 1, "10328 must spawn once at cooldown expiry");
+
+        // Duplicate guard: stale extra pending respawn must not spawn a second 10328.
+        state.npc_world.schedule_respawn_at(boss_bp, t_respawn + 60_000);
+        tick_npc_lifecycle(&mut state, t_respawn + 60_000, 3200.0, true, &mut out);
+        assert_eq!(count_10328(&state), 1, "duplicate fixed-slot night raid boss must be skipped");
     }
 }
 
