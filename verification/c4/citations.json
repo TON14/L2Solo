@@ -7370,7 +7370,7 @@
       ]
     },
     "oracle-vectors/c4-table-schema.json": {
-      "sha256": "a14f82861077577d907f4c69e5d90d78c7408e393cc675ec6500350fc6955bfb",
+      "sha256": "f7e2c95575b6790c7a1fdbc4f5cddf25a61c862c0bdb7ff098ac7a4863dfbcc3",
       "rules": [
         "data.c4_table_schema"
       ],
@@ -8450,7 +8450,7 @@
       ]
     },
     "oracle-vectors/progression-level-up.json": {
-      "sha256": "5bfdacec3ec39d949409ff46023353c379b71986223d751de6a94d76ad79aa24",
+      "sha256": "2af198dade894be8e49d1c53e223dee9f44770fe213f052713b9051619d34ab9",
       "rules": [
         "progression.level_up_skills"
       ],
