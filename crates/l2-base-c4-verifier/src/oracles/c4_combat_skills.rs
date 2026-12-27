@@ -1080,7 +1080,7 @@ fn check_4_7_cast_interrupt_maxhp_and_level(
         // Keep Sword of Revolution equipped on Lv45 Warrior for the low-chance control:
         // Under C4 cast-break rules, ~80 dmg vs Lv60 Mystic (MEN 25, maxHp 1278) satisfies
         // 60 + 25*0.125 - 45 = 18.125 >= 6.26%, yielding the 5% floor interrupt chance per hit.
-        // Fail only if >=2 of the 3 attempts cancel (0.7% false-positive rate vs ~9.75%/attempt).
+        // Fail only if >=2 of the 3 attempts cancel (~2.7% false-positive rate for 2 hits at ~9.75%/attempt).
         select_target(&mut caster, hitter_id, OPEN_SPOT.0 + 35, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         select_target(&mut hitter, caster_id, OPEN_SPOT.0, OPEN_SPOT.1, OPEN_SPOT.2, timeout)?;
         let mut saw_hp_drop_without_cancel = false;

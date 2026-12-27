@@ -266,7 +266,7 @@ pub fn pk_kill_karma_for_count(pk_count: i32) -> i32 {
 }
 
 /// Chronicle 4 PK-kill karma award for a killer whose pre-kill PK count is
-/// `actor_pk` (`bWithPKCount = true`, so PK increments before lookup).
+/// `actor_pk` (increments PK count before evaluating the karma curve).
 #[inline]
 pub fn pk_kill_karma(actor_pk: i32, _actor_level: i32, _victim_level: i32) -> i32 {
     pk_kill_karma_for_count(actor_pk.max(0).saturating_add(1))
