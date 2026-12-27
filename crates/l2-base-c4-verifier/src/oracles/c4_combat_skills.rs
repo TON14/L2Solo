@@ -10888,7 +10888,8 @@ fn check_armor_set_bonuses_live(
         unequip_all(&mut c, &ava[..3])?;
         verified.push("B:AvadonRobe(3523)");
 
-        // 5. A-grade Majestic Leather Set (2395, 2419, 5775, 5787 -> 3539: DEX+1 CON-1 maxMp+240 maxLoad+5759, Bow pAtkMul 1.08)
+        // 5. A-grade Majestic Leather Set (2395, 2419, 5775, 5787 -> 3539: DEX+1 CON-1 maxMp+240,
+        // weightPenaltyBonus+5759 without changing UserInfo maxLoad, Bow pAtkMul 1.08)
         let maj = buy_set(&mut c, "armor-a", &[2395, 5775, 5787, 2419])?;
         let bow = buy_item_obj(&mut c, "weapon-c", 282, timeout)?;
         let sword = buy_item_obj(&mut c, "weapon-none", 1, timeout)?;
@@ -10898,8 +10899,9 @@ fn check_armor_set_bonuses_live(
         let (maj_bow_p, maj_bow_p_load, _, _, _) = toggle_equip_and_read(&mut c, maj[2], timeout)?;
         assert_set_skills(&mut c, &[], &[3539], "majestic_partial", timeout)?;
         let (maj_bow_f, maj_bow_f_load, _, _, _) = toggle_equip_and_read(&mut c, maj[3], timeout)?;
-        // CON 43->42 drops base maxLoad by 3450 (1.58->1.53 * 69000); set adds +5759 => net +2309.
-        let exp_maj_load_delta = 5759 - 3450;
+        // CON 43->42 drops base maxLoad by 3450 (1.58->1.53 * 69000); p_weight_penalty (+5759)
+        // shifts penalty thresholds without changing UserInfo.maxLoad.
+        let exp_maj_load_delta = -3450;
         let exp_maj_patk = round_i32(f64::from(maj_bow_p.p_atk) * 1.08);
         if maj_bow_f.dex != maj_bow_p.dex + 1
             || maj_bow_f.con != maj_bow_p.con - 1
@@ -10933,8 +10935,9 @@ fn check_armor_set_bonuses_live(
         if dra_f.str_stat != dra_p.str_stat + 1
             || dra_f.dex != dra_p.dex + 1
             || dra_f.con != dra_p.con - 2
-            // CON 43->41 drops base maxLoad by 6900 (1.58->1.48 * 69000); set adds +5759 => net -1141.
-            || (dra_f_load - dra_p_load - (5759 - 6900)).abs() > 2
+            // CON 43->41 drops base maxLoad by 6900 (1.58->1.48 * 69000); p_weight_penalty (+5759)
+            // shifts penalty thresholds without changing UserInfo.maxLoad.
+            || (dra_f_load - dra_p_load - (-6900)).abs() > 2
             || (dra_f.max_mp - dra_p.max_mp - 289).abs() > 2
             || dra_f.p_atk <= dra_p.p_atk
             || dra_f.atk_spd <= dra_p.atk_spd

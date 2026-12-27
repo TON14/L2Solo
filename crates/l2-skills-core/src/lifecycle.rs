@@ -399,6 +399,21 @@ pub fn should_upsert_skill_level(stored_level: i32, resolved_level: i32) -> bool
     resolved_level > stored_level
 }
 
+/// C4 Charm of Luck (`2168`, `p_reduce_drop_penalty`) inclusive character-level
+/// brackets per skill level (No-Grade through S-Grade).
+#[inline]
+pub fn charm_of_luck_covers_level(skill_level: i32, char_level: i32) -> bool {
+    match skill_level {
+        1 => (1..=19).contains(&char_level),
+        2 => (20..=39).contains(&char_level),
+        3 => (40..=51).contains(&char_level),
+        4 => (52..=60).contains(&char_level),
+        5 => (61..=75).contains(&char_level),
+        6 => (76..=80).contains(&char_level),
+        _ => false,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Cancel / Bane / Negate selection (C4Spec/Skills.lean)
 // ---------------------------------------------------------------------------

@@ -1580,7 +1580,7 @@ mod source_tests {
 
     #[test]
     fn armor_set_conditional_bow_bonus_uses_weapon_kind() {
-        // Majestic Light Set (3539): maxMpAdd 240, maxLoad 5759, DEX +1, CON -1;
+        // Majestic Light Set (3539): maxMpAdd 240, weightPenaltyBonus 5759, DEX +1, CON -1;
         // the pAtkMul 1.08 block requires a Bow/Crossbow.
         let pieces = vec![
             gear(1, 2395, 15, 0),
@@ -1998,7 +1998,6 @@ mod source_tests {
         // without changing UserInfo max_load.
         let mut dw_mods = EffectStatModifiers::default();
         dw_mods.apply_stat("weightPenaltyBonus", 3000.0);
-        let ch = character(vec![], vec![]);
         let base_load = real_world().max_load_for_con(43);
         let (grade_under, _, _, _, _) = l2_c4_rules_core::canonical_weight_penalty_effects_with_bonus(
             base_load * 0.5 + 2999.0,
@@ -2013,7 +2012,50 @@ mod source_tests {
         assert_eq!(grade_under, 0);
         assert_eq!(grade_at, 1);
         assert_eq!(dw_mods.max_load_add, 0.0);
-        let _ = ch;
+        let wd = real_world();
+        let base_load = wd.max_load_for_con(43);
+        let arrow_w = total_item_load(
+            wd,
+            &character(
+                vec![crate::persistence::ItemRecord {
+                    id: 1,
+                    self_id: 17,
+                    name: "Wooden Arrow".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    equipped: false,
+                    class1: 0,
+                    class2: 0,
+                }],
+                vec![],
+            ),
+        )
+        .max(1.0);
+        let ch_at = |target_load: f64| -> CharacterRecord {
+            character(
+                vec![crate::persistence::ItemRecord {
+                    id: 1,
+                    self_id: 17,
+                    name: "Wooden Arrow".to_string(),
+                    amount: (target_load / arrow_w).round() as i64,
+                    enchant: 0,
+                    slot: 0,
+                    equipped: false,
+                    class1: 0,
+                    class2: 0,
+                }],
+                vec![],
+            )
+        };
+        let mut no_buff = EffectStatModifiers::default();
+        let mut with_buff = dw_mods.clone();
+        let ch_under = ch_at(base_load * 0.5 + 2996.0);
+        assert_eq!(apply_weight_penalty(&mut no_buff, wd, &ch_under), 1);
+        assert_eq!(apply_weight_penalty(&mut with_buff, wd, &ch_under), 0);
+        assert_eq!(with_buff.max_load_add, 0.0);
+        let ch_over = ch_at(base_load * 0.5 + 3004.0);
+        assert_eq!(apply_weight_penalty(&mut with_buff, wd, &ch_over), 1);
         assert!(!weight_penalty_blocks_move(0));
     }
 

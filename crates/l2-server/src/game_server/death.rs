@@ -725,7 +725,14 @@ fn apply_npc_death_drop(
         .is_some_and(|s| {
             let now_ms = state.wall_clock.now_ms();
             super::effects::has_active_effect_key(&s.effects, "fortune_of_noblesse", now_ms)
-                || super::effects::has_active_effect_key(&s.effects, "charm_of_luck", now_ms)
+                || s.effects.iter().any(|e| {
+                    e.key == "charm_of_luck"
+                        && e.expires_at_ms.is_none_or(|exp| exp > now_ms)
+                        && l2_skills_core::lifecycle::charm_of_luck_covers_level(
+                            e.level,
+                            ch.level,
+                        )
+                })
         });
     let outcome = plan_npc_death_drop(&NpcDeathDropInput {
         killer_kind: "npc",
@@ -3864,9 +3871,18 @@ mod tests {
             protected.items.iter().any(|i| i.self_id == 1872 && i.amount == 2),
             "Fortune of Noblesse must protect items from raid-boss death drop"
         );
-        // Second positive control: Charm of Luck (2168) also suppresses raid-boss death item drop.
+        // Second positive control: grade-matched Charm of Luck (2168) suppresses raid-boss death drop.
+        let matching_charm_lv = match ch.level {
+            1..=19 => 1,
+            20..=39 => 2,
+            40..=51 => 3,
+            52..=60 => 4,
+            61..=75 => 5,
+            _ => 6,
+        };
         state.sessions.get_mut(&conn_id).unwrap().effects[0].key = "charm_of_luck".to_string();
         state.sessions.get_mut(&conn_id).unwrap().effects[0].id = 2168;
+        state.sessions.get_mut(&conn_id).unwrap().effects[0].level = matching_charm_lv;
         state.sessions.get_mut(&conn_id).unwrap().effects[0].name = "Charm of Luck".to_string();
         for seed in 1..32u64 {
             state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
@@ -3885,10 +3901,59 @@ mod tests {
         let protected_charm = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
         assert!(
             protected_charm.items.iter().any(|i| i.self_id == 1872 && i.amount == 2),
-            "Charm of Luck must protect items from raid-boss death drop"
+            "Charm of Luck matching player grade must protect items from raid-boss death drop"
         );
+        // Negative control for bracket gating: lv-80 player with No-Grade Charm of Luck (2168:1) must NOT be protected.
+        let mut ch_lv80 = ch.clone();
+        ch_lv80.level = 80;
+        state.sessions.get_mut(&conn_id).unwrap().effects[0].level = 1;
+        let mut dropped_wrong_grade = false;
+        for seed in 1..64u64 {
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            apply_npc_death_drop(
+                &runtime.world_data,
+                &runtime.store,
+                &mut state,
+                conn_id,
+                raid_id,
+                &ch_lv80,
+                &ctx,
+                guards,
+                &mut out,
+            );
+            let cur = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
+            if cur.items.iter().all(|i| i.self_id != 1872 || i.amount < 2) {
+                dropped_wrong_grade = true;
+                break;
+            }
+        }
+        assert!(
+            dropped_wrong_grade,
+            "No-Grade Charm of Luck (2168:1) must not protect a lv 80 player from raid-boss death drop"
+        );
+        // Restore Animal Bone count for the no-buff negative control below.
+        {
+            let mut st = runtime.store.lock().unwrap();
+            let cur = st.character_by_id(char_id).unwrap();
+            let have = cur.items.iter().find(|i| i.self_id == 1872).map_or(0, |i| i.amount);
+            if have < 2 {
+                st.add_item(
+                    char_id,
+                    crate::persistence::AddItemSpec {
+                        self_id: 1872,
+                        name: "Animal Bone".to_string(),
+                        amount: 2 - have,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )
+                .unwrap();
+            }
+        }
         // Negative control: without Fortune of Noblesse or Charm of Luck, raid-boss death drops Animal Bone (1872).
         state.sessions.get_mut(&conn_id).unwrap().effects.clear();
+        let ch = runtime.store.lock().unwrap().character_by_id(char_id).unwrap();
         let mut dropped = false;
         for seed in 1..64u64 {
             state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);

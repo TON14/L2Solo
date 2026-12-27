@@ -2997,6 +2997,7 @@ struct NonTestAstSymbols {
     idents: BTreeSet<String>,
     field_names: BTreeSet<String>,
     called_fns: BTreeSet<String>,
+    called_fn_str_args: BTreeSet<(String, String)>,
     read_members: BTreeSet<String>,
     apply_target_disruptions_turns_back: bool,
     has_slot_eq_14: bool,
@@ -3009,6 +3010,7 @@ impl NonTestAstSymbols {
         self.idents.extend(other.idents);
         self.field_names.extend(other.field_names);
         self.called_fns.extend(other.called_fns);
+        self.called_fn_str_args.extend(other.called_fn_str_args);
         self.read_members.extend(other.read_members);
         self.apply_target_disruptions_turns_back |= other.apply_target_disruptions_turns_back;
         self.has_slot_eq_14 |= other.has_slot_eq_14;
@@ -3157,7 +3159,13 @@ fn extract_non_test_ast_symbols(path: &Path) -> Result<NonTestAstSymbols, String
             if let syn::Expr::Path(p) = call.func.as_ref()
                 && let Some(seg) = p.path.segments.last()
             {
-                self.0.called_fns.insert(seg.ident.to_string());
+                let fn_name = seg.ident.to_string();
+                for arg in &call.args {
+                    if let Some(s) = syn_expr_str(arg) {
+                        self.0.called_fn_str_args.insert((fn_name.clone(), s));
+                    }
+                }
+                self.0.called_fns.insert(fn_name);
             }
             syn::visit::visit_expr_call(self, call);
         }
@@ -3496,9 +3504,24 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     {
         effect_ops.insert("i_fishing_shot".to_string());
     }
+    let mut f0 = l2_items_core::fishing::FishingFightState::new_waiting(20, false, 0.0);
+    f0.phase = l2_items_core::fishing::FishingPhase::Fighting;
+    f0.behavior = l2_items_core::fishing::FishBehavior::Resting;
+    let mut f1 = f0;
+    let fm_lv1_gt_lv0 = matches!(
+        (
+            f0.apply_pump_with_mastery(1, l2_items_core::fishing::FishingGrade::None, 0, 0.0),
+            f1.apply_pump_with_mastery(1, l2_items_core::fishing::FishingGrade::None, 1, 0.0),
+        ),
+        (
+            l2_items_core::fishing::FishingActionOutcome::Hit { damage: d0, .. },
+            l2_items_core::fishing::FishingActionOutcome::Hit { damage: d1, .. },
+        ) if d1 > d0 && f1.exact_hp() < f0.exact_hp()
+    );
     if fishing_ast.idents.contains("SKILL_FISHING_EXPERTISE")
         && fishing_ast.called_fns.contains("apply_pump_with_mastery")
         && fishing_ast.called_fns.contains("apply_reel_with_mastery")
+        && fm_lv1_gt_lv0
         && (l2_items_core::fishing::fishing_mastery_power(1) - 0.66).abs() < 1e-9
         && (l2_items_core::fishing::fishing_mastery_power(27) - 5.0).abs() < 1e-9
     {
@@ -3557,9 +3580,13 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     {
         effect_ops.insert("p_enlarge_storage".to_string());
     }
-    if death_ast.called_fns.contains("has_active_effect_key")
-        && death_ast.all_str_lits.contains("fortune_of_noblesse")
-        && death_ast.all_str_lits.contains("charm_of_luck")
+    if death_ast
+        .called_fn_str_args
+        .contains(&("has_active_effect_key".to_string(), "fortune_of_noblesse".to_string()))
+        && death_ast.matched_str_lits.contains("charm_of_luck")
+        && death_ast.called_fns.contains("charm_of_luck_covers_level")
+        && l2_skills_core::lifecycle::charm_of_luck_covers_level(1, 19)
+        && !l2_skills_core::lifecycle::charm_of_luck_covers_level(1, 20)
     {
         effect_ops.insert("p_reduce_drop_penalty".to_string());
     }
@@ -3609,7 +3636,9 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     {
         effect_ops.insert("i_open_common_recipebook".to_string());
     }
-    if skills_ast.called_fns.contains("scroll_teleport_coords")
+    if items_ast.matched_str_lits.contains("skillCoords")
+        && items_ast.called_fns.contains("start_recall_cast")
+        && skills_ast.called_fns.contains("scroll_teleport_coords")
         && skills_ast.called_fns.contains("teleport_to_with_deps")
         && l2_items_core::item_skills::scroll_teleport_coords(2213, 1)
             == Some((-84_200, 244_566, -3_728))

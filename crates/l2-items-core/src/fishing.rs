@@ -311,6 +311,10 @@ pub struct FishingFightState {
     pub fish_level: i32,
     pub max_hp: i32,
     pub hp: i32,
+    /// Fractional remaining fish HP in millionths (`0..1_000_000`) so
+    /// `p_fishing_mastery` (`1315`) bonuses like Lv1 (`0.66`) and Lv2 (`0.9375`)
+    /// never truncate to zero while keeping `Eq` derived cleanly.
+    hp_frac_micros: u32,
     pub wait_remaining_sec: u32,
     pub time_remaining_sec: u32,
     pub phase: FishingPhase,
@@ -339,6 +343,7 @@ impl FishingFightState {
             fish_level: clamped_level,
             max_hp,
             hp: max_hp,
+            hp_frac_micros: 0,
             wait_remaining_sec,
             time_remaining_sec: FISHING_FIGHT_DURATION_SEC,
             phase: FishingPhase::WaitingForBite,
@@ -462,6 +467,25 @@ impl FishingFightState {
         )
     }
 
+    /// Returns the remaining fish HP including fractional `p_fishing_mastery` (`1315`) progress.
+    pub fn exact_hp(&self) -> f64 {
+        (self.hp as f64 + f64::from(self.hp_frac_micros) / 1_000_000.0)
+            .clamp(0.0, self.max_hp as f64)
+    }
+
+    fn set_exact_hp(&mut self, after_exact: f64) {
+        let clamped = after_exact.clamp(0.0, self.max_hp as f64);
+        let new_hp = clamped.floor() as i32;
+        self.hp = new_hp;
+        self.hp_frac_micros = if new_hp == 0 || new_hp >= self.max_hp {
+            0
+        } else {
+            ((clamped - f64::from(new_hp)) * 1_000_000.0)
+                .round()
+                .clamp(0.0, 999_999.0) as u32
+        };
+    }
+
     fn apply_action(
         &mut self,
         expected_behavior: FishBehavior,
@@ -475,17 +499,20 @@ impl FishingFightState {
         }
         let lvl = skill_level.max(1);
         let bonus = if mastery_bonus.is_finite() && mastery_bonus > 0.0 {
-            mastery_bonus.trunc() as i32
+            mastery_bonus
         } else {
-            0
+            0.0
         };
-        let base_power = rod_grade.rod_power() + lvl * 8 + bonus;
+        let base_power_f64 = (rod_grade.rod_power() + lvl * 8) as f64 + bonus;
+        let hp_before = self.hp;
+        let hp_exact = self.exact_hp();
         if self.behavior == expected_behavior {
             let shot_used = self.shot_charged;
             self.shot_charged = false;
-            let mult = if shot_used { 2 } else { 1 };
-            let damage = (base_power * mult).max(1);
-            self.hp = (self.hp - damage).max(0);
+            let mult = if shot_used { 2.0 } else { 1.0 };
+            let damage_exact = (base_power_f64 * mult).max(1.0);
+            self.set_exact_hp(hp_exact - damage_exact);
+            let damage = (hp_before - self.hp).max(0);
             self.penalty_count = (self.penalty_count - 1).max(0);
             if self.hp == 0 {
                 self.phase = FishingPhase::Resolved;
@@ -503,8 +530,9 @@ impl FishingFightState {
                 shot_used,
             }
         } else {
-            let regen = (base_power / 3).max(5);
-            self.hp = (self.hp + regen).min(self.max_hp);
+            let regen_exact = (base_power_f64 / 3.0).max(5.0);
+            self.set_exact_hp(hp_exact + regen_exact);
+            let regen = (self.hp - hp_before).max(regen_exact.floor() as i32);
             self.penalty_count = self.penalty_count.saturating_add(1);
             let line_broke = self.penalty_count >= FISHING_MAX_PENALTY;
             if line_broke {
@@ -766,20 +794,60 @@ mod tests {
         assert!((fishing_mastery_power(27) - 5.0).abs() < 1e-9);
         assert!((fishing_mastery_power(99) - 5.0).abs() < 1e-9);
 
-        let mut f_base = FishingFightState::new_waiting(20, false, 0.0);
-        f_base.phase = FishingPhase::Fighting;
-        f_base.behavior = FishBehavior::Resting;
-        let mut f_master = f_base;
-        let FishingActionOutcome::Hit { damage: d_base, .. } =
-            f_base.apply_pump_with_mastery(1, FishingGrade::None, 0, 0.0)
+        let make = || {
+            let mut f = FishingFightState::new_waiting(20, false, 0.0);
+            f.phase = FishingPhase::Fighting;
+            f.behavior = FishBehavior::Resting;
+            f
+        };
+        let mut f0 = make();
+        let mut f1 = make();
+        let mut f2 = make();
+        let mut f3 = make();
+        let mut f27 = make();
+        let hit_dmg = |f: &mut FishingFightState, exp_lv: i32| -> i32 {
+            let FishingActionOutcome::Hit { damage, .. } =
+                f.apply_pump_with_mastery(1, FishingGrade::None, exp_lv, 0.0)
+            else {
+                panic!("expected Hit");
+            };
+            damage
+        };
+        let d0 = hit_dmg(&mut f0, 0);
+        let d1 = hit_dmg(&mut f1, 1);
+        let d2 = hit_dmg(&mut f2, 2);
+        let d3 = hit_dmg(&mut f3, 3);
+        let d27 = hit_dmg(&mut f27, 27);
+        assert!(d1 > d0, "Lv1 (0.66) must deal strictly more damage than Lv0: {d1} vs {d0}");
+        assert!(d3 > d2, "Lv3 (1.26) must exceed Lv2 (0.9375) on hit 1: {d3} vs {d2}");
+        assert_eq!(d27, d0 + 5);
+        assert!(f2.exact_hp() < f1.exact_hp() && f1.exact_hp() < f0.exact_hp());
+        for _ in 0..2 {
+            let _ = hit_dmg(&mut f0, 0);
+            let _ = hit_dmg(&mut f1, 1);
+            let _ = hit_dmg(&mut f2, 2);
+            let _ = hit_dmg(&mut f3, 3);
+            let _ = hit_dmg(&mut f27, 27);
+        }
+        assert!(
+            f27.hp < f3.hp && f3.hp < f2.hp && f2.hp < f1.hp && f1.hp < f0.hp,
+            "after 3 hits int fish HP must strictly separate Lv0/Lv1/Lv2/Lv3/Lv27: ({}, {}, {}, {}, {})",
+            f0.hp, f1.hp, f2.hp, f3.hp, f27.hp
+        );
+        // Verify reel path preserves fractional mastery too.
+        let mut r0 = make();
+        r0.behavior = FishBehavior::Pulling;
+        let mut r1 = r0;
+        let FishingActionOutcome::Hit { damage: rd0, .. } =
+            r0.apply_reel_with_mastery(1, FishingGrade::None, 0, 0.0)
         else {
             panic!("expected Hit");
         };
-        let FishingActionOutcome::Hit { damage: d_master, .. } =
-            f_master.apply_pump_with_mastery(1, FishingGrade::None, 27, 0.0)
+        let FishingActionOutcome::Hit { damage: rd1, .. } =
+            r1.apply_reel_with_mastery(1, FishingGrade::None, 1, 0.0)
         else {
             panic!("expected Hit");
         };
-        assert_eq!(d_master, d_base + 5);
+        assert!(rd1 > rd0, "reeling Lv1 must exceed Lv0: {rd1} vs {rd0}");
     }
 }

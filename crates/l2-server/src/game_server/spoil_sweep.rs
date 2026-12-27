@@ -583,7 +583,7 @@ fn apply_sweeper_mp_restore(
     target_level: i32,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    if skill_level < 141 {
+    if !(141..=170).contains(&skill_level) {
         return;
     }
     let now_ms = state.wall_clock.now_ms();
@@ -1886,10 +1886,14 @@ mod tests {
         let mp_after_full = f.state.hot_world.get_entity(p1).unwrap().mp;
         assert_eq!(mp_after_full, 115.0);
 
-        // Negative control: unenchanted sweep (level 1) grants 0 MP.
+        // Negative control: unenchanted sweep (level 1) and out-of-range level (171) grant 0 MP.
         let mob2 = 999_200;
         insert_corpse(&mut f.state, mob2, 50);
         land_sweep_with_level(&f.world_data, &f.store, &mut f.state, 1, p1, mob2, 1, &mut out);
+        assert_eq!(f.state.hot_world.get_entity(p1).unwrap().mp, 115.0);
+        let mob_hi = 999_202;
+        insert_corpse(&mut f.state, mob_hi, 50);
+        land_sweep_with_level(&f.world_data, &f.store, &mut f.state, 1, p1, mob_hi, 171, &mut out);
         assert_eq!(f.state.hot_world.get_entity(p1).unwrap().mp, 115.0);
 
         // Level-gap attenuation: caster 55 vs target 50 -> 50% of 15 => floor(7.5) = 7 MP.

@@ -1684,6 +1684,32 @@ pub(super) fn handle_skill_use_request(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     }
+    // C4 instant recipe-book skills (`1321` Dwarven Craft, `1322` Common Craft) are
+    // allowed while seated, but blocked while impaired (stun/sleep), casting, or in a private store.
+    if matches!(skill_id, 1321 | 1322) {
+        let blocked = state.sessions.get(&conn_id).is_none_or(|s| {
+            let imp = super::effects::player_impairments(s, now_ms);
+            !l2_hot_combat_core::can_use_basic_action(&imp)
+                || s.combat.active_cast.is_some()
+                || s.actor.as_ref().is_none_or(|a| a.private_store_type != 0)
+                || !s.known_skills.contains_key(&skill_id)
+        });
+        if blocked {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        let _ = if skill_id == 1321 {
+            super::craft::open_dwarf_recipe_book_from_skill(
+                world_data, state, conn_id, outbound,
+            )
+        } else {
+            super::craft::open_common_recipe_book_from_skill(
+                world_data, state, conn_id, outbound,
+            )
+        };
+        return;
+    }
     // Seated actors cannot cast non-seated skills (Relax 226 / Fake Death 60 stay allowed).
     let is_seated = state
         .sessions
@@ -1693,26 +1719,6 @@ pub(super) fn handle_skill_use_request(
     if is_seated && !matches!(skill_id, 60 | 226) {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
-        return;
-    }
-    // C4 instant recipe-book skills (`1321` Dwarven Craft, `1322` Common Craft).
-    if matches!(skill_id, 1321 | 1322) {
-        let can_open = state
-            .sessions
-            .get(&conn_id)
-            .and_then(|s| s.known_skills.get(&skill_id).copied())
-            .is_some();
-        if can_open {
-            let _ = if skill_id == 1321 {
-                super::craft::open_dwarf_recipe_book_from_skill(
-                    world_data, state, conn_id, outbound,
-                )
-            } else {
-                super::craft::open_common_recipe_book_from_skill(
-                    world_data, state, conn_id, outbound,
-                )
-            };
-        }
         return;
     }
 
@@ -12503,18 +12509,70 @@ mod tests {
         state.sessions.get_mut(&1).unwrap().known_skills.insert(172, (1, true));
         state.sessions.get_mut(&1).unwrap().known_skills.insert(1322, (1, false));
         state.sessions.get_mut(&1).unwrap().known_skills.insert(1320, (1, true));
+        // 2. i_open_dwarf_recipebook (1321) and i_open_common_recipebook (1322) work while seated.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().seated = true;
+        let decode_recipe_book = |cmds: &[OutboundCmd]| -> Option<(i32, i32, Vec<i32>)> {
+            let pkt = cmds.iter().find_map(|c| match c {
+                OutboundCmd::Send(1, b) if b.len() >= 15 && b[2] == 0xd6 => Some(b),
+                _ => None,
+            })?;
+            let mut r = l2_c4_protocol::wire::PacketReader::new(&pkt[2..]);
+            let dwarven_flag = r.read_d().unwrap();
+            let max_mp = r.read_d().unwrap();
+            let count = r.read_d().unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..count {
+                ids.push(r.read_d().unwrap());
+                let _ = r.read_d().unwrap();
+            }
+            Some((dwarven_flag, max_mp, ids))
+        };
         let mut out_dwarf = Vec::new();
         handle_skill_use_request(&world_data, &store, &mut state, 1, 1321, false, &mut out_dwarf);
-        assert!(
-            out_dwarf.iter().any(|c| matches!(c, OutboundCmd::Send(1, b) if b.len() > 2 && b[2] == 0xd6)),
-            "skill 1321 must emit RecipeBookItemList (0xd6)"
-        );
+        let (dwarf_flag, dwarf_max_mp, _) =
+            decode_recipe_book(&out_dwarf).expect("seated skill 1321 must emit RecipeBookItemList (0xd6)");
+        assert_eq!(dwarf_flag, 0);
+        assert!(dwarf_max_mp > 0);
         let mut out_common = Vec::new();
         handle_skill_use_request(&world_data, &store, &mut state, 1, 1322, false, &mut out_common);
-        assert!(
-            out_common.iter().any(|c| matches!(c, OutboundCmd::Send(1, b) if b.len() > 2 && b[2] == 0xd6)),
-            "skill 1322 must emit RecipeBookItemList (0xd6)"
-        );
+        let (common_flag, common_max_mp, _) =
+            decode_recipe_book(&out_common).expect("seated skill 1322 must emit RecipeBookItemList (0xd6)");
+        assert_eq!(common_flag, 1);
+        assert!(common_max_mp > 0);
+
+        // Negative controls: blocked while private store is open or while stunned.
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().private_store_type = 1;
+        let mut out_store = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1321, false, &mut out_store);
+        assert!(decode_recipe_book(&out_store).is_none());
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().private_store_type = 0;
+        state.sessions.get_mut(&1).unwrap().effects.push(super::super::effects::ActiveEffect {
+            id: 100,
+            level: 1,
+            key: "stun".to_string(),
+            name: "Stun".to_string(),
+            category: "stun".to_string(),
+            stack_family: None,
+            stack_order: 1.0,
+            kind: l2_hot_combat_core::effects::EffectKind::Debuff,
+            toggle: false,
+            dispellable: true,
+            stats: Vec::new(),
+            conditional_stats: Vec::new(),
+            bool_stats: vec![("stunned".to_string(), true)],
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: mob_id,
+            expires_at_ms: Some(now_ms + 5000),
+            sequence: 1,
+        });
+        let mut out_stun = Vec::new();
+        handle_skill_use_request(&world_data, &store, &mut state, 1, 1322, false, &mut out_stun);
+        assert!(decode_recipe_book(&out_stun).is_none());
+        state.sessions.get_mut(&1).unwrap().effects.clear();
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().seated = false;
 
         // 3. i_teleport (2213:10 -> Giran exact coords 83378, 147999, -3400).
         let mut tp_cast = base_test_cast(player_id, CastLandingKind::Recall, 0.0);
