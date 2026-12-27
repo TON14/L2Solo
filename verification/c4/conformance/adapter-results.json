@@ -743,24 +743,24 @@
       "vectors": 16
     },
     {
-      "executed": 19,
+      "executed": 44,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 19,
+      "pass": 44,
       "ruleId": "enchant.chance_and_safe",
-      "supported": 19,
+      "supported": 44,
       "unsupported": 0,
-      "vectors": 19
+      "vectors": 44
     },
     {
-      "executed": 85,
+      "executed": 91,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 85,
+      "pass": 91,
       "ruleId": "enchant.crystal_yield",
-      "supported": 85,
+      "supported": 91,
       "unsupported": 0,
-      "vectors": 85
+      "vectors": 91
     },
     {
       "executed": 9,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7394,
+    "executed": 7425,
     "fail": 0,
-    "pass": 7394,
+    "pass": 7425,
     "rules": 316,
     "rulesWithAdapter": 313,
     "rulesWithAdapterExecution": 313,
-    "supported": 7394,
+    "supported": 7425,
     "unsupported": 0,
-    "vectors": 7467
+    "vectors": 7498
   },
   "unsupported": [],
   "vectorsDir": "verification/c4/oracle-vectors"

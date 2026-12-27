@@ -38,6 +38,60 @@ pub(super) struct ActiveEnchantItem {
 }
 
 #[inline]
+fn send_enchant_break_packets(
+    sessions: &mut HashMap<u64, ConnSession>,
+    conn_id: u64,
+    target_self_id: u32,
+    old_level: i32,
+    crystal_id: u32,
+    crystal_amount: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let break_msg = if old_level > 0 {
+        encode_console_text(
+            CONSOLE_ENCHANT_BREAK_PLUS,
+            &[
+                ConsoleParam::Int {
+                    kind: CONSOLE_PARAM_NUMBER,
+                    value: old_level,
+                },
+                ConsoleParam::Int {
+                    kind: CONSOLE_PARAM_ITEM,
+                    value: target_self_id as i32,
+                },
+            ],
+        )
+    } else {
+        encode_console_text(
+            CONSOLE_ENCHANT_BREAK,
+            &[ConsoleParam::Int {
+                kind: CONSOLE_PARAM_ITEM,
+                value: target_self_id as i32,
+            }],
+        )
+    };
+    queue_send(sessions, conn_id, &break_msg, outbound);
+    if crystal_amount > 0 {
+        let crystal_msg = encode_console_text(
+            CONSOLE_EARNED_AMOUNT_OF,
+            &[
+                ConsoleParam::Int {
+                    kind: CONSOLE_PARAM_ITEM,
+                    value: crystal_id as i32,
+                },
+                ConsoleParam::Int {
+                    kind: CONSOLE_PARAM_NUMBER,
+                    value: crystal_amount,
+                },
+            ],
+        );
+        queue_send(sessions, conn_id, &crystal_msg, outbound);
+    }
+    let res = encode_enchant_result(ENCHANT_RESULT_BREAK);
+    queue_send(sessions, conn_id, &res, outbound);
+}
+
+#[inline]
 fn send_enchant_failure(state: &mut WorldState, conn_id: u64, outbound: &mut Vec<OutboundCmd>) {
     let pkt = encode_enchant_result(ENCHANT_RESULT_CANCEL_OR_FAIL);
     queue_send(&mut state.sessions, conn_id, &pkt, outbound);
@@ -107,10 +161,27 @@ pub(super) fn validate_enchant_plan<'a>(
             tmpl.p_atk,
             tmpl.m_atk,
         );
+    let grade_id = match grade.as_str() {
+        "D" => 1,
+        "C" => 2,
+        "B" => 3,
+        "A" => 4,
+        "S" => 5,
+        _ => 0,
+    };
+    let is_full_body = category == EnchantCategory::Armor && canonical_slot == 15;
     let chance = if is_safe {
         100.0
     } else {
-        enchant_chance(category, scroll_rule.scroll_type, is_magic, config)
+        enchant_chance(
+            category,
+            scroll_rule.scroll_type,
+            is_magic,
+            grade_id,
+            is_full_body,
+            old_level,
+            config,
+        )
     };
     let blessed = scroll_rule.scroll_type == EnchantScrollType::Blessed;
 
@@ -285,10 +356,13 @@ impl GameRuntime {
                     .get_item(target_self_id)
                     .map(|it| it.cristals)
                     .unwrap_or(0);
+                let is_full_body = category == EnchantCategory::Armor
+                    && super::items::item_canonical_slot(&self.world_data, target) == 15;
                 let crystal_amount = break_crystal_yield(
                     base_crystals,
                     &grade,
                     category == EnchantCategory::Weapon,
+                    is_full_body,
                     old_level,
                 );
                 let crystal_name = self
@@ -387,46 +461,15 @@ impl GameRuntime {
                 crystal_id,
                 crystal_amount,
             } => {
-                let break_msg = if old_level > 0 {
-                    encode_console_text(
-                        CONSOLE_ENCHANT_BREAK_PLUS,
-                        &[
-                            ConsoleParam::Int {
-                                kind: CONSOLE_PARAM_NUMBER,
-                                value: old_level,
-                            },
-                            ConsoleParam::Int {
-                                kind: CONSOLE_PARAM_ITEM,
-                                value: target_self_id as i32,
-                            },
-                        ],
-                    )
-                } else {
-                    encode_console_text(
-                        CONSOLE_ENCHANT_BREAK,
-                        &[ConsoleParam::Int {
-                            kind: CONSOLE_PARAM_ITEM,
-                            value: target_self_id as i32,
-                        }],
-                    )
-                };
-                queue_send(&mut state.sessions, conn_id, &break_msg, outbound);
-                let crystal_msg = encode_console_text(
-                    CONSOLE_EARNED_AMOUNT_OF,
-                    &[
-                        ConsoleParam::Int {
-                            kind: CONSOLE_PARAM_ITEM,
-                            value: crystal_id as i32,
-                        },
-                        ConsoleParam::Int {
-                            kind: CONSOLE_PARAM_NUMBER,
-                            value: crystal_amount,
-                        },
-                    ],
+                send_enchant_break_packets(
+                    &mut state.sessions,
+                    conn_id,
+                    target_self_id,
+                    old_level,
+                    crystal_id,
+                    crystal_amount,
+                    outbound,
                 );
-                queue_send(&mut state.sessions, conn_id, &crystal_msg, outbound);
-                let res = encode_enchant_result(ENCHANT_RESULT_BREAK);
-                queue_send(&mut state.sessions, conn_id, &res, outbound);
             }
         }
 
@@ -1368,5 +1411,37 @@ mod tests {
         .expect("full-body armor +3 -> +4 plan");
         assert!(plan.4, "unequipped full-body armor (slot 0, canonical 15) must stay safe at +3 -> +4");
         assert_eq!(plan.5, 100.0, "safe enchant chance must be 100% even when armor_chance=0");
+    }
+
+    #[test]
+    fn enchant_break_suppresses_earned_message_when_crystal_yield_is_zero() {
+        let mut sessions = HashMap::new();
+        sessions.insert(1, ConnSession::new([0u8; 8]));
+
+        let mut zero_out = Vec::new();
+        send_enchant_break_packets(&mut sessions, 1, 129, 3, 1458, 0, &mut zero_out);
+        let zero_frames = unframe_opcodes(&zero_out);
+        assert_eq!(zero_frames.len(), 2);
+        assert_eq!(zero_frames[0].1, 0x64);
+        assert_eq!(
+            i32::from_le_bytes(zero_frames[0].2[1..5].try_into().unwrap()),
+            CONSOLE_ENCHANT_BREAK_PLUS
+        );
+        assert_eq!(zero_frames[1].1, 0x81);
+        assert_eq!(
+            i32::from_le_bytes(zero_frames[1].2[1..5].try_into().unwrap()),
+            ENCHANT_RESULT_BREAK
+        );
+
+        let mut pos_out = Vec::new();
+        send_enchant_break_packets(&mut sessions, 1, 129, 3, 1458, 50, &mut pos_out);
+        let pos_frames = unframe_opcodes(&pos_out);
+        assert_eq!(pos_frames.len(), 3);
+        assert_eq!(pos_frames[1].1, 0x64);
+        assert_eq!(
+            i32::from_le_bytes(pos_frames[1].2[1..5].try_into().unwrap()),
+            CONSOLE_EARNED_AMOUNT_OF
+        );
+        assert_eq!(pos_frames[2].1, 0x81);
     }
 }

@@ -31,45 +31,10 @@ pub fn weight_penalty_grade_u64(load: u64, max_load: u64) -> u32 {
 }
 
 /// Floating-point weight penalty grade `0..=4` with exact NaN/Inf/integer/ratio semantics
-/// (`50% / 66.6% / 80% / 100%` thresholds via `weight_penalty_grade_u64`).
+/// (`50% / 66.6% / 80% / 100%` thresholds via `canonical_weight_penalty_grade_f64`).
+#[inline]
 pub fn weight_penalty_grade_f64(load: f64, max_load: f64) -> u32 {
-    if load.is_nan() || max_load.is_nan() || load <= 0.0 || max_load <= 0.0 {
-        return 0;
-    }
-    if max_load.is_infinite() {
-        return 0;
-    }
-    if load.is_infinite() {
-        return 4;
-    }
-    const MAX_EXACT_INT: f64 = 9_007_199_254_740_991.0;
-    if load.fract() == 0.0
-        && max_load.fract() == 0.0
-        && load <= MAX_EXACT_INT
-        && max_load <= MAX_EXACT_INT
-    {
-        return weight_penalty_grade_u64(load as u64, max_load as u64);
-    }
-    let ratio = load / max_load;
-    if !ratio.is_finite() || ratio >= 1.0 {
-        return 4;
-    }
-    const SCALE: u64 = 3_000_000_000_000_000;
-    let scaled = ratio * (SCALE as f64);
-    let rounded = if !scaled.is_finite() || scaled <= 0.0 {
-        0.0
-    } else if scaled >= 4_503_599_627_370_496.0 {
-        scaled
-    } else {
-        let t = scaled.trunc();
-        if scaled - t >= 0.5 {
-            t + 1.0
-        } else {
-            t
-        }
-    };
-    let scaled_load = (rounded as u64).min(SCALE - 1);
-    weight_penalty_grade_u64(scaled_load, SCALE)
+    u32::from(canonical_weight_penalty_grade_f64(load, max_load))
 }
 
 /// Canonical C4 v2.1 Weight Penalty (Skill `4270`) grade `0..=4` using exact
@@ -275,23 +240,24 @@ pub fn is_magic_weapon(item_id: u32, kind_id: u8, patk: f64, matk: f64) -> bool 
 }
 
 /// Classify a weapon into its Chronicle 4 P.Atk enchant scaling class.
+/// - Bow -> `ENCHANT_CLASS_BOW`
+/// - 2H sword / 2H blunt (`slot == SLOT_TWO_HAND`), dual sword, dualfist -> `ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE`
+/// - 1H sword/blunt, dagger, polearm, single fist, etc. -> `ENCHANT_CLASS_ONE_HAND_OR_STAFF`
 #[inline]
 pub fn weapon_enchant_class(
-    item_id: u32,
+    _item_id: u32,
     kind_id: u8,
     slot: u32,
-    patk: f64,
-    matk: f64,
+    _patk: f64,
+    _matk: f64,
 ) -> u8 {
     match kind_id {
         WEAPON_KIND_BOW => ENCHANT_CLASS_BOW,
-        WEAPON_KIND_GREAT_SWORD
-        | WEAPON_KIND_DUAL
-        | WEAPON_KIND_FIST
-        | WEAPON_KIND_DUAL_FIST
-        | WEAPON_KIND_POLE => ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE,
-        WEAPON_KIND_BLUNT => {
-            if slot == SLOT_TWO_HAND && !is_magic_weapon(item_id, kind_id, patk, matk) {
+        WEAPON_KIND_GREAT_SWORD | WEAPON_KIND_DUAL | WEAPON_KIND_DUAL_FIST => {
+            ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE
+        }
+        WEAPON_KIND_SWORD | WEAPON_KIND_BLUNT => {
+            if slot == SLOT_TWO_HAND {
                 ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE
             } else {
                 ENCHANT_CLASS_ONE_HAND_OR_STAFF
@@ -936,13 +902,25 @@ mod tests {
         assert!(!is_magic_weapon(6364, WEAPON_KIND_SWORD, 281.0, 132.0)); // Forgotten Blade
         assert!(!is_magic_weapon(6369, WEAPON_KIND_BLUNT, 342.0, 132.0)); // Dragon Hunter Axe (2H fighter blunt)
         assert!(!is_magic_weapon(5286, WEAPON_KIND_GREAT_SWORD, 190.0, 83.0)); // Berserker Blade
-        // 2H Fighter Blunt vs 2H Magic Staff P.Atk scaling
+        // 2H swords and blunts (slot 14) use 2H scaling; polearms and single fists use 1H scaling.
         assert_eq!(
             weapon_enchant_class(6369, WEAPON_KIND_BLUNT, SLOT_TWO_HAND, 342.0, 132.0),
             ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE
         );
         assert_eq!(
             weapon_enchant_class(6366, WEAPON_KIND_BLUNT, SLOT_TWO_HAND, 274.0, 175.0),
+            ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE
+        );
+        assert_eq!(
+            weapon_enchant_class(0, WEAPON_KIND_SWORD, SLOT_TWO_HAND, 200.0, 100.0),
+            ENCHANT_CLASS_TWO_HAND_DUAL_FIST_POLE
+        );
+        assert_eq!(
+            weapon_enchant_class(0, WEAPON_KIND_POLE, SLOT_TWO_HAND, 200.0, 100.0),
+            ENCHANT_CLASS_ONE_HAND_OR_STAFF
+        );
+        assert_eq!(
+            weapon_enchant_class(0, WEAPON_KIND_FIST, SLOT_TWO_HAND, 200.0, 100.0),
             ENCHANT_CLASS_ONE_HAND_OR_STAFF
         );
     }
@@ -1233,8 +1211,10 @@ mod tests {
         assert_eq!(weight_penalty_grade_u64(0, 1000), 0);
         assert_eq!(weight_penalty_grade_u64(499, 1000), 0);
         assert_eq!(weight_penalty_grade_u64(500, 1000), 1);
-        assert_eq!(weight_penalty_grade_u64(666, 1000), 1);
-        assert_eq!(weight_penalty_grade_u64(667, 1000), 2);
+        assert_eq!(weight_penalty_grade_u64(665, 1000), 1);
+        assert_eq!(weight_penalty_grade_u64(666, 1000), 2);
+        assert_eq!(weight_penalty_grade_u64(45_953, 69_000), 1);
+        assert_eq!(weight_penalty_grade_u64(45_954, 69_000), 2);
         assert_eq!(weight_penalty_grade_u64(2, 3), 2);
         assert_eq!(weight_penalty_grade_u64(799, 1000), 2);
         assert_eq!(weight_penalty_grade_u64(800, 1000), 3);
@@ -1246,7 +1226,8 @@ mod tests {
         assert_eq!(weight_penalty_grade_f64(0.0, 100.0), 0);
         assert_eq!(weight_penalty_grade_f64(49.6, 100.0), 0);
         assert_eq!(weight_penalty_grade_f64(50.0, 100.0), 1);
-        assert_eq!(weight_penalty_grade_f64(66.6, 100.0), 1);
+        assert_eq!(weight_penalty_grade_f64(66.5, 100.0), 1);
+        assert_eq!(weight_penalty_grade_f64(66.6, 100.0), 2);
         assert_eq!(weight_penalty_grade_f64(66.7, 100.0), 2);
         assert_eq!(weight_penalty_grade_f64(79.9, 100.0), 2);
         assert_eq!(weight_penalty_grade_f64(80.0, 100.0), 3);
@@ -1261,9 +1242,9 @@ mod tests {
         assert_eq!(weight_penalty_grade_f64(f64::INFINITY, f64::INFINITY), 0);
         assert_eq!(weight_penalty_grade_f64(50.0, f64::INFINITY), 0);
         assert_eq!(weight_penalty_grade_f64(f64::INFINITY, 100.0), 4);
-        // Fractional ratio just above/below 2/3
-        assert_eq!(weight_penalty_grade_f64(0.666_666, 1.0), 1);
-        assert_eq!(weight_penalty_grade_f64(0.666_667, 1.0), 2);
+        // Fractional ratio just below/at 333/500 (66.6%)
+        assert_eq!(weight_penalty_grade_f64(0.665_999, 1.0), 1);
+        assert_eq!(weight_penalty_grade_f64(0.666_000, 1.0), 2);
         // Very tiny positive max_load producing non-finite ratio -> grade 4
         assert_eq!(weight_penalty_grade_f64(1e300, 1e-300), 4);
     }

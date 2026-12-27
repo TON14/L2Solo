@@ -1715,7 +1715,7 @@ fn enchant_chance_and_safe(vector: &Value) -> Outcome {
     let Some(expected) = full.get("expected") else {
         return Outcome::Unsupported("enchant.chance_and_safe: missing expected".into());
     };
-    if vector.get("slot").is_some() {
+    if vector.get("slot").is_some() && expected.get("chance").is_none() {
         let cat = s(vector, "category");
         let slot = i(vector, "slot").unwrap_or(0) as i32;
         let level = i(vector, "level").unwrap_or(0) as i32;
@@ -1735,10 +1735,23 @@ fn enchant_chance_and_safe(vector: &Value) -> Outcome {
     let config_v = vector.get("config").cloned().unwrap_or(Value::Null);
     let cfg = parse_enchant_config(&config_v);
     let safe = b(vector, "safe").unwrap_or(false);
+    let grade_id = match s(vector, "grade").unwrap_or("C").to_ascii_uppercase().as_str() {
+        "NONE" | "NG" => 0,
+        "D" => 1,
+        "C" => 2,
+        "B" => 3,
+        "A" => 4,
+        "S" => 5,
+        _ => 2,
+    };
+    let is_full_body = cat == EnchantCategory::Armor && i(vector, "slot").unwrap_or(0) == 15;
+    let level = i(vector, "level")
+        .map(|x| x as i32)
+        .unwrap_or(if safe { 0 } else if is_full_body { cfg.safe_max_full } else { cfg.safe_max });
     let chance = if safe {
         100.0
     } else {
-        enchant_chance(cat, scroll_type, magic, &cfg)
+        enchant_chance(cat, scroll_type, magic, grade_id, is_full_body, level, &cfg)
     };
     if let Some(x) = expected.get("chance").and_then(as_f64) {
         cmp_f("chance", x, chance, &mut diffs);
@@ -1809,9 +1822,16 @@ fn enchant_crystal_yield(vector: &Value) -> Outcome {
     };
     let grade = s(vector, "grade").unwrap_or("NONE");
     let is_weapon = b(vector, "isWeapon").unwrap_or(false);
+    let is_full_body = !is_weapon && i(vector, "slot").unwrap_or(0) == 15;
     let level = i(vector, "level").unwrap_or(0) as i32;
     let crystals = crystal_count(base as i32, grade, is_weapon, level);
-    let break_yield = l2_items_core::enchant_rules::break_crystal_yield(base as u32, grade, is_weapon, level);
+    let break_yield = l2_items_core::enchant_rules::break_crystal_yield(
+        base as u32,
+        grade,
+        is_weapon,
+        is_full_body,
+        level,
+    );
     if let Some(x) = expected.get("crystals").and_then(as_i64) {
         cmp_i("crystals", x, i64::from(crystals), &mut diffs);
     }

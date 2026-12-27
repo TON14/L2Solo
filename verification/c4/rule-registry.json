@@ -67351,7 +67351,7 @@
       ]
     },
     "oracle-vectors/enchant-rules.json": {
-      "sha256": "cbac5d231403c2a4d9e0f2b3b06313c7ac0ee02d4c3a3359ed7c10a080c7d6de",
+      "sha256": "6305a4225707fbc7f34745fbc3f1710e9c4b2273996b48822eddac7ac9f68d4f",
       "rules": [
         "enchant.valid_target",
         "enchant.chance_and_safe",
@@ -67592,7 +67592,7 @@
       ]
     },
     "oracle-vectors/inventory-rules.json": {
-      "sha256": "187ab0a5f74cea5997c34017e66d643b14126104af227a7e98c30eb2b6bf2845",
+      "sha256": "da45f2c205e90fe095d08409b91d1deb4c9d623879486695e126bc2c214b3bac",
       "rules": [
         "inventory.slot_accounting",
         "inventory.weight_limit_and_penalty",
@@ -68446,7 +68446,7 @@
       ]
     },
     "oracle-vectors/sa-sets-enchant.json": {
-      "sha256": "59d918ead6bc0f38b86d097776360904e5564742da726e64354875cbf8e9c2d4",
+      "sha256": "5aaa36d45aa954f048dc48002f1eb5c64c80e709efb3bcc71b9879989042b4cd",
       "rules": [
         "sa.weapon_passives",
         "sa.weapon_procs",
