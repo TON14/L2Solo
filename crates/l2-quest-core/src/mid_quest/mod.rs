@@ -1083,6 +1083,13 @@ mod tests {
         let r247_fin = on_event(247, &q247_fin, "finish", &mut fixed_rng(0.0));
         assert!(r247_fin.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.takes == vec![(7679, 1)] && s.gives == vec![(7694, 1)] && s.exp == 93_836 && s.grant_noblesse)));
 
+        // Q242 cond=10 at Fallen Unicorn (8746) allows re-summoning White Unicorn (8747) to prevent soft-locks.
+        let mut q242_respawn = MidQuestContext { status: QuestStatus::Started, level: 60, is_subclass: true, active_npc_talk_id: 8746, ..Default::default() };
+        q242_respawn.variables.insert("cond".to_owned(), "10".to_owned());
+        assert!(on_talk(242, &q242_respawn, 8746, &mut fixed_rng(0.0)).html.is_some_and(|h| h.contains("summon_white_unicorn")));
+        let r242_spawn = on_event(242, &q242_respawn, "summon_white_unicorn", &mut fixed_rng(0.0));
+        assert!(r242_spawn.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 8747, despawn_delay: 120_000 })));
+
         // Q426 Fishing Shot: repeatable, drops Sweet Fluid (7586), exchanges exact rates, rejects 0 fluid.
         let mut q426 = MidQuestContext { status: QuestStatus::Started, level: 1, active_npc_talk_id: 8578, ..Default::default() };
         q426.variables.insert("cond".to_owned(), "1".to_owned());

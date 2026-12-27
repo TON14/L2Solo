@@ -794,6 +794,30 @@ pub struct QuestStepExtras {
     pub delete_recipes: Vec<i32>,
 }
 
+fn tx_restore_noblesse_skills(tx: &Transaction<'_>, character_id: i64) -> rusqlite::Result<()> {
+    let is_noblesse: i64 = tx
+        .query_row(
+            "SELECT COALESCE(is_noblesse, 0) FROM olympiad_nobles WHERE char_id = ?1",
+            params![character_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    if is_noblesse != 0 {
+        for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+            tx.execute(
+                "INSERT INTO skills (characterId, selfId, name, passive, level) \
+                 SELECT characterId, selfId, name, passive, level \
+                 FROM character_subclass_skills \
+                 WHERE characterId = ?1 AND selfId = ?2 LIMIT 1 \
+                 ON CONFLICT(characterId, selfId) DO NOTHING",
+                params![character_id, i64::from(sid)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn tx_grant_noblesse(
     tx: &Transaction<'_>,
@@ -903,6 +927,14 @@ fn tx_grant_noblesse(
     };
 
     if granted && !existing_status {
+        let active_idx: Option<i32> = tx
+            .query_row(
+                "SELECT classIndex FROM character_subclasses WHERE characterId = ?1 AND active != 0 LIMIT 1",
+                params![char_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
         for sk in skills_to_grant {
             tx.execute(
                 "INSERT INTO skills (characterId, selfId, name, passive, level) \
@@ -917,6 +949,39 @@ fn tx_grant_noblesse(
                 ],
             )
             .map_err(sql_err)?;
+            // Persist Noblesse skills on main class (index 0) and active subclass slot so
+            // switching or cancelling/replacing the active subclass never wipes them.
+            tx.execute(
+                "INSERT INTO character_subclass_skills (characterId, classIndex, selfId, name, passive, level) \
+                 VALUES (?1, 0, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(characterId, classIndex, selfId) DO NOTHING",
+                params![
+                    char_id,
+                    i64::from(sk.self_id),
+                    sk.name,
+                    i64::from(sk.passive),
+                    i64::from(sk.level),
+                ],
+            )
+            .map_err(sql_err)?;
+            if let Some(idx) = active_idx {
+                if idx != 0 {
+                    tx.execute(
+                        "INSERT INTO character_subclass_skills (characterId, classIndex, selfId, name, passive, level) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                         ON CONFLICT(characterId, classIndex, selfId) DO NOTHING",
+                        params![
+                            char_id,
+                            idx,
+                            i64::from(sk.self_id),
+                            sk.name,
+                            i64::from(sk.passive),
+                            i64::from(sk.level),
+                        ],
+                    )
+                    .map_err(sql_err)?;
+                }
+            }
         }
         let has_tiara: i64 = tx
             .query_row(
@@ -2604,28 +2669,8 @@ impl WorldStore {
             params![character_id, target_index],
         )
         .map_err(|e| SubclassError::Io(e.to_string()))?;
-        let is_noblesse: i64 = tx
-            .query_row(
-                "SELECT COALESCE(is_noblesse, 0) FROM olympiad_nobles WHERE char_id = ?1",
-                params![character_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| SubclassError::Io(e.to_string()))?
-            .unwrap_or(0);
-        if is_noblesse != 0 {
-            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
-                tx.execute(
-                    "INSERT INTO skills (characterId, selfId, name, passive, level) \
-                     SELECT characterId, selfId, name, passive, level \
-                     FROM character_subclass_skills \
-                     WHERE characterId = ?1 AND selfId = ?2 LIMIT 1 \
-                     ON CONFLICT(characterId, selfId) DO NOTHING",
-                    params![character_id, i64::from(sid)],
-                )
-                .map_err(|e| SubclassError::Io(e.to_string()))?;
-            }
-        }
+        tx_restore_noblesse_skills(&tx, character_id)
+            .map_err(|e| SubclassError::Io(e.to_string()))?;
         tx.commit().map_err(|e| SubclassError::Io(e.to_string()))?;
         self.pending.remove(&character_id);
         self.finish_sqlite_write(t0);
@@ -2700,6 +2745,8 @@ impl WorldStore {
                 )
                 .map_err(|e| SubclassError::Io(e.to_string()))?;
             }
+            tx_restore_noblesse_skills(&tx, character_id)
+                .map_err(|e| SubclassError::Io(e.to_string()))?;
             tx.execute(
                 "UPDATE characters SET classId = ?1, level = ?2, exp = ?3, sp = 0,                  hp = ?4, maxHp = ?4, mp = ?5, maxMp = ?5, cp = ?6, effects = ?7 WHERE id = ?8",
                 params![new_class_id, start_level, start_exp, start_hp, start_mp, start_cp, effects_json, character_id],

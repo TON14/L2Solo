@@ -5692,6 +5692,36 @@ mod tests {
                     "switching back to main class must retain Noblesse skill {sid}"
                 );
             }
+            // Cancel/replace slot 1 while active and verify Noblesse skills survive on both the
+            // replaced subclass and after switching back to main class.
+            let _ = db.switch_subclass_atomic(char1p, 1, "[]").unwrap();
+            let was_active = db
+                .cancel_and_replace_subclass_atomic(char1p, 1, 3, 40, 0, 1000.0, 500.0, 400.0, "[]", &[])
+                .unwrap();
+            assert!(was_active);
+            let replaced_skill_ids: std::collections::HashSet<i32> = db
+                .skills_for_character(char1p)
+                .into_iter()
+                .map(|(sid, _, _)| sid)
+                .collect();
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                assert!(
+                    replaced_skill_ids.contains(&sid),
+                    "cancelling/replacing active subclass must retain Noblesse skill {sid}"
+                );
+            }
+            let _ = db.switch_subclass_atomic(char1p, 0, "[]").unwrap();
+            let post_cancel_main_skills: std::collections::HashSet<i32> = db
+                .skills_for_character(char1p)
+                .into_iter()
+                .map(|(sid, _, _)| sid)
+                .collect();
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                assert!(
+                    post_cancel_main_skills.contains(&sid),
+                    "main class must retain Noblesse skill {sid} after cancelling subclass slot 1"
+                );
+            }
         }
 
         // 4. Q426 Fishing Shot on spawned Fisher Hilgendorf (8578): accept at Lv1, reject 0 fluid,

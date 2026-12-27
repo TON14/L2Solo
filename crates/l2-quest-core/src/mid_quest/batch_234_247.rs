@@ -985,6 +985,7 @@ fn q242_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         (7, Q242_KALIS) if ctx.has(Q242_SORCERY_INGREDIENT) => MidQuestOutcome::html_only(page("Kalis", "Find Saint of Light Agnes in Goddard.", &link(242, "kalis_finish", "Hand over ingredient"))),
         (8, Q242_AGNES) => MidQuestOutcome::html_only(page("Agnes", "Defeat four Restrainers of Glory for Orbs of Binding, then free the Fallen Unicorn.", &link(242, "agnes", "Accept task"))),
         (9, Q242_FALLEN_UNICORN) if ctx.count(Q242_ORB_OF_BINDING) >= 4 => MidQuestOutcome::html_only(page("Fallen Unicorn", "Use the four Orbs of Binding to free the unicorn.", &link(242, "free_unicorn", "Break the seals"))),
+        (10, Q242_FALLEN_UNICORN) => MidQuestOutcome::html_only(page("Fallen Unicorn", "The seals are broken. Summon the White Unicorn again if it vanished.", &link(242, "summon_white_unicorn", "Call the White Unicorn"))),
         (10, Q242_WHITE_UNICORN) => MidQuestOutcome::html_only(page("White Unicorn", "The Lady of the Lake is freed. Return to Virgil in Rune.", &link(242, "white_unicorn", "Listen"))),
         (11, Q242_VIRGIL) => MidQuestOutcome::html_only(page("Virgil", "Take Caradine's Letter and continue your journey.", &link(242, "finish", "Complete chapter 2"))),
         _ => MidQuestOutcome::html_only(page("Possessor of a Precious Soul - 2", "Follow Kasandra's vision through the Swamp of Screams and Valley of Saints.", "")),
@@ -1017,6 +1018,11 @@ fn q242_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
         "agnes" if ctx.is_started() && cond == 8 && npc == Q242_AGNES => advance(vec![], vec![], 9, "Agnes", "Collect 4 Orbs of Binding from Restrainers of Glory."),
         "free_unicorn" if ctx.is_started() && cond == 9 && npc == Q242_FALLEN_UNICORN && ctx.count(Q242_ORB_OF_BINDING) >= 4 => {
             let mut out = advance(vec![(Q242_ORB_OF_BINDING, 4)], vec![], 10, "Fallen Unicorn", "The seals shatter! Speak with the White Unicorn.");
+            out.spawn_at_npc(Q242_WHITE_UNICORN, 120_000);
+            out
+        }
+        "summon_white_unicorn" if ctx.is_started() && cond == 10 && npc == Q242_FALLEN_UNICORN => {
+            let mut out = MidQuestOutcome::html_only(page("Fallen Unicorn", "The White Unicorn appears once more.", ""));
             out.spawn_at_npc(Q242_WHITE_UNICORN, 120_000);
             out
         }
@@ -1419,7 +1425,7 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         (242, "kalis_ask" | "kalis_finish") => MidEventNpcs::One(Q242_KALIS),
         (242, "matild_ing") => MidEventNpcs::One(Q242_MATILD),
         (242, "agnes") => MidEventNpcs::One(Q242_AGNES),
-        (242, "free_unicorn") => MidEventNpcs::One(Q242_FALLEN_UNICORN),
+        (242, "free_unicorn" | "summon_white_unicorn") => MidEventNpcs::One(Q242_FALLEN_UNICORN),
         (242, "white_unicorn") => MidEventNpcs::One(Q242_WHITE_UNICORN),
         (246, "start") => MidEventNpcs::One(Q246_CARADINE),
         (246, "ossian_start" | "ossian_barakiel" | "ossian_box") => MidEventNpcs::One(Q246_OSSIAN),

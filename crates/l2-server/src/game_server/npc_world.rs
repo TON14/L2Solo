@@ -2048,11 +2048,6 @@ pub(super) fn tick_npc_lifecycle_with_store(
 
 const MAX_QUEST_SPAWNS_PER_OWNER_QUEST: usize = 8;
 
-/// Spawns a temporary quest-owned personal NPC at `(x, y, z)` and schedules its
-/// automatic despawn after `despawn_delay_ms` (0 disables auto-despawn until
-/// explicit clear or owner disconnect). Enforces a per-owner/per-quest cap to
-/// prevent unbounded NPC accumulation from repeated dialogue clicks.
-#[allow(clippy::too_many_arguments)]
 /// Sentinel owner ID marking temporary event NPCs (such as Q234 raid boss chests)
 /// that are visible to all nearby players and unaffected by single-player logout/abort cleanup.
 pub(super) const PUBLIC_TEMP_SPAWN_OWNER: i64 = -1;
@@ -2109,6 +2104,10 @@ pub(super) fn spawn_public_temp_npc(
     )
 }
 
+/// Spawns a temporary quest-owned personal NPC at `(x, y, z)` and schedules its
+/// automatic despawn after `despawn_delay_ms` (0 disables auto-despawn until
+/// explicit clear or owner disconnect). Enforces a per-owner/per-quest cap to
+/// prevent unbounded NPC accumulation from repeated dialogue clicks.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_quest_npc(
     world_data: &LoadedWorldData,
