@@ -3171,6 +3171,7 @@ mod tests {
         let _ = state.hot_world.set_vitals(pid, 100.0, 500.0, 50.0, 500.0, 10.0, 300.0);
 
         // HP Potion (1061 -> skill 2032 HoT: 5x3s @ 24 HP, 0ms reuse, 15s duration).
+        let now_before_hp = state.wall_clock.now_ms();
         let mut out = Vec::new();
         rt.on_use_item(&mut state, 1, hp_pot as i32, &mut out);
         assert!(opcodes_of(&out).contains(&0x48), "1061 must emit MagicSkillUse 0x48");
@@ -3179,6 +3180,14 @@ mod tests {
             .iter()
             .find(|e| e.id == 2032)
             .expect("1061 must attach HoT effect 2032");
+        let hot_dur = hot_eff
+            .expires_at_ms
+            .expect("2032 must set expires_at_ms")
+            .saturating_sub(now_before_hp);
+        assert!(
+            (14_500..=15_500).contains(&hot_dur),
+            "2032 canonical duration must be ~15000ms, got {hot_dur}ms"
+        );
         let hot_tick = hot_eff.hot.as_ref().expect("2032 must carry HoT ticker");
         assert_eq!(hot_tick.interval_ms, 3000, "2032 canonical interval must be 3000ms");
         assert_eq!(hot_tick.remaining, 5, "2032 canonical tick count must be 5");

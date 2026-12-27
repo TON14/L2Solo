@@ -349,6 +349,8 @@ theorem itemSkill_lookup_known :
       lookupItemSkill 65 = none ∧
       lookupItemSkill 725 = none ∧
       lookupItemSkill 726 = none ∧
+      lookupItemSkill 727 = none ∧
+      lookupItemSkill 728 = none ∧
       lookupItemSkill 1062 = none ∧
       lookupItemSkill 9999 = none := by
   decide

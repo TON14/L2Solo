@@ -1885,13 +1885,17 @@ pub(super) fn handle_bypass_admin_restore_mp(
         return;
     };
 
-    let player_id = char_id as u32;
+    let Ok(player_id) = u32::try_from(char_id) else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
     let Some(snap) = state.hot_world.get_entity(player_id) else {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     };
-    let _ = state.hot_world.set_vitals(
+    if !state.hot_world.set_vitals(
         player_id,
         snap.hp,
         snap.max_hp,
@@ -1899,7 +1903,11 @@ pub(super) fn handle_bypass_admin_restore_mp(
         snap.max_mp,
         snap.cp,
         snap.max_cp,
-    );
+    ) {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
     let status = build_vitals_status_update(
         player_id as i32,
         f64::from(snap.hp),
@@ -5382,7 +5390,22 @@ pub(super) mod tests {
             out.clear();
             runtime.on_html_link(&mut state, 1, "admin-restore-mp", &mut out);
             let pkts = packets_for(&out, 1);
-            assert!(pkts.iter().any(|p| p[0] == 0x0e), "admin-restore-mp must emit StatusUpdate 0x0e");
+            let su_pkt = pkts
+                .iter()
+                .find(|p| p[0] == 0x0e)
+                .expect("admin-restore-mp must emit StatusUpdate 0x0e");
+            let mut sr = PacketReader::new(su_pkt);
+            let _obj = sr.read_d().unwrap();
+            let count = sr.read_d().unwrap();
+            let mut mp_attr = None;
+            for _ in 0..count {
+                let attr = sr.read_d().unwrap();
+                let val = sr.read_d().unwrap();
+                if attr == 0x0b {
+                    mp_attr = Some(val);
+                }
+            }
+            assert_eq!(mp_attr, Some(320), "StatusUpdate attr 0x0b must equal restored max_mp");
             assert!((state.hot_world.get_entity(pid).unwrap().mp - 320.0).abs() < 0.01);
             assert!((state.hot_world.get_entity(pid).unwrap().hp - 100.0).abs() < 0.01);
 
