@@ -141,13 +141,15 @@ fn issue_157_clanhall_doors_and_dwarf_starter_match_c4() {
     };
     let dwarf = class_items(53);
     let ids: Vec<i64> = dwarf.iter().map(|&(id, _)| id).collect();
-    assert_eq!(ids, vec![10, 1146, 1147, 2370], "Dwarf starter set");
+    assert_eq!(ids, vec![10, 1146, 1147, 2370, 5588], "Dwarf starter set");
     assert_eq!(dwarf[0], (10, false));
     assert_eq!(dwarf[3], (2370, true));
-    // Positive control: Human Fighter keeps Squire's Sword (2369) and Dagger (10).
+    assert_eq!(dwarf[4], (5588, false));
+    // Positive control: Human Fighter keeps Squire's Sword (2369), Dagger (10), and Tutorial Guide (5588).
     let human = class_items(0);
     assert!(human.contains(&(2369, true)));
     assert!(human.contains(&(10, false)));
+    assert!(human.contains(&(5588, false)));
 }
 
 fn minion_counts(file: &str, boss_id: i64) -> HashMap<i64, (i64, i64)> {

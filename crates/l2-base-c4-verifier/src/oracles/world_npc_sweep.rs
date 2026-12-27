@@ -2146,6 +2146,10 @@ fn run_double_lock_transactions(
         if saber_mid != saber_pre + 2 {
             return Err(format!("7084 Saber DB qty mismatch: {saber_pre} -> {saber_mid}"));
         }
+        let (_, _, dcry_pre) = db_char_adena_and_item(db_path, ch, 1458)?;
+        let seq_dcry = client.next_seq();
+        client.bypass(&format!("admin-give-item {ch} 1458 145"))?;
+        let _ = client.wait_packet(seq_dcry, timeout, |p| p.opcode == Some(0x1b))?;
 
         let (_, _) = talk_known_world_npc(&mut client, 7300, 77_458, 148_169, -3_595, timeout)?;
         let seq_ms = client.next_seq();
@@ -2163,9 +2167,10 @@ fn run_double_lock_transactions(
         }
         let (_, _, dual_post) = db_char_adena_and_item(db_path, ch, 2516)?;
         let (_, _, saber_post) = db_char_adena_and_item(db_path, ch, 123)?;
-        if dual_post != dual_pre + 1 || saber_post != saber_pre {
+        let (_, _, dcry_post) = db_char_adena_and_item(db_path, ch, 1458)?;
+        if dual_post != dual_pre + 1 || saber_post != saber_pre || dcry_post != dcry_pre {
             return Err(format!(
-                "7300 0xa7 DB mismatch: 2516 {dual_pre}->{dual_post}, 123 {saber_pre}->{saber_post}"
+                "7300 0xa7 DB mismatch: 2516 {dual_pre}->{dual_post}, 123 {saber_pre}->{saber_post}, 1458 {dcry_pre}->{dcry_post}"
             ));
         }
 

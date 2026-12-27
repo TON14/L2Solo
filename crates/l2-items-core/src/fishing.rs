@@ -548,6 +548,7 @@ mod tests {
         }
 
         assert!(is_fishing_lure(6519));
+        assert!(is_fishing_lure(6528));
         assert!(is_fishing_lure(7809));
         assert!(!is_fishing_lure(6529));
     }

@@ -2431,6 +2431,7 @@ fn town_services_wh_freight_blacksmith_henna_relog_e2e() {
     assert_eq!(db_clan_wh_amount(&db_path, clan_id, HAND_AXE_ID), 0);
 
     // 6. Blacksmith Pushkin (7300): dual-sword craft + D-grade keep_enchanted + cross-NPC guard.
+    c2.admin_give_item(1458, 145);
     let _ = c2.talk_npc_at(7300, 77458, 148169, -3595);
     let from_bad_ms = c2.logged.len();
     c2.send_bypass("multisell 7097");
