@@ -1321,7 +1321,7 @@ pub(crate) fn load_npc_spawns_map(
     area_count += 3;
 
     // Grand Boss ambient spawns (`data/RaidBoss/c4_grand_bosses.json#ambientSpawns`).
-    // Mirror `data_loader::load_npc_minions_and_ambient`: deduct static spawns already covering
+    // Mirror `data_loader::load_minion_groups_and_ambient`: deduct static spawns already covering
     // the same template IDs (e.g. Guard Ant 12004 = 25, Riba Iren 12173 = 2) so catalog spawn
     // counts match live runtime spawns instead of double-counting.
     let mut static_counts: HashMap<u32, u32> = by_npc
@@ -1336,7 +1336,7 @@ pub(crate) fn load_npc_spawns_map(
                         u32::try_from(sp.coords.len()).unwrap_or(u32::MAX)
                     }
                 })
-                .sum();
+                .fold(0u32, u32::saturating_add);
             (nid, cnt)
         })
         .collect();
@@ -3199,6 +3199,13 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         ast.field_names.extend(sym.field_names);
     }
 
+    let combat_ast = extract_non_test_ast_symbols(&server_gs.join("combat.rs"))?;
+    let fishing_ast = extract_non_test_ast_symbols(&server_gs.join("fishing.rs"))?;
+    let items_ast = extract_non_test_ast_symbols(&server_gs.join("items.rs"))?;
+    let skills_list_ast = extract_non_test_ast_symbols(&server_gs.join("skills_list.rs"))?;
+    let death_ast = extract_non_test_ast_symbols(&server_gs.join("death.rs"))?;
+    let stat_sources_ast = extract_non_test_ast_symbols(&server_gs.join("stat_sources.rs"))?;
+
     // Active / instant skill_type handlers actually dispatched in l2-server.
     let skill_type_to_ops: &[(&str, &[&str])] = &[
         ("damage", &["i_p_attack", "i_m_attack"]),
@@ -3218,7 +3225,7 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         ("manaHealPercent", &["i_mp_per_max"]),
         ("combatPointHeal", &["i_cp"]),
         ("combatPointDamage", &["i_cp_per_max"]),
-        ("balanceLife", &["i_balance_life"]),
+        ("balanceLife", &["i_balance_life", "i_rebalance_hp"]),
         ("resurrect", &["i_resurrection"]),
         ("recall", &["i_escape"]),
         ("cancel", &["i_dispel_by_category", "i_dispel_by_slot_probability"]),
@@ -3255,8 +3262,20 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     }
 
     // Verified special active/toggle handlers wired in l2-server (exact AST idents/fields/literals).
+    if ast.matched_str_lits.contains("seed") && ast.idents.contains("apply_elemental_seed") {
+        effect_ops.insert("i_transmit_m_power".to_string());
+    }
+    if ast.idents.contains("consume_elemental_seeds") {
+        effect_ops.insert("i_remove_m_power".to_string());
+    }
     if ast.field_names.contains("turn_back") {
         effect_ops.insert("i_bluff".to_string());
+        effect_ops.insert("i_align_direction".to_string());
+    }
+    if ast.idents.contains("BLESSING_OF_NOBLESSE_SKILL_ID")
+        && ast.idents.contains("clear_effects_on_death")
+    {
+        effect_ops.insert("p_preserve_abnormal".to_string());
     }
     if ast.field_names.contains("remove_target") {
         effect_ops.insert("i_target_cancel".to_string());
@@ -3264,9 +3283,25 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     if ast.idents.contains("lethal_strike") || ast.idents.contains("lethal_strike_with_cp") {
         effect_ops.insert("i_lethal".to_string());
     }
+    if ast.idents.contains("try_apply_lethal_strike")
+        && ast.idents.contains("lethal_strike_with_cp")
+    {
+        effect_ops.insert("i_death".to_string());
+    }
+    if ast.field_names.contains("over_hit")
+        && ast.idents.contains("apply_damage_with_stats_overhit_flags")
+    {
+        effect_ops.insert("i_p_attack_over_hit".to_string());
+    }
     if ast.field_names.contains("fake_death") || ast.idents.contains("is_fake_dead") {
         effect_ops.insert("i_fake_death".to_string());
         effect_ops.insert("p_passive".to_string());
+    }
+    if ast.field_names.contains("fake_death")
+        && ast.idents.contains("start_fake_death")
+        && ast.idents.contains("stop_fake_death")
+    {
+        effect_ops.insert("c_fake_death".to_string());
     }
     if ast.idents.contains("is_silent_moving")
         || ast.field_names.contains("silent_moving")
@@ -3277,11 +3312,160 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     if ast.field_names.contains("relaxing") || ast.idents.contains("is_relaxing") {
         effect_ops.insert("i_rest".to_string());
     }
+    if ast.field_names.contains("relaxing") && ast.field_names.contains("silent_moving") {
+        effect_ops.insert("c_chameleon_rest".to_string());
+    }
+    if ast.idents.contains("toggle_mp_drain")
+        && (l2_c4_rules_core::toggle_mp_drain(76, 1.0, true, 3000.0) > 0.0)
+        && ast.field_names.contains("mana_per_level")
+    {
+        effect_ops.insert("c_mp_by_level".to_string());
+    }
+    if ast.idents.contains("toggle_mp_drain")
+        && (l2_c4_rules_core::toggle_mp_drain(76, 5.0, false, 3000.0) - 5.0).abs() < 1e-9
+        && ast.field_names.contains("mana_consume")
+    {
+        effect_ops.insert("c_mp".to_string());
+    }
+    if ast.idents.contains("should_stop_toggle")
+        && l2_c4_rules_core::should_stop_toggle(false, false, 50.0, 100.0, 100.0, 0.0, 50.0, false)
+        && ast.field_names.contains("health_consume")
+    {
+        effect_ops.insert("c_hp".to_string());
+    }
+    if ast.idents.contains("should_stop_toggle")
+        && l2_c4_rules_core::should_stop_toggle(true, false, 100.0, 100.0, 100.0, 0.0, 0.0, true)
+        && ast.field_names.contains("relaxing")
+        && ast.field_names.contains("stop_at_full_hp")
+    {
+        effect_ops.insert("c_rest".to_string());
+    }
     if ast.field_names.contains("mana_dot") || ast.field_names.contains("mana_hot") {
         effect_ops.insert("t_mp".to_string());
     }
     if ast.field_names.contains("dot") || ast.field_names.contains("hot") {
         effect_ops.insert("t_hp".to_string());
+    }
+
+    // Verified positional, conditional, passive, fishing, and pet-item handlers wired in l2-server.
+    if ast.idents.contains("compute_situational_modifiers")
+        && combat_ast.idents.contains("compute_situational_modifiers")
+    {
+        if combat_ast.field_names.contains("p_crit_damage_mul")
+            && combat_ast.field_names.contains("p_crit_damage_add")
+        {
+            effect_ops.insert("p_critical_damage_position".to_string());
+        }
+        if combat_ast.field_names.contains("p_crit_rate_mul")
+            && ast.field_names.contains("blow_rate_mul")
+        {
+            effect_ops.insert("p_critical_rate_position_bonus".to_string());
+        }
+    }
+    if stat_sources_ast.idents.contains("passive_condition_met")
+        && stat_sources_ast.field_names.contains("night")
+        && stat_key_mutates_modifiers("pAccuracyCombatAdd")
+    {
+        effect_ops.insert("p_hit_at_night".to_string());
+    }
+    if stat_sources_ast.idents.contains("cond_stat_condition_met")
+        && stat_sources_ast.idents.contains("has_movement_conditioned_stats")
+        && stat_sources_ast.field_names.contains("moving")
+        && stat_sources_ast.field_names.contains("walking")
+        && stat_sources_ast.field_names.contains("seated")
+    {
+        if stat_key_mutates_modifiers("regHpAdd") {
+            effect_ops.insert("p_hp_regen_by_move_mode".to_string());
+        }
+        if stat_key_mutates_modifiers("regMpAdd") {
+            effect_ops.insert("p_mp_regen_by_move_mode".to_string());
+        }
+    }
+    if stat_sources_ast.idents.contains("passive_condition_met")
+        && stat_sources_ast.field_names.contains("actor_hp_percent_at_most")
+    {
+        if stat_key_mutates_modifiers("pAtkAdd") {
+            effect_ops.insert("p_physical_attack_by_hp1".to_string());
+        }
+        if stat_key_mutates_modifiers("pDefAdd") {
+            effect_ops.insert("p_physical_defence_by_hp1".to_string());
+        }
+    }
+    if stat_sources_ast.idents.contains("apply_effect_conditional_stats")
+        && stat_sources_ast.idents.contains("cond_stat_condition_met")
+        && stat_sources_ast.field_names.contains("actor_hp_percent_at_most")
+    {
+        if stat_key_mutates_modifiers("pAtkMul") {
+            effect_ops.insert("p_physical_attack_by_hp2".to_string());
+        }
+        if stat_key_mutates_modifiers("pCritRateAdd") {
+            effect_ops.insert("p_critical_rate_by_hp2".to_string());
+        }
+    }
+    let big_blunt_mask = l2_skills_core::weapon_mask::compute_weapon_mask(
+        "Weapon.Blunt",
+        Some(l2_skills_core::weapon_mask::TWO_HANDED_SLOT),
+        false,
+    );
+    if stat_sources_ast.idents.contains("passive_requires_met")
+        && stat_sources_ast.idents.contains("eval_gear_requirements")
+        && stat_sources_ast.field_names.contains("weapon_kinds")
+        && stat_key_mutates_modifiers("pAtkAdd")
+        && stat_key_mutates_modifiers("pAccuracyCombatAdd")
+        && big_blunt_mask == l2_skills_core::weapon_mask::mask_for_kind("Weapon.BigBlunt")
+    {
+        effect_ops.insert("p_2h_sword_bonus".to_string());
+        effect_ops.insert("p_2h_blunt_bonus".to_string());
+    }
+    if items_ast.idents.contains("handle_crystallize_item")
+        && items_ast.idents.contains("SKILL_CRYSTALLIZE_ID")
+    {
+        effect_ops.insert("p_crystallize".to_string());
+    }
+    if stat_sources_ast.idents.contains("apply_armor_sets")
+        && skills_list_ast.idents.contains("active_armor_set_skill_ids")
+    {
+        effect_ops.insert("p_set_collected".to_string());
+    }
+    if death_ast.idents.contains("LUCKY_SKILL_ID")
+        && death_ast.field_names.contains("lucky_skill")
+    {
+        effect_ops.insert("p_luck".to_string());
+    }
+    if stat_sources_ast.idents.contains("apply_grade_penalty")
+        && stat_sources_ast.idents.contains("expertise_penalty_grade")
+    {
+        effect_ops.insert("p_remove_equip_penalty".to_string());
+    }
+    if stat_sources_ast.idents.contains("apply_weight_penalty")
+        && stat_sources_ast.idents.contains("canonical_weight_penalty_effects")
+        && stat_key_mutates_modifiers("maxLoad")
+    {
+        effect_ops.insert("p_weight_penalty".to_string());
+    }
+    if ast.idents.contains("place_cubic") && ast.idents.contains("cubic_slots_capped") {
+        effect_ops.insert("p_cubic_mastery".to_string());
+    }
+    if fishing_ast.idents.contains("handle_cast_fishing")
+        && fishing_ast.idents.contains("SKILL_FISHING")
+        && fishing_ast.idents.contains("encode_ex_fishing_start")
+    {
+        effect_ops.insert("i_fishing_cast".to_string());
+    }
+    if fishing_ast.idents.contains("handle_fight_action")
+        && fishing_ast.idents.contains("encode_ex_fishing_start_combat")
+        && fishing_ast.idents.contains("encode_ex_fishing_hp_regen")
+        && fishing_ast.idents.contains("encode_ex_fishing_end")
+    {
+        if fishing_ast.idents.contains("SKILL_PUMPING") {
+            effect_ops.insert("i_fishing_pumping".to_string());
+        }
+        if fishing_ast.idents.contains("SKILL_REELING") {
+            effect_ops.insert("i_fishing_reeling".to_string());
+        }
+    }
+    if ast.idents.contains("on_use_pet_control_item") && ast.field_names.contains("summon_skill_id") {
+        effect_ops.insert("i_summon_pet".to_string());
     }
 
     // 2. Dynamically verify passive/buff stat modifiers handled by compiled `EffectStatModifiers::apply_stat`.
@@ -3320,8 +3504,8 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         ("regCp", &["p_cp_regen"]),
         ("maxLoadMul", &["p_weight_limit"]),
         ("maxLoad", &["p_weight_limit"]),
-        ("sDefMul", &["p_shield_defence"]),
-        ("sDefAdd", &["p_shield_defence"]),
+        ("sDefMul", &["p_shield_defence", "p_physical_shield_defence"]),
+        ("sDefAdd", &["p_shield_defence", "p_physical_shield_defence"]),
         ("rShldMul", &["p_shield_defence_rate"]),
         ("reflectDam", &["p_damage_shield"]),
         ("reflectSkillMagic", &["p_reflect_skill"]),
@@ -3339,7 +3523,10 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         ("gainHpMul", &["p_heal_effect"]),
         ("gainMp", &["p_mana_charge"]),
         ("transDam", &["p_transfer_damage_summon"]),
-        ("shieldDefAngle", &["p_360_shield_defence"]),
+        ("shieldDefAngle", &["p_360_shield_defence", "p_physical_shield_defence_angle_all"]),
+        ("hitMainTarget", &["p_physical_polarm_target_single"]),
+        ("debuffVuln", &["p_resist_abnormal_by_category"]),
+        ("cancelVuln", &["p_resist_dispel_by_category"]),
         ("blowRateMul", &["p_fatal_blow_rate"]),
         ("cancelAdd", &["p_reduce_cancel"]),
         ("breathAdd", &["p_breath"]),
@@ -3526,6 +3713,70 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     }
     if ast.idents.contains("is_corpse_target_kind") {
         operate_conds.insert("op_target_corpse".to_string());
+    }
+    if operate_conds.contains("op_elemental_seed")
+        && ast.idents.contains("elemental_seeds_satisfied")
+        && !l2_skills_core::lifecycle::elemental_seeds_satisfied(
+            &[("fire".to_string(), 5_000)],
+            1_000,
+            &[("various", 2)],
+        )
+        && l2_skills_core::lifecycle::elemental_seeds_satisfied(
+            &[("fire".to_string(), 5_000), ("water".to_string(), 5_000)],
+            1_000,
+            &[("various", 2)],
+        )
+        && !l2_skills_core::lifecycle::elemental_seeds_satisfied(
+            &[("fire".to_string(), 5_000), ("water".to_string(), 5_000)],
+            1_000,
+            &[("fire", 2)],
+        )
+        && l2_skills_core::lifecycle::elemental_seeds_satisfied(
+            &[("fire".to_string(), 5_000), ("fire".to_string(), 5_000)],
+            1_000,
+            &[("fire", 2)],
+        )
+    {
+        operate_conds.insert("op_m_power_count".to_string());
+        operate_conds.insert("op_m_power_type_2".to_string());
+    }
+    if operate_conds.contains("op_charge") {
+        operate_conds.insert("energy_saved".to_string());
+    }
+    if operate_conds.contains("equip_weapon")
+        && ast.idents.contains("compute_weapon_mask")
+        && l2_skills_core::weapon_mask::compute_weapon_mask(
+            "Weapon.Blunt",
+            Some(l2_skills_core::weapon_mask::TWO_HANDED_SLOT),
+            false,
+        ) == l2_skills_core::weapon_mask::mask_for_kind("Weapon.BigBlunt")
+    {
+        operate_conds.insert("op_2h_weapon".to_string());
+    }
+    if ast.idents.contains("validate_summon_use") {
+        operate_conds.insert("can_summon".to_string());
+    }
+    if ast.idents.contains("on_use_pet_control_item") && ast.field_names.contains("summon_skill_id") {
+        operate_conds.insert("can_summon_pet".to_string());
+    }
+    if ast.idents.contains("validate_sweep_cast_target") {
+        operate_conds.insert("op_sweeper".to_string());
+    }
+    if ast.idents.contains("cast_seal_of_ruler") && ast.idents.contains("check_seal_of_ruler") {
+        operate_conds.insert("possess_holything".to_string());
+    }
+    if fishing_ast.idents.contains("validate_fishing_start")
+        && fishing_ast.idents.contains("is_near_water_zone")
+    {
+        operate_conds.insert("op_fishing_cast".to_string());
+    }
+    if fishing_ast.idents.contains("handle_fight_action") {
+        if fishing_ast.idents.contains("SKILL_PUMPING") {
+            operate_conds.insert("op_fishing_pumping".to_string());
+        }
+        if fishing_ast.idents.contains("SKILL_REELING") {
+            operate_conds.insert("op_fishing_reeling".to_string());
+        }
     }
 
     if effect_ops.is_empty() {
@@ -4376,11 +4627,93 @@ mod tests {
         assert!(op_conds.len() >= 12, "expected >= 12 implementedOperateConds, got {}", op_conds.len());
         assert!(eff_ops.windows(2).all(|w| w[0] < w[1]), "implementedEffectOps must be strictly sorted & deduplicated");
         assert!(op_conds.windows(2).all(|w| w[0] < w[1]), "implementedOperateConds must be strictly sorted & deduplicated");
-        for want_op in ["i_p_attack", "i_m_attack", "i_fatal_blow", "p_physical_attack", "p_magical_defence", "p_block_act", "p_avoid_agro"] {
+        for want_op in [
+            "i_p_attack",
+            "i_m_attack",
+            "i_fatal_blow",
+            "p_physical_attack",
+            "p_magical_defence",
+            "p_block_act",
+            "p_avoid_agro",
+            "p_physical_shield_defence_angle_all",
+            "p_physical_polarm_target_single",
+            "p_resist_abnormal_by_category",
+            "p_resist_dispel_by_category",
+            "p_preserve_abnormal",
+            "i_align_direction",
+            "i_transmit_m_power",
+            "i_remove_m_power",
+            "c_mp_by_level",
+            "c_mp",
+            "c_hp",
+            "c_rest",
+            "c_chameleon_rest",
+            "c_fake_death",
+            "p_critical_damage_position",
+            "p_critical_rate_position_bonus",
+            "p_hit_at_night",
+            "p_hp_regen_by_move_mode",
+            "p_mp_regen_by_move_mode",
+            "p_physical_attack_by_hp1",
+            "p_physical_attack_by_hp2",
+            "p_physical_defence_by_hp1",
+            "p_critical_rate_by_hp2",
+            "p_2h_sword_bonus",
+            "p_2h_blunt_bonus",
+            "p_physical_shield_defence",
+            "i_rebalance_hp",
+            "i_p_attack_over_hit",
+            "i_death",
+            "p_crystallize",
+            "p_set_collected",
+            "p_luck",
+            "p_remove_equip_penalty",
+            "p_weight_penalty",
+            "p_cubic_mastery",
+            "i_fishing_cast",
+            "i_fishing_pumping",
+            "i_fishing_reeling",
+            "i_summon_pet",
+        ] {
             assert!(eff_ops.contains(&want_op), "missing expected effect op `{want_op}`");
         }
-        for want_cond in ["equip_weapon", "equip_shield", "op_encumbered", "remain_hp_per"] {
+        for want_cond in [
+            "equip_weapon",
+            "equip_shield",
+            "op_encumbered",
+            "remain_hp_per",
+            "op_m_power_count",
+            "op_m_power_type_2",
+            "op_fishing_cast",
+            "op_fishing_pumping",
+            "op_fishing_reeling",
+            "can_summon_pet",
+            "op_sweeper",
+            "can_summon",
+            "energy_saved",
+            "op_2h_weapon",
+            "possess_holything",
+        ] {
             assert!(op_conds.contains(&want_cond), "missing expected operate cond `{want_cond}`");
+        }
+        // Negative controls: unimplemented or partial operations must never be emitted.
+        for forbid_op in [
+            "p_block_buff",
+            "p_skill_critical",
+            "p_skill_critical_probability",
+            "i_run_away",
+            "i_confuse",
+            "p_block_getdamage",
+            "p_attack_attribute",
+            "i_dispel_all",
+            "p_enlarge_storage",
+            "p_physical_armor_hit",
+            "i_consume_body",
+        ] {
+            assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
+        }
+        for forbid_cond in ["op_not_territory", "consume_body", "op_unlock", "op_resurrection"] {
+            assert!(!op_conds.contains(&forbid_cond), "must not emit unimplemented or partial operate cond `{forbid_cond}`");
         }
 
         // Negative controls: missing server source directory fails loudly (never silent empty).
