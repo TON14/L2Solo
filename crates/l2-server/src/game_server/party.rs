@@ -2103,8 +2103,8 @@ impl GameRuntime {
         );
     }
 
-    /// Handles `ChangePartyLeader` (`0xee`): only the current party leader may
-    /// transfer leadership to another current member.
+    /// Handles `ChangePartyLeader` (`0xd0:0x0004`, `ReplyHandOverPartyMaster`): only the
+    /// current party leader may transfer leadership to another current member.
     pub(super) fn on_change_party_leader(
         &self,
         state: &mut WorldState,

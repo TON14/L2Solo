@@ -201,7 +201,12 @@ fn isolated_server_exposes_live_perf_metrics_and_zero_bots() {
     client.protocol_version();
 
     let mut auth = PacketWriter::new(0x08);
-    auth.write_s("headless_1").write_d(0).write_d(0);
+    auth.write_s("headless_1")
+        .write_d(0)
+        .write_d(0)
+        .write_d(0)
+        .write_d(0)
+        .write_d(0);
     client.send(auth.finish(false));
     let _char_select = client.recv_until(0x13);
 

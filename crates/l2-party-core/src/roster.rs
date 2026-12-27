@@ -230,7 +230,7 @@ impl PartyRoster {
         DismissOutcome::Disbanded { members }
     }
 
-    /// Transfers leadership to another current member (`ChangePartyLeader` 0xEE).
+    /// Transfers leadership to another current member (`ChangePartyLeader` `0xd0:0x0004`).
     pub fn change_leader(&mut self, actor: i64, target: i64) -> Result<i64, &'static str> {
         if actor != self.leader {
             return Err("not_leader");

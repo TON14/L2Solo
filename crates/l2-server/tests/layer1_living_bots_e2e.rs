@@ -224,7 +224,12 @@ impl LiveClient {
 
         // Direct zero-auth RequestAuthLogin (0x08)
         let mut al = PacketWriter::new(0x08);
-        al.write_s(account).write_d(0).write_d(0);
+        al.write_s(account)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0)
+            .write_d(0);
         client.send(&al.finish(false));
 
         let csi = client.wait_opcode(0x13, IO_TIMEOUT).expect("CharSelectInfo (0x13)");
@@ -340,8 +345,8 @@ impl LiveClient {
     }
 
     fn change_party_leader(&mut self, target_name: &str) {
-        let mut w = PacketWriter::new(0xee);
-        w.write_s(target_name);
+        let mut w = PacketWriter::new(0xd0);
+        w.write_h(0x0004).write_s(target_name);
         self.send(&w.finish(false));
     }
 

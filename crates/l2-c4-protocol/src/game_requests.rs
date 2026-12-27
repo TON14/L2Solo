@@ -513,7 +513,15 @@ pub enum GameRequest {
     MoveToLocation { dst_x: i32, dst_y: i32, dst_z: i32, src_x: i32, src_y: i32, src_z: i32 },
     EnterWorld,
     Action { id: i32, loc_x: i32, loc_y: i32, loc_z: i32, action_id: u8 },
-    AuthLogin { username: String, key2: i32, key1: i32 },
+    /// C4 client opcode `0x08` (`LoginPacket`: `Sddddd` / `Sdddd` — username, play keys, login keys, optional language).
+    AuthLogin {
+        username: String,
+        key2: i32,
+        key1: i32,
+        login_key1: i32,
+        login_key2: i32,
+        language: i32,
+    },
     Logout,
     Attack { id: i32, loc_x: i32, loc_y: i32, loc_z: i32, action_id: u8 },
     CreateNewChar { name: String, race: i32, sex: i32, class_id: i32, hair: i32, hair_color: i32, face: i32 },
@@ -544,7 +552,7 @@ pub enum GameRequest {
     /// C4 client opcode `0x2d` (party leader dismisses/disbands the party).
     RequestDismissParty,
     OustPartyMember { name: String },
-    /// C4 client opcode `0xee` (party leader transfers leadership to another member).
+    /// C4 client extended opcode `0xd0:0x0004` (`ReplyHandOverPartyMaster`: party leader transfers leadership).
     ChangePartyLeader { name: String },
     SkillUse { skill_id: i32, ctrl: i32, shift: u8 },
     Appeared,
@@ -573,7 +581,7 @@ pub enum GameRequest {
     ShowBoard,
     EnchantItem { object_id: i32 },
     TrashItem { id: i32, count: i32 },
-    /// C4 `0x5c` boarding request (17B: opcode + `vehicle_id, loc_x, loc_y, loc_z`).
+    /// C4 `0x42` boarding request (17B: opcode + `vehicle_id, loc_x, loc_y, loc_z`).
     GetOnVehicle { vehicle_id: i32, loc_x: i32, loc_y: i32, loc_z: i32 },
     /// C4 `0x5c` in-vehicle movement request (29B: opcode + `vehicle_id, dst_x..z, orig_x..z`).
     MoveToLocationInVehicle {
@@ -585,7 +593,7 @@ pub enum GameRequest {
         orig_y: i32,
         orig_z: i32,
     },
-    /// C4 `0x5d` disembark request (17B: opcode + `vehicle_id, loc_x, loc_y, loc_z`).
+    /// C4 `0x43` disembark request (17B: opcode + `vehicle_id, loc_x, loc_y, loc_z`).
     GetOffVehicle { vehicle_id: i32, loc_x: i32, loc_y: i32, loc_z: i32 },
     /// C4 `0x5d` stop-in-vehicle request (21B: opcode + `vehicle_id, loc_x, loc_y, loc_z, head`).
     CannotMoveAnymoreInVehicle {
@@ -645,7 +653,8 @@ pub enum GameRequest {
     RecipeShopManageCancel,
     RecipeShopMakeInfo { crafter_id: i32, recipe_id: i32 },
     RecipeShopMakeItem { crafter_id: i32, recipe_id: i32, unknown: i32 },
-    RecipeShopManagePrev,
+    /// C4 client opcode `0xb7` (`RequestRecipeShopSellList`: `d(crafter_id)`).
+    RecipeShopManagePrev { crafter_id: i32 },
     Recommend { target_id: i32 },
     HennaList,
     HennaItemInfo { symbol_id: i32 },
@@ -782,7 +791,7 @@ impl GameRequest {
             Self::RecipeShopManageCancel => "RecipeShopManageCancel",
             Self::RecipeShopMakeInfo { .. } => "RecipeShopMakeInfo",
             Self::RecipeShopMakeItem { .. } => "RecipeShopMakeItem",
-            Self::RecipeShopManagePrev => "RecipeShopManagePrev",
+            Self::RecipeShopManagePrev { .. } => "RecipeShopManagePrev",
             Self::Recommend { .. } => "Recommend",
             Self::HennaList => "HennaList",
             Self::HennaItemInfo { .. } => "HennaItemInfo",
@@ -833,6 +842,9 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             username: r.read_s()?,
             key2: r.read_d()?,
             key1: r.read_d()?,
+            login_key1: r.read_d()?,
+            login_key2: r.read_d()?,
+            language: if r.remaining() >= 4 { r.read_d()? } else { 0 },
         }),
         0x09 => Ok(GameRequest::Logout),
         0x0a => Ok(GameRequest::Attack {
@@ -905,7 +917,6 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0x2b => Ok(GameRequest::DismissParty),
         0x2c => Ok(GameRequest::OustPartyMember { name: r.read_s()? }),
         0x2d => Ok(GameRequest::RequestDismissParty),
-        0xee => Ok(GameRequest::ChangePartyLeader { name: r.read_s()? }),
         0x2f => Ok(GameRequest::SkillUse {
             skill_id: r.read_d()?,
             ctrl: r.read_d()?,
@@ -935,6 +946,18 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0x38 => Ok(GameRequest::Speak(decode_speak(buf)?)),
         0x3c => Ok(GameRequest::RequestPledgeMemberList),
         0x3f => Ok(GameRequest::SkillsList),
+        0x42 => Ok(GameRequest::GetOnVehicle {
+            vehicle_id: r.read_d()?,
+            loc_x: r.read_d()?,
+            loc_y: r.read_d()?,
+            loc_z: r.read_d()?,
+        }),
+        0x43 => Ok(GameRequest::GetOffVehicle {
+            vehicle_id: r.read_d()?,
+            loc_x: r.read_d()?,
+            loc_y: r.read_d()?,
+            loc_z: r.read_d()?,
+        }),
         0x44 => Ok(GameRequest::AnswerTradeRequest { response: r.read_d()? }),
         0x45 => Ok(GameRequest::ActionUse {
             action_id: r.read_d()?,
@@ -971,48 +994,22 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             id: r.read_d()?,
             count: r.read_d()?,
         }),
-        0x5c => {
-            if buf.len() >= 29 {
-                Ok(GameRequest::MoveToLocationInVehicle {
-                    vehicle_id: r.read_d()?,
-                    dst_x: r.read_d()?,
-                    dst_y: r.read_d()?,
-                    dst_z: r.read_d()?,
-                    orig_x: r.read_d()?,
-                    orig_y: r.read_d()?,
-                    orig_z: r.read_d()?,
-                })
-            } else {
-                Ok(GameRequest::GetOnVehicle {
-                    vehicle_id: r.read_d()?,
-                    loc_x: r.read_d()?,
-                    loc_y: r.read_d()?,
-                    loc_z: r.read_d()?,
-                })
-            }
-        }
-        0x5d => {
-            // C4 GameServer wire (unpadded or `PacketWriter::finish(false)`):
-            // GetOffVehicle=17B raw / 20B finish(false);
-            // CannotMoveAnymoreInVehicle=21B raw / 24B finish(false) / 32B finish(true).
-            // Never pass `finish(true)` for GetOffVehicle (24B collides with 4-byte-padded stop).
-            if buf.len() >= 21 {
-                Ok(GameRequest::CannotMoveAnymoreInVehicle {
-                    vehicle_id: r.read_d()?,
-                    loc_x: r.read_d()?,
-                    loc_y: r.read_d()?,
-                    loc_z: r.read_d()?,
-                    head: r.read_d()?,
-                })
-            } else {
-                Ok(GameRequest::GetOffVehicle {
-                    vehicle_id: r.read_d()?,
-                    loc_x: r.read_d()?,
-                    loc_y: r.read_d()?,
-                    loc_z: r.read_d()?,
-                })
-            }
-        }
+        0x5c => Ok(GameRequest::MoveToLocationInVehicle {
+            vehicle_id: r.read_d()?,
+            dst_x: r.read_d()?,
+            dst_y: r.read_d()?,
+            dst_z: r.read_d()?,
+            orig_x: r.read_d()?,
+            orig_y: r.read_d()?,
+            orig_z: r.read_d()?,
+        }),
+        0x5d => Ok(GameRequest::CannotMoveAnymoreInVehicle {
+            vehicle_id: r.read_d()?,
+            loc_x: r.read_d()?,
+            loc_y: r.read_d()?,
+            loc_z: r.read_d()?,
+            head: r.read_d()?,
+        }),
         0x5e => Ok(GameRequest::FriendInvite { name: r.read_s()? }),
         0x5f => Ok(GameRequest::AnswerFriendInvite { response: r.read_d()? }),
         0x60 => Ok(GameRequest::FriendList),
@@ -1180,7 +1177,9 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             recipe_id: r.read_d()?,
             unknown: r.read_d()?,
         }),
-        0xb7 => Ok(GameRequest::RecipeShopManagePrev),
+        0xb7 => Ok(GameRequest::RecipeShopManagePrev {
+            crafter_id: r.read_d()?,
+        }),
         0xb9 => Ok(GameRequest::Recommend { target_id: r.read_d()? }),
         0xba => Ok(GameRequest::HennaList),
         0xbb => Ok(GameRequest::HennaItemInfo { symbol_id: r.read_d()? }),
@@ -1208,6 +1207,7 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0xd0 => {
             let sub = r.read_h()?;
             match sub {
+                4 => Ok(GameRequest::ChangePartyLeader { name: r.read_s()? }),
                 5 => Ok(GameRequest::ExtendedAutoSoulShot {
                     item_id: r.read_d()?,
                     enabled: r.read_d()?,
@@ -1540,8 +1540,9 @@ mod tests {
         assert!(decode_game_request(&[0x7f, b'h', 0, 0, 0]).is_err(), "truncated PetitionSubmit");
         assert_eq!(decode_game_request(&[0x80]).unwrap(), GameRequest::PetitionCancel);
         assert_eq!(decode_game_request(&[0x81]).unwrap(), GameRequest::GmList);
-        // Vehicle requests (0x5c/0x5d): length-disjoint GetOn/MoveInVehicle and GetOff/StopInVehicle.
-        let mut get_on = PacketWriter::new(0x5c);
+        // Vehicle requests: GetOn=0x42 (dddd), GetOff=0x43 (dddd),
+        // MoveToLocationInVehicle=0x5c (ddddddd), CannotMoveAnymoreInVehicle=0x5d (ddddd).
+        let mut get_on = PacketWriter::new(0x42);
         get_on.write_d(600_001).write_d(12).write_d(-34).write_d(5);
         assert_eq!(
             decode_game_request(&get_on.finish(false)).unwrap(),
@@ -1573,7 +1574,15 @@ mod tests {
                 orig_z: 0,
             }
         );
-        let mut get_off = PacketWriter::new(0x5d);
+        // Short 17B payloads on 0x5c/0x5d must NOT fall back to boarding/disembark.
+        let mut short_5c = vec![0x5cu8];
+        for v in [600_001i32, 12, -34, 5] {
+            short_5c.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(short_5c.len(), 17);
+        assert!(decode_game_request(&short_5c).is_err());
+
+        let mut get_off = PacketWriter::new(0x43);
         get_off.write_d(600_001).write_d(-95_000).write_d(150_576).write_d(-3_610);
         assert_eq!(
             decode_game_request(&get_off.finish(false)).unwrap(),
@@ -1584,7 +1593,7 @@ mod tests {
                 loc_z: -3_610,
             }
         );
-        let mut raw_get_off = vec![0x5du8];
+        let mut raw_get_off = vec![0x43u8];
         raw_get_off.extend_from_slice(&600_001i32.to_le_bytes());
         raw_get_off.extend_from_slice(&(-95_000i32).to_le_bytes());
         raw_get_off.extend_from_slice(&150_576i32.to_le_bytes());
@@ -1599,6 +1608,13 @@ mod tests {
                 loc_z: -3_610,
             }
         );
+        let mut short_5d = vec![0x5du8];
+        for v in [600_001i32, -95_000, 150_576, -3_610] {
+            short_5d.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(short_5d.len(), 17);
+        assert!(decode_game_request(&short_5d).is_err());
+
         let mut stop_veh_false = PacketWriter::new(0x5d);
         stop_veh_false.write_d(600_001).write_d(50).write_d(-60).write_d(0).write_d(0);
         let stop_false_bytes = stop_veh_false.finish(false);
@@ -1642,6 +1658,8 @@ mod tests {
                 head: 1234,
             }
         );
+        assert!(decode_game_request(&[0x42, 1, 2, 3]).is_err());
+        assert!(decode_game_request(&[0x43, 1, 2, 3]).is_err());
         assert!(decode_game_request(&[0x5c, 1, 2, 3]).is_err());
         assert!(decode_game_request(&[0x5d, 1, 2, 3]).is_err());
 
@@ -1654,13 +1672,70 @@ mod tests {
         );
 
         for op in [
-            0x4a, 0x4b, 0x57, 0x73, 0x76, 0x80, 0x81, 0x90, 0x93, 0x9d, 0xb0, 0xb3, 0xb4, 0xb7, 0xba, 0xcd,
+            0x4a, 0x4b, 0x57, 0x73, 0x76, 0x80, 0x81, 0x90, 0x93, 0x9d, 0xb0, 0xb3, 0xb4, 0xba, 0xcd,
         ] {
             assert!(
                 decode_game_request(&[op]).is_ok(),
                 "registered no-payload opcode 0x{op:02x} must decode cleanly"
             );
         }
+
+        // AuthLogin (0x08): canonical Sddddd and Sdddd (optional language omitted); shorter Sdd/Sddd rejected.
+        let mut auth = PacketWriter::new(0x08);
+        auth.write_s("headless_1")
+            .write_d(22)
+            .write_d(11)
+            .write_d(33)
+            .write_d(44)
+            .write_d(1);
+        assert_eq!(
+            decode_game_request(&auth.finish(false)).unwrap(),
+            GameRequest::AuthLogin {
+                username: "headless_1".to_string(),
+                key2: 22,
+                key1: 11,
+                login_key1: 33,
+                login_key2: 44,
+                language: 1,
+            }
+        );
+        let mut auth_sdddd = PacketWriter::new(0x08);
+        auth_sdddd
+            .write_s("headless_1")
+            .write_d(22)
+            .write_d(11)
+            .write_d(33)
+            .write_d(44);
+        assert_eq!(
+            decode_game_request(&auth_sdddd.finish(false)).unwrap(),
+            GameRequest::AuthLogin {
+                username: "headless_1".to_string(),
+                key2: 22,
+                key1: 11,
+                login_key1: 33,
+                login_key2: 44,
+                language: 0,
+            }
+        );
+        let mut auth_sdd = PacketWriter::new(0x08);
+        auth_sdd.write_s("headless_1").write_d(22).write_d(11);
+        assert!(decode_game_request(&auth_sdd.finish(false)).is_err());
+        let mut auth_sddd = PacketWriter::new(0x08);
+        auth_sddd
+            .write_s("headless_1")
+            .write_d(22)
+            .write_d(11)
+            .write_d(33);
+        assert!(decode_game_request(&auth_sddd.finish(false)).is_err());
+
+        // RequestRecipeShopSellList (0xb7): reads crafter_id (d); empty body rejected.
+        let mut sell_list = PacketWriter::new(0xb7);
+        sell_list.write_d(54321);
+        assert_eq!(
+            decode_game_request(&sell_list.finish(false)).unwrap(),
+            GameRequest::RecipeShopManagePrev { crafter_id: 54321 }
+        );
+        assert!(decode_game_request(&[0xb7]).is_err());
 
         // Skill trainer requests (0x6b, 0x6c).
         let mut req_info = PacketWriter::new(0x6b);
@@ -1932,11 +2007,18 @@ mod tests {
             decode_game_request(&[0x2d]).unwrap(),
             GameRequest::RequestDismissParty
         );
-        let mut w_lead = PacketWriter::new(0xee);
-        w_lead.write_s("HeadlessLead");
+        let mut w_lead = PacketWriter::new(0xd0);
+        w_lead.write_h(0x0004).write_s("HeadlessLead");
         assert_eq!(
             decode_game_request(&w_lead.finish(false)).unwrap(),
             GameRequest::ChangePartyLeader { name: "HeadlessLead".to_string() }
+        );
+        // Raw C->S 0xee is non-C4 and must be rejected as UnknownOpcode(0xee).
+        let mut w_legacy_lead = PacketWriter::new(0xee);
+        w_legacy_lead.write_s("HeadlessLead");
+        assert_eq!(
+            decode_game_request(&w_legacy_lead.finish(false)),
+            Err(RequestDecodeError::UnknownOpcode(0xee))
         );
     }
 
@@ -2163,7 +2245,7 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(4)]
+    #[kani::unwind(6)]
     fn decode_ext_opcode_contract() {
         let mut buf: [u8; 11] = [0xd0; 11];
         let tail: [u8; 10] = kani::any();
@@ -2179,24 +2261,37 @@ mod proofs {
             }
             1 => {
                 let res = decode_game_request(&buf[..3]);
-                if matches!(sub, 5 | 6 | 7) {
+                if matches!(sub, 4 | 5 | 6 | 7) {
                     assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                    kani::cover!(true, "ext sub=5/6/7 truncated");
+                    kani::cover!(true, "ext sub=4/5/6/7 truncated");
                 } else {
                     match res {
                         Ok(GameRequest::ExtendedOther { sub_opcode }) => {
                             assert_eq!(sub_opcode, sub);
                         }
-                        _ => panic!("ext sub!=5/6/7 must decode ExtendedOther"),
+                        _ => panic!("ext sub!=4/5/6/7 must decode ExtendedOther"),
                     }
                     kani::cover!(true, "ext other decoded");
                 }
             }
             _ => {
+                // Exclude terminated symbolic buffers before calling decode_game_request so CBMC
+                // never executes String::from_utf16_lossy on symbolic UTF-16LE code units.
+                if sub == 4 {
+                    let has_nul = (buf[3] == 0 && buf[4] == 0)
+                        || (buf[5] == 0 && buf[6] == 0)
+                        || (buf[7] == 0 && buf[8] == 0)
+                        || (buf[9] == 0 && buf[10] == 0);
+                    kani::assume(!has_nul);
+                }
                 let res = decode_game_request(&buf[..11]);
                 let exp_a = i32::from_le_bytes([buf[3], buf[4], buf[5], buf[6]]);
                 let exp_b = i32::from_le_bytes([buf[7], buf[8], buf[9], buf[10]]);
                 match sub {
+                    4 => {
+                        assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
+                        kani::cover!(true, "ext sub=4 unterminated");
+                    }
                     5 => {
                         match res {
                             Ok(GameRequest::ExtendedAutoSoulShot { item_id, enabled }) => {
@@ -2229,11 +2324,24 @@ mod proofs {
                         Ok(GameRequest::ExtendedOther { sub_opcode }) => {
                             assert_eq!(sub_opcode, sub);
                         }
-                        _ => panic!("ext sub!=5/6/7 must decode ExtendedOther"),
+                        _ => panic!("ext sub!=4/5/6/7 must decode ExtendedOther"),
                     },
                 }
             }
         }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn decode_ext_change_party_leader_terminated() {
+        let lead_buf = [0xd0u8, 0x04, 0x00, b'A', 0x00, b'b', 0x00, 0x00, 0x00];
+        match decode_game_request(&lead_buf) {
+            Ok(GameRequest::ChangePartyLeader { name }) => {
+                assert_eq!(name.as_bytes(), b"Ab");
+            }
+            _ => panic!("concrete ext sub=4 must decode ChangePartyLeader"),
+        }
+        kani::cover!(true, "ext sub=4 decoded");
     }
 
     #[kani::proof]

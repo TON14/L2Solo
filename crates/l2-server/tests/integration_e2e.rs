@@ -592,7 +592,12 @@ impl GameClient {
 
     fn send_auth_login(&mut self, account: &str, key1: i32, key2: i32) {
         let mut w = PacketWriter::new(0x08);
-        w.write_s(account).write_d(key2).write_d(key1);
+        w.write_s(account)
+            .write_d(key2)
+            .write_d(key1)
+            .write_d(key1)
+            .write_d(key2)
+            .write_d(0);
         self.send_packet(w.finish(false));
     }
 

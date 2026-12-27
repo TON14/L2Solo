@@ -6,8 +6,9 @@
 //! - Boat `600_002`: Talking Island Harbor <-> Giran Harbor (tickets `3945` / `3946`, 8000 Adena)
 //!
 //! Protocol opcodes:
-//! - C->S `0x5c`: `GetOnVehicle` (17B) / `MoveToLocationInVehicle` (29B)
-//! - C->S `0x5d`: `GetOffVehicle` (17B) / `CannotMoveAnymoreInVehicle` (21B)
+//! - C->S `0x42`: `GetOnVehicle` (17B: `dddd`), `0x43`: `GetOffVehicle` (17B: `dddd`)
+//! - C->S `0x5c`: `MoveToLocationInVehicle` (29B: `ddddddd`)
+//! - C->S `0x5d`: `CannotMoveAnymoreInVehicle` (21B: `ddddd`)
 //! - S->C `0x59` `VehicleInfo`, `0x5a` `VehicleDeparture`, `0x5b` `VehicleCheckLocation`,
 //!   `0x5c` `GetOnVehicle`, `0x5d` `GetOffVehicle`, `0x71` `MoveToLocationInVehicle`,
 //!   `0x72` `StopMoveInVehicle`, `0x73` `ValidateLocationInVehicle`.

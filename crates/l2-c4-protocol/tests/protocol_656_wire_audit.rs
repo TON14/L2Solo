@@ -1260,7 +1260,21 @@ fn framing_xor_roundtrip_and_key_game_request_decoders() {
     assert_eq!(body, payload);
     assert_eq!(framer.push_chunk(&[0x01, 0x00], &mut extracted), Err(1));
 
-    let mut get_off = vec![0x5d];
+    let mut get_on = vec![0x42];
+    for v in [10i32, 20, 30, 40] {
+        get_on.extend_from_slice(&v.to_le_bytes());
+    }
+    assert!(matches!(
+        decode_game_request(&get_on),
+        Ok(GameRequest::GetOnVehicle {
+            vehicle_id: 10,
+            loc_x: 20,
+            loc_y: 30,
+            loc_z: 40
+        })
+    ));
+
+    let mut get_off = vec![0x43];
     for v in [10i32, 20, 30, 40] {
         get_off.extend_from_slice(&v.to_le_bytes());
     }
@@ -1273,6 +1287,24 @@ fn framing_xor_roundtrip_and_key_game_request_decoders() {
             loc_z: 40
         })
     ));
+
+    let mut mv_v = vec![0x5c];
+    for v in [10i32, 20, 30, 40, 50, 60, 70] {
+        mv_v.extend_from_slice(&v.to_le_bytes());
+    }
+    assert!(matches!(
+        decode_game_request(&mv_v),
+        Ok(GameRequest::MoveToLocationInVehicle {
+            vehicle_id: 10,
+            dst_x: 20,
+            dst_y: 30,
+            dst_z: 40,
+            orig_x: 50,
+            orig_y: 60,
+            orig_z: 70
+        })
+    ));
+    assert!(decode_game_request(&mv_v[..17]).is_err());
 
     let mut stop_v = vec![0x5d];
     for v in [10i32, 20, 30, 40, 50] {
@@ -1288,6 +1320,21 @@ fn framing_xor_roundtrip_and_key_game_request_decoders() {
             head: 50
         })
     ));
+    assert!(decode_game_request(&stop_v[..17]).is_err());
+
+    let mut ex_lead = vec![0xd0];
+    ex_lead.extend_from_slice(&4u16.to_le_bytes());
+    for ch in "Lead".encode_utf16().chain(std::iter::once(0)) {
+        ex_lead.extend_from_slice(&ch.to_le_bytes());
+    }
+    assert!(matches!(
+        decode_game_request(&ex_lead),
+        Ok(GameRequest::ChangePartyLeader { ref name }) if name == "Lead"
+    ));
+    assert_eq!(
+        decode_game_request(&[0xee, b'L', 0, 0, 0]),
+        Err(RequestDecodeError::UnknownOpcode(0xee))
+    );
 
     let mut ex_ass = vec![0xd0];
     ex_ass.extend_from_slice(&5i16.to_le_bytes());
