@@ -1395,7 +1395,15 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                 *is_magic,
                 *cancel_add,
             );
-            let hot_chance_pct = cast_break_chance_pct(*damage, *men, *cancel_add);
+            let hot_chance_pct = cast_break_chance_pct(
+                *damage,
+                *target_max_hp,
+                *target_level,
+                *attacker_level,
+                *men,
+                1.0,
+                *cancel_add,
+            );
             require_finite("c4_chance_pct", c4_chance_pct)?;
             require_finite("hot_chance_pct", hot_chance_pct)?;
             // `roll` is standardized in unit [0.0, 1.0); c4_cast_break_rolls expects [0.0, 100.0).
@@ -1411,7 +1419,18 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                     r * 100.0,
                 )
             });
-            let hot_rolls = roll.map(|r| cast_break_rolls(*damage, *men, *cancel_add, r));
+            let hot_rolls = roll.map(|r| {
+                cast_break_rolls(
+                    *damage,
+                    *target_max_hp,
+                    *target_level,
+                    *attacker_level,
+                    *men,
+                    1.0,
+                    *cancel_add,
+                    r,
+                )
+            });
             Ok(serde_json::json!({
                 "c4_chance_pct": c4_chance_pct,
                 "hot_chance_pct": hot_chance_pct,
@@ -2554,8 +2573,12 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             let target_wit_factor = base_stat_mod(STAT_WIT, (*target_wit).clamp(1, 99));
             let magic_crit_rate_pct =
                 c4_magic_crit_rate_pct(caster_wit_factor, *m_crit_mul, *m_crit_add);
-            let magic_crit_permille =
-                magic_critical_rate(*m_crit_mul, *m_crit_add, (*caster_wit).clamp(1, 99), true);
+            let magic_crit_permille = magic_critical_rate(
+                *m_crit_mul,
+                *m_crit_add * 10.0,
+                (*caster_wit).clamp(1, 99),
+                true,
+            );
             let eff_magic_lv = if *magic_level > 0.0 {
                 *magic_level
             } else {
@@ -3676,7 +3699,7 @@ mod tests {
         let ds_melee = &resp.results[0].output;
         assert_eq!(ds_melee["hot_target_damage"], 1000);
         assert_eq!(ds_melee["hot_reflected"], 200);
-        assert_eq!(ds_melee["cold_target_damage"], 800.0);
+        assert_eq!(ds_melee["cold_target_damage"], 1000.0);
         assert_eq!(ds_melee["cold_reflected"], 150.0);
         assert_eq!(ds_melee["verified_out_damage"], 800);
         assert_eq!(ds_melee["verified_reflected"], 150);

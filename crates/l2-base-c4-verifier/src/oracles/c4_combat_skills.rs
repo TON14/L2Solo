@@ -3713,7 +3713,7 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
         gaps.push("blow_crit_roll_boundary_invalid".to_string());
     }
     // 3. Backstab front/side cap in Layer-1-wired `c4_blow_land_chance_with_mode`: strictly in (0%, 3%]
-    //    when `require_behind && !behind`, 80% behind cap, and > 3% for non-backstab frontal blows.
+    //    when `require_behind && !behind`, 100% rear cap for Backstab, and > 3% for non-backstab frontal blows.
     let c4_bs_front = c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, true, true);
     let c4_bs_side = c4_blow_land_chance_with_mode(1.25, 1.5, 40.0, 1.5, 0.0, false, false, true);
     let c4_bs_behind = c4_blow_land_chance_with_mode(1.25, 1.0, 7300.0, 1.5, 25.0, true, false, true);
@@ -3721,7 +3721,7 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
     if !(c4_bs_front > 0.0 && c4_bs_front <= 3.0) || !(c4_bs_side > 0.0 && c4_bs_side <= 3.0) {
         gaps.push(format!("c4_backstab_front_side_out_of_range(front={c4_bs_front:.4}%, side={c4_bs_side:.4}%)"));
     }
-    if (c4_bs_behind - 80.0).abs() > 1e-6 || c4_non_bs_front <= 3.0 {
+    if (c4_bs_behind - 100.0).abs() > 1e-6 || c4_non_bs_front <= 3.0 {
         gaps.push(format!("c4_blow_mode_mismatch(bs_behind={c4_bs_behind:.4}%, non_bs_front={c4_non_bs_front:.4}%)"));
     }
     // 4. 3x shield block rate against blows (facing) and 0% from behind.
