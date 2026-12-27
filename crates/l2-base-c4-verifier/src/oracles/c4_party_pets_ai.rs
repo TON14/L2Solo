@@ -10143,8 +10143,16 @@ fn check_new_4_8_geodata_los_and_doors(
             .packets_from(seq_tp_s)
             .filter_map(|p| decode_door_info(&p.body).ok())
             .find(|d| d.door_id == GLUDIO_DOOR_ID);
-        if closed_info.as_ref().and_then(|d| d.is_open) != Some(false) {
-            gaps.push(format!("gludio_door_expected_closed_0x4c(got={closed_info:?})"));
+        let closed_status = closed_info.as_ref().and_then(|di| {
+            geo_a
+                .packets_from(seq_tp_s)
+                .filter_map(|p| decode_door_status_update(&p.body).ok())
+                .find(|d| d.door_id == GLUDIO_DOOR_ID && d.object_id == di.object_id)
+        });
+        if closed_status.as_ref().map(|d| d.is_open) != Some(false) {
+            gaps.push(format!(
+                "gludio_door_expected_closed_0x4d(info={closed_info:?},status={closed_status:?})"
+            ));
         }
 
         let seq_w_closed = geo_a.next_seq();
@@ -10203,8 +10211,16 @@ fn check_new_4_8_geodata_los_and_doors(
             .packets_from(seq_tp_open)
             .filter_map(|p| decode_door_info(&p.body).ok())
             .find(|d| d.door_id == GLUDIO_DOOR_ID);
-        if open_info.as_ref().and_then(|d| d.is_open) != Some(true) {
-            gaps.push(format!("gludio_door_expected_open_0x4c(got={open_info:?})"));
+        let open_status = open_info.as_ref().and_then(|di| {
+            geo_a
+                .packets_from(seq_tp_open)
+                .filter_map(|p| decode_door_status_update(&p.body).ok())
+                .find(|d| d.door_id == GLUDIO_DOOR_ID && d.object_id == di.object_id)
+        });
+        if open_status.as_ref().map(|d| d.is_open) != Some(true) {
+            gaps.push(format!(
+                "gludio_door_expected_open_0x4d(info={open_info:?},status={open_status:?})"
+            ));
         }
         let seq_w_open = geo_a.next_seq();
         geo_a

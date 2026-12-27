@@ -525,7 +525,7 @@ proptest! {
             dawn_total_score: 250,
             dawn_percent: 60,
         }), 0xf5)?;
-        check_valid_encoded_packet(&encode_door_info(a, b, flag, !flag, a, b), 0x4c)?;
+        check_valid_encoded_packet(&encode_door_info(a, b), 0x4c)?;
         check_valid_encoded_packet(&encode_door_status_update(a, flag, b, !flag, a, b, a), 0x4d)?;
         let p2_counts: [u8; 10] = [(b as u8), (a as u8), 0, 1, 2, 255, 0, 0, 0, 0];
         check_valid_encoded_packet(

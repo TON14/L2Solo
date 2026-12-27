@@ -2366,7 +2366,7 @@ pub(super) fn teleport_npc_to(
         x,
         y,
         z,
-        head,
+        false,
     );
     broadcast_to_npc_viewers(state, npc_id, None, &tp_pkt, outbound);
 }

@@ -905,7 +905,7 @@ pub(super) fn teleport_to_with_deps(
     let _ = super::vehicles::on_player_teleported(state, conn_id, outbound);
     super::trade::cancel_active_trade_for_char(state, char_id, outbound);
 
-    let tp_pkt = encode_teleport_to_location(char_id as i32, loc_x, loc_y, loc_z, head);
+    let tp_pkt = encode_teleport_to_location(char_id as i32, loc_x, loc_y, loc_z, false);
     broadcast_to_player_and_viewers(state, conn_id, &tp_pkt, outbound);
 
     let moved_summon = begin_summon_travel(state, char_id, outbound);

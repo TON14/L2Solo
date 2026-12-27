@@ -4068,8 +4068,8 @@ mod tests {
         let macro_pkt = c1.recv_packet();
         assert_eq!(macro_pkt[0], 0xe7, "expected MacroList (0xe7) at EnterWorld");
         let mut macro_r = PacketReader::new(&macro_pkt);
-        assert_eq!(macro_r.read_d().unwrap(), 1, "first MacroList revision is 1");
         assert_eq!(macro_r.read_c().unwrap(), 0);
+        assert_eq!(macro_r.read_d().unwrap(), 1, "first MacroList revision is 1");
         assert_eq!(macro_r.read_c().unwrap(), 0, "empty macro count");
         assert_eq!(macro_r.read_c().unwrap(), 0, "empty macro present flag");
         let etc = c1.recv_packet();

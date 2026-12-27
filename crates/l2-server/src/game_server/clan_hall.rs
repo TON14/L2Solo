@@ -154,15 +154,18 @@ pub(super) fn sync_clan_hall_door_aoi(
     }
     for door in arrived {
         let max_hp = door.max_hp.clamp(0, i64::from(i32::MAX)) as i32;
-        let pkt = encode_door_info(
+        let pkt = encode_door_info(door.object_id as i32, door.door_id as i32);
+        let status = encode_door_status_update(
             door.object_id as i32,
-            door.door_id as i32,
-            true,
             door.open,
+            0,
+            false,
+            door.door_id as i32,
             max_hp,
             max_hp,
         );
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        queue_send(&mut state.sessions, conn_id, &status, outbound);
         if let Some(s) = state.sessions.get_mut(&conn_id) {
             s.known_ch_doors.insert(door.object_id);
         }

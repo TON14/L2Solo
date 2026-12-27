@@ -3895,22 +3895,29 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
                     admin_set_level_wait(&mut mage, 20, timeout)?;
                     admin_set_level_wait(&mut target_cli, 40, timeout)?;
 
-                    // 1) Multi-zone DoorInfo(0x4c) catalog-vs-live open state check (Colosseum=open, Cruma=closed, Gludio=closed x2).
+                    // 1) Multi-zone DoorInfo(0x4c) + DoorStatusUpdate(0x4d) catalog-vs-live open state check (Colosseum=open, Cruma=closed, Gludio=closed x2).
                     let seq_col = teleport_and_appear(&mut mage, COLOSSEUM_DOOR_SPOT.0, COLOSSEUM_DOOR_SPOT.1, COLOSSEUM_DOOR_SPOT.2, timeout)?;
                     let col_di = wait_door_info(&mut mage, seq_col, COLOSSEUM_DOOR_ID, timeout)?;
-                    if col_di.is_open != Some(true) {
-                        return Err(format!("Colosseum door {COLOSSEUM_DOOR_ID} expected open=true, got {:?}", col_di.is_open));
+                    let col_ds = wait_door_status(&mut mage, seq_col, COLOSSEUM_DOOR_ID, true, timeout)?;
+                    if col_ds.object_id != col_di.object_id {
+                        return Err(format!("Colosseum door {COLOSSEUM_DOOR_ID} oid mismatch: di={} ds={}", col_di.object_id, col_ds.object_id));
                     }
                     let seq_cru = teleport_and_appear(&mut mage, CRUMA_DOOR_SPOT.0, CRUMA_DOOR_SPOT.1, CRUMA_DOOR_SPOT.2, timeout)?;
                     let cru_di = wait_door_info(&mut mage, seq_cru, CRUMA_DOOR_ID, timeout)?;
-                    if cru_di.is_open != Some(false) {
-                        return Err(format!("Cruma door {CRUMA_DOOR_ID} expected open=false, got {:?}", cru_di.is_open));
+                    let cru_ds = wait_door_status(&mut mage, seq_cru, CRUMA_DOOR_ID, false, timeout)?;
+                    if cru_ds.object_id != cru_di.object_id {
+                        return Err(format!("Cruma door {CRUMA_DOOR_ID} oid mismatch: di={} ds={}", cru_di.object_id, cru_ds.object_id));
                     }
                     let seq_gl = teleport_and_appear(&mut mage, GLUDIO_CASTLE_DOOR_SPOT.0, GLUDIO_CASTLE_DOOR_SPOT.1, GLUDIO_CASTLE_DOOR_SPOT.2, timeout)?;
                     let g1_di = wait_door_info(&mut mage, seq_gl, GLUDIO_CASTLE_DOOR_ID, timeout)?;
                     let g2_di = wait_door_info(&mut mage, seq_gl, GLUDIO_CASTLE_DOOR_2_ID, timeout)?;
-                    if g1_di.is_open != Some(false) || g2_di.is_open != Some(false) {
-                        return Err(format!("Gludio outer gates expected closed, got g1={:?} g2={:?}", g1_di.is_open, g2_di.is_open));
+                    let g1_ds = wait_door_status(&mut mage, seq_gl, GLUDIO_CASTLE_DOOR_ID, false, timeout)?;
+                    let g2_ds = wait_door_status(&mut mage, seq_gl, GLUDIO_CASTLE_DOOR_2_ID, false, timeout)?;
+                    if g1_ds.object_id != g1_di.object_id || g2_ds.object_id != g2_di.object_id {
+                        return Err(format!(
+                            "Gludio outer gate oid mismatch: g1=({},{}) g2=({},{})",
+                            g1_di.object_id, g1_ds.object_id, g2_di.object_id, g2_ds.object_id
+                        ));
                     }
 
                     // 2) Non-owner negative control on Gludio Chamberlain (12252).

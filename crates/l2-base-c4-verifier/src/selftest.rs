@@ -1370,10 +1370,10 @@ exit 127\n",
 
         // DoorInfo (0x4c) & DoorStatusUpdate (0x4d) positive + negative
         let mut di = PacketWriter::new(0x4c);
-        di.write_d(5001).write_d(19210001).write_d(1).write_d(1).write_d(0).write_d(1000).write_d(800).write_d(0).write_d(0);
+        di.write_d(5001).write_d(19210001);
         let di_b = di.finish(false);
         let di_d = decode_door_info(&di_b).map_err(|e| format!("door_info: {e}"))?;
-        if di_d.is_open != Some(true) || di_d.hp != Some(800) {
+        if di_d.object_id != 5001 || di_d.door_id != 19210001 {
             return Err(format!("door_info mismatch: {di_d:?}"));
         }
         if decode_door_info(&[0x4c, 1, 2]).is_ok() {
@@ -3068,6 +3068,26 @@ mod tests {
         let me = ml.entry.unwrap();
         assert_eq!(me.id, 1000);
         assert_eq!(me.commands[0].command, "/useskill Heal");
+
+        // TeleportToLocation (0x28) 5-d positive + 4-d truncated negative.
+        let tp_bytes = l2_c4_protocol::game_responses::encode_teleport_to_location(10, 20, 30, 40, true);
+        let tp_dec = crate::wire_client::decode_teleport_to_location(&tp_bytes).unwrap();
+        assert_eq!((tp_dec.target_id, tp_dec.x, tp_dec.y, tp_dec.z, tp_dec.fast_tp), (10, 20, 30, 40, 1));
+        assert!(crate::wire_client::decode_teleport_to_location(&tp_bytes[..17]).is_err());
+
+        // FriendList (0xfa) canonical cdb + dSdd positive + bare/negative-count negatives.
+        let fl_empty = l2_c4_protocol::social_responses::encode_friend_list(&[]);
+        assert!(crate::wire_client::decode_friend_list(&fl_empty).unwrap().is_empty());
+        let fl_pop = l2_c4_protocol::social_responses::encode_friend_list(&[
+            (10, "Alice", true, 10),
+            (20, "Bob", false, 0),
+        ]);
+        assert_eq!(
+            crate::wire_client::decode_friend_list(&fl_pop).unwrap(),
+            vec![(10, "Alice".to_string(), true, 10), (20, "Bob".to_string(), false, 0)]
+        );
+        assert!(crate::wire_client::decode_friend_list(&[0xfa]).is_err());
+        assert!(crate::wire_client::decode_friend_list(&[0xfa, 0xff, 0xff, 0xff, 0xff]).is_err());
 
         // Negative controls: wrong opcode, empty frame, negative count, oversized count, truncated packet.
         assert_eq!(decode_die(&[]), Err(DecodeError::EmptyFrame));

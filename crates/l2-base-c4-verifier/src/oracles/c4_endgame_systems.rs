@@ -10320,9 +10320,6 @@ fn capture_gludio_castle_live(
                 && di.door_id == GLUDIO_OUTER_DOOR_ID
             {
                 door_oid = di.object_id;
-                if let Some(mh) = di.max_hp {
-                    door_max_hp = mh;
-                }
             } else if pkt.opcode == Some(0x4d)
                 && let Ok(ds) = decode_door_status_update(&pkt.body)
                 && ds.door_id == GLUDIO_OUTER_DOOR_ID
@@ -14050,7 +14047,8 @@ fn decode_pledge_show_info_update_pkt(buf: &[u8]) -> Option<PledgeInfoUpdateDeco
     let ally_id = r.read_d().ok()?;
     let ally_name = r.read_s().ok()?;
     let ally_crest_id = r.read_d().ok()?;
-    let _zero3 = r.read_d().ok()?;
+    let _at_war = r.read_d().ok()?;
+    let _crest_large_id = r.read_d().ok()?;
     Some(PledgeInfoUpdateDecoded {
         clan_id,
         crest_id,

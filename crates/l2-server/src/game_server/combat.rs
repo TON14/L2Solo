@@ -2702,9 +2702,6 @@ fn begin_player_approach(
             px_i,
             py_i,
             pz_i,
-            f64_to_i32(tx),
-            f64_to_i32(ty),
-            f64_to_i32(tz),
         )
     };
     broadcast_to_player_and_viewers(state, conn_id, &move_pkt, outbound);
@@ -6238,9 +6235,6 @@ c.unreachable_since_ms = None;
             f64_to_i32(nx),
             f64_to_i32(ny),
             f64_to_i32(nz),
-            f64_to_i32(tx),
-            f64_to_i32(ty),
-            f64_to_i32(tz),
         );
         broadcast_to_npc_viewers(state, npc_id, Some(target_id), &move_pkt, outbound);
     }

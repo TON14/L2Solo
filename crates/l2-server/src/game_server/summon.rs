@@ -1577,7 +1577,7 @@ pub(super) fn show_status_window(
     else {
         return;
     };
-    let (Some(osnap), Some(ssnap)) = (
+    let (Some(osnap), Some(_ssnap)) = (
         state.hot_world.get_entity(owner_id),
         state.hot_world.get_entity(npc_id),
     ) else {
@@ -1591,9 +1591,6 @@ pub(super) fn show_status_window(
         f64_to_i32(f64::from(osnap.x)),
         f64_to_i32(f64::from(osnap.y)),
         f64_to_i32(f64::from(osnap.z)),
-        f64_to_i32(f64::from(ssnap.x)),
-        f64_to_i32(f64::from(ssnap.y)),
-        f64_to_i32(f64::from(ssnap.z)),
     );
     queue_send(&mut state.sessions, conn_id, &move_pkt, outbound);
 
@@ -3313,9 +3310,6 @@ pub(super) fn on_action_use_with_store(
                 f64_to_i32(f64::from(ssnap.x)),
                 f64_to_i32(f64::from(ssnap.y)),
                 f64_to_i32(f64::from(ssnap.z)),
-                f64_to_i32(f64::from(tsnap.x)),
-                f64_to_i32(f64::from(tsnap.y)),
-                f64_to_i32(f64::from(tsnap.z)),
             );
             broadcast_to_npc_viewers(state, npc_id, Some(char_id as u32), &pkt, outbound);
         }
@@ -3508,9 +3502,6 @@ pub(super) fn on_action_use_with_store(
                     f64_to_i32(f64::from(ssnap.x)),
                     f64_to_i32(f64::from(ssnap.y)),
                     f64_to_i32(f64::from(ssnap.z)),
-                    f64_to_i32(f64::from(tsnap.x)),
-                    f64_to_i32(f64::from(tsnap.y)),
-                    f64_to_i32(f64::from(tsnap.z)),
                 );
                 broadcast_to_npc_viewers(state, npc_id, Some(owner_id), &pkt, outbound);
             }
@@ -3922,9 +3913,6 @@ fn handle_servitor_offensive_skill(
             f64_to_i32(f64::from(ssnap.x)),
             f64_to_i32(f64::from(ssnap.y)),
             f64_to_i32(f64::from(ssnap.z)),
-            f64_to_i32(f64::from(tsnap.x)),
-            f64_to_i32(f64::from(tsnap.y)),
-            f64_to_i32(f64::from(tsnap.z)),
         );
         broadcast_to_npc_viewers(state, npc_id, Some(owner_char_id as u32), &pkt, outbound);
         return;
@@ -4488,9 +4476,6 @@ pub(super) fn tick_summons(
                         f64_to_i32(f64::from(ssnap.x)),
                         f64_to_i32(f64::from(ssnap.y)),
                         f64_to_i32(f64::from(ssnap.z)),
-                        f64_to_i32(f64::from(tsnap.x)),
-                        f64_to_i32(f64::from(tsnap.y)),
-                        f64_to_i32(f64::from(tsnap.z)),
                     );
                     broadcast_to_npc_viewers(state, npc_id, Some(owner_id), &pkt, outbound);
                 }
@@ -4718,9 +4703,6 @@ pub(super) fn tick_summons(
                 f64_to_i32(f64::from(ssnap.x)),
                 f64_to_i32(f64::from(ssnap.y)),
                 f64_to_i32(f64::from(ssnap.z)),
-                f64_to_i32(f64::from(osnap.x)),
-                f64_to_i32(f64::from(osnap.y)),
-                f64_to_i32(f64::from(osnap.z)),
             );
             broadcast_to_npc_viewers(state, npc_id, None, &move_pkt, outbound);
         }
