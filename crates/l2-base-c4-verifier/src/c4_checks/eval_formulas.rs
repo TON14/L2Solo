@@ -102,9 +102,10 @@ use l2_skills_core::lifecycle::{
     select_cancel_effects_with_vuln, select_negate_effects, CleanEffectEntry,
 };
 use l2_skills_core::skill_enchant::{
-    enchant_scaling, enchant_step_learn_level, skill_enchant_exp_cost, skill_enchant_sp_cost,
-    skill_enchant_success_rate_pct, SkillEnchantRoute, MIN_SKILL_ENCHANT_PLAYER_LEVEL,
-    SECRET_BOOK_OF_GIANTS_ITEM_ID, SKILL_ENCHANT_MAX_STEP,
+    enchant_scaling, enchant_step_learn_level, skill_enchant_cost_entry, skill_enchant_exp_cost,
+    skill_enchant_sp_cost, skill_enchant_success_rate_pct, supports_enchant_route,
+    SkillEnchantRoute, MIN_SKILL_ENCHANT_PLAYER_LEVEL, SECRET_BOOK_OF_GIANTS_ITEM_ID,
+    SKILL_ENCHANT_MAX_STEP,
 };
 use l2_stat_core::{
     player_regen_tick_amounts, regen_posture_multiplier, ClassVitals, EffectBlockSlice,
@@ -184,9 +185,6 @@ fn default_buff_kind() -> String {
 }
 fn default_adena_id() -> u32 {
     ADENA_ITEM_ID
-}
-fn default_route() -> String {
-    "power".to_string()
 }
 fn default_half_f64() -> f64 {
     0.5
@@ -596,8 +594,12 @@ pub enum FormulaQuery {
     SkillEnchantProb {
         player_level: i32,
         enchant_level: i32,
-        #[serde(default = "default_route")]
-        route: String,
+        #[serde(default)]
+        route: Option<String>,
+        #[serde(default)]
+        skill_id: Option<u32>,
+        #[serde(default)]
+        route_id: Option<i32>,
     },
     GeodataQuery {
         op: GeodataOp,
@@ -2124,32 +2126,78 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             player_level,
             enchant_level,
             route,
+            skill_id,
+            route_id,
         } => {
-            let parsed_route = match route.trim().to_ascii_lowercase().as_str() {
-                "power" | "time" | "chance" => SkillEnchantRoute::Power,
-                "cost" => SkillEnchantRoute::Cost,
-                other => {
+            let parsed_from_name = match route.as_deref() {
+                Some(raw) => Some(match raw.trim().to_ascii_lowercase().as_str() {
+                    "power" | "time" | "chance" => SkillEnchantRoute::Power,
+                    "cost" => SkillEnchantRoute::Cost,
+                    other => {
+                        return Err(format!(
+                            "invalid skill_enchant_prob route '{other}' (expected power or cost)"
+                        ));
+                    }
+                }),
+                None => None,
+            };
+            let parsed_from_id = match route_id {
+                Some(rid) => Some(SkillEnchantRoute::from_route_id(*rid).ok_or_else(|| {
+                    format!("invalid skill_enchant_prob route_id '{rid}' (expected 1 or 2)")
+                })?),
+                None => None,
+            };
+            let parsed_route = match (parsed_from_name, parsed_from_id) {
+                (Some(a), Some(b)) if a != b => {
                     return Err(format!(
-                        "invalid skill_enchant_prob route '{other}' (expected power or cost)"
+                        "conflicting skill_enchant_prob route and route_id ({} vs {})",
+                        a.route_id(),
+                        b.route_id()
                     ));
                 }
+                (Some(a), _) => a,
+                (None, Some(b)) => b,
+                (None, None) => SkillEnchantRoute::Power,
             };
-            let eligible_level = *player_level >= MIN_SKILL_ENCHANT_PLAYER_LEVEL
-                && (1..=SKILL_ENCHANT_MAX_STEP).contains(enchant_level);
+            let step_in_range = (1..=SKILL_ENCHANT_MAX_STEP).contains(enchant_level);
             let learn_tier_level = enchant_step_learn_level(*enchant_level);
-            let raw_clamped_success_rate_pct =
-                skill_enchant_success_rate_pct(*enchant_level, *player_level);
+            let wire_level =
+                parsed_route.wire_level((*enchant_level).clamp(1, SKILL_ENCHANT_MAX_STEP));
+            let scaling = enchant_scaling(wire_level);
+            let (supported_route, raw_clamped_success_rate_pct, sp_cost, exp_cost) =
+                if let Some(sid) = skill_id {
+                    let route_ok = supports_enchant_route(*sid, parsed_route);
+                    if let Some(entry) = skill_enchant_cost_entry(*sid, parsed_route, *enchant_level)
+                    {
+                        (
+                            true,
+                            entry.prob_for_level(*player_level),
+                            entry.sp_cost,
+                            entry.exp_cost,
+                        )
+                    } else {
+                        (route_ok, 0, 0, 0)
+                    }
+                } else {
+                    (
+                        true,
+                        skill_enchant_success_rate_pct(*enchant_level, *player_level),
+                        skill_enchant_sp_cost(*enchant_level),
+                        skill_enchant_exp_cost(*enchant_level),
+                    )
+                };
+            let eligible_level = supported_route
+                && *player_level >= MIN_SKILL_ENCHANT_PLAYER_LEVEL
+                && step_in_range;
             let success_rate_pct = if eligible_level {
                 raw_clamped_success_rate_pct
             } else {
                 0
             };
-            let sp_cost = skill_enchant_sp_cost(*enchant_level);
-            let exp_cost = skill_enchant_exp_cost(*enchant_level);
-            let wire_level =
-                parsed_route.wire_level((*enchant_level).clamp(1, SKILL_ENCHANT_MAX_STEP));
-            let scaling = enchant_scaling(wire_level);
             Ok(serde_json::json!({
+                "skill_id": skill_id,
+                "route_id": parsed_route.route_id(),
+                "supported_route": supported_route,
                 "player_level": player_level,
                 "enchant_level": enchant_level,
                 "eligible_level": eligible_level,
@@ -3793,11 +3841,103 @@ mod tests {
 
         // 10. skill_enchant_prob
         assert_eq!(resp.results[17].output["eligible_level"], true);
+        assert_eq!(resp.results[17].output["supported_route"], true);
+        assert_eq!(resp.results[17].output["route_id"], 1);
         assert_eq!(resp.results[17].output["success_rate_pct"], 97);
-        assert_eq!(resp.results[17].output["sp_cost"], 250_000);
+        assert_eq!(resp.results[17].output["sp_cost"], 306_000);
         assert_eq!(resp.results[17].output["exp_cost"], 3_060_000);
         assert_eq!(resp.results[18].output["eligible_level"], false);
         assert_eq!(resp.results[18].output["success_rate_pct"], 0);
+
+        let se_req = serde_json::json!({
+            "queries": [
+                {
+                    "id": "t3_1230_r1_s1",
+                    "kind": "skill_enchant_prob",
+                    "skill_id": 1230,
+                    "route_id": 1,
+                    "player_level": 78,
+                    "enchant_level": 1
+                },
+                {
+                    "id": "t0_1040_r2_s10",
+                    "kind": "skill_enchant_prob",
+                    "skill_id": 1040,
+                    "route_id": 2,
+                    "player_level": 78,
+                    "enchant_level": 10
+                },
+                {
+                    "id": "r1_only_1111_r2",
+                    "kind": "skill_enchant_prob",
+                    "skill_id": 1111,
+                    "route_id": 2,
+                    "player_level": 78,
+                    "enchant_level": 1
+                },
+                {
+                    "id": "t3_1230_r1_s30",
+                    "kind": "skill_enchant_prob",
+                    "skill_id": 1230,
+                    "route_id": 1,
+                    "player_level": 78,
+                    "enchant_level": 30
+                },
+                {
+                    "id": "t3_1230_r1_s31",
+                    "kind": "skill_enchant_prob",
+                    "skill_id": 1230,
+                    "route_id": 1,
+                    "player_level": 78,
+                    "enchant_level": 31
+                },
+                {
+                    "id": "t3_1230_r1_lv75",
+                    "kind": "skill_enchant_prob",
+                    "skill_id": 1230,
+                    "route_id": 1,
+                    "player_level": 75,
+                    "enchant_level": 1
+                }
+            ]
+        });
+        let se_resp = eval_formulas_json(&se_req.to_string(), Path::new(".")).expect("se eval");
+        assert!(se_resp.results.iter().all(|r| r.ok));
+        assert_eq!(se_resp.results[0].output["supported_route"], true);
+        assert_eq!(se_resp.results[0].output["sp_cost"], 550_000);
+        assert_eq!(se_resp.results[0].output["exp_cost"], 5_500_000);
+        assert_eq!(se_resp.results[0].output["success_rate_pct"], 97);
+        assert_eq!(se_resp.results[1].output["wire_level"], 150);
+        assert_eq!(se_resp.results[1].output["sp_cost"], 304_000);
+        assert_eq!(se_resp.results[1].output["exp_cost"], 3_040_000);
+        assert_eq!(se_resp.results[1].output["success_rate_pct"], 40);
+        assert_eq!(se_resp.results[2].output["supported_route"], false);
+        assert_eq!(se_resp.results[2].output["eligible_level"], false);
+        assert_eq!(se_resp.results[2].output["success_rate_pct"], 0);
+        assert_eq!(se_resp.results[3].output["supported_route"], true);
+        assert_eq!(se_resp.results[3].output["sp_cost"], 4_681_000);
+        assert_eq!(se_resp.results[3].output["exp_cost"], 46_810_000);
+        assert_eq!(se_resp.results[3].output["success_rate_pct"], 0);
+        assert_eq!(se_resp.results[3].output["requires_book_for_first_step"], false);
+        assert_eq!(se_resp.results[4].output["supported_route"], true);
+        assert_eq!(se_resp.results[4].output["eligible_level"], false);
+        assert_eq!(se_resp.results[4].output["success_rate_pct"], 0);
+        assert_eq!(se_resp.results[5].output["supported_route"], true);
+        assert_eq!(se_resp.results[5].output["eligible_level"], false);
+        assert_eq!(se_resp.results[5].output["success_rate_pct"], 0);
+        assert_eq!(se_resp.results[5].output["raw_clamped_success_rate_pct"], 82);
+        let conflict_req = serde_json::json!({
+            "queries": [{
+                "id": "conflict",
+                "kind": "skill_enchant_prob",
+                "skill_id": 1230,
+                "route": "power",
+                "route_id": 2,
+                "player_level": 78,
+                "enchant_level": 1
+            }]
+        });
+        assert!(eval_formulas_json(&conflict_req.to_string(), Path::new(".")).is_err());
     }
 
     #[test]

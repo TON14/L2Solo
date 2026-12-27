@@ -12286,7 +12286,7 @@ fn check_skill_enchanting(
             .wait_packet(list_seq, timeout, |p| decode_ex_enchant_skill_list(&p.body).is_some())
             .map_err(|e| format!("wait ExEnchantSkillList 0xfe:0x17: {e}"))?;
         let list_entries = decode_ex_enchant_skill_list(&list_pkt.body).ok_or("decode ExEnchantSkillList")?;
-        if !list_entries.iter().any(|&(id, lv, sp, exp)| id == 1230 && lv == 101 && sp == 250_000 && exp == 3_060_000)
+        if !list_entries.iter().any(|&(id, lv, sp, exp)| id == 1230 && lv == 101 && sp == 550_000 && exp == 5_500_000)
             || !list_entries.iter().any(|&(id, lv, _, _)| id == 1230 && lv == 141)
         {
             return Err(format!("ExEnchantSkillList missing 1230 101/141 entries (sample={:?})", &list_entries[..list_entries.len().min(6)]));
@@ -12319,7 +12319,7 @@ fn check_skill_enchanting(
             .map_err(|e| format!("wait ExEnchantSkillInfo 0xfe:0x18: {e}"))?;
         let (isid, ilv, isp, iexp, irate, ireqs) =
             decode_ex_enchant_skill_info(&info_pkt.body).ok_or("decode ExEnchantSkillInfo")?;
-        if isid != 1230 || ilv != 101 || isp != 250_000 || iexp != 3_060_000 || irate != 92 || ireqs != vec![(4, 6622, 1, 0)] {
+        if isid != 1230 || ilv != 101 || isp != 550_000 || iexp != 5_500_000 || irate != 92 || ireqs != vec![(4, 6622, 1, 0)] {
             return Err(format!("ExEnchantSkillInfo(1230,101) mismatch: ({isid},{ilv},{isp},{iexp},{irate},{ireqs:?})"));
         }
 
@@ -12347,7 +12347,7 @@ fn check_skill_enchanting(
             return Err("1230->101 failed 8 times in a row at 92% rate".to_string());
         }
         let (sp1, exp1, db_char_lv1, db_lv1) = read_char_and_skill(&db_path, mid, 1230)?;
-        if sp0 - sp1 != attempts_101 * 250_000 || exp0 - exp1 != attempts_101 * 3_060_000 || db_lv1 != 101 {
+        if sp0 - sp1 != attempts_101 * 550_000 || exp0 - exp1 != attempts_101 * 5_500_000 || db_lv1 != 101 {
             return Err(format!("post-enchant delta mismatch: sp {sp0}->{sp1}, exp {exp0}->{exp1}, db_lv={db_lv1}, attempts={attempts_101}"));
         }
         if db_char_lv1 != 76 || exp1 < exp_at_76 || exp1 >= exp0 {
