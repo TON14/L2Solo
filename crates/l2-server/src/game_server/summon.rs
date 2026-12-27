@@ -3840,12 +3840,17 @@ fn handle_servitor_offensive_skill(
     let skill_level = lv.level.max(1);
     let hit_time_ms = f64::from(def.hit_time.max(0));
     let raw_reuse_ms = f64::from(lv.reuse.unwrap_or(def.reuse).max(0));
-    let cast_range = if def.distance > 0 {
-        f64::from(def.distance)
-    } else {
-        sem.cast_range.unwrap_or(40.0)
-    }
-    .max(40.0);
+    let cast_range = sem
+        .cast_range
+        .filter(|&v| v > 0.0)
+        .unwrap_or_else(|| {
+            if def.distance > 0 {
+                f64::from(def.distance)
+            } else {
+                40.0
+            }
+        })
+        .max(40.0);
     if world_data
         .zones
         .is_in_peace_zone(f64::from(ssnap.x), f64::from(ssnap.y), Some(ssnap.z.round() as i32))

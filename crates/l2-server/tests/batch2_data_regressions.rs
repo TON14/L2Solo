@@ -175,7 +175,7 @@ fn all_active_skills_have_explicit_rules_in_skill_rules_data() {
     // 2. Every single active skill in data/Skills/Active/active.json must have an explicit entry.
     let active = read_json("Skills/Active/active.json");
     let rows = active.as_array().expect("active.json array");
-    assert_eq!(rows.len(), 1275, "expected 1,275 active skills in active.json");
+    assert_eq!(rows.len(), 1270, "expected 1,270 C4 active skills in active.json");
 
     let mut missing = Vec::new();
     for row in rows {

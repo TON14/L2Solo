@@ -4229,8 +4229,8 @@ mod tests {
         assert!(res.bytes_written > 100_000, "dump unexpectedly small: {}", res.bytes_written);
         assert_eq!(res.counts.items, 7849, "expected 7,849 items");
         assert!(
-            res.counts.skills_active >= 1275,
-            "expected >= 1275 active skills, got {}",
+            res.counts.skills_active >= 1270,
+            "expected >= 1270 active skills, got {}",
             res.counts.skills_active
         );
         assert!(

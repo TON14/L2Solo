@@ -7927,47 +7927,6 @@
     ]
   },
   {
-    "selfId": 167,
-    "template": {
-      "name": "Focus Summon Magic",
-      "passive": true
-    },
-    "levels": [
-      {
-        "level": 1,
-        "power": 0,
-        "mp": 0,
-        "hp": 0,
-        "itemId": 0,
-        "itemCount": 0
-      },
-      {
-        "level": 2,
-        "power": 0,
-        "mp": 0,
-        "hp": 0,
-        "itemId": 0,
-        "itemCount": 0
-      },
-      {
-        "level": 3,
-        "power": 0,
-        "mp": 0,
-        "hp": 0,
-        "itemId": 0,
-        "itemCount": 0
-      },
-      {
-        "level": 4,
-        "power": 0,
-        "mp": 0,
-        "hp": 0,
-        "itemId": 0,
-        "itemCount": 0
-      }
-    ]
-  },
-  {
     "selfId": 332,
     "template": {
       "name": "Extra Inventory",

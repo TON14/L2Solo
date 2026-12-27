@@ -6741,13 +6741,13 @@ mod d6_ready_rules_tests {
         let hero_ok = json!({
             "id": "hero-skill-exclusion-audit",
             "inputs": { "candidateSkillIds": [395, 396, 1374, 1375, 1376] },
-            "expected": { "c4ActiveHeroSkillGrant": false, "activeHeroSkillTemplatesPresentInData": [395, 396, 1374, 1375, 1376], "postC4ExtensionSkillIdsExcluded": [395, 396, 1374, 1375, 1376], "heroVoiceCooldownSeconds": 10 }
+            "expected": { "c4ActiveHeroSkillGrant": false, "activeHeroSkillTemplatesPresentInData": [], "postC4ExtensionSkillIdsExcluded": [395, 396, 1374, 1375, 1376], "heroVoiceCooldownSeconds": 10 }
         });
         assert_eq!(olympiad_hero_selection_and_status(&hero_ok), Outcome::Pass);
         let hero_neg = json!({
             "id": "hero-skill-exclusion-audit",
             "inputs": { "candidateSkillIds": [395, 396, 1374, 1375, 1376] },
-            "expected": { "c4ActiveHeroSkillGrant": true, "activeHeroSkillTemplatesPresentInData": [395, 396, 1374, 1375, 1376], "postC4ExtensionSkillIdsExcluded": [395, 396, 1374, 1375, 1376], "heroVoiceCooldownSeconds": 10 }
+            "expected": { "c4ActiveHeroSkillGrant": true, "activeHeroSkillTemplatesPresentInData": [], "postC4ExtensionSkillIdsExcluded": [395, 396, 1374, 1375, 1376], "heroVoiceCooldownSeconds": 10 }
         });
         assert!(matches!(olympiad_hero_selection_and_status(&hero_neg), Outcome::Fail(_)));
     }
