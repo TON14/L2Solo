@@ -2755,7 +2755,7 @@
         "towns": 16,
         "peaceTowns": 15,
         "nonPeaceTowns": 1,
-        "peaceZones": 61,
+        "peaceZones": 107,
         "undergroundPeaceZones": 7,
         "source": "https://gitlab.com/TheDnR/l2j-lisvus/-/raw/9b63d6857fedc769373fdd397d939601206852a7/datapack/data/zones/townZones.xml",
         "revision": "9b63d6857fedc769373fdd397d939601206852a7"

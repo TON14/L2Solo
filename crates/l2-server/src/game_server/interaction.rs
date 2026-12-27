@@ -1727,13 +1727,25 @@ impl GameRuntime {
         conn_id: u64,
         outbound: &mut Vec<OutboundCmd>,
     ) {
-        let username = match state.sessions.get(&conn_id) {
+        let (username, actor_char_id) = match state.sessions.get(&conn_id) {
             Some(s) if s.phase == ConnPhase::InWorld => match s.username.clone() {
-                Some(u) => u,
+                Some(u) => (u, s.actor.as_ref().map(|a| a.char_id as u32)),
                 None => return,
             },
             _ => return,
         };
+        if let Some(entity_id) = actor_char_id
+            && let Some(snap) = state.hot_world.get_entity(entity_id)
+            && self
+                .world_data
+                .special_zones
+                .active_no_restart_at(f64::from(snap.x), f64::from(snap.y), f64::from(snap.z))
+                .is_some()
+        {
+            let deny_pkt = l2_c4_protocol::game_responses::encode_restart_denied();
+            queue_send(&mut state.sessions, conn_id, &deny_pkt, outbound);
+            return;
+        }
 
         despawn_session_actor(state, &self.store, conn_id, outbound);
         if let Some(session) = state.sessions.get_mut(&conn_id) {

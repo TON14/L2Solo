@@ -265,6 +265,7 @@ fn apply_lethal_env_damage(
         session.env_mother_tree = None;
         session.env_damage_next_ms.clear();
         session.env_poison_next_ms.clear();
+        session.env_instant_skill_next_ms.clear();
         session.player_approach = None;
         session.combat.reset();
         let (changed, preserved) =
@@ -321,7 +322,7 @@ pub(super) fn sync_environmental_zones(
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    if world_data.env_zones.total_len() == 0 {
+    if world_data.env_zones.total_len() == 0 && world_data.special_zones.instant_skill.is_empty() {
         return;
     }
     let Some((entity_id, race, prev_swamp, prev_mt)) = state
@@ -350,6 +351,7 @@ pub(super) fn sync_environmental_zones(
             session.env_mother_tree = None;
             session.env_damage_next_ms.clear();
             session.env_poison_next_ms.clear();
+            session.env_instant_skill_next_ms.clear();
         }
         return;
     }
@@ -371,6 +373,11 @@ pub(super) fn sync_environmental_zones(
         .env_zones
         .active_poison_zones_at(fx, fy, fz)
         .map(|p| (p.id, p.initial_delay_ms))
+        .collect();
+    let active_instant: Vec<(u32, u64)> = world_data
+        .special_zones
+        .active_instant_skill_zones_at(fx, fy, fz)
+        .map(|z| (z.id, z.initial_delay_ms))
         .collect();
 
     let mut need_refresh = false;
@@ -413,6 +420,15 @@ pub(super) fn sync_environmental_zones(
                 .entry(zid)
                 .or_insert_with(|| now_ms.saturating_add(delay_ms));
         }
+        session
+            .env_instant_skill_next_ms
+            .retain(|zid, _| active_instant.iter().any(|&(id, _)| id == *zid));
+        for (zid, delay_ms) in active_instant {
+            session
+                .env_instant_skill_next_ms
+                .entry(zid)
+                .or_insert_with(|| now_ms.saturating_add(delay_ms));
+        }
     }
 
     for msg_id in sys_msgs {
@@ -434,7 +450,10 @@ pub(super) fn tick_environmental_zones(
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    if world_data.env_zones.damage.is_empty() && world_data.env_zones.poison.is_empty() {
+    if world_data.env_zones.damage.is_empty()
+        && world_data.env_zones.poison.is_empty()
+        && world_data.special_zones.instant_skill.is_empty()
+    {
         return;
     }
     let due_damage: Vec<(u64, i64, u32)> = state
@@ -708,6 +727,73 @@ pub(super) fn tick_environmental_zones(
             }
         }
         if applied {
+            super::effects::refresh_player_after_effect_change(
+                world_data, store, state, conn_id, now_ms, true, outbound,
+            );
+        }
+    }
+
+    let due_instant: Vec<(u64, i64, u32)> = state
+        .sessions
+        .iter()
+        .flat_map(|(&conn_id, s)| {
+            let char_id = s
+                .actor
+                .as_ref()
+                .filter(|_| s.phase == ConnPhase::InWorld)
+                .map(|a| a.char_id);
+            s.env_instant_skill_next_ms
+                .iter()
+                .filter_map(move |(&zid, &due)| {
+                    (due <= now_ms).then_some(char_id.map(|cid| (conn_id, cid, zid)))?
+                })
+        })
+        .collect();
+    for (conn_id, char_id, zid) in due_instant {
+        let Some(zone) = world_data
+            .special_zones
+            .instant_skill
+            .iter()
+            .find(|z| z.id == zid)
+        else {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.env_instant_skill_next_ms.remove(&zid);
+            }
+            continue;
+        };
+        let entity_id = char_id as u32;
+        let Some(snap) = state.hot_world.get_entity(entity_id) else {
+            continue;
+        };
+        if (snap.flags & FLAG_ALIVE) == 0
+            || !zone.default_enabled
+            || !zone
+                .shape
+                .contains(f64::from(snap.x), f64::from(snap.y), f64::from(snap.z))
+        {
+            if let Some(s) = state.sessions.get_mut(&conn_id) {
+                s.env_instant_skill_next_ms.remove(&zid);
+            }
+            continue;
+        }
+        let landed = zone.skill_prob >= 100
+            || (zone.skill_prob > 0
+                && state.npc_world.rng.next_f64() * 100.0 < f64::from(zone.skill_prob));
+        let mut dispelled = false;
+        if let Some(s) = state.sessions.get_mut(&conn_id) {
+            s.env_instant_skill_next_ms
+                .insert(zid, now_ms.saturating_add(zone.unit_tick_ms.max(100)));
+            if landed && !zone.dispel_skill_ids.is_empty() {
+                let before = s.effects.len();
+                s.effects
+                    .retain(|e| !zone.dispel_skill_ids.contains(&e.id));
+                if s.effects.len() != before {
+                    s.next_effect_expiry_ms = super::effects::next_expiry_ms(&s.effects);
+                    dispelled = true;
+                }
+            }
+        }
+        if dispelled {
             super::effects::refresh_player_after_effect_change(
                 world_data, store, state, conn_id, now_ms, true, outbound,
             );
@@ -2510,5 +2596,80 @@ mod tests {
         assert_eq!(e_pd.key, "pd_down");
         assert_eq!(e_pd.stats, vec![("pDefMul".to_string(), 0.77)]);
         assert_eq!(e_pd.name, "Decrease P. Def.");
+
+        // 10. Instant-skill dispel zone (spa_12): dispels matching Hot Springs diseases (4552/4554),
+        // preserves unrelated buffs/diseases (4559, 4551), and respects disabled/0%-chance guards.
+        let mk_eff = |id: u32, key: &str, kind: l2_hot_combat_core::EffectKind, seq: u64| {
+            super::effects::ActiveEffect {
+                key: key.to_string(),
+                id,
+                level: 1,
+                name: key.to_string(),
+                kind,
+                category: key.to_string(),
+                stack_family: None,
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: 0,
+                expires_at_ms: Some(start_ms + 60_000),
+                sequence: seq,
+            }
+        };
+        let mut wd_inst = LoadedWorldData::minimal_builtin();
+        wd_inst.special_zones.instant_skill.push(l2_world_data::zones::InstantSkillZoneDef {
+            id: 1,
+            name: "spa_12_test".to_string(),
+            shape: l2_world_data::zones::PolygonZone::new(-100, 100, sq(1400, 1500, 0, 100)),
+            skill_id: 4557,
+            skill_prob: 100,
+            unit_tick_ms: 9_000,
+            initial_delay_ms: 1_000,
+            default_enabled: true,
+            dispel_skill_ids: vec![4552, 4554],
+        });
+        wd_inst.special_zones.instant_skill.push(l2_world_data::zones::InstantSkillZoneDef {
+            id: 2,
+            name: "spa_disabled_test".to_string(),
+            shape: l2_world_data::zones::PolygonZone::new(-100, 100, sq(1600, 1700, 0, 100)),
+            skill_id: 4556,
+            skill_prob: 100,
+            unit_tick_ms: 9_000,
+            initial_delay_ms: 1_000,
+            default_enabled: false,
+            dispel_skill_ids: vec![4551, 4554],
+        });
+        let wd_inst = Arc::new(wd_inst);
+        let _ = state.hot_world.set_position(elf_id as u32, 1650.0, 50.0, 0.0);
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.effects = vec![
+                mk_eff(4551, "spa_a", l2_hot_combat_core::EffectKind::Debuff, 1),
+                mk_eff(4552, "spa_b", l2_hot_combat_core::EffectKind::Debuff, 2),
+                mk_eff(4554, "spa_d", l2_hot_combat_core::EffectKind::Debuff, 3),
+                mk_eff(4559, "big_head", l2_hot_combat_core::EffectKind::Buff, 4),
+            ];
+            s.env_instant_skill_next_ms.clear();
+            s.env_poison_next_ms.clear();
+            s.env_damage_next_ms.clear();
+        }
+        // Negative control: disabled zone never arms or dispels.
+        sync_environmental_zones(&wd_inst, &store, &mut state, 1, 1650, 50, 0, start_ms + 600, &mut out);
+        tick_environmental_zones(&wd_inst, &store, &mut state, start_ms + 2_000, &mut out);
+        assert_eq!(state.sessions[&1].effects.len(), 4);
+        // Positive control: active spa_12 dispels 4552 and 4554 after initial_delay_ms, keeps 4551 & 4559.
+        let _ = state.hot_world.set_position(elf_id as u32, 1450.0, 50.0, 0.0);
+        sync_environmental_zones(&wd_inst, &store, &mut state, 1, 1450, 50, 0, start_ms + 2_000, &mut out);
+        tick_environmental_zones(&wd_inst, &store, &mut state, start_ms + 2_500, &mut out);
+        assert_eq!(state.sessions[&1].effects.len(), 4, "must wait for initial_delay_ms=1000");
+        tick_environmental_zones(&wd_inst, &store, &mut state, start_ms + 3_000, &mut out);
+        let remaining_ids: Vec<u32> = state.sessions[&1].effects.iter().map(|e| e.id).collect();
+        assert_eq!(remaining_ids, vec![4551, 4559]);
     }
 }

@@ -1045,6 +1045,83 @@ fn c4_world_doors_and_environmental_zones_load_with_vanilla_stats_and_guards() {
 }
 
 #[test]
+fn c4_special_zones_and_town_peace_subpolygons_load_with_guards() {
+    use std::collections::HashSet;
+
+    let world = load_world();
+    assert_eq!(world.zones.towns.len(), 16, "town count stays 16");
+    assert_eq!(world.zones.peace_zones.len(), 107, "61 base + 46 town peace sub-polygons");
+    // Floran Village stays non-peace despite being a town zone.
+    assert!(world.zones.is_in_town_zone(16579.0, 170398.0, Some(-3600)));
+    assert!(!world.zones.is_in_peace_zone(16579.0, 170398.0, Some(-3600)));
+    // Heine north expansion covered by heiness_peace1 (beyond legacy Lisvus outline).
+    assert!(world.zones.is_in_peace_zone(111_000.0, 227_500.0, Some(-3600)));
+    // Giran Arena remains non-peace inside combat bounds.
+    assert!(!world.zones.is_in_peace_zone(73_000.0, 142_760.0, Some(-3700)));
+
+    let sp = &world.special_zones;
+    assert_eq!(sp.no_restart.len(), 47, "no_restart zone count");
+    assert_eq!(sp.ssq.len(), 41, "ssq_zone count");
+    assert_eq!(sp.instant_skill.len(), 10, "instant_skill zone count");
+
+    let mut seen_names = HashSet::new();
+    for z in &sp.no_restart {
+        assert!(!z.name.is_empty() && seen_names.insert(z.name.as_str()));
+        assert!(z.shape.outline.len() >= 3 && z.shape.min_z <= z.shape.max_z);
+    }
+    seen_names.clear();
+    for z in &sp.ssq {
+        assert!(!z.name.is_empty() && seen_names.insert(z.name.as_str()));
+        assert!(z.shape.outline.len() >= 3 && z.shape.min_z <= z.shape.max_z);
+        assert!(!z.item_drop, "ssq_zone {} should disable item drop", z.name);
+        assert!(matches!(z.exp_penalty_pct, 25 | 100));
+    }
+    seen_names.clear();
+    for z in &sp.instant_skill {
+        assert!(!z.name.is_empty() && seen_names.insert(z.name.as_str()));
+        assert!(z.shape.outline.len() >= 3 && z.shape.min_z <= z.shape.max_z);
+        assert!(matches!(z.skill_id, 4556..=4558));
+        assert_eq!(z.dispel_skill_ids.len(), 2);
+        assert!(z.default_enabled);
+    }
+
+    // Positive & negative controls for lair vs active no_restart zones.
+    let zaken = sp.no_restart.iter().find(|z| z.name == "zaken_no_restart").expect("zaken_no_restart");
+    assert_eq!(zaken.restart_time_sec, 1800);
+    assert_eq!(zaken.restart_allowed_time_sec, 1800);
+    assert!(!zaken.default_enabled);
+    assert!(sp.no_restart_lair_at(54_000.0, 217_000.0, -3000.0).is_some());
+    assert!(sp.active_no_restart_at(54_000.0, 217_000.0, -3000.0).is_none());
+
+    let rift = sp
+        .no_restart
+        .iter()
+        .find(|z| z.name == "space_of_dimension_no_restart1")
+        .expect("space_of_dimension_no_restart1");
+    assert!(rift.default_enabled);
+    let rx = rift.shape.outline.iter().map(|p| f64::from(p.x)).sum::<f64>() / rift.shape.outline.len() as f64;
+    let ry = rift.shape.outline.iter().map(|p| f64::from(p.y)).sum::<f64>() / rift.shape.outline.len() as f64;
+    let rz = (rift.shape.min_z + rift.shape.max_z) * 0.5;
+    assert_eq!(sp.active_no_restart_at(rx, ry, rz).map(|z| z.name.as_str()), Some("space_of_dimension_no_restart1"));
+
+    // Positive control for spa_12 (100% dispel chance for 4552/4554).
+    let spa12 = sp.instant_skill.iter().find(|z| z.name == "spa_12").expect("spa_12");
+    assert_eq!(spa12.skill_id, 4557);
+    assert_eq!(spa12.skill_prob, 100);
+    assert_eq!(spa12.dispel_skill_ids, vec![4552, 4554]);
+    let sx = spa12.shape.outline.iter().map(|p| f64::from(p.x)).sum::<f64>() / spa12.shape.outline.len() as f64;
+    let sy = spa12.shape.outline.iter().map(|p| f64::from(p.y)).sum::<f64>() / spa12.shape.outline.len() as f64;
+    let sz = (spa12.shape.min_z + spa12.shape.max_z) * 0.5;
+    assert!(sp.active_instant_skill_zones_at(sx, sy, sz).any(|z| z.name == "spa_12"));
+
+    // Positive control for ssq_main_pvp_1720_01 (25% EXP penalty) vs space_of_dimension_ssq1 (100%).
+    let ssq_pvp = sp.ssq.iter().find(|z| z.name == "ssq_main_pvp_1720_01").expect("ssq_main_pvp_1720_01");
+    assert_eq!(ssq_pvp.exp_penalty_pct, 25);
+    let ssq_dim = sp.ssq.iter().find(|z| z.name == "space_of_dimension_ssq1").expect("space_of_dimension_ssq1");
+    assert_eq!(ssq_dim.exp_penalty_pct, 100);
+}
+
+#[test]
 fn c4_itemdata_bulk_sync_regressions() {
     use l2_items_core::equipment_skills;
     use l2_items_core::item_skills;

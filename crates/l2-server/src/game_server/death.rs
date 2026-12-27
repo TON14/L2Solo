@@ -162,11 +162,11 @@ pub(super) fn clan_war_between(
 }
 
 /// Builds the `Die.js` death-context derivation inputs from live runtime state.
-/// Only flags with an existing native model are populated (including `arena`
-/// via Giran Arena bounds); duel, event, festival, PvP-zone, killer-siege-NPC
-/// and explicit no-penalty contexts have no native model/caller yet and stay
-/// false/None (issue 295).
+/// Populates `arena` via the 4 C4 arena bounds and `festival` for Seven Signs
+/// Festival `ssq_zone` polygons (`exp_penalty_pct == 25`); event, PvP-zone,
+/// killer-siege-NPC and explicit no-penalty contexts stay false/None (issue 295).
 fn derive_death_context_inputs(
+    world_data: &LoadedWorldData,
     state: &WorldState,
     conn_id: u64,
     player_id: u32,
@@ -214,7 +214,10 @@ fn derive_death_context_inputs(
                 .is_some_and(|(_, suppress)| suppress)
             || super::olympiad::is_in_active_olympiad_match(state, i64::from(player_id)),
         event: false,
-        festival: false,
+        festival: world_data
+            .special_zones
+            .ssq_zone_at(x, y, z)
+            .is_some_and(|sz| sz.exp_penalty_pct == 25),
         pvp_zone: false,
         explicit_clan_war: false,
         explicit_siege_zone: false,
@@ -280,7 +283,7 @@ pub(super) fn on_player_died(
         .get(&conn_id)
         .is_some_and(|s| s.known_skills.contains_key(&LUCKY_SKILL_ID));
     let inputs = derive_death_context_inputs(
-        state, conn_id, player_id, attacker_id, &ch_before, known_lucky,
+        world_data, state, conn_id, player_id, attacker_id, &ch_before, known_lucky,
     );
     let derived = derive_death_penalty_context(inputs);
     let ctx = derived.context;

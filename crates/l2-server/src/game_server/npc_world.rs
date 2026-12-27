@@ -2764,7 +2764,7 @@ mod tests {
         assert_eq!(goblin_clan.help_radius, 300.0);
         // C4 town/peace-zone geometry loads and matches Global.js isInPeaceZone.
         assert_eq!(world_data.zones.towns.len(), 16);
-        assert_eq!(world_data.zones.peace_zones.len(), 61);
+        assert_eq!(world_data.zones.peace_zones.len(), 107);
         assert!(world_data
             .zones
             .is_in_peace_zone(79500.0, 147500.0, Some(-3100))); // Giran Castle Town

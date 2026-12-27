@@ -134,6 +134,7 @@ pub(super) fn despawn_session_actor(
         session.env_mother_tree = None;
         session.env_damage_next_ms.clear();
         session.env_poison_next_ms.clear();
+        session.env_instant_skill_next_ms.clear();
         session.pvp_flag_started_ms = 0;
         session.pvp_flag_until_ms = 0;
         session.pvp_flag_wire = 0;
@@ -181,6 +182,7 @@ pub(super) fn despawn_session_actor(
     session.env_mother_tree = None;
     session.env_damage_next_ms.clear();
     session.env_poison_next_ms.clear();
+    session.env_instant_skill_next_ms.clear();
     session.pvp_flag_started_ms = 0;
     session.pvp_flag_until_ms = 0;
     session.pvp_flag_wire = 0;

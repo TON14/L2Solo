@@ -396,8 +396,8 @@ const GLUDIN_ARENA_BOUNDS: ArenaBounds = ArenaBounds {
     max_x: -87_440,
     min_y: 141_728,
     max_y: 142_704,
-    min_z: -3_700,
-    max_z: -3_500,
+    min_z: -3_752,
+    max_z: -3_352,
 };
 
 /// Monster Derby Track arena bounds (`data/zones/arenaZones.xml` id 11013).
@@ -406,8 +406,8 @@ const MONSTER_DERBY_ARENA_BOUNDS: ArenaBounds = ArenaBounds {
     max_x: 12_939,
     min_y: 183_015,
     max_y: 184_015,
-    min_z: -3_600,
-    max_z: -3_500,
+    min_z: -3_596,
+    max_z: -3_396,
 };
 
 /// Colosseum arena NPoly bounds (`data/zones/arenaZones.xml` id 11012).
@@ -637,6 +637,87 @@ impl EnvironmentalZones {
     }
 }
 
+/// C4 no-restart zone (`data/World/c4_no_restart_zones.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoRestartZoneDef {
+    pub id: u32,
+    pub name: String,
+    pub shape: PolygonZone,
+    pub restart_time_sec: u64,
+    pub restart_allowed_time_sec: u64,
+    pub default_enabled: bool,
+}
+
+/// C4 Seven Signs / Dimensional Rift zone (`data/World/c4_ssq_zones.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SsqZoneDef {
+    pub id: u32,
+    pub name: String,
+    pub shape: PolygonZone,
+    pub exp_penalty_pct: u32,
+    pub item_drop: bool,
+}
+
+/// C4 periodic instant-skill zone (`data/World/c4_instant_skill_zones.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstantSkillZoneDef {
+    pub id: u32,
+    pub name: String,
+    pub shape: PolygonZone,
+    pub skill_id: u32,
+    pub skill_prob: u32,
+    pub unit_tick_ms: u64,
+    pub initial_delay_ms: u64,
+    pub default_enabled: bool,
+    pub dispel_skill_ids: Vec<u32>,
+}
+
+/// Additional C4 world rule zones loaded at startup (`no_restart`, `ssq_zone`, `instant_skill`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpecialZones {
+    pub no_restart: Vec<NoRestartZoneDef>,
+    pub ssq: Vec<SsqZoneDef>,
+    pub instant_skill: Vec<InstantSkillZoneDef>,
+}
+
+impl SpecialZones {
+    /// Total count across `no_restart`, `ssq`, and `instant_skill` catalogs.
+    pub fn total_len(&self) -> usize {
+        self.no_restart.len() + self.ssq.len() + self.instant_skill.len()
+    }
+
+    /// Returns the first enabled `no_restart` zone containing `(x, y, z)`.
+    pub fn active_no_restart_at(&self, x: f64, y: f64, z: f64) -> Option<&NoRestartZoneDef> {
+        self.no_restart
+            .iter()
+            .find(|zone| zone.default_enabled && zone.shape.contains(x, y, z))
+    }
+
+    /// Returns the first `no_restart` zone with a non-zero eviction timer containing `(x, y, z)`.
+    pub fn no_restart_lair_at(&self, x: f64, y: f64, z: f64) -> Option<&NoRestartZoneDef> {
+        self.no_restart
+            .iter()
+            .find(|zone| zone.restart_time_sec > 0 && zone.shape.contains(x, y, z))
+    }
+
+    /// Returns the first `ssq_zone` containing `(x, y, z)`.
+    pub fn ssq_zone_at(&self, x: f64, y: f64, z: f64) -> Option<&SsqZoneDef> {
+        self.ssq.iter().find(|zone| zone.shape.contains(x, y, z))
+    }
+
+    /// Iterates enabled `instant_skill` zones containing `(x, y, z)`.
+    pub fn active_instant_skill_zones_at(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> impl Iterator<Item = &InstantSkillZoneDef> {
+        self.instant_skill
+            .iter()
+            .filter(move |zone| zone.default_enabled && zone.shape.contains(x, y, z))
+    }
+}
+
 #[cfg(test)]
 mod arena_tests {
     use super::*;
@@ -660,12 +741,19 @@ mod arena_tests {
     #[test]
     fn all_four_c4_arenas_match_bounds_and_exclude_outside() {
         let in_any = |x, y, z| is_in_giran_arena(x, y, z) || is_in_other_arena(x, y, z);
-        // Inside all 4 arenas.
+        // Inside all 4 arenas (including aligned Gludin/Monster Derby C4 Z bounds).
         assert!(in_any(73_000.0, 142_760.0, -3_768.0));
         assert!(in_any(-88_000.0, 142_000.0, -3_640.0));
+        assert!(in_any(-88_000.0, 142_000.0, -3_752.0));
+        assert!(in_any(-88_000.0, 142_000.0, -3_352.0));
         assert!(in_any(12_661.0, 183_400.0, -3_560.0));
+        assert!(in_any(12_661.0, 183_400.0, -3_396.0));
         assert!(in_any(149_460.0, 46_725.0, -3_413.0));
-        // Outside each arena (including Colosseum peace-box notch).
+        // Outside each arena (including Colosseum peace-box notch and Z edges).
+        assert!(!in_any(-88_000.0, 142_000.0, -3_753.0));
+        assert!(!in_any(-88_000.0, 142_000.0, -3_351.0));
+        assert!(!in_any(12_661.0, 183_400.0, -3_597.0));
+        assert!(!in_any(12_661.0, 183_400.0, -3_395.0));
         assert!(!in_any(73_890.0, 142_656.0, -3_778.0));
         assert!(!in_any(-86_800.0, 142_500.0, -3_640.0));
         assert!(!in_any(14_500.0, 183_400.0, -3_560.0));
@@ -793,5 +881,88 @@ mod arena_tests {
         assert_eq!(zones.swamp_move_mul_at(200.0, 200.0, 0.0), 1.0);
         assert!(zones.mother_tree_at(50.0, 50.0, 0.0, 1).is_some());
         assert!(zones.mother_tree_at(50.0, 50.0, 0.0, 0).is_none());
+    }
+
+    #[test]
+    fn special_zones_filter_enabled_lairs_ssq_and_instant_skill() {
+        let sq = |min_x, max_x, min_y, max_y| {
+            vec![
+                ZonePoint { x: min_x, y: min_y },
+                ZonePoint { x: max_x, y: min_y },
+                ZonePoint { x: max_x, y: max_y },
+                ZonePoint { x: min_x, y: max_y },
+            ]
+        };
+        let special = SpecialZones {
+            no_restart: vec![
+                NoRestartZoneDef {
+                    id: 1,
+                    name: "active_rift".to_string(),
+                    shape: PolygonZone::new(-100, 100, sq(0, 100, 0, 100)),
+                    restart_time_sec: 0,
+                    restart_allowed_time_sec: 0,
+                    default_enabled: true,
+                },
+                NoRestartZoneDef {
+                    id: 2,
+                    name: "boss_lair".to_string(),
+                    shape: PolygonZone::new(-100, 100, sq(200, 300, 0, 100)),
+                    restart_time_sec: 1800,
+                    restart_allowed_time_sec: 1800,
+                    default_enabled: false,
+                },
+            ],
+            ssq: vec![SsqZoneDef {
+                id: 1,
+                name: "ssq_room".to_string(),
+                shape: PolygonZone::new(-100, 100, sq(0, 100, 0, 100)),
+                exp_penalty_pct: 25,
+                item_drop: false,
+            }],
+            instant_skill: vec![
+                InstantSkillZoneDef {
+                    id: 1,
+                    name: "spa_active".to_string(),
+                    shape: PolygonZone::new(-100, 100, sq(0, 100, 0, 100)),
+                    skill_id: 4557,
+                    skill_prob: 100,
+                    unit_tick_ms: 9_000,
+                    initial_delay_ms: 1_000,
+                    default_enabled: true,
+                    dispel_skill_ids: vec![4552, 4554],
+                },
+                InstantSkillZoneDef {
+                    id: 2,
+                    name: "spa_disabled".to_string(),
+                    shape: PolygonZone::new(-100, 100, sq(0, 100, 0, 100)),
+                    skill_id: 4556,
+                    skill_prob: 70,
+                    unit_tick_ms: 9_000,
+                    initial_delay_ms: 1_000,
+                    default_enabled: false,
+                    dispel_skill_ids: vec![4551, 4554],
+                },
+            ],
+        };
+        assert_eq!(special.total_len(), 5);
+        assert_eq!(
+            special.active_no_restart_at(50.0, 50.0, 0.0).map(|z| z.name.as_str()),
+            Some("active_rift")
+        );
+        assert!(special.active_no_restart_at(250.0, 50.0, 0.0).is_none());
+        assert_eq!(
+            special.no_restart_lair_at(250.0, 50.0, 0.0).map(|z| z.name.as_str()),
+            Some("boss_lair")
+        );
+        assert!(special.no_restart_lair_at(50.0, 50.0, 0.0).is_none());
+        assert!(special.active_no_restart_at(50.0, 50.0, 200.0).is_none());
+        assert_eq!(
+            special.ssq_zone_at(50.0, 50.0, 0.0).map(|z| z.exp_penalty_pct),
+            Some(25)
+        );
+        assert!(special.ssq_zone_at(500.0, 50.0, 0.0).is_none());
+        assert_eq!(special.active_instant_skill_zones_at(50.0, 50.0, 0.0).count(), 1);
+        assert_eq!(special.active_instant_skill_zones_at(50.0, 50.0, 200.0).count(), 0);
+        assert_eq!(special.active_instant_skill_zones_at(f64::NAN, 50.0, 0.0).count(), 0);
     }
 }

@@ -1452,6 +1452,7 @@ fn apply_damage_to_player(
             session.env_mother_tree = None;
             session.env_damage_next_ms.clear();
             session.env_poison_next_ms.clear();
+            session.env_instant_skill_next_ms.clear();
             let (changed, preserved) =
                 super::effects::clear_effects_on_death(&mut session.effects, now_ms);
             if changed {
