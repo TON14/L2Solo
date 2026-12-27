@@ -138,14 +138,37 @@ pub(super) fn prune_expired(effects: &mut Vec<ActiveEffect>, now_ms: u64) -> Vec
 pub(super) fn apply_to_store(
     effects: &mut Vec<ActiveEffect>,
     next_seq: &mut u64,
+    incoming: ActiveEffect,
+    now_ms: u64,
+) -> Option<Vec<ActiveEffect>> {
+    insert_into_store(effects, next_seq, incoming, now_ms, true)
+}
+
+/// Inserts a persisted effect during relog restore without enforcing
+/// `block_buff`/`block_debuff` so serialization order cannot drop saved effects.
+pub(super) fn restore_to_store(
+    effects: &mut Vec<ActiveEffect>,
+    next_seq: &mut u64,
+    incoming: ActiveEffect,
+    now_ms: u64,
+) -> Option<Vec<ActiveEffect>> {
+    insert_into_store(effects, next_seq, incoming, now_ms, false)
+}
+
+fn insert_into_store(
+    effects: &mut Vec<ActiveEffect>,
+    next_seq: &mut u64,
     mut incoming: ActiveEffect,
     now_ms: u64,
+    enforce_blocks: bool,
 ) -> Option<Vec<ActiveEffect>> {
     let mut removed = prune_expired(effects, now_ms);
 
-    let existing_imp = compute_impairments(effects, now_ms);
-    if !can_apply_effect(&existing_imp, incoming.kind) {
-        return None;
+    if enforce_blocks {
+        let existing_imp = compute_impairments(effects, now_ms);
+        if !can_apply_effect(&existing_imp, incoming.kind) {
+            return None;
+        }
     }
 
     let incoming_meta = incoming.as_stack_meta();
@@ -579,6 +602,11 @@ pub(super) fn compute_impairments(effects: &[ActiveEffect], now_ms: u64) -> Effe
         if eff.kind != EffectKind::Debuff {
             continue;
         }
+        // Instant hate-shuffle / distrust skills (2/12/2074/1163/3581) are not
+        // persistent `p_confuse` debuffs and must not trigger NPC confusion AI.
+        if matches!(eff.id, 2 | 12 | 2074 | 1163 | 3581) {
+            continue;
+        }
         if eff.stack_family.as_deref() == Some("turn_stone")
             || matches!(
                 eff.id,
@@ -591,6 +619,16 @@ pub(super) fn compute_impairments(effects: &[ActiveEffect], now_ms: u64) -> Effe
         }
     }
     imp
+}
+
+/// Returns the player's effective `(area_damage_mul, area_damage_diff)` from
+/// active effects (`p_area_damage`).
+pub(super) fn player_area_damage_modifiers(session: &ConnSession, now_ms: u64) -> (f64, f64) {
+    if session.effects.is_empty() {
+        return (1.0, 0.0);
+    }
+    let mods = compute_modifiers(&session.effects, now_ms);
+    (mods.area_damage_mul, mods.area_damage_diff)
 }
 
 pub(super) fn player_impairments(session: &ConnSession, now_ms: u64) -> EffectImpairments {
@@ -1482,7 +1520,7 @@ pub(super) fn restore_effects_from_json(
             expires_at_ms,
             sequence: seq,
         };
-        let _ = apply_to_store(&mut restored, next_seq, effect, now_ms);
+        let _ = restore_to_store(&mut restored, next_seq, effect, now_ms);
     }
     restored
 }
@@ -2064,7 +2102,7 @@ fn interrupt_player_on_effect(
         }
     }
 
-    let (approach_at_all, abort_actions) = if imp.disabled {
+    let (approach_at_all, abort_actions) = if imp.disabled || imp.block_control {
         (true, true)
     } else if imp.rooted || imp.immobile {
         (true, false)
@@ -4500,6 +4538,75 @@ mod tests {
         assert_eq!(snap2.hp, 550.0, "blockMp must still allow HP HoT");
         assert_eq!(snap2.mp, 460.0, "blockMp must block ManaHot and ManaDot");
         let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(format!("{}-wal", db.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db.display()));
+    }
+
+    #[test]
+    fn restore_effects_from_json_preserves_effects_after_block_flags_and_petrification() {
+        let now = 100_000u64;
+        let saved = vec![
+            ActiveEffect {
+                key: "petrification".to_string(),
+                id: 367,
+                level: 1,
+                name: "Dance of Medusa".to_string(),
+                kind: EffectKind::Debuff,
+                category: "paralyze".to_string(),
+                stack_family: Some("turn_stone".to_string()),
+                stack_order: 30.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: vec![("blockBuff".to_string(), true), ("blockDebuff".to_string(), true)],
+                dot: None, hot: None, mana_dot: None, mana_hot: None,
+                source_id: 0, expires_at_ms: Some(now + 30_000), sequence: 1,
+            },
+            ActiveEffect {
+                key: "might".to_string(),
+                id: 1068,
+                level: 1,
+                name: "Might".to_string(),
+                kind: EffectKind::Buff,
+                category: "buff".to_string(),
+                stack_family: Some("pAtk".to_string()),
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: vec![("pAtkMul".to_string(), 1.08)],
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None, hot: None, mana_dot: None, mana_hot: None,
+                source_id: 0, expires_at_ms: Some(now + 60_000), sequence: 2,
+            },
+            ActiveEffect {
+                key: "poison".to_string(),
+                id: 1168,
+                level: 1,
+                name: "Curse Poison".to_string(),
+                kind: EffectKind::Debuff,
+                category: "poison".to_string(),
+                stack_family: None,
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: Vec::new(),
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None, hot: None, mana_dot: None, mana_hot: None,
+                source_id: 0, expires_at_ms: Some(now + 30_000), sequence: 3,
+            },
+        ];
+        let json = serialize_effects_json(&saved, now);
+        let mut next_seq = 0u64;
+        let restored = restore_effects_from_json(&json, now, &mut next_seq);
+        let keys: Vec<&str> = restored.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["petrification", "might", "poison"],
+            "relog restore must not drop saved buffs/debuffs ordered after petrification/blockBuff"
+        );
     }
 
     #[test]
@@ -4565,5 +4672,7 @@ mod tests {
         assert!(base_dur > 0);
         assert_eq!(doubled_dur, base_dur * 2, "double_duration must double timed effect duration");
         let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(format!("{}-wal", db.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db.display()));
     }
 }

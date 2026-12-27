@@ -3289,20 +3289,11 @@ pub(super) fn tick_player_skill_cast(
                 && !cast.is_summon_skill
                 && !cast.is_resurrect_skill
                 && !cast.is_sweep
+                && !cast.is_harvest
             {
                 super::summon::consume_npc_corpse(state, cast.target_id, outbound);
             }
             if !landing_rejected {
-                let self_double_duration = !cast.is_item_skill
-                    && roll_player_skill_mastery_double_duration(
-                        world_data,
-                        state,
-                        conn_id,
-                        cast.skill_id,
-                        cast.skill_level,
-                        cast.magic_skill,
-                        now_ms,
-                    );
                 if let Some((def, lv)) = world_data
                     .skill_def(cast.skill_id)
                     .and_then(|d| d.resolve_level_def(cast.skill_level).map(|ld| (d, ld)))
@@ -3317,6 +3308,16 @@ pub(super) fn tick_player_skill_cast(
                         f64::from(def.distance),
                     );
                     if let Some(self_eff) = sem.self_effect {
+                        let self_double_duration = !cast.is_item_skill
+                            && roll_player_skill_mastery_double_duration(
+                                world_data,
+                                state,
+                                conn_id,
+                                cast.skill_id,
+                                cast.skill_level,
+                                cast.magic_skill,
+                                now_ms,
+                            );
                         super::effects::apply_self_effect_from_semantic_with_mastery(
                             world_data,
                             store,
@@ -12140,6 +12141,73 @@ mod tests {
         let s2 = state.hot_world.get_entity(player_id).unwrap();
         assert!(s2.hp > 400.0, "blockMp must still allow skill heal");
         assert_eq!(s2.mp, 450.0, "blockMp must block ManaHeal");
+
+        // apply_balance_life excludes blockHp party member from receiving or donating HP.
+        let ally = player_id + 1;
+        let mut ally_actor = state.sessions[&1].actor.clone().unwrap();
+        ally_actor.char_id = i64::from(ally);
+        ally_actor.name = "headless-bal-ally".to_string();
+        let mut ally_sess = ConnSession::new([0u8; 8]);
+        ally_sess.actor = Some(ally_actor);
+        ally_sess.phase = ConnPhase::InWorld;
+        state.sessions.insert(2, ally_sess);
+        state.char_to_conn.insert(i64::from(ally), 2);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: ally, flags: FLAG_ALIVE,
+            hp: 900.0, max_hp: 1000.0, mp: 100.0, max_mp: 100.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0, x: 0.0, y: 0.0, z: 0.0,
+            move_speed: 115.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        });
+        let _party_id = state.sim.parties.insert_test_party(
+            i64::from(player_id),
+            0,
+            &[(i64::from(player_id), "headless-char-1"), (i64::from(ally), "headless-bal-ally")],
+        );
+        let _ = state.hot_world.set_vitals(player_id, 200.0, 1000.0, 450.0, 1000.0, 0.0, 0.0);
+        state.sessions.get_mut(&1).unwrap().effects = vec![mk_flag("hp_blk", "blockHp")];
+        let mut bal_cast = heal_cast.clone();
+        bal_cast.landing_kind = CastLandingKind::BalanceLife;
+        bal_cast.target_is_party = true;
+        bal_cast.area_radius = 1000.0;
+        apply_balance_life(&world_data, &store, &mut state, 1, player_id, &bal_cast, now_ms, &mut out);
+        assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 200.0, "blockHp member must stay at 200 HP in Balance Life");
+        assert_eq!(state.hot_world.get_entity(ally).unwrap().hp, 900.0, "ally must not donate HP to blockHp member");
+    }
+
+    #[test]
+    fn harvest_2098_leaves_corpse_intact() {
+        let (world_data, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, 50);
+        let now_ms = state.wall_clock.now_ms() + 100;
+        state.npc_world.npcs.get_mut(&mob_id).unwrap().dead = true;
+        let _ = state.hot_world.set_vitals(mob_id, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0);
+        let mut harvest_cast = drain_cast(mob_id, 0.0);
+        harvest_cast.skill_id = 2098;
+        harvest_cast.skill_level = 1;
+        harvest_cast.is_drain_skill = false;
+        harvest_cast.is_damage_skill = false;
+        harvest_cast.is_effect_skill = false;
+        harvest_cast.is_harvest = true;
+        harvest_cast.is_corpse_target = true;
+        harvest_cast.land_at_ms = now_ms;
+        harvest_cast.cool_end_ms = now_ms;
+        harvest_cast.launched = true;
+        harvest_cast.landed = false;
+        let mut out = Vec::new();
+        // Failure path (unsown corpse).
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(harvest_cast.clone());
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now_ms, &mut out);
+        assert!(state.hot_world.get_entity(mob_id).is_some(), "failed harvest must leave corpse intact");
+
+        // Spoiled corpse path (also sown).
+        state.npc_world.npcs.get_mut(&mob_id).unwrap().spoil = Some(super::super::npc_world::NpcSpoilState {
+            spoiled: true,
+            swept: false,
+            spoiler_id: i64::from(player_id),
+            spoiled_at_ms: now_ms,
+        });
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(harvest_cast);
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now_ms + 10, &mut out);
+        assert!(state.hot_world.get_entity(mob_id).is_some(), "harvest on spoiled corpse must leave corpse intact");
     }
 
     #[test]

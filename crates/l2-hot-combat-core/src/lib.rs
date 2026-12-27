@@ -757,8 +757,8 @@ pub fn compute_player_combat_stats_with_effects(
         wit: eff_wit,
         breath_add: mods.breath_add,
         breath_mul: mods.breath_mul,
-        fall_add: mods.fall_add + mods.area_damage_diff,
-        fall_mul: mods.fall_mul * mods.area_damage_mul,
+        fall_add: mods.fall_add,
+        fall_mul: mods.fall_mul,
         trans_dam_pct: mods.trans_dam.clamp(0.0, 100.0),
         shield_def_angle: if mods.shield_def_angle > 0.0 {
             mods.shield_def_angle.clamp(0.0, 360.0)
@@ -3101,7 +3101,7 @@ mod blow_tests {
     }
 
     #[test]
-    fn area_damage_mods_propagate_into_player_fall_modifiers() {
+    fn area_damage_mods_do_not_mix_into_fall_add_or_fall_mul() {
         let input = PlayerGearInputs {
             level: 1,
             is_spellcaster: false,
@@ -3153,7 +3153,8 @@ mod blow_tests {
         mods.apply_stat("areaDamageDiff", -30.0);
         mods.apply_stat("areaDamageMul", 0.6);
         let stats = compute_player_combat_stats_with_effects(&input, &mods);
-        close(stats.fall_add, -90.0, "fall_add combines areaDamageDiff");
-        close(stats.fall_mul, 0.3, "fall_mul combines areaDamageMul");
+        close(stats.fall_add, -60.0, "fall_add stays separate from areaDamageDiff");
+        close(stats.fall_mul, 0.5, "fall_mul stays separate from areaDamageMul");
+        close(apply_area_damage_mod(100.0, mods.area_damage_mul, mods.area_damage_diff), 30.0, "mul before diff");
     }
 }
