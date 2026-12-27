@@ -101,8 +101,8 @@
         "scope": "unique data/Items templates plus the grand-boss overlay"
       },
       "expected": {
-        "explicitTrue": 5277,
-        "explicitFalse": 2569,
+        "explicitTrue": 5455,
+        "explicitFalse": 2391,
         "missingInDataItems": 0,
         "missingByKind": {},
         "badFlagValues": 0,

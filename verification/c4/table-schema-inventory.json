@@ -52,7 +52,7 @@
   ],
   "counts": {
     "tables": 14,
-    "totalBytes": 9258366,
+    "totalBytes": 9270245,
     "ruleConsumers": 28
   },
   "tables": [
@@ -320,8 +320,8 @@
     },
     {
       "path": "data/Items/weapon_sa.json",
-      "sha256": "124985ffbe5e9151814da8885f790776e85feefbc45f407288a42db1e455e251",
-      "bytes": 111878,
+      "sha256": "7bbcfb8247f1df17e653444d8ccf2c9b5ab37c70237b9286002327408b4e1bdb",
+      "bytes": 123757,
       "rows": 4,
       "consumers": [
         "crit.physical",

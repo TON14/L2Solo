@@ -67146,7 +67146,7 @@
       ]
     },
     "oracle-vectors/d2-reconciliation.json": {
-      "sha256": "122fe79de2973bbee7c724bab1634fc4b5b762ec79fdbe6483007d8d9d44006e",
+      "sha256": "27d82208517876d061ecb0cfe870dd3f0a1358e36cb28d36efa25e17a8267b6a",
       "rules": [
         "shop.price_resolution"
       ],
@@ -67611,7 +67611,7 @@
       ]
     },
     "oracle-vectors/item-data-invariants.json": {
-      "sha256": "e993e93e6f169b905c2df6ca99c58cd353c2837efb584f97563c8515b0ab45a7",
+      "sha256": "11907440415b2dc131862fe7567ed4324df815c73fbb0063881ea156c15b0059",
       "rules": [
         "item.data_reference_integrity",
         "craft.recipe_data"
@@ -67635,7 +67635,7 @@
       ]
     },
     "oracle-vectors/item-rules.json": {
-      "sha256": "68bdff8c327b5c1077192ef0dbc736b3bf02148fb1187dde2dd5a713ca7d4f27",
+      "sha256": "fd28735c3aa1fabb069b94312e0ca883aa724a3fd207a5e8d9f26c9da0c642d2",
       "rules": [
         "item.stackable_semantics",
         "item.data_bounds",
@@ -68446,7 +68446,7 @@
       ]
     },
     "oracle-vectors/sa-sets-enchant.json": {
-      "sha256": "5aaa36d45aa954f048dc48002f1eb5c64c80e709efb3bcc71b9879989042b4cd",
+      "sha256": "feedffccc8c01c6e0f50620af6a526a9843937bf667bdedf91102cb7d1d098e7",
       "rules": [
         "sa.weapon_passives",
         "sa.weapon_procs",
@@ -68580,7 +68580,7 @@
       ]
     },
     "oracle-vectors/shots.json": {
-      "sha256": "053951a93ae7cdb75ef1c65796bb25c7962681e6e168a2c71a9fefaa66a5fe5c",
+      "sha256": "451802ea514b34bc1e16b132bf14cd18bb0bb9f7601dc29944a6936755338bcb",
       "rules": [
         "shot.item_grade_compatibility",
         "shot.loading_consumption",
@@ -68630,7 +68630,7 @@
       ]
     },
     "oracle-vectors/skill-restore.json": {
-      "sha256": "20046a5e827c072f4b6270bec089aa8fccdb701a85511f6b3a6347eea6901af8",
+      "sha256": "301ddfc6c43538d57052bc49b196eca9a977a7025fae92fc780760afff5140b5",
       "rules": [
         "skill.cast_timeline",
         "skill.heal",
