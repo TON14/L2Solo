@@ -85,6 +85,7 @@ pub(super) struct WeaponSaProcDef {
     pub level: i32,
     pub name: String,
     pub spell: bool,
+    pub power: Option<f64>,
     pub buff_time_ms: u64,
     pub semantic: l2_skills_core::skill_rules::SkillSemantic,
 }
@@ -118,7 +119,11 @@ fn parse_sa_proc_def(raw: &crate::json::JsonValue) -> Option<WeaponSaProcDef> {
         .unwrap_or("")
         .to_string();
     let spell = raw.get("spell").and_then(crate::json::JsonValue::as_bool).unwrap_or(false);
-    let power = raw.get("power").and_then(crate::json::JsonValue::as_f64).unwrap_or(0.0);
+    let raw_power = raw
+        .get("power")
+        .and_then(crate::json::JsonValue::as_f64)
+        .filter(|v| v.is_finite());
+    let power = raw_power.unwrap_or(0.0);
     let buff_time_ms = raw
         .get("buffTime")
         .and_then(crate::json::JsonValue::as_i64)
@@ -219,6 +224,7 @@ fn parse_sa_proc_def(raw: &crate::json::JsonValue) -> Option<WeaponSaProcDef> {
         level,
         name,
         spell,
+        power: raw_power,
         buff_time_ms,
         semantic,
     })
@@ -9121,12 +9127,13 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
     fn weapon_sa_proc_catalog_and_helpers_cover_all_categories() {
         let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let cat = load_weapon_sa_proc_catalog(&data_dir);
-        assert_eq!(cat.procs.len(), 62);
+        assert_eq!(cat.procs.len(), 63);
         // 5602 (Elysian - Health) has no Critical Bleed proc in C4 656; canonical count is 48.
         assert_eq!(cat.oncrit.len(), 48);
-        // Includes canonical 5606 -> 3049 lv1 (30%) magic_skill binding alongside the 55 proc-table bindings.
+        // Includes canonical 5606 -> 3049 lv1 (30%, power 8.39) magic_skill binding alongside the 55 proc-table bindings.
         assert_eq!(cat.oncast.len(), 56);
         assert_eq!(cat.oncast.get(&5606).map(|b| (b.skill_id, b.level, b.chance)), Some((3049, 1, 30.0)));
+        assert_eq!(cat.procs.get(&(3049, 1)).and_then(|p| p.power), Some(8.39));
         assert_eq!(cat.cheap_shot.len(), 6);
         assert_eq!(cat.miser.len(), 5);
         // Club of Nature - Magic Mental Shield (7711 -> 1035 lv3) merges base rule effect/stats
@@ -10704,7 +10711,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             });
             cat.procs.entry((3021, 5)).or_insert_with(|| WeaponSaProcDef {
                 skill_id: 3021, level: 5, name: "Special Ability: Critical Bleed".to_string(),
-                spell: false, buff_time_ms: 35_000, semantic,
+                spell: false, power: Some(100.0), buff_time_ms: 35_000, semantic,
             });
         }
         if let Some(m) = state.npc_world.npcs.get_mut(&mob_id) {
@@ -10817,7 +10824,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             });
             cat.procs.entry((3021, 5)).or_insert_with(|| WeaponSaProcDef {
                 skill_id: 3021, level: 5, name: "Special Ability: Critical Bleed".to_string(),
-                spell: false, buff_time_ms: 35_000, semantic,
+                spell: false, power: Some(100.0), buff_time_ms: 35_000, semantic,
             });
         }
         state.sessions.get_mut(&1).unwrap().combat.pending_hit = Some(PlayerPendingHit {

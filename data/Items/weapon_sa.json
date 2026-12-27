@@ -5865,6 +5865,19 @@
         "baseLandRate": 100,
         "levelDepend": 1
       }
+    },
+    "3049-1": {
+      "selfId": 3049,
+      "level": 1,
+      "name": "Special Ability: Increase Critical",
+      "spell": true,
+      "power": 8.39,
+      "semantic": {
+        "isMagic": true,
+        "magicLevel": 64,
+        "skillType": "damage",
+        "target": "enemy"
+      }
     }
   }
 }

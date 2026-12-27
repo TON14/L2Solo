@@ -350,12 +350,12 @@
         "weaponCount": 443,
         "passiveCount": 243,
         "inlineStatsCount": 62,
-        "conditionalCount": 77,
+        "conditionalCount": 76,
         "oncritCount": 48,
-        "oncastCount": 55,
+        "oncastCount": 56,
         "cheapShotCount": 6,
         "miserCount": 5,
-        "procCount": 62,
+        "procCount": 63,
         "attackAngleCount": 7
       },
       "provenance": {
@@ -380,9 +380,9 @@
         "audit": "weapon_sa proc fields"
       },
       "expected": {
-        "procCount": 62,
+        "procCount": 63,
         "oncritCount": 48,
-        "oncastCount": 55,
+        "oncastCount": 56,
         "cheapShotCount": 6,
         "miserCount": 5,
         "criticalDrain": {

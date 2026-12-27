@@ -3398,97 +3398,111 @@ pub(super) fn tick_player_skill_cast(
                     // offensive weapon SA bonus damage or debuff procs back onto the caster, and
                     // dead targets (e.g. Resurrection 1016 corpses) never receive any SA proc.
                     if target_alive {
-                        if wid == l2_hot_combat_core::SA_5606_WEAPON_ID && offensive && cast.target_id != player_id {
-                        let roll = state.npc_world.rng.next_f64();
-                        if l2_hot_combat_core::sa_proc_triggered(l2_hot_combat_core::SA_5606_PROC_CHANCE_PCT, roll) == Some(true) {
-                            if let (Some(combat_stats), Some((_, target_m_def, _, _))) = (
-                                state
-                                    .sessions
-                                    .get(&conn_id)
-                                    .and_then(|s| s.actor.as_ref().map(|a| a.combat)),
-                                skill_target_defense(state, cast.target_id),
-                            ) {
-                                let pvp_mul =
-                                    if player_id >= 2_000_000 && cast.target_id >= 2_000_000 {
-                                        combat_stats.damage_modifiers.pvp_magical_dmg_mul
-                                    } else {
-                                        1.0
-                                    };
-                                let extra = f64_to_i32(
-                                    l2_hot_combat_core::sa_proc_extra_damage(
-                                        combat_stats.m_atk,
-                                        l2_hot_combat_core::SA_5606_POWER,
-                                        target_m_def,
-                                    ) * pvp_mul,
-                                )
-                                .max(0);
-                                if extra > 0 {
-                                    super::combat::apply_damage_with_stats_overhit_flags(
+                        if let Some((trigger, proc_def)) = state
+                            .sim
+                            .weapon_sa_procs
+                            .oncast
+                            .get(&wid)
+                            .copied()
+                            .and_then(|t| {
+                                let d = state
+                                    .sim
+                                    .weapon_sa_procs
+                                    .procs
+                                    .get(&(t.skill_id, t.level))?
+                                    .clone();
+                                Some((t, d))
+                            })
+                        {
+                            if proc_def.skill_id == 3049
+                                || wid == l2_hot_combat_core::SA_5606_WEAPON_ID
+                            {
+                                // Magic Damage SA (5606 -> 3049-1): deal extra magic damage on
+                                // offensive non-self targets only; never fall through to apply an effect.
+                                if offensive && cast.target_id != player_id {
+                                    let roll = state.npc_world.rng.next_f64();
+                                    if l2_hot_combat_core::sa_proc_triggered(trigger.chance, roll)
+                                        == Some(true)
+                                    {
+                                        if let (Some(combat_stats), Some((_, target_m_def, _, _))) = (
+                                            state
+                                                .sessions
+                                                .get(&conn_id)
+                                                .and_then(|s| s.actor.as_ref().map(|a| a.combat)),
+                                            skill_target_defense(state, cast.target_id),
+                                        ) {
+                                            let pvp_mul =
+                                                if player_id >= 2_000_000 && cast.target_id >= 2_000_000 {
+                                                    combat_stats.damage_modifiers.pvp_magical_dmg_mul
+                                                } else {
+                                                    1.0
+                                                };
+                                            let power = proc_def
+                                                .power
+                                                .filter(|p| p.is_finite() && *p > 0.0)
+                                                .unwrap_or(l2_hot_combat_core::SA_5606_POWER);
+                                            let extra = f64_to_i32(
+                                                l2_hot_combat_core::sa_proc_extra_damage(
+                                                    combat_stats.m_atk,
+                                                    power,
+                                                    target_m_def,
+                                                ) * pvp_mul,
+                                            )
+                                            .max(0);
+                                            if extra > 0 {
+                                                super::combat::apply_damage_with_stats_overhit_flags(
+                                                    world_data,
+                                                    store,
+                                                    state,
+                                                    player_id,
+                                                    cast.target_id,
+                                                    extra,
+                                                    now_ms,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    outbound,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                let proc_is_offensive =
+                                    proc_def.semantic.effect_type.as_deref() != Some("buff");
+                                if proc_is_offensive == offensive
+                                    && (!offensive || cast.target_id != player_id)
+                                    && l2_hot_combat_core::sa_proc_triggered(
+                                        trigger.chance,
+                                        state.npc_world.rng.next_f64(),
+                                    ) == Some(true)
+                                {
+                                    let magic = proc_def.semantic.is_magic.unwrap_or(proc_def.spell);
+                                    let magic_level = proc_def
+                                        .semantic
+                                        .magic_level
+                                        .map(f64_to_i32);
+                                    // C4 weapon SA procs never inherit armed soulshot/spiritshot land-rate boosts.
+                                    let _ = super::effects::apply_semantic_effect_to_target(
                                         world_data,
                                         store,
                                         state,
                                         player_id,
                                         cast.target_id,
-                                        extra,
+                                        proc_def.skill_id,
+                                        proc_def.level,
+                                        &proc_def.name,
+                                        magic,
+                                        proc_def.buff_time_ms as f64,
+                                        magic_level,
+                                        &proc_def.semantic,
+                                        true,
                                         now_ms,
-                                        false,
-                                        false,
-                                        false,
+                                        state.npc_world.show_monster_level,
                                         outbound,
                                     );
                                 }
                             }
-                        }
-                    } else if let Some((trigger, proc_def)) = state
-                        .sim
-                        .weapon_sa_procs
-                        .oncast
-                        .get(&wid)
-                        .copied()
-                        .and_then(|t| {
-                            let d = state
-                                .sim
-                                .weapon_sa_procs
-                                .procs
-                                .get(&(t.skill_id, t.level))?
-                                .clone();
-                            Some((t, d))
-                        })
-                    {
-                        let proc_is_offensive =
-                            proc_def.semantic.effect_type.as_deref() != Some("buff");
-                        if proc_is_offensive == offensive
-                            && (!offensive || cast.target_id != player_id)
-                            && l2_hot_combat_core::sa_proc_triggered(
-                                trigger.chance,
-                                state.npc_world.rng.next_f64(),
-                            ) == Some(true)
-                        {
-                            let magic = proc_def.semantic.is_magic.unwrap_or(proc_def.spell);
-                            let magic_level = proc_def
-                                .semantic
-                                .magic_level
-                                .map(f64_to_i32);
-                            // C4 weapon SA procs never inherit armed soulshot/spiritshot land-rate boosts.
-                            let _ = super::effects::apply_semantic_effect_to_target(
-                                world_data,
-                                store,
-                                state,
-                                player_id,
-                                cast.target_id,
-                                proc_def.skill_id,
-                                proc_def.level,
-                                &proc_def.name,
-                                magic,
-                                proc_def.buff_time_ms as f64,
-                                magic_level,
-                                &proc_def.semantic,
-                                true,
-                                now_ms,
-                                state.npc_world.show_monster_level,
-                                outbound,
-                            );
-                        }
                         }
                     }
                 }
@@ -6222,6 +6236,16 @@ fn apply_skill_recall(
         let x = f64_to_i32(f64::from(snap.x));
         let y = f64_to_i32(f64::from(snap.y));
         let z = f64_to_i32(f64::from(snap.z));
+        if l2_skills_core::lifecycle::has_escape_not_territory_cond(cast.skill_id as i32)
+            && l2_skills_core::lifecycle::is_in_escape_restricted_territory(x, y, z)
+        {
+            let msg = encode_console_text(
+                SYSMSG_S1_S2,
+                &[ConsoleParam::Text("You cannot teleport right now.")],
+            );
+            queue_send(&mut state.sessions, tconn, &msg, outbound);
+            continue;
+        }
         let dest = match outcome.destination {
             Some("town") => respawn_coords(x, y, Some(z)),
             Some("clan_hall") => clan_hall_coords
@@ -8878,6 +8902,37 @@ mod tests {
             state.sessions.get(&1).unwrap().combat.active_cast.is_none(),
             "recall reset must not be overwritten by cool_end_ms cast restore"
         );
+
+        // Negative control (op_not_territory): caster moving into a restricted territory mid-cast
+        // is rejected at landing with a 0x64 system message and stays put.
+        let _ = state.hot_world.set_position(p1, -114500.0, -249900.0, -2950.0);
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(recall_cast);
+        out.clear();
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, p1, true, now, &mut out);
+        let after_jail = state.hot_world.get_entity(p1).unwrap();
+        assert_eq!((after_jail.x, after_jail.y, after_jail.z), (-114500.0, -249900.0, -2950.0));
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(1, frame) if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x64))),
+            "restricted territory recall refusal must send system message"
+        );
+
+        // Party Recall (1255) skips a party member inside a restricted territory while recalling an outside member.
+        let _ = state.hot_world.set_position(p1, orig.x, orig.y, orig.z);
+        let _ = state.hot_world.set_position(p2, orig.x + 100.0, orig.y, orig.z);
+        let _ = state.hot_world.set_position(p4, -114500.0, -249900.0, -2950.0);
+        state.sessions.get_mut(&4).unwrap().actor.as_mut().unwrap().private_store_type = 0;
+        let mut party_jail_recall = party_recall;
+        party_jail_recall.area_radius = 1_000_000.0;
+        out.clear();
+        apply_skill_recall(&world_data, &store, &mut state, 1, p1, &party_jail_recall, &mut out);
+        assert_eq!(state.hot_world.get_entity(p1).unwrap().x, town_dest.loc_x as f32);
+        assert_eq!(state.hot_world.get_entity(p2).unwrap().x, town_dest.loc_x as f32);
+        let after_p4 = state.hot_world.get_entity(p4).unwrap();
+        assert_eq!((after_p4.x, after_p4.y, after_p4.z), (-114500.0, -249900.0, -2950.0));
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(4, frame) if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x64))),
+            "restricted party member must receive refusal system message"
+        );
         assert!(
             out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(4, frame) if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x64))),
             "private-store party member must receive refusal message"
@@ -10957,6 +11012,23 @@ mod tests {
             state.hot_world.get_entity(player_id).unwrap().hp,
             hp_before,
             "aura spell with weapon 5606 must never deal bonus SA damage to caster"
+        );
+        // Friendly cast with 5606 must never fall through to apply 3049-1 as an effect.
+        let mut friendly_cast = aura_cast.clone();
+        friendly_cast.is_enemy_target = false;
+        friendly_cast.target_id = player_id;
+        for i in 0..32u64 {
+            state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(friendly_cast.clone());
+            tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, now + 50 + i, &mut out);
+        }
+        assert_eq!(
+            state.hot_world.get_entity(player_id).unwrap().hp,
+            hp_before,
+            "friendly cast with weapon 5606 must never proc 3049-1"
+        );
+        assert!(
+            !state.sessions.get(&1).unwrap().effects.iter().any(|e| e.id == 3049),
+            "friendly cast with weapon 5606 must never fall through to apply 3049 effect"
         );
 
         // 2. Self-centered offensive aura cast with offensive on-cast SA weapon 5639 (Magic Paralyze 3075)
