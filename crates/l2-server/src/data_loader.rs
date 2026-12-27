@@ -4639,10 +4639,10 @@ fn parse_noblesse_entries(
         if adena_price < 0 {
             return Err(tp_schema_err(path, format!("{rctx}: negative adenaPrice {adena_price}")));
         }
-        if pass_item_id == 0 || pass_cost <= 0 {
+        if pass_item_id != 6651 || pass_cost <= 0 {
             return Err(tp_schema_err(
                 path,
-                format!("{rctx}: invalid passItemId={pass_item_id} passCost={pass_cost}"),
+                format!("{rctx}: invalid passItemId={pass_item_id} (expected 6651) passCost={pass_cost}"),
             ));
         }
         out.push(NoblesseDestDef {
@@ -4688,6 +4688,9 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
             .get("destinations")
             .and_then(JsonValue::as_array)
             .ok_or_else(|| tp_schema_err(&path, format!("{gctx}: missing 'destinations' array")))?;
+        if dest_rows.is_empty() {
+            return Err(tp_schema_err(&path, format!("{gctx}: 'destinations' array must not be empty")));
+        }
         let mut destinations = Vec::with_capacity(dest_rows.len());
         let mut seen_dest_ids = HashSet::with_capacity(dest_rows.len());
         for (didx, drow) in dest_rows.iter().enumerate() {
@@ -4704,12 +4707,7 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
             if price < 0 {
                 return Err(tp_schema_err(&path, format!("{dctx}: negative price {price}")));
             }
-            let list = drow
-                .get("list")
-                .and_then(JsonValue::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Position")
-                .to_string();
+            let list = tp_req_str(drow, "list", &path, &dctx)?;
             destinations.push(GatekeeperDestDef {
                 id,
                 name,
@@ -4751,6 +4749,9 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
         .get("legacyNoblesse")
         .and_then(JsonValue::as_array)
         .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'legacyNoblesse' array"))?;
+    if legacy_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'legacyNoblesse' array must not be empty"));
+    }
     let mut legacy_noblesse = Vec::with_capacity(legacy_rows.len());
     let mut seen_legacy_ids = HashSet::with_capacity(legacy_rows.len());
     for (idx, row) in legacy_rows.iter().enumerate() {
@@ -4761,10 +4762,10 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
         }
         let pass_item_id = tp_req_u32(row, "passItemId", &path, &ctx)?;
         let pass_cost = tp_req_i64(row, "passCost", &path, &ctx)?;
-        if pass_item_id == 0 || pass_cost <= 0 {
+        if pass_item_id != 6651 || pass_cost <= 0 {
             return Err(tp_schema_err(
                 &path,
-                format!("{ctx}: invalid passItemId={pass_item_id} passCost={pass_cost}"),
+                format!("{ctx}: invalid passItemId={pass_item_id} (expected 6651) passCost={pass_cost}"),
             ));
         }
         legacy_noblesse.push(LegacyNoblesseDestDef {
@@ -4782,6 +4783,9 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
         .get("crumaTower")
         .and_then(JsonValue::as_array)
         .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'crumaTower' array"))?;
+    if cruma_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'crumaTower' array must not be empty"));
+    }
     let mut cruma_tower = HashMap::with_capacity(cruma_rows.len());
     for (idx, row) in cruma_rows.iter().enumerate() {
         let ctx = format!("crumaTower[{idx}]");
@@ -4794,6 +4798,9 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
             .get("routes")
             .and_then(JsonValue::as_array)
             .ok_or_else(|| tp_schema_err(&path, format!("{ctx}: missing 'routes' array")))?;
+        if route_rows.is_empty() {
+            return Err(tp_schema_err(&path, format!("{ctx}: 'routes' array must not be empty")));
+        }
         let mut routes = Vec::with_capacity(route_rows.len());
         let mut seen_route_ids = HashSet::with_capacity(route_rows.len());
         for (ridx, rrow) in route_rows.iter().enumerate() {
@@ -4803,8 +4810,8 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
                 return Err(tp_schema_err(&path, format!("{rctx}: duplicate route id {id}")));
             }
             let price = tp_req_i64(rrow, "price", &path, &rctx)?;
-            if price < 0 {
-                return Err(tp_schema_err(&path, format!("{rctx}: negative price {price}")));
+            if price != 0 {
+                return Err(tp_schema_err(&path, format!("{rctx}: expected free Cruma route (price=0), got {price}")));
             }
             routes.push(CrumaRouteDestDef {
                 id,
@@ -4822,6 +4829,9 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
         .get("ziggurats")
         .and_then(JsonValue::as_array)
         .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'ziggurats' array"))?;
+    if zig_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'ziggurats' array must not be empty"));
+    }
     let mut ziggurats = HashMap::with_capacity(zig_rows.len());
     for (idx, row) in zig_rows.iter().enumerate() {
         let ctx = format!("ziggurats[{idx}]");
@@ -4856,15 +4866,18 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
         .get("grandBossLairs")
         .and_then(JsonValue::as_array)
         .ok_or_else(|| tp_schema_err(&path, "missing or invalid 'grandBossLairs' array"))?;
+    if gb_rows.is_empty() {
+        return Err(tp_schema_err(&path, "'grandBossLairs' array must not be empty"));
+    }
     let mut grand_boss_lairs = Vec::with_capacity(gb_rows.len());
-    let mut seen_gb_keys = HashSet::with_capacity(gb_rows.len());
+    let mut seen_gb_npcs = HashSet::with_capacity(gb_rows.len());
     for (idx, row) in gb_rows.iter().enumerate() {
         let ctx = format!("grandBossLairs[{idx}]");
         let npc_id = tp_req_u32(row, "npcId", &path, &ctx)?;
-        let key = tp_req_str(row, "key", &path, &ctx)?;
-        if !seen_gb_keys.insert((npc_id, key.clone())) {
-            return Err(tp_schema_err(&path, format!("{ctx}: duplicate lair ({npc_id}, {key})")));
+        if !seen_gb_npcs.insert(npc_id) {
+            return Err(tp_schema_err(&path, format!("{ctx}: duplicate npcId {npc_id}")));
         }
+        let key = tp_req_str(row, "key", &path, &ctx)?;
         let item_id = tp_req_u32(row, "itemId", &path, &ctx)?;
         let item_count = tp_req_i64(row, "itemCount", &path, &ctx)?;
         if item_id == 0 || item_count <= 0 {

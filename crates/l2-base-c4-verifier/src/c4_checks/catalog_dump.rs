@@ -3502,9 +3502,36 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
 
     // 1. Load data-driven gatekeepers, Noblesse lists, Cruma Tower, Ziggurats, and Grand Boss lairs
     // from `data/World/c4_teleports.json` (fail loudly on missing or malformed schema).
+    const NOBLESSE_GATE_PASS_ID: u32 = 6651;
     let tp_path = data_dir.join("World").join("c4_teleports.json");
     let tp = read_json_value(&tp_path)?;
-    if val_u32(tp.get("schemaVersion")) != Some(1) {
+    let tp_req_u32 = |val: &Value, key: &str, ctx: &str| -> Result<u32, String> {
+        val_u32(val.get(key))
+            .ok_or_else(|| format!("{ctx}: missing or invalid u32 '{key}' in {}", tp_path.display()))
+    };
+    let tp_req_i32 = |val: &Value, key: &str, ctx: &str| -> Result<i32, String> {
+        val.get(key)
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| format!("{ctx}: missing or invalid i32 '{key}' in {}", tp_path.display()))
+    };
+    let tp_req_i64 = |val: &Value, key: &str, ctx: &str| -> Result<i64, String> {
+        val.get(key)
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("{ctx}: missing or invalid i64 '{key}' in {}", tp_path.display()))
+    };
+    let tp_req_nonempty_str = |val: &Value, key: &str, ctx: &str| -> Result<String, String> {
+        let s = val
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{ctx}: missing or invalid string '{key}' in {}", tp_path.display()))?;
+        if s.is_empty() {
+            return Err(format!("{ctx}: empty string '{key}' in {}", tp_path.display()));
+        }
+        Ok(s.to_string())
+    };
+
+    if tp_req_u32(&tp, "schemaVersion", "root")? != 1 {
         return Err(format!("invalid or missing schemaVersion in {}", tp_path.display()));
     }
 
@@ -3515,45 +3542,37 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
     if town_gks.is_empty() {
         return Err(format!("townGatekeepers is empty in {}", tp_path.display()));
     }
-    for gk in town_gks {
-        let npc_id = val_u32(gk.get("npcId"))
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(|| format!("invalid townGatekeepers npcId in {}", tp_path.display()))?;
+    let mut seen_town_npcs: BTreeSet<i32> = BTreeSet::new();
+    for (idx, gk) in town_gks.iter().enumerate() {
+        let gctx = format!("townGatekeepers[{idx}]");
+        let npc_id = i32::try_from(tp_req_u32(gk, "npcId", &gctx)?)
+            .map_err(|_| format!("{gctx}: npcId out of i32 range in {}", tp_path.display()))?;
+        if !seen_town_npcs.insert(npc_id) {
+            return Err(format!("{gctx}: duplicate npcId {npc_id} in {}", tp_path.display()));
+        }
         let dests = gk
             .get("destinations")
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("missing destinations for npc {npc_id} in {}", tp_path.display()))?;
-        for dest in dests {
-            let dest_name = val_str(dest.get("name"));
-            if dest_name.is_empty() {
-                return Err(format!("empty dest name for npc {npc_id} in {}", tp_path.display()));
+            .ok_or_else(|| format!("{gctx}: missing destinations for npc {npc_id} in {}", tp_path.display()))?;
+        if dests.is_empty() {
+            return Err(format!("{gctx}: empty destinations for npc {npc_id} in {}", tp_path.display()));
+        }
+        let mut seen_dest_ids: BTreeSet<u32> = BTreeSet::new();
+        for (didx, dest) in dests.iter().enumerate() {
+            let dctx = format!("{gctx}.destinations[{didx}]");
+            let id = tp_req_u32(dest, "id", &dctx)?;
+            if !seen_dest_ids.insert(id) {
+                return Err(format!("{dctx}: duplicate destination id {id} for npc {npc_id} in {}", tp_path.display()));
             }
-            let x = dest
-                .get("x")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-                .ok_or_else(|| format!("invalid dest x for npc {npc_id} in {}", tp_path.display()))?;
-            let y = dest
-                .get("y")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-                .ok_or_else(|| format!("invalid dest y for npc {npc_id} in {}", tp_path.display()))?;
-            let z = dest
-                .get("z")
-                .and_then(Value::as_i64)
-                .and_then(|v| i32::try_from(v).ok())
-                .ok_or_else(|| format!("invalid dest z for npc {npc_id} in {}", tp_path.display()))?;
-            let price = dest
-                .get("price")
-                .and_then(Value::as_i64)
-                .filter(|&p| p >= 0)
-                .ok_or_else(|| format!("invalid dest price for npc {npc_id} in {}", tp_path.display()))?;
-            let list_raw = val_str(dest.get("list"));
-            let list_name = if list_raw.is_empty() {
-                format!("gatekeeper_{npc_id}")
-            } else {
-                list_raw
-            };
+            let dest_name = tp_req_nonempty_str(dest, "name", &dctx)?;
+            let x = tp_req_i32(dest, "x", &dctx)?;
+            let y = tp_req_i32(dest, "y", &dctx)?;
+            let z = tp_req_i32(dest, "z", &dctx)?;
+            let price = tp_req_i64(dest, "price", &dctx)?;
+            if price < 0 {
+                return Err(format!("{dctx}: negative price {price} for npc {npc_id} in {}", tp_path.display()));
+            }
+            let list_name = tp_req_nonempty_str(dest, "list", &dctx)?;
             out.push(TeleportDump {
                 source: "gatekeeper".to_string(),
                 npc_id: Some(npc_id),
@@ -3570,65 +3589,40 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
         let nob = gk
             .get("noblesse")
             .and_then(Value::as_object)
-            .ok_or_else(|| format!("missing noblesse object for npc {npc_id} in {}", tp_path.display()))?;
+            .ok_or_else(|| format!("{gctx}: missing noblesse object for npc {npc_id} in {}", tp_path.display()))?;
         for cat in ["town", "field", "ssq"] {
             let rows = nob
                 .get(cat)
                 .and_then(Value::as_array)
                 .ok_or_else(|| {
-                    format!("missing noblesse.{cat} array for npc {npc_id} in {}", tp_path.display())
+                    format!("{gctx}: missing noblesse.{cat} array for npc {npc_id} in {}", tp_path.display())
                 })?;
-            for entry in rows {
-                let dest_name = val_str(entry.get("name"));
-                let x = entry
-                    .get("x")
-                    .and_then(Value::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or_else(|| {
-                        format!("invalid noblesse.{cat} x for npc {npc_id} in {}", tp_path.display())
-                    })?;
-                let y = entry
-                    .get("y")
-                    .and_then(Value::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or_else(|| {
-                        format!("invalid noblesse.{cat} y for npc {npc_id} in {}", tp_path.display())
-                    })?;
-                let z = entry
-                    .get("z")
-                    .and_then(Value::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or_else(|| {
-                        format!("invalid noblesse.{cat} z for npc {npc_id} in {}", tp_path.display())
-                    })?;
-                let pass_item_id = val_u32(entry.get("passItemId"))
-                    .filter(|&id| id > 0)
-                    .ok_or_else(|| {
-                        format!(
-                            "invalid noblesse.{cat} passItemId for npc {npc_id} in {}",
-                            tp_path.display()
-                        )
-                    })?;
-                let pass_cost = entry
-                    .get("passCost")
-                    .and_then(Value::as_i64)
-                    .filter(|&c| c > 0)
-                    .ok_or_else(|| {
-                        format!(
-                            "invalid noblesse.{cat} passCost for npc {npc_id} in {}",
-                            tp_path.display()
-                        )
-                    })?;
-                let adena_price = entry
-                    .get("adenaPrice")
-                    .and_then(Value::as_i64)
-                    .filter(|&p| p >= 0)
-                    .ok_or_else(|| {
-                        format!(
-                            "invalid noblesse.{cat} adenaPrice for npc {npc_id} in {}",
-                            tp_path.display()
-                        )
-                    })?;
+            let mut seen_nob_ids: BTreeSet<u32> = BTreeSet::new();
+            for (nidx, entry) in rows.iter().enumerate() {
+                let nctx = format!("{gctx}.noblesse.{cat}[{nidx}]");
+                let id = tp_req_u32(entry, "id", &nctx)?;
+                if !seen_nob_ids.insert(id) {
+                    return Err(format!("{nctx}: duplicate noblesse id {id} for npc {npc_id} in {}", tp_path.display()));
+                }
+                let dest_name = tp_req_nonempty_str(entry, "name", &nctx)?;
+                let x = tp_req_i32(entry, "x", &nctx)?;
+                let y = tp_req_i32(entry, "y", &nctx)?;
+                let z = tp_req_i32(entry, "z", &nctx)?;
+                let pass_item_id = tp_req_u32(entry, "passItemId", &nctx)?;
+                if pass_item_id != NOBLESSE_GATE_PASS_ID {
+                    return Err(format!(
+                        "{nctx}: invalid passItemId {pass_item_id}, expected {NOBLESSE_GATE_PASS_ID} in {}",
+                        tp_path.display()
+                    ));
+                }
+                let pass_cost = tp_req_i64(entry, "passCost", &nctx)?;
+                if pass_cost <= 0 {
+                    return Err(format!("{nctx}: non-positive passCost {pass_cost} in {}", tp_path.display()));
+                }
+                let adena_price = tp_req_i64(entry, "adenaPrice", &nctx)?;
+                if adena_price < 0 {
+                    return Err(format!("{nctx}: negative adenaPrice {adena_price} in {}", tp_path.display()));
+                }
                 out.push(TeleportDump {
                     source: "gatekeeper".to_string(),
                     npc_id: Some(npc_id),
@@ -3661,15 +3655,31 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
         .get("legacyNoblesse")
         .and_then(Value::as_array)
         .ok_or_else(|| format!("missing legacyNoblesse array in {}", tp_path.display()))?;
-    for entry in legacy_nob {
-        let dest_name = val_str(entry.get("name"));
-        let x = val_i32(entry.get("x"), 0);
-        let y = val_i32(entry.get("y"), 0);
-        let z = val_i32(entry.get("z"), 0);
-        let pass_item_id = val_u32(entry.get("passItemId"))
-            .filter(|&id| id > 0)
-            .ok_or_else(|| format!("invalid legacyNoblesse passItemId in {}", tp_path.display()))?;
-        let pass_cost = val_i64(entry.get("passCost"), 0);
+    if legacy_nob.is_empty() {
+        return Err(format!("legacyNoblesse is empty in {}", tp_path.display()));
+    }
+    let mut seen_legacy_ids: BTreeSet<u32> = BTreeSet::new();
+    for (idx, entry) in legacy_nob.iter().enumerate() {
+        let ctx = format!("legacyNoblesse[{idx}]");
+        let id = tp_req_u32(entry, "id", &ctx)?;
+        if !seen_legacy_ids.insert(id) {
+            return Err(format!("{ctx}: duplicate id {id} in {}", tp_path.display()));
+        }
+        let dest_name = tp_req_nonempty_str(entry, "name", &ctx)?;
+        let x = tp_req_i32(entry, "x", &ctx)?;
+        let y = tp_req_i32(entry, "y", &ctx)?;
+        let z = tp_req_i32(entry, "z", &ctx)?;
+        let pass_item_id = tp_req_u32(entry, "passItemId", &ctx)?;
+        if pass_item_id != NOBLESSE_GATE_PASS_ID {
+            return Err(format!(
+                "{ctx}: invalid passItemId {pass_item_id}, expected {NOBLESSE_GATE_PASS_ID} in {}",
+                tp_path.display()
+            ));
+        }
+        let pass_cost = tp_req_i64(entry, "passCost", &ctx)?;
+        if pass_cost <= 0 {
+            return Err(format!("{ctx}: non-positive passCost {pass_cost} in {}", tp_path.display()));
+        }
         out.push(TeleportDump {
             source: "gatekeeper".to_string(),
             npc_id: None,
@@ -3688,27 +3698,51 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
         .get("crumaTower")
         .and_then(Value::as_array)
         .ok_or_else(|| format!("missing crumaTower array in {}", tp_path.display()))?;
-    for gk in cruma_arr {
-        let npc_id = val_u32(gk.get("npcId"))
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(|| format!("invalid crumaTower npcId in {}", tp_path.display()))?;
+    if cruma_arr.is_empty() {
+        return Err(format!("crumaTower is empty in {}", tp_path.display()));
+    }
+    let mut seen_cruma_npcs: BTreeSet<i32> = BTreeSet::new();
+    for (idx, gk) in cruma_arr.iter().enumerate() {
+        let ctx = format!("crumaTower[{idx}]");
+        let npc_id = i32::try_from(tp_req_u32(gk, "npcId", &ctx)?)
+            .map_err(|_| format!("{ctx}: npcId out of i32 range in {}", tp_path.display()))?;
+        if !seen_cruma_npcs.insert(npc_id) {
+            return Err(format!("{ctx}: duplicate npcId {npc_id} in {}", tp_path.display()));
+        }
+        let _title = tp_req_nonempty_str(gk, "title", &ctx)?;
         let routes = gk
             .get("routes")
             .and_then(Value::as_array)
-            .ok_or_else(|| format!("missing crumaTower routes for {npc_id} in {}", tp_path.display()))?;
-        for route in routes {
-            let price = val_i64(route.get("price"), 0);
+            .ok_or_else(|| format!("{ctx}: missing crumaTower routes for {npc_id} in {}", tp_path.display()))?;
+        if routes.is_empty() {
+            return Err(format!("{ctx}: empty crumaTower routes for {npc_id} in {}", tp_path.display()));
+        }
+        let mut seen_route_ids: BTreeSet<u32> = BTreeSet::new();
+        for (ridx, route) in routes.iter().enumerate() {
+            let rctx = format!("{ctx}.routes[{ridx}]");
+            let id = tp_req_u32(route, "id", &rctx)?;
+            if !seen_route_ids.insert(id) {
+                return Err(format!("{rctx}: duplicate route id {id} for npc {npc_id} in {}", tp_path.display()));
+            }
+            let dest_name = tp_req_nonempty_str(route, "name", &rctx)?;
+            let x = tp_req_i32(route, "x", &rctx)?;
+            let y = tp_req_i32(route, "y", &rctx)?;
+            let z = tp_req_i32(route, "z", &rctx)?;
+            let price = tp_req_i64(route, "price", &rctx)?;
+            if price != 0 {
+                return Err(format!("{rctx}: expected free Cruma route (price=0), got {price} in {}", tp_path.display()));
+            }
             out.push(TeleportDump {
                 source: "special".to_string(),
                 npc_id: Some(npc_id),
                 list_name: Some("cruma_tower".to_string()),
-                dest_name: val_str(route.get("name")),
-                x: val_i32(route.get("x"), 0),
-                y: val_i32(route.get("y"), 0),
-                z: val_i32(route.get("z"), 0),
+                dest_name,
+                x,
+                y,
+                z,
                 price,
                 noblesse: false,
-                item_id: (price > 0).then_some(ADENA_ID),
+                item_id: None,
             });
         }
     }
@@ -3717,14 +3751,29 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
         .get("ziggurats")
         .and_then(Value::as_array)
         .ok_or_else(|| format!("missing ziggurats array in {}", tp_path.display()))?;
-    for ep in zig_arr {
-        let npc_id = val_u32(ep.get("npcId"))
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(|| format!("invalid ziggurat npcId in {}", tp_path.display()))?;
+    if zig_arr.is_empty() {
+        return Err(format!("ziggurats is empty in {}", tp_path.display()));
+    }
+    let mut seen_zig_npcs: BTreeSet<i32> = BTreeSet::new();
+    for (idx, ep) in zig_arr.iter().enumerate() {
+        let ctx = format!("ziggurats[{idx}]");
+        let npc_id = i32::try_from(tp_req_u32(ep, "npcId", &ctx)?)
+            .map_err(|_| format!("{ctx}: npcId out of i32 range in {}", tp_path.display()))?;
+        if !seen_zig_npcs.insert(npc_id) {
+            return Err(format!("{ctx}: duplicate npcId {npc_id} in {}", tp_path.display()));
+        }
+        let dungeon_name = tp_req_nonempty_str(ep, "dungeonName", &ctx)?;
         let outside = ep
             .get("outside")
             .and_then(Value::as_bool)
-            .ok_or_else(|| format!("invalid ziggurat outside bool for {npc_id} in {}", tp_path.display()))?;
+            .ok_or_else(|| format!("{ctx}: invalid ziggurat outside bool for {npc_id} in {}", tp_path.display()))?;
+        let seal = tp_req_u32(ep, "seal", &ctx)?;
+        if !matches!(seal, 1 | 2) {
+            return Err(format!("{ctx}: invalid seal {seal}, expected 1 or 2 in {}", tp_path.display()));
+        }
+        let x = tp_req_i32(ep, "x", &ctx)?;
+        let y = tp_req_i32(ep, "y", &ctx)?;
+        let z = tp_req_i32(ep, "z", &ctx)?;
         let (list_name, dir) = if outside {
             ("ziggurat_enter", "Enter")
         } else {
@@ -3734,10 +3783,10 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
             source: "seven_signs".to_string(),
             npc_id: Some(npc_id),
             list_name: Some(list_name.to_string()),
-            dest_name: format!("{} ({dir})", val_str(ep.get("dungeonName"))),
-            x: val_i32(ep.get("x"), 0),
-            y: val_i32(ep.get("y"), 0),
-            z: val_i32(ep.get("z"), 0),
+            dest_name: format!("{dungeon_name} ({dir})"),
+            x,
+            y,
+            z,
             price: 0,
             noblesse: false,
             item_id: None,
@@ -3748,23 +3797,42 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
         .get("grandBossLairs")
         .and_then(Value::as_array)
         .ok_or_else(|| format!("missing grandBossLairs array in {}", tp_path.display()))?;
-    for lair in gb_arr {
-        let npc_id = val_u32(lair.get("npcId"))
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(|| format!("invalid grandBossLairs npcId in {}", tp_path.display()))?;
-        let item_id = val_u32(lair.get("itemId"));
-        let item_count = val_i64(lair.get("itemCount"), 1);
+    if gb_arr.is_empty() {
+        return Err(format!("grandBossLairs is empty in {}", tp_path.display()));
+    }
+    let mut seen_gb_npcs: BTreeSet<i32> = BTreeSet::new();
+    for (idx, lair) in gb_arr.iter().enumerate() {
+        let ctx = format!("grandBossLairs[{idx}]");
+        let npc_id = i32::try_from(tp_req_u32(lair, "npcId", &ctx)?)
+            .map_err(|_| format!("{ctx}: npcId out of i32 range in {}", tp_path.display()))?;
+        if !seen_gb_npcs.insert(npc_id) {
+            return Err(format!("{ctx}: duplicate npcId {npc_id} in {}", tp_path.display()));
+        }
+        let _key = tp_req_nonempty_str(lair, "key", &ctx)?;
+        let _boss_id = tp_req_u32(lair, "bossId", &ctx)?;
+        let lair_name = tp_req_nonempty_str(lair, "lairName", &ctx)?;
+        let x = tp_req_i32(lair, "x", &ctx)?;
+        let y = tp_req_i32(lair, "y", &ctx)?;
+        let z = tp_req_i32(lair, "z", &ctx)?;
+        let item_id = tp_req_u32(lair, "itemId", &ctx)?;
+        let item_count = tp_req_i64(lair, "itemCount", &ctx)?;
+        if item_id == 0 || item_count <= 0 {
+            return Err(format!(
+                "{ctx}: invalid itemId={item_id} itemCount={item_count} in {}",
+                tp_path.display()
+            ));
+        }
         out.push(TeleportDump {
             source: "special".to_string(),
             npc_id: Some(npc_id),
             list_name: Some("grand_boss_lair".to_string()),
-            dest_name: val_str(lair.get("lairName")),
-            x: val_i32(lair.get("x"), 0),
-            y: val_i32(lair.get("y"), 0),
-            z: val_i32(lair.get("z"), 0),
-            price: if item_id.is_some() { item_count } else { 0 },
+            dest_name: lair_name,
+            x,
+            y,
+            z,
+            price: item_count,
             noblesse: false,
-            item_id,
+            item_id: Some(item_id),
         });
     }
 
