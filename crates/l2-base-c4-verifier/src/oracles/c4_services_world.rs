@@ -3551,9 +3551,9 @@ fn check_4_16_clan_hall_doors_and_catalog(
         // Live TCP DoorInfo (0x4c) checks for Cruma, Colosseum (open by default), Sepulcher, and Valakas doors.
         for &(label, door_id, spot, want_open, want_hp) in &[
             ("cruma", CRUMA_DOOR_ID, CRUMA_DOOR_SPOT, false, 150_000),
-            ("colosseum", COLOSSEUM_DOOR_ID, COLOSSEUM_DOOR_SPOT, true, 687_500),
-            ("sepulcher", SEPULCHER_DOOR_ID, SEPULCHER_DOOR_SPOT, false, 158_250),
-            ("valakas", VALAKAS_DOOR_ID, VALAKAS_DOOR_SPOT, false, 158_250),
+            ("colosseum", COLOSSEUM_DOOR_ID, COLOSSEUM_DOOR_SPOT, true, 550_000),
+            ("sepulcher", SEPULCHER_DOOR_ID, SEPULCHER_DOOR_SPOT, false, 126_600),
+            ("valakas", VALAKAS_DOOR_ID, VALAKAS_DOOR_SPOT, false, 126_600),
         ] {
             let seq = admin_teleport_and_appear(&mut owner, spot.0, spot.1, spot.2, ch_timeout)
                 .map_err(fail_msg)?;

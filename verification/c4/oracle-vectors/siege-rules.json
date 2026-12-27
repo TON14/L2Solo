@@ -2300,8 +2300,8 @@
       "arithmetic": "data_census",
       "inputs": {
         "samples": {
-          "gludioServiceDoor": 316500,
-          "gludioOuterDoor": 633000,
+          "gludioServiceDoor": 126600,
+          "gludioOuterDoor": 253200,
           "nonGludioServiceDoorsFrom158250": 0
         },
         "counts": {
@@ -2317,8 +2317,8 @@
       "expected": {
         "doorHpMatches": true,
         "countsMatch": true,
-        "gludioServiceDoor": 316500,
-        "gludioOuterDoor": 633000
+        "gludioServiceDoor": 126600,
+        "gludioOuterDoor": 253200
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -2342,7 +2342,7 @@
           },
           {
             "group": "service",
-            "hp": 316500,
+            "hp": 126600,
             "open": false
           }
         ],

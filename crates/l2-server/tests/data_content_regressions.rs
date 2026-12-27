@@ -197,14 +197,43 @@ fn issue_178_gludio_door_hp_and_manor_seed_6734() {
     };
     let gludio = expected_doors(GLUDIO_DEF.doors);
     for id in [19210007_u32, 19210008, 19210009] {
-        assert_eq!(gludio.get(&id), Some(&316_500_i64), "Gludio service door {id} HP");
+        assert_eq!(gludio.get(&id), Some(&126_600_i64), "Gludio service door {id} HP");
     }
-    // Positive control: outer Gludio doors already used the 2.5x C4 castle policy (253200 * 2.5).
-    assert_eq!(gludio.get(&19210001), Some(&633_000_i64));
-    // Every non-Gludio castle service door also uses 316500.
+    // Positive control: Gludio outer doors use canonical C4 HP (253200, without legacy 2.5x scaling).
+    assert_eq!(gludio.get(&19210001), Some(&253_200_i64));
+    // Non-Gludio castle service doors must not retain legacy 1.25x, 2.5x, or 15x multipliers.
     for castle in CASTLE_DEFS {
         for door in castle.doors.iter().filter(|door| door.group == "service") {
-            assert_ne!(door.hp, 158_250, "castle {} door {} still half HP", castle.id, door.id);
+            assert_ne!(door.hp, 158_250, "castle {} door {} still 1.25x HP", castle.id, door.id);
+            assert_ne!(door.hp, 316_500, "castle {} door {} still 2.5x HP", castle.id, door.id);
+            assert_ne!(door.hp, 8_146_080, "castle {} door {} still 15x HP", castle.id, door.id);
+        }
+    }
+    let aden = expected_doors(CASTLE_DEFS.iter().find(|c| c.id == 5).expect("Aden").doors);
+    for id in [24180018_u32, 24180019, 24180020, 24180021] {
+        assert_eq!(aden.get(&id), Some(&543_072_i64), "Aden side door {id} HP");
+    }
+    for id in [24180007_u32, 24180008, 24180009, 24180010, 24180012, 24180013, 24180014, 24180015, 24180016] {
+        assert_eq!(aden.get(&id), Some(&90_521_i64), "Aden service door {id} exact C4 HP");
+    }
+    // World/dungeon doors must match vanilla C4 HP (no legacy 1.25x scaling).
+    for (file, expected_len, expected_hp) in [
+        ("World/garden_of_eva_doors.json", 24usize, 150_000_i64),
+        ("World/colosseum_doors.json", 4, 550_000),
+        ("World/sepulcher_doors.json", 24, 126_600),
+        ("World/valakas_doors.json", 3, 126_600),
+        ("World/cruma_doors.json", 3, 150_000),
+    ] {
+        let json = read_json(file);
+        let doors = array(&json, "doors");
+        assert_eq!(doors.len(), expected_len, "{file} door count");
+        for door in doors {
+            assert_eq!(
+                door.get("maxHp").and_then(Value::as_i64),
+                Some(expected_hp),
+                "{file} door {:?}",
+                door.get("id")
+            );
         }
     }
     let seed = manor::seed_by_id(6734).expect("Goddard Lv70 seed 6734 must exist");

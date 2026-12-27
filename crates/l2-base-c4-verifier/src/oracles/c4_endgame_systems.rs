@@ -10341,9 +10341,9 @@ fn capture_gludio_castle_live(
             format!("door_oid={door_oid} attackable={door_attackable} max_hp={door_max_hp}"),
         ));
     }
-    if door_max_hp != 1_266 {
+    if door_max_hp != 506 {
         return Err(fail_ev(
-            "Gludio outer gate scaled max_hp mismatch (expected 633000 * 0.002 = 1266)",
+            "Gludio outer gate scaled max_hp mismatch (expected 253200 * 0.002 = 506)",
             format!("max_hp={door_max_hp}"),
         ));
     }
@@ -10477,9 +10477,9 @@ fn capture_gludio_castle_live(
 
 fn check_d7_castle_siege_full_loop(config: &OracleConfig) -> Result<String, (String, Option<String>)> {
     // Assert canonical C4 defaults remain unmodified.
-    if GLUDIO_DEF.doors[0].hp != 633_000
+    if GLUDIO_DEF.doors[0].hp != 253_200
         || GLUDIO_DEF.artifact.npc_id != GLUDIO_ARTIFACT_ID as u32
-        || scale_siege_door_hp(633_000, DEFAULT_SIEGE_DOOR_HP_SCALE) != 633_000
+        || scale_siege_door_hp(253_200, DEFAULT_SIEGE_DOOR_HP_SCALE) != 253_200
     {
         return Err(fail_msg("canonical Gludio C4 defaults drifted"));
     }
@@ -10893,7 +10893,7 @@ fn check_d7_castle_siege_full_loop(config: &OracleConfig) -> Result<String, (Str
         return Err(fail_msg("d7.castle_siege_full_loop server did not exit cleanly"));
     }
     Ok(format!(
-        "Gludio siege full loop verified: clan={clan_id} reg->start->gate(1266HP)->Seal246->persist->Chamberlain->Strider(Lv54 reject->Lv55)->Wyvern(12621,lock,UI/CI,death)"
+        "Gludio siege full loop verified: clan={clan_id} reg->start->gate(506HP)->Seal246->persist->Chamberlain->Strider(Lv54 reject->Lv55)->Wyvern(12621,lock,UI/CI,death)"
     ))
 }
 
