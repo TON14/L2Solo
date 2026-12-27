@@ -1003,8 +1003,23 @@ impl GeodataWorld {
         let local_y = y - ((ry - REGION_OFFSET_Y) << 15);
         let mut slot = CellSlot::new();
         Self::decode_cell_from_region(region, local_x, local_y, &mut slot);
+        if slot.n <= 1 {
+            return Some(false);
+        }
         let upper = z.saturating_add(clearance.max(0));
-        let blocked = (0..slot.n).any(|i| slot.z[i] > z && slot.z[i] <= upper);
+        let floor_idx = slot
+            .nearest_layer(f64::from(z))
+            .filter(|&l| slot.z[l].abs_diff(z) <= 64);
+        let blocked = (0..slot.n).any(|i| {
+            if Some(i) == floor_idx {
+                return false;
+            }
+            let lz = slot.z[i];
+            match floor_idx {
+                Some(fi) => lz > slot.z[fi] && lz <= upper,
+                None => lz > z && lz <= upper,
+            }
+        });
         Some(blocked)
     }
 
@@ -3160,10 +3175,23 @@ mod tests {
         world.register_missing_region(20, 18).unwrap();
         assert_eq!(world.has_ceiling_within(100, 100, -300, 300), None);
 
-        // Single floor layer at z = -300: open sky.
+        // Single floor layer at z = -300 (even queried 1u below floor): open sky.
         let (idx, bytes) = flat_region(-300);
         world.register_region(20, 18, idx, bytes).unwrap();
         assert_eq!(world.has_ceiling_within(100, 100, -300, 300), Some(false));
+        assert_eq!(world.has_ceiling_within(100, 100, -301, 300), Some(false));
+
+        // Multilayer cell with distant high ceiling: [-304, 1000] queried at z = -305 excludes own floor layer.
+        let cell_far = multilayer_cell_bytes(&[(-304, 15), (1000, 15)]);
+        let idx_far = vec![0i32; 65536];
+        let mut bytes_far = vec![2u8];
+        bytes_far.extend_from_slice(&cell_far);
+        let single_far = multilayer_cell_bytes(&[(-304, 15)]);
+        for _ in 1..64 {
+            bytes_far.extend_from_slice(&single_far);
+        }
+        world.register_region(20, 18, idx_far, bytes_far).unwrap();
+        assert_eq!(world.has_ceiling_within(0, 0, -305, 300), Some(false));
 
         // Multilayer cell: Z values quantized to multiples of 8 (-304 and 0 -> delta 304).
         let cell_two = multilayer_cell_bytes(&[(-304, 15), (0, 15)]);
@@ -3178,6 +3206,7 @@ mod tests {
         world.register_region(20, 18, idx2, bytes2).unwrap();
         assert_eq!(world.has_ceiling_within(0, 0, -304, 304), Some(true));
         assert_eq!(world.has_ceiling_within(0, 0, -304, 303), Some(false));
+        assert_eq!(world.has_ceiling_within(0, 0, -305, 305), Some(true));
         assert_eq!(world.has_ceiling_within(0, 0, -504, 300), Some(true));
         assert_eq!(world.has_ceiling_within(0, 0, -504, 199), Some(false));
         assert_eq!(world.has_ceiling_within(0, 0, 0, 300), Some(false));

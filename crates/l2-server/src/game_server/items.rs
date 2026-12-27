@@ -3581,7 +3581,7 @@ mod tests {
         assert!(!super::skill_requirements::reject_item_skill_cond_if_unmet(
             &rt.world_data, &rt.store, &mut state, 1, 2025, 1, &mut out_cond
         ));
-        // Real Raid Blessing (5803 -> 2168 lv1) item use on lv25 actor must NOT consume item.
+        // Real Raid Blessing (5703 -> 2168 lv1) item use on lv25 actor must NOT consume item.
         let charm_ng = store
             .lock()
             .unwrap()
@@ -3648,6 +3648,184 @@ mod tests {
                 &rt.world_data, &rt.store, &mut state, 1, 4289
             ),
             None
+        );
+
+        // Positive controls for op_home (2177 clan hall, 2178 castle).
+        let clan_id = store
+            .lock()
+            .unwrap()
+            .create_clan("HomeTestClan", char_id)
+            .unwrap()
+            .id;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = clan_id;
+        store
+            .lock()
+            .unwrap()
+            .upsert_clan_hall(&crate::persistence::ClanHallRow {
+                hall_id: 21,
+                owner_clan_id: clan_id,
+                state: 2,
+                auction_end_at: 0,
+                minimum_bid: 0,
+                deposit: 0,
+                rent_due_at: 0,
+                cost_fail: 0,
+                auto_sell_flag: false,
+                auto_sell_at: 0,
+                last_cancel_at: 0,
+                round: 0,
+                door_open: false,
+                hp_level: 0,
+                mp_level: 0,
+                exp_level: 0,
+                support_level: 0,
+                teleport_level: 0,
+                item_level: 0,
+                service_due_at: 0,
+                next_rent_retry_at: 0,
+            })
+            .expect("seed owned clan hall for 2177 positive control");
+        assert!(
+            !super::skill_requirements::reject_item_skill_cond_if_unmet(
+                &rt.world_data, &rt.store, &mut state, 1, 2177, 1, &mut out_cond
+            ),
+            "clan owning clan hall 21 must pass op_home (2177)"
+        );
+        let now_ms = state.epoch_now_ms();
+        super::siege::ensure_castles_initialized(&mut state.sim, &store, now_ms);
+        state.sim.sieges[0].owner_clan_id = Some(clan_id);
+        assert!(
+            !super::skill_requirements::reject_item_skill_cond_if_unmet(
+                &rt.world_data, &rt.store, &mut state, 1, 2178, 1, &mut out_cond
+            ),
+            "clan owning castle must pass op_home (2178)"
+        );
+
+        // Regression for check_level (2168:1 self-target): must check actor level, NOT session.target_id.
+        let spawn_xyz = {
+            let s = state.hot_world.get_entity(char_id as u32).unwrap();
+            (s.x as i32, s.y as i32, s.z as i32)
+        };
+        let make_npc = |st: &mut WorldState, lv: i32| -> u32 {
+            let oid = st.npc_world.allocate_id();
+            let mut tmpl = rt
+                .world_data
+                .npc_templates
+                .values()
+                .next()
+                .expect("loaded npc template")
+                .as_ref()
+                .clone();
+            tmpl.level = lv;
+            st.npc_world.npcs.insert(
+                oid,
+                super::npc_world::NpcInstance {
+                    id: oid,
+                    template: Arc::new(tmpl),
+                    blueprint: None,
+                    head: 0,
+                    dead: false,
+                    state_run: false,
+                    state_attack: false,
+                    show_summon_animation: false,
+                    combat: None,
+                    spoil: None,
+                    sown: None,
+                    home_x: spawn_xyz.0,
+                    home_y: spawn_xyz.1,
+                    home_z: spawn_xyz.2,
+                },
+            );
+            oid
+        };
+        let mob_lv10 = make_npc(&mut state, 10);
+        let mob_lv50 = make_npc(&mut state, 50);
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 70;
+        state.sessions.get_mut(&1).unwrap().target_id = Some(mob_lv10 as i32);
+        assert!(
+            super::skill_requirements::reject_item_skill_cond_if_unmet(
+                &rt.world_data, &rt.store, &mut state, 1, 2168, 1, &mut out_cond
+            ),
+            "lv70 actor targeting lv10 mob must still be rejected on self-targeted 2168:1"
+        );
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 10;
+        state.sessions.get_mut(&1).unwrap().target_id = Some(mob_lv50 as i32);
+        assert!(
+            !super::skill_requirements::reject_item_skill_cond_if_unmet(
+                &rt.world_data, &rt.store, &mut state, 1, 2168, 1, &mut out_cond
+            ),
+            "lv10 actor targeting lv50 mob must still be allowed on self-targeted 2168:1"
+        );
+
+        // Negative control for op_use_firecracker (2025): loaded multilayer ceiling blocks
+        // on_use_consumable_skill_item and preserves the Large Firecracker (6407).
+        let rx = l2_geodata_core::region_x_of(spawn_xyz.0);
+        let ry = l2_geodata_core::region_y_of(spawn_xyz.1);
+        let floor_z = ((spawn_xyz.2 / 8) * 8) as i16;
+        let ceil_z = floor_z.saturating_add(160);
+        let mut cell = vec![2u8];
+        for _ in 0..64 {
+            cell.push(2u8);
+            for z in [floor_z, ceil_z] {
+                let raw = ((((z / 8) as i16) << 4) as u16 & 0xFFF0) | 0x000F;
+                cell.extend_from_slice(&raw.to_le_bytes());
+            }
+        }
+        state
+            .geodata
+            .register_test_region(rx, ry, vec![0i32; 65536], cell)
+            .expect("register ceiling test region");
+        let firecracker = store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 6407,
+                    name: "Large Firecracker".to_string(),
+                    amount: 1,
+                    slot: 0,
+                    enchant: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|it| it.self_id == 6407)
+            .unwrap()
+            .id;
+        let mut out_fc = Vec::new();
+        rt.on_use_consumable_skill_item(
+            &mut state,
+            1,
+            char_id,
+            firecracker,
+            l2_items_core::item_skills::ItemSkillDef {
+                self_id: 6407,
+                skill_id: 2025,
+                level: 1,
+                consume: true,
+                handler: None,
+                food_for: &[],
+                teleport: None,
+                npc_id: None,
+                summon_type: None,
+                grade: None,
+            },
+            &mut out_fc,
+        );
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .find(|it| it.id == firecracker)
+                .map(|it| it.amount),
+            Some(1),
+            "indoor ceiling within 300u must reject firecracker 6407 (2025) without consuming it"
         );
     }
 }

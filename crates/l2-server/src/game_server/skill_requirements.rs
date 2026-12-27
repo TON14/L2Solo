@@ -193,6 +193,7 @@ fn requirement_failure_text(
 /// `check_level`, `op_use_firecracker`) shared by active-skill casts and
 /// consumable skill items (`items.rs::on_use_consumable_skill_item`).
 fn evaluate_item_and_env_conds(
+    world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     conn_id: u64,
@@ -229,7 +230,24 @@ fn evaluate_item_and_env_conds(
     } else {
         true
     };
-    let target_level = if check_level_range_for_skill(skill_id, skill_level).is_some() {
+    let is_self_target = skill_id == 2168
+        || u32::try_from(skill_id)
+            .ok()
+            .and_then(|sid| world_data.skill_def(sid))
+            .and_then(|def| {
+                let lv = def.resolve_level_def(skill_level)?;
+                Some(resolve_rule(
+                    skill_id,
+                    lv.level,
+                    &def.name,
+                    lv.power,
+                    f64::from(def.buff),
+                    def.spell,
+                    f64::from(def.distance),
+                ))
+            })
+            .is_some_and(|sem| sem.target == "self");
+    let target_level = if !is_self_target && check_level_range_for_skill(skill_id, skill_level).is_some() {
         target_sel
             .and_then(|tid| {
                 state
@@ -269,7 +287,7 @@ fn evaluate_item_and_env_conds(
 /// (`items.rs::on_use_consumable_skill_item`). Sends `ActionFailed` + `Speak`
 /// when rejected and returns `true`.
 pub(super) fn reject_item_skill_cond_if_unmet(
-    _world_data: &LoadedWorldData,
+    world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     conn_id: u64,
@@ -277,7 +295,8 @@ pub(super) fn reject_item_skill_cond_if_unmet(
     skill_level: i32,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
-    let Some(message) = evaluate_item_and_env_conds(store, state, conn_id, skill_id, skill_level)
+    let Some(message) =
+        evaluate_item_and_env_conds(world_data, store, state, conn_id, skill_id, skill_level)
     else {
         return false;
     };
@@ -377,7 +396,10 @@ pub(super) fn active_skill_requirement_failure(
     } else {
         true
     };
-    let target_level = if check_level_range_for_skill(skill_id, level).is_some() {
+    let target_level = if semantic.target != "self"
+        && skill_id != 2168
+        && check_level_range_for_skill(skill_id, level).is_some()
+    {
         state
             .sessions
             .get(&conn_id)
