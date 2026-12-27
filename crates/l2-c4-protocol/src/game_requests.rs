@@ -2245,7 +2245,7 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(4)]
+    #[kani::unwind(6)]
     fn decode_ext_opcode_contract() {
         let mut buf: [u8; 11] = [0xd0; 11];
         let tail: [u8; 10] = kani::any();
@@ -2275,22 +2275,22 @@ mod proofs {
                 }
             }
             _ => {
+                // Exclude terminated symbolic buffers before calling decode_game_request so CBMC
+                // never executes String::from_utf16_lossy on symbolic UTF-16LE code units.
+                if sub == 4 {
+                    let has_nul = (buf[3] == 0 && buf[4] == 0)
+                        || (buf[5] == 0 && buf[6] == 0)
+                        || (buf[7] == 0 && buf[8] == 0)
+                        || (buf[9] == 0 && buf[10] == 0);
+                    kani::assume(!has_nul);
+                }
                 let res = decode_game_request(&buf[..11]);
                 let exp_a = i32::from_le_bytes([buf[3], buf[4], buf[5], buf[6]]);
                 let exp_b = i32::from_le_bytes([buf[7], buf[8], buf[9], buf[10]]);
                 match sub {
                     4 => {
-                        let has_nul = (buf[3] == 0 && buf[4] == 0)
-                            || (buf[5] == 0 && buf[6] == 0)
-                            || (buf[7] == 0 && buf[8] == 0)
-                            || (buf[9] == 0 && buf[10] == 0);
-                        if has_nul {
-                            assert!(matches!(res, Ok(GameRequest::ChangePartyLeader { .. })));
-                            kani::cover!(true, "ext sub=4 decoded");
-                        } else {
-                            assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                            kani::cover!(true, "ext sub=4 unterminated");
-                        }
+                        assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
+                        kani::cover!(true, "ext sub=4 unterminated");
                     }
                     5 => {
                         match res {
@@ -2329,6 +2329,19 @@ mod proofs {
                 }
             }
         }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn decode_ext_change_party_leader_terminated() {
+        let lead_buf = [0xd0u8, 0x04, 0x00, b'A', 0x00, b'b', 0x00, 0x00, 0x00];
+        match decode_game_request(&lead_buf) {
+            Ok(GameRequest::ChangePartyLeader { name }) => {
+                assert_eq!(name.as_bytes(), b"Ab");
+            }
+            _ => panic!("concrete ext sub=4 must decode ChangePartyLeader"),
+        }
+        kani::cover!(true, "ext sub=4 decoded");
     }
 
     #[kani::proof]

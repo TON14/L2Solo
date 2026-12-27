@@ -1397,6 +1397,9 @@ impl GameRuntime {
             return;
         };
         if let Some(s) = state.sessions.get_mut(&conn_id) {
+            s.active_npc_shop = None;
+            s.active_npc_sell_shop = None;
+            s.active_merchant_trade = None;
             s.viewed_manufacture_crafter = Some(crafter_id);
         }
         queue_send(&mut state.sessions, conn_id, &list_pkt, outbound);
