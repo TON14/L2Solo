@@ -822,7 +822,7 @@ mod tests {
         assert_eq!(select_siege_restart_destination(false, true, true), "massPlatform");
         assert_eq!(select_siege_restart_destination(false, true, false), "defenderCastle");
         assert_eq!(select_siege_restart_destination(false, false, true), "town");
-        assert_eq!(evaluate_siege_guard_respawn(&[("outer", 0, true), ("service", 316_500, false)], false, true), (true, false, true));
+        assert_eq!(evaluate_siege_guard_respawn(&[("outer", 0, true), ("service", 126_600, false)], false, true), (true, false, true));
         assert_eq!(evaluate_siege_guard_respawn(&[("outer", 100, false)], true, true), (false, true, false));
         assert_eq!(evaluate_siege_guard_respawn(&[("outer", 100, true)], true, false), (true, false, false));
 
@@ -852,10 +852,10 @@ mod tests {
         assert!(check_wyvern_mount(true, true, false, true, 0, 10).is_err());
         assert!(check_wyvern_mount(true, true, false, true, 55, 9).is_err());
 
-        assert_eq!(scale_siege_door_hp(633_000, DEFAULT_SIEGE_DOOR_HP_SCALE), 633_000);
-        assert_eq!(scale_siege_door_hp(633_000, 0.002), 1_266);
-        assert_eq!(scale_siege_door_hp(633_000, 0.0), 633_000);
-        assert_eq!(scale_siege_door_hp(633_000, f64::NAN), 633_000);
+        assert_eq!(scale_siege_door_hp(253_200, DEFAULT_SIEGE_DOOR_HP_SCALE), 253_200);
+        assert_eq!(scale_siege_door_hp(253_200, 0.002), 506);
+        assert_eq!(scale_siege_door_hp(253_200, 0.0), 253_200);
+        assert_eq!(scale_siege_door_hp(253_200, f64::NAN), 253_200);
         assert_eq!(scale_siege_door_hp(10, 0.0001), 1);
         assert_eq!(scale_siege_door_hp(0, 0.5), 0);
 

@@ -15298,9 +15298,9 @@ fn run_live_siege_artifacts_capture_e2e(
     config: &OracleConfig,
     base_timeout: Duration,
 ) -> Result<String, String> {
-    if GLUDIO_DEF.doors[0].hp != 633_000
+    if GLUDIO_DEF.doors[0].hp != 253_200
         || GLUDIO_DEF.artifact.npc_id != u32::try_from(SIEGE_GLUDIO_ARTIFACT_ID).unwrap_or(0)
-        || scale_siege_door_hp(633_000, DEFAULT_SIEGE_DOOR_HP_SCALE) != 633_000
+        || scale_siege_door_hp(253_200, DEFAULT_SIEGE_DOOR_HP_SCALE) != 253_200
     {
         return Err("canonical Gludio C4 defaults drifted".to_string());
     }

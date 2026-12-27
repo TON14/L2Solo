@@ -27091,7 +27091,7 @@
           "canHarm"
         ]
       },
-      "dataAudit": "Siege catalog census from l2-siege-core catalog_data instances and data_content_regressions tests: 80 doors, 35 towers, 37 NPC templates, 4 distinct guard skill ids (GUARD_SKILLS 82 rows / 37 distinct guard NPCs / skill ids 4026, 4027, 4045, 4290); Gludio service door HP 316500 and outer door HP 633000; all non-Gludio service doors differ from 158250; 7 castles, 8 artifacts, 38 support/mercenary/gate rows in data/World/c4_castle_services.json (verified in oracle-vectors/siege-rules.json); structureDataValid enforces the row schema and counts.",
+      "dataAudit": "Siege catalog census from l2-siege-core catalog_data instances and data_content_regressions tests: 80 doors, 35 towers, 37 NPC templates, 4 distinct guard skill ids (GUARD_SKILLS 82 rows / 37 distinct guard NPCs / skill ids 4026, 4027, 4045, 4290); Gludio service door HP 126600 and outer door HP 253200; all non-Gludio service doors differ from 158250; 7 castles, 8 artifacts, 38 support/mercenary/gate rows in data/World/c4_castle_services.json (verified in oracle-vectors/siege-rules.json); structureDataValid enforces the row schema and counts.",
       "leanSpecModule": "formal/c4-spec/C4Spec/Siege.lean",
       "leanStatus": "data-invariant",
       "refinementStatus": "none",
@@ -68602,7 +68602,7 @@
       ]
     },
     "oracle-vectors/siege-rules.json": {
-      "sha256": "9fbf935161a2e0c8efb0c99d5aa970f41972f2ec92b5e45ba30a15b5ba16dbb2",
+      "sha256": "062af90362f19ca269e84b4675fa60ce5af567865bc2fe72565f82da65198ddc",
       "rules": [
         "siege.registration_eligibility",
         "siege.side_and_participant",
