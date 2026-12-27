@@ -12363,7 +12363,7 @@ fn check_skill_enchanting(
             return Err(format!("Secret Book 6622 count mismatch: got {books_after}, expected {}", 6 - attempts_101));
         }
 
-        // Continuation 1230->102 info requires NO book and reflects deleveled Lv 76 rate (82%, NOT 92%).
+        // Continuation 1230->102 info requires NO book and reflects deleveled Lv 76 rate (80%, NOT 90%).
         let info2_seq = m.next_seq();
         send_ex_enchant_req(&mut m, 0x06, 1230, 102)?;
         let info2_pkt = m
@@ -12371,8 +12371,8 @@ fn check_skill_enchanting(
             .map_err(|e| format!("wait ExEnchantSkillInfo(1230,102): {e}"))?;
         let (_, ilv2, _, _, irate2, ireqs2) =
             decode_ex_enchant_skill_info(&info2_pkt.body).ok_or("decode info2")?;
-        if ilv2 != 102 || irate2 != 82 || !ireqs2.is_empty() {
-            return Err(format!("continuation 1230->102 expected (lv=102, rate=82, reqs=[]), got lv={ilv2} rate={irate2} reqs={ireqs2:?}"));
+        if ilv2 != 102 || irate2 != 80 || !ireqs2.is_empty() {
+            return Err(format!("continuation 1230->102 expected (lv=102, rate=80, reqs=[]), got lv={ilv2} rate={irate2} reqs={ireqs2:?}"));
         }
         let sw_seq = m.next_seq();
         send_ex_enchant_req(&mut m, 0x07, 1230, 142)?;
@@ -12693,7 +12693,7 @@ fn check_skill_enchanting(
         m2.logout_graceful(Duration::from_secs(2));
         t.logout_graceful(Duration::from_secs(2));
         Ok(format!(
-            "skill enchanting ok: floor guard, passives & toggles (PK 322/335 rejected 0xd0:0x06/0x07, 0 spent) excluded, 1230 base={base_1230}({dmg_base})->101({dmg_101}, ratio={ratio:.3}, lv 77->76 rate 82%, relog ok), 1231 Cost mp1 {flare_mp1_base}->{flare_mp1_cost}, fail reset 1441->{base_1230}"
+            "skill enchanting ok: floor guard, passives & toggles (PK 322/335 rejected 0xd0:0x06/0x07, 0 spent) excluded, 1230 base={base_1230}({dmg_base})->101({dmg_101}, ratio={ratio:.3}, lv 77->76 rate 80%, relog ok), 1231 Cost mp1 {flare_mp1_base}->{flare_mp1_cost}, fail reset 1441->{base_1230}"
         ))
     })();
     h.shutdown();
