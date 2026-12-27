@@ -832,3 +832,44 @@ fn c4_skills_exclude_non_c4_leaks_and_match_canonical_params() {
     }
     assert_eq!(mp_of(7006, 13), 239.0);
 }
+
+#[test]
+fn c4_npc_con_scaled_max_hp_for_guards_summons_and_half_hp_mobs() {
+    // Runtime maxHp stores CON-scaled C4 values (CON 43 => +58%) because
+    // NpcTemplate::effective_max_hp only applies strong_type_max_hp_mul.
+    let world = load_world();
+    let expected: &[(u32, &str, f64)] = &[
+        (7039, "Gilbert", 4551.0),
+        (12006, "Cat The Cat A", 978.0),
+        (12411, "Cat The Cat J", 4887.0),
+        (12438, "Unicorn Boxer J", 4887.0),
+        (12184, "Dark Panther A", 1826.0),
+        (12192, "Reanimated Man A", 2915.0),
+        (12194, "Corrupted Man A", 2490.0),
+        (7732, "Ol Mahum Pilgrim", 1279.0),
+        (922, "Maille Lizardman Warrior", 385.0),
+        // Positive controls: unchanged CON-scaled guard and monster templates.
+        (8292, "Andrei", 4551.0),
+        (122, "Aracne", 2245.18),
+    ];
+    for &(id, name, expected_hp) in expected {
+        let tmpl = world
+            .npc_templates
+            .get(&id)
+            .unwrap_or_else(|| panic!("missing NPC template {id}"));
+        assert_eq!(tmpl.name, name, "npc {id} name");
+        assert_eq!(tmpl.base_con, 43, "npc {id} base_con");
+        assert_eq!(tmpl.strong_type_max_hp_mul, 1.0, "npc {id} strong_type_max_hp_mul");
+        assert_eq!(tmpl.max_hp, expected_hp, "npc {id} max_hp");
+        assert_eq!(
+            tmpl.effective_max_hp(),
+            expected_hp.round(),
+            "npc {id} effective_max_hp"
+        );
+    }
+    // Both town guard Gilbert (7039) and Goddard guard Andrei (8292) share level 80 C4 guard HP.
+    assert_eq!(
+        world.npc_templates[&7039].effective_max_hp(),
+        world.npc_templates[&8292].effective_max_hp()
+    );
+}

@@ -5828,7 +5828,7 @@ mod tests {
                 atk_radius: 40,
                 walk_spd: 80,
                 run_spd: 120,
-                max_hp: 399.522109826547,
+                max_hp: 978.0,
                 max_mp: 218.52,
                 rev_hp: 3.5,
                 rev_mp: 1.5,
