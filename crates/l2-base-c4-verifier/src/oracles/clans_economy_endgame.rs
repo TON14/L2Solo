@@ -17036,7 +17036,12 @@ fn audit_clan_hall_catalog_static(
             .and_then(Value::as_i64)
             .filter(|&v| v > 0)
             .ok_or_else(|| format!("catalog hall missing positive id: {h}"))?;
-        let auctionable = h.get("auctionable").and_then(Value::as_bool).unwrap_or(true);
+        let auctionable = h
+            .get("auctionable")
+            .map_or(Ok(true), |v| {
+                v.as_bool()
+                    .ok_or_else(|| format!("hall {id} invalid non-boolean auctionable: {v}"))
+            })?;
         if !seen_all_ids.insert(id) {
             return Err(format!("duplicate clan hall id={id} in catalog.json"));
         }
@@ -17060,7 +17065,13 @@ fn audit_clan_hall_catalog_static(
         let grade = h
             .get("grade")
             .and_then(Value::as_i64)
-            .filter(|&g| if auctionable { (1..=3).contains(&g) } else { g > 0 })
+            .filter(|&g| {
+                if auctionable {
+                    (1..=3).contains(&g)
+                } else {
+                    (31..=33).contains(&g)
+                }
+            })
             .ok_or_else(|| format!("hall {id} invalid grade"))?;
         let minimum_bid = h
             .get("minimumBid")
@@ -19140,6 +19151,35 @@ mod tests {
         let one_hall = serde_json::json!({ "halls": [full_cat["halls"][0].clone()] });
         let one_door = serde_json::json!([full_doors[0].clone()]);
         assert!(audit_clan_hall_catalog_static(&mk_fixture("trunc", one_hall, one_door)).is_err());
+
+        let mut bad_contestable_grade = full_cat.clone();
+        if let Some(h) = bad_contestable_grade["halls"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|h| h["id"] == 21)
+        {
+            h["grade"] = serde_json::json!(1);
+        }
+        assert!(
+            audit_clan_hall_catalog_static(&mk_fixture(
+                "bad_contestable_grade",
+                bad_contestable_grade,
+                full_doors.clone()
+            ))
+            .is_err()
+        );
+
+        let mut bad_auctionable = full_cat.clone();
+        bad_auctionable["halls"][0]["auctionable"] = serde_json::json!("false");
+        assert!(
+            audit_clan_hall_catalog_static(&mk_fixture(
+                "bad_auctionable",
+                bad_auctionable,
+                full_doors.clone()
+            ))
+            .is_err()
+        );
 
         let mut doors_57 = full_doors.as_array().unwrap().clone();
         doors_57.pop();

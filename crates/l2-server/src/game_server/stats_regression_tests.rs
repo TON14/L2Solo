@@ -1102,7 +1102,7 @@ fn weight_penalty_thresholds_etc_status_stats_and_action_restrictions() {
         ids.push((grade, id));
     }
     // Extra grade-2 character for the pickup -> grade-3 cast interruption test:
-    // 35 Heavy Swords = 53200 (78.7%); picking up 2 packages (1500) crosses 80%.
+    // 35 Heavy Swords = 53200 (78.7%); picking up 2 lumps (2000) crosses 80%.
     let w5 = env.seed_character(
         "headless_w5",
         "WeightHero5",
