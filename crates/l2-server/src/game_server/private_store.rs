@@ -2260,7 +2260,7 @@ mod tests {
         assert_matches_store_golden("wh.wilford.NpcHtml", "NpcHtml", &html_pkt);
 
         let mut dep_rows = Vec::new();
-        for (idx, &(sid, amt)) in [(10u32, 1i64), (57, 5777), (1060, 14), (1835, 1000)]
+        for (idx, &(sid, amt)) in [(10u32, 1i64), (57, 5777), (1060, 14), (1835, 1000), (5588, 1)]
             .iter()
             .enumerate()
         {

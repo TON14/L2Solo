@@ -1818,8 +1818,9 @@ fn create_item_quiver_recipes_consume_crystal_and_create_arrows() {
     assert!(first_items < user_info && user_info < award_items, "ItemsList -> UserInfo -> ItemsList: {ops:?}");
     assert!(first_items < award_items && ops[first_items..user_info].contains(&0x0e), "load StatusUpdate between consume and award: {ops:?}");
 
-    // Mid-cast material loss: the landing re-checks the material before payment,
-    // so the cast fails with ActionFailed, spends no MP and creates no product.
+    // Mid-cast material loss: C4 split MP charges mpConsume1 (20% = 26) at cast start
+    // (0x48), and the landing re-checks the material before charging mpConsume2 (80% = 104),
+    // so the cast fails with ActionFailed without charging mpConsume2 or creating a product.
     let mut w = build_world(
         "create_item_mid_cast_loss",
         WorldSpec {
@@ -1832,6 +1833,11 @@ fn create_item_quiver_recipes_consume_crystal_and_create_arrows() {
     let mp_before = w.entity_mp(player_id);
     let pkts = request_skill(&mut w, 323);
     assert!(opcodes(&pkts).contains(&0x48), "cast starts with material present");
+    let mp_after_start = w.entity_mp(player_id);
+    assert!(
+        ((mp_before - mp_after_start) - 26.0).abs() < 0.01,
+        "Quiver A (323) must spend mpConsume1=26 at cast start: before={mp_before}, after_start={mp_after_start}"
+    );
     let land_at = w
         .session()
         .combat
@@ -1854,7 +1860,7 @@ fn create_item_quiver_recipes_consume_crystal_and_create_arrows() {
     let ops = opcodes(&pkts);
     assert_eq!(ops.iter().filter(|&&op| op == 0x25).count(), 1, "missing material at landing fails: {ops:?}");
     assert!(!ops.contains(&0x04) && !ops.contains(&0x1b), "no award packets: {ops:?}");
-    assert_eq!(w.entity_mp(player_id), mp_before, "no MP spent when material vanished");
+    assert_eq!(w.entity_mp(player_id), mp_after_start, "mpConsume2 must not be spent when material vanished");
     let items = w.store.lock().unwrap().character_by_id(player_id as i64).unwrap().items;
     assert!(items.iter().all(|item| item.self_id != MITHRIL_ARROW_ID), "no Mithril Arrow created");
 }

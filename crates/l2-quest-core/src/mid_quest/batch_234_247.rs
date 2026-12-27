@@ -1291,7 +1291,12 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             start_npcs: Q234_START_NPCS,
             kill_npcs: Q234_KILL_NPCS,
             quest_items: Q234_QUEST_ITEMS,
-            quest_spawns: &[],
+            quest_spawns: &[
+                Q234_COFFER_CABRIO,
+                Q234_CHEST_KERNON,
+                Q234_CHEST_GOLKONDA,
+                Q234_CHEST_HALLATE,
+            ],
             has_on_kill: true,
             has_on_abort: true,
             needs_adena_rate: false,

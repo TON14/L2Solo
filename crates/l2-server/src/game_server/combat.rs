@@ -12807,14 +12807,19 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             let now = state.wall_clock.now_ms() + 10;
             let _ = state.hot_world.set_vitals(gremlin_id, 5000.0, 5000.0, 0.0, 0.0, 0.0, 0.0);
             let _ = state.hot_world.set_vitals(player_id, player_hp, 500.0, 100.0, 100.0, 0.0, 0.0);
-            // Set Bloody Orchid - Critical Bleed (5616 -> 3021 lv5 Bleed) with 100% deterministic proc chance
-            // so a negative control proves lethal reflect blocks it rather than RNG missing.
+            // Set Bloody Orchid - Critical Bleed (5616) to a 100% deterministic proc chance
+            // so the negative control proves lethal reflect blocks it rather than RNG missing.
             let mut cat = (*state.sim.weapon_sa_procs).clone();
-            if let Some(t) = cat.oncrit.get_mut(&5616) {
+            let proc_key = if let Some(t) = cat.oncrit.get_mut(&5616) {
                 t.chance = 100.0;
-            }
-            if let Some(d) = cat.procs.get_mut(&(3021, 5)) {
+                (t.skill_id, t.level)
+            } else {
+                panic!("missing oncrit SA trigger for weapon 5616");
+            };
+            if let Some(d) = cat.procs.get_mut(&proc_key) {
                 d.semantic.base_land_rate = Some(100.0);
+            } else {
+                panic!("missing SA proc def for weapon 5616 -> {proc_key:?}");
             }
             state.sim.weapon_sa_procs = Arc::new(cat);
             if let Some(s) = state.sessions.get_mut(&1) {
@@ -12842,7 +12847,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 .npc_world
                 .npc_effects
                 .get(&gremlin_id)
-                .is_some_and(|effs| effs.iter().any(|e| e.id == 3021));
+                .is_some_and(|effs| effs.iter().any(|e| e.id == proc_key.0));
             (alive, bled)
         };
         let (dead_alive, dead_bled) = run_case(50.0, 100);
