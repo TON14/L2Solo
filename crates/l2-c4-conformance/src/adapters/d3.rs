@@ -76,7 +76,7 @@ use l2_skills_core::lifecycle::{
 };
 use l2_skills_core::skill_rules::{hits_area, provokes_npc, resolve_rule};
 use l2_skills_core::weapon_mask::compute_weapon_mask;
-use l2_stat_core::{player_regen_tick_amounts, regen_state_multiplier};
+use l2_stat_core::{player_regen_tick_amounts, regen_posture_multiplier};
 use l2_world_data::{
     RevitalizeTable, RESIST_STAT_CON, RESIST_STAT_MEN, RESIST_STAT_NONE, RESIST_STAT_WIT,
 };
@@ -1688,8 +1688,9 @@ fn regen_posture_residence(vector: &Value) -> Outcome {
     let Some(exp) = expected_of(vector) else { return Outcome::Unsupported("missing expected".into()) };
     let seated = b_or(inputs, "seated", false);
     let moving = b_or(inputs, "moving", false);
+    let walking = b_or(inputs, "walking", false);
     if exp.get("multiplier").is_some() {
-        let multiplier = regen_state_multiplier(seated, moving);
+        let multiplier = regen_posture_multiplier(seated, moving, walking);
         let mut diffs = Vec::new();
         compare_f(exp, "multiplier", multiplier, &mut diffs);
         return finish(diffs);
@@ -1699,7 +1700,7 @@ fn regen_posture_residence(vector: &Value) -> Outcome {
         let max_hp = f_or(inputs, "maxHp", 0.0);
         let base_rate = f_or(inputs, "baseRate", 0.0);
         let dt = f_or(inputs, "dt", 0.0);
-        let rate = base_rate * regen_state_multiplier(seated, moving) * dt;
+        let rate = base_rate * regen_posture_multiplier(seated, moving, walking) * dt;
         let new_hp = (hp + rate).min(max_hp);
         let mut diffs = Vec::new();
         compare_f(exp, "newHp", new_hp, &mut diffs);

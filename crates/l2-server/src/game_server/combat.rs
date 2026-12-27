@@ -9002,7 +9002,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
 
     #[test]
     fn pk_death_drop_moves_eligible_items_to_ground_and_keeps_excluded_items() {
-        use l2_cold_world_core::pk_drop::{roll_pk_drop_plan, PkDropCandidate};
+        use l2_cold_world_core::pk_drop::{roll_pk_drop_plan_for_karma, PkDropCandidate};
         use l2_cold_world_core::rng::FnRng;
 
         let (world_data, store, mut state, player_id, _gremlin_id, _helper_id) =
@@ -9033,29 +9033,26 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 .unwrap();
         }
         state.sim.config.general.pk_death_drop_chance = 1.0;
-        let seed = 42_424u64;
+        // Eligible inventory order is item id order: 1060 then 1835 (both bag, 1% at karma=240).
+        let candidates = [
+            PkDropCandidate {
+                equipped: false,
+                is_weapon: false,
+            },
+            PkDropCandidate {
+                equipped: false,
+                is_weapon: false,
+            },
+        ];
+        let (seed, expected_picks) = (1u64..10_000)
+            .find_map(|s| {
+                let mut probe = l2_hot_combat_core::CombatRng::new(s);
+                let mut rng = FnRng(|| probe.next_f64());
+                let picks = roll_pk_drop_plan_for_karma(&candidates, 240, false, 1.0, &mut rng);
+                (!picks.is_empty()).then_some((s, picks))
+            })
+            .expect("find seed dropping at karma=240");
         state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
-        // Eligible inventory order is item id order: 1060 then 1835 (both bag, 50%).
-        let mut probe = l2_hot_combat_core::CombatRng::new(seed);
-        let mut rng = FnRng(|| probe.next_f64());
-        let expected_picks = roll_pk_drop_plan(
-            &[
-                PkDropCandidate {
-                    equipped: false,
-                    is_weapon: false,
-                },
-                PkDropCandidate {
-                    equipped: false,
-                    is_weapon: false,
-                },
-            ],
-            1.0,
-            &mut rng,
-        );
-        assert!(
-            !expected_picks.is_empty(),
-            "seed 42424 must drop at least one eligible item"
-        );
 
         let t0 = state.wall_clock.now_ms() + 10;
         let mut out = Vec::new();

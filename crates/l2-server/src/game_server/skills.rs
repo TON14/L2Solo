@@ -1184,12 +1184,10 @@ fn begin_skill_cast(
     let unlock_door_chance = semantic.unlock_door_chance.unwrap_or(0.0);
     let is_resurrect_skill =
         semantic.skill_type == "resurrect" && is_supported_resurrect_skill(skill_id);
-    // C4SkillEffects: skills 1016 (Resurrection) and 1254 (Mass Resurrection)
-    // scale their base recovery by the caster's effective WIT (baseStat WIT
-    // including gear/passive/buff modifiers); 2014/2049/2062 use base power
-    // unchanged; 2179 uses `pet_resurrect_recovery_percent` with canonical C4
-    // effect power 200 (100% recovery for all WIT >= 6, scaling down to 80%..96%
-    // for WIT 1..5).
+    // Canonical C4: caster WIT modifier applies to all `i_resurrection` skills
+    // (1016, 1254, and scrolls 2014/2049/2062). 2179 uses
+    // `pet_resurrect_recovery_percent` with canonical C4 effect power 200
+    // (100% recovery for all WIT >= 6, scaling down to 80%..96% for WIT 1..5).
     const PET_RESURRECT_2179_EFFECT_POWER: f64 = 200.0;
     let resurrect_percent = if is_resurrect_skill {
         if skill_id == 2179 {
@@ -1202,16 +1200,12 @@ fn begin_skill_cast(
                 skill_level,
                 level_def.level,
             );
-            let resolved = l2_cold_world_core::resurrect::resurrect_recovery_percent(
+            let resolved = l2_cold_world_core::resurrect::c4_resurrect_recovery_percent(
                 skill_id,
                 u32::try_from(base_lv).unwrap_or(0),
                 caster_wit,
             );
-            resolved.unwrap_or(if matches!(skill_id, 1016 | 1254) {
-                calc_resurrect_restore_pct(power, caster_wit)
-            } else {
-                power
-            })
+            resolved.unwrap_or_else(|| calc_resurrect_restore_pct(power, caster_wit))
         }
     } else {
         0.0

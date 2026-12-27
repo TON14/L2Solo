@@ -41,7 +41,7 @@ use l2_c4_rules_core::{
 };
 use l2_cold_world_core::pk_drop::{pk_drop_enabled, roll_pk_drop_plan, PkDropCandidate, PK_DROP_MAX_DROPS, PK_DROP_MIN_PK};
 use l2_cold_world_core::rng::SliceRng;
-use l2_cold_world_core::resurrect::resurrect_recovery_percent;
+use l2_cold_world_core::resurrect::c4_resurrect_recovery_percent;
 use l2_hot_combat_core::effects::{
     check_effect_displacement, EffectKind, EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
 };
@@ -7474,21 +7474,25 @@ fn check_new_1_9_resurrect_low_wit(
             "low_wit_11_out_of_range: restore={low_wit:.2}% (expected strictly in (15.0, 50.0))"
         ));
     }
-    // Scrolls (2049/2062/2179) use raw base power (100.0%) regardless of low WIT;
-    // Scroll 2014 restores 0.0%; explicit `pet_resurrect_recovery_percent` scales with WIT.
+    // Canonical C4: caster WIT modifier applies to all `i_resurrection` scrolls
+    // (2049/2062/2179 scale below 100% at low WIT=11; 2014 stays 0.0%; WIT=20 returns 100.0%).
+    let scroll_wit11 = calc_resurrect_restore_pct(100.0, 11);
+    let pet_wit11 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(100.0, 11);
     for (sid, label, expected) in [
-        (2049u32, "blessed_scroll_2049", 100.0),
-        (2062u32, "l2day_scroll_2062", 100.0),
-        (2179u32, "pet_scroll_2179", 100.0),
+        (2049u32, "blessed_scroll_2049", scroll_wit11),
+        (2062u32, "l2day_scroll_2062", scroll_wit11),
+        (2179u32, "pet_scroll_2179", pet_wit11),
         (2014u32, "scroll_2014", 0.0),
     ] {
-        match resurrect_recovery_percent(sid, 1, 11) {
+        match c4_resurrect_recovery_percent(sid, 1, 11) {
             Some(pct) if (pct - expected).abs() < 1e-6 => {}
             Some(pct) => gaps.push(format!("{label}_at_wit_11_returned_{pct:.2}%_expected_{expected:.2}%")),
             None => gaps.push(format!("{label}_returned_None")),
         }
     }
-    let pet_wit11 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(100.0, 11);
+    if c4_resurrect_recovery_percent(2049, 1, 20) != Some(100.0) {
+        gaps.push("blessed_scroll_2049_at_wit_20_must_be_100%".to_string());
+    }
     let pet_200_wit4 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(200.0, 4);
     let pet_200_wit19 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(200.0, 19);
     if !(30.0..100.0).contains(&pet_wit11)

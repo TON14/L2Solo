@@ -8,7 +8,7 @@ use l2_c4_protocol::economy_responses::{
 };
 use l2_c4_protocol::game_responses::{encode_action_failed, encode_speak};
 use l2_items_core::multisell;
-use l2_siege_core::tax::{display_price_at_rate, quote_changed, ShopTaxQuote};
+use l2_siege_core::tax::{display_price_at_rate, quote_changed, tax_quote_at_rate, ShopTaxQuote};
 
 use super::items::refresh_actor_equipment_and_stats;
 use super::shop::{apply_castle_finance_updates, npc_shop_tax_quote, plan_castle_tax_settlement};
@@ -135,6 +135,30 @@ fn item_body_part_wire(world_data: &LoadedWorldData, self_id: u32) -> i32 {
     })
 }
 
+fn non_adena_tax_ref_base(
+    world_data: &LoadedWorldData,
+    required: &[multisell::MultiSellItem],
+    duty_free: bool,
+) -> Option<i64> {
+    let mut total = 0i64;
+    for req in required {
+        if req.self_id == multisell::ADENA_ITEM_ID
+            || !multisell::is_taxable_ingredient(duty_free, req.self_id)
+        {
+            continue;
+        }
+        let ref_price = world_data
+            .static_world
+            .get_item(req.self_id)
+            .map(|t| t.price)
+            .filter(|p| p.is_finite() && *p > 0.0 && *p <= i64::MAX as f64)
+            .map_or(0i64, |p| p.floor() as i64);
+        let line = ref_price.checked_mul(req.amount)?;
+        total = total.checked_add(line)?;
+    }
+    Some(total)
+}
+
 /// Handles `bypass -h multisell <listId>`.
 pub(super) fn handle_bypass_multisell(
     runtime: &GameRuntime,
@@ -254,17 +278,34 @@ pub(super) fn handle_bypass_multisell(
                 continue;
             };
             let prod_id = row.result.self_id;
+            let has_adena = row.required.iter().any(|r| r.self_id == multisell::ADENA_ITEM_ID);
+            let extra_adena_tax = if !has_adena {
+                castle_tax.and_then(|quote| {
+                    let ref_base = non_adena_tax_ref_base(
+                        &runtime.world_data,
+                        &row.required,
+                        list_def.duty_free,
+                    )?;
+                    let tax = tax_quote_at_rate(ref_base, quote.rate);
+                    (tax > 0).then_some(tax)
+                })
+            } else {
+                None
+            };
+            let ing_count = row.required.len() + usize::from(extra_adena_tax.is_some());
             entries.extend_from_slice(&[
                 entry_id,
                 prod_id as i32,
                 item_body_part_wire(&runtime.world_data, prod_id),
                 item_class2(&runtime.world_data, prod_id),
                 row.result.amount.clamp(1, i64::from(i32::MAX)) as i32,
-                row.required.len() as i32,
+                ing_count as i32,
             ]);
             prod_enchants.push(enchant);
             for req in &row.required {
-                let display_amount = if multisell::is_taxable_ingredient(list_def.duty_free, req.self_id) {
+                let display_amount = if req.self_id == multisell::ADENA_ITEM_ID
+                    && multisell::is_taxable_ingredient(list_def.duty_free, req.self_id)
+                {
                     match castle_tax {
                         Some(quote) => display_price_at_rate(req.amount, quote.rate),
                         None => req.amount,
@@ -285,6 +326,14 @@ pub(super) fn handle_bypass_multisell(
                     0
                 };
                 ing_enchants.push(ing_ench);
+            }
+            if let Some(tax) = extra_adena_tax {
+                ingredients.extend_from_slice(&[
+                    multisell::ADENA_ITEM_ID as i32,
+                    item_class2(&runtime.world_data, multisell::ADENA_ITEM_ID),
+                    tax.clamp(1, i64::from(i32::MAX)) as i32,
+                ]);
+                ing_enchants.push(0);
             }
         }
         let finished = page_idx + 1 >= total_pages;
@@ -411,7 +460,7 @@ impl GameRuntime {
             && (multisell::is_dual_sword_smith(ctx.list_id)
                 || (ctx.list_id == npc_self_id && is_blacksmith_npc(&npc_kind, &npc_title)));
 
-        let mut required: Vec<(u32, i64)> = Vec::with_capacity(recipe.required.len());
+        let mut required: Vec<(u32, i64)> = Vec::with_capacity(recipe.required.len() + 1);
         let mut base_adena_total = 0i64;
         let mut adena_idx: Option<usize> = None;
         for r in &recipe.required {
@@ -420,7 +469,7 @@ impl GameRuntime {
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             };
-            if multisell::is_taxable_ingredient(ctx.duty_free, r.self_id) {
+            if r.self_id == multisell::ADENA_ITEM_ID {
                 let Some(next_total) = base_adena_total.checked_add(tot) else {
                     let fail = encode_action_failed();
                     queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -443,20 +492,66 @@ impl GameRuntime {
             return;
         };
 
-        let (finance_updates, income_entries) =
-            if let (Some(quote), Some(slot)) = (ctx.castle_tax, adena_idx) {
-                let Some((charged, updates, income)) =
-                    plan_castle_tax_settlement(state, quote, base_adena_total)
-                else {
-                    let fail = encode_action_failed();
-                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                    return;
-                };
-                required[slot].1 = charged;
-                (updates, income)
+        let (finance_updates, income_entries) = if let Some(quote) = ctx.castle_tax {
+            if !ctx.duty_free {
+                if let Some(slot) = adena_idx {
+                    if base_adena_total > 0 {
+                        let Some((charged, updates, income)) =
+                            plan_castle_tax_settlement(state, quote, base_adena_total)
+                        else {
+                            let fail = encode_action_failed();
+                            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            return;
+                        };
+                        required[slot].1 = charged;
+                        (updates, income)
+                    } else {
+                        (Vec::new(), Vec::new())
+                    }
+                } else {
+                    let Some(unit_ref_base) = non_adena_tax_ref_base(
+                        &self.world_data,
+                        &recipe.required,
+                        ctx.duty_free,
+                    ) else {
+                        let fail = encode_action_failed();
+                        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                        return;
+                    };
+                    let Some(ref_base_total) = unit_ref_base.checked_mul(i64::from(amount)) else {
+                        let fail = encode_action_failed();
+                        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                        return;
+                    };
+                    if ref_base_total > 0 {
+                        let Some((charged, updates, income)) =
+                            plan_castle_tax_settlement(state, quote, ref_base_total)
+                        else {
+                            let fail = encode_action_failed();
+                            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            return;
+                        };
+                        let Some(tax) = charged.checked_sub(ref_base_total) else {
+                            let fail = encode_action_failed();
+                            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                            return;
+                        };
+                        if tax > 0 {
+                            required.push((multisell::ADENA_ITEM_ID, tax));
+                            (updates, income)
+                        } else {
+                            (Vec::new(), Vec::new())
+                        }
+                    } else {
+                        (Vec::new(), Vec::new())
+                    }
+                }
             } else {
                 (Vec::new(), Vec::new())
-            };
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
 
         let locked_ids: std::collections::HashSet<i64> = {
             let Ok(st) = self.store.lock() else {
@@ -1532,5 +1627,35 @@ mod tests {
         assert!(!after.items.iter().any(|i| i.self_id == 6580), "Pushkin-only 6580 must not be crafted at Wilbert");
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_adena_tax_ref_base_sums_taxable_items_only_when_not_duty_free() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data = LoadedWorldData::load_from_dir(&data_dir).expect("load data");
+        let stem_price = world_data
+            .static_world
+            .get_item(1864)
+            .expect("stem 1864")
+            .price
+            .floor() as i64;
+        assert!(stem_price > 0, "stem 1864 must have positive reference price");
+        let req = vec![
+            multisell::MultiSellItem {
+                self_id: 1864,
+                amount: 2,
+            },
+            multisell::MultiSellItem {
+                self_id: multisell::ADENA_ITEM_ID,
+                amount: 500,
+            },
+        ];
+        // Positive control: taxable non-Adena items contribute ref_price * count (Adena skipped here).
+        assert_eq!(
+            non_adena_tax_ref_base(&world_data, &req, false),
+            Some(stem_price * 2)
+        );
+        // Negative control: duty-free list contributes zero taxable reference base.
+        assert_eq!(non_adena_tax_ref_base(&world_data, &req, true), Some(0));
     }
 }

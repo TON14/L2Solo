@@ -272,6 +272,14 @@ impl GameRuntime {
             }
             None => return,
         };
+        if let Some(snap) = state.hot_world.get_entity(char_id as u32) {
+            let next_flags = if walking {
+                snap.flags | l2_hot_world_core::FLAG_WALKING
+            } else {
+                snap.flags & !l2_hot_world_core::FLAG_WALKING
+            };
+            let _ = state.hot_world.set_flags(char_id as u32, next_flags);
+        }
         // C4 WalkAndRun movement: 0 = walking, 1 = running (sent after the toggle).
         let walk_pkt = encode_walk_and_run(char_id as i32, i32::from(!walking));
         broadcast_to_player_and_viewers(state, conn_id, &walk_pkt, outbound);

@@ -78,9 +78,11 @@ pub fn resurrect_base_power(skill_id: u32, skill_level: u32) -> Option<f64> {
     }
 }
 
-/// Recovery percent applied when a resurrection skill or scroll lands:
-/// WIT-scaled for 1016/1254, raw base power for scrolls and pet 2179. `None`
-/// for unknown skill ids or levels.
+/// Legacy recovery percent helper retained for pinned historical conformance
+/// vectors: WIT-scaled for 1016/1254, raw base power for scrolls and pet 2179.
+/// Use [`c4_resurrect_recovery_percent`] for canonical C4 WIT scaling across
+/// all `i_resurrection` skills including scrolls. `None` for unknown skill ids
+/// or levels.
 pub fn resurrect_recovery_percent(
     skill_id: u32,
     skill_level: u32,
@@ -91,6 +93,23 @@ pub fn resurrect_recovery_percent(
         calc_resurrect_restore_pct(base, caster_wit)
     } else {
         base
+    })
+}
+
+/// Canonical Chronicle 4 resurrection recovery percent: caster WIT modifier
+/// applies to all `i_resurrection` skills including scrolls (2014/2049/2062)
+/// and pet scroll (2179) (`https://l2hub.info/c4/skills`). Returns `None` for
+/// unknown skill ids or levels.
+pub fn c4_resurrect_recovery_percent(
+    skill_id: u32,
+    skill_level: u32,
+    caster_wit: i32,
+) -> Option<f64> {
+    let base = resurrect_base_power(skill_id, skill_level)?;
+    Some(if skill_id == 2179 {
+        pet_resurrect_recovery_percent(base, caster_wit)
+    } else {
+        calc_resurrect_restore_pct(base, caster_wit)
     })
 }
 
@@ -355,6 +374,26 @@ mod tests {
             assert_close(resurrect_recovery_percent(scroll, 1, 10).unwrap(), 100.0);
         }
         assert_eq!(resurrect_recovery_percent(1016, 99, 20), None);
+        assert_eq!(c4_resurrect_recovery_percent(1016, 99, 20), None);
+        // Canonical C4: WIT scales scrolls 2049/2062/2179 below 100% when WIT < 20.
+        assert_close(c4_resurrect_recovery_percent(2014, 1, 10).unwrap(), 0.0);
+        assert_close(c4_resurrect_recovery_percent(2014, 1, 99).unwrap(), 0.0);
+        for scroll in [2049, 2062] {
+            let wit10 = c4_resurrect_recovery_percent(scroll, 1, 10).unwrap();
+            assert_close(wit10, 100.0 * base_stat_mod(STAT_WIT, 10));
+            assert!(wit10 < 100.0, "scroll {scroll} at WIT 10 must scale down");
+            assert_close(c4_resurrect_recovery_percent(scroll, 1, 20).unwrap(), 100.0);
+            assert_close(c4_resurrect_recovery_percent(scroll, 1, 99).unwrap(), 100.0);
+        }
+        assert_close(
+            c4_resurrect_recovery_percent(2179, 1, 10).unwrap(),
+            100.0 * base_stat_mod(STAT_WIT, 10),
+        );
+        assert_close(c4_resurrect_recovery_percent(2179, 1, 20).unwrap(), 100.0);
+        assert_close(
+            c4_resurrect_recovery_percent(1016, 7, 23).unwrap(),
+            69.6,
+        );
     }
 
     #[test]

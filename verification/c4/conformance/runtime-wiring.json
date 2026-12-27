@@ -765,7 +765,7 @@
         },
         {
           "file": "crates/l2-server/src/config.rs",
-          "symbol": "pk_drop_configured_chance"
+          "symbol": "c4_pk_drop_configured_chance"
         }
       ]
     },
@@ -2942,7 +2942,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/skills.rs",
-          "symbol": "resurrect_recovery_percent"
+          "symbol": "c4_resurrect_recovery_percent"
         }
       ]
     },
@@ -2951,7 +2951,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/skills.rs",
-          "symbol": "resurrect_recovery_percent"
+          "symbol": "c4_resurrect_recovery_percent"
         }
       ]
     },

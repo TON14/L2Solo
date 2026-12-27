@@ -227,9 +227,12 @@ pub fn decode_entry_id(entry_id: i32, keep_enchanted: bool) -> Option<(usize, i3
 }
 
 /// Returns `true` when castle residence tax applies to an ingredient line.
+/// In Chronicle 4, when a multi-sell list is not duty-free, every valid
+/// ingredient (not only Adena) contributes its reference price times quantity
+/// toward the taxed Adena base when no explicit Adena ingredient is present.
 #[inline]
 pub const fn is_taxable_ingredient(duty_free: bool, self_id: u32) -> bool {
-    !duty_free && self_id == ADENA_ITEM_ID
+    !duty_free && self_id != 0
 }
 
 /// Per-NPC multi-sell authorization allowlist preventing cross-town list spoofing
@@ -338,8 +341,11 @@ mod tests {
         assert_eq!(decode_entry_id(100_000 + i32::from(i16::MAX) + 1, true), None);
         assert_eq!(decode_entry_id(99_999, true), None);
         assert!(is_taxable_ingredient(false, ADENA_ITEM_ID));
+        assert!(is_taxable_ingredient(false, CRYSTAL_D_ID));
+        assert!(is_taxable_ingredient(false, 1864));
         assert!(!is_taxable_ingredient(true, ADENA_ITEM_ID));
-        assert!(!is_taxable_ingredient(false, CRYSTAL_D_ID));
+        assert!(!is_taxable_ingredient(true, CRYSTAL_D_ID));
+        assert!(!is_taxable_ingredient(false, 0));
         // Per-NPC authorization allowlist prevents cross-town spoofing and tax arbitrage.
         assert!(npc_allows_list(GALLADUCCI_NPC_ID, false, GALLADUCCI_NPC_ID));
         assert!(!npc_allows_list(GALLADUCCI_NPC_ID, false, ALEXANDRIA_NPC_ID));
