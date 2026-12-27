@@ -9127,7 +9127,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
     fn weapon_sa_proc_catalog_and_helpers_cover_all_categories() {
         let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let cat = load_weapon_sa_proc_catalog(&data_dir);
-        assert_eq!(cat.procs.len(), 42);
+        assert_eq!(cat.procs.len(), 62);
         // 5602 (Elysian - Health) has no Critical Bleed proc in C4 656; canonical count is 48.
         assert_eq!(cat.oncrit.len(), 48);
         assert_eq!(cat.oncast.len(), 55);

@@ -803,3 +803,161 @@ fn c4_skills_exclude_non_c4_leaks_and_match_canonical_params() {
     }
     assert_eq!(mp_of(7006, 13), 239.0);
 }
+
+#[test]
+fn c4_itemdata_bulk_sync_regressions() {
+    use l2_items_core::equipment_skills;
+    use l2_items_core::item_skills;
+
+    let world = load_world();
+
+    // 1. Stackable flags: quest/trade loot stackable, compressed shot packages and starter village scrolls non-stackable.
+    for id in [3444_u32, 3445, 4438, 4439, 4666, 4673] {
+        let item = world
+            .static_world
+            .get_item(id)
+            .unwrap_or_else(|| panic!("missing item {id}"));
+        assert!(item.is_stackable(), "item {id} must be stackable");
+    }
+    for id in [990_u32, 1000, 5134, 5140, 5146, 5250, 5256, 5262, 7554, 7555, 7556, 7557, 7558] {
+        let item = world
+            .static_world
+            .get_item(id)
+            .unwrap_or_else(|| panic!("missing item {id}"));
+        assert!(!item.is_stackable(), "item {id} must not be stackable");
+    }
+    assert_eq!(world.static_world.get_item(990).unwrap().price, 37.0);
+    assert_eq!(world.static_world.get_item(990).unwrap().mass, 60.0);
+
+    // 2. Fist/pet/event weapons and fishing rods consume 0 soulshots/spiritshots; 6717 consumes 2.
+    for id in [244_u32, 248, 252, 749, 2505, 4027, 4202, 5176, 5191, 6529, 7560] {
+        let item = world
+            .static_world
+            .get_item(id)
+            .unwrap_or_else(|| panic!("missing weapon {id}"));
+        assert_eq!((item.soulshots, item.spiritshots), (0, 0), "weapon {id} shots");
+    }
+    let w6717 = world.static_world.get_item(6717).expect("weapon 6717");
+    assert_eq!((w6717.soulshots, w6717.spiritshots), (2, 2));
+    // Positive control: standard Short Sword (1) still consumes 1/1 shots.
+    let w1 = world.static_world.get_item(1).expect("weapon 1");
+    assert_eq!((w1.soulshots, w1.spiritshots), (1, 1));
+
+    // 3. Crystal grades on arrows, crystals, shots, and fishing shots.
+    for (id, grade) in [
+        (1341_u32, l2_world_data::ITEM_RANK_D),
+        (1345, l2_world_data::ITEM_RANK_S),
+        (1458, l2_world_data::ITEM_RANK_D),
+        (1462, l2_world_data::ITEM_RANK_S),
+        (1463, l2_world_data::ITEM_RANK_D),
+        (1467, l2_world_data::ITEM_RANK_S),
+        (1468, l2_world_data::ITEM_RANK_S),
+        (2510, l2_world_data::ITEM_RANK_D),
+        (3952, l2_world_data::ITEM_RANK_S),
+        (6536, l2_world_data::ITEM_RANK_D),
+        (6540, l2_world_data::ITEM_RANK_S),
+    ] {
+        let item = world
+            .static_world
+            .get_item(id)
+            .unwrap_or_else(|| panic!("missing item {id}"));
+        assert_eq!(item.rank_code, grade, "item {id} crystal grade");
+    }
+
+    // 4. Armor/shield defense and weapon damage/accuracy/speed/mp stats.
+    assert_eq!(world.static_world.get_item(1308).unwrap().p_def, 51.0);
+    assert_eq!(world.static_world.get_item(1308).unwrap().rank_code, l2_world_data::ITEM_RANK_NONE);
+    assert_eq!(world.static_world.get_item(1328).unwrap().p_def, 71.0);
+    assert_eq!(world.static_world.get_item(4234).unwrap().m_def, 50.0);
+    assert_eq!(world.static_world.get_item(5299).unwrap().p_def, 45.0);
+    assert_eq!(world.static_world.get_item(5321).unwrap().p_def, 48.0);
+    assert_eq!(world.static_world.get_item(5799).unwrap().p_def, 142.0);
+    assert_eq!(world.static_world.get_item(7014).unwrap().p_def, 230.0);
+    assert_eq!(world.static_world.get_item(4237).unwrap().p_atk, 24.0);
+    assert_eq!(world.static_world.get_item(5129).unwrap().p_atk, 200.0);
+    assert_eq!(world.static_world.get_item(5133).unwrap().atk_spd, 325.0);
+    assert_eq!(world.static_world.get_item(5794).unwrap().p_atk, 156.0);
+    assert_eq!(world.static_world.get_item(6529).unwrap().accur, -4.0);
+    assert_eq!(world.static_world.get_item(7823).unwrap().bow_mp, 4.0);
+    assert_eq!(world.static_world.get_item(7827).unwrap().crit, 80.0);
+
+    // 5. Passive SA skill IDs (equipment_skills_data.rs + weapon_sa.json) preserve runtime stats.
+    for (wid, expected_sk) in [
+        (4689_i32, 3036_i32),
+        (4755, 3036),
+        (4787, 3019),
+        (5817, 3599),
+        (6307, 3007),
+        (6310, 3076),
+        (6356, 3033),
+        (6357, 3033),
+        (6601, 3601),
+        (6605, 3564),
+    ] {
+        let eq = equipment_skills::resolve_item(wid)
+            .unwrap_or_else(|| panic!("equipment skill {wid}"));
+        assert_eq!(eq.skill_id, expected_sk, "equipment skill {wid}");
+    }
+    let haste_3036 =
+        equipment_skills::stats_for(3036, 2, equipment_skills::EvalContext::default())
+            .expect("3036 lv 2 stats");
+    assert!(
+        haste_3036.stats.iter().any(|&(k, v)| k == "pAtkSpdMul" && (v - 1.07).abs() < 1e-6),
+        "3036 lv 2 must retain pAtkSpdMul=1.07"
+    );
+    let wsa = read_json("Items/weapon_sa.json");
+    assert_eq!(wsa["weapons"]["4689"]["passive"]["skillId"].as_i64(), Some(3036));
+    assert_eq!(wsa["weapons"]["4759"]["oncrit"]["skillId"].as_i64(), Some(3020));
+    assert_eq!(wsa["weapons"]["4760"]["oncrit"]["skillId"].as_i64(), Some(3041));
+    assert_eq!(wsa["weapons"]["4789"]["oncrit"]["skillId"].as_i64(), Some(3039));
+    assert_eq!(wsa["weapons"]["4790"]["oncrit"]["skillId"].as_i64(), Some(3040));
+    assert_eq!(wsa["weapons"]["4835"]["oncrit"]["skillId"].as_i64(), Some(3016));
+    assert_eq!(wsa["weapons"]["4865"]["oncast"]["chance"].as_i64(), Some(50));
+    assert_eq!(wsa["weapons"]["4866"]["oncast"]["skillId"].as_i64(), Some(1201));
+    assert_eq!(wsa["weapons"]["5616"]["oncrit"]["skillId"].as_i64(), Some(3054));
+    assert_eq!(wsa["weapons"]["6589"]["oncast"]["chance"].as_i64(), Some(20));
+    assert_eq!(wsa["weapons"]["6604"]["oncrit"]["skillId"].as_i64(), Some(3571));
+    assert_eq!(wsa["weapons"]["7812"]["oncast"]["skillId"].as_i64(), Some(3074));
+    // Every weapon oncrit/oncast binding must resolve to a proc entry in weapon_sa.json.
+    let procs = wsa["procs"].as_object().expect("procs object");
+    for (wid, entry) in wsa["weapons"].as_object().expect("weapons object") {
+        for slot in ["oncrit", "oncast"] {
+            if let Some(trig) = entry.get(slot).and_then(Value::as_object) {
+                let key = format!(
+                    "{}-{}",
+                    trig["skillId"].as_i64().unwrap(),
+                    trig["level"].as_i64().unwrap()
+                );
+                assert!(procs.contains_key(&key), "weapon {wid} {slot} proc {key} missing");
+            }
+        }
+    }
+
+    // 6. Consumable/package/seed/soul-crystal item_skills entries stay sorted and omit colliding gourd IDs.
+    for pair in item_skills::ITEM_SKILLS.windows(2) {
+        assert!(pair[0].self_id < pair[1].self_id, "ITEM_SKILLS unsorted");
+    }
+    for (item_id, skill_id) in [
+        (4677_i32, 2074_i32),
+        (5134, 2078),
+        (5135, 2079),
+        (5250, 2104),
+        (5251, 2105),
+        (5906, 2096),
+        (6409, 2166),
+        (6410, 2038),
+        (6411, 2190),
+    ] {
+        assert_eq!(
+            item_skills::resolve(item_id).map(|d| d.skill_id),
+            Some(skill_id),
+            "item_skills {item_id}"
+        );
+    }
+    for skipped_gourd in [6389_i32, 6390, 6391] {
+        assert!(
+            item_skills::resolve(skipped_gourd).is_none(),
+            "gourd item {skipped_gourd} must stay unlinked until data/Skills aligns"
+        );
+    }
+}

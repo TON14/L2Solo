@@ -52,7 +52,10 @@
           "pvpMagicalDmg": 1.05
         },
         "conditionalStats": [],
-        "passive": null,
+        "passive": {
+          "skillId": 3568,
+          "level": 1
+        },
         "expectedAbsorbDam": 3,
         "hpDrainCorrectionApplied": true
       },
@@ -86,7 +89,10 @@
           "pvpMagicalDmg": 1.05
         },
         "conditionalStats": [],
-        "passive": null,
+        "passive": {
+          "skillId": 3568,
+          "level": 1
+        },
         "expectedAbsorbDam": 3,
         "hpDrainCorrectionApplied": false
       },
@@ -120,7 +126,10 @@
           "pvpMagicalDmg": 1.05
         },
         "conditionalStats": [],
-        "passive": null,
+        "passive": {
+          "skillId": 3568,
+          "level": 1
+        },
         "expectedAbsorbDam": 3,
         "hpDrainCorrectionApplied": false
       },
@@ -339,14 +348,14 @@
       },
       "expected": {
         "weaponCount": 443,
-        "passiveCount": 215,
+        "passiveCount": 243,
         "inlineStatsCount": 62,
         "conditionalCount": 77,
         "oncritCount": 48,
         "oncastCount": 55,
         "cheapShotCount": 6,
         "miserCount": 5,
-        "procCount": 42,
+        "procCount": 62,
         "attackAngleCount": 7
       },
       "provenance": {
@@ -371,7 +380,7 @@
         "audit": "weapon_sa proc fields"
       },
       "expected": {
-        "procCount": 42,
+        "procCount": 62,
         "oncritCount": 48,
         "oncastCount": 55,
         "cheapShotCount": 6,

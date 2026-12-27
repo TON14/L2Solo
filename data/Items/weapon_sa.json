@@ -1144,7 +1144,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 2
       }
     },
@@ -1172,7 +1172,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 2
       }
     },
@@ -1282,7 +1282,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 3
       }
     },
@@ -1332,7 +1332,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 4
       }
     },
@@ -1409,7 +1409,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 6
       }
     },
@@ -1490,7 +1490,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 1
       }
     },
@@ -1517,7 +1517,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 1
       }
     },
@@ -1544,7 +1544,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 1
       }
     },
@@ -1598,7 +1598,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 2
       }
     },
@@ -1625,7 +1625,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 3
       }
     },
@@ -1706,7 +1706,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 6
       }
     },
@@ -1733,7 +1733,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3037,
+        "skillId": 3036,
         "level": 6
       }
     },
@@ -1769,7 +1769,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
+        "skillId": 3020,
         "level": 3,
         "chance": 12
       }
@@ -1779,7 +1779,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
+        "skillId": 3041,
         "level": 4,
         "chance": 4
       }
@@ -1825,7 +1825,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
+        "skillId": 3020,
         "level": 3,
         "chance": 12
       }
@@ -1835,7 +1835,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
+        "skillId": 3041,
         "level": 4,
         "chance": 4
       }
@@ -1899,7 +1899,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
+        "skillId": 3020,
         "level": 4,
         "chance": 10
       }
@@ -1909,7 +1909,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
+        "skillId": 3020,
         "level": 4,
         "chance": 10
       }
@@ -1919,7 +1919,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
+        "skillId": 3041,
         "level": 5,
         "chance": 3
       }
@@ -1965,7 +1965,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
+        "skillId": 3020,
         "level": 4,
         "chance": 10
       }
@@ -1975,7 +1975,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
+        "skillId": 3041,
         "level": 5,
         "chance": 3
       }
@@ -2030,7 +2030,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3018,
+        "skillId": 3019,
         "level": 5
       }
     },
@@ -2048,7 +2048,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3022,
+        "skillId": 3039,
         "level": 1,
         "chance": 10
       }
@@ -2058,7 +2058,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
+        "skillId": 3040,
         "level": 4,
         "chance": 8
       }
@@ -2104,7 +2104,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3022,
+        "skillId": 3039,
         "level": 3,
         "chance": 10
       }
@@ -2114,7 +2114,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
+        "skillId": 3040,
         "level": 5,
         "chance": 7
       }
@@ -2160,7 +2160,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
+        "skillId": 3040,
         "level": 5,
         "chance": 7
       }
@@ -2188,7 +2188,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3022,
+        "skillId": 3039,
         "level": 5,
         "chance": 10
       }
@@ -2198,7 +2198,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
+        "skillId": 3040,
         "level": 6,
         "chance": 6
       }
@@ -2474,7 +2474,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 18
       }
@@ -2501,7 +2501,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 18
       }
@@ -2520,7 +2520,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 18
       }
@@ -2549,7 +2549,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 17
       }
@@ -2585,7 +2585,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 16
       }
@@ -2604,7 +2604,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 16
       }
@@ -2633,7 +2633,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 15
       }
@@ -2674,7 +2674,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 14
       }
@@ -2701,7 +2701,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3571,
+        "skillId": 3016,
         "level": 1,
         "chance": 13
       }
@@ -2761,7 +2761,7 @@
       "oncast": {
         "skillId": 1035,
         "level": 2,
-        "chance": 30
+        "chance": 50
       }
     },
     "4866": {
@@ -2769,7 +2769,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -2837,7 +2837,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -2879,7 +2879,7 @@
       "oncast": {
         "skillId": 1035,
         "level": 3,
-        "chance": 30
+        "chance": 50
       }
     },
     "4878": {
@@ -2887,7 +2887,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -2926,7 +2926,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -2997,7 +2997,7 @@
       "oncast": {
         "skillId": 1035,
         "level": 3,
-        "chance": 30
+        "chance": 50
       }
     },
     "4890": {
@@ -3005,7 +3005,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -3085,7 +3085,7 @@
       "oncast": {
         "skillId": 1035,
         "level": 4,
-        "chance": 30
+        "chance": 50
       }
     },
     "4899": {
@@ -3093,7 +3093,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -3191,9 +3191,13 @@
       },
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
-        "level": 5,
+        "skillId": 3052,
+        "level": 1,
         "chance": 42
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5601": {
@@ -3230,7 +3234,11 @@
         "pvpPhysSkillsDmg": 1.05,
         "pvpMagicalDmg": 1.05
       },
-      "conditionalStats": []
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3552,
+        "level": 1
+      }
     },
     "5605": {
       "name": "Branch of The Mother Tree - Conversion",
@@ -3266,7 +3274,11 @@
     "5608": {
       "name": "Carnage Bow - Light",
       "stats": {},
-      "conditionalStats": []
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3552,
+        "level": 1
+      }
     },
     "5609": {
       "name": "Carnage Bow - Critical Bleed",
@@ -3277,9 +3289,13 @@
       },
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
-        "level": 5,
+        "skillId": 3053,
+        "level": 1,
         "chance": 35
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5610": {
@@ -3302,6 +3318,10 @@
       "cheapShot": {
         "mp": 2,
         "chance": 38
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5612": {
@@ -3312,7 +3332,11 @@
         "pvpPhysSkillsDmg": 1.05,
         "pvpMagicalDmg": 1.05
       },
-      "conditionalStats": []
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3552,
+        "level": 1
+      }
     },
     "5613": {
       "name": "Soul Bow - Critical Poison",
@@ -3323,9 +3347,13 @@
       },
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
-        "level": 6,
+        "skillId": 3062,
+        "level": 1,
         "chance": 18
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5614": {
@@ -3355,9 +3383,13 @@
       },
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
-        "level": 5,
+        "skillId": 3054,
+        "level": 1,
         "chance": 35
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5617": {
@@ -3467,6 +3499,10 @@
         "skillId": 3070,
         "level": 1,
         "chance": 25
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5628": {
@@ -3477,7 +3513,11 @@
         "pvpMagicalDmg": 1.05
       },
       "conditionalStats": [],
-      "attackAngle": 180
+      "attackAngle": 180,
+      "passive": {
+        "skillId": 3552,
+        "level": 1
+      }
     },
     "5632": {
       "name": "Tallum Glaive - Guidance",
@@ -3510,7 +3550,11 @@
         "pvpMagicalDmg": 1.05
       },
       "conditionalStats": [],
-      "attackAngle": 180
+      "attackAngle": 180,
+      "passive": {
+        "skillId": 3552,
+        "level": 1
+      }
     },
     "5635": {
       "name": "Tallum Blade - Critical Poison",
@@ -3521,9 +3565,13 @@
       },
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3024,
-        "level": 5,
+        "skillId": 3061,
+        "level": 1,
         "chance": 10
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5636": {
@@ -3565,6 +3613,10 @@
         "skillId": 3075,
         "level": 1,
         "chance": 5
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5640": {
@@ -3575,7 +3627,11 @@
         "pvpPhysSkillsDmg": 1.05,
         "pvpMagicalDmg": 1.05
       },
-      "conditionalStats": []
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3072,
+        "level": 1
+      }
     },
     "5641": {
       "name": "Sword of Miracles - Magic Power",
@@ -3598,6 +3654,10 @@
         "skillId": 3074,
         "level": 1,
         "chance": 10
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5643": {
@@ -3627,9 +3687,13 @@
       },
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3021,
-        "level": 5,
+        "skillId": 3055,
+        "level": 1,
         "chance": 24
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5646": {
@@ -3641,9 +3705,13 @@
       },
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3022,
-        "level": 4,
+        "skillId": 3060,
+        "level": 1,
         "chance": 20
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "5647": {
@@ -3730,7 +3798,7 @@
       },
       "conditionalStats": [],
       "passive": {
-        "skillId": 3573,
+        "skillId": 3007,
         "level": 1
       }
     },
@@ -3760,7 +3828,7 @@
       },
       "conditionalStats": [],
       "passive": {
-        "skillId": 3072,
+        "skillId": 3076,
         "level": 1
       }
     },
@@ -3825,21 +3893,29 @@
       "stats": {
         "pCritDamageAdd": 270
       },
-      "conditionalStats": []
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3542,
+        "level": 1
+      }
     },
     "6349": {
       "name": "Berserker Blade - Haste",
       "stats": {
         "pAtkSpdMul": 1.07
       },
-      "conditionalStats": []
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3037,
+        "level": 4
+      }
     },
     "6356": {
       "name": "Dark Elven Dagger - Rsk. Haste",
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3056,
+        "skillId": 3033,
         "level": 2
       }
     },
@@ -3848,7 +3924,7 @@
       "stats": {},
       "conditionalStats": [],
       "passive": {
-        "skillId": 3056,
+        "skillId": 3033,
         "level": 2
       }
     },
@@ -3953,6 +4029,10 @@
         "skillId": 3022,
         "level": 7,
         "chance": 20
+      },
+      "passive": {
+        "skillId": 3568,
+        "level": 1
       }
     },
     "6585": {
@@ -4017,7 +4097,11 @@
       "oncast": {
         "skillId": 3577,
         "level": 1,
-        "chance": 30
+        "chance": 20
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "6590": {
@@ -4047,6 +4131,10 @@
         "skillId": 3022,
         "level": 7,
         "chance": 20
+      },
+      "passive": {
+        "skillId": 3568,
+        "level": 1
       }
     },
     "6592": {
@@ -4135,6 +4223,10 @@
         "skillId": 3022,
         "level": 7,
         "chance": 20
+      },
+      "passive": {
+        "skillId": 3568,
+        "level": 1
       }
     },
     "6599": {
@@ -4170,7 +4262,7 @@
       },
       "conditionalStats": [],
       "passive": {
-        "skillId": 3564,
+        "skillId": 3601,
         "level": 1
       }
     },
@@ -4206,9 +4298,13 @@
       },
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3070,
+        "skillId": 3571,
         "level": 1,
         "chance": 25
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "6605": {
@@ -4221,7 +4317,7 @@
       },
       "conditionalStats": [],
       "passive": {
-        "skillId": 3601,
+        "skillId": 3564,
         "level": 9
       }
     },
@@ -4314,6 +4410,10 @@
         "skillId": 3574,
         "level": 1,
         "chance": 10
+      },
+      "passive": {
+        "skillId": 3552,
+        "level": 1
       }
     },
     "7701": {
@@ -4330,7 +4430,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -4350,7 +4450,11 @@
       "stats": {
         "mAtkAdd": 24
       },
-      "conditionalStats": []
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3076,
+        "level": 1
+      }
     },
     "7705": {
       "name": "Stick of Eternity - Rsk.,Evasion",
@@ -4364,7 +4468,11 @@
             "pEvasionRateAdd": 7
           }
         }
-      ]
+      ],
+      "passive": {
+        "skillId": 3030,
+        "level": 3
+      }
     },
     "7706": {
       "name": "Stick of Eternity - Blessed Body",
@@ -4382,7 +4490,11 @@
         "mAtkAdd": 99,
         "magicalMpConsumeRateMul": 1.15
       },
-      "conditionalStats": []
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3077,
+        "level": 3
+      }
     },
     "7708": {
       "name": "Nirvana Axe - Magic Poison",
@@ -4428,7 +4540,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -4495,7 +4607,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncrit": {
-        "skillId": 3070,
+        "skillId": 3016,
         "level": 1,
         "chance": 25
       }
@@ -4554,7 +4666,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3577,
+        "skillId": 1201,
         "level": 1,
         "chance": 10
       }
@@ -4564,7 +4676,7 @@
       "stats": {},
       "conditionalStats": [],
       "oncast": {
-        "skillId": 3078,
+        "skillId": 3074,
         "level": 2,
         "chance": 10
       }
@@ -5334,6 +5446,428 @@
         "levelDepend": 2,
         "magicLevel": 25,
         "durationMs": 15000
+      }
+    },
+    "3020-3": {
+      "selfId": 3020,
+      "level": 3,
+      "name": "Special Ability: Critical Bleed",
+      "spell": false,
+      "power": 100,
+      "buffTime": 35000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 35000,
+        "skillType": "effect",
+        "effect": "bleed",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "bleed",
+        "dot": {
+          "count": 7,
+          "intervalMs": 5000,
+          "damage": 22
+        }
+      }
+    },
+    "3041-4": {
+      "selfId": 3041,
+      "level": 4,
+      "name": "Special Ability: Critical Poison",
+      "spell": true,
+      "power": 100,
+      "buffTime": 21000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 21000,
+        "skillType": "effect",
+        "effect": "poison",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "poison",
+        "dot": {
+          "count": 7,
+          "intervalMs": 3000,
+          "damage": 31
+        }
+      }
+    },
+    "3020-4": {
+      "selfId": 3020,
+      "level": 4,
+      "name": "Special Ability: Critical Bleed",
+      "spell": false,
+      "power": 100,
+      "buffTime": 35000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 35000,
+        "skillType": "effect",
+        "effect": "bleed",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "bleed",
+        "dot": {
+          "count": 7,
+          "intervalMs": 5000,
+          "damage": 27
+        }
+      }
+    },
+    "3041-5": {
+      "selfId": 3041,
+      "level": 5,
+      "name": "Special Ability: Critical Poison",
+      "spell": true,
+      "power": 100,
+      "buffTime": 21000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 21000,
+        "skillType": "effect",
+        "effect": "poison",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "poison",
+        "dot": {
+          "count": 7,
+          "intervalMs": 3000,
+          "damage": 38
+        }
+      }
+    },
+    "3039-1": {
+      "selfId": 3039,
+      "level": 1,
+      "name": "Special Ability: Critical Drain",
+      "spell": true,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1
+      }
+    },
+    "3040-4": {
+      "selfId": 3040,
+      "level": 4,
+      "name": "Special Ability: Critical Poison",
+      "spell": true,
+      "power": 100,
+      "buffTime": 21000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 21000,
+        "skillType": "effect",
+        "effect": "poison",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "poison",
+        "dot": {
+          "count": 7,
+          "intervalMs": 3000,
+          "damage": 31
+        }
+      }
+    },
+    "3039-3": {
+      "selfId": 3039,
+      "level": 3,
+      "name": "Special Ability: Critical Drain",
+      "spell": true,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1
+      }
+    },
+    "3040-5": {
+      "selfId": 3040,
+      "level": 5,
+      "name": "Special Ability: Critical Poison",
+      "spell": true,
+      "power": 100,
+      "buffTime": 21000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 21000,
+        "skillType": "effect",
+        "effect": "poison",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "poison",
+        "dot": {
+          "count": 7,
+          "intervalMs": 3000,
+          "damage": 38
+        }
+      }
+    },
+    "3039-5": {
+      "selfId": 3039,
+      "level": 5,
+      "name": "Special Ability: Critical Drain",
+      "spell": true,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1
+      }
+    },
+    "3040-6": {
+      "selfId": 3040,
+      "level": 6,
+      "name": "Special Ability: Critical Poison",
+      "spell": true,
+      "power": 100,
+      "buffTime": 21000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 21000,
+        "skillType": "effect",
+        "effect": "poison",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "poison",
+        "dot": {
+          "count": 7,
+          "intervalMs": 3000,
+          "damage": 44
+        }
+      }
+    },
+    "3016-1": {
+      "selfId": 3016,
+      "level": 1,
+      "name": "Special Ability: Crt. Stun",
+      "spell": false,
+      "power": 70,
+      "buffTime": 9000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 70,
+        "levelDepend": 1,
+        "magicLevel": 65,
+        "durationMs": 9000,
+        "skillType": "effect",
+        "effect": "stun",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "shock",
+        "stackFamily": "Stun",
+        "stackOrder": 1
+      }
+    },
+    "1201-1": {
+      "selfId": 1201,
+      "level": 1,
+      "name": "Dryad Root",
+      "spell": true,
+      "power": 100,
+      "buffTime": 30000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 2,
+        "magicLevel": 75,
+        "durationMs": 30000,
+        "skillType": "effect",
+        "effect": "root",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "root",
+        "stackFamily": "Root",
+        "stackOrder": 1
+      }
+    },
+    "3074-2": {
+      "selfId": 3074,
+      "level": 2,
+      "name": "Special Ability: Magic Silence",
+      "spell": true,
+      "power": 80,
+      "buffTime": 30000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 80,
+        "levelDepend": 2,
+        "magicLevel": 49,
+        "durationMs": 30000,
+        "skillType": "effect",
+        "effect": "silence",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "silence",
+        "stackFamily": "silence",
+        "stackOrder": 1
+      }
+    },
+    "3052-1": {
+      "selfId": 3052,
+      "level": 1,
+      "name": "Special Ability: Critical Bleed",
+      "spell": false,
+      "power": 100,
+      "buffTime": 35000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 35000,
+        "skillType": "effect",
+        "effect": "bleed",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "bleed",
+        "dot": {
+          "count": 7,
+          "intervalMs": 5000,
+          "damage": 31
+        }
+      }
+    },
+    "3053-1": {
+      "selfId": 3053,
+      "level": 1,
+      "name": "Special Ability: Critical Bleed",
+      "spell": false,
+      "power": 100,
+      "buffTime": 35000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 35000,
+        "skillType": "effect",
+        "effect": "bleed",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "bleed",
+        "dot": {
+          "count": 7,
+          "intervalMs": 5000,
+          "damage": 31
+        }
+      }
+    },
+    "3062-1": {
+      "selfId": 3062,
+      "level": 1,
+      "name": "Special Ability: Critical Poison",
+      "spell": true,
+      "power": 100,
+      "buffTime": 21000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 21000,
+        "skillType": "effect",
+        "effect": "poison",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "poison",
+        "dot": {
+          "count": 7,
+          "intervalMs": 3000,
+          "damage": 44
+        }
+      }
+    },
+    "3054-1": {
+      "selfId": 3054,
+      "level": 1,
+      "name": "Special Ability: Critical Bleed",
+      "spell": false,
+      "power": 100,
+      "buffTime": 35000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 35000,
+        "skillType": "effect",
+        "effect": "bleed",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "bleed",
+        "dot": {
+          "count": 7,
+          "intervalMs": 5000,
+          "damage": 31
+        }
+      }
+    },
+    "3061-1": {
+      "selfId": 3061,
+      "level": 1,
+      "name": "Special Ability: Critical Poison",
+      "spell": true,
+      "power": 100,
+      "buffTime": 21000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 21000,
+        "skillType": "effect",
+        "effect": "poison",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "poison",
+        "dot": {
+          "count": 7,
+          "intervalMs": 3000,
+          "damage": 38
+        }
+      }
+    },
+    "3055-1": {
+      "selfId": 3055,
+      "level": 1,
+      "name": "Special Ability: Critical Bleed",
+      "spell": false,
+      "power": 100,
+      "buffTime": 35000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "durationMs": 35000,
+        "skillType": "effect",
+        "effect": "bleed",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "bleed",
+        "dot": {
+          "count": 7,
+          "intervalMs": 5000,
+          "damage": 31
+        }
+      }
+    },
+    "3060-1": {
+      "selfId": 3060,
+      "level": 1,
+      "name": "Special Ability: Critical Drain",
+      "spell": true,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 100,
+        "levelDepend": 1
       }
     }
   }
