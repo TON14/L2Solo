@@ -4606,9 +4606,9 @@
         },
         "ratesProperties": {
           "KarmaDropLimit": 5,
-          "KarmaRateDrop": 70,
-          "KarmaRateDropItem": 50,
-          "KarmaRateDropEquip": 40,
+          "KarmaRateDrop": 100,
+          "KarmaRateDropItem": 30,
+          "KarmaRateDropEquip": 30,
           "KarmaRateDropEquipWeapon": 10
         },
         "altSettings": {

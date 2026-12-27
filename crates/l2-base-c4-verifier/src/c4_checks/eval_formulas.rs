@@ -52,12 +52,13 @@ use l2_cold_world_core::karma::{
     PK_KILL_MIN_KARMA,
 };
 use l2_cold_world_core::pk_drop::{
-    pk_death_drop_allowed, pk_drop_configured_chance, pk_drop_enabled, pk_drop_item_chance,
-    roll_pk_drop_plan, PkDeathDropContext, PkDropCandidate, PK_DROP_DEFAULT_CHANCE,
-    PK_DROP_MAX_DROPS, PK_DROP_MIN_PK,
+    c4_pk_drop_configured_chance, pk_death_drop_allowed, pk_drop_enabled,
+    pk_drop_karma_item_chance, roll_pk_drop_plan_for_karma, PkDeathDropContext, PkDropCandidate,
+    C4_PK_DROP_DEFAULT_CHANCE, PK_DROP_MAX_DROPS, PK_DROP_MIN_PK,
 };
 use l2_cold_world_core::resurrect::{
-    clamp_resurrection_percent, pet_resurrect_recovery_percent, resurrect_recovery_percent,
+    c4_resurrect_recovery_percent, pet_resurrect_recovery_percent,
+    PET_RESURRECT_2179_EFFECT_POWER,
 };
 use l2_cold_world_core::rewards::{
     c4_resolve_overhit, capture_overhit, mob_experience_rewards, resolve_overhit,
@@ -106,7 +107,7 @@ use l2_skills_core::skill_enchant::{
     SECRET_BOOK_OF_GIANTS_ITEM_ID, SKILL_ENCHANT_MAX_STEP,
 };
 use l2_stat_core::{
-    player_regen_tick_amounts, regen_state_multiplier, ClassVitals, EffectBlockSlice,
+    player_regen_tick_amounts, regen_posture_multiplier, ClassVitals, EffectBlockSlice,
     GearSituation, NumbersPassInput, RuleGuard, StatCatalog, NUMBERS_PASS_OUT_LEN,
     REGEN_TICK_SECONDS, STAT_CAST_SPD_MUL, STAT_CRIT_ADD, STAT_CRIT_MUL, STAT_MATK_ADD,
     STAT_MATK_MUL, STAT_MDEF_ADD, STAT_MDEF_MUL, STAT_PATK_ADD, STAT_PATK_MUL, STAT_PATK_SPD_MUL,
@@ -170,7 +171,7 @@ fn default_killer_kind() -> String {
     "npc".to_string()
 }
 fn default_pk_chance() -> f64 {
-    PK_DROP_DEFAULT_CHANCE
+    C4_PK_DROP_DEFAULT_CHANCE
 }
 fn default_player_rate_drop_pct() -> f64 {
     DEFAULT_PLAYER_RATE_DROP_PCT
@@ -1477,7 +1478,7 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                     clan_war_either_direction: *mutual_clan_war,
                 },
             );
-            let eff_pk_chance = pk_drop_configured_chance(*pk_drop_chance);
+            let eff_pk_chance = c4_pk_drop_configured_chance(*pk_drop_chance);
             let eligible_meta: Vec<(usize, i64, PkDropCandidate)> = candidates
                 .iter()
                 .enumerate()
@@ -1496,7 +1497,13 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             let pk_cands: Vec<PkDropCandidate> = eligible_meta.iter().map(|(_, _, c)| *c).collect();
             let (pk_dropped_indices, pk_dropped_item_ids) = if pk_allowed && !pk_cands.is_empty() {
                 let mut rng = SliceRng::new(rolls, 0.0);
-                let picked = roll_pk_drop_plan(&pk_cands, eff_pk_chance, &mut rng);
+                let picked = roll_pk_drop_plan_for_karma(
+                    &pk_cands,
+                    *karma,
+                    *siege_or_arena,
+                    eff_pk_chance,
+                    &mut rng,
+                );
                 let mut orig_indices = Vec::with_capacity(picked.len());
                 let mut item_ids = Vec::with_capacity(picked.len());
                 for ei in picked {
@@ -1547,9 +1554,9 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                 "pk_max_drops": PK_DROP_MAX_DROPS,
                 "pk_effective_chance": eff_pk_chance,
                 "pk_item_chances": {
-                    "bag": pk_drop_item_chance(false, false),
-                    "equipped_armor": pk_drop_item_chance(true, false),
-                    "equipped_weapon": pk_drop_item_chance(true, true),
+                    "bag": pk_drop_karma_item_chance(*karma, false, false, *siege_or_arena),
+                    "equipped_armor": pk_drop_karma_item_chance(*karma, true, false, *siege_or_arena),
+                    "equipped_weapon": pk_drop_karma_item_chance(*karma, true, true, *siege_or_arena),
                 },
                 "pk_dropped_indices": pk_dropped_indices,
                 "pk_dropped_item_ids": pk_dropped_item_ids,
@@ -1571,7 +1578,6 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             skill_level,
         } => {
             require_finite("base_restore_pct", *base_restore_pct)?;
-            const PET_RESURRECT_2179_EFFECT_POWER: f64 = 200.0;
             let wit_scaled_pct = calc_resurrect_restore_pct(*base_restore_pct, *wit);
             let pet_wit_scaled_pct = pet_resurrect_recovery_percent(*base_restore_pct, *wit);
             let skill_recovery_pct = match *skill_id {
@@ -1580,7 +1586,7 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
                     *wit,
                 )),
                 Some(sid) => {
-                    let resolved = resurrect_recovery_percent(sid, *skill_level, *wit).ok_or_else(
+                    let resolved = c4_resurrect_recovery_percent(sid, *skill_level, *wit).ok_or_else(
                         || format!("unknown resurrect skill_id={sid} level={skill_level}"),
                     )?;
                     Some(resolved)
@@ -1590,7 +1596,7 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             let restore_pct = if let Some(pct) = skill_recovery_pct {
                 pct
             } else if *is_scroll {
-                clamp_resurrection_percent(*base_restore_pct)
+                wit_scaled_pct
             } else if *is_pet {
                 pet_wit_scaled_pct
             } else {
@@ -3005,17 +3011,18 @@ fn eval_single_query(query: &FormulaQuery, geo: &mut GeodataCache) -> Result<Val
             if let Some(wm) = *weight_max_load {
                 require_finite("weight_max_load", wm)?;
             }
-            let (seated, moving) = match posture.trim().to_ascii_lowercase().as_str() {
-                "sit" | "seated" => (true, false),
-                "stand" | "standing" => (false, false),
-                "walk" | "walking" | "run" | "running" | "moving" => (false, true),
+            let (seated, moving, walking) = match posture.trim().to_ascii_lowercase().as_str() {
+                "sit" | "seated" => (true, false, false),
+                "stand" | "standing" => (false, false, false),
+                "walk" | "walking" => (false, true, true),
+                "run" | "running" | "moving" => (false, true, false),
                 other => {
                     return Err(format!(
                         "invalid posture '{other}' (expected sit, stand, walk, or run)"
                     ));
                 }
             };
-            let posture_mul = regen_state_multiplier(seated, moving);
+            let posture_mul = regen_posture_multiplier(seated, moving, walking);
             let (_, ch_hp_mul, _) = evaluate_clan_hall_regen("hp", *clan_hall_hp_level);
             let (_, ch_mp_mul, _) = evaluate_clan_hall_regen("mp", *clan_hall_mp_level);
             let (_, castle_hp_mul, _) = evaluate_castle_regen("hp", *castle_hp_level);
@@ -3965,23 +3972,40 @@ mod tests {
         assert_eq!(ds_resp.results[0].output["hot_reflected"], i32::MAX);
 
         // DeathDrop maps pk_dropped_indices back to original candidates indices + emits pk_dropped_item_ids.
+        // At karma=500, canonical C4 bag drop chance is 1% (0.01); roll 0.009 drops, roll 0.01 misses.
         let dd_req = serde_json::json!({
-            "queries": [{
-                "id": "dd_ineligible_first",
-                "kind": "death_drop",
-                "karma": 500,
-                "pk_count": 6,
-                "level": 50,
-                "candidates": [
-                    { "item_id": 2001, "eligible": false, "equipped": false, "is_weapon": false },
-                    { "item_id": 2002, "eligible": true, "equipped": false, "is_weapon": false }
-                ],
-                "rolls": [0.01, 0.01]
-            }]
+            "queries": [
+                {
+                    "id": "dd_ineligible_first",
+                    "kind": "death_drop",
+                    "karma": 500,
+                    "pk_count": 6,
+                    "level": 50,
+                    "candidates": [
+                        { "item_id": 2001, "eligible": false, "equipped": false, "is_weapon": false },
+                        { "item_id": 2002, "eligible": true, "equipped": false, "is_weapon": false }
+                    ],
+                    "rolls": [0.009]
+                },
+                {
+                    "id": "dd_ineligible_first_miss",
+                    "kind": "death_drop",
+                    "karma": 500,
+                    "pk_count": 6,
+                    "level": 50,
+                    "candidates": [
+                        { "item_id": 2001, "eligible": false, "equipped": false, "is_weapon": false },
+                        { "item_id": 2002, "eligible": true, "equipped": false, "is_weapon": false }
+                    ],
+                    "rolls": [0.01]
+                }
+            ]
         });
         let dd_resp = eval_formulas_json(&dd_req.to_string(), dir).expect("dd eval");
         assert_eq!(dd_resp.results[0].output["pk_dropped_indices"], serde_json::json!([1]));
         assert_eq!(dd_resp.results[0].output["pk_dropped_item_ids"], serde_json::json!([2002]));
+        assert_eq!(dd_resp.results[1].output["pk_dropped_indices"], serde_json::json!([]));
+        assert_eq!(dd_resp.results[1].output["pk_dropped_item_ids"], serde_json::json!([]));
 
         // ResurrectExp skill 2179 mirrors skills.rs (power 200.0) & unknown skill_id returns Err.
         let res_2179 = serde_json::json!({

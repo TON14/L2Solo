@@ -39,9 +39,12 @@ use l2_c4_rules_core::{
     calc_resurrect_restore_pct, calc_skill_effect_success_rate, death_exp_loss_bps,
     plan_npc_death_drop, NpcDeathDropCandidate, NpcDeathDropInput, STAT_MEN, STAT_NONE,
 };
-use l2_cold_world_core::pk_drop::{pk_drop_enabled, roll_pk_drop_plan, PkDropCandidate, PK_DROP_MAX_DROPS, PK_DROP_MIN_PK};
+use l2_cold_world_core::pk_drop::{
+    pk_drop_enabled, roll_pk_drop_plan_for_karma, PkDropCandidate, PK_DROP_MAX_DROPS,
+    PK_DROP_MIN_PK,
+};
 use l2_cold_world_core::rng::SliceRng;
-use l2_cold_world_core::resurrect::resurrect_recovery_percent;
+use l2_cold_world_core::resurrect::c4_resurrect_recovery_percent;
 use l2_hot_combat_core::effects::{
     check_effect_displacement, EffectKind, EffectStackMeta, BUFF_LIMIT, DEBUFF_RESERVED_SLOTS,
 };
@@ -1337,10 +1340,10 @@ fn check_4_8_death_drop_pk6_and_white_mob(
     let pk_cands = vec![PkDropCandidate { equipped: false, is_weapon: false }; 10];
     let pk_rolls = vec![0.0; 12];
     let mut pk_rng = SliceRng::new(&pk_rolls, 0.0);
-    let pk_picks = roll_pk_drop_plan(&pk_cands, 1.0, &mut pk_rng);
-    if pk_picks.len() != 5 || pk_rng.used() != 6 {
+    let pk_picks = roll_pk_drop_plan_for_karma(&pk_cands, 3000, false, 1.0, &mut pk_rng);
+    if pk_picks.len() != 5 || pk_rng.used() != 5 {
         gaps.push(format!(
-            "roll_pk_drop_plan cap mismatch: picks={} draws={} (expected 5, 6)",
+            "roll_pk_drop_plan_for_karma cap mismatch: picks={} draws={} (expected 5, 5)",
             pk_picks.len(),
             pk_rng.used()
         ));
@@ -1410,11 +1413,11 @@ fn check_4_8_death_drop_pk6_and_white_mob(
         let sword = swords.iter().find(|i| i.item_id == 2).ok_or("Long Sword (2) missing")?;
         pkk.use_item(sword.object_id)?;
         pkk.pump(Duration::from_millis(120));
-        // Buy 32 non-starter Cotton Cloaks (53, mass=250, price=607) -> P(<5 raw hits at 50%)=1.2e-6.
-        let _ = buy_n_nonstackable(&mut pkk, "armor-none", 53, 32, timeout)?;
+        // Buy 70 non-starter Cotton Cloaks (53, mass=250, price=607) -> P(<5 raw hits at 30%)<1e-6.
+        let _ = buy_n_nonstackable(&mut pkk, "armor-none", 53, 70, timeout)?;
         let before_pk_items = count_non_adena_items_ro(&db_path, "HeadlessPkK")?;
-        if before_pk_items < 32 {
-            return Err(format!("HeadlessPkK expected >=32 non-adena items, got {before_pk_items}"));
+        if before_pk_items < 70 {
+            return Err(format!("HeadlessPkK expected >=70 non-adena items, got {before_pk_items}"));
         }
 
         admin_set_level(&mut pka, 20, timeout)?;
@@ -7480,29 +7483,38 @@ fn check_new_1_9_resurrect_low_wit(
             "low_wit_11_out_of_range: restore={low_wit:.2}% (expected strictly in (15.0, 50.0))"
         ));
     }
-    // Scrolls (2049/2062/2179) use raw base power (100.0%) regardless of low WIT;
-    // Scroll 2014 restores 0.0%; explicit `pet_resurrect_recovery_percent` scales with WIT.
+    // Canonical C4: caster WIT modifier applies to all `i_resurrection` scrolls
+    // (2049/2062 scale below 100% at low WIT=11; 2179 uses effect power 200 so
+    // WIT>=6 yields 100.0% while WIT=4 yields 92.0%; 2014 stays 0.0%; WIT=20 returns 100.0%).
+    let scroll_wit11 = calc_resurrect_restore_pct(100.0, 11);
+    let pet_wit11 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(100.0, 11);
     for (sid, label, expected) in [
-        (2049u32, "blessed_scroll_2049", 100.0),
-        (2062u32, "l2day_scroll_2062", 100.0),
+        (2049u32, "blessed_scroll_2049", scroll_wit11),
+        (2062u32, "l2day_scroll_2062", scroll_wit11),
         (2179u32, "pet_scroll_2179", 100.0),
         (2014u32, "scroll_2014", 0.0),
     ] {
-        match resurrect_recovery_percent(sid, 1, 11) {
+        match c4_resurrect_recovery_percent(sid, 1, 11) {
             Some(pct) if (pct - expected).abs() < 1e-6 => {}
             Some(pct) => gaps.push(format!("{label}_at_wit_11_returned_{pct:.2}%_expected_{expected:.2}%")),
             None => gaps.push(format!("{label}_returned_None")),
         }
     }
-    let pet_wit11 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(100.0, 11);
+    if c4_resurrect_recovery_percent(2049, 1, 20) != Some(100.0) {
+        gaps.push("blessed_scroll_2049_at_wit_20_must_be_100%".to_string());
+    }
+    let pet_2179_wit4 = c4_resurrect_recovery_percent(2179, 1, 4).unwrap_or(-1.0);
+    let pet_2179_wit19 = c4_resurrect_recovery_percent(2179, 1, 19).unwrap_or(-1.0);
     let pet_200_wit4 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(200.0, 4);
     let pet_200_wit19 = l2_cold_world_core::resurrect::pet_resurrect_recovery_percent(200.0, 19);
     if !(30.0..100.0).contains(&pet_wit11)
         || (pet_200_wit4 - 92.0).abs() > 1e-6
         || (pet_200_wit19 - 100.0).abs() > 1e-6
+        || (pet_2179_wit4 - 92.0).abs() > 1e-6
+        || (pet_2179_wit19 - 100.0).abs() > 1e-6
     {
         gaps.push(format!(
-            "pet_resurrect_formula_mismatch(p100_wit11={pet_wit11:.2}%, p200_wit4={pet_200_wit4:.2}%, p200_wit19={pet_200_wit19:.2}%)"
+            "pet_resurrect_formula_mismatch(p100_wit11={pet_wit11:.2}%, p200_wit4={pet_200_wit4:.2}%, p200_wit19={pet_200_wit19:.2}%, s2179_wit4={pet_2179_wit4:.2}%, s2179_wit19={pet_2179_wit19:.2}%)"
         ));
     }
 

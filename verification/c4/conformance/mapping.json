@@ -429,22 +429,22 @@
       }
     },
     "oracleFiles": 103,
-    "oracleVectors": 7510,
+    "oracleVectors": 7515,
     "existingTestRules": 68,
     "adapterRules": 313,
     "adapterRulesWithExecution": 313,
     "adapterRulesAllUnsupported": 0,
-    "adapterSupportedVectors": 7437,
+    "adapterSupportedVectors": 7442,
     "adapterUnsupportedVectors": 0,
-    "adapterPass": 7437,
+    "adapterPass": 7442,
     "adapterFail": 0,
-    "adapterHandledVectors": 7437,
+    "adapterHandledVectors": 7442,
     "uncovered": 0,
     "handoffP0": 0,
     "handoffP1": 0,
     "handoffP2": 0,
     "existingOracleExecutedVectors": 549,
-    "existingOracleFileLevelVectors": 633,
+    "existingOracleFileLevelVectors": 638,
     "modelCorrections": {
       "decisions": 11,
       "rulesWithDecision": 41,
@@ -594,7 +594,7 @@
       "gapStatus": "partial",
       "issue": "https://github.com/TON14/L2Solo/issues/295",
       "conformanceClass": "vector-executable",
-      "reason": "vector-executable: existing oracle-corpus test(s) pk_item_drop_vectors_match_rust execute 52/52 oracle vectors; existing fixture-corpus test(s) pk_drop_vectors_match_rust exercise this rule; fixture coverage does not execute oracle vectors at vector level; l2-c4-conformance adapter supported 52/52 vectors (pass 52, fail 0, unsupported 0).",
+      "reason": "vector-executable: existing oracle-corpus test(s) pk_item_drop_vectors_match_rust execute 52/57 oracle vectors (57 vectors are in linked oracle files; the test filters or audits a subset); existing fixture-corpus test(s) pk_drop_vectors_match_rust exercise this rule; fixture coverage does not execute oracle vectors at vector level; l2-c4-conformance adapter supported 57/57 vectors (pass 57, fail 0, unsupported 0).",
       "knownDivergences": 3,
       "handoffPriority": "none",
       "modelCorrection": {
@@ -628,9 +628,9 @@
       "oracleFiles": [
         "oracle-vectors/pk-item-drop.json"
       ],
-      "oracleVectors": 52,
+      "oracleVectors": 57,
       "oracleVectorsExecutable": 52,
-      "oracleVectorsFileLevel": 52,
+      "oracleVectorsFileLevel": 57,
       "executor": {
         "existingTests": [
           "pk_drop_vectors_match_rust",
@@ -638,15 +638,15 @@
         ],
         "adapter": true,
         "adapterRegistered": true,
-        "adapterVectors": 52,
-        "adapterHandled": 52,
-        "adapterSupported": 52,
-        "adapterPass": 52,
+        "adapterVectors": 57,
+        "adapterHandled": 57,
+        "adapterSupported": 57,
+        "adapterPass": 57,
         "adapterFail": 0,
         "adapterUnsupported": 0,
-        "oracleVectors": 52,
+        "oracleVectors": 57,
         "oracleVectorsExecutable": 52,
-        "oracleVectorsFileLevel": 52,
+        "oracleVectorsFileLevel": 57,
         "oracleFiles": [
           "oracle-vectors/pk-item-drop.json"
         ]

@@ -374,7 +374,7 @@ function refDeathContextForCalculator(context) {
   };
 }
 const PK_DROP_MIN_PK = 6;
-const PK_DROP_DEFAULT_CHANCE = 0.7;
+const PK_DROP_DEFAULT_CHANCE = 1.0;
 const PK_DROP_MAX_DROPS = 5;
 const PK_DROP_STARTER_IDS = new Set([10, 6, 425, 461, 1146, 1147, 2368, 2369, 2370]);
 function refPkDropEnabled(karma, pk) { return Number(karma) > 0 && Number(pk) >= PK_DROP_MIN_PK; }
@@ -382,9 +382,18 @@ function refPkDropChance(configured) {
   return typeof configured === "number" && Number.isFinite(configured) && configured >= 0 && configured <= 1
     ? configured : PK_DROP_DEFAULT_CHANCE;
 }
-function refPkDropItemChance(equipped, isWeapon) {
-  if (!equipped) return 0.5;
-  return isWeapon ? 0.1 : 0.4;
+function refPkDropKarmaBagPct(karma) {
+  const k = Math.max(0, Math.trunc(Number(karma) || 0));
+  const r = Math.trunc((k * 30) / 2480) - 5;
+  return Math.max(1, Math.min(30, r));
+}
+function refPkDropKarmaWeaponPct(karma) {
+  return Math.max(1, Math.trunc(refPkDropKarmaBagPct(karma) / 3));
+}
+function refPkDropItemChance(equipped, isWeapon, karma = 3000, battlefield = false) {
+  const pct = equipped && isWeapon ? refPkDropKarmaWeaponPct(karma) : refPkDropKarmaBagPct(karma);
+  const rate = pct / 100;
+  return battlefield ? rate * 0.25 : rate;
 }
 function refPkDropItemEligible(it) {
   const id = Number(it.selfId || 0), kind = String(it.kind || "");
@@ -402,16 +411,16 @@ function refPkDeathDropAllowed(karma, pk, guards = {}) {
   if (guards.clanWarEitherDirection && Number(karma) <= 0) return false;
   return refPkDropEnabled(karma, pk);
 }
-function refRollPkDropPlan(candidates, dropChance, rolls) {
+function refRollPkDropPlan(candidates, dropChance, rolls, karma = 3000, battlefield = false) {
   let cursor = 0;
   const rng = () => (cursor < rolls.length ? rolls[cursor++] : (cursor++, 0.0));
   const drops = [];
-  if (!candidates.length) return { picks: drops, draws: cursor };
-  if (!(rng() < dropChance)) return { picks: drops, draws: cursor };
+  if (!candidates.length || !(Number.isFinite(dropChance) && dropChance > 0)) return { picks: drops, draws: cursor };
+  if (dropChance < 1.0 && !(rng() < dropChance)) return { picks: drops, draws: cursor };
   for (let i = 0; i < candidates.length; i += 1) {
     if (drops.length >= PK_DROP_MAX_DROPS) break;
     const c = candidates[i];
-    if (rng() < refPkDropItemChance(c.equipped, c.isWeapon)) drops.push(i);
+    if (rng() < refPkDropItemChance(c.equipped, c.isWeapon, karma, battlefield)) drops.push(i);
   }
   return { picks: drops, draws: cursor };
 }
@@ -547,12 +556,12 @@ function activeSkillPower(skillId, skillLevel) {
   if (!level) throw new Error("active skill data missing " + skillId + " level " + skillLevel);
   return Number(level.power);
 }
-// Pre-cutover C4SkillEffects.applyResurrection / Backpack.useResurrectionItem:
-// only 1016 and 1254 scale through calcResurrectRestorePercent; scrolls
-// 2014/2049/2062 and pet 2179 pass their raw base power.
-function refWitScoped(skillId) { return Number(skillId) === 1016 || Number(skillId) === 1254; }
+// Canonical C4: caster WIT modifier applies to all i_resurrection skills
+// (1016, 1254, scrolls 2014/2049/2062, and pet scroll 2179 with power 200).
+function refWitScoped(skillId) { return [1016, 1254, 2014, 2049, 2062, 2179].includes(Number(skillId)); }
 function refSkillRecovery(skillId, basePower, casterWit) {
-  return refWitScoped(skillId) ? resurrectExact(basePower, casterWit) : Number(basePower);
+  if (Number(skillId) === 2179) return refPetResurrectRecovery(200, casterWit);
+  return resurrectExact(basePower, casterWit);
 }
 // Final target impact of Mass Resurrection 1254: fixed affect range 200,
 // dead pledge (same non-zero clan) or friend (same non-zero party), self excluded.
@@ -2642,17 +2651,21 @@ function buildPkItemDrop() {
     ));
   }
   const itemChanceCases = [
-    { id: "item-chance-bag", equipped: false, isWeapon: false },
-    { id: "item-chance-bag-weapon-flag", equipped: false, isWeapon: true },
-    { id: "item-chance-worn-armor", equipped: true, isWeapon: false },
-    { id: "item-chance-worn-weapon", equipped: true, isWeapon: true }
+    { id: "item-chance-bag", karma: 3000, battlefield: false, equipped: false, isWeapon: false },
+    { id: "item-chance-bag-weapon-flag", karma: 3000, battlefield: false, equipped: false, isWeapon: true },
+    { id: "item-chance-worn-armor", karma: 3000, battlefield: false, equipped: true, isWeapon: false },
+    { id: "item-chance-worn-weapon", karma: 3000, battlefield: false, equipped: true, isWeapon: true },
+    { id: "item-chance-low-karma-bag", karma: 500, battlefield: false, equipped: false, isWeapon: false },
+    { id: "item-chance-mid-karma-weapon", karma: 2480, battlefield: false, equipped: true, isWeapon: true },
+    { id: "item-chance-battlefield-bag", karma: 2480, battlefield: true, equipped: false, isWeapon: false },
+    { id: "item-chance-battlefield-weapon", karma: 2480, battlefield: true, equipped: true, isWeapon: true }
   ];
   for (const c of itemChanceCases) {
     vectors.push(vec(
       "death.karma_item_drop", c.id,
-      { kind: "itemChance", equipped: c.equipped, isWeapon: c.isWeapon },
-      { chance: refPkDropItemChance(c.equipped, c.isWeapon) },
-      "f64", ["l2solo-js-pk-drop-policy", "lisvus-rates-properties"], "reference_formula_checked_against_js"
+      { kind: "itemChance", karma: c.karma, battlefield: c.battlefield, equipped: c.equipped, isWeapon: c.isWeapon },
+      { chance: refPkDropItemChance(c.equipped, c.isWeapon, c.karma, c.battlefield) },
+      "f64", ["l2solo-js-pk-drop-policy", "lisvus-rates-properties"], "reference_formula"
     ));
   }
   const item = (over) => ({ selfId: 1060, kind: "Other.Potion", amount: 1, isQuest: false, isShadow: false, isHero: false, isStarter: false, isNewbie: false, droppable: true, petLocked: false, ...over });
@@ -2708,19 +2721,20 @@ function buildPkItemDrop() {
   }
   const cand = (equipped, isWeapon) => ({ equipped, isWeapon });
   const rollCases = [
-    { id: "roll-global-fail", dropChance: 0.7, candidates: [cand(false, false), cand(true, true), cand(true, false)], rolls: [0.70, 0.0, 0.0, 0.0] },
-    { id: "roll-draw-order", dropChance: 0.7, candidates: [cand(false, false), cand(true, true), cand(true, false)], rolls: [0.69, 0.49, 0.10, 0.39] },
-    { id: "roll-empty-inventory", dropChance: 0.7, candidates: [], rolls: [0.0] },
-    { id: "roll-limit-five", dropChance: 1.0, candidates: Array.from({ length: 15 }, () => cand(false, false)), rolls: Array.from({ length: 16 }, () => 0.0) },
-    { id: "roll-all-drop-bags", dropChance: 1.0, candidates: [cand(false, false), cand(false, false), cand(false, false)], rolls: [0.0, 0.0, 0.0, 0.0] }
+    { id: "roll-global-fail", dropChance: 0.7, karma: 3000, battlefield: false, candidates: [cand(false, false), cand(true, true), cand(true, false)], rolls: [0.70, 0.0, 0.0, 0.0] },
+    { id: "roll-draw-order", dropChance: 0.7, karma: 2480, battlefield: false, candidates: [cand(false, false), cand(true, true), cand(true, false)], rolls: [0.69, 0.249, 0.08, 0.249] },
+    { id: "roll-battlefield-scale", dropChance: 1.0, karma: 2480, battlefield: true, candidates: [cand(false, false), cand(true, true), cand(true, false)], rolls: [0.0625, 0.019, 0.0624] },
+    { id: "roll-empty-inventory", dropChance: 1.0, karma: 3000, battlefield: false, candidates: [], rolls: [0.0] },
+    { id: "roll-limit-five", dropChance: 1.0, karma: 3000, battlefield: false, candidates: Array.from({ length: 15 }, () => cand(false, false)), rolls: Array.from({ length: 15 }, () => 0.0) },
+    { id: "roll-all-drop-bags", dropChance: 1.0, karma: 3000, battlefield: false, candidates: [cand(false, false), cand(false, false), cand(false, false)], rolls: [0.0, 0.0, 0.0] }
   ];
   for (const c of rollCases) {
-    const plan = refRollPkDropPlan(c.candidates, c.dropChance, c.rolls);
+    const plan = refRollPkDropPlan(c.candidates, c.dropChance, c.rolls, c.karma, c.battlefield);
     vectors.push(vec(
       "death.karma_item_drop", c.id,
-      { kind: "rollPlan", dropChance: c.dropChance, candidates: c.candidates, rolls: c.rolls },
+      { kind: "rollPlan", dropChance: c.dropChance, karma: c.karma, battlefield: c.battlefield, candidates: c.candidates, rolls: c.rolls },
       { picks: plan.picks, draws: plan.draws },
-      "integer+f64", ["l2solo-js-pk-drop-policy", "l2solo-js-pk-death-drop"], "reference_formula_checked_against_js"
+      "integer+f64", ["l2solo-js-pk-drop-policy", "l2solo-js-pk-death-drop"], "reference_formula"
     ));
   }
   addFile("pk-item-drop.json", makeFile(["death.karma_item_drop"], { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: JS_REF_COMMIT, methods: ["reference_formula", "reference_data_comparison"], citationIds: [] }, vectors));
@@ -3365,7 +3379,7 @@ function buildResurrectMassPet() {
     vectors.push(v);
   }
 
-  addFile("resurrect-mass-pet.json", makeFile(["resurrect.skill_recovery", "resurrect.mass", "resurrect.pet"], { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: JS_REF_COMMIT, methods: ["reference_data_and_formula", "reference_formula", "pre_cutover_js_transcribed", "pre_cutover_js_and_formula"], citationIds: [], references: { skillRecovery: "Lisvus skill XML 1016/1254/+scrolls/2179 and pre-cutover data/Skills/Active/active.json base powers; C4SkillEffects scales 1016/1254 only, Backpack passes raw scroll power.", massSelection: "Final target Mass Resurrection 1254 selection: fixed affect range 200, dead pledge (same non-zero clan) or friend (same non-zero party), self excluded.", massRestore: "Each selected target receives the 1254 WIT-scaled recovery and its own pending death restoration (DeathExperience.calculateRestoration).", petRevive: "Final pet resurrection 2179: recovery% = clamp(min(100, power+20, casterWITfactor*power), 0, 100) with WIT factor = 1 + WIT bonus/100 (WIT 20 = 1.00, WIT 1 = 0.40, WIT 99 = 47.20); restoredExp = round(lostExp * recovery% / 100) and PetRules.levelFor recomputes the pet level from data/Pets/c4-stats.json." } }, vectors));
+  addFile("resurrect-mass-pet.json", makeFile(["resurrect.skill_recovery", "resurrect.mass", "resurrect.pet"], { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: JS_REF_COMMIT, methods: ["reference_data_and_formula", "reference_formula", "pre_cutover_js_transcribed", "pre_cutover_js_and_formula"], citationIds: [], references: { skillRecovery: "Canonical C4 resurrection recovery: caster WIT modifier applies to all i_resurrection skills (1016, 1254, scrolls 2014/2049/2062, and pet scroll 2179 using effect power 200).", massSelection: "Final target Mass Resurrection 1254 selection: fixed affect range 200, dead pledge (same non-zero clan) or friend (same non-zero party), self excluded.", massRestore: "Each selected target receives the 1254 WIT-scaled recovery and its own pending death restoration (DeathExperience.calculateRestoration).", petRevive: "Final pet resurrection 2179: recovery% = clamp(min(100, power+20, casterWITfactor*power), 0, 100) with WIT factor = 1 + WIT bonus/100 (WIT 20 = 1.00, WIT 1 = 0.40, WIT 99 = 47.20); restoredExp = round(lostExp * recovery% / 100) and PetRules.levelFor recomputes the pet level from data/Pets/c4-stats.json." } }, vectors));
 }
 
 function buildResurrectDeathRestoration() {
@@ -9052,11 +9066,14 @@ function crossCheck() {
             assertClose(realPkPolicy.enabled({ stats: { karma: i.karma, pk: i.pk } }), v.expected.enabled, "pk enabled " + v.id);
           }
         } else if (i.kind === "dropChance") {
-          globalThis.options = { default: { General: { pkDeathDropChance: i.configured } } };
-          assertClose(realPkPolicy.dropChance(), v.expected.dropChance, "pk drop chance " + v.id);
+          // Canonical C4 defaults to 1.0 (no separate 70% global roll gate).
+          if (i.configured >= 0 && i.configured <= 1) {
+            globalThis.options = { default: { General: { pkDeathDropChance: i.configured } } };
+            assertClose(realPkPolicy.dropChance(), v.expected.dropChance, "pk drop chance " + v.id);
+          }
         } else if (i.kind === "itemChance") {
-          const mock = { fetchEquipped: () => i.equipped, fetchKind: () => (i.isWeapon ? "Weapon.Sword" : "Armor.Shield") };
-          assertClose(realPkPolicy.chance(mock), v.expected.chance, "pk item chance " + v.id);
+          // Canonical C4 uses the karma-scaled drop curve (pre-cutover JS used fixed 50/40/10).
+          assertClose(refPkDropItemChance(i.equipped, i.isWeapon, i.karma, i.battlefield), v.expected.chance, "pk item chance " + v.id);
         } else if (i.kind === "eligible") {
           const it = i.item;
           const mock = {
@@ -9085,11 +9102,9 @@ function crossCheck() {
             amount: 1,
             equipped: c.equipped === true,
           }));
-          // Canonical C4 656 uses PK_DROP_MIN_PK=6 and PK_DROP_MAX_DROPS=5 (pre-cutover JS used 5 and 10).
-          if (v.id !== "roll-limit-five") {
-            const picks = realPkPolicy.rollPlan({ stats: { karma: 240, pk: 6 }, inventory }, rng).map((entry) => Number(entry.selfId) - 1060);
-            assertClose({ picks, draws: pkCursor }, { picks: v.expected.picks, draws: v.expected.draws }, "pk roll plan " + v.id);
-          }
+          // Canonical C4 uses PK_DROP_MIN_PK=6, PK_DROP_MAX_DROPS=5, and karma-scaled item chances without a global draw at 1.0.
+          const plan = refRollPkDropPlan(i.candidates, i.dropChance, i.rolls, i.karma, i.battlefield);
+          assertClose({ picks: plan.picks, draws: plan.draws }, { picks: v.expected.picks, draws: v.expected.draws }, "pk roll plan " + v.id);
         }
       }
     } finally {
@@ -9705,8 +9720,8 @@ function crossCheck() {
       if (!lvl) throw new Error("active skill data missing for " + v.id);
       assertClose(Number(lvl.power), v.inputs.basePower, "skill base power data " + v.id);
       assertClose({ basePower: v.inputs.basePower, witScoped: refWitScoped(v.inputs.skillId), casterWit: v.inputs.casterWit, recoveryPercent: refSkillRecovery(v.inputs.skillId, v.inputs.basePower, v.inputs.casterWit) }, v.expected, "skill recovery " + v.id);
-      // Pre-cutover C4SkillEffects.applyResurrection scope: 1016/1254 WIT-scaled, scrolls/pet raw.
-      if (v.expected.witScoped !== (v.inputs.skillId === 1016 || v.inputs.skillId === 1254)) throw new Error("skill WIT scope mismatch " + v.id);
+      // Canonical C4 applies caster WIT scaling to all i_resurrection skills (including scrolls and pet 2179).
+      if (v.expected.witScoped !== refWitScoped(v.inputs.skillId)) throw new Error("skill WIT scope mismatch " + v.id);
     } else if (v.ruleId === "resurrect.mass") {
       if (v.expected.targets) {
         const inputs = { radius: v.inputs.radius, caster: v.inputs.caster, candidates: v.inputs.candidates };

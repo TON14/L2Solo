@@ -917,7 +917,7 @@ fn pvp_config_defaults(vector: &Value) -> Outcome {
     };
     use l2_cold_world_core::karma::KARMA_INCREASE_BY_LEVEL;
     use l2_cold_world_core::pk_drop::{
-        pk_drop_item_chance, PK_DROP_DEFAULT_CHANCE, PK_DROP_MAX_DROPS, PK_DROP_MIN_PK,
+        pk_drop_karma_item_chance, C4_PK_DROP_DEFAULT_CHANCE, PK_DROP_MAX_DROPS, PK_DROP_MIN_PK,
     };
     use l2_party_core::{is_within_party_reward_radius, PARTY_REWARD_RADIUS};
 
@@ -943,10 +943,10 @@ fn pvp_config_defaults(vector: &Value) -> Outcome {
         },
         "ratesProperties": {
             "KarmaDropLimit": PK_DROP_MAX_DROPS,
-            "KarmaRateDrop": to_pct(PK_DROP_DEFAULT_CHANCE),
-            "KarmaRateDropItem": to_pct(pk_drop_item_chance(false, false)),
-            "KarmaRateDropEquip": to_pct(pk_drop_item_chance(true, false)),
-            "KarmaRateDropEquipWeapon": to_pct(pk_drop_item_chance(true, true)),
+            "KarmaRateDrop": to_pct(C4_PK_DROP_DEFAULT_CHANCE),
+            "KarmaRateDropItem": to_pct(pk_drop_karma_item_chance(3000, false, false, false)),
+            "KarmaRateDropEquip": to_pct(pk_drop_karma_item_chance(3000, true, false, false)),
+            "KarmaRateDropEquipWeapon": to_pct(pk_drop_karma_item_chance(3000, true, true, false)),
         },
         "altSettings": {
             "AltKarmaPlayerCanUseGK": !check_gatekeeper_karma_access(240).refused,

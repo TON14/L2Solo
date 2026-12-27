@@ -33,6 +33,7 @@ pub const FLAG_PROMOTED: u32 = 1 << 12;
 pub const FLAG_FESTIVAL_MOB: u32 = 1 << 13;
 pub const FLAG_FESTIVAL_SWARM: u32 = 1 << 14;
 pub const FLAG_FESTIVAL_MEMBER: u32 = 1 << 15;
+pub const FLAG_WALKING: u32 = 1 << 16;
 
 pub const ALL_VALID_FLAGS: u32 = FLAG_ALIVE
     | FLAG_MOVING
@@ -49,7 +50,8 @@ pub const ALL_VALID_FLAGS: u32 = FLAG_ALIVE
     | FLAG_PROMOTED
     | FLAG_FESTIVAL_MOB
     | FLAG_FESTIVAL_SWARM
-    | FLAG_FESTIVAL_MEMBER;
+    | FLAG_FESTIVAL_MEMBER
+    | FLAG_WALKING;
 
 /// 64-byte aligned block of 16 hot entities (`16 * 4B = 64B` per f32/u32 column).
 /// Kept strictly separate from `FlowField25D` tables so hot combat/movement passes stay L1D-resident.
@@ -664,16 +666,19 @@ impl HotWorldEngine {
                 } else {
                     1.0
                 };
-                // C4 regeneration posture multiplier (Formulas.regenStateMultiplier):
-                // characters regenerate x1.5 seated, x0.7 moving, x1.1 standing still;
-                // NPCs keep their explicit template regeneration unscaled (JS
-                // fetchRegenStateMultiplier returns 1 when there is no class).
+                // Canonical C4 regeneration posture multiplier:
+                // characters regenerate x1.5 seated, x1.1 standing still,
+                // x1.0 walking, and x0.7 running; NPCs keep template regen unscaled.
                 let state_mul = if (flags & FLAG_NPC) != 0 {
                     1.0f64
                 } else if (flags & FLAG_SEATED) != 0 {
                     1.5f64
                 } else if (flags & FLAG_MOVING) != 0 {
-                    0.7f64
+                    if (flags & FLAG_WALKING) != 0 {
+                        1.0f64
+                    } else {
+                        0.7f64
+                    }
                 } else {
                     1.1f64
                 };
@@ -1345,6 +1350,14 @@ mod tests {
         world.upsert_entity(moving).unwrap();
         assert!(world.set_destination(3, 5000.0, 0.0, 0.0, 100.0));
 
+        let mut walking = make_bot(6, 0.0, 0.0, 0.0);
+        walking.hp_regen = 100.0;
+        walking.mp_regen = 0.0;
+        walking.cp_regen = 0.0;
+        walking.flags |= FLAG_WALKING;
+        world.upsert_entity(walking).unwrap();
+        assert!(world.set_destination(6, 5000.0, 0.0, 0.0, 60.0));
+
         // NPCs keep their explicit template regeneration (no posture scaling).
         let mut npc = make_mob(4, 0.0, 0.0, 0.0, 0.0, 0);
         npc.hp_regen = 100.0;
@@ -1359,10 +1372,11 @@ mod tests {
         world.upsert_entity(seated_npc).unwrap();
 
         let changed = world.step_vitals(1.0, false);
-        assert_eq!(changed, vec![1, 2, 3, 4, 5]);
+        assert_eq!(changed, vec![1, 2, 3, 6, 4, 5]);
         assert_eq!(world.get_entity(1).unwrap().hp, 610.0, "idle character x1.1");
         assert_eq!(world.get_entity(2).unwrap().hp, 650.0, "seated character x1.5");
-        assert_eq!(world.get_entity(3).unwrap().hp, 570.0, "moving character x0.7");
+        assert_eq!(world.get_entity(3).unwrap().hp, 570.0, "running character x0.7");
+        assert_eq!(world.get_entity(6).unwrap().hp, 600.0, "walking character x1.0");
         assert_eq!(world.get_entity(4).unwrap().hp, 600.0, "idle NPC x1.0");
         assert_eq!(world.get_entity(5).unwrap().hp, 600.0, "seated NPC x1.0");
     }

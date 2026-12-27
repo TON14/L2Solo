@@ -24,7 +24,7 @@ use l2_hot_world_core::npc_ai::{
     NpcCombatLoopInput,
 };
 use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
-use l2_stat_core::regen_state_multiplier;
+use l2_stat_core::regen_posture_multiplier;
 use l2_world_data::spawn::{decay_failure_policy, effective_corpse_time_ms};
 use serde_json::Value;
 
@@ -1070,9 +1070,10 @@ fn audit_regen_vectors(vectors_dir: &Path) -> Result<(usize, f64), String> {
         if let Some(want) = exp.get("multiplier").and_then(Value::as_f64) {
             let seated = inp.get("seated").and_then(Value::as_bool).unwrap_or(false);
             let moving = inp.get("moving").and_then(Value::as_bool).unwrap_or(false);
-            let got = regen_state_multiplier(seated, moving);
+            let walking = inp.get("walking").and_then(Value::as_bool).unwrap_or(false);
+            let got = regen_posture_multiplier(seated, moving, walking);
             if (got - want).abs() > 1e-6 {
-                return Err(format!("{id}: regen_state_multiplier={got} != {want}"));
+                return Err(format!("{id}: regen_posture_multiplier={got} != {want}"));
             }
             if id == "posture-seated" {
                 seated_mul = Some(got);
@@ -1085,7 +1086,8 @@ fn audit_regen_vectors(vectors_dir: &Path) -> Result<(usize, f64), String> {
             let dt = inp.get("dt").and_then(Value::as_f64).ok_or_else(|| format!("{id}: missing dt"))?;
             let seated = inp.get("seated").and_then(Value::as_bool).unwrap_or(false);
             let moving = inp.get("moving").and_then(Value::as_bool).unwrap_or(false);
-            let got = (hp + base_rate * regen_state_multiplier(seated, moving) * dt).min(max_hp);
+            let walking = inp.get("walking").and_then(Value::as_bool).unwrap_or(false);
+            let got = (hp + base_rate * regen_posture_multiplier(seated, moving, walking) * dt).min(max_hp);
             if (got - want).abs() > 1e-6 {
                 return Err(format!("{id}: newHp={got} != {want}"));
             }

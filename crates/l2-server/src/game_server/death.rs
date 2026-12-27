@@ -17,8 +17,8 @@ use l2_cold_world_core::death::{
 };
 use l2_cold_world_core::karma::death_karma_wash;
 use l2_cold_world_core::pk_drop::{
-    pk_death_drop_allowed, pk_drop_configured_chance, roll_pk_drop_plan, PkDeathDropContext,
-    PkDropCandidate, PkDropItemInfo,
+    c4_pk_drop_configured_chance, pk_death_drop_allowed, roll_pk_drop_plan_for_karma,
+    PkDeathDropContext, PkDropCandidate, PkDropItemInfo,
 };
 use l2_progression_verified::level_for_experience;
 
@@ -467,12 +467,13 @@ fn refresh_actor_view_with_hot_vitals(
     }
 }
 
-/// `PkDeathDrop.drop` over the C4 `PkDropPolicy`: a chaotic character with at
-/// least 6 PKs rolls `General.pkDeathDropChance`; each eligible inventory item
-/// then drops on its own chance (bag 50%, worn weapon 10%, other worn gear 40%)
-/// until 5 items, spawning ground items at the corpse and removing the rows.
-/// `guards` carries the death-context exemptions (active siege / arena-duel from
-/// `Die.js`, plus the available C4 PvP-zone and either-direction clan-war guards).
+/// Canonical C4 chaotic death drop: a chaotic character (`karma > 0`, `pk >= 6`)
+/// rolls each eligible item directly against its karma-scaled rate
+/// (`bag/armor = clamp((karma * 30) / 2480 - 5, 1, 30)%`, `weapon = max(1, bag/3)%`,
+/// scaled by `0.25` on battlefield deaths) up to 5 items. `General.pkDeathDropChance`
+/// defaults to `1.0` (no separate global roll gate).
+/// `guards` carries the death-context exemptions (active siege / arena-duel,
+/// plus C4 PvP-zone and either-direction clan-war guards).
 fn apply_pk_death_drop(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -482,7 +483,7 @@ fn apply_pk_death_drop(
     guards: PkDeathDropContext,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let drop_chance = pk_drop_configured_chance(state.sim.config.general.pk_death_drop_chance);
+    let drop_chance = c4_pk_drop_configured_chance(state.sim.config.general.pk_death_drop_chance);
     if !pk_death_drop_allowed(ch.karma, ch.pk, guards) {
         return;
     }
@@ -542,7 +543,7 @@ fn apply_pk_death_drop(
     let candidates: Vec<PkDropCandidate> = eligible.iter().map(|(_, c)| *c).collect();
     let picks = {
         let mut rng = l2_cold_world_core::rng::FnRng(|| state.npc_world.rng.next_f64());
-        roll_pk_drop_plan(&candidates, drop_chance, &mut rng)
+        roll_pk_drop_plan_for_karma(&candidates, ch.karma, false, drop_chance, &mut rng)
     };
     if picks.is_empty() {
         return;
@@ -2270,7 +2271,7 @@ mod tests {
 
     #[test]
     fn non_siege_pk_death_drop_and_penalty_still_apply() {
-        use l2_cold_world_core::pk_drop::{roll_pk_drop_plan, PkDropCandidate};
+        use l2_cold_world_core::pk_drop::{roll_pk_drop_plan_for_karma, PkDropCandidate};
         use l2_cold_world_core::rng::FnRng;
         let (_temp, runtime, conn_id, char_id) = setup_runtime(10, 55_000, 240, 6, false);
         let world_data = Arc::clone(&runtime.world_data);
@@ -2287,20 +2288,20 @@ mod tests {
             ],
         );
         state.sim.config.general.pk_death_drop_chance = 1.0;
-        let seed = 42_424u64;
+        let candidates = [
+            PkDropCandidate { equipped: false, is_weapon: false },
+            PkDropCandidate { equipped: false, is_weapon: false },
+        ];
+        // Pick the first deterministic seed that drops at least one item at karma=240 (1% bag rate).
+        let (seed, expected) = (1u64..10_000)
+            .find_map(|s| {
+                let mut probe = l2_hot_combat_core::CombatRng::new(s);
+                let mut rng = FnRng(|| probe.next_f64());
+                let picks = roll_pk_drop_plan_for_karma(&candidates, 240, false, 1.0, &mut rng);
+                (!picks.is_empty()).then_some((s, picks))
+            })
+            .expect("find seed dropping at karma=240");
         state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
-        // Compute the expected drop picks for this seed and two bag candidates.
-        let mut probe = l2_hot_combat_core::CombatRng::new(seed);
-        let mut rng = FnRng(|| probe.next_f64());
-        let expected = roll_pk_drop_plan(
-            &[
-                PkDropCandidate { equipped: false, is_weapon: false },
-                PkDropCandidate { equipped: false, is_weapon: false },
-            ],
-            1.0,
-            &mut rng,
-        );
-        assert!(!expected.is_empty(), "seed 42424 must drop at least one item");
         let now_ms = state.wall_clock.now_ms() + 10;
         let mut out = Vec::new();
         let outcome = on_player_died(
@@ -3440,10 +3441,15 @@ mod tests {
 
     #[test]
     fn request_use_item_resurrection_scrolls_2014_2049_2062_dispatch_and_single_consume() {
+        let scroll_wit11_pct = l2_c4_rules_core::calc_resurrect_restore_pct(100.0, 11);
+        let scroll_wit11_restored =
+            l2_cold_world_core::resurrect::death_restoration(2_038, 55_000, 55_000 - 2_038, scroll_wit11_pct)
+                .restored_exp;
+        assert!(scroll_wit11_restored < 2_038 && scroll_wit11_restored > 0);
         for (item_id, expected_skill_id, expected_restored) in [
             (737u32, 2014u32, 0i64),
-            (3936, 2049, 2_038),
-            (3959, 2062, 2_038),
+            (3936, 2049, scroll_wit11_restored),
+            (3959, 2062, scroll_wit11_restored),
         ] {
             let (_temp, runtime, victim_conn, victim_id, caster_conn, caster_id) =
                 setup_real_cast_runtime(29, 7);
@@ -3451,7 +3457,7 @@ mod tests {
             let store = Arc::clone(&runtime.store);
             let mut state = runtime.state.lock().unwrap();
             // Force low WIT (11) fighter without learning any scroll skills:
-            // RequestUseItem must dispatch via item_skills and use raw scroll power.
+            // canonical C4 applies caster WIT scaling to all `i_resurrection` scrolls.
             if let Some(actor) = state
                 .sessions
                 .get_mut(&caster_conn)
@@ -3582,7 +3588,7 @@ mod tests {
             assert_eq!(
                 ch.exp,
                 55_000i64 - 2_038 + expected_restored,
-                "scroll {item_id} (skill {expected_skill_id}) raw restore with low WIT=11"
+                "scroll {item_id} (skill {expected_skill_id}) WIT-scaled restore with low WIT=11"
             );
             let row = store
                 .lock()
