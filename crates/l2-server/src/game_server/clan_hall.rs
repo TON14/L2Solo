@@ -620,9 +620,13 @@ pub(super) fn sync_actor_clan_hall_regen_from_cache(
         || (cur_mp_r - target_mp).abs() > 1e-4
         || (cur_cp_r - target_cp).abs() > 1e-4
     {
-        let _ = state
-            .hot_world
-            .set_regen(char_id as u32, target_hp, target_mp, target_cp);
+        super::effects::set_player_regen_gated(
+            state,
+            char_id as u32,
+            f64::from(target_hp),
+            f64::from(target_mp),
+            f64::from(target_cp),
+        );
     }
 }
 
@@ -679,9 +683,13 @@ fn refresh_clan_hall_owner_regen(
     for (char_id, base_hp, base_mp, cp_regen) in members {
         let (hp_r, mp_r) =
             scaled_regen_with_clan_hall(world_data, store, state, char_id, clan_id, base_hp, base_mp);
-        let _ = state
-            .hot_world
-            .set_regen(char_id as u32, hp_r as f32, mp_r as f32, cp_regen as f32);
+        super::effects::set_player_regen_gated(
+            state,
+            char_id as u32,
+            hp_r,
+            mp_r,
+            cp_regen,
+        );
     }
 }
 

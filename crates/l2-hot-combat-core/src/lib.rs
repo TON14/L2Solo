@@ -20,7 +20,7 @@ pub mod damage_modifiers;
 pub use effects::{
     abnormal_mask_for_key, apply_area_damage_mod, apply_base_stat_mod, can_apply_effect,
     can_attack, can_cast, can_change_hp, can_change_mp, can_fear_flee, can_move,
-    control_suspend_transition, ControlSuspendOutcome,
+    can_preserve_abnormal, control_suspend_transition, ControlSuspendOutcome,
     CUBIC_HEAL_SKILL_ID, CubicActionSpec, MAX_CUBIC_SLOTS, can_take_damage,
     can_use_basic_action, check_effect_displacement, cubic_action_spec, cubic_slots,
     cubic_slots_capped, fear_flee_destination, included_in_buff_count,
@@ -575,10 +575,14 @@ pub struct PlayerCombatStats {
     pub skill_mastery: f64,
     /// Multiplicative Skill Mastery chance factor (`skillMasteryMul`).
     pub skill_mastery_mul: f64,
+    /// Multiplicative buff land-rate vulnerability (`buffVuln`).
+    pub buff_vuln_mul: f64,
     /// Multiplicative debuff land-rate vulnerability (`debuffVuln`).
     pub debuff_vuln_mul: f64,
-    /// Multiplicative cancel/dispel vulnerability (`cancelVuln`).
+    /// Multiplicative buff cancel/dispel vulnerability (`cancelVuln`).
     pub cancel_vuln_mul: f64,
+    /// Multiplicative debuff cancel/dispel vulnerability (`cancelDebuffVuln`).
+    pub cancel_debuff_vuln_mul: f64,
     /// Bow attack-reuse multiplier (`atkReuseMul`, Quick Recovery SA).
     pub atk_reuse_mul: f64,
 }
@@ -768,8 +772,10 @@ pub fn compute_player_combat_stats_with_effects(
         hit_main_target: mods.hit_main_target,
         skill_mastery: mods.skill_mastery.max(0.0),
         skill_mastery_mul: mods.skill_mastery_mul.max(0.0),
-        debuff_vuln_mul: mods.debuff_vuln_mul.max(0.0),
-        cancel_vuln_mul: mods.cancel_vuln_mul.max(0.0),
+        buff_vuln_mul: if mods.buff_vuln_mul.is_finite() { mods.buff_vuln_mul.max(0.0) } else { 1.0 },
+        debuff_vuln_mul: if mods.debuff_vuln_mul.is_finite() { mods.debuff_vuln_mul.max(0.0) } else { 1.0 },
+        cancel_vuln_mul: if mods.cancel_vuln_mul.is_finite() { mods.cancel_vuln_mul.max(0.0) } else { 1.0 },
+        cancel_debuff_vuln_mul: if mods.cancel_debuff_vuln_mul.is_finite() { mods.cancel_debuff_vuln_mul.max(0.0) } else { 1.0 },
         atk_reuse_mul: if mods.atk_reuse_mul.is_finite() && mods.atk_reuse_mul > 0.0 {
             mods.atk_reuse_mul
         } else {
@@ -1964,6 +1970,18 @@ pub fn calc_fatal_power(power: f64, current_hp: f64, max_hp: f64) -> f64 {
     finite_or_zero(power) * 3.5 * (1.0 - hp_ratio)
 }
 
+/// C4 `i_physical_attack_hp_link` damage multiplier (Fatal Counter):
+/// scales final hit damage by `max(0, (100 - (hp_pct - 40) * 2) / 100)`.
+/// Yields `0.0` at >= 90% HP, `1.0` at 40% HP, `1.6` at 10% HP, and `1.8` at 0% HP.
+#[inline]
+pub fn physical_attack_hp_link_multiplier(current_hp: f64, max_hp: f64) -> f64 {
+    if !max_hp.is_finite() || max_hp <= 0.0 || !current_hp.is_finite() {
+        return 0.0;
+    }
+    let hp_pct = (current_hp / max_hp).clamp(0.0, 1.0) * 100.0;
+    ((100.0 - (hp_pct - 40.0) * 2.0) / 100.0).max(0.0)
+}
+
 /// Attacker inputs for resolving a single offensive magic skill hit.
 #[derive(Debug, Clone, Copy)]
 pub struct MagicSkillAttacker {
@@ -3156,5 +3174,19 @@ mod blow_tests {
         close(stats.fall_add, -60.0, "fall_add stays separate from areaDamageDiff");
         close(stats.fall_mul, 0.5, "fall_mul stays separate from areaDamageMul");
         close(apply_area_damage_mod(100.0, mods.area_damage_mul, mods.area_damage_diff), 30.0, "mul before diff");
+    }
+
+    #[test]
+    fn physical_attack_hp_link_multiplier_matches_c4_curve() {
+        let close = |actual: f64, expected: f64, label: &str| {
+            assert!((actual - expected).abs() < 1e-12, "{label}: got {actual}, want {expected}");
+        };
+        close(physical_attack_hp_link_multiplier(1000.0, 1000.0), 0.0, "100% HP");
+        close(physical_attack_hp_link_multiplier(900.0, 1000.0), 0.0, "90% HP");
+        close(physical_attack_hp_link_multiplier(400.0, 1000.0), 1.0, "40% HP");
+        close(physical_attack_hp_link_multiplier(100.0, 1000.0), 1.6, "10% HP");
+        close(physical_attack_hp_link_multiplier(0.0, 1000.0), 1.8, "0% HP");
+        close(physical_attack_hp_link_multiplier(500.0, 0.0), 0.0, "zero max HP");
+        close(physical_attack_hp_link_multiplier(f64::NAN, 1000.0), 0.0, "NaN HP");
     }
 }

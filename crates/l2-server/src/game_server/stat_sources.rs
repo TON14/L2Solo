@@ -2109,4 +2109,19 @@ mod source_tests {
         };
         assert!(!effect_cond_stat_requires_met(Some(&eff_excl), &gear));
     }
+
+    #[test]
+    fn agile_movement_319_grants_accuracy_only_with_light_armor() {
+        // Real data items: 21 = Shirt (Armor.Leather, slot 10), 25 = Piece Bone Breastplate
+        // (Armor.Chain, slot 10), 425 = Apprentice's Tunic (Armor.Fabric, slot 10).
+        let light = character(vec![gear(1, 21, 10, 0)], vec![(319, 1)]);
+        let heavy = character(vec![gear(1, 25, 10, 0)], vec![(319, 1)]);
+        let robe = character(vec![gear(1, 425, 10, 0)], vec![(319, 1)]);
+        let unarmored = character(vec![], vec![(319, 1)]);
+        close(add(&light).mods.p_accuracy_combat_add, 2.0);
+        close(add(&light).mods.run_spd_add, 5.0);
+        close(add(&heavy).mods.p_accuracy_combat_add, 0.0);
+        close(add(&robe).mods.p_accuracy_combat_add, 0.0);
+        close(add(&unarmored).mods.p_accuracy_combat_add, 0.0);
+    }
 }

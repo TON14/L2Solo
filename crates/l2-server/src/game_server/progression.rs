@@ -178,6 +178,11 @@ pub(super) fn send_exp_change_actor_refresh(
         view.hp_regen_per_s,
         view.mp_regen_per_s,
     );
+    let (ch_hp_regen, ch_mp_regen) = state
+        .sessions
+        .get(&conn_id)
+        .map(|s| super::effects::gate_regen_by_block_flags(s, now_ms, ch_hp_regen, ch_mp_regen))
+        .unwrap_or((ch_hp_regen, ch_mp_regen));
     let _ = state.hot_world.set_regen(
         ch_after.id as u32,
         ch_hp_regen as f32,
@@ -769,6 +774,11 @@ pub(super) fn grant_kill_experience(
         view.hp_regen_per_s,
         view.mp_regen_per_s,
     );
+    let (ch_hp_regen, ch_mp_regen) = state
+        .sessions
+        .get(&conn_id)
+        .map(|s| super::effects::gate_regen_by_block_flags(s, now_ms, ch_hp_regen, ch_mp_regen))
+        .unwrap_or((ch_hp_regen, ch_mp_regen));
     let _ = state.hot_world.set_regen(
         ch_after.id as u32,
         ch_hp_regen as f32,
@@ -1111,6 +1121,11 @@ pub(super) fn refresh_actor_after_progression_change(
         view.hp_regen_per_s,
         view.mp_regen_per_s,
     );
+    let (ch_hp_regen, ch_mp_regen) = state
+        .sessions
+        .get(&conn_id)
+        .map(|s| super::effects::gate_regen_by_block_flags(s, now_ms, ch_hp_regen, ch_mp_regen))
+        .unwrap_or((ch_hp_regen, ch_mp_regen));
     let _ = state.hot_world.set_regen(
         entity_id,
         ch_hp_regen as f32,

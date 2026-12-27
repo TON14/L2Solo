@@ -1665,11 +1665,13 @@ impl GameRuntime {
                     view.hp_regen_per_s,
                     view.mp_regen_per_s,
                 );
-                let _ = state.hot_world.set_regen(
+                super::effects::set_player_regen_gated_at(
+                    state,
                     entity_id,
-                    ch_hp_regen as f32,
-                    ch_mp_regen as f32,
-                    view.cp_regen_per_s as f32,
+                    now_ms,
+                    ch_hp_regen,
+                    ch_mp_regen,
+                    view.cp_regen_per_s,
                 );
                 queue_send(&mut state.sessions, conn_id, &user_info_pkt, outbound);
                 if let Some(session) = state.sessions.get_mut(&conn_id) {

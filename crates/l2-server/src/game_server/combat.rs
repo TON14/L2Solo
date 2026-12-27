@@ -9617,6 +9617,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             is_harvest: false,
             spoil_on_hit: false,
             over_hit: false,
+            hp_link: false,
             turn_back: false,
             remove_target: false,
             is_seed_skill: false,

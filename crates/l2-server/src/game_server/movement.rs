@@ -153,36 +153,46 @@ pub(super) fn tick_drowning(
             breath_mul,
             breath_add,
         );
-        let new_hp = (f64::from(snap.hp) - params.tick_damage_raw).max(0.0) as f32;
-        let _ = state.hot_world.set_vitals(
-            entity_id,
-            new_hp,
-            snap.max_hp,
-            snap.mp,
-            snap.max_mp,
-            snap.cp,
-            snap.max_cp,
-        );
-        let status_pkt = build_vitals_status_update(
-            char_id as i32,
-            f64::from(new_hp),
-            f64::from(snap.max_hp),
-            f64::from(snap.mp),
-            f64::from(snap.max_mp),
-            f64::from(snap.cp),
-            f64::from(snap.max_cp),
-        );
-        queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+        let allow_hp = state
+            .sessions
+            .get(&conn_id)
+            .is_none_or(|s| l2_hot_combat_core::can_change_hp(&super::effects::player_impairments(s, now_ms)));
+        let new_hp = if allow_hp {
+            (f64::from(snap.hp) - params.tick_damage_raw).max(0.0) as f32
+        } else {
+            snap.hp
+        };
+        if allow_hp {
+            let _ = state.hot_world.set_vitals(
+                entity_id,
+                new_hp,
+                snap.max_hp,
+                snap.mp,
+                snap.max_mp,
+                snap.cp,
+                snap.max_cp,
+            );
+            let status_pkt = build_vitals_status_update(
+                char_id as i32,
+                f64::from(new_hp),
+                f64::from(snap.max_hp),
+                f64::from(snap.mp),
+                f64::from(snap.max_mp),
+                f64::from(snap.cp),
+                f64::from(snap.max_cp),
+            );
+            queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
 
-        let console_dmg = params.console_damage.clamp(1, i64::from(i32::MAX)) as i32;
-        let msg_pkt = encode_console_text(
-            CONSOLE_DROWN_DAMAGE,
-            &[ConsoleParam::Int {
-                kind: 1,
-                value: console_dmg,
-            }],
-        );
-        queue_send(&mut state.sessions, conn_id, &msg_pkt, outbound);
+            let console_dmg = params.console_damage.clamp(1, i64::from(i32::MAX)) as i32;
+            let msg_pkt = encode_console_text(
+                CONSOLE_DROWN_DAMAGE,
+                &[ConsoleParam::Int {
+                    kind: 1,
+                    value: console_dmg,
+                }],
+            );
+            queue_send(&mut state.sessions, conn_id, &msg_pkt, outbound);
+        }
 
         if new_hp <= 0.0 {
             apply_lethal_env_damage(
@@ -233,7 +243,7 @@ pub(super) fn apply_env_zone_mods(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_lethal_env_damage(
+pub(super) fn apply_lethal_env_damage(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
@@ -245,12 +255,45 @@ fn apply_lethal_env_damage(
     clear_breath_gauge: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
+    apply_lethal_non_combat_death(
+        world_data,
+        store,
+        state,
+        conn_id,
+        char_id,
+        entity_id,
+        entity_id,
+        snap_flags,
+        now_ms,
+        clear_breath_gauge,
+        outbound,
+    );
+}
+
+/// Completes a non-melee lethal player death (environmental zone, drowning, or
+/// fatal DoT) with arena/olympiad hooks, killer attribution, and full session cleanup.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_lethal_non_combat_death(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    entity_id: u32,
+    killer_id: u32,
+    snap_flags: u32,
+    now_ms: u64,
+    clear_breath_gauge: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
     let _ = state
         .hot_world
         .set_flags(entity_id, snap_flags & !(FLAG_ALIVE | FLAG_COMBAT));
     let _ = state.hot_world.stop_movement(entity_id);
+    super::arena::on_player_death(state, entity_id, killer_id);
+    super::olympiad::on_player_death(state, entity_id, killer_id);
     let _ = super::death::on_player_died(
-        world_data, store, state, conn_id, entity_id, entity_id, now_ms, outbound,
+        world_data, store, state, conn_id, entity_id, killer_id, now_ms, outbound,
     );
     let mut had_effects = false;
     let mut had_water = false;
@@ -259,6 +302,8 @@ fn apply_lethal_env_damage(
         session.in_water = false;
         session.drown_at_ms = None;
         session.next_drown_tick_ms = None;
+        session.pending_resurrect = None;
+        session.elemental_seeds.clear();
         let had_env_mods = (session.env_swamp_move_mul - 1.0).abs() > 1e-6
             || session.env_mother_tree.is_some();
         session.env_swamp_move_mul = 1.0;
@@ -494,27 +539,56 @@ pub(super) fn tick_environmental_zones(
             }
             continue;
         }
-        let new_hp = (f64::from(snap.hp) - zone.dmg_hp_per_sec).max(0.0) as f32;
-        let new_mp = (f64::from(snap.mp) - zone.dmg_mp_per_sec).max(0.0) as f32;
-        let _ = state.hot_world.set_vitals(
-            entity_id,
-            new_hp,
-            snap.max_hp,
-            new_mp,
-            snap.max_mp,
-            snap.cp,
-            snap.max_cp,
+        let (allow_hp, allow_mp, area_mul, area_diff) = state
+            .sessions
+            .get(&conn_id)
+            .map(|s| {
+                let imp = super::effects::player_impairments(s, now_ms);
+                let (mul, diff) = super::effects::player_area_damage_modifiers(s, now_ms);
+                (
+                    l2_hot_combat_core::can_change_hp(&imp),
+                    l2_hot_combat_core::can_change_mp(&imp),
+                    mul,
+                    diff,
+                )
+            })
+            .unwrap_or((true, true, 1.0, 0.0));
+        let zone_hp_dmg = l2_hot_combat_core::apply_area_damage_mod(
+            zone.dmg_hp_per_sec,
+            area_mul,
+            area_diff,
         );
-        let status_pkt = build_vitals_status_update(
-            char_id as i32,
-            f64::from(new_hp),
-            f64::from(snap.max_hp),
-            f64::from(new_mp),
-            f64::from(snap.max_mp),
-            f64::from(snap.cp),
-            f64::from(snap.max_cp),
-        );
-        queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+        let new_hp = if allow_hp {
+            (f64::from(snap.hp) - zone_hp_dmg).max(0.0) as f32
+        } else {
+            snap.hp
+        };
+        let new_mp = if allow_mp {
+            (f64::from(snap.mp) - zone.dmg_mp_per_sec).max(0.0) as f32
+        } else {
+            snap.mp
+        };
+        if (new_hp - snap.hp).abs() > f32::EPSILON || (new_mp - snap.mp).abs() > f32::EPSILON {
+            let _ = state.hot_world.set_vitals(
+                entity_id,
+                new_hp,
+                snap.max_hp,
+                new_mp,
+                snap.max_mp,
+                snap.cp,
+                snap.max_cp,
+            );
+            let status_pkt = build_vitals_status_update(
+                char_id as i32,
+                f64::from(new_hp),
+                f64::from(snap.max_hp),
+                f64::from(new_mp),
+                f64::from(snap.max_mp),
+                f64::from(snap.cp),
+                f64::from(snap.max_cp),
+            );
+            queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+        }
         if new_hp <= 0.0 {
             apply_lethal_env_damage(
                 world_data, store, state, conn_id, char_id, entity_id, snap.flags, now_ms, false,
@@ -1511,15 +1585,18 @@ impl GameRuntime {
             let fall_params = state.sessions.get(&conn_id).and_then(|s| {
                 let a = s.actor.as_ref()?;
                 let (area_mul, area_diff) = super::effects::player_area_damage_modifiers(s, now_ms);
+                let allow_hp =
+                    l2_hot_combat_core::can_change_hp(&super::effects::player_impairments(s, now_ms));
                 Some((
                     a.combat.fall_add,
                     a.combat.fall_mul,
                     area_mul,
                     area_diff,
+                    allow_hp,
                     s.falling_until_ms,
                 ))
             });
-            if let (Some((fall_add, fall_mul, area_mul, area_diff, falling_until_ms)), Some(cur_snap)) =
+            if let (Some((fall_add, fall_mul, area_mul, area_diff, allow_hp, falling_until_ms)), Some(cur_snap)) =
                 (fall_params, state.hot_world.get_entity(entity_id))
             {
                 match l2_world_data::movement::evaluate_fall_with_area_damage(
@@ -1548,49 +1625,53 @@ impl GameRuntime {
                         if let Some(session) = state.sessions.get_mut(&conn_id) {
                             session.falling_until_ms = cooldown_until_ms;
                         }
-                        let new_hp = hp_after.max(0.0) as f32;
-                        if (new_hp - cur_snap.hp).abs() > f32::EPSILON {
-                            let _ = state.hot_world.set_vitals(
-                                entity_id,
-                                new_hp,
-                                cur_snap.max_hp,
-                                cur_snap.mp,
-                                cur_snap.max_mp,
-                                cur_snap.cp,
-                                cur_snap.max_cp,
-                            );
-                            let status_pkt = build_vitals_status_update(
-                                char_id as i32,
-                                f64::from(new_hp),
-                                f64::from(cur_snap.max_hp),
-                                f64::from(cur_snap.mp),
-                                f64::from(cur_snap.max_mp),
-                                f64::from(cur_snap.cp),
-                                f64::from(cur_snap.max_cp),
-                            );
-                            queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
-                            super::items::refresh_player_conditional_stats_after_hp_change(
-                                &self.world_data,
-                                &self.store,
-                                state,
-                                conn_id,
-                                super::items::HpRefreshChange {
-                                    old_hp: f64::from(cur_snap.hp),
-                                    new_hp: f64::from(new_hp),
-                                    send_status_update: false,
-                                },
-                                outbound,
-                            );
-                        }
-                        if system_message_296 {
-                            let msg_pkt = encode_console_text(
-                                CONSOLE_FALL_DAMAGE,
-                                &[ConsoleParam::Int {
-                                    kind: 1,
-                                    value: damage.clamp(0, i64::from(i32::MAX)) as i32,
-                                }],
-                            );
-                            queue_send(&mut state.sessions, conn_id, &msg_pkt, outbound);
+                        if !allow_hp {
+                            // `p_block_getdamage` (`block_hp`) prevents fall HP loss and hit notice.
+                        } else {
+                            let new_hp = hp_after.max(0.0) as f32;
+                            if (new_hp - cur_snap.hp).abs() > f32::EPSILON {
+                                let _ = state.hot_world.set_vitals(
+                                    entity_id,
+                                    new_hp,
+                                    cur_snap.max_hp,
+                                    cur_snap.mp,
+                                    cur_snap.max_mp,
+                                    cur_snap.cp,
+                                    cur_snap.max_cp,
+                                );
+                                let status_pkt = build_vitals_status_update(
+                                    char_id as i32,
+                                    f64::from(new_hp),
+                                    f64::from(cur_snap.max_hp),
+                                    f64::from(cur_snap.mp),
+                                    f64::from(cur_snap.max_mp),
+                                    f64::from(cur_snap.cp),
+                                    f64::from(cur_snap.max_cp),
+                                );
+                                queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+                                super::items::refresh_player_conditional_stats_after_hp_change(
+                                    &self.world_data,
+                                    &self.store,
+                                    state,
+                                    conn_id,
+                                    super::items::HpRefreshChange {
+                                        old_hp: f64::from(cur_snap.hp),
+                                        new_hp: f64::from(new_hp),
+                                        send_status_update: false,
+                                    },
+                                    outbound,
+                                );
+                            }
+                            if system_message_296 {
+                                let msg_pkt = encode_console_text(
+                                    CONSOLE_FALL_DAMAGE,
+                                    &[ConsoleParam::Int {
+                                        kind: 1,
+                                        value: damage.clamp(0, i64::from(i32::MAX)) as i32,
+                                    }],
+                                );
+                                queue_send(&mut state.sessions, conn_id, &msg_pkt, outbound);
+                            }
                         }
                     }
                     l2_world_data::movement::FallOutcome::Inactive
@@ -2703,5 +2784,188 @@ mod tests {
         let _ = state.hot_world.set_position(elf_id as u32, 3000.0, 50.0, 0.0);
         sync_environmental_zones(&wd_inst, &store, &mut state, 1, 3000, 50, 0, start_ms + 3_500, &mut out);
         assert!(state.sessions[&1].env_instant_skill_next_ms.is_empty());
+    }
+
+    #[test]
+    fn env_damage_zone_applies_area_damage_and_block_getdamage() {
+        let sq = |min_x, max_x, min_y, max_y| {
+            vec![
+                l2_world_data::zones::ZonePoint { x: min_x, y: min_y },
+                l2_world_data::zones::ZonePoint { x: max_x, y: min_y },
+                l2_world_data::zones::ZonePoint { x: max_x, y: max_y },
+                l2_world_data::zones::ZonePoint { x: min_x, y: max_y },
+            ]
+        };
+        let mut wd = LoadedWorldData::minimal_builtin();
+        wd.env_zones.damage.push(l2_world_data::zones::DamageZoneDef {
+            id: 77,
+            name: "lava_test".to_string(),
+            default_enabled: true,
+            shape: l2_world_data::zones::PolygonZone::new(-200, 200, sq(0, 200, 0, 200)),
+            dmg_hp_per_sec: 100.0,
+            dmg_mp_per_sec: 20.0,
+            initial_delay_ms: 0,
+            reuse_ms: 1000,
+        });
+        let wd = Arc::new(wd);
+        let temp = super::super::tests::TempDirGuard::new("env_area_block");
+        let (mut raw_store, _) = WorldStore::open(&temp.path.join("world.sqlite")).unwrap();
+        raw_store.set_world_data(Arc::clone(&wd));
+        raw_store.ensure_account("headless_blk", "test").unwrap();
+        let ch = raw_store
+            .create_character(NewCharacterSpec {
+                username: "headless_blk".to_string(),
+                name: "HeadlessBlkA".to_string(),
+                class_id: 18,
+                race: 1,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 10,
+                hp: 500.0,
+                max_hp: 500.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                loc_x: 50,
+                loc_y: 50,
+                loc_z: 0,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        let pid = ch.id as u32;
+        let (_, view) = build_user_info_and_view(&ch, &wd, 0);
+        let store = Arc::new(Mutex::new(raw_store));
+        let mut hot_world =
+            l2_hot_world_core::HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let _ = hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: pid,
+            flags: FLAG_ALIVE,
+            hp: 500.0,
+            max_hp: 500.0,
+            mp: 200.0,
+            max_mp: 200.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: 50.0,
+            y: 50.0,
+            z: 0.0,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        let wall_clock = WallClock::new();
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: std::collections::HashMap::new(),
+            char_to_conn: std::collections::HashMap::new(),
+            hot_world,
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: super::super::npc_world::NpcWorld::new(1),
+            ground_items: super::super::ground_items::GroundItemWorld::new(),
+            geodata: super::super::geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(1000),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: std::collections::HashMap::new(),
+            last_checkpoint_ms: 1000,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: std::collections::HashSet::new(),
+            aoi_desired_npcs: std::collections::HashSet::new(),
+            aoi_desired_ground_items: std::collections::HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let mut sess = ConnSession::new([0u8; 8]);
+        sess.phase = ConnPhase::InWorld;
+        sess.actor = Some(view);
+        state.sessions.insert(1, sess);
+        state.char_to_conn.insert(ch.id, 1);
+        let mk_eff = |id: u32, key: &str, stats: Vec<(&str, f64)>, bool_stats: Vec<(&str, bool)>| {
+            super::super::effects::ActiveEffect {
+                key: key.to_string(),
+                id,
+                level: 1,
+                name: key.to_string(),
+                kind: l2_hot_combat_core::EffectKind::Buff,
+                category: "buff".to_string(),
+                stack_family: None,
+                stack_order: 1.0,
+                dispellable: true,
+                toggle: false,
+                stats: stats.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                conditional_stats: Vec::new(),
+                bool_stats: bool_stats.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: 0,
+                expires_at_ms: Some(1_000_000),
+                sequence: u64::from(id),
+            }
+        };
+        let mut out = Vec::new();
+        // 1. Positive control: Iron Body (areaDamageMul 0.6) + Dance of Protection (areaDamageDiff -30) -> 100*0.6 - 30 = 30 HP dmg.
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.effects = vec![
+                mk_eff(295, "iron_body", vec![("areaDamageMul", 0.6)], vec![]),
+                mk_eff(311, "dance_of_protection", vec![("areaDamageDiff", -30.0)], vec![]),
+            ];
+            s.env_damage_next_ms.insert(77, 1000);
+        }
+        tick_environmental_zones(&wd, &store, &mut state, 1000, &mut out);
+        let s1 = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!(s1.hp, 470.0, "area damage must apply mul before diff (100 * 0.6 - 30 = 30)");
+        assert_eq!(s1.mp, 180.0, "unblocked MP drain must apply");
+
+        // 2. blockHp blocks zone HP damage while MP drain still applies.
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.effects = vec![mk_eff(9001, "block_hp", vec![], vec![("blockHp", true)])];
+            s.env_damage_next_ms.insert(77, 2000);
+        }
+        tick_environmental_zones(&wd, &store, &mut state, 2000, &mut out);
+        let s2 = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!(s2.hp, 470.0, "blockHp must block env zone HP damage");
+        assert_eq!(s2.mp, 160.0, "blockHp must not block env zone MP drain");
+
+        // 3. blockMp blocks zone MP drain while HP damage still applies.
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.effects = vec![mk_eff(9002, "block_mp", vec![], vec![("blockMp", true)])];
+            s.env_damage_next_ms.insert(77, 3000);
+        }
+        tick_environmental_zones(&wd, &store, &mut state, 3000, &mut out);
+        let s3 = state.hot_world.get_entity(pid).unwrap();
+        assert_eq!(s3.hp, 370.0, "blockMp must not block env zone HP damage");
+        assert_eq!(s3.mp, 160.0, "blockMp must block env zone MP drain");
+
+        // 4. Drowning gated by blockHp.
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.in_water = true;
+            s.next_drown_tick_ms = Some(4000);
+            s.effects = vec![mk_eff(9001, "block_hp", vec![], vec![("blockHp", true)])];
+        }
+        tick_drowning(&wd, &store, &mut state, 4000, &mut out);
+        assert_eq!(state.hot_world.get_entity(pid).unwrap().hp, 370.0, "blockHp must block drowning damage");
     }
 }

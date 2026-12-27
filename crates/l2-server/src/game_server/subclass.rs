@@ -400,11 +400,13 @@ fn apply_active_class_refresh(
         cur_cp as f32,
         max_cp as f32,
     );
-    let _ = state.hot_world.set_regen(
+    super::effects::set_player_regen_gated_at(
+        state,
         char_id as u32,
-        view.hp_regen_per_s as f32,
-        view.mp_regen_per_s as f32,
-        view.cp_regen_per_s as f32,
+        now_ms,
+        view.hp_regen_per_s,
+        view.mp_regen_per_s,
+        view.cp_regen_per_s,
     );
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.actor = Some(view.clone());
