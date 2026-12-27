@@ -11,12 +11,13 @@ use l2_skills_core::skill_rules::resolve_rule;
 use l2_clan_core::clan_hall::{
     clan_hall_auction_end, clan_hall_auto_sale_triggered, clan_hall_bid_allowed,
     clan_hall_can_banish, clan_hall_can_toggle_door, clan_hall_cancel_refund,
-    clan_hall_contains_point, clan_hall_deposit_outcome, clan_hall_function_fee,
-    clan_hall_multi_bid_blocked, clan_hall_products, clan_hall_rent_fail_outcome,
-    clan_hall_sale_cancel_locked, clan_hall_should_banish, clan_hall_teleport_destinations,
-    evaluate_clan_hall_function_set, evaluate_clan_hall_item_purchase, evaluate_clan_hall_regen,
-    evaluate_clan_hall_rent, evaluate_clan_hall_reserve, evaluate_clan_hall_teleport,
-    settle_clan_hall_auction, ClanHallBid, ClanHallBidInput,
+    clan_hall_contains_point, clan_hall_deco_for_function, clan_hall_deposit_outcome,
+    clan_hall_function_fee, clan_hall_multi_bid_blocked, clan_hall_products,
+    clan_hall_rent_fail_outcome, clan_hall_sale_cancel_locked, clan_hall_should_banish,
+    clan_hall_teleport_destinations, evaluate_clan_hall_function_set,
+    evaluate_clan_hall_item_purchase, evaluate_clan_hall_regen, evaluate_clan_hall_rent,
+    evaluate_clan_hall_reserve, evaluate_clan_hall_teleport, settle_clan_hall_auction,
+    ClanHallBid, ClanHallBidInput,
 };
 use l2_clan_core::lifecycle::CLAN_PRIV_CH_OPEN_DOOR;
 use l2_hot_world_core::FLAG_ALIVE;
@@ -223,6 +224,14 @@ fn hall_def<'a>(world_data: &'a LoadedWorldData, hall_id: i64) -> Option<&'a Cla
     world_data.clan_halls.iter().find(|h| h.id == hall_id)
 }
 
+fn teleport_region_for_hall(def: &ClanHallDef) -> &str {
+    if def.name == "Bandits' Stronghold" {
+        &def.name
+    } else {
+        &def.town
+    }
+}
+
 fn ensure_hall_row(store: &mut WorldStore, def: &ClanHallDef) -> io::Result<ClanHallRow> {
     if let Some(row) = store.clan_hall_by_id(def.id) {
         return Ok(row);
@@ -230,7 +239,7 @@ fn ensure_hall_row(store: &mut WorldStore, def: &ClanHallDef) -> io::Result<Clan
     let row = ClanHallRow {
         hall_id: def.id,
         owner_clan_id: 0,
-        state: 1,
+        state: i64::from(def.auctionable),
         auction_end_at: 0,
         minimum_bid: def.minimum_bid,
         deposit: 0,
@@ -723,6 +732,14 @@ pub(super) fn on_npc_talk_clan_hall(
                 def.id
             )
         } else {
+            let sell_link = if def.auctionable {
+                format!(
+                    "<br><a action=\"bypass -h clan-hall sell {} {} 7\">List Hall for Sale</a>",
+                    def.id, def.minimum_bid
+                )
+            } else {
+                String::new()
+            };
             format!(
                 "{} ({}, Grade {})<br>Owner Clan ID: {}<br>HP Regen x{:.2} (Lv {}){} | MP Regen x{:.2} (Lv {}) | EXP Restore {}% (Lv {}) | Support Lv {} | Teleport Lv {} | Items Lv {}<br>\
                  <a action=\"bypass -h clan-hall support {}\">Support magic</a><br>\
@@ -730,8 +747,7 @@ pub(super) fn on_npc_talk_clan_hall(
                  <a action=\"bypass -h clan-hall items {}\">Item creation</a><br>\
                  <a action=\"bypass -h clan-hall banish {}\">Banish outsiders</a><br>\
                  <a action=\"bypass -h clan-hall leave {}\">Teleport to town</a><br>\
-                 <a action=\"bypass -h clan-hall door {}\">Toggle Door</a><br>\
-                 <a action=\"bypass -h clan-hall sell {} {} 7\">List Hall for Sale</a>",
+                 <a action=\"bypass -h clan-hall door {}\">Toggle Door</a>{}",
                 def.name,
                 def.town,
                 def.grade,
@@ -752,8 +768,7 @@ pub(super) fn on_npc_talk_clan_hall(
                 def.id,
                 def.id,
                 def.id,
-                def.id,
-                def.minimum_bid
+                sell_link
             )
         }
     } else {
@@ -769,7 +784,12 @@ fn render_auction_list_html(
     store: &Arc<Mutex<WorldStore>>,
     page: usize,
 ) -> String {
-    let total = world_data.clan_halls.len();
+    let auctionable: Vec<&ClanHallDef> = world_data
+        .clan_halls
+        .iter()
+        .filter(|h| h.auctionable)
+        .collect();
+    let total = auctionable.len();
     let max_page = total.saturating_sub(1) / AUCTION_LIST_PAGE_SIZE;
     let current = page.min(max_page);
     let start = current * AUCTION_LIST_PAGE_SIZE;
@@ -780,7 +800,7 @@ fn render_auction_list_html(
         max_page + 1
     );
     let rows = store.lock().map(|s| s.fetch_clan_halls()).unwrap_or_default();
-    for def in &world_data.clan_halls[start..end] {
+    for def in &auctionable[start..end] {
         let row = rows.iter().find(|r| r.hall_id == def.id);
         let status = match row {
             Some(r) if r.owner_clan_id != 0 => format!("Owned (#{})", r.owner_clan_id),
@@ -991,6 +1011,15 @@ fn show_hall_info(
         ch_fail(state, conn_id, "Unknown clan hall.", outbound);
         return;
     };
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
+            outbound,
+        );
+        return;
+    }
     let body = {
         let Ok(mut st) = runtime.store.lock() else {
             return;
@@ -1044,6 +1073,15 @@ fn open_auction(
         ch_fail(state, conn_id, "Unknown clan hall.", outbound);
         return;
     };
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
+            outbound,
+        );
+        return;
+    }
     let end_at = clan_hall_auction_end(now_sec, days);
     let result = {
         let Ok(mut st) = runtime.store.lock() else {
@@ -1090,6 +1128,15 @@ pub(super) fn place_bid(
         ch_fail(state, conn_id, "Unknown clan hall.", outbound);
         return;
     };
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
+            outbound,
+        );
+        return;
+    }
     let result = {
         let Ok(mut st) = runtime.store.lock() else {
             return;
@@ -1228,6 +1275,15 @@ pub(super) fn list_for_sale(
         );
         return;
     }
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
+            outbound,
+        );
+        return;
+    }
     let result = {
         let Ok(mut st) = runtime.store.lock() else {
             return;
@@ -1282,6 +1338,15 @@ pub(super) fn cancel_sale(
         ch_fail(state, conn_id, "Unknown clan hall.", outbound);
         return;
     };
+    if !def.auctionable {
+        ch_fail(
+            state,
+            conn_id,
+            "This clan hall is contestable and not available for auction.",
+            outbound,
+        );
+        return;
+    }
     if let Err(msg) = check_actor_ready_for_clan_hall(state, conn_id, |id| {
         id == AUCTIONEER_NPC_ID || def.manager_ids.contains(&id)
     }) {
@@ -1458,10 +1523,13 @@ pub(super) fn set_function(
         Ok((owner_clan_id, updated_row, fee)) => {
             sync_clan_hall_regen_zone_from_row(&runtime.world_data, state, &updated_row, owner_clan_id);
             refresh_clan_hall_owner_regen(&runtime.world_data, &runtime.store, state, owner_clan_id);
+            let deco_note = clan_hall_deco_for_function(kind, level)
+                .map(|d| format!(" [{}, {}d]", d.name, d.period_days))
+                .unwrap_or_default();
             ch_html(
                 state,
                 conn_id,
-                &format!("Function {kind} set to level {level} (weekly fee {fee})."),
+                &format!("Function {kind} set to level {level} (weekly fee {fee}).{deco_note}"),
                 outbound,
             );
         }
@@ -1815,7 +1883,7 @@ fn show_teleport_menu(
             Err("Teleport rejected: invalid_function.")
         } else {
             let mut html = format!("{}<br>Teleport (Lv {}):<br>", def.name, row.teleport_level);
-            for d in clan_hall_teleport_destinations(&def.town, row.teleport_level) {
+            for d in clan_hall_teleport_destinations(teleport_region_for_hall(def), row.teleport_level) {
                 html.push_str(&format!(
                     "<a action=\"bypass -h clan-hall tp {} {}\">{} ({} Adena)</a><br>",
                     def.id, d.id, d.name, d.fee
@@ -1869,7 +1937,7 @@ fn execute_clan_hall_teleport(
             owner_clan,
             active,
             row.teleport_level,
-            &def.town,
+            teleport_region_for_hall(def),
             dest_id,
         ) {
             Ok(d) => d,
@@ -2207,6 +2275,9 @@ pub(super) fn tick_clan_halls(
         return true;
     };
     for def in &world_data.clan_halls {
+        if !def.auctionable {
+            continue;
+        }
         let Ok(mut row) = ensure_hall_row(&mut st, def) else {
             continue;
         };
@@ -2519,10 +2590,101 @@ mod tests {
         set_talk(&mut state, 1, auc_obj, AUCTIONEER_NPC_ID);
         set_talk(&mut state, 2, auc_obj, AUCTIONEER_NPC_ID);
 
-        // Auctioneer list paginates across all halls (last page reachable).
-        let last_page = (runtime.world_data.clan_halls.len() - 1) / AUCTION_LIST_PAGE_SIZE;
+        // Auctioneer list paginates across all auctionable halls (all pages reachable, zero contestable halls).
+        let auctionable_halls: Vec<_> = runtime
+            .world_data
+            .clan_halls
+            .iter()
+            .filter(|h| h.auctionable)
+            .collect();
+        let last_page = (auctionable_halls.len() - 1) / AUCTION_LIST_PAGE_SIZE;
+        let all_pages: String = (0..=last_page)
+            .map(|p| render_auction_list_html(&runtime.world_data, &runtime.store, p))
+            .collect();
         let html_last = render_auction_list_html(&runtime.world_data, &runtime.store, last_page);
-        assert!(html_last.contains(&runtime.world_data.clan_halls.last().unwrap().name));
+        assert!(html_last.contains(&auctionable_halls.last().unwrap().name));
+        let any_html_contains = |cmds: &[OutboundCmd], needle: &str| -> bool {
+            cmds.iter().any(|c| match c {
+                OutboundCmd::Send(_, payload)
+                    if payload.get(2) == Some(&0x0f) && payload.len() >= 7 =>
+                {
+                    let s = String::from_utf16_lossy(
+                        &payload[7..]
+                            .chunks_exact(2)
+                            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                            .collect::<Vec<_>>(),
+                    );
+                    s.contains(needle)
+                }
+                _ => false,
+            })
+        };
+        // Contestable halls (21, 34, 35) are loaded but excluded from auctioneer listing, info, open, bid, sell, cancel-sale, and ticks.
+        for contestable_id in [21_i64, 34, 35] {
+            let contestable = runtime
+                .world_data
+                .clan_halls
+                .iter()
+                .find(|h| h.id == contestable_id)
+                .expect("contestable hall loaded from catalog.json");
+            assert!(!contestable.auctionable);
+            assert!(!all_pages.contains(&contestable.name));
+            let id_s = contestable_id.to_string();
+            for bypass in [
+                vec!["clan-hall", "info", &id_s],
+                vec!["clan-hall", "open", &id_s, "7"],
+                vec!["clan-hall", "bid", &id_s, "1000"],
+                vec!["clan-hall", "sell", &id_s, "1000", "7"],
+                vec!["clan-hall", "cancel-sale", &id_s],
+            ] {
+                out.clear();
+                handle_bypass_clan_hall(&runtime, &mut state, 1, &bypass, &mut out);
+                assert!(
+                    any_html_contains(&out, "contestable"),
+                    "expected contestable rejection for {bypass:?}"
+                );
+                assert!(runtime.store.lock().unwrap().clan_hall_by_id(contestable_id).is_none());
+            }
+        }
+        // Bandits' Stronghold (35) resolves teleports by hall name and hides List Hall for Sale on talk.
+        let bandits = runtime
+            .world_data
+            .clan_halls
+            .iter()
+            .find(|h| h.id == 35)
+            .expect("Bandits' Stronghold loaded")
+            .clone();
+        assert_eq!(teleport_region_for_hall(&bandits), "Bandits' Stronghold");
+        let bandits_mgr_obj = 1256201u32;
+        spawn_talk_npc(&runtime, &mut state, bandits_mgr_obj, bandits.manager_ids[0]);
+        set_talk(&mut state, 1, bandits_mgr_obj, bandits.manager_ids[0]);
+        out.clear();
+        assert!(on_npc_talk_clan_hall(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            1,
+            bandits_mgr_obj,
+            bandits.manager_ids[0],
+            &mut out,
+        ));
+        assert!(
+            !any_html_contains(&out, "List Hall for Sale"),
+            "contestable hall talk HTML must hide List Hall for Sale"
+        );
+        assert_eq!(clan_hall_teleport_destinations(teleport_region_for_hall(&bandits), 2).len(), 9);
+        assert_eq!(
+            evaluate_clan_hall_teleport(true, true, 1, "Gludio", 1).unwrap().fee,
+            0
+        );
+        assert_eq!(
+            evaluate_clan_hall_teleport(true, true, 1, "Gludio", 9),
+            Err("invalid_destination")
+        );
+        let roa = evaluate_clan_hall_teleport(true, true, 2, "Gludio", 9).unwrap();
+        assert_eq!((roa.x, roa.y, roa.z, roa.fee), (-41055, 122647, -2889, 500));
+        // Restore Auctioneer talk for subsequent auction steps.
+        set_talk(&mut state, 1, auc_obj, AUCTIONEER_NPC_ID);
 
         // Negative control: out-of-range days (0 and 999) rejected.
         handle_bypass_clan_hall(
@@ -2549,6 +2711,14 @@ mod tests {
             &mut out,
         );
         assert_eq!(runtime.store.lock().unwrap().clan_hall_by_id(def.id).unwrap().state, 1);
+        // Tick never puts contestable halls into auction state (while auctionable halls run normally).
+        let prev_next_tick = state.sim.next_clan_hall_tick_ms;
+        state.sim.next_clan_hall_tick_ms = 0;
+        assert!(tick_clan_halls(&runtime.world_data, &runtime.store, &mut state, 1_700_000_000_000));
+        for contestable_id in [21_i64, 34, 35] {
+            assert!(runtime.store.lock().unwrap().clan_hall_by_id(contestable_id).is_none());
+        }
+        state.sim.next_clan_hall_tick_ms = prev_next_tick;
 
         // Negative control: Lv1 clan cannot bid.
         out.clear();

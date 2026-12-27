@@ -1005,6 +1005,7 @@ pub struct ClanHallDef {
     pub name: String,
     pub town: String,
     pub grade: i64,
+    pub auctionable: bool,
     pub minimum_bid: i64,
     pub weekly_rent: i64,
     pub spawn: (i32, i32, i32),
@@ -3720,6 +3721,10 @@ fn load_clan_halls(data_dir: &Path) -> Result<Vec<ClanHallDef>, DataLoadError> {
             .unwrap_or("")
             .to_string();
         let grade = raw.get("grade").and_then(JsonValue::as_i64).unwrap_or(1);
+        let auctionable = raw
+            .get("auctionable")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true);
         let minimum_bid = raw
             .get("minimumBid")
             .and_then(JsonValue::as_i64)
@@ -3771,6 +3776,7 @@ fn load_clan_halls(data_dir: &Path) -> Result<Vec<ClanHallDef>, DataLoadError> {
             name,
             town,
             grade,
+            auctionable,
             minimum_bid,
             weekly_rent,
             spawn,
@@ -6000,6 +6006,16 @@ pub struct MammonForgeRecipe {
     pub costs: Vec<(u32, i64)>,
 }
 
+/// Seven Signs priest hunting-ground travel destination from `data/World/c4_seven_signs.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SevenSignsTravelDest {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub price: i64,
+}
+
 /// Seven Signs festival wave coordinates and Mammon shop/forge tables.
 #[derive(Clone, Debug, Default)]
 pub struct SevenSignsCatalog {
@@ -6014,6 +6030,7 @@ pub struct SevenSignsCatalog {
     pub merchant_offers: Vec<MammonMerchantOffer>,
     pub unseal_recipes: Vec<MammonForgeRecipe>,
     pub upgrade_recipes: Vec<MammonForgeRecipe>,
+    pub travel_destinations: Vec<SevenSignsTravelDest>,
 }
 
 fn parse_festival_waves(
@@ -6175,6 +6192,32 @@ pub fn load_seven_signs_npcs(
     catalog.merchant_offers = parse_mammon_merchant(&root);
     catalog.unseal_recipes = parse_mammon_forge(&root, "unseal");
     catalog.upgrade_recipes = parse_mammon_forge(&root, "upgrade");
+    if let Some(travel_rows) = root.get("travel").and_then(JsonValue::as_array) {
+        catalog.travel_destinations = travel_rows
+            .iter()
+            .filter_map(|row| {
+                let parts = row.as_array()?;
+                if parts.len() < 5 {
+                    return None;
+                }
+                let name = parts[0].as_str()?.to_string();
+                let x = parts[1].as_i64()? as i32;
+                let y = parts[2].as_i64()? as i32;
+                let z = parts[3].as_i64()? as i32;
+                let price = parts[4].as_i64()?;
+                if price < 0 {
+                    return None;
+                }
+                Some(SevenSignsTravelDest {
+                    name,
+                    x,
+                    y,
+                    z,
+                    price,
+                })
+            })
+            .collect();
+    }
 
     if let Some(monsters) = root.get("monsters").and_then(JsonValue::as_object) {
         for (key, value) in monsters {
