@@ -320,7 +320,7 @@
     },
     {
       "path": "data/Items/weapon_sa.json",
-      "sha256": "6a00833fabe67e732802112003df177c23b325e154635c5504476df0dd2e8bb7",
+      "sha256": "7bbcfb8247f1df17e653444d8ccf2c9b5ab37c70237b9286002327408b4e1bdb",
       "bytes": 123757,
       "rows": 4,
       "consumers": [

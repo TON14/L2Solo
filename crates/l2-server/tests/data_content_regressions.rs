@@ -877,7 +877,8 @@ fn c4_itemdata_bulk_sync_regressions() {
     assert_eq!(world.static_world.get_item(5129).unwrap().p_atk, 200.0);
     assert_eq!(world.static_world.get_item(5133).unwrap().atk_spd, 325.0);
     assert_eq!(world.static_world.get_item(5794).unwrap().p_atk, 156.0);
-    assert_eq!(world.static_world.get_item(6529).unwrap().accur, -4.0);
+    assert_eq!(world.static_world.get_item(6529).unwrap().accur, -3.75);
+    assert_eq!(world.static_world.get_item(5133).unwrap().accur, 4.75);
     assert_eq!(world.static_world.get_item(7823).unwrap().bow_mp, 4.0);
     assert_eq!(world.static_world.get_item(7827).unwrap().crit, 80.0);
 
@@ -905,8 +906,31 @@ fn c4_itemdata_bulk_sync_regressions() {
         haste_3036.stats.iter().any(|&(k, v)| k == "pAtkSpdMul" && (v - 1.07).abs() < 1e-6),
         "3036 lv 2 must retain pAtkSpdMul=1.07"
     );
+    for (lv, expected_matk) in [
+        (1, 20.36_f64),
+        (2, 22.51),
+        (3, 24.59),
+        (4, 26.53),
+        (5, 28.27),
+        (6, 29.7),
+    ] {
+        let emp = equipment_skills::stats_for(3076, lv, equipment_skills::EvalContext::default())
+            .expect("3076 stats");
+        assert!(
+            emp.stats.iter().any(|&(k, v)| k == "mAtkAdd" && (v - expected_matk).abs() < 1e-6),
+            "3076 lv {lv} mAtkAdd must be {expected_matk}"
+        );
+    }
     let wsa = read_json("Items/weapon_sa.json");
     assert_eq!(wsa["weapons"]["4689"]["passive"]["skillId"].as_i64(), Some(3036));
+    assert_eq!(wsa["weapons"]["5627"]["passive"]["level"].as_i64(), Some(2));
+    assert_eq!(wsa["weapons"]["6307"]["passive"]["level"].as_i64(), Some(3));
+    assert_eq!(wsa["weapons"]["6310"]["passive"]["level"].as_i64(), Some(3));
+    assert_eq!(wsa["weapons"]["6348"]["passive"]["level"].as_i64(), Some(4));
+    assert_eq!(wsa["weapons"]["6356"]["passive"]["level"].as_i64(), Some(1));
+    assert_eq!(wsa["weapons"]["6601"]["passive"]["level"].as_i64(), Some(9));
+    assert_eq!(wsa["weapons"]["6605"]["passive"]["level"].as_i64(), Some(1));
+    assert_eq!(wsa["weapons"]["7704"]["passive"]["level"].as_i64(), Some(3));
     assert_eq!(wsa["weapons"]["4759"]["oncrit"]["skillId"].as_i64(), Some(3020));
     assert_eq!(wsa["weapons"]["4760"]["oncrit"]["skillId"].as_i64(), Some(3041));
     assert_eq!(wsa["weapons"]["4789"]["oncrit"]["skillId"].as_i64(), Some(3039));
@@ -918,6 +942,12 @@ fn c4_itemdata_bulk_sync_regressions() {
     assert_eq!(wsa["weapons"]["6589"]["oncast"]["chance"].as_i64(), Some(20));
     assert_eq!(wsa["weapons"]["6604"]["oncrit"]["skillId"].as_i64(), Some(3571));
     assert_eq!(wsa["weapons"]["7812"]["oncast"]["skillId"].as_i64(), Some(3074));
+    assert_eq!(wsa["procs"]["3074-2"]["buffTime"].as_i64(), Some(120_000));
+    assert_eq!(wsa["procs"]["3074-2"]["semantic"]["magicLevel"].as_i64(), Some(67));
+    assert_eq!(wsa["procs"]["3016-1"]["semantic"]["baseLandRate"].as_i64(), Some(34));
+    assert_eq!(wsa["procs"]["3016-1"]["semantic"]["magicLevel"].as_i64(), Some(46));
+    assert_eq!(wsa["procs"]["1201-1"]["semantic"]["baseLandRate"].as_i64(), Some(80));
+    assert_eq!(wsa["procs"]["1201-1"]["semantic"]["magicLevel"].as_i64(), Some(23));
     // Every weapon oncrit/oncast binding must resolve to a proc entry in weapon_sa.json.
     let procs = wsa["procs"].as_object().expect("procs object");
     for (wid, entry) in wsa["weapons"].as_object().expect("weapons object") {
@@ -937,27 +967,35 @@ fn c4_itemdata_bulk_sync_regressions() {
     for pair in item_skills::ITEM_SKILLS.windows(2) {
         assert!(pair[0].self_id < pair[1].self_id, "ITEM_SKILLS unsorted");
     }
-    for (item_id, skill_id) in [
-        (4677_i32, 2074_i32),
-        (5134, 2078),
-        (5135, 2079),
-        (5250, 2104),
-        (5251, 2105),
-        (5906, 2096),
-        (6409, 2166),
-        (6410, 2038),
-        (6411, 2190),
+    for (item_id, skill_id, level) in [
+        (5134_i32, 2078_i32, 1_i32),
+        (5135, 2079, 1),
+        (5250, 2104, 1),
+        (5251, 2105, 1),
+        (5906, 2096, 1),
+        (5967, 2176, 2),
+        (5968, 2176, 3),
+        (5969, 2176, 4),
+        (6008, 2174, 2),
+        (6009, 2174, 3),
+        (6409, 2166, 2),
+        (6410, 2038, 1),
+        (6411, 2190, 1),
+        (7630, 2217, 2),
+        (7631, 2217, 3),
+        (7632, 2217, 4),
+        (7633, 2217, 5),
+        (7635, 2219, 2),
+        (7637, 2218, 2),
+        (7725, 2218, 3),
     ] {
-        assert_eq!(
-            item_skills::resolve(item_id).map(|d| d.skill_id),
-            Some(skill_id),
-            "item_skills {item_id}"
-        );
+        let def = item_skills::resolve(item_id).unwrap_or_else(|| panic!("item_skills {item_id}"));
+        assert_eq!((def.skill_id, def.level), (skill_id, level), "item_skills {item_id}");
     }
-    for skipped_gourd in [6389_i32, 6390, 6391] {
+    for skipped_item in [4677_i32, 6389, 6390, 6391, 6569, 6571, 6573, 6575, 6577, 6645, 6646, 6647] {
         assert!(
-            item_skills::resolve(skipped_gourd).is_none(),
-            "gourd item {skipped_gourd} must stay unlinked until data/Skills aligns"
+            item_skills::resolve(skipped_item).is_none(),
+            "colliding/enemy-debuff item {skipped_item} must stay unlinked until data/Skills & handlers align"
         );
     }
 }

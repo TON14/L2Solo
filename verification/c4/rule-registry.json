@@ -68580,7 +68580,7 @@
       ]
     },
     "oracle-vectors/shots.json": {
-      "sha256": "d7a4a7f5b619854dc8169ed46fefbc8e9511ef8c7997769d0ee11c34b68b8751",
+      "sha256": "451802ea514b34bc1e16b132bf14cd18bb0bb9f7601dc29944a6936755338bcb",
       "rules": [
         "shot.item_grade_compatibility",
         "shot.loading_consumption",
@@ -68630,7 +68630,7 @@
       ]
     },
     "oracle-vectors/skill-restore.json": {
-      "sha256": "33a2162679493d341f006151a00000ea372a08b825a2fa613d14b510ad5bad45",
+      "sha256": "301ddfc6c43538d57052bc49b196eca9a977a7025fae92fc780760afff5140b5",
       "rules": [
         "skill.cast_timeline",
         "skill.heal",

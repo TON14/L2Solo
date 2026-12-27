@@ -3502,7 +3502,7 @@
       },
       "passive": {
         "skillId": 3552,
-        "level": 1
+        "level": 2
       }
     },
     "5628": {
@@ -3516,7 +3516,7 @@
       "attackAngle": 180,
       "passive": {
         "skillId": 3552,
-        "level": 1
+        "level": 2
       }
     },
     "5632": {
@@ -3553,7 +3553,7 @@
       "attackAngle": 180,
       "passive": {
         "skillId": 3552,
-        "level": 1
+        "level": 2
       }
     },
     "5635": {
@@ -3799,7 +3799,7 @@
       "conditionalStats": [],
       "passive": {
         "skillId": 3007,
-        "level": 1
+        "level": 3
       }
     },
     "6308": {
@@ -3829,7 +3829,7 @@
       "conditionalStats": [],
       "passive": {
         "skillId": 3076,
-        "level": 1
+        "level": 3
       }
     },
     "6311": {
@@ -3896,7 +3896,7 @@
       "conditionalStats": [],
       "passive": {
         "skillId": 3542,
-        "level": 1
+        "level": 4
       }
     },
     "6349": {
@@ -3916,7 +3916,7 @@
       "conditionalStats": [],
       "passive": {
         "skillId": 3033,
-        "level": 2
+        "level": 1
       }
     },
     "6357": {
@@ -4263,7 +4263,7 @@
       "conditionalStats": [],
       "passive": {
         "skillId": 3601,
-        "level": 1
+        "level": 9
       }
     },
     "6602": {
@@ -4318,7 +4318,7 @@
       "conditionalStats": [],
       "passive": {
         "skillId": 3564,
-        "level": 9
+        "level": 1
       }
     },
     "6606": {
@@ -4453,7 +4453,7 @@
       "conditionalStats": [],
       "passive": {
         "skillId": 3076,
-        "level": 1
+        "level": 3
       }
     },
     "7705": {
@@ -5454,12 +5454,12 @@
       "name": "Special Ability: Critical Bleed",
       "spell": false,
       "power": 100,
-      "buffTime": 35000,
+      "buffTime": 21000,
       "semantic": {
         "isMagic": false,
         "baseLandRate": 100,
         "levelDepend": 1,
-        "durationMs": 35000,
+        "durationMs": 21000,
         "skillType": "effect",
         "effect": "bleed",
         "effectType": "debuff",
@@ -5467,7 +5467,7 @@
         "trait": "bleed",
         "dot": {
           "count": 7,
-          "intervalMs": 5000,
+          "intervalMs": 3000,
           "damage": 22
         }
       }
@@ -5502,12 +5502,12 @@
       "name": "Special Ability: Critical Bleed",
       "spell": false,
       "power": 100,
-      "buffTime": 35000,
+      "buffTime": 21000,
       "semantic": {
         "isMagic": false,
         "baseLandRate": 100,
         "levelDepend": 1,
-        "durationMs": 35000,
+        "durationMs": 21000,
         "skillType": "effect",
         "effect": "bleed",
         "effectType": "debuff",
@@ -5515,7 +5515,7 @@
         "trait": "bleed",
         "dot": {
           "count": 7,
-          "intervalMs": 5000,
+          "intervalMs": 3000,
           "damage": 27
         }
       }
@@ -5654,13 +5654,13 @@
       "level": 1,
       "name": "Special Ability: Crt. Stun",
       "spell": false,
-      "power": 70,
+      "power": 34,
       "buffTime": 9000,
       "semantic": {
         "isMagic": false,
-        "baseLandRate": 70,
+        "baseLandRate": 34,
         "levelDepend": 1,
-        "magicLevel": 65,
+        "magicLevel": 46,
         "durationMs": 9000,
         "skillType": "effect",
         "effect": "stun",
@@ -5676,13 +5676,13 @@
       "level": 1,
       "name": "Dryad Root",
       "spell": true,
-      "power": 100,
+      "power": 80,
       "buffTime": 30000,
       "semantic": {
         "isMagic": true,
-        "baseLandRate": 100,
+        "baseLandRate": 80,
         "levelDepend": 2,
-        "magicLevel": 75,
+        "magicLevel": 23,
         "durationMs": 30000,
         "skillType": "effect",
         "effect": "root",
@@ -5699,13 +5699,13 @@
       "name": "Special Ability: Magic Silence",
       "spell": true,
       "power": 80,
-      "buffTime": 30000,
+      "buffTime": 120000,
       "semantic": {
         "isMagic": true,
         "baseLandRate": 80,
         "levelDepend": 2,
-        "magicLevel": 49,
-        "durationMs": 30000,
+        "magicLevel": 67,
+        "durationMs": 120000,
         "skillType": "effect",
         "effect": "silence",
         "effectType": "debuff",
@@ -5721,12 +5721,12 @@
       "name": "Special Ability: Critical Bleed",
       "spell": false,
       "power": 100,
-      "buffTime": 35000,
+      "buffTime": 21000,
       "semantic": {
         "isMagic": false,
         "baseLandRate": 100,
         "levelDepend": 1,
-        "durationMs": 35000,
+        "durationMs": 21000,
         "skillType": "effect",
         "effect": "bleed",
         "effectType": "debuff",
@@ -5734,7 +5734,7 @@
         "trait": "bleed",
         "dot": {
           "count": 7,
-          "intervalMs": 5000,
+          "intervalMs": 3000,
           "damage": 31
         }
       }
@@ -5745,12 +5745,12 @@
       "name": "Special Ability: Critical Bleed",
       "spell": false,
       "power": 100,
-      "buffTime": 35000,
+      "buffTime": 21000,
       "semantic": {
         "isMagic": false,
         "baseLandRate": 100,
         "levelDepend": 1,
-        "durationMs": 35000,
+        "durationMs": 21000,
         "skillType": "effect",
         "effect": "bleed",
         "effectType": "debuff",
@@ -5758,7 +5758,7 @@
         "trait": "bleed",
         "dot": {
           "count": 7,
-          "intervalMs": 5000,
+          "intervalMs": 3000,
           "damage": 31
         }
       }
@@ -5793,12 +5793,12 @@
       "name": "Special Ability: Critical Bleed",
       "spell": false,
       "power": 100,
-      "buffTime": 35000,
+      "buffTime": 21000,
       "semantic": {
         "isMagic": false,
         "baseLandRate": 100,
         "levelDepend": 1,
-        "durationMs": 35000,
+        "durationMs": 21000,
         "skillType": "effect",
         "effect": "bleed",
         "effectType": "debuff",
@@ -5806,7 +5806,7 @@
         "trait": "bleed",
         "dot": {
           "count": 7,
-          "intervalMs": 5000,
+          "intervalMs": 3000,
           "damage": 31
         }
       }
@@ -5841,12 +5841,12 @@
       "name": "Special Ability: Critical Bleed",
       "spell": false,
       "power": 100,
-      "buffTime": 35000,
+      "buffTime": 21000,
       "semantic": {
         "isMagic": false,
         "baseLandRate": 100,
         "levelDepend": 1,
-        "durationMs": 35000,
+        "durationMs": 21000,
         "skillType": "effect",
         "effect": "bleed",
         "effectType": "debuff",
@@ -5854,7 +5854,7 @@
         "trait": "bleed",
         "dot": {
           "count": 7,
-          "intervalMs": 5000,
+          "intervalMs": 3000,
           "damage": 31
         }
       }

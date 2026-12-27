@@ -1072,6 +1072,11 @@ impl GameRuntime {
             }
             return;
         }
+        // Self-consumable dispatch must never apply enemy-targeted debuffs onto the user.
+        if semantic.target == "enemy" && semantic.effect_type.as_deref() == Some("debuff") {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        }
         if !matches!(
             semantic.skill_type.as_str(),
             "combatPointHeal"
@@ -3341,6 +3346,110 @@ mod tests {
         assert!(
             state.sessions[&1].effects.iter().any(|e| e.key == "bleed_6"),
             "Bandage (2044, max slot 3) must keep Bleed lv6 (slot level 6)"
+        );
+    }
+
+    #[test]
+    fn consumable_skill_refuses_enemy_debuff_and_allows_self_buff() {
+        let (_dir, store, rt, mut state, char_id) = real_data_actor(
+            "no-self-debuff",
+            Vec::new(),
+            Vec::new(),
+            500.0,
+        );
+        let escape_pot = store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 4677,
+                    name: "Potion of Critical Escape".to_string(),
+                    amount: 1,
+                    slot: 0,
+                    enchant: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|it| it.self_id == 4677)
+            .unwrap()
+            .id;
+        let haste_pot = store
+            .lock()
+            .unwrap()
+            .add_item(
+                char_id,
+                AddItemSpec {
+                    self_id: 1374,
+                    name: "Greater Haste Potion".to_string(),
+                    amount: 1,
+                    slot: 0,
+                    enchant: 0,
+                    stackable: true,
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .find(|it| it.self_id == 1374)
+            .unwrap()
+            .id;
+        // Negative control: enemy-targeted debuff skill 2074 must fail without consuming item or debuffing self.
+        let mut out = Vec::new();
+        rt.on_use_consumable_skill_item(
+            &mut state,
+            1,
+            char_id,
+            escape_pot,
+            l2_items_core::item_skills::ItemSkillDef {
+                self_id: 4677,
+                skill_id: 2074,
+                level: 1,
+                consume: true,
+                handler: None,
+                food_for: &[],
+                teleport: None,
+                npc_id: None,
+                summon_type: None,
+                grade: None,
+            },
+            &mut out,
+        );
+        assert!(
+            state.sessions[&1].effects.is_empty(),
+            "enemy debuff 2074 must never apply onto player"
+        );
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .find(|it| it.id == escape_pot)
+                .map(|it| it.amount),
+            Some(1),
+            "rejected enemy debuff must not consume item 4677"
+        );
+        // Positive control: Greater Haste Potion (1374 -> 2034) still consumes and buffs self.
+        let mut out_ok = Vec::new();
+        rt.on_use_item(&mut state, 1, haste_pot as i32, &mut out_ok);
+        assert!(
+            state.sessions[&1].effects.iter().any(|e| e.id == 2034),
+            "self buff potion 1374 (2034) must still apply onto player"
+        );
+        assert!(
+            store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .all(|it| it.id != haste_pot || it.amount == 0),
+            "self buff potion 1374 must be consumed"
         );
     }
 }
