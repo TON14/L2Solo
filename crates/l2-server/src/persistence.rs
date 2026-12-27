@@ -828,17 +828,29 @@ fn tx_grant_noblesse(
         existing_status,
     );
 
+    // Record the character's main class (index 0) in olympiad_nobles so Olympiad registration
+    // matches `main_class: i64::from(class_id) == row.class_id`.
+    let main_class_id: i32 = tx
+        .query_row(
+            "SELECT classId FROM character_subclasses WHERE characterId = ?1 AND classIndex = 0 LIMIT 1",
+            params![char_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql_err)?
+        .unwrap_or(class_id);
+
     let row = if granted {
         if let Some(mut cur) = existing {
             if !cur.is_noblesse {
                 tx.execute(
                     "UPDATE olympiad_nobles SET is_noblesse = 1, class_id = ?1, \
                      char_name = ?2, updated_at = ?3 WHERE char_id = ?4",
-                    params![i64::from(class_id), char_name, now_ms, char_id],
+                    params![i64::from(main_class_id), char_name, now_ms, char_id],
                 )
                 .map_err(sql_err)?;
                 cur.is_noblesse = true;
-                cur.class_id = i64::from(class_id);
+                cur.class_id = i64::from(main_class_id);
                 cur.char_name = char_name.to_string();
                 cur.updated_at = now_ms;
             }
@@ -851,12 +863,12 @@ fn tx_grant_noblesse(
                   competitions_won, competitions_lost, is_noblesse, hero_cycle, \
                   hero_win_count, previous_point, standby_bonus_claimed_cycle, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 1, 0, 0, 0, 0, ?5)",
-                params![char_id, i64::from(class_id), char_name, init_pts, now_ms],
+                params![char_id, i64::from(main_class_id), char_name, init_pts, now_ms],
             )
             .map_err(sql_err)?;
             OlympiadNobleRow {
                 char_id,
-                class_id: i64::from(class_id),
+                class_id: i64::from(main_class_id),
                 char_name: char_name.to_string(),
                 olympiad_points: init_pts,
                 competitions_done: 0,
@@ -875,7 +887,7 @@ fn tx_grant_noblesse(
     } else {
         OlympiadNobleRow {
             char_id,
-            class_id: i64::from(class_id),
+            class_id: i64::from(main_class_id),
             char_name: char_name.to_string(),
             olympiad_points: 0,
             competitions_done: 0,
@@ -2592,6 +2604,28 @@ impl WorldStore {
             params![character_id, target_index],
         )
         .map_err(|e| SubclassError::Io(e.to_string()))?;
+        let is_noblesse: i64 = tx
+            .query_row(
+                "SELECT COALESCE(is_noblesse, 0) FROM olympiad_nobles WHERE char_id = ?1",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| SubclassError::Io(e.to_string()))?
+            .unwrap_or(0);
+        if is_noblesse != 0 {
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                tx.execute(
+                    "INSERT INTO skills (characterId, selfId, name, passive, level) \
+                     SELECT characterId, selfId, name, passive, level \
+                     FROM character_subclass_skills \
+                     WHERE characterId = ?1 AND selfId = ?2 LIMIT 1 \
+                     ON CONFLICT(characterId, selfId) DO NOTHING",
+                    params![character_id, i64::from(sid)],
+                )
+                .map_err(|e| SubclassError::Io(e.to_string()))?;
+            }
+        }
         tx.commit().map_err(|e| SubclassError::Io(e.to_string()))?;
         self.pending.remove(&character_id);
         self.finish_sqlite_write(t0);

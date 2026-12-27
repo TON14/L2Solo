@@ -1016,7 +1016,9 @@ fn q242_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
         "kalis_finish" if ctx.is_started() && cond == 7 && npc == Q242_KALIS && ctx.has(Q242_SORCERY_INGREDIENT) => advance(vec![(Q242_SORCERY_INGREDIENT, 1)], vec![], 8, "Kalis", "Speak with Agnes in Goddard."),
         "agnes" if ctx.is_started() && cond == 8 && npc == Q242_AGNES => advance(vec![], vec![], 9, "Agnes", "Collect 4 Orbs of Binding from Restrainers of Glory."),
         "free_unicorn" if ctx.is_started() && cond == 9 && npc == Q242_FALLEN_UNICORN && ctx.count(Q242_ORB_OF_BINDING) >= 4 => {
-            advance(vec![(Q242_ORB_OF_BINDING, 4)], vec![], 10, "Fallen Unicorn", "The seals shatter! Speak with the White Unicorn.")
+            let mut out = advance(vec![(Q242_ORB_OF_BINDING, 4)], vec![], 10, "Fallen Unicorn", "The seals shatter! Speak with the White Unicorn.");
+            out.spawn_at_npc(Q242_WHITE_UNICORN, 120_000);
+            out
         }
         "white_unicorn" if ctx.is_started() && cond == 10 && npc == Q242_WHITE_UNICORN => advance(vec![], vec![], 11, "White Unicorn", "Return to Virgil in Rune."),
         "finish" if ctx.is_started() && cond == 11 && npc == Q242_VIRGIL && ctx.has(Q242_VIRGIL_LETTER) => {
@@ -1334,7 +1336,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             start_npcs: Q242_START_NPCS,
             kill_npcs: Q242_KILL_NPCS,
             quest_items: Q242_QUEST_ITEMS,
-            quest_spawns: &[],
+            quest_spawns: &[Q242_WHITE_UNICORN],
             has_on_kill: true,
             has_on_abort: true,
             needs_adena_rate: false,

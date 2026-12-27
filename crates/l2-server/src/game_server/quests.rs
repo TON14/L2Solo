@@ -5661,14 +5661,37 @@ mod tests {
             handle_bypass_quest(&rt1p, &mut st, conn1p, &["quest", "247", "finish"], &mut out);
             assert_eq!(quest_record(&st.sessions[&conn1p].quest_states, 247).unwrap().state, "completed");
             assert!(st.sim.olympiad.noblesse_chars.contains(&char1p), "Q247 must insert char into noblesse_chars cache");
-            let db = rt1p.store.lock().unwrap();
+            let mut db = rt1p.store.lock().unwrap();
             let ch = db.character_by_id(char1p).unwrap();
             let tiara: i64 = ch.items.iter().filter(|it| it.self_id == 7694).map(|it| it.amount).sum();
             assert_eq!(tiara, 1, "Q247 must award exactly 1 Noblesse Tiara (7694)");
             assert_eq!(ch.exp - sub_exp_before, 93_836, "Q247 must award 93,836 EXP");
             let letter: i64 = ch.items.iter().filter(|it| it.self_id == 7679).map(|it| it.amount).sum();
             assert_eq!(letter, 0, "Q247 finish must consume Caradine's Letter (7679)");
-            assert!(db.olympiad_noble(char1p).unwrap().is_some_and(|r| r.is_noblesse), "Q247 must persist is_noblesse=1");
+            let noble = db.olympiad_noble(char1p).unwrap().expect("Q247 must persist olympiad_nobles row");
+            assert!(noble.is_noblesse, "Q247 must persist is_noblesse=1");
+            assert_eq!(noble.class_id, 5, "Q247 must record main class id (5), not subclass (2)");
+            let sub_skill_ids: std::collections::HashSet<i32> = db
+                .skills_for_character(char1p)
+                .into_iter()
+                .map(|(sid, _, _)| sid)
+                .collect();
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                assert!(sub_skill_ids.contains(&sid), "Q247 must grant Noblesse skill {sid} on subclass");
+            }
+            let main_rec = db.switch_subclass_atomic(char1p, 0, "[]").unwrap();
+            assert_eq!(main_rec.class_id, 5);
+            let main_skill_ids: std::collections::HashSet<i32> = db
+                .skills_for_character(char1p)
+                .into_iter()
+                .map(|(sid, _, _)| sid)
+                .collect();
+            for &sid in l2_siege_core::olympiad::NOBLESSE_SKILL_IDS {
+                assert!(
+                    main_skill_ids.contains(&sid),
+                    "switching back to main class must retain Noblesse skill {sid}"
+                );
+            }
         }
 
         // 4. Q426 Fishing Shot on spawned Fisher Hilgendorf (8578): accept at Lv1, reject 0 fluid,
@@ -5700,6 +5723,70 @@ mod tests {
                 40,
                 "Q426 must exchange 1 Sweet Fluid for 40 D-grade Fishing Shots"
             );
+        }
+
+        // 5. Q242 free_unicorn dynamically spawns White Unicorn (8747) at Fallen Unicorn (8746) with 120s TTL.
+        let (_d3, rt3, conn3, char3, obj3) = setup_quest_runtime(60);
+        {
+            let mut db = rt3.store.lock().unwrap();
+            db.update_class_and_vitals(char3, 5, 2500.0, 2500.0, 1200.0, 1200.0).unwrap();
+            db.add_subclass_atomic(char3, 60, 3, 2, 60, 0, 2500.0, 1200.0, 800.0, "[]", &[]).unwrap();
+            let wire = rt3.world_data.item_wire.get(&7595).unwrap().clone();
+            db.add_item(char3, AddItemSpec {
+                self_id: 7595, name: wire.name, amount: 4, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+            }).unwrap();
+            let mut vars = BTreeMap::new();
+            vars.insert("cond".to_string(), "9".to_string());
+            let _ = db.apply_quest_step(char3, 242, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
+        }
+        {
+            let mut st = rt3.state.lock().unwrap();
+            let s = st.sessions.get_mut(&conn3).unwrap();
+            s.quest_states_loaded = false;
+            s.active_npc_talk = Some(ActiveNpcTalk {
+                object_id: obj3, self_id: 8746, name: "Fallen Unicorn".to_string(), title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(&rt3, &mut st, conn3, &["quest", "242", "free_unicorn"], &mut out);
+            assert_eq!(
+                quest_record(&st.sessions[&conn3].quest_states, 242).unwrap().variables.get("cond").map(String::as_str),
+                Some("10")
+            );
+            assert!(
+                st.npc_world.has_living_quest_spawn(char3, 242, 8747),
+                "Q242 free_unicorn must spawn living White Unicorn (8747) in npc_world"
+            );
+        }
+
+        // 6. Q234 killing Shilen's Messenger Cabrio (10035) dynamically spawns public Coffer of the Dead (8027) (120s TTL).
+        let (_d4, rt4, conn4, char4, _obj4) = setup_quest_runtime(75);
+        {
+            let mut st = rt4.state.lock().unwrap();
+            st.char_to_conn.insert(char4, conn4);
+            let mut out = Vec::new();
+            let cabrio_oid = super::npc_world::spawn_public_temp_npc(
+                &rt4.world_data, &mut st, 234, 10035, 180_000, 20_000, -3_000, 0, &mut out,
+            )
+            .expect("Cabrio template 10035 must exist");
+            let attacker_id = u32::try_from(char4).unwrap();
+            let now_ms = st.wall_clock.now_ms();
+            super::kill_rewards::on_npc_killed(&rt4.world_data, &rt4.store, &mut st, attacker_id, cabrio_oid, now_ms, &mut out);
+            let chest_oid = st
+                .npc_world
+                .quest_spawns
+                .iter()
+                .find_map(|(&nid, meta)| {
+                    (meta.quest_id == 234
+                        && meta.template_id == 8027
+                        && st.npc_world.npcs.get(&nid).is_some_and(|n| !n.dead))
+                    .then_some(nid)
+                })
+                .expect("killing Cabrio (10035) must spawn living Coffer of the Dead (8027)");
+            assert!(st.npc_world.is_quest_spawn_visible_to(chest_oid, char4, now_ms));
+            assert!(st.npc_world.is_quest_spawn_visible_to(chest_oid, char4 + 999, now_ms), "boss chest must be public");
+            assert!(!st.npc_world.is_quest_spawn_visible_to(chest_oid, char4, now_ms + 120_001), "boss chest must expire after 120s");
+            super::npc_world::clear_quest_spawns_for_owner(&mut st, char4, None, None, &mut out);
+            assert!(st.npc_world.npcs.contains_key(&chest_oid), "single-player cleanup must not despawn public boss chest");
         }
     }
 }
