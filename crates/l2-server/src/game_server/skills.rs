@@ -8902,6 +8902,10 @@ mod tests {
             state.sessions.get(&1).unwrap().combat.active_cast.is_none(),
             "recall reset must not be overwritten by cool_end_ms cast restore"
         );
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(4, frame) if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x64))),
+            "private-store party member must receive refusal message"
+        );
 
         // Negative control (op_not_territory): caster moving into a restricted territory mid-cast
         // is rejected at landing with a 0x64 system message and stays put.
@@ -8932,10 +8936,6 @@ mod tests {
         assert!(
             out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(4, frame) if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x64))),
             "restricted party member must receive refusal system message"
-        );
-        assert!(
-            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(4, frame) if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x64))),
-            "private-store party member must receive refusal message"
         );
     }
 
