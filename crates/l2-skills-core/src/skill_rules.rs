@@ -1441,4 +1441,123 @@ mod abnormal_slot_level_tests {
         assert_eq!(hot.interval_ms, 1000);
         assert_eq!(hot.amount, Some(414.0));
     }
+
+    #[test]
+    fn npc_4000_plus_repair_round_preserves_combat_semantics() {
+        let has_stat = |sem: &SkillSemantic, key: &str, val: f64| {
+            sem.stats
+                .iter()
+                .any(|(k, v)| k == key && *v == StatValue::Num(val))
+        };
+
+        // 4625 & 4583 RunSpeedDown stack order matches sibling 4187/4203 across all 12 levels.
+        for lv in 1..=12 {
+            let s4187 = resolve_rule(4187, lv, "Decrease Speed", 0.0, 120_000.0, false, -1.0);
+            let s4203 = resolve_rule(4203, lv, "Decrease Speed", 0.0, 120_000.0, false, 750.0);
+            let s4583 = resolve_rule(4583, lv, "Decrease Speed", 0.0, 120_000.0, false, 700.0);
+            let s4625 = resolve_rule(4625, lv, "Decrease Speed", 0.0, 5_000.0, true, -1.0);
+            assert_eq!(s4625.stack_family.as_deref(), Some("RunSpeedDown"));
+            assert_eq!(s4583.stack_family.as_deref(), Some("RunSpeedDown"));
+            assert_eq!(s4625.stack_order, s4187.stack_order, "4625 lv {lv}");
+            assert_eq!(s4583.stack_order, s4203.stack_order, "4583 lv {lv}");
+            let exp_mul = match lv {
+                1 => 0.85,
+                2 | 3 => 0.7,
+                _ => 0.5,
+            };
+            assert!(has_stat(&s4625, "runSpdMul", exp_mul), "4625 lv {lv}");
+            assert!(has_stat(&s4583, "runSpdMul", exp_mul), "4583 lv {lv}");
+        }
+
+        // 4088 Bleed (20s = 10 * 2000ms) and 4104 Flame (45s = 45 * 1000ms) never truncate DoT ticks.
+        let s4088_1 = resolve_rule(4088, 1, "Bleed", 0.0, 20_000.0, false, 40.0);
+        let s4088_12 = resolve_rule(4088, 12, "Bleed", 0.0, 20_000.0, false, 40.0);
+        let d4088 = s4088_1.dot.expect("4088 dot");
+        assert_eq!(s4088_1.duration_ms, Some(20_000.0));
+        assert_eq!(d4088.count, 10);
+        assert_eq!(d4088.interval_ms, 2000);
+        assert!(i64::from(d4088.count) * i64::from(d4088.interval_ms) <= 20_000);
+        assert_eq!(d4088.amount_by_level[0], 9.0);
+        assert_eq!(s4088_12.dot.expect("4088 lv12 dot").amount_by_level[11], 36.0);
+
+        let s4104 = resolve_rule(4104, 1, "Flame", 0.0, 45_000.0, true, 600.0);
+        let d4104 = s4104.dot.expect("4104 dot");
+        assert_eq!(s4104.duration_ms, Some(45_000.0));
+        assert_eq!(d4104.count, 45);
+        assert_eq!(d4104.interval_ms, 1000);
+        assert!(i64::from(d4104.count) * i64::from(d4104.interval_ms) <= 45_000);
+
+        // 4690 & 4738 keep enemy target so cast-range and LOS checks remain enforced.
+        let s4690 = resolve_rule(4690, 1, "Valakas Meteor Storm", 834.0, 0.0, true, -1.0);
+        assert_eq!(s4690.target, "enemy");
+        assert_eq!(s4690.source_target.as_deref(), Some("aura"));
+        assert_eq!(s4690.radius, 300.0);
+        assert_eq!(s4690.is_magic, Some(true));
+
+        let s4738 = resolve_rule(4738, 1, "BOSS Spinning Slasher", 23.0, 0.0, false, -1.0);
+        assert_eq!(s4738.target, "enemy");
+        assert_eq!(s4738.source_target.as_deref(), Some("aura"));
+        assert_eq!(s4738.radius, 200.0);
+
+        // 4539/4540/4541 carry real C4 debuff penalties rather than zero-stat buff-evicting stubs.
+        let s4539 = resolve_rule(4539, 1, "Curse of Vague", 0.0, 600_000.0, true, 400.0);
+        let s1240_3 = resolve_rule(1240, 3, "Guidance", 0.0, 1_200_000.0, true, 400.0);
+        assert_eq!(s4539.stack_family.as_deref(), Some("accuracyUp"));
+        assert_eq!(s4539.stack_family, s1240_3.stack_family);
+        assert_eq!(s4539.stack_order, Some(3.0));
+        assert_eq!(s1240_3.stack_order, Some(4.0));
+        // Same stack family with 4.0 >= 3.0 satisfies check_effect_displacement (Guidance lv3 displaces 4539).
+        assert!(s1240_3.stack_order.expect("1240 lv3 order") > s4539.stack_order.expect("4539 order"));
+        assert!(has_stat(&s4539, "runSpdMul", 0.5));
+        assert!(has_stat(&s4539, "pAccuracyCombatAdd", -40.0));
+
+        let s4540 = resolve_rule(4540, 1, "Curse of Weakness", 0.0, 600_000.0, true, 400.0);
+        assert_eq!(s4540.stack_family.as_deref(), Some("pDef"));
+        assert_eq!(s4540.stack_order, Some(3.0));
+        assert!(has_stat(&s4540, "pDefMul", 0.5));
+        assert!(has_stat(&s4540, "runSpdMul", 0.5));
+
+        let s4541 = resolve_rule(4541, 1, "Curse of Nihil", 0.0, 600_000.0, true, 400.0);
+        assert_eq!(s4541.stack_family.as_deref(), Some("pAtk"));
+        assert_eq!(s4541.stack_order, Some(3.0));
+        assert!(has_stat(&s4541, "pAtkMul", 0.5));
+        assert!(has_stat(&s4541, "pAtkSpdMul", 0.5));
+        assert!(has_stat(&s4541, "mAtkMul", 0.5));
+
+        // Boss magic/drain/heal/cancel/debuff skills remain magic in runtime routing; 4607 stays physical.
+        for sid in [
+            4110, 4130, 4161, 4177, 4178, 4182, 4185, 4191, 4192, 4193, 4194, 4195,
+            4201, 4209, 4218, 4289, 4314, 4316, 4683, 4684, 4690, 4779, 4780, 4781,
+            4782, 4783,
+        ] {
+            let sem = resolve_rule(sid, 1, "Boss Skill", 0.0, 0.0, true, 600.0);
+            assert_eq!(sem.is_magic, Some(true), "skill {sid} must stay is_magic=true");
+        }
+        let s4607 = resolve_rule(4607, 1, "Magma Attack", 0.0, 0.0, false, 600.0);
+        assert_eq!(s4607.is_magic, Some(false));
+
+        // 7029 Super Haste lv1..4 C4 GM-utility profile and strictly monotonic stack order above Haste (1.33).
+        let s7029_1 = resolve_rule(7029, 1, "Super Haste", 0.0, 0.0, false, -1.0);
+        let s7029_2 = resolve_rule(7029, 2, "Super Haste", 0.0, 0.0, false, -1.0);
+        let s7029_3 = resolve_rule(7029, 3, "Super Haste", 0.0, 0.0, false, -1.0);
+        let s7029_4 = resolve_rule(7029, 4, "Super Haste", 0.0, 0.0, false, -1.0);
+        let s1086_2 = resolve_rule(1086, 2, "Haste", 0.0, 1_200_000.0, true, 400.0);
+        assert_eq!(s7029_1.stack_family, s1086_2.stack_family);
+        assert!(s7029_1.stack_order.expect("7029 lv1") > s1086_2.stack_order.expect("1086 lv2"));
+        assert_eq!(s7029_1.stack_order, Some(2.0));
+        assert_eq!(s7029_2.stack_order, Some(3.0));
+        assert_eq!(s7029_3.stack_order, Some(4.0));
+        assert_eq!(s7029_4.stack_order, Some(5.0));
+        assert!(s7029_4.stack_order.expect("7029 lv4") > s7029_3.stack_order.expect("7029 lv3"));
+        assert!(has_stat(&s7029_4, "runSpdMul", 1.0));
+        assert!(has_stat(&s7029_4, "pAtkSpdMul", 2.0));
+        assert!(has_stat(&s7029_4, "castSpdMul", 2.0));
+
+        // 4258 Anti Strider Slow canonical duration and stack priority.
+        let s4258 = resolve_rule(4258, 1, "Anti Strider Slow", 0.0, 1_200_000.0, false, 1000.0);
+        assert_eq!(s4258.duration_ms, Some(1_200_000.0));
+        assert_eq!(s4258.stack_family.as_deref(), Some("RunSpeedDown"));
+        assert_eq!(s4258.stack_order, Some(99.0));
+        assert!(has_stat(&s4258, "runSpdMul", 0.5));
+    }
 }
