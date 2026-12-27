@@ -19,7 +19,7 @@ pub mod shots;
 pub mod damage_modifiers;
 pub use effects::{
     abnormal_mask_for_key, apply_area_damage_mod, apply_base_stat_mod, can_apply_effect,
-    can_attack, can_cast, can_change_hp, can_change_mp, can_move,
+    can_attack, can_cast, can_change_hp, can_change_mp, can_fear_flee, can_move,
     control_suspend_transition, ControlSuspendOutcome,
     CUBIC_HEAL_SKILL_ID, CubicActionSpec, MAX_CUBIC_SLOTS, can_take_damage,
     can_use_basic_action, check_effect_displacement, cubic_action_spec, cubic_slots,

@@ -2088,7 +2088,7 @@ fn interrupt_player_on_effect(
         }
     }
 
-    if !l2_hot_combat_core::can_move(&imp) {
+    if !l2_hot_combat_core::can_move(&imp) && !l2_hot_combat_core::can_fear_flee(&imp) {
         let _ = state.hot_world.stop_movement(player_id);
         if was_moving {
             let stop = encode_stop_move(

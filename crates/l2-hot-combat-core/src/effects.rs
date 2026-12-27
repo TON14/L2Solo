@@ -621,6 +621,7 @@ pub const fn skill_mastery_duration_ms(duration_ms: u64, proc_triggered: bool) -
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EffectImpairments {
     pub disabled: bool,
+    pub non_fear_disabled: bool,
     pub petrified: bool,
     pub afraid: bool,
     pub confused: bool,
@@ -643,19 +644,22 @@ impl EffectImpairments {
         let k = key.trim();
         let c = category.trim();
         let is = |needle: &str| k == needle || c == needle;
-        if ["stun", "sleep", "paralyze", "fear"].iter().any(|n| is(n)) {
+        if ["stun", "sleep", "paralyze"].iter().any(|n| is(n)) {
             self.disabled = true;
+            self.non_fear_disabled = true;
+        }
+        if is("fear") {
+            self.disabled = true;
+            self.afraid = true;
         }
         if is("petrification") {
             self.disabled = true;
+            self.non_fear_disabled = true;
             self.petrified = true;
             self.block_hp = true;
             self.block_mp = true;
             self.block_buff = true;
             self.block_debuff = true;
-        }
-        if is("fear") {
-            self.afraid = true;
         }
         if is("confusion") {
             self.confused = true;
@@ -678,7 +682,10 @@ impl EffectImpairments {
             "physicalMute" => self.physical_muted = true,
             "magicMute" => self.magic_muted = true,
             "immobile" => self.immobile = true,
-            "stunned" => self.disabled = true,
+            "stunned" => {
+                self.disabled = true;
+                self.non_fear_disabled = true;
+            }
             "blockControl" => self.block_control = true,
             "blockBuff" => self.block_buff = true,
             "blockDebuff" => self.block_debuff = true,
@@ -796,6 +803,19 @@ pub fn can_apply_effect(impairments: &EffectImpairments, kind: EffectKind) -> bo
 #[inline]
 pub fn can_take_damage(impairments: &EffectImpairments) -> bool {
     can_change_hp(impairments)
+}
+
+/// Fear-flee permission: only a purely feared actor flees away from the source;
+/// root, immobile, petrification, fake death, and non-fear hard control
+/// (`stun`/`sleep`/`paralyze`) pin the actor in place.
+#[inline]
+pub fn can_fear_flee(impairments: &EffectImpairments) -> bool {
+    impairments.afraid
+        && !impairments.rooted
+        && !impairments.immobile
+        && !impairments.petrified
+        && !impairments.fake_death
+        && !impairments.non_fear_disabled
 }
 
 /// Computes one flee step directly away from `source` for a feared actor.
@@ -1958,5 +1978,33 @@ mod periodic_tick_tests {
         assert_eq!(skill_mastery_duration_ms(60_000, false), 60_000);
         assert_eq!(skill_mastery_duration_ms(60_000, true), 120_000);
         assert_eq!(skill_mastery_duration_ms(0, true), 0);
+    }
+
+    #[test]
+    fn can_fear_flee_blocks_root_immobile_petrified_hard_control_and_fake_death() {
+        let mut fear = EffectImpairments::default();
+        fear.absorb_control("fear", "fear");
+        assert!(fear.disabled && fear.afraid && !fear.non_fear_disabled);
+        assert!(can_fear_flee(&fear));
+
+        let mut fear_root = fear;
+        fear_root.absorb_control("root", "root");
+        assert!(!can_fear_flee(&fear_root));
+
+        let mut fear_immobile = fear;
+        fear_immobile.absorb_bool_stat("immobile", true);
+        assert!(!can_fear_flee(&fear_immobile));
+
+        let mut fear_pet = fear;
+        fear_pet.absorb_control("petrification", "paralyze");
+        assert!(!can_fear_flee(&fear_pet));
+
+        let mut fear_stun = fear;
+        fear_stun.absorb_control("stun", "shock");
+        assert!(!can_fear_flee(&fear_stun));
+
+        let mut fear_fd = fear;
+        fear_fd.fake_death = true;
+        assert!(!can_fear_flee(&fear_fd));
     }
 }

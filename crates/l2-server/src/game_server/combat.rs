@@ -3986,7 +3986,7 @@ pub(super) fn tick_combat(
                 || session.combat.is_active()
                 || (!session.effects.is_empty() && {
                     let imp = super::effects::player_impairments(session, now_ms);
-                    imp.afraid
+                    l2_hot_combat_core::can_fear_flee(&imp)
                         || (imp.confused
                             && (session.combat.auto_target_id.is_some()
                                 || session.combat.repeat_target_id.is_some()
@@ -4043,8 +4043,9 @@ fn tick_player_combat(
     };
     let player_alive = (psnap.flags & FLAG_ALIVE) != 0;
 
-    // Feared player (`i_run_away` / `p_fear`): continuously flee away from the fear source.
-    if player_alive && impairments.afraid {
+    // Feared player (`i_run_away` / `p_fear`): continuously flee away from the fear
+    // source unless pinned by root, immobile, petrification, fake death, or hard control.
+    if player_alive && l2_hot_combat_core::can_fear_flee(&impairments) {
         let (source_id, run_speed, was_moving) = state
             .sessions
             .get_mut(&conn_id)
@@ -6064,6 +6065,9 @@ c.unreachable_since_ms = None;
         broadcast_to_npc_viewers(state, npc_id, Some(target_id), &stop, outbound);
     }
     if npc_impairments.afraid {
+        if !l2_hot_combat_core::can_fear_flee(&npc_impairments) {
+            return true;
+        }
         let source_id = super::effects::npc_fear_source_id(state, npc_id, now_ms)
             .filter(|&id| state.hot_world.get_entity(id).is_some())
             .unwrap_or(target_id);
@@ -13165,6 +13169,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             source_id: p_tick, expires_at_ms: Some(now_t + 30_000), sequence: 1,
         });
         assert!(randomize_npc_hate(&mut st_tick, npc_t, now_t, &mut out_t));
+        assert!(!super::effects::npc_impairments(&st_tick, npc_t, now_t + 100).confused);
         let shuffled_target = st_tick.npc_world.npcs[&npc_t].combat.unwrap().target_id;
         assert!(tick_single_npc_combat(&wd_tick, &store_tick, &mut st_tick, npc_t, now_t + 100, &mut out_t));
         assert_eq!(
@@ -13281,7 +13286,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             s.combat.auto_target_id = None;
             s.combat.pending_hit = None;
             s.combat.active_cast = None;
-            s.effects.push(fear_eff);
+            s.effects.push(fear_eff.clone());
         }
         let mut out = Vec::new();
         tick_combat(&world_data, &store, &mut state, now_ms, &mut out);
@@ -13291,6 +13296,47 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 && i32::from_le_bytes([frame[7], frame[8], frame[9], frame[10]]) > psnap.x.round() as i32
         });
         assert!(moved_away, "feared player must receive MoveToLocation fleeing away from fear source (+X)");
+
+        // Negative controls: Fear combined with Root, Immobile, Petrified, Stun, or Fake Death must NOT flee.
+        let mk_debuff = |id: u32, key: &str, cat: &str, bools: Vec<(&str, bool)>, toggle: bool| super::effects::ActiveEffect {
+            key: key.to_string(), id, level: 1, name: key.to_string(),
+            kind: l2_hot_combat_core::effects::EffectKind::Debuff, category: cat.to_string(),
+            stack_family: None, stack_order: 1.0, dispellable: true, toggle,
+            stats: Vec::new(), conditional_stats: Vec::new(),
+            bool_stats: bools.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            dot: None, hot: None, mana_dot: None, mana_hot: None,
+            source_id: npc_a, expires_at_ms: Some(now_ms + 20_000), sequence: u64::from(id),
+        };
+        for (label, extra, add_fd_toggle) in [
+            ("root", mk_debuff(1201, "root", "root", vec![], false), false),
+            ("immobile", mk_debuff(368, "vengeance", "buff", vec![("immobile", true)], false), false),
+            ("petrified", mk_debuff(367, "petrification", "paralyze", vec![], false), false),
+            ("stun", mk_debuff(100, "stun", "shock", vec![], false), false),
+            ("fake_death", mk_debuff(60, "fake_death", "buff", vec![], true), true),
+        ] {
+            let _ = state.hot_world.stop_movement(player_id);
+            {
+                let s = state.sessions.get_mut(&1).unwrap();
+                s.effects = vec![fear_eff.clone(), extra];
+                s.toggle_states.clear();
+                if add_fd_toggle {
+                    s.toggle_states.push(super::toggle_skills::ToggleState {
+                        skill_id: 60, level: 1, key: "fake_death".to_string(),
+                        interval_ms: 1000, next_tick_ms: now_ms + 1000,
+                        mana_consume: 1.0, health_consume: 0.0, mana_per_level: false,
+                        requires_seated: false, stop_at_full_hp: false,
+                        silent_moving: false, fake_death: true, relaxing: false,
+                    });
+                }
+            }
+            out.clear();
+            tick_combat(&world_data, &store, &mut state, now_ms + 20, &mut out);
+            assert!(
+                !out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, frame) if frame.len() >= 3 && frame[2] == 0x01)),
+                "feared player with {label} must NOT flee"
+            );
+        }
+        state.sessions.get_mut(&1).unwrap().toggle_states.clear();
 
         // Passive selection (merchant/player click with no auto-attack) must NOT redirect under confusion.
         let confuse_eff = super::effects::ActiveEffect {
