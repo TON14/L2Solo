@@ -74,8 +74,10 @@ const Q276_QUEST_SPAWNS: &[i32] = &[Q276_TOTEM_SPIRIT];
 // =========================================================================
 
 const Q327_PETER: i32 = 7597;
+const Q327_LEIKAN: i32 = 7382;
 const Q327_IRIS: i32 = 7034;
 const Q327_ASHLEY: i32 = 7313;
+const Q327_LEIKAN_NOTE: i32 = 5012;
 const Q327_DOGTAG: i32 = 1846;
 const Q327_MEDALLION: i32 = 1847;
 const Q327_URN_FRAGMENT: i32 = 1848;
@@ -87,8 +89,8 @@ const Q327_ANCIENT_TIARA: i32 = 1853;
 const Q327_ANCIENT_MIRROR: i32 = 1854;
 const Q327_ANCIENT_NECKLACE: i32 = 1855;
 const Q327_MIN_LEVEL: i32 = 25;
-const Q327_NPCS: &[i32] = &[Q327_PETER, Q327_IRIS, Q327_ASHLEY];
-const Q327_START_NPCS: &[i32] = &[Q327_PETER];
+const Q327_NPCS: &[i32] = &[Q327_PETER, Q327_LEIKAN, Q327_IRIS, Q327_ASHLEY];
+const Q327_START_NPCS: &[i32] = &[Q327_PETER, Q327_LEIKAN];
 const Q327_KILL_NPCS: &[i32] = &[495, 496, 497, 498, 499, 500, 501];
 const Q327_FRAGMENTS: &[i32] = &[
     Q327_URN_FRAGMENT,
@@ -103,6 +105,7 @@ const Q327_RELIC_EXP: &[(i32, i64)] = &[
     (Q327_ANCIENT_NECKLACE, 1294),
 ];
 const Q327_QUEST_ITEMS: &[i32] = &[
+    Q327_LEIKAN_NOTE,
     Q327_DOGTAG,
     Q327_MEDALLION,
     Q327_URN_FRAGMENT,
@@ -161,7 +164,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             has_on_abort: false,
             needs_adena_rate: true,
             needs_nearby_talk_npc: false,
-            needs_active_npc_talk: false,
+            needs_active_npc_talk: true,
             needs_owned_spawns: false,
             needs_pk_and_sin_eater: false,
             needs_active_quest_count: false,
@@ -178,7 +181,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             has_on_abort: false,
             needs_adena_rate: true,
             needs_nearby_talk_npc: false,
-            needs_active_npc_talk: false,
+            needs_active_npc_talk: true,
             needs_owned_spawns: false,
             needs_pk_and_sin_eater: false,
             needs_active_quest_count: false,
@@ -195,7 +198,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             has_on_abort: false,
             needs_adena_rate: false,
             needs_nearby_talk_npc: false,
-            needs_active_npc_talk: false,
+            needs_active_npc_talk: true,
             needs_owned_spawns: false,
             needs_pk_and_sin_eater: false,
             needs_active_quest_count: false,
@@ -212,7 +215,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             has_on_abort: false,
             needs_adena_rate: true,
             needs_nearby_talk_npc: false,
-            needs_active_npc_talk: false,
+            needs_active_npc_talk: true,
             needs_owned_spawns: false,
             needs_pk_and_sin_eater: false,
             needs_active_quest_count: false,
@@ -239,7 +242,8 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
             }
         }
         327 => match event {
-            "accept" | "giveUp" | "sellTokens" => MidEventNpcs::One(Q327_PETER),
+            "accept" => MidEventNpcs::Many(Q327_START_NPCS),
+            "giveUp" | "sellTokens" => MidEventNpcs::One(Q327_PETER),
             _ if event.starts_with("assemble") => MidEventNpcs::One(Q327_ASHLEY),
             _ => MidEventNpcs::One(Q327_IRIS),
         },
@@ -796,6 +800,24 @@ fn q327_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                     &link(327, "accept", "Accept."),
                 ));
             }
+            let note_count = ctx.count(Q327_LEIKAN_NOTE);
+            if note_count > 0 {
+                let mut out = MidQuestOutcome::none();
+                out.apply_step(step_spec(
+                    vec![(Q327_LEIKAN_NOTE, note_count)],
+                    Vec::new(),
+                    0,
+                    QuestStatus::Started,
+                    ctx.variables.clone(),
+                    false,
+                ));
+                out.sound(SOUND_MIDDLE);
+                return out.with_html(page(
+                    "Piotur",
+                    "Guard Leikan sent you? Then clear out the Turek Orcs and bring me their tokens.",
+                    "",
+                ));
+            }
             let tokens = ctx
                 .count(Q327_DOGTAG)
                 .saturating_add(ctx.count(Q327_MEDALLION));
@@ -816,6 +838,35 @@ fn q327_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                 "Let me see the tokens on your corpse-pile.",
                 &actions,
             ))
+        }
+        Q327_LEIKAN => {
+            if !ctx.is_started() {
+                if ctx.level < Q327_MIN_LEVEL {
+                    return MidQuestOutcome::html_only(page(
+                        "Guard Leikan",
+                        "Come back when you reach level 25.",
+                        "",
+                    ));
+                }
+                return MidQuestOutcome::html_only(page(
+                    "Guard Leikan",
+                    "Piotur needs help driving the Turek Orcs from his farm. Will you carry my letter to him?",
+                    &link(327, "accept", "Accept."),
+                ));
+            }
+            if ctx.count(Q327_LEIKAN_NOTE) > 0 {
+                MidQuestOutcome::html_only(page(
+                    "Guard Leikan",
+                    "Deliver my note to Piotur at the farm.",
+                    "",
+                ))
+            } else {
+                MidQuestOutcome::html_only(page(
+                    "Guard Leikan",
+                    "Keep assisting Piotur with the Turek Orcs.",
+                    "",
+                ))
+            }
         }
         Q327_IRIS => {
             if !ctx.is_started() {
@@ -873,17 +924,28 @@ fn q327_on_event(
         if ctx.is_started() || ctx.is_completed() || ctx.level < Q327_MIN_LEVEL {
             return MidQuestOutcome::none();
         }
+        let from_leikan = ctx.active_npc_talk_id == Q327_LEIKAN;
+        let gives = if from_leikan {
+            vec![(Q327_LEIKAN_NOTE, 1)]
+        } else {
+            Vec::new()
+        };
         let mut out = MidQuestOutcome::none();
         out.apply_step(step_spec(
             Vec::new(),
-            Vec::new(),
+            gives,
             0,
             QuestStatus::Started,
             vars_with(&ctx.variables, "cond", "1"),
             false,
         ));
         out.sound(SOUND_ACCEPT);
-        return out.with_html(page("Piotur", "Go clean my land of the Turek Orcs.", ""));
+        let (speaker, text) = if from_leikan {
+            ("Guard Leikan", "Take this note to Piotur at the farm.")
+        } else {
+            ("Piotur", "Go clean my land of the Turek Orcs.")
+        };
+        return out.with_html(page(speaker, text, ""));
     }
 
     if !ctx.is_started() {

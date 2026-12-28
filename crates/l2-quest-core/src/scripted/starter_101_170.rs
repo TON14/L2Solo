@@ -1381,10 +1381,10 @@ fn q107_on_talk(ctx: &ScriptedContext, npc_id: i32) -> ScriptedOutcome {
         return out.with_html(page("Parugon", "Find Baranka's messenger.", ""));
     }
     if npc_id == 7568 && (c == 3 || c == 5) {
-        let (letter, old_order, new_order, label) = if c == 3 {
-            (1557, 1553, 1554, "Letter to Human")
+        let (letter, old_order, new_order, adena, label) = if c == 3 {
+            (1557, 1553, 1554, 100, "Letter to Human")
         } else {
-            (1556, 1554, 1555, "Letter to Dark Elf")
+            (1556, 1554, 1555, 200, "Letter to Dark Elf")
         };
         out.take_qty_or_html(
             letter,
@@ -1392,6 +1392,7 @@ fn q107_on_talk(ctx: &ScriptedContext, npc_id: i32) -> ScriptedOutcome {
             page("Hatos", &format!("You do not have the {label}."), ""),
         )
         .take_all(old_order)
+        .reward_adena(adena)
         .give(new_order, 1)
         .set_cond(c.saturating_add(1))
         .sound(SOUND_MIDDLE);

@@ -1182,9 +1182,14 @@ fn q634_on_kill(ctx: &MidQuestContext, npc_id: i32, rng: &mut impl FnMut() -> f6
 // =========================================================================
 
 const Q635_RIFT_POST: &[i32] = &[8488, 8489, 8490, 8491, 8492, 8493];
+const Q635_START_NPCS: &[i32] = &[
+    8494, 8495, 8496, 8497, 8498, 8499, 8500, 8501, 8502, 8503, 8504, 8505, 8506, 8507,
+    8127, 8128, 8129, 8130, 8131, 8137, 8138, 8139, 8140, 8141,
+];
 const Q635_NPCS: &[i32] = &[
-    8494, 8495, 8496, 8497, 8498, 8499, 8500, 8501, 8502, 8503, 8504, 8505, 8506, 8507, 8488, 8489,
-    8490, 8491, 8492, 8493,
+    8494, 8495, 8496, 8497, 8498, 8499, 8500, 8501, 8502, 8503, 8504, 8505, 8506, 8507,
+    8127, 8128, 8129, 8130, 8131, 8137, 8138, 8139, 8140, 8141,
+    8488, 8489, 8490, 8491, 8492, 8493,
 ];
 const Q635_DIMENSION_FRAGMENT: i32 = 7079;
 const Q635_MIN_LEVEL: i32 = 20;
@@ -1213,6 +1218,16 @@ const Q635_DESTINATIONS: &[Q635Destination] = &[
     Q635Destination { x: 83000, y: 209213, z: -5439, name: "Saint's Necropolis" },
     Q635Destination { x: -19500, y: 13508, z: -4901, name: "Catacomb of Dark Omens" },
     Q635Destination { x: 113865, y: 84543, z: -6545, name: "Catacomb of the Forbidden Path" },
+    Q635Destination { x: -79184, y: 111952, z: -4897, name: "Oracle of Dawn" },
+    Q635Destination { x: -76176, y: 112560, z: -4897, name: "Oracle of Dawn" },
+    Q635Destination { x: -75072, y: 111968, z: -4897, name: "Oracle of Dawn" },
+    Q635Destination { x: -75920, y: 111376, z: -4897, name: "Oracle of Dawn" },
+    Q635Destination { x: -78928, y: 110768, z: -4897, name: "Oracle of Dawn" },
+    Q635Destination { x: -80208, y: 87120, z: -5153, name: "Oracle of Dusk" },
+    Q635Destination { x: -77200, y: 87728, z: -5153, name: "Oracle of Dusk" },
+    Q635Destination { x: -76096, y: 87136, z: -5153, name: "Oracle of Dusk" },
+    Q635Destination { x: -76944, y: 86544, z: -5153, name: "Oracle of Dusk" },
+    Q635Destination { x: -79968, y: 85936, z: -5153, name: "Oracle of Dusk" },
 ];
 
 fn q635_keeper_page(ctx: &MidQuestContext) -> String {
@@ -1260,7 +1275,7 @@ fn q635_destination(ctx: &MidQuestContext) -> Option<&'static Q635Destination> {
 fn q635_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
     let npc_id = ctx.active_npc_talk_id;
     if event == "start" {
-        if !DIMENSION_KEEPERS.contains(&npc_id) {
+        if !Q635_START_NPCS.contains(&npc_id) {
             return MidQuestOutcome::none();
         }
         return MidQuestOutcome::html_only(q635_keeper_page(ctx));
@@ -1269,7 +1284,7 @@ fn q635_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
         if ctx.is_started() {
             return MidQuestOutcome::none();
         }
-        let Some(keeper_idx) = DIMENSION_KEEPERS.iter().position(|&id| id == npc_id) else {
+        let Some(keeper_idx) = Q635_START_NPCS.iter().position(|&id| id == npc_id) else {
             return MidQuestOutcome::none();
         };
         if ctx.level < Q635_MIN_LEVEL
@@ -1438,7 +1453,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             id: 635,
             name: "In the Dimensional Rift",
             npcs: Q635_NPCS,
-            start_npcs: DIMENSION_KEEPERS,
+            start_npcs: Q635_START_NPCS,
             kill_npcs: &[],
             quest_items: &[],
             quest_spawns: &[],
@@ -1465,7 +1480,7 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
             if event == "enter" {
                 MidEventNpcs::Many(Q635_RIFT_POST)
             } else {
-                MidEventNpcs::Many(DIMENSION_KEEPERS)
+                MidEventNpcs::Many(Q635_START_NPCS)
             }
         }
         _ => MidEventNpcs::None,

@@ -1379,8 +1379,10 @@ mod tests {
         q626.variables.insert("cond".to_owned(), "1".to_owned());
         assert!(on_kill(626, &q626, 1520, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7169, 1)])));
         assert!(on_kill(627, &q626, 1520, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7171, 1)])));
-        assert!(on_kill(626, &q626, 1658, &mut fixed_rng(0.0)).actions.is_empty());
-        assert!(on_kill(627, &q626, 1658, &mut fixed_rng(0.0)).actions.is_empty());
+        assert!(on_kill(626, &q626, 1658, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7169, 1)])));
+        assert!(on_kill(627, &q626, 1658, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7171, 1)])));
+        assert!(on_kill(626, &q626, 120, &mut fixed_rng(0.0)).actions.is_empty());
+        assert!(on_kill(627, &q626, 120, &mut fixed_rng(0.0)).actions.is_empty());
 
         let mut q632 = MidQuestContext { status: QuestStatus::Started, level: 65, ..Default::default() };
         q632.variables.insert("cond".to_owned(), "1".to_owned());
@@ -1394,5 +1396,145 @@ mod tests {
         let q634 = MidQuestContext { status: QuestStatus::Started, level: 40, kill_npc_level: 40, ..Default::default() };
         assert!(on_kill(634, &q634, 1144, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7079, 8)])));
         assert!(on_kill(634, &q634, 1156, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7079, 8)])));
+    }
+
+    #[test]
+    fn q327_leikan_starter_and_note_handoff() {
+        let m = meta(327).expect("Q327 meta");
+        assert!(m.start_npcs.contains(&7382) && m.start_npcs.contains(&7597));
+        assert!(m.npcs.contains(&7382));
+
+        let low = MidQuestContext {
+            status: QuestStatus::Created,
+            level: 24,
+            active_npc_talk_id: 7382,
+            ..Default::default()
+        };
+        assert!(on_event(327, &low, "accept", &mut fixed_rng(0.0)).actions.is_empty());
+
+        let leikan = MidQuestContext {
+            status: QuestStatus::Created,
+            level: 25,
+            active_npc_talk_id: 7382,
+            ..Default::default()
+        };
+        let accepted = on_event(327, &leikan, "accept", &mut fixed_rng(0.0));
+        assert!(accepted.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(5012, 1)])));
+
+        let piotur_start = MidQuestContext {
+            status: QuestStatus::Created,
+            level: 25,
+            active_npc_talk_id: 7597,
+            ..Default::default()
+        };
+        let p_accepted = on_event(327, &piotur_start, "accept", &mut fixed_rng(0.0));
+        assert!(p_accepted.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives.is_empty())));
+
+        let mut handoff = MidQuestContext {
+            status: QuestStatus::Started,
+            level: 25,
+            active_npc_talk_id: 7597,
+            ..Default::default()
+        };
+        handoff.item_counts.insert(5012, 1);
+        let handed = on_talk(327, &handoff, 7597, &mut fixed_rng(0.0));
+        assert!(handed.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(5012, 1)])));
+    }
+
+    #[test]
+    fn q635_acolytes_enter_and_return_to_matching_oracle() {
+        let m = meta(635).expect("Q635 meta");
+        for id in (8127..=8131).chain(8137..=8141) {
+            assert!(m.start_npcs.contains(&id), "Q635 missing acolyte {id}");
+        }
+        let mut ctx = MidQuestContext {
+            status: QuestStatus::Created,
+            level: 40,
+            active_npc_talk_id: 8127,
+            active_quest_count: 5,
+            ..Default::default()
+        };
+        ctx.item_counts.insert(7079, 5);
+        let entered = on_event(635, &ctx, "passage", &mut fixed_rng(0.0));
+        assert!(entered.actions.iter().any(|a| matches!(
+            a,
+            MidQuestAction::Teleport { x: -114790, y: -180576, z: -6781 }
+        )));
+        let keeper = entered.actions.iter().find_map(|a| match a {
+            MidQuestAction::ApplyStep(s) => s.variables.get("keeper").cloned(),
+            _ => None,
+        }).expect("keeper var set");
+
+        let mut return_ctx = MidQuestContext {
+            status: QuestStatus::Started,
+            level: 40,
+            active_npc_talk_id: 8488,
+            ..Default::default()
+        };
+        return_ctx.variables.insert("cond".to_owned(), "1".to_owned());
+        return_ctx.variables.insert("keeper".to_owned(), keeper);
+        let returned = on_event(635, &return_ctx, "enter", &mut fixed_rng(0.0));
+        assert!(returned.actions.iter().any(|a| matches!(
+            a,
+            MidQuestAction::Teleport { x: -79184, y: 111952, z: -4897 }
+        )));
+    }
+
+    #[test]
+    fn q426_includes_mid_and_high_level_c4_hunting_mobs() {
+        let mut ctx = MidQuestContext {
+            status: QuestStatus::Started,
+            level: 70,
+            ..Default::default()
+        };
+        ctx.variables.insert("cond".to_owned(), "1".to_owned());
+        for mob in [783, 1314, 1520, 1657] {
+            let out = on_kill(426, &ctx, mob, &mut fixed_rng(0.0));
+            assert!(
+                out.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(7586, 1)])),
+                "Q426 should drop Sweet Fluid from mob {mob}"
+            );
+        }
+        assert!(on_kill(426, &ctx, 9999, &mut fixed_rng(0.0)).actions.is_empty());
+    }
+
+    #[test]
+    fn saga_tablet_3_and_sepulcher_bosses_award_expected_amulets() {
+        let cases: &[(i32, i32, i32, i32)] = &[
+            (70, 5286, 7330, 7392),
+            (88, 5250, 7348, 7410),
+            (100, 5259, 7360, 7422),
+        ];
+        for &(qid, t3_boss, a3, a5) in cases {
+            let m = meta(qid).expect("saga meta");
+            assert!(m.kill_npcs.contains(&t3_boss), "Q{qid} missing {t3_boss}");
+            assert!(m.kill_npcs.contains(&13047) && m.kill_npcs.contains(&13054));
+
+            let mut c3 = MidQuestContext {
+                status: QuestStatus::Started,
+                level: 76,
+                ..Default::default()
+            };
+            c3.variables.insert("cond".to_owned(), "3".to_owned());
+            let k3 = on_kill(qid, &c3, t3_boss, &mut fixed_rng(0.0));
+            assert!(k3.actions.iter().any(|a| matches!(
+                a,
+                MidQuestAction::ApplyStep(s) if s.gives == vec![(a3, 1)] && s.variables.get("cond").map(String::as_str) == Some("4")
+            )));
+            let wrong_boss = if t3_boss == 5286 { 5259 } else { 5286 };
+            assert!(on_kill(qid, &c3, wrong_boss, &mut fixed_rng(0.0)).actions.is_empty());
+
+            let mut c8 = MidQuestContext {
+                status: QuestStatus::Started,
+                level: 76,
+                ..Default::default()
+            };
+            c8.variables.insert("cond".to_owned(), "8".to_owned());
+            let k8 = on_kill(qid, &c8, 13047, &mut fixed_rng(0.0));
+            assert!(k8.actions.iter().any(|a| matches!(
+                a,
+                MidQuestAction::ApplyStep(s) if s.gives == vec![(a5, 1)] && s.variables.get("cond").map(String::as_str) == Some("9")
+            )));
+        }
     }
 }
