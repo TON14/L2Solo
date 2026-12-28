@@ -1202,6 +1202,14 @@ pub(super) fn complete_q505_if_started(
         outbound,
     ) {
         eprintln!("l2-server: warning: Q505 completion step failed for char {char_id}");
+        return;
+    }
+    let ql = state.sessions.get(&conn_id).map(|sess| {
+        let active = active_quest_entries_with_store(store, char_id, &sess.quest_states);
+        encode_quest_list(&active)
+    });
+    if let Some(pkt) = ql {
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
     }
 }
 
@@ -7394,8 +7402,23 @@ mod tests {
                 a.private_store_type = 0;
             }
             // Valid submit through Q505's real rendered HTML (on_npc_talk -> 8127-quest -> show_quest -> finish)
-            // credits real Festival score and resets Q505 to created!
-            talk_real(&rt, &mut st, conn, ch, 8127, 505, "finish");
+            // credits real Festival score, resets Q505 to created, and emits QuestList (0x80)!
+            let mut q505_html = open_quest_menu(&rt, &mut st, conn, ch, 8127);
+            if q505_html.contains("bypass -h quest 505 show_quest") {
+                out.clear();
+                rt.on_html_link(&mut st, conn, "quest 505 show_quest", &mut out);
+                q505_html = last_html(&out).unwrap_or_default();
+            }
+            assert!(
+                q505_html.contains("bypass -h quest 505 finish"),
+                "Q505 dialog must expose finish link, got: {q505_html}"
+            );
+            out.clear();
+            rt.on_html_link(&mut st, conn, "quest 505 finish", &mut out);
+            assert!(
+                out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, bytes) if bytes.get(2) == Some(&0x80))),
+                "Q505 finish must emit QuestList (0x80)"
+            );
             assert_eq!(item_count(&rt, ch, 5901), 0, "Q505 finish must delegate to Festival submit-score");
             assert_eq!(
                 st.sim.seven_signs.festival_rounds[round_key.as_str()].score,
@@ -7406,6 +7429,37 @@ mod tests {
                 quest_record(&st.sessions[&conn].quest_states, 505).unwrap().state,
                 "created",
                 "Q505 must reset to created after successful offering submission"
+            );
+            // Also verify seven-signs festival submit-score resets started Q505 and emits QuestList (0x80).
+            let fest_mob_2 = st.sim.seven_signs.festival_rounds[round_key.as_str()].spawned_npcs[1];
+            let fsnap2 = st.hot_world.get_entity(fest_mob_2).unwrap();
+            st.hot_world.set_position(ch as u32, fsnap2.x + 10.0, fsnap2.y, fsnap2.z);
+            kill_real(&rt, &mut st, ch, fest_mob_2);
+            st.hot_world.set_position(ch as u32, -80_010.0, 150_000.0, -3_040.0);
+            let earned_2 = item_count(&rt, ch, 5901);
+            assert!(earned_2 > 0);
+            talk_real(&rt, &mut st, conn, ch, 8127, 505, "start");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 505).unwrap().state, "started");
+            out.clear();
+            super::seven_signs::seven_signs_bypass(
+                &rt,
+                &mut st,
+                conn,
+                &["seven-signs", "festival", "submit-score"],
+                &mut out,
+            );
+            assert!(
+                out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, bytes) if bytes.get(2) == Some(&0x80))),
+                "seven-signs festival submit-score resetting Q505 must emit QuestList (0x80)"
+            );
+            assert_eq!(
+                quest_record(&st.sessions[&conn].quest_states, 505).unwrap().state,
+                "created"
+            );
+            assert_eq!(item_count(&rt, ch, 5901), 0);
+            assert_eq!(
+                st.sim.seven_signs.festival_rounds[round_key.as_str()].score,
+                earned + earned_2
             );
 
             // Q507: real priest travel during Seal Validation records exact origin (and emits 0x80),
