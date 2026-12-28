@@ -4747,11 +4747,12 @@ fn tick_player_combat(
                                         outbound,
                                     );
                                 } else if proc_def.skill_id == 3581 {
-                                    let _ = apply_npc_distrust(
+                                    let _ = apply_sa_distrust_proc(
+                                        world_data,
                                         state,
                                         player_id,
                                         hit.target_id,
-                                        20.0,
+                                        &proc_def,
                                         now_ms,
                                         outbound,
                                     );
@@ -5754,6 +5755,39 @@ fn pick_random_nearby_npc_3d(
     let idx = (state.npc_world.rng.next_f64().clamp(0.0, 0.999_999_9) * candidates.len() as f64)
         as usize;
     candidates.get(idx).copied()
+}
+
+/// Dispatches Infinity Axe Critical Discord (`6613 -> 3581-1`) gated by
+/// `effects::roll_effect_land` so confusion trait resistance, `debuffVuln`,
+/// `levelDepend`, and `magicLevel` are honored before switching NPC hate.
+fn apply_sa_distrust_proc(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    proc_def: &WeaponSaProcDef,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let magic = proc_def
+        .semantic
+        .uses_magic_formula_effective(proc_def.spell);
+    let magic_level = proc_def.semantic.magic_level.map(f64_to_i32);
+    if !super::effects::roll_effect_land(
+        world_data,
+        state,
+        caster_id,
+        target_id,
+        magic,
+        &proc_def.semantic,
+        magic_level,
+        true,
+        now_ms,
+        outbound,
+    ) {
+        return false;
+    }
+    apply_npc_distrust(state, caster_id, target_id, 20.0, now_ms, outbound)
 }
 
 /// Applies `i_distrust` (Curse Discord 1163 / Infinity Axe proc 3581): picks a random
@@ -13751,7 +13785,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                     dispellable: false,
                     ..mk_buff(1040, "immune_shield", 1)
                 }];
-                // Prophecy of Fire (1356) lv1 has magic_level=78 so 3592 (ml=80, base=25%) rolls ~29% per buff.
+                // Skill 1356 has ml=10 fallback in this dataset so 3592 (ml=80, base=25%) rolls below 100% per buff.
                 for idx in 0..8_u64 {
                     effs.push(super::effects::ActiveEffect {
                         expires_at_ms: Some(now_ms + 30_000),
@@ -13781,37 +13815,75 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         }
         assert!(
             total_dispellable_removed > 0 && total_dispellable_removed < 80 * 5,
-            "3592 cancel must roll partial chance (~29%), not 0% or 100% (total={total_dispellable_removed}/400)"
+            "3592 cancel must roll partial chance (<100%), not 0% or 100% (total={total_dispellable_removed}/400)"
         );
 
-        // Negative control: real C4 skill with magic_level < 0 must never be stripped by 3592 cancel.
-        if let Some((&neg_sid, _)) = real_wd.skill_defs.iter().find(|(_, d)| {
-            d.resolve_level_def(1).and_then(|lv| lv.magic_level).is_some_and(|ml| ml < 0)
-        }) {
-            for _ in 0..40 {
-                let (_wd, store, mut state, player_id, _npc_a, _helper) = test_world_state(1_000.0);
-                let now_ms = state.wall_clock.now_ms() + 100;
-                state.sessions.get_mut(&1).unwrap().effects = vec![mk_buff(neg_sid, "neg_ml_buff", 1)];
-                let mut out = Vec::new();
+        // Non-vacuous negative control: register a synthetic skill 99990 with magic_level = -1
+        // and confirm 80 rolls of 3592 cancel never strip it even when dispellable = true.
+        {
+            let mut wd_neg = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+            wd_neg.add_test_skill(crate::data_loader::SkillDef {
+                self_id: 99990,
+                name: "Synthetic Negative Magic Level Buff".to_string(),
+                passive: false,
+                spell: true,
+                distance: 0,
+                hit_time: 0,
+                reuse: 0,
+                buff: 60_000,
+                summon_total_life_time: 0,
+                summon_time_lost_idle: 0,
+                summon_time_lost_active: 0,
+                summon_item_id_ot: 0,
+                summon_item_consume_steps: 0,
+                summon_is_cubic: false,
+                summon_activation_time_s: 0,
+                summon_activation_chance: 0,
+                summon_save_cubic_on_exit: false,
+                levels: vec![1],
+                level_defs: vec![crate::data_loader::SkillLevelDef {
+                    level: 1,
+                    power: 0.0,
+                    mp: 0.0,
+                    mp_consume1: 0.0,
+                    mp_consume2: 0.0,
+                    hp: 0.0,
+                    magic_level: Some(-1),
+                    item_id: 0,
+                    item_count: 0,
+                    item_count_ot: 0,
+                    npc_id: 0,
+                    reuse: None,
+                }],
+            });
+            let (_wd, store, mut state, player_id, _npc_a, _helper) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            state.sessions.get_mut(&1).unwrap().effects = vec![mk_buff(99990, "neg_ml_buff", 1)];
+            assert!(state.sessions[&1].effects.iter().any(|e| e.key == "neg_ml_buff"));
+            let mut out = Vec::new();
+            for trial in 0..80_u64 {
                 let _ = super::skills::apply_sa_cancel_proc(
-                    &real_wd,
+                    &wd_neg,
                     &store,
                     &mut state,
                     player_id + 1,
                     player_id,
                     3592,
                     1,
-                    now_ms,
+                    now_ms + trial,
                     &mut out,
                 );
-                assert!(
-                    state.sessions[&1].effects.iter().any(|e| e.key == "neg_ml_buff"),
-                    "3592 cancel must preserve magic_level < 0 buff (skill {neg_sid})"
-                );
             }
+            assert!(
+                state.sessions[&1].effects.iter().any(|e| e.key == "neg_ml_buff"),
+                "3592 cancel must preserve synthetic magic_level=-1 buff across 80 trials"
+            );
         }
 
-        // 2. Infinity Axe (6613 -> 3581-1) Critical Discord: switches NPC target hate onto nearby NPC.
+        // 2. Infinity Axe (6613 -> 3581-1) Critical Discord: gated by roll_effect_land;
+        //    switches NPC target hate onto a real attackable nearby NPC unless debuffVuln == 0.
+        let cat = load_weapon_sa_proc_catalog(&data_dir);
+        let p3581 = cat.procs.get(&(3581, 1)).expect("3581-1 proc");
         {
             let (_wd, _store, mut state, player_id, npc_a, npc_b) = test_world_state(1_000.0);
             let now_ms = state.wall_clock.now_ms() + 100;
@@ -13819,24 +13891,77 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             let _ = state.hot_world.set_position(npc_b, asnap.x + 100.0, asnap.y, asnap.z);
             let mut out = Vec::new();
             enter_npc_combat(&mut state, npc_a, player_id, now_ms, &mut out);
+
+            // Negative control: immune NPC (debuffVuln = 0.0) must reject 3581-1 and keep targeting player.
+            state.npc_world.npc_effects.insert(
+                npc_a,
+                vec![super::effects::ActiveEffect {
+                    stats: vec![("debuffVuln".to_string(), 0.0)],
+                    ..mk_buff(9992, "debuff_immune", 1)
+                }],
+            );
             assert!(
-                apply_npc_distrust(&mut state, player_id, npc_a, 20.0, now_ms, &mut out),
-                "3581 distrust must switch NPC target when nearby NPC exists"
+                !apply_sa_distrust_proc(&real_wd, &mut state, player_id, npc_a, p3581, now_ms, &mut out),
+                "3581-1 must fail roll_effect_land against debuffVuln=0.0 immune NPC"
+            );
+            assert_eq!(
+                state.npc_world.npcs[&npc_a].combat.unwrap().target_id,
+                player_id,
+                "immune NPC must keep targeting player"
+            );
+
+            // Positive control: vulnerable NPC retargets onto an attackable nearby NPC.
+            state.npc_world.npc_effects.remove(&npc_a);
+            assert!(
+                apply_sa_distrust_proc(&real_wd, &mut state, player_id, npc_a, p3581, now_ms, &mut out),
+                "3581-1 must switch NPC target when vulnerable and nearby NPC exists"
             );
             let new_target = state.npc_world.npcs[&npc_a].combat.unwrap().target_id;
             assert!(
-                new_target != player_id && new_target != npc_a && state.npc_world.npcs.contains_key(&new_target),
-                "3581 distrust must retarget NPC A from player {player_id} onto a nearby NPC (got {new_target}; npc_b={npc_b})"
+                new_target != player_id
+                    && new_target != npc_a
+                    && state.npc_world.npcs.get(&new_target).is_some_and(|n| !n.dead && n.template.is_attackable()),
+                "3581-1 must retarget NPC A from player {player_id} onto an attackable nearby NPC (got {new_target})"
             );
             state.npc_world.npcs.get_mut(&npc_a).unwrap().dead = true;
-            assert!(!apply_npc_distrust(&mut state, player_id, npc_a, 20.0, now_ms, &mut out));
+            assert!(!apply_sa_distrust_proc(&real_wd, &mut state, player_id, npc_a, p3581, now_ms, &mut out));
         }
 
-        // 3. Infinity Wing (6620 -> 3586-1) Physical Mute: blocks physical skill, allows magic skill.
+        // 3. Infinity Wing (6620 -> 3586-1) Physical Mute:
+        //    apply real weapon_sa.json 3586-1 proc via apply_semantic_effect_to_target,
+        //    verify player_impairments sets physical_muted, blocking physical casts while allowing magic.
+        let p3586 = cat.procs.get(&(3586, 1)).expect("3586-1 proc");
         {
-            let mut imp = l2_hot_combat_core::EffectImpairments::default();
-            imp.absorb_control("physical_mute", "mute");
-            assert!(imp.physical_muted);
+            let (_wd, store, mut state, player_id, npc_a, _helper) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let mut out = Vec::new();
+            let mut landed = false;
+            for trial in 0..200_u64 {
+                if super::effects::apply_semantic_effect_to_target(
+                    &real_wd,
+                    &store,
+                    &mut state,
+                    npc_a,
+                    player_id,
+                    p3586.skill_id,
+                    p3586.level,
+                    &p3586.name,
+                    p3586.semantic.uses_magic_formula_effective(p3586.spell),
+                    p3586.buff_time_ms as f64,
+                    p3586.semantic.magic_level.map(f64_to_i32),
+                    &p3586.semantic,
+                    true,
+                    now_ms + trial,
+                    false,
+                    &mut out,
+                ) {
+                    landed = true;
+                    break;
+                }
+            }
+            assert!(landed, "real 3586-1 proc must land within 200 trials");
+            let imp = super::effects::player_impairments(&state.sessions[&1], now_ms + 201);
+            assert!(imp.physical_muted, "applied 3586-1 must set player_impairments.physical_muted");
             assert!(!l2_hot_combat_core::can_cast(&imp, false), "physical_muted must block physical skill");
             assert!(l2_hot_combat_core::can_cast(&imp, true), "physical_muted must allow magic skill");
         }
