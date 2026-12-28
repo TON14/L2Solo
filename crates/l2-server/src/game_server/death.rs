@@ -185,18 +185,16 @@ pub(super) fn compute_pet_death_drops(
         if dropped.len() >= max_drops || item.amount <= 0 {
             break;
         }
-        // Adena, quest items, non-droppable/shadow items, castle regalia, and
-        // crystal-type 4 / slot-8 pet control items are excluded.
+        // Adena, quest items, pet control items, hero weapons/circlet, castle
+        // regalia, and drop-restricted items are excluded (matching deposit rules).
         if item.self_id == 57
-            || l2_items_core::paperdoll::is_castle_regalia(item.self_id)
-            || l2_items_core::paperdoll::is_drop_restricted(item.self_id)
+            || super::summon::is_pet_deposit_restricted(world_data, item.self_id)
         {
             continue;
         }
         let meta = world_data.static_world.get_item_meta(item.self_id);
         let is_weapon = meta.is_some_and(|m| m.kind.contains("Weapon"));
-        let is_quest = meta.is_some_and(|m| m.kind.contains("Quest"));
-        if is_quest {
+        if meta.is_some_and(|m| m.kind.contains("Quest")) {
             continue;
         }
         let rate = if chaotic {
@@ -205,7 +203,7 @@ pub(super) fn compute_pet_death_drops(
             } else {
                 bag_rate
             }
-        } else if item.equipped && is_weapon {
+        } else if item.equipped || is_weapon {
             0.0
         } else {
             1.0
@@ -231,22 +229,23 @@ pub(super) fn drop_pet_items_on_death(
     y: f64,
     z: f64,
     outbound: &mut Vec<OutboundCmd>,
-) -> usize {
-    let (owner_karma, owner_conn) = state
+) -> Result<usize, String> {
+    let (live_karma, owner_conn) = state
         .char_to_conn
         .get(&owner_char_id)
         .copied()
         .and_then(|conn| {
             let actor = state.sessions.get(&conn)?.actor.as_ref()?;
-            Some((actor.karma, Some(conn)))
+            Some((Some(actor.karma), Some(conn)))
         })
-        .unwrap_or((0, None));
-    let owner_pk = store
+        .unwrap_or((None, None));
+    let (db_karma, owner_pk) = store
         .lock()
-        .ok()
-        .and_then(|st| st.character_by_id(owner_char_id))
-        .map(|c| c.pk)
-        .unwrap_or(0);
+        .map_err(|err| format!("world store lock failed: {err}"))?
+        .character_by_id(owner_char_id)
+        .map(|c| (c.karma, c.pk))
+        .unwrap_or((0, 0));
+    let owner_karma = live_karma.unwrap_or(db_karma);
     let Some(inv_snapshot) = state
         .npc_world
         .summons
@@ -254,7 +253,7 @@ pub(super) fn drop_pet_items_on_death(
         .filter(|s| s.is_pet)
         .map(|s| s.pet_inventory.clone())
     else {
-        return 0;
+        return Ok(0);
     };
     let dropped_ids = compute_pet_death_drops(
         world_data,
@@ -266,11 +265,11 @@ pub(super) fn drop_pet_items_on_death(
         &mut state.npc_world.rng,
     );
     if dropped_ids.is_empty() {
-        return 0;
+        return Ok(0);
     }
     let dropped_items: Vec<crate::persistence::PetInventoryItemRecord> = {
         let Some(s) = state.npc_world.summons.get_mut(&pet_npc_id) else {
-            return 0;
+            return Ok(0);
         };
         let mut taken = Vec::with_capacity(dropped_ids.len());
         s.pet_inventory.retain(|it| {
@@ -284,10 +283,13 @@ pub(super) fn drop_pet_items_on_death(
         taken
     };
     if dropped_items.is_empty() {
-        return 0;
+        return Ok(0);
     }
     super::summon::persist_pet_state(store, state, pet_npc_id);
     let aoi_radius = super::combat::WORLD_CLIENT_VIEW_RADIUS;
+    let gx = super::f64_to_i32(x);
+    let gy = super::f64_to_i32(y);
+    let gz = super::f64_to_i32(z);
     for item in &dropped_items {
         let wire = world_data.item_wire.get(&item.self_id);
         let meta = world_data.static_world.get_item_meta(item.self_id);
@@ -316,14 +318,14 @@ pub(super) fn drop_pet_items_on_death(
             enchant,
             stackable,
             mass,
-            x.round() as i32,
-            y.round() as i32,
-            z.round() as i32,
+            gx,
+            gy,
+            gz,
             None,
             outbound,
         );
     }
-    dropped_items.len()
+    Ok(dropped_items.len())
 }
 
 pub(super) fn clan_war_between(
@@ -4469,22 +4471,29 @@ mod tests {
             enchant: 0,
             equipped,
         };
+        let quest_item_id = (1u32..5000)
+            .find(|&id| wd.static_world.get_item(id).is_some_and(|t| t.is_quest()))
+            .expect("real quest item");
         let inv = vec![
-            make_row(1, 57, false),    // adena: excluded
-            make_row(2, 2375, false),  // pet collar: check drop-restricted
-            make_row(3, 1, true),      // equipped short sword (weapon)
-            make_row(4, 1060, false),  // bag potion
+            make_row(1, 57, false),            // adena: excluded
+            make_row(2, 2375, false),          // pet collar: excluded via is_pet_deposit_restricted
+            make_row(3, 1, true),              // equipped short sword (weapon)
+            make_row(4, 1060, false),          // bag potion
             make_row(5, 1061, false),
             make_row(6, 1062, false),
             make_row(7, 1063, false),
             make_row(8, 1064, false),
             make_row(9, 1065, false),
+            make_row(10, 6611, false),         // hero Infinity Blade: excluded
+            make_row(11, 6842, false),         // hero circlet: excluded
+            make_row(12, quest_item_id, false),// quest item: excluded via template.is_quest()
+            make_row(13, 21, true),            // equipped non-weapon armor (Shirt)
         ];
         // White owner on battlefield: zero drops.
         let mut rng = l2_hot_combat_core::CombatRng::new(7);
         assert!(compute_pet_death_drops(&wd, &inv, 0, 0, 0, true, &mut rng).is_empty());
 
-        // Chaotic owner (karma=5000, pk=6) off battlefield: capped at <= 5, adena excluded.
+        // Chaotic owner (karma=5000, pk=6) off battlefield: capped at <= 5, restricted excluded.
         let mut max_seen = 0usize;
         let mut saw_weapon = false;
         for seed in 1..200u64 {
@@ -4492,6 +4501,10 @@ mod tests {
             let drops = compute_pet_death_drops(&wd, &inv, 5000, 6, 0, false, &mut r);
             assert!(drops.len() <= 5, "pet death drops must cap at 5, got {}", drops.len());
             assert!(!drops.contains(&1), "adena must never drop from pet");
+            assert!(!drops.contains(&2), "pet collar (2375) must never drop from pet");
+            assert!(!drops.contains(&10), "hero weapon (6611) must never drop from pet");
+            assert!(!drops.contains(&11), "hero circlet (6842) must never drop from pet");
+            assert!(!drops.contains(&12), "quest item must never drop from pet");
             max_seen = max_seen.max(drops.len());
             if drops.contains(&3) {
                 saw_weapon = true;
@@ -4500,12 +4513,17 @@ mod tests {
         assert!(max_seen > 0, "chaotic pet death must drop items");
         assert!(saw_weapon, "chaotic pet death may drop equipped weapon");
 
-        // White owner (or pk < 6 even with karma): equipped weapon never drops.
+        // White owner (or pk < 6 even with karma): equipped items (incl. armor) and weapons never drop.
         for seed in 1..500u64 {
             let mut r = l2_hot_combat_core::CombatRng::new(seed);
             let drops = compute_pet_death_drops(&wd, &inv, 5000, 5, 0, false, &mut r);
-            assert!(!drops.contains(&3), "non-chaotic (pk<6) pet death must not drop equipped weapon");
             assert!(!drops.contains(&1), "adena must never drop");
+            assert!(!drops.contains(&2), "pet collar (2375) must never drop");
+            assert!(!drops.contains(&3), "non-chaotic (pk<6) pet death must not drop equipped weapon");
+            assert!(!drops.contains(&10), "hero weapon must never drop");
+            assert!(!drops.contains(&11), "hero circlet must never drop");
+            assert!(!drops.contains(&12), "quest item must never drop");
+            assert!(!drops.contains(&13), "non-chaotic pet death must not drop equipped armor");
         }
     }
 }

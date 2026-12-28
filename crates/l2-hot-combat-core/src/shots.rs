@@ -310,38 +310,33 @@ impl LoadedShots {
 }
 
 /// Applies the C4 blow-skill soulshot state transition (`0` = none, `1` = charged,
-/// `2` = retained post-blow state) and returns whether the blow receives the soulshot bonus.
+/// `2` = single-use carry-over after Fatal/Mortal Blow) and returns whether the blow
+/// receives the soulshot bonus.
 ///
-/// - Fatal Blow (`is_backstab == false`): triggers on `charged || state == 2`;
-///   `state == 1` transitions to `2` (retained), otherwise discharges to `0`.
-/// - Backstab (`is_backstab == true`): triggers only when `charged`;
-///   `state == 1 || state == 2` keeps `2` (retained), otherwise discharges to `0`.
+/// - Fatal/Mortal Blow (`is_backstab == false`): `(1, true)` boosts and transitions
+///   `1 -> 2`; `(2, _)` boosts and discharges `2 -> 0`; all else returns `false` (`-> 0`).
+/// - Backstab (`is_backstab == true`): boosts only when `charged` and always discharges
+///   to `0` so neither Backstab nor carry-over state `2` can grant infinite free shots.
 #[inline]
 pub fn apply_blow_soulshot_transition(
     soulshot_state: &mut u8,
     charged: bool,
     is_backstab: bool,
 ) -> bool {
-    let triggered = if is_backstab {
-        charged
-    } else {
-        charged || *soulshot_state == 2
-    };
-    if !triggered {
-        return false;
-    }
     if is_backstab {
-        if *soulshot_state == 1 || *soulshot_state == 2 {
-            *soulshot_state = 2;
-        } else {
-            *soulshot_state = 0;
-        }
-    } else if *soulshot_state == 1 {
+        let boosted = charged && (*soulshot_state == 1 || *soulshot_state == 2);
+        *soulshot_state = 0;
+        boosted
+    } else if *soulshot_state == 1 && charged {
         *soulshot_state = 2;
+        true
+    } else if *soulshot_state == 2 {
+        *soulshot_state = 0;
+        true
     } else {
         *soulshot_state = 0;
+        false
     }
-    true
 }
 
 /// Result of charging one shot action (auto first charge, manual use, attack/skill reload).
@@ -780,7 +775,7 @@ mod tests {
 
     #[test]
     fn blow_soulshot_transition_splits_fatal_blow_and_backstab() {
-        // Fatal Blow: state 1 -> 2 (boosted); state 2 still boosts and discharges to 0.
+        // Fatal Blow: state 1 -> 2 (boosted); state 2 boosts once and discharges to 0.
         let mut s = 1u8;
         assert!(apply_blow_soulshot_transition(&mut s, true, false));
         assert_eq!(s, 2);
@@ -789,17 +784,18 @@ mod tests {
         assert!(!apply_blow_soulshot_transition(&mut s, false, false));
         assert_eq!(s, 0);
 
-        // Backstab: requires charged == true; state 1|2 stays 2 while charged.
-        let mut b = 2u8;
-        assert!(!apply_blow_soulshot_transition(&mut b, false, true));
-        assert_eq!(b, 2);
-        assert!(apply_blow_soulshot_transition(&mut b, true, true));
-        assert_eq!(b, 2);
+        // Backstab: boosts only when charged and always discharges to 0 (no infinite free shots).
+        let mut b2_un = 2u8;
+        assert!(!apply_blow_soulshot_transition(&mut b2_un, false, true));
+        assert_eq!(b2_un, 0);
+        let mut b2_ch = 2u8;
+        assert!(apply_blow_soulshot_transition(&mut b2_ch, true, true));
+        assert_eq!(b2_ch, 0);
         let mut b1 = 1u8;
         assert!(apply_blow_soulshot_transition(&mut b1, true, true));
-        assert_eq!(b1, 2);
+        assert_eq!(b1, 0);
         let mut b0 = 0u8;
-        assert!(apply_blow_soulshot_transition(&mut b0, true, true));
+        assert!(!apply_blow_soulshot_transition(&mut b0, true, true));
         assert_eq!(b0, 0);
     }
 }

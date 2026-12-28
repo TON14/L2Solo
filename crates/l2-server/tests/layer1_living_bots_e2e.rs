@@ -1617,6 +1617,10 @@ maxBots = 48
         saw_wrong_target_sysmsg,
         "inviting nonexistent player must emit SystemMessage 152"
     );
+    assert!(
+        !client.logged[neg_missing_from..].iter().any(|p| p.first() == Some(&0x25)),
+        "inviting nonexistent player must not emit ActionFailed (0x25)"
+    );
 
     // 2. Negative control: inviting a seated Giran merchant bot must be refused (shop rule).
     let giran_from = client.teleport(GIRAN_CENTER_X, GIRAN_CENTER_Y, GIRAN_CENTER_Z);

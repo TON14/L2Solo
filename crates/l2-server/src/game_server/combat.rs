@@ -1141,6 +1141,7 @@ fn apply_damage_to_npc(
             };
             if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
                 s.pet_dead = true;
+                s.pending_resurrect = None;
                 s.pet_level = new_level.max(1);
                 s.pet_exp = new_exp.max(0);
                 s.pet_lost_exp = lost_exp.max(0);
@@ -1186,8 +1187,7 @@ fn apply_damage_to_npc(
                 }
             }
             if let Some((world_data, store)) = refresh {
-                super::summon::persist_pet_state(store, state, npc_id);
-                let _ = super::death::drop_pet_items_on_death(
+                match super::death::drop_pet_items_on_death(
                     world_data,
                     store,
                     state,
@@ -1198,7 +1198,14 @@ fn apply_damage_to_npc(
                     f64::from(snap.y),
                     f64::from(snap.z),
                     outbound,
-                );
+                ) {
+                    Ok(0) => super::summon::persist_pet_state(store, state, npc_id),
+                    Ok(_) => {}
+                    Err(err) => {
+                        eprintln!("drop_pet_items_on_death failed for pet {npc_id}: {err}");
+                        super::summon::persist_pet_state(store, state, npc_id);
+                    }
+                }
             }
             if let Some(&owner_conn) = state.char_to_conn.get(&owner_char_id) {
                 if let Some(info) = super::summon::build_pet_info_packet(state, npc_id, now_ms, 0) {
@@ -3754,35 +3761,26 @@ fn session_is_silent_moving(session: &ConnSession, now_ms: u64) -> bool {
 /// the hot-world Silent Move flag is kept in sync with the player's active
 /// effects before each sweep.
 pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut Vec<OutboundCmd>) {
-    let silent_updates: Vec<(u32, bool)> = {
-        let candidates: Vec<(u32, bool, f64)> = state
-            .sessions
-            .values()
-            .filter_map(|session| {
-                if session.phase != ConnPhase::InWorld {
-                    return None;
-                }
-                let actor = session.actor.as_ref()?;
-                let base_silent = session_is_silent_moving(session, now_ms);
-                let avoid_pct = super::effects::compute_modifiers(&session.effects, now_ms)
-                    .avoid_agro_pct;
-                Some((actor.char_id as u32, base_silent, avoid_pct))
-            })
-            .collect();
-        candidates
-            .into_iter()
-            .map(|(player_id, base_silent, avoid_pct)| {
-                let silent = if base_silent || avoid_pct >= 100.0 {
-                    true
-                } else if avoid_pct > 0.0 {
-                    state.npc_world.rng.next_f64() * 100.0 < avoid_pct
-                } else {
-                    false
-                };
-                (player_id, silent)
-            })
-            .collect()
-    };
+    let mut partial_avoid_pct: std::collections::HashMap<u32, f64> =
+        std::collections::HashMap::new();
+    let silent_updates: Vec<(u32, bool)> = state
+        .sessions
+        .values()
+        .filter_map(|session| {
+            if session.phase != ConnPhase::InWorld {
+                return None;
+            }
+            let actor = session.actor.as_ref()?;
+            let player_id = actor.char_id as u32;
+            let base_silent = session_is_silent_moving(session, now_ms);
+            let avoid_pct = super::effects::compute_modifiers(&session.effects, now_ms)
+                .avoid_agro_pct;
+            if avoid_pct > 0.0 && avoid_pct < 100.0 && !base_silent {
+                partial_avoid_pct.insert(player_id, avoid_pct);
+            }
+            Some((player_id, base_silent || avoid_pct >= 100.0))
+        })
+        .collect();
     for (player_id, silent) in silent_updates {
         if let Some(snap) = state.hot_world.get_entity(player_id) {
             let is_silent = (snap.flags & FLAG_SILENT_MOVING) != 0;
@@ -3798,7 +3796,7 @@ pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut
     }
 
     let geodata = &mut state.geodata;
-    let pairs = state.hot_world.sweep_aggro_with_los_coords(
+    let mut pairs = state.hot_world.sweep_aggro_with_los_coords(
         now_ms,
         AGGRO_SCAN_RADIUS as f32,
         NORMAL_AGGRO_MAX_Z as f32,
@@ -3810,7 +3808,15 @@ pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut
             )
         },
     );
+    if !partial_avoid_pct.is_empty() {
+        pairs.sort_unstable();
+    }
     for (actor_id, npc_id) in pairs {
+        if let Some(&avoid_pct) = partial_avoid_pct.get(&actor_id) {
+            if state.npc_world.rng.next_f64() * 100.0 < avoid_pct {
+                continue;
+            }
+        }
         let actor_i64 = i64::from(actor_id);
         let Some(&conn_id) = state.char_to_conn.get(&actor_i64) else {
             // Session-less hot bots and summons are skipped here because

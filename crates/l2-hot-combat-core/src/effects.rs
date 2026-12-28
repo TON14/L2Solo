@@ -272,25 +272,16 @@ pub struct EffectStatModifiers {
     /// Skill reflection chance (overwrite semantics, NOT additive).
     pub reflect_skill_magic: f64,
     pub reflect_skill_physic: f64,
-    pub reflect_skill_other: f64,
     /// Dance MP consumption multiplier (multiplicative `*=`).
     pub dance_mp_consume_mul: f64,
     /// Song MP consumption multiplier (multiplicative `*=`).
     pub song_mp_consume_mul: f64,
-    /// Third MP consumption bucket (`p_magic_mp_cost` non-phys/non-magic, e.g. song/dance/other).
-    pub music_mp_consume_mul: f64,
-    /// Additive MP cost adjustments (`p_magic_mp_cost` `diff` mode for phys/magic/other).
-    pub magic_mp_consume_diff: f64,
-    pub physical_mp_consume_diff: f64,
-    pub music_mp_consume_diff: f64,
     pub absorb_dam: f64,
     pub absorb_dam_mul: f64,
     pub m_reuse_mul: f64,
     pub m_reuse_div: f64,
     pub p_reuse_mul: f64,
     pub p_reuse_div: f64,
-    /// Third reuse-delay bucket (`p_reuse_delay` non-phys/non-magic, e.g. song/dance/other).
-    pub music_reuse_mul: f64,
     pub magic_mp_consume_mul: f64,
     pub physical_mp_consume_mul: f64,
     /// Percentage aggro-avoidance chance (`p_avoid_agro`, overwrite semantics).
@@ -439,20 +430,14 @@ impl Default for EffectStatModifiers {
             reflect_dam: 0.0,
             reflect_skill_magic: 0.0,
             reflect_skill_physic: 0.0,
-            reflect_skill_other: 0.0,
             dance_mp_consume_mul: 1.0,
             song_mp_consume_mul: 1.0,
-            music_mp_consume_mul: 1.0,
-            magic_mp_consume_diff: 0.0,
-            physical_mp_consume_diff: 0.0,
-            music_mp_consume_diff: 0.0,
             absorb_dam: 0.0,
             absorb_dam_mul: 1.0,
             m_reuse_mul: 1.0,
             m_reuse_div: 1.0,
             p_reuse_mul: 1.0,
             p_reuse_div: 1.0,
-            music_reuse_mul: 1.0,
             magic_mp_consume_mul: 1.0,
             physical_mp_consume_mul: 1.0,
             avoid_agro_pct: 0.0,
@@ -585,7 +570,6 @@ impl EffectStatModifiers {
             "reflectDam" => self.reflect_dam += value,
             "reflectSkillMagic" => self.reflect_skill_magic = value,
             "reflectSkillPhysic" => self.reflect_skill_physic = value,
-            "reflectSkillOther" => self.reflect_skill_other = value,
             "danceMpConsumeMul" | "danceMpConsume" | "danceMpConsumeRate" => {
                 self.dance_mp_consume_mul *= value
             }
@@ -595,19 +579,13 @@ impl EffectStatModifiers {
             "musicMpConsumeMul" | "musicMpConsume" | "musicMpConsumeRate" => {
                 self.dance_mp_consume_mul *= value;
                 self.song_mp_consume_mul *= value;
-                self.music_mp_consume_mul *= value;
             }
-            "otherMpConsumeMul" => self.music_mp_consume_mul *= value,
-            "magicalMpConsumeDiff" => self.magic_mp_consume_diff += value,
-            "physicalMpConsumeDiff" => self.physical_mp_consume_diff += value,
-            "musicMpConsumeDiff" | "otherMpConsumeDiff" => self.music_mp_consume_diff += value,
             "absorbDam" => self.absorb_dam += value,
             "absorbDamMul" => self.absorb_dam_mul *= value,
             "mReuseMul" => self.m_reuse_mul *= value,
             "mReuseDiv" => self.m_reuse_div *= value,
             "pReuseMul" => self.p_reuse_mul *= value,
             "pReuseDiv" => self.p_reuse_div *= value,
-            "musicReuseMul" | "otherReuseMul" => self.music_reuse_mul *= value,
             "magicalMpConsumeMul" | "magicalMpConsumeRateMul" => {
                 self.magic_mp_consume_mul *= value
             }
@@ -2304,27 +2282,15 @@ mod periodic_tick_tests {
     }
 
     #[test]
-    fn reflect_other_mp_diff_reuse_other_avoid_agro_and_cubic_pair_thresholds() {
+    fn avoid_agro_overwrite_and_cubic_pair_thresholds() {
         let mut mods = EffectStatModifiers::default();
-        mods.apply_stat("reflectSkillOther", 25.0);
-        mods.apply_stat("reflectSkillOther", 40.0);
-        assert_eq!(mods.reflect_skill_other, 40.0, "reflectSkillOther overwrites");
-
-        mods.apply_stat("magicalMpConsumeDiff", -5.0);
-        mods.apply_stat("magicalMpConsumeDiff", 2.0);
-        mods.apply_stat("physicalMpConsumeDiff", -3.0);
-        mods.apply_stat("otherMpConsumeMul", 0.8);
-        mods.apply_stat("otherMpConsumeDiff", -4.0);
-        mods.apply_stat("otherReuseMul", 0.7);
-        assert!((mods.magic_mp_consume_diff + 3.0).abs() < 1e-12);
-        assert!((mods.physical_mp_consume_diff + 3.0).abs() < 1e-12);
-        assert!((mods.music_mp_consume_mul - 0.8).abs() < 1e-12);
-        assert!((mods.music_mp_consume_diff + 4.0).abs() < 1e-12);
-        assert!((mods.music_reuse_mul - 0.7).abs() < 1e-12);
+        mods.apply_stat("musicMpConsumeMul", 0.5);
+        assert!((mods.dance_mp_consume_mul - 0.5).abs() < 1e-12);
+        assert!((mods.song_mp_consume_mul - 0.5).abs() < 1e-12);
 
         mods.apply_stat("avoidAgroPct", 80.0);
-        mods.apply_stat("avoidAgroPct", 50.0);
-        assert_eq!(mods.avoid_agro_pct, 50.0, "avoidAgroPct overwrites");
+        mods.apply_stat("avoidAgroPct", 70.0);
+        assert_eq!(mods.avoid_agro_pct, 70.0, "avoidAgroPct overwrites");
 
         assert_eq!(life_cubic_pair_heal_chance_pct(0.30), 53);
         assert_eq!(life_cubic_pair_heal_chance_pct(0.301), 33);
