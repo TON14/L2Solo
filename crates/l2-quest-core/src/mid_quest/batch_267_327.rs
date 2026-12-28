@@ -77,6 +77,7 @@ const Q327_PETER: i32 = 7597;
 const Q327_LEIKAN: i32 = 7382;
 const Q327_IRIS: i32 = 7034;
 const Q327_ASHLEY: i32 = 7313;
+const Q327_NESTLE: i32 = 7314;
 const Q327_LEIKAN_NOTE: i32 = 5012;
 const Q327_DOGTAG: i32 = 1846;
 const Q327_MEDALLION: i32 = 1847;
@@ -88,8 +89,21 @@ const Q327_ANCIENT_URN: i32 = 1852;
 const Q327_ANCIENT_TIARA: i32 = 1853;
 const Q327_ANCIENT_MIRROR: i32 = 1854;
 const Q327_ANCIENT_NECKLACE: i32 = 1855;
+const Q327_HASTE_POTION: i32 = 734;
+const Q327_ALACRITY_POTION: i32 = 735;
+const Q327_SCROLL_OF_ESCAPE: i32 = 736;
+const Q327_SCROLL_OF_RES: i32 = 737;
+const Q327_HEALING_POTION: i32 = 1061;
+const Q327_SOULSHOT_D: i32 = 1463;
+const Q327_SPIRITSHOT_D: i32 = 2510;
 const Q327_MIN_LEVEL: i32 = 25;
-const Q327_NPCS: &[i32] = &[Q327_PETER, Q327_LEIKAN, Q327_IRIS, Q327_ASHLEY];
+const Q327_NPCS: &[i32] = &[
+    Q327_PETER,
+    Q327_LEIKAN,
+    Q327_IRIS,
+    Q327_ASHLEY,
+    Q327_NESTLE,
+];
 const Q327_START_NPCS: &[i32] = &[Q327_PETER, Q327_LEIKAN];
 const Q327_KILL_NPCS: &[i32] = &[495, 496, 497, 498, 499, 500, 501];
 const Q327_FRAGMENTS: &[i32] = &[
@@ -244,6 +258,9 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         327 => match event {
             "accept" => MidEventNpcs::Many(Q327_START_NPCS),
             "giveUp" | "sellTokens" => MidEventNpcs::One(Q327_PETER),
+            "tradeUrn" | "tradeTiara" | "tradeMirror" | "tradeNecklace" => {
+                MidEventNpcs::One(Q327_NESTLE)
+            }
             _ if event.starts_with("assemble") => MidEventNpcs::One(Q327_ASHLEY),
             _ => MidEventNpcs::One(Q327_IRIS),
         },
@@ -911,6 +928,31 @@ fn q327_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                 &actions,
             ))
         }
+        Q327_NESTLE => {
+            if !ctx.is_started() {
+                return MidQuestOutcome::html_only(page(
+                    "Trader Nestle",
+                    "Bring me restored ancient relics from the Turek lands and I will trade them for useful supplies.",
+                    "",
+                ));
+            }
+            let actions = format!(
+                "{}<br>{}<br>{}<br>{}",
+                link(327, "tradeUrn", "Trade Ancient Clay Urn (D-grade Soulshots)."),
+                link(327, "tradeTiara", "Trade Ancient Brass Tiara (Potion)."),
+                link(327, "tradeMirror", "Trade Ancient Bronze Mirror (Scroll)."),
+                link(
+                    327,
+                    "tradeNecklace",
+                    "Trade Ancient Jade Necklace (D-grade Spiritshots).",
+                ),
+            );
+            MidQuestOutcome::html_only(page(
+                "Trader Nestle",
+                "I can exchange restored Elmoreden relics for adventurer supplies.",
+                &actions,
+            ))
+        }
         _ => MidQuestOutcome::none(),
     }
 }
@@ -1097,6 +1139,61 @@ fn q327_on_event(
         ));
     }
 
+    if let Some(relic) = match event {
+        "tradeUrn" => Some(Q327_ANCIENT_URN),
+        "tradeTiara" => Some(Q327_ANCIENT_TIARA),
+        "tradeMirror" => Some(Q327_ANCIENT_MIRROR),
+        "tradeNecklace" => Some(Q327_ANCIENT_NECKLACE),
+        _ => None,
+    } {
+        if ctx.count(relic) < 1 {
+            return MidQuestOutcome::html_only(page(
+                "Trader Nestle",
+                "You do not have that restored relic to trade.",
+                "",
+            ));
+        }
+        // Public C4 reward mapping: https://l2hub.info/c4/quests/327
+        let (item_id, qty) = match relic {
+            Q327_ANCIENT_URN => (Q327_SOULSHOT_D, 70_i64 + i64::from(rng_int(41, rng()))),
+            Q327_ANCIENT_TIARA => {
+                let roll = rng_int(100, rng());
+                let potion = if roll < 40 {
+                    Q327_HEALING_POTION
+                } else if roll < 70 {
+                    Q327_HASTE_POTION
+                } else {
+                    Q327_ALACRITY_POTION
+                };
+                (potion, 1)
+            }
+            Q327_ANCIENT_MIRROR => {
+                let scroll = if rng_int(100, rng()) < 50 {
+                    Q327_SCROLL_OF_ESCAPE
+                } else {
+                    Q327_SCROLL_OF_RES
+                };
+                (scroll, 1)
+            }
+            _ => (Q327_SPIRITSHOT_D, 50_i64 + i64::from(rng_int(41, rng()))),
+        };
+        let mut out = MidQuestOutcome::none();
+        out.apply_step(step_spec(
+            vec![(relic, 1)],
+            vec![(item_id, qty)],
+            0,
+            QuestStatus::Started,
+            ctx.variables.clone(),
+            false,
+        ));
+        out.sound(SOUND_ITEMGET);
+        return out.with_html(page(
+            "Trader Nestle",
+            "A fair trade. Put these supplies to good use.",
+            "",
+        ));
+    }
+
     if event == "giveUp" {
         let mut out = MidQuestOutcome::none();
         out.abandon(Q327_QUEST_ITEMS);
@@ -1149,4 +1246,113 @@ fn q327_on_kill(
     ));
     out.sound(SOUND_ITEMGET);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mid_quest::MidQuestAction;
+
+    fn step_gives(out: &MidQuestOutcome) -> Vec<(i32, i64)> {
+        out.actions
+            .iter()
+            .filter_map(|a| match a {
+                MidQuestAction::ApplyStep(s) => Some(s.gives.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn step_takes(out: &MidQuestOutcome) -> Vec<(i32, i64)> {
+        out.actions
+            .iter()
+            .filter_map(|a| match a {
+                MidQuestAction::ApplyStep(s) => Some(s.takes.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn q327_nestle_trades_all_four_relics_for_supplies() {
+        let m = meta(327).expect("Q327 meta");
+        assert!(m.npcs.contains(&Q327_NESTLE));
+        assert!(matches!(
+            event_npcs(327, "tradeUrn"),
+            MidEventNpcs::One(Q327_NESTLE)
+        ));
+        assert!(matches!(
+            event_npcs(327, "tradeTiara"),
+            MidEventNpcs::One(Q327_NESTLE)
+        ));
+        assert!(matches!(
+            event_npcs(327, "tradeMirror"),
+            MidEventNpcs::One(Q327_NESTLE)
+        ));
+        assert!(matches!(
+            event_npcs(327, "tradeNecklace"),
+            MidEventNpcs::One(Q327_NESTLE)
+        ));
+        assert!(matches!(
+            event_npcs(327, "sellUrn"),
+            MidEventNpcs::One(Q327_IRIS)
+        ));
+
+        // Negative control: unstarted talk shows no bypass action links.
+        let unstarted = MidQuestContext {
+            status: QuestStatus::Created,
+            ..Default::default()
+        };
+        let talk_unstarted = q327_on_talk(&unstarted, Q327_NESTLE);
+        assert!(talk_unstarted.actions.is_empty());
+        assert!(!talk_unstarted
+            .html
+            .unwrap_or_default()
+            .contains("bypass -h quest 327"));
+
+        let mut ctx = MidQuestContext {
+            status: QuestStatus::Started,
+            ..Default::default()
+        };
+        ctx.variables.insert("cond".to_owned(), "1".to_owned());
+
+        // Negative control: trading without holding the relic performs no exchange.
+        assert!(q327_on_event(&ctx, "tradeUrn", &mut || 0.0).actions.is_empty());
+
+        ctx.item_counts.insert(Q327_ANCIENT_URN, 1);
+        let urn = q327_on_event(&ctx, "tradeUrn", &mut || 0.99);
+        assert_eq!(step_takes(&urn), vec![(Q327_ANCIENT_URN, 1)]);
+        assert_eq!(step_gives(&urn), vec![(Q327_SOULSHOT_D, 110)]);
+
+        ctx.item_counts.insert(Q327_ANCIENT_NECKLACE, 1);
+        let neck = q327_on_event(&ctx, "tradeNecklace", &mut || 0.0);
+        assert_eq!(step_takes(&neck), vec![(Q327_ANCIENT_NECKLACE, 1)]);
+        assert_eq!(step_gives(&neck), vec![(Q327_SPIRITSHOT_D, 50)]);
+
+        ctx.item_counts.insert(Q327_ANCIENT_TIARA, 1);
+        assert_eq!(
+            step_gives(&q327_on_event(&ctx, "tradeTiara", &mut || 0.1)),
+            vec![(Q327_HEALING_POTION, 1)]
+        );
+        assert_eq!(
+            step_gives(&q327_on_event(&ctx, "tradeTiara", &mut || 0.5)),
+            vec![(Q327_HASTE_POTION, 1)]
+        );
+        assert_eq!(
+            step_gives(&q327_on_event(&ctx, "tradeTiara", &mut || 0.85)),
+            vec![(Q327_ALACRITY_POTION, 1)]
+        );
+
+        ctx.item_counts.insert(Q327_ANCIENT_MIRROR, 1);
+        assert_eq!(
+            step_gives(&q327_on_event(&ctx, "tradeMirror", &mut || 0.1)),
+            vec![(Q327_SCROLL_OF_ESCAPE, 1)]
+        );
+        assert_eq!(
+            step_gives(&q327_on_event(&ctx, "tradeMirror", &mut || 0.9)),
+            vec![(Q327_SCROLL_OF_RES, 1)]
+        );
+    }
 }
