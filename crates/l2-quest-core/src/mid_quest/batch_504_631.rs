@@ -1375,27 +1375,30 @@ fn q604_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "Daimon's grip weakens at last! Present the Essence of Daimon to claim your Greater Dyes.",
             &link(604, "finish", "Deliver the Essence of Daimon"),
         )),
-        (8541, 1) if ctx.has(Q604_SUMMON_CRYSTAL) => MidQuestOutcome::html_only(page(
-            "Daimon's Altar",
-            "The altar hums in anticipation of the Summon Crystal.",
-            &format!(
-                "{}<br>{}",
-                link(604, "summon_daimon", "Place the Summon Crystal on the altar"),
-                link(604, "quit", "Quit this quest")
-            ),
+        (8683, 3) => MidQuestOutcome::html_only(page(
+            "Eye of Argos",
+            "You do not hold the Essence of Daimon.",
+            &link(604, "quit", "Quit this quest"),
         )),
+        (8541, 1) if ctx.has(Q604_SUMMON_CRYSTAL) && !ctx.has_owned_spawn(10290) => {
+            MidQuestOutcome::html_only(page(
+                "Daimon's Altar",
+                "The altar hums in anticipation of the Summon Crystal.",
+                &format!(
+                    "{}<br>{}",
+                    link(604, "summon_daimon", "Place the Summon Crystal on the altar"),
+                    link(604, "quit", "Quit this quest")
+                ),
+            ))
+        }
         (8541, 2) if !ctx.has_owned_spawn(10290) => MidQuestOutcome::html_only(page(
             "Daimon's Altar",
-            "Daimon vanished before you could claim his essence. Call him forth again.",
-            &format!(
-                "{}<br>{}",
-                link(604, "summon_daimon", "Re-summon Daimon the White-Eyed"),
-                link(604, "quit", "Quit this quest")
-            ),
+            "Daimon vanished before you could claim his essence. Abandon this attempt and bring a new Summon Crystal to try again.",
+            &link(604, "quit", "Quit this quest"),
         )),
         (8541, _) => MidQuestOutcome::html_only(page(
             "Daimon's Altar",
-            "A Summon Crystal is required to awaken Daimon the White-Eyed.",
+            "Daimon the White-Eyed is already summoned or requires a fresh Summon Crystal.",
             &link(604, "quit", "Quit this quest"),
         )),
         _ => MidQuestOutcome::none(),
@@ -1432,10 +1435,13 @@ fn q604_on_event(
             ))
         }
         ("summon_daimon", 8541)
-            if ctx.is_started() && cond == 1 && ctx.has(Q604_SUMMON_CRYSTAL) =>
+            if ctx.is_started()
+                && cond == 1
+                && ctx.has(Q604_SUMMON_CRYSTAL)
+                && !ctx.has_owned_spawn(10290) =>
         {
             let mut out = MidQuestOutcome::none();
-            // Spawn BEFORE consuming the crystal so a spawn failure never soft-locks the player.
+            // Spawn BEFORE consuming the crystal; execute_outcome_with_status despawns it if ApplyStep fails.
             out.spawn_at_npc(10290, 1_200_000)
                 .apply_step(step_spec(
                     vec![(Q604_SUMMON_CRYSTAL, 1)],
@@ -1447,17 +1453,6 @@ fn q604_on_event(
             out.with_html(page(
                 "Daimon's Altar",
                 "Daimon the White-Eyed answers the call of the crystal!",
-                "",
-            ))
-        }
-        ("summon_daimon", 8541)
-            if ctx.is_started() && cond == 2 && !ctx.has_owned_spawn(10290) =>
-        {
-            let mut out = MidQuestOutcome::none();
-            out.spawn_at_npc(10290, 1_200_000).sound(SOUND_MIDDLE);
-            out.with_html(page(
-                "Daimon's Altar",
-                "Daimon the White-Eyed rises once more!",
                 "",
             ))
         }
@@ -1563,27 +1558,30 @@ fn q625_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "Prime Special Yeti Meat! Hand it over and take these Greater Dyes.",
             &link(625, "finish", "Deliver the Special Yeti Meat"),
         )),
-        (8542, 1) if ctx.has(Q625_FOOD_FOR_BUMBALUMP) => MidQuestOutcome::html_only(page(
-            "Yeti's Table",
-            "A carved stone table dusted with frost—just the place to lure Bumbalump.",
-            &format!(
-                "{}<br>{}",
-                link(625, "place_food", "Place Food for Bumbalump"),
-                link(625, "quit", "Quit this quest")
-            ),
+        (8521, 3) => MidQuestOutcome::html_only(page(
+            "Chef Jeremy",
+            "You do not hold the Special Yeti Meat.",
+            &link(625, "quit", "Quit this quest"),
         )),
+        (8542, 1) if ctx.has(Q625_FOOD_FOR_BUMBALUMP) && !ctx.has_owned_spawn(10296) => {
+            MidQuestOutcome::html_only(page(
+                "Yeti's Table",
+                "A carved stone table dusted with frost—just the place to lure Bumbalump.",
+                &format!(
+                    "{}<br>{}",
+                    link(625, "place_food", "Place Food for Bumbalump"),
+                    link(625, "quit", "Quit this quest")
+                ),
+            ))
+        }
         (8542, 2) if !ctx.has_owned_spawn(10296) => MidQuestOutcome::html_only(page(
             "Yeti's Table",
-            "Bumbalump retreated into the snow. Lure him back out.",
-            &format!(
-                "{}<br>{}",
-                link(625, "place_food", "Re-summon Icicle Emperor Bumbalump"),
-                link(625, "quit", "Quit this quest")
-            ),
+            "Bumbalump vanished before you could claim his meat. Abandon this attempt and bring fresh bait to try again.",
+            &link(625, "quit", "Quit this quest"),
         )),
         (8542, _) => MidQuestOutcome::html_only(page(
             "Yeti's Table",
-            "You need Food for Bumbalump from Chef Jeremy.",
+            "Bumbalump is already summoned or requires Food for Bumbalump from Chef Jeremy.",
             &link(625, "quit", "Quit this quest"),
         )),
         _ => MidQuestOutcome::none(),
@@ -1618,10 +1616,13 @@ fn q625_on_event(
             ))
         }
         ("place_food", 8542)
-            if ctx.is_started() && cond == 1 && ctx.has(Q625_FOOD_FOR_BUMBALUMP) =>
+            if ctx.is_started()
+                && cond == 1
+                && ctx.has(Q625_FOOD_FOR_BUMBALUMP)
+                && !ctx.has_owned_spawn(10296) =>
         {
             let mut out = MidQuestOutcome::none();
-            // Spawn BEFORE consuming bait so a spawn failure never soft-locks the player.
+            // Spawn BEFORE consuming bait; execute_outcome_with_status despawns it if ApplyStep fails.
             out.spawn_at_npc(10296, 1_200_000)
                 .apply_step(step_spec(
                     vec![(Q625_FOOD_FOR_BUMBALUMP, 1)],
@@ -1633,17 +1634,6 @@ fn q625_on_event(
             out.with_html(page(
                 "Yeti's Table",
                 "Heavy footsteps echo across the ice—Bumbalump is coming!",
-                "",
-            ))
-        }
-        ("place_food", 8542)
-            if ctx.is_started() && cond == 2 && !ctx.has_owned_spawn(10296) =>
-        {
-            let mut out = MidQuestOutcome::none();
-            out.spawn_at_npc(10296, 1_200_000).sound(SOUND_MIDDLE);
-            out.with_html(page(
-                "Yeti's Table",
-                "Heavy footsteps echo across the ice once more!",
                 "",
             ))
         }
@@ -2560,11 +2550,14 @@ mod tests {
             sp.actions.first(),
             Some(MidQuestAction::SpawnAtNpc { npc_id: 10290, .. })
         ));
-        let resummon = on_event(604, &started(75, 8541, 2), "summon_daimon", &mut zero_rng());
-        assert!(matches!(
-            resummon.actions.first(),
-            Some(MidQuestAction::SpawnAtNpc { npc_id: 10290, .. })
-        ));
+        // Duplicate spawn while owned boss alive is refused.
+        let mut altar_dup = altar.clone();
+        altar_dup.owned_spawns.push(10290);
+        assert!(on_event(604, &altar_dup, "summon_daimon", &mut zero_rng()).actions.is_empty());
+        // Free re-summon at cond=2 is refused (must quit and restart).
+        assert!(on_event(604, &started(75, 8541, 2), "summon_daimon", &mut zero_rng())
+            .actions
+            .is_empty());
         let killed = on_kill(604, &started(75, 8541, 2), 10290, &mut zero_rng());
         assert!(killed.actions.iter().any(|a| matches!(
             a,
@@ -2590,11 +2583,12 @@ mod tests {
             sp625.actions.first(),
             Some(MidQuestAction::SpawnAtNpc { npc_id: 10296, .. })
         ));
-        let resummon625 = on_event(625, &started(75, 8542, 2), "place_food", &mut zero_rng());
-        assert!(matches!(
-            resummon625.actions.first(),
-            Some(MidQuestAction::SpawnAtNpc { npc_id: 10296, .. })
-        ));
+        let mut table_dup = table.clone();
+        table_dup.owned_spawns.push(10296);
+        assert!(on_event(625, &table_dup, "place_food", &mut zero_rng()).actions.is_empty());
+        assert!(on_event(625, &started(75, 8542, 2), "place_food", &mut zero_rng())
+            .actions
+            .is_empty());
         let mut fin625 = started(75, 8521, 3);
         fin625.item_counts.insert(7210, 1);
         let out625 = on_event(625, &fin625, "finish", &mut zero_rng());

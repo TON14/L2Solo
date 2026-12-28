@@ -2081,18 +2081,42 @@ pub(super) fn submit_festival_offerings_from_quest(
     npc_obj: u32,
     npc_self_id: u32,
     outbound: &mut Vec<OutboundCmd>,
-) -> Option<String> {
-    let (fest_side, bracket) = festival_guide_side_bracket(npc_self_id)?;
+) -> bool {
     let cfg = state.sim.config.seven_signs.clone();
-    let now = state.epoch_now_ms();
-    let npc_name = runtime
-        .world_data
-        .npc_templates
-        .get(&npc_self_id)
-        .map_or("Festival Guide", |t| t.name.as_str())
-        .to_owned();
+    if !cfg.enabled {
+        return false;
+    }
+    let Some((fest_side, bracket)) = festival_guide_side_bracket(npc_self_id) else {
+        return false;
+    };
+    let now = now_ms(state);
+    state.sim.seven_signs.initialize(&cfg, now);
     state.sim.seven_signs.hydrate_from_store(&runtime.store);
     state.sim.seven_signs.flush_pending_prizes(&runtime.store);
+    drain_pending_festival_cleanup(state, outbound);
+    let Some((busy, npc_name)) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        let talk = s.active_npc_talk.as_ref()?;
+        let busy = actor.private_store_type != 0
+            || s.active_trade.is_some()
+            || s.active_merchant_trade.is_some()
+            || s.active_enchant_item.is_some();
+        Some((busy, talk.name.clone()))
+    }) else {
+        return false;
+    };
+    let is_alive = state
+        .hot_world
+        .get_entity(actor_id as u32)
+        .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0);
+    if !is_alive || busy || super::teleport::has_nearby_talk_npc(state, conn_id).is_none() {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return false;
+    }
     submit_festival_offerings_inner(
         runtime,
         state,
@@ -2121,7 +2145,7 @@ fn submit_festival_offerings_inner(
     cfg: &SevenSignsConfig,
     now: i64,
     outbound: &mut Vec<OutboundCmd>,
-) -> Option<String> {
+) -> bool {
     let key = festival_key(fest_side, bracket);
     let offered = runtime
         .store
@@ -2187,7 +2211,7 @@ fn submit_festival_offerings_inner(
             "No valid Blood Offerings could be submitted for an active Festival round.",
         );
         send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
-        return Some(html);
+        return false;
     }
     let total_score = next_score_base.saturating_add(delta);
     let cycle = state.sim.seven_signs.cycle;
@@ -2208,7 +2232,7 @@ fn submit_festival_offerings_inner(
     let Some(high_updated) = submit_res else {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
-        return None;
+        return false;
     };
     if let Some(r) = state.sim.seven_signs.festival_rounds.get_mut(&key) {
         r.score = total_score;
@@ -2242,7 +2266,7 @@ fn submit_festival_offerings_inner(
         &format!("Submitted {delta} Blood Offerings. Round score: {total_score}."),
     );
     send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
-    Some(html)
+    true
 }
 
 pub(super) fn seven_signs_npc_talk(
@@ -2794,7 +2818,7 @@ pub(super) fn seven_signs_bypass(
                     send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
                 }
                 "submit-score" => {
-                    let _ = submit_festival_offerings_inner(
+                    let submitted = submit_festival_offerings_inner(
                         runtime,
                         state,
                         conn_id,
@@ -2807,6 +2831,9 @@ pub(super) fn seven_signs_bypass(
                         now,
                         outbound,
                     );
+                    if !submitted {
+                        return;
+                    }
                 }
                 "claim-prize" => {
                     let pending = runtime
@@ -4076,15 +4103,18 @@ pub(super) fn seven_signs_bypass(
                 return;
             }
             if let Some((ox, oy, oz)) = origin_coords {
-                super::quests::record_q507_oracle_return(
-                    &runtime.store,
-                    state,
-                    conn_id,
-                    actor_id,
-                    ox,
-                    oy,
-                    oz,
-                );
+                if !super::quests::has_q507_oracle_return(state, conn_id) {
+                    super::quests::record_q507_oracle_return(
+                        &runtime.store,
+                        state,
+                        conn_id,
+                        actor_id,
+                        ox,
+                        oy,
+                        oz,
+                        outbound,
+                    );
+                }
             }
             if dest.price > 0 {
                 refresh_actor_equipment_and_stats(

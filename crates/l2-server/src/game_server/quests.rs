@@ -1164,6 +1164,38 @@ fn check_clan_quest_eligibility(
     Ok(())
 }
 
+/// Returns whether `Q507` already holds non-zero origin village return coordinates.
+pub(super) fn has_q507_oracle_return(state: &WorldState, conn_id: u64) -> bool {
+    let Some(row) = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| quest_record(&s.quest_states, 507))
+    else {
+        return false;
+    };
+    let set = row
+        .variables
+        .get("oracle_return_set")
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(0);
+    let rx = row
+        .variables
+        .get("oracle_return_x")
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(0);
+    let ry = row
+        .variables
+        .get("oracle_return_y")
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(0);
+    let rz = row
+        .variables
+        .get("oracle_return_z")
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(0);
+    set != 0 && (rx != 0 || ry != 0 || rz != 0)
+}
+
 /// Persists the player's pre-teleport town coordinates on `Q507` so any Festival Guide
 /// can return them to the exact origin village.
 pub(super) fn record_q507_oracle_return(
@@ -1174,6 +1206,7 @@ pub(super) fn record_q507_oracle_return(
     x: i32,
     y: i32,
     z: i32,
+    outbound: &mut Vec<OutboundCmd>,
 ) {
     if x == 0 && y == 0 && z == 0 {
         return;
@@ -1191,8 +1224,8 @@ pub(super) fn record_q507_oracle_return(
     next_vars.insert("oracle_return_z".to_owned(), z.to_string());
     next_vars.entry("cond".to_owned()).or_insert_with(|| "1".to_owned());
     let max_level = state.sim.config.general.max_level.max(1);
-    let committed = store.lock().ok().and_then(|mut db| {
-        db.apply_quest_step(
+    let committed = match store.lock() {
+        Ok(mut db) => match db.apply_quest_step(
             char_id,
             507,
             &prev_state,
@@ -1205,12 +1238,30 @@ pub(super) fn record_q507_oracle_return(
             0,
             None,
             max_level,
-        )
-        .ok()
-    });
+        ) {
+            Ok(outcome) => Some(outcome),
+            Err(err) => {
+                eprintln!(
+                    "l2-server: warning: Q507 failed to record oracle return for char {char_id}: {err}"
+                );
+                None
+            }
+        },
+        Err(err) => {
+            eprintln!(
+                "l2-server: warning: Q507 store mutex poisoned recording oracle return for char {char_id}: {err}"
+            );
+            None
+        }
+    };
     if let Some(outcome) = committed {
-        if let Some(sess) = state.sessions.get_mut(&conn_id) {
+        let ql = state.sessions.get_mut(&conn_id).map(|sess| {
             upsert_session_quest(&mut sess.quest_states, 507, outcome.state, outcome.variables);
+            let active = active_quest_entries_with_store(store, char_id, &sess.quest_states);
+            encode_quest_list(&active)
+        });
+        if let Some(pkt) = ql {
+            queue_send(&mut state.sessions, conn_id, &pkt, outbound);
         }
     }
 }
@@ -1716,11 +1767,11 @@ fn talk_quests_for_npc<'a>(
         if check_subclass_quest_gate(store, char_id, handler.id()).is_some() {
             continue;
         }
-        if check_clan_quest_eligibility(store, char_id, handler.id()).is_err() {
-            continue;
-        }
         let row = quest_record(quest_states, handler.id());
         let is_started = row.is_some_and(|r| r.state == "started");
+        if !is_started && check_clan_quest_eligibility(store, char_id, handler.id()).is_err() {
+            continue;
+        }
         let is_completed = row.is_some_and(|r| r.state == "completed");
         if !is_started && !is_completed && !handler.start_npcs().contains(&npc_id) {
             continue;
@@ -2318,9 +2369,6 @@ pub(super) fn has_started_quest_at_npc(
         if check_subclass_quest_gate(store, char_id, handler.id()).is_some() {
             continue;
         }
-        if check_clan_quest_eligibility(store, char_id, handler.id()).is_err() {
-            continue;
-        }
         let Some(row) = quest_record(&session.quest_states, handler.id()) else {
             continue;
         };
@@ -2497,7 +2545,12 @@ pub(super) fn handle_bypass_quest(
     if !npc_in_quest {
         return;
     }
-    if event_name != "quit" {
+    let q_started = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| quest_record(&s.quest_states, quest_id))
+        .is_some_and(|r| r.state == "started");
+    if event_name != "quit" && !(event_name == "show_quest" && q_started) {
         if let Err(reason) = check_clan_quest_eligibility(&runtime.store, char_id, quest_id) {
             let msg = match reason {
                 "not_leader" => "<html><body>Only a clan leader may undertake or complete this clan quest.</body></html>",
@@ -2509,7 +2562,12 @@ pub(super) fn handle_bypass_quest(
         }
     }
     if quest_id == 505 && event_name == "finish" {
-        let _ = super::seven_signs::submit_festival_offerings_from_quest(
+        if !q_started {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        let submitted = super::seven_signs::submit_festival_offerings_from_quest(
             runtime,
             state,
             conn_id,
@@ -2518,6 +2576,35 @@ pub(super) fn handle_bypass_quest(
             talk.self_id,
             outbound,
         );
+        if submitted {
+            let row = state
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| quest_record(&s.quest_states, 505).cloned());
+            let step = QuestStepSpec {
+                takes: Vec::new(),
+                gives: Vec::new(),
+                exp: 0,
+                sp: 0,
+                status: QuestStatus::Created,
+                variables: BTreeMap::new(),
+                beginner_received: None,
+            };
+            if !apply_step_and_notify(
+                &runtime.world_data,
+                &runtime.store,
+                state,
+                conn_id,
+                char_id,
+                505,
+                row.as_ref(),
+                &step,
+                None,
+                outbound,
+            ) {
+                eprintln!("l2-server: warning: Q505 completion step failed for char {char_id}");
+            }
+        }
         return;
     }
 
@@ -7115,7 +7202,7 @@ mod tests {
             let mut out = Vec::new();
             rt.on_quest_abort(&mut st, conn, 504, &mut out);
             assert_eq!(item_count(&rt, ch, 5009), 1, "aborting Q504 must preserve Trophy 5009");
-            // Restart Q504 legitimately without Trophy 5009, then demote clan level to 1 and verify `quit` still works.
+            // Restart Q504 legitimately without Trophy 5009, then demote clan level to 1 and quit via real NPC HTML dialog.
             let _ = rt.store.lock().unwrap().consume_item_atomic(ch, 5009, 1);
             talk_real(&rt, &mut st, conn, ch, 12561, 504, "start");
             assert_eq!(quest_record(&st.sessions[&conn].quest_states, 504).unwrap().state, "started");
@@ -7123,16 +7210,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .conn_execute_for_test(&format!("UPDATE clans SET level = 1 WHERE id = {}", clan.id));
-            let messenger_oid = find_npc(&st, 12561);
-            let msnap = st.hot_world.get_entity(messenger_oid).unwrap();
-            let _ = st.hot_world.set_position(ch as u32, msnap.x + 10.0, msnap.y, msnap.z);
-            out.clear();
-            super::npc_dialog::on_npc_talk(&rt.world_data, &rt.store, &mut st, conn, messenger_oid, &mut out);
-            out.clear();
-            handle_bypass_quest(&rt, &mut st, conn, &["quest", "504", "quit"], &mut out);
+            talk_real(&rt, &mut st, conn, ch, 12561, 504, "quit");
             assert!(
                 quest_record(&st.sessions[&conn].quest_states, 504).is_none_or(|r| r.state != "started"),
-                "former leader must still be able to quit a started Q504"
+                "former leader must still be able to quit a started Q504 via live NPC dialog"
             );
         }
 
@@ -7263,11 +7344,33 @@ mod tests {
             st.hot_world.set_position(ch as u32, -80_010.0, 150_000.0, -3_040.0);
             let earned = item_count(&rt, ch, 5901);
             assert!(earned > 0, "killing real Festival wave mob must award Blood Offerings (5901)");
-            // Accept Q505, verify quit does NOT destroy 5901, then submit via quest 505 finish -> real score credited!
+            // Accept Q505, verify quit does NOT destroy 5901, verify unstarted/dead/busy finish are rejected,
+            // then valid submit credits real Festival score and resets Q505 to created!
             handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "start"], &mut out);
             handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "quit"], &mut out);
             assert_eq!(item_count(&rt, ch, 5901), earned, "Q505 quit must preserve Festival 5901");
+            // Unstarted finish must fail without touching 5901
+            out.clear();
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "finish"], &mut out);
+            assert_eq!(item_count(&rt, ch, 5901), earned, "unstarted Q505 finish must preserve 5901");
             handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "start"], &mut out);
+            // Dead player finish must fail without touching 5901
+            let saved_flags = st.hot_world.get_entity(ch as u32).unwrap().flags;
+            let _ = st.hot_world.set_flags(ch as u32, saved_flags & !l2_hot_world_core::FLAG_ALIVE);
+            out.clear();
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "finish"], &mut out);
+            assert_eq!(item_count(&rt, ch, 5901), earned, "dead player Q505 finish must preserve 5901");
+            let _ = st.hot_world.set_flags(ch as u32, saved_flags);
+            // Busy (private store) player finish must fail without touching 5901
+            if let Some(a) = st.sessions.get_mut(&conn).and_then(|s| s.actor.as_mut()) {
+                a.private_store_type = 1;
+            }
+            out.clear();
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "finish"], &mut out);
+            assert_eq!(item_count(&rt, ch, 5901), earned, "busy player Q505 finish must preserve 5901");
+            if let Some(a) = st.sessions.get_mut(&conn).and_then(|s| s.actor.as_mut()) {
+                a.private_store_type = 0;
+            }
             out.clear();
             handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "finish"], &mut out);
             assert_eq!(item_count(&rt, ch, 5901), 0, "Q505 finish must delegate to Festival submit-score");
@@ -7276,11 +7379,18 @@ mod tests {
                 earned,
                 "Q505 finish must credit real Festival score"
             );
+            assert_eq!(
+                quest_record(&st.sessions[&conn].quest_states, 505).unwrap().state,
+                "created",
+                "Q505 must reset to created after successful offering submission"
+            );
 
-            // Q507: real priest travel during Seal Validation records exact origin, return_village brings player back.
+            // Q507: real priest travel during Seal Validation records exact origin (and emits 0x80),
+            // chained second tp preserves original origin, return_village brings player back.
             st.sim.seven_signs.period = super::seven_signs::SSQ_VALIDATE;
             st.sim.seven_signs.winner = l2_siege_core::seven_signs::SIDE_DAWN;
             let dest_price = rt.world_data.seven_signs_catalog.priest_travel_for(8078)[0].price;
+            let dest_price_1 = rt.world_data.seven_signs_catalog.priest_travel_for(8078)[1].price;
             rt.store
                 .lock()
                 .unwrap()
@@ -7289,7 +7399,7 @@ mod tests {
                     AddItemSpec {
                         self_id: l2_siege_core::seven_signs::ANCIENT_ADENA,
                         name: "Ancient Adena".to_owned(),
-                        amount: dest_price,
+                        amount: dest_price + dest_price_1,
                         enchant: 0,
                         slot: 0,
                         stackable: true,
@@ -7315,6 +7425,19 @@ mod tests {
             let after_travel = st.hot_world.get_entity(ch as u32).unwrap();
             assert!((after_travel.x - orig_x).hypot(after_travel.y - orig_y) > 500.0);
             assert_eq!(quest_record(&st.sessions[&conn].quest_states, 507).unwrap().state, "started");
+            // Chain a second tp from non-village location: original village must be preserved!
+            st.hot_world.set_position(ch as u32, -80_560.0, 150_390.0, -3_040.0);
+            out.clear();
+            super::seven_signs::seven_signs_bypass(
+                &rt,
+                &mut st,
+                conn,
+                &["seven-signs", "tp", "1"],
+                &mut out,
+            );
+            let q507_row = quest_record(&st.sessions[&conn].quest_states, 507).unwrap();
+            assert_eq!(q507_row.variables.get("oracle_return_x").map(String::as_str), Some("-80540"));
+            assert_eq!(q507_row.variables.get("oracle_return_y").map(String::as_str), Some("150380"));
             st.sessions.get_mut(&conn).unwrap().active_npc_talk = Some(ActiveNpcTalk {
                 object_id: guide_oid,
                 self_id: 8127,
@@ -7421,26 +7544,53 @@ mod tests {
             talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "finish");
             assert_eq!(item_count(&rt75, ch75, 7192), 1, "Q603 must grant Unfinished Summon Crystal 7192");
 
-            // Q604 full live flow: 8683 (7192->7193) -> real spawned 8541 spawns 10290 -> free re-summon -> kill 10290 -> 5x dye.
+            // Q604: (a) duplicate spawn while alive refused, (b) vanished/killed boss blocks free re-summon,
+            // (c) quit + fresh Q603 -> Q604 -> kill 10290 -> 5x dye works cleanly.
             talk_real(&rt75, &mut st, conn75, ch75, 8683, 604, "start");
             assert_eq!(item_count(&rt75, ch75, 7193), 1);
             talk_real(&rt75, &mut st, conn75, ch75, 8541, 604, "summon_daimon");
             assert!(st.npc_world.has_living_quest_spawn(ch75, 604, 10290));
+            // Duplicate spawn while alive refused
+            let mut dup_out = Vec::new();
+            handle_bypass_quest(&rt75, &mut st, conn75, &["quest", "604", "summon_daimon"], &mut dup_out);
+            let live_count_604 = st
+                .npc_world
+                .quest_spawns
+                .values()
+                .filter(|m| m.owner_char_id == ch75 && m.quest_id == 604 && m.template_id == 10290)
+                .count();
+            assert_eq!(live_count_604, 1, "Q604 must not spawn duplicate Daimon while alive");
+            // Simulate unpartied kill/despawn -> no free re-summon at cond=2; quit works cleanly.
             super::npc_world::clear_quest_spawns_for_owner(&mut st, ch75, Some(604), Some(10290), &mut Vec::new());
             assert!(!st.npc_world.has_living_quest_spawn(ch75, 604, 10290));
+            dup_out.clear();
+            handle_bypass_quest(&rt75, &mut st, conn75, &["quest", "604", "summon_daimon"], &mut dup_out);
+            assert!(!st.npc_world.has_living_quest_spawn(ch75, 604, 10290), "Q604 must refuse free re-summon at cond=2");
+            talk_real(&rt75, &mut st, conn75, ch75, 8541, 604, "quit");
+            assert!(quest_record(&st.sessions[&conn75].quest_states, 604).is_none_or(|r| r.state != "started"));
+            // Re-run Q603 -> Q604 -> summon -> kill -> 5x dye.
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "start");
+            for (idx, npc_tpl) in (1..=5).zip(8548u32..=8552) {
+                talk_real(&rt75, &mut st, conn75, ch75, npc_tpl, 603, &format!("tablet_{idx}"));
+            }
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "turnin_crystals");
+            kill_until_drop(&rt75, &mut st, ch75, 1297, 7190, 200);
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "finish");
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 604, "start");
             talk_real(&rt75, &mut st, conn75, ch75, 8541, 604, "summon_daimon");
             let daimon_oid = st
                 .npc_world
                 .quest_spawns
                 .iter()
                 .find_map(|(&nid, m)| (m.owner_char_id == ch75 && m.quest_id == 604 && m.template_id == 10290).then_some(nid))
-                .expect("re-summoned Daimon 10290");
+                .expect("summoned Daimon 10290");
             kill_real(&rt75, &mut st, ch75, daimon_oid);
             assert_eq!(item_count(&rt75, ch75, 7194), 1);
             talk_real(&rt75, &mut st, conn75, ch75, 8683, 604, "finish");
             assert!((4595u32..=4600).any(|id| item_count(&rt75, ch75, id) == 5), "Q604 must award 5 Greater Dyes");
 
-            // Q624 (prereq) -> Q625 full live flow: 8521 (7205->7209) -> real spawned 8542 spawns 10296 -> kill 10296 -> 5x dye.
+            // Q624 (prereq) -> Q625: (a) duplicate refused, (b) vanished boss refuses free re-summon,
+            // (c) quit + fresh Q624 -> Q625 -> kill 10296 -> 5x dye works cleanly.
             assert!(!open_quest_menu(&rt75, &mut st, conn75, ch75, 8521).contains("quest 625 "));
             talk_real(&rt75, &mut st, conn75, ch75, 8521, 624, "start");
             kill_until_drop(&rt75, &mut st, ch75, 1314, 7203, 50);
@@ -7448,6 +7598,28 @@ mod tests {
             kill_until_drop(&rt75, &mut st, ch75, 1319, 7202, 50);
             talk_real(&rt75, &mut st, conn75, ch75, 8521, 624, "reward");
             assert_eq!(item_count(&rt75, ch75, 7205), 1, "Q624 must grant Soy Sauce Jar 7205");
+            talk_real(&rt75, &mut st, conn75, ch75, 8521, 625, "start");
+            talk_real(&rt75, &mut st, conn75, ch75, 8542, 625, "place_food");
+            assert!(st.npc_world.has_living_quest_spawn(ch75, 625, 10296));
+            dup_out.clear();
+            handle_bypass_quest(&rt75, &mut st, conn75, &["quest", "625", "place_food"], &mut dup_out);
+            let live_count_625 = st
+                .npc_world
+                .quest_spawns
+                .values()
+                .filter(|m| m.owner_char_id == ch75 && m.quest_id == 625 && m.template_id == 10296)
+                .count();
+            assert_eq!(live_count_625, 1, "Q625 must not spawn duplicate Bumbalump while alive");
+            super::npc_world::clear_quest_spawns_for_owner(&mut st, ch75, Some(625), Some(10296), &mut Vec::new());
+            dup_out.clear();
+            handle_bypass_quest(&rt75, &mut st, conn75, &["quest", "625", "place_food"], &mut dup_out);
+            assert!(!st.npc_world.has_living_quest_spawn(ch75, 625, 10296), "Q625 must refuse free re-summon at cond=2");
+            talk_real(&rt75, &mut st, conn75, ch75, 8542, 625, "quit");
+            talk_real(&rt75, &mut st, conn75, ch75, 8521, 624, "start");
+            kill_until_drop(&rt75, &mut st, ch75, 1314, 7203, 50);
+            kill_until_drop(&rt75, &mut st, ch75, 1317, 7204, 50);
+            kill_until_drop(&rt75, &mut st, ch75, 1319, 7202, 50);
+            talk_real(&rt75, &mut st, conn75, ch75, 8521, 624, "reward");
             talk_real(&rt75, &mut st, conn75, ch75, 8521, 625, "start");
             talk_real(&rt75, &mut st, conn75, ch75, 8542, 625, "place_food");
             let bump_oid = st
