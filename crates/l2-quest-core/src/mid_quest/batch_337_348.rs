@@ -914,10 +914,15 @@ fn q348_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "Soak your remaining White Fabrics in the blood of Guardian Angels and Seal Angels on the 10th floor of the Tower of Insolence.",
             "",
         )),
-        (27, HANELLIN) => MidQuestOutcome::html_only(page(
+        (27, HANELLIN) if ctx.has(BLOODED_FABRIC) => MidQuestOutcome::html_only(page(
             "Magister Hanellin",
             "All nine fabrics are bloodied. Keep them for Baium or Master Kaspar, and conclude your contract.",
             &link(348, "finish_money", "Conclude the contract (keep Blooded Fabrics)"),
+        )),
+        (27, HANELLIN) => MidQuestOutcome::html_only(page(
+            "Magister Hanellin",
+            "Return with your Blooded Fabric to conclude the contract.",
+            "",
         )),
         _ => MidQuestOutcome::html_only(page(
             "An Arrogant Search",

@@ -1060,7 +1060,11 @@ fn q24_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 with_cond(ctx, 1),
             ))
             .sound(SOUND_ACCEPT);
-            out.with_html(page("Dorian", "Lay the Flower Bouquet upon the Tombstone.", ""))
+            out.with_html(page(
+                if npc == BENEDICT { "Priest Benedict" } else { "Dorian" },
+                "Lay the Flower Bouquet upon the Tombstone.",
+                "",
+            ))
         }
         "lay_flowers" if ctx.is_started() && cond == 1 && npc == TOMBSTONE_2 && ctx.has(FLOWER_BOUQUET) => {
             let mut out = MidQuestOutcome::none();

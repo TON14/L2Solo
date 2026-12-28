@@ -5869,6 +5869,8 @@ mod tests {
                 true,
             );
             assert!(count > 1000, "expected full world NPC spawns loaded, got {count}");
+            // Pin deterministic RNG so finite mob drop tests never flake across runs.
+            st.npc_world.rng = l2_hot_combat_core::CombatRng::new(0xC402_A100_0001);
         };
         let find_npc = |st: &WorldState, char_id: i64, qid: Option<i32>, template_id: u32| -> u32 {
             // Prefer living personal quest spawn owned by `char_id` when present.
@@ -5943,14 +5945,41 @@ mod tests {
                 None,
             );
         };
+        let respawn_mob = |st: &mut WorldState, mob_tpl: u32| -> bool {
+            let Some(due_ms) = st
+                .npc_world
+                .pending_respawns
+                .iter()
+                .filter(|r| r.0.blueprint.template.self_id == mob_tpl)
+                .map(|r| r.0.at_ms)
+                .min()
+            else {
+                return false;
+            };
+            let now_ms = due_ms.max(st.wall_clock.now_ms());
+            let aoi = st.npc_world.aoi_radius;
+            let show = st.npc_world.show_monster_level;
+            let mut out = Vec::new();
+            super::npc_world::tick_npc_lifecycle(st, now_ms, aoi, show, &mut out);
+            true
+        };
         let kill_until_drop = |rt: &GameRuntime, st: &mut WorldState, ch: i64, mob_tpl: u32, item_id: u32, want: i64| {
             let mut killed = 0usize;
             for _ in 0..200 {
                 if item_count(rt, ch, item_id) >= want {
                     return;
                 }
-                let Some(oid) = find_any_living_mob(st, mob_tpl) else {
-                    break;
+                let oid = match find_any_living_mob(st, mob_tpl) {
+                    Some(oid) => oid,
+                    None => {
+                        if !respawn_mob(st, mob_tpl) {
+                            break;
+                        }
+                        let Some(oid) = find_any_living_mob(st, mob_tpl) else {
+                            break;
+                        };
+                        oid
+                    }
                 };
                 kill_real(rt, st, ch, oid);
                 killed += 1;
@@ -6154,8 +6183,17 @@ mod tests {
                 if st.npc_world.has_living_quest_spawn(ch, 337, 5172) {
                     break;
                 }
-                let Some(oid) = find_any_living_mob(&st, 644) else {
-                    break;
+                let oid = match find_any_living_mob(&st, 644) {
+                    Some(oid) => oid,
+                    None => {
+                        if !respawn_mob(&mut st, 644) {
+                            break;
+                        }
+                        let Some(oid) = find_any_living_mob(&st, 644) else {
+                            break;
+                        };
+                        oid
+                    }
                 };
                 kill_real(&rt, &mut st, ch, oid);
             }
@@ -6175,6 +6213,7 @@ mod tests {
             assert!(!st.npc_world.has_living_quest_spawn(ch, 337, 5168), "hit at 100% HP must not spawn Mara yet");
             hit_real(&rt, &mut st, ch, j1_oid, (j1_max / 3).max(1)); // HP 75% -> 42% (spawns Mara!)
             assert!(st.npc_world.has_living_quest_spawn(ch, 337, 5168), "hit at <= 80% HP must spawn Mara");
+            assert_eq!(item_count(&rt, ch, 3859), 0, "hit at 75% HP must not grant fragment yet");
             hit_real(&rt, &mut st, ch, j1_oid, 100); // HP 42% -> fragment!
             assert_eq!(item_count(&rt, ch, 3859), 1);
             let mara_oid = find_npc(&st, ch, Some(337), 5168);
@@ -6199,8 +6238,17 @@ mod tests {
                 if st.npc_world.has_living_quest_spawn(ch, 337, 5167) {
                     break;
                 }
-                let Some(oid) = find_any_living_mob(&st, 134) else {
-                    break;
+                let oid = match find_any_living_mob(&st, 134) {
+                    Some(oid) => oid,
+                    None => {
+                        if !respawn_mob(&mut st, 134) {
+                            break;
+                        }
+                        let Some(oid) = find_any_living_mob(&st, 134) else {
+                            break;
+                        };
+                        oid
+                    }
                 };
                 kill_real(&rt, &mut st, ch, oid);
             }
