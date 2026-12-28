@@ -452,7 +452,8 @@ fn target_is_valid(
         return Err(None);
     }
     // Strict `op_siege_hammer` gate (`325` Strider Siege Assault): ONLY this
-    // skill accepts intact castle doors, and ONLY while mounted on a strider.
+    // skill accepts intact castle doors, and ONLY while mounted on a strider
+    // belonging to an active attacking clan on that door's castle.
     if l2_skills_core::lifecycle::is_siege_hammer_skill(skill_id) {
         let mounted_on_strider =
             super::summon::is_strider_npc_id(session.mount_npc_id.max(0) as u32);
@@ -468,6 +469,19 @@ fn target_is_valid(
         )
         .is_err()
         {
+            return Err(Some(CONSOLE_INCORRECT_TARGET));
+        }
+        let caster_clan = session.actor.as_ref().map(|a| a.clan_id).unwrap_or(0);
+        let caster_pos = state
+            .hot_world
+            .get_entity(player_id)
+            .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)));
+        if !super::siege::is_castle_door_attackable_by_clan(
+            state,
+            target_id,
+            caster_clan,
+            caster_pos,
+        ) {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
         let Some((x, y, z, radius, _, _)) = door_info else {
@@ -3265,24 +3279,6 @@ pub(super) fn tick_player_skill_cast(
                 && !landing_rejected
                 && cast.landing_kind != CastLandingKind::AggroReduceChar
             {
-                if world_data.skill_def(cast.skill_id).is_some_and(|d| {
-                    let lv = d.resolve_level_def(cast.skill_level);
-                    let pwr = lv.map(|l| l.power).unwrap_or(0.0);
-                    resolve_rule(
-                        cast.skill_id as i32,
-                        cast.skill_level,
-                        &d.name,
-                        pwr,
-                        f64::from(d.buff),
-                        d.spell,
-                        f64::from(d.distance),
-                    )
-                    .stack_family
-                    .as_deref()
-                        == Some("fly_away")
-                }) {
-                    let _ = apply_fly_away_knockback(state, player_id, cast.target_id, 250.0, outbound);
-                }
                 let double_duration = !cast.is_item_skill
                     && roll_player_skill_mastery_double_duration(
                         world_data,
@@ -3299,7 +3295,7 @@ pub(super) fn tick_player_skill_cast(
                 if cast.is_damage_skill {
                     super::shots::clear_loaded_shot_for_cast(state, conn_id, cast.magic_skill);
                 }
-                let is_offensive_debuff = world_data
+                let (is_offensive_debuff, is_fly_away) = world_data
                     .skill_def(cast.skill_id)
                     .and_then(|d| {
                         let lv = d.resolve_level_def(cast.skill_level)?;
@@ -3312,9 +3308,12 @@ pub(super) fn tick_player_skill_cast(
                             d.spell,
                             f64::from(d.distance),
                         );
-                        Some(sem.effect_type.as_deref() == Some("debuff"))
+                        Some((
+                            sem.effect_type.as_deref() == Some("debuff"),
+                            sem.stack_family.as_deref() == Some("fly_away"),
+                        ))
                     })
-                    .unwrap_or(false);
+                    .unwrap_or((false, false));
                 let is_hostile_aoe = (cast.area_radius > 0.0
                     || (cast.is_aura && cast.is_enemy_target))
                     && !cast.target_is_party
@@ -3398,6 +3397,18 @@ pub(super) fn tick_player_skill_cast(
                         );
                         if landed {
                             effect_landed = true;
+                            if is_fly_away {
+                                let (kb_src, kb_dst) = if target_reflected {
+                                    (tid, player_id)
+                                } else {
+                                    (player_id, tid)
+                                };
+                                if kb_src != kb_dst {
+                                    let _ = apply_fly_away_knockback(
+                                        state, kb_src, kb_dst, 250.0, outbound,
+                                    );
+                                }
+                            }
                             apply_instant_hate_and_distrust_op(
                                 state,
                                 player_id,
@@ -3451,6 +3462,18 @@ pub(super) fn tick_player_skill_cast(
                         outbound,
                     );
                     if effect_landed {
+                        if is_fly_away {
+                            let (kb_src, kb_dst) = if reflected_to_caster {
+                                (cast.target_id, player_id)
+                            } else {
+                                (player_id, cast.target_id)
+                            };
+                            if kb_src != kb_dst {
+                                let _ = apply_fly_away_knockback(
+                                    state, kb_src, kb_dst, 250.0, outbound,
+                                );
+                            }
+                        }
                         apply_instant_hate_and_distrust_op(
                             state,
                             player_id,
@@ -3927,11 +3950,26 @@ fn apply_skill_damage(
             .get(&conn_id)
             .and_then(|s| s.actor.as_ref().map(|a| a.combat))
         else {
-            return true;
+            return false;
         };
-        let raw_dmg = (cast.power.max(1.0) * (combat_stats.p_atk.max(1.0) / 100.0))
-            .round()
-            .clamp(1.0, f64::from(i32::MAX)) as i32;
+        let Some(door_p_def) = super::siege::door_p_def(state, cast.target_id) else {
+            return false;
+        };
+        let used_ss = super::shots::loaded_shots(state, conn_id).soulshot;
+        let spread_roll = state.npc_world.rng.next_f64();
+        let raw_dmg = l2_hot_combat_core::c4_calc_melee_damage(
+            combat_stats.p_atk,
+            combat_stats.p_atk_rnd,
+            f64::from(door_p_def.max(1)),
+            false,
+            used_ss,
+            cast.power,
+            1.0,
+            0.0,
+            spread_roll,
+        )
+        .round()
+        .clamp(1.0, f64::from(i32::MAX)) as i32;
         return super::siege::apply_damage_to_door(
             state,
             player_id,
@@ -7423,7 +7461,7 @@ fn offer_resurrection_confirm_dlg(
 
 /// Displaces a target away from the caster for `i_fly_away` skills (`4107`/`4688`),
 /// clamping the landing position through geodata and broadcasting `FlyToLocation (0xc5)`.
-fn apply_fly_away_knockback(
+pub(super) fn apply_fly_away_knockback(
     state: &mut WorldState,
     caster_id: u32,
     target_id: u32,
@@ -7457,7 +7495,13 @@ fn apply_fly_away_knockback(
     let (_, (dx, dy, dz)) = state
         .geodata
         .walk_straight_end((start_x, start_y, start_z), (raw_dx, raw_dy, raw_dz));
-    let _ = state.hot_world.set_position(target_id, dx as f32, dy as f32, dz as f32);
+    if !state
+        .hot_world
+        .set_position(target_id, dx as f32, dy as f32, dz as f32)
+    {
+        return false;
+    }
+    state.aoi_grid.upsert(target_id, f64::from(dx), f64::from(dy));
     let _ = state.hot_world.stop_movement(target_id);
     let pkt = l2_c4_protocol::s2c_world_responses::encode_fly_to_location(
         target_id as i32,
@@ -7466,7 +7510,7 @@ fn apply_fly_away_knockback(
         dz,
         start_x,
         start_y,
-        0,
+        start_z,
     );
     if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
         broadcast_to_player_and_viewers(state, tconn, &pkt, outbound);
@@ -13455,7 +13499,7 @@ mod tests {
 
     #[test]
     fn slice_6b_operate_conds_fly_away_and_siege_hammer_runtime_controls() {
-        let (world_data, store, mut state, player_id, mob_id) = mystic_test_world(62.0, -90400);
+        let (mut world_data, store, mut state, player_id, mob_id) = mystic_test_world(62.0, -90400);
         state.sessions.get_mut(&1).unwrap().known_npcs.insert(mob_id);
 
         // 1. target_race (1031 Disrupt Undead): rejects non-undead, accepts undead.
@@ -13493,6 +13537,30 @@ mod tests {
         );
         let hammer_sem = resolve_rule(325, 1, "Strider Siege Assault", 15005.0, 0.0, false, 40.0);
         let unrelated_sem = resolve_rule(1, 1, "Triple Slash", 100.0, 0.0, false, 40.0);
+        // Set up attacking clan before validating Strider Siege Assault (325)
+        // so non-attackers are rejected at target_is_valid before spending MP/reagents.
+        let atk_clan = 777i64;
+        state.sim.sieges.push(super::siege::CastleState {
+            id: castle_id,
+            name: "Gludio".to_string(),
+            starts_at: 0,
+            ends_at: 7_200_000,
+            active: true,
+            owner_clan_id: Some(999),
+            attacker_clan_id: None,
+            registrations: vec![(atk_clan, "attacker".to_string())],
+            lead_ms: 0,
+            interval_ms: 1,
+            duration_ms: 7_200_000,
+            score: 0.0,
+            tax_percent: l2_siege_core::tax::STARTING_TAX_PCT,
+            treasury: 0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            route: None,
+            route_requested: false,
+        });
         // Unmounted rejected.
         assert_eq!(
             target_is_valid(&state, 1, player_id, 325, door_oid, &hammer_sem, false),
@@ -13501,7 +13569,13 @@ mod tests {
         // Unrelated skill on castle door stays rejected even on strider.
         state.sessions.get_mut(&1).unwrap().mount_npc_id = 12526;
         assert!(target_is_valid(&state, 1, player_id, 1, door_oid, &unrelated_sem, false).is_err());
-        // Strider + intact door accepted for 325; non-door NPC rejected for 325.
+        // Non-attacker on strider is rejected before spending MP/Spirit Ore.
+        assert_eq!(
+            target_is_valid(&state, 1, player_id, 325, door_oid, &hammer_sem, false),
+            Err(Some(CONSOLE_INCORRECT_TARGET))
+        );
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = atk_clan;
+        // Strider + attacking clan + intact door accepted for 325; non-door NPC rejected for 325.
         assert!(target_is_valid(&state, 1, player_id, 325, door_oid, &hammer_sem, false).is_ok());
         assert_eq!(
             target_is_valid(&state, 1, player_id, 325, mob_id, &hammer_sem, false),
@@ -13516,34 +13590,7 @@ mod tests {
             Err(Some(CONSOLE_INCORRECT_TARGET))
         );
         state.npc_world.siege_runtime.doors.get_mut(&door_oid).unwrap().open = false;
-        // Strider Siege Assault landing damages the door via apply_damage_to_door for attackers.
-        let atk_clan = 777i64;
-        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = atk_clan;
-        if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
-            c.registrations.push((atk_clan, "attacker".to_string()));
-        } else {
-            state.sim.sieges.push(super::siege::CastleState {
-                id: castle_id,
-                name: "Gludio".to_string(),
-                starts_at: 0,
-                ends_at: 7_200_000,
-                active: true,
-                owner_clan_id: Some(999),
-                attacker_clan_id: None,
-                registrations: vec![(atk_clan, "attacker".to_string())],
-                lead_ms: 0,
-                interval_ms: 1,
-                duration_ms: 7_200_000,
-                score: 0.0,
-                tax_percent: l2_siege_core::tax::STARTING_TAX_PCT,
-                treasury: 0,
-                herald_x: 0,
-                herald_y: 0,
-                herald_z: 0,
-                route: None,
-                route_requested: false,
-            });
-        }
+        // Strider Siege Assault landing damages the door via apply_damage_to_door using c4_calc_melee_damage.
         let mut hammer_cast = base_test_cast(door_oid, CastLandingKind::None, 15005.0);
         hammer_cast.skill_id = 325;
         hammer_cast.magic_skill = false;
@@ -13619,19 +13666,132 @@ mod tests {
         assert!(target_is_valid(&state, 1, player_id, 1016, other_id, &res_sem, false).is_err());
         state.sim.olympiad.matches.clear();
 
-        // 5. i_fly_away displaces a living target away from caster and emits FlyToLocation (0xc5).
+        // 5. i_fly_away: full aura cast (4107) knocks back a landed non-self target,
+        //    leaves caster stationary, decodes full 0xc5 FlyToLocation (incl. cur_z == start_z),
+        //    and does NOT knock back a resisted (debuffVuln = 0.0) target.
+        world_data.skill_defs.insert(
+            4107,
+            crate::data_loader::SkillDef {
+                self_id: 4107,
+                name: "Shock".to_string(),
+                passive: false,
+                spell: false,
+                distance: -1,
+                hit_time: 3000,
+                reuse: 0,
+                buff: 9000,
+                summon_total_life_time: 0,
+                summon_time_lost_idle: 0,
+                summon_time_lost_active: 0,
+                summon_item_id_ot: 0,
+                summon_item_consume_steps: 0,
+                summon_is_cubic: false,
+                summon_activation_time_s: 0,
+                summon_activation_chance: 0,
+                summon_save_cubic_on_exit: false,
+                levels: vec![1],
+                level_defs: vec![crate::data_loader::SkillLevelDef {
+                    level: 1,
+                    power: 11000.0,
+                    mp: 0.0,
+                    mp_consume1: 0.0,
+                    mp_consume2: 0.0,
+                    hp: 0.0,
+                    magic_level: Some(70),
+                    item_id: 0,
+                    item_count: 0,
+                    item_count_ot: 0,
+                    npc_id: 0,
+                    reuse: None,
+                }],
+            },
+        );
         let _ = state.hot_world.set_flags(other_id, FLAG_ALIVE | FLAG_REAL_PLAYER);
+        let caster_before = state.hot_world.get_entity(player_id).unwrap();
+        let start_z = caster_before.z.round() as i32;
+        let _ = state.hot_world.set_position(
+            mob_id,
+            caster_before.x + 100.0,
+            caster_before.y,
+            caster_before.z,
+        );
+        state.aoi_grid.upsert(mob_id, f64::from(caster_before.x + 100.0), f64::from(caster_before.y));
         let before_pos = state.hot_world.get_entity(mob_id).unwrap();
+        let (bx, by, bz) = (
+            before_pos.x.round() as i32,
+            before_pos.y.round() as i32,
+            before_pos.z.round() as i32,
+        );
+        // Resisted negative control: debuffVuln = 0.0 blocks 4107 effect and knockback.
+        std::sync::Arc::make_mut(&mut state.npc_world.npcs.get_mut(&mob_id).unwrap().template)
+            .passive_abnormal_mods
+            .debuff_vuln_mul = 0.0;
+        let mut aura_cast = base_test_cast(player_id, CastLandingKind::None, 0.0);
+        aura_cast.skill_id = 4107;
+        aura_cast.skill_level = 1;
+        aura_cast.is_effect_skill = true;
+        aura_cast.is_damage_skill = false;
+        aura_cast.is_enemy_target = true;
+        aura_cast.is_aura = true;
+        aura_cast.area_radius = 600.0;
+        aura_cast.magic_skill = false;
+        aura_cast.land_at_ms = 10_000;
+        let mut res_out = Vec::new();
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(aura_cast);
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, 10_000, &mut res_out);
+        let after_res = state.hot_world.get_entity(mob_id).unwrap();
+        assert_eq!(after_res.x.round() as i32, bx, "resisted target must not be knocked back");
+        assert!(
+            !res_out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, frame)
+                if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0xc5))),
+            "resisted target must not emit FlyToLocation"
+        );
+        // Positive control: landed 4107 aura knocks back mob_id, keeps caster still, emits exact 0xc5.
+        std::sync::Arc::make_mut(&mut state.npc_world.npcs.get_mut(&mob_id).unwrap().template)
+            .passive_abnormal_mods
+            .debuff_vuln_mul = 1.0;
+        state.npc_world.npcs.get_mut(&mob_id).unwrap().template = {
+            let mut t = (*state.npc_world.npcs[&mob_id].template).clone();
+            t.base_con = 1;
+            std::sync::Arc::new(t)
+        };
+        let mut low_seed = 1u64;
+        for s in 1..500u64 {
+            let mut probe = l2_hot_combat_core::CombatRng::new(s);
+            if probe.next_f64() < 0.05 {
+                low_seed = s;
+                break;
+            }
+        }
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
         let mut fly_out = Vec::new();
-        assert!(apply_fly_away_knockback(&mut state, player_id, mob_id, 250.0, &mut fly_out));
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(aura_cast);
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, 10_000, &mut fly_out);
+        let caster_after = state.hot_world.get_entity(player_id).unwrap();
+        assert_eq!(caster_after.x, caster_before.x, "aura caster must stay stationary");
         let after_pos = state.hot_world.get_entity(mob_id).unwrap();
-        let dist_moved = ((f64::from(after_pos.x - before_pos.x)).powi(2)
-            + (f64::from(after_pos.y - before_pos.y)).powi(2))
-        .sqrt();
-        assert!(dist_moved >= 1.0, "fly_away must displace target away from caster");
-        assert!(fly_out.iter().any(|cmd| {
-            matches!(cmd, OutboundCmd::Send(_, frame)
-                if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0xc5))
-        }), "fly_away must emit FlyToLocation (0xc5)");
+        assert!(after_pos.x.round() as i32 > bx, "fly_away aura must displace target away");
+        let fly_body = fly_out
+            .iter()
+            .find_map(|cmd| match cmd {
+                OutboundCmd::Send(_, frame) => {
+                    let b = l2_c4_protocol::unframe_body(frame).ok()?;
+                    (b.first().copied() == Some(0xc5)).then_some(b)
+                }
+                _ => None,
+            })
+            .expect("fly_away must emit FlyToLocation (0xc5)");
+        assert_eq!(fly_body[0], 0xc5);
+        let mut rd = l2_c4_protocol::PacketReader::new(&fly_body);
+        assert_eq!(rd.read_d().unwrap(), mob_id as i32);
+        let dest_x = rd.read_d().unwrap();
+        let dest_y = rd.read_d().unwrap();
+        let dest_z = rd.read_d().unwrap();
+        let cur_x = rd.read_d().unwrap();
+        let cur_y = rd.read_d().unwrap();
+        let cur_z = rd.read_d().unwrap();
+        assert_eq!((dest_x, dest_y, dest_z), (after_pos.x.round() as i32, after_pos.y.round() as i32, after_pos.z.round() as i32));
+        assert_eq!((cur_x, cur_y, cur_z), (bx, by, bz));
+        assert_eq!(cur_z, start_z, "cur_z must equal start_z, never 0");
     }
 }

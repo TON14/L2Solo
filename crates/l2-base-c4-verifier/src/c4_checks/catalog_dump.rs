@@ -3386,18 +3386,14 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     }
     // Category-wide abnormal resistance (`p_resist_abnormal_by_category`: 341, 342, 1338, 4122).
     let mut abn_cat_mods = EffectStatModifiers::default();
-    abn_cat_mods.apply_stat("buffVuln", 0.5);
     abn_cat_mods.apply_stat("debuffVuln", 0.7);
     let rule_341_abn = resolve_rule(341, 1, "Touch of Life", 0.0, 0.0, false, 40.0);
     let rule_1338_abn = resolve_rule(1338, 1, "Arcane Chaos", 0.0, 0.0, true, 600.0);
-    if stat_key_mutates_modifiers("buffVuln")
-        && stat_key_mutates_modifiers("debuffVuln")
-        && (abn_cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Buff) - 0.5).abs() < 1e-9
+    if stat_key_mutates_modifiers("debuffVuln")
         && (abn_cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Debuff) - 0.7).abs() < 1e-9
         && rule_341_abn.stats.iter().any(|(k, _)| k == "debuffVuln")
         && rule_1338_abn.stats.iter().any(|(k, _)| k == "debuffVuln")
         && effects_ast.called_fns.contains("abnormal_vuln_for_kind")
-        && effects_ast.read_members.contains("buff_vuln_mul")
         && effects_ast.read_members.contains("debuff_vuln_mul")
     {
         effect_ops.insert("p_resist_abnormal_by_category".to_string());
@@ -3439,17 +3435,25 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         &weak_tgt,
         &holy_atk,
     );
+    let dmg_mods_core_ast = extract_non_test_ast_symbols(
+        &repo_root
+            .join("crates")
+            .join("l2-hot-combat-core")
+            .join("src")
+            .join("damage_modifiers.rs"),
+    )?;
     if holy_atk.attack_attribute == l2_hot_combat_core::ATTACK_ATTR_HOLY
         && (holy_hit_mul - 1.25).abs() < 1e-9
         && rule_1043.stats.iter().any(|(k, _)| k == "attackAttrHoly")
-        && (skills_ast.called_fns.contains("skill_cast_modifier")
-            || combat_ast.called_fns.contains("combined_damage_modifier"))
+        && dmg_mods_core_ast.called_fns.contains("attack_attribute_trait")
+        && dmg_mods_core_ast.read_members.contains("attack_attribute")
     {
         effect_ops.insert("p_attack_attribute".to_string());
     }
     // Siege golem/cannon ownership registration (`i_register_siege_golem`: 13, 299).
     if summon_ast.called_fns.contains("register_siege_golem")
         && summon_ast.called_fns.contains("unregister_siege_golem")
+        && summon_ast.called_fns.contains("is_registered_siege_golem_for_door")
         && siege_ast.read_members.contains("registered_siege_golems")
         && l2_skills_core::lifecycle::is_siege_golem_summon_skill(13)
         && l2_skills_core::lifecycle::is_siege_golem_summon_skill(299)
@@ -3464,6 +3468,7 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         && l2_skills_core::lifecycle::compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, 0.0, 0.0)
             .is_none()
         && skills_ast.called_fns.contains("apply_fly_away_knockback")
+        && combat_ast.called_fns.contains("apply_fly_away_knockback")
         && skills_ast.called_fns.contains("compute_fly_away_destination")
         && skills_ast.called_fns.contains("encode_fly_to_location")
     {
@@ -3796,6 +3801,8 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
             .contains("check_level_range_for_skill")
         && l2_skills_core::lifecycle::check_level_range_for_skill(2168, 1) == Some((1, 19))
         && !l2_skills_core::lifecycle::target_level_range_holds(20, 1, 19);
+    // Currently all 8 modeled target_race skills in skill_rules_data.rs use undead_only;
+    // target_race_satisfied also accepts any C4 race string when configured.
     let target_race_edges_ok = skills_ast.called_fns.contains("required_target_race")
         && skills_ast.called_fns.contains("target_race_satisfied")
         && effects_ast.called_fns.contains("required_target_race")
@@ -6024,11 +6031,6 @@ mod tests {
             "op_wyvern",
             "op_use_firecracker",
             "check_level",
-            "p_resist_abnormal_by_category",
-            "p_abnormal_rate_limit",
-            "p_attack_attribute",
-            "i_register_siege_golem",
-            "i_fly_away",
             "target_race",
             "target_item_crystal_type",
             "op_resurrection",
@@ -6038,7 +6040,16 @@ mod tests {
             "check_sex",
             "target_my_pledge",
         ] {
-            assert!(op_conds.contains(&want_cond) || eff_ops.contains(&want_cond), "missing expected op/cond `{want_cond}`");
+            assert!(op_conds.contains(&want_cond), "missing expected operate cond `{want_cond}`");
+        }
+        for want_op in [
+            "p_resist_abnormal_by_category",
+            "p_abnormal_rate_limit",
+            "p_attack_attribute",
+            "i_register_siege_golem",
+            "i_fly_away",
+        ] {
+            assert!(eff_ops.contains(&want_op), "missing expected effect op `{want_op}`");
         }
         // Negative controls: deferred unimplemented operations must never be emitted.
         for forbid_op in [
@@ -6475,6 +6486,12 @@ const EXPAND_STORAGE_SKILL_ID: i32 = 1371;
         ] {
             fs::write(gs.join(name), stub).expect("write dummy source file");
         }
+        let dmg_core = tmp_repo
+            .join("crates")
+            .join("l2-hot-combat-core")
+            .join("src");
+        fs::create_dir_all(&dmg_core).expect("create dummy hot-combat-core src");
+        fs::write(dmg_core.join("damage_modifiers.rs"), stub).expect("write dummy damage_modifiers.rs");
 
         let caps = load_skill_engine_capabilities(&tmp_repo).expect("extract dummy capabilities");
 

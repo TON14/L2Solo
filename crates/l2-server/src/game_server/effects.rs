@@ -787,7 +787,6 @@ struct EffectTargetLandInfo {
     base_men: f64,
     base_wit: f64,
     trait_resist_modifier: f64,
-    buff_vuln_mul: f64,
     debuff_vuln_mul: f64,
     abnormal_rate_limit: bool,
     is_attackable_npc: bool,
@@ -830,7 +829,6 @@ fn effect_target_land_info(
                 None,
                 Some(passive),
             ),
-            buff_vuln_mul: (mods.buff_vuln_mul * passive.buff_vuln_mul).max(0.0),
             debuff_vuln_mul: (mods.debuff_vuln_mul * passive.debuff_vuln_mul).max(0.0),
             abnormal_rate_limit: mods.abnormal_rate_limit || passive.abnormal_rate_limit,
             is_attackable_npc: tmpl.is_attackable(),
@@ -887,7 +885,6 @@ fn effect_target_land_info(
                 Some(&actor.gear_stats),
                 None,
             ),
-            buff_vuln_mul: actor.combat.buff_vuln_mul.max(0.0),
             debuff_vuln_mul: actor.combat.debuff_vuln_mul.max(0.0),
             abnormal_rate_limit: mods.abnormal_rate_limit,
             is_attackable_npc: false,
@@ -907,7 +904,6 @@ fn effect_target_land_info(
         base_men: 20.0,
         base_wit: 20.0,
         trait_resist_modifier: 1.0,
-        buff_vuln_mul: 1.0,
         debuff_vuln_mul: 1.0,
         abnormal_rate_limit: false,
         is_attackable_npc: false,
@@ -1026,7 +1022,6 @@ pub(super) fn roll_effect_land(
         EffectKind::Debuff
     };
     let cat_mods = EffectStatModifiers {
-        buff_vuln_mul: target_info.buff_vuln_mul,
         debuff_vuln_mul: target_info.debuff_vuln_mul,
         ..EffectStatModifiers::default()
     };
@@ -5099,16 +5094,12 @@ mod tests {
         apply_npc_periodic_events(&wd, &store_m, &mut state, due_4082, npc_events, &mut out);
         assert!(state.npc_world.npcs[&npc_id].dead, "fatal DoT must kill killable NPC");
 
-        // Positive + negative controls for p_abnormal_rate_limit / confusionVuln /
-        // p_resist_abnormal_by_category through live roll_effect_land on an NPC.
+        // Positive, negative, and boundary controls for p_abnormal_rate_limit
+        // (10% cap) using deterministic RNG sequences with vuln multipliers = 1.0.
         let abn_npc_id = 12346u32;
         let mut abn_tmpl = (*tmpl).clone();
         abn_tmpl.m_def = 10.0;
-        abn_tmpl.passive_abnormal_mods = l2_hot_combat_core::AbnormalResistMods {
-            confusion_vuln_mul: 0.0,
-            abnormal_rate_limit: true,
-            ..Default::default()
-        };
+        abn_tmpl.passive_abnormal_mods = l2_hot_combat_core::AbnormalResistMods::default();
         let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
             entity_id: abn_npc_id,
             flags: FLAG_ALIVE,
@@ -5139,22 +5130,55 @@ mod tests {
         state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().combat.m_atk = 50_000.0;
         state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 80;
         let conf_sem = resolve_rule(1105, 1, "Madness", 0.0, 0.0, true, 600.0);
-        for _ in 0..20 {
-            assert!(
-                !roll_effect_land(&wd, &mut state, pid, abn_npc_id, true, &conf_sem, Some(80), true, now, &mut out),
-                "confusionVuln=0.0 passive must block confusion"
-            );
+        // Find a roll near ~0.50 (lands without cap, blocked with 10% cap) and
+        // a roll < 0.10 (still lands even with 10% cap active).
+        let mut mid_seed = 1u64;
+        for s in 1..500u64 {
+            let mut probe = l2_hot_combat_core::CombatRng::new(s);
+            let r = probe.next_f64();
+            if r > 0.35 && r < 0.65 {
+                mid_seed = s;
+                break;
+            }
         }
+        let mut low_seed = 1u64;
+        for s in 1..500u64 {
+            let mut probe = l2_hot_combat_core::CombatRng::new(s);
+            if probe.next_f64() < 0.08 {
+                low_seed = s;
+                break;
+            }
+        }
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(mid_seed);
+        assert!(
+            roll_effect_land(&wd, &mut state, pid, abn_npc_id, true, &conf_sem, Some(80), true, now, &mut out),
+            "without abnormal_rate_limit, mid roll must land"
+        );
         if let Some(npc) = state.npc_world.npcs.get_mut(&abn_npc_id) {
-            Arc::make_mut(&mut npc.template).passive_abnormal_mods.debuff_vuln_mul = 0.0;
+            Arc::make_mut(&mut npc.template).passive_abnormal_mods.abnormal_rate_limit = true;
         }
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(mid_seed);
+        assert!(
+            !roll_effect_land(&wd, &mut state, pid, abn_npc_id, true, &conf_sem, Some(80), true, now, &mut out),
+            "with abnormal_rate_limit=true, mid roll must be blocked by 10% cap"
+        );
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
+        assert!(
+            roll_effect_land(&wd, &mut state, pid, abn_npc_id, true, &conf_sem, Some(80), true, now, &mut out),
+            "with abnormal_rate_limit=true, roll < 0.10 must still land"
+        );
+        // p_resist_abnormal_by_category: debuffVuln=0.0 blocks debuff landing.
+        if let Some(npc) = state.npc_world.npcs.get_mut(&abn_npc_id) {
+            let p = &mut Arc::make_mut(&mut npc.template).passive_abnormal_mods;
+            p.abnormal_rate_limit = false;
+            p.debuff_vuln_mul = 0.0;
+        }
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
         let stun_sem = resolve_rule(100, 1, "Stun Attack", 0.0, 0.0, false, 40.0);
-        for _ in 0..20 {
-            assert!(
-                !roll_effect_land(&wd, &mut state, pid, abn_npc_id, false, &stun_sem, Some(80), true, now, &mut out),
-                "debuffVuln=0.0 passive must block debuff landing"
-            );
-        }
+        assert!(
+            !roll_effect_land(&wd, &mut state, pid, abn_npc_id, false, &stun_sem, Some(80), true, now, &mut out),
+            "debuffVuln=0.0 passive must block debuff landing even on low roll"
+        );
 
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db.display()));

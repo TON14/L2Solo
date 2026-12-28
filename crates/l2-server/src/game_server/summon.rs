@@ -1328,8 +1328,15 @@ pub(super) fn place_summon(
         ),
     );
     state.npc_world.owner_to_summon.insert(char_id, npc_id);
-    if l2_skills_core::lifecycle::is_siege_golem_summon_skill(def.self_id) {
-        super::siege::register_siege_golem(state, npc_id, char_id, def.self_id);
+    if l2_skills_core::lifecycle::is_siege_golem_summon_skill(def.self_id)
+        && !super::siege::register_siege_golem(state, npc_id, char_id, def.self_id)
+    {
+        state.npc_world.owner_to_summon.remove(&char_id);
+        state.npc_world.summons.remove(&npc_id);
+        state.npc_world.npcs.remove(&npc_id);
+        state.hot_world.remove_entity(npc_id);
+        state.aoi_grid.remove(npc_id);
+        return None;
     }
 
     // C4 fresh summons spawn in run/follow mode and play the client summon
@@ -3346,9 +3353,33 @@ pub(super) fn on_action_use_with_store(
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             }
-            let (Some(ssnap), Some(tsnap), Some((atk_radius, npc_run_spd))) = (
+            let target_is_door = super::siege::is_castle_door_id(state, target_u32);
+            let door_target_info = target_is_door
+                .then(|| super::siege::door_attack_target(state, target_u32))
+                .flatten();
+            if target_is_door
+                && (!super::siege::is_registered_siege_golem_for_door(state, npc_id, target_u32)
+                    || !door_target_info.is_some_and(|(attackable, dead, ..)| attackable && !dead))
+            {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            let (Some(ssnap), Some((tx, ty, tz, target_alive, door_radius)), Some((atk_radius, npc_run_spd))) = (
                 state.hot_world.get_entity(npc_id),
-                state.hot_world.get_entity(target_u32),
+                if let Some((_, dead, rad, dx, dy, dz)) = door_target_info {
+                    Some((dx, dy, dz, !dead, Some(rad)))
+                } else {
+                    state.hot_world.get_entity(target_u32).map(|ts| {
+                        (
+                            f64::from(ts.x),
+                            f64::from(ts.y),
+                            f64::from(ts.z),
+                            (ts.flags & FLAG_ALIVE) != 0,
+                            None,
+                        )
+                    })
+                },
                 state
                     .npc_world
                     .npcs
@@ -3359,19 +3390,19 @@ pub(super) fn on_action_use_with_store(
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             };
-            if (ssnap.flags & FLAG_ALIVE) == 0 || (tsnap.flags & FLAG_ALIVE) == 0 {
+            if (ssnap.flags & FLAG_ALIVE) == 0 || !target_alive {
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
             }
             let is_summon_target = state.npc_world.summons.contains_key(&target_u32);
-            if (!is_summon_target
+            if !target_is_door
+                && !is_summon_target
                 && state
                     .npc_world
                     .npcs
                     .get(&target_u32)
-                    .is_some_and(|t| !t.template.is_attackable()))
-                || super::siege::is_castle_door_id(state, target_u32)
+                    .is_some_and(|t| !t.template.is_attackable())
             {
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -3418,11 +3449,12 @@ pub(super) fn on_action_use_with_store(
                     f64::from(ssnap.y),
                     Some(ssnap.z.round() as i32),
                 )
-                || world_data.zones.is_in_peace_zone(
-                    f64::from(tsnap.x),
-                    f64::from(tsnap.y),
-                    Some(tsnap.z.round() as i32),
-                )
+                || (!target_is_door
+                    && world_data.zones.is_in_peace_zone(
+                        tx,
+                        ty,
+                        Some(tz.round() as i32),
+                    ))
             {
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -3463,11 +3495,14 @@ pub(super) fn on_action_use_with_store(
                     return;
                 }
             }
-            let target_radius = state
-                .npc_world
-                .npcs
-                .get(&target_u32)
-                .map(|t| t.template.radius.max(0.0))
+            let target_radius = door_radius
+                .or_else(|| {
+                    state
+                        .npc_world
+                        .npcs
+                        .get(&target_u32)
+                        .map(|t| t.template.radius.max(0.0))
+                })
                 .or_else(|| {
                     state
                         .char_to_conn
@@ -3495,17 +3530,17 @@ pub(super) fn on_action_use_with_store(
             let dist = distance_2d(
                 f64::from(ssnap.x),
                 f64::from(ssnap.y),
-                f64::from(tsnap.x),
-                f64::from(tsnap.y),
+                tx,
+                ty,
             );
             if dist > atk_radius + target_radius + 10.0 && can_move(&imp) {
                 let (dx, dy, dz) = action_stop_coords(
                     f64::from(ssnap.x),
                     f64::from(ssnap.y),
                     f64::from(ssnap.z),
-                    f64::from(tsnap.x),
-                    f64::from(tsnap.y),
-                    f64::from(tsnap.z),
+                    tx,
+                    ty,
+                    tz,
                     atk_radius,
                     false,
                 );
@@ -3729,13 +3764,16 @@ fn handle_servitor_offensive_skill(
         return;
     }
     let is_summon_target = state.npc_world.summons.contains_key(&target_u32);
+    let target_is_door = super::siege::is_castle_door_id(state, target_u32);
     if (!is_summon_target
+        && !target_is_door
         && state
             .npc_world
             .npcs
             .get(&target_u32)
             .is_some_and(|t| !t.template.is_attackable()))
-        || super::siege::is_castle_door_id(state, target_u32)
+        || (target_is_door
+            && !super::siege::is_registered_siege_golem_for_door(state, npc_id, target_u32))
     {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -4377,10 +4415,20 @@ pub(super) fn tick_summons(
                 start_follow_owner(state, npc_id, now_ms, outbound);
                 continue;
             };
-            let target_alive = state
-                .hot_world
-                .get_entity(target_id)
-                .is_some_and(|e| (e.flags & FLAG_ALIVE) != 0 && e.hp > 0.0);
+            let target_is_door = super::siege::is_castle_door_id(state, target_id);
+            let door_info = target_is_door
+                .then(|| super::siege::door_attack_target(state, target_id))
+                .flatten();
+            let target_alive = if let Some((attackable, dead, ..)) = door_info {
+                attackable
+                    && !dead
+                    && super::siege::is_registered_siege_golem_for_door(state, npc_id, target_id)
+            } else {
+                state
+                    .hot_world
+                    .get_entity(target_id)
+                    .is_some_and(|e| (e.flags & FLAG_ALIVE) != 0 && e.hp > 0.0)
+            };
             if !target_alive {
                 if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
                     n.state_attack = false;
@@ -4388,9 +4436,15 @@ pub(super) fn tick_summons(
                 start_follow_owner(state, npc_id, now_ms, outbound);
                 continue;
             }
-            let (Some(ssnap), Some(tsnap), Some(npc)) = (
+            let (Some(ssnap), Some((tx, ty, tz, door_radius)), Some(npc)) = (
                 state.hot_world.get_entity(npc_id),
-                state.hot_world.get_entity(target_id),
+                if let Some((_, _, rad, dx, dy, dz)) = door_info {
+                    Some((dx, dy, dz, Some(rad)))
+                } else {
+                    state.hot_world.get_entity(target_id).map(|ts| {
+                        (f64::from(ts.x), f64::from(ts.y), f64::from(ts.z), None)
+                    })
+                },
                 state.npc_world.npcs.get(&npc_id),
             ) else {
                 continue;
@@ -4411,11 +4465,12 @@ pub(super) fn tick_summons(
                 f64::from(ssnap.x),
                 f64::from(ssnap.y),
                 Some(ssnap.z.round() as i32),
-            ) || world_data.zones.is_in_peace_zone(
-                f64::from(tsnap.x),
-                f64::from(tsnap.y),
-                Some(tsnap.z.round() as i32),
-            );
+            ) || (!target_is_door
+                && world_data.zones.is_in_peace_zone(
+                    tx,
+                    ty,
+                    Some(tz.round() as i32),
+                ));
             let interaction_blocked = !super::arena::check_arena_interaction(
                 state,
                 owner_id,
@@ -4441,11 +4496,14 @@ pub(super) fn tick_summons(
             }
             let imp = super::effects::npc_impairments(state, npc_id, now_ms);
             let atk_radius = f64::from(npc.template.atk_radius.max(40));
-            let target_radius = state
-                .npc_world
-                .npcs
-                .get(&target_id)
-                .map(|t| t.template.radius.max(0.0))
+            let target_radius = door_radius
+                .or_else(|| {
+                    state
+                        .npc_world
+                        .npcs
+                        .get(&target_id)
+                        .map(|t| t.template.radius.max(0.0))
+                })
                 .or_else(|| {
                     state
                         .char_to_conn
@@ -4457,8 +4515,8 @@ pub(super) fn tick_summons(
             let dist = distance_2d(
                 f64::from(ssnap.x),
                 f64::from(ssnap.y),
-                f64::from(tsnap.x),
-                f64::from(tsnap.y),
+                tx,
+                ty,
             );
             let hungry_mul = if state.npc_world.summons.get(&npc_id).is_some_and(is_pet_hungry) {
                 0.5
@@ -4478,9 +4536,9 @@ pub(super) fn tick_summons(
                         f64::from(ssnap.x),
                         f64::from(ssnap.y),
                         f64::from(ssnap.z),
-                        f64::from(tsnap.x),
-                        f64::from(tsnap.y),
-                        f64::from(tsnap.z),
+                        tx,
+                        ty,
+                        tz,
                         atk_radius,
                         false,
                     );
@@ -4548,19 +4606,25 @@ pub(super) fn tick_summons(
                 false,
             ) * hungry_mul)
                 .max(1.0);
-            let target_p_def = state
-                .npc_world
-                .npcs
-                .get(&target_id)
-                .map(|t| t.template.p_def)
-                .or_else(|| {
-                    state
-                        .char_to_conn
-                        .get(&i64::from(target_id))
-                        .and_then(|tc| state.sessions.get(tc))
-                        .and_then(|s| s.actor.as_ref().map(|a| a.combat.p_def))
-                })
-                .unwrap_or(50.0);
+            let target_p_def = if target_is_door {
+                super::siege::door_p_def(state, target_id)
+                    .map(f64::from)
+                    .unwrap_or(50.0)
+            } else {
+                state
+                    .npc_world
+                    .npcs
+                    .get(&target_id)
+                    .map(|t| t.template.p_def)
+                    .or_else(|| {
+                        state
+                            .char_to_conn
+                            .get(&i64::from(target_id))
+                            .and_then(|tc| state.sessions.get(tc))
+                            .and_then(|s| s.actor.as_ref().map(|a| a.combat.p_def))
+                    })
+                    .unwrap_or(50.0)
+            };
             let dmg = calc_melee_damage(
                 p_atk,
                 base_p_atk_rnd,
@@ -10362,5 +10426,73 @@ mod tests {
             validate_summon_use(&world_data, &store, &state, i64::from(player_id), golem_def, golem_lv, &golem_sem).is_ok(),
             "Summon Siege Golem (13) must succeed for attacker inside Gludio battlefield outside castle grounds"
         );
+
+        // End-to-end siege golem door attack via place_summon -> on_action_use(0x10) -> tick_summons.
+        let mut out_sg = Vec::new();
+        // Negative control: place_summon for golem skill 13 outside active siege rolls back completely.
+        state.npc_world.siege_runtime.active_castles.remove(&gludio_id);
+        if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == gludio_id) {
+            c.active = false;
+        }
+        let placed_fail = place_summon(&world_data, &mut state, 1, i64::from(player_id), golem_def, golem_lv, 12251, 50_000, 2000.0, &mut out_sg);
+        assert!(placed_fail.is_none(), "golem summon must fail and roll back when siege is inactive");
+        assert!(state.npc_world.owner_to_summon.get(&i64::from(player_id)).is_none());
+
+        // Positive control: active siege registers golem, allows 0x10 attack on castle door, and damages it.
+        if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == gludio_id) {
+            c.active = true;
+        }
+        state.npc_world.siege_runtime.active_castles.insert(gludio_id);
+        let golem_oid = place_summon(&world_data, &mut state, 1, i64::from(player_id), golem_def, golem_lv, 12251, 50_000, 2000.0, &mut out_sg)
+            .expect("registered siege golem must spawn during active siege");
+        assert!(super::siege::is_registered_siege_golem(&state, golem_oid));
+        let door_oid = 900_999u32;
+        state.npc_world.siege_runtime.doors.insert(
+            door_oid,
+            super::siege::CastleDoorState {
+                object_id: door_oid,
+                castle_id: gludio_id,
+                door_id: 19160099,
+                group: "outer",
+                x: f64::from(bf_x) + 30.0,
+                y: f64::from(bf_y),
+                z: f64::from(bf_z),
+                hp: 50_000,
+                max_hp: 50_000,
+                open: false,
+                default_open: false,
+                invulnerable: false,
+                p_def: 100,
+            },
+        );
+        state.sessions.get_mut(&1).unwrap().target_id = Some(door_oid as i32);
+        let _ = state.hot_world.set_position(golem_oid, bf_x, bf_y, bf_z);
+        // Unregistered/non-golem negative control: temporarily remove registration -> 0x10 rejects door.
+        super::siege::unregister_siege_golem(&mut state, golem_oid);
+        out_sg.clear();
+        on_action_use_with_store(&world_data, &mut state, 1, 0x10, false, Some(&store), &mut out_sg);
+        assert!(
+            state.npc_world.summons[&golem_oid].attack_target_id.is_none(),
+            "unregistered summon must not lock onto castle door"
+        );
+        // Re-register -> 0x10 accepts castle door -> tick_summons deals real door damage.
+        assert!(super::siege::register_siege_golem(&mut state, golem_oid, i64::from(player_id), 13));
+        out_sg.clear();
+        on_action_use_with_store(&world_data, &mut state, 1, 0x10, false, Some(&store), &mut out_sg);
+        assert_eq!(state.npc_world.summons[&golem_oid].attack_target_id, Some(door_oid));
+        tick_summons(&world_data, &store, &mut state, 50_100, &mut out_sg);
+        assert!(
+            state.npc_world.siege_runtime.doors[&door_oid].hp < 50_000,
+            "registered siege golem must damage castle door through tick_summons"
+        );
+        // Switched-clan negative control: owner changes clan -> next tick drops door target & unregisters.
+        let hp_before = state.npc_world.siege_runtime.doors[&door_oid].hp;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = 9999;
+        if let Some(s) = state.npc_world.summons.get_mut(&golem_oid) {
+            s.next_attack_ms = 0;
+        }
+        tick_summons(&world_data, &store, &mut state, 60_000, &mut out_sg);
+        assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].hp, hp_before);
+        assert_ne!(state.npc_world.summons[&golem_oid].attack_target_id, Some(door_oid));
     }
 }

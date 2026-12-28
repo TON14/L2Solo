@@ -266,7 +266,7 @@ fn evaluate_item_and_env_conds(
             .lock()
             .ok()
             .and_then(|st| st.character_by_id(char_id).map(|ch| ch.sex));
-        if actual_sex.is_some_and(|sex| !check_sex_satisfied(required_sex, sex)) {
+        if !actual_sex.is_some_and(|sex| check_sex_satisfied(required_sex, sex)) {
             return Some("This item cannot be used by your character's gender.".to_string());
         }
     }

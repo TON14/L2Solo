@@ -2645,7 +2645,6 @@ pub(super) fn door_attack_target(
 
 /// Applies attack damage to a castle door during an active siege.
 /// Rejects hits during peace or from non-attacking clans (owners/defenders/unregistered).
-#[cfg(test)]
 pub(super) fn apply_damage_to_door(
     state: &mut WorldState,
     attacker_id: u32,
@@ -2686,21 +2685,41 @@ pub(super) fn apply_damage_to_door_with_pre_attack(
     if !is_castle_siege_active(state, castle_id) {
         return 0;
     }
-    let attacker_clan = state
+    let attacker_clan = if let Some(&(reg_castle, reg_clan)) = state
         .npc_world
         .siege_runtime
         .registered_siege_golems
         .get(&attacker_id)
-        .filter(|&&(reg_castle, _)| reg_castle == castle_id)
-        .map(|&(_, reg_clan)| reg_clan)
-        .unwrap_or_else(|| {
+    {
+        if reg_castle != castle_id {
+            return 0;
+        }
+        // Re-verify the summon owner's live clan still matches the registered
+        // attacking clan; reject and unregister if they left or switched clans.
+        let live_clan = state
+            .npc_world
+            .summons
+            .get(&attacker_id)
+            .and_then(|s| state.char_to_conn.get(&s.owner_char_id))
+            .and_then(|conn| state.sessions.get(conn))
+            .and_then(|sess| sess.actor.as_ref().map(|a| a.clan_id));
+        if live_clan != Some(reg_clan) {
             state
-                .char_to_conn
-                .get(&i64::from(attacker_id))
-                .and_then(|cid| state.sessions.get(cid))
-                .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
-                .unwrap_or(0)
-        });
+                .npc_world
+                .siege_runtime
+                .registered_siege_golems
+                .remove(&attacker_id);
+            return 0;
+        }
+        reg_clan
+    } else {
+        state
+            .char_to_conn
+            .get(&i64::from(attacker_id))
+            .and_then(|cid| state.sessions.get(cid))
+            .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
+            .unwrap_or(0)
+    };
     let attacker_pos = state
         .hot_world
         .get_entity(attacker_id)
@@ -3025,6 +3044,76 @@ pub(super) fn register_siege_golem(
         .registered_siege_golems
         .insert(summon_object_id, (castle_id, clan_id));
     true
+}
+
+/// Returns the defense (`p_def`) of a live castle door.
+pub(super) fn door_p_def(state: &WorldState, door_object_id: u32) -> Option<i32> {
+    state
+        .npc_world
+        .siege_runtime
+        .doors
+        .get(&door_object_id)
+        .map(|d| d.p_def)
+}
+
+/// Returns `true` when `attacker_clan` may currently attack `door_object_id`
+/// during an active siege (checks active siege, intact non-invulnerable door,
+/// and attacker clan status).
+pub(super) fn is_castle_door_attackable_by_clan(
+    state: &WorldState,
+    door_object_id: u32,
+    attacker_clan: i64,
+    attacker_pos: Option<(f64, f64, f64)>,
+) -> bool {
+    let Some(door) = state.npc_world.siege_runtime.doors.get(&door_object_id) else {
+        return false;
+    };
+    is_castle_siege_active(state, door.castle_id)
+        && !door.is_destroyed()
+        && !door.invulnerable
+        && is_castle_attacker(state, door.castle_id, attacker_clan, attacker_pos)
+}
+
+/// Returns `true` when `summon_object_id` is a registered siege golem/cannon
+/// whose owner's live clan is still an active attacker on `door_object_id`'s castle.
+pub(super) fn is_registered_siege_golem_for_door(
+    state: &WorldState,
+    summon_object_id: u32,
+    door_object_id: u32,
+) -> bool {
+    let Some(&(reg_castle, reg_clan)) = state
+        .npc_world
+        .siege_runtime
+        .registered_siege_golems
+        .get(&summon_object_id)
+    else {
+        return false;
+    };
+    let Some(door) = state.npc_world.siege_runtime.doors.get(&door_object_id) else {
+        return false;
+    };
+    if door.castle_id != reg_castle
+        || !is_castle_siege_active(state, reg_castle)
+        || door.is_destroyed()
+        || door.invulnerable
+    {
+        return false;
+    }
+    let live_clan = state
+        .npc_world
+        .summons
+        .get(&summon_object_id)
+        .and_then(|s| state.char_to_conn.get(&s.owner_char_id))
+        .and_then(|conn| state.sessions.get(conn))
+        .and_then(|sess| sess.actor.as_ref().map(|a| a.clan_id));
+    if live_clan != Some(reg_clan) {
+        return false;
+    }
+    let pos = state
+        .hot_world
+        .get_entity(summon_object_id)
+        .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)));
+    is_castle_attacker(state, reg_castle, reg_clan, pos)
 }
 
 /// Removes a siege golem registration on death, unsummon, or despawn.
@@ -7415,9 +7504,22 @@ mod tests {
             let cz = ((bf.bounds[2] + bf.bounds[5]) / 2.0) as f32;
             let _ = state.hot_world.set_position(attacker_id as u32, cx, cy, cz);
         }
+        state.npc_world.summons.insert(
+            golem_oid,
+            super::summon::SummonState::new_servitor(
+                attacker_id, 13, super::summon::SummonControlMode::Idle, false, 60_000, 60_000, 1000, 1000, 0, 0, 0, 0, 0, 0,
+            ),
+        );
         assert!(register_siege_golem(&mut state, golem_oid, attacker_id, 13));
         assert!(is_registered_siege_golem(&state, golem_oid));
         assert_eq!(apply_damage_to_door(&mut state, golem_oid, door_oid, 500, &mut out), 500);
+        // Switching the owner's live clan must reject door damage and unregister the golem.
+        state.sessions.get_mut(&2).unwrap().actor.as_mut().unwrap().clan_id = owner_clan;
+        assert_eq!(apply_damage_to_door(&mut state, golem_oid, door_oid, 500, &mut out), 0);
+        assert!(!is_registered_siege_golem(&state, golem_oid));
+        // Positive re-check with matching live clan + explicit unregister.
+        state.sessions.get_mut(&2).unwrap().actor.as_mut().unwrap().clan_id = atk_clan;
+        assert!(register_siege_golem(&mut state, golem_oid, attacker_id, 13));
         unregister_siege_golem(&mut state, golem_oid);
         assert!(!is_registered_siege_golem(&state, golem_oid));
         assert_eq!(apply_damage_to_door(&mut state, golem_oid, door_oid, 500, &mut out), 0);
