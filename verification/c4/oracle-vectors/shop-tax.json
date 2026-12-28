@@ -1108,8 +1108,8 @@
       },
       "expected": {
         "tribute": 0,
-        "sellerCredit": 75,
-        "sellerTreasury": 75,
+        "sellerCredit": 45,
+        "sellerTreasury": 45,
         "adenCredit": 0,
         "adenTreasury": 0
       },
@@ -1150,8 +1150,8 @@
       },
       "expected": {
         "tribute": 0,
-        "sellerCredit": 75,
-        "sellerTreasury": 75,
+        "sellerCredit": 45,
+        "sellerTreasury": 45,
         "adenCredit": 0,
         "adenTreasury": 0
       },
@@ -1191,11 +1191,11 @@
         "tax": 75
       },
       "expected": {
-        "tribute": 3,
-        "sellerCredit": 72,
-        "sellerTreasury": 72,
-        "adenCredit": 3,
-        "adenTreasury": 3
+        "tribute": 11,
+        "sellerCredit": 34,
+        "sellerTreasury": 34,
+        "adenCredit": 11,
+        "adenTreasury": 11
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -1234,8 +1234,8 @@
       },
       "expected": {
         "tribute": 11,
-        "sellerCredit": 64,
-        "sellerTreasury": 64,
+        "sellerCredit": 34,
+        "sellerTreasury": 34,
         "adenCredit": 11,
         "adenTreasury": 11
       },
@@ -1275,11 +1275,11 @@
         "tax": 75
       },
       "expected": {
-        "tribute": 3,
+        "tribute": 11,
         "sellerCredit": 5,
         "sellerTreasury": 2147483647,
-        "adenCredit": 3,
-        "adenTreasury": 3
+        "adenCredit": 11,
+        "adenTreasury": 11
       },
       "provenance": {
         "method": "reference_formula_checked_against_js",
@@ -1317,9 +1317,9 @@
         "tax": 75
       },
       "expected": {
-        "tribute": 3,
-        "sellerCredit": 72,
-        "sellerTreasury": 72,
+        "tribute": 11,
+        "sellerCredit": 34,
+        "sellerTreasury": 34,
         "adenCredit": 1,
         "adenTreasury": 2147483647
       },
@@ -1359,7 +1359,7 @@
         "tax": 75
       },
       "expected": {
-        "tribute": 3,
+        "tribute": 11,
         "sellerCredit": 0,
         "sellerTreasury": 2147483647,
         "adenCredit": 0,
@@ -1444,8 +1444,8 @@
       },
       "expected": {
         "tribute": 0,
-        "sellerCredit": 75,
-        "sellerTreasury": 85,
+        "sellerCredit": 45,
+        "sellerTreasury": 55,
         "adenCredit": 0,
         "adenTreasury": 10
       },

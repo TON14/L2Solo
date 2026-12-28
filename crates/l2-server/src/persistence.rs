@@ -13878,10 +13878,12 @@ impl WorldStore {
 
     /// Atomically sells crops to a castle's active manor procure list (period 0).
     /// Resolves `reward_type` -> `(reward_item_id, reward_item_price)` inside the
-    /// `IMMEDIATE` transaction, draws first from `reservedBudget - spentBudget`
+    /// `IMMEDIATE` transaction, debits any cross-territory 5% commission from the
+    /// seller's Adena inventory (failing atomically with zero mutation if the
+    /// seller lacks Adena), draws first from `reservedBudget - spentBudget`
     /// (debiting `castle_sieges.treasury` only for any unreserved excess so total
-    /// castle Adena outflow matches `cost + commission` exactly once), and credits
-    /// the reward item with `i32::MAX`-safe multi-stack splitting and capacity/weight checks.
+    /// castle Adena outflow matches `cost` exactly once), and credits the reward
+    /// item with `i32::MAX`-safe multi-stack splitting and capacity/weight checks.
     #[allow(clippy::too_many_arguments)]
     pub fn manor_sell_crop(
         &mut self,
@@ -13974,6 +13976,10 @@ impl WorldStore {
                 io::ErrorKind::InvalidInput,
                 "manor crop trade rejected",
             ));
+        }
+
+        if trade.commission > 0 {
+            tx_debit_adena(&tx, character_id, trade.commission)?;
         }
 
         let crop_mass = item_mass(world_data.as_deref(), crop_id as u32);

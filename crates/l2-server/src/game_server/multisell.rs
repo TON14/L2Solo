@@ -1227,7 +1227,8 @@ mod tests {
             c.tax_percent = 15;
         }
 
-        // Positive control: exchange Saber +3 + 1150 Adena -> Hand Axe +3 + 150 castle treasury.
+        // Positive control: exchange Saber +3 + 1150 Adena -> Hand Axe +3.
+        // Giran sysget_rate = 75% (Aden unowned): credited gross = trunc(150 * 25 / 100) = 37.
         out.clear();
         runtime.on_multi_sell_choose(&mut state, 1, 1001, 100_003, 1, &mut out);
         let st = store.lock().unwrap();
@@ -1238,9 +1239,9 @@ mod tests {
         let adena_left: i64 = after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum();
         assert_eq!(adena_left, 850, "2000 - (1000 + 150 tax) = 850");
         let castle = state.sim.sieges.iter().find(|c| c.id == giran_castle_id).unwrap();
-        assert_eq!(castle.treasury, 150, "castle treasury credited 150 tax");
+        assert_eq!(castle.treasury, 37, "Giran treasury credited trunc(150 * 25 / 100) = 37");
         let income_24h = st.castle_tax_income_24h(state.epoch_now_ms()).unwrap();
-        assert_eq!(income_24h.get(&giran_castle_id).copied(), Some(150));
+        assert_eq!(income_24h.get(&giran_castle_id).copied(), Some(37));
         drop(st);
 
         // Cross-NPC allowlist: Pushkin (7300) refuses Galladucci (7097) and another smith's station (7846).
@@ -2013,6 +2014,10 @@ mod tests {
         assert_eq!(r.read_h().unwrap(), 0);
 
         // (b) Real SQLite settlement for non-Adena entry (debit Stem + Adena tax + treasury/income).
+        // Giran sysget_rate = 75% (Aden unowned): credited gross = trunc(tax * 25 / 100).
+        let expected_credit = (expected_tax * 25) / 100;
+        let explicit_credit = (150 * 25) / 100;
+        let huge_credit = (huge_expected_tax * 25) / 100;
         out.clear();
         runtime.execute_multisell_choose_entry(
             &mut state, 1, ch.id, &non_adena_entry, 1, false, Some(quote), f64::MAX, false, None, &mut out,
@@ -2023,11 +2028,11 @@ mod tests {
             assert_eq!(after.items.iter().filter(|i| i.self_id == 1864).map(|i| i.amount).sum::<i64>(), total_stems - 100);
             assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), total_adena - expected_tax);
             assert_eq!(after.items.iter().filter(|i| i.self_id == 156).count(), 1);
-            assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_tax));
-            assert_eq!(state.sim.sieges.iter().find(|c| c.id == giran_id).unwrap().treasury, expected_tax);
+            assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_credit));
+            assert_eq!(state.sim.sieges.iter().find(|c| c.id == giran_id).unwrap().treasury, expected_credit);
         }
 
-        // (c) Real SQLite settlement for explicit Adena entry (no double-tax: +150 only).
+        // (c) Real SQLite settlement for explicit Adena entry (no double-tax: +37 credit on 150 tax).
         out.clear();
         runtime.execute_multisell_choose_entry(
             &mut state, 1, ch.id, &explicit_adena_entry, 1, false, Some(quote), f64::MAX, false, None, &mut out,
@@ -2037,7 +2042,7 @@ mod tests {
             let after = st.character_by_id(ch.id).unwrap();
             assert_eq!(after.items.iter().filter(|i| i.self_id == 1864).map(|i| i.amount).sum::<i64>(), total_stems - 110);
             assert_eq!(after.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), total_adena - expected_tax - 1_150);
-            assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_tax + 150));
+            assert_eq!(st.castle_tax_income_24h(state.epoch_now_ms()).unwrap().get(&giran_id).copied(), Some(expected_credit + explicit_credit));
         }
 
         // (d) Real SQLite settlement for ref_base_total > MAX_ADENA whose tax fits in MAX_ADENA.
@@ -2045,7 +2050,7 @@ mod tests {
         runtime.execute_multisell_choose_entry(
             &mut state, 1, ch.id, &huge_entry, 1, false, Some(quote), f64::MAX, false, None, &mut out,
         );
-        let expected_treasury = expected_tax + 150 + huge_expected_tax;
+        let expected_treasury = expected_credit + explicit_credit + huge_credit;
         {
             let st = store.lock().unwrap();
             let after = st.character_by_id(ch.id).unwrap();

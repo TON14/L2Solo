@@ -1234,7 +1234,7 @@ pub(super) fn handle_bypass_manor(
                                 store,
                                 castle,
                                 now_ms,
-                                "Crop sale failed (check crops, quota, treasury, or bag space).",
+                                "Crop sale failed (check crops, Adena for cross-territory fee, quota, treasury, or bag space).",
                             )
                         }
                         None => render_crop_info_html(
@@ -1828,7 +1828,8 @@ pub(in crate::game_server) mod tests {
             let buy = st.manor_buy_seed(i64::from(player_id), 1, 5016, 5, 0, 100_000.0).unwrap();
             assert_eq!((buy.cost, buy.treasury_after, buy.remaining_qty), (500, 100_500, 5));
 
-            // Sell 10 crops cross-territory: cost 500, commission 25 (5% floor), treasury -= 525 -> 99_975
+            // Sell 10 crops cross-territory: cost 500 charged to castle treasury (100_500 -> 100_000),
+            // 5% commission (25) debited from seller Adena (9_500 -> 9_475).
             let sell = st
                 .manor_sell_crop(
                     i64::from(player_id),
@@ -1847,7 +1848,17 @@ pub(in crate::game_server) mod tests {
                 .unwrap();
             assert_eq!(
                 (sell.cost, sell.commission, sell.treasury_after, sell.reward_amount, sell.remaining_qty),
-                (500, 25, 99_975, 50, 10)
+                (500, 25, 100_000, 50, 10)
+            );
+            assert_eq!(
+                st.character_by_id(i64::from(player_id))
+                    .unwrap()
+                    .items
+                    .iter()
+                    .filter(|i| i.self_id == 57)
+                    .map(|i| i.amount)
+                    .sum::<i64>(),
+                9_475
             );
 
             // Config window gating: 19:59 (71_940_000) rejected, 20:00 (72_000_000) accepted
@@ -1857,14 +1868,14 @@ pub(in crate::game_server) mod tests {
             // Bad reward_type rejected
             assert!(st.manor_configure_crop(1, 5073, 10, 50, 3, 9000, 72_000_000).is_err());
 
-            // Seed reservedBudget = 1000 so turnover refunds max(0, 1000 - 525) = 475
+            // Seed reservedBudget = 1000 so turnover refunds max(0, 1000 - 500) = 500
             st.save_manor_state(&ManorStateRow {
                 castle_id: 1,
                 next_turnover_ms: 72_360_000,
                 last_turnover_ms: 0,
                 approved: true,
                 reserved_budget: 1_000,
-                spent_budget: 525,
+                spent_budget: 500,
             })
             .unwrap();
         }
@@ -1875,7 +1886,7 @@ pub(in crate::game_server) mod tests {
         let st = store.lock().unwrap();
         let fin = st.load_castle_finance().unwrap();
         let gludio = fin.iter().find(|f| f.castle_id == 1).unwrap();
-        assert_eq!(gludio.treasury, 99_975 + 475, "turnover must refund unspent reserve");
+        assert_eq!(gludio.treasury, 100_000 + 500, "turnover must refund unspent reserve");
         let prod_after = st.load_manor_production(1, 0).unwrap();
         assert_eq!(prod_after.len(), 1);
         assert_eq!((prod_after[0].seed_id, prod_after[0].start_produce), (5016, 10));
@@ -2222,6 +2233,81 @@ pub(in crate::game_server) mod tests {
         assert_eq!(split[0].amount, i64::from(i32::MAX));
         assert_eq!(split[1].amount, 5);
         let _ = world;
+    }
+
+    #[test]
+    fn manor_cross_territory_commission_debits_seller_adena_atomically() {
+        let (_world, store, _state, _conn_id, player_id) = setup_fixture();
+        give_item(&store, player_id, 5073, 10);
+        give_item(&store, player_id, 57, 24);
+        let mut st = store.lock().unwrap();
+        // Treasury equals exact crop cost (500), less than cost + commission (525).
+        st.save_castle_finance(&[CastleFinanceUpdate {
+            castle_id: 1,
+            tax_percent: 5,
+            treasury: 500,
+        }])
+        .unwrap();
+        st.upsert_manor_procure(&ManorProcureRow {
+            castle_id: 1,
+            crop_id: 5073,
+            can_buy: 10,
+            start_buy: 10,
+            price: 50,
+            reward_type: 1,
+            period: 0,
+        })
+        .unwrap();
+        // Negative control: seller has 24 Adena < 25 commission -> atomic rollback.
+        assert!(st
+            .manor_sell_crop(i64::from(player_id), 1, 5073, 10, 1864, 10, 1878, 25, true, 0, 100_000.0, 72_000_000)
+            .is_err());
+        let ch_after_fail = st.character_by_id(i64::from(player_id)).unwrap();
+        assert_eq!(ch_after_fail.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 24);
+        assert_eq!(ch_after_fail.items.iter().filter(|i| i.self_id == 5073).map(|i| i.amount).sum::<i64>(), 10);
+        assert_eq!(st.load_castle_finance().unwrap()[0].treasury, 500);
+        assert_eq!(st.load_manor_procure(1, 0).unwrap()[0].can_buy, 10);
+
+        // Positive control: +1 Adena (25 total) succeeds; seller Adena -> 0, treasury -> 0 (cost 500 only).
+        st.add_item(
+            i64::from(player_id),
+            AddItemSpec { self_id: 57, name: "Adena".into(), amount: 1, enchant: 0, slot: 0, stackable: true },
+        )
+        .unwrap();
+        let out = st
+            .manor_sell_crop(i64::from(player_id), 1, 5073, 10, 1864, 10, 1878, 25, true, 0, 100_000.0, 72_000_000)
+            .unwrap();
+        assert_eq!((out.cost, out.commission, out.treasury_after, out.reward_amount, out.remaining_qty), (500, 25, 0, 50, 0));
+        let ch_after_ok = st.character_by_id(i64::from(player_id)).unwrap();
+        assert_eq!(ch_after_ok.items.iter().filter(|i| i.self_id == 57).map(|i| i.amount).sum::<i64>(), 0);
+        assert_eq!(ch_after_ok.items.iter().filter(|i| i.self_id == 1864).map(|i| i.amount).sum::<i64>(), 50);
+
+        // Same-territory sale with 0 seller Adena charges 0 commission.
+        st.add_item(
+            i64::from(player_id),
+            AddItemSpec { self_id: 5073, name: "Crop".into(), amount: 1, enchant: 0, slot: 0, stackable: true },
+        )
+        .unwrap();
+        st.save_castle_finance(&[CastleFinanceUpdate {
+            castle_id: 1,
+            tax_percent: 5,
+            treasury: 50,
+        }])
+        .unwrap();
+        st.upsert_manor_procure(&ManorProcureRow {
+            castle_id: 1,
+            crop_id: 5073,
+            can_buy: 1,
+            start_buy: 1,
+            price: 50,
+            reward_type: 1,
+            period: 0,
+        })
+        .unwrap();
+        let same = st
+            .manor_sell_crop(i64::from(player_id), 1, 5073, 1, 1864, 10, 1878, 25, false, 0, 100_000.0, 72_000_000)
+            .unwrap();
+        assert_eq!((same.cost, same.commission, same.treasury_after, same.reward_amount), (50, 0, 0, 5));
     }
 
     #[test]

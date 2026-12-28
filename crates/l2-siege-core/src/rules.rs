@@ -639,10 +639,38 @@ pub fn select_siege_restart_destination(
     }
 }
 
-/// Maximum distance to cast Seal of Ruler (`siege.artifacts_and_capture`).
-pub const SEAL_OF_RULER_MAX_DISTANCE: i64 = 120;
+/// Maximum cast-start distance to begin Seal of Ruler (`siege.artifacts_and_capture`).
+pub const SEAL_OF_RULER_MAX_DISTANCE: i64 = 85;
+/// Maximum effective distance while completing an active Seal of Ruler cast.
+pub const SEAL_OF_RULER_EFFECTIVE_RANGE: i64 = 400;
 
-/// Checks Seal of Ruler cast preconditions.
+/// Checks Seal of Ruler preconditions against an explicit maximum distance.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn check_seal_of_ruler_within(
+    attacker: bool,
+    leader: bool,
+    level: i32,
+    distance: i64,
+    max_distance: i64,
+    line_of_sight: bool,
+    outer_door_open: bool,
+    required_inner_open: bool,
+    already_own_seal: bool,
+) -> bool {
+    attacker
+        && leader
+        && level >= MIN_CLAN_LEVEL
+        && distance >= 0
+        && max_distance >= 0
+        && distance <= max_distance
+        && line_of_sight
+        && outer_door_open
+        && required_inner_open
+        && !already_own_seal
+}
+
+/// Checks Seal of Ruler cast-start preconditions (`SEAL_OF_RULER_MAX_DISTANCE`).
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub fn check_seal_of_ruler(
@@ -655,15 +683,17 @@ pub fn check_seal_of_ruler(
     required_inner_open: bool,
     already_own_seal: bool,
 ) -> bool {
-    attacker
-        && leader
-        && level >= MIN_CLAN_LEVEL
-        && distance >= 0
-        && distance <= SEAL_OF_RULER_MAX_DISTANCE
-        && line_of_sight
-        && outer_door_open
-        && required_inner_open
-        && !already_own_seal
+    check_seal_of_ruler_within(
+        attacker,
+        leader,
+        level,
+        distance,
+        SEAL_OF_RULER_MAX_DISTANCE,
+        line_of_sight,
+        outer_door_open,
+        required_inner_open,
+        already_own_seal,
+    )
 }
 
 /// Evaluates siege guard respawn gating (`siege.structures_and_guards`).
@@ -757,16 +787,39 @@ mod tests {
         assert_eq!(cap.former_owners_include_previous, vec![9, 3]);
 
         assert!(check_seal_of_ruler(true, true, 4, 0, true, true, true, false));
-        assert!(check_seal_of_ruler(true, true, 4, 120, true, true, true, false));
-        assert!(!check_seal_of_ruler(true, true, 4, 121, true, true, true, false));
+        assert!(check_seal_of_ruler(true, true, 4, 85, true, true, true, false));
+        assert!(!check_seal_of_ruler(true, true, 4, 86, true, true, true, false));
+        assert!(!check_seal_of_ruler(true, true, 4, 120, true, true, true, false));
         assert!(!check_seal_of_ruler(true, true, 4, -1, true, true, true, false));
-        assert!(!check_seal_of_ruler(false, true, 4, 100, true, true, true, false));
-        assert!(!check_seal_of_ruler(true, false, 4, 100, true, true, true, false));
-        assert!(!check_seal_of_ruler(true, true, 3, 100, true, true, true, false));
-        assert!(!check_seal_of_ruler(true, true, 4, 100, false, true, true, false));
-        assert!(!check_seal_of_ruler(true, true, 4, 100, true, false, true, false));
-        assert!(!check_seal_of_ruler(true, true, 4, 100, true, true, false, false));
-        assert!(!check_seal_of_ruler(true, true, 4, 100, true, true, true, true));
+        assert!(!check_seal_of_ruler(false, true, 4, 80, true, true, true, false));
+        assert!(!check_seal_of_ruler(true, false, 4, 80, true, true, true, false));
+        assert!(!check_seal_of_ruler(true, true, 3, 80, true, true, true, false));
+        assert!(!check_seal_of_ruler(true, true, 4, 80, false, true, true, false));
+        assert!(!check_seal_of_ruler(true, true, 4, 80, true, false, true, false));
+        assert!(!check_seal_of_ruler(true, true, 4, 80, true, true, false, false));
+        assert!(!check_seal_of_ruler(true, true, 4, 80, true, true, true, true));
+        assert!(check_seal_of_ruler_within(
+            true,
+            true,
+            4,
+            SEAL_OF_RULER_EFFECTIVE_RANGE,
+            SEAL_OF_RULER_EFFECTIVE_RANGE,
+            true,
+            true,
+            true,
+            false
+        ));
+        assert!(!check_seal_of_ruler_within(
+            true,
+            true,
+            4,
+            SEAL_OF_RULER_EFFECTIVE_RANGE + 1,
+            SEAL_OF_RULER_EFFECTIVE_RANGE,
+            true,
+            true,
+            true,
+            false
+        ));
     }
 
     #[test]

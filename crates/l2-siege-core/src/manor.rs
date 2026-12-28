@@ -139,7 +139,49 @@ mod tests {
             cross_territory: true,
             reward_item_price: 101,
         });
-        assert!(crop_fee.ok && crop_fee.commission == 5 && crop_fee.treasury_delta == -106);
+        // Cross-territory 5% commission is charged to the seller, not the castle treasury.
+        assert!(
+            crop_fee.ok
+                && crop_fee.commission == 5
+                && crop_fee.treasury_delta == -101
+                && crop_fee.treasury_after == 899
+        );
+        // Exact treasury == cost succeeds even when cost + commission > treasury.
+        let exact_treasury = evaluate_manor_trade(&ManorTradeInput {
+            is_crop: true,
+            amount: 10,
+            quantity: 10,
+            price: 100,
+            reward_type: 1,
+            max_adena: 2_147_483_647,
+            treasury: 1000,
+            cross_territory: true,
+            reward_item_price: 100,
+        });
+        assert!(
+            exact_treasury.ok
+                && exact_treasury.commission == 50
+                && exact_treasury.treasury_delta == -1000
+                && exact_treasury.treasury_after == 0
+        );
+        // Negative control: treasury < cost rejects cleanly.
+        let short_cost = evaluate_manor_trade(&ManorTradeInput {
+            is_crop: true,
+            amount: 10,
+            quantity: 10,
+            price: 100,
+            reward_type: 1,
+            max_adena: 2_147_483_647,
+            treasury: 999,
+            cross_territory: true,
+            reward_item_price: 100,
+        });
+        assert!(
+            !short_cost.ok
+                && short_cost.commission == 50
+                && short_cost.treasury_delta == 0
+                && short_cost.treasury_after == 999
+        );
 
         assert_eq!(evaluate_manor_tick(1000, 1001, 10), (false, false, true));
         assert_eq!(evaluate_manor_tick(1001, 1001, 0), (false, true, false));
@@ -289,19 +331,19 @@ pub fn evaluate_manor_trade(input: &ManorTradeInput) -> ManorTradeOutcome {
     } else {
         0
     };
-    let commission = if input.cross_territory {
-        cost.saturating_mul(MANOR_CROSS_TERRITORY_FEE_PCT) / 100
+    let commission = if input.cross_territory && cost > 0 {
+        ((i128::from(cost) * i128::from(MANOR_CROSS_TERRITORY_FEE_PCT)) / 100) as i64
     } else {
         0
     };
-    let total_debit = cost.saturating_add(commission);
+    // Cross-territory 5% commission is paid by the seller in Adena, not debited
+    // from the castle treasury; the treasury only covers `cost`.
     let ok = base_ok
         && reward_type_valid
         && reward_count > 0
         && cost <= i32::MAX as i64
-        && total_debit <= i32::MAX as i64
-        && total_debit <= input.treasury;
-    let delta = if ok { -total_debit } else { 0 };
+        && cost <= input.treasury;
+    let delta = if ok { -cost } else { 0 };
     ManorTradeOutcome {
         ok,
         cost,
