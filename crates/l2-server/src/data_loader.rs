@@ -5780,7 +5780,8 @@ pub fn load_npc_combat_skills(
 ) -> Result<HashMap<u32, Arc<[l2_world_data::NpcCombatSkill]>>, DataLoadError> {
     use l2_world_data::{
         NpcCombatSkill, NPC_SKILL_FLAG_BLOW, NPC_SKILL_FLAG_BUFF_EFFECT, NPC_SKILL_FLAG_DAMAGE_EFFECT,
-        NPC_SKILL_FLAG_HAS_DOT, NPC_SKILL_FLAG_HAS_EFFECT, NPC_SKILL_FLAG_SPELL, SKILL_CAT_DAMAGE,
+        NPC_SKILL_FLAG_HAS_DOT, NPC_SKILL_FLAG_HAS_EFFECT, NPC_SKILL_FLAG_MAGIC_FORMULA,
+        NPC_SKILL_FLAG_SPELL, SKILL_CAT_DAMAGE,
         SKILL_CAT_DEBUFF, SKILL_CAT_HARD_CONTROL, SKILL_CAT_HEAL, SKILL_CAT_MUTE, SKILL_CAT_ROOT,
         SKILL_CAT_SLEEP, SKILL_TARGET_ENEMY, SKILL_TARGET_FRIENDLY, SKILL_TARGET_SELF,
     };
@@ -5821,8 +5822,12 @@ pub fn load_npc_combat_skills(
             continue;
         };
         let mut flags = 0_u16;
-        if def.spell || sem.is_magic.unwrap_or(false) {
+        let is_magic = sem.is_magic.unwrap_or(def.spell);
+        if is_magic {
             flags |= NPC_SKILL_FLAG_SPELL;
+        }
+        if sem.uses_magic_formula_effective(def.spell) {
+            flags |= NPC_SKILL_FLAG_MAGIC_FORMULA;
         }
         let effect_name = sem.effect.clone().unwrap_or_default();
         if sem.skill_type == "damageEffect"

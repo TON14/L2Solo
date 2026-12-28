@@ -347,15 +347,15 @@
         "audit": "data/Items/weapon_sa.json"
       },
       "expected": {
-        "weaponCount": 443,
-        "passiveCount": 243,
+        "weaponCount": 456,
+        "passiveCount": 253,
         "inlineStatsCount": 62,
         "conditionalCount": 76,
-        "oncritCount": 48,
-        "oncastCount": 56,
+        "oncritCount": 59,
+        "oncastCount": 60,
         "cheapShotCount": 6,
         "miserCount": 5,
-        "procCount": 63,
+        "procCount": 78,
         "attackAngleCount": 7
       },
       "provenance": {
@@ -380,9 +380,9 @@
         "audit": "weapon_sa proc fields"
       },
       "expected": {
-        "procCount": 63,
-        "oncritCount": 48,
-        "oncastCount": 56,
+        "procCount": 78,
+        "oncritCount": 59,
+        "oncastCount": 60,
         "cheapShotCount": 6,
         "miserCount": 5,
         "criticalDrain": {

@@ -2,6 +2,16 @@
   "source": "Lisvus/L2J C4",
   "revision": "fdc7e33af5d69067b41a6ee7cc7c07fe7aa35975",
   "weapons": {
+    "1660": {
+      "name": "Cursed Maingauche",
+      "stats": {},
+      "conditionalStats": [],
+      "oncrit": {
+        "skillId": 3005,
+        "level": 1,
+        "chance": 100
+      }
+    },
     "2523": {
       "name": "Saber*Sword of Revolution",
       "stats": {},
@@ -1078,6 +1088,11 @@
       "passive": {
         "skillId": 3026,
         "level": 1
+      },
+      "oncrit": {
+        "skillId": 3025,
+        "level": 1,
+        "chance": 100
       }
     },
     "4682": {
@@ -3128,6 +3143,26 @@
         "chance": 6
       }
     },
+    "4904": {
+      "name": "Dasparion's Staff",
+      "stats": {},
+      "conditionalStats": [],
+      "oncast": {
+        "skillId": 1164,
+        "level": 14,
+        "chance": 4
+      }
+    },
+    "4905": {
+      "name": "Dasparion's Staff",
+      "stats": {},
+      "conditionalStats": [],
+      "oncast": {
+        "skillId": 1222,
+        "level": 10,
+        "chance": 4
+      }
+    },
     "5233": {
       "name": "Keshanberk*Keshanberk",
       "stats": {
@@ -3238,6 +3273,11 @@
       "passive": {
         "skillId": 3552,
         "level": 1
+      },
+      "oncrit": {
+        "skillId": 3059,
+        "level": 2,
+        "chance": 100
       }
     },
     "5605": {
@@ -4379,6 +4419,146 @@
       "passive": {
         "skillId": 3014,
         "level": 2
+      }
+    },
+    "6611": {
+      "name": "Infinity Blade",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3578,
+        "level": 1
+      },
+      "oncrit": {
+        "skillId": 3579,
+        "level": 1,
+        "chance": 100
+      }
+    },
+    "6613": {
+      "name": "Infinity Axe",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3580,
+        "level": 1
+      },
+      "oncrit": {
+        "skillId": 3581,
+        "level": 1,
+        "chance": 100
+      }
+    },
+    "6614": {
+      "name": "Infinity Rod",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3597,
+        "level": 1
+      },
+      "oncast": {
+        "skillId": 3598,
+        "level": 1,
+        "chance": 3
+      }
+    },
+    "6615": {
+      "name": "Infinity Crusher",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3583,
+        "level": 1
+      },
+      "oncrit": {
+        "skillId": 3584,
+        "level": 1,
+        "chance": 100
+      }
+    },
+    "6616": {
+      "name": "Infinity Scepter",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3595,
+        "level": 1
+      },
+      "oncast": {
+        "skillId": 3596,
+        "level": 1,
+        "chance": 3
+      }
+    },
+    "6617": {
+      "name": "Infinity Stinger",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3589,
+        "level": 1
+      },
+      "oncrit": {
+        "skillId": 3590,
+        "level": 1,
+        "chance": 100
+      }
+    },
+    "6618": {
+      "name": "Infinity Fang",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3587,
+        "level": 1
+      },
+      "oncrit": {
+        "skillId": 3588,
+        "level": 1,
+        "chance": 100
+      }
+    },
+    "6619": {
+      "name": "Infinity Bow",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3593,
+        "level": 1
+      },
+      "oncrit": {
+        "skillId": 3594,
+        "level": 1,
+        "chance": 100
+      }
+    },
+    "6620": {
+      "name": "Infinity Wing",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3585,
+        "level": 1
+      },
+      "oncrit": {
+        "skillId": 3586,
+        "level": 1,
+        "chance": 100
+      }
+    },
+    "6621": {
+      "name": "Infinity Spear",
+      "stats": {},
+      "conditionalStats": [],
+      "passive": {
+        "skillId": 3591,
+        "level": 1
+      },
+      "oncrit": {
+        "skillId": 3592,
+        "level": 1,
+        "chance": 100
       }
     },
     "7576": {
@@ -5878,6 +6058,271 @@
         "skillType": "damage",
         "target": "enemy"
       }
+    },
+    "1164-14": {
+      "selfId": 1164,
+      "level": 14,
+      "name": "Curse:Weakness",
+      "spell": true,
+      "power": 80,
+      "buffTime": 15000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 80,
+        "levelDepend": 2,
+        "magicLevel": 64,
+        "durationMs": 15000
+      }
+    },
+    "1222-10": {
+      "selfId": 1222,
+      "level": 10,
+      "name": "Curse Chaos",
+      "spell": true,
+      "power": 80,
+      "buffTime": 15000,
+      "semantic": {
+        "isMagic": true,
+        "baseLandRate": 80,
+        "levelDepend": 2,
+        "magicLevel": 64,
+        "durationMs": 15000
+      }
+    },
+    "3005-1": {
+      "selfId": 3005,
+      "level": 1,
+      "name": "Bloody Weapon",
+      "spell": false,
+      "power": 100,
+      "buffTime": 20000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 50,
+        "levelDepend": 1,
+        "magicLevel": 40,
+        "durationMs": 20000,
+        "skillType": "effect",
+        "effect": "bleed",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "bleed",
+        "dot": {
+          "count": 4,
+          "intervalMs": 5000,
+          "damage": 22
+        }
+      }
+    },
+    "3025-1": {
+      "selfId": 3025,
+      "level": 1,
+      "name": "Special Ability: Critical Anger",
+      "spell": false,
+      "semantic": {
+        "isMagic": false,
+        "magicLevel": 46,
+        "skillType": "damage",
+        "target": "enemy"
+      }
+    },
+    "3059-2": {
+      "selfId": 3059,
+      "level": 2,
+      "name": "Special Ability: Critical Drain",
+      "spell": true,
+      "semantic": {
+        "isMagic": true,
+        "magicLevel": 67,
+        "skillType": "drain",
+        "target": "enemy"
+      }
+    },
+    "3579-1": {
+      "selfId": 3579,
+      "level": 1,
+      "name": "Infinity Blade - Critical Decrease P.Def",
+      "spell": false,
+      "buffTime": 120000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 4,
+        "levelDepend": 1,
+        "magicLevel": 80,
+        "durationMs": 120000,
+        "skillType": "effect",
+        "effect": "decrease_p_def",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "debuff",
+        "stats": {
+          "pDefMul": 0.77
+        }
+      }
+    },
+    "3581-1": {
+      "selfId": 3581,
+      "level": 1,
+      "name": "Infinity Axe - Critical Discord",
+      "spell": false,
+      "buffTime": 4000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 100,
+        "levelDepend": 1,
+        "magicLevel": 80,
+        "durationMs": 4000,
+        "skillType": "effect",
+        "effect": "discord",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "confusion"
+      }
+    },
+    "3584-1": {
+      "selfId": 3584,
+      "level": 1,
+      "name": "Infinity Crusher - Critical Stun",
+      "spell": false,
+      "buffTime": 9000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 25,
+        "levelDepend": 1,
+        "magicLevel": 80,
+        "durationMs": 9000,
+        "skillType": "effect",
+        "effect": "stun",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "shock"
+      }
+    },
+    "3586-1": {
+      "selfId": 3586,
+      "level": 1,
+      "name": "Infinity Wing - Critical Physical Mute",
+      "spell": false,
+      "buffTime": 60000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 10,
+        "levelDepend": 1,
+        "magicLevel": 80,
+        "durationMs": 60000,
+        "skillType": "effect",
+        "effect": "physical_mute",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "mute",
+        "boolStats": {
+          "physicalMute": true
+        }
+      }
+    },
+    "3588-1": {
+      "selfId": 3588,
+      "level": 1,
+      "name": "Infinity Fang - Critical Stun",
+      "spell": false,
+      "buffTime": 9000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 25,
+        "levelDepend": 1,
+        "magicLevel": 80,
+        "durationMs": 9000,
+        "skillType": "effect",
+        "effect": "stun",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "shock"
+      }
+    },
+    "3590-1": {
+      "selfId": 3590,
+      "level": 1,
+      "name": "Infinity Stinger - Critical Silence",
+      "spell": false,
+      "buffTime": 120000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 5,
+        "levelDepend": 1,
+        "magicLevel": 80,
+        "durationMs": 120000,
+        "skillType": "effect",
+        "effect": "silence",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "silence"
+      }
+    },
+    "3592-1": {
+      "selfId": 3592,
+      "level": 1,
+      "name": "Infinity Spear - Critical Cancel",
+      "spell": false,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 25,
+        "magicLevel": 80,
+        "skillType": "cancel",
+        "target": "enemy",
+        "trait": "cancel"
+      }
+    },
+    "3594-1": {
+      "selfId": 3594,
+      "level": 1,
+      "name": "Infinity Bow - Critical Slow",
+      "spell": false,
+      "buffTime": 120000,
+      "semantic": {
+        "isMagic": false,
+        "baseLandRate": 7,
+        "levelDepend": 1,
+        "magicLevel": 80,
+        "durationMs": 120000,
+        "skillType": "effect",
+        "effect": "slow",
+        "effectType": "debuff",
+        "target": "enemy",
+        "trait": "slow",
+        "stats": {
+          "runSpdMul": 0.5
+        }
+      }
+    },
+    "3596-1": {
+      "selfId": 3596,
+      "level": 1,
+      "name": "Infinity Scepter - Magic Full Heal",
+      "spell": false,
+      "semantic": {
+        "isMagic": false,
+        "magicLevel": 80,
+        "skillType": "healPercent",
+        "effectType": "buff",
+        "target": "friendly",
+        "trait": "heal"
+      },
+      "power": 100
+    },
+    "3598-1": {
+      "selfId": 3598,
+      "level": 1,
+      "name": "Infinity Rod - Magic Full Heal",
+      "spell": false,
+      "semantic": {
+        "isMagic": false,
+        "magicLevel": 80,
+        "skillType": "healPercent",
+        "effectType": "buff",
+        "target": "friendly",
+        "trait": "heal"
+      },
+      "power": 100
     }
   }
 }

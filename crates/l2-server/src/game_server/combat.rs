@@ -205,6 +205,20 @@ fn parse_sa_proc_def(raw: &crate::json::JsonValue) -> Option<WeaponSaProcDef> {
                 }
             }
         }
+        if let Some(bools) = sem.get("boolStats").and_then(crate::json::JsonValue::as_object) {
+            for (k, v) in bools {
+                if let Some(b) = v.as_bool() {
+                    if let Some(slot) = semantic.stats.iter_mut().find(|(ek, _)| ek == k) {
+                        slot.1 = l2_skills_core::skill_rules::StatValue::Bool(b);
+                    } else {
+                        semantic.stats.push((
+                            k.clone(),
+                            l2_skills_core::skill_rules::StatValue::Bool(b),
+                        ));
+                    }
+                }
+            }
+        }
     }
     if matches!(skill_id, 3075 | 3079) {
         // Canonical C4 Magic Paralyze semantic (`sa.weapon_procs`).
@@ -4682,6 +4696,7 @@ fn tick_player_combat(
                         && !l2_items_core::equipment_skills::is_weapon_sa_hp_drain(
                             hit.weapon_self_id,
                         )
+                        && hit.weapon_self_id != l2_hot_combat_core::CRITICAL_ANGER_WEAPON_SELF_ID
                         && sa_critical_drain_cap(hit.weapon_self_id).is_none()
                     {
                         let still_equipped = state
@@ -4719,27 +4734,53 @@ fn tick_player_combat(
                         {
                             let roll = state.npc_world.rng.next_f64();
                             if sa_proc_triggered(trigger.chance, roll) == Some(true) {
-                                let magic = proc_def.semantic.is_magic.unwrap_or(proc_def.spell);
-                                let magic_level = proc_def.semantic.magic_level.map(f64_to_i32);
-                                // C4 weapon SA procs never inherit armed soulshot/spiritshot land-rate boosts.
-                                let _ = super::effects::apply_semantic_effect_to_target(
-                                    world_data,
-                                    store,
-                                    state,
-                                    player_id,
-                                    hit.target_id,
-                                    proc_def.skill_id,
-                                    proc_def.level,
-                                    &proc_def.name,
-                                    magic,
-                                    proc_def.buff_time_ms as f64,
-                                    magic_level,
-                                    &proc_def.semantic,
-                                    true,
-                                    now_ms,
-                                    state.npc_world.show_monster_level,
-                                    outbound,
-                                );
+                                if proc_def.semantic.skill_type == "cancel" {
+                                    let _ = super::skills::apply_sa_cancel_proc(
+                                        world_data,
+                                        store,
+                                        state,
+                                        player_id,
+                                        hit.target_id,
+                                        proc_def.skill_id,
+                                        proc_def.level,
+                                        now_ms,
+                                        outbound,
+                                    );
+                                } else if proc_def.skill_id == 3581 {
+                                    let _ = apply_sa_distrust_proc(
+                                        world_data,
+                                        state,
+                                        player_id,
+                                        hit.target_id,
+                                        &proc_def,
+                                        now_ms,
+                                        outbound,
+                                    );
+                                } else {
+                                    let magic = proc_def
+                                        .semantic
+                                        .uses_magic_formula_effective(proc_def.spell);
+                                    let magic_level = proc_def.semantic.magic_level.map(f64_to_i32);
+                                    // C4 weapon SA procs never inherit armed soulshot/spiritshot land-rate boosts.
+                                    let _ = super::effects::apply_semantic_effect_to_target(
+                                        world_data,
+                                        store,
+                                        state,
+                                        player_id,
+                                        hit.target_id,
+                                        proc_def.skill_id,
+                                        proc_def.level,
+                                        &proc_def.name,
+                                        magic,
+                                        proc_def.buff_time_ms as f64,
+                                        magic_level,
+                                        &proc_def.semantic,
+                                        true,
+                                        now_ms,
+                                        state.npc_world.show_monster_level,
+                                        outbound,
+                                    );
+                                }
                             }
                         }
                     }
@@ -4943,7 +4984,10 @@ fn try_cast_npc_combat_skill(
     use l2_cold_world_core::npc_choice::{
         ai_type_for, select_skill, SelectedActionKind, TargetImpairments, DEBUFF_GAP_MS,
     };
-    use l2_world_data::{NPC_SKILL_FLAG_DAMAGE_EFFECT, NPC_SKILL_FLAG_SPELL, SKILL_TARGET_SELF};
+    use l2_world_data::{
+        NPC_SKILL_FLAG_DAMAGE_EFFECT, NPC_SKILL_FLAG_MAGIC_FORMULA, NPC_SKILL_FLAG_SPELL,
+        SKILL_TARGET_SELF,
+    };
 
     let Some(skills) = world_data.npc_combat_skills.get(&tmpl.self_id) else {
         return false;
@@ -5143,7 +5187,7 @@ fn try_cast_npc_combat_skill(
         return false;
     };
     let sk = skills[skill_idx].clone();
-    let is_magic = (sk.flags & NPC_SKILL_FLAG_SPELL) != 0;
+    let uses_magic_formula = (sk.flags & (NPC_SKILL_FLAG_SPELL | NPC_SKILL_FLAG_MAGIC_FORMULA)) != 0;
     let skill_target_id = if sk.target_kind == SKILL_TARGET_SELF {
         npc_id
     } else {
@@ -5215,7 +5259,7 @@ fn try_cast_npc_combat_skill(
 
     match kind {
         SelectedActionKind::Damage => {
-            if !is_magic && (sk.flags & l2_world_data::NPC_SKILL_FLAG_BLOW) != 0 {
+            if !uses_magic_formula && (sk.flags & l2_world_data::NPC_SKILL_FLAG_BLOW) != 0 {
                 let sem = l2_skills_core::skill_rules::resolve_rule(
                     sk.self_id as i32,
                     sk.level as i32,
@@ -5356,8 +5400,7 @@ fn try_cast_npc_combat_skill(
                 handle_post_npc_skill_deaths(state, npc_id, tmpl, target_id, now_ms, outbound);
             } else {
                 let is_dist_magic = matches!(sk.self_id, 4139 | 4289);
-                let effective_magic = is_magic || is_dist_magic;
-                let mut raw_dmg = if effective_magic {
+                let mut raw_dmg = if uses_magic_formula {
                     l2_hot_combat_core::calc_magic_damage(
                         tmpl.m_atk,
                         sk.power.max(1.0),
@@ -5396,7 +5439,8 @@ fn try_cast_npc_combat_skill(
                 }
                 let dmg = raw_dmg.round().max(1.0).min(i32::MAX as f64) as i32;
                 apply_damage_with_stats_flags(
-                    world_data, store, state, npc_id, target_id, dmg, now_ms, false, effective_magic, outbound,
+                    world_data, store, state, npc_id, target_id, dmg, now_ms, false,
+                    uses_magic_formula, outbound,
                 );
                 handle_post_npc_skill_deaths(state, npc_id, tmpl, target_id, now_ms, outbound);
             }
@@ -5429,7 +5473,7 @@ fn try_cast_npc_combat_skill(
                 && sk.power > 0.0
                 && sk.target_kind != SKILL_TARGET_SELF
             {
-                let raw_dmg = if is_magic {
+                let raw_dmg = if uses_magic_formula {
                     l2_hot_combat_core::calc_magic_damage(
                         tmpl.m_atk,
                         sk.power,
@@ -5454,8 +5498,8 @@ fn try_cast_npc_combat_skill(
                 };
                 let dmg = raw_dmg.round().max(1.0).min(i32::MAX as f64) as i32;
                 apply_damage_with_stats_flags(
-                    world_data, store, state, npc_id, target_id, dmg, now_ms, false, is_magic,
-                    outbound,
+                    world_data, store, state, npc_id, target_id, dmg, now_ms, false,
+                    uses_magic_formula, outbound,
                 );
                 handle_post_npc_skill_deaths(state, npc_id, tmpl, target_id, now_ms, outbound);
             }
@@ -5711,6 +5755,39 @@ fn pick_random_nearby_npc_3d(
     let idx = (state.npc_world.rng.next_f64().clamp(0.0, 0.999_999_9) * candidates.len() as f64)
         as usize;
     candidates.get(idx).copied()
+}
+
+/// Dispatches Infinity Axe Critical Discord (`6613 -> 3581-1`) gated by
+/// `effects::roll_effect_land` so confusion trait resistance, `debuffVuln`,
+/// `levelDepend`, and `magicLevel` are honored before switching NPC hate.
+fn apply_sa_distrust_proc(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    proc_def: &WeaponSaProcDef,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let magic = proc_def
+        .semantic
+        .uses_magic_formula_effective(proc_def.spell);
+    let magic_level = proc_def.semantic.magic_level.map(f64_to_i32);
+    if !super::effects::roll_effect_land(
+        world_data,
+        state,
+        caster_id,
+        target_id,
+        magic,
+        &proc_def.semantic,
+        magic_level,
+        true,
+        now_ms,
+        outbound,
+    ) {
+        return false;
+    }
+    apply_npc_distrust(state, caster_id, target_id, 20.0, now_ms, outbound)
 }
 
 /// Applies `i_distrust` (Curse Discord 1163 / Infinity Axe proc 3581): picks a random
@@ -9419,13 +9496,66 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
     fn weapon_sa_proc_catalog_and_helpers_cover_all_categories() {
         let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let cat = load_weapon_sa_proc_catalog(&data_dir);
-        assert_eq!(cat.procs.len(), 63);
-        // 5602 (Elysian - Health) has no Critical Bleed proc in C4 656; canonical count is 48.
-        assert_eq!(cat.oncrit.len(), 48);
-        // Includes canonical 5606 -> 3049 lv1 (30%, power 8.39) magic_skill binding alongside the 55 proc-table bindings.
-        assert_eq!(cat.oncast.len(), 56);
+        assert_eq!(cat.procs.len(), 78);
+        // 5602 (Elysian - Health) has no Critical Bleed proc in C4 656; canonical count is 59 incl. 1660/4681/5604/Hero Infinity.
+        assert_eq!(cat.oncrit.len(), 59);
+        // Includes canonical 5606 -> 3049 lv1 (30%, power 8.39), 4904/4905, and 6614/6616 Hero magic_skill bindings.
+        assert_eq!(cat.oncast.len(), 60);
         assert_eq!(cat.oncast.get(&5606).map(|b| (b.skill_id, b.level, b.chance)), Some((3049, 1, 30.0)));
         assert_eq!(cat.procs.get(&(3049, 1)).and_then(|p| p.power), Some(8.39));
+        // Every newly added C4 weapon SA proc must resolve to real executable stats/control/DoT or a dispatched handler.
+        let has_num = |p: &WeaponSaProcDef, k: &str, v: f64| {
+            p.semantic.stats.iter().any(|(ek, ev)| ek == k && *ev == l2_skills_core::skill_rules::StatValue::Num(v))
+        };
+        let has_bool = |p: &WeaponSaProcDef, k: &str, v: bool| {
+            p.semantic.stats.iter().any(|(ek, ev)| ek == k && *ev == l2_skills_core::skill_rules::StatValue::Bool(v))
+        };
+        assert!(has_num(cat.procs.get(&(1164, 14)).expect("1164-14"), "pAtkMul", 0.77));
+        assert!(has_num(cat.procs.get(&(1222, 10)).expect("1222-10"), "pAccuracyCombatAdd", -13.0));
+        assert!(cat.procs.get(&(3005, 1)).expect("3005-1").semantic.dot.is_some());
+        assert_eq!(cat.procs.get(&(3025, 1)).expect("3025-1").semantic.skill_type, "damage");
+        assert_eq!(cat.procs.get(&(3059, 2)).expect("3059-2").semantic.skill_type, "drain");
+        assert!(has_num(cat.procs.get(&(3579, 1)).expect("3579-1"), "pDefMul", 0.77));
+        assert_eq!(cat.procs.get(&(3581, 1)).expect("3581-1").semantic.trait_name, "confusion");
+        assert_eq!(cat.procs.get(&(3584, 1)).expect("3584-1").semantic.effect.as_deref(), Some("stun"));
+        let p3586 = cat.procs.get(&(3586, 1)).expect("3586-1");
+        assert!(has_bool(p3586, "physicalMute", true));
+        let mut mute_imp = l2_hot_combat_core::EffectImpairments::default();
+        mute_imp.absorb_control("physical_mute", "mute");
+        assert!(mute_imp.physical_muted, "physical_mute control key must set physical_muted");
+        assert_eq!(cat.procs.get(&(3588, 1)).expect("3588-1").semantic.effect.as_deref(), Some("stun"));
+        assert_eq!(cat.procs.get(&(3590, 1)).expect("3590-1").semantic.effect.as_deref(), Some("silence"));
+        assert_eq!(cat.procs.get(&(3592, 1)).expect("3592-1").semantic.skill_type, "cancel");
+        assert_eq!(
+            l2_skills_core::skill_rules::resolve_rule(3592, 1, "", 0.0, 0.0, false, -1.0).magic_level,
+            Some(80.0)
+        );
+        assert_eq!(
+            l2_skills_core::skill_rules::resolve_rule(4029, 2, "", 0.0, 1_200_000.0, false, -1.0).stack_order,
+            Some(2.0)
+        );
+        assert_eq!(
+            l2_skills_core::skill_rules::resolve_rule(4031, 3, "", 0.0, 1_200_000.0, true, 400.0).stack_order,
+            Some(3.0)
+        );
+        assert_eq!(
+            l2_hot_combat_core::effects::resolve_effect_stack_order(None, Some("pDef"), &[("pDefMul", 1.15)], 3),
+            3.0
+        );
+        assert_eq!(
+            l2_hot_combat_core::effects::resolve_effect_stack_order(None, Some("MagicDefUp"), &[("mDefMul", 1.3)], 3),
+            3.0
+        );
+        assert_eq!(
+            l2_hot_combat_core::effects::resolve_effect_stack_order(None, Some("DmgShield"), &[("reflectDam", 20.0)], 3),
+            3.0
+        );
+        assert!(has_num(cat.procs.get(&(3594, 1)).expect("3594-1"), "runSpdMul", 0.5));
+        for sid in [3596_u32, 3598] {
+            let p = cat.procs.get(&(sid, 1)).expect("hero heal proc");
+            assert_eq!(p.semantic.skill_type, "healPercent");
+            assert_eq!(p.power, Some(100.0));
+        }
         assert_eq!(cat.cheap_shot.len(), 6);
         assert_eq!(cat.miser.len(), 5);
         // Club of Nature - Magic Mental Shield (7711 -> 1035 lv3) merges base rule effect/stats
@@ -9588,6 +9718,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             skill_level: 1,
             target_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -13214,7 +13345,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 level: 1,
                 target_kind: l2_world_data::SKILL_TARGET_ENEMY,
                 category: l2_world_data::SKILL_CAT_DAMAGE,
-                flags: 0, // intentionally NOT setting NPC_SKILL_FLAG_SPELL
+                flags: l2_world_data::NPC_SKILL_FLAG_MAGIC_FORMULA, // is_magic=0, uses magic formula
                 vuln_idx: 0,
                 resist_stat_code: 0,
                 consumed_mp: 0.0,
@@ -13413,5 +13544,453 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         out.clear();
         tick_combat(&world_data, &store, &mut state, now_ms + 200, &mut out);
         assert_eq!(state.sessions[&1].target_id, None, "confused player must clear non-NPC lock when no NPC nearby");
+    }
+
+    #[test]
+    fn boss_non_magic_skill_uses_magic_formula_and_ignores_magic_mute() {
+        use l2_world_data::{
+            NPC_SKILL_FLAG_MAGIC_FORMULA, NPC_SKILL_FLAG_SPELL, SKILL_CAT_DAMAGE,
+            SKILL_TARGET_ENEMY,
+        };
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let real_wd = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        let find_skill = |sid: u32| {
+            real_wd
+                .npc_combat_skills
+                .values()
+                .flat_map(|skills| skills.iter())
+                .find(|sk| sk.self_id == sid)
+                .cloned()
+        };
+        let s4178 = find_skill(4178).expect("real NPC skill 4178");
+        assert_eq!(s4178.flags & NPC_SKILL_FLAG_SPELL, 0, "4178 must have is_magic=0");
+        assert_ne!(
+            s4178.flags & NPC_SKILL_FLAG_MAGIC_FORMULA,
+            0,
+            "4178 must keep NPC_SKILL_FLAG_MAGIC_FORMULA"
+        );
+        let s4683 = l2_skills_core::skill_rules::resolve_rule(4683, 1, "Valakas Dragon Breath", 499.0, 10_000.0, true, 600.0);
+        assert_eq!(s4683.is_magic, Some(false), "4683 must have is_magic=0");
+        assert!(
+            s4683.uses_magic_formula_effective(true),
+            "4683 must keep uses_magic_formula=true"
+        );
+        let s4607 = find_skill(4607).expect("real NPC skill 4607");
+        assert_eq!(s4607.flags & (NPC_SKILL_FLAG_SPELL | NPC_SKILL_FLAG_MAGIC_FORMULA), 0);
+
+        let magic_muted = l2_hot_combat_core::EffectImpairments {
+            magic_muted: true,
+            ..Default::default()
+        };
+        let cast_boss_skill = |sk: l2_world_data::NpcCombatSkill,
+                               imp: &l2_hot_combat_core::EffectImpairments,
+                               target_p_def: f64,
+                               target_m_def: f64|
+         -> Option<f32> {
+            let (mut wd, store, mut state, player_id, npc_a, _helper) = test_world_state(5_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let _ = state.hot_world.set_vitals(npc_a, 500.0, 500.0, 1_000.0, 1_000.0, 0.0, 0.0);
+            let _ = state.hot_world.set_vitals(player_id, 5_000.0, 5_000.0, 100.0, 100.0, 0.0, 0.0);
+            if let Some(a) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+                a.combat.p_def = target_p_def;
+                a.combat.m_def = target_m_def;
+            }
+            let mut tmpl = (*state.npc_world.npcs[&npc_a].template).clone();
+            tmpl.m_atk = 600.0;
+            tmpl.p_atk = 5.0;
+            let tmpl_arc = Arc::new(tmpl);
+            state.npc_world.npcs.get_mut(&npc_a).unwrap().template = Arc::clone(&tmpl_arc);
+            wd.npc_combat_skills.insert(tmpl_arc.self_id, Arc::from(vec![sk]));
+            let nsnap = state.hot_world.get_entity(npc_a).unwrap();
+            let mut out = Vec::new();
+            enter_npc_combat(&mut state, npc_a, player_id, now_ms, &mut out);
+            for step in 0..200_u64 {
+                if try_cast_npc_combat_skill(
+                    &wd,
+                    &store,
+                    &mut state,
+                    npc_a,
+                    &tmpl_arc,
+                    player_id,
+                    1,
+                    imp,
+                    nsnap,
+                    100.0,
+                    now_ms + step * 1_000,
+                    &mut out,
+                ) {
+                    return Some(5_000.0 - state.hot_world.get_entity(player_id).unwrap().hp);
+                }
+            }
+            None
+        };
+
+        // Positive control: 4178 fires under magicMute and scales with M.Def, not P.Def.
+        let dmg_low_mdef = cast_boss_skill(s4178.clone(), &magic_muted, 100.0, 100.0)
+            .expect("4178 must cast while magicMuted");
+        let dmg_high_pdef = cast_boss_skill(s4178.clone(), &magic_muted, 5_000.0, 100.0)
+            .expect("4178 must cast while magicMuted with high P.Def");
+        let dmg_high_mdef = cast_boss_skill(s4178, &magic_muted, 100.0, 2_500.0)
+            .expect("4178 must cast while magicMuted with high M.Def");
+        assert!(dmg_low_mdef > 0.0);
+        assert!(
+            (dmg_low_mdef - dmg_high_pdef).abs() <= 1.0,
+            "4178 must ignore P.Def (low={dmg_low_mdef}, high_pdef={dmg_high_pdef})"
+        );
+        assert!(
+            dmg_high_mdef * 3.0 < dmg_low_mdef,
+            "4178 must scale down sharply with M.Def (low={dmg_low_mdef}, high_mdef={dmg_high_mdef})"
+        );
+
+        // Negative control: a true is_magic=1 skill (NPC_SKILL_FLAG_SPELL) is silenced by magicMute,
+        // and positive control: the exact same skill casts when unmuted.
+        let true_spell = l2_world_data::NpcCombatSkill {
+            self_id: 4261,
+            level: 1,
+            target_kind: SKILL_TARGET_ENEMY,
+            category: SKILL_CAT_DAMAGE,
+            flags: NPC_SKILL_FLAG_SPELL | NPC_SKILL_FLAG_MAGIC_FORMULA,
+            vuln_idx: 0,
+            resist_stat_code: 0,
+            consumed_mp: 0.0,
+            power: 50.0,
+            hit_time_ms: 0.0,
+            reuse_ms: 0.0,
+            distance: 600.0,
+            raw_distance: 600.0,
+            duration_ms: 0.0,
+            magic_level: 10.0,
+            level_depend: 0.0,
+            eff_level_depend: 0.0,
+            base_land_rate: 100.0,
+            dot_count: 0,
+            dot_interval_ms: 0.0,
+            dot_damage: 0.0,
+            effect_name: String::new(),
+            resist_stat_name: String::new(),
+            vuln_stat_name: String::new(),
+            buff_muls: [1.0; 7],
+            buff_adds: [0.0; 3],
+        };
+        let unmuted = l2_hot_combat_core::EffectImpairments::default();
+        assert!(
+            cast_boss_skill(true_spell.clone(), &unmuted, 100.0, 100.0).is_some(),
+            "true is_magic=1 skill 4261 must cast when unmuted"
+        );
+        assert!(
+            cast_boss_skill(true_spell, &magic_muted, 100.0, 100.0).is_none(),
+            "true is_magic=1 skill must be blocked by magicMute"
+        );
+
+        // Non-magic boss debuffs (4182/4185) ignore magicMute while real apply_skill_effect_to_target
+        // land-rate rolls scale with M.Atk/M.Def.
+        for debuff_sid in [4182_u32, 4185] {
+            let def = real_wd.skill_def(debuff_sid).expect("boss debuff skill def");
+            let lv = def.resolve_level_def(1).expect("boss debuff lv1");
+            let sem = l2_skills_core::skill_rules::resolve_rule(
+                debuff_sid as i32,
+                lv.level,
+                &def.name,
+                lv.power,
+                f64::from(def.buff),
+                def.spell,
+                f64::from(def.distance),
+            );
+            assert_eq!(sem.is_magic, Some(false), "{debuff_sid} must be immune to magicMute");
+            assert!(
+                l2_hot_combat_core::can_cast(&magic_muted, sem.is_magic.unwrap_or(def.spell)),
+                "{debuff_sid} must remain castable under magicMute"
+            );
+            assert!(
+                sem.uses_magic_formula_effective(def.spell),
+                "{debuff_sid} must use magic M.Atk/M.Def formula for effect landing"
+            );
+            let trial_land_count = |target_m_def: f64| -> usize {
+                let (wd, store, mut state, player_id, npc_a, _helper) = test_world_state(5_000.0);
+                let now_ms = state.wall_clock.now_ms() + 100;
+                let mut tmpl = (*state.npc_world.npcs[&npc_a].template).clone();
+                tmpl.m_atk = 150.0;
+                state.npc_world.npcs.get_mut(&npc_a).unwrap().template = Arc::new(tmpl);
+                if let Some(a) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+                    a.level = 14;
+                    a.combat.m_def = target_m_def;
+                }
+                let mut hits = 0usize;
+                let mut out = Vec::new();
+                for _ in 0..120 {
+                    state.sessions.get_mut(&1).unwrap().effects.clear();
+                    if super::effects::apply_skill_effect_to_target(
+                        &real_wd,
+                        &store,
+                        &mut state,
+                        npc_a,
+                        player_id,
+                        debuff_sid,
+                        1,
+                        now_ms,
+                        false,
+                        &mut out,
+                    ) {
+                        hits += 1;
+                    }
+                    let _ = &wd;
+                }
+                hits
+            };
+            let low_hits = trial_land_count(20.0);
+            let high_hits = trial_land_count(5_000.0);
+            assert!(
+                low_hits > high_hits,
+                "{debuff_sid} real effect land rate must scale down with target M.Def (low={low_hits}/120 vs high={high_hits}/120)"
+            );
+        }
+    }
+
+    #[test]
+    fn hero_infinity_sa_procs_execute_cancel_distrust_mute_and_full_heal() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let real_wd = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+
+        let mk_buff = |id: u32, key: &str, seq: u64| super::effects::ActiveEffect {
+            key: key.to_string(),
+            id,
+            level: 1,
+            name: key.to_string(),
+            kind: l2_hot_combat_core::EffectKind::Buff,
+            category: "buff".to_string(),
+            stack_family: Some(key.to_string()),
+            stack_order: 1.0,
+            dispellable: true,
+            toggle: false,
+            stats: vec![("pDefAdd".to_string(), 10.0)],
+            conditional_stats: Vec::new(),
+            bool_stats: Vec::new(),
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: 0,
+            expires_at_ms: Some(10_000_000),
+            sequence: seq,
+        };
+
+        // 1. Infinity Spear (6621 -> 3592-1) Critical Cancel:
+        //    removes dispellable buffs at partial rate, caps at max_cancelled=5, and preserves non-dispellable / magic_level<0 buffs.
+        let mut total_dispellable_removed = 0usize;
+        {
+            let (_wd, store, mut state, player_id, _npc_a, _helper) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            for trial in 0..80_u64 {
+                let mut effs = vec![super::effects::ActiveEffect {
+                    dispellable: false,
+                    ..mk_buff(1040, "immune_shield", 1)
+                }];
+                // Skill 1356 has ml=10 fallback in this dataset so 3592 (ml=80, base=25%) rolls below 100% per buff.
+                for idx in 0..8_u64 {
+                    effs.push(super::effects::ActiveEffect {
+                        expires_at_ms: Some(now_ms + 30_000),
+                        ..mk_buff(1356, &format!("disp_{idx}"), 10 + idx)
+                    });
+                }
+                state.sessions.get_mut(&1).unwrap().effects = effs;
+                let mut out = Vec::new();
+                let removed = super::skills::apply_sa_cancel_proc(
+                    &real_wd,
+                    &store,
+                    &mut state,
+                    player_id + 1,
+                    player_id,
+                    3592,
+                    1,
+                    now_ms + trial,
+                    &mut out,
+                );
+                assert!(
+                    state.sessions[&1].effects.iter().any(|e| e.key == "immune_shield"),
+                    "3592 cancel must preserve non-dispellable buff"
+                );
+                assert!(removed <= 5, "3592 cancel must honor max_cancelled=5 (removed {removed})");
+                total_dispellable_removed += removed;
+            }
+        }
+        assert!(
+            total_dispellable_removed > 0 && total_dispellable_removed < 80 * 5,
+            "3592 cancel must roll partial chance (<100%), not 0% or 100% (total={total_dispellable_removed}/400)"
+        );
+
+        // Non-vacuous negative control: register a synthetic skill 99990 with magic_level = -1
+        // and confirm 80 rolls of 3592 cancel never strip it even when dispellable = true.
+        {
+            let mut wd_neg = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+            wd_neg.add_test_skill(crate::data_loader::SkillDef {
+                self_id: 99990,
+                name: "Synthetic Negative Magic Level Buff".to_string(),
+                passive: false,
+                spell: true,
+                distance: 0,
+                hit_time: 0,
+                reuse: 0,
+                buff: 60_000,
+                summon_total_life_time: 0,
+                summon_time_lost_idle: 0,
+                summon_time_lost_active: 0,
+                summon_item_id_ot: 0,
+                summon_item_consume_steps: 0,
+                summon_is_cubic: false,
+                summon_activation_time_s: 0,
+                summon_activation_chance: 0,
+                summon_save_cubic_on_exit: false,
+                levels: vec![1],
+                level_defs: vec![crate::data_loader::SkillLevelDef {
+                    level: 1,
+                    power: 0.0,
+                    mp: 0.0,
+                    mp_consume1: 0.0,
+                    mp_consume2: 0.0,
+                    hp: 0.0,
+                    magic_level: Some(-1),
+                    item_id: 0,
+                    item_count: 0,
+                    item_count_ot: 0,
+                    npc_id: 0,
+                    reuse: None,
+                }],
+            });
+            let (_wd, store, mut state, player_id, _npc_a, _helper) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            state.sessions.get_mut(&1).unwrap().effects = vec![mk_buff(99990, "neg_ml_buff", 1)];
+            assert!(state.sessions[&1].effects.iter().any(|e| e.key == "neg_ml_buff"));
+            let mut out = Vec::new();
+            for trial in 0..80_u64 {
+                let _ = super::skills::apply_sa_cancel_proc(
+                    &wd_neg,
+                    &store,
+                    &mut state,
+                    player_id + 1,
+                    player_id,
+                    3592,
+                    1,
+                    now_ms + trial,
+                    &mut out,
+                );
+            }
+            assert!(
+                state.sessions[&1].effects.iter().any(|e| e.key == "neg_ml_buff"),
+                "3592 cancel must preserve synthetic magic_level=-1 buff across 80 trials"
+            );
+        }
+
+        // 2. Infinity Axe (6613 -> 3581-1) Critical Discord: gated by roll_effect_land;
+        //    switches NPC target hate onto a real attackable nearby NPC unless debuffVuln == 0.
+        let cat = load_weapon_sa_proc_catalog(&data_dir);
+        let p3581 = cat.procs.get(&(3581, 1)).expect("3581-1 proc");
+        {
+            let (_wd, _store, mut state, player_id, npc_a, npc_b) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let asnap = state.hot_world.get_entity(npc_a).unwrap();
+            let _ = state.hot_world.set_position(npc_b, asnap.x + 100.0, asnap.y, asnap.z);
+            let mut out = Vec::new();
+            enter_npc_combat(&mut state, npc_a, player_id, now_ms, &mut out);
+
+            // Negative control: immune NPC (debuffVuln = 0.0) must reject 3581-1 and keep targeting player.
+            state.npc_world.npc_effects.insert(
+                npc_a,
+                vec![super::effects::ActiveEffect {
+                    stats: vec![("debuffVuln".to_string(), 0.0)],
+                    ..mk_buff(9992, "debuff_immune", 1)
+                }],
+            );
+            assert!(
+                !apply_sa_distrust_proc(&real_wd, &mut state, player_id, npc_a, p3581, now_ms, &mut out),
+                "3581-1 must fail roll_effect_land against debuffVuln=0.0 immune NPC"
+            );
+            assert_eq!(
+                state.npc_world.npcs[&npc_a].combat.unwrap().target_id,
+                player_id,
+                "immune NPC must keep targeting player"
+            );
+
+            // Positive control: vulnerable NPC retargets onto an attackable nearby NPC.
+            state.npc_world.npc_effects.remove(&npc_a);
+            assert!(
+                apply_sa_distrust_proc(&real_wd, &mut state, player_id, npc_a, p3581, now_ms, &mut out),
+                "3581-1 must switch NPC target when vulnerable and nearby NPC exists"
+            );
+            let new_target = state.npc_world.npcs[&npc_a].combat.unwrap().target_id;
+            assert!(
+                new_target != player_id
+                    && new_target != npc_a
+                    && state.npc_world.npcs.get(&new_target).is_some_and(|n| !n.dead && n.template.is_attackable()),
+                "3581-1 must retarget NPC A from player {player_id} onto an attackable nearby NPC (got {new_target})"
+            );
+            state.npc_world.npcs.get_mut(&npc_a).unwrap().dead = true;
+            assert!(!apply_sa_distrust_proc(&real_wd, &mut state, player_id, npc_a, p3581, now_ms, &mut out));
+        }
+
+        // 3. Infinity Wing (6620 -> 3586-1) Physical Mute:
+        //    apply real weapon_sa.json 3586-1 proc via apply_semantic_effect_to_target,
+        //    verify player_impairments sets physical_muted, blocking physical casts while allowing magic.
+        let p3586 = cat.procs.get(&(3586, 1)).expect("3586-1 proc");
+        {
+            let (_wd, store, mut state, player_id, npc_a, _helper) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let mut out = Vec::new();
+            let mut landed = false;
+            for trial in 0..200_u64 {
+                if super::effects::apply_semantic_effect_to_target(
+                    &real_wd,
+                    &store,
+                    &mut state,
+                    npc_a,
+                    player_id,
+                    p3586.skill_id,
+                    p3586.level,
+                    &p3586.name,
+                    p3586.semantic.uses_magic_formula_effective(p3586.spell),
+                    p3586.buff_time_ms as f64,
+                    p3586.semantic.magic_level.map(f64_to_i32),
+                    &p3586.semantic,
+                    true,
+                    now_ms + trial,
+                    false,
+                    &mut out,
+                ) {
+                    landed = true;
+                    break;
+                }
+            }
+            assert!(landed, "real 3586-1 proc must land within 200 trials");
+            let imp = super::effects::player_impairments(&state.sessions[&1], now_ms + 201);
+            assert!(imp.physical_muted, "applied 3586-1 must set player_impairments.physical_muted");
+            assert!(!l2_hot_combat_core::can_cast(&imp, false), "physical_muted must block physical skill");
+            assert!(l2_hot_combat_core::can_cast(&imp, true), "physical_muted must allow magic skill");
+        }
+
+        // 4. Infinity Rod/Scepter (6614/6616 -> 3598-1/3596-1) Full Recover:
+        //    heals damaged alive friendly target and skips dead or blockHp targets.
+        {
+            let (_wd, store, mut state, player_id, _npc_a, _helper) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let _ = state.hot_world.set_vitals(player_id, 200.0, 1_000.0, 100.0, 100.0, 0.0, 0.0);
+            let mut out = Vec::new();
+            assert!(
+                super::skills::apply_sa_heal_percent_proc(&real_wd, &store, &mut state, player_id, 100.0, now_ms, &mut out),
+                "3596/3598 healPercent must heal damaged alive friendly target"
+            );
+            assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 1_000.0);
+
+            let _ = state.hot_world.set_vitals(player_id, 200.0, 1_000.0, 100.0, 100.0, 0.0, 0.0);
+            state.sessions.get_mut(&1).unwrap().effects = vec![super::effects::ActiveEffect {
+                bool_stats: vec![("blockHp".to_string(), true)],
+                ..mk_buff(9991, "block_hp", 1)
+            }];
+            assert!(!super::skills::apply_sa_heal_percent_proc(&real_wd, &store, &mut state, player_id, 100.0, now_ms, &mut out));
+            assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 200.0);
+
+            state.sessions.get_mut(&1).unwrap().effects.clear();
+            let _ = state.hot_world.set_flags(player_id, 0);
+            assert!(!super::skills::apply_sa_heal_percent_proc(&real_wd, &store, &mut state, player_id, 100.0, now_ms, &mut out));
+            assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 200.0);
+        }
     }
 }

@@ -180,6 +180,9 @@ pub(super) struct PlayerActiveCast {
     pub skill_level: i32,
     pub target_id: u32,
     pub magic_skill: bool,
+    /// Routes damage/scaling through the magic formula (`M.Atk` vs `M.Def`) even
+    /// when `magic_skill` (`is_magic = 0`, immune to `magicMute`) is false.
+    pub uses_magic_formula: bool,
     /// Skill semantic trait read by `HitRules.targetModifier` (element for
     /// magic, bow/dagger for physical skills).
     pub trait_kind: DamageTrait,
@@ -1263,6 +1266,7 @@ fn begin_skill_cast(
             skill_level,
             target_id,
             magic_skill,
+            uses_magic_formula: semantic.uses_magic_formula_effective(def.spell),
             trait_kind: DamageTrait::from_trait_name(&semantic.trait_name),
             mp_cost: mp_consume2,
             hp_cost,
@@ -3573,6 +3577,28 @@ pub(super) fn tick_player_skill_cast(
                                         }
                                     }
                                 }
+                            } else if proc_def.semantic.skill_type == "healPercent" {
+                                if !offensive
+                                    && l2_hot_combat_core::sa_proc_triggered(
+                                        trigger.chance,
+                                        state.npc_world.rng.next_f64(),
+                                    ) == Some(true)
+                                {
+                                    let pct = proc_def
+                                        .power
+                                        .or(proc_def.semantic.heal_power)
+                                        .filter(|p| p.is_finite() && *p > 0.0)
+                                        .unwrap_or(100.0);
+                                    let _ = apply_sa_heal_percent_proc(
+                                        world_data,
+                                        store,
+                                        state,
+                                        cast.target_id,
+                                        pct,
+                                        now_ms,
+                                        outbound,
+                                    );
+                                }
                             } else {
                                 let proc_is_offensive =
                                     proc_def.semantic.effect_type.as_deref() != Some("buff");
@@ -3583,7 +3609,9 @@ pub(super) fn tick_player_skill_cast(
                                         state.npc_world.rng.next_f64(),
                                     ) == Some(true)
                                 {
-                                    let magic = proc_def.semantic.is_magic.unwrap_or(proc_def.spell);
+                                    let magic = proc_def
+                                        .semantic
+                                        .uses_magic_formula_effective(proc_def.spell);
                                     let magic_level = proc_def
                                         .semantic
                                         .magic_level
@@ -3672,7 +3700,7 @@ fn compute_skill_damage(
     modifier: f64,
     rng: &mut l2_hot_combat_core::CombatRng,
 ) -> (i32, bool) {
-    if cast.magic_skill {
+    if cast.uses_magic_formula {
         let m_crit_rate = magic_critical_rate(
             combat_stats.m_crit_rate_mul,
             combat_stats.m_crit_rate_add,
@@ -3891,7 +3919,7 @@ fn apply_skill_damage(
                     now_ms,
                     false,
                     is_crit,
-                    cast.magic_skill,
+                    cast.uses_magic_formula,
                     outbound,
                 );
                 continue;
@@ -3915,7 +3943,7 @@ fn apply_skill_damage(
                 now_ms,
                 cast.over_hit,
                 is_crit,
-                cast.magic_skill,
+                cast.uses_magic_formula,
                 outbound,
             );
             if damage_hit_landed(state, tid, before_vitals, applied) {
@@ -4050,7 +4078,7 @@ fn apply_skill_drain(
                 now_ms,
                 false,
                 is_crit,
-                cast.magic_skill,
+                cast.uses_magic_formula,
                 outbound,
             );
             return;
@@ -4072,7 +4100,7 @@ fn apply_skill_drain(
             damage,
             now_ms,
             is_crit,
-            cast.magic_skill,
+            cast.uses_magic_formula,
             outbound,
         );
     } else if cast.is_enemy_target {
@@ -4650,6 +4678,150 @@ fn collect_hostile_aoe_targets(
     ids
 }
 
+/// Dispatches a weapon on-cast percentage HP heal SA proc (e.g. Infinity Rod/Scepter
+/// `6614/6616 -> 3598-1/3596-1`), respecting alive state and `blockHp`, emitting
+/// `StatusUpdate`, and refreshing player conditional stats after the HP change.
+pub(super) fn apply_sa_heal_percent_proc(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    target_id: u32,
+    pct: f64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(tsnap) = state.hot_world.get_entity(target_id) else {
+        return false;
+    };
+    if (tsnap.flags & FLAG_ALIVE) == 0 {
+        return false;
+    }
+    let tconn = state.char_to_conn.get(&i64::from(target_id)).copied();
+    let blocked = tconn
+        .and_then(|tc| state.sessions.get(&tc))
+        .map(|s| super::effects::player_impairments(s, now_ms))
+        .unwrap_or_else(|| super::effects::npc_impairments(state, target_id, now_ms))
+        .block_hp;
+    if blocked {
+        return false;
+    }
+    let max_hp = f64::from(tsnap.max_hp).max(1.0);
+    let old_hp = f64::from(tsnap.hp);
+    let heal_amt = (max_hp * (pct / 100.0)).round().max(1.0);
+    let new_hp = (old_hp + heal_amt).min(max_hp);
+    if new_hp <= old_hp {
+        return false;
+    }
+    let _ = state.hot_world.set_vitals(
+        target_id,
+        new_hp as f32,
+        tsnap.max_hp,
+        tsnap.mp,
+        tsnap.max_mp,
+        tsnap.cp,
+        tsnap.max_cp,
+    );
+    let su = encode_status_update(
+        target_id as i32,
+        &[9, 10],
+        &[new_hp.round(), max_hp.round()],
+    );
+    if let Some(tc) = tconn {
+        queue_send(&mut state.sessions, tc, &su, outbound);
+        let _ = super::items::refresh_player_conditional_stats_after_hp_change(
+            world_data,
+            store,
+            state,
+            tc,
+            super::items::HpRefreshChange {
+                old_hp,
+                new_hp,
+                send_status_update: false,
+            },
+            outbound,
+        );
+    }
+    true
+}
+
+/// Dispatches a weapon on-crit cancel SA proc (e.g. Infinity Spear 6621 -> 3592-1)
+/// through the shared `apply_skill_dispel` runtime handler.
+pub(super) fn apply_sa_cancel_proc(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    skill_id: u32,
+    skill_level: i32,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> usize {
+    let cast = PlayerActiveCast {
+        skill_id,
+        skill_level,
+        target_id,
+        magic_skill: false,
+        uses_magic_formula: false,
+        trait_kind: DamageTrait::None,
+        mp_cost: 0.0,
+        hp_cost: 0.0,
+        power: 0.0,
+        base_crit_rate: 0.0,
+        magic_level: 80.0,
+        level_depend: 0.0,
+        rolls_magic_level: false,
+        is_enemy_target: true,
+        is_damage_skill: false,
+        is_effect_skill: false,
+        is_spoil: false,
+        is_sweep: false,
+        is_sow: false,
+        is_harvest: false,
+        spoil_on_hit: false,
+        is_drain_skill: false,
+        is_cleanse_skill: false,
+        is_create_item_skill: false,
+        is_aura_enemy: false,
+        unlock_door_chance: 0.0,
+        landing_kind: CastLandingKind::Cancel,
+        area_radius: 0.0,
+        is_aura: false,
+        force: false,
+        target_is_party: false,
+        target_is_ally: false,
+        cp_damage_percent: 0.0,
+        mana_heal_percent: 0.0,
+        recall_where: RecallWhere::Town,
+        over_hit: false,
+        hp_link: false,
+        turn_back: false,
+        remove_target: false,
+        is_seed_skill: false,
+        is_resurrect_skill: false,
+        resurrect_percent: 0.0,
+        effect_range: 0.0,
+        lethal: None,
+        is_summon_skill: false,
+        absorb_part: 0.0,
+        absorb_abs: 0.0,
+        consume_item_id: 0,
+        consume_item_count: 0,
+        summon_npc_template_id: 0,
+        summon_item_id: 0,
+        summon_item_count: 0,
+        is_corpse_target: false,
+        launch_at_ms: None,
+        launched: true,
+        land_at_ms: now_ms,
+        cool_end_ms: now_ms,
+        landed: true,
+        is_item_skill: true,
+        weapon_self_id: 0,
+    };
+    apply_skill_dispel(world_data, store, state, caster_id, &cast, now_ms, outbound)
+}
+
 /// Dispel runtime handler wired to `l2_skills_core::lifecycle` cancel/bane/negate selectors.
 /// Supports C4 skill reflection redirection, real `magic_level` lookup, land-rate roll,
 /// `negate_stats` dispatch for `skill_type = "cancel"` skills (342/4094), and NPC viewer refresh.
@@ -4709,7 +4881,8 @@ fn apply_skill_dispel(
     let caster_ml = level_def
         .magic_level
         .map(i64::from)
-        .or_else(|| semantic.magic_level.map(|v| v.round() as i64));
+        .or_else(|| semantic.magic_level.map(|v| v.round() as i64))
+        .or_else(|| (cast.magic_level > 0.0).then(|| cast.magic_level.round() as i64));
     let caster_conn = state.char_to_conn.get(&i64::from(caster_id)).copied();
     let is_aura_dispel =
         semantic.source_target.as_deref() == Some("aura") && semantic.target == "enemy";
@@ -4911,7 +5084,7 @@ fn apply_skill_dispel(
                 if let Some(cml) = caster_ml.filter(|_| base_prob.is_finite() && base_prob > 0.0) {
                     let mut keys: Vec<String> = Vec::new();
                     for (entry, &rem_sec) in entries.iter().zip(rem_secs.iter()) {
-                        if entry.debuff || !entry.dispellable {
+                        if entry.debuff || !entry.dispellable || entry.magic_level < 0 {
                             continue;
                         }
                         let kind = if entry.debuff {
@@ -7960,6 +8133,7 @@ mod tests {
             skill_level: 1,
             target_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -8687,6 +8861,7 @@ mod tests {
             skill_level: 1,
             target_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -9629,6 +9804,7 @@ mod tests {
             skill_id: 1011,
             skill_level: 1,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             target_id: player_id,
             hp_cost: 0.0,
@@ -10960,6 +11136,7 @@ mod tests {
             skill_level: 3,
             target_id: player_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -11368,6 +11545,7 @@ mod tests {
             skill_level: 1,
             target_id: player_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::Fire,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -11558,6 +11736,7 @@ mod tests {
             skill_level: 1,
             target_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -11762,6 +11941,7 @@ mod tests {
             skill_level: 1,
             target_id,
             magic_skill: false,
+            uses_magic_formula: false,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -11952,6 +12132,7 @@ mod tests {
             skill_level,
             target_id,
             magic_skill: !is_aura,
+            uses_magic_formula: !is_aura,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,

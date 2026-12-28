@@ -5515,6 +5515,7 @@ pub(in crate::game_server) mod tests {
                 skill_level: 1,
                 target_id: BOT_ID as u32,
                 magic_skill: true,
+                uses_magic_formula: true,
                 trait_kind: DamageTrait::None,
                 mp_cost: 0.0,
                 hp_cost: 0.0,

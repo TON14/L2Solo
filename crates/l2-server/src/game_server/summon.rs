@@ -3830,7 +3830,8 @@ fn handle_servitor_offensive_skill(
         def.spell,
         f64::from(def.distance),
     );
-    let is_magic_skill = def.spell;
+    let is_magic_skill = sem.is_magic.unwrap_or(def.spell);
+    let uses_magic_formula = sem.uses_magic_formula_effective(def.spell);
     let imp = super::effects::npc_impairments(state, npc_id, now_ms);
     if !can_cast(&imp, is_magic_skill) {
         let fail = encode_action_failed();
@@ -3958,7 +3959,7 @@ fn handle_servitor_offensive_skill(
         .get(&npc_id)
         .map(|n| (n.template.p_atk, n.template.p_atk_rnd, n.template.m_atk))
         .unwrap_or((1.0, 0.0, 1.0));
-    let dmg = if is_magic_skill {
+    let dmg = if uses_magic_formula {
         let m_atk = (npc_m_atk * hungry_mul).max(1.0);
         let target_m_def = state
             .npc_world
@@ -4021,7 +4022,7 @@ fn handle_servitor_offensive_skill(
             dmg_i32,
             now_ms,
             false,
-            is_magic_skill,
+            uses_magic_formula,
             outbound,
         )
     } else {
@@ -9305,10 +9306,11 @@ mod tests {
             .npc_templates
             .keys()
             .copied()
-            .find(|&id| {
+            .filter(|&id| {
                 wd.npc_skill_def_and_level(id, 4261)
                     .is_some_and(|(def, _)| def.spell)
             })
+            .min()
             .expect("real servitor template binding magic skill 4261");
         assert!(
             wd.npc_skill_def_and_level(13179, 4709)
@@ -9482,6 +9484,13 @@ mod tests {
             p1_id, 1334, SummonControlMode::Follow, true, 1_000_000, 1_000_000, 0, 0, 0, 0, 0, 0, 0, 0,
         ));
         state.npc_world.owner_to_summon.insert(p1_id, cm_oid);
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: p2_id as u32, flags: FLAG_ALIVE,
+            hp: 5000.0, max_hp: 5000.0, mp: 1000.0, max_mp: 1000.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+            x: 10_050.0, y: 10_000.0, z: -3000.0, move_speed: 120.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        });
         let hp_p2_before = state.hot_world.get_entity(p2_id as u32).unwrap().hp;
         state.sessions.get_mut(&1).unwrap().target_id = Some(p2_id as i32);
         state.npc_world.npc_effects.insert(cm_oid, mk_mute("physicalMute"));
