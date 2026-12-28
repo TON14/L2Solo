@@ -1601,6 +1601,61 @@ fn build_structure_template(
     })
 }
 
+fn build_siege_guard_template_and_blueprint(
+    world_data: &LoadedWorldData,
+    npc_id: u32,
+) -> (Arc<NpcTemplate>, Option<Arc<npc_world::SpawnBlueprint>>, f32, u32) {
+    let siege_def = SIEGE_NPC_TEMPLATES.iter().find(|t| t.self_id == npc_id);
+    let tmpl = if world_data.npc_templates.contains_key(&npc_id) {
+        build_structure_template(world_data, npc_id, "Siege Guard", true, None)
+    } else if let Some(def) = siege_def {
+        Arc::new(crate::data_loader::npc_template_from_siege_def(def))
+    } else {
+        build_structure_template(world_data, npc_id, "Siege Guard", true, None)
+    };
+    let aggro_radius = world_data
+        .npc_aggro_ranges
+        .get(&npc_id)
+        .copied()
+        .or_else(|| {
+            siege_def
+                .map(|d| d.aggro_radius)
+                .filter(|r| r.is_finite() && (0.0..=f64::from(f32::MAX)).contains(r))
+                .map(|r| r as f32)
+        })
+        .unwrap_or(0.0);
+    let (clan_name, help_radius) = world_data
+        .npc_clans
+        .get(&npc_id)
+        .map(|c| (c.clan_name.as_str(), c.help_radius))
+        .or_else(|| siege_def.map(|d| (d.clan_name, f64::from(d.help_radius))))
+        .unwrap_or(("", 0.0));
+    let blueprint = if siege_def.is_some() || !clan_name.is_empty() || aggro_radius > 0.0 {
+        Some(Arc::new(npc_world::SpawnBlueprint {
+            template: Arc::clone(&tmpl),
+            fixed_coord: None,
+            bounds: Arc::from([]),
+            respawn_sec: 0,
+            bias_sec: 0,
+            period: crate::data_loader::SpawnPeriod::Always,
+            aggro_radius,
+            clan_name: Arc::from(clan_name),
+            help_radius,
+            has_spoils: false,
+        }))
+    } else {
+        None
+    };
+    let extra_flags = FLAG_SIEGE_GUARD
+        | if tmpl.hostile && aggro_radius > 0.0 {
+            l2_hot_world_core::FLAG_HOSTILE
+        } else {
+            0
+        };
+    (tmpl, blueprint, aggro_radius, extra_flags)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_siege_entity(
     state: &mut WorldState,
     template: Arc<NpcTemplate>,
@@ -1609,6 +1664,8 @@ fn spawn_siege_entity(
     z: f64,
     head: i32,
     extra_flags: u32,
+    aggro_radius: f32,
+    blueprint: Option<Arc<npc_world::SpawnBlueprint>>,
 ) -> u32 {
     let oid = state.npc_world.allocate_id();
     let max_hp = template.max_hp.max(1.0) as f32;
@@ -1629,7 +1686,7 @@ fn spawn_siege_entity(
         y: y as f32,
         z: z as f32,
         move_speed: 0.0,
-        aggro_radius: 0.0,
+        aggro_radius,
         aggro_eligible_at_ms: 0,
         lod_tier: 0,
     });
@@ -1639,7 +1696,7 @@ fn spawn_siege_entity(
         NpcInstance {
             id: oid,
             template,
-            blueprint: None,
+            blueprint,
             head,
             dead: false,
             state_run: false,
@@ -1919,6 +1976,8 @@ pub(super) fn ensure_castle_structures(
             def.position.loc_z,
             def.position.head,
             0,
+            0.0,
+            None,
         );
         state.npc_world.siege_runtime.towers.insert(
             oid,
@@ -1943,6 +2002,8 @@ pub(super) fn ensure_castle_structures(
             def.position.loc_z,
             def.position.head,
             0,
+            0.0,
+            None,
         );
         state
             .npc_world
@@ -1983,8 +2044,9 @@ pub(super) fn spawn_castle_guards(
         let z = row[4] as f64;
         let head = row[5] as i32;
         let respawn_sec = row[6].max(1) as u64;
-        let tmpl = build_structure_template(world_data, npc_id, "Siege Guard", true, None);
-        let oid = spawn_siege_entity(state, tmpl, x, y, z, head, FLAG_SIEGE_GUARD);
+        let (tmpl, blueprint, aggro_radius, extra_flags) =
+            build_siege_guard_template_and_blueprint(world_data, npc_id);
+        let oid = spawn_siege_entity(state, tmpl, x, y, z, head, extra_flags, aggro_radius, blueprint);
         let idx = state.npc_world.siege_runtime.guards.len();
         state.npc_world.siege_runtime.guards.push(SiegeGuardEntry {
             castle_id,
@@ -2894,7 +2956,7 @@ pub(super) fn place_siege_hq(
         true,
         Some(hq_hp as f64),
     );
-    let oid = spawn_siege_entity(state, tmpl, px, py, pz, 0, 0);
+    let oid = spawn_siege_entity(state, tmpl, px, py, pz, 0, 0, 0.0, None);
     state.npc_world.siege_runtime.hq_by_object_id.insert(oid, (castle_id, clan_id));
     state.npc_world.siege_runtime.hqs.insert(
         (castle_id, clan_id),
@@ -3562,8 +3624,9 @@ pub(super) fn tick_siege_structures(
             let g = &state.npc_world.siege_runtime.guards[idx];
             (g.castle_id, g.npc_id, g.x, g.y, g.z, g.head)
         };
-        let tmpl = build_structure_template(world_data, npc_id, "Siege Guard", true, None);
-        let oid = spawn_siege_entity(state, tmpl, x, y, z, head, FLAG_SIEGE_GUARD);
+        let (tmpl, blueprint, aggro_radius, extra_flags) =
+            build_siege_guard_template_and_blueprint(world_data, npc_id);
+        let oid = spawn_siege_entity(state, tmpl, x, y, z, head, extra_flags, aggro_radius, blueprint);
         let g = &mut state.npc_world.siege_runtime.guards[idx];
         g.object_id = Some(oid);
         g.dead = false;
@@ -6896,5 +6959,54 @@ mod tests {
                 .has_line_of_sight((-18_416, 112_965, -2_787), (-18_416, 113_165, -2_787)),
             "siege start must restore closed geodata LOS barrier on gate 19210001"
         );
+    }
+
+    #[test]
+    fn spawn_castle_guards_wires_siege_template_aggro_and_clans() {
+        let (_tmp, runtime) = setup_clan_runtime("siege-guards-5c");
+        let mut state = runtime.state.lock().unwrap();
+        let innadril_id = CASTLE_DEFS
+            .iter()
+            .find(|c| c.name == "Innadril")
+            .expect("Innadril castle def")
+            .id;
+        let spawned = spawn_castle_guards(&runtime.world_data, &mut state, innadril_id, None);
+        assert!(spawned > 0, "expected Innadril guards to spawn");
+
+        let find_guard = |npc_id: u32| {
+            let oid = state
+                .npc_world
+                .siege_runtime
+                .guards
+                .iter()
+                .find(|g| g.castle_id == innadril_id && g.npc_id == npc_id)
+                .and_then(|g| g.object_id)
+                .unwrap_or_else(|| panic!("guard {npc_id} not spawned"));
+            (
+                state.hot_world.get_entity(oid).expect("guard entity"),
+                state.npc_world.npcs[&oid].blueprint.clone().expect("guard blueprint"),
+            )
+        };
+
+        // Aggressive Innadril leader (12572): 500 aggro radius, FLAG_HOSTILE, door_clan + innadril_siege_clan.
+        let (knight_snap, knight_bp) = find_guard(12572);
+        assert_eq!(knight_snap.aggro_radius, 500.0);
+        assert_ne!(knight_snap.flags & l2_hot_world_core::FLAG_HOSTILE, 0);
+        assert_ne!(knight_snap.flags & FLAG_SIEGE_GUARD, 0);
+        assert_eq!(knight_bp.clan_name.as_ref(), "door_clan, innadril_siege_clan");
+        assert_eq!(knight_bp.help_radius, 1200.0);
+
+        // Passive Innadril wizard (12575): 0 aggro radius, no FLAG_HOSTILE, still shares door_clan.
+        let (wiz_snap, wiz_bp) = find_guard(12575);
+        assert_eq!(wiz_snap.aggro_radius, 0.0);
+        assert_eq!(wiz_snap.flags & l2_hot_world_core::FLAG_HOSTILE, 0);
+        assert_eq!(wiz_bp.clan_name.as_ref(), "door_clan, innadril_siege_clan");
+
+        // Non-hostile artifact/doorman helper stays passive with zero aggro.
+        let (dm_tmpl, _dm_bp, dm_aggro, dm_flags) =
+            build_siege_guard_template_and_blueprint(&runtime.world_data, 12825);
+        assert!(!dm_tmpl.hostile);
+        assert_eq!(dm_aggro, 0.0);
+        assert_eq!(dm_flags & l2_hot_world_core::FLAG_HOSTILE, 0);
     }
 }

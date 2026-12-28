@@ -66905,7 +66905,7 @@
   ],
   "oracleVectorHashes": {
     "oracle-vectors/aggro-detection.json": {
-      "sha256": "f63591a81f0cf044f484b30f9401bea02aaddc033e25bd5c06ef3010347973f2",
+      "sha256": "20a11ebf2b93c46d8db7b55e382546b8efba920d01ded7d187711c2c7291ade1",
       "rules": [
         "aggro.detection",
         "aggro.spawn_grace",

@@ -1586,7 +1586,7 @@ fn load_aggro_ranges(data_dir: &Path) -> Result<HashMap<u32, f32>, String> {
     if let Some(obj) = root.get("ranges").and_then(Value::as_object) {
         for (k, v) in obj {
             if let (Ok(id), Some(range)) = (k.parse::<u32>(), v.as_f64()) {
-                if range.is_finite() {
+                if range.is_finite() && (0.0..=f64::from(f32::MAX)).contains(&range) {
                     #[allow(clippy::cast_possible_truncation)]
                     out.insert(id, range as f32);
                 }
