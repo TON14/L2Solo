@@ -104,6 +104,7 @@ const NPC_REWARD_ZONE_FILES: &[&str] = &[
     "c4_raid_boss_minions.json",
     "c4_group_leader_minions.json",
     "c4_missing_active_npcs.json",
+    "c4_unspawned_npcs.json",
 ];
 
 const NPC_SPAWN_FILES: &[&str] = &[

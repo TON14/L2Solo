@@ -48,13 +48,13 @@
       },
       "expected": {
         "liveQuestNpcRefs": {
-          "resolved": 185,
-          "total": 185
+          "resolved": 186,
+          "total": 186
         },
         "spawnDefs": {
-          "resolved": 28334,
-          "total": 28334,
-          "missing": 0
+          "missing": 0,
+          "resolved": 28340,
+          "total": 28340
         },
         "strongType": {
           "resolved": 953,
@@ -71,10 +71,7 @@
           "missingIds": []
         },
         "npcSkillIdsWithoutNpcTemplate": 158,
-        "petOnlyNpcBindings": [
-          12526,
-          12527
-        ],
+        "petOnlyNpcBindings": [],
         "disabledReasonMismatches": []
       },
       "provenance": {
@@ -120,7 +117,7 @@
           "data/Items/dimensional_diamond_exchanges.json": "4c2c05a0a001a1e583785a2c282df57a42323b6be7a8c94d22b8fd5e414dfa3c",
           "data/ExtractableItems/extractable_items.csv": "c2ea3e3d4456e45f98e0787e53ec7235ae12582b69c34def1e6aecc83621bd12",
           "data/Npcs/c4_quest_content.json": "6fa53154bb3d92ae927e070276495320e52409c2657c2785a80ea63ad351e46a",
-          "data/Npcs/Spawns/c4_quest_content.json": "e47e394a3092411747eab8ccf9e6fcafe00b97ea1ba494a92d91b61e9ceb7a71",
+          "data/Npcs/Spawns/c4_quest_content.json": "9fb9394c4b35a24b909096b4d506a5a98386f7e82895deb992e38e9f0b0db2cd",
           "data/Pets/c4-wolf-quiz.json": "cbf84dc22e127b5fa4fadb94cc8838dddc909bc4898c3fc5bec63e86dc7e4044",
           "data/Recipes/c4_high_grade_recipe_quests.json": "0858f3ce593c6f8f598536734f8b5e9e0641f5cba5717bf4d6221f8e53d104ad",
           "data/Npcs/ai.json": "ed472450925d9095e65964e8f8d1d173b6c620da077a329d45a1235d852da4c4",
@@ -161,7 +158,7 @@
         "activeQuestsUnchecked": 0,
         "strongTypeBindingsValueAudited": 953,
         "spawnTemplateRowsCountAudited": 4614,
-        "spawnDefsReferentialAudit": 28334,
+        "spawnDefsReferentialAudit": 28340,
         "skillBindingsCountDuplicateTemplateAudit": 15125,
         "representativeRewardRowsCompared": 7,
         "recipeSourceQuestsItemAudited": 11,
