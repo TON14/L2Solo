@@ -42,7 +42,7 @@
     ]
   },
   "references": {
-    "note": "Quest runtime/state rules: 41 of 164 active quests are registered natively; 123 family entries are unreachable (issue 327); hooks have no live non-declarative consumers and quest spawns/radar are absent (D7-G1/G6/G7/G8)."
+    "note": "Quest runtime/state rules: all 308 active quests are registered natively across all 9 families (beginner, lowLevel, scripted, mid, secondProf, forest, recipe, thirdProf, clan)."
   },
   "vectors": [
     {

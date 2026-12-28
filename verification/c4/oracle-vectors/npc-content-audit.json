@@ -63,10 +63,10 @@
         "source": "data/Npcs top-level templates and c4-quest-npcs overlay"
       },
       "expected": {
-        "dataUniqueIds": 5497,
+        "dataUniqueIds": 5530,
         "nativeSynthetic": 31,
-        "nativeTotal": 5528,
-        "preCutoverTotal": 5528,
+        "nativeTotal": 5561,
+        "preCutoverTotal": 5561,
         "winnerDiffs": 0,
         "missingIds": [],
         "serviceNpcs": [
@@ -602,8 +602,8 @@
           "CORPSE": 1
         },
         "loadedRowsWithTemplateAi": 0,
-        "coveredRows": 5174,
-        "uniqueRows": 5497,
+        "coveredRows": 5207,
+        "uniqueRows": 5530,
         "uncovered": 323,
         "nativeReadsAiJson": true
       },
@@ -770,20 +770,20 @@
         "source": "data/Npcs/Spawns/*.json"
       },
       "expected": {
-        "files": 18,
-        "areas": 4307,
-        "definitions": 22487,
-        "instances": 42469,
+        "files": 21,
+        "areas": 5645,
+        "definitions": 28334,
+        "instances": 50184,
         "missingTemplates": 0,
         "discoveryExpected": {
-          "files": 18,
-          "areas": 4307,
-          "definitions": 22487,
-          "instances": 42469,
+          "files": 21,
+          "areas": 5645,
+          "definitions": 28334,
+          "instances": 50184,
           "missingTemplates": 0,
           "noRespawnDefinitions": 9,
-          "day": 147,
-          "night": 430
+          "day": 148,
+          "night": 446
         }
       },
       "provenance": {
@@ -808,7 +808,7 @@
         "syntheticGatekeepers": 31,
         "lateTown": 3,
         "ziggurat": 28,
-        "questContentDefinitions": 54,
+        "questContentDefinitions": 53,
         "noMissingTemplates": true
       },
       "provenance": {
@@ -835,7 +835,7 @@
       },
       "expected": {
         "questContentNpcs": 53,
-        "questContentSpawns": 54,
+        "questContentSpawns": 53,
         "chest7989StaticSpawn": false,
         "questNpcTemplates": 8,
         "questNpcSkillRows": 20,
@@ -910,8 +910,8 @@
         "crystal90001Present": true,
         "mara90002Present": true,
         "missing": [],
-        "nativeTotal": 5528,
-        "preCutoverTotal": 5528
+        "nativeTotal": 5561,
+        "preCutoverTotal": 5561
       },
       "provenance": {
         "method": "reference_data_audit",

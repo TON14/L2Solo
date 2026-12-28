@@ -1787,11 +1787,11 @@ mod tests {
             Some("wyvern")
         );
         assert_eq!(
-            evaluate_active_skill_requirements(&SkillRequirementState { on_wyvern: true, ..base.clone() }, &SkillRequirementInput { require_wyvern: true, ..SkillRequirementInput::default() }),
+            evaluate_active_skill_requirements(&SkillRequirementState { on_wyvern: true, ..base }, &SkillRequirementInput { require_wyvern: true, ..SkillRequirementInput::default() }),
             None
         );
         assert_eq!(
-            evaluate_active_skill_requirements(&SkillRequirementState { actor_karma: 100, ..base.clone() }, &SkillRequirementInput { alignment_chaotic: Some(false), ..SkillRequirementInput::default() }).map(|f| f.reason),
+            evaluate_active_skill_requirements(&SkillRequirementState { actor_karma: 100, ..base }, &SkillRequirementInput { alignment_chaotic: Some(false), ..SkillRequirementInput::default() }).map(|f| f.reason),
             Some("alignment")
         );
         assert_eq!(
@@ -1803,7 +1803,7 @@ mod tests {
             Some("home")
         );
         assert_eq!(
-            evaluate_active_skill_requirements(&SkillRequirementState { has_clan_hall: true, ..base.clone() }, &SkillRequirementInput { home: Some(HomeRequirement::ClanHall), ..SkillRequirementInput::default() }),
+            evaluate_active_skill_requirements(&SkillRequirementState { has_clan_hall: true, ..base }, &SkillRequirementInput { home: Some(HomeRequirement::ClanHall), ..SkillRequirementInput::default() }),
             None
         );
         assert_eq!(
@@ -1811,7 +1811,7 @@ mod tests {
             Some("level_range")
         );
         assert_eq!(
-            evaluate_active_skill_requirements(&SkillRequirementState { target_level: 15, ..base.clone() }, &SkillRequirementInput { level_range: Some((1, 19)), ..SkillRequirementInput::default() }),
+            evaluate_active_skill_requirements(&SkillRequirementState { target_level: 15, ..base }, &SkillRequirementInput { level_range: Some((1, 19)), ..SkillRequirementInput::default() }),
             None
         );
         assert_eq!(

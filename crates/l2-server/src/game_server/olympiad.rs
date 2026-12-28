@@ -5165,12 +5165,13 @@ mod tests {
             }
             (ca.id, cb.id)
         };
-        let mon_tpl = runtime
-            .world_data
-            .npc_templates
-            .get(&MONUMENT_OF_HEROES_NPC_ID)
-            .expect("monument template")
-            .clone();
+        let mon_tpl = Arc::clone(
+            runtime
+                .world_data
+                .npc_templates
+                .get(&MONUMENT_OF_HEROES_NPC_ID)
+                .expect("monument template"),
+        );
         let mon_obj = spawn_oly_npc(&mut state, mon_tpl, 0.0, 0.0, 0.0);
         state.sessions.get_mut(&1).unwrap().active_npc_talk = Some(super::super::npc_dialog::ActiveNpcTalk {
             self_id: MONUMENT_OF_HEROES_NPC_ID,

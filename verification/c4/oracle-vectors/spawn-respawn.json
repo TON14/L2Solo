@@ -975,15 +975,15 @@
         "source": "data/Npcs/Spawns/*.json"
       },
       "expected": {
-        "files": 18,
-        "areas": 4307,
-        "definitions": 22487,
-        "instances": 42469,
-        "nightDefinitions": 430,
-        "dayDefinitions": 147,
-        "alwaysDefinitions": 21910,
-        "nightInstances": 551,
-        "dayInstances": 439
+        "files": 21,
+        "areas": 5645,
+        "definitions": 28334,
+        "instances": 50184,
+        "nightDefinitions": 446,
+        "dayDefinitions": 148,
+        "alwaysDefinitions": 27740,
+        "nightInstances": 599,
+        "dayInstances": 440
       },
       "provenance": {
         "method": "reference_data_comparison",
@@ -1850,11 +1850,11 @@
         "source": "data/Npcs/Spawns/*.json"
       },
       "expected": {
-        "nightDefinitions": 430,
-        "dayDefinitions": 147,
-        "alwaysDefinitions": 21910,
-        "nightInstances": 551,
-        "dayInstances": 439
+        "nightDefinitions": 446,
+        "dayDefinitions": 148,
+        "alwaysDefinitions": 27740,
+        "nightInstances": 599,
+        "dayInstances": 440
       },
       "provenance": {
         "method": "reference_data_comparison",

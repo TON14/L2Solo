@@ -2602,8 +2602,8 @@ mod d9_social_tests {
         }
         let runtime = GameRuntime {
             opts: GameServerOptions::default(),
-            world_data: world_data.clone(),
-            store: store.clone(),
+            world_data,
+            store: Arc::clone(&store),
             admissions: SessionAdmissionBook::new(),
             state: Mutex::new(WorldState {
                 sim: WorldSim::default(),

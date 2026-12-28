@@ -923,7 +923,7 @@ impl QuestHandler for ScriptedQuestHandler {
 }
 
 // =========================================================================
-// 2. MidQuestHandler (106 active quests)
+// 2. MidQuestHandler (145 active quests)
 // =========================================================================
 
 struct MidQuestHandler {
@@ -1629,6 +1629,11 @@ impl QuestHandler for MidQuestHandler {
     }
     fn kill_npcs(&self) -> &[i32] {
         self.meta.kill_npcs
+    }
+    fn client_journal(&self) -> bool {
+        // Keep internal tutorial quest state in runtime/DB while omitting
+        // client-absent tutorial IDs from QuestList (0x80).
+        !matches!(self.id, 201..=208 | 255)
     }
     fn attack_npcs(&self) -> &[i32] {
         mid_quest::attack_npcs(self.id)
@@ -2414,6 +2419,11 @@ impl QuestHandler for SecondProfQuestHandler {
     }
     fn kill_npcs(&self) -> &[i32] {
         self.meta.kill_npcs
+    }
+    fn client_journal(&self) -> bool {
+        // Keep internal tutorial quest state in runtime/DB while omitting
+        // client-absent tutorial IDs from QuestList (0x80).
+        !matches!(self.id, 201..=208 | 255)
     }
     fn attack_npcs(&self) -> &[i32] {
         self.meta.attack_npcs
