@@ -8330,7 +8330,7 @@ mod tests {
         assert_eq!(gremlin_area.spawns[0].total, 10);
 
         // Verify the NPC reward catalog is loaded in DataCache.npcRewards order:
-        // quest-NPC rewards, rewards.json (minus 135), all 51 per-zone files, and
+        // quest-NPC rewards, rewards.json (minus 135), all 52 per-zone files, and
         // the GrandBosses.epicDrops overlay. The catalog has 3769 unique NPC rows
         // (+3 Grand Bosses: Baium 12372, Zaken 12374, Valakas 12899;
         // +293 c4_missing_active_npcs.json incl. NPC 860; +98 c4_unspawned_npcs.json).
