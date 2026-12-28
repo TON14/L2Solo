@@ -1409,6 +1409,7 @@ pub(super) struct SiegeRuntimeState {
     pub guard_by_object_id: HashMap<u32, usize>,
     pub former_owners: HashMap<u32, Vec<i64>>,
     pub original_owners: HashMap<u32, i64>,
+    pub owner_ally_ids: HashMap<u32, i64>,
     pub battle_ends_at: HashMap<u32, i64>,
     pub initialized_castles: HashMap<u32, bool>,
     pub active_castles: HashSet<u32>,
@@ -1431,6 +1432,7 @@ impl Default for SiegeRuntimeState {
             guard_by_object_id: HashMap::new(),
             former_owners: HashMap::new(),
             original_owners: HashMap::new(),
+            owner_ally_ids: HashMap::new(),
             battle_ends_at: HashMap::new(),
             initialized_castles: HashMap::new(),
             active_castles: HashSet::new(),
@@ -1601,6 +1603,132 @@ fn build_structure_template(
     })
 }
 
+/// Returns `true` when siege guard `guard_npc_id` may engage `target_id`.
+/// Fail-closed: castle guards only engage registered attackers (and their
+/// summons) during an active siege on their own castle, never attacking the
+/// castle owner, registered defenders, owner-allied clans, or neutrals.
+pub(super) fn siege_guard_can_attack_target(
+    state: &WorldState,
+    guard_npc_id: u32,
+    target_id: u32,
+) -> bool {
+    let Some(&guard_idx) = state
+        .npc_world
+        .siege_runtime
+        .guard_by_object_id
+        .get(&guard_npc_id)
+    else {
+        return false;
+    };
+    let Some(guard) = state.npc_world.siege_runtime.guards.get(guard_idx) else {
+        return false;
+    };
+    let Some(castle) = state.sim.sieges.iter().find(|c| c.id == guard.castle_id) else {
+        return false;
+    };
+    if !castle.active {
+        return false;
+    }
+    let owner_char_id = state
+        .npc_world
+        .summons
+        .get(&target_id)
+        .map(|s| s.owner_char_id)
+        .unwrap_or_else(|| i64::from(target_id));
+    let Some(&conn_id) = state.char_to_conn.get(&owner_char_id) else {
+        return false;
+    };
+    let Some(actor) = state.sessions.get(&conn_id).and_then(|s| s.actor.as_ref()) else {
+        return false;
+    };
+    let target_clan_id = actor.clan_id;
+    if target_clan_id == 0 {
+        return false;
+    }
+    if let Some(owner_clan_id) = castle.owner_clan_id {
+        if target_clan_id == owner_clan_id {
+            return false;
+        }
+        if actor.clan_ally_id != 0 {
+            let owner_ally_id = state
+                .npc_world
+                .siege_runtime
+                .owner_ally_ids
+                .get(&castle.id)
+                .copied()
+                .filter(|&id| id != 0)
+                .or_else(|| {
+                    state.sessions.values().find_map(|s| {
+                        let a = s.actor.as_ref()?;
+                        (a.clan_id == owner_clan_id && a.clan_ally_id != 0)
+                            .then_some(a.clan_ally_id)
+                    })
+                });
+            if owner_ally_id == Some(actor.clan_ally_id) {
+                return false;
+            }
+        }
+    }
+    siege_side(castle, &state.npc_world.siege_runtime, target_clan_id)
+        == Some(SiegeFaction::Attacker)
+}
+
+fn build_siege_guard_template_and_blueprint(
+    world_data: &LoadedWorldData,
+    npc_id: u32,
+) -> (Arc<NpcTemplate>, Option<Arc<npc_world::SpawnBlueprint>>, f32, u32) {
+    let siege_def = SIEGE_NPC_TEMPLATES.iter().find(|t| t.self_id == npc_id);
+    let tmpl = if world_data.npc_templates.contains_key(&npc_id) {
+        build_structure_template(world_data, npc_id, "Siege Guard", true, None)
+    } else if let Some(def) = siege_def {
+        Arc::new(crate::data_loader::npc_template_from_siege_def(def))
+    } else {
+        build_structure_template(world_data, npc_id, "Siege Guard", true, None)
+    };
+    let aggro_radius = world_data
+        .npc_aggro_ranges
+        .get(&npc_id)
+        .copied()
+        .or_else(|| {
+            siege_def
+                .map(|d| d.aggro_radius)
+                .filter(|r| r.is_finite() && (0.0..=f64::from(f32::MAX)).contains(r))
+                .map(|r| r as f32)
+        })
+        .unwrap_or(0.0);
+    let (clan_name, help_radius) = world_data
+        .npc_clans
+        .get(&npc_id)
+        .filter(|c| !c.clan_name.is_empty())
+        .map(|c| (c.clan_name.as_str(), c.help_radius))
+        .or_else(|| siege_def.map(|d| (d.clan_name, f64::from(d.help_radius))))
+        .unwrap_or(("", 0.0));
+    let blueprint = if siege_def.is_some() || !clan_name.is_empty() || aggro_radius > 0.0 {
+        Some(Arc::new(npc_world::SpawnBlueprint {
+            template: Arc::clone(&tmpl),
+            fixed_coord: None,
+            bounds: Arc::from([]),
+            respawn_sec: 0,
+            bias_sec: 0,
+            period: crate::data_loader::SpawnPeriod::Always,
+            aggro_radius,
+            clan_name: Arc::from(clan_name),
+            help_radius,
+            has_spoils: false,
+        }))
+    } else {
+        None
+    };
+    let extra_flags = FLAG_SIEGE_GUARD
+        | if tmpl.hostile && aggro_radius > 0.0 {
+            l2_hot_world_core::FLAG_HOSTILE
+        } else {
+            0
+        };
+    (tmpl, blueprint, aggro_radius, extra_flags)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_siege_entity(
     state: &mut WorldState,
     template: Arc<NpcTemplate>,
@@ -1609,6 +1737,8 @@ fn spawn_siege_entity(
     z: f64,
     head: i32,
     extra_flags: u32,
+    aggro_radius: f32,
+    blueprint: Option<Arc<npc_world::SpawnBlueprint>>,
 ) -> u32 {
     let oid = state.npc_world.allocate_id();
     let max_hp = template.max_hp.max(1.0) as f32;
@@ -1628,8 +1758,12 @@ fn spawn_siege_entity(
         x: x as f32,
         y: y as f32,
         z: z as f32,
-        move_speed: 0.0,
-        aggro_radius: 0.0,
+        move_speed: if (extra_flags & FLAG_SIEGE_GUARD) != 0 {
+            template.run_spd as f32
+        } else {
+            0.0
+        },
+        aggro_radius,
         aggro_eligible_at_ms: 0,
         lod_tier: 0,
     });
@@ -1639,7 +1773,7 @@ fn spawn_siege_entity(
         NpcInstance {
             id: oid,
             template,
-            blueprint: None,
+            blueprint,
             head,
             dead: false,
             state_run: false,
@@ -1919,6 +2053,8 @@ pub(super) fn ensure_castle_structures(
             def.position.loc_z,
             def.position.head,
             0,
+            0.0,
+            None,
         );
         state.npc_world.siege_runtime.towers.insert(
             oid,
@@ -1943,6 +2079,8 @@ pub(super) fn ensure_castle_structures(
             def.position.loc_z,
             def.position.head,
             0,
+            0.0,
+            None,
         );
         state
             .npc_world
@@ -1983,8 +2121,9 @@ pub(super) fn spawn_castle_guards(
         let z = row[4] as f64;
         let head = row[5] as i32;
         let respawn_sec = row[6].max(1) as u64;
-        let tmpl = build_structure_template(world_data, npc_id, "Siege Guard", true, None);
-        let oid = spawn_siege_entity(state, tmpl, x, y, z, head, FLAG_SIEGE_GUARD);
+        let (tmpl, blueprint, aggro_radius, extra_flags) =
+            build_siege_guard_template_and_blueprint(world_data, npc_id);
+        let oid = spawn_siege_entity(state, tmpl, x, y, z, head, extra_flags, aggro_radius, blueprint);
         let idx = state.npc_world.siege_runtime.guards.len();
         state.npc_world.siege_runtime.guards.push(SiegeGuardEntry {
             castle_id,
@@ -2894,7 +3033,7 @@ pub(super) fn place_siege_hq(
         true,
         Some(hq_hp as f64),
     );
-    let oid = spawn_siege_entity(state, tmpl, px, py, pz, 0, 0);
+    let oid = spawn_siege_entity(state, tmpl, px, py, pz, 0, 0, 0.0, None);
     state.npc_world.siege_runtime.hq_by_object_id.insert(oid, (castle_id, clan_id));
     state.npc_world.siege_runtime.hqs.insert(
         (castle_id, clan_id),
@@ -3381,6 +3520,7 @@ pub(super) fn tick_siege_structures(
         .copied()
         .collect();
     for cid in ended_ids {
+        state.npc_world.siege_runtime.owner_ally_ids.remove(&cid);
         cleanup_castle_on_siege_end(store, state, cid, outbound);
     }
     let started_ids: Vec<u32> = active_ids
@@ -3388,6 +3528,25 @@ pub(super) fn tick_siege_structures(
         .copied()
         .collect();
     for &cid in &active_ids {
+        let owner_clan_id = state
+            .sim
+            .sieges
+            .iter()
+            .find(|c| c.id == cid)
+            .and_then(|c| c.owner_clan_id);
+        let owner_ally = owner_clan_id.and_then(|oid| {
+            store
+                .lock()
+                .ok()
+                .and_then(|st| st.clan_by_id(oid))
+                .map(|c| c.ally_id)
+                .filter(|&aid| aid != 0)
+        });
+        if let Some(aid) = owner_ally {
+            state.npc_world.siege_runtime.owner_ally_ids.insert(cid, aid);
+        } else {
+            state.npc_world.siege_runtime.owner_ally_ids.remove(&cid);
+        }
         ensure_castle_structures(world_data, state, cid);
         if !state
             .npc_world
@@ -3562,8 +3721,9 @@ pub(super) fn tick_siege_structures(
             let g = &state.npc_world.siege_runtime.guards[idx];
             (g.castle_id, g.npc_id, g.x, g.y, g.z, g.head)
         };
-        let tmpl = build_structure_template(world_data, npc_id, "Siege Guard", true, None);
-        let oid = spawn_siege_entity(state, tmpl, x, y, z, head, FLAG_SIEGE_GUARD);
+        let (tmpl, blueprint, aggro_radius, extra_flags) =
+            build_siege_guard_template_and_blueprint(world_data, npc_id);
+        let oid = spawn_siege_entity(state, tmpl, x, y, z, head, extra_flags, aggro_radius, blueprint);
         let g = &mut state.npc_world.siege_runtime.guards[idx];
         g.object_id = Some(oid);
         g.dead = false;
@@ -6895,6 +7055,199 @@ mod tests {
                 .geodata
                 .has_line_of_sight((-18_416, 112_965, -2_787), (-18_416, 113_165, -2_787)),
             "siege start must restore closed geodata LOS barrier on gate 19210001"
+        );
+    }
+
+    #[test]
+    fn spawn_castle_guards_wires_siege_template_aggro_and_clans() {
+        let (_tmp, runtime) = setup_clan_runtime("siege-guards-5c");
+        let mut state = runtime.state.lock().unwrap();
+        let innadril_id = CASTLE_DEFS
+            .iter()
+            .find(|c| c.name == "Innadril")
+            .expect("Innadril castle def")
+            .id;
+        let spawned = spawn_castle_guards(&runtime.world_data, &mut state, innadril_id, None);
+        assert!(spawned > 0, "expected Innadril guards to spawn");
+
+        let find_guard = |npc_id: u32| {
+            let oid = state
+                .npc_world
+                .siege_runtime
+                .guards
+                .iter()
+                .find(|g| g.castle_id == innadril_id && g.npc_id == npc_id)
+                .and_then(|g| g.object_id)
+                .unwrap_or_else(|| panic!("guard {npc_id} not spawned"));
+            (
+                state.hot_world.get_entity(oid).expect("guard entity"),
+                state.npc_world.npcs[&oid].blueprint.clone().expect("guard blueprint"),
+            )
+        };
+
+        // Aggressive Innadril leader (12572): 500 aggro radius, FLAG_HOSTILE, door_clan + innadril_siege_clan.
+        let (knight_snap, knight_bp) = find_guard(12572);
+        assert_eq!(knight_snap.aggro_radius, 500.0);
+        assert_ne!(knight_snap.flags & l2_hot_world_core::FLAG_HOSTILE, 0);
+        assert_ne!(knight_snap.flags & FLAG_SIEGE_GUARD, 0);
+        assert_eq!(knight_bp.clan_name.as_ref(), "door_clan, innadril_siege_clan");
+        assert_eq!(knight_bp.help_radius, 1200.0);
+
+        // Passive Innadril wizard (12575): 0 aggro radius, no FLAG_HOSTILE, still shares door_clan.
+        let (wiz_snap, wiz_bp) = find_guard(12575);
+        assert_eq!(wiz_snap.aggro_radius, 0.0);
+        assert_eq!(wiz_snap.flags & l2_hot_world_core::FLAG_HOSTILE, 0);
+        assert_eq!(wiz_bp.clan_name.as_ref(), "door_clan, innadril_siege_clan");
+
+        // Non-hostile artifact/doorman helper stays passive with zero aggro.
+        let (dm_tmpl, _dm_bp, dm_aggro, dm_flags) =
+            build_siege_guard_template_and_blueprint(&runtime.world_data, 12825);
+        assert!(!dm_tmpl.hostile);
+        assert_eq!(dm_aggro, 0.0);
+        assert_eq!(dm_flags & l2_hot_world_core::FLAG_HOSTILE, 0);
+        assert!(knight_snap.move_speed > 0.0, "mobile siege guard must carry run_spd move_speed");
+    }
+
+    #[test]
+    fn siege_guard_only_aggros_registered_attackers_during_active_siege() {
+        let (_tmp, runtime) = setup_clan_runtime("siege-guard-hostility");
+        let mut state = runtime.state.lock().unwrap();
+        let innadril_id = CASTLE_DEFS
+            .iter()
+            .find(|c| c.name == "Innadril")
+            .expect("Innadril castle def")
+            .id;
+
+        let owner_id = spawn_clan_player(&runtime, &mut state, 1, "headless-account-1", "HeadlessOwner", 65);
+        let defender_id = spawn_clan_player(&runtime, &mut state, 2, "headless-account-2", "HeadlessDef", 65);
+        let ally_id = spawn_clan_player(&runtime, &mut state, 3, "headless-account-3", "HeadlessAlly", 65);
+        let neutral_id = spawn_clan_player(&runtime, &mut state, 4, "headless-account-4", "HeadlessNeut", 65);
+        let attacker_id = spawn_clan_player(&runtime, &mut state, 5, "headless-account-5", "HeadlessAtk", 65);
+
+        let (owner_clan, def_clan, ally_clan, atk_clan, shared_ally_id) = {
+            let mut st = runtime.store.lock().unwrap();
+            let c_owner = st.create_clan("headless-owner", owner_id).unwrap();
+            let c_def = st.create_clan("headless-def", defender_id).unwrap();
+            let c_ally = st.create_clan("headless-ally", ally_id).unwrap();
+            let c_atk = st.create_clan("headless-atk", attacker_id).unwrap();
+            let ally = st.create_alliance("headless-alliance", c_owner.id, 1_000).unwrap();
+            st.add_clan_to_alliance(ally.id, c_ally.id).unwrap();
+            (c_owner.id, c_def.id, c_ally.id, c_atk.id, ally.id)
+        };
+        for (conn, cid, aid) in [
+            (1, owner_clan, shared_ally_id),
+            (2, def_clan, 0),
+            (3, ally_clan, shared_ally_id),
+            (4, 0, 0),
+            (5, atk_clan, 0),
+        ] {
+            let a = state.sessions.get_mut(&conn).unwrap().actor.as_mut().unwrap();
+            a.clan_id = cid;
+            a.clan_ally_id = aid;
+        }
+
+        // Remove owner session from online map to prove owner_ally_ids protects allies even when owner is offline.
+        state.sessions.remove(&1);
+        state.char_to_conn.remove(&owner_id);
+
+        state.sim.sieges.push(CastleState {
+            id: innadril_id,
+            name: "Innadril".to_string(),
+            starts_at: 0,
+            ends_at: 7_200_000,
+            active: true,
+            owner_clan_id: Some(owner_clan),
+            attacker_clan_id: None,
+            registrations: vec![
+                (def_clan, "defender".to_string()),
+                (atk_clan, "attacker".to_string()),
+            ],
+            lead_ms: 0,
+            interval_ms: 1,
+            duration_ms: 7_200_000,
+            score: 0.0,
+            tax_percent: l2_siege_core::tax::STARTING_TAX_PCT,
+            treasury: 0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            route: None,
+            route_requested: false,
+        });
+
+        let mut out = Vec::new();
+        state.npc_world.siege_runtime.next_tick_ms = 0;
+        tick_siege_structures(&runtime.world_data, &runtime.store, &mut state, 1_000, &mut out);
+        let guard_oid = state
+            .npc_world
+            .siege_runtime
+            .guards
+            .iter()
+            .find(|g| g.castle_id == innadril_id && g.npc_id == 12572)
+            .and_then(|g| g.object_id)
+            .expect("Innadril guard 12572 spawned");
+        let gsnap = state.hot_world.get_entity(guard_oid).expect("guard snapshot");
+        let (gx, gy, gz) = (gsnap.x, gsnap.y, gsnap.z);
+
+        // Place each non-attacker directly beside guard 12572 and confirm none are aggroed or engaged.
+        for (label, pid) in [
+            ("defender", defender_id),
+            ("owner-ally (owner offline)", ally_id),
+            ("neutral", neutral_id),
+        ] {
+            let _ = state.hot_world.set_position(pid as u32, gx + 100.0, gy, gz);
+            assert!(
+                !siege_guard_can_attack_target(&state, guard_oid, pid as u32),
+                "guard must not attack {label}"
+            );
+            super::combat::tick_npc_aggro(&mut state, 20_000, &mut out);
+            assert!(
+                state.npc_world.npcs[&guard_oid].combat.is_none(),
+                "guard must not aggro {label}"
+            );
+            // Move far away before testing next candidate.
+            let _ = state.hot_world.set_position(pid as u32, gx + 5_000.0, gy, gz);
+        }
+
+        // Also re-attach owner session briefly to verify castle owner is blocked directly too.
+        let owner_id2 = spawn_clan_player(&runtime, &mut state, 6, "headless-account-6", "HeadlessOwn2", 65);
+        {
+            let a = state.sessions.get_mut(&6).unwrap().actor.as_mut().unwrap();
+            a.clan_id = owner_clan;
+            a.clan_ally_id = shared_ally_id;
+        }
+        let _ = state.hot_world.set_position(owner_id2 as u32, gx + 100.0, gy, gz);
+        assert!(!siege_guard_can_attack_target(&state, guard_oid, owner_id2 as u32));
+        super::combat::tick_npc_aggro(&mut state, 20_000, &mut out);
+        assert!(state.npc_world.npcs[&guard_oid].combat.is_none());
+        let _ = state.hot_world.set_position(owner_id2 as u32, gx + 5_000.0, gy, gz);
+
+        // Positive control: summon checks resolve owner clan (attacker summon allowed, ally summon blocked).
+        let ally_summon_id = 999_001u32;
+        let atk_summon_id = 999_002u32;
+        state.npc_world.summons.insert(
+            ally_summon_id,
+            super::summon::SummonState::new_servitor(
+                ally_id, 1276, super::summon::SummonControlMode::Idle, true, 60_000, 60_000, 1000, 1000, 0, 0, 0, 0, 0, 0,
+            ),
+        );
+        state.npc_world.summons.insert(
+            atk_summon_id,
+            super::summon::SummonState::new_servitor(
+                attacker_id, 1276, super::summon::SummonControlMode::Idle, true, 60_000, 60_000, 1000, 1000, 0, 0, 0, 0, 0, 0,
+            ),
+        );
+        assert!(!siege_guard_can_attack_target(&state, guard_oid, ally_summon_id));
+        assert!(siege_guard_can_attack_target(&state, guard_oid, atk_summon_id));
+
+        // Positive control: registered attacker inside 500 units IS aggroed and engaged!
+        let _ = state.hot_world.set_position(attacker_id as u32, gx + 100.0, gy, gz);
+        assert!(siege_guard_can_attack_target(&state, guard_oid, attacker_id as u32));
+        super::combat::tick_npc_aggro(&mut state, 20_000, &mut out);
+        assert_eq!(
+            state.npc_world.npcs[&guard_oid].combat.map(|c| c.target_id),
+            Some(attacker_id as u32),
+            "guard must aggro and engage registered attacker"
         );
     }
 }

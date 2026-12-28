@@ -1587,7 +1587,7 @@ fn load_aggro_ranges(data_dir: &Path) -> Result<HashMap<u32, f32>, String> {
     if let Some(obj) = root.get("ranges").and_then(Value::as_object) {
         for (k, v) in obj {
             if let (Ok(id), Some(range)) = (k.parse::<u32>(), v.as_f64()) {
-                if range.is_finite() {
+                if range.is_finite() && (0.0..=f64::from(f32::MAX)).contains(&range) {
                     #[allow(clippy::cast_possible_truncation)]
                     out.insert(id, range as f32);
                 }
@@ -1894,6 +1894,12 @@ fn load_npcs(data_dir: &Path) -> Result<(Vec<NpcDump>, usize, u64), String> {
                     npc.m_atk = val_f64(parts.get(8), 50.0).max(0.0);
                     npc.m_def = val_f64(parts.get(9), 100.0).max(1.0);
                     npc.aggro_range = aggro_ranges.get(&id).copied().unwrap_or(500.0);
+                    npc.clan = l2_siege_core::seven_signs::festival_monster_clan(id).map(
+                        |(clan_name, help_radius)| NpcClanDump {
+                            clan_name: clan_name.to_string(),
+                            help_radius,
+                        },
+                    );
                     npc
                 });
             }

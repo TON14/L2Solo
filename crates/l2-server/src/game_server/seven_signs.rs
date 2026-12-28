@@ -1058,11 +1058,35 @@ fn spawn_festival_wave(
         };
         let npc_id = state.npc_world.allocate_id();
         let max_hp = tmpl.effective_max_hp() as f32;
-        let flags = FLAG_ALIVE
-            | FLAG_NPC
-            | FLAG_HOSTILE
-            | FLAG_FESTIVAL_MOB
-            | FLAG_FESTIVAL_SWARM;
+        let explicit_aggro = world_data.npc_aggro_ranges.get(&pt.npc_id).copied();
+        let is_passive = explicit_aggro == Some(0.0);
+        let (flags, aggro_radius) = if is_passive {
+            (FLAG_ALIVE | FLAG_NPC | FLAG_HOSTILE | FLAG_FESTIVAL_MOB, 0.0)
+        } else {
+            (
+                FLAG_ALIVE | FLAG_NPC | FLAG_HOSTILE | FLAG_FESTIVAL_MOB | FLAG_FESTIVAL_SWARM,
+                l2_hot_world_core::FESTIVAL_SWARM_AGGRO_RANGE as f32,
+            )
+        };
+        let blueprint = world_data.npc_clans.get(&pt.npc_id).map(|clan| {
+            Arc::new(super::npc_world::SpawnBlueprint {
+                template: Arc::clone(&tmpl),
+                fixed_coord: Some(crate::data_loader::NpcSpawnCoord {
+                    loc_x: pt.loc_x,
+                    loc_y: pt.loc_y,
+                    loc_z: pt.loc_z,
+                    head: pt.head,
+                }),
+                bounds: Arc::from([]),
+                respawn_sec: 0,
+                bias_sec: 0,
+                period: crate::data_loader::SpawnPeriod::Always,
+                aggro_radius,
+                clan_name: Arc::from(clan.clan_name.as_str()),
+                help_radius: clan.help_radius,
+                has_spoils: false,
+            })
+        });
         let spec = EntitySpec {
             entity_id: npc_id,
             flags,
@@ -1079,7 +1103,7 @@ fn spawn_festival_wave(
             y: pt.loc_y as f32,
             z: pt.loc_z as f32,
             move_speed: tmpl.run_spd as f32,
-            aggro_radius: l2_hot_world_core::FESTIVAL_SWARM_AGGRO_RANGE as f32,
+            aggro_radius,
             aggro_eligible_at_ms: now_u64,
             lod_tier: 0,
         };
@@ -1094,7 +1118,7 @@ fn spawn_festival_wave(
             NpcInstance {
                 id: npc_id,
                 template: tmpl,
-                blueprint: None,
+                blueprint,
                 head: pt.head,
                 dead: false,
                 state_run: false,
@@ -5732,5 +5756,74 @@ mod tests {
         seven_signs_bypass(&rt, &mut state, conn_id, &["seven-signs", "tp", "0"], &mut out);
         assert!(has_tp(&out), "expected 0x28 teleport packet for SSQ priest travel");
         assert_eq!(item_count(&rt, char_id, ssq_core::ANCIENT_ADENA), 0);
+    }
+
+    #[test]
+    fn spawn_festival_wave_respects_passive_aggro_and_clan_blueprint() {
+        let (_tmp, rt, _conn_id, _char_id) = setup_ssq_runtime("fest-wave", 8127, "Festival Guide");
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        let pts = vec![
+            FestivalSpawnPoint {
+                npc_id: 12764,
+                loc_x: 83_400,
+                loc_y: 147_943,
+                loc_z: -3_404,
+                head: 0,
+            },
+            FestivalSpawnPoint {
+                npc_id: 12622,
+                loc_x: 83_500,
+                loc_y: 147_943,
+                loc_z: -3_404,
+                head: 0,
+            },
+            FestivalSpawnPoint {
+                npc_id: 12625,
+                loc_x: 83_600,
+                loc_y: 147_943,
+                loc_z: -3_404,
+                head: 0,
+            },
+        ];
+        let ids = spawn_festival_wave(
+            &rt.world_data,
+            &mut state,
+            "test-wave",
+            0,
+            &pts,
+            2_000.0,
+            false,
+            &mut out,
+        );
+        assert_eq!(ids.len(), 3);
+
+        // Passive chest (12764): explicit 0 aggro range suppresses FLAG_FESTIVAL_SWARM.
+        let chest_snap = state.hot_world.get_entity(ids[0]).expect("chest entity");
+        assert_eq!(chest_snap.aggro_radius, 0.0);
+        assert_eq!(chest_snap.flags & FLAG_FESTIVAL_SWARM, 0);
+        assert_ne!(chest_snap.flags & FLAG_FESTIVAL_MOB, 0);
+
+        // Leader (12622): carries social clan blueprint for notify_social_aggro and stays swarm.
+        let leader_snap = state.hot_world.get_entity(ids[1]).expect("leader entity");
+        assert_eq!(
+            leader_snap.aggro_radius,
+            l2_hot_world_core::FESTIVAL_SWARM_AGGRO_RANGE as f32
+        );
+        assert_ne!(leader_snap.flags & FLAG_FESTIVAL_SWARM, 0);
+        let leader_bp = state.npc_world.npcs[&ids[1]]
+            .blueprint
+            .as_ref()
+            .expect("12622 blueprint must be attached");
+        assert_eq!(leader_bp.clan_name.as_ref(), "door_clan, mercenary_siege_clan");
+        assert_eq!(leader_bp.help_radius, 500.0);
+
+        // Positive control (12625): normal aggressive festival mob keeps swarm flag and 1200 radius.
+        let mob_snap = state.hot_world.get_entity(ids[2]).expect("mob entity");
+        assert_eq!(
+            mob_snap.aggro_radius,
+            l2_hot_world_core::FESTIVAL_SWARM_AGGRO_RANGE as f32
+        );
+        assert_ne!(mob_snap.flags & FLAG_FESTIVAL_SWARM, 0);
     }
 }

@@ -1151,6 +1151,7 @@ impl LoadedWorldData {
         let npc_spawns = load_npc_spawns(data_dir)?;
         let (seven_signs_npcs, seven_signs_catalog) =
             load_seven_signs_npcs(data_dir, &mut npc_templates, &npc_spawns)?;
+        apply_festival_monster_clans(&npc_templates, &mut npc_clans);
         let (manor_castles, manor_npcs) =
             load_manor_services(data_dir, &mut npc_templates, &npc_spawns)?;
         // Pre-cutover `DataCache` appends `GrandBosses.data.npcs` after every
@@ -3599,8 +3600,9 @@ fn parse_npc_clan(raw: &JsonValue) -> NpcClanMeta {
     }
 }
 
-/// Loads C4 NPC aggro ranges from `data/Npcs/aggro-ranges.json`. Missing file
-/// or malformed entries leave the 500-unit default in place (matching JS).
+/// Loads C4 NPC aggro ranges from `data/Npcs/aggro-ranges.json`. Explicit `0`
+/// values are preserved so passive hostile-flagged NPCs do not aggro; missing
+/// files or malformed/negative entries leave the 500-unit default in place.
 fn load_npc_aggro_ranges(data_dir: &Path) -> Result<HashMap<u32, f32>, DataLoadError> {
     let path = data_dir.join("Npcs").join("aggro-ranges.json");
     let mut out = HashMap::new();
@@ -3618,11 +3620,91 @@ fn load_npc_aggro_ranges(data_dir: &Path) -> Result<HashMap<u32, f32>, DataLoadE
         let Some(range) = value.as_f64() else {
             continue;
         };
-        if range.is_finite() && range > 0.0 {
+        if range.is_finite() && (0.0..=f64::from(f32::MAX)).contains(&range) {
             out.insert(self_id, range as f32);
         }
     }
     Ok(out)
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn npc_template_from_siege_def(
+    def: &l2_siege_core::catalog_data::SiegeNpcTemplateDef,
+) -> NpcTemplate {
+    NpcTemplate {
+        self_id: def.self_id,
+        display_id: None,
+        kind: def.kind.to_string(),
+        name: def.name.to_string(),
+        title: def.title.to_string(),
+        level: def.level,
+        hostile: def.hostile,
+        raid_boss: false,
+        base_str: def.str_stat,
+        base_dex: def.dex_stat,
+        base_con: def.con_stat,
+        base_int: def.int_stat,
+        base_wit: def.wit_stat,
+        base_men: def.men_stat,
+        p_atk: def.p_atk,
+        p_atk_rnd: def.p_atk_rnd,
+        p_def: def.p_def,
+        m_atk: def.m_atk,
+        m_def: def.m_def,
+        accur: def.accur,
+        evasion: 0.0,
+        crit: 4.0,
+        atk_spd: def.atk_spd.round() as i32,
+        cast_spd: def.cast_spd.round() as i32,
+        atk_radius: def.atk_radius.round() as i32,
+        walk_spd: def.walk.round() as i32,
+        run_spd: def.run.round() as i32,
+        max_hp: def.max_hp,
+        max_mp: def.max_mp,
+        rev_hp: def.rev_hp,
+        rev_mp: def.rev_mp,
+        corpse_time_ms: def.corpse_time.max(0.0).round() as u64,
+        radius: def.collision_radius,
+        size: def.collision_size,
+        weapon: def.weapon,
+        shield: def.shield,
+        armor: 0,
+        reuse_time: def.reuse_time,
+        exp: def.exp,
+        sp: def.sp.round() as i64,
+        strong_type_max_hp_mul: 1.0,
+        strong_type_skill_ids: Vec::new(),
+        race: String::new(),
+        undead: false,
+        passive_damage_modifiers: Default::default(),
+    }
+}
+
+fn apply_festival_monster_clans(
+    templates: &HashMap<u32, Arc<NpcTemplate>>,
+    clans: &mut HashMap<u32, NpcClanMeta>,
+) {
+    for &id in templates.keys() {
+        if let Some((clan_name, help_radius)) = l2_siege_core::seven_signs::festival_monster_clan(id)
+        {
+            match clans.entry(id) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(NpcClanMeta {
+                        clan_name: clan_name.to_string(),
+                        help_radius,
+                    });
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if slot.get().clan_name.is_empty() {
+                        slot.insert(NpcClanMeta {
+                            clan_name: clan_name.to_string(),
+                            help_radius,
+                        });
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Loads C4 NPC wander-exclusion template ids from `data/Npcs/wander-exclusions.json`.
@@ -6727,58 +6809,11 @@ fn load_manor_services(
         if existing_ids.contains(&herald.npc_id) {
             continue;
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let tmpl = if let Some(def) = l2_siege_core::catalog_data::SIEGE_NPC_TEMPLATES
             .iter()
             .find(|t| t.self_id == herald.npc_id)
         {
-            NpcTemplate {
-                self_id: def.self_id,
-                display_id: None,
-                kind: def.kind.to_string(),
-                name: def.name.to_string(),
-                title: def.title.to_string(),
-                level: def.level,
-                hostile: def.hostile,
-                raid_boss: false,
-                base_str: def.str_stat,
-                base_dex: def.dex_stat,
-                base_con: def.con_stat,
-                base_int: def.int_stat,
-                base_wit: def.wit_stat,
-                base_men: def.men_stat,
-                p_atk: def.p_atk,
-                p_atk_rnd: def.p_atk_rnd,
-                p_def: def.p_def,
-                m_atk: def.m_atk,
-                m_def: def.m_def,
-                accur: def.accur,
-                evasion: 0.0,
-                crit: 4.0,
-                atk_spd: def.atk_spd.round() as i32,
-                cast_spd: def.cast_spd.round() as i32,
-                atk_radius: def.atk_radius.round() as i32,
-                walk_spd: def.walk.round() as i32,
-                run_spd: def.run.round() as i32,
-                max_hp: def.max_hp,
-                max_mp: def.max_mp,
-                rev_hp: def.rev_hp,
-                rev_mp: def.rev_mp,
-                corpse_time_ms: def.corpse_time.max(0.0).round() as u64,
-                radius: def.collision_radius,
-                size: def.collision_size,
-                weapon: def.weapon,
-                shield: def.shield,
-                armor: 0,
-                reuse_time: def.reuse_time,
-                exp: def.exp,
-                sp: def.sp.round() as i64,
-                strong_type_max_hp_mul: 1.0,
-                strong_type_skill_ids: Vec::new(),
-                race: String::new(),
-                undead: false,
-                passive_damage_modifiers: Default::default(),
-            }
+            npc_template_from_siege_def(def)
         } else {
             synthetic_town_npc_template(
                 herald.npc_id,
@@ -8832,5 +8867,86 @@ mod tests {
         let res2 = load_teleports(&dir2);
         let _ = fs::remove_dir_all(&dir2);
         assert!(matches!(res2, Err(DataLoadError::InvalidSchema { .. })));
+    }
+
+    #[test]
+    fn load_npc_aggro_ranges_preserves_explicit_zero_and_rejects_negative() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDirGuard(std::env::temp_dir().join(format!(
+            "l2solo_aggro_zero_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        let npcs_dir = dir.0.join("Npcs");
+        fs::create_dir_all(&npcs_dir).unwrap();
+        fs::write(
+            npcs_dir.join("aggro-ranges.json"),
+            r#"{"ranges": {"100": 0, "101": 350, "102": -10, "103": "bad", "104": 1e39, "bad": 200}}"#,
+        )
+        .unwrap();
+        let ranges = load_npc_aggro_ranges(&dir.0).expect("load_npc_aggro_ranges");
+        assert_eq!(ranges.len(), 2, "only valid non-negative entries within f32::MAX must load");
+        assert_eq!(ranges.get(&100).copied(), Some(0.0));
+        assert_eq!(ranges.get(&101).copied(), Some(350.0));
+        assert!(!ranges.contains_key(&102), "negative range must be rejected");
+        assert!(!ranges.contains_key(&103), "non-numeric range must be rejected");
+        assert!(!ranges.contains_key(&104), "range > f32::MAX must be rejected");
+        assert!(!ranges.contains_key(&105), "absent id stays absent for caller fallback");
+    }
+
+    #[test]
+    fn festival_leader_12622_clan_is_wired() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = LoadedWorldData::load_from_dir(&data_dir).expect("load real world data");
+        let clan = world.npc_clans.get(&12622).expect("12622 clan metadata");
+        assert_eq!(clan.clan_name, "door_clan, mercenary_siege_clan");
+        assert_eq!(clan.help_radius, 500.0);
+        assert_eq!(world.npc_aggro_ranges.get(&12623).copied(), Some(0.0));
+        assert_eq!(world.npc_aggro_ranges.get(&13245).copied(), Some(0.0));
+        assert_eq!(world.npc_aggro_ranges.get(&5189).copied(), Some(0.0));
+        assert_eq!(
+            world.npc_skill_levels.get(&(12625, 4087)).copied(),
+            Some(2),
+            "12625 must bind 4087 at level 2"
+        );
+        assert_eq!(
+            world.npc_skill_levels.get(&(1376, 4614)).copied(),
+            Some(8),
+            "1376 must bind 4614 at level 8"
+        );
+        assert!(
+            world
+                .npc_combat_skills
+                .get(&12625)
+                .is_some_and(|skills| skills.iter().any(|s| s.self_id == 4087 && s.level == 2)),
+            "12625 combat skills must include 4087 lv 2"
+        );
+        assert!(
+            world
+                .npc_combat_skills
+                .get(&1376)
+                .is_some_and(|skills| skills.iter().any(|s| s.self_id == 4614 && s.level == 8)),
+            "1376 combat skills must include 4614 lv 8"
+        );
+        // Also ensure empty existing clan_name is overwritten by apply_festival_monster_clans.
+        let mut clans = HashMap::new();
+        clans.insert(
+            12622,
+            NpcClanMeta {
+                clan_name: String::new(),
+                help_radius: 0.0,
+            },
+        );
+        apply_festival_monster_clans(&world.npc_templates, &mut clans);
+        assert_eq!(clans[&12622].clan_name, "door_clan, mercenary_siege_clan");
+        assert_eq!(clans[&12622].help_radius, 500.0);
     }
 }
