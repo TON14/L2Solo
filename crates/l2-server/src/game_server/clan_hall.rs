@@ -225,10 +225,9 @@ fn hall_def<'a>(world_data: &'a LoadedWorldData, hall_id: i64) -> Option<&'a Cla
 }
 
 fn teleport_region_for_hall(def: &ClanHallDef) -> &str {
-    if def.name == "Bandits' Stronghold" {
-        &def.name
-    } else {
-        &def.town
+    match def.name.as_str() {
+        "Bandits' Stronghold" | "Partisan's Hideaway" | "Devastated Castle" => &def.name,
+        _ => &def.town,
     }
 }
 
@@ -753,7 +752,7 @@ pub(super) fn on_npc_talk_clan_hall(
                  <a action=\"bypass -h clan-hall support {}\">Support magic</a><br>\
                  <a action=\"bypass -h clan-hall teleport {}\">Teleport destinations</a><br>\
                  <a action=\"bypass -h clan-hall items {}\">Item creation</a><br>\
-                 <a action=\"bypass -h clan-hall banish {}\">Banish outsiders</a><br>\
+                 {}<a action=\"bypass -h clan-hall banish {}\">Banish outsiders</a><br>\
                  <a action=\"bypass -h clan-hall leave {}\">Teleport to town</a><br>\
                  <a action=\"bypass -h clan-hall door {}\">Toggle Door</a>{}",
                 def.name,
@@ -773,6 +772,13 @@ pub(super) fn on_npc_talk_clan_hall(
                 def.id,
                 def.id,
                 def.id,
+                if i32::try_from(npc_self_id)
+                    .is_ok_and(|id| !l2_items_core::npc_shop_buy_lists::fetch_for_npc(id).is_empty())
+                {
+                    "<a action=\"bypass -h buy-shop npc\">Buy supplies</a><br>"
+                } else {
+                    ""
+                },
                 def.id,
                 def.id,
                 def.id,

@@ -1380,7 +1380,7 @@ mod tests {
         assert_eq!(pr.read_d().unwrap(), 5000);
         let list_id = pr.read_d().unwrap();
         let item_count = pr.read_h().unwrap();
-        assert_eq!(item_count, 29);
+        assert_eq!(item_count, 30);
 
         // 2. Negative guard: wrong listId -> ActionFailed
         let mut out_bad = Vec::new();

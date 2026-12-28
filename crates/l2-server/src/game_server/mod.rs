@@ -6450,7 +6450,7 @@ mod tests {
         let _buy_adena = pr.read_d().unwrap();
         let list_id = pr.read_d().unwrap();
         let buy_cnt = pr.read_h().unwrap() as usize;
-        assert_eq!(buy_cnt, 29);
+        assert_eq!(buy_cnt, 30);
         let mut cheap_self_id = 0i32;
         let mut cheap_price = i32::MAX;
         for _ in 0..buy_cnt {

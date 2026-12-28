@@ -3905,6 +3905,7 @@ fn render_chamberlain_html(
             "Seven Signs Certificates issued this cycle: {issued} / 300<br>             <a action=\"bypass -h seven-signs certificate\">Issue 10 Certificates of Dawn (10000 Adena)</a><br>"
         ));
     }
+    html.push_str(r#"<a action="bypass -h buy-shop npc">Buy supplies</a><br>"#);
     html.push_str("</body></html>");
     html
 }

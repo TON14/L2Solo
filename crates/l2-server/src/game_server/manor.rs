@@ -616,6 +616,13 @@ fn render_main_html(
     html.push_str(r#"<a action="bypass -h manor seed_info">View &amp; Buy Seeds</a><br>"#);
     html.push_str(r#"<a action="bypass -h manor crop_info">View &amp; Sell Crops</a><br>"#);
     html.push_str(r#"<a action="bypass -h manor buy_harvester">Buy Harvester (500 Adena)</a><br>"#);
+    if castle
+        .manor_npc_ids
+        .iter()
+        .any(|&id| i32::try_from(id).is_ok_and(|i| !l2_items_core::npc_shop_buy_lists::fetch_for_npc(i).is_empty()))
+    {
+        html.push_str(r#"<a action="bypass -h buy-shop npc">Buy supplies</a><br>"#);
+    }
     if is_lord {
         html.push_str(r#"<a action="bypass -h manor configure">Configure Next Period</a><br>"#);
     }

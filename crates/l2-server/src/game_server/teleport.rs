@@ -165,8 +165,59 @@ pub(super) fn gatekeeper_menu(
     } else {
         ""
     };
+    let friend = if teleports
+        .special_teleporter(npc_id, "PositionForFriend")
+        .is_some()
+    {
+        r#"<a action="bypass -h gatekeeper-teleport friend-list">Alliance Teleport</a><br1>"#
+    } else {
+        ""
+    };
     Some(format!(
-        r#"<html><body>How can I help you?<br><br><a action="bypass -h gatekeeper-teleport">Teleport</a><br1>{noblesse}{diamonds}{quest}</body></html>"#
+        r#"<html><body>How can I help you?<br><br><a action="bypass -h gatekeeper-teleport">Teleport</a><br1>{friend}{noblesse}{diamonds}{quest}</body></html>"#
+    ))
+}
+
+fn special_teleporter_list_html(
+    teleports: &crate::data_loader::TeleportCatalog,
+    npc_id: u32,
+    list: &str,
+    include_adventurer_link: bool,
+    has_quest: bool,
+) -> Option<String> {
+    let def = teleports.special_teleporter(npc_id, list)?;
+    let mut links = String::new();
+    for route in &def.routes {
+        let label = super::npc_dialog::html_esc(&route.name);
+        if let Some(_item_id) = route.item_id {
+            links.push_str(&format!(
+                r#"<a action="bypass -h gatekeeper-teleport special-{list}-{}" msg="811;{label}">{label}</a><br1>"#,
+                route.id
+            ));
+        } else if route.price > 0 {
+            links.push_str(&format!(
+                r#"<a action="bypass -h gatekeeper-teleport special-{list}-{}" msg="811;{label}">{label} - {} Adena</a><br1>"#,
+                route.id, route.price
+            ));
+        } else {
+            links.push_str(&format!(
+                r#"<a action="bypass -h gatekeeper-teleport special-{list}-{}" msg="811;{label}">{label}</a><br1>"#,
+                route.id
+            ));
+        }
+    }
+    if include_adventurer_link && def.category == "adventurer_agent" {
+        links.push_str(
+            r#"<br><a action="bypass -h adventurer">Raid Boss &amp; Adventure Info</a><br1>"#,
+        );
+    }
+    if has_quest {
+        links.push_str(&format!(
+            r#"<br><a action="bypass -h html {npc_id}-quest">Quest</a><br1>"#
+        ));
+    }
+    Some(format!(
+        "<html><body>Region where teleporting is possible<br>{links}<br></body></html>"
     ))
 }
 
@@ -694,6 +745,23 @@ pub(super) fn on_npc_talk_teleport(
             return true;
         }
     }
+    if let Some(lists) = world_data
+        .teleports
+        .special_teleporters_for_npc(npc_self_id)
+        && let Some(first) = lists.first()
+    {
+        let has_quest = super::quests::handles_npc(npc_self_id);
+        if let Some(html) = special_teleporter_list_html(
+            &world_data.teleports,
+            npc_self_id,
+            &first.list,
+            true,
+            has_quest,
+        ) {
+            send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
+            return true;
+        }
+    }
     false
 }
 
@@ -789,6 +857,146 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
             return;
         };
         send_npc_html(&mut state.sessions, conn_id, talk.object_id, &html, outbound);
+        return;
+    }
+
+    if raw_dest == "friend-list" {
+        if has_nearby_talk_npc(state, conn_id) != Some((talk.object_id, talk.self_id)) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        let Some(html) =
+            special_teleporter_list_html(teleports, talk.self_id, "PositionForFriend", false, false)
+        else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        send_npc_html(&mut state.sessions, conn_id, talk.object_id, &html, outbound);
+        return;
+    }
+
+    if let Some(rest) = raw_dest.strip_prefix("special-") {
+        if has_nearby_talk_npc(state, conn_id) != Some((talk.object_id, talk.self_id)) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        if refuse_karma_teleport(state, conn_id, outbound) {
+            return;
+        }
+        let is_alive = state
+            .hot_world
+            .get_entity(char_id as u32)
+            .is_some_and(|s| (s.flags & FLAG_ALIVE) != 0);
+        if !is_alive || super::olympiad::is_olympiad_locked(state, char_id) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        let Some((list_name, raw_id)) = rest.rsplit_once('-') else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        let Some(route_id) = raw_id.parse::<u32>().ok() else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        let Some((_def, route)) = teleports.special_route(talk.self_id, list_name, route_id)
+        else {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        };
+        let route = route.clone();
+        if !coords_within_world_bounds(route.loc_x, route.loc_y, route.loc_z) {
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        let (charge_item_id, charge_cost, charge_name) = if let Some(iid) = route.item_id {
+            let item_name = runtime
+                .world_data
+                .item_wire
+                .get(&iid)
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| format!("Item {iid}"));
+            (iid, route.item_count, item_name)
+        } else {
+            (ADENA_ITEM_ID, route.price, "Adena".to_string())
+        };
+        if charge_cost > 0 {
+            let consumed = runtime.store.lock().ok().is_some_and(|mut st| {
+                st.consume_item_atomic(char_id, charge_item_id, charge_cost)
+                    .is_ok()
+            });
+            if !consumed {
+                let speak = encode_speak(
+                    char_id as i32,
+                    0,
+                    &actor_name,
+                    &format!("You do not have enough {charge_name}."),
+                );
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &speak, outbound);
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            refresh_actor_equipment_and_stats(
+                &runtime.world_data,
+                &runtime.store,
+                state,
+                conn_id,
+                false,
+                false,
+                true,
+                outbound,
+            );
+        }
+        if !teleport_to(
+            runtime,
+            state,
+            conn_id,
+            route.loc_x,
+            route.loc_y,
+            route.loc_z,
+            head,
+            false,
+            outbound,
+        ) {
+            if charge_cost > 0 {
+                if let Ok(mut st) = runtime.store.lock() {
+                    let refund = crate::persistence::AddItemSpec {
+                        self_id: charge_item_id,
+                        name: charge_name,
+                        amount: charge_cost,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    };
+                    if let Err(err) = st.add_item(char_id, refund) {
+                        eprintln!(
+                            "special teleport refund failed for char {char_id} (item {charge_item_id} x{charge_cost}): {err}"
+                        );
+                    }
+                }
+                refresh_actor_equipment_and_stats(
+                    &runtime.world_data,
+                    &runtime.store,
+                    state,
+                    conn_id,
+                    false,
+                    false,
+                    true,
+                    outbound,
+                );
+            }
+            let fail = encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        }
         return;
     }
 
@@ -3006,5 +3214,92 @@ pub(super) mod tests {
             p2_pkts.iter().any(|b| b.len() >= 5 && b[0] == 0x22 && i32::from_le_bytes([b[1], b[2], b[3], b[4]]) == 0),
             "trade partner must receive TradeDone(false) (0x22)"
         );
+    }
+
+    #[test]
+    fn special_teleporters_dimension_vertex_event_and_friend_lists() {
+        let (_temp, runtime) = setup_runtime();
+        let mut state = runtime.state.lock().unwrap();
+        let (x, y, z) = (110_896, 16_000, -4_384);
+        let char_id = add_player_in_world(&runtime, &mut state, 1, "headless_1", "SpecTpHero", x, y, z, 0);
+        runtime.store.lock().unwrap().add_item(
+            char_id,
+            crate::persistence::AddItemSpec {
+                self_id: ADENA_ITEM_ID,
+                name: "Adena".to_string(),
+                amount: 10_000,
+                enchant: 0,
+                slot: 0,
+                stackable: true,
+            },
+        ).unwrap();
+        let talk_as = |rt: &GameRuntime, st: &mut WorldState, npc_id: u32| -> u32 {
+            let oid = spawn_npc_in_world(&rt.world_data, st, npc_id, x, y, z);
+            let name = st.npc_world.npcs[&oid].template.name.clone();
+            let title = st.npc_world.npcs[&oid].template.title.clone();
+            st.sessions.get_mut(&1).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                self_id: npc_id,
+                object_id: oid,
+                name,
+                title,
+            });
+            oid
+        };
+        let move_back = |st: &mut WorldState| {
+            let _ = st.hot_world.set_position(char_id as u32, x as f32, y as f32, z as f32);
+        };
+
+        // 1. Dimension Vertex 1 (7952): negative without Blue Dimension Stone (4402), positive with 1x 4402.
+        let dv_oid = talk_as(&runtime, &mut state, 7952);
+        let mut out = Vec::new();
+        assert!(on_npc_talk_teleport(&runtime.world_data, &runtime.store, &mut state, 1, dv_oid, 7952, &mut out));
+        assert!(packets_for(&out, 1).iter().any(|p| p.first() == Some(&0x0f)));
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport special-Position-1", &mut out);
+        assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "missing 4402 must block teleport");
+        runtime.store.lock().unwrap().add_item(
+            char_id,
+            crate::persistence::AddItemSpec {
+                self_id: 4402,
+                name: "Blue Dimension Stone".to_string(),
+                amount: 1,
+                enchant: 0,
+                slot: 0,
+                stackable: true,
+            },
+        ).unwrap();
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport special-Position-1", &mut out);
+        assert!(packets_for(&out, 1).iter().any(|p| p[0] == 0x28), "1x 4402 must allow teleport to ToI 5F");
+        let left_4402: i64 = runtime.store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().filter(|i| i.self_id == 4402).map(|i| i.amount).sum();
+        assert_eq!(left_4402, 0);
+
+        // 2. Event Teleporter H (8219): charges 1000 Adena while Cruma free route stays price=0.
+        move_back(&mut state);
+        let _ev_oid = talk_as(&runtime, &mut state, 8219);
+        let before_adena = runtime.store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().filter(|i| i.self_id == ADENA_ITEM_ID).map(|i| i.amount).sum::<i64>();
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport special-Position-8", &mut out);
+        assert!(packets_for(&out, 1).iter().any(|p| p[0] == 0x28));
+        let after_adena = runtime.store.lock().unwrap().character_by_id(char_id).unwrap().items.iter().filter(|i| i.self_id == ADENA_ITEM_ID).map(|i| i.amount).sum::<i64>();
+        assert_eq!(before_adena - after_adena, 1000);
+        assert!(runtime.world_data.teleports.cruma_tower.values().all(|c| c.routes.iter().all(|r| r.price == 0)));
+
+        // 3. Gatekeeper Kurfa (8376): friend-list renders all 5 allied destinations.
+        move_back(&mut state);
+        let _kurfa_oid = talk_as(&runtime, &mut state, 8376);
+        out.clear();
+        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport friend-list", &mut out);
+        let html_out = packets_for(&out, 1);
+        let html = html_out.iter().find_map(|p| {
+            if p.first() == Some(&0x0f) {
+                let mut r = PacketReader::new(p);
+                let _ = r.read_d();
+                r.read_s().ok()
+            } else {
+                None
+            }
+        }).unwrap_or_default();
+        assert!(html.contains("Wall of Argos") && html.contains("Hot Springs") && html.contains("Aden Castle Town"));
     }
 }

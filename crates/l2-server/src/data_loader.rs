@@ -563,6 +563,28 @@ pub struct GrandBossLairDef {
     pub loc_z: i32,
 }
 
+/// Single route inside a data-driven special teleporter list (`data/World/c4_teleports.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialTeleportRouteDef {
+    pub id: u32,
+    pub name: String,
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub loc_z: i32,
+    pub price: i64,
+    pub item_id: Option<u32>,
+    pub item_count: i64,
+}
+
+/// Special teleporter list (Dimension Vertex, event teleporter, Adventurer's Guide, ally routes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialTeleporterDef {
+    pub npc_id: u32,
+    pub category: String,
+    pub list: String,
+    pub routes: Vec<SpecialTeleportRouteDef>,
+}
+
 /// Data-driven C4 teleport catalog loaded from `data/World/c4_teleports.json`.
 #[derive(Debug, Clone, Default)]
 pub struct TeleportCatalog {
@@ -571,6 +593,7 @@ pub struct TeleportCatalog {
     pub cruma_tower: HashMap<u32, CrumaGatekeeperDef>,
     pub ziggurats: HashMap<u32, ZigguratEndpointDef>,
     pub grand_boss_lairs: Vec<GrandBossLairDef>,
+    pub special_teleporters: HashMap<u32, Vec<SpecialTeleporterDef>>,
 }
 
 impl TeleportCatalog {
@@ -597,6 +620,31 @@ impl TeleportCatalog {
     #[inline]
     pub fn grand_boss_lair_by_npc(&self, npc_id: u32) -> Option<&GrandBossLairDef> {
         self.grand_boss_lairs.iter().find(|g| g.npc_id == npc_id)
+    }
+
+    #[inline]
+    pub fn special_teleporters_for_npc(&self, npc_id: u32) -> Option<&[SpecialTeleporterDef]> {
+        self.special_teleporters.get(&npc_id).map(Vec::as_slice)
+    }
+
+    #[inline]
+    pub fn special_teleporter(&self, npc_id: u32, list: &str) -> Option<&SpecialTeleporterDef> {
+        self.special_teleporters
+            .get(&npc_id)?
+            .iter()
+            .find(|s| s.list == list)
+    }
+
+    #[inline]
+    pub fn special_route(
+        &self,
+        npc_id: u32,
+        list: &str,
+        route_id: u32,
+    ) -> Option<(&SpecialTeleporterDef, &SpecialTeleportRouteDef)> {
+        let def = self.special_teleporter(npc_id, list)?;
+        let route = def.routes.iter().find(|r| r.id == route_id)?;
+        Some((def, route))
     }
 
     #[inline]
@@ -5107,12 +5155,103 @@ fn load_teleports(data_dir: &Path) -> Result<TeleportCatalog, DataLoadError> {
         });
     }
 
+    let mut special_teleporters: HashMap<u32, Vec<SpecialTeleporterDef>> = HashMap::new();
+    let mut seen_special_keys: HashSet<(u32, String)> = HashSet::new();
+    if let Some(sp_rows) = root.get("specialTeleporters") {
+        let sp_arr = sp_rows
+            .as_array()
+            .ok_or_else(|| tp_schema_err(&path, "'specialTeleporters' must be an array"))?;
+        for (idx, row) in sp_arr.iter().enumerate() {
+            let ctx = format!("specialTeleporters[{idx}]");
+            let npc_id = tp_req_u32(row, "npcId", &path, &ctx)?;
+            let category = tp_req_str(row, "category", &path, &ctx)?;
+            let list = tp_req_str(row, "list", &path, &ctx)?;
+            if !seen_special_keys.insert((npc_id, list.clone())) {
+                return Err(tp_schema_err(
+                    &path,
+                    format!("{ctx}: duplicate (npcId={npc_id}, list={list})"),
+                ));
+            }
+            let route_rows = row
+                .get("routes")
+                .and_then(JsonValue::as_array)
+                .ok_or_else(|| tp_schema_err(&path, format!("{ctx}: missing 'routes' array")))?;
+            if route_rows.is_empty() {
+                return Err(tp_schema_err(
+                    &path,
+                    format!("{ctx}: 'routes' array must not be empty"),
+                ));
+            }
+            let mut routes = Vec::with_capacity(route_rows.len());
+            let mut seen_route_ids = HashSet::with_capacity(route_rows.len());
+            for (ridx, rrow) in route_rows.iter().enumerate() {
+                let rctx = format!("{ctx}.routes[{ridx}]");
+                let id = tp_req_u32(rrow, "id", &path, &rctx)?;
+                if !seen_route_ids.insert(id) {
+                    return Err(tp_schema_err(
+                        &path,
+                        format!("{rctx}: duplicate route id {id}"),
+                    ));
+                }
+                let price = tp_req_i64(rrow, "price", &path, &rctx)?;
+                if price < 0 {
+                    return Err(tp_schema_err(
+                        &path,
+                        format!("{rctx}: negative price {price}"),
+                    ));
+                }
+                let item_id = match rrow.get("itemId") {
+                    None | Some(JsonValue::Null) => None,
+                    Some(_) => {
+                        let iid = tp_req_u32(rrow, "itemId", &path, &rctx)?;
+                        if iid == 0 {
+                            return Err(tp_schema_err(&path, format!("{rctx}: zero itemId")));
+                        }
+                        Some(iid)
+                    }
+                };
+                let item_count = if item_id.is_some() {
+                    let cnt = tp_req_i64(rrow, "itemCount", &path, &rctx)?;
+                    if cnt <= 0 {
+                        return Err(tp_schema_err(
+                            &path,
+                            format!("{rctx}: non-positive itemCount {cnt}"),
+                        ));
+                    }
+                    cnt
+                } else {
+                    0
+                };
+                routes.push(SpecialTeleportRouteDef {
+                    id,
+                    name: tp_req_str(rrow, "name", &path, &rctx)?,
+                    loc_x: tp_req_i32(rrow, "x", &path, &rctx)?,
+                    loc_y: tp_req_i32(rrow, "y", &path, &rctx)?,
+                    loc_z: tp_req_i32(rrow, "z", &path, &rctx)?,
+                    price,
+                    item_id,
+                    item_count,
+                });
+            }
+            special_teleporters
+                .entry(npc_id)
+                .or_default()
+                .push(SpecialTeleporterDef {
+                    npc_id,
+                    category,
+                    list,
+                    routes,
+                });
+        }
+    }
+
     Ok(TeleportCatalog {
         town_gatekeepers,
         legacy_noblesse,
         cruma_tower,
         ziggurats,
         grand_boss_lairs,
+        special_teleporters,
     })
 }
 
@@ -6031,6 +6170,19 @@ pub struct SevenSignsCatalog {
     pub unseal_recipes: Vec<MammonForgeRecipe>,
     pub upgrade_recipes: Vec<MammonForgeRecipe>,
     pub travel_destinations: Vec<SevenSignsTravelDest>,
+    pub priest_travel: HashMap<u32, Vec<SevenSignsTravelDest>>,
+}
+
+impl SevenSignsCatalog {
+    /// Returns per-priest C4 travel destinations when configured, falling back to the global list.
+    #[inline]
+    pub fn priest_travel_for(&self, npc_id: u32) -> &[SevenSignsTravelDest] {
+        self.priest_travel
+            .get(&npc_id)
+            .filter(|v| !v.is_empty())
+            .map(Vec::as_slice)
+            .unwrap_or(&self.travel_destinations)
+    }
 }
 
 fn parse_festival_waves(
@@ -6217,6 +6369,43 @@ pub fn load_seven_signs_npcs(
                 })
             })
             .collect();
+    }
+    if let Some(pt_obj) = root.get("priestTravel").and_then(JsonValue::as_object) {
+        for (npc_key, rows_val) in pt_obj {
+            let Ok(npc_id) = npc_key.parse::<u32>() else {
+                continue;
+            };
+            let Some(rows) = rows_val.as_array() else {
+                continue;
+            };
+            let dests: Vec<SevenSignsTravelDest> = rows
+                .iter()
+                .filter_map(|row| {
+                    let parts = row.as_array()?;
+                    if parts.len() < 5 {
+                        return None;
+                    }
+                    let name = parts[0].as_str()?.to_string();
+                    let x = parts[1].as_i64()? as i32;
+                    let y = parts[2].as_i64()? as i32;
+                    let z = parts[3].as_i64()? as i32;
+                    let price = parts[4].as_i64()?;
+                    if price < 0 {
+                        return None;
+                    }
+                    Some(SevenSignsTravelDest {
+                        name,
+                        x,
+                        y,
+                        z,
+                        price,
+                    })
+                })
+                .collect();
+            if !dests.is_empty() {
+                catalog.priest_travel.insert(npc_id, dests);
+            }
+        }
     }
 
     if let Some(monsters) = root.get("monsters").and_then(JsonValue::as_object) {
@@ -8505,6 +8694,27 @@ mod tests {
         assert_eq!(cat.cruma_tower.len(), 6);
         assert_eq!(cat.ziggurats.len(), 28);
         assert_eq!(cat.grand_boss_lairs.len(), 2);
+        assert_eq!(cat.special_teleporters.len(), 87);
+        assert_eq!(
+            cat.special_route(7952, "Position", 1)
+                .and_then(|(_, r)| r.item_id),
+            Some(4402)
+        );
+        assert_eq!(
+            cat.special_route(8219, "Position", 8)
+                .map(|(_, r)| r.price),
+            Some(1000)
+        );
+        assert_eq!(
+            cat.special_teleporter(8376, "PositionForFriend")
+                .map(|s| s.routes.len()),
+            Some(5)
+        );
+        assert_eq!(
+            cat.special_teleporter(8775, "Position")
+                .map(|s| s.routes.len()),
+            Some(4)
+        );
 
         let verona_oren = cat.town_gatekeeper(7727).unwrap().destination(43).unwrap();
         let minevea_oren = cat.town_gatekeeper(7836).unwrap().destination(43).unwrap();

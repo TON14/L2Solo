@@ -3790,7 +3790,10 @@ pub(super) fn seven_signs_bypass(
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(0);
             const PAGE_SIZE: usize = 20;
-            let dests = &runtime.world_data.seven_signs_catalog.travel_destinations;
+            let dests = runtime
+                .world_data
+                .seven_signs_catalog
+                .priest_travel_for(npc_self);
             let max_page = dests.len().saturating_sub(1) / PAGE_SIZE;
             let current = page.min(max_page);
             let start = current * PAGE_SIZE;
@@ -3842,7 +3845,7 @@ pub(super) fn seven_signs_bypass(
             let Some(dest) = runtime
                 .world_data
                 .seven_signs_catalog
-                .travel_destinations
+                .priest_travel_for(npc_self)
                 .get(idx)
                 .cloned()
             else {
@@ -5663,8 +5666,13 @@ mod tests {
     #[test]
     fn ssq_priest_travel_gates_and_ancient_adena_debit() {
         let (_tmp, rt, conn_id, char_id) = setup_ssq_runtime("travel", 8078, "Priest of Dawn");
-        let dests = rt.world_data.seven_signs_catalog.travel_destinations.clone();
-        assert_eq!(dests.len(), 71);
+        assert_eq!(rt.world_data.seven_signs_catalog.travel_destinations.len(), 71);
+        let dests = rt
+            .world_data
+            .seven_signs_catalog
+            .priest_travel_for(8078)
+            .to_vec();
+        assert_eq!(dests.len(), 17);
         let dest0 = dests[0].clone();
         let mut state = rt.state.lock().unwrap();
         let mut out = Vec::new();
