@@ -4568,8 +4568,8 @@ mod tests {
         );
         assert_eq!(
             active_ids.len(),
-            280,
-            "expected all 280 active quests registered in QuestRegistry, got {}",
+            295,
+            "expected all 295 active quests registered in QuestRegistry, got {}",
             active_ids.len()
         );
 
@@ -4582,7 +4582,7 @@ mod tests {
         }
 
         // Exact per-family reachability counts:
-        // 5 beginner + 36 low-level + 82 scripted + 117 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 280
+        // 5 beginner + 36 low-level + 82 scripted + 132 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 295
         let beginner: usize = l2_quest_core::beginner_defs::definitions()
             .iter()
             .filter(|d| active_ids.contains(&d.id))
@@ -4612,7 +4612,7 @@ mod tests {
         let clan = usize::from(active_ids.contains(&501)) + usize::from(active_ids.contains(&503));
         assert_eq!(
             (beginner, low_level, scripted, mid, second_prof, forest, recipe, third_prof, clan),
-            (5, 36, 82, 117, 25, 5, 7, 1, 2),
+            (5, 36, 82, 132, 25, 5, 7, 1, 2),
             "per-family active quest counts mismatch"
         );
 
