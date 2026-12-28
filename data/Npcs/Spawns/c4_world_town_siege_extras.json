@@ -6341,9 +6341,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:red_1",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; red; 1)",
     "bounds": [
       {
         "locX": 79028,
@@ -6396,9 +6396,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:red_2",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; red; 2)",
     "bounds": [
       {
         "locX": 79028,
@@ -6451,9 +6451,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:red_3",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; red; 3)",
     "bounds": [
       {
         "locX": 79028,
@@ -6506,9 +6506,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:red_4",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; red; 4)",
     "bounds": [
       {
         "locX": 79028,
@@ -6561,9 +6561,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:red_5",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; red; 5)",
     "bounds": [
       {
         "locX": 79028,
@@ -6616,9 +6616,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:blue_1",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; blue; 1)",
     "bounds": [
       {
         "locX": 79028,
@@ -6671,9 +6671,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:blue_2",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; blue; 2)",
     "bounds": [
       {
         "locX": 79028,
@@ -6726,9 +6726,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:blue_3",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; blue; 3)",
     "bounds": [
       {
         "locX": 79028,
@@ -6781,9 +6781,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:blue_4",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; blue; 4)",
     "bounds": [
       {
         "locX": 79028,
@@ -6836,9 +6836,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:blue_5",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; blue; 5)",
     "bounds": [
       {
         "locX": 79028,
@@ -6891,9 +6891,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:green_1",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; green; 1)",
     "bounds": [
       {
         "locX": 79028,
@@ -6946,9 +6946,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:green_2",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; green; 2)",
     "bounds": [
       {
         "locX": 79028,
@@ -7001,9 +7001,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:green_3",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; green; 3)",
     "bounds": [
       {
         "locX": 79028,
@@ -7056,9 +7056,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:green_4",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; green; 4)",
     "bounds": [
       {
         "locX": 79028,
@@ -7111,9 +7111,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:green_5",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; green; 5)",
     "bounds": [
       {
         "locX": 79028,
@@ -7166,9 +7166,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:yellow_1",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; yellow; 1)",
     "bounds": [
       {
         "locX": 79028,
@@ -7221,9 +7221,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:yellow_2",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; yellow; 2)",
     "bounds": [
       {
         "locX": 79028,
@@ -7276,9 +7276,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:yellow_3",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; yellow; 3)",
     "bounds": [
       {
         "locX": 79028,
@@ -7331,9 +7331,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:yellow_4",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; yellow; 4)",
     "bounds": [
       {
         "locX": 79028,
@@ -7386,9 +7386,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:yellow_5",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; yellow; 5)",
     "bounds": [
       {
         "locX": 79028,
@@ -7441,9 +7441,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:white_1",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; white; 1)",
     "bounds": [
       {
         "locX": 79028,
@@ -7496,9 +7496,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:white_2",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; white; 2)",
     "bounds": [
       {
         "locX": 79028,
@@ -7551,9 +7551,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:white_3",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; white; 3)",
     "bounds": [
       {
         "locX": 79028,
@@ -7606,9 +7606,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:white_4",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; white; 4)",
     "bounds": [
       {
         "locX": 79028,
@@ -7661,9 +7661,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_01",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_01:white_5",
     "dynamic": true,
-    "spawnTrigger": "agit_battle_royal_start(35;",
+    "spawnTrigger": "agit_battle_royal_start(35; white; 5)",
     "bounds": [
       {
         "locX": 79028,
@@ -7716,9 +7716,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:champion_1",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; champion; 1)",
     "bounds": [
       {
         "locX": 44368,
@@ -7771,9 +7771,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:champion_2",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; champion; 2)",
     "bounds": [
       {
         "locX": 44368,
@@ -7826,9 +7826,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:champion_3",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; champion; 3)",
     "bounds": [
       {
         "locX": 44368,
@@ -7881,9 +7881,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:champion_4",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; champion; 4)",
     "bounds": [
       {
         "locX": 44368,
@@ -7936,9 +7936,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:champion_5",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; champion; 5)",
     "bounds": [
       {
         "locX": 44368,
@@ -7991,9 +7991,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:challenger_1",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; challenger; 1)",
     "bounds": [
       {
         "locX": 44368,
@@ -8046,9 +8046,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:challenger_2",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; challenger; 2)",
     "bounds": [
       {
         "locX": 44368,
@@ -8101,9 +8101,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:challenger_3",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; challenger; 3)",
     "bounds": [
       {
         "locX": 44368,
@@ -8156,9 +8156,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:challenger_4",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; challenger; 4)",
     "bounds": [
       {
         "locX": 44368,
@@ -8211,9 +8211,9 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:banditsagit_2217_02",
+    "selfId": "c4_extra:dynamic:banditsagit_2217_02:challenger_5",
     "dynamic": true,
-    "spawnTrigger": "agit_final_start(35;",
+    "spawnTrigger": "agit_final_start(35; challenger; 5)",
     "bounds": [
       {
         "locX": 44368,
@@ -8367,25 +8367,25 @@
         "locX": -17226,
         "locY": 109196,
         "minZ": -1840,
-        "maxZ": 63996
+        "maxZ": -1540
       },
       {
         "locX": -16272,
         "locY": 109196,
         "minZ": -1840,
-        "maxZ": 63996
+        "maxZ": -1540
       },
       {
         "locX": -16272,
         "locY": 109549,
         "minZ": -1840,
-        "maxZ": 63996
+        "maxZ": -1540
       },
       {
         "locX": -17225,
         "locY": 109550,
         "minZ": -1840,
-        "maxZ": 63996
+        "maxZ": -1540
       }
     ],
     "spawns": [
@@ -8416,25 +8416,25 @@
         "locX": -18511,
         "locY": 113052,
         "minZ": -2791,
-        "maxZ": 62945
+        "maxZ": -2591
       },
       {
         "locX": -18170,
         "locY": 113055,
         "minZ": -2791,
-        "maxZ": 62945
+        "maxZ": -2591
       },
       {
         "locX": -18176,
         "locY": 113273,
         "minZ": -2791,
-        "maxZ": 62945
+        "maxZ": -2591
       },
       {
         "locX": -18511,
         "locY": 113273,
         "minZ": -2791,
-        "maxZ": 62945
+        "maxZ": -2591
       }
     ],
     "spawns": [
@@ -8881,25 +8881,25 @@
         "locX": -18989,
         "locY": 111908,
         "minZ": -2822,
-        "maxZ": 62914
+        "maxZ": -2622
       },
       {
         "locX": -18522,
         "locY": 111917,
         "minZ": -2822,
-        "maxZ": 62914
+        "maxZ": -2622
       },
       {
         "locX": -18535,
         "locY": 112794,
         "minZ": -2822,
-        "maxZ": 62914
+        "maxZ": -2622
       },
       {
         "locX": -19017,
         "locY": 112794,
         "minZ": -2822,
-        "maxZ": 62914
+        "maxZ": -2622
       }
     ],
     "spawns": [
@@ -9546,7 +9546,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:gludio_siege03",
+    "selfId": "c4_extra:dynamic:gludio_siege03:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(1)",
     "bounds": [
@@ -9554,25 +9554,25 @@
         "locX": -18652,
         "locY": 112279,
         "minZ": -2646,
-        "maxZ": 63090
+        "maxZ": -2446
       },
       {
         "locX": -17728,
         "locY": 112276,
         "minZ": -2646,
-        "maxZ": 63090
+        "maxZ": -2446
       },
       {
         "locX": -17705,
         "locY": 112698,
         "minZ": -2646,
-        "maxZ": 63090
+        "maxZ": -2446
       },
       {
         "locX": -18657,
         "locY": 112699,
         "minZ": -2646,
-        "maxZ": 63090
+        "maxZ": -2446
       }
     ],
     "spawns": [
@@ -12639,7 +12639,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:gludio_siege08",
+    "selfId": "c4_extra:dynamic:gludio_siege08:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(1)",
     "bounds": [
@@ -13000,25 +13000,25 @@
         "locX": -18623,
         "locY": 111268,
         "minZ": -2712,
-        "maxZ": -2512
+        "maxZ": -2500
       },
       {
         "locX": -17641,
         "locY": 111268,
         "minZ": -2712,
-        "maxZ": -2512
+        "maxZ": -2500
       },
       {
         "locX": -17648,
         "locY": 111675,
         "minZ": -2712,
-        "maxZ": -2512
+        "maxZ": -2500
       },
       {
         "locX": -18625,
         "locY": 111668,
         "minZ": -2712,
-        "maxZ": -2512
+        "maxZ": -2500
       }
     ],
     "spawns": [
@@ -13866,25 +13866,25 @@
         "locX": -18522,
         "locY": 109686,
         "minZ": -2793,
-        "maxZ": 63143
+        "maxZ": -2393
       },
       {
         "locX": -17580,
         "locY": 108339,
         "minZ": -2793,
-        "maxZ": 63143
+        "maxZ": -2393
       },
       {
         "locX": -17778,
         "locY": 110682,
         "minZ": -2793,
-        "maxZ": 63143
+        "maxZ": -2393
       },
       {
         "locX": -18509,
         "locY": 110711,
         "minZ": -2793,
-        "maxZ": 63143
+        "maxZ": -2393
       }
     ],
     "spawns": [
@@ -14155,25 +14155,25 @@
         "locX": -16650,
         "locY": 111075,
         "minZ": -2922,
-        "maxZ": 63143
+        "maxZ": -2376
       },
       {
         "locX": -16523,
         "locY": 111075,
         "minZ": -2922,
-        "maxZ": 63143
+        "maxZ": -2376
       },
       {
         "locX": -16522,
         "locY": 111690,
         "minZ": -2922,
-        "maxZ": 63143
+        "maxZ": -2376
       },
       {
         "locX": -16649,
         "locY": 111690,
         "minZ": -2922,
-        "maxZ": 63143
+        "maxZ": -2376
       }
     ],
     "spawns": [
@@ -14380,25 +14380,25 @@
         "locX": -19975,
         "locY": 111074,
         "minZ": -2922,
-        "maxZ": 63143
+        "maxZ": -2376
       },
       {
         "locX": -19848,
         "locY": 111074,
         "minZ": -2922,
-        "maxZ": 63143
+        "maxZ": -2376
       },
       {
         "locX": -19848,
         "locY": 111688,
         "minZ": -2922,
-        "maxZ": 63143
+        "maxZ": -2376
       },
       {
         "locX": -19975,
         "locY": 111688,
         "minZ": -2922,
-        "maxZ": 63143
+        "maxZ": -2376
       }
     ],
     "spawns": [
@@ -14597,7 +14597,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:gludio_siege03",
+    "selfId": "c4_extra:dynamic:gludio_siege03:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(1)",
     "bounds": [
@@ -14605,25 +14605,25 @@
         "locX": -18652,
         "locY": 112279,
         "minZ": -2646,
-        "maxZ": 63090
+        "maxZ": -2446
       },
       {
         "locX": -17728,
         "locY": 112276,
         "minZ": -2646,
-        "maxZ": 63090
+        "maxZ": -2446
       },
       {
         "locX": -17705,
         "locY": 112698,
         "minZ": -2646,
-        "maxZ": 63090
+        "maxZ": -2446
       },
       {
         "locX": -18657,
         "locY": 112699,
         "minZ": -2646,
-        "maxZ": 63090
+        "maxZ": -2446
       }
     ],
     "spawns": [
@@ -14790,7 +14790,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:gludio_siege08",
+    "selfId": "c4_extra:dynamic:gludio_siege08:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(1)",
     "bounds": [
@@ -16185,7 +16185,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:dion_siege03",
+    "selfId": "c4_extra:dynamic:dion_siege03:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(2)",
     "bounds": [
@@ -19278,7 +19278,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:dion_siege08",
+    "selfId": "c4_extra:dynamic:dion_siege08:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(2)",
     "bounds": [
@@ -21236,7 +21236,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:dion_siege03",
+    "selfId": "c4_extra:dynamic:dion_siege03:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(2)",
     "bounds": [
@@ -21429,7 +21429,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:dion_siege08",
+    "selfId": "c4_extra:dynamic:dion_siege08:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(2)",
     "bounds": [
@@ -22824,7 +22824,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:giran_siege03",
+    "selfId": "c4_extra:dynamic:giran_siege03:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(3)",
     "bounds": [
@@ -25917,7 +25917,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:giran_siege08",
+    "selfId": "c4_extra:dynamic:giran_siege08:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(3)",
     "bounds": [
@@ -27875,7 +27875,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:giran_siege03",
+    "selfId": "c4_extra:dynamic:giran_siege03:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(3)",
     "bounds": [
@@ -28068,7 +28068,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:giran_siege08",
+    "selfId": "c4_extra:dynamic:giran_siege08:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(3)",
     "bounds": [
@@ -29463,7 +29463,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:oren_siege03",
+    "selfId": "c4_extra:dynamic:oren_siege03:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(4)",
     "bounds": [
@@ -32556,7 +32556,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:oren_siege08",
+    "selfId": "c4_extra:dynamic:oren_siege08:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(4)",
     "bounds": [
@@ -34514,7 +34514,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:oren_siege03",
+    "selfId": "c4_extra:dynamic:oren_siege03:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(4)",
     "bounds": [
@@ -34707,7 +34707,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:oren_siege08",
+    "selfId": "c4_extra:dynamic:oren_siege08:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(4)",
     "bounds": [
@@ -34970,25 +34970,25 @@
         "locX": 123333,
         "locY": 252779,
         "minZ": -2787,
-        "maxZ": 33270
+        "maxZ": -550
       },
       {
         "locX": 112962,
         "locY": 252779,
         "minZ": -2787,
-        "maxZ": 33270
+        "maxZ": -550
       },
       {
         "locX": 112963,
         "locY": 241706,
         "minZ": -2787,
-        "maxZ": 33270
+        "maxZ": -550
       },
       {
         "locX": 123333,
         "locY": 241706,
         "minZ": -2787,
-        "maxZ": 33270
+        "maxZ": -550
       }
     ],
     "spawns": [
@@ -36197,7 +36197,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:innadrile_siege03",
+    "selfId": "c4_extra:dynamic:innadrile_siege03:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(6)",
     "bounds": [
@@ -39290,7 +39290,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:innadrile_siege08",
+    "selfId": "c4_extra:dynamic:innadrile_siege08:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(6)",
     "bounds": [
@@ -41248,7 +41248,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:innadrile_siege03",
+    "selfId": "c4_extra:dynamic:innadrile_siege03:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(6)",
     "bounds": [
@@ -41441,7 +41441,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:innadrile_siege08",
+    "selfId": "c4_extra:dynamic:innadrile_siege08:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(6)",
     "bounds": [
@@ -48854,7 +48854,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0201",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0201:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(7)",
     "bounds": [
@@ -49015,7 +49015,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0202",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0202:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(7)",
     "bounds": [
@@ -51188,7 +51188,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0601",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0601:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(7)",
     "bounds": [
@@ -51349,7 +51349,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0602",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0602:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(7)",
     "bounds": [
@@ -52088,7 +52088,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0801",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0801:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(7)",
     "bounds": [
@@ -52249,7 +52249,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0802",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0802:npc",
     "dynamic": true,
     "spawnTrigger": "siege_warfare_start(7)",
     "bounds": [
@@ -58740,7 +58740,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0201",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0201:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(7)",
     "bounds": [
@@ -58901,7 +58901,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0202",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0202:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(7)",
     "bounds": [
@@ -59062,7 +59062,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0601",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0601:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(7)",
     "bounds": [
@@ -59223,7 +59223,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0602",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0602:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(7)",
     "bounds": [
@@ -59384,7 +59384,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0801",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0801:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(7)",
     "bounds": [
@@ -59545,7 +59545,7 @@
     ]
   },
   {
-    "selfId": "c4_extra:dynamic:godard_castle2416_0802",
+    "selfId": "c4_extra:dynamic:godard_castle2416_0802:pc",
     "dynamic": true,
     "spawnTrigger": "pc_siege_warfare_start(7)",
     "bounds": [

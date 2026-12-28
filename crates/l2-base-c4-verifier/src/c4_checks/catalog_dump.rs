@@ -1269,13 +1269,22 @@ pub(crate) fn load_npc_spawns_map(
     let mut area_count = 0usize;
     let mut total_spawned = 0u64;
 
+    // Note: `NpcSpawnEntryDump` keeps a fixed field set for strict downstream catalog
+    // deserialization; `area_id` encodes `random_spawn:` and `c4_extra:dynamic:` provenance.
     let mut ingest_areas = |areas: &[Value]| {
         for area in areas {
             area_count += 1;
             let area_id = val_str(area.get("selfId"));
+            let is_random_spawn = area.get("randomSpawn").and_then(Value::as_bool) == Some(true);
+            let random_max_npc = if is_random_spawn {
+                val_u32(area.get("maximumNpc")).filter(|&n| n > 0)
+            } else {
+                None
+            };
             let Some(spawns) = area.get("spawns").and_then(Value::as_array) else {
                 continue;
             };
+            let mut area_spawn_sum = 0u64;
             for sp in spawns {
                 let Some(npc_id) = val_u32(sp.get("selfId")) else {
                     continue;
@@ -1308,7 +1317,7 @@ pub(crate) fn load_npc_spawns_map(
                 } else {
                     coords.len() as u64
                 };
-                total_spawned += count_add;
+                area_spawn_sum += count_add;
                 by_npc.entry(npc_id).or_default().push(NpcSpawnEntryDump {
                     area_id: area_id.clone(),
                     total,
@@ -1317,6 +1326,13 @@ pub(crate) fn load_npc_spawns_map(
                     coords,
                 });
             }
+            // For mutually exclusive `random_spawn` maker groups, cap the global
+            // `npc_spawn_total` count at `maximumNpc` while keeping all candidate rows
+            // registered in `by_npc` for per-NPC presence verification.
+            total_spawned += match random_max_npc {
+                Some(max_npc) => area_spawn_sum.min(u64::from(max_npc)),
+                None => area_spawn_sum,
+            };
         }
     };
 

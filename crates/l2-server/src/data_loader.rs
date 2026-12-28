@@ -7613,7 +7613,10 @@ pub fn load_npc_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadErr
             if let Some(arr) = read_json_file(&chests_path)?.as_array() {
                 let static_only: Vec<JsonValue> = arr
                     .iter()
-                    .filter(|a| a.get("randomSpawn").and_then(JsonValue::as_bool) != Some(true))
+                    .filter(|a| {
+                        a.get("randomSpawn").and_then(JsonValue::as_bool) != Some(true)
+                            && a.get("dynamic").and_then(JsonValue::as_bool) != Some(true)
+                    })
                     .cloned()
                     .collect();
                 parse_spawn_areas(&static_only, &mut out);
@@ -7780,6 +7783,15 @@ pub fn load_random_spawn_chests(
                 message: "randomSpawn area has no valid spawn candidates".to_string(),
             });
         };
+        if area.spawns.iter().any(|sp| sp.total == 0) {
+            return Err(DataLoadError::InvalidSchema {
+                path: p,
+                message: format!(
+                    "randomSpawn area '{}' contains candidate with total == 0",
+                    area.self_id
+                ),
+            });
+        }
         if area.bounds.len() < 3 {
             return Err(DataLoadError::InvalidSchema {
                 path: p,
@@ -9319,6 +9331,15 @@ mod tests {
             load_random_spawn_chests(&dir),
             Err(DataLoadError::InvalidSchema { .. })
         ));
+        std::fs::write(
+            spawns_dir.join("c4_random_spawn_chests.json"),
+            r#"[{"selfId":"random_spawn:zero_total","randomSpawn":true,"maximumNpc":1,"bounds":[{"locX":0,"locY":0,"minZ":-100,"maxZ":100},{"locX":100,"locY":0,"minZ":-100,"maxZ":100},{"locX":0,"locY":100,"minZ":-100,"maxZ":100}],"spawns":[{"selfId":13100,"name":"Treasure Box","coords":[],"total":0,"respawn":60,"bias":0,"period":"always"}]}]"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            load_random_spawn_chests(&dir),
+            Err(DataLoadError::InvalidSchema { .. })
+        ));
         assert!(matches!(
             load_dynamic_world_extra_spawns(&dir),
             Err(DataLoadError::InvalidSchema { .. })
@@ -9393,6 +9414,64 @@ mod tests {
         assert!(static_ids.contains(&8387), "day_kurstin (8387) must load into static npc_spawns");
         assert!(static_ids.contains(&8061), "gludio_smith (8061) must load into static npc_spawns");
         assert!(static_ids.contains(&8068), "gludio_keeper (8068) must load into static npc_spawns");
+
+        // Validate unique area selfIds, balanced spawnTrigger parens, valid i16-range Z bounds,
+        // and coord locZ containment across both new spawn JSON files.
+        for fname in ["c4_world_town_siege_extras.json", "c4_random_spawn_chests.json"] {
+            let raw_path = data_dir.join("Npcs").join("Spawns").join(fname);
+            let raw = read_json_file(&raw_path).expect("read spawn json");
+            let arr = raw.as_array().expect("top-level array");
+            let mut seen_area_ids = HashSet::new();
+            for area in arr {
+                let area_id = area
+                    .get("selfId")
+                    .and_then(JsonValue::as_str)
+                    .expect("area selfId");
+                assert!(
+                    seen_area_ids.insert(area_id.to_string()),
+                    "duplicate area selfId '{area_id}' in {fname}"
+                );
+                if let Some(trig) = area.get("spawnTrigger").and_then(JsonValue::as_str) {
+                    assert!(!trig.is_empty(), "empty spawnTrigger in {area_id}");
+                    let opens = trig.chars().filter(|&ch| ch == '(').count();
+                    let closes = trig.chars().filter(|&ch| ch == ')').count();
+                    assert_eq!(opens, closes, "unbalanced spawnTrigger '{trig}' in {area_id}");
+                    assert!(!trig.ends_with(';'), "truncated spawnTrigger '{trig}' in {area_id}");
+                }
+                let mut min_z_all = i64::MAX;
+                let mut max_z_all = i64::MIN;
+                let bnds = area
+                    .get("bounds")
+                    .and_then(JsonValue::as_array)
+                    .unwrap_or(&[]);
+                for b in bnds {
+                    let min_z = b.get("minZ").and_then(JsonValue::as_i64).expect("minZ");
+                    let max_z = b.get("maxZ").and_then(JsonValue::as_i64).expect("maxZ");
+                    assert!(
+                        min_z.abs() <= 32767 && max_z.abs() <= 32767,
+                        "wrapped Z bound ({min_z}..{max_z}) in {area_id}"
+                    );
+                    assert!(min_z <= max_z, "inverted Z bound ({min_z}..{max_z}) in {area_id}");
+                    min_z_all = min_z_all.min(min_z);
+                    max_z_all = max_z_all.max(max_z);
+                }
+                if !bnds.is_empty() {
+                    if let Some(spawns) = area.get("spawns").and_then(JsonValue::as_array) {
+                        for sp in spawns {
+                            if let Some(coords) = sp.get("coords").and_then(JsonValue::as_array) {
+                                for c in coords {
+                                    let z = c.get("locZ").and_then(JsonValue::as_i64).expect("locZ");
+                                    assert!(
+                                        (min_z_all..=max_z_all).contains(&z),
+                                        "coord locZ {z} outside [{min_z_all}, {max_z_all}] in {area_id}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Handoffs: 13187..=13192 are Citizen; 860 Seal Angel present; Anakazel/Halisha/Sepulcher mobile mobs hostile.
         for id in 13187..=13192_u32 {
