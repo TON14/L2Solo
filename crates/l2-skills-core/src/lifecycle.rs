@@ -1071,6 +1071,14 @@ pub const fn same_pledge_satisfied(caster_clan_id: i64, target_clan_id: i64) -> 
     caster_clan_id > 0 && caster_clan_id == target_clan_id
 }
 
+/// Returns `true` when `skill_id` applies `i_fly_away` knockback displacement
+/// (`4107` Shock, `4688` Valakas/boss shock). Decoupled from `stack_family` so
+/// these skills still stack under `"Stun"`.
+#[inline]
+pub const fn is_fly_away_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 4107 | 4688)
+}
+
 /// Computes the knockback destination for `i_fly_away` skills (`4107`/`4688`),
 /// pushing the target away from the caster along the 2D unit direction vector.
 pub fn compute_fly_away_destination(

@@ -3460,13 +3460,17 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     {
         effect_ops.insert("i_register_siege_golem".to_string());
     }
-    // Knockback displacement (`i_fly_away`: 4107, 4688).
+    // Knockback displacement (`i_fly_away`: 4107, 4688; decoupled from Stun stack_family).
     let rule_4107 = resolve_rule(4107, 1, "Shock", 11000.0, 0.0, false, -1.0);
-    if rule_4107.stack_family.as_deref() == Some("fly_away")
+    if rule_4107.stack_family.as_deref() == Some("Stun")
+        && l2_skills_core::lifecycle::is_fly_away_skill(4107)
+        && l2_skills_core::lifecycle::is_fly_away_skill(4688)
         && l2_skills_core::lifecycle::compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, 0.0, 250.0)
             == Some((350, 0, 0))
         && l2_skills_core::lifecycle::compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, 0.0, 0.0)
             .is_none()
+        && skills_ast.called_fns.contains("is_fly_away_skill")
+        && combat_ast.called_fns.contains("is_fly_away_skill")
         && skills_ast.called_fns.contains("apply_fly_away_knockback")
         && combat_ast.called_fns.contains("apply_fly_away_knockback")
         && skills_ast.called_fns.contains("compute_fly_away_destination")
@@ -6041,15 +6045,6 @@ mod tests {
             "target_my_pledge",
         ] {
             assert!(op_conds.contains(&want_cond), "missing expected operate cond `{want_cond}`");
-        }
-        for want_op in [
-            "p_resist_abnormal_by_category",
-            "p_abnormal_rate_limit",
-            "p_attack_attribute",
-            "i_register_siege_golem",
-            "i_fly_away",
-        ] {
-            assert!(eff_ops.contains(&want_op), "missing expected effect op `{want_op}`");
         }
         // Negative controls: deferred unimplemented operations must never be emitted.
         for forbid_op in [

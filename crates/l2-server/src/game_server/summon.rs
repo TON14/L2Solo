@@ -4420,9 +4420,13 @@ pub(super) fn tick_summons(
                 .then(|| super::siege::door_attack_target(state, target_id))
                 .flatten();
             let target_alive = if let Some((attackable, dead, ..)) = door_info {
-                attackable
-                    && !dead
-                    && super::siege::is_registered_siege_golem_for_door(state, npc_id, target_id)
+                let reg_ok = super::siege::is_registered_siege_golem_for_door(
+                    state, npc_id, target_id,
+                );
+                if !reg_ok {
+                    super::siege::unregister_siege_golem(state, npc_id);
+                }
+                attackable && !dead && reg_ok
             } else {
                 state
                     .hot_world

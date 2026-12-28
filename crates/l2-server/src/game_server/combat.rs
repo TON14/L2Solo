@@ -5530,18 +5530,7 @@ fn try_cast_npc_combat_skill(
                     state.npc_world.npc_last_debuff_at_ms.insert(npc_id, now_ms);
                     if sk.target_kind != SKILL_TARGET_SELF
                         && target_id != npc_id
-                        && l2_skills_core::skill_rules::resolve_rule(
-                            sk.self_id as i32,
-                            sk.level as i32,
-                            "",
-                            sk.power,
-                            0.0,
-                            uses_magic_formula,
-                            0.0,
-                        )
-                        .stack_family
-                        .as_deref()
-                            == Some("fly_away")
+                        && l2_skills_core::lifecycle::is_fly_away_skill(sk.self_id)
                     {
                         let _ = super::skills::apply_fly_away_knockback(
                             state, npc_id, target_id, 250.0, outbound,

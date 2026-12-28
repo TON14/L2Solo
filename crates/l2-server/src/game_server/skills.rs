@@ -2743,10 +2743,17 @@ pub(super) fn tick_player_skill_cast(
                 });
                 (in_view, in_view)
             } else if l2_skills_core::lifecycle::is_siege_hammer_skill(cast.skill_id) {
-                let mounted_on_strider = state
+                let (mounted_on_strider, caster_clan) = state
                     .sessions
                     .get(&conn_id)
-                    .is_some_and(|s| super::summon::is_strider_npc_id(s.mount_npc_id.max(0) as u32));
+                    .map(|s| {
+                        (
+                            super::summon::is_strider_npc_id(s.mount_npc_id.max(0) as u32),
+                            s.actor.as_ref().map(|a| a.clan_id).unwrap_or(0),
+                        )
+                    })
+                    .unwrap_or((false, 0));
+                let caster_pos = (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z));
                 let in_view = super::siege::castle_door_attack_target(state, cast.target_id)
                     .is_some_and(|(dx, dy, _, _, is_destroyed, is_invuln)| {
                         l2_skills_core::lifecycle::validate_siege_hammer_target(
@@ -2756,7 +2763,13 @@ pub(super) fn tick_player_skill_cast(
                             is_invuln,
                         )
                         .is_ok()
-                            && distance_2d(f64::from(psnap.x), f64::from(psnap.y), dx, dy)
+                            && super::siege::is_castle_door_attackable_by_clan(
+                                state,
+                                cast.target_id,
+                                caster_clan,
+                                Some(caster_pos),
+                            )
+                            && distance_2d(caster_pos.0, caster_pos.1, dx, dy)
                                 < WORLD_CLIENT_VIEW_RADIUS
                     });
                 (in_view, in_view)
@@ -2816,6 +2829,15 @@ pub(super) fn tick_player_skill_cast(
                         false,
                     )
                     .is_ok()
+            } else if cast.skill_id == 1254 {
+                // Mass Resurrection (1254) is self-centered on the living caster.
+                state
+                    .char_to_conn
+                    .contains_key(&i64::from(cast.target_id))
+                    && !super::olympiad::is_in_active_olympiad_match(
+                        state,
+                        i64::from(cast.target_id),
+                    )
             } else {
                 let has_session = state
                     .char_to_conn
@@ -2960,7 +2982,10 @@ pub(super) fn tick_player_skill_cast(
                 let is_cubic = world_data
                     .skill_def(cast.skill_id)
                     .is_some_and(|d| d.summon_is_cubic);
-                if (!is_cubic && state.npc_world.active_summon_for_owner(char_id).is_some())
+                let golem_invalid = l2_skills_core::lifecycle::is_siege_golem_summon_skill(cast.skill_id)
+                    && !super::siege::can_summon_siege_golem(state, char_id);
+                if golem_invalid
+                    || (!is_cubic && state.npc_world.active_summon_for_owner(char_id).is_some())
                     || !super::summon::consume_summon_items(
                         world_data,
                         store,
@@ -3137,6 +3162,9 @@ pub(super) fn tick_player_skill_cast(
                     };
                     if placed.is_some() && cast.is_corpse_target {
                         super::summon::consume_npc_corpse(state, cast.target_id, outbound);
+                    } else if placed.is_none() {
+                        let fail = encode_action_failed();
+                        queue_send(&mut state.sessions, conn_id, &fail, outbound);
                     }
                 }
             } else if cast.is_drain_skill {
@@ -3295,7 +3323,8 @@ pub(super) fn tick_player_skill_cast(
                 if cast.is_damage_skill {
                     super::shots::clear_loaded_shot_for_cast(state, conn_id, cast.magic_skill);
                 }
-                let (is_offensive_debuff, is_fly_away) = world_data
+                let is_fly_away = l2_skills_core::lifecycle::is_fly_away_skill(cast.skill_id);
+                let is_offensive_debuff = world_data
                     .skill_def(cast.skill_id)
                     .and_then(|d| {
                         let lv = d.resolve_level_def(cast.skill_level)?;
@@ -3308,12 +3337,9 @@ pub(super) fn tick_player_skill_cast(
                             d.spell,
                             f64::from(d.distance),
                         );
-                        Some((
-                            sem.effect_type.as_deref() == Some("debuff"),
-                            sem.stack_family.as_deref() == Some("fly_away"),
-                        ))
+                        Some(sem.effect_type.as_deref() == Some("debuff"))
                     })
-                    .unwrap_or((false, false));
+                    .unwrap_or(false);
                 let is_hostile_aoe = (cast.area_radius > 0.0
                     || (cast.is_aura && cast.is_enemy_target))
                     && !cast.target_is_party
@@ -13793,5 +13819,92 @@ mod tests {
         assert_eq!((dest_x, dest_y, dest_z), (after_pos.x.round() as i32, after_pos.y.round() as i32, after_pos.z.round() as i32));
         assert_eq!((cur_x, cur_y, cur_z), (bx, by, bz));
         assert_eq!(cur_z, start_z, "cur_z must equal start_z, never 0");
+        // Verify 4107 and 4688 retain stack_family = "Stun" (do not stack duplicate stuns).
+        assert_eq!(
+            resolve_rule(4107, 1, "Shock", 11000.0, 0.0, false, -1.0).stack_family.as_deref(),
+            Some("Stun")
+        );
+        assert_eq!(
+            resolve_rule(4688, 1, "Shock", 21423.0, 0.0, false, -1.0).stack_family.as_deref(),
+            Some("Stun")
+        );
+
+        // 6. Mid-cast invalidation controls (no MP/reagent spend when siege ends mid-cast).
+        let mp_before = state.hot_world.get_entity(player_id).unwrap().mp;
+        let spirit_ore_before: i64 = store
+            .lock()
+            .unwrap()
+            .character_by_id(i64::from(player_id))
+            .unwrap()
+            .items
+            .iter()
+            .filter(|it| it.self_id == 3031)
+            .map(|it| it.amount)
+            .sum();
+        let crystal_before: i64 = store
+            .lock()
+            .unwrap()
+            .character_by_id(i64::from(player_id))
+            .unwrap()
+            .items
+            .iter()
+            .filter(|it| it.self_id == 1459)
+            .map(|it| it.amount)
+            .sum();
+        state.npc_world.siege_runtime.active_castles.remove(&castle_id);
+        if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
+            c.active = false;
+        }
+        let mut mid_hammer = base_test_cast(door_oid, CastLandingKind::None, 15005.0);
+        mid_hammer.skill_id = 325;
+        mid_hammer.magic_skill = false;
+        mid_hammer.mp_cost = 168.0;
+        mid_hammer.consume_item_id = 3031;
+        mid_hammer.consume_item_count = 5;
+        mid_hammer.land_at_ms = 10_000;
+        let mut mid_out = Vec::new();
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(mid_hammer);
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, 10_000, &mut mid_out);
+        assert_eq!(state.hot_world.get_entity(player_id).unwrap().mp, mp_before, "mid-cast invalid 325 must not spend MP");
+        let spirit_ore_after: i64 = store
+            .lock()
+            .unwrap()
+            .character_by_id(i64::from(player_id))
+            .unwrap()
+            .items
+            .iter()
+            .filter(|it| it.self_id == 3031)
+            .map(|it| it.amount)
+            .sum();
+        assert_eq!(spirit_ore_after, spirit_ore_before, "mid-cast invalid 325 must not consume Spirit Ore");
+
+        let mut mid_golem = base_test_cast(player_id, CastLandingKind::None, 0.0);
+        mid_golem.skill_id = 13;
+        mid_golem.is_summon_skill = true;
+        mid_golem.magic_skill = false;
+        mid_golem.mp_cost = 50.0;
+        mid_golem.summon_item_id = 1459;
+        mid_golem.summon_item_count = 300;
+        mid_golem.land_at_ms = 10_000;
+        mid_out.clear();
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = Some(mid_golem);
+        tick_player_skill_cast(&world_data, &store, &mut state, 1, player_id, true, 10_000, &mut mid_out);
+        assert_eq!(state.hot_world.get_entity(player_id).unwrap().mp, mp_before, "mid-cast invalid golem 13 must not spend MP");
+        let crystal_after: i64 = store
+            .lock()
+            .unwrap()
+            .character_by_id(i64::from(player_id))
+            .unwrap()
+            .items
+            .iter()
+            .filter(|it| it.self_id == 1459)
+            .map(|it| it.amount)
+            .sum();
+        assert_eq!(crystal_after, crystal_before, "mid-cast invalid golem 13 must not consume C-crystals");
+        assert!(
+            mid_out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, frame)
+                if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x25))),
+            "mid-cast invalid golem 13 must emit ActionFailed"
+        );
     }
 }
