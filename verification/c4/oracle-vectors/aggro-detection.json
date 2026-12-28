@@ -1067,9 +1067,9 @@
         "source": "data/Npcs/aggro-ranges.json"
       },
       "expected": {
-        "entries": 1293,
+        "entries": 1439,
         "fallback": 500,
-        "maxRange": 1050,
+        "maxRange": 2048,
         "zTolerance": 400,
         "scanRadius": 1200,
         "spawnGraceMinMs": 3000,

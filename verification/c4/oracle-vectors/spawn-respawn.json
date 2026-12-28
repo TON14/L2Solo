@@ -976,12 +976,12 @@
       },
       "expected": {
         "files": 21,
-        "areas": 5645,
-        "definitions": 28334,
-        "instances": 50184,
+        "areas": 5646,
+        "definitions": 28340,
+        "instances": 50200,
         "nightDefinitions": 446,
         "dayDefinitions": 148,
-        "alwaysDefinitions": 27740,
+        "alwaysDefinitions": 27746,
         "nightInstances": 599,
         "dayInstances": 440
       },
@@ -1852,7 +1852,7 @@
       "expected": {
         "nightDefinitions": 446,
         "dayDefinitions": 148,
-        "alwaysDefinitions": 27740,
+        "alwaysDefinitions": 27746,
         "nightInstances": 599,
         "dayInstances": 440
       },
