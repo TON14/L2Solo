@@ -715,15 +715,13 @@ pub(super) fn on_npc_talk_clan_hall(
         return false;
     };
     let is_doorman = def.doorman_ids.contains(&npc_self_id);
-    let actor_clan_id = store
-        .lock()
-        .ok()
-        .and_then(|st| {
-            let char_id = state.sessions.get(&conn_id)?.actor.as_ref()?.char_id;
-            st.character_by_id(char_id).map(|ch| ch.clan_id)
-        })
-        .unwrap_or(0);
     let body = if let Ok(st) = store.lock() {
+        let actor_clan_id = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref())
+            .and_then(|a| st.character_by_id(a.char_id))
+            .map_or(0, |ch| ch.clan_id);
         let row = st.clan_hall_by_id(def.id).unwrap_or(ClanHallRow {
             hall_id: def.id,
             ..Default::default()

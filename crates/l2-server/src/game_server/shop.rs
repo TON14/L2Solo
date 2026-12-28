@@ -357,8 +357,14 @@ fn check_restricted_shop_access(
         .find(|h| h.manager_ids.contains(&npc_self_id))
     {
         let now_sec = state.epoch_now_ms() / 1000;
-        let Ok(st) = store.lock() else {
-            return Err("Clan hall shop is temporarily unavailable.");
+        let st = match store.lock() {
+            Ok(st) => st,
+            Err(err) => {
+                eprintln!(
+                    "l2-server: store lock poisoned during clan hall shop check for npc {npc_self_id}: {err}"
+                );
+                return Err("Clan hall shop is temporarily unavailable.");
+            }
         };
         let clan_id = st
             .character_by_id(char_id)

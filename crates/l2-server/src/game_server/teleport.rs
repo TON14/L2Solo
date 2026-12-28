@@ -215,7 +215,7 @@ pub(super) fn gatekeeper_menu(
     } else {
         ""
     };
-    let noblesse = if is_noble {
+    let noblesse = if is_noble && has_normal_access {
         r#"<a action="bypass -h gatekeeper-teleport noblesse-list">Noblesse Only Teleport</a><br1>"#
     } else {
         ""
@@ -904,6 +904,16 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
         }
+        if !has_normal_alliance_access(&runtime.store, char_id, talk.self_id) {
+            send_npc_html(
+                &mut state.sessions,
+                conn_id,
+                talk.object_id,
+                "<html><body>You must hold a valid alliance mark to use this teleport service.</body></html>",
+                outbound,
+            );
+            return;
+        }
         if !super::olympiad::is_noblesse(state, char_id) {
             send_npc_html(
                 &mut state.sessions,
@@ -930,6 +940,16 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
         if has_nearby_talk_npc(state, conn_id) != Some((talk.object_id, talk.self_id)) {
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            return;
+        }
+        if !has_normal_alliance_access(&runtime.store, char_id, talk.self_id) {
+            send_npc_html(
+                &mut state.sessions,
+                conn_id,
+                talk.object_id,
+                "<html><body>You must hold a valid alliance mark to use this teleport service.</body></html>",
+                outbound,
+            );
             return;
         }
         if !super::olympiad::is_noblesse(state, char_id) {
@@ -1176,6 +1196,16 @@ pub(super) fn handle_bypass_gatekeeper_teleport(
     }
 
     if let Some(charge) = noble_charge {
+        if !has_normal_alliance_access(&runtime.store, char_id, talk.self_id) {
+            send_npc_html(
+                &mut state.sessions,
+                conn_id,
+                talk.object_id,
+                "<html><body>You must hold a valid alliance mark to use this teleport service.</body></html>",
+                outbound,
+            );
+            return;
+        }
         if !super::olympiad::is_noblesse(state, char_id) {
             send_npc_html(
                 &mut state.sessions,
@@ -3485,6 +3515,25 @@ pub(super) mod tests {
         }
         assert_eq!(adena_of(&runtime, char_id), 30_000);
 
+        // Noblesse without Lv4+ mark (and with Lv3 mark) must not see or bypass Noblesse teleports on 8376/8383.
+        state.sim.olympiad.noblesse_chars.insert(char_id);
+        out.clear();
+        assert!(on_npc_talk_teleport(&runtime.world_data, &runtime.store, &mut state, 1, kurfa_oid, 8376, &mut out));
+        let h_noble_nomark = first_html(&out);
+        assert!(
+            !h_noble_nomark.contains("noblesse-list") && !h_noble_nomark.contains("Noblesse Only Teleport"),
+            "no mark must hide Noblesse menu on Kurfa: {h_noble_nomark}"
+        );
+        for blocked in [
+            "gatekeeper-teleport noblesse-list",
+            "gatekeeper-teleport noblesse-town-pass",
+            "gatekeeper-teleport noble-1",
+        ] {
+            out.clear();
+            runtime.on_html_link(&mut state, 1, blocked, &mut out);
+            assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "no mark must block Kurfa {blocked}");
+        }
+
         // Wrong-faction Lv5 Varka mark (7225) must not unlock Ketra gatekeeper.
         add_item(&runtime, char_id, 7225, "Mark of Varka's Alliance - Level 5", 1);
         for blocked in ["gatekeeper-teleport 2001", "gatekeeper-teleport special-PositionForFriend-3"] {
@@ -3494,13 +3543,22 @@ pub(super) mod tests {
         }
         runtime.store.lock().unwrap().consume_item_atomic(char_id, 7225, 1).unwrap();
 
-        // Ketra Lv3 (7213) must still be refused on both normal and special lists.
+        // Ketra Lv3 (7213) must still be refused on normal, special, and Noblesse lists.
         add_item(&runtime, char_id, 7213, "Mark of Ketra's Alliance - Level 3", 1);
         out.clear();
         assert!(on_npc_talk_teleport(&runtime.world_data, &runtime.store, &mut state, 1, kurfa_oid, 8376, &mut out));
         let h3 = first_html(&out);
-        assert!(!h3.contains("gatekeeper-teleport\"") && !h3.contains("friend-list"), "Ketra Lv3 must hide both menus: {h3}");
-        for blocked in ["gatekeeper-teleport 2001", "gatekeeper-teleport friend-list", "gatekeeper-teleport special-PositionForFriend-3"] {
+        assert!(
+            !h3.contains("gatekeeper-teleport\"") && !h3.contains("friend-list") && !h3.contains("noblesse-list"),
+            "Ketra Lv3 must hide all menus: {h3}"
+        );
+        for blocked in [
+            "gatekeeper-teleport 2001",
+            "gatekeeper-teleport friend-list",
+            "gatekeeper-teleport special-PositionForFriend-3",
+            "gatekeeper-teleport noblesse-list",
+            "gatekeeper-teleport noble-1",
+        ] {
             out.clear();
             runtime.on_html_link(&mut state, 1, blocked, &mut out);
             assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "Ketra Lv3 must block {blocked}");
@@ -3562,8 +3620,17 @@ pub(super) mod tests {
         add_item(&runtime, char_id, ADENA_ITEM_ID, "Adena", 10_000);
         add_item(&runtime, char_id, 7223, "Mark of Varka's Alliance - Level 3", 1);
         out.clear();
-        runtime.on_html_link(&mut state, 1, "gatekeeper-teleport 2001", &mut out);
-        assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "Varka Lv3 must block Teranu Position");
+        assert!(on_npc_talk_teleport(&runtime.world_data, &runtime.store, &mut state, 1, teranu_oid, 8383, &mut out));
+        assert!(
+            !first_html(&out).contains("noblesse-list"),
+            "Varka Lv3 must hide Noblesse menu on Teranu"
+        );
+        for blocked in ["gatekeeper-teleport 2001", "gatekeeper-teleport noble-1"] {
+            out.clear();
+            runtime.on_html_link(&mut state, 1, blocked, &mut out);
+            assert!(packets_for(&out, 1).iter().all(|p| p[0] != 0x28), "Varka Lv3 must block Teranu {blocked}");
+        }
+        state.sim.olympiad.noblesse_chars.remove(&char_id);
         runtime.store.lock().unwrap().consume_item_atomic(char_id, 7223, 1).unwrap();
         add_item(&runtime, char_id, 7224, "Mark of Varka's Alliance - Level 4", 1);
         out.clear();
