@@ -12909,8 +12909,8 @@ fn check_d6_subclass_system(
         )
         .map_err(fail_msg)?;
         let de_resp = wait_npc_html_after_bypass(&mut elf, "subclass add 40", timeout).map_err(fail_msg)?;
-        if de_resp.contains("Mimir's Elixir") {
-            return Err(fail_ev("Elf subclass check failed on Q235 gate instead of Elf/DE exclusion", de_resp));
+        if !de_resp.contains("That class cannot be added as a sub class") {
+            return Err(fail_ev("Elf subclass check did not return Elf/DE exclusion refusal", de_resp));
         }
         let (ec, el, _) = read_char_class_level_ro(db_path, "HeadlessSubEl").map_err(fail_msg)?;
         if ec != 99 || el != 76 {
