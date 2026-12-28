@@ -214,6 +214,19 @@ pub(super) fn on_npc_killed(
         return;
     }
 
+    if super::sepulchers::on_npc_killed(
+        world_data,
+        store,
+        state,
+        npc_id,
+        npc_self_id,
+        npc_x,
+        npc_y,
+        outbound,
+    ) {
+        return;
+    }
+
     // Q234 (Fate's Whisper): spawn the matching public quest chest at the raid boss death spot (120s TTL).
     let q234_chest = match npc_self_id {
         10035 => Some(8027), // Shilen's Messenger Cabrio -> Coffer of the Dead

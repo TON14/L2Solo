@@ -996,6 +996,7 @@ pub(super) fn on_npc_talk(
     if super::rift::on_npc_talk_rift(state, conn_id, npc_object_id, npc_self_id, outbound) {
         return;
     }
+    if super::sepulchers::on_npc_talk_sepulcher(world_data, store, state, conn_id, npc_object_id, npc_self_id, outbound) { return; }
 
     if super::olympiad::on_npc_talk_olympiad(
         store,
@@ -1390,6 +1391,10 @@ impl GameRuntime {
             return;
         };
         if cmd.is_empty() || !is_safe_bypass_command(cmd) {
+            return;
+        }
+        if cmd == "sepulcher" {
+            super::sepulchers::handle_bypass_sepulcher(self, state, conn_id, &parts, outbound);
             return;
         }
 

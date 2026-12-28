@@ -911,6 +911,10 @@ pub struct LoadedWorldData {
     pub grand_boss_ambient_spawns: Vec<NpcSpawnArea>,
     /// Dimensional Rift dynamic room spawn blueprints (`data/Npcs/Spawns/c4_dimensional_rift.json`).
     pub rift_room_spawns: Vec<NpcSpawnArea>,
+    /// Four Sepulchers static keepers/ghosts and dynamic room/wave/boss/treasure blueprints (`data/Npcs/Spawns/c4_four_sepulchers.json`).
+    pub sepulcher_spawns: Vec<NpcSpawnArea>,
+    /// Seven Signs event-scoped dynamic spawn blueprints (`data/Npcs/Spawns/c4_ssq_dynamic.json`).
+    pub ssq_dynamic_spawns: Vec<NpcSpawnArea>,
     /// C4 town and peace-zone polygons (`data/World/c4_town_zones.json`).
     pub zones: l2_world_data::zones::ZoneIndex,
     /// C4 water zone volumes (`data/World/c4_water_zones.json`).
@@ -1155,6 +1159,8 @@ impl LoadedWorldData {
         let water_zones = load_water_zones(data_dir)?;
         let npc_spawns = load_npc_spawns(data_dir)?;
         let rift_room_spawns = load_rift_room_spawns(data_dir)?;
+        let sepulcher_spawns = load_sepulcher_spawns(data_dir)?;
+        let ssq_dynamic_spawns = load_ssq_dynamic_spawns(data_dir)?;
         let (seven_signs_npcs, seven_signs_catalog) =
             load_seven_signs_npcs(data_dir, &mut npc_templates, &npc_spawns)?;
         apply_festival_monster_clans(&npc_templates, &mut npc_clans);
@@ -1265,6 +1271,8 @@ impl LoadedWorldData {
             minion_groups,
             grand_boss_ambient_spawns,
             rift_room_spawns,
+            sepulcher_spawns,
+            ssq_dynamic_spawns,
             zones,
             water_zones,
             env_zones,
@@ -1798,6 +1806,8 @@ impl LoadedWorldData {
             minion_groups: HashMap::new(),
             grand_boss_ambient_spawns: Vec::new(),
             rift_room_spawns: Vec::new(),
+            sepulcher_spawns: Vec::new(),
+            ssq_dynamic_spawns: Vec::new(),
             zones: l2_world_data::zones::ZoneIndex::default(),
             water_zones: Vec::new(),
             env_zones: l2_world_data::zones::EnvironmentalZones::default(),
@@ -7587,6 +7597,58 @@ pub fn load_rift_room_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataL
             ),
         });
     }
+    Ok(out)
+}
+
+/// Loads Four Sepulchers static keeper/ghost areas and dynamic room/wave/boss/treasure
+/// spawn blueprints (`c4_four_sepulchers.json`). Kept separate from static `npc_spawns`
+/// so empty sepulcher rooms and treasure chests do not idle at boot.
+pub fn load_sepulcher_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadError> {
+    let p = data_dir
+        .join("Npcs")
+        .join("Spawns")
+        .join("c4_four_sepulchers.json");
+    if !p.exists() {
+        return Err(DataLoadError::Io {
+            path: p,
+            message: "required Four Sepulchers spawn catalog is missing".to_string(),
+        });
+    }
+    let val = read_json_file(&p)?;
+    let Some(arr) = val.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of spawn areas".to_string(),
+        });
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    parse_spawn_areas(arr, &mut out);
+    Ok(out)
+}
+
+/// Loads Seven Signs event-scoped dynamic spawn blueprints (`c4_ssq_dynamic.json`)
+/// for Preachers of Doom, Orators of Revelations, and Mammon NPCs. Kept separate from
+/// static `npc_spawns` so opposite-cabal NPCs never double-spawn at boot.
+pub fn load_ssq_dynamic_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadError> {
+    let p = data_dir
+        .join("Npcs")
+        .join("Spawns")
+        .join("c4_ssq_dynamic.json");
+    if !p.exists() {
+        return Err(DataLoadError::Io {
+            path: p,
+            message: "required Seven Signs dynamic spawn catalog is missing".to_string(),
+        });
+    }
+    let val = read_json_file(&p)?;
+    let Some(arr) = val.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of spawn areas".to_string(),
+        });
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    parse_spawn_areas(arr, &mut out);
     Ok(out)
 }
 
