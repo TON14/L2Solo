@@ -5203,7 +5203,7 @@ mod tests {
         }
         state.npc_world.rng = l2_hot_combat_core::CombatRng::new(mid_seed);
         assert!(
-            roll_effect_land(&wd, &mut state, pid, abn_npc_id, true, &conf_sem, Some(80), true, now, &mut out),
+            roll_effect_land(&wd, &mut state, pid, abn_npc_id, 1105, 1, true, &conf_sem, Some(80), true, now, &mut out),
             "without abnormal_rate_limit, mid roll must land"
         );
         if let Some(npc) = state.npc_world.npcs.get_mut(&abn_npc_id) {
@@ -5211,12 +5211,12 @@ mod tests {
         }
         state.npc_world.rng = l2_hot_combat_core::CombatRng::new(mid_seed);
         assert!(
-            !roll_effect_land(&wd, &mut state, pid, abn_npc_id, true, &conf_sem, Some(80), true, now, &mut out),
+            !roll_effect_land(&wd, &mut state, pid, abn_npc_id, 1105, 1, true, &conf_sem, Some(80), true, now, &mut out),
             "with abnormal_rate_limit=true, mid roll must be blocked by 10% cap"
         );
         state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
         assert!(
-            roll_effect_land(&wd, &mut state, pid, abn_npc_id, true, &conf_sem, Some(80), true, now, &mut out),
+            roll_effect_land(&wd, &mut state, pid, abn_npc_id, 1105, 1, true, &conf_sem, Some(80), true, now, &mut out),
             "with abnormal_rate_limit=true, roll < 0.10 must still land"
         );
         // p_resist_abnormal_by_category: debuffVuln=0.0 blocks debuff landing.
@@ -5228,7 +5228,7 @@ mod tests {
         state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
         let stun_sem = resolve_rule(100, 1, "Stun Attack", 0.0, 0.0, false, 40.0);
         assert!(
-            !roll_effect_land(&wd, &mut state, pid, abn_npc_id, false, &stun_sem, Some(80), true, now, &mut out),
+            !roll_effect_land(&wd, &mut state, pid, abn_npc_id, 100, 1, false, &stun_sem, Some(80), true, now, &mut out),
             "debuffVuln=0.0 passive must block debuff landing even on low roll"
         );
 

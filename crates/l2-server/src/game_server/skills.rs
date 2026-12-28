@@ -13908,14 +13908,14 @@ mod tests {
         assert_eq!((dest_x, dest_y, dest_z), (after_pos.x.round() as i32, after_pos.y.round() as i32, after_pos.z.round() as i32));
         assert_eq!((cur_x, cur_y, cur_z), (bx, by, bz));
         assert_eq!(cur_z, start_z, "cur_z must equal start_z, never 0");
-        // Verify 4107 and 4688 retain stack_family = "Stun" (do not stack duplicate stuns).
+        // Verify 4107 and 4688 preserve canonical C4 abnormal_type = "fly_away".
         assert_eq!(
             resolve_rule(4107, 1, "Shock", 11000.0, 0.0, false, -1.0).stack_family.as_deref(),
-            Some("Stun")
+            Some("fly_away")
         );
         assert_eq!(
             resolve_rule(4688, 1, "Shock", 21423.0, 0.0, false, -1.0).stack_family.as_deref(),
-            Some("Stun")
+            Some("fly_away")
         );
 
         // 6. Mid-cast invalidation controls (seed real reagents so checks are non-vacuous).
