@@ -1120,7 +1120,7 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
             seedr.read_c().unwrap(),
             seedr.read_d().unwrap()
         ),
-        (5016, 10, 1, 1864, 2, 1865)
+        (5016, 10, 1, 1864, 1, 1865)
     );
     for expected in [1000, 100, 60, 1000, 50, 120, 60, 130] {
         assert_eq!(seedr.read_d().unwrap(), expected);
@@ -1161,7 +1161,7 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
             cropr.read_c().unwrap(),
             cropr.read_d().unwrap()
         ),
-        (5068, 10, 1, 1864, 2, 1865)
+        (5068, 10, 1, 1864, 1, 1865)
     );
     for expected in [500, 200, 120, 2000, 20, 220] {
         assert_eq!(cropr.read_d().unwrap(), expected);

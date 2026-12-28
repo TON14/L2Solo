@@ -1011,9 +1011,7 @@ mod tests {
         assert_eq!(ir.read_d().unwrap(), 1230);
         assert_eq!(ir.read_d().unwrap(), 101);
         assert_eq!(ir.read_d().unwrap(), 550_000);
-        let ilo = ir.read_d().unwrap() as u32;
-        let ihi = ir.read_d().unwrap() as u32;
-        assert_eq!((i64::from(ihi) << 32) | i64::from(ilo), 5_500_000);
+        assert_eq!(ir.read_d().unwrap(), 5_500_000);
         assert_eq!(ir.read_d().unwrap(), 92);
 
         // 5. Route-1-only skill (Summon Kat the Cat 1111, Tier 1) allows 101 (306k/3.06M) and rejects Cost route 141.
@@ -1057,9 +1055,7 @@ mod tests {
         assert_eq!(kr.read_d().unwrap(), 1111);
         assert_eq!(kr.read_d().unwrap(), 101);
         assert_eq!(kr.read_d().unwrap(), 306_000);
-        let klo = kr.read_d().unwrap() as u32;
-        let khi = kr.read_d().unwrap() as u32;
-        assert_eq!((i64::from(khi) << 32) | i64::from(klo), 3_060_000);
+        assert_eq!(kr.read_d().unwrap(), 3_060_000);
         let _ = std::fs::remove_file(&db);
     }
 

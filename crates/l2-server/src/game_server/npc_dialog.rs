@@ -223,6 +223,8 @@ pub(super) enum BypassCommand {
     BuyShop,
     SellShop,
     Warehouse,
+    PackageDeposit,
+    PackageWithdraw,
     Multisell,
     GatekeeperTeleport,
     GatekeeperQuest,
@@ -266,9 +268,15 @@ pub(super) enum BypassCommand {
     BbsAddFav,
     BbsLoc,
     BbsClan,
+    BbsClanAnnounceWriteForm,
+    BbsClanAdmin,
+    BbsClanMailWriteForm,
     BbsMemo,
     BbsMail,
     BbsFriends,
+    MonRaceBuy,
+    Recipe,
+    RecipeNpc,
     AdminGmDuty,
     PetitionGm,
     BoatBuyTicket,
@@ -285,6 +293,8 @@ impl BypassCommand {
         Self::BuyShop,
         Self::SellShop,
         Self::Warehouse,
+        Self::PackageDeposit,
+        Self::PackageWithdraw,
         Self::Multisell,
         Self::GatekeeperTeleport,
         Self::GatekeeperQuest,
@@ -328,9 +338,15 @@ impl BypassCommand {
         Self::BbsAddFav,
         Self::BbsLoc,
         Self::BbsClan,
+        Self::BbsClanAnnounceWriteForm,
+        Self::BbsClanAdmin,
+        Self::BbsClanMailWriteForm,
         Self::BbsMemo,
         Self::BbsMail,
         Self::BbsFriends,
+        Self::MonRaceBuy,
+        Self::Recipe,
+        Self::RecipeNpc,
         Self::AdminGmDuty,
         Self::PetitionGm,
         Self::BoatBuyTicket,
@@ -348,6 +364,8 @@ impl BypassCommand {
             "buy-shop" => Some(Self::BuyShop),
             "sell-shop" => Some(Self::SellShop),
             "warehouse" => Some(Self::Warehouse),
+            "package_deposit" => Some(Self::PackageDeposit),
+            "package_withdraw" => Some(Self::PackageWithdraw),
             "multisell" => Some(Self::Multisell),
             "gatekeeper-teleport" => Some(Self::GatekeeperTeleport),
             "gatekeeper-quest" => Some(Self::GatekeeperQuest),
@@ -391,9 +409,15 @@ impl BypassCommand {
             "_bbsaddfav" => Some(Self::BbsAddFav),
             "_bbsloc" => Some(Self::BbsLoc),
             "_bbsclan" => Some(Self::BbsClan),
+            "_announcepledgewriteform_" => Some(Self::BbsClanAnnounceWriteForm),
+            "_clbbsadmi" => Some(Self::BbsClanAdmin),
+            "_mailwritepledgeform_" => Some(Self::BbsClanMailWriteForm),
             "_bbsmemo" => Some(Self::BbsMemo),
             "_bbsmail" => Some(Self::BbsMail),
             "_bbsfriends" => Some(Self::BbsFriends),
+            "_mrbu01" => Some(Self::MonRaceBuy),
+            "recipe" => Some(Self::Recipe),
+            "recipenpc" => Some(Self::RecipeNpc),
             "admin-gm-duty" => Some(Self::AdminGmDuty),
             "petition-gm" => Some(Self::PetitionGm),
             "boat-buy-ticket" => Some(Self::BoatBuyTicket),
@@ -414,6 +438,8 @@ impl BypassCommand {
             Self::BuyShop => "buy-shop",
             Self::SellShop => "sell-shop",
             Self::Warehouse => "warehouse",
+            Self::PackageDeposit => "package_deposit",
+            Self::PackageWithdraw => "package_withdraw",
             Self::Multisell => "multisell",
             Self::GatekeeperTeleport => "gatekeeper-teleport",
             Self::GatekeeperQuest => "gatekeeper-quest",
@@ -457,9 +483,15 @@ impl BypassCommand {
             Self::BbsAddFav => "_bbsaddfav",
             Self::BbsLoc => "_bbsloc",
             Self::BbsClan => "_bbsclan",
+            Self::BbsClanAnnounceWriteForm => "_announcepledgewriteform_",
+            Self::BbsClanAdmin => "_clbbsadmi",
+            Self::BbsClanMailWriteForm => "_mailwritepledgeform_",
             Self::BbsMemo => "_bbsmemo",
             Self::BbsMail => "_bbsmail",
             Self::BbsFriends => "_bbsfriends",
+            Self::MonRaceBuy => "_mrbu01",
+            Self::Recipe => "recipe",
+            Self::RecipeNpc => "recipenpc",
             Self::AdminGmDuty => "admin-gm-duty",
             Self::PetitionGm => "petition-gm",
             Self::BoatBuyTicket => "boat-buy-ticket",
@@ -478,6 +510,8 @@ impl BypassCommand {
             Self::BuyShop => super::shop::handle_bypass_buy_shop,
             Self::SellShop => super::shop::handle_bypass_sell_shop,
             Self::Warehouse => super::warehouse::handle_bypass_warehouse,
+            Self::PackageDeposit => super::warehouse::handle_bypass_package_deposit,
+            Self::PackageWithdraw => super::warehouse::handle_bypass_package_withdraw,
             Self::Multisell => super::multisell::handle_bypass_multisell,
             Self::GatekeeperTeleport => super::teleport::handle_bypass_gatekeeper_teleport,
             Self::GatekeeperQuest => super::teleport::handle_bypass_gatekeeper_quest,
@@ -523,9 +557,15 @@ impl BypassCommand {
             | Self::BbsAddFav
             | Self::BbsLoc
             | Self::BbsClan
+            | Self::BbsClanAnnounceWriteForm
+            | Self::BbsClanAdmin
+            | Self::BbsClanMailWriteForm
             | Self::BbsMemo
             | Self::BbsMail
             | Self::BbsFriends => super::client_requests::handle_bypass_bbs,
+            Self::MonRaceBuy => super::monrace::handle_bypass_monrace,
+            Self::Recipe => super::craft::handle_bypass_recipe,
+            Self::RecipeNpc => super::craft::handle_bypass_recipe_npc,
             Self::AdminGmDuty => super::client_requests::handle_bypass_admin_gm_duty,
             Self::PetitionGm => super::client_requests::handle_bypass_petition_gm,
             Self::BoatBuyTicket => super::vehicles::handle_bypass_boat_buy_ticket,
@@ -1033,6 +1073,10 @@ pub(super) fn on_npc_talk(
         npc_self_id,
         outbound,
     ) {
+        return;
+    }
+
+    if super::monrace::on_npc_talk_monrace(state, conn_id, npc_object_id, npc_self_id, outbound) {
         return;
     }
 
@@ -1945,7 +1989,7 @@ mod tests {
                 "lookup_bypass handler mismatch for {name}"
             );
         }
-        assert_eq!(BypassCommand::ALL.len(), 58);
+        assert_eq!(BypassCommand::ALL.len(), 66);
         for bad in ["", "unknown", "HTML", "html ", "buy_shop"] {
             assert_eq!(BypassCommand::parse(bad), None, "unexpected match for {bad:?}");
             assert!(lookup_bypass(bad).is_none(), "unexpected handler for {bad:?}");
@@ -2542,5 +2586,360 @@ mod tests {
                 "arena cp booster B (8226) must reject warehouse {sub} with ActionFailed (0x25)"
             );
         }
+    }
+
+    #[test]
+    fn target_selected_0x29_broadcasts_only_to_nearby_viewers() {
+        let (_temp, runtime, conn_id, lector_id) = test_runtime_with_real_data();
+        let mut state = runtime.state.lock().unwrap();
+        let self_char_id = state.sessions.get(&conn_id).unwrap().actor.as_ref().unwrap().char_id;
+        let psnap = state.hot_world.get_entity(self_char_id as u32).unwrap();
+        let (px, py, pz) = (psnap.x as i32, psnap.y as i32, psnap.z as i32);
+
+        // Add one nearby viewer and one out-of-range player.
+        let near_char_id = 900_001i64;
+        let near_conn_id = 2u64;
+        let far_char_id = 900_002i64;
+        let far_conn_id = 3u64;
+        for (cid, conn, known) in [(near_char_id, near_conn_id, true), (far_char_id, far_conn_id, false)] {
+            let mut s = ConnSession::new([0u8; 8]);
+            s.phase = ConnPhase::InWorld;
+            s.username = Some(format!("headless_{conn}"));
+            if known {
+                s.known_actors.insert(self_char_id);
+                state.sessions.get_mut(&conn_id).unwrap().known_actors.insert(cid);
+            }
+            state.char_to_conn.insert(cid, conn);
+            state.sessions.insert(conn, s);
+        }
+
+        let mut out = Vec::new();
+        runtime.on_action(&mut state, conn_id, lector_id as i32, &mut out);
+
+        let self_pkts: Vec<Vec<u8>> = out
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(c, bytes) if *c == conn_id => Some(unframe_body(bytes).unwrap().to_vec()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(self_pkts.iter().map(|p| p[0]).collect::<Vec<_>>(), vec![0xa6, 0x0e]);
+
+        let near_pkts: Vec<Vec<u8>> = out
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(c, bytes) if *c == near_conn_id => Some(unframe_body(bytes).unwrap().to_vec()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(near_pkts.len(), 1);
+        let mut r = PacketReader::new(&near_pkts[0]);
+        assert_eq!(r.opcode(), Some(0x29));
+        assert_eq!(
+            (
+                r.read_d().unwrap(),
+                r.read_d().unwrap(),
+                r.read_d().unwrap(),
+                r.read_d().unwrap(),
+                r.read_d().unwrap(),
+            ),
+            (self_char_id as i32, lector_id as i32, px, py, pz)
+        );
+
+        let far_count = out
+            .iter()
+            .filter(|cmd| matches!(cmd, OutboundCmd::Send(c, _) if *c == far_conn_id))
+            .count();
+        assert_eq!(far_count, 0, "out-of-range player must not receive 0x29");
+    }
+
+    #[test]
+    fn services_bypasses_freight_bbs_monrace_and_recipe_end_to_end() {
+        let (_temp, runtime, conn_id, lector_id) = test_runtime_with_real_data();
+        let mut state = runtime.state.lock().unwrap();
+        let self_char_id = state.sessions.get(&conn_id).unwrap().actor.as_ref().unwrap().char_id;
+        let psnap = state.hot_world.get_entity(self_char_id as u32).unwrap();
+        let (ax, ay, az) = (psnap.x as i32, psnap.y as i32, psnap.z as i32);
+
+        // Give primary player Adena + create a recipient on the same account and a clan member.
+        let (recipient_id, member_id, clan_id) = {
+            let mut st = runtime.store.lock().unwrap();
+            st.credit_character_adena_atomic(self_char_id, 50_000).unwrap();
+            let rec = st
+                .create_character(NewCharacterSpec {
+                    username: "headless_1".to_string(),
+                    name: "FreightAlt1".to_string(),
+                    class_id: 0,
+                    race: 0,
+                    sex: 0,
+                    face: 0,
+                    hair: 0,
+                    hair_color: 0,
+                    level: 1,
+                    hp: 80.0,
+                    max_hp: 80.0,
+                    mp: 30.0,
+                    max_mp: 30.0,
+                    cp: 32.0,
+                    max_cp: 32.0,
+                    loc_x: ax,
+                    loc_y: ay,
+                    loc_z: az,
+                    starter_items: vec![],
+                    starter_skills: vec![],
+                    starter_shortcuts: vec![],
+                })
+                .unwrap();
+            st.ensure_account("headless_2", "test").unwrap();
+            let mem = st
+                .create_character(NewCharacterSpec {
+                    username: "headless_2".to_string(),
+                    name: "ClanMem1".to_string(),
+                    class_id: 0,
+                    race: 0,
+                    sex: 0,
+                    face: 0,
+                    hair: 0,
+                    hair_color: 0,
+                    level: 1,
+                    hp: 80.0,
+                    max_hp: 80.0,
+                    mp: 30.0,
+                    max_mp: 30.0,
+                    cp: 32.0,
+                    max_cp: 32.0,
+                    loc_x: ax,
+                    loc_y: ay,
+                    loc_z: az,
+                    starter_items: vec![],
+                    starter_skills: vec![],
+                    starter_shortcuts: vec![],
+                })
+                .unwrap();
+            let clan = st.create_clan("BbsTestClan", self_char_id).unwrap();
+            st.set_clan_level(clan.id, 1).unwrap();
+            st.add_clan_member(mem.id, clan.id, 0).unwrap();
+            (rec.id, mem.id, clan.id)
+        };
+        // Give sender a tradable item to freight (Short Sword self_id=1).
+        let sword_db_id = {
+            let mut st = runtime.store.lock().unwrap();
+            st.add_items_atomic(&[(
+                self_char_id,
+                crate::persistence::AddItemSpec {
+                    self_id: 1,
+                    name: "Short Sword".to_string(),
+                    amount: 1,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: false,
+                },
+            )])
+            .unwrap();
+            st.character_by_id(self_char_id)
+                .unwrap()
+                .items
+                .iter()
+                .find(|i| i.self_id == 1)
+                .unwrap()
+                .id
+        };
+        if let Some(a) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
+            a.clan_id = clan_id;
+            a.clan_privileges = l2_clan_core::lifecycle::CLAN_PRIV_ALL;
+        }
+
+        // 1. Freight canonical bypasses (`package_deposit` / `package_withdraw`) on a Freightman NPC (7057 Aldo).
+        let freight_oid = super::super::teleport::tests::spawn_npc_in_world(
+            &runtime.world_data,
+            &mut state,
+            7057,
+            ax,
+            ay,
+            az,
+        );
+        let mut out = Vec::new();
+        on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, freight_oid, &mut out);
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "package_deposit", &mut out);
+        let dep_pkts = extract_packets(&out);
+        assert!(dep_pkts.iter().any(|p| p[0] == 0xc2), "package_deposit must emit PackageToList (0xc2)");
+        out.clear();
+        runtime.on_request_package_sendable_item_list(&mut state, conn_id, recipient_id as i32, &mut out);
+        assert!(extract_packets(&out).iter().any(|p| p[0] == 0xc3), "must emit PackageSendableList (0xc3)");
+        out.clear();
+        runtime.on_request_package_send(
+            &mut state,
+            conn_id,
+            Some((recipient_id as i32, vec![sword_db_id as i32, 1])),
+            &mut out,
+        );
+        let stored_freight = runtime
+            .store
+            .lock()
+            .unwrap()
+            .fetch_freight_items(recipient_id, "headless_1")
+            .unwrap();
+        assert_eq!(stored_freight.len(), 1);
+        assert_eq!(stored_freight[0].self_id, 1);
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "package_withdraw", &mut out);
+        assert!(
+            extract_packets(&out).iter().any(|p| p[0] == 0x42),
+            "package_withdraw must emit WareHouseWithdrawalList (0x42)"
+        );
+
+        // Negative control: non-freightman (Lector 7001) rejects package_deposit with ActionFailed.
+        out.clear();
+        on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, lector_id, &mut out);
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "package_deposit", &mut out);
+        assert!(extract_packets(&out).iter().all(|p| p[0] == 0x25));
+
+        // 2. Clan BBS bypasses (`_clbbsadmi`, `_announcepledgewriteform_`, `_mailwritepledgeform_`).
+        let read_html = |buf: &[OutboundCmd]| -> String {
+            let pkts = extract_packets(buf);
+            let msg = pkts.iter().find(|p| p[0] == 0x0f).expect("expected NpcHtml (0x0f)");
+            decode_npc_html(msg).1
+        };
+        let read_bbs_html = |buf: &[OutboundCmd]| -> String {
+            let pkts = extract_packets(buf);
+            let sb = pkts.iter().find(|p| p[0] == 0x6e).expect("expected ShowBoard (0x6e)");
+            let mut r = PacketReader::new(sb);
+            let _ = r.read_c().unwrap();
+            for _ in 0..8 {
+                let _ = r.read_s().unwrap();
+            }
+            r.read_s().unwrap()
+        };
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_clbbsadmi", &mut out);
+        let admin_html = read_bbs_html(&out);
+        assert!(admin_html.contains("_announcepledgewriteform_"));
+        assert!(admin_html.contains("_mailwritepledgeform_"));
+
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_announcepledgewriteform_", &mut out);
+        assert!(read_bbs_html(&out).contains("_bbsclan setnotice 1"));
+
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_mailwritepledgeform_", &mut out);
+        assert!(read_bbs_html(&out).contains("_mailwritepledgeform_ send"));
+
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_mailwritepledgeform_ send Raid|Meet at Giran", &mut out);
+        assert!(read_bbs_html(&out).contains("Delivered to 1 member(s)"));
+        let inbox = runtime.store.lock().unwrap().fetch_bbs_mail_inbox(member_id).unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].title, "Raid");
+
+        // Negative control: non-leader clan member rejected with ActionFailed.
+        let mem_conn = 9u64;
+        let mut mem_sess = ConnSession::new([0u8; 8]);
+        mem_sess.phase = ConnPhase::InWorld;
+        mem_sess.username = Some("headless_2".to_string());
+        mem_sess.actor = Some(PlayerActorView {
+            char_id: member_id,
+            name: "ClanMem1".to_string(),
+            clan_id,
+            ..state.sessions.get(&conn_id).unwrap().actor.as_ref().unwrap().clone()
+        });
+        state.char_to_conn.insert(member_id, mem_conn);
+        state.sessions.insert(mem_conn, mem_sess);
+        for cmd in ["_clbbsadmi", "_announcepledgewriteform_", "_mailwritepledgeform_"] {
+            out.clear();
+            runtime.on_html_link(&mut state, mem_conn, cmd, &mut out);
+            assert!(
+                extract_packets(&out).iter().all(|p| p[0] == 0x25),
+                "non-leader must be rejected on {cmd}"
+            );
+        }
+
+        // 3. Monster Derby Track NPC 7995 + `_mrbu01` bet & payout lifecycle.
+        let rm_oid = super::super::teleport::tests::spawn_npc_in_world(
+            &runtime.world_data,
+            &mut state,
+            7995,
+            ax,
+            ay,
+            az,
+        );
+        out.clear();
+        on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, rm_oid, &mut out);
+        let rm_html = read_html(&out);
+        assert!(rm_html.contains("Race Manager:"));
+        assert!(rm_html.contains("_mrbu01 bet"));
+
+        let win_lane = state.sim.monrace.winner_lane;
+        let adena_before_bet = runtime
+            .store
+            .lock()
+            .unwrap()
+            .character_by_id(self_char_id)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.self_id == 57)
+            .map(|i| i.amount)
+            .sum::<i64>();
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, &format!("_mrbu01 bet {win_lane} 1000"), &mut out);
+        assert!(read_html(&out).contains("Purchased ticket #1"));
+        let adena_after_bet = runtime
+            .store
+            .lock()
+            .unwrap()
+            .character_by_id(self_char_id)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.self_id == 57)
+            .map(|i| i.amount)
+            .sum::<i64>();
+        assert_eq!(adena_after_bet, adena_before_bet - 1000);
+
+        // Negative control: invalid lane rejected without charging Adena.
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_mrbu01 bet 9 1000", &mut out);
+        assert!(read_html(&out).contains("Bet rejected"));
+
+        // Advance to Finished and claim winning ticket (#1 -> 70% of 1000 = 700 Adena).
+        state.sim.monrace.phase = super::super::monrace::RacePhase::Finished;
+        state.sim.monrace.phase_ends_ms = state.wall_clock.now_ms().saturating_add(60_000);
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_mrbu01 claim 1", &mut out);
+        assert!(read_html(&out).contains("paid 700 Adena"));
+        let adena_after_claim = runtime
+            .store
+            .lock()
+            .unwrap()
+            .character_by_id(self_char_id)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.self_id == 57)
+            .map(|i| i.amount)
+            .sum::<i64>();
+        assert_eq!(adena_after_claim, adena_after_bet + 700);
+        // Double-claim rejected.
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_mrbu01 claim 1", &mut out);
+        assert!(read_html(&out).contains("cannot be claimed"));
+
+        // 4. `recipe` and `recipenpc` bypasses.
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "recipenpc list 0", &mut out);
+        let rlist_html = read_html(&out);
+        assert!(rlist_html.contains("NPC Recipe Catalog"));
+        assert!(rlist_html.contains("bypass -h recipenpc 1"));
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "recipenpc 1", &mut out);
+        assert!(read_html(&out).contains("Recipe #1"));
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "recipe dwarven", &mut out);
+        assert!(
+            extract_packets(&out).iter().any(|p| p[0] == 0xd6 || p[0] == 0x25),
+            "recipe dwarven must open RecipeBookItemList (0xd6) or send ActionFailed if lacking Create Item skill"
+        );
     }
 }

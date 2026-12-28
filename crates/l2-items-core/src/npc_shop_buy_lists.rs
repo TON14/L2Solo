@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn resolves_npc_shop_and_fallback_lists() {
-        assert_eq!(npc_ids().len(), 228);
+        assert_eq!(npc_ids().len(), 229);
         assert!(!fetch_for_npc(7315).is_empty());
         assert!(!fetch_fallback("grocer").is_empty());
         assert_eq!(all_entries().len(), 1085);
@@ -110,12 +110,14 @@ mod tests {
         assert_eq!(fetch_for_npc(8265).len(), 51);
         assert_eq!(fetch_for_npc(8309).len(), 51);
         // Previously missing chamberlain, mercenary manager, custodian, scroll seller, and fisher shops resolve.
-        for npc_id in [12121, 12316, 12833, 12846, 8413, 8562] {
+        for npc_id in [12121, 12316, 12833, 12846, 8403, 8413, 8562] {
             assert!(
                 !fetch_for_npc(npc_id).is_empty(),
                 "expected canonical shop for npc {npc_id}"
             );
         }
+        assert_eq!(fetch_for_npc(8403).len(), 1);
+        assert_eq!(fetch_for_npc(8403)[0].self_id, 5125);
         // Negative control: unknown NPC returns empty.
         assert!(fetch_for_npc(99_999).is_empty());
     }

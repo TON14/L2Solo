@@ -306,6 +306,7 @@ pub const NPC_SHOPS: &[NpcShopRef] = &[
     NpcShopRef { npc_id: 8380, list_indices: &[16] },
     NpcShopRef { npc_id: 8386, list_indices: &[16] },
     NpcShopRef { npc_id: 8402, list_indices: &[48] },
+    NpcShopRef { npc_id: 8403, list_indices: &[48] },
     NpcShopRef { npc_id: 8413, list_indices: &[5] },
     NpcShopRef { npc_id: 8414, list_indices: &[5] },
     NpcShopRef { npc_id: 8415, list_indices: &[5] },

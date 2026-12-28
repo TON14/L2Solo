@@ -638,9 +638,8 @@ pub fn encode_gm_view_item_list(
     w.finish(false)
 }
 
-/// Encodes `GMViewWarehouseWithdrawList` (`0x95`, `cSdhb` with 11-field `hdddhhdhhhd` rows for
-/// equippable items; note C4 also emits a compact 7-field `hdddhhd` row variant for non-equippable
-/// items when omitted fields are zero/unused).
+/// Encodes `GMViewWarehouseWithdrawList` (`0x95`, `cSdhb` with tagged rows: `item_type2 < 3` =>
+/// 11-field `hdddhhdhhhd`, `3..=5` => compact 7-field `hdddhhd`).
 pub fn encode_gm_view_warehouse_withdraw_list(
     target_name: &str,
     adena: i32,
@@ -657,10 +656,12 @@ pub fn encode_gm_view_warehouse_withdraw_list(
         w.write_d(it.count);
         w.write_h(it.item_type2);
         w.write_h(it.custom_type1);
-        w.write_d(it.body_part);
-        w.write_h(it.enchant_level);
-        w.write_h(it.custom_type2);
-        w.write_h(it.unknown_flag);
+        if it.item_type2 < 3 {
+            w.write_d(it.body_part);
+            w.write_h(it.enchant_level);
+            w.write_h(it.custom_type2);
+            w.write_h(it.unknown_flag);
+        }
         w.write_d(it.item_db_id);
     }
     w.finish(false)
@@ -1080,25 +1081,41 @@ mod tests {
         let gm_wh = encode_gm_view_warehouse_withdraw_list(
             "T",
             500,
-            &[GmViewWarehouseItemEntry {
-                item_type1: 1,
-                object_id: 0,
-                item_id: 400,
-                count: 2,
-                item_type2: 1,
-                custom_type1: 0,
-                body_part: 64,
-                enchant_level: 0,
-                custom_type2: 0,
-                unknown_flag: 0,
-                item_db_id: 888,
-            }],
+            &[
+                GmViewWarehouseItemEntry {
+                    item_type1: 1,
+                    object_id: 0,
+                    item_id: 400,
+                    count: 2,
+                    item_type2: 1,
+                    custom_type1: 0,
+                    body_part: 64,
+                    enchant_level: 0,
+                    custom_type2: 0,
+                    unknown_flag: 0,
+                    item_db_id: 888,
+                },
+                GmViewWarehouseItemEntry {
+                    item_type1: 4,
+                    object_id: 1,
+                    item_id: 57,
+                    count: 1000,
+                    item_type2: 5,
+                    custom_type1: 0,
+                    body_part: 0,
+                    enchant_level: 0,
+                    custom_type2: 0,
+                    unknown_flag: 0,
+                    item_db_id: 999,
+                },
+            ],
         );
         let mut r = PacketReader::new(&gm_wh);
         assert_eq!(r.opcode(), Some(0x95));
         assert_eq!(r.read_s().unwrap(), "T");
         assert_eq!(r.read_d().unwrap(), 500);
-        assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (1, 1));
+        // Full 11-field row for type2 == 1
+        assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (2, 1));
         assert_eq!(
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (0, 400, 2)
@@ -1110,6 +1127,14 @@ mod tests {
             (0, 0, 0)
         );
         assert_eq!(r.read_d().unwrap(), 888);
+        // Compact 7-field row for type2 == 5
+        assert_eq!(r.read_h().unwrap(), 4);
+        assert_eq!(
+            (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
+            (1, 57, 1000)
+        );
+        assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (5, 0));
+        assert_eq!(r.read_d().unwrap(), 999);
         assert_eof_zero_padded(&mut r);
     }
 }

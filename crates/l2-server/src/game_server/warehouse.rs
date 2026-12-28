@@ -705,6 +705,28 @@ pub(super) fn handle_bypass_warehouse(
     }
 }
 
+/// Handles canonical C4 freight bypass `bypass -h package_deposit` via the Freightman deposit flow.
+pub(super) fn handle_bypass_package_deposit(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    _parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    handle_bypass_warehouse(runtime, state, conn_id, &["warehouse", "freight-deposit"], outbound);
+}
+
+/// Handles canonical C4 freight bypass `bypass -h package_withdraw` via the Freightman withdraw flow.
+pub(super) fn handle_bypass_package_withdraw(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    _parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    handle_bypass_warehouse(runtime, state, conn_id, &["warehouse", "freight-withdraw"], outbound);
+}
+
 impl GameRuntime {
     /// Handles `SendWareHouseDepositList` / `WarehouseDeposit` (opcode `0x31`).
     pub(super) fn on_warehouse_deposit(

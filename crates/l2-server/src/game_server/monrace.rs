@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use l2_c4_protocol::s2c_world_responses::{encode_mon_race_info, MonRaceEntry};
+use l2_sim_clock::SimClock;
 
 use super::session::queue_send;
 use super::{ConnPhase, OutboundCmd, WorldState};
@@ -27,6 +28,8 @@ pub(super) const MONRACE_BROADCAST_RADIUS: f64 = 3_500.0;
 
 pub(super) const MONRACE_OBJECT_ID_BASE: i32 = 610_001;
 pub(super) const MONRACE_NPC_WIRE_OFFSET: i32 = 1_000_000;
+pub(super) const RACE_MANAGER_NPC_ID: u32 = 7995;
+const MAX_BET_AMOUNT: u64 = 100_000_000;
 
 pub(super) const RETURN_RATE_PCT: u64 = 70;
 pub(super) const RESIDENCE_ID: i32 = 2;
@@ -207,6 +210,8 @@ pub(super) struct MonRaceManager {
     single_paid: u64,
     double_paid: u64,
     viewers: HashSet<u64>,
+    player_tickets: BTreeMap<u64, (i64, RaceTicket)>,
+    next_ticket_id: u64,
 }
 
 fn splitmix64(state: &mut u64) -> u64 {
@@ -374,6 +379,8 @@ impl MonRaceManager {
             single_paid: 0,
             double_paid: 0,
             viewers: HashSet::new(),
+            player_tickets: BTreeMap::new(),
+            next_ticket_id: 1,
         }
     }
 
@@ -430,6 +437,7 @@ impl MonRaceManager {
             self.double_pool = 0;
             self.single_paid = 0;
             self.double_paid = 0;
+            self.player_tickets.clear();
         }
         true
     }
@@ -633,6 +641,322 @@ pub(super) fn tick_monrace(state: &mut WorldState, now_ms: u64, outbound: &mut V
     }
 }
 
+fn nearby_race_manager(state: &WorldState, conn_id: u64) -> Option<(i64, u32)> {
+    let session = state.sessions.get(&conn_id)?;
+    if session.phase != ConnPhase::InWorld {
+        return None;
+    }
+    let actor = session.actor.as_ref()?;
+    let talk = session.active_npc_talk.as_ref()?;
+    if talk.self_id != RACE_MANAGER_NPC_ID {
+        return None;
+    }
+    let npc = state.npc_world.npcs.get(&talk.object_id)?;
+    if npc.dead || npc.template.self_id != RACE_MANAGER_NPC_ID {
+        return None;
+    }
+    let psnap = state.hot_world.get_entity(actor.char_id as u32)?;
+    let nsnap = state.hot_world.get_entity(talk.object_id)?;
+    let dx = f64::from(psnap.x) - f64::from(nsnap.x);
+    let dy = f64::from(psnap.y) - f64::from(nsnap.y);
+    let max_r = super::npc_dialog::TALK_RANGE;
+    (dx * dx + dy * dy <= max_r * max_r).then_some((actor.char_id, talk.object_id))
+}
+
+fn render_monrace_menu(mgr: &MonRaceManager, char_id: i64, notice: &str) -> String {
+    let phase_label = match mgr.phase {
+        RacePhase::Betting => "Betting Open",
+        RacePhase::Closed => "Betting Closed",
+        RacePhase::Running => "Race Running",
+        RacePhase::Finished => "Finished (Claim Payouts)",
+        RacePhase::Cooldown => "Preparing Next Race",
+    };
+    let mut html = format!(
+        "<html><body>Race Manager:<br>Race #{} - <font color=\"LEVEL\">{phase_label}</font><br>",
+        mgr.race_number
+    );
+    if !notice.is_empty() {
+        html.push_str(&format!("<font color=\"LEVEL\">{}</font><br>", super::npc_dialog::html_esc(notice)));
+    }
+    html.push_str("<br>Single-Win Lanes (70% pari-mutuel pool):<br>");
+    for lane in 1..=LANE_COUNT as u8 {
+        let entry = &mgr.lineup[usize::from(lane - 1)];
+        let runner = &RUNNERS[entry.runner_idx];
+        let odds = mgr.lane_odds_hundredths(lane).unwrap_or(100);
+        let pool_bet = mgr.single_lane_bets[usize::from(lane - 1)];
+        html.push_str(&format!(
+            "Lane {lane} (Runner #{}, NPC {}): {}.{:02}x [pool {}] ",
+            runner.runner_id,
+            runner.npc_id,
+            odds / 100,
+            odds % 100,
+            pool_bet
+        ));
+        if mgr.phase == RacePhase::Betting {
+            html.push_str(&format!(
+                "<a action=\"bypass -h _mrbu01 bet {lane} 100\">100</a> | \
+                 <a action=\"bypass -h _mrbu01 bet {lane} 1000\">1k</a> | \
+                 <a action=\"bypass -h _mrbu01 bet {lane} 10000\">10k</a>"
+            ));
+        }
+        html.push_str("<br>");
+    }
+    if mgr.phase == RacePhase::Finished {
+        html.push_str(&format!(
+            "<br>Winner: Lane {} | Runner-up: Lane {}<br>",
+            mgr.winner_lane, mgr.runner_up_lane
+        ));
+    }
+    let my_tickets: Vec<(u64, RaceTicket)> = mgr
+        .player_tickets
+        .iter()
+        .filter(|(_, (owner, _))| *owner == char_id)
+        .map(|(&tid, &(_, t))| (tid, t))
+        .collect();
+    if !my_tickets.is_empty() {
+        html.push_str("<br>Your Tickets:<br>");
+        for (tid, t) in my_tickets {
+            let desc = match t.kind {
+                TicketKind::Single { lane } => format!("Lane {lane}"),
+                TicketKind::Double { first, second } => format!("{first}-{second}"),
+            };
+            let state_txt = if t.claimed {
+                "Claimed".to_string()
+            } else if mgr.phase == RacePhase::Finished && t.race_number == mgr.race_number {
+                format!("<a action=\"bypass -h _mrbu01 claim {tid}\">Claim</a>")
+            } else {
+                "Active".to_string()
+            };
+            html.push_str(&format!(
+                "#{tid} Race {} ({desc}, {} Adena): {state_txt}<br>",
+                t.race_number, t.amount
+            ));
+        }
+    }
+    html.push_str("<br><a action=\"bypass -h _mrbu01 odds\">Refresh Odds</a></body></html>");
+    html
+}
+
+/// Opens the Monster Derby Track Race Manager (`7995`) greeting dialog.
+pub(super) fn on_npc_talk_monrace(
+    state: &mut WorldState,
+    conn_id: u64,
+    npc_object_id: u32,
+    npc_self_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    if npc_self_id != RACE_MANAGER_NPC_ID {
+        return false;
+    }
+    let Some(char_id) = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref())
+        .map(|a| a.char_id)
+    else {
+        return false;
+    };
+    let now_ms = state.wall_clock.now_ms();
+    state.sim.monrace.advance_to(now_ms);
+    let html = render_monrace_menu(&state.sim.monrace, char_id, "");
+    super::npc_dialog::send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
+    true
+}
+
+/// Handles Monster Derby Track ticket purchase and payout bypass (`_mrbu01`).
+pub(super) fn handle_bypass_monrace(
+    runtime: &super::GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((char_id, npc_obj_id)) = nearby_race_manager(state, conn_id) else {
+        let fail = l2_c4_protocol::game_responses::encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+    let now_ms = state.wall_clock.now_ms();
+    state.sim.monrace.advance_to(now_ms);
+    let sub = parts.get(1).copied().unwrap_or("list");
+    match sub {
+        "" | "list" | "odds" => {
+            let html = render_monrace_menu(&state.sim.monrace, char_id, "");
+            super::npc_dialog::send_npc_html(
+                &mut state.sessions,
+                conn_id,
+                npc_obj_id,
+                &html,
+                outbound,
+            );
+        }
+        "bet" => {
+            let (Some(lane), Some(amount)) = (
+                parts.get(2).and_then(|s| s.parse::<u8>().ok()),
+                parts.get(3).and_then(|s| s.parse::<u64>().ok()),
+            ) else {
+                let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            if amount == 0
+                || amount > MAX_BET_AMOUNT
+                || state.sim.monrace.phase != RacePhase::Betting
+                || !MonRaceManager::valid_lane(lane)
+            {
+                let html = render_monrace_menu(
+                    &state.sim.monrace,
+                    char_id,
+                    "Bet rejected: betting must be open with a valid lane (1-8) and amount.",
+                );
+                super::npc_dialog::send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    npc_obj_id,
+                    &html,
+                    outbound,
+                );
+                return;
+            }
+            let lane_idx = usize::from(lane - 1);
+            if state.sim.monrace.single_pool.checked_add(amount).is_none()
+                || state.sim.monrace.single_lane_bets[lane_idx]
+                    .checked_add(amount)
+                    .is_none()
+            {
+                let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            }
+            let amount_i64 = match i64::try_from(amount) {
+                Ok(v) => v,
+                Err(_) => {
+                    let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                }
+            };
+            let debited = runtime
+                .store
+                .lock()
+                .ok()
+                .is_some_and(|mut st| st.debit_character_adena_atomic(char_id, amount_i64).is_ok());
+            if !debited {
+                let html = render_monrace_menu(
+                    &state.sim.monrace,
+                    char_id,
+                    "Not enough Adena to buy that ticket.",
+                );
+                super::npc_dialog::send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    npc_obj_id,
+                    &html,
+                    outbound,
+                );
+                return;
+            }
+            match state
+                .sim
+                .monrace
+                .place_bet(TicketKind::Single { lane }, amount)
+            {
+                Ok(ticket) => {
+                    let tid = state.sim.monrace.next_ticket_id;
+                    state.sim.monrace.next_ticket_id = tid.saturating_add(1);
+                    state.sim.monrace.player_tickets.insert(tid, (char_id, ticket));
+                    let html = render_monrace_menu(
+                        &state.sim.monrace,
+                        char_id,
+                        &format!("Purchased ticket #{tid} on Lane {lane} for {amount} Adena."),
+                    );
+                    super::npc_dialog::send_npc_html(
+                        &mut state.sessions,
+                        conn_id,
+                        npc_obj_id,
+                        &html,
+                        outbound,
+                    );
+                }
+                Err(_) => {
+                    if let Ok(mut st) = runtime.store.lock() {
+                        let _ = st.credit_character_adena_atomic(char_id, amount_i64);
+                    }
+                    let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                }
+            }
+        }
+        "claim" => {
+            let Some(ticket_id) = parts.get(2).and_then(|s| s.parse::<u64>().ok()) else {
+                let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            let prev_single_paid = state.sim.monrace.single_paid;
+            let prev_double_paid = state.sim.monrace.double_paid;
+            let mut ticket_copy = match state.sim.monrace.player_tickets.get(&ticket_id) {
+                Some(&(owner, t)) if owner == char_id => t,
+                _ => {
+                    let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                }
+            };
+            let Ok(payout) = state.sim.monrace.settle_ticket(&mut ticket_copy) else {
+                let html = render_monrace_menu(
+                    &state.sim.monrace,
+                    char_id,
+                    "Ticket cannot be claimed right now.",
+                );
+                super::npc_dialog::send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    npc_obj_id,
+                    &html,
+                    outbound,
+                );
+                return;
+            };
+            if payout > 0 {
+                let payout_i64 = i64::try_from(payout).unwrap_or(i64::MAX);
+                let credited = runtime
+                    .store
+                    .lock()
+                    .ok()
+                    .is_some_and(|mut st| st.credit_character_adena_atomic(char_id, payout_i64).is_ok());
+                if !credited {
+                    state.sim.monrace.single_paid = prev_single_paid;
+                    state.sim.monrace.double_paid = prev_double_paid;
+                    let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                }
+            }
+            if let Some(slot) = state.sim.monrace.player_tickets.get_mut(&ticket_id) {
+                slot.1 = ticket_copy;
+            }
+            let notice = if payout > 0 {
+                format!("Claimed ticket #{ticket_id}: paid {payout} Adena.")
+            } else {
+                format!("Ticket #{ticket_id} did not win.")
+            };
+            let html = render_monrace_menu(&state.sim.monrace, char_id, &notice);
+            super::npc_dialog::send_npc_html(
+                &mut state.sessions,
+                conn_id,
+                npc_obj_id,
+                &html,
+                outbound,
+            );
+        }
+        _ => {
+            let fail = l2_c4_protocol::game_responses::encode_action_failed();
+            queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,8 +1065,10 @@ mod tests {
                 assert_eq!(r.read_d().unwrap(), 0);
             }
             let tail_len = r.remaining();
-            assert!(tail_len < 8, "unexpected trailing bytes: {tail_len}");
-            assert!(r.read_b(tail_len).unwrap().iter().all(|&b| b == 0));
+            assert_eq!(pkt.len() % 8, 0, "MonRaceInfo must use finish(true) 8B checksum alignment");
+            let expected_finish = ((r.offset() + 4) + 7) & !7;
+            assert_eq!(pkt.len(), expected_finish);
+            assert!(tail_len < 12, "unexpected trailing bytes: {tail_len}");
         }
     }
 

@@ -971,6 +971,16 @@ impl GameRuntime {
                         );
                         queue_send(&mut state.sessions, conn_id, &sel_pkt, outbound);
                         queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+                        if let Some(psnap) = state.hot_world.get_entity(self_char_id as u32) {
+                            let ts_pkt = encode_target_selected(
+                                self_char_id as i32,
+                                target_id,
+                                f64_to_i32(f64::from(psnap.x)),
+                                f64_to_i32(f64::from(psnap.y)),
+                                f64_to_i32(f64::from(psnap.z)),
+                            );
+                            super::aoi::broadcast_to_viewers(state, conn_id, &ts_pkt, outbound);
+                        }
                     }
                 } else {
                     self.on_attack_request(state, conn_id, target_id, false, outbound);
@@ -1063,6 +1073,16 @@ impl GameRuntime {
                 );
                 queue_send(&mut state.sessions, conn_id, &sel_pkt, outbound);
                 queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+                if let Some(psnap) = state.hot_world.get_entity(self_char_id as u32) {
+                    let ts_pkt = encode_target_selected(
+                        self_char_id as i32,
+                        target_id,
+                        f64_to_i32(f64::from(psnap.x)),
+                        f64_to_i32(f64::from(psnap.y)),
+                        f64_to_i32(f64::from(psnap.z)),
+                    );
+                    super::aoi::broadcast_to_viewers(state, conn_id, &ts_pkt, outbound);
+                }
             } else if state.npc_world.is_owned_summon(npc_u32, self_char_id) {
                 super::summon::show_status_window(&self.world_data, state, conn_id, npc_u32, outbound);
             } else if click_action == l2_hot_world_core::PlayerClickAction::AttackRequest {
@@ -1126,6 +1146,16 @@ impl GameRuntime {
 
         queue_send(&mut state.sessions, conn_id, &sel_pkt, outbound);
         queue_send(&mut state.sessions, conn_id, &status_pkt, outbound);
+        if let Some(psnap) = state.hot_world.get_entity(self_char_id as u32) {
+            let ts_pkt = encode_target_selected(
+                self_char_id as i32,
+                target_id,
+                f64_to_i32(f64::from(psnap.x)),
+                f64_to_i32(f64::from(psnap.y)),
+                f64_to_i32(f64::from(psnap.z)),
+            );
+            super::aoi::broadcast_to_viewers(state, conn_id, &ts_pkt, outbound);
+        }
         if target_i64 != self_char_id {
             let base_relation = if target_clan_id != 0 {
                 let Ok(store) = self.store.lock() else {

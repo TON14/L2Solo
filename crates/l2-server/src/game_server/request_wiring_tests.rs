@@ -2107,6 +2107,7 @@ fn live_clan_info_crest_power_title_and_oust_over_tcp() {
     push_d(&mut select_member, 0);
     push_c(&mut select_member, 0);
     leader.send_packet(select_member);
+    assert_eq!(leader.recv_packet()[0], 0x29, "TargetSelected from member selecting leader");
     assert_eq!(leader.recv_packet()[0], 0xa6);
     assert_eq!(leader.recv_packet()[0], 0x0e);
     let member_rel = leader.recv_packet();
@@ -2114,6 +2115,8 @@ fn live_clan_info_crest_power_title_and_oust_over_tcp() {
     let mut mrr2 = PacketReader::new(&member_rel);
     assert_eq!(mrr2.read_d().unwrap(), member_id as i32);
     assert_eq!(mrr2.read_d().unwrap(), 0x40, "plain clan member relation");
+    // Drain TargetSelected (0x29) delivered to member when leader targeted member.
+    assert_eq!(member.recv_packet()[0], 0x29, "TargetSelected from leader selecting member");
 
     // RequestPledgeInfo (0x66) -> PledgeInfo (0x83); unknown id -> ActionFailed.
     leader.send_packet(d_packet(0x66, clan_id as i32));

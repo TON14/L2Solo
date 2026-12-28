@@ -14,7 +14,7 @@ pub fn encode_init_ls(session_id: i32, protocol: i32, scrambled_mod: &[u8]) -> V
 
 pub fn encode_login_fail(error_code: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x01, 16);
-    w.write_d(error_code);
+    w.write_c(error_code.clamp(0, i32::from(u8::MAX)) as u8);
     w.finish(true)
 }
 
@@ -59,7 +59,7 @@ pub fn encode_server_list(
 
 pub fn encode_game_fail(error_code: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x06, 16);
-    w.write_d(error_code);
+    w.write_c(error_code.clamp(0, i32::from(u8::MAX)) as u8);
     w.finish(true)
 }
 
@@ -168,8 +168,12 @@ mod tests {
         assert_eq!(sl.len() % 8, 0);
 
         assert_eq!(encode_auth_gg(9)[0], 0x0b);
-        assert_eq!(encode_login_fail(2)[0], 0x01);
-        assert_eq!(encode_game_fail(1)[0], 0x06);
+        let lf = encode_login_fail(2);
+        assert_eq!(&lf[0..5], &[0x01, 2, 0, 0, 0]);
+        assert_eq!(lf.len(), 8);
+        let gf = encode_game_fail(1);
+        assert_eq!(&gf[0..5], &[0x06, 1, 0, 0, 0]);
+        assert_eq!(gf.len(), 8);
         let gs = encode_game_success(10, 20, 7);
         assert_eq!(gs[0], 0x07);
         assert_eq!(gs.len(), 16);
@@ -305,9 +309,10 @@ mod proofs {
         let error_code: i32 = kani::any();
         let lf = encode_login_fail(error_code);
         assert_eq!(lf[0], 0x01);
-        assert_eq!(lf.len(), 16);
+        assert_eq!(lf.len(), 8);
         assert_eq!(lf.len() % 8, 0);
-        assert_eq!(i32::from_le_bytes([lf[1], lf[2], lf[3], lf[4]]), error_code);
+        assert_eq!(lf[1], error_code.clamp(0, i32::from(u8::MAX)) as u8);
+        assert_eq!(&lf[2..5], &[0, 0, 0]);
         kani::cover!(error_code != 0, "login_fail non-zero error");
     }
 
@@ -356,9 +361,10 @@ mod proofs {
         let error_code: i32 = kani::any();
         let gf = encode_game_fail(error_code);
         assert_eq!(gf[0], 0x06);
-        assert_eq!(gf.len(), 16);
+        assert_eq!(gf.len(), 8);
         assert_eq!(gf.len() % 8, 0);
-        assert_eq!(i32::from_le_bytes([gf[1], gf[2], gf[3], gf[4]]), error_code);
+        assert_eq!(gf[1], error_code.clamp(0, i32::from(u8::MAX)) as u8);
+        assert_eq!(&gf[2..5], &[0, 0, 0]);
         kani::cover!(error_code != 0, "game_fail non-zero error");
     }
 
