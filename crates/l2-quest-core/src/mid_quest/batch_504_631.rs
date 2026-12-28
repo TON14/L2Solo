@@ -936,7 +936,11 @@ fn q504_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         return MidQuestOutcome::html_only(page(
             "Messenger",
             "You have collected all 30 Tarlk Amulets. Exchange them for the Trophy of Alliance.",
-            &link(504, "finish", "Receive Trophy of Alliance"),
+            &format!(
+                "{}<br>{}",
+                link(504, "finish", "Receive Trophy of Alliance"),
+                link(504, "quit", "Withdraw from competition")
+            ),
         ));
     }
     MidQuestOutcome::html_only(page(
@@ -1040,7 +1044,8 @@ fn q505_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     let offerings = ctx.count(Q505_BLOOD_OFFERING);
     let action = if offerings > 0 {
         format!(
-            r#"<a action="bypass -h seven-signs festival submit-score">Submit Blood Offerings for Festival Score</a><br>{}"#,
+            "{}<br>{}",
+            link(505, "finish", "Submit Blood Offerings for Festival Score"),
             link(505, "quit", "Withdraw from Blood Offering")
         )
     } else {

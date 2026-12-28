@@ -2087,6 +2087,8 @@ pub(super) fn submit_festival_offerings_from_quest(
         return false;
     }
     let Some((fest_side, bracket)) = festival_guide_side_bracket(npc_self_id) else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return false;
     };
     let now = now_ms(state);
@@ -2834,6 +2836,14 @@ pub(super) fn seven_signs_bypass(
                     if !submitted {
                         return;
                     }
+                    super::quests::complete_q505_if_started(
+                        &runtime.world_data,
+                        &runtime.store,
+                        state,
+                        conn_id,
+                        actor_id,
+                        outbound,
+                    );
                 }
                 "claim-prize" => {
                     let pending = runtime

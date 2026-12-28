@@ -1164,6 +1164,47 @@ fn check_clan_quest_eligibility(
     Ok(())
 }
 
+/// Resets `Q505` to `created` (emitting `QuestList 0x80`) when it is currently `started`.
+pub(super) fn complete_q505_if_started(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let row = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| quest_record(&s.quest_states, 505).cloned());
+    if !row.as_ref().is_some_and(|r| r.state == "started") {
+        return;
+    }
+    let step = QuestStepSpec {
+        takes: Vec::new(),
+        gives: Vec::new(),
+        exp: 0,
+        sp: 0,
+        status: QuestStatus::Created,
+        variables: BTreeMap::new(),
+        beginner_received: None,
+    };
+    if !apply_step_and_notify(
+        world_data,
+        store,
+        state,
+        conn_id,
+        char_id,
+        505,
+        row.as_ref(),
+        &step,
+        None,
+        outbound,
+    ) {
+        eprintln!("l2-server: warning: Q505 completion step failed for char {char_id}");
+    }
+}
+
 /// Returns whether `Q507` already holds non-zero origin village return coordinates.
 pub(super) fn has_q507_oracle_return(state: &WorldState, conn_id: u64) -> bool {
     let Some(row) = state
@@ -2577,33 +2618,14 @@ pub(super) fn handle_bypass_quest(
             outbound,
         );
         if submitted {
-            let row = state
-                .sessions
-                .get(&conn_id)
-                .and_then(|s| quest_record(&s.quest_states, 505).cloned());
-            let step = QuestStepSpec {
-                takes: Vec::new(),
-                gives: Vec::new(),
-                exp: 0,
-                sp: 0,
-                status: QuestStatus::Created,
-                variables: BTreeMap::new(),
-                beginner_received: None,
-            };
-            if !apply_step_and_notify(
+            complete_q505_if_started(
                 &runtime.world_data,
                 &runtime.store,
                 state,
                 conn_id,
                 char_id,
-                505,
-                row.as_ref(),
-                &step,
-                None,
                 outbound,
-            ) {
-                eprintln!("l2-server: warning: Q505 completion step failed for char {char_id}");
-            }
+            );
         }
         return;
     }
@@ -4523,7 +4545,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_activates_all_269_c4_quests_with_zero_disabled() {
+    fn registry_activates_all_c4_quests_with_zero_disabled() {
         let reg = QuestRegistry::global();
         let active_ids: std::collections::BTreeSet<i32> = reg
             .by_id
@@ -7371,8 +7393,9 @@ mod tests {
             if let Some(a) = st.sessions.get_mut(&conn).and_then(|s| s.actor.as_mut()) {
                 a.private_store_type = 0;
             }
-            out.clear();
-            handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "finish"], &mut out);
+            // Valid submit through Q505's real rendered HTML (on_npc_talk -> 8127-quest -> show_quest -> finish)
+            // credits real Festival score and resets Q505 to created!
+            talk_real(&rt, &mut st, conn, ch, 8127, 505, "finish");
             assert_eq!(item_count(&rt, ch, 5901), 0, "Q505 finish must delegate to Festival submit-score");
             assert_eq!(
                 st.sim.seven_signs.festival_rounds[round_key.as_str()].score,
@@ -7425,6 +7448,10 @@ mod tests {
             let after_travel = st.hot_world.get_entity(ch as u32).unwrap();
             assert!((after_travel.x - orig_x).hypot(after_travel.y - orig_y) > 500.0);
             assert_eq!(quest_record(&st.sessions[&conn].quest_states, 507).unwrap().state, "started");
+            assert!(
+                out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, bytes) if bytes.get(2) == Some(&0x80))),
+                "Q507 oracle return recording must emit QuestList (0x80)"
+            );
             // Chain a second tp from non-village location: original village must be preserved!
             st.hot_world.set_position(ch as u32, -80_560.0, 150_390.0, -3_040.0);
             out.clear();
