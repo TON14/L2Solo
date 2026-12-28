@@ -7024,16 +7024,8 @@ c.unreachable_since_ms = None;
                         distance_2d(tx, ty, lx, ly),
                     );
                     if target_far {
-                        if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
-                            n.combat = None;
-                            n.state_attack = false;
-                            n.state_run = false;
-                        }
-                        if let Some(snap) = state.hot_world.get_entity(npc_id) {
-                            let _ = state.hot_world.set_flags(npc_id, snap.flags & !FLAG_COMBAT);
-                        }
                         let leash = l2_hot_world_core::npc_ai::RAID_MINION_LEASH_RANGE;
-                        state.npc_world.remove_npc_hate_if(
+                        let next_target = state.npc_world.remove_npc_hate_if(
                             npc_id,
                             super::npc_world::HateClearCondition::BeyondDistSq {
                                 origin: (lx, ly, lz),
@@ -7047,6 +7039,24 @@ c.unreachable_since_ms = None;
                                     .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)))
                             },
                         );
+                        if let Some(new_target) = next_target {
+                            if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                                if let Some(c) = n.combat.as_mut() {
+                                    c.target_id = new_target;
+                                    c.combat_active_at_ms = now_ms;
+                                    c.pending_hit = None;
+                                }
+                            }
+                            return true;
+                        }
+                        if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                            n.combat = None;
+                            n.state_attack = false;
+                            n.state_run = false;
+                        }
+                        if let Some(snap) = state.hot_world.get_entity(npc_id) {
+                            let _ = state.hot_world.set_flags(npc_id, snap.flags & !FLAG_COMBAT);
+                        }
                         state.npc_world.npc_pathfind_fails.remove(&npc_id);
                         state.npc_world.npc_next_randomize_hate_ms.remove(&npc_id);
                         state.npc_world.npc_next_minion_timer_ms.remove(&npc_id);

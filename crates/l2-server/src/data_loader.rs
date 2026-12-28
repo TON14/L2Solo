@@ -7865,34 +7865,59 @@ pub fn load_fishing_places(data_dir: &Path) -> Result<Vec<FishingPlace>, DataLoa
             message: "expected top-level JSON array of fishing places".to_string(),
         });
     };
+    let to_i32 = |v: i64, field: &str, idx: usize| -> Result<i32, DataLoadError> {
+        i32::try_from(v).map_err(|_| DataLoadError::InvalidSchema {
+            path: p.clone(),
+            message: format!("fishing place row {idx} field `{field}`={v} out of i32 range"),
+        })
+    };
     let mut out = Vec::with_capacity(arr.len());
-    for row in arr {
+    for (idx, row) in arr.iter().enumerate() {
         let Some(id) = row.get("id").and_then(JsonValue::as_u32) else {
-            continue;
+            return Err(DataLoadError::InvalidSchema {
+                path: p,
+                message: format!("fishing place row {idx} missing valid u32 `id`"),
+            });
         };
-        let mut territory = Vec::new();
-        if let Some(verts) = row.get("territory").and_then(JsonValue::as_array) {
-            for v in verts {
-                let (Some(loc_x), Some(loc_y), Some(min_z), Some(max_z)) = (
-                    v.get("locX").and_then(JsonValue::as_i64),
-                    v.get("locY").and_then(JsonValue::as_i64),
-                    v.get("minZ").and_then(JsonValue::as_i64),
-                    v.get("maxZ").and_then(JsonValue::as_i64),
-                ) else {
-                    continue;
-                };
-                territory.push(FishingPlaceVertex {
-                    loc_x: loc_x as i32,
-                    loc_y: loc_y as i32,
-                    min_z: min_z as i32,
-                    max_z: max_z as i32,
+        let Some(verts) = row.get("territory").and_then(JsonValue::as_array) else {
+            return Err(DataLoadError::InvalidSchema {
+                path: p,
+                message: format!("fishing place {id} missing `territory` array"),
+            });
+        };
+        let mut territory = Vec::with_capacity(verts.len());
+        for (vidx, v) in verts.iter().enumerate() {
+            let (Some(loc_x), Some(loc_y), Some(min_z), Some(max_z)) = (
+                v.get("locX").and_then(JsonValue::as_i64),
+                v.get("locY").and_then(JsonValue::as_i64),
+                v.get("minZ").and_then(JsonValue::as_i64),
+                v.get("maxZ").and_then(JsonValue::as_i64),
+            ) else {
+                return Err(DataLoadError::InvalidSchema {
+                    path: p,
+                    message: format!(
+                        "fishing place {id} vertex {vidx} missing valid i64 locX/locY/minZ/maxZ"
+                    ),
                 });
-            }
+            };
+            territory.push(FishingPlaceVertex {
+                loc_x: to_i32(loc_x, "locX", idx)?,
+                loc_y: to_i32(loc_y, "locY", idx)?,
+                min_z: to_i32(min_z, "minZ", idx)?,
+                max_z: to_i32(max_z, "maxZ", idx)?,
+            });
         }
+        let limit_grid_raw = match row.get("limitGrid") {
+            Some(v) => v.as_i64().ok_or_else(|| DataLoadError::InvalidSchema {
+                path: p.clone(),
+                message: format!("fishing place {id} has non-integer `limitGrid`"),
+            })?,
+            None => 0,
+        };
         out.push(FishingPlace {
             id,
             territory,
-            limit_grid: row.get("limitGrid").and_then(JsonValue::as_i64).unwrap_or(0) as i32,
+            limit_grid: to_i32(limit_grid_raw, "limitGrid", idx)?,
             distribution_id: row
                 .get("distributionId")
                 .and_then(JsonValue::as_u32)
@@ -7991,7 +8016,10 @@ pub fn load_dynamic_world_extra_triggers(
     }
     let val = read_json_file(&p)?;
     let Some(arr) = val.as_array() else {
-        return Ok(HashMap::new());
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of spawn areas".to_string(),
+        });
     };
     let mut out = HashMap::new();
     for area in arr {

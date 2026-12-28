@@ -2517,7 +2517,8 @@ mod tests {
                         && super::super::quests::handles_npc(t.self_id)
                 })
                 .map(|t| t.self_id);
-            if let Some(gm_npc_id) = gm_id {
+            let gm_npc_id = gm_id.expect("expected guild master with active quest");
+            {
                 let gm_oid = super::super::teleport::tests::spawn_npc_in_world(
                     &runtime.world_data,
                     &mut state,
