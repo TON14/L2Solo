@@ -948,6 +948,7 @@ fn emit_caster_effect_resisted(
         .get(&i64::from(target_id))
         .and_then(|conn| state.sessions.get(conn))
         .and_then(|s| s.actor.as_ref().map(|a| a.name.clone()))
+        .or_else(|| super::bots::bot_display_name(state, target_id))
         .or_else(|| {
             state
                 .npc_world
@@ -5124,5 +5125,72 @@ mod tests {
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db.display()));
+    }
+
+    #[cfg(feature = "bots")]
+    #[test]
+    fn emit_caster_effect_resisted_resolves_bot_display_name() {
+        let wd = LoadedWorldData::minimal_builtin();
+        let now = 10_000u64;
+        let caster_id = 2_000_001u32;
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: std::collections::HashMap::new(),
+            char_to_conn: std::collections::HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: super::super::npc_world::NpcWorld::new(1),
+            ground_items: super::super::ground_items::GroundItemWorld::new(),
+            geodata: super::super::geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(now),
+            wall_clock: WallClock::new(),
+            tick_count: 0,
+            last_committed_pos: std::collections::HashMap::new(),
+            last_checkpoint_ms: now,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: std::collections::HashSet::new(),
+            aoi_desired_npcs: std::collections::HashSet::new(),
+            aoi_desired_ground_items: std::collections::HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let mut sess = ConnSession::new([0u8; 8]);
+        sess.phase = ConnPhase::InWorld;
+        state.sessions.insert(1, sess);
+        state.char_to_conn.insert(i64::from(caster_id), 1);
+        let bot_id = 3_000_001i64;
+        super::super::bots::bot_visibility::insert_test_bot_with_cp(
+            &mut state, &wd, bot_id, 0, 0, 0, 0.0, 0.0, 0, 0,
+        );
+        let expected_name = super::super::bots::bot_display_name(&state, bot_id as u32)
+            .expect("bot_display_name must resolve live bot");
+        assert!(!expected_name.is_empty());
+
+        let mut out = Vec::new();
+        emit_caster_effect_resisted(&mut state, caster_id, bot_id as u32, 129, 1, &mut out);
+        let body = out
+            .iter()
+            .find_map(|cmd| match cmd {
+                OutboundCmd::Send(1, frame) => l2_c4_protocol::unframe_body(frame).ok(),
+                _ => None,
+            })
+            .expect("expected SystemMessage 139");
+        let mut r = l2_c4_protocol::PacketReader::new(&body);
+        assert_eq!(r.opcode(), Some(0x64));
+        assert_eq!(r.read_d().unwrap(), SYSMSG_RESISTED_SKILL);
+        assert_eq!(r.read_d().unwrap(), 2);
+        assert_eq!(r.read_d().unwrap(), 0);
+        assert_eq!(r.read_s().unwrap(), expected_name);
+        assert_eq!(r.read_d().unwrap(), 4);
+        assert_eq!(r.read_d().unwrap(), 129);
+        assert_eq!(r.read_d().unwrap(), 1);
     }
 }

@@ -1888,6 +1888,29 @@ fn enter_npc_combat_impl(
     require_attackable: bool,
     skip_aggro: bool,
 ) {
+    enter_npc_combat_with_hate(
+        state,
+        npc_id,
+        attacker_id,
+        now_ms,
+        outbound,
+        require_attackable,
+        skip_aggro,
+        0.0,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enter_npc_combat_with_hate(
+    state: &mut WorldState,
+    npc_id: u32,
+    attacker_id: u32,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+    require_attackable: bool,
+    skip_aggro: bool,
+    initial_hate: f64,
+) {
     let attacker_state = match state.char_to_conn.get(&i64::from(attacker_id)) {
         Some(conn_id) => match state.sessions.get(conn_id) {
             None => AggroTargetState::Stale,
@@ -1964,9 +1987,15 @@ fn enter_npc_combat_impl(
         return;
     }
 
-    let _ = state
-        .npc_world
-        .engage_npc_hate(npc_id, attacker_id, skip_aggro);
+    if initial_hate > 0.0 {
+        let _ = state
+            .npc_world
+            .record_npc_hate(npc_id, attacker_id, initial_hate);
+    } else {
+        let _ = state
+            .npc_world
+            .engage_npc_hate(npc_id, attacker_id, skip_aggro);
+    }
     if let Some(snap) = state.hot_world.get_entity(npc_id) {
         let _ = state
             .hot_world
@@ -4032,10 +4061,7 @@ pub(super) fn notify_social_aggro_with_damage(
             0.0
         };
         if social_hate > 0.0 {
-            let _ = state
-                .npc_world
-                .record_npc_hate(helper_id, effective_attacker, social_hate);
-            enter_npc_combat_impl(
+            enter_npc_combat_with_hate(
                 state,
                 helper_id,
                 effective_attacker,
@@ -4043,6 +4069,7 @@ pub(super) fn notify_social_aggro_with_damage(
                 outbound,
                 true,
                 true,
+                social_hate,
             );
         } else {
             enter_npc_combat(state, helper_id, effective_attacker, now_ms, outbound);
@@ -14124,6 +14151,26 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert!(
             (helper_hate - 60.0).abs() < 1e-9,
             "social assist hate must be 100 * 30 / (43 + 7) = 60.0, got {helper_hate}"
+        );
+
+        // Negative control: passive Grand Boss helper (12002) rejected by evaluate_aggro_target_validity
+        // must accumulate 0 social hate and stay out of combat.
+        state.npc_world.npc_hate.remove(&helper_id);
+        if let Some(npc) = state.npc_world.npcs.get_mut(&helper_id) {
+            npc.combat = None;
+            let mut tmpl = (*npc.template).clone();
+            tmpl.self_id = PASSIVE_GRAND_BOSS_SELF_ID;
+            npc.template = Arc::new(tmpl);
+        }
+        apply_damage(&mut state, player_id, gremlin_id, 100, 7_100, &mut out);
+        assert!(
+            state.npc_world.npcs.get(&helper_id).unwrap().combat.is_none(),
+            "passive Grand Boss 12002 helper must stay out of combat"
+        );
+        assert_eq!(
+            state.npc_world.get_npc_hate(helper_id, player_id),
+            0.0,
+            "passive Grand Boss 12002 helper must accumulate zero social hate"
         );
     }
 }

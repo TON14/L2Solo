@@ -1497,7 +1497,7 @@ pub(super) fn build_pet_info_packet(
     ints[35] = accur;
     ints[36] = evasion;
     ints[37] = if summon.is_pet { tmpl.crit.round().max(0.0) as i32 } else { 0 };
-    ints[38] = i32::from(is_strider_npc_id(tmpl.self_id));
+    ints[38] = i32::from(is_strider_npc_id(tmpl.self_id) && !npc.dead);
 
     let display_name = if summon.is_pet && !summon.pet_name.is_empty() {
         summon.pet_name.as_str()
@@ -10422,5 +10422,8 @@ mod tests {
         assert_eq!(decode_pvp_and_rideable(&pkt_flagged), (1, 1));
         let pkt_expired = build_pet_info_packet(&state, summon_id, now_ms + 25_000, 0).unwrap();
         assert_eq!(decode_pvp_and_rideable(&pkt_expired), (0, 1));
+        state.npc_world.npcs.get_mut(&summon_id).unwrap().dead = true;
+        let pkt_dead = build_pet_info_packet(&state, summon_id, now_ms + 25_000, 0).unwrap();
+        assert_eq!(decode_pvp_and_rideable(&pkt_dead), (0, 0));
     }
 }

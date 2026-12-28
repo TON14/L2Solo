@@ -2591,13 +2591,45 @@ mod tests {
             PartyLootPlan::Refused { .. } => panic!("non-quest item pickup unexpectedly refused"),
         }
         // Positive controls: Wolf Pelt (702, is_quest=true) stays on picker ch1 in BOTH mode 3 and mode 2.
-        for dist in [3i32, 2i32] {
-            let pid = state.sim.parties.insert_test_party(
-                ch1_id,
-                dist,
-                &[(ch1_id, "HeadlessPick1"), (ch2_id, "HeadlessPick2")],
-            );
+        // Pick a deterministic RNG seed whose first draw >= 0.5 so mode 2 selects ch2_id (index 1)
+        // for a non-quest item, proving !is_quest is what keeps Wolf Pelt on ch1_id.
+        let ch2_roll_seed = (1u64..10_000)
+            .find(|&seed| l2_hot_combat_core::CombatRng::new(seed).next_f64() >= 0.5)
+            .expect("deterministic seed selecting index 1");
+        let pid_rand = state.sim.parties.insert_test_party(
+            ch1_id,
+            2,
+            &[(ch1_id, "HeadlessPick1"), (ch2_id, "HeadlessPick2")],
+        );
+        let alloc_rand = (pid_rand, 2i32, vec![ch1_id, ch2_id]);
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(ch2_roll_seed);
+        match resolve_party_item_recipient(
+            &rt.world_data,
+            &st,
+            &mut state,
+            1,
+            ch1_id,
+            Some(&alloc_rand),
+            false,
+            Some(0),
+            1864,
+            0,
+            true,
+            2.0,
+            1,
+            false,
+            &empty,
+        ) {
+            PartyLootPlan::Award(t) => {
+                assert_eq!(t.char_id, ch2_id, "non-quest item with pinned seed must roll to ch2 in mode 2");
+            }
+            PartyLootPlan::Refused { .. } => panic!("non-quest random-all pickup unexpectedly refused"),
+        }
+        for (pid, dist) in [(pid_turn, 3i32), (pid_rand, 2i32)] {
             let alloc = (pid, dist, vec![ch1_id, ch2_id]);
+            if dist == 2 {
+                state.npc_world.rng = l2_hot_combat_core::CombatRng::new(ch2_roll_seed);
+            }
             match resolve_party_item_recipient(
                 &rt.world_data,
                 &st,
