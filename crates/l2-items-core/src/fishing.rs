@@ -615,14 +615,6 @@ pub const fn special_lure_chest_item(lure_item_id: u32) -> Option<u32> {
     }
 }
 
-/// Resolves the caught item ID for a given fishing level and active lure.
-/// Special bait lures (`7610..=7613`) catch their matching treasure chest (`7614..=7617`);
-/// all other lures use the standard extractable fish pool.
-pub fn resolve_fish_catch_item_for_lure(fish_level: i32, lure_item_id: u32, rng: f64) -> u32 {
-    special_lure_chest_item(lure_item_id)
-        .unwrap_or_else(|| resolve_fish_catch_item(fish_level, rng))
-}
-
 /// Resolves the extractable fish item ID for a caught fish.
 /// Every returned ID exists in `data/ExtractableItems/extractable_items.csv`
 /// so caught fish feed directly into the runtime `fishing.extractable_catch` flow.
@@ -844,8 +836,6 @@ mod tests {
         assert_eq!(special_lure_chest_item(7612), Some(7616));
         assert_eq!(special_lure_chest_item(7613), Some(7617));
         assert_eq!(special_lure_chest_item(6519), None);
-        assert_eq!(resolve_fish_catch_item_for_lure(30, 7610, 0.25), 7614);
-        assert!(is_extractable_fish_item(resolve_fish_catch_item_for_lure(30, 6519, 0.25)));
     }
 
     #[test]
