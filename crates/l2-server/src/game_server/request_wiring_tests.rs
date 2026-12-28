@@ -2703,11 +2703,17 @@ fn live_party_invite_hud_chat_oust_and_leader_flow_over_tcp() {
     c.send_packet(dismiss_party_packet());
     assert_eq!(c.recv_until_opcode(0x25)[0], 0x25, "declined target is not in a party");
 
-    // Non-leader invite and already-in-party target are rejected.
+    // Non-leader invite and already-in-party target are rejected with C4 JoinParty(0) + SystemMessage.
     b.send_packet(ask_team_up_packet("PartyC", 0));
-    assert_eq!(b.recv_until_opcode(0x25)[0], 0x25, "non-leader cannot invite");
+    let b_err_pkts = recv_until(&mut b, 0x64);
+    assert_eq!(parse_join_party_packet(find_opcode(&b_err_pkts, 0x3a)), 0, "non-leader invite JoinParty(0)");
+    let mut r_b = PacketReader::new(find_opcode(&b_err_pkts, 0x64));
+    assert_eq!(r_b.read_d().unwrap(), 154, "SYSMSG_ONLY_LEADER_CAN_INVITE");
     a.send_packet(ask_team_up_packet("PartyB", 0));
-    assert_eq!(a.recv_until_opcode(0x25)[0], 0x25, "already-in-party target rejected");
+    let a_err_pkts = recv_until(&mut a, 0x64);
+    assert_eq!(parse_join_party_packet(find_opcode(&a_err_pkts, 0x3a)), 0, "already-in-party JoinParty(0)");
+    let mut r_a = PacketReader::new(find_opcode(&a_err_pkts, 0x64));
+    assert_eq!(r_a.read_d().unwrap(), 160, "SYSMSG_ALREADY_IN_PARTY");
 
     // Re-invite C and accept: 3-member party.
     a.send_packet(ask_team_up_packet("PartyC", 2));

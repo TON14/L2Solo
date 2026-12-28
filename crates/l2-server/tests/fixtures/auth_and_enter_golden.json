@@ -10,8 +10,8 @@
     "label": "human.CipherInit",
     "name": "CipherInit",
     "opcode": 0,
-    "byteLen": 16,
-    "canonicalHex": "0001eeeeeeeeeeeeeeee000000000000"
+    "byteLen": 24,
+    "canonicalHex": "0001eeeeeeeeeeeeeeee0000000000000000000000000000"
   },
   {
     "label": "human.CharSelectInfo.empty",
