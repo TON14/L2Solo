@@ -17,6 +17,7 @@ use super::aoi::broadcast_to_player_and_viewers;
 use super::{queue_send, ConnPhase, OutboundCmd, WorldState};
 
 const DEFAULT_DICE_ITEM_ID: i32 = 4625;
+const DICE_COOLDOWN_MS: u64 = 2_000;
 static DICE_ROLL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Deterministic SplitMix64 mixer mapping `seed` uniformly onto `1..=6`.
@@ -30,7 +31,7 @@ pub(super) fn roll_die_face(seed: u64) -> i32 {
 
 fn next_dice_seed(state: &WorldState, char_id: i64, dice_item_id: i32) -> u64 {
     let seq = DICE_ROLL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let now_ms = state.wall_clock.now_ms() as u64;
+    let now_ms = state.wall_clock.now_ms();
     let tick = state.tick_count;
     (char_id as u64)
         ^ tick.rotate_left(17)
@@ -44,7 +45,18 @@ fn broadcast_dice_roll(
     conn_id: u64,
     dice_item_id: i32,
     outbound: &mut Vec<OutboundCmd>,
-) -> bool {
+) {
+    let now_ms = state.wall_clock.now_ms();
+    broadcast_dice_roll_at(state, conn_id, dice_item_id, now_ms, outbound);
+}
+
+fn broadcast_dice_roll_at(
+    state: &mut WorldState,
+    conn_id: u64,
+    dice_item_id: i32,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
     let Some((char_id, alive, x, y, z)) = state
         .sessions
         .get(&conn_id)
@@ -61,21 +73,35 @@ fn broadcast_dice_roll(
             ))
         })
     else {
-        return false;
+        return;
     };
     if !alive {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
-        return true;
+        return;
+    }
+    let cooldown_ok = state.sessions.get_mut(&conn_id).is_some_and(|s| {
+        if let Some(last) = s.last_dice_roll_ms {
+            if now_ms.saturating_sub(last) < DICE_COOLDOWN_MS {
+                return false;
+            }
+        }
+        s.last_dice_roll_ms = Some(now_ms);
+        true
+    });
+    if !cooldown_ok {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
     }
     let face = roll_die_face(next_dice_seed(state, char_id, dice_item_id));
     let pkt = encode_dice(char_id as i32, dice_item_id, face, x, y, z);
     broadcast_to_player_and_viewers(state, conn_id, &pkt, outbound);
-    true
 }
 
 /// Intercepts exact `/dice` chat commands (case-insensitive) and broadcasts `Dice` (`0xd4`).
-/// Returns `true` when consumed so normal chat echo is suppressed.
+/// Always returns `true` when the trimmed text matches `/dice` (even if missing from
+/// `hot_world`, dead, or on cooldown) so `/dice` never leaks into public chat.
 pub(super) fn try_handle_dice_chat(
     state: &mut WorldState,
     conn_id: u64,
@@ -85,7 +111,8 @@ pub(super) fn try_handle_dice_chat(
     if !text.trim().eq_ignore_ascii_case("/dice") {
         return false;
     }
-    broadcast_dice_roll(state, conn_id, DEFAULT_DICE_ITEM_ID, outbound)
+    broadcast_dice_roll(state, conn_id, DEFAULT_DICE_ITEM_ID, outbound);
+    true
 }
 
 /// Intercepts `UseItem` on owned C4 rolling dice items (`4625..=4628`) and broadcasts `Dice` (`0xd4`).
@@ -127,7 +154,8 @@ pub(super) fn try_handle_dice_use_item(
     let Some(self_id) = dice_self_id else {
         return false;
     };
-    broadcast_dice_roll(state, conn_id, self_id, outbound)
+    broadcast_dice_roll(state, conn_id, self_id, outbound);
+    true
 }
 
 #[cfg(test)]
@@ -194,7 +222,7 @@ mod tests {
             1000,
             vec![NewItemSpec {
                 self_id: 4626,
-                name: "Dice (Pink)".to_string(),
+                name: "Dice (Spade)".to_string(),
                 amount: 1,
                 slot: 0,
                 equipped: false,
@@ -312,7 +340,12 @@ mod tests {
         let (dir, store, mut state, ch1_id, _ch2_id, dice_obj_id) = seed_world("broadcast");
 
         let mut out = Vec::new();
-        assert!(!try_handle_dice_chat(&mut state, 1, "hello", &mut out));
+        for passthrough in ["hello", "/loc", "/dice 6"] {
+            assert!(
+                !try_handle_dice_chat(&mut state, 1, passthrough, &mut out),
+                "non-dice message must pass through: {passthrough}"
+            );
+        }
         assert!(out.is_empty());
 
         // /dice broadcasts 0xd4 with 32-byte checksum-padded frame to roller and viewer.
@@ -326,12 +359,47 @@ mod tests {
         assert_eq!((self_pkt.3, self_pkt.4, self_pkt.5), (970, 1970, -300));
         assert_eq!(self_pkt.6, 32);
 
-        // UseItem on owned RollingDice item 4626 broadcasts with item id 4626.
+        // Immediate second /dice and UseItem share the cooldown and emit ActionFailed (0x25).
+        let is_action_failed = |cmds: &[OutboundCmd], cid: u64| {
+            cmds.iter().any(|c| match c {
+                OutboundCmd::Send(id, frame) if *id == cid => {
+                    l2_c4_protocol::unframe_body(frame).ok().is_some_and(|b| b.first() == Some(&0x25))
+                }
+                _ => false,
+            })
+        };
+        out.clear();
+        assert!(try_handle_dice_chat(&mut state, 1, "/dice", &mut out));
+        assert!(decode_dice_frame(&out, 1).is_none());
+        assert!(decode_dice_frame(&out, 2).is_none());
+        assert!(is_action_failed(&out, 1));
+
         out.clear();
         assert!(try_handle_dice_use_item(&store, &mut state, 1, dice_obj_id as i32, &mut out));
+        assert!(decode_dice_frame(&out, 1).is_none());
+        assert!(is_action_failed(&out, 1));
+
+        // After cooldown elapses (exact boundary: 1999ms blocked, 2000ms allowed), item roll succeeds.
+        let t0 = state.sessions[&1].last_dice_roll_ms.expect("cooldown timestamp recorded");
+        out.clear();
+        broadcast_dice_roll_at(&mut state, 1, 4626, t0 + DICE_COOLDOWN_MS - 1, &mut out);
+        assert!(decode_dice_frame(&out, 1).is_none());
+        assert!(is_action_failed(&out, 1));
+
+        out.clear();
+        broadcast_dice_roll_at(&mut state, 1, 4626, t0 + DICE_COOLDOWN_MS, &mut out);
         let item_pkt = decode_dice_frame(&out, 1).expect("item self 0xd4");
         assert_eq!(item_pkt.1, 4626);
         assert!((1..=6).contains(&item_pkt.2));
+        assert!(decode_dice_frame(&out, 2).is_some());
+
+        // Also verify try_handle_dice_use_item end-to-end when cooldown is cleared.
+        state.sessions.get_mut(&1).unwrap().last_dice_roll_ms = None;
+        out.clear();
+        assert!(try_handle_dice_use_item(&store, &mut state, 1, dice_obj_id as i32, &mut out));
+        let item_pkt2 = decode_dice_frame(&out, 1).expect("item use_item 0xd4");
+        assert_eq!(item_pkt2.1, 4626);
+        assert!((1..=6).contains(&item_pkt2.2));
         assert!(decode_dice_frame(&out, 2).is_some());
 
         // Unknown object id falls through cleanly.
@@ -339,18 +407,20 @@ mod tests {
         assert!(!try_handle_dice_use_item(&store, &mut state, 1, 999999, &mut out));
         assert!(out.is_empty());
 
+        // Missing hot_world entity still consumes /dice so it never leaks to public chat.
+        state.sessions.get_mut(&2).unwrap().actor.as_mut().unwrap().char_id = 999_999;
+        out.clear();
+        assert!(try_handle_dice_chat(&mut state, 2, "/dice", &mut out));
+        assert!(out.is_empty());
+
         // Dead actor receives ActionFailed (0x25), no 0xd4 broadcast.
+        state.sessions.get_mut(&1).unwrap().last_dice_roll_ms = None;
         state.hot_world.set_flags(ch1_id as u32, 0);
         out.clear();
         assert!(try_handle_dice_chat(&mut state, 1, "/dice", &mut out));
         assert!(decode_dice_frame(&out, 1).is_none());
         assert!(decode_dice_frame(&out, 2).is_none());
-        assert!(out.iter().any(|c| match c {
-            OutboundCmd::Send(1, frame) => {
-                l2_c4_protocol::unframe_body(frame).ok().is_some_and(|b| b.first() == Some(&0x25))
-            }
-            _ => false,
-        }));
+        assert!(is_action_failed(&out, 1));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

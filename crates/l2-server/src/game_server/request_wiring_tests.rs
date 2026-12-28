@@ -1331,6 +1331,29 @@ fn live_simple_wired_requests_over_tcp() {
     assert_eq!(dr.read_d().unwrap(), 4625);
     assert!((1..=6).contains(&dr.read_d().unwrap()));
 
+    // Immediate second /dice hits cooldown -> ActionFailed (0x25).
+    let mut dice_req_spam = vec![0x38u8];
+    for ch in "/dice\0".encode_utf16() {
+        dice_req_spam.extend_from_slice(&ch.to_le_bytes());
+    }
+    dice_req_spam.extend_from_slice(&0i32.to_le_bytes());
+    c.send_packet(dice_req_spam);
+    assert_eq!(
+        recv_ignoring_ambient_move(&mut c, char_id as i32)[0],
+        0x25,
+        "back-to-back /dice must hit cooldown"
+    );
+
+    // Speak(kind != 0, "/dice") passes through to on_speak (CHAT_SHOUT = 1 -> 0x4a).
+    let mut dice_shout = vec![0x38u8];
+    for ch in "/dice\0".encode_utf16() {
+        dice_shout.extend_from_slice(&ch.to_le_bytes());
+    }
+    dice_shout.extend_from_slice(&1i32.to_le_bytes());
+    c.send_packet(dice_shout);
+    let shout_reply = recv_ignoring_ambient_move(&mut c, char_id as i32);
+    assert_eq!(shout_reply[0], 0x4a, "non-ALL Speak('/dice') must pass through to chat");
+
     // SocialAction (0x1b) -> broadcast SocialAction (0x2d).
     c.send_packet(d_packet(0x1b, 12));
     let social = recv_ignoring_ambient_move(&mut c, char_id as i32);

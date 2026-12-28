@@ -409,6 +409,8 @@ struct ConnSession {
     recent_chat_ms: Vec<u64>,
     /// Earliest wall-clock timestamp (ms) when Hero Voice (`Say2` type 17) may be sent again.
     hero_voice_next_ms: u64,
+    /// Wall-clock timestamp (ms) of the last rolling dice broadcast (`0xd4`, chat or item).
+    last_dice_roll_ms: Option<u64>,
     /// Active party id while the character is in a player party.
     party_id: Option<u64>,
     /// Incoming party invitation (this session is the invite target).
@@ -556,6 +558,7 @@ impl ConnSession {
             all_block: false,
             recent_chat_ms: Vec::new(),
             hero_voice_next_ms: 0,
+            last_dice_roll_ms: None,
             party_id: None,
             pending_party_invite: None,
             outgoing_party_invite: None,
