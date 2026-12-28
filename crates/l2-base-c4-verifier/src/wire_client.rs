@@ -540,7 +540,10 @@ pub fn authenticate_login_server(
     match login_resp.first().copied() {
         Some(0x03) => {}
         Some(0x01) => {
-            let code = PacketReader::new(&login_resp).read_d().unwrap_or(-1);
+            let code = PacketReader::new(&login_resp)
+                .read_c()
+                .map(i32::from)
+                .unwrap_or(-1);
             return Err(format!(
                 "LoginServer rejected AuthLogin with LoginFail code {code}"
             ));
@@ -591,7 +594,10 @@ pub fn authenticate_login_server(
             game_port,
         }),
         Some(0x06) => {
-            let code = PacketReader::new(&gl_resp).read_d().unwrap_or(-1);
+            let code = PacketReader::new(&gl_resp)
+                .read_c()
+                .map(i32::from)
+                .unwrap_or(-1);
             Err(format!(
                 "LoginServer rejected GameLogin with PlayFail code {code}"
             ))
@@ -2562,10 +2568,15 @@ pub fn decode_ex_enchant_skill_list(
             actual: Some(u8::try_from(sub & 0xff).unwrap_or(0)),
         });
     }
-    let count = checked_count(r.read_d()?, "ex_enchant_skill_list.entries", r.remaining(), 20)?;
+    let count = checked_count(r.read_d()?, "ex_enchant_skill_list.entries", r.remaining(), 16)?;
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        out.push((r.read_d()?, r.read_d()?, r.read_d()?, r.read_q()?));
+        out.push((
+            r.read_d()?,
+            r.read_d()?,
+            r.read_d()?,
+            i64::from(r.read_d()?),
+        ));
     }
     Ok(out)
 }
@@ -2583,7 +2594,7 @@ pub fn decode_ex_enchant_skill_info(buf: &[u8]) -> Result<ExEnchantSkillInfoPack
     let skill_id = r.read_d()?;
     let skill_level = r.read_d()?;
     let sp_cost = r.read_d()?;
-    let exp_cost = r.read_q()?;
+    let exp_cost = i64::from(r.read_d()?);
     let rate_pct = r.read_d()?;
     let count = checked_count(r.read_d()?, "ex_enchant_skill_info.reqs", r.remaining(), 16)?;
     let mut reqs = Vec::with_capacity(count);
@@ -4920,7 +4931,7 @@ pub fn decode_ex_show_seed_setting(buf: &[u8]) -> Result<ExShowSeedSettingDecode
         }
         let reward1_id = r.read_d()?;
         let r2_tag = r.read_c()?;
-        if r2_tag != 2 {
+        if r2_tag != 1 {
             return Err(DecodeError::InvalidCount {
                 field: "ex_show_seed_setting.r2_tag",
                 count: i64::from(r2_tag),
@@ -5004,7 +5015,7 @@ pub fn decode_ex_show_crop_setting(buf: &[u8]) -> Result<ExShowCropSettingDecode
         }
         let reward1_id = r.read_d()?;
         let r2_tag = r.read_c()?;
-        if r2_tag != 2 {
+        if r2_tag != 1 {
             return Err(DecodeError::InvalidCount {
                 field: "ex_show_crop_setting.r2_tag",
                 count: i64::from(r2_tag),
@@ -5662,5 +5673,90 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("Failed connecting to TestServer"));
+    }
+
+    #[test]
+    fn manor_and_skill_enchant_decoders_match_c4_656_wire_layouts() {
+        let seed_pkt = l2_c4_protocol::manor_packets::encode_ex_show_seed_setting(
+            3,
+            &[l2_c4_protocol::manor_packets::SeedSettingEntry {
+                seed_id: 5016,
+                level: 10,
+                reward1_id: 1864,
+                reward2_id: 1878,
+                sales_limit: 8100,
+                base_price: 5,
+                min_price: 3,
+                max_price: 50,
+                today_sales: 100,
+                today_price: 10,
+                next_sales: 200,
+                next_price: 12,
+            }],
+        );
+        let decoded_seed = decode_ex_show_seed_setting(&seed_pkt).expect("valid seed setting");
+        assert_eq!(decoded_seed.manor_id, 3);
+        assert_eq!(decoded_seed.entries.len(), 1);
+        assert_eq!(decoded_seed.entries[0].reward2_id, 1878);
+        let mut bad_seed = seed_pkt.clone();
+        bad_seed[24] = 2; // slot 2 reward count != 1 must be rejected
+        assert!(decode_ex_show_seed_setting(&bad_seed).is_err());
+
+        let crop_pkt = l2_c4_protocol::manor_packets::encode_ex_show_crop_setting(
+            3,
+            &[l2_c4_protocol::manor_packets::CropSettingEntry {
+                crop_id: 5073,
+                level: 10,
+                reward1_id: 1864,
+                reward2_id: 1878,
+                buy_limit: 9000,
+                base_price: 50,
+                min_price: 30,
+                max_price: 500,
+                today_buy: 50,
+                today_price: 60,
+                today_reward_type: 1,
+                next_buy: 80,
+                next_price: 70,
+                next_reward_type: 2,
+            }],
+        );
+        let decoded_crop = decode_ex_show_crop_setting(&crop_pkt).expect("valid crop setting");
+        assert_eq!(decoded_crop.entries[0].reward2_id, 1878);
+        let mut bad_crop = crop_pkt.clone();
+        bad_crop[24] = 2;
+        assert!(decode_ex_show_crop_setting(&bad_crop).is_err());
+
+        let list_pkt = l2_c4_protocol::game_responses::encode_ex_enchant_skill_list(&[
+            l2_c4_protocol::game_responses::EnchantSkillListEntry {
+                skill_id: 1230,
+                skill_level: 101,
+                sp_cost: 550_000,
+                exp_cost: 5_500_000,
+            },
+        ]);
+        assert_eq!(
+            decode_ex_enchant_skill_list(&list_pkt).expect("valid enchant list"),
+            vec![(1230, 101, 550_000, 5_500_000)]
+        );
+        assert!(decode_ex_enchant_skill_list(&list_pkt[..10]).is_err());
+
+        let info_pkt = l2_c4_protocol::game_responses::encode_ex_enchant_skill_info(
+            1230,
+            101,
+            550_000,
+            5_500_000,
+            92,
+            &[l2_c4_protocol::game_responses::EnchantSkillRequirement {
+                req_type: 4,
+                item_id: 6622,
+                count: 1,
+                unk: 0,
+            }],
+        );
+        let info = decode_ex_enchant_skill_info(&info_pkt).expect("valid enchant info");
+        assert_eq!(info.exp_cost, 5_500_000);
+        assert_eq!(info.rate_pct, 92);
+        assert_eq!(info.reqs, vec![(4, 6622, 1, 0)]);
     }
 }

@@ -656,7 +656,7 @@ pub fn encode_gm_view_warehouse_withdraw_list(
         w.write_d(it.count);
         w.write_h(it.item_type2);
         w.write_h(it.custom_type1);
-        if it.item_type2 < 3 {
+        if (0..3).contains(&it.item_type2) {
             w.write_d(it.body_part);
             w.write_h(it.enchant_level);
             w.write_h(it.custom_type2);

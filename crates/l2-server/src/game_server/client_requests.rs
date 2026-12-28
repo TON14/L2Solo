@@ -1652,30 +1652,33 @@ fn render_bbs_clan_mail_write_form(
         return;
     }
     let now_ms = state.epoch_now_ms();
-    let delivered_ids: Vec<i64> = {
+    let batch = {
         let Ok(mut st) = runtime.store.lock() else {
             send_action_failed_in_world(state, conn_id, outbound);
             return;
         };
-        let recipients: Vec<String> = st
+        let recipients: Vec<(i64, String)> = st
             .fetch_clan_members(clan_id)
             .into_iter()
             .filter(|m| m.id != char_id)
-            .map(|m| m.name)
+            .map(|m| (m.id, m.name))
             .collect();
-        let mut ok_ids = Vec::new();
-        for name in recipients {
-            if let Ok((_, recipient_id, _)) =
-                st.send_bbs_mail_atomic(char_id, char_name, &name, title, body, now_ms)
-            {
-                ok_ids.push(recipient_id);
-            }
-        }
-        ok_ids
+        st.send_bbs_mail_batch_atomic(char_id, char_name, &recipients, title, body, now_ms)
+    };
+    let Ok((delivered_ids, skipped_full, skipped_other)) = batch else {
+        send_action_failed_in_world(state, conn_id, outbound);
+        return;
+    };
+    let skip_summary = if skipped_full > 0 || skipped_other > 0 {
+        format!(
+            "<br>Skipped: {skipped_full} (inbox full), {skipped_other} (error)."
+        )
+    } else {
+        String::new()
     };
     let html = format!(
         "<html><body><center><font color=\"LEVEL\">Clan Mail Sent</font></center><br>\
-         Delivered to {} member(s) of {}.<br>Title: {}<br><br>\
+         Delivered to {} member(s) of {}.{skip_summary}<br>Title: {}<br><br>\
          <a action=\"bypass _clbbsadmi\">Back to Clan Admin</a> | \
          <a action=\"bypass _bbsclan view {clan_id}\">View Clan Page</a></body></html>",
         delivered_ids.len(),

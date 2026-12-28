@@ -399,8 +399,16 @@ pub(super) fn handle_bypass_recipe(
 ) {
     let arg = parts.get(1).copied().unwrap_or("dwarven");
     match arg {
-        "" | "dwarven" | "0" => runtime.on_recipe_book_open(state, conn_id, true, outbound),
-        "common" | "1" => runtime.on_recipe_book_open(state, conn_id, false, outbound),
+        "" | "dwarven" => runtime.on_recipe_book_open(state, conn_id, true, outbound),
+        "common" => runtime.on_recipe_book_open(state, conn_id, false, outbound),
+        "book" => match parts.get(2).copied().unwrap_or("0") {
+            "0" | "dwarven" => runtime.on_recipe_book_open(state, conn_id, true, outbound),
+            "1" | "common" => runtime.on_recipe_book_open(state, conn_id, false, outbound),
+            _ => {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            }
+        },
         other => {
             if let Ok(recipe_id) = other.parse::<i32>()
                 && recipe_id > 0
@@ -433,11 +441,15 @@ pub(super) fn handle_bypass_recipe_npc(
             return None;
         }
         let psnap = state.hot_world.get_entity(actor.char_id as u32)?;
+        if (psnap.flags & FLAG_ALIVE) == 0 {
+            return None;
+        }
         let nsnap = state.hot_world.get_entity(talk.object_id)?;
         let dx = f64::from(psnap.x) - f64::from(nsnap.x);
         let dy = f64::from(psnap.y) - f64::from(nsnap.y);
+        let dz = (f64::from(psnap.z) - f64::from(nsnap.z)).abs();
         let r = super::npc_dialog::TALK_RANGE;
-        (dx * dx + dy * dy <= r * r).then_some(talk.object_id)
+        (dx * dx + dy * dy <= r * r && dz <= r).then_some(talk.object_id)
     }) else {
         let fail = encode_action_failed();
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -450,10 +462,9 @@ pub(super) fn handle_bypass_recipe_npc(
         && recipe_id > 0
         && let Some(rec) = runtime.world_data.recipe_by_id(recipe_id)
     {
-        let prod_name = runtime
-            .world_data
-            .static_world
-            .get_item_meta(rec.product_id as u32)
+        let prod_name = u32::try_from(rec.product_id)
+            .ok()
+            .and_then(|id| runtime.world_data.static_world.get_item_meta(id))
             .map_or("Unknown", |m| m.name.as_str());
         let mut html = format!(
             "<html><body><center><font color=\"LEVEL\">Recipe #{}</font></center><br>\
@@ -469,10 +480,9 @@ pub(super) fn handle_bypass_recipe_npc(
             rec.success_rate,
         );
         for mat in &rec.materials {
-            let mname = runtime
-                .world_data
-                .static_world
-                .get_item_meta(mat.self_id as u32)
+            let mname = u32::try_from(mat.self_id)
+                .ok()
+                .and_then(|id| runtime.world_data.static_world.get_item_meta(id))
                 .map_or("Item", |m| m.name.as_str());
             html.push_str(&format!(
                 "- {} (id {}) x{}<br>",
@@ -511,10 +521,9 @@ pub(super) fn handle_bypass_recipe_npc(
     );
     for rid in &ids[start..end] {
         if let Some(rec) = runtime.world_data.recipe_by_id(*rid) {
-            let prod_name = runtime
-                .world_data
-                .static_world
-                .get_item_meta(rec.product_id as u32)
+            let prod_name = u32::try_from(rec.product_id)
+                .ok()
+                .and_then(|id| runtime.world_data.static_world.get_item_meta(id))
                 .map_or("Item", |m| m.name.as_str());
             html.push_str(&format!(
                 "<a action=\"bypass -h recipenpc {rid}\">#{} {} ({}, Lv.{})</a><br>",

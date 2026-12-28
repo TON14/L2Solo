@@ -718,7 +718,7 @@ pub fn encode_sell_seed_list(adena: i32, castle_id: i32, entries: &[SellSeedEntr
         w.write_d(e.count);
         w.write_h(e.item_type2);
         w.write_h(e.custom_type1);
-        if e.item_type2 < 3 {
+        if (0..3).contains(&e.item_type2) {
             w.write_d(e.body_part);
             w.write_h(e.enchant_level);
             w.write_h(e.custom_type2);
@@ -1266,10 +1266,12 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 0);
         assert_eq!(r.read_b(20).unwrap(), &[5; 20]);
         assert_eq!(r.read_d().unwrap(), 0);
-        // Header + 1 racer = 89B -> finish(true) pads to 96B (8B checksum alignment).
+        // Header + 1 racer = 89B -> finish(true) pads to 96B (8B checksum alignment, all zeros).
         let expected_finish = ((r.offset() + 4) + 7) & !7;
         assert_eq!(race.len(), expected_finish);
         assert_eq!(race.len() % 8, 0);
+        let pad_len = r.remaining();
+        assert!(r.read_b(pad_len).unwrap().iter().all(|&b| b == 0));
 
         let html2 = encode_npc_html_message2("hi", 1, 2);
         let mut r = PacketReader::new(&html2);

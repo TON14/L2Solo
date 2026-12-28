@@ -914,7 +914,7 @@ mod tests {
         let resp = recv_decrypted(&mut client, &cipher);
         assert_eq!(resp[0], 0x01); // LoginFail
         let mut lr = PacketReader::new(&resp);
-        assert_eq!(lr.read_d().unwrap(), LOGIN_FAIL_WRONG_PASSWORD);
+        assert_eq!(i32::from(lr.read_c().unwrap()), LOGIN_FAIL_WRONG_PASSWORD);
         assert_eq!(admissions.pending_count(), 0);
 
         server.close();

@@ -120,6 +120,7 @@ const NPC_SPAWN_FILES: &[&str] = &[
     "c4_goddard_rune.json",
     "c4_symbol_makers.json",
     "c4_special_teleporters.json",
+    "c4_monrace_npcs.json",
 ];
 
 const LATE_TOWN_NPC_SYNTHETIC: &[(u32, &str, &str, &str, i32, i32, i32)] = &[
@@ -6142,9 +6143,17 @@ fn collect_block_strings_and_calls(block: &syn::Block) -> (BTreeSet<String>, BTr
             self.strings.insert(lit.value());
         }
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-                collect_str_lits_from_stream(input, &mut self.strings)
+            let is_fmt_macro = mac.path.segments.last().is_some_and(|seg| {
+                matches!(
+                    seg.ident.to_string().as_str(),
+                    "format" | "write" | "writeln" | "format_args"
+                )
             });
+            if is_fmt_macro {
+                let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+                    collect_str_lits_from_stream(input, &mut self.strings)
+                });
+            }
         }
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if let syn::Expr::Path(p) = call.func.as_ref()

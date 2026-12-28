@@ -7532,6 +7532,7 @@ pub fn load_npc_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadErr
             "c4_goddard_rune.json",
             "c4_symbol_makers.json",
             "c4_special_teleporters.json",
+            "c4_monrace_npcs.json",
         ] {
             let p = spawns_dir.join(fname);
             if p.exists() {

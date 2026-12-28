@@ -1181,9 +1181,10 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 101);
         assert_eq!(r.read_d().unwrap(), 550_000);
         assert_eq!(r.read_d().unwrap(), 5_500_000);
-        // Header (3B) + count (4B) + 1 entry (16B) = 23B -> padded to 32B (8B checksum block).
+        // Header (3B) + count (4B) + 1 entry (16B) = 23B -> padded to 32B (8B checksum block, all zeros).
         assert_eq!(r.offset(), 23);
         assert_eq!(list.len(), 32);
+        assert!(list[23..].iter().all(|&b| b == 0));
 
         let info = encode_ex_enchant_skill_info(
             1230,
@@ -1211,9 +1212,10 @@ mod tests {
         assert_eq!(ir.read_d().unwrap(), 6622);
         assert_eq!(ir.read_d().unwrap(), 1);
         assert_eq!(ir.read_d().unwrap(), 0);
-        // Header (3B) + 6 dwords (24B) + 1 req (16B) = 43B -> padded to 48B.
+        // Header (3B) + 6 dwords (24B) + 1 req (16B) = 43B -> padded to 48B (all zeros).
         assert_eq!(ir.offset(), 43);
         assert_eq!(info.len(), 48);
+        assert!(info[43..].iter().all(|&b| b == 0));
     }
 
     #[test]
@@ -1324,6 +1326,7 @@ mod tests {
         );
         assert_eq!(sel.len(), 32);
         assert_eq!(sr.remaining(), 11);
+        assert!(sr.read_b(11).unwrap().iter().all(|&b| b == 0));
 
         let desel = encode_dest_deselected(202, 11, 22, 33);
         let mut dr = PacketReader::new(&desel);

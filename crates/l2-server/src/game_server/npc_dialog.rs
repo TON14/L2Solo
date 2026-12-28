@@ -2788,6 +2788,59 @@ mod tests {
             extract_packets(&out).iter().any(|p| p[0] == 0x42),
             "package_withdraw must emit WareHouseWithdrawalList (0x42)"
         );
+        // Verify recipient actually sees the freighted Short Sword (self_id=1) inside 0x42.
+        let rec_conn = 8u64;
+        let mut rec_sess = ConnSession::new([0u8; 8]);
+        rec_sess.phase = ConnPhase::InWorld;
+        rec_sess.username = Some("headless_1".to_string());
+        rec_sess.actor = Some(PlayerActorView {
+            char_id: recipient_id,
+            name: "FreightAlt1".to_string(),
+            clan_id: 0,
+            ..state.sessions.get(&conn_id).unwrap().actor.as_ref().unwrap().clone()
+        });
+        rec_sess.active_npc_talk = Some(ActiveNpcTalk {
+            self_id: 7057,
+            object_id: freight_oid,
+            name: "Aldo".to_string(),
+            title: "Warehouse Freightman".to_string(),
+        });
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: recipient_id as u32,
+            flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+            hp: 80.0,
+            max_hp: 80.0,
+            mp: 30.0,
+            max_mp: 30.0,
+            cp: 32.0,
+            max_cp: 32.0,
+            hp_regen: 1.0,
+            mp_regen: 1.0,
+            cp_regen: 1.0,
+            x: ax as f32,
+            y: ay as f32,
+            z: az as f32,
+            move_speed: 115.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state.char_to_conn.insert(recipient_id, rec_conn);
+        state.sessions.insert(rec_conn, rec_sess);
+        out.clear();
+        runtime.on_html_link(&mut state, rec_conn, "package_withdraw", &mut out);
+        let rec_wh_pkt = extract_packets(&out)
+            .into_iter()
+            .find(|p| p[0] == 0x42)
+            .expect("recipient package_withdraw must emit 0x42");
+        let mut whr = PacketReader::new(&rec_wh_pkt);
+        assert_eq!(whr.read_h().unwrap(), 4, "freight warehouse type must be 4");
+        let _rec_adena = whr.read_d().unwrap();
+        assert_eq!(whr.read_h().unwrap(), 1, "expected 1 freighted item");
+        let _c1 = whr.read_h().unwrap();
+        let _obj_id = whr.read_d().unwrap();
+        assert_eq!(whr.read_d().unwrap(), 1, "freighted item self_id must be Short Sword (1)");
+        assert_eq!(whr.read_d().unwrap(), 1, "freighted item count must be 1");
 
         // Negative control: non-freightman (Lector 7001) rejects package_deposit with ActionFailed.
         out.clear();
@@ -2833,6 +2886,30 @@ mod tests {
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].title, "Raid");
 
+        // Negative control: full recipient inbox is counted & surfaced (never silently dropped).
+        {
+            let mut st = runtime.store.lock().unwrap();
+            let now_i = state.epoch_now_ms();
+            for i in 1..crate::persistence::MAX_BBS_MAIL_INBOX {
+                st.send_bbs_mail_atomic(
+                    self_char_id,
+                    "WireHuman1",
+                    "ClanMem1",
+                    &format!("Fill{i}"),
+                    "Body",
+                    now_i,
+                )
+                .unwrap();
+            }
+        }
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_mailwritepledgeform_ send Overflow|Full", &mut out);
+        let overflow_html = read_bbs_html(&out);
+        assert!(
+            overflow_html.contains("Delivered to 0 member(s)") && overflow_html.contains("Skipped: 1 (inbox full)"),
+            "expected honest skipped count for full inbox, got: {overflow_html}"
+        );
+
         // Negative control: non-leader clan member rejected with ActionFailed.
         let mem_conn = 9u64;
         let mut mem_sess = ConnSession::new([0u8; 8]);
@@ -2855,7 +2932,10 @@ mod tests {
             );
         }
 
-        // 3. Monster Derby Track NPC 7995 + `_mrbu01` bet & payout lifecycle.
+        // 3. Monster Derby Track NPC 7995 + `_mrbu01` bet & payout lifecycle via manual clock + tick_monrace.
+        let base_ms = 1_000_000u64;
+        state.sim.monrace = super::super::monrace::MonRaceManager::new(42, base_ms);
+        state.sim.manual_now_ms = Some(base_ms);
         let rm_oid = super::super::teleport::tests::spawn_npc_in_world(
             &runtime.world_data,
             &mut state,
@@ -2864,6 +2944,46 @@ mod tests {
             ay,
             az,
         );
+        // Place a spectator near the track so we verify 0xdd broadcasts survive bypass-driven phase advance.
+        let spec_conn = 10u64;
+        let spec_char = 900_010i64;
+        let mut spec_sess = ConnSession::new([0u8; 8]);
+        spec_sess.phase = ConnPhase::InWorld;
+        spec_sess.actor = Some(PlayerActorView {
+            char_id: spec_char,
+            name: "TrackSpec1".to_string(),
+            clan_id: 0,
+            ..state.sessions.get(&conn_id).unwrap().actor.as_ref().unwrap().clone()
+        });
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: spec_char as u32,
+            flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+            hp: 80.0,
+            max_hp: 80.0,
+            mp: 30.0,
+            max_mp: 30.0,
+            cp: 32.0,
+            max_cp: 32.0,
+            hp_regen: 1.0,
+            mp_regen: 1.0,
+            cp_regen: 1.0,
+            x: 12_661.0,
+            y: 183_400.0,
+            z: -3_560.0,
+            move_speed: 115.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        state.char_to_conn.insert(spec_char, spec_conn);
+        state.sessions.insert(spec_conn, spec_sess);
+        out.clear();
+        super::super::monrace::tick_monrace(&mut state, base_ms, &mut out);
+        assert!(
+            out.iter().any(|c| matches!(c, OutboundCmd::Send(10, b) if unframe_body(b).ok().and_then(|v| v.first().copied()) == Some(0xdd))),
+            "initial tick_monrace must send 0xdd to nearby spectator"
+        );
+
         out.clear();
         on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, rm_oid, &mut out);
         let rm_html = read_html(&out);
@@ -2885,6 +3005,11 @@ mod tests {
         out.clear();
         runtime.on_html_link(&mut state, conn_id, &format!("_mrbu01 bet {win_lane} 1000"), &mut out);
         assert!(read_html(&out).contains("Purchased ticket #1"));
+        let bet_pkts = extract_packets(&out);
+        assert!(
+            bet_pkts.iter().any(|p| p[0] == 0x04) && bet_pkts.iter().any(|p| p[0] == 0x1b),
+            "bet must refresh client UserInfo (0x04) and ItemsList (0x1b)"
+        );
         let adena_after_bet = runtime
             .store
             .lock()
@@ -2903,12 +3028,25 @@ mod tests {
         runtime.on_html_link(&mut state, conn_id, "_mrbu01 bet 9 1000", &mut out);
         assert!(read_html(&out).contains("Bet rejected"));
 
-        // Advance to Finished and claim winning ticket (#1 -> 70% of 1000 = 700 Adena).
-        state.sim.monrace.phase = super::super::monrace::RacePhase::Finished;
-        state.sim.monrace.phase_ends_ms = state.wall_clock.now_ms().saturating_add(60_000);
+        // Advance clock cleanly to Finished (540s Betting + 60s Closed + 20s Running = 620s).
+        let finished_ms = base_ms + 620_000;
+        state.sim.manual_now_ms = Some(finished_ms);
+        // Click _mrbu01 claim FIRST so it calls advance_to before tick_monrace runs!
         out.clear();
         runtime.on_html_link(&mut state, conn_id, "_mrbu01 claim 1", &mut out);
         assert!(read_html(&out).contains("paid 700 Adena"));
+        let claim_pkts = extract_packets(&out);
+        assert!(
+            claim_pkts.iter().any(|p| p[0] == 0x04) && claim_pkts.iter().any(|p| p[0] == 0x1b),
+            "claim must refresh client UserInfo (0x04) and ItemsList (0x1b)"
+        );
+        // Now verify tick_monrace STILL broadcasts the Finished 0xdd frame to spectator 10!
+        out.clear();
+        super::super::monrace::tick_monrace(&mut state, finished_ms, &mut out);
+        assert!(
+            out.iter().any(|c| matches!(c, OutboundCmd::Send(10, b) if unframe_body(b).ok().and_then(|v| v.first().copied()) == Some(0xdd))),
+            "tick_monrace must still broadcast 0xdd when _mrbu01 advanced the phase earlier"
+        );
         let adena_after_claim = runtime
             .store
             .lock()
@@ -2926,7 +3064,34 @@ mod tests {
         runtime.on_html_link(&mut state, conn_id, "_mrbu01 claim 1", &mut out);
         assert!(read_html(&out).contains("cannot be claimed"));
 
-        // 4. `recipe` and `recipenpc` bypasses.
+        // 4. `recipe` and `recipenpc` bypasses (grant real skills 172 & 1320 + recipe 1, assert exact opcodes).
+        {
+            let mut st = runtime.store.lock().unwrap();
+            st.upsert_skills(
+                self_char_id,
+                &[
+                    NewSkillSpec {
+                        self_id: 172,
+                        name: "Create Item".to_string(),
+                        passive: true,
+                        level: 1,
+                    },
+                    NewSkillSpec {
+                        self_id: 1320,
+                        name: "Create Common Item".to_string(),
+                        passive: true,
+                        level: 1,
+                    },
+                ],
+            )
+            .unwrap();
+            st.set_character_recipe(self_char_id, 1, "dwarven").unwrap();
+        }
+        if let Some(sess) = state.sessions.get_mut(&conn_id) {
+            sess.known_skills.insert(172, (1, true));
+            sess.known_skills.insert(1320, (1, true));
+            sess.dwarven_recipes.push(1);
+        }
         out.clear();
         runtime.on_html_link(&mut state, conn_id, "recipenpc list 0", &mut out);
         let rlist_html = read_html(&out);
@@ -2938,8 +3103,20 @@ mod tests {
         out.clear();
         runtime.on_html_link(&mut state, conn_id, "recipe dwarven", &mut out);
         assert!(
-            extract_packets(&out).iter().any(|p| p[0] == 0xd6 || p[0] == 0x25),
-            "recipe dwarven must open RecipeBookItemList (0xd6) or send ActionFailed if lacking Create Item skill"
+            extract_packets(&out).iter().any(|p| p[0] == 0xd6),
+            "recipe dwarven must emit RecipeBookItemList (0xd6)"
+        );
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "recipe common", &mut out);
+        assert!(
+            extract_packets(&out).iter().any(|p| p[0] == 0xd6),
+            "recipe common must emit RecipeBookItemList (0xd6)"
+        );
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "recipe 1", &mut out);
+        assert!(
+            extract_packets(&out).iter().any(|p| p[0] == 0xd7),
+            "recipe 1 must emit RecipeItemMakeInfo (0xd7)"
         );
     }
 }

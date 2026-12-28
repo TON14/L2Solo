@@ -19146,6 +19146,75 @@ impl WorldStore {
         Ok((mail_id, recipient_id, canonical_name))
     }
 
+    /// Sends one BBS mail message to all `recipients` (`(char_id, name)`) in a single
+    /// `IMMEDIATE` transaction without re-querying by name. Returns `(delivered_ids,
+    /// skipped_full, skipped_other)`.
+    pub fn send_bbs_mail_batch_atomic(
+        &mut self,
+        sender_id: i64,
+        sender_name: &str,
+        recipients: &[(i64, String)],
+        title: &str,
+        body: &str,
+        now_ms: i64,
+    ) -> Result<(Vec<i64>, usize, usize), BbsMailError> {
+        if sender_id <= 0 || sender_name.is_empty() || title.is_empty() || body.is_empty() {
+            return Err(BbsMailError::InvalidInput);
+        }
+        if recipients.is_empty() {
+            return Ok((Vec::new(), 0, 0));
+        }
+        let t0 = self.sqlite_write_start();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| BbsMailError::Io(e.to_string()))?;
+        let mut delivered = Vec::with_capacity(recipients.len());
+        let mut skipped_full = 0usize;
+        let mut skipped_other = 0usize;
+        for (recipient_id, recipient_name) in recipients {
+            if *recipient_id <= 0 || recipient_name.is_empty() {
+                skipped_other += 1;
+                continue;
+            }
+            let count: i64 = match tx.query_row(
+                "SELECT COUNT(*) FROM bbs_mail WHERE recipient_id = ?1",
+                params![recipient_id],
+                |r| r.get(0),
+            ) {
+                Ok(c) => c,
+                Err(_) => {
+                    skipped_other += 1;
+                    continue;
+                }
+            };
+            if count >= MAX_BBS_MAIL_INBOX as i64 {
+                skipped_full += 1;
+                continue;
+            }
+            match tx.execute(
+                "INSERT INTO bbs_mail \
+                 (sender_id, sender_name, recipient_id, recipient_name, title, body, is_read, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+                params![
+                    sender_id,
+                    sender_name,
+                    recipient_id,
+                    recipient_name,
+                    title,
+                    body,
+                    now_ms
+                ],
+            ) {
+                Ok(_) => delivered.push(*recipient_id),
+                Err(_) => skipped_other += 1,
+            }
+        }
+        tx.commit().map_err(|e| BbsMailError::Io(e.to_string()))?;
+        self.finish_sqlite_write(t0);
+        Ok((delivered, skipped_full, skipped_other))
+    }
+
     /// Lists inbox mail rows owned by `char_id`, newest first.
     pub fn fetch_bbs_mail_inbox(&self, char_id: i64) -> io::Result<Vec<BbsMailRecord>> {
         let mut stmt = self

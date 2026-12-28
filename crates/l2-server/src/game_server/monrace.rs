@@ -7,17 +7,13 @@
 //! **Live today:** `tick_monrace` advances `state.sim.monrace` per world instance
 //! (no global state or mutex) and broadcasts `MonRaceInfo (0xdd)` only to online
 //! players within `3_500` units of `(12_661, 183_400)`, with zero heap allocations
-//! when nobody is nearby.
-//!
-//! **Pure library helpers (not yet wired to NPC `7995` or client audio):**
-//! pari-mutuel odds/payout math, `place_bet`, and `settle_ticket` are provided
-//! for a follow-up Race Manager dialog/settlement slice. Music (`S_Race`) and
-//! start sound (`ItemSound2.race_start`) playback packets are not emitted yet.
+//! when nobody is nearby. Race Manager (`7995`) dialogs and `_mrbu01` betting/payout
+//! bypasses are wired with atomic Adena debit/credit and client inventory refresh.
+//! Music (`S_Race`) and start sound (`ItemSound2.race_start`) packets are not emitted yet.
 
 use std::collections::{BTreeMap, HashSet};
 
 use l2_c4_protocol::s2c_world_responses::{encode_mon_race_info, MonRaceEntry};
-use l2_sim_clock::SimClock;
 
 use super::session::queue_send;
 use super::{ConnPhase, OutboundCmd, WorldState};
@@ -210,6 +206,7 @@ pub(super) struct MonRaceManager {
     single_paid: u64,
     double_paid: u64,
     viewers: HashSet<u64>,
+    last_broadcast_key: Option<(u64, RacePhase)>,
     player_tickets: BTreeMap<u64, (i64, RaceTicket)>,
     next_ticket_id: u64,
 }
@@ -379,6 +376,7 @@ impl MonRaceManager {
             single_paid: 0,
             double_paid: 0,
             viewers: HashSet::new(),
+            last_broadcast_key: None,
             player_tickets: BTreeMap::new(),
             next_ticket_id: 1,
         }
@@ -619,7 +617,9 @@ pub(super) fn tick_monrace(state: &mut WorldState, now_ms: u64, outbound: &mut V
 
     let (pkt, recipients): (Vec<u8>, Vec<u64>) = {
         let mgr = &mut state.sim.monrace;
-        let phase_changed = mgr.advance_to(now_ms);
+        let _ = mgr.advance_to(now_ms);
+        let cur_key = (mgr.race_number, mgr.phase);
+        let phase_changed = mgr.last_broadcast_key != Some(cur_key);
         let mut next_viewers = HashSet::with_capacity(nearby.len());
         let mut targets = Vec::new();
         for conn_id in nearby {
@@ -633,6 +633,7 @@ pub(super) fn tick_monrace(state: &mut WorldState, now_ms: u64, outbound: &mut V
         if targets.is_empty() {
             return;
         }
+        mgr.last_broadcast_key = Some(cur_key);
         (mgr.encode_phase_packet(), targets)
     };
 
@@ -756,7 +757,7 @@ pub(super) fn on_npc_talk_monrace(
     else {
         return false;
     };
-    let now_ms = state.wall_clock.now_ms();
+    let now_ms = state.now_ms();
     state.sim.monrace.advance_to(now_ms);
     let html = render_monrace_menu(&state.sim.monrace, char_id, "");
     super::npc_dialog::send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
@@ -776,7 +777,7 @@ pub(super) fn handle_bypass_monrace(
         queue_send(&mut state.sessions, conn_id, &fail, outbound);
         return;
     };
-    let now_ms = state.wall_clock.now_ms();
+    let now_ms = state.now_ms();
     state.sim.monrace.advance_to(now_ms);
     let sub = parts.get(1).copied().unwrap_or("list");
     match sub {
@@ -836,12 +837,14 @@ pub(super) fn handle_bypass_monrace(
                     return;
                 }
             };
-            let debited = runtime
-                .store
-                .lock()
-                .ok()
-                .is_some_and(|mut st| st.debit_character_adena_atomic(char_id, amount_i64).is_ok());
-            if !debited {
+            let Ok(mut st) = runtime.store.lock() else {
+                let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                return;
+            };
+            let debit_res = st.debit_character_adena_atomic(char_id, amount_i64);
+            drop(st);
+            if debit_res.is_err() {
                 let html = render_monrace_menu(
                     &state.sim.monrace,
                     char_id,
@@ -865,6 +868,16 @@ pub(super) fn handle_bypass_monrace(
                     let tid = state.sim.monrace.next_ticket_id;
                     state.sim.monrace.next_ticket_id = tid.saturating_add(1);
                     state.sim.monrace.player_tickets.insert(tid, (char_id, ticket));
+                    let _ = super::items::refresh_actor_equipment_and_stats(
+                        &runtime.world_data,
+                        &runtime.store,
+                        state,
+                        conn_id,
+                        true,
+                        false,
+                        true,
+                        outbound,
+                    );
                     let html = render_monrace_menu(
                         &state.sim.monrace,
                         char_id,
@@ -919,7 +932,13 @@ pub(super) fn handle_bypass_monrace(
                 return;
             };
             if payout > 0 {
-                let payout_i64 = i64::try_from(payout).unwrap_or(i64::MAX);
+                let Ok(payout_i64) = i64::try_from(payout) else {
+                    state.sim.monrace.single_paid = prev_single_paid;
+                    state.sim.monrace.double_paid = prev_double_paid;
+                    let fail = l2_c4_protocol::game_responses::encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                    return;
+                };
                 let credited = runtime
                     .store
                     .lock()
@@ -935,6 +954,18 @@ pub(super) fn handle_bypass_monrace(
             }
             if let Some(slot) = state.sim.monrace.player_tickets.get_mut(&ticket_id) {
                 slot.1 = ticket_copy;
+            }
+            if payout > 0 {
+                let _ = super::items::refresh_actor_equipment_and_stats(
+                    &runtime.world_data,
+                    &runtime.store,
+                    state,
+                    conn_id,
+                    true,
+                    false,
+                    true,
+                    outbound,
+                );
             }
             let notice = if payout > 0 {
                 format!("Claimed ticket #{ticket_id}: paid {payout} Adena.")
@@ -1069,6 +1100,7 @@ mod tests {
             let expected_finish = ((r.offset() + 4) + 7) & !7;
             assert_eq!(pkt.len(), expected_finish);
             assert!(tail_len < 12, "unexpected trailing bytes: {tail_len}");
+            assert!(r.read_b(tail_len).unwrap().iter().all(|&b| b == 0));
         }
     }
 
