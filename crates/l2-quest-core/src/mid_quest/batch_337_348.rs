@@ -46,8 +46,6 @@ const HARIT_MATRIARCH: i32 = 645;
 const BLOODY_QUEEN: i32 = 12079;
 const CAVE_MAIDEN: i32 = 134;
 const CAVE_KEEPER: i32 = 246;
-const CAVE_KEEPER_ALT: i32 = 277;
-const CAVE_MAIDEN_ALT: i32 = 287;
 const ABYSSAL_JEWEL_1: i32 = 5165;
 const ABYSSAL_JEWEL_2: i32 = 5166;
 const ABYSSAL_JEWEL_3: i32 = 5167;
@@ -57,6 +55,7 @@ const GUARDIAN_PYTON: i32 = 5170;
 const SACRIFICE_OF_SACRIFICED: i32 = 5171;
 const HARIT_ZEALOT: i32 = 5172;
 
+// Only spawned Dragon Valley templates (134/246); hold-only unspawned variants (277/287) are omitted.
 const Q337_KILL_NPCS: &[i32] = &[
     MARSH_STALKER,
     MARSH_DRAKE,
@@ -66,9 +65,7 @@ const Q337_KILL_NPCS: &[i32] = &[
     HARIT_MATRIARCH,
     BLOODY_QUEEN,
     CAVE_MAIDEN,
-    CAVE_MAIDEN_ALT,
     CAVE_KEEPER,
-    CAVE_KEEPER_ALT,
     ABYSSAL_JEWEL_1,
     ABYSSAL_JEWEL_2,
     ABYSSAL_JEWEL_3,
@@ -161,8 +158,9 @@ const PLATINUM_SHAMAN: i32 = 828;
 const PLATINUM_OVERLORD: i32 = 829;
 const GUARDIAN_ANGEL: i32 = 830;
 const SEAL_ANGEL: i32 = 831;
-const SEAL_ANGEL_ALT: i32 = 860;
 
+// Only spawned Tower of Insolence templates (828..=831); unspawned 5x variant 860 is omitted
+// until its full template, skills, and drop/spoil tables are added under `data/Npcs/`.
 const Q348_KILL_NPCS: &[i32] = &[
     LESSER_GIANT_MAGE,
     LESSER_GIANT_ELDER,
@@ -173,14 +171,12 @@ const Q348_KILL_NPCS: &[i32] = &[
     PLATINUM_OVERLORD,
     GUARDIAN_ANGEL,
     SEAL_ANGEL,
-    SEAL_ANGEL_ALT,
 ];
 const Q348_ATTACK_NPCS: &[i32] = &[
     PLATINUM_SHAMAN,
     PLATINUM_OVERLORD,
     GUARDIAN_ANGEL,
     SEAL_ANGEL,
-    SEAL_ANGEL_ALT,
 ];
 // Optional Hanellin bonus materials / B-grade weapon parts awarded on the money branch.
 const Q348_BONUS_REWARDS: &[(i32, i64)] = &[
@@ -644,11 +640,15 @@ fn q337_on_attack(
             MidQuestOutcome::none()
         }
         (2, ABYSSAL_JEWEL_1) if !flag_set(ctx, "moke_done") => {
+            // C4 spawns Abyssal Jewel guardians at <= 80% HP and awards the fragment at <= 50% HP (or on kill).
+            let hp = ctx.target_hp_pct;
+            let can_spawn_guardian = hp.is_none_or(|p| p <= 0.80);
+            let can_grant_fragment = hp.is_none_or(|p| p <= 0.50);
             let mut out = MidQuestOutcome::none();
-            if !ctx.has(MARA_FANG) && !ctx.has_owned_spawn(GUARDIAN_MARA) {
+            if can_spawn_guardian && !ctx.has(MARA_FANG) && !ctx.has_owned_spawn(GUARDIAN_MARA) {
                 out.spawn_at_npc(GUARDIAN_MARA, SPAWN_TTL_MS);
             }
-            if !ctx.has(FRAGMENT_ABYSS_1) {
+            if can_grant_fragment && !ctx.has(FRAGMENT_ABYSS_1) {
                 out.apply_step(step_spec(
                     Vec::new(),
                     vec![(FRAGMENT_ABYSS_1, 1)],
@@ -660,11 +660,14 @@ fn q337_on_attack(
             out
         }
         (2, ABYSSAL_JEWEL_2) if !flag_set(ctx, "helton_done") => {
+            let hp = ctx.target_hp_pct;
+            let can_spawn_guardian = hp.is_none_or(|p| p <= 0.80);
+            let can_grant_fragment = hp.is_none_or(|p| p <= 0.50);
             let mut out = MidQuestOutcome::none();
-            if !ctx.has(MUSFEL_FANG) && !ctx.has_owned_spawn(GUARDIAN_MUSFEL) {
+            if can_spawn_guardian && !ctx.has(MUSFEL_FANG) && !ctx.has_owned_spawn(GUARDIAN_MUSFEL) {
                 out.spawn_at_npc(GUARDIAN_MUSFEL, SPAWN_TTL_MS);
             }
-            if !ctx.has(FRAGMENT_ABYSS_2) {
+            if can_grant_fragment && !ctx.has(FRAGMENT_ABYSS_2) {
                 out.apply_step(step_spec(
                     Vec::new(),
                     vec![(FRAGMENT_ABYSS_2, 1)],
@@ -676,17 +679,22 @@ fn q337_on_attack(
             out
         }
         (4, ABYSSAL_JEWEL_3) if !ctx.has(FRAGMENT_ABYSS_3) => {
+            let hp = ctx.target_hp_pct;
+            let can_spawn_guardian = hp.is_none_or(|p| p <= 0.80);
+            let can_grant_fragment = hp.is_none_or(|p| p <= 0.50);
             let mut out = MidQuestOutcome::none();
-            if !ctx.has_owned_spawn(GUARDIAN_PYTON) {
+            if can_spawn_guardian && !ctx.has_owned_spawn(GUARDIAN_PYTON) {
                 out.spawn_at_npc(GUARDIAN_PYTON, SPAWN_TTL_MS);
             }
-            out.apply_step(step_spec(
-                Vec::new(),
-                vec![(FRAGMENT_ABYSS_3, 1)],
-                QuestStatus::Started,
-                ctx.variables.clone(),
-            ))
-            .sound(SOUND_ITEMGET);
+            if can_grant_fragment {
+                out.apply_step(step_spec(
+                    Vec::new(),
+                    vec![(FRAGMENT_ABYSS_3, 1)],
+                    QuestStatus::Started,
+                    ctx.variables.clone(),
+                ))
+                .sound(SOUND_ITEMGET);
+            }
             out
         }
         _ => MidQuestOutcome::none(),
@@ -739,7 +747,7 @@ fn q337_on_kill(ctx: &MidQuestContext, npc_id: i32, rng: &mut impl FnMut() -> f6
         (2, GUARDIAN_MARA) if !flag_set(ctx, "moke_done") => q337_give_item_once(ctx, MARA_FANG),
         (2, ABYSSAL_JEWEL_2) if !flag_set(ctx, "helton_done") => q337_give_item_once(ctx, FRAGMENT_ABYSS_2),
         (2, GUARDIAN_MUSFEL) if !flag_set(ctx, "helton_done") => q337_give_item_once(ctx, MUSFEL_FANG),
-        (4, CAVE_MAIDEN | CAVE_MAIDEN_ALT | CAVE_KEEPER | CAVE_KEEPER_ALT)
+        (4, CAVE_MAIDEN | CAVE_KEEPER)
             if !ctx.has(FRAGMENT_ABYSS_3)
                 && !ctx.has_owned_spawn(ABYSSAL_JEWEL_3)
                 && rng() < 0.15 =>
@@ -1139,7 +1147,7 @@ fn q348_on_event(
                 "",
             ))
         }
-        "finish_money" if ctx.is_started() && cond == 27 && npc == HANELLIN => {
+        "finish_money" if ctx.is_started() && cond == 27 && npc == HANELLIN && ctx.has(BLOODED_FABRIC) => {
             let bonus = Q348_BONUS_REWARDS[rng_index(Q348_BONUS_REWARDS.len(), rng())];
             let mut out = MidQuestOutcome::none();
             out.apply_step(step_spec(
@@ -1197,7 +1205,7 @@ fn q348_on_attack(
         (24, PLATINUM_SHAMAN | PLATINUM_OVERLORD) if rng() < 0.05 => {
             q348_soak_fabric(ctx, 25, true)
         }
-        (26, GUARDIAN_ANGEL | SEAL_ANGEL | SEAL_ANGEL_ALT) if rng() < 0.05 => {
+        (26, GUARDIAN_ANGEL | SEAL_ANGEL) if rng() < 0.05 => {
             q348_soak_fabric(ctx, 27, true)
         }
         _ => MidQuestOutcome::none(),
@@ -1258,7 +1266,7 @@ fn q348_on_kill(ctx: &MidQuestContext, npc_id: i32, rng: &mut impl FnMut() -> f6
         (24, PLATINUM_SHAMAN | PLATINUM_OVERLORD) if rng() < 0.35 => {
             q348_soak_fabric(ctx, 25, true)
         }
-        (26, GUARDIAN_ANGEL | SEAL_ANGEL | SEAL_ANGEL_ALT) if rng() < 0.35 => {
+        (26, GUARDIAN_ANGEL | SEAL_ANGEL) if rng() < 0.35 => {
             q348_soak_fabric(ctx, 27, true)
         }
         _ => MidQuestOutcome::none(),

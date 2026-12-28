@@ -56,6 +56,7 @@ pub struct MidQuestContext {
     pub active_quest_count: i32,
     pub active_npc_talk_id: i32,
     pub kill_npc_level: i32,
+    pub target_hp_pct: Option<f64>,
     pub quest_adena_rate: f64,
     pub is_night: bool,
     pub completed_quests: Vec<i32>,
@@ -1641,34 +1642,52 @@ mod tests {
         c21.variables.insert("cond".to_owned(), "1".to_owned());
         c21.active_npc_talk_id = 8523;
         assert!(on_event(21, &c21, "inspect_stone", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 8524, .. })));
+        c21.variables.insert("cond".to_owned(), "3".to_owned());
+        assert!(
+            on_talk(21, &c21, 8523, &mut fixed_rng(0.0))
+                .html
+                .is_some_and(|h| h.contains("inspect_stone")),
+            "Q21 cond=3 Tombstone recovery link prevents TTL softlock"
+        );
+        let q21_recover = on_event(21, &c21, "inspect_stone", &mut fixed_rng(0.0));
+        assert!(q21_recover.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 8524, .. })));
+        assert!(
+            !q21_recover.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.variables.get("cond").map(String::as_str) == Some("2"))),
+            "Q21 cond=3 recovery must not regress cond to 2"
+        );
         c21.variables.insert("cond".to_owned(), "5".to_owned());
         c21.active_npc_talk_id = 8328;
         c21.item_counts.insert(7140, 1);
         let fin21 = on_event(21, &c21, "finish", &mut fixed_rng(0.0));
         assert!(fin21.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.takes == vec![(7140, 1)] && s.gives == vec![(7141, 1)])));
 
-        // Q22 requires Q21 completed and 7141 Cross of Einhasad; abort preserves 7141.
+        // Q22 requires Q21 completed and 7141 Cross of Einhasad; abort cleans 7143 while preserving 7141.
         assert!(!can_talk(22, &MidQuestContext { level: 63, ..Default::default() }));
         let mut c22 = MidQuestContext { level: 63, completed_quests: vec![21], ..Default::default() };
         assert!(!can_talk(22, &c22));
         c22.item_counts.insert(7141, 1);
         assert!(can_talk(22, &c22));
-        assert!(on_abort(22, &c22).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&7141))));
+        assert!(on_abort(22, &c22).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&7141) && quest_items.contains(&7143))));
 
-        // Q23 enforces Q22, Lv64, diary quiz wrong/right branches, and awards 350,000 Adena.
+        // Q23 enforces Q22, Lv64, diary/hairpin quiz item checks, spawns 8524 on quiz2_ok, and awards 350,000 Adena.
         assert!(!can_talk(23, &MidQuestContext { level: 64, ..Default::default() }));
         assert!(!can_talk(23, &MidQuestContext { level: 63, completed_quests: vec![22], ..Default::default() }));
         let mut c23 = MidQuestContext { status: QuestStatus::Started, level: 64, completed_quests: vec![22], active_npc_talk_id: 8328, quest_adena_rate: 1.0, ..Default::default() };
         c23.variables.insert("cond".to_owned(), "3".to_owned());
+        assert!(on_event(23, &c23, "quiz1_ok", &mut fixed_rng(0.0)).actions.is_empty(), "quiz1_ok must require diary + hairpin");
+        c23.item_counts.insert(7064, 1);
+        c23.item_counts.insert(7148, 1);
         assert!(on_event(23, &c23, "quiz_wrong", &mut fixed_rng(0.0)).actions.is_empty());
         assert!(on_event(23, &c23, "quiz1_ok", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.variables.get("cond").map(String::as_str) == Some("4"))));
+        c23.variables.insert("cond".to_owned(), "4".to_owned());
+        assert!(on_event(23, &c23, "quiz2_ok", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 8524, .. })));
         c23.variables.insert("cond".to_owned(), "10".to_owned());
         c23.active_npc_talk_id = 8386;
         c23.item_counts.insert(7150, 1);
         let fin23 = on_event(23, &c23, "finish", &mut fixed_rng(0.0));
         assert!(fin23.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.gives == vec![(57, 350_000)])));
 
-        // Q24 enforces Q23, Lv66, and night-only Silver Cross shattering.
+        // Q24 enforces Q23, Lv66, and night-only Silver Cross shattering + Maid of Lidia cond=5.
         assert!(!can_talk(24, &MidQuestContext { level: 65, completed_quests: vec![23], ..Default::default() }));
         assert!(can_talk(24, &MidQuestContext { level: 66, completed_quests: vec![23], ..Default::default() }));
         let mut c24 = MidQuestContext { status: QuestStatus::Started, level: 66, active_npc_talk_id: 8531, is_night: false, ..Default::default() };
@@ -1677,17 +1696,26 @@ mod tests {
         assert!(on_event(24, &c24, "break_cross", &mut fixed_rng(0.0)).actions.is_empty(), "daytime must refuse breaking Silver Cross");
         c24.is_night = true;
         assert!(on_event(24, &c24, "break_cross", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7153, 1)] && s.gives == vec![(7154, 1)])));
+        c24.variables.insert("cond".to_owned(), "5".to_owned());
+        c24.active_npc_talk_id = 8532;
+        c24.is_night = false;
+        assert!(on_event(24, &c24, "maid_letter", &mut fixed_rng(0.0)).actions.is_empty(), "daytime must refuse Q24 Maid of Lidia");
+        c24.is_night = true;
+        assert!(!on_event(24, &c24, "maid_letter", &mut fixed_rng(0.0)).actions.is_empty());
 
-        // Q25 enforces Q24 + 7156, night-only Maid of Lidia, and both Maid & Hardin Blessed jewelry + EXP/SP endings.
+        // Q25 enforces Q24 + 7156, night-only Maid of Lidia (cond 5 & 7), dynamic Coffin spawn (8536), and both endings.
         assert!(!can_talk(25, &MidQuestContext { level: 66, completed_quests: vec![24], ..Default::default() }));
         let mut c25 = MidQuestContext { status: QuestStatus::Started, level: 66, completed_quests: vec![24], active_npc_talk_id: 8532, is_night: false, ..Default::default() };
         c25.variables.insert("cond".to_owned(), "5".to_owned());
         assert!(on_event(25, &c25, "maid_send_coffin", &mut fixed_rng(0.0)).actions.is_empty());
         c25.is_night = true;
-        assert!(!on_event(25, &c25, "maid_send_coffin", &mut fixed_rng(0.0)).actions.is_empty());
+        assert!(on_event(25, &c25, "maid_send_coffin", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 8536, .. })));
         c25.variables.insert("cond".to_owned(), "7".to_owned());
         c25.item_counts.insert(7155, 1);
         c25.item_counts.insert(7066, 1);
+        c25.is_night = false;
+        assert!(on_event(25, &c25, "finish_maid", &mut fixed_rng(0.0)).actions.is_empty(), "daytime must refuse Q25 finish_maid");
+        c25.is_night = true;
         let fin25_maid = on_event(25, &c25, "finish_maid", &mut fixed_rng(0.0));
         assert!(fin25_maid.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.gives == vec![(874, 1), (905, 2)] && s.exp == 1_607_062 && s.sp == 0)));
         c25.active_npc_talk_id = 7832;
@@ -1702,8 +1730,14 @@ mod tests {
         assert!(!can_talk(337, &MidQuestContext { level: 49, ..Default::default() }));
         assert!(can_talk(337, &MidQuestContext { level: 50, ..Default::default() }));
         assert_eq!(attack_npcs(337), &[12079, 5165, 5166, 5167]);
-        let mut q337 = MidQuestContext { status: QuestStatus::Started, level: 50, ..Default::default() };
+        let mut q337 = MidQuestContext { status: QuestStatus::Started, level: 50, target_hp_pct: Some(0.95), ..Default::default() };
         q337.variables.insert("cond".to_owned(), "2".to_owned());
+        assert!(on_attack(337, &q337, 5165, 100, &mut fixed_rng(0.0)).actions.is_empty(), "above 80% HP must not spawn Mara yet");
+        q337.target_hp_pct = Some(0.75);
+        let j1_guard = on_attack(337, &q337, 5165, 100, &mut fixed_rng(0.0));
+        assert!(j1_guard.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 5168, .. })));
+        assert!(!j1_guard.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(_))), "fragment waits until <= 50% HP");
+        q337.target_hp_pct = Some(0.45);
         let j1 = on_attack(337, &q337, 5165, 100, &mut fixed_rng(0.0));
         assert!(j1.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 5168, .. })));
         assert!(j1.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(3859, 1)])));
@@ -1717,7 +1751,7 @@ mod tests {
         // Q348: Lv59 refused, Lv60 accepted, Money branch yields 9 White Fabrics + Blooded Fabrics (4295) on attack, never stripped on abort.
         assert!(!can_talk(348, &MidQuestContext { level: 59, ..Default::default() }));
         assert!(can_talk(348, &MidQuestContext { level: 60, ..Default::default() }));
-        assert_eq!(attack_npcs(348), &[828, 829, 830, 831, 860]);
+        assert_eq!(attack_npcs(348), &[828, 829, 830, 831]);
         let mut q348 = MidQuestContext { status: QuestStatus::Started, level: 60, quest_adena_rate: 1.0, active_npc_talk_id: 7864, ..Default::default() };
         q348.variables.insert("cond".to_owned(), "24".to_owned());
         q348.variables.insert("path".to_owned(), "2".to_owned());
@@ -1731,6 +1765,16 @@ mod tests {
         let nine = on_event(348, &q348, "take_nine_fabrics", &mut fixed_rng(0.0));
         assert!(nine.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(4295, 1)] && s.gives == vec![(4294, 9), (57, 49_000)] && s.variables.get("cond").map(String::as_str) == Some("26"))));
         assert!(on_abort(348, &q348).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&4295))));
+        let mut q348_fin = q348.clone();
+        q348_fin.variables.insert("cond".to_owned(), "27".to_owned());
+        q348_fin.item_counts.insert(4295, 0);
+        assert!(on_event(348, &q348_fin, "finish_money", &mut fixed_rng(0.0)).actions.is_empty(), "finish_money must require Blooded Fabric (4295)");
+        q348_fin.item_counts.insert(4295, 9);
+        assert!(!on_event(348, &q348_fin, "finish_money", &mut fixed_rng(0.0)).actions.is_empty());
+        let mut q348_angel = q348.clone();
+        q348_angel.variables.insert("cond".to_owned(), "26".to_owned());
+        q348_angel.item_counts.insert(4294, 9);
+        assert!(on_attack(348, &q348_angel, 831, 10, &mut fixed_rng(0.01)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(4294, 1)] && s.gives == vec![(4295, 1)])));
 
         // Q234: attacking Baium (12372) with Pipette Knife (4665) turns it into Red Pipette Knife (4673).
         assert_eq!(attack_npcs(234), &[12372]);

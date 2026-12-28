@@ -119,9 +119,9 @@ const Q22_NPCS: &[i32] = &[
     TOMBSTONE_2,
 ];
 // `CROSS_OF_EINHASAD_Q22` (7141) is the Q21 completion token and must survive abort.
-// `LETTER_OF_INNOCENTIN` (7143) is handed on completion for Q23.
 const Q22_QUEST_ITEMS: &[i32] = &[
     LOST_SKULL_OF_ELF,
+    LETTER_OF_INNOCENTIN,
     JEWEL_OF_ADVENTURER_GREEN,
     JEWEL_OF_ADVENTURER_RED,
     SEALED_REPORT_BOX,
@@ -145,6 +145,7 @@ const Q23_QUEST_ITEMS: &[i32] = &[
     SILVER_KEY,
     SILVER_SPEAR,
 ];
+const Q23_QUEST_SPAWNS: &[i32] = &[GHOST_VON_HELLMANN];
 
 const Q24_START_NPCS: &[i32] = &[DORIAN, BENEDICT];
 const Q24_NPCS: &[i32] = &[
@@ -161,6 +162,7 @@ const Q24_QUEST_ITEMS: &[i32] = &[
     SUSPICIOUS_TOTEM_DOLL_DROP,
     LIDIAS_LETTER,
 ];
+const Q24_QUEST_SPAWNS: &[i32] = &[MAID_OF_LIDIA];
 
 const Q25_START_NPCS: &[i32] = &[BENEDICT];
 const Q25_NPCS: &[i32] = &[
@@ -181,7 +183,7 @@ const Q25_QUEST_ITEMS: &[i32] = &[
     CONTRACT,
     LIDIAS_DRESS,
 ];
-const Q25_QUEST_SPAWNS: &[i32] = &[TRIOLS_PAWN, MAID_OF_LIDIA];
+const Q25_QUEST_SPAWNS: &[i32] = &[TRIOLS_PAWN, MAID_OF_LIDIA, COFFIN];
 
 fn step_spec(
     takes: Vec<(i32, i64)>,
@@ -255,7 +257,7 @@ fn q21_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "A worn grave marker stands before you. Dust clings to the name von Hellmann.",
             &link(21, "inspect_stone", "Call out to the grave"),
         )),
-        (2, TOMBSTONE_1) => MidQuestOutcome::html_only(page(
+        (2 | 3, TOMBSTONE_1) => MidQuestOutcome::html_only(page(
             "Tombstone",
             "A faint chill lingers near the grave.",
             &link(21, "inspect_stone", "Summon the Ghost of von Hellmann again"),
@@ -313,7 +315,7 @@ fn q21_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 .sound(SOUND_ACCEPT);
             out.with_html(page("Mysterious Wizard", "Inspect the nearby Tombstone.", ""))
         }
-        "inspect_stone" if ctx.is_started() && (cond == 1 || cond == 2) && npc == TOMBSTONE_1 => {
+        "inspect_stone" if ctx.is_started() && (cond == 1 || cond == 2 || cond == 3) && npc == TOMBSTONE_1 => {
             let mut out = MidQuestOutcome::none();
             if cond == 1 {
                 out.apply_step(step_spec(Vec::new(), Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 2)))
@@ -446,7 +448,16 @@ fn q22_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "Take this Letter of Innocentin to the Ghost of Adventurer by the well.",
             &link(22, "innocentin_letter", "Receive Letter of Innocentin"),
         )),
-        (5, TOMBSTONE_2 | GHOST_ADVENTURER) => MidQuestOutcome::html_only(page(
+        (5, TOMBSTONE_2) => MidQuestOutcome::html_only(page(
+            "Tombstone",
+            "A faint echo stirs near the grave of the fallen adventurer.",
+            &format!(
+                "{}<br>{}",
+                link(22, "summon_adventurer", "Summon the Ghost of Adventurer"),
+                link(22, "take_jewel", "Receive Jewel of Adventurer"),
+            ),
+        )),
+        (5, GHOST_ADVENTURER) => MidQuestOutcome::html_only(page(
             "Ghost of Adventurer",
             "Carry this green Jewel of Adventurer to the well and wake the Ghost of Umul.",
             &link(22, "take_jewel", "Receive Jewel of Adventurer"),
@@ -546,6 +557,13 @@ fn q22_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 .sound(SOUND_ITEMGET);
             out.with_html(page("High Priest Innocentin", "Show this letter to the Ghost of Adventurer.", ""))
         }
+        "summon_adventurer" if ctx.is_started() && cond == 5 && npc == TOMBSTONE_2 => {
+            let mut out = MidQuestOutcome::none();
+            if !ctx.has_owned_spawn(GHOST_ADVENTURER) {
+                out.spawn_at_npc(GHOST_ADVENTURER, SPAWN_TTL_MS);
+            }
+            out.with_html(page("Tombstone", "The Ghost of Adventurer materializes beside the grave.", ""))
+        }
         "take_jewel"
             if ctx.is_started() && cond == 5 && (npc == TOMBSTONE_2 || npc == GHOST_ADVENTURER) =>
         {
@@ -557,6 +575,9 @@ fn q22_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             let mut out = MidQuestOutcome::none();
             out.apply_step(step_spec(Vec::new(), gives, 0, 0, QuestStatus::Started, with_cond(ctx, 6)))
                 .sound(SOUND_ITEMGET);
+            if npc == TOMBSTONE_2 && !ctx.has_owned_spawn(GHOST_ADVENTURER) {
+                out.spawn_at_npc(GHOST_ADVENTURER, SPAWN_TTL_MS);
+            }
             out.with_html(page("Ghost of Adventurer", "Investigate the Well and defeat the Ghost of Umul.", ""))
         }
         "wake_umul" if ctx.is_started() && cond == 6 && npc == WELL_UMUL && ctx.has(JEWEL_OF_ADVENTURER_GREEN) => {
@@ -680,19 +701,19 @@ fn q23_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                 "",
             ));
         }
+        let starter = if npc_id == DORIAN {
+            "Dorian"
+        } else {
+            "High Priest Innocentin"
+        };
         return MidQuestOutcome::html_only(page(
-            "High Priest Innocentin",
+            starter,
             "Take this map and Silver Key to investigate the broken bookshelf for Lidia's diary and hairpin.",
             &link(23, "start", "Accept Lidia's Heart"),
         ));
     }
 
     match (ctx.cond(), npc_id) {
-        (1, INNOCENTIN) => MidQuestOutcome::html_only(page(
-            "High Priest Innocentin",
-            "Take the Map - Forest of the Dead and Silver Key to the Broken Bookshelf.",
-            &link(23, "give_key", "Receive Map and Silver Key"),
-        )),
         (2, BROKEN_BOOKSHELF_1) if ctx.has(SILVER_KEY) => MidQuestOutcome::html_only(page(
             "Broken Bookshelf",
             "A locked compartment clicks open to the Silver Key.",
@@ -707,7 +728,7 @@ fn q23_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                 link(23, "quiz_wrong", "Alfred von Hellmann"),
             ),
         )),
-        (4, INNOCENTIN) => MidQuestOutcome::html_only(page(
+        (4, INNOCENTIN) if ctx.has(LIDIAS_DIARY) && ctx.has(LIDIAS_HAIRPIN) => MidQuestOutcome::html_only(page(
             "High Priest Innocentin",
             "Who arranged the dark pact in her diary?",
             &format!(
@@ -715,6 +736,11 @@ fn q23_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                 link(23, "quiz2_ok", "The dark mage Nidrah"),
                 link(23, "quiz_wrong", "Priest Benedict"),
             ),
+        )),
+        (5, INNOCENTIN | BROKEN_BOOKSHELF_1) => MidQuestOutcome::html_only(page(
+            if npc_id == INNOCENTIN { "High Priest Innocentin" } else { "Broken Bookshelf" },
+            "The Ghost of von Hellmann awaits your word.",
+            &link(23, "summon_ghost", "Call forth the Ghost of von Hellmann"),
         )),
         (5, GHOST_VON_HELLMANN) => MidQuestOutcome::html_only(page(
             "Ghost of von Hellmann",
@@ -782,20 +808,11 @@ fn q23_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 with_cond(ctx, 2),
             ))
             .sound(SOUND_ACCEPT);
-            out.with_html(page("High Priest Innocentin", "Search the Broken Bookshelf using the Silver Key.", ""))
-        }
-        "give_key" if ctx.is_started() && cond == 1 && npc == INNOCENTIN => {
-            let mut gives = Vec::new();
-            if !ctx.has(MAP_FOREST_OF_DEAD) {
-                gives.push((MAP_FOREST_OF_DEAD, 1));
-            }
-            if !ctx.has(SILVER_KEY) {
-                gives.push((SILVER_KEY, 1));
-            }
-            let mut out = MidQuestOutcome::none();
-            out.apply_step(step_spec(Vec::new(), gives, 0, 0, QuestStatus::Started, with_cond(ctx, 2)))
-                .sound(SOUND_ITEMGET);
-            out.with_html(page("High Priest Innocentin", "Use the Silver Key on the Broken Bookshelf.", ""))
+            out.with_html(page(
+                if npc == DORIAN { "Dorian" } else { "High Priest Innocentin" },
+                "Search the Broken Bookshelf using the Silver Key.",
+                "",
+            ))
         }
         "open_desk" if ctx.is_started() && cond == 2 && npc == BROKEN_BOOKSHELF_1 && ctx.has(SILVER_KEY) => {
             let mut gives = Vec::new();
@@ -817,7 +834,13 @@ fn q23_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 "",
             ))
         }
-        "quiz1_ok" if ctx.is_started() && cond == 3 && npc == INNOCENTIN => {
+        "quiz1_ok"
+            if ctx.is_started()
+                && cond == 3
+                && npc == INNOCENTIN
+                && ctx.has(LIDIAS_DIARY)
+                && ctx.has(LIDIAS_HAIRPIN) =>
+        {
             let mut out = MidQuestOutcome::none();
             out.apply_step(step_spec(Vec::new(), Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 4)))
                 .sound(SOUND_MIDDLE);
@@ -831,11 +854,31 @@ fn q23_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 ),
             ))
         }
-        "quiz2_ok" if ctx.is_started() && cond == 4 && npc == INNOCENTIN => {
+        "quiz2_ok"
+            if ctx.is_started()
+                && cond == 4
+                && npc == INNOCENTIN
+                && ctx.has(LIDIAS_DIARY)
+                && ctx.has(LIDIAS_HAIRPIN) =>
+        {
             let mut out = MidQuestOutcome::none();
             out.apply_step(step_spec(Vec::new(), Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 5)))
                 .sound(SOUND_MIDDLE);
+            if !ctx.has_owned_spawn(GHOST_VON_HELLMANN) {
+                out.spawn_at_npc(GHOST_VON_HELLMANN, SPAWN_TTL_MS);
+            }
             out.with_html(page("High Priest Innocentin", "Speak once more with the Ghost of von Hellmann.", ""))
+        }
+        "summon_ghost" if ctx.is_started() && cond == 5 && (npc == INNOCENTIN || npc == BROKEN_BOOKSHELF_1) => {
+            let mut out = MidQuestOutcome::none();
+            if !ctx.has_owned_spawn(GHOST_VON_HELLMANN) {
+                out.spawn_at_npc(GHOST_VON_HELLMANN, SPAWN_TTL_MS);
+            }
+            out.with_html(page(
+                if npc == INNOCENTIN { "High Priest Innocentin" } else { "Broken Bookshelf" },
+                "The Ghost of von Hellmann appears before you.",
+                "",
+            ))
         }
         "ghost_ack" if ctx.is_started() && cond == 5 && npc == GHOST_VON_HELLMANN => {
             let mut out = MidQuestOutcome::none();
@@ -920,8 +963,13 @@ fn q24_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
                 "",
             ));
         }
+        let starter = if npc_id == BENEDICT {
+            "Priest Benedict"
+        } else {
+            "Dorian"
+        };
         return MidQuestOutcome::html_only(page(
-            "Dorian",
+            starter,
             "Place this Flower Bouquet upon Rose's Tombstone to honor the fallen.",
             &link(24, "start", "Accept Inhabitants of the Forest of the Dead"),
         ));
@@ -958,11 +1006,21 @@ fn q24_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "Seek out the Maid of Lidia in the forest tonight.",
             &link(24, "dorian_cross", "Show the Broken Silver Cross"),
         )),
-        (5, MAID_OF_LIDIA) => MidQuestOutcome::html_only(page(
-            "Maid of Lidia",
-            "Take Lidia's Letter and bring it to the Mysterious Wizard.",
-            &link(24, "maid_letter", "Receive Lidia's Letter"),
-        )),
+        (5, MAID_OF_LIDIA) => {
+            if !ctx.is_night {
+                MidQuestOutcome::html_only(page(
+                    "Maid of Lidia",
+                    "The maid speaks only after night falls over the Forest of the Dead.",
+                    "",
+                ))
+            } else {
+                MidQuestOutcome::html_only(page(
+                    "Maid of Lidia",
+                    "Take Lidia's Letter and bring it to the Mysterious Wizard.",
+                    &link(24, "maid_letter", "Receive Lidia's Letter"),
+                ))
+            }
+        }
         (6, MYSTERIOUS_WIZARD) => MidQuestOutcome::html_only(page(
             "Mysterious Wizard",
             "Hunt the Bone Snatchers, Bone Makers, Bone Shapers, Bone Collectors, and Bone Animators for a Suspicious Totem Doll.",
@@ -1060,9 +1118,12 @@ fn q24_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
                 with_cond(ctx, 5),
             ))
             .sound(SOUND_MIDDLE);
-            out.with_html(page("Dorian", "Seek the Maid of Lidia in the forest.", ""))
+            if ctx.is_night && !ctx.has_owned_spawn(MAID_OF_LIDIA) {
+                out.spawn_at_npc(MAID_OF_LIDIA, SPAWN_TTL_MS);
+            }
+            out.with_html(page("Dorian", "Seek the Maid of Lidia in the forest after nightfall.", ""))
         }
-        "maid_letter" if ctx.is_started() && cond == 5 && npc == MAID_OF_LIDIA => {
+        "maid_letter" if ctx.is_started() && cond == 5 && npc == MAID_OF_LIDIA && ctx.is_night => {
             let mut out = MidQuestOutcome::none();
             out.apply_step(step_spec(
                 Vec::new(),
@@ -1207,11 +1268,36 @@ fn q25_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "Folded neatly inside is Lidia's Dress.",
             &link(25, "take_dress", "Take Lidia's Dress"),
         )),
-        (7, MAID_OF_LIDIA) if ctx.has(LIDIAS_DRESS) => MidQuestOutcome::html_only(page(
-            "Maid of Lidia",
-            "Return the dress to keep Lidia's honor, or bring the truth to Hardin.",
-            &link(25, "finish_maid", "Honor Lidia (Earring + 2 Rings of Blessing)"),
-        )),
+        (6, MAID_OF_LIDIA) => {
+            if !ctx.is_night {
+                MidQuestOutcome::html_only(page(
+                    "Maid of Lidia",
+                    "Wait until night falls to find Rose's Coffin.",
+                    "",
+                ))
+            } else {
+                MidQuestOutcome::html_only(page(
+                    "Maid of Lidia",
+                    "Search the Coffin nearby for Lidia's Dress.",
+                    &link(25, "maid_send_coffin", "Reveal the Coffin"),
+                ))
+            }
+        }
+        (7, MAID_OF_LIDIA) if ctx.has(LIDIAS_DRESS) => {
+            if !ctx.is_night {
+                MidQuestOutcome::html_only(page(
+                    "Maid of Lidia",
+                    "Return after nightfall to place Lidia's spirit at rest.",
+                    "",
+                ))
+            } else {
+                MidQuestOutcome::html_only(page(
+                    "Maid of Lidia",
+                    "Return the dress to keep Lidia's honor, or bring the truth to Hardin.",
+                    &link(25, "finish_maid", "Honor Lidia (Earring + 2 Rings of Blessing)"),
+                ))
+            }
+        }
         (7, HARDIN) if ctx.has(CONTRACT) => MidQuestOutcome::html_only(page(
             "Hardin",
             "So you uncovered the Benandanti pact. Decide how this story ends.",
@@ -1299,10 +1385,15 @@ fn q25_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             .sound(SOUND_ITEMGET);
             out.with_html(page("Broken Bookshelf", "Speak with the Maid of Lidia after nightfall.", ""))
         }
-        "maid_send_coffin" if ctx.is_started() && cond == 5 && npc == MAID_OF_LIDIA && ctx.is_night => {
+        "maid_send_coffin" if ctx.is_started() && (cond == 5 || cond == 6) && npc == MAID_OF_LIDIA && ctx.is_night => {
             let mut out = MidQuestOutcome::none();
-            out.apply_step(step_spec(Vec::new(), Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 6)))
-                .sound(SOUND_MIDDLE);
+            if cond == 5 {
+                out.apply_step(step_spec(Vec::new(), Vec::new(), 0, 0, QuestStatus::Started, with_cond(ctx, 6)))
+                    .sound(SOUND_MIDDLE);
+            }
+            if !ctx.has_owned_spawn(COFFIN) {
+                out.spawn_at_npc(COFFIN, SPAWN_TTL_MS);
+            }
             out.with_html(page("Maid of Lidia", "Retrieve Lidia's Dress from the Coffin.", ""))
         }
         "take_dress" if ctx.is_started() && cond == 6 && npc == COFFIN => {
@@ -1319,7 +1410,11 @@ fn q25_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             out.with_html(page("Coffin", "Return to the Maid of Lidia or speak with Hardin.", ""))
         }
         "finish_maid"
-            if ctx.is_started() && cond == 7 && npc == MAID_OF_LIDIA && ctx.has(LIDIAS_DRESS) =>
+            if ctx.is_started()
+                && cond == 7
+                && npc == MAID_OF_LIDIA
+                && ctx.is_night
+                && ctx.has(LIDIAS_DRESS) =>
         {
             // Retain `Contract` (7066) as a readable keepsake on the Maid path (matches C4).
             let takes = vec![(LIDIAS_DRESS, 1)];
@@ -1433,13 +1528,13 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             start_npcs: Q23_START_NPCS,
             kill_npcs: &[],
             quest_items: Q23_QUEST_ITEMS,
-            quest_spawns: &[],
+            quest_spawns: Q23_QUEST_SPAWNS,
             has_on_kill: false,
             has_on_abort: true,
             needs_adena_rate: true,
             needs_nearby_talk_npc: false,
             needs_active_npc_talk: true,
-            needs_owned_spawns: false,
+            needs_owned_spawns: true,
             needs_pk_and_sin_eater: false,
             needs_active_quest_count: false,
         }),
@@ -1450,13 +1545,13 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             start_npcs: Q24_START_NPCS,
             kill_npcs: Q24_KILL_NPCS,
             quest_items: Q24_QUEST_ITEMS,
-            quest_spawns: &[],
+            quest_spawns: Q24_QUEST_SPAWNS,
             has_on_kill: true,
             has_on_abort: true,
             needs_adena_rate: false,
             needs_nearby_talk_npc: false,
             needs_active_npc_talk: true,
-            needs_owned_spawns: false,
+            needs_owned_spawns: true,
             needs_pk_and_sin_eater: false,
             needs_active_quest_count: false,
         }),
@@ -1496,13 +1591,14 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         (22, "begin_rite" | "summon_priest") => MidEventNpcs::One(TIFAREN),
         (22, "priest_done") => MidEventNpcs::One(GHOST_PRIEST),
         (22, "innocentin_letter" | "finish") => MidEventNpcs::One(INNOCENTIN),
-        (22, "take_jewel") => MidEventNpcs::Many(&[TOMBSTONE_2, GHOST_ADVENTURER]),
+        (22, "take_jewel" | "summon_adventurer") => MidEventNpcs::Many(&[TOMBSTONE_2, GHOST_ADVENTURER]),
         (22, "wake_umul") => MidEventNpcs::One(WELL_UMUL),
         (22, "well_clue") => MidEventNpcs::Many(&[WELL_UMUL, GHOST_ADVENTURER]),
         (22, "take_box") => MidEventNpcs::One(RUST_BOX_1),
 
         (23, "start") => MidEventNpcs::Many(Q23_START_NPCS),
-        (23, "give_key" | "quiz1_ok" | "quiz2_ok" | "quiz_wrong") => MidEventNpcs::One(INNOCENTIN),
+        (23, "quiz1_ok" | "quiz2_ok" | "quiz_wrong") => MidEventNpcs::One(INNOCENTIN),
+        (23, "summon_ghost") => MidEventNpcs::Many(&[INNOCENTIN, BROKEN_BOOKSHELF_1]),
         (23, "open_desk") => MidEventNpcs::One(BROKEN_BOOKSHELF_1),
         (23, "ghost_ack") => MidEventNpcs::One(GHOST_VON_HELLMANN),
         (23, "stone_read") => MidEventNpcs::One(TOMBSTONE_2),
