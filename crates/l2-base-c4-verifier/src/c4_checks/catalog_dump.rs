@@ -4040,7 +4040,8 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         }
     }
     if siege_ast.called_fns.contains("cast_seal_of_ruler")
-        && siege_ast.called_fns.contains("check_seal_of_ruler")
+        && (siege_ast.called_fns.contains("check_seal_of_ruler")
+            || siege_ast.called_fns.contains("check_seal_of_ruler_within"))
     {
         effect_ops.insert("i_holything_possess".to_string());
     }
@@ -4850,7 +4851,8 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         operate_conds.insert("op_sweeper".to_string());
     }
     if ast.called_fns.contains("cast_seal_of_ruler")
-        && ast.called_fns.contains("check_seal_of_ruler")
+        && (ast.called_fns.contains("check_seal_of_ruler")
+            || ast.called_fns.contains("check_seal_of_ruler_within"))
     {
         operate_conds.insert("possess_holything".to_string());
     }

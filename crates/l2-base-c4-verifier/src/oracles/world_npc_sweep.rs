@@ -298,6 +298,45 @@ pub fn collect_active_quest_npc_ids(data_dir: &Path) -> Result<BTreeSet<i32>, St
     Ok(ids)
 }
 
+fn load_seven_signs_festival_guide_locations(
+    data_dir: &Path,
+) -> Result<Vec<(i32, (i32, i32, i32))>, String> {
+    let path = data_dir.join("World").join("c4_seven_signs.json");
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let Some(locations) = val.get("locations").and_then(Value::as_object) else {
+        return Ok(Vec::new());
+    };
+    let mut guides = Vec::new();
+    for (key, value) in locations {
+        let Ok(id) = key.parse::<i32>() else {
+            continue;
+        };
+        if !((8127..=8131).contains(&id) || (8137..=8141).contains(&id)) {
+            continue;
+        }
+        let Some(points) = value.as_array() else {
+            continue;
+        };
+        let first_coord = points.iter().find_map(|point| {
+            let parts = point.as_array()?;
+            let x = i32::try_from(parts.first()?.as_i64()?).ok()?;
+            let y = i32::try_from(parts.get(1)?.as_i64()?).ok()?;
+            let z = i32::try_from(parts.get(2)?.as_i64()?).ok()?;
+            Some((x, y, z))
+        });
+        if let Some(coord) = first_coord {
+            guides.push((id, coord));
+        }
+    }
+    guides.sort_by_key(|(id, _)| *id);
+    Ok(guides)
+}
+
 fn load_full_npc_templates(data_dir: &Path) -> Result<BTreeMap<i32, WorldNpcTemplate>, String> {
     let mut out = BTreeMap::new();
     let npcs_dir = data_dir.join("Npcs");
@@ -393,6 +432,17 @@ fn load_full_npc_templates(data_dir: &Path) -> Result<BTreeMap<i32, WorldNpcTemp
             name: name.to_string(),
             title: title.to_string(),
             kind: kind.to_string(),
+            hostile: false,
+        });
+    }
+    // Seven Signs Festival Guides (Q635 acolytes) are synthesized from c4_seven_signs.json#locations.
+    for (sid, _) in load_seven_signs_festival_guide_locations(data_dir)? {
+        out.entry(sid).or_insert_with(|| WorldNpcTemplate {
+            self_id: sid,
+            display_id: None,
+            name: "Festival Guide".to_string(),
+            title: String::new(),
+            kind: "Npc".to_string(),
             hostile: false,
         });
     }
@@ -570,6 +620,9 @@ fn load_first_spawn_coords(
     }
     for &(sid, _, _, _, x, y, z) in DYNAMIC_RUNTIME_SPAWNS {
         spawns.entry(sid).or_insert((x, y, z));
+    }
+    for (sid, coord) in load_seven_signs_festival_guide_locations(data_dir)? {
+        spawns.entry(sid).or_insert(coord);
     }
     Ok((spawns, territory_spots))
 }

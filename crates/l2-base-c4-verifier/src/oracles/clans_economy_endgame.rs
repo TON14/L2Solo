@@ -2581,6 +2581,22 @@ fn load_npc_templates_map(data_dir: &Path) -> Result<(HashMap<i32, Value>, HashS
     Ok((templates, raid_boss_ids))
 }
 
+/// Dynamic Rift, Four Sepulchers, and quest-summoned `template.raidBoss == true` templates
+/// present in `data/Npcs/c4_missing_active_npcs.json` (14):
+/// - Quest-summoned bosses (4): `10290` (Daemon of Hundred Eyes), `10296` (Icicle King Umpaloopa),
+///   `10306` (Flame Spirit Nastron), `10316` (Water Spirit Ashutar).
+/// - Dimensional Rift Anakazel bosses (6): `10333..=10338`.
+/// - Four Sepulchers Halisha bosses (4): `10339`, `10342`, `10346`, `10349`.
+const NON_STATIC_RAID_BOSS_IDS: &[i32] = &[
+    10290, 10296, 10306, 10316, 10333, 10334, 10335, 10336, 10337, 10338, 10339, 10342, 10346,
+    10349,
+];
+
+/// Deferred Valakas-approach `template.raidBoss == true` templates present in
+/// `data/Npcs/c4_missing_active_npcs.json` without static spawn rows yet (5):
+/// `13122`, `13125`, `13128`, `13129`, `13132`.
+const DEFERRED_UNSPAWNED_RAID_BOSS_IDS: &[i32] = &[13122, 13125, 13128, 13129, 13132];
+
 fn audit_raid_boss_spawns_catalog(data_dir: &Path) -> Result<RaidSpawnCatalogAudit, String> {
     let (templates, raid_boss_tmpl_ids) = load_npc_templates_map(data_dir)?;
     let is_grand_boss = |sid: i32| {
@@ -2666,16 +2682,29 @@ fn audit_raid_boss_spawns_catalog(data_dir: &Path) -> Result<RaidSpawnCatalogAud
             .iter()
             .copied()
             .partition(|&sid| is_grand_boss(sid));
-    if seen_ids != regular_raid_boss_tmpl_ids {
-        let mut missing: Vec<i32> = regular_raid_boss_tmpl_ids
+    let expected_static_raid_boss_ids: HashSet<i32> = regular_raid_boss_tmpl_ids
+        .iter()
+        .copied()
+        .filter(|sid| {
+            !NON_STATIC_RAID_BOSS_IDS.contains(sid)
+                && !DEFERRED_UNSPAWNED_RAID_BOSS_IDS.contains(sid)
+        })
+        .collect();
+    if seen_ids != expected_static_raid_boss_ids {
+        let mut missing: Vec<i32> = expected_static_raid_boss_ids
             .difference(&seen_ids)
             .copied()
             .collect();
         missing.sort_unstable();
+        let mut extra: Vec<i32> = seen_ids
+            .difference(&expected_static_raid_boss_ids)
+            .copied()
+            .collect();
+        extra.sort_unstable();
         return Err(format!(
-            "raid boss spawn set ({}) != regular template.raidBoss set ({}), missing={missing:?}",
+            "raid boss spawn set ({}) != expected static regular template.raidBoss set ({}), missing={missing:?}, extra={extra:?}",
             seen_ids.len(),
-            regular_raid_boss_tmpl_ids.len()
+            expected_static_raid_boss_ids.len()
         ));
     }
     if !grand_boss_tmpl_ids.is_empty() {
@@ -2735,7 +2764,11 @@ fn audit_raid_boss_spawns_catalog(data_dir: &Path) -> Result<RaidSpawnCatalogAud
             .map_err(|_| "minion minionId out of i32".to_string())?;
         let min_n = req_i64(row, "min", "Minions/c4_raid_bosses.json")?;
         let max_n = req_i64(row, "max", "Minions/c4_raid_bosses.json")?;
-        if !seen_ids.contains(&boss_id) {
+        if !seen_ids.contains(&boss_id)
+            && !((NON_STATIC_RAID_BOSS_IDS.contains(&boss_id)
+                || DEFERRED_UNSPAWNED_RAID_BOSS_IDS.contains(&boss_id))
+                && regular_raid_boss_tmpl_ids.contains(&boss_id))
+        {
             return Err(format!("Minions/c4_raid_bosses.json: bossId={boss_id} not in raid spawns"));
         }
         if !templates.contains_key(&minion_id) {
@@ -6222,9 +6255,9 @@ fn audit_shop_price_and_item_snapshot(config: &OracleConfig) -> Result<String, S
             }
             compared += 1;
             if (990..=1000).contains(&id) {
-                if snap_price != Some(37) || snap_weight != Some(60) || l_price != Some(0) || l_mass != Some(0) {
+                if snap_price != Some(37) || snap_weight != Some(60) || l_price != Some(37) || l_mass != Some(60) {
                     return Err(format!(
-                        "intentional Other.Quest item {id} changed: local=({l_price:?},{l_mass:?}) snap=({snap_price:?},{snap_weight:?}) want local=(0,0) snap=(37,60)"
+                        "Other.Quest item {id} changed: local=({l_price:?},{l_mass:?}) snap=({snap_price:?},{snap_weight:?}) want (37,60)"
                     ));
                 }
                 continue;
@@ -6269,9 +6302,9 @@ fn audit_shop_price_and_item_snapshot(config: &OracleConfig) -> Result<String, S
     }
     for qid in 990i64..=1000 {
         let got = local_by_id.get(&qid).copied();
-        if got != Some((Some(0), Some(0))) {
+        if got != Some((Some(37), Some(60))) {
             return Err(format!(
-                "intentional Other.Quest item {qid} expected price=0/mass=0, got={got:?}"
+                "Other.Quest item {qid} expected price=37/mass=60, got={got:?}"
             ));
         }
     }
@@ -18872,7 +18905,7 @@ mod tests {
         let rb_cat = audit_raid_boss_spawns_catalog(&cfg.data_dir).unwrap();
         assert_eq!(rb_cat.standard_count, 174);
         assert_eq!(rb_cat.low_level_count, 5);
-        assert_eq!(rb_cat.minion_row_count, 284);
+        assert_eq!(rb_cat.minion_row_count, 311);
         assert!(audit_clan_hall_functions_and_support(&cfg).is_ok());
         assert!(audit_recipe_catalog_present(&cfg).is_ok());
         assert!(audit_recipe_snapshot(&cfg).is_ok());

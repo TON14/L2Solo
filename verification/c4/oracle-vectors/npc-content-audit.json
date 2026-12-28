@@ -160,12 +160,12 @@
         "source": "data/Npcs/*.json raidBoss flags and Minions/*.json + grand-boss minions"
       },
       "expected": {
-        "raidBossRows": 186,
-        "minionIds": 293,
-        "minionIdsResolvedToTemplates": 293,
+        "raidBossRows": 205,
+        "minionIds": 320,
+        "minionIdsResolvedToTemplates": 320,
         "unresolvedMinionIds": [],
-        "affectedUnion": 479,
-        "discoveryExpected": 479,
+        "affectedUnion": 525,
+        "discoveryExpected": 525,
         "scale": 0.75,
         "sample10001": {
           "selfId": 10001,
@@ -713,13 +713,13 @@
       "arithmetic": "data_census",
       "inputs": {
         "liveDeclarativeQuests": 41,
-        "distinctReferencedNpcs": 182
+        "distinctReferencedNpcs": 185
       },
       "expected": {
         "templatesMissing": 0,
         "spawnsMissing": 0,
         "checkedQuests": 41,
-        "expectedRefs": 182
+        "expectedRefs": 185
       },
       "provenance": {
         "method": "reference_data_audit",
