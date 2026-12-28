@@ -3142,11 +3142,9 @@ pub fn decode_walk_and_run(buf: &[u8]) -> Result<(i32, i32), DecodeError> {
     Ok((r.read_d()?, r.read_d()?))
 }
 
-pub fn decode_friend_recv_request(buf: &[u8]) -> Result<(String, i32), DecodeError> {
+pub fn decode_friend_recv_request(buf: &[u8]) -> Result<String, DecodeError> {
     let mut r = begin_decode(buf, 0x7d)?;
-    let name = r.read_s()?;
-    let trailing = r.read_d()?;
-    Ok((name, trailing))
+    Ok(r.read_s()?)
 }
 
 pub fn decode_friend_list(buf: &[u8]) -> Result<Vec<(i32, String, bool, i32)>, DecodeError> {
@@ -3840,12 +3838,14 @@ pub struct DoorStatusUpdatePacket {
     pub hp: i32,
 }
 
-/// Decoded `AskJoinAlly` (`0xa8`) -> `(requestor_id, requestor_name)`.
-pub fn decode_ask_join_ally(buf: &[u8]) -> Result<(i32, String), DecodeError> {
+/// Decoded `AskJoinAlly` (`0xa8`, `cdSSS`) -> `(requestor_id, requestor_clan_name, ally_name, requestor_name)`.
+pub fn decode_ask_join_ally(buf: &[u8]) -> Result<(i32, String, String, String), DecodeError> {
     let mut r = begin_decode(buf, 0xa8)?;
     let requestor_id = r.read_d()?;
+    let requestor_clan_name = r.read_s()?;
+    let ally_name = r.read_s()?;
     let requestor_name = r.read_s()?;
-    Ok((requestor_id, requestor_name))
+    Ok((requestor_id, requestor_clan_name, ally_name, requestor_name))
 }
 
 /// Decoded `AllyCrest` (`0xae`) -> `(crest_id, bytes)`.
@@ -4208,10 +4208,9 @@ pub struct ExFishingStartPacket {
     pub x: i32,
     pub y: i32,
     pub z: i32,
-    pub is_night_lure: bool,
 }
 
-/// Decodes `ExFishingStart` (`0xfe 0x13`, 24 bytes `(ch)dddddc`).
+/// Decodes `ExFishingStart` (`0xfe 0x13`, 23 bytes `(ch)ddddd`).
 pub fn decode_ex_fishing_start(buf: &[u8]) -> Result<ExFishingStartPacket, DecodeError> {
     let mut r = begin_decode(buf, 0xfe)?;
     let sub = r.read_h()?;
@@ -4227,7 +4226,6 @@ pub fn decode_ex_fishing_start(buf: &[u8]) -> Result<ExFishingStartPacket, Decod
         x: r.read_d()?,
         y: r.read_d()?,
         z: r.read_d()?,
-        is_night_lure: r.read_c()? != 0,
     })
 }
 
@@ -4262,10 +4260,9 @@ pub struct ExFishingStartCombatPacket {
     pub hp: i32,
     pub mode: u8,
     pub lure_type: u8,
-    pub is_deceptive: bool,
 }
 
-/// Decodes `ExFishingStartCombat` (`0xfe 0x15`).
+/// Decodes `ExFishingStartCombat` (`0xfe 0x15`, `chdddcc`).
 pub fn decode_ex_fishing_start_combat(
     buf: &[u8],
 ) -> Result<ExFishingStartCombatPacket, DecodeError> {
@@ -4283,11 +4280,10 @@ pub fn decode_ex_fishing_start_combat(
         hp: r.read_d()?,
         mode: r.read_c()?,
         lure_type: r.read_c()?,
-        is_deceptive: r.read_c()? != 0,
     })
 }
 
-/// Decoded `ExFishingHpRegen` (`0xfe 0x16`).
+/// Decoded `ExFishingHpRegen` (`0xfe 0x16`, `chdddcccd`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExFishingHpRegenPacket {
     pub object_id: i32,
@@ -4297,10 +4293,9 @@ pub struct ExFishingHpRegenPacket {
     pub good_use: u8,
     pub anim: u8,
     pub penalty: i32,
-    pub hp_bar_color: u8,
 }
 
-/// Decodes `ExFishingHpRegen` (`0xfe 0x16`).
+/// Decodes `ExFishingHpRegen` (`0xfe 0x16`, `chdddcccd`).
 pub fn decode_ex_fishing_hp_regen(buf: &[u8]) -> Result<ExFishingHpRegenPacket, DecodeError> {
     let mut r = begin_decode(buf, 0xfe)?;
     let sub = r.read_h()?;
@@ -4318,7 +4313,6 @@ pub fn decode_ex_fishing_hp_regen(buf: &[u8]) -> Result<ExFishingHpRegenPacket, 
         good_use: r.read_c()?,
         anim: r.read_c()?,
         penalty: r.read_d()?,
-        hp_bar_color: r.read_c()?,
     })
 }
 
@@ -4488,9 +4482,10 @@ pub struct RecipeShopItemInfoPacket {
     pub mp: i32,
     pub max_mp: i32,
     pub status: i32,
+    pub cost: i32,
 }
 
-/// Decodes `RecipeShopItemInfo` (`0xda`).
+/// Decodes `RecipeShopItemInfo` (`0xda`, `cdddddd`).
 pub fn decode_recipe_shop_item_info(
     buf: &[u8],
 ) -> Result<RecipeShopItemInfoPacket, DecodeError> {
@@ -4501,6 +4496,7 @@ pub fn decode_recipe_shop_item_info(
         mp: r.read_d()?,
         max_mp: r.read_d()?,
         status: r.read_d()?,
+        cost: r.read_d()?,
     })
 }
 

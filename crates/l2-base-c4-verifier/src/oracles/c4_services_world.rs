@@ -5799,9 +5799,9 @@ fn check_d9_friend_list(
             .wait_packet(sb, timeout, |p| p.opcode == Some(0x7d))
             .map_err(|e| fail_ev("target missing AskJoinFriend(0x7d)", e))?;
         if decode_friend_recv_request(&inv.body).map_err(|e| fail_msg(format!("{e}")))?
-            != ("HeadlessFrOne".to_string(), 0)
+            != "HeadlessFrOne"
         {
-            return Err(fail_msg("AskJoinFriend(0x7d) payload mismatch (expected name + trailing 0)"));
+            return Err(fail_msg("AskJoinFriend(0x7d) payload mismatch (expected requestor name)"));
         }
         wait_sysmsg(b, sb, 168, "friend request received")?;
         b.answer_friend_invite(0).map_err(fail_msg)?;

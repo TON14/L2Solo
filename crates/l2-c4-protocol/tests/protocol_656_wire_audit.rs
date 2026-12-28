@@ -315,7 +315,7 @@ fn char_info_0x03_npc_info_0x16_and_pet_info_0xb1_exact_c4_656_layouts() {
     }
     pi[0] = 2;
     pi[2] = 12_077;
-    pi[38] = 40_000; // rideable overflow -> clamp to i16::MAX
+    pi[38] = 40_000; // rideable encoded as full i32 (no i16 clamp)
     let pbuf = encode_pet_info(&pi, 10.0, 20.0, "Wolf", "Master");
     let mut pr = PacketReader::new(&pbuf);
     assert_eq!(pr.opcode(), Some(0xb1));

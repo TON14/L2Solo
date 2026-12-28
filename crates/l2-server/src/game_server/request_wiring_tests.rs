@@ -1281,13 +1281,14 @@ fn live_simple_wired_requests_over_tcp() {
     assert_eq!(ui[0], 0x04, "Appeared -> UserInfo");
     expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
-    // ShowMap (0xcd) -> ShowMiniMap (0x9d, cdc) with map 1665 and Seven Signs period byte.
+    // ShowMap (0xcd) -> ShowMiniMap (0x9d, cdc) with map 1665 and exact live Seven Signs period byte.
+    env.server.runtime.state.lock().unwrap().sim.seven_signs.period = 2;
     c.send_packet(packet(0xcd, &[]));
     let map_pkt = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(map_pkt[0], 0x9d);
     let mut mr = PacketReader::new(&map_pkt);
     assert_eq!(mr.read_d().unwrap(), 1665);
-    let _period = mr.read_c().unwrap();
+    assert_eq!(mr.read_c().unwrap(), 2, "ShowMiniMap must carry live Seven Signs period");
 
     // UserCommand 88 -> clan-war list system Speak (kind 10); command 0 is silent.
     c.send_packet(d_packet(0xaa, 88));
@@ -1437,7 +1438,7 @@ fn live_simple_wired_requests_over_tcp() {
         expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
     }
     let mut other_sub = vec![0xd0];
-    push_h(&mut other_sub, 3);
+    push_h(&mut other_sub, 0x00ff);
     c.send_packet(other_sub);
     expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
@@ -1975,7 +1976,7 @@ fn live_unimplemented_request_families_return_correct_guards_over_tcp() {
     ];
     {
         let mut other = vec![0xd0];
-        push_h(&mut other, 3);
+        push_h(&mut other, 0x00ff);
         silent.push(other);
     }
     // Unknown ActionUse id is an explicit no-op (matches JS default branch).

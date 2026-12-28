@@ -965,6 +965,43 @@ mod tests {
         assert_eq!(or_.read_d().unwrap(), 0);
         assert_eq!(or_.read_d().unwrap(), 0);
 
+        let ci = encode_cipher_init([1, 2, 3, 4, 5, 6, 7, 8]);
+        let mut cir = PacketReader::new(&ci);
+        assert_eq!(cir.opcode(), Some(0x00));
+        assert_eq!(cir.read_c().unwrap(), 1);
+        assert_eq!(cir.read_d().unwrap(), i32::from_le_bytes([1, 2, 3, 4]));
+        assert_eq!(cir.read_d().unwrap(), i32::from_le_bytes([5, 6, 7, 8]));
+        assert_eq!(cir.read_d().unwrap(), 0);
+
+        for (pkt, expected_ok) in [(encode_restart(), 1), (encode_restart_denied(), 0)] {
+            let mut rsr = PacketReader::new(&pkt);
+            assert_eq!(rsr.opcode(), Some(0x5f));
+            assert_eq!(rsr.read_d().unwrap(), expected_ok);
+            assert_eq!(rsr.read_s().unwrap(), "");
+        }
+
+        let sr = encode_stop_rotation(77, 16384, 300);
+        let mut srr = PacketReader::new(&sr);
+        assert_eq!(srr.opcode(), Some(0x63));
+        assert_eq!(srr.read_d().unwrap(), 77);
+        assert_eq!(srr.read_d().unwrap(), 16384);
+        assert_eq!(srr.read_d().unwrap(), 300);
+        assert_eq!(srr.read_d().unwrap(), 0);
+
+        let sm = encode_show_map_with_period(1665, 2);
+        let mut smr = PacketReader::new(&sm);
+        assert_eq!(smr.opcode(), Some(0x9d));
+        assert_eq!(smr.read_d().unwrap(), 1665);
+        assert_eq!(smr.read_c().unwrap(), 2);
+
+        for (winner, expected_byte) in [(0, 0u8), (1, 1), (2, 2), (99, 0)] {
+            let sky = encode_signs_sky(winner);
+            let mut skr = PacketReader::new(&sky);
+            assert_eq!(skr.opcode(), Some(0xf8));
+            assert_eq!(skr.read_c().unwrap(), expected_byte);
+            assert_eq!(skr.read_c().unwrap(), 1);
+        }
+
         let ret = encode_observation_return(147472, -55232, -2728);
         let mut rr = PacketReader::new(&ret);
         assert_eq!(rr.opcode(), Some(0xe0));

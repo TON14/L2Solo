@@ -1497,19 +1497,22 @@ exit 127\n",
             }
         }
 
-        // ExFishingStart (0xfe 0x13, 24 bytes (ch)dddddc) & ex_sub_opcode
-        let mut fs_pkt = PacketWriter::new(0xfe);
-        fs_pkt.write_h(0x13).write_d(5).write_d(1).write_d(100).write_d(200).write_d(-3000).write_c(1);
-        let fs_b = fs_pkt.finish(false);
+        // ExFishingStart (0xfe 0x13, 23 bytes (ch)ddddd) & ex_sub_opcode
+        let mut fs_b = Vec::with_capacity(23);
+        fs_b.push(0xfe);
+        fs_b.extend_from_slice(&0x13i16.to_le_bytes());
+        for v in [5i32, 1, 100, 200, -3000] {
+            fs_b.extend_from_slice(&v.to_le_bytes());
+        }
         if ex_sub_opcode(&fs_b) != Some(0x13) {
             return Err("ex_sub_opcode mismatch".to_string());
         }
         let fs_d = decode_ex_fishing_start(&fs_b).map_err(|e| format!("fishing_start: {e}"))?;
-        if fs_d.object_id != 5 || fs_d.x != 100 || !fs_d.is_night_lure {
+        if fs_d.object_id != 5 || fs_d.fish_type != 1 || fs_d.x != 100 || fs_d.y != 200 || fs_d.z != -3000 {
             return Err(format!("fishing_start mismatch: {fs_d:?}"));
         }
-        if decode_ex_fishing_start(&fs_b[..23]).is_ok() {
-            return Err("truncated 23-byte ex_fishing_start must fail".to_string());
+        if decode_ex_fishing_start(&fs_b[..22]).is_ok() {
+            return Err("truncated 22-byte ex_fishing_start must fail".to_string());
         }
         if decode_ex_fishing_start(&[0xfe, 0x14, 0x00, 0, 0, 0, 0]).is_ok() {
             return Err("wrong ex fishing subopcode must fail".to_string());

@@ -1044,9 +1044,6 @@ impl GameRuntime {
             GameRequest::HtmlLink { link } => {
                 self.on_html_link(state, conn_id, &link, outbound);
             }
-            GameRequest::RequestLinkHtml { link } => {
-                self.on_html_link(state, conn_id, &link, outbound);
-            }
             GameRequest::Purchase(req) => {
                 self.on_purchase(state, conn_id, req, outbound);
             }
@@ -1108,9 +1105,6 @@ impl GameRuntime {
             }
             GameRequest::UseItem { id, .. } => {
                 self.on_use_item(state, conn_id, id, outbound);
-            }
-            GameRequest::EquipItem { object_id, .. } => {
-                self.on_use_item(state, conn_id, object_id, outbound);
             }
             GameRequest::EnchantItem { object_id } => {
                 self.on_enchant_item(state, conn_id, object_id, outbound);
@@ -1507,7 +1501,11 @@ impl GameRuntime {
             }
             // Decoded C4 656 interactive requests whose server subsystem is not yet wired:
             // respond with ActionFailed while in-world so clients never hang waiting.
-            GameRequest::GetItem { .. }
+            // Note: EquipItem (0x10) must not route to on_use_item (which consumes items/unequips),
+            // and RequestLinkHtml (0x20) must not route to 0x21 bypass execution.
+            GameRequest::EquipItem { .. }
+            | GameRequest::RequestLinkHtml { .. }
+            | GameRequest::GetItem { .. }
             | GameRequest::CreatePledge { .. }
             | GameRequest::DismissPledge
             | GameRequest::RestoreCharacter { .. }

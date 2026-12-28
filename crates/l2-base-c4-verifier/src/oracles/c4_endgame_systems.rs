@@ -425,10 +425,10 @@ fn check_4_14_fishing_wire_packets(
         .map_err(|e| fail_ev("live Fishing (1312) did not emit ExFishingStart (0xfe:0x13)", e))?;
     let start_dec = decode_ex_fishing_start(&start_pkt.body)
         .map_err(|e| fail_ev("invalid ExFishingStart (0xfe:0x13) payload", format!("{e}")))?;
-    if start_dec.object_id != c1_obj_id || start_dec.is_night_lure {
+    if start_dec.object_id != c1_obj_id {
         return Err(fail_ev(
             "ExFishingStart fields invalid for C4",
-            format!("{start_dec:?} want_obj={c1_obj_id}, want_is_night_lure=false"),
+            format!("{start_dec:?} want_obj={c1_obj_id}"),
         ));
     }
 
@@ -448,7 +448,6 @@ fn check_4_14_fishing_wire_packets(
         || combat_dec.time_sec <= 0
         || combat_dec.mode > 1
         || combat_dec.lure_type != want_lure_type
-        || combat_dec.is_deceptive
     {
         return Err(fail_ev(
             "ExFishingStartCombat fields invalid for C4",
@@ -482,7 +481,6 @@ fn check_4_14_fishing_wire_packets(
                 })?;
                 if rg.object_id != c1_obj_id
                     || rg.hp_mode > 1
-                    || rg.hp_bar_color != 0
                     || rg.penalty != 0
                 {
                     return Err(fail_ev(
@@ -537,7 +535,6 @@ fn check_4_14_fishing_wire_packets(
                     })?;
                     if rg.object_id != c1_obj_id
                         || rg.hp_mode > 1
-                        || rg.hp_bar_color != 0
                         || rg.penalty != 0
                     {
                         return Err(fail_ev(
@@ -1866,11 +1863,8 @@ fn check_fishing_full_catch_loop(
                             .is_ok_and(|st| st.object_id == obj_id)
                 })
                 .map_err(|e| fail_ev("missing ExFishingStart (0xfe:0x13)", e))?;
-            let start_dec =
+            let _start_dec =
                 decode_ex_fishing_start(&start_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-            if start_dec.is_night_lure {
-                return Err(fail_ev("ExFishingStart is_night_lure must be false in C4", format!("{start_dec:?}")));
-            }
             let combat_pkt = c
                 .wait_packet(s_cast, Duration::from_secs(22), |p| {
                     ex_sub_opcode(&p.body) == Some(0x15)
@@ -1885,7 +1879,6 @@ fn check_fishing_full_catch_loop(
                 || combat_dec.time_sec <= 0
                 || combat_dec.mode > 1
                 || combat_dec.lure_type != want_lure_type
-                || combat_dec.is_deceptive
             {
                 return Err(fail_ev(
                     "invalid ExFishingStartCombat (0xfe:0x15)",
@@ -2021,7 +2014,7 @@ fn check_fishing_full_catch_loop(
                         if rg.object_id != obj_id {
                             continue;
                         }
-                        if rg.hp_mode > 1 || rg.hp_bar_color != 0 || rg.penalty != 0 {
+                        if rg.hp_mode > 1 || rg.penalty != 0 {
                             return Err(fail_ev(
                                 "invalid ExFishingHpRegen (0xfe:0x16) field",
                                 format!("{rg:?}"),
@@ -14006,14 +13999,16 @@ fn request_ally_info(c: &mut C4WireClient) -> Result<(), String> {
     c.send_packet(PacketWriter::new(0x8e))
 }
 
-fn decode_ask_join_ally_pkt(buf: &[u8]) -> Option<(i32, String)> {
+fn decode_ask_join_ally_pkt(buf: &[u8]) -> Option<(i32, String, String, String)> {
     if buf.first() != Some(&0xa8) {
         return None;
     }
     let mut r = PacketReader::new(buf);
     let requestor_id = r.read_d().ok()?;
+    let requestor_clan_name = r.read_s().ok()?;
+    let ally_name = r.read_s().ok()?;
     let requestor_name = r.read_s().ok()?;
-    Some((requestor_id, requestor_name))
+    Some((requestor_id, requestor_clan_name, ally_name, requestor_name))
 }
 
 fn decode_ally_crest_pkt(buf: &[u8]) -> Option<(i32, Vec<u8>)> {
@@ -14928,7 +14923,14 @@ fn check_d7_alliance_full_lifecycle(
         let ask_pkt = c2
             .wait_packet(seq_ask_dec, timeout, |p| p.opcode == Some(0xa8))
             .map_err(|e| fail_ev("wait AskJoinAlly 0xa8 (decline)", e))?;
-        if decode_ask_join_ally_pkt(&ask_pkt.body) != Some((c1_id, CHAR_1.to_string())) {
+        if decode_ask_join_ally_pkt(&ask_pkt.body)
+            != Some((
+                c1_id,
+                clan_a_name.to_string(),
+                ally_name.to_string(),
+                CHAR_1.to_string(),
+            ))
+        {
             return Err(fail_ev(
                 "AskJoinAlly 0xa8 payload mismatch",
                 format!("{:?}", decode_ask_join_ally_pkt(&ask_pkt.body)),

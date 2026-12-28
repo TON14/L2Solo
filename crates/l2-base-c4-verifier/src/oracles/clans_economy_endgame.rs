@@ -6851,11 +6851,8 @@ fn verify_fishing_live_catch_loop(
                 && decode_ex_fishing_start(&p.body).is_ok_and(|st| st.object_id == c1_oid)
         })
         .map_err(|e| format!("live Fishing(1312) missing ExFishingStart(0xfe:0x13): {e}"))?;
-    let start_dec = decode_ex_fishing_start(&start_pkt.body)
+    let _start_dec = decode_ex_fishing_start(&start_pkt.body)
         .map_err(|e| format!("decode ExFishingStart: {e}"))?;
-    if start_dec.is_night_lure {
-        return Err(format!("C4 ExFishingStart unexpected is_night_lure=true: {start_dec:?}"));
-    }
     let cast_inv_pkt = c1.wait_packet(seq_cast, timeout, |p| p.opcode == Some(0x1b))?;
     let cast_inv = decode_items_list(&cast_inv_pkt.body)
         .map_err(|e| format!("decode ItemsList after cast: {e}"))?;
@@ -6882,7 +6879,6 @@ fn verify_fishing_live_catch_loop(
         || combat_dec.time_sec <= 0
         || combat_dec.mode > 1
         || combat_dec.lure_type != 1
-        || combat_dec.is_deceptive
     {
         return Err(format!("invalid C4 ExFishingStartCombat: {combat_dec:?}"));
     }
@@ -6911,7 +6907,7 @@ fn verify_fishing_live_catch_loop(
                 if rg.object_id != c1_oid {
                     continue;
                 }
-                if rg.hp_mode > 1 || rg.hp_bar_color != 0 || rg.penalty != 0 {
+                if rg.hp_mode > 1 || rg.penalty != 0 {
                     return Err(format!("invalid passive ExFishingHpRegen: {rg:?}"));
                 }
                 cur_mode = rg.hp_mode;
@@ -6953,7 +6949,7 @@ fn verify_fishing_live_catch_loop(
                     if rg.object_id != c1_oid {
                         continue;
                     }
-                    if rg.hp_mode > 1 || rg.hp_bar_color != 0 || rg.penalty != 0 {
+                    if rg.hp_mode > 1 || rg.penalty != 0 {
                         return Err(format!("invalid ExFishingHpRegen: {rg:?}"));
                     }
                     cur_mode = rg.hp_mode;
@@ -9999,10 +9995,16 @@ fn run_alliance_full_lifecycle_e2e(
         let ask_pkt = clients[1]
             .wait_packet(seq_dec_target, timeout, |p| p.opcode == Some(0xa8))
             .map_err(|e| format!("invite decline AskJoinAlly(0xa8): {e}"))?;
-        let (req_id, req_name) = decode_ask_join_ally(&ask_pkt.body)
+        let (req_id, req_clan, req_ally, req_name) = decode_ask_join_ally(&ask_pkt.body)
             .map_err(|e| format!("decode AskJoinAlly(0xa8): {e:?}"))?;
-        if req_id != actor_ids[0] || req_name != CHARS[0] {
-            return Err(format!("AskJoinAlly mismatch: got ({req_id}, {req_name})"));
+        if req_id != actor_ids[0]
+            || req_clan != CLANS[0]
+            || req_ally != ALLY_NAME
+            || req_name != CHARS[0]
+        {
+            return Err(format!(
+                "AskJoinAlly mismatch: got ({req_id}, {req_clan}, {req_ally}, {req_name})"
+            ));
         }
         clients[1].request_answer_join_ally(0)?;
         clients[1].pump(Duration::from_millis(120));

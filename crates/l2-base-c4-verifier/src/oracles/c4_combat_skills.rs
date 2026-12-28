@@ -4056,7 +4056,7 @@ fn check_new_1_5_resurrect_confirm_dlg(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // Protocol decoder + offer guard double-lock: valid 13-byte DlgAnswer (0xc5).
+    // Protocol decoder + offer guard double-lock: canonical 9-byte DlgAnswer (0xc5, dd).
     let cur_offer = PendingResurrectOffer {
         requester_id: 77,
         restore_pct: 60.0,
@@ -4067,11 +4067,10 @@ fn check_new_1_5_resurrect_confirm_dlg(
     {
         gaps.push("should_replace_resurrect_offer_guard_invalid".to_string());
     }
-    let mut dlg_pkt = [0u8; 13];
+    let mut dlg_pkt = [0u8; 9];
     dlg_pkt[0] = 0xc5;
     dlg_pkt[1..5].copy_from_slice(&1510i32.to_le_bytes());
     dlg_pkt[5..9].copy_from_slice(&1i32.to_le_bytes());
-    dlg_pkt[9..13].copy_from_slice(&77i32.to_le_bytes());
     let decoded = l2_c4_protocol::game_requests::decode_game_request(&dlg_pkt);
     if matches!(decoded, Err(l2_c4_protocol::game_requests::RequestDecodeError::UnknownOpcode(0xc5)))
         || decoded.is_err()

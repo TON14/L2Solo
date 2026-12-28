@@ -569,7 +569,7 @@ pub enum SetPledgeEmblemOutcome {
 pub fn decode_write_html(buf: &[u8]) -> Result<WriteHtmlRequest, RequestDecodeError> {
     let mut r = PacketReader::new_from_offset(buf, 1);
     let target = r.read_s()?;
-    let mail_fields = if target.starts_with("_mail") && r.remaining() >= 2 {
+    let mail_fields = if target == "_mail" {
         Some([
             r.read_s()?,
             r.read_s()?,
@@ -2933,6 +2933,21 @@ mod tests {
                 ]),
             })
         );
+        let mut wh_plain = PacketWriter::new(0x22);
+        wh_plain.write_s("bbs_home");
+        assert_eq!(
+            decode_game_request(&wh_plain.finish(false)).unwrap(),
+            GameRequest::WriteHtml(WriteHtmlRequest {
+                target: "bbs_home".to_string(),
+                mail_fields: None,
+            })
+        );
+        // Truncated `_mail` body must fail rather than silently returning mail_fields: None.
+        let mut wh_trunc = vec![0x22u8];
+        for ch in "_mail\0".encode_utf16() {
+            wh_trunc.extend_from_slice(&ch.to_le_bytes());
+        }
+        assert!(decode_game_request(&wh_trunc).is_err());
         let mut bs = PacketWriter::new(0xc4);
         bs.write_d(1).write_d(1).write_d(5001).write_d(10);
         assert_eq!(
@@ -2973,17 +2988,147 @@ mod tests {
         pv_bad.write_d(MAX_PETITION_VOTES as i32 + 1);
         assert!(decode_game_request(&pv_bad.finish(false)).is_err());
 
-        // New empty C->S opcodes.
-        for op in [
-            0x28u8, 0x34, 0x3a, 0x3b, 0x3d, 0x3e, 0x40, 0x47, 0x49, 0x4e, 0x50, 0x51, 0x52, 0x54,
-            0x56, 0x5b, 0x65, 0x69, 0x75, 0x78, 0x7a, 0x8d, 0x92, 0x95, 0x97, 0x98, 0x99, 0x9a,
-            0x9b, 0x9c, 0xa9, 0xb8, 0xc3, 0xc9, 0xcb, 0xcf,
-        ] {
-            assert!(
-                decode_game_request(&[op]).is_ok(),
-                "empty C->S opcode 0x{op:02x} must decode"
+        // All 36 new empty C->S opcodes must decode to their exact variant.
+        let empty_expected: &[(u8, GameRequest)] = &[
+            (0x28, GameRequest::DismissPledge),
+            (0x34, GameRequest::ShortCutUse),
+            (0x3a, GameRequest::SetPartyMemberListOpen),
+            (0x3b, GameRequest::SetPartyMemberListClose),
+            (0x3d, GameRequest::ShowPledgeMemberListClose),
+            (0x3e, GameRequest::MagicList),
+            (0x40, GameRequest::ShowPledgeInfo),
+            (0x47, GameRequest::RequestSiegeInfo),
+            (0x49, GameRequest::SekCostume),
+            (0x4e, GameRequest::ReplyStartPledgeWar),
+            (0x50, GameRequest::ReplyStopPledgeWar),
+            (0x51, GameRequest::SurrenderPledgeWar),
+            (0x52, GameRequest::ReplySurrenderPledgeWar),
+            (0x54, GameRequest::TestPledgeCrest),
+            (0x56, GameRequest::TransferPledgePower),
+            (0x5b, GameRequest::SysCmd2),
+            (0x65, GameRequest::DestroyQuest),
+            (0x69, GameRequest::SurrenderPersonally),
+            (0x75, GameRequest::PrivateStoreManageCancel),
+            (0x78, GameRequest::PrivateStoreListReq),
+            (0x7a, GameRequest::ReviveReply),
+            (0x8d, GameRequest::DropItemFromPet),
+            (0x92, GameRequest::PrivateStoreBuyManageCancel),
+            (0x95, GameRequest::PrivateStoreBuyListReq),
+            (0x97, GameRequest::TimeCheck),
+            (0x98, GameRequest::StartAllianceWar),
+            (0x99, GameRequest::ReplyStartAllianceWar),
+            (0x9a, GameRequest::StopAllianceWar),
+            (0x9b, GameRequest::ReplyStopAllianceWar),
+            (0x9c, GameRequest::SurrenderAllianceWar),
+            (0xa9, GameRequest::RequestRemainTime),
+            (0xb8, GameRequest::ObserverEnd),
+            (0xc3, GameRequest::RequestSellProcureDeprecated),
+            (0xc9, GameRequest::RequestPledgeWarInfo),
+            (0xcb, GameRequest::ReplyL2FriendList),
+            (0xcf, GameRequest::Reload),
+        ];
+        for (op, expected) in empty_expected {
+            assert_eq!(
+                decode_game_request(&[*op]).unwrap(),
+                *expected,
+                "empty C->S opcode 0x{op:02x} variant mismatch"
             );
         }
+
+        // All remaining fixed-layout new C->S opcodes with exact variant & field checks.
+        let mut say = PacketWriter::new(0x02);
+        say.write_s("hi");
+        assert_eq!(decode_game_request(&say.finish(false)).unwrap(), GameRequest::Say { text: "hi".to_string() });
+        let mut eq = PacketWriter::new(0x10);
+        eq.write_d(50).write_d(1);
+        assert_eq!(decode_game_request(&eq.finish(false)).unwrap(), GameRequest::EquipItem { object_id: 50, unknown: 1 });
+        let mut gi = PacketWriter::new(0x13);
+        gi.write_d(60).write_d(2);
+        assert_eq!(decode_game_request(&gi.finish(false)).unwrap(), GameRequest::GetItem { object_id: 60, unknown: 2 });
+        let mut cmt = PacketWriter::new(0x1c);
+        cmt.write_d(1);
+        assert_eq!(decode_game_request(&cmt.finish(false)).unwrap(), GameRequest::ChangeMoveType { move_type: 1 });
+        let mut rlh = PacketWriter::new(0x20);
+        rlh.write_s("help.htm");
+        assert_eq!(decode_game_request(&rlh.finish(false)).unwrap(), GameRequest::RequestLinkHtml { link: "help.htm".to_string() });
+        let mut cp = PacketWriter::new(0x23);
+        cp.write_s("ClanA");
+        assert_eq!(decode_game_request(&cp.finish(false)).unwrap(), GameRequest::CreatePledge { name: "ClanA".to_string() });
+        let mut msl = PacketWriter::new(0x2e);
+        msl.write_d(101).write_d(3).write_d(0);
+        assert_eq!(decode_game_request(&msl.finish(false)).unwrap(), GameRequest::MagicSkillList { skill_id: 101, skill_level: 3, unknown: 0 });
+        let mut mwd = PacketWriter::new(0x41);
+        mwd.write_d(1).write_d(2).write_d(3);
+        assert_eq!(decode_game_request(&mwd.finish(false)).unwrap(), GameRequest::MoveWithDelta { dx: 1, dy: 2, dz: 3 });
+        let mut mbl = PacketWriter::new(0x4c);
+        for v in [1, 2, 3, 4, 5, 6] {
+            mbl.write_d(v);
+        }
+        assert_eq!(
+            decode_game_request(&mbl.finish(false)).unwrap(),
+            GameRequest::MoveBackwardToLocation { dst_x: 1, dst_y: 2, dst_z: 3, src_x: 4, src_y: 5, src_z: 6 }
+        );
+        let mut tufm = PacketWriter::new(0x5a);
+        tufm.write_s("Bob");
+        assert_eq!(decode_game_request(&tufm.finish(false)).unwrap(), GameRequest::TargetUserFromMenu { name: "Bob".to_string() });
+        let mut rc = PacketWriter::new(0x62);
+        rc.write_d(2);
+        assert_eq!(decode_game_request(&rc.finish(false)).unwrap(), GameRequest::RestoreCharacter { slot: 2 });
+        let mut pei = PacketWriter::new(0x67);
+        pei.write_s("ClanX");
+        assert_eq!(decode_game_request(&pei.finish(false)).unwrap(), GameRequest::PledgeExtendedInfo { name: "ClanX".to_string() });
+        let mut ride = PacketWriter::new(0x6a);
+        ride.write_d(1).write_d(12526);
+        assert_eq!(decode_game_request(&ride.finish(false)).unwrap(), GameRequest::RequestRide { type_id: 1, mount_id: 12526 });
+        let mut lpw = PacketWriter::new(0x6f);
+        lpw.write_d(1).write_d(20).write_d(40);
+        assert_eq!(decode_game_request(&lpw.finish(false)).unwrap(), GameRequest::ListPartyWaiting { page: 1, min_level: 20, max_level: 40 });
+        let mut jpr = PacketWriter::new(0x71);
+        jpr.write_d(7).write_d(0);
+        assert_eq!(decode_game_request(&jpr.finish(false)).unwrap(), GameRequest::JoinPartyRoom { room_id: 7, unknown: 0 });
+        let mut tlh = PacketWriter::new(0x7b);
+        tlh.write_s("tut.htm");
+        assert_eq!(decode_game_request(&tlh.finish(false)).unwrap(), GameRequest::TutorialLinkHtml { link: "tut.htm".to_string() });
+        let mut tpc = PacketWriter::new(0x7c);
+        tpc.write_s("menu_select");
+        assert_eq!(decode_game_request(&tpc.finish(false)).unwrap(), GameRequest::TutorialPassCmdToServer { command: "menu_select".to_string() });
+        let mut tqm = PacketWriter::new(0x7d);
+        tqm.write_d(5);
+        assert_eq!(decode_game_request(&tqm.finish(false)).unwrap(), GameRequest::TutorialQuestionMarkPressed { number: 5 });
+        let mut tce = PacketWriter::new(0x7e);
+        tce.write_d(8);
+        assert_eq!(decode_game_request(&tce.finish(false)).unwrap(), GameRequest::TutorialClientEvent { event_id: 8 });
+        let mut pgi = PacketWriter::new(0x8f);
+        pgi.write_d(900);
+        assert_eq!(decode_game_request(&pgi.finish(false)).unwrap(), GameRequest::PetGetItem { object_id: 900 });
+        let mut csi = PacketWriter::new(0xa1);
+        csi.write_d(1);
+        assert_eq!(decode_game_request(&csi.finish(false)).unwrap(), GameRequest::RequestCastleSiegeInfo { castle_id: 1 });
+        let mut csa = PacketWriter::new(0xa2);
+        csa.write_d(2);
+        assert_eq!(decode_game_request(&csa.finish(false)).unwrap(), GameRequest::RequestCastleSiegeAttackerList { castle_id: 2 });
+        let mut csd = PacketWriter::new(0xa3);
+        csd.write_d(3);
+        assert_eq!(decode_game_request(&csd.finish(false)).unwrap(), GameRequest::RequestCastleSiegeDefenderList { castle_id: 3 });
+        let mut jcs = PacketWriter::new(0xa4);
+        jcs.write_d(1).write_d(1).write_d(0);
+        assert_eq!(decode_game_request(&jcs.finish(false)).unwrap(), GameRequest::RequestJoinCastleSiege { castle_id: 1, is_attacker: 1, is_joining: 0 });
+        let mut csw = PacketWriter::new(0xa5);
+        csw.write_d(1).write_d(55).write_d(1);
+        assert_eq!(decode_game_request(&csw.finish(false)).unwrap(), GameRequest::RequestConfirmCastleSiegeWaitingList { castle_id: 1, clan_id: 55, ok: 1 });
+        let mut sst = PacketWriter::new(0xa6);
+        sst.write_d(1).write_d(12345);
+        assert_eq!(decode_game_request(&sst.finish(false)).unwrap(), GameRequest::RequestSetCastleSiegeTime { castle_id: 1, time_sec: 12345 });
+        let mut np = PacketWriter::new(0xa8);
+        np.write_d(11).write_d(22).write_d(33);
+        assert_eq!(decode_game_request(&np.finish(false)).unwrap(), GameRequest::RequestNetPing { ping_id: 11, unk1: 22, unk2: 33 });
+        let mut sq = PacketWriter::new(0xab);
+        sq.write_d(44);
+        assert_eq!(decode_game_request(&sq.finish(false)).unwrap(), GameRequest::SnoopQuit { snoop_id: 44 });
+        let mut rbd = PacketWriter::new(0xad);
+        rbd.write_d(77);
+        assert_eq!(decode_game_request(&rbd.finish(false)).unwrap(), GameRequest::RequestRecipeBookItemDelete { recipe_id: 77 });
+        assert!(decode_game_request(&[0x4c, 1, 2, 3, 4]).is_err());
 
         // Sample fixed-layout new C->S opcodes + truncation check.
         let mut mpr = PacketWriter::new(0x70);
@@ -3004,7 +3149,14 @@ mod tests {
 
         let mut gmc = PacketWriter::new(0x6e);
         gmc.write_s("PlayerOne").write_d(1).write_d(2);
-        assert!(decode_game_request(&gmc.finish(false)).is_ok());
+        assert_eq!(
+            decode_game_request(&gmc.finish(false)).unwrap(),
+            GameRequest::RequestGmCommand {
+                target: "PlayerOne".to_string(),
+                command: 1,
+                unknown: 2,
+            }
+        );
         let mut gg = PacketWriter::new(0xca);
         gg.write_d(1).write_d(2).write_d(3).write_d(4);
         assert_eq!(
@@ -3031,31 +3183,51 @@ mod tests {
             }
         );
 
-        // All 15 newly added 0xd0 extended C->S sub-opcodes (0x01..0x03, 0x08..0x13).
-        let ex_ok: &[(u16, fn(&mut PacketWriter))] = &[
-            (0x0001, |w| { w.write_d(42); }),
-            (0x0002, |_| {}),
-            (0x0003, |w| { w.write_d(7); }),
-            (0x0008, |_| {}),
-            (0x0009, |w| { w.write_d(1).write_d(10).write_d(20).write_d(1).write_d(3); }),
-            (0x000a, |w| { w.write_d(1).write_d(1).write_d(500).write_d(10).write_d(100); }),
-            (0x000b, |w| { w.write_d(1).write_d(1).write_d(600).write_d(5).write_d(200).write_c(1); }),
-            (0x000c, |w| { w.write_s("Hero!"); }),
-            (0x000d, |w| { w.write_s("Lead"); }),
-            (0x000e, |w| { w.write_d(1); }),
-            (0x000f, |w| { w.write_s("Mem"); }),
-            (0x0010, |w| { w.write_d(99); }),
-            (0x0011, |w| { w.write_d(4).write_b(&[1, 2, 3, 4]); }),
-            (0x0012, |_| {}),
-            (0x0013, |_| {}),
-        ];
-        for &(sub, write_body) in ex_ok {
+        // All 15 newly added 0xd0 extended C->S sub-opcodes (0x01..0x03, 0x08..0x13) with exact assertions.
+        let mk_ex = |sub: u16, fill: fn(&mut PacketWriter)| {
             let mut w = PacketWriter::new(0xd0);
             w.write_h(sub as i16);
-            write_body(&mut w);
-            assert!(
-                decode_game_request(&w.finish(false)).is_ok(),
-                "0xd0:0x{sub:04x} must decode cleanly"
+            fill(&mut w);
+            w.finish(false)
+        };
+        let ex_cases: Vec<(u16, Vec<u8>, GameRequest)> = vec![
+            (0x0001, mk_ex(0x0001, |w| { w.write_d(42); }), GameRequest::ExOustFromPartyRoom { member_id: 42 }),
+            (0x0002, mk_ex(0x0002, |_| {}), GameRequest::ExDismissPartyRoom),
+            (0x0003, mk_ex(0x0003, |w| { w.write_d(7); }), GameRequest::ExWithdrawPartyRoom { room_id: 7 }),
+            (0x0008, mk_ex(0x0008, |_| {}), GameRequest::ExRequestManorList),
+            (
+                0x0009,
+                mk_ex(0x0009, |w| { w.write_d(1).write_d(10).write_d(20).write_d(1).write_d(3); }),
+                GameRequest::ExProcureCropList { entries: vec![ManorCropSaleEntry { object_id: 10, item_id: 20, manor_id: 1, count: 3 }] },
+            ),
+            (
+                0x000a,
+                mk_ex(0x000a, |w| { w.write_d(1).write_d(1).write_d(500).write_d(10).write_d(100); }),
+                GameRequest::ExSetSeed { manor_id: 1, entries: vec![ManorSetSeedEntry { seed_id: 500, sales: 10, price: 100 }] },
+            ),
+            (
+                0x000b,
+                mk_ex(0x000b, |w| { w.write_d(1).write_d(1).write_d(600).write_d(5).write_d(200).write_c(1); }),
+                GameRequest::ExSetCrop { manor_id: 1, entries: vec![ManorSetCropEntry { crop_id: 600, sales: 5, price: 200, crop_type: 1 }] },
+            ),
+            (0x000c, mk_ex(0x000c, |w| { w.write_s("Hero!"); }), GameRequest::ExWriteHeroWords { words: "Hero!".to_string() }),
+            (0x000d, mk_ex(0x000d, |w| { w.write_s("Lead"); }), GameRequest::ExAskJoinMpcc { name: "Lead".to_string() }),
+            (0x000e, mk_ex(0x000e, |w| { w.write_d(1); }), GameRequest::ExAcceptJoinMpcc { answer: 1 }),
+            (0x000f, mk_ex(0x000f, |w| { w.write_s("Mem"); }), GameRequest::ExOustFromMpcc { name: "Mem".to_string() }),
+            (0x0010, mk_ex(0x0010, |w| { w.write_d(99); }), GameRequest::ExRequestPledgeEmblem { crest_id: 99 }),
+            (
+                0x0011,
+                mk_ex(0x0011, |w| { w.write_d(4).write_b(&[1, 2, 3, 4]); }),
+                GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::Valid(vec![1, 2, 3, 4])),
+            ),
+            (0x0012, mk_ex(0x0012, |_| {}), GameRequest::ExOlympiadObserverEnd),
+            (0x0013, mk_ex(0x0013, |_| {}), GameRequest::ExOlympiadMatchList),
+        ];
+        for (sub, pkt, expected) in ex_cases {
+            assert_eq!(
+                decode_game_request(&pkt).unwrap(),
+                expected,
+                "0xd0:0x{sub:04x} decoded mismatch"
             );
         }
         // Negative controls for variable-length 0xd0 handlers (raw unpadded frames).
@@ -3115,11 +3287,11 @@ mod proofs {
                 kani::cover!(true, "truncated Action rejected");
             }
             4 => {
-                match decode_game_request(&[0x40]) {
-                    Err(RequestDecodeError::UnknownOpcode(got)) => assert_eq!(got, 0x40),
-                    _ => panic!("0x40 must be UnknownOpcode"),
+                match decode_game_request(&[0xf0]) {
+                    Err(RequestDecodeError::UnknownOpcode(got)) => assert_eq!(got, 0xf0),
+                    _ => panic!("0xf0 must be UnknownOpcode"),
                 }
-                kani::cover!(true, "unassigned opcode 0x40 rejected");
+                kani::cover!(true, "unassigned opcode 0xf0 rejected");
             }
             _ => {
                 match decode_game_request(&[0xff]) {
@@ -3263,7 +3435,54 @@ mod proofs {
                         }
                     }
                     8 => assert_eq!(res, Ok(GameRequest::ExRequestManorList)),
-                    9..=11 | 17 => {}
+                    9 => {
+                        if exp_a < 0 || (exp_a as usize) > MAX_MANOR_ROWS {
+                            assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
+                        } else if exp_a == 0 {
+                            assert_eq!(res, Ok(GameRequest::ExProcureCropList { entries: Vec::new() }));
+                        } else {
+                            assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
+                        }
+                    }
+                    10 => {
+                        if exp_b < 0 || (exp_b as usize) > MAX_MANOR_ROWS {
+                            assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
+                        } else if exp_b == 0 {
+                            assert_eq!(res, Ok(GameRequest::ExSetSeed { manor_id: exp_a, entries: Vec::new() }));
+                        } else {
+                            assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
+                        }
+                    }
+                    11 => {
+                        if exp_b < 0 || (exp_b as usize) > MAX_MANOR_ROWS {
+                            assert!(matches!(res, Err(RequestDecodeError::InvalidCount(_))));
+                        } else if exp_b == 0 {
+                            assert_eq!(res, Ok(GameRequest::ExSetCrop { manor_id: exp_a, entries: Vec::new() }));
+                        } else {
+                            assert!(matches!(res, Err(RequestDecodeError::InvalidLength { .. })));
+                        }
+                    }
+                    17 => {
+                        if exp_a <= 0 {
+                            assert_eq!(res, Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::Empty)));
+                        } else if (exp_a as usize) > MAX_SET_PLEDGE_EMBLEM_BYTES {
+                            assert_eq!(
+                                res,
+                                Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::TooLarge {
+                                    size: exp_a as usize,
+                                }))
+                            );
+                        } else if exp_a <= 4 {
+                            assert_eq!(
+                                res,
+                                Ok(GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::Valid(
+                                    buf[7..7 + exp_a as usize].to_vec(),
+                                )))
+                            );
+                        } else {
+                            assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
+                        }
+                    }
                     14 => assert_eq!(res, Ok(GameRequest::ExAcceptJoinMpcc { answer: exp_a })),
                     16 => assert_eq!(res, Ok(GameRequest::ExRequestPledgeEmblem { crest_id: exp_a })),
                     18 => assert_eq!(res, Ok(GameRequest::ExOlympiadObserverEnd)),
