@@ -1151,6 +1151,7 @@ impl LoadedWorldData {
         let npc_spawns = load_npc_spawns(data_dir)?;
         let (seven_signs_npcs, seven_signs_catalog) =
             load_seven_signs_npcs(data_dir, &mut npc_templates, &npc_spawns)?;
+        apply_festival_monster_clans(&npc_templates, &mut npc_clans);
         let (manor_castles, manor_npcs) =
             load_manor_services(data_dir, &mut npc_templates, &npc_spawns)?;
         // Pre-cutover `DataCache` appends `GrandBosses.data.npcs` after every
@@ -3599,8 +3600,9 @@ fn parse_npc_clan(raw: &JsonValue) -> NpcClanMeta {
     }
 }
 
-/// Loads C4 NPC aggro ranges from `data/Npcs/aggro-ranges.json`. Missing file
-/// or malformed entries leave the 500-unit default in place (matching JS).
+/// Loads C4 NPC aggro ranges from `data/Npcs/aggro-ranges.json`. Explicit `0`
+/// values are preserved so passive hostile-flagged NPCs do not aggro; missing
+/// files or malformed/negative entries leave the 500-unit default in place.
 fn load_npc_aggro_ranges(data_dir: &Path) -> Result<HashMap<u32, f32>, DataLoadError> {
     let path = data_dir.join("Npcs").join("aggro-ranges.json");
     let mut out = HashMap::new();
@@ -3618,11 +3620,26 @@ fn load_npc_aggro_ranges(data_dir: &Path) -> Result<HashMap<u32, f32>, DataLoadE
         let Some(range) = value.as_f64() else {
             continue;
         };
-        if range.is_finite() && range > 0.0 {
+        if range.is_finite() && range >= 0.0 {
             out.insert(self_id, range as f32);
         }
     }
     Ok(out)
+}
+
+fn apply_festival_monster_clans(
+    templates: &HashMap<u32, Arc<NpcTemplate>>,
+    clans: &mut HashMap<u32, NpcClanMeta>,
+) {
+    for &id in templates.keys() {
+        if let Some((clan_name, help_radius)) = l2_siege_core::seven_signs::festival_monster_clan(id)
+        {
+            clans.entry(id).or_insert_with(|| NpcClanMeta {
+                clan_name: clan_name.to_string(),
+                help_radius,
+            });
+        }
+    }
 }
 
 /// Loads C4 NPC wander-exclusion template ids from `data/Npcs/wander-exclusions.json`.
@@ -8831,5 +8848,55 @@ mod tests {
         let res2 = load_teleports(&dir2);
         let _ = fs::remove_dir_all(&dir2);
         assert!(matches!(res2, Err(DataLoadError::InvalidSchema { .. })));
+    }
+
+    #[test]
+    fn load_npc_aggro_ranges_preserves_explicit_zero_and_rejects_negative() {
+        let dir = std::env::temp_dir().join(format!(
+            "l2solo_aggro_zero_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let npcs_dir = dir.join("Npcs");
+        fs::create_dir_all(&npcs_dir).unwrap();
+        fs::write(
+            npcs_dir.join("aggro-ranges.json"),
+            r#"{"ranges": {"100": 0, "101": 350, "102": -10, "103": "bad", "bad": 200}}"#,
+        )
+        .unwrap();
+        let ranges = load_npc_aggro_ranges(&dir).expect("load_npc_aggro_ranges");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(ranges.get(&100).copied(), Some(0.0));
+        assert_eq!(ranges.get(&101).copied(), Some(350.0));
+        assert!(!ranges.contains_key(&102), "negative range must be rejected");
+        assert!(!ranges.contains_key(&103), "non-numeric range must be rejected");
+        assert!(!ranges.contains_key(&104), "absent id stays absent for caller fallback");
+    }
+
+    #[test]
+    fn festival_leader_12622_clan_is_wired() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = LoadedWorldData::load_from_dir(&data_dir).expect("load real world data");
+        let clan = world.npc_clans.get(&12622).expect("12622 clan metadata");
+        assert_eq!(clan.clan_name, "door_clan, mercenary_siege_clan");
+        assert_eq!(clan.help_radius, 500.0);
+        assert_eq!(world.npc_aggro_ranges.get(&12623).copied(), Some(0.0));
+        assert_eq!(world.npc_aggro_ranges.get(&13245).copied(), Some(0.0));
+        assert_eq!(world.npc_aggro_ranges.get(&5189).copied(), Some(0.0));
+        assert!(
+            world
+                .npc_skill_levels
+                .contains_key(&(12625, 4087)),
+            "12625 missing skill 4087"
+        );
+        assert!(
+            world
+                .npc_skill_levels
+                .contains_key(&(1376, 4614)),
+            "1376 missing skill 4614"
+        );
     }
 }

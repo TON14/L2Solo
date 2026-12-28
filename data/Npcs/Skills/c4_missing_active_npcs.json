@@ -18933,5 +18933,65 @@
     "npcId": 13224,
     "skillId": 4291,
     "level": 1
+  },
+  {
+    "npcId": 12774,
+    "skillId": 4513,
+    "level": 1
+  },
+  {
+    "npcId": 12774,
+    "skillId": 4514,
+    "level": 1
+  },
+  {
+    "npcId": 12777,
+    "skillId": 4513,
+    "level": 1
+  },
+  {
+    "npcId": 12777,
+    "skillId": 4514,
+    "level": 1
+  },
+  {
+    "npcId": 13245,
+    "skillId": 4382,
+    "level": 1
+  },
+  {
+    "npcId": 13246,
+    "skillId": 4382,
+    "level": 2
+  },
+  {
+    "npcId": 13247,
+    "skillId": 4382,
+    "level": 3
+  },
+  {
+    "npcId": 13248,
+    "skillId": 4382,
+    "level": 4
+  },
+  {
+    "npcId": 13249,
+    "skillId": 4382,
+    "level": 5
+  },
+  {
+    "npcId": 13250,
+    "skillId": 4382,
+    "level": 6
+  },
+  {
+    "npcId": 13251,
+    "skillId": 4382,
+    "level": 7
+  },
+  {
+    "npcId": 13252,
+    "skillId": 4382,
+    "level": 9
   }
 ]

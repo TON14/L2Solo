@@ -1622,3 +1622,12 @@ pub fn evaluate_festival_kill(
         score_after: Some(r.score.saturating_add(t.offerings)),
     }
 }
+
+/// Returns festival monster social clan metadata when defined in C4.
+pub fn festival_monster_clan(npc_id: u32) -> Option<(&'static str, f64)> {
+    if npc_id == 12622 {
+        Some(("door_clan, mercenary_siege_clan", 500.0))
+    } else {
+        None
+    }
+}
