@@ -2581,15 +2581,21 @@ fn load_npc_templates_map(data_dir: &Path) -> Result<(HashMap<i32, Value>, HashS
     Ok((templates, raid_boss_ids))
 }
 
-/// Non-static `template.raidBoss == true` templates present in `data/Npcs/c4_missing_active_npcs.json`:
-/// - Dynamic Rift, Four Sepulchers, and quest-summoned bosses (12): `10306`, `10316`,
-///   `10333..=10338`, `10339`, `10342`, `10346`, `10349`.
-/// - Deferred templates without static spawn rows yet (7): `10290`, `10296`,
-///   `13122`, `13125`, `13128`, `13129`, `13132`.
+/// Dynamic Rift, Four Sepulchers, and quest-summoned `template.raidBoss == true` templates
+/// present in `data/Npcs/c4_missing_active_npcs.json` (14):
+/// - Quest-summoned bosses (4): `10290` (Daemon of Hundred Eyes), `10296` (Icicle King Umpaloopa),
+///   `10306` (Flame Spirit Nastron), `10316` (Water Spirit Ashutar).
+/// - Dimensional Rift Anakazel bosses (6): `10333..=10338`.
+/// - Four Sepulchers Halisha bosses (4): `10339`, `10342`, `10346`, `10349`.
 const NON_STATIC_RAID_BOSS_IDS: &[i32] = &[
     10290, 10296, 10306, 10316, 10333, 10334, 10335, 10336, 10337, 10338, 10339, 10342, 10346,
-    10349, 13122, 13125, 13128, 13129, 13132,
+    10349,
 ];
+
+/// Deferred Valakas-approach `template.raidBoss == true` templates present in
+/// `data/Npcs/c4_missing_active_npcs.json` without static spawn rows yet (5):
+/// `13122`, `13125`, `13128`, `13129`, `13132`.
+const DEFERRED_UNSPAWNED_RAID_BOSS_IDS: &[i32] = &[13122, 13125, 13128, 13129, 13132];
 
 fn audit_raid_boss_spawns_catalog(data_dir: &Path) -> Result<RaidSpawnCatalogAudit, String> {
     let (templates, raid_boss_tmpl_ids) = load_npc_templates_map(data_dir)?;
@@ -2679,7 +2685,10 @@ fn audit_raid_boss_spawns_catalog(data_dir: &Path) -> Result<RaidSpawnCatalogAud
     let expected_static_raid_boss_ids: HashSet<i32> = regular_raid_boss_tmpl_ids
         .iter()
         .copied()
-        .filter(|sid| !NON_STATIC_RAID_BOSS_IDS.contains(sid))
+        .filter(|sid| {
+            !NON_STATIC_RAID_BOSS_IDS.contains(sid)
+                && !DEFERRED_UNSPAWNED_RAID_BOSS_IDS.contains(sid)
+        })
         .collect();
     if seen_ids != expected_static_raid_boss_ids {
         let mut missing: Vec<i32> = expected_static_raid_boss_ids
@@ -2756,7 +2765,8 @@ fn audit_raid_boss_spawns_catalog(data_dir: &Path) -> Result<RaidSpawnCatalogAud
         let min_n = req_i64(row, "min", "Minions/c4_raid_bosses.json")?;
         let max_n = req_i64(row, "max", "Minions/c4_raid_bosses.json")?;
         if !seen_ids.contains(&boss_id)
-            && !(NON_STATIC_RAID_BOSS_IDS.contains(&boss_id)
+            && !((NON_STATIC_RAID_BOSS_IDS.contains(&boss_id)
+                || DEFERRED_UNSPAWNED_RAID_BOSS_IDS.contains(&boss_id))
                 && regular_raid_boss_tmpl_ids.contains(&boss_id))
         {
             return Err(format!("Minions/c4_raid_bosses.json: bossId={boss_id} not in raid spawns"));

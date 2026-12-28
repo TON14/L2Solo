@@ -7345,7 +7345,7 @@
       ]
     },
     "oracle-vectors/arena-duel.json": {
-      "sha256": "1e230d58efb48c41d7d499ca4cdedcfc975d43cb2fc3d5afbf7bac61e0c5e213",
+      "sha256": "967d3126b289b06c3f9fbf37732f5aee9e3cb8bb5e77c4e858411dcaf6a86d26",
       "rules": [
         "arena.giran_zone",
         "arena.duel_state_machine",
@@ -8205,7 +8205,7 @@
       ]
     },
     "oracle-vectors/npc-content-audit.json": {
-      "sha256": "80064a461a1d2d6fd78a7b15734859977c33163666705c944f2d60a09e7856c0",
+      "sha256": "5859f7541cacb80669796d73eb11bccb4d9099dced2e8e32efe7427ab66e4be4",
       "rules": [
         "npc.template_precedence",
         "npc.raid_entity_balance",
@@ -9268,7 +9268,7 @@
       ]
     },
     "oracle-vectors/zones-water.json": {
-      "sha256": "6b18a6bf1a6aad25ab8caea228d8b2edc2625384e52dc96b28c8cb6400d0a4e3",
+      "sha256": "19c7ffa039bf6fee1e5e321e54a0928f9366fdbcadad88b69f5f57b866bba595",
       "rules": [
         "zone.town_peace_containment",
         "zone.peace_attack_refusal",

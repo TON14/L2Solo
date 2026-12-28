@@ -37,8 +37,8 @@
       "ruleId": "arena.giran_zone",
       "arithmetic": "boolean+integer",
       "inputs": {
-        "x": 72496,
-        "y": 142272,
+        "x": 72494,
+        "y": 142264,
         "z": -3850
       },
       "expected": {
@@ -70,8 +70,8 @@
       "ruleId": "arena.giran_zone",
       "arithmetic": "boolean+integer",
       "inputs": {
-        "x": 73472,
-        "y": 143248,
+        "x": 73492,
+        "y": 143260,
         "z": -3350
       },
       "expected": {

@@ -28,7 +28,7 @@
       "lisvus-arena-zones",
       "lisvus-peace-zone"
     ],
-    "overrideNote": "Water-zone minZ/maxZ (15003, 15023) and Giran Arena Z bounds (-3850..-3350) override pinned commit b7df731ac and l2j-lisvus rev fdc7e33af5d69067b41a6ee7cc7c07fe7aa35975 to match canonical C4 elevations."
+    "overrideNote": "Water-zone minZ/maxZ (15003, 15023) and Giran Arena polygon envelope (X 72493..73493, Y 142263..143261, Z -3850..-3350) override pinned commit b7df731ac and l2j-lisvus rev fdc7e33af5d69067b41a6ee7cc7c07fe7aa35975 to match canonical C4 geometry and elevations."
   },
   "vectors": [
     {
@@ -4390,10 +4390,10 @@
       },
       "expected": {
         "bounds": {
-          "minX": 72496,
-          "maxX": 73472,
-          "minY": 142272,
-          "maxY": 143248,
+          "minX": 72493,
+          "maxX": 73493,
+          "minY": 142263,
+          "maxY": 143261,
           "minZ": -3850,
           "maxZ": -3350
         },
@@ -4433,8 +4433,8 @@
       "ruleId": "zone.arena_giran",
       "arithmetic": "boolean+integer",
       "inputs": {
-        "x": 72496,
-        "y": 142272,
+        "x": 72494,
+        "y": 142264,
         "z": -3850
       },
       "expected": {
@@ -4463,8 +4463,8 @@
       "ruleId": "zone.arena_giran",
       "arithmetic": "boolean+integer",
       "inputs": {
-        "x": 73472,
-        "y": 143248,
+        "x": 73492,
+        "y": 143260,
         "z": -3350
       },
       "expected": {
@@ -4523,7 +4523,7 @@
       "ruleId": "zone.arena_giran",
       "arithmetic": "boolean+integer",
       "inputs": {
-        "x": 73473,
+        "x": 73494,
         "y": 142400,
         "z": -3700
       },
@@ -4553,7 +4553,7 @@
       "ruleId": "zone.arena_giran",
       "arithmetic": "boolean+integer",
       "inputs": {
-        "x": 72495,
+        "x": 72492,
         "y": 142400,
         "z": -3700
       },
