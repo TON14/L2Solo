@@ -31607,5 +31607,1863 @@
         "bias": 25
       }
     ]
+  },
+  {
+    "selfId": "gludio06_npc1722_tk01_ticket_seller_human_0",
+    "bounds": [
+      {
+        "locX": -80884,
+        "locY": 149596,
+        "minZ": -3088,
+        "maxZ": -2888
+      },
+      {
+        "locX": -80684,
+        "locY": 149596,
+        "minZ": -3088,
+        "maxZ": -2888
+      },
+      {
+        "locX": -80684,
+        "locY": 149796,
+        "minZ": -3088,
+        "maxZ": -2888
+      },
+      {
+        "locX": -80884,
+        "locY": 149796,
+        "minZ": -3088,
+        "maxZ": -2888
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": -80785,
+            "locY": 149735,
+            "locZ": -3040,
+            "head": 23000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "gludio25_npc1725_tk01_ticket_seller_human_1",
+    "bounds": [
+      {
+        "locX": -84228,
+        "locY": 244524,
+        "minZ": -3770,
+        "maxZ": -3570
+      },
+      {
+        "locX": -84028,
+        "locY": 244524,
+        "minZ": -3770,
+        "maxZ": -3570
+      },
+      {
+        "locX": -84028,
+        "locY": 244724,
+        "minZ": -3770,
+        "maxZ": -3570
+      },
+      {
+        "locX": -84228,
+        "locY": 244724,
+        "minZ": -3770,
+        "maxZ": -3570
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": -84143,
+            "locY": 244637,
+            "locZ": -3728,
+            "head": 41000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "gludio08_npc1921_tk01_ticket_seller_human_2",
+    "bounds": [
+      {
+        "locX": -12756,
+        "locY": 122732,
+        "minZ": -3154,
+        "maxZ": -2954
+      },
+      {
+        "locX": -12556,
+        "locY": 122732,
+        "minZ": -3154,
+        "maxZ": -2954
+      },
+      {
+        "locX": -12556,
+        "locY": 122932,
+        "minZ": -3154,
+        "maxZ": -2954
+      },
+      {
+        "locX": -12756,
+        "locY": 122932,
+        "minZ": -3154,
+        "maxZ": -2954
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": -12676,
+            "locY": 122821,
+            "locZ": -3112,
+            "head": 48000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "oren17_npc2219_tk01_ticket_seller_human_3",
+    "bounds": [
+      {
+        "locX": 82892,
+        "locY": 53132,
+        "minZ": -1533,
+        "maxZ": -1333
+      },
+      {
+        "locX": 83092,
+        "locY": 53132,
+        "minZ": -1533,
+        "maxZ": -1333
+      },
+      {
+        "locX": 83092,
+        "locY": 53332,
+        "minZ": -1533,
+        "maxZ": -1333
+      },
+      {
+        "locX": 82892,
+        "locY": 53332,
+        "minZ": -1533,
+        "maxZ": -1333
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": 83001,
+            "locY": 53224,
+            "locZ": -1488,
+            "head": 31000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "dion09_npc2022_tk01_ticket_seller_human_4",
+    "bounds": [
+      {
+        "locX": 15628,
+        "locY": 142796,
+        "minZ": -2745,
+        "maxZ": -2545
+      },
+      {
+        "locX": 15828,
+        "locY": 142796,
+        "minZ": -2745,
+        "maxZ": -2545
+      },
+      {
+        "locX": 15828,
+        "locY": 142996,
+        "minZ": -2745,
+        "maxZ": -2545
+      },
+      {
+        "locX": 15628,
+        "locY": 142996,
+        "minZ": -2745,
+        "maxZ": -2545
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": 15693,
+            "locY": 142886,
+            "locZ": -2696,
+            "head": 16000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "dion10_npc2023_tk02_ticket_seller_human_5",
+    "bounds": [
+      {
+        "locX": 12924,
+        "locY": 181532,
+        "minZ": -3599,
+        "maxZ": -3399
+      },
+      {
+        "locX": 13124,
+        "locY": 181532,
+        "minZ": -3599,
+        "maxZ": -3399
+      },
+      {
+        "locX": 13124,
+        "locY": 181732,
+        "minZ": -3599,
+        "maxZ": -3399
+      },
+      {
+        "locX": 12924,
+        "locY": 181732,
+        "minZ": -3599,
+        "maxZ": -3399
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": 13015,
+            "locY": 181610,
+            "locZ": -3560,
+            "head": 16000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "dion10_npc2023_tk03_ticket_seller_human_6",
+    "bounds": [
+      {
+        "locX": 13548,
+        "locY": 182524,
+        "minZ": -3606,
+        "maxZ": -3406
+      },
+      {
+        "locX": 13748,
+        "locY": 182524,
+        "minZ": -3606,
+        "maxZ": -3406
+      },
+      {
+        "locX": 13748,
+        "locY": 182724,
+        "minZ": -3606,
+        "maxZ": -3406
+      },
+      {
+        "locX": 13548,
+        "locY": 182724,
+        "minZ": -3606,
+        "maxZ": -3406
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": 13637,
+            "locY": 182626,
+            "locZ": -3560,
+            "head": 48000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "innadril09_npc2324_tk01_ticket_seller_human_7",
+    "bounds": [
+      {
+        "locX": 111308,
+        "locY": 219324,
+        "minZ": -3601,
+        "maxZ": -3401
+      },
+      {
+        "locX": 111508,
+        "locY": 219324,
+        "minZ": -3601,
+        "maxZ": -3401
+      },
+      {
+        "locX": 111508,
+        "locY": 219524,
+        "minZ": -3601,
+        "maxZ": -3401
+      },
+      {
+        "locX": 111308,
+        "locY": 219524,
+        "minZ": -3601,
+        "maxZ": -3401
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": 111417,
+            "locY": 219422,
+            "locZ": -3544,
+            "head": 48000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "giran11_npc2222_tk01_ticket_seller_human_8",
+    "bounds": [
+      {
+        "locX": 83260,
+        "locY": 147804,
+        "minZ": -3457,
+        "maxZ": -3257
+      },
+      {
+        "locX": 83460,
+        "locY": 147804,
+        "minZ": -3457,
+        "maxZ": -3257
+      },
+      {
+        "locX": 83460,
+        "locY": 148004,
+        "minZ": -3457,
+        "maxZ": -3257
+      },
+      {
+        "locX": 83260,
+        "locY": 148004,
+        "minZ": -3457,
+        "maxZ": -3257
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": 83331,
+            "locY": 147905,
+            "locZ": -3400,
+            "head": 16700
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "aden13_npc2418_tk01_ticket_seller_human_9",
+    "bounds": [
+      {
+        "locX": 146636,
+        "locY": 25660,
+        "minZ": -2056,
+        "maxZ": -1856
+      },
+      {
+        "locX": 146836,
+        "locY": 25660,
+        "minZ": -2056,
+        "maxZ": -1856
+      },
+      {
+        "locX": 146836,
+        "locY": 25860,
+        "minZ": -2056,
+        "maxZ": -1856
+      },
+      {
+        "locX": 146636,
+        "locY": 25860,
+        "minZ": -2056,
+        "maxZ": -1856
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": 146738,
+            "locY": 25756,
+            "locZ": -2008,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "aden14_npc2320_tk01_ticket_seller_human_10",
+    "bounds": [
+      {
+        "locX": 117052,
+        "locY": 76748,
+        "minZ": -2749,
+        "maxZ": -2549
+      },
+      {
+        "locX": 117252,
+        "locY": 76748,
+        "minZ": -2749,
+        "maxZ": -2549
+      },
+      {
+        "locX": 117252,
+        "locY": 76948,
+        "minZ": -2749,
+        "maxZ": -2549
+      },
+      {
+        "locX": 117052,
+        "locY": 76948,
+        "minZ": -2749,
+        "maxZ": -2549
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 7990,
+        "name": "Lottery Ticket Seller",
+        "coords": [
+          {
+            "locX": 117148,
+            "locY": 76865,
+            "locZ": -2688,
+            "head": 34000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "gludio06_npc1722_ssq03_marketeer_of_mammon_0",
+    "bounds": [
+      {
+        "locX": -84814,
+        "locY": 151689,
+        "minZ": -3162,
+        "maxZ": -2962
+      },
+      {
+        "locX": -84730,
+        "locY": 151690,
+        "minZ": -3162,
+        "maxZ": -2962
+      },
+      {
+        "locX": -84730,
+        "locY": 151771,
+        "minZ": -3162,
+        "maxZ": -2962
+      },
+      {
+        "locX": -84814,
+        "locY": 151772,
+        "minZ": -3162,
+        "maxZ": -2962
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": -84745,
+            "locY": 151732,
+            "locZ": -3128,
+            "head": 50000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "gludio08_npc1921_ssq03_marketeer_of_mammon_1",
+    "bounds": [
+      {
+        "locX": -12363,
+        "locY": 121643,
+        "minZ": -3019,
+        "maxZ": -2819
+      },
+      {
+        "locX": -12236,
+        "locY": 121635,
+        "minZ": -3019,
+        "maxZ": -2819
+      },
+      {
+        "locX": -12236,
+        "locY": 121760,
+        "minZ": -3019,
+        "maxZ": -2819
+      },
+      {
+        "locX": -12365,
+        "locY": 121763,
+        "minZ": -3019,
+        "maxZ": -2819
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": -12345,
+            "locY": 121695,
+            "locZ": -2984,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "dion09_npc2022_032_marketeer_of_mammon_2",
+    "bounds": [
+      {
+        "locX": 16284,
+        "locY": 144812,
+        "minZ": -3075,
+        "maxZ": -2875
+      },
+      {
+        "locX": 16484,
+        "locY": 144812,
+        "minZ": -3075,
+        "maxZ": -2875
+      },
+      {
+        "locX": 16484,
+        "locY": 145012,
+        "minZ": -3075,
+        "maxZ": -2875
+      },
+      {
+        "locX": 16284,
+        "locY": 145012,
+        "minZ": -3075,
+        "maxZ": -2875
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": 16393,
+            "locY": 144916,
+            "locZ": -3016,
+            "head": 30000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "giran11_npc2222_36_marketeer_of_mammon_3",
+    "bounds": [
+      {
+        "locX": 81228,
+        "locY": 149948,
+        "minZ": -3569,
+        "maxZ": -3369
+      },
+      {
+        "locX": 81428,
+        "locY": 149948,
+        "minZ": -3569,
+        "maxZ": -3369
+      },
+      {
+        "locX": 81428,
+        "locY": 150148,
+        "minZ": -3569,
+        "maxZ": -3369
+      },
+      {
+        "locX": 81228,
+        "locY": 150148,
+        "minZ": -3569,
+        "maxZ": -3369
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": 81360,
+            "locY": 150016,
+            "locZ": -3528,
+            "head": 16000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "oren17_npc2219_026_marketeer_of_mammon_4",
+    "bounds": [
+      {
+        "locX": 80028,
+        "locY": 56844,
+        "minZ": -1598,
+        "maxZ": -1398
+      },
+      {
+        "locX": 80228,
+        "locY": 56844,
+        "minZ": -1598,
+        "maxZ": -1398
+      },
+      {
+        "locX": 80228,
+        "locY": 57044,
+        "minZ": -1598,
+        "maxZ": -1398
+      },
+      {
+        "locX": 80028,
+        "locY": 57044,
+        "minZ": -1598,
+        "maxZ": -1398
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": 80129,
+            "locY": 56947,
+            "locZ": -1552,
+            "head": 32500
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "innadril09_npc2324_23_marketeer_of_mammon_5",
+    "bounds": [
+      {
+        "locX": 113372,
+        "locY": 218348,
+        "minZ": -3674,
+        "maxZ": -3474
+      },
+      {
+        "locX": 113572,
+        "locY": 218348,
+        "minZ": -3674,
+        "maxZ": -3474
+      },
+      {
+        "locX": 113572,
+        "locY": 218548,
+        "minZ": -3674,
+        "maxZ": -3474
+      },
+      {
+        "locX": 113372,
+        "locY": 218548,
+        "minZ": -3674,
+        "maxZ": -3474
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": 113481,
+            "locY": 218450,
+            "locZ": -3624,
+            "head": 33000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "aden14_npc2320_121_marketeer_of_mammon_6",
+    "bounds": [
+      {
+        "locX": 120396,
+        "locY": 76428,
+        "minZ": -2182,
+        "maxZ": -1982
+      },
+      {
+        "locX": 120596,
+        "locY": 76428,
+        "minZ": -2182,
+        "maxZ": -1982
+      },
+      {
+        "locX": 120596,
+        "locY": 76628,
+        "minZ": -2182,
+        "maxZ": -1982
+      },
+      {
+        "locX": 120396,
+        "locY": 76628,
+        "minZ": -2182,
+        "maxZ": -1982
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": 120493,
+            "locY": 76520,
+            "locZ": -2136,
+            "head": 35500
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "aden13_npc2418_43_marketeer_of_mammon_7",
+    "bounds": [
+      {
+        "locX": 146876,
+        "locY": 29468,
+        "minZ": -2313,
+        "maxZ": -2113
+      },
+      {
+        "locX": 147076,
+        "locY": 29468,
+        "minZ": -2313,
+        "maxZ": -2113
+      },
+      {
+        "locX": 147076,
+        "locY": 29668,
+        "minZ": -2313,
+        "maxZ": -2113
+      },
+      {
+        "locX": 146876,
+        "locY": 29668,
+        "minZ": -2313,
+        "maxZ": -2113
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": 146986,
+            "locY": 29566,
+            "locZ": -2271,
+            "head": 32500
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "rune02_npc2116_54_marketeer_of_mammon_8",
+    "bounds": [
+      {
+        "locX": 42812,
+        "locY": -41476,
+        "minZ": -2236,
+        "maxZ": -2036
+      },
+      {
+        "locX": 43012,
+        "locY": -41476,
+        "minZ": -2236,
+        "maxZ": -2036
+      },
+      {
+        "locX": 43012,
+        "locY": -41276,
+        "minZ": -2236,
+        "maxZ": -2036
+      },
+      {
+        "locX": 42812,
+        "locY": -41276,
+        "minZ": -2236,
+        "maxZ": -2036
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8092,
+        "name": "Black Marketeer of Mammon",
+        "coords": [
+          {
+            "locX": 42924,
+            "locY": -41424,
+            "locZ": -2188,
+            "head": 20000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "mb_10286_2517_exit_necropolis_boss_0",
+    "bounds": [
+      {
+        "locX": 184090,
+        "locY": -13588,
+        "minZ": -5504,
+        "maxZ": -5104
+      },
+      {
+        "locX": 186040,
+        "locY": -13588,
+        "minZ": -5504,
+        "maxZ": -5104
+      },
+      {
+        "locX": 186040,
+        "locY": -11637,
+        "minZ": -5504,
+        "maxZ": -5104
+      },
+      {
+        "locX": 184090,
+        "locY": -11637,
+        "minZ": -5504,
+        "maxZ": -5104
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8112,
+        "name": "Catacomb Gatekeeper",
+        "coords": [
+          {
+            "locX": 184410,
+            "locY": -13102,
+            "locZ": -5488,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 0,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "mb_10283_2517_exit_necropolis_boss_1",
+    "bounds": [
+      {
+        "locX": 184084,
+        "locY": -10597,
+        "minZ": -5504,
+        "maxZ": -5104
+      },
+      {
+        "locX": 186035,
+        "locY": -10597,
+        "minZ": -5504,
+        "maxZ": -5104
+      },
+      {
+        "locX": 186035,
+        "locY": -8646,
+        "minZ": -5504,
+        "maxZ": -5104
+      },
+      {
+        "locX": 184084,
+        "locY": -8646,
+        "minZ": -5504,
+        "maxZ": -5104
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 8112,
+        "name": "Catacomb Gatekeeper",
+        "coords": [
+          {
+            "locX": 184410,
+            "locY": -10111,
+            "locZ": -5488,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 0,
+        "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_02_oppressed_one_a_day",
+    "bounds": [
+      {
+        "locX": 53066,
+        "locY": -60914,
+        "minZ": -3394,
+        "maxZ": -2694
+      },
+      {
+        "locX": 54969,
+        "locY": -60537,
+        "minZ": -3394,
+        "maxZ": -2694
+      },
+      {
+        "locX": 53552,
+        "locY": -58689,
+        "minZ": -3394,
+        "maxZ": -2694
+      },
+      {
+        "locX": 51986,
+        "locY": -59406,
+        "minZ": -3394,
+        "maxZ": -2694
+      },
+      {
+        "locX": 51599,
+        "locY": -60439,
+        "minZ": -3394,
+        "maxZ": -2694
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1554,
+        "name": "Oppressed One a",
+        "coords": [],
+        "total": 2,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_03_oppressed_one_a_day",
+    "bounds": [
+      {
+        "locX": 55947,
+        "locY": -59306,
+        "minZ": -3734,
+        "maxZ": -2834
+      },
+      {
+        "locX": 55857,
+        "locY": -57736,
+        "minZ": -3734,
+        "maxZ": -2834
+      },
+      {
+        "locX": 55422,
+        "locY": -57554,
+        "minZ": -3734,
+        "maxZ": -2834
+      },
+      {
+        "locX": 53718,
+        "locY": -58754,
+        "minZ": -3734,
+        "maxZ": -2834
+      },
+      {
+        "locX": 55017,
+        "locY": -60462,
+        "minZ": -3734,
+        "maxZ": -2834
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1554,
+        "name": "Oppressed One a",
+        "coords": [],
+        "total": 2,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_05_oppressed_one_a_day",
+    "bounds": [
+      {
+        "locX": 47991,
+        "locY": -58773,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 49889,
+        "locY": -57367,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 48562,
+        "locY": -55344,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 47061,
+        "locY": -56908,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 46714,
+        "locY": -58004,
+        "minZ": -2822,
+        "maxZ": -2022
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1554,
+        "name": "Oppressed One a",
+        "coords": [],
+        "total": 2,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_06_oppressed_one_a_day",
+    "bounds": [
+      {
+        "locX": 49958,
+        "locY": -57323,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 51530,
+        "locY": -57076,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 51827,
+        "locY": -55793,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 49874,
+        "locY": -54770,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 48623,
+        "locY": -55290,
+        "minZ": -3099,
+        "maxZ": -2299
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1554,
+        "name": "Oppressed One a",
+        "coords": [],
+        "total": 2,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_01_bone_snatcher_a_day",
+    "bounds": [
+      {
+        "locX": 51088,
+        "locY": -61979,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 51906,
+        "locY": -61281,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 51096,
+        "locY": -60374,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 49342,
+        "locY": -60066,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 48950,
+        "locY": -60699,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 49872,
+        "locY": -61921,
+        "minZ": -2885,
+        "maxZ": -2335
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1558,
+        "name": "Bone Snatcher a",
+        "coords": [],
+        "total": 2,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_02_bone_snatcher_a_day",
+    "bounds": [
+      {
+        "locX": 53066,
+        "locY": -60914,
+        "minZ": -3394,
+        "maxZ": -2694
+      },
+      {
+        "locX": 54969,
+        "locY": -60537,
+        "minZ": -3394,
+        "maxZ": -2694
+      },
+      {
+        "locX": 53552,
+        "locY": -58689,
+        "minZ": -3394,
+        "maxZ": -2694
+      },
+      {
+        "locX": 51986,
+        "locY": -59406,
+        "minZ": -3394,
+        "maxZ": -2694
+      },
+      {
+        "locX": 51599,
+        "locY": -60439,
+        "minZ": -3394,
+        "maxZ": -2694
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1558,
+        "name": "Bone Snatcher a",
+        "coords": [],
+        "total": 1,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_03_bone_snatcher_a_day",
+    "bounds": [
+      {
+        "locX": 55947,
+        "locY": -59306,
+        "minZ": -3734,
+        "maxZ": -2834
+      },
+      {
+        "locX": 55857,
+        "locY": -57736,
+        "minZ": -3734,
+        "maxZ": -2834
+      },
+      {
+        "locX": 55422,
+        "locY": -57554,
+        "minZ": -3734,
+        "maxZ": -2834
+      },
+      {
+        "locX": 53718,
+        "locY": -58754,
+        "minZ": -3734,
+        "maxZ": -2834
+      },
+      {
+        "locX": 55017,
+        "locY": -60462,
+        "minZ": -3734,
+        "maxZ": -2834
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1558,
+        "name": "Bone Snatcher a",
+        "coords": [],
+        "total": 1,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_04_bone_snatcher_a_day",
+    "bounds": [
+      {
+        "locX": 50875,
+        "locY": -59952,
+        "minZ": -3364,
+        "maxZ": -2364
+      },
+      {
+        "locX": 53186,
+        "locY": -58121,
+        "minZ": -3364,
+        "maxZ": -2364
+      },
+      {
+        "locX": 52429,
+        "locY": -57584,
+        "minZ": -3364,
+        "maxZ": -2364
+      },
+      {
+        "locX": 49356,
+        "locY": -58742,
+        "minZ": -3364,
+        "maxZ": -2364
+      },
+      {
+        "locX": 49343,
+        "locY": -59399,
+        "minZ": -3364,
+        "maxZ": -2364
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1558,
+        "name": "Bone Snatcher a",
+        "coords": [],
+        "total": 1,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_09_bone_snatcher_a_day",
+    "bounds": [
+      {
+        "locX": 59147,
+        "locY": -57639,
+        "minZ": -3607,
+        "maxZ": -2807
+      },
+      {
+        "locX": 59410,
+        "locY": -54956,
+        "minZ": -3607,
+        "maxZ": -2807
+      },
+      {
+        "locX": 58373,
+        "locY": -54061,
+        "minZ": -3607,
+        "maxZ": -2807
+      },
+      {
+        "locX": 56759,
+        "locY": -55546,
+        "minZ": -3607,
+        "maxZ": -2807
+      },
+      {
+        "locX": 56378,
+        "locY": -57632,
+        "minZ": -3607,
+        "maxZ": -2807
+      },
+      {
+        "locX": 57310,
+        "locY": -58768,
+        "minZ": -3607,
+        "maxZ": -2807
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1558,
+        "name": "Bone Snatcher a",
+        "coords": [],
+        "total": 6,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_14_bone_grinder_a_day",
+    "bounds": [
+      {
+        "locX": 58979,
+        "locY": -50028,
+        "minZ": -3762,
+        "maxZ": -2562
+      },
+      {
+        "locX": 58254,
+        "locY": -47746,
+        "minZ": -3762,
+        "maxZ": -2562
+      },
+      {
+        "locX": 55197,
+        "locY": -46308,
+        "minZ": -3762,
+        "maxZ": -2562
+      },
+      {
+        "locX": 53374,
+        "locY": -47521,
+        "minZ": -3762,
+        "maxZ": -2562
+      },
+      {
+        "locX": 53261,
+        "locY": -49355,
+        "minZ": -3762,
+        "maxZ": -2562
+      },
+      {
+        "locX": 55040,
+        "locY": -50952,
+        "minZ": -3762,
+        "maxZ": -2562
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1575,
+        "name": "Bone Grinder a",
+        "coords": [],
+        "total": 6,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_15_bone_grinder_a_day",
+    "bounds": [
+      {
+        "locX": 61271,
+        "locY": -48011,
+        "minZ": -3247,
+        "maxZ": -2347
+      },
+      {
+        "locX": 62135,
+        "locY": -44855,
+        "minZ": -3247,
+        "maxZ": -2347
+      },
+      {
+        "locX": 61207,
+        "locY": -44065,
+        "minZ": -3247,
+        "maxZ": -2347
+      },
+      {
+        "locX": 58383,
+        "locY": -47642,
+        "minZ": -3247,
+        "maxZ": -2347
+      },
+      {
+        "locX": 59055,
+        "locY": -49908,
+        "minZ": -3247,
+        "maxZ": -2347
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1575,
+        "name": "Bone Grinder a",
+        "coords": [],
+        "total": 6,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_18_bone_grinder_a_day",
+    "bounds": [
+      {
+        "locX": 53057,
+        "locY": -45111,
+        "minZ": -3454,
+        "maxZ": -2054
+      },
+      {
+        "locX": 53121,
+        "locY": -42263,
+        "minZ": -3454,
+        "maxZ": -2054
+      },
+      {
+        "locX": 50824,
+        "locY": -41678,
+        "minZ": -3454,
+        "maxZ": -2054
+      },
+      {
+        "locX": 50259,
+        "locY": -44275,
+        "minZ": -3454,
+        "maxZ": -2054
+      },
+      {
+        "locX": 51907,
+        "locY": -45600,
+        "minZ": -3454,
+        "maxZ": -2054
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1575,
+        "name": "Bone Grinder a",
+        "coords": [],
+        "total": 4,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_19_bone_grinder_a_day",
+    "bounds": [
+      {
+        "locX": 52766,
+        "locY": -41986,
+        "minZ": -2919,
+        "maxZ": -1519
+      },
+      {
+        "locX": 51862,
+        "locY": -38059,
+        "minZ": -2919,
+        "maxZ": -1519
+      },
+      {
+        "locX": 50873,
+        "locY": -37668,
+        "minZ": -2919,
+        "maxZ": -1519
+      },
+      {
+        "locX": 48991,
+        "locY": -38876,
+        "minZ": -2919,
+        "maxZ": -1519
+      },
+      {
+        "locX": 50845,
+        "locY": -41514,
+        "minZ": -2919,
+        "maxZ": -1519
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1575,
+        "name": "Bone Grinder a",
+        "coords": [],
+        "total": 4,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_16_bone_scavenger_a_day",
+    "bounds": [
+      {
+        "locX": 58049,
+        "locY": -47430,
+        "minZ": -3465,
+        "maxZ": -2165
+      },
+      {
+        "locX": 59409,
+        "locY": -45332,
+        "minZ": -3465,
+        "maxZ": -2165
+      },
+      {
+        "locX": 55094,
+        "locY": -42164,
+        "minZ": -3465,
+        "maxZ": -2165
+      },
+      {
+        "locX": 54333,
+        "locY": -44387,
+        "minZ": -3465,
+        "maxZ": -2165
+      },
+      {
+        "locX": 55252,
+        "locY": -46179,
+        "minZ": -3465,
+        "maxZ": -2165
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1584,
+        "name": "Bone Scavenger a",
+        "coords": [],
+        "total": 3,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_19_bone_scavenger_a_day",
+    "bounds": [
+      {
+        "locX": 52766,
+        "locY": -41986,
+        "minZ": -2919,
+        "maxZ": -1519
+      },
+      {
+        "locX": 51862,
+        "locY": -38059,
+        "minZ": -2919,
+        "maxZ": -1519
+      },
+      {
+        "locX": 50873,
+        "locY": -37668,
+        "minZ": -2919,
+        "maxZ": -1519
+      },
+      {
+        "locX": 48991,
+        "locY": -38876,
+        "minZ": -2919,
+        "maxZ": -1519
+      },
+      {
+        "locX": 50845,
+        "locY": -41514,
+        "minZ": -2919,
+        "maxZ": -1519
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1584,
+        "name": "Bone Scavenger a",
+        "coords": [],
+        "total": 3,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_22_bone_scavenger_a_day",
+    "bounds": [
+      {
+        "locX": 48841,
+        "locY": -39600,
+        "minZ": -2272,
+        "maxZ": -1372
+      },
+      {
+        "locX": 47859,
+        "locY": -38225,
+        "minZ": -2272,
+        "maxZ": -1372
+      },
+      {
+        "locX": 46734,
+        "locY": -38134,
+        "minZ": -2272,
+        "maxZ": -1372
+      },
+      {
+        "locX": 45561,
+        "locY": -39907,
+        "minZ": -2272,
+        "maxZ": -1372
+      },
+      {
+        "locX": 46630,
+        "locY": -40855,
+        "minZ": -2272,
+        "maxZ": -1372
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1584,
+        "name": "Bone Scavenger a",
+        "coords": [],
+        "total": 2,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_24_bone_scavenger_a_day",
+    "bounds": [
+      {
+        "locX": 51808,
+        "locY": -37216,
+        "minZ": -2047,
+        "maxZ": -1047
+      },
+      {
+        "locX": 51166,
+        "locY": -35851,
+        "minZ": -2047,
+        "maxZ": -1047
+      },
+      {
+        "locX": 49675,
+        "locY": -35182,
+        "minZ": -2047,
+        "maxZ": -1047
+      },
+      {
+        "locX": 47845,
+        "locY": -35731,
+        "minZ": -2047,
+        "maxZ": -1047
+      },
+      {
+        "locX": 48247,
+        "locY": -37978,
+        "minZ": -2047,
+        "maxZ": -1047
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1584,
+        "name": "Bone Scavenger a",
+        "coords": [],
+        "total": 1,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_25_bone_scavenger_a_day",
+    "bounds": [
+      {
+        "locX": 55328,
+        "locY": -41060,
+        "minZ": -3105,
+        "maxZ": -1905
+      },
+      {
+        "locX": 54890,
+        "locY": -39477,
+        "minZ": -3105,
+        "maxZ": -1905
+      },
+      {
+        "locX": 53638,
+        "locY": -38835,
+        "minZ": -3105,
+        "maxZ": -1905
+      },
+      {
+        "locX": 52743,
+        "locY": -39441,
+        "minZ": -3105,
+        "maxZ": -1905
+      },
+      {
+        "locX": 53558,
+        "locY": -41751,
+        "minZ": -3105,
+        "maxZ": -1905
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1584,
+        "name": "Bone Scavenger a",
+        "coords": [],
+        "total": 1,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
   }
 ]
