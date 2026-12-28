@@ -3428,7 +3428,7 @@
             "postNpcId": 8488,
             "minLevel": 20,
             "maxLevel": 39,
-            "fragmentCost": 18,
+            "fragmentCost": 21,
             "bossNpcId": 10333
           },
           {
@@ -3436,7 +3436,7 @@
             "postNpcId": 8489,
             "minLevel": 30,
             "maxLevel": 49,
-            "fragmentCost": 21,
+            "fragmentCost": 24,
             "bossNpcId": 10334
           },
           {
@@ -3444,7 +3444,7 @@
             "postNpcId": 8490,
             "minLevel": 40,
             "maxLevel": 59,
-            "fragmentCost": 24,
+            "fragmentCost": 27,
             "bossNpcId": 10335
           },
           {
@@ -3452,7 +3452,7 @@
             "postNpcId": 8491,
             "minLevel": 50,
             "maxLevel": 69,
-            "fragmentCost": 27,
+            "fragmentCost": 30,
             "bossNpcId": 10336
           },
           {
@@ -3460,7 +3460,7 @@
             "postNpcId": 8492,
             "minLevel": 60,
             "maxLevel": 79,
-            "fragmentCost": 30,
+            "fragmentCost": 33,
             "bossNpcId": 10337
           },
           {
@@ -3468,7 +3468,7 @@
             "postNpcId": 8493,
             "minLevel": 70,
             "maxLevel": 80,
-            "fragmentCost": 33,
+            "fragmentCost": 36,
             "bossNpcId": 10338
           }
         ],
@@ -3558,11 +3558,11 @@
           30
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": true,
-        "cost": 18,
+        "cost": 21,
         "error": null
       },
       "provenance": {
@@ -3587,7 +3587,7 @@
           30
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3615,7 +3615,7 @@
           25
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3644,7 +3644,7 @@
           30
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3673,7 +3673,7 @@
           30
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3702,7 +3702,7 @@
           30
         ],
         "allAlive": false,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3731,7 +3731,7 @@
           45
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3760,7 +3760,7 @@
           78
         ],
         "allAlive": true,
-        "fragmentsHeld": 32
+        "fragmentsHeld": 35
       },
       "expected": {
         "ok": false,

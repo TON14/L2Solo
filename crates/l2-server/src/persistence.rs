@@ -9501,6 +9501,34 @@ impl WorldStore {
         Ok(created)
     }
 
+    /// Atomically debits `(character_id, self_id, amount)` across multiple
+    /// characters in a single `IMMEDIATE` transaction. Rolls back all debits
+    /// if any character is missing or lacks enough unequipped items.
+    pub fn debit_items_multi(&mut self, debits: &[(i64, u32, i64)]) -> io::Result<()> {
+        if debits.is_empty() {
+            return Ok(());
+        }
+        let mut char_ids: Vec<i64> = debits.iter().map(|&(cid, _, _)| cid).collect();
+        char_ids.sort_unstable();
+        char_ids.dedup();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &char_ids)?;
+        for &cid in &char_ids {
+            tx_require_character(&tx, cid)?;
+        }
+        for &(cid, self_id, amount) in debits {
+            tx_debit_by_self_id(&tx, cid, self_id, amount)?;
+        }
+        tx.commit().map_err(sql_err)?;
+        for cid in char_ids {
+            self.pending.remove(&cid);
+        }
+        Ok(())
+    }
+
     /// Returns the number of Dawn's Certificates issued by `castle_id` in `cycle`.
     pub fn ssq_certificates_issued(&self, castle_id: u32, cycle: i32) -> io::Result<i64> {
         let issued: Option<i64> = self

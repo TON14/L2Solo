@@ -7506,7 +7506,8 @@ fn check_d8_dimensional_rift_full_run(
         equip_admin_weapon(&mut c2, "armor-d", 352, timeout).map_err(fail_msg)?;
         admin_give_item_cmd(&mut c1, CHAR_1, 1463, 200, timeout).map_err(fail_msg)?;
         c1.auto_soulshot(1463, true).map_err(fail_msg)?;
-        admin_give_item_cmd(&mut c1, CHAR_1, DIMENSION_FRAGMENT_ID, 600, timeout).map_err(fail_msg)?;
+        admin_give_item_cmd(&mut c1, CHAR_1, DIMENSION_FRAGMENT_ID, 1200, timeout).map_err(fail_msg)?;
+        admin_give_item_cmd(&mut c2, CHAR_2, DIMENSION_FRAGMENT_ID, 1200, timeout).map_err(fail_msg)?;
 
         // Pass through Dimension Keeper 8494 to Rift Outpost.
         talk_to_npc_at(&mut c1, DIMENSION_KEEPER_8494_ID, DIMENSION_KEEPER_8494_SPOT, timeout)
@@ -7588,9 +7589,10 @@ fn check_d8_dimensional_rift_full_run(
         let mut saw_exit = false;
         let mut last_room_pos;
 
-        for attempt in 0..28 {
+        for attempt in 0..56 {
             let frag_before = read_char_item_sum_ro(&db_path, CHAR_1, DIMENSION_FRAGMENT_ID).map_err(fail_msg)?;
-            if frag_before < 18 {
+            let frag2_before = read_char_item_sum_ro(&db_path, CHAR_2, DIMENSION_FRAGMENT_ID).map_err(fail_msg)?;
+            if frag_before < 21 || frag2_before < 21 {
                 break;
             }
             if attempt > 0 {
@@ -7658,26 +7660,47 @@ fn check_d8_dimensional_rift_full_run(
             last_room_pos = (tp1.x, tp1.y, tp1.z);
 
             let frag_after = read_char_item_sum_ro(&db_path, CHAR_1, DIMENSION_FRAGMENT_ID).map_err(fail_msg)?;
-            if frag_before - frag_after != 18 {
+            let frag2_after = read_char_item_sum_ro(&db_path, CHAR_2, DIMENSION_FRAGMENT_ID).map_err(fail_msg)?;
+            if frag_before - frag_after != 21 || frag2_before - frag2_after != 21 {
                 return Err(fail_ev(
-                    "Recruit Rift fragment deduction mismatch",
-                    format!("attempt={attempt}, before={frag_before}, after={frag_after}, expected_cost=18"),
+                    "Recruit Rift per-member fragment deduction mismatch",
+                    format!(
+                        "attempt={attempt}, c1={frag_before}->{frag_after}, c2={frag2_before}->{frag2_after}, expected_cost=21"
+                    ),
                 ));
             }
             c1.pump(Duration::from_millis(350));
 
+            // Find the spawned in-room C4 Recruit Gatekeeper (12901..=12908).
+            let room_gk_id = c1
+                .packets_from(seq_e1)
+                .filter(|p| p.opcode == Some(0x16))
+                .filter_map(|p| decode_npc_info(&p.body).ok())
+                .map(|i| if i.npc_id >= 1_000_000 { i.npc_id - 1_000_000 } else { i.npc_id })
+                .find(|&id| (12901..=12908).contains(&id))
+                .ok_or_else(|| fail_msg("Rift entry room did not spawn C4 Gatekeeper (12901..=12908)"))?;
+
             if attempt == 0 {
-                let wave_mob = c1.packets_from(seq_e1).filter(|p| p.opcode == Some(0x16)).filter_map(|p| decode_npc_info(&p.body).ok()).filter(|i| !i.dead && (i.npc_id == 1141 || i.npc_id == 1_001_141)).min_by(|a, b| dist_2d_i32(a.x, a.y, tp1.x, tp1.y).total_cmp(&dist_2d_i32(b.x, b.y, tp1.x, tp1.y))).map(|i| (i.object_id, i.npc_id, i.x, i.y, i.z, i.name));
+                let wave_mob = c1
+                    .packets_from(seq_e1)
+                    .filter(|p| p.opcode == Some(0x16))
+                    .filter_map(|p| decode_npc_info(&p.body).ok())
+                    .filter(|i| {
+                        let tid = if i.npc_id >= 1_000_000 { i.npc_id - 1_000_000 } else { i.npc_id };
+                        !i.dead && (1659..=1681).contains(&tid)
+                    })
+                    .min_by(|a, b| dist_2d_i32(a.x, a.y, tp1.x, tp1.y).total_cmp(&dist_2d_i32(b.x, b.y, tp1.x, tp1.y)))
+                    .map(|i| (i.object_id, i.npc_id, i.x, i.y, i.z, i.name));
                 let Some((m_oid, _, mx, my, mz, _)) = wave_mob else {
-                    return Err(fail_msg("Rift entry room did not spawn real C4 wave monster (1141 Catacomb Serpent)"));
+                    return Err(fail_msg("Rift entry room did not spawn real C4 Recruit monster (1659..=1681)"));
                 };
                 saw_wave = true;
                 let _ = kill_mob_and_pickup_items(&mut c1, m_oid, mx, my, mz, &[], Duration::from_secs(20))
                     .map_err(fail_msg)?;
 
-                // Use in-room Rift Post (8488) to jump once, then confirm 2nd jump rejected.
-                talk_to_live_npc_at(&mut c1, RIFT_POST_RECRUIT_ID, (tp1.x + 60, tp1.y, tp1.z), timeout)
-                    .map_err(|e| fail_ev("in-room Rift Post 8488 unreachable for change-room", e))?;
+                // Use in-room Gatekeeper (12901..=12908) to jump once, then confirm 2nd jump rejected.
+                talk_to_live_npc_at(&mut c1, room_gk_id, (tp1.x, tp1.y, tp1.z), timeout)
+                    .map_err(|e| fail_ev(format!("in-room Gatekeeper {room_gk_id} unreachable for change-room"), e))?;
                 let seq_jump = c1.next_seq();
                 let seq_jump2 = c2.next_seq();
                 c1.bypass("rift change-room").map_err(fail_msg)?;
@@ -7704,10 +7727,17 @@ fn check_d8_dimensional_rift_full_run(
                 if find_nearest_npc_in_history(&c1, seq_jump, Some(ANAKAZEL_RECRUIT_ID)).is_some() {
                     saw_anakazel = true;
                 }
+                let jump_gk_id = c1
+                    .packets_from(seq_jump)
+                    .filter(|p| p.opcode == Some(0x16))
+                    .filter_map(|p| decode_npc_info(&p.body).ok())
+                    .map(|i| if i.npc_id >= 1_000_000 { i.npc_id - 1_000_000 } else { i.npc_id })
+                    .find(|&id| (12901..=12909).contains(&id))
+                    .ok_or_else(|| fail_msg("Rift jump room did not spawn C4 Gatekeeper (12901..=12909)"))?;
 
                 // 2nd change-room MUST be rejected (exact HTML notice + ActionFailed 0x25 + zero teleport 0x28).
-                talk_to_live_npc_at(&mut c1, RIFT_POST_RECRUIT_ID, (jtp.x + 60, jtp.y, jtp.z), timeout)
-                    .map_err(|e| fail_ev("in-room Rift Post after jump unreachable", e))?;
+                talk_to_live_npc_at(&mut c1, jump_gk_id, (jtp.x, jtp.y, jtp.z), timeout)
+                    .map_err(|e| fail_ev(format!("in-room Gatekeeper {jump_gk_id} after jump unreachable"), e))?;
                 let seq_j2 = c1.next_seq();
                 c1.bypass("rift change-room").map_err(fail_msg)?;
                 let j2_html = c1
@@ -7730,7 +7760,7 @@ fn check_d8_dimensional_rift_full_run(
                     ));
                 }
 
-                // Exit via in-room Rift Post and verify outpost return for both members.
+                // Exit via in-room Gatekeeper and verify outpost return for both members.
                 let seq_ex = c1.next_seq();
                 let seq_ex2 = c2.next_seq();
                 c1.bypass("rift exit").map_err(fail_msg)?;
@@ -7758,9 +7788,9 @@ fn check_d8_dimensional_rift_full_run(
                     break;
                 }
             } else {
-                // Fast natural 25% RNG roll via in-room Rift Post change-room -> exit -> re-enter.
-                talk_to_live_npc_at(&mut c1, RIFT_POST_RECRUIT_ID, (last_room_pos.0 + 60, last_room_pos.1, last_room_pos.2), timeout)
-                    .map_err(|e| fail_ev(format!("attempt {attempt}: in-room Rift Post unreachable for jump"), e))?;
+                // Fast natural 15% RNG roll via in-room Gatekeeper change-room -> exit -> re-enter.
+                talk_to_live_npc_at(&mut c1, room_gk_id, (last_room_pos.0, last_room_pos.1, last_room_pos.2), timeout)
+                    .map_err(|e| fail_ev(format!("attempt {attempt}: in-room Gatekeeper {room_gk_id} unreachable for jump"), e))?;
                 let seq_jr = c1.next_seq();
                 let seq_jr2 = c2.next_seq();
                 c1.bypass("rift change-room").map_err(fail_msg)?;
@@ -7784,8 +7814,15 @@ fn check_d8_dimensional_rift_full_run(
                 if find_nearest_npc_in_history(&c1, seq_jr, Some(ANAKAZEL_RECRUIT_ID)).is_some() {
                     saw_anakazel = true;
                 }
-                talk_to_live_npc_at(&mut c1, RIFT_POST_RECRUIT_ID, (last_room_pos.0 + 60, last_room_pos.1, last_room_pos.2), timeout)
-                    .map_err(|e| fail_ev(format!("attempt {attempt}: in-room Rift Post unreachable for exit"), e))?;
+                let jump_gk_id = c1
+                    .packets_from(seq_jr)
+                    .filter(|p| p.opcode == Some(0x16))
+                    .filter_map(|p| decode_npc_info(&p.body).ok())
+                    .map(|i| if i.npc_id >= 1_000_000 { i.npc_id - 1_000_000 } else { i.npc_id })
+                    .find(|&id| (12901..=12909).contains(&id))
+                    .ok_or_else(|| fail_msg(format!("attempt {attempt}: jump room did not spawn C4 Gatekeeper")))?;
+                talk_to_live_npc_at(&mut c1, jump_gk_id, (last_room_pos.0, last_room_pos.1, last_room_pos.2), timeout)
+                    .map_err(|e| fail_ev(format!("attempt {attempt}: in-room Gatekeeper {jump_gk_id} unreachable for exit"), e))?;
                 let seq_ex = c1.next_seq();
                 let seq_ex2 = c2.next_seq();
                 c1.bypass("rift exit").map_err(fail_msg)?;
@@ -7822,7 +7859,7 @@ fn check_d8_dimensional_rift_full_run(
                 format!("wave={saw_wave}, jump={saw_jump}, reject2={saw_double_jump_reject}, anakazel={saw_anakazel}, exit={saw_exit}"),
             ));
         }
-        Ok("Rift full party run verified: Keeper passage, 18-fragment debit, wave spawn+kill, 1x room jump+reject, natural Anakazel boss spawn, exit".to_string())
+        Ok("Rift full party run verified: Keeper passage, 21-fragment per-member debit, real C4 wave spawn+kill, Gatekeeper 1x room jump+reject, natural Anakazel boss spawn, exit".to_string())
     })();
 
     finalize_harness(&mut OracleCtx::new(GROUP), harness);

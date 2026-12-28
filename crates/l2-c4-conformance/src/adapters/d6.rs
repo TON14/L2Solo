@@ -3593,9 +3593,11 @@ fn rift_passage_access(vector: &Value) -> Outcome {
             Err(RiftEntryError::AlreadyInRift) => (false, None, Some("already_in_rift")),
             Err(RiftEntryError::MemberDead) => (false, None, Some("member_dead")),
             Err(RiftEntryError::LevelOutOfRange { .. }) => (false, None, Some("level_out_of_range")),
-            Err(RiftEntryError::InsufficientFragments { .. }) => {
+            Err(RiftEntryError::InsufficientFragments { .. })
+            | Err(RiftEntryError::MemberInsufficientFragments { .. }) => {
                 (false, None, Some("insufficient_fragments"))
             }
+            Err(RiftEntryError::AllRoomsOccupied) => (false, None, Some("all_rooms_occupied")),
         };
         return strict_cmp(expected, &json!({ "ok": ok, "cost": cost, "error": error }));
     }

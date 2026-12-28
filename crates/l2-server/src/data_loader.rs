@@ -909,6 +909,8 @@ pub struct LoadedWorldData {
     pub minion_groups: HashMap<u32, Vec<MinionGroupDef>>,
     /// Grand Boss ambient spawns (`data/RaidBoss/c4_grand_bosses.json#ambientSpawns`).
     pub grand_boss_ambient_spawns: Vec<NpcSpawnArea>,
+    /// Dimensional Rift dynamic room spawn blueprints (`data/Npcs/Spawns/c4_dimensional_rift.json`).
+    pub rift_room_spawns: Vec<NpcSpawnArea>,
     /// C4 town and peace-zone polygons (`data/World/c4_town_zones.json`).
     pub zones: l2_world_data::zones::ZoneIndex,
     /// C4 water zone volumes (`data/World/c4_water_zones.json`).
@@ -1152,6 +1154,7 @@ impl LoadedWorldData {
         let zones = load_world_zones(data_dir)?;
         let water_zones = load_water_zones(data_dir)?;
         let npc_spawns = load_npc_spawns(data_dir)?;
+        let rift_room_spawns = load_rift_room_spawns(data_dir)?;
         let (seven_signs_npcs, seven_signs_catalog) =
             load_seven_signs_npcs(data_dir, &mut npc_templates, &npc_spawns)?;
         apply_festival_monster_clans(&npc_templates, &mut npc_clans);
@@ -1261,6 +1264,7 @@ impl LoadedWorldData {
             raid_minion_ids,
             minion_groups,
             grand_boss_ambient_spawns,
+            rift_room_spawns,
             zones,
             water_zones,
             env_zones,
@@ -1793,6 +1797,7 @@ impl LoadedWorldData {
             raid_minion_ids: HashSet::new(),
             minion_groups: HashMap::new(),
             grand_boss_ambient_spawns: Vec::new(),
+            rift_room_spawns: Vec::new(),
             zones: l2_world_data::zones::ZoneIndex::default(),
             water_zones: Vec::new(),
             env_zones: l2_world_data::zones::EnvironmentalZones::default(),
@@ -7549,6 +7554,20 @@ pub fn load_npc_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadErr
         }
     }
     append_synthetic_gatekeeper_spawns(&mut out);
+    Ok(out)
+}
+
+/// Loads dynamic Dimensional Rift room spawn blueprints (`c4_dimensional_rift.json`).
+/// Kept separate from static `npc_spawns` so empty Rift chambers do not idle at boot
+/// and reset cleanly per party run.
+pub fn load_rift_room_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadError> {
+    let mut out = Vec::with_capacity(54);
+    let p = data_dir.join("Npcs").join("Spawns").join("c4_dimensional_rift.json");
+    if p.exists() {
+        if let Some(arr) = read_json_file(&p)?.as_array() {
+            parse_spawn_areas(arr, &mut out);
+        }
+    }
     Ok(out)
 }
 
