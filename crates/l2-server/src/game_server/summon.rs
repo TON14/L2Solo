@@ -3830,7 +3830,8 @@ fn handle_servitor_offensive_skill(
         def.spell,
         f64::from(def.distance),
     );
-    let is_magic_skill = def.spell;
+    let is_magic_skill = sem.is_magic.unwrap_or(def.spell);
+    let uses_magic_formula = sem.uses_magic_formula_effective(def.spell);
     let imp = super::effects::npc_impairments(state, npc_id, now_ms);
     if !can_cast(&imp, is_magic_skill) {
         let fail = encode_action_failed();
@@ -3958,7 +3959,7 @@ fn handle_servitor_offensive_skill(
         .get(&npc_id)
         .map(|n| (n.template.p_atk, n.template.p_atk_rnd, n.template.m_atk))
         .unwrap_or((1.0, 0.0, 1.0));
-    let dmg = if is_magic_skill {
+    let dmg = if uses_magic_formula {
         let m_atk = (npc_m_atk * hungry_mul).max(1.0);
         let target_m_def = state
             .npc_world
@@ -4021,7 +4022,7 @@ fn handle_servitor_offensive_skill(
             dmg_i32,
             now_ms,
             false,
-            is_magic_skill,
+            uses_magic_formula,
             outbound,
         )
     } else {

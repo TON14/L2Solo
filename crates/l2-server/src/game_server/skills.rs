@@ -180,6 +180,9 @@ pub(super) struct PlayerActiveCast {
     pub skill_level: i32,
     pub target_id: u32,
     pub magic_skill: bool,
+    /// Routes damage/scaling through the magic formula (`M.Atk` vs `M.Def`) even
+    /// when `magic_skill` (`is_magic = 0`, immune to `magicMute`) is false.
+    pub uses_magic_formula: bool,
     /// Skill semantic trait read by `HitRules.targetModifier` (element for
     /// magic, bow/dagger for physical skills).
     pub trait_kind: DamageTrait,
@@ -1263,6 +1266,7 @@ fn begin_skill_cast(
             skill_level,
             target_id,
             magic_skill,
+            uses_magic_formula: semantic.uses_magic_formula_effective(def.spell),
             trait_kind: DamageTrait::from_trait_name(&semantic.trait_name),
             mp_cost: mp_consume2,
             hp_cost,
@@ -3672,7 +3676,7 @@ fn compute_skill_damage(
     modifier: f64,
     rng: &mut l2_hot_combat_core::CombatRng,
 ) -> (i32, bool) {
-    if cast.magic_skill {
+    if cast.uses_magic_formula {
         let m_crit_rate = magic_critical_rate(
             combat_stats.m_crit_rate_mul,
             combat_stats.m_crit_rate_add,
@@ -3915,7 +3919,7 @@ fn apply_skill_damage(
                 now_ms,
                 cast.over_hit,
                 is_crit,
-                cast.magic_skill,
+                cast.uses_magic_formula,
                 outbound,
             );
             if damage_hit_landed(state, tid, before_vitals, applied) {
@@ -4050,7 +4054,7 @@ fn apply_skill_drain(
                 now_ms,
                 false,
                 is_crit,
-                cast.magic_skill,
+                cast.uses_magic_formula,
                 outbound,
             );
             return;
@@ -4072,7 +4076,7 @@ fn apply_skill_drain(
             damage,
             now_ms,
             is_crit,
-            cast.magic_skill,
+            cast.uses_magic_formula,
             outbound,
         );
     } else if cast.is_enemy_target {
@@ -7960,6 +7964,7 @@ mod tests {
             skill_level: 1,
             target_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -8687,6 +8692,7 @@ mod tests {
             skill_level: 1,
             target_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -9629,6 +9635,7 @@ mod tests {
             skill_id: 1011,
             skill_level: 1,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             target_id: player_id,
             hp_cost: 0.0,
@@ -10960,6 +10967,7 @@ mod tests {
             skill_level: 3,
             target_id: player_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -11368,6 +11376,7 @@ mod tests {
             skill_level: 1,
             target_id: player_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::Fire,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -11558,6 +11567,7 @@ mod tests {
             skill_level: 1,
             target_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -11762,6 +11772,7 @@ mod tests {
             skill_level: 1,
             target_id,
             magic_skill: false,
+            uses_magic_formula: false,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -11952,6 +11963,7 @@ mod tests {
             skill_level,
             target_id,
             magic_skill: !is_aura,
+            uses_magic_formula: !is_aura,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,

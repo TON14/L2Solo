@@ -4943,7 +4943,10 @@ fn try_cast_npc_combat_skill(
     use l2_cold_world_core::npc_choice::{
         ai_type_for, select_skill, SelectedActionKind, TargetImpairments, DEBUFF_GAP_MS,
     };
-    use l2_world_data::{NPC_SKILL_FLAG_DAMAGE_EFFECT, NPC_SKILL_FLAG_SPELL, SKILL_TARGET_SELF};
+    use l2_world_data::{
+        NPC_SKILL_FLAG_DAMAGE_EFFECT, NPC_SKILL_FLAG_MAGIC_FORMULA, NPC_SKILL_FLAG_SPELL,
+        SKILL_TARGET_SELF,
+    };
 
     let Some(skills) = world_data.npc_combat_skills.get(&tmpl.self_id) else {
         return false;
@@ -5143,7 +5146,7 @@ fn try_cast_npc_combat_skill(
         return false;
     };
     let sk = skills[skill_idx].clone();
-    let is_magic = (sk.flags & NPC_SKILL_FLAG_SPELL) != 0;
+    let uses_magic_formula = (sk.flags & (NPC_SKILL_FLAG_SPELL | NPC_SKILL_FLAG_MAGIC_FORMULA)) != 0;
     let skill_target_id = if sk.target_kind == SKILL_TARGET_SELF {
         npc_id
     } else {
@@ -5215,7 +5218,7 @@ fn try_cast_npc_combat_skill(
 
     match kind {
         SelectedActionKind::Damage => {
-            if !is_magic && (sk.flags & l2_world_data::NPC_SKILL_FLAG_BLOW) != 0 {
+            if !uses_magic_formula && (sk.flags & l2_world_data::NPC_SKILL_FLAG_BLOW) != 0 {
                 let sem = l2_skills_core::skill_rules::resolve_rule(
                     sk.self_id as i32,
                     sk.level as i32,
@@ -5356,8 +5359,7 @@ fn try_cast_npc_combat_skill(
                 handle_post_npc_skill_deaths(state, npc_id, tmpl, target_id, now_ms, outbound);
             } else {
                 let is_dist_magic = matches!(sk.self_id, 4139 | 4289);
-                let effective_magic = is_magic || is_dist_magic;
-                let mut raw_dmg = if effective_magic {
+                let mut raw_dmg = if uses_magic_formula {
                     l2_hot_combat_core::calc_magic_damage(
                         tmpl.m_atk,
                         sk.power.max(1.0),
@@ -5396,7 +5398,8 @@ fn try_cast_npc_combat_skill(
                 }
                 let dmg = raw_dmg.round().max(1.0).min(i32::MAX as f64) as i32;
                 apply_damage_with_stats_flags(
-                    world_data, store, state, npc_id, target_id, dmg, now_ms, false, effective_magic, outbound,
+                    world_data, store, state, npc_id, target_id, dmg, now_ms, false,
+                    uses_magic_formula, outbound,
                 );
                 handle_post_npc_skill_deaths(state, npc_id, tmpl, target_id, now_ms, outbound);
             }
@@ -5429,7 +5432,7 @@ fn try_cast_npc_combat_skill(
                 && sk.power > 0.0
                 && sk.target_kind != SKILL_TARGET_SELF
             {
-                let raw_dmg = if is_magic {
+                let raw_dmg = if uses_magic_formula {
                     l2_hot_combat_core::calc_magic_damage(
                         tmpl.m_atk,
                         sk.power,
@@ -5454,8 +5457,8 @@ fn try_cast_npc_combat_skill(
                 };
                 let dmg = raw_dmg.round().max(1.0).min(i32::MAX as f64) as i32;
                 apply_damage_with_stats_flags(
-                    world_data, store, state, npc_id, target_id, dmg, now_ms, false, is_magic,
-                    outbound,
+                    world_data, store, state, npc_id, target_id, dmg, now_ms, false,
+                    uses_magic_formula, outbound,
                 );
                 handle_post_npc_skill_deaths(state, npc_id, tmpl, target_id, now_ms, outbound);
             }
@@ -9419,11 +9422,11 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
     fn weapon_sa_proc_catalog_and_helpers_cover_all_categories() {
         let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let cat = load_weapon_sa_proc_catalog(&data_dir);
-        assert_eq!(cat.procs.len(), 63);
-        // 5602 (Elysian - Health) has no Critical Bleed proc in C4 656; canonical count is 48.
-        assert_eq!(cat.oncrit.len(), 48);
-        // Includes canonical 5606 -> 3049 lv1 (30%, power 8.39) magic_skill binding alongside the 55 proc-table bindings.
-        assert_eq!(cat.oncast.len(), 56);
+        assert_eq!(cat.procs.len(), 78);
+        // 5602 (Elysian - Health) has no Critical Bleed proc in C4 656; canonical count is 59 incl. 1660/4681/5604/Hero Infinity.
+        assert_eq!(cat.oncrit.len(), 59);
+        // Includes canonical 5606 -> 3049 lv1 (30%, power 8.39), 4904/4905, and 6614/6616 Hero magic_skill bindings.
+        assert_eq!(cat.oncast.len(), 60);
         assert_eq!(cat.oncast.get(&5606).map(|b| (b.skill_id, b.level, b.chance)), Some((3049, 1, 30.0)));
         assert_eq!(cat.procs.get(&(3049, 1)).and_then(|p| p.power), Some(8.39));
         assert_eq!(cat.cheap_shot.len(), 6);
@@ -9588,6 +9591,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             skill_level: 1,
             target_id,
             magic_skill: true,
+            uses_magic_formula: true,
             trait_kind: DamageTrait::None,
             mp_cost: 0.0,
             hp_cost: 0.0,
@@ -13214,7 +13218,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 level: 1,
                 target_kind: l2_world_data::SKILL_TARGET_ENEMY,
                 category: l2_world_data::SKILL_CAT_DAMAGE,
-                flags: 0, // intentionally NOT setting NPC_SKILL_FLAG_SPELL
+                flags: l2_world_data::NPC_SKILL_FLAG_MAGIC_FORMULA, // is_magic=0, uses magic formula
                 vuln_idx: 0,
                 resist_stat_code: 0,
                 consumed_mp: 0.0,
@@ -13413,5 +13417,136 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         out.clear();
         tick_combat(&world_data, &store, &mut state, now_ms + 200, &mut out);
         assert_eq!(state.sessions[&1].target_id, None, "confused player must clear non-NPC lock when no NPC nearby");
+    }
+
+    #[test]
+    fn boss_non_magic_skill_uses_magic_formula_and_ignores_magic_mute() {
+        use l2_world_data::{
+            NPC_SKILL_FLAG_MAGIC_FORMULA, NPC_SKILL_FLAG_SPELL, SKILL_CAT_DAMAGE,
+            SKILL_TARGET_ENEMY,
+        };
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let real_wd = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        let find_skill = |sid: u32| {
+            real_wd
+                .npc_combat_skills
+                .values()
+                .flat_map(|skills| skills.iter())
+                .find(|sk| sk.self_id == sid)
+                .cloned()
+        };
+        let s4178 = find_skill(4178).expect("real NPC skill 4178");
+        assert_eq!(s4178.flags & NPC_SKILL_FLAG_SPELL, 0, "4178 must have is_magic=0");
+        assert_ne!(
+            s4178.flags & NPC_SKILL_FLAG_MAGIC_FORMULA,
+            0,
+            "4178 must keep NPC_SKILL_FLAG_MAGIC_FORMULA"
+        );
+        let s4683 = l2_skills_core::skill_rules::resolve_rule(4683, 1, "Valakas Dragon Breath", 499.0, 10_000.0, true, 600.0);
+        assert_eq!(s4683.is_magic, Some(false), "4683 must have is_magic=0");
+        assert!(
+            s4683.uses_magic_formula_effective(true),
+            "4683 must keep uses_magic_formula=true"
+        );
+        let s4607 = find_skill(4607).expect("real NPC skill 4607");
+        assert_eq!(s4607.flags & (NPC_SKILL_FLAG_SPELL | NPC_SKILL_FLAG_MAGIC_FORMULA), 0);
+
+        let magic_muted = l2_hot_combat_core::EffectImpairments {
+            magic_muted: true,
+            ..Default::default()
+        };
+        let cast_boss_skill = |sk: l2_world_data::NpcCombatSkill,
+                               imp: &l2_hot_combat_core::EffectImpairments,
+                               target_p_def: f64,
+                               target_m_def: f64|
+         -> Option<f32> {
+            let (mut wd, store, mut state, player_id, npc_a, _helper) = test_world_state(5_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let _ = state.hot_world.set_vitals(npc_a, 500.0, 500.0, 1_000.0, 1_000.0, 0.0, 0.0);
+            let _ = state.hot_world.set_vitals(player_id, 5_000.0, 5_000.0, 100.0, 100.0, 0.0, 0.0);
+            if let Some(a) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+                a.combat.p_def = target_p_def;
+                a.combat.m_def = target_m_def;
+            }
+            let mut tmpl = (*state.npc_world.npcs[&npc_a].template).clone();
+            tmpl.m_atk = 600.0;
+            tmpl.p_atk = 5.0;
+            let tmpl_arc = Arc::new(tmpl);
+            state.npc_world.npcs.get_mut(&npc_a).unwrap().template = Arc::clone(&tmpl_arc);
+            wd.npc_combat_skills.insert(tmpl_arc.self_id, Arc::from(vec![sk]));
+            let nsnap = state.hot_world.get_entity(npc_a).unwrap();
+            let mut out = Vec::new();
+            enter_npc_combat(&mut state, npc_a, player_id, now_ms, &mut out);
+            for step in 0..200_u64 {
+                if try_cast_npc_combat_skill(
+                    &wd,
+                    &store,
+                    &mut state,
+                    npc_a,
+                    &tmpl_arc,
+                    player_id,
+                    1,
+                    imp,
+                    nsnap,
+                    100.0,
+                    now_ms + step * 1_000,
+                    &mut out,
+                ) {
+                    return Some(5_000.0 - state.hot_world.get_entity(player_id).unwrap().hp);
+                }
+            }
+            None
+        };
+
+        // Positive control: 4178 fires under magicMute and scales with M.Def, not P.Def.
+        let dmg_low_mdef = cast_boss_skill(s4178.clone(), &magic_muted, 100.0, 100.0)
+            .expect("4178 must cast while magicMuted");
+        let dmg_high_pdef = cast_boss_skill(s4178.clone(), &magic_muted, 5_000.0, 100.0)
+            .expect("4178 must cast while magicMuted with high P.Def");
+        let dmg_high_mdef = cast_boss_skill(s4178, &magic_muted, 100.0, 2_500.0)
+            .expect("4178 must cast while magicMuted with high M.Def");
+        assert!(dmg_low_mdef > 0.0);
+        assert!(
+            (dmg_low_mdef - dmg_high_pdef).abs() <= 1.0,
+            "4178 must ignore P.Def (low={dmg_low_mdef}, high_pdef={dmg_high_pdef})"
+        );
+        assert!(
+            dmg_high_mdef * 3.0 < dmg_low_mdef,
+            "4178 must scale down sharply with M.Def (low={dmg_low_mdef}, high_mdef={dmg_high_mdef})"
+        );
+
+        // Negative control: a true is_magic=1 skill (NPC_SKILL_FLAG_SPELL) is silenced by magicMute.
+        let true_spell = l2_world_data::NpcCombatSkill {
+            self_id: 4261,
+            level: 1,
+            target_kind: SKILL_TARGET_ENEMY,
+            category: SKILL_CAT_DAMAGE,
+            flags: NPC_SKILL_FLAG_SPELL | NPC_SKILL_FLAG_MAGIC_FORMULA,
+            vuln_idx: 0,
+            resist_stat_code: 0,
+            consumed_mp: 0.0,
+            power: 50.0,
+            hit_time_ms: 0.0,
+            reuse_ms: 0.0,
+            distance: 600.0,
+            raw_distance: 600.0,
+            duration_ms: 0.0,
+            magic_level: 10.0,
+            level_depend: 0.0,
+            eff_level_depend: 0.0,
+            base_land_rate: 100.0,
+            dot_count: 0,
+            dot_interval_ms: 0.0,
+            dot_damage: 0.0,
+            effect_name: String::new(),
+            resist_stat_name: String::new(),
+            vuln_stat_name: String::new(),
+            buff_muls: [1.0; 7],
+            buff_adds: [0.0; 3],
+        };
+        assert!(
+            cast_boss_skill(true_spell, &magic_muted, 100.0, 100.0).is_none(),
+            "true is_magic=1 skill must be blocked by magicMute"
+        );
     }
 }
