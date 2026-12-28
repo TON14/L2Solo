@@ -52,13 +52,13 @@
           "total": 182
         },
         "spawnDefs": {
-          "resolved": 20618,
-          "total": 20618,
+          "resolved": 20624,
+          "total": 20624,
           "missing": 0
         },
         "strongType": {
-          "resolved": 848,
-          "total": 848
+          "resolved": 853,
+          "total": 853
         },
         "questNpcRewardRefs": {
           "resolved": 35,
@@ -159,10 +159,10 @@
         "liveDeclarativeQuestsRuntimeCovered": 41,
         "activeQuestsTotal": 228,
         "activeQuestsUnchecked": 0,
-        "strongTypeBindingsValueAudited": 848,
+        "strongTypeBindingsValueAudited": 853,
         "spawnTemplateRowsCountAudited": 4614,
-        "spawnDefsReferentialAudit": 20618,
-        "skillBindingsCountDuplicateTemplateAudit": 13568,
+        "spawnDefsReferentialAudit": 20624,
+        "skillBindingsCountDuplicateTemplateAudit": 13573,
         "representativeRewardRowsCompared": 7,
         "recipeSourceQuestsItemAudited": 11,
         "disabledReasonsAudited": 0,

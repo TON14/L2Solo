@@ -53,7 +53,7 @@
     },
     "rewards": {
       "exp": 1.238185255198,
-      "sp": 31
+      "sp": 32
     },
     "traits": {
       "race": "beast",
@@ -114,7 +114,7 @@
     },
     "rewards": {
       "exp": 1.165680473373,
-      "sp": 39
+      "sp": 40
     },
     "traits": {
       "race": "construct",
@@ -236,7 +236,7 @@
     },
     "rewards": {
       "exp": 1.10225921522,
-      "sp": 49
+      "sp": 50
     },
     "traits": {
       "race": "undead",
@@ -419,7 +419,7 @@
     },
     "rewards": {
       "exp": 1.172839506173,
-      "sp": 43
+      "sp": 44
     },
     "traits": {
       "race": "demonic",
@@ -663,7 +663,7 @@
     },
     "rewards": {
       "exp": 1.172839506173,
-      "sp": 43
+      "sp": 44
     },
     "traits": {
       "race": "divine",

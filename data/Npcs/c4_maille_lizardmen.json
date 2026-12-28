@@ -36,7 +36,7 @@
       "run": 143
     },
     "vitals": {
-      "maxHp": 385,
+      "maxHp": 770,
       "maxMp": 303,
       "revHp": 2.77,
       "revMp": 1.53,
@@ -97,7 +97,7 @@
       "run": 132
     },
     "vitals": {
-      "maxHp": 430,
+      "maxHp": 860,
       "maxMp": 334,
       "revHp": 2.77,
       "revMp": 1.53,
@@ -158,7 +158,7 @@
       "run": 143
     },
     "vitals": {
-      "maxHp": 477,
+      "maxHp": 954,
       "maxMp": 365,
       "revHp": 2.77,
       "revMp": 1.53,
@@ -219,7 +219,7 @@
       "run": 143
     },
     "vitals": {
-      "maxHp": 344,
+      "maxHp": 688,
       "maxMp": 272,
       "revHp": 2.77,
       "revMp": 1.53,
@@ -280,7 +280,7 @@
       "run": 154
     },
     "vitals": {
-      "maxHp": 364,
+      "maxHp": 728,
       "maxMp": 287,
       "revHp": 2.77,
       "revMp": 1.53,

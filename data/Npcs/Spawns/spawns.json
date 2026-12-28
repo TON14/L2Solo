@@ -1302,7 +1302,7 @@
             "head": 0
           }
         ],
-        "total": 1,
+        "total": 2,
         "respawn": 180,
         "bias": 0
       }
@@ -31371,6 +31371,240 @@
         "total": 1,
         "respawn": 60,
         "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "oren10_1819_20",
+    "bounds": [
+      {
+        "locX": -48216,
+        "locY": 44882,
+        "minZ": -5459,
+        "maxZ": -5209
+      },
+      {
+        "locX": -46707,
+        "locY": 44886,
+        "minZ": -5459,
+        "maxZ": -5209
+      },
+      {
+        "locX": -46706,
+        "locY": 45531,
+        "minZ": -5459,
+        "maxZ": -5209
+      },
+      {
+        "locX": -48214,
+        "locY": 45533,
+        "minZ": -5459,
+        "maxZ": -5209
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 367,
+        "name": "Merkenis Escort",
+        "coords": [],
+        "total": 2,
+        "respawn": 60,
+        "bias": 15
+      }
+    ]
+  },
+  {
+    "selfId": "oren10_1819_21",
+    "bounds": [
+      {
+        "locX": -48214,
+        "locY": 45553,
+        "minZ": -5459,
+        "maxZ": -5209
+      },
+      {
+        "locX": -47197,
+        "locY": 45555,
+        "minZ": -5459,
+        "maxZ": -5209
+      },
+      {
+        "locX": -47206,
+        "locY": 46142,
+        "minZ": -5459,
+        "maxZ": -5209
+      },
+      {
+        "locX": -48212,
+        "locY": 46149,
+        "minZ": -5459,
+        "maxZ": -5209
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 367,
+        "name": "Merkenis Escort",
+        "coords": [],
+        "total": 1,
+        "respawn": 60,
+        "bias": 15
+      }
+    ]
+  },
+  {
+    "selfId": "oren10_1819_23",
+    "bounds": [
+      {
+        "locX": -48034,
+        "locY": 46586,
+        "minZ": -5957,
+        "maxZ": -5707
+      },
+      {
+        "locX": -46782,
+        "locY": 46587,
+        "minZ": -5957,
+        "maxZ": -5707
+      },
+      {
+        "locX": -46777,
+        "locY": 47819,
+        "minZ": -5957,
+        "maxZ": -5707
+      },
+      {
+        "locX": -48034,
+        "locY": 47817,
+        "minZ": -5957,
+        "maxZ": -5707
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 367,
+        "name": "Merkenis Escort",
+        "coords": [],
+        "total": 3,
+        "respawn": 60,
+        "bias": 15
+      }
+    ]
+  },
+  {
+    "selfId": "oren10_1819_26",
+    "bounds": [
+      {
+        "locX": -48140,
+        "locY": 48206,
+        "minZ": -5774,
+        "maxZ": -5494
+      },
+      {
+        "locX": -46647,
+        "locY": 48210,
+        "minZ": -5774,
+        "maxZ": -5494
+      },
+      {
+        "locX": -46643,
+        "locY": 50587,
+        "minZ": -5774,
+        "maxZ": -5494
+      },
+      {
+        "locX": -48104,
+        "locY": 50586,
+        "minZ": -5774,
+        "maxZ": -5494
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 367,
+        "name": "Merkenis Escort",
+        "coords": [],
+        "total": 4,
+        "respawn": 60,
+        "bias": 15
+      }
+    ]
+  },
+  {
+    "selfId": "oren05_2020_32",
+    "bounds": [
+      {
+        "locX": 9241,
+        "locY": 78078,
+        "minZ": -3882,
+        "maxZ": -3632
+      },
+      {
+        "locX": 10288,
+        "locY": 78059,
+        "minZ": -3882,
+        "maxZ": -3632
+      },
+      {
+        "locX": 10284,
+        "locY": 78800,
+        "minZ": -3882,
+        "maxZ": -3632
+      },
+      {
+        "locX": 9239,
+        "locY": 78815,
+        "minZ": -3882,
+        "maxZ": -3632
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 492,
+        "name": "Kirunak's Guard",
+        "coords": [],
+        "total": 5,
+        "respawn": 71,
+        "bias": 25
+      }
+    ]
+  },
+  {
+    "selfId": "oren05_2020_33",
+    "bounds": [
+      {
+        "locX": 8975,
+        "locY": 78321,
+        "minZ": -3767,
+        "maxZ": -3617
+      },
+      {
+        "locX": 9208,
+        "locY": 78319,
+        "minZ": -3767,
+        "maxZ": -3617
+      },
+      {
+        "locX": 9213,
+        "locY": 78564,
+        "minZ": -3767,
+        "maxZ": -3617
+      },
+      {
+        "locX": 8979,
+        "locY": 78569,
+        "minZ": -3767,
+        "maxZ": -3617
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 492,
+        "name": "Kirunak's Guard",
+        "coords": [],
+        "total": 2,
+        "respawn": 71,
+        "bias": 25
       }
     ]
   }

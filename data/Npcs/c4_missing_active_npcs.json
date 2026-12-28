@@ -66041,5 +66041,509 @@
       "race": "construct",
       "undead": false
     }
+  },
+  {
+    "selfId": 13245,
+    "template": {
+      "kind": "Monster",
+      "name": "Fishing Monster Lv10",
+      "title": "",
+      "level": 10,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 22.97,
+      "pAtkRnd": 50,
+      "pDef": 52.03,
+      "mAtk": 8.49,
+      "mDef": 49.72,
+      "accur": 9.0,
+      "evasion": 10.0,
+      "crit": 1,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 55,
+      "run": 121
+    },
+    "vitals": {
+      "maxHp": 258,
+      "maxMp": 108,
+      "revHp": 2,
+      "revMp": 0.9,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 20,
+      "size": 10
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 4.219488,
+      "sp": 14
+    },
+    "traits": {
+      "race": "beast",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 13246,
+    "template": {
+      "kind": "Monster",
+      "name": "Fishing Monster Lv20",
+      "title": "",
+      "level": 20,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 57.98,
+      "pAtkRnd": 30,
+      "pDef": 80.49,
+      "mAtk": 23.6,
+      "mDef": 76.91,
+      "accur": 4.75,
+      "evasion": 10.0,
+      "crit": 4,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 66,
+      "run": 132
+    },
+    "vitals": {
+      "maxHp": 541,
+      "maxMp": 192,
+      "revHp": 2.5,
+      "revMp": 1.2,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 27
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 2.109744,
+      "sp": 37
+    },
+    "traits": {
+      "race": "elemental",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 13247,
+    "template": {
+      "kind": "Monster",
+      "name": "Fishing Monster Lv30",
+      "title": "",
+      "level": 30,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 132.29,
+      "pAtkRnd": 50,
+      "pDef": 119.83,
+      "mAtk": 58.78,
+      "mDef": 114.5,
+      "accur": 9.0,
+      "evasion": 10.0,
+      "crit": 1,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 66,
+      "run": 143
+    },
+    "vitals": {
+      "maxHp": 954,
+      "maxMp": 329,
+      "revHp": 3.5,
+      "revMp": 1.5,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 30,
+      "size": 39
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.72224,
+      "sp": 85
+    },
+    "traits": {
+      "race": "undead",
+      "undead": true
+    }
+  },
+  {
+    "selfId": 13248,
+    "template": {
+      "kind": "Monster",
+      "name": "Fishing Monster Lv40",
+      "title": "",
+      "level": 40,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 273.01,
+      "pAtkRnd": 30,
+      "pDef": 171.66,
+      "mAtk": 131.49,
+      "mDef": 164.03,
+      "accur": 4.75,
+      "evasion": 10.0,
+      "crit": 4,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 38,
+      "run": 154
+    },
+    "vitals": {
+      "maxHp": 1527,
+      "maxMp": 479,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 13,
+      "size": 44
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.72224,
+      "sp": 178
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 13249,
+    "template": {
+      "kind": "Monster",
+      "name": "Fishing Monster Lv50",
+      "title": "",
+      "level": 50,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 509.66,
+      "pAtkRnd": 30,
+      "pDef": 236.58,
+      "mAtk": 264.5,
+      "mDef": 226.07,
+      "accur": 0.0,
+      "evasion": 10.0,
+      "crit": 4,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 80
+    },
+    "speed": {
+      "walk": 88,
+      "run": 165
+    },
+    "vitals": {
+      "maxHp": 2245,
+      "maxMp": 748,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 9,
+      "size": 32
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.72224,
+      "sp": 324
+    },
+    "traits": {
+      "race": "elemental",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 13250,
+    "template": {
+      "kind": "Monster",
+      "name": "Fishing Monster Lv60",
+      "title": "",
+      "level": 60,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 860.65,
+      "pAtkRnd": 30,
+      "pDef": 313.65,
+      "mAtk": 478.78,
+      "mDef": 299.72,
+      "accur": 4.75,
+      "evasion": 10.0,
+      "crit": 4,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 33,
+      "run": 176
+    },
+    "vitals": {
+      "maxHp": 3055,
+      "maxMp": 1037,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 32.5
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.72224,
+      "sp": 538
+    },
+    "traits": {
+      "race": "construct",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 13251,
+    "template": {
+      "kind": "Monster",
+      "name": "Fishing Monster Lv70",
+      "title": "",
+      "level": 70,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1314.35,
+      "pAtkRnd": 50,
+      "pDef": 399.93,
+      "mAtk": 780.25,
+      "mDef": 382.17,
+      "accur": 9.0,
+      "evasion": 10.0,
+      "crit": 1,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 33,
+      "run": 187
+    },
+    "vitals": {
+      "maxHp": 3862,
+      "maxMp": 1346,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 18,
+      "size": 34
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.72224,
+      "sp": 837
+    },
+    "traits": {
+      "race": "plant",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 13252,
+    "template": {
+      "kind": "Monster",
+      "name": "Fishing Monster Lv80",
+      "title": "",
+      "level": 80,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1814.57,
+      "pAtkRnd": 50,
+      "pDef": 490.39,
+      "mAtk": 1144.95,
+      "mDef": 468.61,
+      "accur": 9.0,
+      "evasion": 10.0,
+      "crit": 1,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 33,
+      "run": 198
+    },
+    "vitals": {
+      "maxHp": 4551,
+      "maxMp": 1675,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 21,
+      "size": 55
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.72224,
+      "sp": 1237
+    },
+    "traits": {
+      "race": "construct",
+      "undead": false
+    }
   }
 ]

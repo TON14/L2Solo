@@ -140,10 +140,10 @@ const ZIGGURAT_NPC_SYNTHETIC: &[(u32, i32, i32, i32)] = &[
     (8107, -51920, 79104, -4736),
     (8100, 117872, 132800, -4824),
     (8108, 118640, 132800, -4824),
-    (8101, 82688, 209216, -5432),
-    (8109, 83440, 209216, -5432),
-    (8102, 171936, -17600, -4896),
-    (8110, 172649, -17599, -4896),
+    (8101, 171936, -17600, -4899),
+    (8109, 172672, -17600, -4897),
+    (8102, 82688, 209216, -5437),
+    (8110, 83440, 209216, -5440),
     (8114, 42590, 143933, -5376),
     (8120, 43375, 143937, -5376),
     (8115, 45800, 170296, -4976),
@@ -1302,7 +1302,7 @@ pub(crate) fn load_npc_spawns_map(
         by_npc.entry(id).or_default().push(NpcSpawnEntryDump {
             area_id: "c4-seven-signs-gatekeeper-ziggurats".to_string(),
             total: 1,
-            respawn_sec: 15,
+            respawn_sec: 60,
             period: "always".to_string(),
             coords: vec![NpcSpawnCoordDump { x, y, z }],
         });
@@ -1953,14 +1953,26 @@ fn load_npcs(data_dir: &Path) -> Result<(Vec<NpcDump>, usize, u64), String> {
                                 (nm.to_string(), tt.to_string())
                             })
                             .unwrap_or_else(|| (default_name.to_string(), String::new()));
-                        synthetic_npc_dump(
+                        let mut d = synthetic_npc_dump(
                             npc_id,
                             &name,
                             &title,
                             npc_kind,
                             &spawns_map,
                             &rewards_map,
-                        )
+                        );
+                        if npc_id == 12_824 {
+                            // Mirror canonical C4 Goddard mass gatekeeper stats from data_loader.rs.
+                            d.level = 56;
+                            d.max_hp = 2725.0;
+                            d.max_mp = 918.8;
+                            d.p_atk = 405.96;
+                            d.p_def = 228.40;
+                            d.m_atk = 277.22;
+                            d.m_def = 167.13;
+                            d.height = 23.5;
+                        }
+                        d
                     });
                 }
             }
