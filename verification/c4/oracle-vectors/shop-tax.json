@@ -1756,7 +1756,7 @@
           0,
           75
         ],
-        "agitCount": 27,
+        "agitCount": 30,
         "taxRates": {
           "castles": 15
         },
@@ -1787,7 +1787,7 @@
           "l2solo-data-castle-services"
         ]
       },
-      "notes": "Scoped to C4 canonical 7 castles (gludio/dion/giran/oren/aden/innadrile/godad) and 27 clan halls from data/World/c4_castle_services.json and data/ClanHalls/catalog.json; post-C4 Rune/Bandits Stronghold/devastated/partisan residence tax schedules are outside C4 scope."
+      "notes": "Scoped to C4 canonical 7 castles (gludio/dion/giran/oren/aden/innadrile/godad) and 30 clan halls (27 auctionable plus contestable 21 Partisan's Hideaway, 34 Devastated Castle, and 35 Bandits' Stronghold) from data/World/c4_castle_services.json and data/ClanHalls/catalog.json; post-C4 Rune/partisan/devastated/bandits residence tax schedules are outside C4 scope."
     },
     {
       "id": "residence-reporter-giran-75-no-parent",

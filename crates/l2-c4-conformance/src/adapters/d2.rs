@@ -5011,7 +5011,7 @@ mod w6_d2_closure_tests {
                 "castleCount": 7,
                 "worldCastleServiceCount": 7,
                 "complementRange": [0, 75],
-                "agitCount": 27,
+                "agitCount": 30,
                 "taxRates": { "castles": 15 },
                 "tributeRates": { "castles": { "gludio": 25, "dion": 25, "giran": 50, "oren": 25, "aden": 0, "innadrile": 25, "godad": 25 } }
             }
@@ -5031,7 +5031,7 @@ mod w6_d2_closure_tests {
             "inputs": { "source": "C4" },
             "expected": {
                 "residenceTaxComplement": { "gludio": 40, "dion": 40, "giran": 75, "oren": 40, "aden": 40, "innadrile": 0, "godad": 40, "rune": 40 },
-                "agitCount": 27
+                "agitCount": 30
             }
         });
         assert!(matches!(shop_castle_tax(&tax_extra_neg), Outcome::Fail(_)));

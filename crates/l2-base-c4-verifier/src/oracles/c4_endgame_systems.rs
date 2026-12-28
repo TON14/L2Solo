@@ -3238,12 +3238,13 @@ fn check_new_3_5_castle_sales_tax_and_tribute(
         let seller = CastleFinance { castle_id: cid, owner_clan_id: Some(10), tax_pct: 15, treasury: 0 };
         let aden_owned = CastleFinance { castle_id: 5, owner_clan_id: Some(20), tax_pct: 5, treasury: 0 };
         let aden_unowned = CastleFinance { castle_id: 5, owner_clan_id: None, tax_pct: 5, treasury: 0 };
-        if distribute_tax(seller, Some(aden_unowned), 15, 100).is_none_or(|d| d.tribute != 0 || d.seller_credit != 100) {
+        if distribute_tax(seller, Some(aden_unowned), 15, n_tax)
+            .is_none_or(|d| d.tribute != 0 || d.seller_credit != exp_gross)
+        {
             gaps.push(format!("castle_{cid}_distribute_tax_unowned_aden_mismatch"));
         }
-        let exp_shop_trib = if cid == 5 { 0 } else { 5 };
-        if distribute_tax(seller, Some(aden_owned), 15, 100)
-            .is_none_or(|d| d.tribute != exp_shop_trib || d.seller_credit != 100 - exp_shop_trib)
+        if distribute_tax(seller, Some(aden_owned), 15, n_tax)
+            .is_none_or(|d| d.tribute != exp_trib || d.seller_credit != exp_child)
         {
             gaps.push(format!("castle_{cid}_distribute_tax_owned_aden_mismatch"));
         }
@@ -4027,7 +4028,7 @@ fn check_new_3_7_manor_5pct_seller_fee(
         gaps.push(format!("MANOR_CROSS_TERRITORY_FEE_PCT={MANOR_CROSS_TERRITORY_FEE_PCT} != 5"));
     }
     // Canonical C4 conformance contract (manor-fishing-rift.json): cross-territory crop sale
-    // charges 5% floor-rounded commission on top of cost (treasury_delta = -1050, reward_count = 10).
+    // charges 5% floor-rounded commission to the seller's Adena; castle treasury pays cost only.
     let cross = evaluate_manor_trade(&ManorTradeInput {
         is_crop: true,
         amount: 10,
@@ -4039,7 +4040,12 @@ fn check_new_3_7_manor_5pct_seller_fee(
         cross_territory: true,
         reward_item_price: 100,
     });
-    if !cross.ok || cross.commission != 50 || cross.treasury_delta != -1050 || cross.reward_count != Some(10) {
+    if !cross.ok
+        || cross.commission != 50
+        || cross.treasury_delta != -1_000
+        || cross.treasury_after != 4_000
+        || cross.reward_count != Some(10)
+    {
         gaps.push(format!("cross_territory_1000_mismatch({cross:?})"));
     }
     let cross_round = evaluate_manor_trade(&ManorTradeInput {
@@ -4053,12 +4059,16 @@ fn check_new_3_7_manor_5pct_seller_fee(
         cross_territory: true,
         reward_item_price: 101,
     });
-    if !cross_round.ok || cross_round.commission != 5 || cross_round.treasury_delta != -106 {
+    if !cross_round.ok
+        || cross_round.commission != 5
+        || cross_round.treasury_delta != -101
+        || cross_round.treasury_after != 899
+    {
         gaps.push(format!("cross_territory_101_rounding_mismatch({cross_round:?})"));
     }
-    // Negative controls matching manor.order_and_trade:
-    // (a) crop debit (cost + 5% fee = 1050) > treasury (1049) even though cost (1000) <= treasury.
-    let short_treasury = evaluate_manor_trade(&ManorTradeInput {
+    // Controls matching manor.order_and_trade:
+    // (a1) treasury 1049 covers crop cost 1000 because the 50 fee is paid by the seller in Adena.
+    let covers_cost = evaluate_manor_trade(&ManorTradeInput {
         is_crop: true,
         amount: 10,
         quantity: 10,
@@ -4069,7 +4079,26 @@ fn check_new_3_7_manor_5pct_seller_fee(
         cross_territory: true,
         reward_item_price: 100,
     });
-    if short_treasury.ok || short_treasury.treasury_delta != 0 || short_treasury.treasury_after != 1_049 {
+    if !covers_cost.ok
+        || covers_cost.commission != 50
+        || covers_cost.treasury_delta != -1_000
+        || covers_cost.treasury_after != 49
+    {
+        gaps.push(format!("crop_covers_cost_mismatch({covers_cost:?})"));
+    }
+    // (a2) treasury 999 < crop cost 1000 must be rejected with no treasury movement.
+    let short_treasury = evaluate_manor_trade(&ManorTradeInput {
+        is_crop: true,
+        amount: 10,
+        quantity: 10,
+        price: 100,
+        reward_type: 1,
+        max_adena: 2_147_483_647,
+        treasury: 999,
+        cross_territory: true,
+        reward_item_price: 100,
+    });
+    if short_treasury.ok || short_treasury.treasury_delta != 0 || short_treasury.treasury_after != 999 {
         gaps.push(format!("crop_short_treasury_erroneously_accepted({short_treasury:?})"));
     }
     // (b) crop cost > i32::MAX must be rejected.
