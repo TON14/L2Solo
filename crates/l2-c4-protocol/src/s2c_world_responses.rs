@@ -4,8 +4,8 @@
 //! castle siege, event controller, monster race, manor sell-seed, GM henna view, preview,
 //! agit decoration, and friend messaging packets.
 //!
-//! Encoders wired into `l2-server` finalize with `finish(true)` (4-byte alignment plus
-//! trailing 8-byte checksum slot); unwired stubs retain `finish(false)` until hooked up.
+//! Frames are finalized with `finish(true)` (4-byte alignment plus trailing checksum
+//! slot and 8-byte Blowfish block alignment), matching canonical C4 protocol 656 framing.
 
 use crate::s2c_core_responses::InventoryUpdateEntry;
 use crate::wire::PacketWriter;
@@ -220,33 +220,33 @@ pub fn encode_static_object(static_object_id: i32, object_id: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x99, 12);
     w.write_d(static_object_id);
     w.write_d(object_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `TutorialShowHtml` (`0xa0`, `cS`).
 pub fn encode_tutorial_show_html(html: &str) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xa0, 8 + html.len() * 2);
     w.write_s(html);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `TutorialShowQuestionMark` (`0xa1`, `cd`).
 pub fn encode_tutorial_show_question_mark(mark_id: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xa1, 8);
     w.write_d(mark_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `TutorialEnableClientEvent` (`0xa2`, `cd`).
 pub fn encode_tutorial_enable_client_event(event_id: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xa2, 8);
     w.write_d(event_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `TutorialCloseHtml` (`0xa3`, `c`).
 pub fn encode_tutorial_close_html() -> Vec<u8> {
-    PacketWriter::with_capacity(0xa3, 4).finish(false)
+    PacketWriter::with_capacity(0xa3, 4).finish(true)
 }
 
 /// Encodes `ShowRadar` (`0xa4`, `cddd`).
@@ -255,7 +255,7 @@ pub fn encode_show_radar(x: i32, y: i32, z: i32) -> Vec<u8> {
     w.write_d(x);
     w.write_d(y);
     w.write_d(z);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `DeleteRadar` (`0xa5`, `cddd`).
@@ -264,49 +264,49 @@ pub fn encode_delete_radar(x: i32, y: i32, z: i32) -> Vec<u8> {
     w.write_d(x);
     w.write_d(y);
     w.write_d(z);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `AllyJoinResult` (`0xa9`, `cd`).
 pub fn encode_ally_join_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xa9, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `AllyWithdrawResult` (`0xaa`, `cd`).
 pub fn encode_ally_withdraw_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xaa, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `AllyOustResult` (`0xab`, `cd`).
 pub fn encode_ally_oust_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xab, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `AllyDismissResult` (`0xac`, `cd`).
 pub fn encode_ally_dismiss_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xac, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `AllyCrestSetResult` (`0xad`, `cd`).
 pub fn encode_ally_crest_set_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xad, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `KickAck` (`0xaf`, `cd`).
 pub fn encode_kick_ack(reason: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xaf, 8);
     w.write_d(reason);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PetInventoryUpdate` (`0xb3`, `chb` with `hhdddhhhdhh` rows).
@@ -326,7 +326,7 @@ pub fn encode_pet_inventory_update(items: &[InventoryUpdateEntry]) -> Vec<u8> {
         w.write_h(it.enchant_level);
         w.write_h(it.custom_type2);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `AllianceInfo` with zero clans (`0xb4`, `cSddSSd`).
@@ -380,7 +380,7 @@ pub fn encode_vehicle_started(object_id: i32, state: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xba, 12);
     w.write_d(object_id);
     w.write_d(state);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `Earthquake` (`0xc4`, `cdddddd`).
@@ -400,7 +400,7 @@ pub fn encode_earthquake(
     w.write_d(intensity);
     w.write_d(duration);
     w.write_d(unknown);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `FlyToLocation` (`0xc5`, `cddddddd`).
@@ -422,7 +422,7 @@ pub fn encode_fly_to_location(
     w.write_d(cur_x);
     w.write_d(cur_y);
     w.write_d(cur_z);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SpecialCamera` (`0xc7`, `cddddddddd`).
@@ -437,12 +437,12 @@ pub fn encode_special_camera(params: &SpecialCameraParams) -> Vec<u8> {
     w.write_d(params.turn_angle);
     w.write_d(params.rise_angle);
     w.write_d(params.widescreen);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `NormalCamera` (`0xc8`, `c`).
 pub fn encode_normal_camera() -> Vec<u8> {
-    PacketWriter::with_capacity(0xc8, 4).finish(false)
+    PacketWriter::with_capacity(0xc8, 4).finish(true)
 }
 
 /// Encodes `SiegeInfo` with no selectable times (`0xc9`, `cdddSSdSddd`).
@@ -605,7 +605,7 @@ pub fn encode_event_trigger(event_id: i32, active: bool) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xcf, 8);
     w.write_d(event_id);
     w.write_c(u8::from(active));
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SummonTimerExpired` (`0xd1`, `cdd`).
@@ -613,7 +613,7 @@ pub fn encode_summon_timer_expired(summon_object_id: i32, time_left_sec: i32) ->
     let mut w = PacketWriter::with_capacity(0xd1, 12);
     w.write_d(summon_object_id);
     w.write_d(time_left_sec);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SendInSight` (`0xd2`, `cddddddd`).
@@ -635,14 +635,14 @@ pub fn encode_send_in_sight(
     w.write_d(radius_milli);
     w.write_d(height_milli);
     w.write_d(newly_created);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `NetPing` / auto-logout timestamp (`0xd3`, `cd`).
 pub fn encode_net_ping(server_time_sec: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xd3, 8);
     w.write_d(server_time_sec);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `HearSay` (`0xd5`, `cdSddSS`).
@@ -664,7 +664,7 @@ pub fn encode_hear_say(
     w.write_d(message_type);
     w.write_s(text);
     w.write_s(extra);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `MonRaceInfo` (`0xdd`, `cddb` with `d` count + `ddddddddffd` + 20 `c` + `d` per racer).
@@ -697,7 +697,7 @@ pub fn encode_npc_html_message2(html: &str, param1: i32, param2: i32) -> Vec<u8>
     w.write_s(html);
     w.write_d(param1);
     w.write_d(param2);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `StaticObjectState` (`0xe1`, `cdd`).
@@ -705,7 +705,7 @@ pub fn encode_static_object_state(state: i32, static_object_id: i32) -> Vec<u8> 
     let mut w = PacketWriter::with_capacity(0xe1, 12);
     w.write_d(state);
     w.write_d(static_object_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SellSeedList` (`0xe8`, `cddhb` with tagged rows: `item_type2 < 3` => 11-field
@@ -752,7 +752,7 @@ pub fn encode_gm_view_henna_info_empty(
     w.write_c(mod_wit);
     w.write_d(max_slots);
     w.write_d(0);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `GMViewHennaInfo` (`0xea`, `cccccccddb` with `dd` entries).
@@ -770,7 +770,7 @@ pub fn encode_gm_view_henna_info(info: &GmViewHennaInfo<'_>) -> Vec<u8> {
         w.write_d(sym.symbol_id);
         w.write_d(sym.allowed);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SellPreviewList` (`0xef`, `cdddhb` with `dhhd` rows).
@@ -791,7 +791,7 @@ pub fn encode_sell_preview_list(
         w.write_h(e.body_part);
         w.write_d(e.price);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ShowPreview` (`0xf0`, `cb` with fixed 18 `d` item slots = 72 payload bytes, no count).
@@ -800,19 +800,19 @@ pub fn encode_show_preview(item_ids: &[i32; 18]) -> Vec<u8> {
     for &item_id in item_ids {
         w.write_d(item_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `CameraMode` (`0xf1`, `cd`).
 pub fn encode_camera_mode(enabled: bool) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xf1, 8);
     w.write_d(i32::from(enabled));
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PetitionCheckIn` (`0xf6`, `c`).
 pub fn encode_petition_check_in() -> Vec<u8> {
-    PacketWriter::with_capacity(0xf6, 4).finish(false)
+    PacketWriter::with_capacity(0xf6, 4).finish(true)
 }
 
 /// Encodes `AgitDecoVisibleInfo` (`0xf7`, `cdb` with fixed 32-byte payload).
@@ -820,7 +820,7 @@ pub fn encode_agit_deco_visible_info(agit_id: i32, decorations: &[u8; 32]) -> Ve
     let mut w = PacketWriter::with_capacity(0xf7, 40);
     w.write_d(agit_id);
     w.write_b(decorations);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes user timer/status quad (`0xf9`, `cdddd`).
@@ -830,7 +830,7 @@ pub fn encode_user_timer_state(p0: i32, p1: i32, p2: i32, p3: i32) -> Vec<u8> {
     w.write_d(p1);
     w.write_d(p2);
     w.write_d(p3);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `FriendStatusUpdate` (`0xfb`, `cddSdd`).
@@ -847,7 +847,7 @@ pub fn encode_friend_status_update(
     w.write_s(name);
     w.write_d(online);
     w.write_d(object_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `FriendLoginStatus` (`0xfc`, `cdSd`).
@@ -856,7 +856,7 @@ pub fn encode_friend_login_status(is_online: bool, name: &str, object_id: i32) -
     w.write_d(i32::from(is_online));
     w.write_s(name);
     w.write_d(object_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `FriendSay` (`0xfd`, `cdSSS`).
@@ -874,21 +874,13 @@ pub fn encode_friend_say(
     w.write_s(recipient);
     w.write_s(sender);
     w.write_s(message);
-    w.finish(false)
+    w.finish(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::wire::PacketReader;
-
-    fn assert_eof_zero_padded(r: &mut PacketReader<'_>) {
-        let expected_pad = (4 - (r.offset() % 4)) % 4;
-        assert_eq!(r.remaining(), expected_pad, "unexpected trailing payload bytes");
-        if expected_pad > 0 {
-            assert!(r.read_b(expected_pad).unwrap().iter().all(|&b| b == 0));
-        }
-    }
 
     fn assert_eof_checksum_padded(r: &mut PacketReader<'_>) {
         let off = r.offset();
@@ -955,13 +947,13 @@ mod tests {
         let mut r = PacketReader::new(&sobj);
         assert_eq!(r.opcode(), Some(0x99));
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (100, 200));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let tut = encode_tutorial_show_html("<html>ok</html>");
         let mut r = PacketReader::new(&tut);
         assert_eq!(r.opcode(), Some(0xa0));
         assert_eq!(r.read_s().unwrap(), "<html>ok</html>");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         for (pkt, op) in [
             (encode_tutorial_close_html(), 0xa3),
@@ -970,8 +962,8 @@ mod tests {
         ] {
             let mut r = PacketReader::new(&pkt);
             assert_eq!(r.opcode(), Some(op));
-            assert_eq!(pkt.len(), 4);
-            assert_eof_zero_padded(&mut r);
+            assert_eq!(pkt.len(), 8);
+            assert_eof_checksum_padded(&mut r);
         }
 
         for (pkt, op, val) in [
@@ -989,7 +981,7 @@ mod tests {
             let mut r = PacketReader::new(&pkt);
             assert_eq!(r.opcode(), Some(op));
             assert_eq!(r.read_d().unwrap(), val);
-            assert_eof_zero_padded(&mut r);
+            assert_eof_checksum_padded(&mut r);
         }
 
         for (pkt, op) in [(encode_show_radar(1, 2, 3), 0xa4), (encode_delete_radar(1, 2, 3), 0xa5)] {
@@ -999,7 +991,7 @@ mod tests {
                 (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
                 (1, 2, 3)
             );
-            assert_eof_zero_padded(&mut r);
+            assert_eof_checksum_padded(&mut r);
         }
 
         let cam = encode_special_camera(&SpecialCameraParams {
@@ -1018,7 +1010,7 @@ mod tests {
         for expected in [1, 2, 3, 4, 5, 6, 7, 8, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
     }
 
     #[test]
@@ -1050,7 +1042,7 @@ mod tests {
         );
         assert_eq!(r.read_d().unwrap(), 256);
         assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (7, 9));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let ally = encode_alliance_info(&AllianceInfo {
             ally_name: "Ally",
@@ -1094,7 +1086,7 @@ mod tests {
         let mut r = PacketReader::new(&veh);
         assert_eq!(r.opcode(), Some(0xba));
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (70, 1));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let fly = encode_fly_to_location(1, 2, 3, 4, 5, 6, 7);
         let mut r = PacketReader::new(&fly);
@@ -1102,7 +1094,7 @@ mod tests {
         for expected in [1, 2, 3, 4, 5, 6, 7] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let s_info = encode_siege_info(&SiegeInfo {
             castle_id: 3,
@@ -1229,13 +1221,13 @@ mod tests {
         assert_eq!(r.opcode(), Some(0xcf));
         assert_eq!(r.read_d().unwrap(), 55);
         assert_eq!(r.read_c().unwrap(), 1);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let sum_t = encode_summon_timer_expired(7, 30);
         let mut r = PacketReader::new(&sum_t);
         assert_eq!(r.opcode(), Some(0xd1));
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (7, 30));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let insight = encode_send_in_sight(1, 2, 3, 4, 500, 600, 1);
         let mut r = PacketReader::new(&insight);
@@ -1243,7 +1235,7 @@ mod tests {
         for expected in [1, 2, 3, 4, 500, 600, 1] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let hear = encode_hear_say(1, "Sp", 2, 0, "Hi", "");
         let mut r = PacketReader::new(&hear);
@@ -1253,7 +1245,7 @@ mod tests {
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (2, 0));
         assert_eq!(r.read_s().unwrap(), "Hi");
         assert_eq!(r.read_s().unwrap(), "");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let race = encode_mon_race_info(
             1,
@@ -1296,13 +1288,13 @@ mod tests {
         assert_eq!(r.opcode(), Some(0xde));
         assert_eq!(r.read_s().unwrap(), "hi");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 2));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let sstate = encode_static_object_state(1, 200);
         let mut r = PacketReader::new(&sstate);
         assert_eq!(r.opcode(), Some(0xe1));
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 200));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let seeds = encode_sell_seed_list(
             1000,
@@ -1367,7 +1359,7 @@ mod tests {
         assert_eq!(r.opcode(), Some(0xea));
         assert_eq!(r.read_b(6).unwrap(), &[1, 2, 3, 4, 5, 6]);
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (3, 0));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let henna = encode_gm_view_henna_info(&GmViewHennaInfo {
             mod_int: 1,
@@ -1388,7 +1380,7 @@ mod tests {
         for expected in [3, 1, 7, 1] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let prev = encode_sell_preview_list(
             0,
@@ -1410,7 +1402,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1);
         assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (0, 128));
         assert_eq!(r.read_d().unwrap(), 50);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let slots: [i32; 18] = core::array::from_fn(|i| 100 + i as i32);
         let show_prev = encode_show_preview(&slots);
@@ -1419,8 +1411,8 @@ mod tests {
         for &expected in &slots {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
-        assert_eq!(show_prev.len(), 76);
+        assert_eof_checksum_padded(&mut r);
+        assert_eq!(show_prev.len(), 80);
 
         let deco = [0xabu8; 32];
         let agit = encode_agit_deco_visible_info(44, &deco);
@@ -1428,7 +1420,7 @@ mod tests {
         assert_eq!(r.opcode(), Some(0xf7));
         assert_eq!(r.read_d().unwrap(), 44);
         assert_eq!(r.read_b(32).unwrap(), &deco);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let ut = encode_user_timer_state(1, 2, 3, 4);
         let mut r = PacketReader::new(&ut);
@@ -1436,7 +1428,7 @@ mod tests {
         for expected in [1, 2, 3, 4] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let fsu = encode_friend_status_update(1, 9, "F", 1, 77);
         let mut r = PacketReader::new(&fsu);
@@ -1444,7 +1436,7 @@ mod tests {
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 9));
         assert_eq!(r.read_s().unwrap(), "F");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 77));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let fls = encode_friend_login_status(true, "F", 77);
         let mut r = PacketReader::new(&fls);
@@ -1452,7 +1444,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1);
         assert_eq!(r.read_s().unwrap(), "F");
         assert_eq!(r.read_d().unwrap(), 77);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let eq = encode_earthquake(100, -200, -300, 20, 3, 1);
         let mut r = PacketReader::new(&eq);
@@ -1460,7 +1452,7 @@ mod tests {
         for expected in [100, -200, -300, 20, 3, 1] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let nick = encode_nickname_changed(42, "Knight");
         let mut r = PacketReader::new(&nick);
@@ -1484,6 +1476,6 @@ mod tests {
         assert_eq!(r.read_s().unwrap(), "Dst");
         assert_eq!(r.read_s().unwrap(), "Src");
         assert_eq!(r.read_s().unwrap(), "Hey");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
     }
 }
