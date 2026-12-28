@@ -10618,7 +10618,6 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             is_drain_skill: false,
             is_cleanse_skill: false,
             is_create_item_skill: false,
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             landing_kind: super::super::skills::CastLandingKind::None,
             area_radius: 0.0,
@@ -15319,9 +15318,9 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         for _ in 0..64 {
             bytes2.extend_from_slice(&0u16.to_le_bytes());
         }
-        wall_idx2[(2 << 8)] = closed_block_off; // block (2,0) between x=136 and x=400
+        wall_idx2[2 << 8] = closed_block_off; // block (2,0) between x=136 and x=400
         // Ring blocks around x=400 (3,0): (2,0), (4,0), (3,1)
-        wall_idx2[(4 << 8)] = closed_block_off;
+        wall_idx2[4 << 8] = closed_block_off;
         wall_idx2[(3 << 8) + 1] = closed_block_off;
         wall_idx2[(2 << 8) + 1] = closed_block_off;
         wall_idx2[(4 << 8) + 1] = closed_block_off;
@@ -15505,8 +15504,8 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         for _ in 0..64 {
             bytes.extend_from_slice(&0u16.to_le_bytes());
         }
-        wall_idx[(2 << 8)] = closed_off;
-        wall_idx[(4 << 8)] = closed_off;
+        wall_idx[2 << 8] = closed_off;
+        wall_idx[4 << 8] = closed_off;
         wall_idx[(3 << 8) + 1] = closed_off;
         wall_idx[(2 << 8) + 1] = closed_off;
         wall_idx[(4 << 8) + 1] = closed_off;

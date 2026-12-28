@@ -5535,7 +5535,6 @@ pub(in crate::game_server) mod tests {
                 is_drain_skill: false,
                 is_cleanse_skill: false,
                 is_create_item_skill: false,
-                is_aura_enemy: false,
                 unlock_door_chance: 0.0,
                 landing_kind: crate::game_server::skills::CastLandingKind::None,
                 area_radius: 0.0,

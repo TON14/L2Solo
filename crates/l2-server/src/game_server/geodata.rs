@@ -72,6 +72,7 @@ fn talking_island_obelisk_shape() -> ObstacleShape {
     }
 }
 
+#[cfg_attr(not(feature = "bots"), allow(dead_code))]
 pub(super) fn register_default_virtual_obstacles(world: &mut GeodataWorld) {
     // Static single 13-vertex polygon cannot exceed GeodataWorld's obstacle limits.
     let _ = world.set_region_obstacles(17, 25, vec![talking_island_obelisk_shape()]);
@@ -466,6 +467,7 @@ impl NativeGeodata {
         self.barriers.set_siege_mask(castle_id, mask);
     }
 
+    #[cfg(test)]
     pub(super) fn hydrate_clan_hall_barriers(
         &mut self,
         defs: &[ClanHallDoorDef],
@@ -681,6 +683,7 @@ impl NativeGeodata {
 
     /// Returns any regions marked missing/unreadable since the previous call
     /// (recording them in `reported` so each failed file is sent only once).
+    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub(super) fn drain_new_missing_regions(
         &self,
         reported: &mut HashSet<(i32, i32)>,
@@ -778,6 +781,7 @@ impl NativeGeodata {
     /// exists, handling steep open hills/valleys. Returns `None` if no loaded
     /// walkable cell exists within range; returns `Some((x, y, z))` when the
     /// origin region is unloaded and outside virtual obstacles.
+    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub(super) fn nearest_walkable_point(
         &mut self,
         x: i32,
@@ -1014,6 +1018,7 @@ impl NativeGeodata {
     }
 
     /// Finds a walkable path, loading needed regions on demand.
+    #[cfg_attr(not(feature = "bots"), allow(dead_code))]
     pub(super) fn find_path(
         &mut self,
         from: (i32, i32, i32),

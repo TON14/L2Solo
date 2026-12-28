@@ -8580,7 +8580,6 @@ mod tests {
         // Drive the real `tick_player_skill_cast` dispatcher with `is_damage_skill: true` so
         // `4079`/`4230` cannot be shadowed by generic `apply_skill_damage`.
         let make_hammer_cast = |land_at_ms: u64| super::skills::PlayerActiveCast {
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             skill_id: 4079,
             skill_level: 1,

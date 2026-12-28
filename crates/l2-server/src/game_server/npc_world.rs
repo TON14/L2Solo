@@ -140,9 +140,11 @@ pub(super) struct SoulCrystalPrimeEntry {
 }
 
 /// Retry delay for failed corpse decay broadcasts (`spawn.corpse_decay`).
+#[cfg(test)]
 pub(super) const CORPSE_DECAY_RETRY_DELAY_MS: u64 =
     l2_world_data::spawn::DECAY_RETRY_DELAY_MS as u64;
 /// Maximum consecutive corpse decay failures before discarding (`spawn.corpse_decay`).
+#[cfg(test)]
 pub(super) const MAX_CORPSE_DECAY_FAILURES: u8 =
     l2_world_data::spawn::MAX_DECAY_FAILURES as u8;
 
