@@ -3583,49 +3583,21 @@ pub(super) fn tick_player_skill_cast(
                                         trigger.chance,
                                         state.npc_world.rng.next_f64(),
                                     ) == Some(true)
-                                    && !state
-                                        .char_to_conn
-                                        .get(&i64::from(cast.target_id))
-                                        .and_then(|tc| state.sessions.get(tc))
-                                        .map(|s| super::effects::player_impairments(s, now_ms))
-                                        .unwrap_or_else(|| {
-                                            super::effects::npc_impairments(state, cast.target_id, now_ms)
-                                        })
-                                        .block_hp
                                 {
                                     let pct = proc_def
                                         .power
                                         .or(proc_def.semantic.heal_power)
                                         .filter(|p| p.is_finite() && *p > 0.0)
                                         .unwrap_or(100.0);
-                                    if let Some(tsnap) = state.hot_world.get_entity(cast.target_id) {
-                                        let max_hp = f64::from(tsnap.max_hp).max(1.0);
-                                        let heal_amt = (max_hp * (pct / 100.0)).round().max(1.0);
-                                        let new_hp = (f64::from(tsnap.hp) + heal_amt).min(max_hp);
-                                        if new_hp > f64::from(tsnap.hp) {
-                                            let _ = state.hot_world.set_vitals(
-                                                cast.target_id,
-                                                new_hp as f32,
-                                                tsnap.max_hp,
-                                                tsnap.mp,
-                                                tsnap.max_mp,
-                                                tsnap.cp,
-                                                tsnap.max_cp,
-                                            );
-                                            let su = encode_status_update(
-                                                cast.target_id as i32,
-                                                &[9, 10],
-                                                &[new_hp.round(), max_hp.round()],
-                                            );
-                                            if let Some(tc) = state
-                                                .char_to_conn
-                                                .get(&i64::from(cast.target_id))
-                                                .copied()
-                                            {
-                                                queue_send(&mut state.sessions, tc, &su, outbound);
-                                            }
-                                        }
-                                    }
+                                    let _ = apply_sa_heal_percent_proc(
+                                        world_data,
+                                        store,
+                                        state,
+                                        cast.target_id,
+                                        pct,
+                                        now_ms,
+                                        outbound,
+                                    );
                                 }
                             } else {
                                 let proc_is_offensive =
@@ -3637,7 +3609,9 @@ pub(super) fn tick_player_skill_cast(
                                         state.npc_world.rng.next_f64(),
                                     ) == Some(true)
                                 {
-                                    let magic = proc_def.semantic.is_magic.unwrap_or(proc_def.spell);
+                                    let magic = proc_def
+                                        .semantic
+                                        .uses_magic_formula_effective(proc_def.spell);
                                     let magic_level = proc_def
                                         .semantic
                                         .magic_level
@@ -4704,6 +4678,72 @@ fn collect_hostile_aoe_targets(
     ids
 }
 
+/// Dispatches a weapon on-cast percentage HP heal SA proc (e.g. Infinity Rod/Scepter
+/// `6614/6616 -> 3598-1/3596-1`), respecting alive state and `blockHp`, emitting
+/// `StatusUpdate`, and refreshing player conditional stats after the HP change.
+pub(super) fn apply_sa_heal_percent_proc(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    target_id: u32,
+    pct: f64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(tsnap) = state.hot_world.get_entity(target_id) else {
+        return false;
+    };
+    if (tsnap.flags & FLAG_ALIVE) == 0 {
+        return false;
+    }
+    let tconn = state.char_to_conn.get(&i64::from(target_id)).copied();
+    let blocked = tconn
+        .and_then(|tc| state.sessions.get(&tc))
+        .map(|s| super::effects::player_impairments(s, now_ms))
+        .unwrap_or_else(|| super::effects::npc_impairments(state, target_id, now_ms))
+        .block_hp;
+    if blocked {
+        return false;
+    }
+    let max_hp = f64::from(tsnap.max_hp).max(1.0);
+    let old_hp = f64::from(tsnap.hp);
+    let heal_amt = (max_hp * (pct / 100.0)).round().max(1.0);
+    let new_hp = (old_hp + heal_amt).min(max_hp);
+    if new_hp <= old_hp {
+        return false;
+    }
+    let _ = state.hot_world.set_vitals(
+        target_id,
+        new_hp as f32,
+        tsnap.max_hp,
+        tsnap.mp,
+        tsnap.max_mp,
+        tsnap.cp,
+        tsnap.max_cp,
+    );
+    let su = encode_status_update(
+        target_id as i32,
+        &[9, 10],
+        &[new_hp.round(), max_hp.round()],
+    );
+    if let Some(tc) = tconn {
+        queue_send(&mut state.sessions, tc, &su, outbound);
+        let _ = super::items::refresh_player_conditional_stats_after_hp_change(
+            world_data,
+            store,
+            state,
+            tc,
+            super::items::HpRefreshChange {
+                old_hp,
+                new_hp,
+                send_status_update: false,
+            },
+            outbound,
+        );
+    }
+    true
+}
+
 /// Dispatches a weapon on-crit cancel SA proc (e.g. Infinity Spear 6621 -> 3592-1)
 /// through the shared `apply_skill_dispel` runtime handler.
 pub(super) fn apply_sa_cancel_proc(
@@ -4841,7 +4881,8 @@ fn apply_skill_dispel(
     let caster_ml = level_def
         .magic_level
         .map(i64::from)
-        .or_else(|| semantic.magic_level.map(|v| v.round() as i64));
+        .or_else(|| semantic.magic_level.map(|v| v.round() as i64))
+        .or_else(|| (cast.magic_level > 0.0).then(|| cast.magic_level.round() as i64));
     let caster_conn = state.char_to_conn.get(&i64::from(caster_id)).copied();
     let is_aura_dispel =
         semantic.source_target.as_deref() == Some("aura") && semantic.target == "enemy";
@@ -5043,7 +5084,7 @@ fn apply_skill_dispel(
                 if let Some(cml) = caster_ml.filter(|_| base_prob.is_finite() && base_prob > 0.0) {
                     let mut keys: Vec<String> = Vec::new();
                     for (entry, &rem_sec) in entries.iter().zip(rem_secs.iter()) {
-                        if entry.debuff || !entry.dispellable {
+                        if entry.debuff || !entry.dispellable || entry.magic_level < 0 {
                             continue;
                         }
                         let kind = if entry.debuff {

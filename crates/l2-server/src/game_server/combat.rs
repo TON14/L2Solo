@@ -4746,8 +4746,19 @@ fn tick_player_combat(
                                         now_ms,
                                         outbound,
                                     );
+                                } else if proc_def.skill_id == 3581 {
+                                    let _ = apply_npc_distrust(
+                                        state,
+                                        player_id,
+                                        hit.target_id,
+                                        20.0,
+                                        now_ms,
+                                        outbound,
+                                    );
                                 } else {
-                                    let magic = proc_def.semantic.is_magic.unwrap_or(proc_def.spell);
+                                    let magic = proc_def
+                                        .semantic
+                                        .uses_magic_formula_effective(proc_def.spell);
                                     let magic_level = proc_def.semantic.magic_level.map(f64_to_i32);
                                     // C4 weapon SA procs never inherit armed soulshot/spiritshot land-rate boosts.
                                     let _ = super::effects::apply_semantic_effect_to_target(
@@ -9481,6 +9492,30 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert_eq!(cat.procs.get(&(3588, 1)).expect("3588-1").semantic.effect.as_deref(), Some("stun"));
         assert_eq!(cat.procs.get(&(3590, 1)).expect("3590-1").semantic.effect.as_deref(), Some("silence"));
         assert_eq!(cat.procs.get(&(3592, 1)).expect("3592-1").semantic.skill_type, "cancel");
+        assert_eq!(
+            l2_skills_core::skill_rules::resolve_rule(3592, 1, "", 0.0, 0.0, false, -1.0).magic_level,
+            Some(80.0)
+        );
+        assert_eq!(
+            l2_skills_core::skill_rules::resolve_rule(4029, 2, "", 0.0, 1_200_000.0, false, -1.0).stack_order,
+            Some(2.0)
+        );
+        assert_eq!(
+            l2_skills_core::skill_rules::resolve_rule(4031, 3, "", 0.0, 1_200_000.0, true, 400.0).stack_order,
+            Some(3.0)
+        );
+        assert_eq!(
+            l2_hot_combat_core::effects::resolve_effect_stack_order(None, Some("pDef"), &[("pDefMul", 1.15)], 3),
+            3.0
+        );
+        assert_eq!(
+            l2_hot_combat_core::effects::resolve_effect_stack_order(None, Some("MagicDefUp"), &[("mDefMul", 1.3)], 3),
+            3.0
+        );
+        assert_eq!(
+            l2_hot_combat_core::effects::resolve_effect_stack_order(None, Some("DmgShield"), &[("reflectDam", 20.0)], 3),
+            3.0
+        );
         assert!(has_num(cat.procs.get(&(3594, 1)).expect("3594-1"), "runSpdMul", 0.5));
         for sid in [3596_u32, 3598] {
             let p = cat.procs.get(&(sid, 1)).expect("hero heal proc");
@@ -13674,6 +13709,163 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 low_hits > high_hits,
                 "{debuff_sid} real effect land rate must scale down with target M.Def (low={low_hits}/120 vs high={high_hits}/120)"
             );
+        }
+    }
+
+    #[test]
+    fn hero_infinity_sa_procs_execute_cancel_distrust_mute_and_full_heal() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let real_wd = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+
+        let mk_buff = |id: u32, key: &str, seq: u64| super::effects::ActiveEffect {
+            key: key.to_string(),
+            id,
+            level: 1,
+            name: key.to_string(),
+            kind: l2_hot_combat_core::EffectKind::Buff,
+            category: "buff".to_string(),
+            stack_family: Some(key.to_string()),
+            stack_order: 1.0,
+            dispellable: true,
+            toggle: false,
+            stats: vec![("pDefAdd".to_string(), 10.0)],
+            conditional_stats: Vec::new(),
+            bool_stats: Vec::new(),
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: 0,
+            expires_at_ms: Some(10_000_000),
+            sequence: seq,
+        };
+
+        // 1. Infinity Spear (6621 -> 3592-1) Critical Cancel:
+        //    removes dispellable buffs at partial rate, caps at max_cancelled=5, and preserves non-dispellable / magic_level<0 buffs.
+        let mut total_dispellable_removed = 0usize;
+        {
+            let (_wd, store, mut state, player_id, _npc_a, _helper) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            for trial in 0..80_u64 {
+                let mut effs = vec![super::effects::ActiveEffect {
+                    dispellable: false,
+                    ..mk_buff(1040, "immune_shield", 1)
+                }];
+                // Prophecy of Fire (1356) lv1 has magic_level=78 so 3592 (ml=80, base=25%) rolls ~29% per buff.
+                for idx in 0..8_u64 {
+                    effs.push(super::effects::ActiveEffect {
+                        expires_at_ms: Some(now_ms + 30_000),
+                        ..mk_buff(1356, &format!("disp_{idx}"), 10 + idx)
+                    });
+                }
+                state.sessions.get_mut(&1).unwrap().effects = effs;
+                let mut out = Vec::new();
+                let removed = super::skills::apply_sa_cancel_proc(
+                    &real_wd,
+                    &store,
+                    &mut state,
+                    player_id + 1,
+                    player_id,
+                    3592,
+                    1,
+                    now_ms + trial,
+                    &mut out,
+                );
+                assert!(
+                    state.sessions[&1].effects.iter().any(|e| e.key == "immune_shield"),
+                    "3592 cancel must preserve non-dispellable buff"
+                );
+                assert!(removed <= 5, "3592 cancel must honor max_cancelled=5 (removed {removed})");
+                total_dispellable_removed += removed;
+            }
+        }
+        assert!(
+            total_dispellable_removed > 0 && total_dispellable_removed < 80 * 5,
+            "3592 cancel must roll partial chance (~29%), not 0% or 100% (total={total_dispellable_removed}/400)"
+        );
+
+        // Negative control: real C4 skill with magic_level < 0 must never be stripped by 3592 cancel.
+        if let Some((&neg_sid, _)) = real_wd.skill_defs.iter().find(|(_, d)| {
+            d.resolve_level_def(1).and_then(|lv| lv.magic_level).is_some_and(|ml| ml < 0)
+        }) {
+            for _ in 0..40 {
+                let (_wd, store, mut state, player_id, _npc_a, _helper) = test_world_state(1_000.0);
+                let now_ms = state.wall_clock.now_ms() + 100;
+                state.sessions.get_mut(&1).unwrap().effects = vec![mk_buff(neg_sid, "neg_ml_buff", 1)];
+                let mut out = Vec::new();
+                let _ = super::skills::apply_sa_cancel_proc(
+                    &real_wd,
+                    &store,
+                    &mut state,
+                    player_id + 1,
+                    player_id,
+                    3592,
+                    1,
+                    now_ms,
+                    &mut out,
+                );
+                assert!(
+                    state.sessions[&1].effects.iter().any(|e| e.key == "neg_ml_buff"),
+                    "3592 cancel must preserve magic_level < 0 buff (skill {neg_sid})"
+                );
+            }
+        }
+
+        // 2. Infinity Axe (6613 -> 3581-1) Critical Discord: switches NPC target hate onto nearby NPC.
+        {
+            let (_wd, _store, mut state, player_id, npc_a, npc_b) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let asnap = state.hot_world.get_entity(npc_a).unwrap();
+            let _ = state.hot_world.set_position(npc_b, asnap.x + 100.0, asnap.y, asnap.z);
+            let mut out = Vec::new();
+            enter_npc_combat(&mut state, npc_a, player_id, now_ms, &mut out);
+            assert!(
+                apply_npc_distrust(&mut state, player_id, npc_a, 20.0, now_ms, &mut out),
+                "3581 distrust must switch NPC target when nearby NPC exists"
+            );
+            let new_target = state.npc_world.npcs[&npc_a].combat.unwrap().target_id;
+            assert!(
+                new_target != player_id && new_target != npc_a && state.npc_world.npcs.contains_key(&new_target),
+                "3581 distrust must retarget NPC A from player {player_id} onto a nearby NPC (got {new_target}; npc_b={npc_b})"
+            );
+            state.npc_world.npcs.get_mut(&npc_a).unwrap().dead = true;
+            assert!(!apply_npc_distrust(&mut state, player_id, npc_a, 20.0, now_ms, &mut out));
+        }
+
+        // 3. Infinity Wing (6620 -> 3586-1) Physical Mute: blocks physical skill, allows magic skill.
+        {
+            let mut imp = l2_hot_combat_core::EffectImpairments::default();
+            imp.absorb_control("physical_mute", "mute");
+            assert!(imp.physical_muted);
+            assert!(!l2_hot_combat_core::can_cast(&imp, false), "physical_muted must block physical skill");
+            assert!(l2_hot_combat_core::can_cast(&imp, true), "physical_muted must allow magic skill");
+        }
+
+        // 4. Infinity Rod/Scepter (6614/6616 -> 3598-1/3596-1) Full Recover:
+        //    heals damaged alive friendly target and skips dead or blockHp targets.
+        {
+            let (_wd, store, mut state, player_id, _npc_a, _helper) = test_world_state(1_000.0);
+            let now_ms = state.wall_clock.now_ms() + 100;
+            let _ = state.hot_world.set_vitals(player_id, 200.0, 1_000.0, 100.0, 100.0, 0.0, 0.0);
+            let mut out = Vec::new();
+            assert!(
+                super::skills::apply_sa_heal_percent_proc(&real_wd, &store, &mut state, player_id, 100.0, now_ms, &mut out),
+                "3596/3598 healPercent must heal damaged alive friendly target"
+            );
+            assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 1_000.0);
+
+            let _ = state.hot_world.set_vitals(player_id, 200.0, 1_000.0, 100.0, 100.0, 0.0, 0.0);
+            state.sessions.get_mut(&1).unwrap().effects = vec![super::effects::ActiveEffect {
+                bool_stats: vec![("blockHp".to_string(), true)],
+                ..mk_buff(9991, "block_hp", 1)
+            }];
+            assert!(!super::skills::apply_sa_heal_percent_proc(&real_wd, &store, &mut state, player_id, 100.0, now_ms, &mut out));
+            assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 200.0);
+
+            state.sessions.get_mut(&1).unwrap().effects.clear();
+            let _ = state.hot_world.set_flags(player_id, 0);
+            assert!(!super::skills::apply_sa_heal_percent_proc(&real_wd, &store, &mut state, player_id, 100.0, now_ms, &mut out));
+            assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 200.0);
         }
     }
 }

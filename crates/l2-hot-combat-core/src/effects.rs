@@ -914,7 +914,7 @@ pub fn resolve_effect_stack_order(
     match stack_family {
         Some("SpeedUp") => find_stat("runSpdAdd"),
         Some("pAtk") => find_stat("pAtkMul"),
-        Some("pDef") => find_stat("pDefMul"),
+        Some("pDef") | Some("MagicDefUp") | Some("DmgShield") => f64::from(level.max(1)),
         Some("pAtkSpeedUp") => find_stat("pAtkSpdMul"),
         Some("mAtkSpeedUp") => find_stat("castSpdMul"),
         Some("mAtk") => find_stat("mAtkMul"),
