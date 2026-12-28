@@ -512,6 +512,19 @@ fn target_is_valid(
         if let Some(coords) = super::siege::castle_door_target(state, target_id) {
             return Ok(coords);
         }
+        if session.known_npcs.contains(&target_id)
+            && let Some(npc) = state.npc_world.npcs.get(&target_id)
+            && !npc.dead
+            && npc.template.is_attackable()
+            && let Some(snap) = state.hot_world.get_entity(target_id)
+        {
+            return Ok((
+                f64::from(snap.x),
+                f64::from(snap.y),
+                f64::from(snap.z),
+                npc.template.radius,
+            ));
+        }
         return Err(Some(CONSOLE_INCORRECT_TARGET));
     }
     if session.known_bots.contains(&target_i64) {
@@ -2740,9 +2753,20 @@ pub(super) fn tick_player_skill_cast(
                 return;
             };
             let (target_in_view, target_valid_alive) = if cast.landing_kind == CastLandingKind::Unlock {
-                let in_view = super::siege::castle_door_target(state, cast.target_id).is_some_and(|(dx, dy, _, _)| {
+                let door_in_view = super::siege::castle_door_target(state, cast.target_id).is_some_and(|(dx, dy, _, _)| {
                     distance_2d(f64::from(psnap.x), f64::from(psnap.y), dx, dy) < WORLD_CLIENT_VIEW_RADIUS
                 });
+                let npc_in_view = !door_in_view
+                    && state.npc_world.npcs.get(&cast.target_id).is_some_and(|n| !n.dead)
+                    && state.hot_world.get_entity(cast.target_id).is_some_and(|nsnap| {
+                        distance_2d(
+                            f64::from(psnap.x),
+                            f64::from(psnap.y),
+                            f64::from(nsnap.x),
+                            f64::from(nsnap.y),
+                        ) < WORLD_CLIENT_VIEW_RADIUS
+                    });
+                let in_view = door_in_view || npc_in_view;
                 (in_view, in_view)
             } else if l2_skills_core::lifecycle::is_siege_hammer_skill(cast.skill_id) {
                 let (mounted_on_strider, caster_clan) = state
@@ -3294,6 +3318,15 @@ pub(super) fn tick_player_skill_cast(
                         ) {
                             Some(true) => "You have unlocked the door.",
                             Some(false) => "You failed to unlock the door.",
+                            None if apply_skill_give_contribution(
+                                state,
+                                player_id,
+                                cast.skill_id,
+                                cast.target_id,
+                            ) =>
+                            {
+                                "You have used an unlocking skill on the target."
+                            }
                             None => "The target cannot be unlocked.",
                         };
                         let pkt = encode_console_text(SYSMSG_S1_S2, &[ConsoleParam::Text(msg)]);
@@ -3302,7 +3335,17 @@ pub(super) fn tick_player_skill_cast(
                     CastLandingKind::None if cast.is_cleanse_skill => {
                         apply_skill_cleanse(world_data, store, state, &cast, now_ms, outbound);
                     }
-                    CastLandingKind::None => {}
+                    CastLandingKind::None => {
+                        if l2_skills_core::lifecycle::summon_npc_spec(cast.skill_id).is_some() {
+                            apply_skill_summon_npc(
+                                world_data,
+                                state,
+                                player_id,
+                                cast.skill_id,
+                                outbound,
+                            );
+                        }
+                    }
                 }
             }
             if cast.is_effect_skill
@@ -4413,6 +4456,67 @@ fn apply_skill_drain(
     if cast.is_enemy_target {
         enter_player_combat_stance(state, conn_id, now_ms, outbound);
     }
+}
+
+/// Applies `i_give_contribution` (`27` Unlock, `2065` Box Key, `2229` Treasure Chest Key)
+/// to a living NPC target, recording the skill's contribution points against `caster_id`.
+pub(super) fn apply_skill_give_contribution(
+    state: &mut WorldState,
+    caster_id: u32,
+    skill_id: u32,
+    target_id: u32,
+) -> bool {
+    let Some(amount) = l2_skills_core::lifecycle::skill_contribution_amount(skill_id) else {
+        return false;
+    };
+    if !state
+        .npc_world
+        .npcs
+        .get(&target_id)
+        .is_some_and(|npc| !npc.dead)
+    {
+        return false;
+    }
+    let caster_level = state
+        .char_to_conn
+        .get(&i64::from(caster_id))
+        .and_then(|conn| state.sessions.get(conn))
+        .and_then(|s| s.actor.as_ref().map(|a| f64::from(a.level.max(1))))
+        .unwrap_or(1.0);
+    state
+        .npc_world
+        .record_npc_damage_contrib(target_id, caster_id, caster_level, amount);
+    true
+}
+
+/// Applies `i_summon_npc` (`2003`/`2004` gourds, `2137`/`2138` Christmas trees),
+/// spawning temporary despawning NPC instances at the caster's live position.
+pub(super) fn apply_skill_summon_npc(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    caster_id: u32,
+    skill_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Vec<u32> {
+    let Some((template_id, count, despawn_delay_ms)) =
+        l2_skills_core::lifecycle::summon_npc_spec(skill_id)
+    else {
+        return Vec::new();
+    };
+    let Some(csnap) = state.hot_world.get_entity(caster_id) else {
+        return Vec::new();
+    };
+    super::npc_world::spawn_summoned_skill_npc(
+        world_data,
+        state,
+        template_id,
+        count,
+        f64_to_i32(f64::from(csnap.x)),
+        f64_to_i32(f64::from(csnap.y)),
+        f64_to_i32(f64::from(csnap.z)),
+        despawn_delay_ms,
+        outbound,
+    )
 }
 
 /// Dispatches `i_distrust` (1163/3581) and `i_randomize_hate` (2/12/2074) after
@@ -14031,5 +14135,148 @@ mod tests {
                 if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x25))),
             "mid-cast invalid golem 13 must emit ActionFailed"
         );
+    }
+
+    #[test]
+    fn final_three_effect_ops_contribution_summon_npc_and_save_position() {
+        let (mut world_data, store, mut state, player_id, mob_id) = mystic_test_world(62.0, -90400);
+        state.sessions.get_mut(&1).unwrap().known_npcs.insert(mob_id);
+
+        // 1. i_give_contribution (27, 2065, 2229): positive adds 10.0 each; negative rejects skill 1 and dead NPC.
+        assert!(!apply_skill_give_contribution(&mut state, player_id, 1, mob_id));
+        assert!(apply_skill_give_contribution(&mut state, player_id, 27, mob_id));
+        assert!(apply_skill_give_contribution(&mut state, player_id, 2065, mob_id));
+        assert!(apply_skill_give_contribution(&mut state, player_id, 2229, mob_id));
+        let (total_contrib, _lv) = state.npc_world.npc_damage_contrib[&mob_id][&player_id];
+        assert!((total_contrib - 30.0).abs() < 1e-9);
+        state.npc_world.npcs.get_mut(&mob_id).unwrap().dead = true;
+        assert!(!apply_skill_give_contribution(&mut state, player_id, 27, mob_id));
+        state.npc_world.npcs.get_mut(&mob_id).unwrap().dead = false;
+
+        // 2. i_summon_npc (2003, 2004, 2137, 2138): spawns temporary NPC with despawn scheduled; rejects unknown skill.
+        let base_tmpl = std::sync::Arc::clone(&state.npc_world.npcs[&mob_id].template);
+        for tmpl_id in [12_774u32, 12_777, 12_619, 12_620] {
+            let mut t = (*base_tmpl).clone();
+            t.self_id = tmpl_id;
+            world_data.npc_templates.insert(tmpl_id, std::sync::Arc::new(t));
+        }
+        let mut out = Vec::new();
+        assert!(apply_skill_summon_npc(&world_data, &mut state, player_id, 1, &mut out).is_empty());
+        for (sid, expect_tmpl) in [(2003u32, 12_774u32), (2004, 12_777), (2137, 12_619), (2138, 12_620)] {
+            let spawned = apply_skill_summon_npc(&world_data, &mut state, player_id, sid, &mut out);
+            assert_eq!(spawned.len(), 1, "skill {sid} must spawn 1 NPC");
+            let meta = state.npc_world.quest_spawns.get(&spawned[0]).expect("temp spawn metadata");
+            assert_eq!(meta.template_id, expect_tmpl);
+            assert!(meta.despawn_at_ms < u64::MAX, "summoned NPC must schedule despawn");
+        }
+
+        // 3. i_save_position (4108/4689): saves caster origin on landing so fear stays anchored after caster moves.
+        world_data.add_test_skill(SkillDef {
+            self_id: 4108,
+            name: "Antharas Fear".to_string(),
+            passive: false,
+            spell: false,
+            distance: 600,
+            hit_time: 2300,
+            reuse: 0,
+            buff: 30000,
+            summon_total_life_time: 0,
+            summon_time_lost_idle: 0,
+            summon_time_lost_active: 0,
+            summon_item_id_ot: 0,
+            summon_item_consume_steps: 0,
+            summon_is_cubic: false,
+            summon_activation_time_s: 0,
+            summon_activation_chance: 0,
+            summon_save_cubic_on_exit: false,
+            levels: vec![1],
+            level_defs: vec![SkillLevelDef {
+                level: 1,
+                power: 0.0,
+                mp: 0.0,
+                mp_consume1: 0.0,
+                mp_consume2: 0.0,
+                hp: 0.0,
+                magic_level: Some(70),
+                item_id: 0,
+                item_count: 0,
+                item_count_ot: 0,
+                npc_id: 0,
+                reuse: None,
+            }],
+        });
+        let _ = state.hot_world.set_position(mob_id, 100.0, 200.0, -300.0);
+        let _ = state.hot_world.set_position(player_id, 150.0, 250.0, -300.0);
+        assert!(super::super::effects::apply_landed_skill_effect_to_target(
+            &world_data,
+            &store,
+            &mut state,
+            mob_id,
+            player_id,
+            4108,
+            1,
+            10_000,
+            true,
+            &mut out,
+        ));
+        // Move caster away after landing; saved origin must remain (100, 200).
+        let _ = state.hot_world.set_position(mob_id, 5000.0, 6000.0, -300.0);
+        let origin = super::super::effects::player_fear_origin(
+            &state,
+            state.sessions.get(&1).unwrap(),
+            player_id,
+            10_500,
+        );
+        assert_eq!(origin, Some((100.0, 200.0)));
+        // Negative control: after fear expires, player_fear_origin returns None and refresh prunes saved_positions.
+        assert_eq!(
+            super::super::effects::player_fear_origin(
+                &state,
+                state.sessions.get(&1).unwrap(),
+                player_id,
+                50_000,
+            ),
+            None
+        );
+        super::super::effects::refresh_player_after_effect_change(
+            &world_data,
+            &store,
+            &mut state,
+            1,
+            50_000,
+            false,
+            &mut out,
+        );
+        assert!(!state.npc_world.saved_positions.contains_key(&player_id));
+
+        // NPC target save_position check (4689) + remove_npc_runtime_state cleanup.
+        let _ = state.hot_world.set_position(player_id, 300.0, 400.0, -300.0);
+        super::super::effects::save_effect_origin_position(&mut state, mob_id, 300.0, 400.0, -300.0);
+        state.npc_world.npc_effects.entry(mob_id).or_default().push(super::super::effects::ActiveEffect {
+            id: 4689,
+            level: 1,
+            key: "fear".to_string(),
+            name: "Valakas Fear".to_string(),
+            category: "fear".to_string(),
+            stack_family: Some("turn_flee".to_string()),
+            stack_order: 1.0,
+            kind: l2_hot_combat_core::effects::EffectKind::Debuff,
+            toggle: false,
+            dispellable: true,
+            stats: Vec::new(),
+            conditional_stats: Vec::new(),
+            bool_stats: vec![("afraid".to_string(), true)],
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: player_id,
+            expires_at_ms: Some(40_000),
+            sequence: 99,
+        });
+        assert_eq!(super::super::effects::npc_fear_origin(&state, mob_id, 10_500), Some((300.0, 400.0)));
+        assert_eq!(super::super::effects::npc_fear_origin(&state, mob_id, 50_000), None);
+        state.npc_world.remove_npc_runtime_state(mob_id);
+        assert!(!state.npc_world.saved_positions.contains_key(&mob_id));
     }
 }

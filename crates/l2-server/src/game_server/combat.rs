@@ -4192,9 +4192,15 @@ fn tick_player_combat(
             .unwrap_or((player_id, 115.0, false));
         if !was_moving {
             let (sx, sy) = state
-                .hot_world
-                .get_entity(source_id)
-                .map(|src| (f64::from(src.x), f64::from(src.y)))
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| super::effects::player_fear_origin(state, s, player_id, now_ms))
+                .or_else(|| {
+                    state
+                        .hot_world
+                        .get_entity(source_id)
+                        .map(|src| (f64::from(src.x), f64::from(src.y)))
+                })
                 .unwrap_or((f64::from(psnap.x), f64::from(psnap.y)));
             let px = f64::from(psnap.x);
             let py = f64::from(psnap.y);
@@ -6258,7 +6264,13 @@ c.unreachable_since_ms = None;
         let source_id = super::effects::npc_fear_source_id(state, npc_id, now_ms)
             .filter(|&id| state.hot_world.get_entity(id).is_some())
             .unwrap_or(target_id);
-        if let Some(src_snap) = state.hot_world.get_entity(source_id) {
+        let origin_xy = super::effects::npc_fear_origin(state, npc_id, now_ms).or_else(|| {
+            state
+                .hot_world
+                .get_entity(source_id)
+                .map(|src_snap| (f64::from(src_snap.x), f64::from(src_snap.y)))
+        });
+        if let Some((sx, sy)) = origin_xy {
             let nx = f64::from(nsnap.x);
             let ny = f64::from(nsnap.y);
             let nz = f64::from(nsnap.z);
@@ -6266,8 +6278,8 @@ c.unreachable_since_ms = None;
                 let (fx, fy) = l2_hot_combat_core::fear_flee_destination(
                     nx,
                     ny,
-                    f64::from(src_snap.x),
-                    f64::from(src_snap.y),
+                    sx,
+                    sy,
                     350.0,
                 );
                 let _ = state.hot_world.set_destination(

@@ -215,6 +215,9 @@ pub(super) struct NpcWorld {
     /// Per-NPC damage contribution by attacker id: `npc_id -> (attacker_id -> (total_damage, level))`.
     /// Used for Grand Boss normal-drop Deep Blue context (main contributor + `<= npc_level + 8` filter).
     pub npc_damage_contrib: HashMap<u32, HashMap<u32, (f64, f64)>>,
+    /// Saved caster origin positions set by `i_save_position` skills (`4108`, `4689`),
+    /// keyed by affected target entity id so fear flee keeps using the cast origin.
+    pub saved_positions: HashMap<u32, (f64, f64, f64)>,
     pub summons: HashMap<u32, super::summon::SummonState>,
     pub owner_to_summon: HashMap<i64, u32>,
     pub active_combat_npcs: Vec<u32>,
@@ -302,6 +305,7 @@ impl NpcWorld {
             npc_effects: HashMap::new(),
             drop_attacker_levels: HashMap::new(),
             npc_damage_contrib: HashMap::new(),
+            saved_positions: HashMap::new(),
             summons: HashMap::new(),
             owner_to_summon: HashMap::new(),
             active_combat_npcs: Vec::new(),
@@ -350,6 +354,7 @@ impl NpcWorld {
         self.npc_effects.clear();
         self.drop_attacker_levels.clear();
         self.npc_damage_contrib.clear();
+        self.saved_positions.clear();
         self.npc_pet_damage.clear();
         self.saved_cubics.clear();
         self.npc_hate.clear();
@@ -394,6 +399,7 @@ impl NpcWorld {
         self.npc_pet_damage.remove(&npc_id);
         self.npc_hate.remove(&npc_id);
         self.npc_damage_contrib.remove(&npc_id);
+        self.saved_positions.remove(&npc_id);
         self.npc_skill_cooldowns.remove(&npc_id);
         self.npc_last_debuff_at_ms.remove(&npc_id);
         self.social_assist_spawn_at_ms.remove(&npc_id);
@@ -2204,6 +2210,60 @@ pub(super) fn spawn_quest_npc(
         despawn_delay_ms,
         outbound,
     )
+}
+
+/// Sentinel `quest_id` tag stored in `quest_spawns` for temporary NPCs summoned
+/// by `i_summon_npc` skills (`2003`, `2004`, `2137`, `2138`).
+const SKILL_SUMMON_NPC_TAG: i32 = -1;
+
+/// Spawns `count` temporary public NPC instances from `i_summon_npc` at `(x, y, z)`,
+/// capped at `MAX_SUMMON_NPC_COUNT` active skill-summoned NPCs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_summoned_skill_npc(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    template_id: u32,
+    count: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    despawn_delay_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Vec<u32> {
+    let cap = l2_skills_core::lifecycle::MAX_SUMMON_NPC_COUNT as usize;
+    let clamped = (count.min(l2_skills_core::lifecycle::MAX_SUMMON_NPC_COUNT)) as usize;
+    let mut spawned = Vec::with_capacity(clamped);
+    for _ in 0..clamped {
+        let existing = state
+            .npc_world
+            .quest_spawns
+            .values()
+            .filter(|meta| {
+                meta.owner_char_id == PUBLIC_TEMP_SPAWN_OWNER
+                    && meta.quest_id == SKILL_SUMMON_NPC_TAG
+            })
+            .count();
+        if existing >= cap {
+            break;
+        }
+        if let Some(npc_id) = spawn_temp_npc_inner(
+            world_data,
+            state,
+            PUBLIC_TEMP_SPAWN_OWNER,
+            SKILL_SUMMON_NPC_TAG,
+            template_id,
+            x,
+            y,
+            z,
+            despawn_delay_ms,
+            outbound,
+        ) {
+            spawned.push(npc_id);
+        } else {
+            break;
+        }
+    }
+    spawned
 }
 
 /// Spawns a fresh public temporary ambush NPC (visible to all nearby players and

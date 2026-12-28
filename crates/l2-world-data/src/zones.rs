@@ -374,46 +374,73 @@ pub struct ArenaBounds {
     pub max_z: i32,
 }
 
-/// Giran Arena combat zone bounds (`zone.arena_giran` / `arena.giran_zone`).
-/// Z bounds match C4 `giran_pvp_battle` (`-3850..-3350`) and adjacent `giran_pvp_peace1..4`.
+/// Giran Arena combat zone bounds (`giran_pvp_battle` polygon envelope).
 pub const GIRAN_ARENA_BOUNDS: ArenaBounds = ArenaBounds {
-    min_x: 72_496,
-    max_x: 73_472,
-    min_y: 142_272,
-    max_y: 143_248,
+    min_x: 72_493,
+    max_x: 73_493,
+    min_y: 142_263,
+    max_y: 143_261,
     min_z: -3_850,
     max_z: -3_350,
 };
 
+const GIRAN_ARENA_OUTLINE: &[ZonePoint] = &[
+    ZonePoint { x: 72_493, y: 142_263 },
+    ZonePoint { x: 73_493, y: 142_264 },
+    ZonePoint { x: 73_493, y: 143_261 },
+    ZonePoint { x: 72_495, y: 143_258 },
+];
+
 /// Giran Arena manager spawn group identifier in `data/Npcs/Spawns/spawns.json`.
 pub const GIRAN_ARENA_MANAGER_SPAWN_GROUP: &str = "giran_arena_manager";
 
-/// Returns whether `(x, y, z)` lies inclusively within `GIRAN_ARENA_BOUNDS`.
+/// Returns whether `(x, y, z)` lies inside the C4 Giran Arena polygon and Z range.
 /// Non-finite coordinates always return `false`.
 #[inline]
 pub fn is_in_giran_arena(x: f64, y: f64, z: f64) -> bool {
-    arena_bounds_contains(GIRAN_ARENA_BOUNDS, x, y, z)
+    polygon_z_contains(
+        GIRAN_ARENA_OUTLINE,
+        GIRAN_ARENA_BOUNDS.min_z,
+        GIRAN_ARENA_BOUNDS.max_z,
+        x,
+        y,
+        z,
+    )
 }
 
-/// Gludin Arena combat zone bounds (`data/zones/arenaZones.xml` id 11011).
+/// Gludin Arena combat zone bounds (`gludin_pvp` polygon envelope).
 const GLUDIN_ARENA_BOUNDS: ArenaBounds = ArenaBounds {
-    min_x: -88_416,
-    max_x: -87_440,
-    min_y: 141_728,
-    max_y: 142_704,
+    min_x: -88_411,
+    max_x: -87_429,
+    min_y: 141_732,
+    max_y: 142_708,
     min_z: -3_752,
     max_z: -3_352,
 };
 
-/// Monster Derby Track arena bounds (`data/zones/arenaZones.xml` id 11013).
+const GLUDIN_ARENA_OUTLINE: &[ZonePoint] = &[
+    ZonePoint { x: -88_411, y: 141_732 },
+    ZonePoint { x: -87_429, y: 141_733 },
+    ZonePoint { x: -87_429, y: 142_708 },
+    ZonePoint { x: -88_408, y: 142_708 },
+];
+
+/// Monster Derby Track arena bounds (`dion_monster_pvp` polygon envelope).
 const MONSTER_DERBY_ARENA_BOUNDS: ArenaBounds = ArenaBounds {
-    min_x: 11_948,
-    max_x: 12_939,
-    min_y: 183_015,
-    max_y: 184_015,
+    min_x: 11_941,
+    max_x: 12_943,
+    min_y: 183_019,
+    max_y: 184_010,
     min_z: -3_596,
     max_z: -3_396,
 };
+
+const MONSTER_DERBY_ARENA_OUTLINE: &[ZonePoint] = &[
+    ZonePoint { x: 11_947, y: 183_019 },
+    ZonePoint { x: 12_937, y: 183_019 },
+    ZonePoint { x: 12_943, y: 184_010 },
+    ZonePoint { x: 11_941, y: 184_010 },
+];
 
 /// Colosseum south octagon battle polygon (`colosseum_battle2`).
 const COLOSSEUM_BATTLE2_MIN_Z: i32 = -3_498;
@@ -438,19 +465,6 @@ const COLOSSEUM_BATTLE3_OUTLINE: &[ZonePoint] = &[
     ZonePoint { x: 150_956, y: 47_052 },
     ZonePoint { x: 148_049, y: 47_053 },
 ];
-
-#[inline]
-fn arena_bounds_contains(b: ArenaBounds, x: f64, y: f64, z: f64) -> bool {
-    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-        return false;
-    }
-    x >= b.min_x as f64
-        && x <= b.max_x as f64
-        && y >= b.min_y as f64
-        && y <= b.max_y as f64
-        && z >= b.min_z as f64
-        && z <= b.max_z as f64
-}
 
 #[inline]
 fn polygon_z_contains(outline: &[ZonePoint], min_z: i32, max_z: i32, x: f64, y: f64, z: f64) -> bool {
@@ -510,9 +524,21 @@ fn is_in_colosseum_arena(x: f64, y: f64, z: f64) -> bool {
 /// explicitly wired without redundant bounds checks.
 #[inline]
 pub fn is_in_other_arena(x: f64, y: f64, z: f64) -> bool {
-    arena_bounds_contains(GLUDIN_ARENA_BOUNDS, x, y, z)
-        || arena_bounds_contains(MONSTER_DERBY_ARENA_BOUNDS, x, y, z)
-        || is_in_colosseum_arena(x, y, z)
+    polygon_z_contains(
+        GLUDIN_ARENA_OUTLINE,
+        GLUDIN_ARENA_BOUNDS.min_z,
+        GLUDIN_ARENA_BOUNDS.max_z,
+        x,
+        y,
+        z,
+    ) || polygon_z_contains(
+        MONSTER_DERBY_ARENA_OUTLINE,
+        MONSTER_DERBY_ARENA_BOUNDS.min_z,
+        MONSTER_DERBY_ARENA_BOUNDS.max_z,
+        x,
+        y,
+        z,
+    ) || is_in_colosseum_arena(x, y, z)
 }
 
 /// Closed 2D polygon with vertical Z bounds for C4 environmental zones.
@@ -779,9 +805,9 @@ mod arena_tests {
         assert!(is_in_giran_arena(72_496.0, 142_272.0, -3_850.0));
         assert!(is_in_giran_arena(73_472.0, 143_248.0, -3_350.0));
         assert!(is_in_giran_arena(73_000.0, 142_760.0, -3_700.0));
-        assert!(!is_in_giran_arena(73_473.0, 142_400.0, -3_700.0));
-        assert!(!is_in_giran_arena(72_495.0, 142_400.0, -3_700.0));
-        assert!(!is_in_giran_arena(73_000.0, 143_249.0, -3_700.0));
+        assert!(!is_in_giran_arena(73_494.0, 142_400.0, -3_700.0));
+        assert!(!is_in_giran_arena(72_492.0, 142_400.0, -3_700.0));
+        assert!(!is_in_giran_arena(73_000.0, 143_262.0, -3_700.0));
         assert!(!is_in_giran_arena(73_000.0, 142_400.0, -3_349.0));
         assert!(!is_in_giran_arena(73_000.0, 142_400.0, -3_851.0));
         assert!(!is_in_giran_arena(f64::NAN, 142_400.0, -3_700.0));

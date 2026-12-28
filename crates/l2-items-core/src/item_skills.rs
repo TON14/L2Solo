@@ -126,6 +126,7 @@ pub const ITEM_SKILLS: &[ItemSkillDef] = &[
     ItemSkillDef { self_id: 4659, skill_id: 2096, level: 1, consume: false, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 4660, skill_id: 2096, level: 1, consume: false, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 4661, skill_id: 2096, level: 1, consume: false, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 4677, skill_id: 2074, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 4678, skill_id: 2075, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 4679, skill_id: 2076, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 4680, skill_id: 2077, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
@@ -375,6 +376,9 @@ pub const ITEM_SKILLS: &[ItemSkillDef] = &[
     ItemSkillDef { self_id: 6037, skill_id: 2170, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6316, skill_id: 2180, level: 1, consume: true, handler: Some("PetFood"), food_for: &["wyvern"], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6387, skill_id: 2179, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6389, skill_id: 2003, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6390, skill_id: 2004, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6391, skill_id: 2005, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6403, skill_id: 2023, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6406, skill_id: 2024, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6407, skill_id: 2025, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
@@ -494,13 +498,21 @@ pub const ITEM_SKILLS: &[ItemSkillDef] = &[
     ItemSkillDef { self_id: 6538, skill_id: 2184, level: 1, consume: true, handler: Some("FishShots"), food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: Some("B") },
     ItemSkillDef { self_id: 6539, skill_id: 2185, level: 1, consume: true, handler: Some("FishShots"), food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: Some("A") },
     ItemSkillDef { self_id: 6540, skill_id: 2186, level: 1, consume: true, handler: Some("FishShots"), food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: Some("S") },
+    ItemSkillDef { self_id: 6569, skill_id: 2027, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6570, skill_id: 2209, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6571, skill_id: 2028, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6572, skill_id: 2210, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6573, skill_id: 2029, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6574, skill_id: 2211, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6575, skill_id: 2030, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6576, skill_id: 2212, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6577, skill_id: 2026, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6578, skill_id: 2208, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6643, skill_id: 2188, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6644, skill_id: 2189, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6645, skill_id: 2033, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6646, skill_id: 2008, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
+    ItemSkillDef { self_id: 6647, skill_id: 2009, level: 1, consume: true, handler: None, food_for: &[], teleport: None, npc_id: None, summon_type: None, grade: None },
     ItemSkillDef { self_id: 6648, skill_id: 2046, level: 1, consume: false, handler: Some("SummonItems"), food_for: &[], teleport: None, npc_id: Some(12780), summon_type: Some(1), grade: None },
     ItemSkillDef { self_id: 6649, skill_id: 2046, level: 1, consume: false, handler: Some("SummonItems"), food_for: &[], teleport: None, npc_id: Some(12782), summon_type: Some(1), grade: None },
     ItemSkillDef { self_id: 6650, skill_id: 2046, level: 1, consume: false, handler: Some("SummonItems"), food_for: &[], teleport: None, npc_id: Some(12781), summon_type: Some(1), grade: None },
@@ -783,6 +795,26 @@ mod tests {
         assert_eq!(resolve(1061).unwrap().skill_id, 2032);
         assert_eq!(resolve(1073).unwrap().skill_id, 2031);
         assert_eq!(resolve(1539).unwrap().skill_id, 2037);
+        assert_eq!(resolve(4677).unwrap().skill_id, 2074);
+        assert_eq!(resolve(6389).unwrap().skill_id, 2003);
+        assert_eq!(resolve(6390).unwrap().skill_id, 2004);
+        assert_eq!(resolve(6391).unwrap().skill_id, 2005);
+        assert_eq!(resolve(6569).unwrap().skill_id, 2027);
+        assert_eq!(resolve(6571).unwrap().skill_id, 2028);
+        assert_eq!(resolve(6573).unwrap().skill_id, 2029);
+        assert_eq!(resolve(6575).unwrap().skill_id, 2030);
+        assert_eq!(resolve(6577).unwrap().skill_id, 2026);
+        assert_eq!(resolve(6645).unwrap().skill_id, 2033);
+        assert_eq!(resolve(6646).unwrap().skill_id, 2008);
+        assert_eq!(resolve(6647).unwrap().skill_id, 2009);
+        for pair in ITEM_SKILLS.windows(2) {
+            assert!(
+                pair[0].self_id < pair[1].self_id,
+                "ITEM_SKILLS must stay strictly sorted: {} >= {}",
+                pair[0].self_id,
+                pair[1].self_id
+            );
+        }
         for unlinked in [65, 725, 726, 727, 728, 1062] {
             assert!(
                 resolve(unlinked).is_none(),
