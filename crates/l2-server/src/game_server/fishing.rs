@@ -500,9 +500,9 @@ fn handle_cast_fishing(
                     .known_skills
                     .get(&SKILL_FISHING_EXPERTISE)
                     .map(|&(lvl, _)| lvl)
-                    .unwrap_or(1)
-                    .max(1);
-                let target_lvl = (actor.level.max(1)).min(exp_lvl * 3 + 10);
+                    .unwrap_or(0);
+                let target_lvl = (actor.level.max(1))
+                    .min(l2_skills_core::lifecycle::fishing_mastery_level_cap(exp_lvl));
                 Some((
                     pid,
                     actor.char_id,

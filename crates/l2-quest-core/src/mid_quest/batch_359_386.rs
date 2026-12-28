@@ -474,7 +474,7 @@ const Q365_CHEST: i32 = 5873;
 const Q365_OPEN_FEE: i64 = 600;
 const Q365_NPCS: &[i32] = &[Q365_RANDOLF, Q365_COLLOB];
 const Q365_START_NPCS: &[i32] = &[Q365_RANDOLF];
-const Q365_KILL_NPCS: &[i32] = &[836, 845];
+const Q365_KILL_NPCS: &[i32] = &[836, 845, 1629, 1630];
 const Q365_QUEST_ITEMS: &[i32] = &[Q365_CHEST];
 
 /// `(upper_bound_out_of_1000, item_id, qty)` — sums to 1000.
@@ -632,7 +632,7 @@ fn q365_on_kill(
     }
     let chance = match npc_id {
         836 => 400,
-        845 => 500,
+        845 | 1629 | 1630 => 500,
         _ => return MidQuestOutcome::none(),
     };
     if rng_int(1000, rng()) >= chance {
@@ -772,7 +772,6 @@ const Q367_LAMP_4: i32 = 5878;
 const Q367_LAMP_5: i32 = 5879;
 const Q367_LAMP_BROKEN: i32 = 5880;
 const Q367_NPCS: &[i32] = &[Q367_LORAIN];
-const Q367_MOBS: &[i32] = &[Q367_CATHEROK];
 const Q367_QUEST_ITEMS: &[i32] = &[
     Q367_LAMP_1,
     Q367_LAMP_2,
@@ -1515,7 +1514,7 @@ const Q381_ALBUM: i32 = 5900;
 const Q381_ALBUM_PRICE: i64 = 5_000;
 const Q381_NPCS: &[i32] = &[Q381_SORINT, Q381_SANDRA];
 const Q381_START_NPCS: &[i32] = &[Q381_SORINT];
-const Q381_KILL_NPCS: &[i32] = &[1018];
+const Q381_KILL_NPCS: &[i32] = &[1018, 5316];
 const Q381_QUEST_ITEMS: &[i32] = &[Q381_KAILS_COIN];
 
 fn q381_can_start(ctx: &MidQuestContext) -> bool {
@@ -1643,7 +1642,7 @@ fn q381_on_kill(
     npc_id: i32,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
-    if !ctx.is_started() || npc_id != 1018 || ctx.has(Q381_KAILS_COIN) {
+    if !ctx.is_started() || !Q381_KILL_NPCS.contains(&npc_id) || ctx.has(Q381_KAILS_COIN) {
         return MidQuestOutcome::none();
     }
     if rng_int(100, rng()) >= 5 {
@@ -2004,10 +2003,11 @@ const Q384_MEDAL: i32 = 5964;
 const Q384_NPCS: &[i32] = &[Q384_CLIFF, Q384_BAXT];
 const Q384_START_NPCS: &[i32] = &[Q384_CLIFF];
 const Q384_KILL_NPCS: &[i32] = &[
-    241, 242, 243, 556, 559, 605, 635, 668, 677, 758, 759, 760, 773, 774, 942, 943, 944, 945, 946,
-    947, 948, 949, 950,
+    241, 242, 243, 281, 282, 286, 556, 559, 605, 635, 668, 677, 758, 759, 760, 773, 774, 942, 943,
+    944, 945, 946, 947, 948, 949, 950,
 ];
-const Q384_QUEST_ITEMS: &[i32] = &[Q384_MEDAL];
+// Warehouse Keeper's Medal (5964) is tradeable and kept on abort, matching Q386 ore (6363).
+const Q384_QUEST_ITEMS: &[i32] = &[];
 
 const Q384_REWARD_10_3LINES: &[i32] = &[1888, 1887, 1894, 952, 1890, 1893, 951];
 const Q384_REWARD_10_0LINES: &[i32] = &[4041, 952, 1892, 917];
@@ -2028,8 +2028,8 @@ fn q384_drop_chance(npc_id: i32) -> Option<i32> {
         944 => 260,
         759 | 760 => 220,
         758 => 280,
-        241 => 250,
-        242 | 243 => 300,
+        241 | 281 => 250,
+        242 | 243 | 282 | 286 => 300,
         668 => 280,
         945 | 946 => 250,
         947 => 320,
@@ -2131,7 +2131,7 @@ fn q384_on_event(
         ),
         "quit" if ctx.is_started() => quit_outcome(
             "Warehouse Freightman Cliff",
-            "Thanks for helping recover our medals.",
+            "The medals stay with you. Come back anytime to play.",
             Q384_QUEST_ITEMS,
         ),
         "play_10" | "play_100" if ctx.is_started() => {
@@ -2286,7 +2286,7 @@ const Q386_STAKE: i64 = 100;
 const Q386_NPCS: &[i32] = &[Q386_ROMP];
 const Q386_KILL_NPCS: &[i32] = &[
     670, 671, 954, 956, 958, 959, 960, 963, 964, 967, 969, 970, 971, 972, 973, 974, 975, 1001,
-    1003, 1005, 1020, 1021, 1108, 1110, 1113, 1114, 1116,
+    1003, 1005, 1020, 1021, 1108, 1110, 1113, 1114, 1116, 1258, 1259,
 ];
 const Q386_QUEST_ITEMS: &[i32] = &[];
 const Q386_REWARDS: &[i32] = &[
@@ -2306,6 +2306,8 @@ fn q386_drop_chance(npc_id: i32) -> Option<i32> {
         1108 | 1110 => 260,
         1113 | 1114 => 310,
         1116 => 350,
+        1258 => 220,
+        1259 => 260,
         964 | 970 => 260,
         967 | 971 | 972 => 300,
         973 | 969 => 360,
@@ -2548,11 +2550,11 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
     })
 }
 
-pub fn attack_npcs(id: i32) -> &'static [i32] {
-    match id {
-        367 => Q367_MOBS,
-        _ => &[],
-    }
+/// Catherok (`1035`) electrical splash skill (`s_npc_thunder_storm4`) that charges Q367 lamps.
+pub const Q367_SHOCK_SKILL_ID: i32 = 4072;
+
+pub fn attack_npcs(_id: i32) -> &'static [i32] {
+    &[]
 }
 
 pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
@@ -2651,13 +2653,24 @@ pub fn on_event(
 }
 
 pub fn on_attack(
+    _id: i32,
+    _ctx: &MidQuestContext,
+    _npc_id: i32,
+    _damage: i32,
+    _rng: &mut impl FnMut() -> f64,
+) -> MidQuestOutcome {
+    // Outgoing player hits never charge Q367 Titan Lamps; Catherok's incoming shock skill does.
+    MidQuestOutcome::none()
+}
+
+pub fn on_incoming_npc_skill(
     id: i32,
     ctx: &MidQuestContext,
     npc_id: i32,
-    damage: i32,
+    skill_id: i32,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
-    if id == 367 && damage > 0 {
+    if id == 367 && npc_id == Q367_CATHEROK && skill_id == Q367_SHOCK_SKILL_ID {
         q367_charge_step(ctx, npc_id, rng)
     } else {
         MidQuestOutcome::none()
@@ -2780,9 +2793,9 @@ mod tests {
         assert!(meta(999_999).is_none());
         assert_eq!(event_npcs(999_999, "start"), MidEventNpcs::None);
         assert!(!can_talk(999_999, &MidQuestContext::default()));
-        // Q384/Q386 mob counts match spawned C4 roster.
-        assert_eq!(Q384_KILL_NPCS.len(), 23);
-        assert_eq!(Q386_KILL_NPCS.len(), 27);
+        // Q384/Q386 mob counts match full C4 roster (incl. hold/trans variants).
+        assert_eq!(Q384_KILL_NPCS.len(), 26);
+        assert_eq!(Q386_KILL_NPCS.len(), 29);
     }
 
     #[test]
@@ -2891,7 +2904,7 @@ mod tests {
     fn q367_lamp_charging_break_take_one_and_anti_mint() {
         let ok = MidQuestContext { level: 37, ..Default::default() };
         assert_eq!(step_of(&on_event(367, &ok, "start", &mut fixed_rng(0.0))).gives, vec![(Q367_LAMP_1, 1)]);
-        assert_eq!(attack_npcs(367), &[Q367_CATHEROK]);
+        assert!(attack_npcs(367).is_empty());
         assert!(meta(367).unwrap().kill_npcs.is_empty());
         assert!(!meta(367).unwrap().has_on_kill);
 
@@ -2899,21 +2912,25 @@ mod tests {
         let mut ctx = started(1);
         ctx.item_counts.insert(Q367_LAMP_1, 2);
         ctx.item_counts.insert(Q367_LAMP_4, 1);
-        // Roll 0.25 -> rng_int(100)=25 -> charges 5878 -> 5879 (cond=2).
-        let charged = step_of(&on_attack(367, &ctx, Q367_CATHEROK, 10, &mut fixed_rng(0.25)));
+        // Outgoing player hits must NOT charge or break Q367 lamps.
+        assert!(attack_npcs(367).is_empty());
+        assert!(on_attack(367, &ctx, Q367_CATHEROK, 10, &mut fixed_rng(0.25)).actions.is_empty());
+        // Wrong NPC or wrong skill must NOT charge Q367 lamps.
+        assert!(on_incoming_npc_skill(367, &ctx, Q367_CATHEROK, 4001, &mut fixed_rng(0.25)).actions.is_empty());
+        assert!(on_incoming_npc_skill(367, &ctx, 1034, Q367_SHOCK_SKILL_ID, &mut fixed_rng(0.25)).actions.is_empty());
+        // Roll 0.25 -> rng_int(100)=25 -> charges 5878 -> 5879 (cond=2) on incoming Catherok shock.
+        let charged = step_of(&on_incoming_npc_skill(367, &ctx, Q367_CATHEROK, Q367_SHOCK_SKILL_ID, &mut fixed_rng(0.25)));
         assert_eq!(charged.takes, vec![(Q367_LAMP_4, 1)]);
         assert_eq!(charged.gives, vec![(Q367_LAMP_5, 1)]);
         assert_eq!(charged.variables.get("cond").map(String::as_str), Some("2"));
-        // Zero damage ignored on attack.
-        assert!(on_attack(367, &ctx, Q367_CATHEROK, 0, &mut fixed_rng(0.25)).actions.is_empty());
-        // Roll 0.05 -> rng_int(100)=5 -> breaks lamp -> 5880 on attack.
-        let broke = step_of(&on_attack(367, &ctx, Q367_CATHEROK, 10, &mut fixed_rng(0.05)));
+        // Roll 0.05 -> rng_int(100)=5 -> breaks lamp -> 5880 on incoming shock.
+        let broke = step_of(&on_incoming_npc_skill(367, &ctx, Q367_CATHEROK, Q367_SHOCK_SKILL_ID, &mut fixed_rng(0.05)));
         assert_eq!(broke.gives, vec![(Q367_LAMP_BROKEN, 1)]);
-        // on_kill must NOT double-roll on lethal blows (combat.rs runs on_npc_attacked before death).
+        // on_kill must NOT double-roll on lethal blows.
         assert!(on_kill(367, &ctx, Q367_CATHEROK, &mut fixed_rng(0.25)).actions.is_empty());
         assert!(on_kill(367, &ctx, Q367_CATHEROK, &mut fixed_rng(0.05)).actions.is_empty());
         // Roll 0.50 -> no change.
-        assert!(on_attack(367, &ctx, Q367_CATHEROK, 10, &mut fixed_rng(0.50)).actions.is_empty());
+        assert!(on_incoming_npc_skill(367, &ctx, Q367_CATHEROK, Q367_SHOCK_SKILL_ID, &mut fixed_rng(0.50)).actions.is_empty());
 
         // Anti-mint: cannot reissue while holding a lamp.
         assert!(on_event(367, &ctx, "reissue", &mut fixed_rng(0.0)).actions.is_empty());

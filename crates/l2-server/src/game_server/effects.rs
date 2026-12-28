@@ -32,8 +32,6 @@ use super::*;
 
 const EXPAND_INVENTORY_SKILL_ID: i32 = 1372;
 const CONSOLE_ATTACK_FAILED: i32 = 158;
-/// C4 `SystemMessageId`: `$c1 has resisted your $s2.`
-const SYSMSG_RESISTED_SKILL: i32 = 139;
 const DOT_DEFAULT_INTERVAL_MS: u64 = 3000;
 pub(super) const HOT_DEFAULT_INTERVAL_MS: u64 = 1000;
 pub(super) const RAID_CURSE_SKILL_ID: u32 = 4215;
@@ -42,6 +40,7 @@ const RAID_CURSE_DURATION_MS: u64 = 60 * 60 * 1000;
 const RAID_PETRIFICATION_DURATION_MS: u64 = 120 * 1000;
 
 pub(super) use l2_hot_combat_core::effects::PeriodicTick;
+use l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL;
 
 /// Gear requirements of one active-effect conditional stat block, kept owned so
 /// blocks restored from the saved effects JSON can round-trip unchanged.
@@ -2527,7 +2526,7 @@ pub(super) fn apply_skill_effect_to_target_with_mastery(
         }
     }
     let magic = semantic.uses_magic_formula_effective(def.spell);
-    apply_semantic_effect_to_target_with_mastery(
+    let applied = apply_semantic_effect_to_target_with_mastery(
         world_data,
         store,
         state,
@@ -2545,7 +2544,22 @@ pub(super) fn apply_skill_effect_to_target_with_mastery(
         now_ms,
         show_monster_level,
         outbound,
-    )
+    );
+    // Incoming NPC skills onto players (e.g. Catherok 1035 shock 4072 charging Q367 lamps).
+    if let Some(npc_self_id) = state.npc_world.npcs.get(&caster_id).map(|n| n.template.self_id)
+        && let Some(&target_conn) = state.char_to_conn.get(&i64::from(target_id))
+    {
+        super::quests::on_npc_skill_hit_player(
+            world_data,
+            store,
+            state,
+            target_conn,
+            npc_self_id,
+            skill_id as i32,
+            outbound,
+        );
+    }
+    applied
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2660,6 +2674,35 @@ pub(super) fn apply_landed_skill_effect_to_target(
     show_monster_level: bool,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
+    apply_landed_skill_effect_to_target_with_mastery(
+        world_data,
+        store,
+        state,
+        caster_id,
+        target_id,
+        skill_id,
+        skill_level,
+        false,
+        now_ms,
+        show_monster_level,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_landed_skill_effect_to_target_with_mastery(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    skill_id: u32,
+    skill_level: i32,
+    double_duration: bool,
+    now_ms: u64,
+    show_monster_level: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
     let Some(def) = world_data.skill_def(skill_id) else {
         return false;
     };
@@ -2686,7 +2729,7 @@ pub(super) fn apply_landed_skill_effect_to_target(
         &def.name,
         f64::from(def.buff),
         &semantic,
-        false,
+        double_duration,
         now_ms,
         show_monster_level,
         outbound,

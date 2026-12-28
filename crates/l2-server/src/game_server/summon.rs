@@ -37,19 +37,15 @@ use super::*;
 
 const SUMMON_FOLLOW_DISTANCE: f64 = 80.0;
 const SUMMON_FOLLOW_TICK_MS: u64 = 500;
+use l2_c4_rules_core::pet_rules::{
+    is_pet_hungry_fullness, pet_hunger_stat_multiplier, should_pet_autofeed_fullness,
+    PET_OFFLINE_OWNER_RECALL_MS, PET_STARVATION_WARN_MS, SYSMSG_PET_ATE_FOOD, SYSMSG_PET_HUNGRY,
+    SYSMSG_PET_NOT_HUNGRY, SYSMSG_PET_STARVED_AWAY, SYSMSG_PET_STARVING_WARNING,
+};
 const SUMMON_LIFETIME_TICK_MS: u64 = 1000;
 const SUMMON_INTERACTION_DISTANCE: i32 = 150;
 const PET_MAX_LOAD: f64 = 30_000.0;
 const PET_MAX_INVENTORY_SLOTS: usize = 80;
-const SYSMSG_PET_STARVED_AWAY: i32 = 593;
-const SYSMSG_PET_HUNGRY: i32 = 595;
-const SYSMSG_PET_NOT_HUNGRY: i32 = 596;
-const SYSMSG_PET_STARVING_WARNING: i32 = 597;
-/// C4 pet recall delay when owner stays offline (`60s`).
-const PET_OFFLINE_OWNER_RECALL_MS: u64 = 60_000;
-/// C4 pet starvation warning delay (`240s`, 4 min before `300s` deletion).
-const PET_STARVATION_WARN_MS: u64 = 240_000;
-const SYSMSG_PET_ATE_FOOD: i32 = 1527;
 const BABY_PET_HEAL_TICK_MS: u64 = 1000;
 const BABY_PET_HEAL_RANGE: f64 = 600.0;
 const BABY_PET_SKILL_HEAL: u32 = 4717;
@@ -181,16 +177,13 @@ pub(super) fn is_pet_deposit_restricted(world_data: &LoadedWorldData, self_id: u
 
 #[inline]
 pub(super) fn is_pet_hungry(summon: &SummonState) -> bool {
-    summon.is_pet
-        && summon.pet_max_fed > 0
-        && i64::from(summon.pet_fed).saturating_mul(2) < i64::from(summon.pet_max_fed)
+    summon.is_pet && is_pet_hungry_fullness(i64::from(summon.pet_fed), i64::from(summon.pet_max_fed))
 }
 
 #[inline]
 pub(super) fn should_pet_autofeed(summon: &SummonState) -> bool {
     summon.is_pet
-        && summon.pet_max_fed > 0
-        && i64::from(summon.pet_fed).saturating_mul(100) < i64::from(summon.pet_max_fed).saturating_mul(55)
+        && should_pet_autofeed_fullness(i64::from(summon.pet_fed), i64::from(summon.pet_max_fed))
 }
 
 fn compute_pet_load(world_data: &LoadedWorldData, inv: &[PetInventoryItemRecord]) -> i32 {
@@ -1412,7 +1405,11 @@ pub(super) fn build_pet_info_packet(
     let mods = super::effects::compute_modifiers(effects, now_ms);
     let tmpl = &npc.template;
 
-    let hungry_mul = if is_pet_hungry(summon) { 0.5 } else { 1.0 };
+    let hungry_mul = if summon.is_pet {
+        pet_hunger_stat_multiplier(i64::from(summon.pet_fed), i64::from(summon.pet_max_fed))
+    } else {
+        1.0
+    };
     let apply_hunger = |v: f64| -> i32 { (v * hungry_mul).round().max(1.0) as i32 };
     let cast_spd = apply_hunger(npc_effect_adjusted(
         f64::from(tmpl.cast_spd),
@@ -5445,7 +5442,7 @@ fn apply_cubic_npc_debuff(
     cubic_id: i16,
     skill_id: i32,
     level: i32,
-    m_atk: f64,
+    cubic_power: f64,
     base_land_rate: f64,
     buff_ms: u64,
     target_npc_id: u32,
@@ -5491,7 +5488,7 @@ fn apply_cubic_npc_debuff(
     let land_chance = l2_c4_rules_core::calc_skill_effect_success_rate(
         base_land_rate.clamp(1.0, 100.0),
         true,
-        m_atk.max(1.0),
+        cubic_power.max(1.0),
         eff_m_def,
         false,
         false,
@@ -6062,7 +6059,7 @@ pub(super) fn tick_cubics(
                         cubic_id,
                         spec.action_skill_id,
                         skill_level,
-                        m_atk,
+                        eff_power,
                         base_land,
                         spec.buff_duration_ms,
                         target_npc_id,

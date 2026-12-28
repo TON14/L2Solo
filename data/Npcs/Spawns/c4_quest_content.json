@@ -809,6 +809,21 @@
         "total": 1,
         "respawn": 60,
         "bias": 0
+      },
+      {
+        "selfId": 394,
+        "name": "Crimson Tarantula",
+        "coords": [
+          {
+            "locX": 142732,
+            "locY": -201600,
+            "locZ": -3500,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
       }
     ]
   }

@@ -5,7 +5,7 @@ use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_confirm_dlg, encode_console_text, encode_magic_skill_canceld,
     encode_magic_skill_launched, encode_move_to_location, encode_move_to_pawn, encode_revive,
     encode_skill_duration_bar, encode_skill_started, encode_social_action, encode_stop_move,
-    ConsoleParam,
+    encode_target_selected, ConsoleParam,
 };
 use l2_c4_protocol::wire::js_num_to_wire_i32;
 use l2_hot_combat_core::{
@@ -1016,13 +1016,14 @@ fn begin_skill_cast(
     let base_mp = semantic.mp_consume.unwrap_or(level_def.mp);
     let magic_skill = semantic.is_magic.unwrap_or(def.spell);
     let music_group = music_group_for_skill(skill_id as i32);
-    let mp_mul = if music_group.is_some() {
-        1.0
+    let (mp_mul, mp_diff) = if music_group.is_some() {
+        (1.0, mods.music_mp_consume_diff)
     } else if magic_skill {
-        mods.magic_mp_consume_mul * gear_magic_mp_mul
+        (mods.magic_mp_consume_mul * gear_magic_mp_mul, mods.magic_mp_consume_diff)
     } else {
-        mods.physical_mp_consume_mul
-    } * ench_scale.mp_cost_mul;
+        (mods.physical_mp_consume_mul, mods.physical_mp_consume_diff)
+    };
+    let mp_mul = mp_mul * ench_scale.mp_cost_mul;
     let stacked_mp = if let Some(group) = music_group {
         let active_same_group = state
             .sessions
@@ -1046,7 +1047,7 @@ fn begin_skill_cast(
     } else {
         base_mp
     };
-    let total_mp_cost = calc_skill_mp_cost(stacked_mp, mp_mul, 1.0).max(0.0);
+    let total_mp_cost = (calc_skill_mp_cost(stacked_mp, mp_mul, 1.0) + mp_diff).max(0.0);
     let (raw_mp1, raw_mp2) = c4_split_mp_consume(
         level_def.mp_consume1,
         level_def.mp_consume2,
@@ -1059,7 +1060,7 @@ fn begin_skill_cast(
         0.0
     };
     let mp_consume2 = if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
-        calc_skill_mp_cost(raw_mp2, mp_mul, 1.0).max(0.0)
+        (calc_skill_mp_cost(raw_mp2, mp_mul, 1.0) + mp_diff).max(0.0)
     } else {
         total_mp_cost
     };
@@ -1172,7 +1173,9 @@ fn begin_skill_cast(
         .reuse_time
         .or_else(|| level_def.reuse.map(f64::from))
         .unwrap_or(f64::from(def.reuse));
-    let (reuse_mul, reuse_div) = if magic_skill {
+    let (reuse_mul, reuse_div) = if music_group.is_some() {
+        (mods.music_reuse_mul, 1.0)
+    } else if magic_skill {
         (mods.m_reuse_mul, mods.m_reuse_div)
     } else {
         (mods.p_reuse_mul, mods.p_reuse_div)
@@ -3445,7 +3448,15 @@ pub(super) fn tick_player_skill_cast(
                         apply_skill_cleanse(world_data, store, state, &cast, now_ms, outbound);
                     }
                     CastLandingKind::None => {
-                        if l2_skills_core::lifecycle::summon_npc_spec(cast.skill_id).is_some() {
+                        if l2_skills_core::lifecycle::is_drain_soul_skill(cast.skill_id) {
+                            apply_skill_drain_soul(
+                                world_data, store, state, conn_id, cast.target_id, outbound,
+                            );
+                        } else if l2_skills_core::lifecycle::is_beast_feed_skill(cast.skill_id) {
+                            apply_skill_beast_feed(
+                                world_data, store, state, conn_id, cast.skill_id, cast.target_id, outbound,
+                            );
+                        } else if l2_skills_core::lifecycle::summon_npc_spec(cast.skill_id).is_some() {
                             apply_skill_summon_npc(
                                 world_data,
                                 state,
@@ -3453,6 +3464,14 @@ pub(super) fn tick_player_skill_cast(
                                 cast.skill_id,
                                 outbound,
                             );
+                        } else if l2_skills_core::lifecycle::is_summon_soul_shot_skill(cast.skill_id)
+                            || l2_skills_core::lifecycle::is_summon_spirit_shot_skill(cast.skill_id)
+                            || l2_skills_core::lifecycle::is_food_for_pet_skill(cast.skill_id)
+                            || l2_skills_core::lifecycle::is_summon_pet_skill(cast.skill_id)
+                        {
+                            // Pet/summon shot, food, and collar skills are normally invoked from
+                            // item handlers; direct skill casts acknowledge cleanly without error.
+                            let _ = cast.skill_id;
                         }
                     }
                 }
@@ -3526,25 +3545,8 @@ pub(super) fn tick_player_skill_cast(
                         now_ms,
                     );
                     for tid in targets {
-                        let mut target_reflected = false;
-                        if cast.is_enemy_target && !cast.is_seed_skill && tid != player_id && is_offensive_debuff {
-                            let bucket = skill_reflect_bucket(cast.skill_id, cast.magic_skill);
-                            let refl = target_reflect_skill_chance_for_bucket(state, tid, bucket, now_ms);
-                            if refl > 0.0 {
-                                let roll = state.npc_world.rng.next_f64() * 100.0;
-                                let (rp, rm, ro) = match bucket {
-                                    0 => (refl, 0.0, 0.0),
-                                    1 => (0.0, refl, 0.0),
-                                    _ => (0.0, 0.0, refl),
-                                };
-                                if c4_skill_reflect_applies_bucket(true, bucket, rp, rm, ro, roll) {
-                                    target_reflected = true;
-                                }
-                            }
-                        }
                         if cast.is_enemy_target
                             && !cast.is_seed_skill
-                            && !target_reflected
                             && !cast.is_damage_skill
                         {
                             let playable_tid = state
@@ -3564,20 +3566,21 @@ pub(super) fn tick_player_skill_cast(
                                 outbound,
                             );
                         }
-                        let effect_tid = if target_reflected { player_id } else { tid };
-                        let landed = super::effects::apply_skill_effect_to_target_with_mastery(
+                        let (landed, target_reflected) = apply_offensive_effect_land_then_reflect(
                             world_data,
                             store,
                             state,
                             player_id,
-                            effect_tid,
+                            tid,
                             cast.skill_id,
                             cast.skill_level,
+                            cast.magic_skill,
+                            cast.is_enemy_target && !cast.is_seed_skill && is_offensive_debuff,
                             double_duration,
                             now_ms,
-                            state.npc_world.show_monster_level,
                             outbound,
                         );
+                        let effect_tid = if target_reflected { player_id } else { tid };
                         if landed {
                             effect_landed = true;
                             if is_fly_away {
@@ -3603,49 +3606,56 @@ pub(super) fn tick_player_skill_cast(
                         }
                     }
                 } else {
-                    if !reflected_to_caster
+                    let (landed, refl_hit) = if !reflected_to_caster
                         && cast.is_enemy_target
                         && !cast.is_seed_skill
                         && cast.target_id != player_id
                         && is_offensive_debuff
                     {
-                        let bucket = skill_reflect_bucket(cast.skill_id, cast.magic_skill);
-                        let refl = target_reflect_skill_chance_for_bucket(
+                        apply_offensive_effect_land_then_reflect(
+                            world_data,
+                            store,
                             state,
+                            player_id,
                             cast.target_id,
-                            bucket,
+                            cast.skill_id,
+                            cast.skill_level,
+                            cast.magic_skill,
+                            true,
+                            double_duration,
                             now_ms,
+                            outbound,
+                        )
+                    } else {
+                        let effect_tid = if reflected_to_caster {
+                            player_id
+                        } else {
+                            cast.target_id
+                        };
+                        let ok = super::effects::apply_skill_effect_to_target_with_mastery(
+                            world_data,
+                            store,
+                            state,
+                            player_id,
+                            effect_tid,
+                            cast.skill_id,
+                            cast.skill_level,
+                            double_duration,
+                            now_ms,
+                            state.npc_world.show_monster_level,
+                            outbound,
                         );
-                        if refl > 0.0 {
-                            let roll = state.npc_world.rng.next_f64() * 100.0;
-                            let (rp, rm, ro) = match bucket {
-                                0 => (refl, 0.0, 0.0),
-                                1 => (0.0, refl, 0.0),
-                                _ => (0.0, 0.0, refl),
-                            };
-                            if c4_skill_reflect_applies_bucket(true, bucket, rp, rm, ro, roll) {
-                                reflected_to_caster = true;
-                            }
-                        }
+                        (ok, reflected_to_caster)
+                    };
+                    if refl_hit {
+                        reflected_to_caster = true;
                     }
                     let effect_tid = if reflected_to_caster {
                         player_id
                     } else {
                         cast.target_id
                     };
-                    effect_landed = super::effects::apply_skill_effect_to_target_with_mastery(
-                        world_data,
-                        store,
-                        state,
-                        player_id,
-                        effect_tid,
-                        cast.skill_id,
-                        cast.skill_level,
-                        double_duration,
-                        now_ms,
-                        state.npc_world.show_monster_level,
-                        outbound,
-                    );
+                    effect_landed = landed;
                     if effect_landed {
                         if is_fly_away {
                             let (kb_src, kb_dst) = if reflected_to_caster {
@@ -4909,21 +4919,223 @@ fn target_reflect_skill_chance_for_bucket(
     };
     // Filter strictly by expires_at_ms > now_ms so expired buffs drop immediately even when
     // tick_combat runs before tick_effects in the same tick.
-    let mods = super::effects::compute_modifiers(effs, now_ms);
-    let active_typed = match bucket {
-        0 => mods.reflect_skill_physic,
-        1 => mods.reflect_skill_magic,
-        _ => 0.0,
-    };
-    let active_untyped: f64 = effs
+    // C4 p_reflect_skill uses overwrite semantics per bucket (last active value wins, never summed).
+    let mut resolved = gear_reflect;
+    for eff in effs
         .iter()
         .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
-        .flat_map(|e| e.stats.iter())
-        .filter(|(k, v)| k == "reflectSkill" && v.is_finite())
-        .map(|(_, v)| *v)
-        .last()
-        .unwrap_or(0.0);
-    (gear_reflect + active_typed + active_untyped).max(0.0)
+    {
+        for (k, v) in &eff.stats {
+            if !v.is_finite() {
+                continue;
+            }
+            let matches_bucket = match (bucket, k.as_str()) {
+                (0, "reflectSkillPhysic") => true,
+                (1, "reflectSkillMagic") => true,
+                (2, "reflectSkillOther" | "reflectSkillSong" | "reflectSkillDance") => true,
+                (_, "reflectSkill") => true,
+                _ => false,
+            };
+            if matches_bucket {
+                resolved = *v;
+            }
+        }
+    }
+    resolved.max(0.0)
+}
+
+/// Rolls an offensive skill effect's land check against `target_id` FIRST; only if it lands
+/// does it roll C4 `p_reflect_skill` (bucket 0/1/2) to redirect the effect onto `caster_id`.
+#[allow(clippy::too_many_arguments)]
+fn apply_offensive_effect_land_then_reflect(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    skill_id: u32,
+    skill_level: i32,
+    magic_skill: bool,
+    allow_reflect: bool,
+    double_duration: bool,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> (bool, bool) {
+    let Some((def, level_def)) = world_data
+        .skill_def(skill_id)
+        .and_then(|d| d.resolve_level_def(skill_level).map(|ld| (d, ld)))
+    else {
+        return (false, false);
+    };
+    let ench_scale = l2_skills_core::skill_enchant::enchant_scaling(skill_level);
+    let mut sem = resolve_rule(
+        skill_id as i32,
+        level_def.level,
+        &def.name,
+        level_def.power,
+        f64::from(def.buff),
+        def.spell,
+        f64::from(def.distance),
+    );
+    if ench_scale.land_rate_add_pct > 0.0
+        && let Some(rate) = sem.base_land_rate
+    {
+        sem.base_land_rate = Some((rate + ench_scale.land_rate_add_pct).min(100.0));
+    }
+    let magic = sem.uses_magic_formula_effective(def.spell);
+    if !super::effects::roll_effect_land(
+        world_data,
+        state,
+        caster_id,
+        target_id,
+        skill_id as i32,
+        skill_level,
+        magic,
+        &sem,
+        level_def.magic_level,
+        false,
+        now_ms,
+        outbound,
+    ) {
+        return (false, false);
+    }
+    let reflected = if allow_reflect && target_id != caster_id {
+        let bucket = skill_reflect_bucket(skill_id, magic_skill);
+        let refl = target_reflect_skill_chance_for_bucket(state, target_id, bucket, now_ms);
+        if refl > 0.0 {
+            let roll = state.npc_world.rng.next_f64() * 100.0;
+            let (rp, rm, ro) = match bucket {
+                0 => (refl, 0.0, 0.0),
+                1 => (0.0, refl, 0.0),
+                _ => (0.0, 0.0, refl),
+            };
+            c4_skill_reflect_applies_bucket(true, bucket, rp, rm, ro, roll)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let effect_tid = if reflected { caster_id } else { target_id };
+    let applied = super::effects::apply_landed_skill_effect_to_target_with_mastery(
+        world_data,
+        store,
+        state,
+        caster_id,
+        effect_tid,
+        skill_id,
+        skill_level,
+        double_duration,
+        now_ms,
+        state.npc_world.show_monster_level,
+        outbound,
+    );
+    (applied, reflected)
+}
+
+/// Dispatches active Soul Crystal skill `2096` (`drainSoul`) against an alive eligible target.
+fn apply_skill_drain_soul(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    target_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    use l2_quest_core::soul_crystal::{
+        is_soul_crystal_mob, is_soul_crystal_priming_hp, SYSMSG_SOUL_CRYSTAL_UNABLE,
+    };
+    let Some((npc_self_id, is_alive)) = state
+        .npc_world
+        .npcs
+        .get(&target_id)
+        .map(|n| (n.template.self_id as i32, !n.dead))
+    else {
+        let pkt = encode_console_text(SYSMSG_SOUL_CRYSTAL_UNABLE, &[]);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        return;
+    };
+    if !is_alive || !is_soul_crystal_mob(npc_self_id) {
+        let pkt = encode_console_text(SYSMSG_SOUL_CRYSTAL_UNABLE, &[]);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        return;
+    }
+    let hp_ok = state
+        .hot_world
+        .get_entity(target_id)
+        .is_some_and(|s| is_soul_crystal_priming_hp(f64::from(s.hp), f64::from(s.max_hp)));
+    if !hp_ok {
+        let pkt = encode_console_text(SYSMSG_SOUL_CRYSTAL_UNABLE, &[]);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+        return;
+    }
+    let _ = super::quests::apply_soul_crystal_absorption(
+        world_data, store, state, conn_id, npc_self_id, outbound,
+    );
+}
+
+/// Dispatches Beast Farm spice feeding skills (`2188` Golden, `2189` Crystal).
+fn apply_skill_beast_feed(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    skill_id: u32,
+    target_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    use l2_quest_core::beast_farm::{resolve_beast_feed, BeastEvolution, SpiceKind};
+    let Some(spice) = SpiceKind::from_skill_id(skill_id as i32) else {
+        return;
+    };
+    let Some(char_id) = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+    else {
+        return;
+    };
+    let Some((npc_self_id, is_alive)) = state
+        .npc_world
+        .npcs
+        .get(&target_id)
+        .map(|n| (n.template.self_id as i32, !n.dead))
+    else {
+        return;
+    };
+    if !is_alive {
+        return;
+    }
+    let vr = state.npc_world.rng.next_f64();
+    let tr = state.npc_world.rng.next_f64();
+    match resolve_beast_feed(npc_self_id, spice, vr, tr) {
+        BeastEvolution::Evolve { next_npc_id, tamed } => {
+            let Some((x, y, z)) = state
+                .hot_world
+                .get_entity(target_id)
+                .map(|s| (f64_to_i32(f64::from(s.x)), f64_to_i32(f64::from(s.y)), f64_to_i32(f64::from(s.z))))
+            else {
+                return;
+            };
+            let spawned = super::npc_world::spawn_quest_npc(
+                world_data,
+                state,
+                char_id,
+                if tamed { 20 } else { 631 },
+                next_npc_id as u32,
+                x,
+                y,
+                z,
+                300_000,
+                outbound,
+            );
+            if spawned.is_some() {
+                super::npc_world::despawn_quest_npc(state, target_id, outbound);
+                let _ = store;
+            }
+        }
+        BeastEvolution::Unchanged | BeastEvolution::NotFeedable => {}
+    }
 }
 
 /// Collects hostile alive targets within `radius` of `origin_id`, excluding self,
@@ -5359,6 +5571,16 @@ fn apply_skill_dispel(
                 outbound,
             );
         }
+        let landed = match semantic.base_land_rate {
+            Some(rate) if !rate.is_finite() || rate <= 0.0 => false,
+            Some(_) if (is_pure_cancel || is_dispel_all) && caster_ml.is_some() => true,
+            Some(rate) if rate < 100.0 => state.npc_world.rng.next_f64() * 100.0 < rate,
+            _ => true,
+        };
+        if !landed {
+            continue;
+        }
+        // Roll skill reflection after land check succeeds so resisted dispels never reflect.
         let reflected_to_caster = if cast.is_enemy_target && raw_target_id != caster_id {
             let bucket = skill_reflect_bucket(cast.skill_id, cast.magic_skill);
             let refl = target_reflect_skill_chance_for_bucket(state, raw_target_id, bucket, now_ms);
@@ -5381,15 +5603,6 @@ fn apply_skill_dispel(
         } else {
             raw_target_id
         };
-        let landed = match semantic.base_land_rate {
-            Some(rate) if !rate.is_finite() || rate <= 0.0 => false,
-            Some(_) if (is_pure_cancel || is_dispel_all) && caster_ml.is_some() => true,
-            Some(rate) if rate < 100.0 => state.npc_world.rng.next_f64() * 100.0 < rate,
-            _ => true,
-        };
-        if !landed {
-            continue;
-        }
         let target_conn_opt = state.char_to_conn.get(&i64::from(effect_target_id)).copied();
         let removed_keys = {
             let effs: &[super::effects::ActiveEffect] = if let Some(tconn) = target_conn_opt {
@@ -6025,6 +6238,21 @@ fn apply_skill_aggro(
                     }
                     continue;
                 }
+                // i_target_me forced-retarget for player targets (e.g. Vengeance 368).
+                if l2_skills_core::lifecycle::is_target_me_skill(cast.skill_id)
+                    && tid != player_id
+                    && let Some(&tconn) = state.char_to_conn.get(&i64::from(tid))
+                {
+                    let psnap_opt = state.hot_world.get_entity(tid);
+                    if let Some(ts) = state.sessions.get_mut(&tconn) {
+                        ts.target_id = Some(player_id as i32);
+                    }
+                    let (tx, ty, tz) = psnap_opt
+                        .map(|s| (f64_to_i32(f64::from(s.x)), f64_to_i32(f64::from(s.y)), f64_to_i32(f64::from(s.z))))
+                        .unwrap_or((0, 0, 0));
+                    let sel_pkt = encode_target_selected(tid as i32, player_id as i32, tx, ty, tz);
+                    queue_send(&mut state.sessions, tconn, &sel_pkt, outbound);
+                }
                 let Some(npc_level) = npc_level_opt else {
                     continue;
                 };
@@ -6070,6 +6298,26 @@ fn apply_skill_aggro(
                 let is_offensive_debuff = semantic_opt
                     .as_ref()
                     .is_some_and(|s| s.effect_type.as_deref() == Some("debuff"));
+                // Roll debuff land check against target FIRST, then roll reflect so resisted
+                // debuffs never reflect back onto the caster.
+                if let Some(sem) = semantic_opt.as_ref() {
+                    if !super::effects::roll_effect_land(
+                        world_data,
+                        state,
+                        player_id,
+                        tid,
+                        cast.skill_id as i32,
+                        cast.skill_level,
+                        cast.magic_skill,
+                        sem,
+                        level_magic_level,
+                        false,
+                        now_ms,
+                        outbound,
+                    ) {
+                        continue;
+                    }
+                }
                 let mut target_reflected = false;
                 if cast.is_enemy_target && tid != player_id && is_offensive_debuff {
                     let bucket = skill_reflect_bucket(cast.skill_id, cast.magic_skill);
@@ -6087,24 +6335,6 @@ fn apply_skill_aggro(
                     }
                 }
                 let effect_tid = if target_reflected { player_id } else { tid };
-                if let Some(sem) = semantic_opt.as_ref() {
-                    if !super::effects::roll_effect_land(
-                        world_data,
-                        state,
-                        player_id,
-                        effect_tid,
-                        cast.skill_id as i32,
-                        cast.skill_level,
-                        cast.magic_skill,
-                        sem,
-                        level_magic_level,
-                        false,
-                        now_ms,
-                        outbound,
-                    ) {
-                        continue;
-                    }
-                }
                 any_effect_landed = true;
                 if !is_aura && target_reflected {
                     any_reflected = true;
@@ -10653,17 +10883,17 @@ mod tests {
             }
             prev
         };
-        assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 40.0);
-        assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 20.0);
-        // Tick-order expiry: once now_ms >= expires_at_ms, buff drops immediately even before tick_effects runs
+        // Overwrite semantics: active buff (30% magic / 10% physic) overwrites equipped gear (10% / 10%).
+        assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 30.0);
+        assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 10.0);
+        // Tick-order expiry: once now_ms >= expires_at_ms, buff drops immediately and reverts to gear (10%).
         assert_eq!(target_reflect_skill_chance(&state, player_id, true, now + 60_000), 10.0);
         assert_eq!(target_reflect_skill_chance(&state, player_id, false, now + 60_000), 10.0);
         // Gear-only reflect (no buff effects) still applies from paperdoll
         let saved_effs = std::mem::take(&mut state.sessions.get_mut(&1).unwrap().effects);
         assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 10.0);
         assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 10.0);
-        // Multiple untyped reflectSkill buffs overwrite (last wins, matching C4 p_reflect_skill)
-        // and stack with equipped gear.
+        // Multiple untyped reflectSkill buffs overwrite (last wins, overriding gear).
         for (idx, val) in [(9903, 15.0), (9904, 5.0)] {
             state.sessions.get_mut(&1).unwrap().effects.push(super::super::effects::ActiveEffect {
                 key: format!("untyped_reflect_{idx}"),
@@ -10688,8 +10918,9 @@ mod tests {
                 sequence: idx as u64,
             });
         }
-        assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 15.0);
-        assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 15.0);
+        assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 5.0);
+        assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 5.0);
+        assert_eq!(target_reflect_skill_chance_for_bucket(&state, player_id, 2, now), 5.0);
         let pflags = state.hot_world.get_entity(player_id).unwrap().flags;
         let _ = state.hot_world.set_flags(player_id, pflags | l2_hot_world_core::FLAG_RAID_BOSS);
         assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 0.0, "raid boss excluded from skill reflect");
@@ -12252,8 +12483,8 @@ mod tests {
         assert!((both_add.mods.reflect_skill_magic - 30.0).abs() < 1e-9,
             "Infinity weapon (10%) must not overwrite active Mirror buff (30%) down to 10%");
         assert!((both_add.gear_reflect_skill_magic - 10.0).abs() < 1e-9);
-        assert!((target_reflect_skill_chance(&state, player_id, true, now) - 40.0).abs() < 1e-9);
-        assert!((target_reflect_skill_chance(&state, player_id, false, now) - 20.0).abs() < 1e-9);
+        assert!((target_reflect_skill_chance(&state, player_id, true, now) - 30.0).abs() < 1e-9);
+        assert!((target_reflect_skill_chance(&state, player_id, false, now) - 10.0).abs() < 1e-9);
         // After buff expiry BEFORE stats refresh, Infinity weapon (10%) remains without stale 30%.
         assert!((target_reflect_skill_chance(&state, player_id, true, now + 10_000) - 10.0).abs() < 1e-9);
 
@@ -12824,12 +13055,11 @@ mod tests {
         });
         state.sessions.get_mut(&1).unwrap().target_id = Some(target_id as i32);
         state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().head = 0;
-        // Pick a seed where roll 0 (reflection) < 100 (always true) and roll 1 (stun land) < 1.
+        // Pick a seed where roll 0 (stun land) < 1.0 and roll 1 (reflection) < 100 (always true).
         let mut reflect_pass_seed = 0u64;
         for s in 1..2048u64 {
             let mut rng = l2_hot_combat_core::CombatRng::new(s);
-            let _refl = rng.next_f64() * 100.0;
-            if rng.next_f64() * 100.0 < 1.0 {
+            if rng.next_f64() * 100.0 < 1.0 && rng.next_f64() * 100.0 < 100.0 {
                 reflect_pass_seed = s;
                 break;
             }
@@ -14889,5 +15119,78 @@ mod tests {
                 "non-hostile self aura skill_type={non_hostile} must not be classified as hostile"
             );
         }
+    }
+
+    #[test]
+    fn reflect_bucket2_overwrite_and_land_before_reflect_controls() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let (world_data, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, 50);
+        let now = 50_000u64;
+        // Gear sets magic=10, physic=10; bucket 2 starts at 0.
+        if let Some(a) = state.sessions.get_mut(&1).unwrap().actor.as_mut() {
+            a.combat.gear_reflect_skill_magic = 10.0;
+            a.combat.gear_reflect_skill_physic = 10.0;
+        }
+        assert_eq!(target_reflect_skill_chance_for_bucket(&state, player_id, 2, now), 0.0);
+        // Active bucket-2 reflect overwrites cleanly (last active wins, not summed).
+        for (idx, val) in [(9911u32, 35.0), (9912u32, 12.0)] {
+            state.sessions.get_mut(&1).unwrap().effects.push(super::super::effects::ActiveEffect {
+                key: format!("b2_{idx}"),
+                id: idx,
+                level: 1,
+                name: "Other Reflect".to_string(),
+                kind: l2_hot_combat_core::EffectKind::Buff,
+                category: "buff".to_string(),
+                stack_family: None,
+                stack_order: 1.0,
+                dispellable: false,
+                toggle: false,
+                stats: vec![("reflectSkillOther".to_string(), val)],
+                conditional_stats: Vec::new(),
+                bool_stats: Vec::new(),
+                dot: None,
+                hot: None,
+                mana_dot: None,
+                mana_hot: None,
+                source_id: player_id,
+                expires_at_ms: Some(now + 10_000),
+                sequence: idx as u64,
+            });
+        }
+        assert_eq!(target_reflect_skill_chance_for_bucket(&state, player_id, 2, now), 12.0);
+        assert_eq!(target_reflect_skill_chance_for_bucket(&state, player_id, 1, now), 10.0);
+        // Land-before-reflect negative control: with extreme M.Def on target mob and 100% reflect,
+        // a resisted offensive debuff (1201) must NOT reflect back onto the caster.
+        state.npc_world.npc_effects.entry(mob_id).or_default().push(super::super::effects::ActiveEffect {
+            key: "refl_100".to_string(),
+            id: 9913,
+            level: 1,
+            name: "100% Reflect".to_string(),
+            kind: l2_hot_combat_core::EffectKind::Buff,
+            category: "buff".to_string(),
+            stack_family: None,
+            stack_order: 1.0,
+            dispellable: false,
+            toggle: false,
+            stats: vec![("reflectSkillMagic".to_string(), 100.0)],
+            conditional_stats: Vec::new(),
+            bool_stats: Vec::new(),
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: mob_id,
+            expires_at_ms: Some(now + 10_000),
+            sequence: 9913,
+        });
+        if let Some(n) = state.npc_world.npcs.get_mut(&mob_id) {
+            std::sync::Arc::make_mut(&mut n.template).m_def = 1_000_000_000.0;
+        }
+        let mut out = Vec::new();
+        let (applied, reflected) = apply_offensive_effect_land_then_reflect(
+            &world_data, &store, &mut state, player_id, mob_id, 1201, 1, true, true, false, now, &mut out,
+        );
+        assert!(!applied && !reflected, "resisted debuff must never reflect onto caster");
+        let _ = data_dir;
     }
 }

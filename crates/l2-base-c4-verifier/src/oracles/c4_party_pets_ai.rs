@@ -7977,7 +7977,7 @@ fn check_new_4_4_raid_strider_curse_4258(
         });
         if sem_4258.effect.as_deref() != Some("anti_strider_slow")
             || sem_4258.dispellable != Some(false)
-            || sem_4258.duration_ms != Some(120_000.0)
+            || sem_4258.duration_ms != Some(1_200_000.0)
             || speed_mul_4258 != Some(0.5)
         {
             gaps.push(format!("skill_rule_4258_mismatch({sem_4258:?})"));

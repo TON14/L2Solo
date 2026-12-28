@@ -55,7 +55,8 @@ const GUARDIAN_PYTON: i32 = 5170;
 const SACRIFICE_OF_SACRIFICED: i32 = 5171;
 const HARIT_ZEALOT: i32 = 5172;
 
-// Only spawned Dragon Valley templates (134/246); hold-only unspawned variants (277/287) are omitted.
+const CAVE_KEEPER_HOLD: i32 = 277;
+const CAVE_MAIDEN_HOLD: i32 = 287;
 const Q337_KILL_NPCS: &[i32] = &[
     MARSH_STALKER,
     MARSH_DRAKE,
@@ -66,6 +67,8 @@ const Q337_KILL_NPCS: &[i32] = &[
     BLOODY_QUEEN,
     CAVE_MAIDEN,
     CAVE_KEEPER,
+    CAVE_KEEPER_HOLD,
+    CAVE_MAIDEN_HOLD,
     ABYSSAL_JEWEL_1,
     ABYSSAL_JEWEL_2,
     ABYSSAL_JEWEL_3,
@@ -159,8 +162,7 @@ const PLATINUM_OVERLORD: i32 = 829;
 const GUARDIAN_ANGEL: i32 = 830;
 const SEAL_ANGEL: i32 = 831;
 
-// Only spawned Tower of Insolence templates (828..=831); unspawned 5x variant 860 is omitted
-// until its full template, skills, and drop/spoil tables are added under `data/Npcs/`.
+const SEAL_ANGEL_R: i32 = 860;
 const Q348_KILL_NPCS: &[i32] = &[
     LESSER_GIANT_MAGE,
     LESSER_GIANT_ELDER,
@@ -171,12 +173,14 @@ const Q348_KILL_NPCS: &[i32] = &[
     PLATINUM_OVERLORD,
     GUARDIAN_ANGEL,
     SEAL_ANGEL,
+    SEAL_ANGEL_R,
 ];
 const Q348_ATTACK_NPCS: &[i32] = &[
     PLATINUM_SHAMAN,
     PLATINUM_OVERLORD,
     GUARDIAN_ANGEL,
     SEAL_ANGEL,
+    SEAL_ANGEL_R,
 ];
 // Optional Hanellin bonus materials / B-grade weapon parts awarded on the money branch.
 const Q348_BONUS_REWARDS: &[(i32, i64)] = &[
@@ -747,7 +751,7 @@ fn q337_on_kill(ctx: &MidQuestContext, npc_id: i32, rng: &mut impl FnMut() -> f6
         (2, GUARDIAN_MARA) if !flag_set(ctx, "moke_done") => q337_give_item_once(ctx, MARA_FANG),
         (2, ABYSSAL_JEWEL_2) if !flag_set(ctx, "helton_done") => q337_give_item_once(ctx, FRAGMENT_ABYSS_2),
         (2, GUARDIAN_MUSFEL) if !flag_set(ctx, "helton_done") => q337_give_item_once(ctx, MUSFEL_FANG),
-        (4, CAVE_MAIDEN | CAVE_KEEPER)
+        (4, CAVE_MAIDEN | CAVE_KEEPER | CAVE_MAIDEN_HOLD | CAVE_KEEPER_HOLD)
             if !ctx.has(FRAGMENT_ABYSS_3)
                 && !ctx.has_owned_spawn(ABYSSAL_JEWEL_3)
                 && rng() < 0.15 =>
@@ -1210,7 +1214,7 @@ fn q348_on_attack(
         (24, PLATINUM_SHAMAN | PLATINUM_OVERLORD) if rng() < 0.05 => {
             q348_soak_fabric(ctx, 25, true)
         }
-        (26, GUARDIAN_ANGEL | SEAL_ANGEL) if rng() < 0.05 => {
+        (26, GUARDIAN_ANGEL | SEAL_ANGEL | SEAL_ANGEL_R) if rng() < 0.05 => {
             q348_soak_fabric(ctx, 27, true)
         }
         _ => MidQuestOutcome::none(),
@@ -1271,7 +1275,7 @@ fn q348_on_kill(ctx: &MidQuestContext, npc_id: i32, rng: &mut impl FnMut() -> f6
         (24, PLATINUM_SHAMAN | PLATINUM_OVERLORD) if rng() < 0.35 => {
             q348_soak_fabric(ctx, 25, true)
         }
-        (26, GUARDIAN_ANGEL | SEAL_ANGEL) if rng() < 0.35 => {
+        (26, GUARDIAN_ANGEL | SEAL_ANGEL | SEAL_ANGEL_R) if rng() < 0.35 => {
             q348_soak_fabric(ctx, 27, true)
         }
         _ => MidQuestOutcome::none(),

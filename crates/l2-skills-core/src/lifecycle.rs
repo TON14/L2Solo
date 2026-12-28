@@ -1391,6 +1391,84 @@ pub fn unlock_door_succeeds(chance_pct: f64, roll_0_100: f64) -> bool {
     roll_0_100.is_finite() && roll_0_100 >= 0.0 && roll_0_100 < chance_pct
 }
 
+/// Returns `true` when `skill_id` is the Soul Crystal absorption skill (`2096`).
+#[inline]
+pub const fn is_drain_soul_skill(skill_id: u32) -> bool {
+    skill_id == 2096
+}
+
+/// Returns `true` when `skill_id` is a Beast Farm spice feeding skill (`2188` Golden, `2189` Crystal).
+#[inline]
+pub const fn is_beast_feed_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 2188 | 2189)
+}
+
+/// Returns `true` when `skill_id` carries `i_target_me` forced-retarget semantics.
+#[inline]
+pub const fn is_target_me_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 368 | 4383 | 4663 | 4705 | 4706)
+}
+
+/// Returns `true` when `skill_id` instills an elemental seed (`i_transmit_m_power`).
+#[inline]
+pub const fn is_transmit_m_power_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 1285..=1287)
+}
+
+/// Returns `true` when `skill_id` consumes elemental seeds (`i_remove_m_power`).
+#[inline]
+pub const fn is_remove_m_power_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 1288..=1294 | 1326 | 1327)
+}
+
+/// Returns `true` when `skill_id` charges a pet/summon soulshot (`i_summon_soul_shot`).
+#[inline]
+pub const fn is_summon_soul_shot_skill(skill_id: u32) -> bool {
+    skill_id == 2033
+}
+
+/// Returns `true` when `skill_id` charges a pet/summon spiritshot (`i_summon_spirit_shot`).
+#[inline]
+pub const fn is_summon_spirit_shot_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 2008 | 2009)
+}
+
+/// Returns `true` when `skill_id` feeds a summoned pet (`i_food_for_pet`).
+#[inline]
+pub const fn is_food_for_pet_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 2048 | 2063 | 2101 | 2102 | 2180)
+}
+
+/// Returns `true` when `skill_id` summons a pet from its control item (`i_summon_pet`).
+#[inline]
+pub const fn is_summon_pet_skill(skill_id: u32) -> bool {
+    skill_id == 2046
+}
+
+/// Canonical Chronicle 4 `p_fishing_mastery` (`1315`) multiplier table (levels `1..=27`).
+pub const FISHING_MASTERY_MULTIPLIERS: [f64; 27] = [
+    0.66, 0.9375, 1.26, 1.55, 1.7, 1.85, 2.0, 2.15, 2.3, 2.45, 2.6, 2.75, 2.9, 3.05, 3.2, 3.35,
+    3.5, 3.65, 3.8, 3.95, 4.1, 4.25, 4.4, 4.55, 4.7, 4.85, 5.0,
+];
+
+/// Returns the Chronicle 4 `p_fishing_mastery` multiplier for `expertise_level` (`0` -> `0.0`).
+#[inline]
+pub fn fishing_mastery_multiplier(expertise_level: i32) -> f64 {
+    if expertise_level <= 0 {
+        return 0.0;
+    }
+    let idx = (expertise_level as usize)
+        .saturating_sub(1)
+        .min(FISHING_MASTERY_MULTIPLIERS.len() - 1);
+    FISHING_MASTERY_MULTIPLIERS[idx]
+}
+
+/// Returns the maximum fish level allowed for `expertise_level` (`0` when Fishing Expertise is unlearned).
+#[inline]
+pub fn fishing_mastery_level_cap(expertise_level: i32) -> i32 {
+    expertise_level.max(0).saturating_mul(3).saturating_add(10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1758,6 +1836,30 @@ mod tests {
         assert_eq!(home_requirement_for_skill(2177), Some(HomeRequirement::ClanHall));
         assert_eq!(home_requirement_for_skill(2178), Some(HomeRequirement::Castle));
         assert_eq!(home_requirement_for_skill(1050), None);
+    }
+
+    #[test]
+    fn secondary_skill_op_helpers_and_fishing_mastery_match_c4() {
+        assert!(is_drain_soul_skill(2096));
+        assert!(!is_drain_soul_skill(2097));
+        assert!(is_beast_feed_skill(2188) && is_beast_feed_skill(2189));
+        assert!(!is_beast_feed_skill(2096));
+        assert!(is_target_me_skill(368) && is_target_me_skill(4663));
+        assert!(!is_target_me_skill(28));
+        assert!(is_transmit_m_power_skill(1285) && is_transmit_m_power_skill(1287));
+        assert!(!is_transmit_m_power_skill(1288));
+        assert!(is_remove_m_power_skill(1288) && is_remove_m_power_skill(1327));
+        assert!(!is_remove_m_power_skill(1285));
+        assert!(is_summon_soul_shot_skill(2033));
+        assert!(is_summon_spirit_shot_skill(2008) && is_summon_spirit_shot_skill(2009));
+        assert!(is_food_for_pet_skill(2048) && is_food_for_pet_skill(2180));
+        assert!(is_summon_pet_skill(2046));
+        assert_eq!(fishing_mastery_multiplier(0), 0.0);
+        assert_eq!(fishing_mastery_multiplier(1), 0.66);
+        assert_eq!(fishing_mastery_multiplier(27), 5.0);
+        assert_eq!(fishing_mastery_multiplier(99), 5.0);
+        assert_eq!(fishing_mastery_level_cap(0), 10);
+        assert_eq!(fishing_mastery_level_cap(5), 25);
         assert!(home_requirement_satisfied(HomeRequirement::ClanHall, false, true));
         assert!(!home_requirement_satisfied(HomeRequirement::ClanHall, true, false));
         assert!(home_requirement_satisfied(HomeRequirement::Castle, true, false));

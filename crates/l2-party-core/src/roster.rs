@@ -633,3 +633,63 @@ pub fn evaluate_non_hostility(ctx: &NonHostilityContext) -> (bool, bool) {
         || ctx.same_siege_side;
     (non_hostile, !non_hostile)
 }
+
+/// C4 `PartyMemberPosition` (`0xa7`) update distance threshold (150 world units).
+pub const PARTY_POSITION_UPDATE_DISTANCE: f64 = 150.0;
+/// C4 `PartyMemberPosition` (`0xa7`) forced periodic cadence (12.5 s).
+pub const PARTY_POSITION_FORCED_INTERVAL_MS: u64 = 12_500;
+/// C4 `PartyDismiss` (`0x3f`) opcode emitted before `PartySmallWindowDeleteAll` (`0x50`).
+pub const PARTY_DISMISS_OPCODE: u8 = 0x3f;
+/// C4 `PartySmallWindowDeleteAll` (`0x50`) opcode emitted after `PartyDismiss` (`0x3f`).
+pub const PARTY_DELETE_ALL_OPCODE: u8 = 0x50;
+
+/// C4 `SystemMessageId` constants for party membership changes.
+pub const SYSMSG_JOINED_PARTY: i32 = 107;
+pub const SYSMSG_LEFT_PARTY: i32 = 108;
+pub const SYSMSG_EXPELLED_FROM_PARTY: i32 = 201;
+pub const SYSMSG_BECAME_PARTY_LEADER: i32 = 1384;
+
+/// C4 `SystemMessageId` constants for party invite failures.
+pub const SYSMSG_INVITED_WRONG_TARGET: i32 = 152;
+pub const SYSMSG_PLAYER_ON_ANOTHER_TASK: i32 = 153;
+pub const SYSMSG_ONLY_LEADER_CAN_INVITE: i32 = 154;
+pub const SYSMSG_PARTY_FULL: i32 = 155;
+pub const SYSMSG_ALREADY_IN_PARTY: i32 = 160;
+pub const SYSMSG_WAITING_FOR_ANOTHER_REPLY: i32 = 164;
+
+/// Returns `true` when `PartyMemberPosition` (`0xa7`) should be broadcast:
+/// either at least `12.5 s` elapsed or any member moved at least `150` units.
+#[inline]
+pub fn should_send_party_position_update(elapsed_ms: u64, max_dist_sq: f64) -> bool {
+    let thresh_sq = PARTY_POSITION_UPDATE_DISTANCE * PARTY_POSITION_UPDATE_DISTANCE;
+    elapsed_ms >= PARTY_POSITION_FORCED_INTERVAL_MS || (max_dist_sq.is_finite() && max_dist_sq >= thresh_sq)
+}
+
+/// Returns the canonical C4 packet sequence emitted when dismissing a party (`[0x3f, 0x50]`).
+#[inline]
+pub const fn party_dismiss_packet_order() -> [u8; 2] {
+    [PARTY_DISMISS_OPCODE, PARTY_DELETE_ALL_OPCODE]
+}
+
+/// Maps a party invite failure reason to its canonical C4 `SystemMessageId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartyInviteRejectReason {
+    WrongTarget,
+    OnAnotherTask,
+    OnlyLeaderCanInvite,
+    PartyFull,
+    AlreadyInParty,
+    WaitingForReply,
+}
+
+#[inline]
+pub const fn party_invite_error_sysmsg(reason: PartyInviteRejectReason) -> i32 {
+    match reason {
+        PartyInviteRejectReason::WrongTarget => SYSMSG_INVITED_WRONG_TARGET,
+        PartyInviteRejectReason::OnAnotherTask => SYSMSG_PLAYER_ON_ANOTHER_TASK,
+        PartyInviteRejectReason::OnlyLeaderCanInvite => SYSMSG_ONLY_LEADER_CAN_INVITE,
+        PartyInviteRejectReason::PartyFull => SYSMSG_PARTY_FULL,
+        PartyInviteRejectReason::AlreadyInParty => SYSMSG_ALREADY_IN_PARTY,
+        PartyInviteRejectReason::WaitingForReply => SYSMSG_WAITING_FOR_ANOTHER_REPLY,
+    }
+}

@@ -595,7 +595,7 @@ const Q350_META: MidQuestMeta = MidQuestMeta {
     name: "Enhance Your Weapon",
     npcs: &[Q350_JUREK, Q350_GIDEON, Q350_WINONIN],
     start_npcs: &[Q350_JUREK, Q350_GIDEON, Q350_WINONIN],
-    kill_npcs: &[],
+    kill_npcs: crate::soul_crystal::SOUL_CRYSTAL_MOBS,
     quest_items: &[],
     quest_spawns: &[],
     has_on_kill: false,

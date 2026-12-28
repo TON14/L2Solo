@@ -730,6 +730,20 @@ pub fn on_attack(
     }
 }
 
+pub fn on_incoming_npc_skill(
+    id: i32,
+    ctx: &MidQuestContext,
+    npc_id: i32,
+    skill_id: i32,
+    rng: &mut impl FnMut() -> f64,
+) -> MidQuestOutcome {
+    if batch_359_386::IDS.contains(&id) {
+        batch_359_386::on_incoming_npc_skill(id, ctx, npc_id, skill_id, rng)
+    } else {
+        MidQuestOutcome::none()
+    }
+}
+
 pub fn on_kill(
     id: i32,
     ctx: &MidQuestContext,
@@ -1835,7 +1849,7 @@ mod tests {
         // Q348: Lv59 refused, Lv60 accepted, Money branch yields 9 White Fabrics + Blooded Fabrics (4295) on attack, never stripped on abort.
         assert!(!can_talk(348, &MidQuestContext { level: 59, ..Default::default() }));
         assert!(can_talk(348, &MidQuestContext { level: 60, ..Default::default() }));
-        assert_eq!(attack_npcs(348), &[828, 829, 830, 831]);
+        assert_eq!(attack_npcs(348), &[828, 829, 830, 831, 860]);
         let mut q348 = MidQuestContext { status: QuestStatus::Started, level: 60, quest_adena_rate: 1.0, active_npc_talk_id: 7864, ..Default::default() };
         q348.variables.insert("cond".to_owned(), "24".to_owned());
         q348.variables.insert("path".to_owned(), "2".to_owned());

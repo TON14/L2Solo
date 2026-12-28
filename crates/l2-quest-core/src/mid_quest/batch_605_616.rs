@@ -42,6 +42,46 @@ const KETRA_MOLAR_MOBS: &[i32] = &[
     1324, 1327, 1328, 1329, 1331, 1332, 1334, 1336, 1338, 1339, 1340, 1342, 1343, 1345, 1347,
 ];
 
+const VARKA_WITH_KETRA_ALL: &[i32] = &[
+    1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
+    1345, 1346, 1347, 1348, 1349, 1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364,
+    1365, 1366, 1368, 1369, 1370, 1371, 1372, 1373, 1374, 1375,
+];
+const Q607_KILL_WITH_BETRAYAL: &[i32] = &[
+    1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
+    1345, 1346, 1347, 1348, 1349, 10309,
+];
+const Q608_KILL_WITH_BETRAYAL: &[i32] = &[
+    1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
+    1345, 1346, 1347, 1348, 1349, 10312,
+];
+const Q610_KILL_WITH_BETRAYAL: &[i32] = &[
+    1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
+    1345, 1346, 1347, 1348, 1349, 10316,
+];
+const Q613_KILL_WITH_BETRAYAL: &[i32] = &[
+    1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370,
+    1371, 1372, 1373, 1374, 1375, 10299,
+];
+const Q614_KILL_WITH_BETRAYAL: &[i32] = &[
+    1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370,
+    1371, 1372, 1373, 1374, 1375, 10302,
+];
+const Q616_KILL_WITH_BETRAYAL: &[i32] = &[
+    1350, 1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370,
+    1371, 1372, 1373, 1374, 1375, 10306,
+];
+const VARKA_WAR_WITH_BETRAYAL: &[i32] = &[
+    1324, 1325, 1327, 1328, 1329, 1331, 1332, 1334, 1335, 1336, 1338, 1339, 1340, 1342, 1343, 1344,
+    1345, 1346, 1347, 1348, 1349, 1350, 1353, 1354, 1355, 1357, 1358, 1360, 1362, 1364, 1365, 1366,
+    1368, 1369, 1371, 1373,
+];
+const KETRA_WAR_WITH_BETRAYAL: &[i32] = &[
+    1324, 1327, 1328, 1329, 1331, 1332, 1334, 1336, 1338, 1339, 1340, 1342, 1343, 1345, 1347, 1350,
+    1351, 1353, 1354, 1355, 1357, 1358, 1360, 1361, 1362, 1364, 1365, 1366, 1368, 1369, 1370, 1371,
+    1372, 1373, 1374, 1375,
+];
+
 const KETRA_ALLIANCE_NPCS: &[i32] = &[8371];
 const KETRA_WAR_NPCS: &[i32] = &[8370];
 const KETRA_MAGIC1_NPCS: &[i32] = &[8371, 8372, 8561];
@@ -254,18 +294,18 @@ fn quest_items_for(id: i32) -> &'static [i32] {
 
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     let (name, npcs, start_npcs, kill_npcs): (&str, &[i32], &[i32], &[i32]) = match id {
-        605 => ("Alliance with Ketra Orcs", KETRA_ALLIANCE_NPCS, KETRA_ALLIANCE_NPCS, VARKA_ALL),
-        606 => ("War with Varka Silenos", KETRA_WAR_NPCS, KETRA_WAR_NPCS, VARKA_MANE_MOBS),
-        607 => ("Prove Your Courage!", KETRA_WAR_NPCS, KETRA_WAR_NPCS, &[10309]),
-        608 => ("Slay the Enemy Commander!", KETRA_WAR_NPCS, KETRA_WAR_NPCS, &[10312]),
-        609 => ("Magical Power of Water - Part 1", KETRA_MAGIC1_NPCS, KETRA_ALLIANCE_NPCS, &[] as &[i32]),
-        610 => ("Magical Power of Water - Part 2", KETRA_MAGIC2_NPCS, KETRA_MAGIC2_NPCS, &[10316]),
-        611 => ("Alliance with Varka Silenos", VARKA_ALLIANCE_NPCS, VARKA_ALLIANCE_NPCS, KETRA_ALL),
-        612 => ("War with Ketra Orcs", VARKA_WAR_NPCS, VARKA_WAR_NPCS, KETRA_MOLAR_MOBS),
-        613 => ("Prove Your Courage!", VARKA_WAR_NPCS, VARKA_WAR_NPCS, &[10299]),
-        614 => ("Slay the Enemy Commander!", VARKA_WAR_NPCS, VARKA_WAR_NPCS, &[10302]),
-        615 => ("Magical Power of Fire - Part 1", VARKA_MAGIC1_NPCS, VARKA_ALLIANCE_NPCS, &[] as &[i32]),
-        616 => ("Magical Power of Fire - Part 2", VARKA_MAGIC2_NPCS, VARKA_MAGIC2_NPCS, &[10306]),
+        605 => ("Alliance with Ketra Orcs", KETRA_ALLIANCE_NPCS, KETRA_ALLIANCE_NPCS, VARKA_WITH_KETRA_ALL),
+        606 => ("War with Varka Silenos", KETRA_WAR_NPCS, KETRA_WAR_NPCS, VARKA_WAR_WITH_BETRAYAL),
+        607 => ("Prove Your Courage!", KETRA_WAR_NPCS, KETRA_WAR_NPCS, Q607_KILL_WITH_BETRAYAL),
+        608 => ("Slay the Enemy Commander!", KETRA_WAR_NPCS, KETRA_WAR_NPCS, Q608_KILL_WITH_BETRAYAL),
+        609 => ("Magical Power of Water - Part 1", KETRA_MAGIC1_NPCS, KETRA_ALLIANCE_NPCS, KETRA_ALL),
+        610 => ("Magical Power of Water - Part 2", KETRA_MAGIC2_NPCS, KETRA_MAGIC2_NPCS, Q610_KILL_WITH_BETRAYAL),
+        611 => ("Alliance with Varka Silenos", VARKA_ALLIANCE_NPCS, VARKA_ALLIANCE_NPCS, VARKA_WITH_KETRA_ALL),
+        612 => ("War with Ketra Orcs", VARKA_WAR_NPCS, VARKA_WAR_NPCS, KETRA_WAR_WITH_BETRAYAL),
+        613 => ("Prove Your Courage!", VARKA_WAR_NPCS, VARKA_WAR_NPCS, Q613_KILL_WITH_BETRAYAL),
+        614 => ("Slay the Enemy Commander!", VARKA_WAR_NPCS, VARKA_WAR_NPCS, Q614_KILL_WITH_BETRAYAL),
+        615 => ("Magical Power of Fire - Part 1", VARKA_MAGIC1_NPCS, VARKA_ALLIANCE_NPCS, VARKA_ALL),
+        616 => ("Magical Power of Fire - Part 2", VARKA_MAGIC2_NPCS, VARKA_MAGIC2_NPCS, Q616_KILL_WITH_BETRAYAL),
         _ => return None,
     };
     Some(MidQuestMeta {
@@ -1016,6 +1056,37 @@ pub fn on_kill(
     let Some(f) = faction_for(id) else {
         return MidQuestOutcome::none();
     };
+    // C4 betrayal penalty: slaying an allied faction member downgrades/strips the alliance mark
+    // and terminates the active faction quest.
+    let allied_mobs = if f.alliance_qid == 605 {
+        KETRA_ALL
+    } else {
+        VARKA_ALL
+    };
+    if allied_mobs.contains(&npc_id) {
+        let mut takes = Vec::new();
+        for &iid in quest_items_for(id) {
+            let c = ctx.count(iid);
+            if c > 0 {
+                takes.push((iid, c));
+            }
+        }
+        let mut gives = Vec::new();
+        let ally_lv = alliance_level(ctx, f.marks);
+        if id == f.alliance_qid && ally_lv >= 1 {
+            let cur_mark = f.marks[(ally_lv - 1) as usize];
+            if !takes.iter().any(|&(k, _)| k == cur_mark) && ctx.count(cur_mark) > 0 {
+                takes.push((cur_mark, ctx.count(cur_mark)));
+            }
+            if ally_lv >= 2 {
+                gives.push((f.marks[(ally_lv - 2) as usize], 1));
+            }
+        }
+        let mut out = MidQuestOutcome::none();
+        out.apply_step(step_spec(takes, gives, 0, QuestStatus::Created, BTreeMap::new()))
+            .sound(SOUND_FINISH);
+        return out;
+    }
     if has_any(ctx, f.enemy_marks) {
         return MidQuestOutcome::none();
     }

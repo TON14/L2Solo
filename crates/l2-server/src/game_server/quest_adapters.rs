@@ -1894,6 +1894,27 @@ impl QuestHandler for MidQuestHandler {
     }
 }
 
+/// Executes a `MidQuestOutcome` produced by an incoming-NPC-skill hook (e.g. Q367 Catherok shock).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_mid_quest_outcome(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    quest_id: i32,
+    outcome: mid_quest::MidQuestOutcome,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(handler) = MidQuestHandler::new(quest_id) else {
+        return false;
+    };
+    let (ok, _) = handler.execute_outcome_with_status(
+        world_data, store, state, conn_id, char_id, None, outcome, outbound,
+    );
+    ok
+}
+
 // =========================================================================
 // 3. SecondProfQuestHandler (25 active quests: Q211-Q233, Q420, Q421)
 // =========================================================================
@@ -2419,11 +2440,6 @@ impl QuestHandler for SecondProfQuestHandler {
     }
     fn kill_npcs(&self) -> &[i32] {
         self.meta.kill_npcs
-    }
-    fn client_journal(&self) -> bool {
-        // Keep internal tutorial quest state in runtime/DB while omitting
-        // client-absent tutorial IDs from QuestList (0x80).
-        !matches!(self.id, 201..=208 | 255)
     }
     fn attack_npcs(&self) -> &[i32] {
         self.meta.attack_npcs
