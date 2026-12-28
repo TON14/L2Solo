@@ -982,6 +982,11 @@ fn render_wharf_html(
             offer.ticket_id, offer.route_label, offer.price, status
         ));
     }
+    if i32::try_from(npc_self_id)
+        .is_ok_and(|id| !l2_items_core::npc_shop_buy_lists::fetch_for_npc(id).is_empty())
+    {
+        html.push_str("<a action=\"bypass -h buy-shop npc\">Buy supplies</a><br>");
+    }
     if has_quest {
         html.push_str(&format!(
             "<br><a action=\"bypass -h html {npc_self_id}-quest\">Quest</a>"

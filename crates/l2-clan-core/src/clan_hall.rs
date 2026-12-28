@@ -608,6 +608,30 @@ const BANDITS_TELEPORTS: &[ClanHallTeleportDest] = &[
     ClanHallTeleportDest { id: 9, min_level: 2, name: "The Town of Aden", x: 146038, y: 30519, z: -2420, fee: 500 },
 ];
 
+const PARTISAN_TELEPORTS: &[ClanHallTeleportDest] = &[
+    ClanHallTeleportDest { id: 1, min_level: 1, name: "Partisan Hideaway", x: 46467, y: 126885, z: -3720, fee: 500 },
+    ClanHallTeleportDest { id: 2, min_level: 1, name: "Tanor Canyon", x: 43534, y: 164260, z: -2984, fee: 500 },
+    ClanHallTeleportDest { id: 3, min_level: 1, name: "Cruma Marshlands", x: 5941, y: 125455, z: -3400, fee: 500 },
+    ClanHallTeleportDest { id: 4, min_level: 1, name: "Execution Ground", x: 37566, y: 148224, z: -3699, fee: 500 },
+    ClanHallTeleportDest { id: 5, min_level: 1, name: "The Town of Dion", x: 15472, y: 142880, z: -2699, fee: 500 },
+    ClanHallTeleportDest { id: 6, min_level: 1, name: "Floran Village", x: 17430, y: 170103, z: -3506, fee: 500 },
+    ClanHallTeleportDest { id: 7, min_level: 2, name: "Cruma Tower", x: 16050, y: 114176, z: -3576, fee: 500 },
+    ClanHallTeleportDest { id: 8, min_level: 2, name: "Death Pass", x: 69770, y: 126371, z: -3800, fee: 500 },
+    ClanHallTeleportDest { id: 9, min_level: 2, name: "The Town of Gludio", x: -12787, y: 122779, z: -3114, fee: 500 },
+    ClanHallTeleportDest { id: 10, min_level: 2, name: "The Town of Giran", x: 83336, y: 147972, z: -3404, fee: 500 },
+];
+
+const DEVASTATED_TELEPORTS: &[ClanHallTeleportDest] = &[
+    ClanHallTeleportDest { id: 1, min_level: 1, name: "Blazing Swamp", x: 138879, y: -1860, z: -4050, fee: 500 },
+    ClanHallTeleportDest { id: 2, min_level: 1, name: "The Cemetery", x: 166612, y: 20436, z: -3300, fee: 500 },
+    ClanHallTeleportDest { id: 3, min_level: 1, name: "The Giants Cave", x: 181737, y: 46469, z: -4276, fee: 500 },
+    ClanHallTeleportDest { id: 4, min_level: 1, name: "The Forest Of Mirrors", x: 148279, y: 72360, z: -3300, fee: 500 },
+    ClanHallTeleportDest { id: 5, min_level: 1, name: "Town Of Aden", x: 144635, y: 26664, z: -2220, fee: 500 },
+    ClanHallTeleportDest { id: 6, min_level: 2, name: "The Forbidden Gateway", x: 187561, y: 20490, z: -3550, fee: 500 },
+    ClanHallTeleportDest { id: 7, min_level: 2, name: "Tower Of Insolence: 1st Floor", x: 114649, y: 11115, z: -5100, fee: 500 },
+    ClanHallTeleportDest { id: 8, min_level: 2, name: "Hunters Village", x: 117304, y: 76318, z: -2670, fee: 500 },
+];
+
 /// Returns canonical C4 Clan Hall teleport destinations unlocked at `active_level` for `town`.
 pub fn clan_hall_teleport_destinations(town: &str, active_level: i64) -> Vec<ClanHallTeleportDest> {
     if active_level <= 0 {
@@ -621,6 +645,8 @@ pub fn clan_hall_teleport_destinations(town: &str, active_level: i64) -> Vec<Cla
         "Aden" => ADEN_TELEPORTS,
         "Goddard" => GODDARD_TELEPORTS,
         "Bandits' Stronghold" => BANDITS_TELEPORTS,
+        "Partisan's Hideaway" => PARTISAN_TELEPORTS,
+        "Devastated Castle" => DEVASTATED_TELEPORTS,
         _ => return Vec::new(),
     };
     table
@@ -915,6 +941,10 @@ mod tests {
         assert_eq!(clan_hall_teleport_destinations("Goddard", 2).len(), 13);
         assert_eq!(clan_hall_teleport_destinations("Bandits' Stronghold", 1).len(), 6);
         assert_eq!(clan_hall_teleport_destinations("Bandits' Stronghold", 2).len(), 9);
+        assert_eq!(clan_hall_teleport_destinations("Partisan's Hideaway", 1).len(), 6);
+        assert_eq!(clan_hall_teleport_destinations("Partisan's Hideaway", 2).len(), 10);
+        assert_eq!(clan_hall_teleport_destinations("Devastated Castle", 1).len(), 5);
+        assert_eq!(clan_hall_teleport_destinations("Devastated Castle", 2).len(), 8);
         assert!(clan_hall_teleport_destinations("UnknownTown", 2).is_empty());
         assert_eq!(
             evaluate_clan_hall_teleport(false, true, 2, "Gludio", 1),

@@ -119,6 +119,7 @@ const NPC_SPAWN_FILES: &[&str] = &[
     "c4_heine.json",
     "c4_goddard_rune.json",
     "c4_symbol_makers.json",
+    "c4_special_teleporters.json",
 ];
 
 const LATE_TOWN_NPC_SYNTHETIC: &[(u32, &str, &str, &str, i32, i32, i32)] = &[
@@ -5064,6 +5065,83 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
         });
     }
 
+    let sp_arr = tp
+        .get("specialTeleporters")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("missing or invalid specialTeleporters array in {}", tp_path.display()))?;
+    if sp_arr.is_empty() {
+        return Err(format!("specialTeleporters is empty in {}", tp_path.display()));
+    }
+    let mut seen_sp_keys: BTreeSet<(i32, String)> = BTreeSet::new();
+    for (idx, sp) in sp_arr.iter().enumerate() {
+            let ctx = format!("specialTeleporters[{idx}]");
+            let npc_id = i32::try_from(tp_req_u32(sp, "npcId", &ctx)?)
+                .map_err(|_| format!("{ctx}: npcId out of i32 range in {}", tp_path.display()))?;
+            let _category = tp_req_nonempty_str(sp, "category", &ctx)?;
+            let list_name = tp_req_nonempty_str(sp, "list", &ctx)?;
+            if !seen_sp_keys.insert((npc_id, list_name.clone())) {
+                return Err(format!(
+                    "{ctx}: duplicate (npcId={npc_id}, list={list_name}) in {}",
+                    tp_path.display()
+                ));
+            }
+            let routes = sp
+                .get("routes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("{ctx}: missing routes array in {}", tp_path.display()))?;
+            if routes.is_empty() {
+                return Err(format!("{ctx}: empty routes array in {}", tp_path.display()));
+            }
+            let mut seen_route_ids: BTreeSet<u32> = BTreeSet::new();
+            for (ridx, route) in routes.iter().enumerate() {
+                let rctx = format!("{ctx}.routes[{ridx}]");
+                let id = tp_req_u32(route, "id", &rctx)?;
+                if !seen_route_ids.insert(id) {
+                    return Err(format!(
+                        "{rctx}: duplicate route id {id} in {}",
+                        tp_path.display()
+                    ));
+                }
+                let dest_name = tp_req_nonempty_str(route, "name", &rctx)?;
+                let x = tp_req_i32(route, "x", &rctx)?;
+                let y = tp_req_i32(route, "y", &rctx)?;
+                let z = tp_req_i32(route, "z", &rctx)?;
+                let price = tp_req_i64(route, "price", &rctx)?;
+                if price < 0 {
+                    return Err(format!("{rctx}: negative price {price} in {}", tp_path.display()));
+                }
+                let item_id = match route.get("itemId") {
+                    None | Some(Value::Null) => (price > 0).then_some(ADENA_ID),
+                    Some(_) => {
+                        let iid = tp_req_u32(route, "itemId", &rctx)?;
+                        if iid == 0 {
+                            return Err(format!("{rctx}: zero itemId in {}", tp_path.display()));
+                        }
+                        let cnt = tp_req_i64(route, "itemCount", &rctx)?;
+                        if cnt <= 0 {
+                            return Err(format!(
+                                "{rctx}: non-positive itemCount {cnt} in {}",
+                                tp_path.display()
+                            ));
+                        }
+                        Some(iid)
+                    }
+                };
+                out.push(TeleportDump {
+                    source: "special".to_string(),
+                    npc_id: Some(npc_id),
+                    list_name: Some(list_name.clone()),
+                    dest_name,
+                    x,
+                    y,
+                    z,
+                    price,
+                    noblesse: false,
+                    item_id,
+                });
+            }
+    }
+
     // 2. Castle teleports from required `data/World/c4_castle_services.json`
     // (chamberlain travel tiers, inner castle teleporters, and mass teleporter arrivals).
     let cs = read_json_value(&data_dir.join("World").join("c4_castle_services.json"))?;
@@ -5172,19 +5250,21 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
     }
 
     // 3. Clan Hall teleports directly from compiled `l2_clan_core::clan_hall`.
-    for town in [
-        "Gludio",
-        "Gludin",
-        "Dion",
-        "Giran",
-        "Aden",
-        "Goddard",
-        "Bandits' Stronghold",
+    for (town, npc_id) in [
+        ("Gludio", None),
+        ("Gludin", None),
+        ("Dion", None),
+        ("Giran", None),
+        ("Aden", None),
+        ("Goddard", None),
+        ("Bandits' Stronghold", Some(12562)),
+        ("Partisan's Hideaway", Some(12844)),
+        ("Devastated Castle", Some(12887)),
     ] {
         for dest in clan_hall_teleport_destinations(town, 2) {
             out.push(TeleportDump {
                 source: "clan_hall".to_string(),
-                npc_id: None,
+                npc_id,
                 list_name: Some(format!(
                     "clan_hall_{}_lv{}",
                     town.to_ascii_lowercase(),
@@ -5226,6 +5306,76 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
                     });
                 }
             }
+        }
+    }
+    let ss_path = data_dir.join("World").join("c4_seven_signs.json");
+    let pt_obj = ss
+        .get("priestTravel")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("missing or invalid priestTravel object in {}", ss_path.display()))?;
+    if pt_obj.is_empty() {
+        return Err(format!("priestTravel is empty in {}", ss_path.display()));
+    }
+    let sorted_pt: BTreeMap<&String, &Value> = pt_obj.iter().collect();
+    for (npc_key, rows_val) in sorted_pt {
+        let npc_id = npc_key.parse::<i32>().map_err(|_| {
+            format!("priestTravel key '{npc_key}' is not a valid i32 in {}", ss_path.display())
+        })?;
+        let rows = rows_val.as_array().ok_or_else(|| {
+            format!("priestTravel[{npc_key}] must be an array in {}", ss_path.display())
+        })?;
+        if rows.is_empty() {
+            return Err(format!(
+                "priestTravel[{npc_key}] must not be empty in {}",
+                ss_path.display()
+            ));
+        }
+        for (idx, row) in rows.iter().enumerate() {
+            let ctx = format!("priestTravel[{npc_key}][{idx}]");
+            let r = row
+                .as_array()
+                .ok_or_else(|| format!("{ctx} must be an array in {}", ss_path.display()))?;
+            if r.len() != 5 {
+                return Err(format!(
+                    "{ctx} expected exactly 5 elements in {}",
+                    ss_path.display()
+                ));
+            }
+            let dest_name = r[0]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("{ctx}[0] must be a non-empty string in {}", ss_path.display())
+                })?
+                .to_string();
+            let x = r[1]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| format!("{ctx}[1] invalid i32 x in {}", ss_path.display()))?;
+            let y = r[2]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| format!("{ctx}[2] invalid i32 y in {}", ss_path.display()))?;
+            let z = r[3]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| format!("{ctx}[3] invalid i32 z in {}", ss_path.display()))?;
+            let price = r[4]
+                .as_i64()
+                .filter(|&p| p >= 0)
+                .ok_or_else(|| format!("{ctx}[4] invalid non-negative price in {}", ss_path.display()))?;
+            out.push(TeleportDump {
+                source: "seven_signs".to_string(),
+                npc_id: Some(npc_id),
+                list_name: Some("seven_signs_priest_travel".to_string()),
+                dest_name,
+                x,
+                y,
+                z,
+                price,
+                noblesse: false,
+                item_id: (price > 0).then_some(ANCIENT_ADENA_ID),
+            });
         }
     }
     if let Some(festival) = ss.get("festival").and_then(Value::as_object) {

@@ -3791,6 +3791,8 @@ fn render_chamberlain_html(
     state: &WorldState,
     store: &WorldStore,
     castle_id: u32,
+    npc_self_id: u32,
+    is_owner: bool,
     svc: Option<&CastleServiceDef>,
     msg: &str,
     now_epoch_ms: i64,
@@ -3905,6 +3907,12 @@ fn render_chamberlain_html(
             "Seven Signs Certificates issued this cycle: {issued} / 300<br>             <a action=\"bypass -h seven-signs certificate\">Issue 10 Certificates of Dawn (10000 Adena)</a><br>"
         ));
     }
+    if is_owner
+        && i32::try_from(npc_self_id)
+            .is_ok_and(|id| !l2_items_core::npc_shop_buy_lists::fetch_for_npc(id).is_empty())
+    {
+        html.push_str(r#"<a action="bypass -h buy-shop npc">Buy supplies</a><br>"#);
+    }
     html.push_str("</body></html>");
     html
 }
@@ -3940,7 +3948,25 @@ pub(super) fn castle_service_npc_talk(
         let now_epoch = state.epoch_now_ms();
         let svc = world_data.castle_services.castle(castle_id);
         let html = if let Ok(st) = store.lock() {
-            render_chamberlain_html(world_data, state, &st, castle_id, svc, "", now_epoch)
+            let clan_id = state
+                .sessions
+                .get(&conn_id)
+                .and_then(|s| s.actor.as_ref())
+                .and_then(|a| st.character_by_id(a.char_id))
+                .map(|ch| ch.clan_id)
+                .unwrap_or(0);
+            let is_owner = is_castle_owner(state, castle_id, clan_id);
+            render_chamberlain_html(
+                world_data,
+                state,
+                &st,
+                castle_id,
+                npc_self_id,
+                is_owner,
+                svc,
+                "",
+                now_epoch,
+            )
         } else {
             eprintln!("l2-server: store lock poisoned during chamberlain talk");
             "<html><body>Castle services unavailable.</body></html>".to_string()
@@ -3996,7 +4022,7 @@ pub(super) fn castle_service_npc_talk(
     false
 }
 
-fn is_castle_owner(state: &WorldState, castle_id: u32, clan_id: i64) -> bool {
+pub(super) fn is_castle_owner(state: &WorldState, castle_id: u32, clan_id: i64) -> bool {
     clan_id > 0
         && state
             .sim
@@ -4693,12 +4719,20 @@ pub(super) fn chamberlain_bypass(
         }
     };
     let svc = runtime.world_data.castle_services.castle(castle_id);
+    let talk_self_id = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.active_npc_talk.as_ref().map(|t| t.self_id))
+        .unwrap_or(0);
     let html = if let Ok(st) = runtime.store.lock() {
+        let is_owner = is_castle_owner(state, castle_id, clan_id);
         render_chamberlain_html(
             &runtime.world_data,
             state,
             &st,
             castle_id,
+            talk_self_id,
+            is_owner,
             svc,
             &message,
             now_epoch,
@@ -5406,7 +5440,7 @@ mod tests {
         let html = {
             let st = runtime.store.lock().unwrap();
             let svc = runtime.world_data.castle_services.castle(1);
-            render_chamberlain_html(&runtime.world_data, &state, &st, 1, svc, "", state.epoch_now_ms())
+            render_chamberlain_html(&runtime.world_data, &state, &st, 1, 12252, true, svc, "", state.epoch_now_ms())
         };
         assert!(html.contains("castle-chamberlain teleport 13020"));
         assert!(html.contains("castle-chamberlain support 1204"));

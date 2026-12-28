@@ -448,6 +448,19 @@ fn track1_worldwide_npc_dialog_and_service_oracle() {
         let tmpl = Arc::clone(&state.npc_world.npcs[&obj_id].template);
         let has_shop =
             i32::try_from(self_id).is_ok_and(|iid| !npc_shop_buy_lists::fetch_for_npc(iid).is_empty());
+        let is_owner_gated_shop = siege::chamberlain_castle_id(&runtime.world_data, self_id)
+            .is_some()
+            || runtime
+                .world_data
+                .castle_services
+                .role_castle_id("mercenary", self_id)
+                .is_some()
+            || matches!(self_id, 12256 | 12321)
+            || runtime
+                .world_data
+                .clan_halls
+                .iter()
+                .any(|h| h.manager_ids.contains(&self_id));
         let has_multisell = !multisell::fetch_for_npc(self_id).is_empty();
         let is_temple = admin::TEMPLE_PRIEST_IDS.contains(&self_id);
         let is_wh = warehouse::is_warehouse_npc_talk(self_id, &tmpl.title);
@@ -503,9 +516,15 @@ fn track1_worldwide_npc_dialog_and_service_oracle() {
                         tmpl.name
                     ));
                 }
-                if has_shop && !lower.contains("buy-shop") {
+                if has_shop && !is_owner_gated_shop && !lower.contains("buy-shop") {
                     service_failures.push(format!(
                         "{self_id} ({}, {label}): shop merchant missing buy-shop link",
+                        tmpl.name
+                    ));
+                }
+                if is_owner_gated_shop && lower.contains("buy-shop") {
+                    service_failures.push(format!(
+                        "{self_id} ({}, {label}): owner-gated shop must hide buy-shop from clanless visitor",
                         tmpl.name
                     ));
                 }
