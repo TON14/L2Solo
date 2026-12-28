@@ -531,9 +531,9 @@
     "c4SpecAudits": 5452,
     "c4RefinementAudits": 105,
     "refinementModules": 15,
-    "c4SpecTheoremClaims": 5093,
+    "c4SpecTheoremClaims": 5098,
     "c4RefinementClaims": 68,
-    "ruleTheoremClaims": 5161,
+    "ruleTheoremClaims": 5166,
     "bridgedRules": 27,
     "bridgedProven": 25,
     "bridgedRuntimeEquivalence": 2,
@@ -572,7 +572,7 @@
     "c4SpecModules": 61,
     "c4SpecProofModules": 61,
     "c4SpecAudits": 5452,
-    "ruleTheoremClaims": 5161,
+    "ruleTheoremClaims": 5166,
     "leanLayerGaps": 0,
     "leanLayerStatuses": {
       "none": 0,
@@ -580,7 +580,7 @@
       "unsupported": 0
     },
     "oracleVectorFiles": 103,
-    "oracleVectorCount": 7446
+    "oracleVectorCount": 7456
   },
   "bridgeCoverage": {
     "totalRules": 316,
@@ -2831,7 +2831,7 @@
   "c4RefinementAudits": 105,
   "refinementModules": 15,
   "refinementFilesInProgress": [],
-  "ruleTheoremClaims": 5161,
+  "ruleTheoremClaims": 5166,
   "audits": {
     "c4Spec": {
       "audits": 5437,
@@ -89187,7 +89187,7 @@
       "title": "1 Hz auto-aggro detection: range, Z, silent, raid, siege guard, festival and grace",
       "targetClass": "C4-canonical-public",
       "authorityLabel": "C4-public",
-      "authority": "C4/Lisvus L2AttackableAI aggro (10 s grace, 1 Hz think, silent/raid/siege rules, npc.sql aggro) > pre-cutover NpcAggro/NpcAggroRange/TownGuard",
+      "authority": "C4/Lisvus L2AttackableAI aggro (3..=7 s grace, 1 Hz think, silent/raid/siege rules, npc.sql aggro) > pre-cutover NpcAggro/NpcAggroRange/TownGuard",
       "referenceStatus": "runtime-handoff",
       "referenceFinal": true,
       "evidenceConfidence": "medium-high",

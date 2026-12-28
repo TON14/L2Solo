@@ -2051,7 +2051,6 @@ pub(super) fn tick_npc_lifecycle_with_store(
         if !spawn_period_active(ev.blueprint.period, is_night) {
             continue;
         }
-        state.npc_world.aggro_spawn_at_ms = now_ms;
         let bp = ev.blueprint;
         let boss_id = bp.template.self_id;
         // Guard against duplicate fixed-slot raid bosses if one is already alive.
@@ -2075,6 +2074,7 @@ pub(super) fn tick_npc_lifecycle_with_store(
             }
         }
         // Re-sample territory spawn with loaded geodata when no fixed coordinate is configured.
+        state.npc_world.aggro_spawn_at_ms = now_ms;
         let spawn_result = spawn_instance_from_blueprint_with_geodata(
             &mut state.npc_world,
             &mut state.hot_world,
@@ -2130,6 +2130,7 @@ pub(super) fn tick_npc_lifecycle_with_store(
                 );
             }
         }
+        state.npc_world.aggro_spawn_at_ms = 0;
     }
 }
 

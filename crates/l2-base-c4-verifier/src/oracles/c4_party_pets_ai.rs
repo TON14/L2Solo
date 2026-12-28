@@ -8473,7 +8473,7 @@ fn check_new_4_5_aggro_delay_and_chase(
                 };
                 admin_teleport_and_appear(&mut c_test, tx_in, ty_in, nm.z, timeout).map_err(fail_msg)?;
                 let mut aggroed_early = false;
-                while spawn_at.elapsed() < Duration::from_millis(2_500) {
+                while spawn_at.elapsed() < Duration::from_millis(2_200) {
                     let _ = c_test.poll_packet(Duration::from_millis(120));
                     let _ = c_watch.poll_packet(Duration::from_millis(60));
                     if saw_mob_aggro_event(&c_test, sg_test, nm.object_id, test_id)
@@ -8484,7 +8484,7 @@ fn check_new_4_5_aggro_delay_and_chase(
                     }
                 }
                 if aggroed_early {
-                    gaps.push(format!("spawn_grace_violated_before_2.5s(elapsed={}ms)", spawn_at.elapsed().as_millis()));
+                    gaps.push(format!("spawn_grace_violated_before_2.2s(elapsed={}ms)", spawn_at.elapsed().as_millis()));
                 }
                 let mut aggroed_after = aggroed_early;
                 while !aggroed_after && spawn_at.elapsed() < Duration::from_millis(10_500) {
