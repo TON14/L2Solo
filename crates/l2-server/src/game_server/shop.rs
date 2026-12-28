@@ -139,11 +139,14 @@ pub(super) fn plan_castle_tax_distribution(
     let aden_finance = castle_finance_for(state, ADEN_CASTLE_ID);
     let distribution = distribute_tax(seller, aden_finance, tax_limit_now, tax)?;
 
-    let mut finance_updates = vec![CastleFinanceUpdate {
-        castle_id: i64::from(seller.castle_id),
-        tax_percent: seller.tax_pct,
-        treasury: distribution.seller_treasury,
-    }];
+    let mut finance_updates = Vec::new();
+    if distribution.seller_credit > 0 {
+        finance_updates.push(CastleFinanceUpdate {
+            castle_id: i64::from(seller.castle_id),
+            tax_percent: seller.tax_pct,
+            treasury: distribution.seller_treasury,
+        });
+    }
     if let Some(aden) = aden_finance {
         if distribution.aden_credit > 0 {
             finance_updates.push(CastleFinanceUpdate {
@@ -1784,13 +1787,14 @@ mod tests {
         assert_eq!(prices.get(&1), Some(&1015));
         // Three swords: displayed sum 3 * 1015 = 3045, aggregate charge
         // 2649 + floor(2649 * 15 / 100) = 2649 + 397 = 3046.
+        // Gludio sysget_rate = 40% (Aden unowned): credited gross = trunc(397 * 60 / 100) = 238.
         assert_eq!(
             buy_one_line(&runtime, &mut state, conn_id, list_id, 1, 3),
             vec![0x04, 0x1b]
         );
         assert_eq!(adena_of(&runtime, char_id), 5000 - 3046);
         let gludio = state.sim.sieges.iter().find(|c| c.id == 1).unwrap();
-        assert_eq!((gludio.tax_percent, gludio.treasury), (15, 397));
+        assert_eq!((gludio.tax_percent, gludio.treasury), (15, 238));
         let aden = state.sim.sieges.iter().find(|c| c.id == 5).unwrap();
         assert_eq!(aden.treasury, 0);
         let now_ms = state.epoch_now_ms();
@@ -1800,7 +1804,7 @@ mod tests {
             .unwrap()
             .castle_tax_income_24h(now_ms)
             .unwrap();
-        assert_eq!(income.get(&1), Some(&397));
+        assert_eq!(income.get(&1), Some(&238));
         assert!(!income.contains_key(&5));
         let live = super::super::observer_bridge::build_live(
             &state,
@@ -1810,8 +1814,8 @@ mod tests {
         );
         let gludio_row = live.sieges.iter().find(|row| row["id"] == 1).unwrap();
         assert_eq!(gludio_row["taxRate"], 15);
-        assert_eq!(gludio_row["treasury"], 397);
-        assert_eq!(gludio_row["taxIncome24h"], 397);
+        assert_eq!(gludio_row["treasury"], 238);
+        assert_eq!(gludio_row["taxIncome24h"], 238);
         let aden_row = live.sieges.iter().find(|row| row["id"] == 5).unwrap();
         assert_eq!(aden_row["taxRate"], 0);
         assert_eq!(aden_row["treasury"], 0);
@@ -1820,7 +1824,7 @@ mod tests {
         let mut restored = WorldSim::default();
         super::siege::ensure_castles_initialized(&mut restored, &runtime.store, 0);
         let restored_gludio = restored.sieges.iter().find(|c| c.id == 1).unwrap();
-        assert_eq!((restored_gludio.tax_percent, restored_gludio.treasury), (15, 397));
+        assert_eq!((restored_gludio.tax_percent, restored_gludio.treasury), (15, 238));
         // NPC sale in a taxed territory stays untaxed: item base 768 halves to 384.
         let sell_rows = open_sell_shop(&runtime, &mut state, conn_id);
         assert!(
@@ -1841,7 +1845,7 @@ mod tests {
         assert_eq!(adena_of(&runtime, char_id), 5000 - 3046 + 384);
         assert_eq!(
             state.sim.sieges.iter().find(|c| c.id == 1).unwrap().treasury,
-            397
+            238
         );
     }
 
@@ -1879,7 +1883,8 @@ mod tests {
             vec![0x4a, 0x25]
         );
         assert_eq!(adena_of(&runtime, char_id), 5000);
-        // 4) Reopened at 5%: display 883 + 44 = 927 and charge 927, treasury 44.
+        // 4) Reopened at 5%: display 883 + 44 = 927 and charge 927;
+        // Gludio sysget_rate = 40% (Aden unowned) credits trunc(44 * 60 / 100) = 26.
         let (list_id, prices) = open_buy_shop(&runtime, &mut state, conn_id);
         assert_eq!(prices.get(&1), Some(&927));
         assert_eq!(
@@ -1889,11 +1894,11 @@ mod tests {
         assert_eq!(adena_of(&runtime, char_id), 5000 - 927);
         assert_eq!(
             state.sim.sieges.iter().find(|c| c.id == 1).unwrap().treasury,
-            44
+            26
         );
         // 5) Seven Signs Strife lowers the ceiling: opened at 20% under the 15%
         // no-Strife limit (effective 15), then Dusk (5%) invalidates the quote.
-        set_castle(&mut state, 1, Some(11), 20, 44);
+        set_castle(&mut state, 1, Some(11), 20, 26);
         let (list_id, prices) = open_buy_shop(&runtime, &mut state, conn_id);
         assert_eq!(prices.get(&1), Some(&1015));
         state.sim.seven_signs.period = 3;
@@ -1906,6 +1911,7 @@ mod tests {
         assert_eq!(adena_of(&runtime, char_id), 5000 - 927);
         // 6) Dawn (25%) makes the 20% rate effective; far range speaks the quote
         // message for a taxed shop, and moving back in range succeeds.
+        // Tax 176 -> Gludio credited trunc(176 * 60 / 100) = 105.
         state.sim.seven_signs.winner = 2;
         state.sim.seven_signs.owners[3] = 2;
         let (list_id, prices) = open_buy_shop(&runtime, &mut state, conn_id);
@@ -1927,7 +1933,7 @@ mod tests {
         assert_eq!(adena_of(&runtime, char_id), 5000 - 927 - 1059);
         assert_eq!(
             state.sim.sieges.iter().find(|c| c.id == 1).unwrap().treasury,
-            44 + 176
+            26 + 105
         );
     }
 
@@ -1947,8 +1953,9 @@ mod tests {
         );
         let (list_id, prices) = open_buy_shop(&runtime, &mut state, conn_id);
         assert_eq!(prices.get(&1), Some(&1015));
-        // Base 883, tax 132: Aden tribute floor(132 * 5 / 100) = 6; seller share
-        // 126 but its treasury has room for only 5.
+        // Base 883, tax 132. Gludio sysget_rate = 40% -> gross = trunc(132 * 60 / 100) = 79.
+        // Parent Aden tribute_rate = 25% -> tribute = trunc(79 * 25 / 100) = 19 (ignores Aden tax_pct=5);
+        // seller share = 60, capped at the remaining 5 treasury room.
         assert_eq!(
             buy_one_line(&runtime, &mut state, conn_id, list_id, 1, 1),
             vec![0x04, 0x1b]
@@ -1960,7 +1967,7 @@ mod tests {
                 sieges.iter().find(|c| c.id == 1).unwrap().treasury,
                 CASTLE_MAX_ADENA
             );
-            assert_eq!(sieges.iter().find(|c| c.id == 5).unwrap().treasury, 106);
+            assert_eq!(sieges.iter().find(|c| c.id == 5).unwrap().treasury, 119);
         }
         let now_ms = state.epoch_now_ms();
         let income = runtime
@@ -1970,7 +1977,7 @@ mod tests {
             .castle_tax_income_24h(now_ms)
             .unwrap();
         assert_eq!(income.get(&1), Some(&5));
-        assert_eq!(income.get(&5), Some(&6));
+        assert_eq!(income.get(&5), Some(&19));
         let live = super::super::observer_bridge::build_live(
             &state,
             &runtime.world_data,
@@ -1982,10 +1989,10 @@ mod tests {
         assert_eq!(gludio_row["taxIncome24h"], 5);
         let aden_row = live.sieges.iter().find(|row| row["id"] == 5).unwrap();
         assert_eq!(aden_row["taxRate"], 5);
-        assert_eq!(aden_row["treasury"], 106);
-        assert_eq!(aden_row["taxIncome24h"], 6);
-        // Seller treasury is full and Aden has room for only 2 of its 6 tribute:
-        // seller credited 0, Aden credited 2; the capped 4 is not redirected.
+        assert_eq!(aden_row["treasury"], 119);
+        assert_eq!(aden_row["taxIncome24h"], 19);
+        // Seller treasury is full and Aden has room for only 2 of its 19 tribute:
+        // seller credited 0, Aden credited 2; the capped 17 is not redirected.
         set_castle(&mut state, 5, Some(20), 5, CASTLE_MAX_ADENA - 2);
         let (list_id, _) = open_buy_shop(&runtime, &mut state, conn_id);
         assert_eq!(
@@ -2012,7 +2019,20 @@ mod tests {
             .castle_tax_income_24h(now_ms)
             .unwrap();
         assert_eq!(income.get(&1), Some(&5));
-        assert_eq!(income.get(&5), Some(&8));
+        assert_eq!(income.get(&5), Some(&21));
+        // Tiny tax absorbed by Giran sysget_rate=75% produces zero DB finance/income updates.
+        let (giran_updates, giran_income) = plan_castle_tax_distribution(
+            &state,
+            ShopTaxQuote {
+                castle_id: 3,
+                owner_clan_id: 10,
+                rate: 15,
+            },
+            1,
+        )
+        .unwrap();
+        assert!(giran_updates.is_empty());
+        assert!(giran_income.is_empty());
     }
 
     #[test]

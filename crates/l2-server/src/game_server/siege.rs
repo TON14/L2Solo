@@ -1280,10 +1280,10 @@ use l2_economy_verified::siege_mass_teleporter_delay_ms;
 use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_NPC, FLAG_SIEGE_GUARD};
 use l2_siege_core::catalog_data::{CatalogArtifactDef, CatalogDoorDef, CatalogTowerDef};
 use l2_siege_core::rules::{
-    check_hq_placement, check_seal_of_ruler, check_wyvern_mount, evaluate_artifact_capture,
-    evaluate_siege_guard_respawn, scale_siege_door_hp, siege_hq_max_hp, ADVANCED_HEADQUARTERS,
-    HEADQUARTERS, SEAL, SIEGE_HQ_NPC_ID, WYVERN_MOUNT_CRYSTAL_COUNT, WYVERN_MOUNT_CRYSTAL_ID,
-    WYVERN_NPC_ID,
+    check_hq_placement, check_seal_of_ruler, check_seal_of_ruler_within, check_wyvern_mount,
+    evaluate_artifact_capture, evaluate_siege_guard_respawn, scale_siege_door_hp,
+    siege_hq_max_hp, ADVANCED_HEADQUARTERS, HEADQUARTERS, SEAL, SEAL_OF_RULER_EFFECTIVE_RANGE,
+    SIEGE_HQ_NPC_ID, WYVERN_MOUNT_CRYSTAL_COUNT, WYVERN_MOUNT_CRYSTAL_ID, WYVERN_NPC_ID,
 };
 use l2_siege_core::tax::{
     castle_tax_schedule, compute_castle_tax_report, tax_limit_pct, ADEN_CASTLE_ID, MAX_ADENA,
@@ -3317,11 +3317,12 @@ pub(super) fn cast_seal_of_ruler(
                 .is_none_or(|d| d.open || d.is_destroyed())
         });
 
-    if !check_seal_of_ruler(
+    if !check_seal_of_ruler_within(
         attacker,
         is_leader,
         clan_level,
         distance,
+        SEAL_OF_RULER_EFFECTIVE_RANGE,
         line_of_sight,
         outer_door_open,
         required_inner_open,
@@ -5558,16 +5559,16 @@ mod tests {
 
         // Holy Artifact / Seal of Ruler (246).
         let art = state.npc_world.siege_runtime.artifacts.get(&1).unwrap()[0].clone();
-        // Negative control: out of range (>120) rejected.
-        let _ = state.hot_world.set_position(attacker_id as u32, (art.x + 250.0) as f32, art.y as f32, art.z as f32);
+        // Negative control: out of effective range (>400) rejected on completion.
+        let _ = state.hot_world.set_position(attacker_id as u32, (art.x + 401.0) as f32, art.y as f32, art.z as f32);
         assert!(cast_seal_of_ruler(&runtime.store, &mut state, 2, art.object_id, true, &mut out).is_err());
         // Negative control: non-leader in range rejected.
         let _ = state.hot_world.set_position(member_id as u32, art.x as f32, art.y as f32, art.z as f32);
         assert!(cast_seal_of_ruler(&runtime.store, &mut state, 3, art.object_id, true, &mut out).is_err());
-        // Positive control: leader in range with outer door breached captures castle.
-        let _ = state.hot_world.set_position(attacker_id as u32, art.x as f32, art.y as f32, art.z as f32);
+        // Positive control: leader within effective range (250 <= 400) with outer door breached captures castle.
+        let _ = state.hot_world.set_position(attacker_id as u32, (art.x + 250.0) as f32, art.y as f32, art.z as f32);
         let captured = cast_seal_of_ruler(&runtime.store, &mut state, 2, art.object_id, true, &mut out)
-            .expect("seal succeeds");
+            .expect("seal succeeds within effective range");
         assert!(captured);
         assert_eq!(state.sim.sieges[0].owner_clan_id, Some(atk_clan));
         assert_eq!(state.npc_world.siege_runtime.former_owners.get(&1), Some(&vec![owner_clan]));
@@ -5936,7 +5937,12 @@ mod tests {
         // Capture castle via Seal -> clears prior castle_functions row and despawns HQ!
         let _ = apply_damage_to_door(&mut state, atk_id as u32, first_door_oid, door_snap.max_hp as i32, &mut out);
         let art = state.npc_world.siege_runtime.artifacts.get(&1).unwrap()[0].clone();
-        let _ = state.hot_world.set_position(atk_id as u32, art.x as f32, art.y as f32, art.z as f32);
+        // Cast-start enforces cast_range 85: 86 rejected, 85 accepted (requires known_npcs).
+        state.sessions.get_mut(&3).unwrap().known_npcs.insert(art.object_id);
+        let _ = state.hot_world.set_position(atk_id as u32, (art.x + 86.0) as f32, art.y as f32, art.z as f32);
+        assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, SEAL as u32, art.object_id).is_err());
+        let _ = state.hot_world.set_position(atk_id as u32, (art.x + 85.0) as f32, art.y as f32, art.z as f32);
+        assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, SEAL as u32, art.object_id).is_ok());
         assert!(cast_seal_of_ruler(&runtime.store, &mut state, 3, art.object_id, true, &mut out).unwrap());
         assert!(state.npc_world.siege_runtime.hqs.is_empty());
         assert!(runtime.store.lock().unwrap().castle_function(1, CASTLE_FUNC_HP_REGEN).unwrap().is_none());
