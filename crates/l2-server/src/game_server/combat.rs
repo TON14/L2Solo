@@ -875,7 +875,7 @@ pub(super) fn scaled_social_assist_hate(damage: i32, helper_level: i32) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_damage_to_npc(
+pub(super) fn apply_damage_to_npc(
     state: &mut WorldState,
     attacker_id: u32,
     npc_id: u32,

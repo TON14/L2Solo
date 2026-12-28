@@ -4375,7 +4375,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_activates_all_245_c4_quests_with_zero_disabled() {
+    fn registry_activates_all_252_c4_quests_with_zero_disabled() {
         let reg = QuestRegistry::global();
         let active_ids: std::collections::BTreeSet<i32> = reg
             .by_id
@@ -4390,8 +4390,8 @@ mod tests {
         );
         assert_eq!(
             active_ids.len(),
-            245,
-            "expected all 245 active quests registered in QuestRegistry, got {}",
+            252,
+            "expected all 252 active quests registered in QuestRegistry, got {}",
             active_ids.len()
         );
 
@@ -4404,7 +4404,7 @@ mod tests {
         }
 
         // Exact per-family reachability counts:
-        // 5 beginner + 36 low-level + 82 scripted + 82 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 245
+        // 5 beginner + 36 low-level + 82 scripted + 89 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 252
         let beginner: usize = l2_quest_core::beginner_defs::definitions()
             .iter()
             .filter(|d| active_ids.contains(&d.id))
@@ -4434,12 +4434,12 @@ mod tests {
         let clan = usize::from(active_ids.contains(&501)) + usize::from(active_ids.contains(&503));
         assert_eq!(
             (beginner, low_level, scripted, mid, second_prof, forest, recipe, third_prof, clan),
-            (5, 36, 82, 82, 25, 5, 7, 1, 2),
+            (5, 36, 82, 89, 25, 5, 7, 1, 2),
             "per-family active quest counts mismatch"
         );
 
         // Representative NPCs across every family must be exposed by handles_npc.
-        for npc_id in [7029u32, 7141, 7010, 7417, 7115, 7731, 7648, 7103, 8340, 7862, 90002, 7070, 7756] {
+        for npc_id in [7029u32, 7141, 7010, 7417, 7115, 7731, 7648, 7103, 8340, 7862, 90002, 7070, 7756, 7753, 7864, 8522] {
             assert!(handles_npc(npc_id), "handles_npc({npc_id}) must be true");
         }
     }
@@ -5817,6 +5817,534 @@ mod tests {
             assert!(!st.npc_world.is_quest_spawn_visible_to(chest_oid, char4, now_ms + 120_001), "boss chest must expire after 120s");
             super::npc_world::clear_quest_spawns_for_owner(&mut st, char4, None, None, &mut out);
             assert!(st.npc_world.npcs.contains_key(&chest_oid), "single-player cleanup must not despawn public boss chest");
+        }
+    }
+
+    #[test]
+    fn epic_and_rune_quests_end_to_end_live_db() {
+        let item_count = |rt: &GameRuntime, char_id: i64, self_id: u32| -> i64 {
+            rt.store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|it| it.self_id == self_id)
+                .map(|it| it.amount)
+                .sum()
+        };
+        let register_player = |st: &mut WorldState, conn: u64, ch: i64| {
+            st.char_to_conn.insert(ch, conn);
+            let _ = st.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+                entity_id: ch as u32,
+                flags: l2_hot_world_core::FLAG_ALIVE | l2_hot_world_core::FLAG_REAL_PLAYER,
+                hp: 5000.0,
+                max_hp: 5000.0,
+                mp: 1000.0,
+                max_mp: 1000.0,
+                cp: 1000.0,
+                max_cp: 1000.0,
+                hp_regen: 2.0,
+                mp_regen: 1.0,
+                cp_regen: 1.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            });
+            st.aoi_grid.upsert(ch as u32, 0.0, 0.0);
+        };
+        let populate_world = |rt: &GameRuntime, st: &mut WorldState| {
+            // Spawn the night period deterministically so nocturnal Forest of the Dead mobs
+            // (1555, 1560, 1564, 1566) are always present regardless of wall-clock time.
+            let count = super::npc_world::spawn_initial_npcs_for_period(
+                &rt.world_data,
+                &mut st.npc_world,
+                &mut st.hot_world,
+                &mut st.aoi_grid,
+                true,
+            );
+            assert!(count > 1000, "expected full world NPC spawns loaded, got {count}");
+            // Pin deterministic RNG so finite mob drop tests never flake across runs.
+            st.npc_world.rng = l2_hot_combat_core::CombatRng::new(0xC402_A100_0001);
+        };
+        let find_npc = |st: &WorldState, char_id: i64, qid: Option<i32>, template_id: u32| -> u32 {
+            // Prefer living personal quest spawn owned by `char_id` when present.
+            if let Some(oid) = st.npc_world.quest_spawns.iter().find_map(|(&nid, meta)| {
+                (meta.owner_char_id == char_id
+                    && qid.is_none_or(|q| meta.quest_id == q)
+                    && meta.template_id == template_id
+                    && st.npc_world.npcs.get(&nid).is_some_and(|n| !n.dead))
+                .then_some(nid)
+            }) {
+                return oid;
+            }
+            st.npc_world
+                .npcs
+                .iter()
+                .find_map(|(&nid, n)| {
+                    (n.template.self_id == template_id && !n.dead).then_some(nid)
+                })
+                .unwrap_or_else(|| panic!("no living spawned world NPC/mob for template {template_id}"))
+        };
+        let find_any_living_mob = |st: &WorldState, template_id: u32| -> Option<u32> {
+            st.npc_world
+                .npcs
+                .iter()
+                .find_map(|(&nid, n)| (n.template.self_id == template_id && !n.dead).then_some(nid))
+        };
+        // Real talk path: relocate player to the actual spawned NPC object, open dialog via
+        // `npc_dialog::on_npc_talk` (no fabricated `active_npc_talk`), then send quest bypass.
+        let talk_real = |rt: &GameRuntime, st: &mut WorldState, conn: u64, ch: i64, npc_template: u32, qid: i32, ev: &str| {
+            let npc_obj = find_npc(st, ch, Some(qid), npc_template);
+            let nsnap = st.hot_world.get_entity(npc_obj).expect("npc entity snapshot");
+            let _ = st.hot_world.set_position(ch as u32, nsnap.x + 10.0, nsnap.y, nsnap.z);
+            let mut out = Vec::new();
+            super::npc_dialog::on_npc_talk(&rt.world_data, &rt.store, st, conn, npc_obj, &mut out);
+            let active = st.sessions[&conn].active_npc_talk.as_ref().expect("on_npc_talk must populate active_npc_talk");
+            assert_eq!(active.object_id, npc_obj);
+            assert_eq!(active.self_id, npc_template);
+            let qid_s = qid.to_string();
+            handle_bypass_quest(rt, st, conn, &["quest", &qid_s, ev], &mut out);
+        };
+        let kill_real = |rt: &GameRuntime, st: &mut WorldState, ch: i64, npc_obj: u32| {
+            let hp = st.hot_world.get_entity(npc_obj).expect("mob snapshot").hp;
+            let dmg = (hp.ceil() as i32).max(1) + 1000;
+            let now_ms = st.wall_clock.now_ms();
+            let mut out = Vec::new();
+            super::combat::apply_damage_to_npc(
+                st,
+                ch as u32,
+                npc_obj,
+                dmg,
+                now_ms,
+                &mut out,
+                Some((&rt.world_data, &rt.store)),
+                false,
+                None,
+                None,
+            );
+        };
+        let hit_real = |rt: &GameRuntime, st: &mut WorldState, ch: i64, npc_obj: u32, dmg: i32| {
+            let now_ms = st.wall_clock.now_ms();
+            let mut out = Vec::new();
+            super::combat::apply_damage_to_npc(
+                st,
+                ch as u32,
+                npc_obj,
+                dmg,
+                now_ms,
+                &mut out,
+                Some((&rt.world_data, &rt.store)),
+                false,
+                None,
+                None,
+            );
+        };
+        let respawn_mob = |st: &mut WorldState, mob_tpl: u32| -> bool {
+            let Some(due_ms) = st
+                .npc_world
+                .pending_respawns
+                .iter()
+                .filter(|r| r.0.blueprint.template.self_id == mob_tpl)
+                .map(|r| r.0.at_ms)
+                .min()
+            else {
+                return false;
+            };
+            let now_ms = due_ms.max(st.wall_clock.now_ms());
+            let aoi = st.npc_world.aoi_radius;
+            let show = st.npc_world.show_monster_level;
+            let mut out = Vec::new();
+            super::npc_world::tick_npc_lifecycle(st, now_ms, aoi, show, &mut out);
+            true
+        };
+        let kill_until_drop = |rt: &GameRuntime, st: &mut WorldState, ch: i64, mob_tpl: u32, item_id: u32, want: i64| {
+            let mut killed = 0usize;
+            for _ in 0..200 {
+                if item_count(rt, ch, item_id) >= want {
+                    return;
+                }
+                let oid = match find_any_living_mob(st, mob_tpl) {
+                    Some(oid) => oid,
+                    None => {
+                        if !respawn_mob(st, mob_tpl) {
+                            break;
+                        }
+                        let Some(oid) = find_any_living_mob(st, mob_tpl) else {
+                            break;
+                        };
+                        oid
+                    }
+                };
+                kill_real(rt, st, ch, oid);
+                killed += 1;
+            }
+            assert!(
+                item_count(rt, ch, item_id) >= want,
+                "expected item {item_id} >= {want} from mob {mob_tpl} after {killed} real kills"
+            );
+        };
+
+        // 0. Regression test: `MidQuestAction::SpawnAtNpc` uses the attacked/killed monster's
+        // coordinates, NOT a distant town NPC cached in `session.active_npc_talk`.
+        {
+            let (_d, rt, conn, ch, _obj) = setup_quest_runtime(60);
+            let mut st = rt.state.lock().unwrap();
+            register_player(&mut st, conn, ch);
+            populate_world(&rt, &mut st);
+            let gabrielle_oid = find_npc(&st, ch, None, 7753);
+            let gsnap = st.hot_world.get_entity(gabrielle_oid).unwrap();
+            let _ = st.hot_world.set_position(ch as u32, gsnap.x + 10.0, gsnap.y, gsnap.z);
+            let mut out = Vec::new();
+            super::npc_dialog::on_npc_talk(&rt.world_data, &rt.store, &mut st, conn, gabrielle_oid, &mut out);
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "337", "start"], &mut out);
+            // Kill real Bloody Queen (12079) far away while `active_npc_talk` stays pointing at Gabrielle in Giran!
+            let queen_oid = find_any_living_mob(&st, 12079).expect("real spawned Bloody Queen 12079");
+            let qsnap = st.hot_world.get_entity(queen_oid).unwrap();
+            let dist_from_gabrielle = (qsnap.x - gsnap.x).hypot(qsnap.y - gsnap.y);
+            assert!(dist_from_gabrielle > 10_000.0, "Bloody Queen must be far from Giran Gabrielle");
+            kill_real(&rt, &mut st, ch, queen_oid);
+            let spirit_oid = st
+                .npc_world
+                .quest_spawns
+                .iter()
+                .find_map(|(&nid, m)| (m.owner_char_id == ch && m.quest_id == 337 && m.template_id == 5171).then_some(nid))
+                .expect("killing real Bloody Queen must spawn Sacrifice of Sacrificed (5171)");
+            let ssnap = st.hot_world.get_entity(spirit_oid).unwrap();
+            assert!(
+                (ssnap.x - qsnap.x).hypot(ssnap.y - qsnap.y) < 120.0,
+                "SpawnAtNpc must spawn near monster ({}, {}), got ({}, {})",
+                qsnap.x,
+                qsnap.y,
+                ssnap.x,
+                ssnap.y
+            );
+        }
+
+        // 1. Q21 -> Q22 -> Q23 -> Q24 -> Q25 full chain on real spawned world NPCs & mobs.
+        {
+            let (_d_low, rt_low, conn_low, ch_low, _obj_low) = setup_quest_runtime(62);
+            let mut st = rt_low.state.lock().unwrap();
+            populate_world(&rt_low, &mut st);
+            talk_real(&rt_low, &mut st, conn_low, ch_low, 8522, 21, "start");
+            assert!(quest_record(&st.sessions[&conn_low].quest_states, 21).is_none(), "Q21 must reject Lv62");
+        }
+        {
+            let (_d, rt, conn, ch, _obj) = setup_quest_runtime(66);
+            let exp_before = rt.store.lock().unwrap().character_by_id(ch).unwrap().exp;
+            let mut st = rt.state.lock().unwrap();
+            register_player(&mut st, conn, ch);
+            populate_world(&rt, &mut st);
+            st.npc_world.last_is_night = Some(false);
+
+            // Negative: Q22 refused before Q21 is completed.
+            talk_real(&rt, &mut st, conn, ch, 8334, 22, "start");
+            assert!(quest_record(&st.sessions[&conn].quest_states, 22).is_none());
+
+            // Q21 (using real spawned 8522, 8523, dynamic 8524/8525, real 8526, 8349, 8328)
+            talk_real(&rt, &mut st, conn, ch, 8522, 21, "start");
+            talk_real(&rt, &mut st, conn, ch, 8523, 21, "inspect_stone");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 21, 8524));
+            talk_real(&rt, &mut st, conn, ch, 8524, 21, "ghost_speak");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 21, 8525));
+            talk_real(&rt, &mut st, conn, ch, 8525, 21, "page_speak");
+            talk_real(&rt, &mut st, conn, ch, 8526, 21, "take_cross");
+            talk_real(&rt, &mut st, conn, ch, 8349, 21, "benedict_send");
+            talk_real(&rt, &mut st, conn, ch, 8328, 21, "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 21).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 7141), 1);
+
+            // Q22 (real spawned 1555 kills -> 7142, dynamic 8528, dynamic 8529 via 8531, dynamic 5217 via 8527)
+            talk_real(&rt, &mut st, conn, ch, 8334, 22, "start");
+            kill_until_drop(&rt, &mut st, ch, 1555, 7142, 1);
+            talk_real(&rt, &mut st, conn, ch, 8334, 22, "begin_rite");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 22, 8528));
+            talk_real(&rt, &mut st, conn, ch, 8528, 22, "priest_done");
+            talk_real(&rt, &mut st, conn, ch, 8328, 22, "innocentin_letter");
+            talk_real(&rt, &mut st, conn, ch, 8531, 22, "summon_adventurer");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 22, 8529));
+            talk_real(&rt, &mut st, conn, ch, 8529, 22, "take_jewel");
+            talk_real(&rt, &mut st, conn, ch, 8527, 22, "wake_umul");
+            let umul_oid = find_npc(&st, ch, Some(22), 5217);
+            kill_real(&rt, &mut st, ch, umul_oid);
+            assert_eq!(item_count(&rt, ch, 7145), 1);
+            talk_real(&rt, &mut st, conn, ch, 8527, 22, "well_clue");
+            talk_real(&rt, &mut st, conn, ch, 8530, 22, "take_box");
+            talk_real(&rt, &mut st, conn, ch, 8328, 22, "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 22).unwrap().state, "completed");
+
+            // Q23 (dynamic 8524 spawned by quiz2_ok, retains 7064 diary, awards 350,000 adena)
+            talk_real(&rt, &mut st, conn, ch, 8328, 23, "start");
+            talk_real(&rt, &mut st, conn, ch, 8526, 23, "open_desk");
+            talk_real(&rt, &mut st, conn, ch, 8328, 23, "quiz_wrong");
+            assert_eq!(quest_cond(quest_record(&st.sessions[&conn].quest_states, 23).unwrap()), 3);
+            talk_real(&rt, &mut st, conn, ch, 8328, 23, "quiz1_ok");
+            talk_real(&rt, &mut st, conn, ch, 8328, 23, "quiz2_ok");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 23, 8524));
+            talk_real(&rt, &mut st, conn, ch, 8524, 23, "ghost_ack");
+            talk_real(&rt, &mut st, conn, ch, 8531, 23, "stone_read");
+            talk_real(&rt, &mut st, conn, ch, 8389, 23, "dorian_send");
+            talk_real(&rt, &mut st, conn, ch, 8386, 23, "violet_ask");
+            talk_real(&rt, &mut st, conn, ch, 8530, 23, "take_spear");
+            talk_real(&rt, &mut st, conn, ch, 8386, 23, "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 23).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 7064), 1, "Q23 must retain Lidia's Diary (7064)");
+            assert!(item_count(&rt, ch, 57) >= 350_000);
+
+            // Q24 (daytime blocks break_cross and maid_letter; real nocturnal Bone mob kills drop 7151)
+            talk_real(&rt, &mut st, conn, ch, 8389, 24, "start");
+            talk_real(&rt, &mut st, conn, ch, 8531, 24, "lay_flowers");
+            talk_real(&rt, &mut st, conn, ch, 8389, 24, "take_cross");
+            talk_real(&rt, &mut st, conn, ch, 8531, 24, "break_cross");
+            assert_eq!(item_count(&rt, ch, 7154), 0, "daytime must block Q24 break_cross");
+            st.npc_world.last_is_night = Some(true);
+            talk_real(&rt, &mut st, conn, ch, 8531, 24, "break_cross");
+            assert_eq!(item_count(&rt, ch, 7154), 1);
+            talk_real(&rt, &mut st, conn, ch, 8389, 24, "dorian_cross");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 24, 8532));
+            st.npc_world.last_is_night = Some(false);
+            talk_real(&rt, &mut st, conn, ch, 8532, 24, "maid_letter");
+            assert_eq!(item_count(&rt, ch, 7065), 0, "daytime must block Q24 maid_letter");
+            st.npc_world.last_is_night = Some(true);
+            talk_real(&rt, &mut st, conn, ch, 8532, 24, "maid_letter");
+            talk_real(&rt, &mut st, conn, ch, 8522, 24, "wizard_hunt");
+            let mut bone_kills = 0usize;
+            for &mob_tpl in &[1560u32, 1564, 1566] {
+                for _ in 0..200 {
+                    if item_count(&rt, ch, 7151) >= 1 {
+                        break;
+                    }
+                    let Some(oid) = find_any_living_mob(&st, mob_tpl) else {
+                        break;
+                    };
+                    kill_real(&rt, &mut st, ch, oid);
+                    bone_kills += 1;
+                }
+                if item_count(&rt, ch, 7151) >= 1 {
+                    break;
+                }
+            }
+            assert!(item_count(&rt, ch, 7151) >= 1, "expected item 7151 after {bone_kills} nocturnal bone-mob kills");
+            talk_real(&rt, &mut st, conn, ch, 8522, 24, "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 24).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 7156), 1);
+
+            // Q25 (dynamic Triol's Pawn 5218, dynamic Coffin 8536, night-gated Maid ending)
+            talk_real(&rt, &mut st, conn, ch, 8349, 25, "start");
+            talk_real(&rt, &mut st, conn, ch, 8348, 25, "agripel_key");
+            talk_real(&rt, &mut st, conn, ch, 8522, 25, "wizard_desks");
+            talk_real(&rt, &mut st, conn, ch, 8535, 25, "spawn_pawn");
+            let pawn_oid = find_npc(&st, ch, Some(25), 5218);
+            kill_real(&rt, &mut st, ch, pawn_oid);
+            assert_eq!(item_count(&rt, ch, 7158), 1);
+            talk_real(&rt, &mut st, conn, ch, 8535, 25, "take_contract");
+            st.npc_world.last_is_night = Some(false);
+            talk_real(&rt, &mut st, conn, ch, 8532, 25, "maid_send_coffin");
+            assert_eq!(quest_cond(quest_record(&st.sessions[&conn].quest_states, 25).unwrap()), 5);
+            st.npc_world.last_is_night = Some(true);
+            talk_real(&rt, &mut st, conn, ch, 8532, 25, "maid_send_coffin");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 25, 8536));
+            talk_real(&rt, &mut st, conn, ch, 8536, 25, "take_dress");
+            st.npc_world.last_is_night = Some(false);
+            talk_real(&rt, &mut st, conn, ch, 8532, 25, "finish_maid");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 25).unwrap().state, "started");
+            st.npc_world.last_is_night = Some(true);
+            talk_real(&rt, &mut st, conn, ch, 8532, 25, "finish_maid");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 25).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 7066), 1, "Q25 Maid path must retain Contract (7066)");
+            assert_eq!(item_count(&rt, ch, 874), 1);
+            assert_eq!(item_count(&rt, ch, 905), 2);
+            let exp_after = rt.store.lock().unwrap().character_by_id(ch).unwrap().exp;
+            assert!(exp_after >= exp_before + 1_607_062, "Q25 must grant C4 EXP");
+        }
+
+        // 2. Q337 Audience with the Land Dragon -> Portal Stone (3865) through real combat & NPC talks.
+        {
+            let (_d, rt, conn, ch, _obj) = setup_quest_runtime(50);
+            let mut st = rt.state.lock().unwrap();
+            register_player(&mut st, conn, ch);
+            populate_world(&rt, &mut st);
+            talk_real(&rt, &mut st, conn, ch, 7753, 337, "start");
+            assert_eq!(item_count(&rt, ch, 3852), 1);
+            kill_until_drop(&rt, &mut st, ch, 679, 3853, 1);
+            kill_until_drop(&rt, &mut st, ch, 680, 3854, 1);
+            talk_real(&rt, &mut st, conn, ch, 7720, 337, "kaiena_mark");
+            let queen_oid = find_any_living_mob(&st, 12079).expect("Bloody Queen 12079");
+            kill_real(&rt, &mut st, ch, queen_oid);
+            let spirit_oid = find_npc(&st, ch, Some(337), 5171);
+            kill_real(&rt, &mut st, ch, spirit_oid);
+            talk_real(&rt, &mut st, conn, ch, 7857, 337, "orven_mark");
+            for _ in 0..200 {
+                if st.npc_world.has_living_quest_spawn(ch, 337, 5172) {
+                    break;
+                }
+                let oid = match find_any_living_mob(&st, 644) {
+                    Some(oid) => oid,
+                    None => {
+                        if !respawn_mob(&mut st, 644) {
+                            break;
+                        }
+                        let Some(oid) = find_any_living_mob(&st, 644) else {
+                            break;
+                        };
+                        oid
+                    }
+                };
+                kill_real(&rt, &mut st, ch, oid);
+            }
+            let zealot_oid = find_npc(&st, ch, Some(337), 5172);
+            kill_real(&rt, &mut st, ch, zealot_oid);
+            talk_real(&rt, &mut st, conn, ch, 7851, 337, "kendra_mark");
+            kill_until_drop(&rt, &mut st, ch, 650, 3855, 1);
+            kill_until_drop(&rt, &mut st, ch, 649, 3856, 1);
+            talk_real(&rt, &mut st, conn, ch, 7705, 337, "chakiris_mark");
+            assert_eq!(item_count(&rt, ch, 3864), 4);
+            talk_real(&rt, &mut st, conn, ch, 7753, 337, "phase_2");
+
+            // Abyssal Jewel 1 (5165): negative at 100% HP, spawn Mara <= 80%, fragment <= 50%.
+            let j1_oid = find_npc(&st, ch, Some(337), 5165);
+            let j1_max = st.hot_world.get_entity(j1_oid).unwrap().max_hp.ceil() as i32;
+            hit_real(&rt, &mut st, ch, j1_oid, (j1_max / 4).max(1)); // HP 100% -> 75%
+            assert!(!st.npc_world.has_living_quest_spawn(ch, 337, 5168), "hit at 100% HP must not spawn Mara yet");
+            hit_real(&rt, &mut st, ch, j1_oid, (j1_max / 3).max(1)); // HP 75% -> 42% (spawns Mara!)
+            assert!(st.npc_world.has_living_quest_spawn(ch, 337, 5168), "hit at <= 80% HP must spawn Mara");
+            assert_eq!(item_count(&rt, ch, 3859), 0, "hit at 75% HP must not grant fragment yet");
+            hit_real(&rt, &mut st, ch, j1_oid, 100); // HP 42% -> fragment!
+            assert_eq!(item_count(&rt, ch, 3859), 1);
+            let mara_oid = find_npc(&st, ch, Some(337), 5168);
+            kill_real(&rt, &mut st, ch, mara_oid);
+            talk_real(&rt, &mut st, conn, ch, 7498, 337, "moke_mark");
+
+            // Abyssal Jewel 2 (5166)
+            let j2_oid = find_npc(&st, ch, Some(337), 5166);
+            let j2_max = st.hot_world.get_entity(j2_oid).unwrap().max_hp.ceil() as i32;
+            hit_real(&rt, &mut st, ch, j2_oid, (j2_max / 4).max(1));
+            hit_real(&rt, &mut st, ch, j2_oid, (j2_max / 3).max(1));
+            hit_real(&rt, &mut st, ch, j2_oid, 100);
+            assert!(st.npc_world.has_living_quest_spawn(ch, 337, 5169));
+            let musfel_oid = find_npc(&st, ch, Some(337), 5169);
+            kill_real(&rt, &mut st, ch, musfel_oid);
+            talk_real(&rt, &mut st, conn, ch, 7678, 337, "helton_mark");
+            talk_real(&rt, &mut st, conn, ch, 7753, 337, "phase_3");
+            talk_real(&rt, &mut st, conn, ch, 7754, 337, "gilmore_go");
+
+            // Dragon Valley real Cave Maiden kills -> dynamic Abyssal Jewel 3 (5167) -> fragment 3 -> Portal Stone (3865).
+            for _ in 0..200 {
+                if st.npc_world.has_living_quest_spawn(ch, 337, 5167) {
+                    break;
+                }
+                let oid = match find_any_living_mob(&st, 134) {
+                    Some(oid) => oid,
+                    None => {
+                        if !respawn_mob(&mut st, 134) {
+                            break;
+                        }
+                        let Some(oid) = find_any_living_mob(&st, 134) else {
+                            break;
+                        };
+                        oid
+                    }
+                };
+                kill_real(&rt, &mut st, ch, oid);
+            }
+            let j3_oid = find_npc(&st, ch, Some(337), 5167);
+            kill_real(&rt, &mut st, ch, j3_oid);
+            assert_eq!(item_count(&rt, ch, 3861), 1);
+            talk_real(&rt, &mut st, conn, ch, 7755, 337, "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 337).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 3865), 1, "Q337 must award Portal Stone (3865)");
+        }
+
+        // 3. Q348 An Arrogant Search (money branch -> 9 Blooded Fabrics via real combat hits)
+        //    + Q234 live Baium attack through `combat::apply_damage_to_npc` on real spawned Baium (12372).
+        {
+            let (_d, rt, conn, ch, _obj) = setup_quest_runtime(75);
+            // Supply store-bought potions (1539 x1, 1831 x5) required by Hanellin's recipe step.
+            {
+                let mut db = rt.store.lock().unwrap();
+                for (iid, qty) in [(1539u32, 1i64), (1831u32, 5i64)] {
+                    let wire = rt.world_data.item_wire.get(&iid).unwrap().clone();
+                    db.add_item(ch, AddItemSpec {
+                        self_id: iid, name: wire.name, amount: qty, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+                    }).unwrap();
+                }
+            }
+            let mut st = rt.state.lock().unwrap();
+            register_player(&mut st, conn, ch);
+            populate_world(&rt, &mut st);
+            talk_real(&rt, &mut st, conn, ch, 7864, 348, "start");
+            kill_until_drop(&rt, &mut st, ch, 657, 4287, 1);
+            talk_real(&rt, &mut st, conn, ch, 7864, 348, "take_letters");
+            talk_real(&rt, &mut st, conn, ch, 8001, 348, "claudia_ack");
+            talk_real(&rt, &mut st, conn, ch, 7978, 348, "spawn_elberoth");
+            let elb_oid = find_npc(&st, ch, Some(348), 5182);
+            kill_real(&rt, &mut st, ch, elb_oid);
+            talk_real(&rt, &mut st, conn, ch, 7978, 348, "open_ark_2");
+            talk_real(&rt, &mut st, conn, ch, 7645, 348, "martien_ack");
+            talk_real(&rt, &mut st, conn, ch, 7979, 348, "spawn_shadowfang");
+            let sf_oid = find_npc(&st, ch, Some(348), 5183);
+            kill_real(&rt, &mut st, ch, sf_oid);
+            talk_real(&rt, &mut st, conn, ch, 7979, 348, "open_ark_3");
+            talk_real(&rt, &mut st, conn, ch, 7144, 348, "harne_ack");
+            talk_real(&rt, &mut st, conn, ch, 7980, 348, "spawn_angel_killer");
+            let ak_oid = find_npc(&st, ch, Some(348), 5184);
+            kill_real(&rt, &mut st, ch, ak_oid);
+            talk_real(&rt, &mut st, conn, ch, 7980, 348, "take_key_1");
+            talk_real(&rt, &mut st, conn, ch, 7977, 348, "open_ark_1");
+            talk_real(&rt, &mut st, conn, ch, 7864, 348, "deliver_relics");
+            talk_real(&rt, &mut st, conn, ch, 7864, 348, "branch_money");
+            let plat_oid = find_any_living_mob(&st, 828).expect("real spawned Platinum Tribe Shaman 828");
+            for _ in 0..400 {
+                if item_count(&rt, ch, 4295) >= 1 {
+                    break;
+                }
+                hit_real(&rt, &mut st, ch, plat_oid, 1);
+            }
+            assert_eq!(item_count(&rt, ch, 4295), 1);
+            talk_real(&rt, &mut st, conn, ch, 7864, 348, "take_nine_fabrics");
+            assert_eq!(item_count(&rt, ch, 4294), 9);
+            assert!(item_count(&rt, ch, 57) >= 49_000);
+            let angel_oid = find_any_living_mob(&st, 830).expect("real spawned Guardian Angel 830");
+            for _ in 0..3000 {
+                if item_count(&rt, ch, 4294) == 0 {
+                    break;
+                }
+                hit_real(&rt, &mut st, ch, angel_oid, 1);
+            }
+            assert_eq!(item_count(&rt, ch, 4295), 9, "all 9 White Fabrics must convert to Blooded Fabric (4295)");
+            talk_real(&rt, &mut st, conn, ch, 7864, 348, "finish_money");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 348).unwrap().state, "created");
+            assert_eq!(item_count(&rt, ch, 4295), 9, "Blooded Fabrics must persist after Q348 completion");
+            let bonus_ids: &[u32] = &[
+                1872, 1874, 1879, 1881, 1887, 1888, 4042, 4104, 4105, 4106, 4107, 4108, 4109,
+                4110, 4111, 4112, 4113, 4114, 4115, 4117, 4118, 4119, 4120, 4121,
+            ];
+            assert!(
+                bonus_ids.iter().any(|&id| item_count(&rt, ch, id) > 0),
+                "Q348 money branch completion must grant one material/part bonus"
+            );
+
+            // Q234 live Baium attack hook routed through `combat::apply_damage_to_npc` on real spawned Baium (12372).
+            {
+                let mut db = rt.store.lock().unwrap();
+                let mut vars = BTreeMap::new();
+                vars.insert("cond".to_string(), "8".to_string());
+                let _ = db.apply_quest_step(ch, 234, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
+                let wire = rt.world_data.item_wire.get(&4665).unwrap().clone();
+                db.add_item(ch, AddItemSpec {
+                    self_id: 4665, name: wire.name, amount: 1, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+                }).unwrap();
+            }
+            st.sessions.get_mut(&conn).unwrap().quest_states_loaded = false;
+            let baium_oid = find_any_living_mob(&st, 12372).expect("real spawned Baium 12372");
+            hit_real(&rt, &mut st, ch, baium_oid, 50);
+            assert_eq!(item_count(&rt, ch, 4665), 0);
+            assert_eq!(item_count(&rt, ch, 4673), 1, "attacking real Baium (12372) must yield Red Pipette Knife (4673)");
         }
     }
 }
