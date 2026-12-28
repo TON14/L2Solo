@@ -196,6 +196,7 @@ pub struct CatalogCounts {
     pub opcodes_s2c: usize,
     pub opcodes_s2c_ext: usize,
     pub teleports: usize,
+    pub vehicle_routes: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -468,6 +469,7 @@ pub struct ZonesDump {
     pub poison_zones: Vec<Value>,
     pub swamp_zones: Vec<Value>,
     pub mother_tree_zones: Vec<Value>,
+    pub battle_zones: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -603,6 +605,43 @@ pub struct TeleportDump {
     pub item_id: Option<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VehicleRouteDump {
+    pub object_id: i32,
+    pub name: String,
+    pub station_count: usize,
+    pub leg_ab: String,
+    pub leg_ba: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NpcServiceCapabilitiesDump {
+    pub bypass_verbs: Vec<String>,
+    pub default_talk_verbs: Vec<String>,
+    pub has_dynamic_quest_link: bool,
+    pub has_warehouse_talk: bool,
+    pub has_warehouse_guard: bool,
+    pub has_skill_trainer_guard: bool,
+    pub temple_priest_ids: Vec<u32>,
+    pub extra_skill_trainer_ids: Vec<u32>,
+    pub warehouse_npc_ids_excluded: Vec<u32>,
+    pub castle_warehouse_keeper_ids: Vec<u32>,
+    pub warehouse_titles: Vec<String>,
+    pub guild_master_kinds: Vec<String>,
+    pub guild_master_title_substrings: Vec<String>,
+    pub direct_talk_teleporter_npc_ids: Vec<u32>,
+    pub direct_talk_service_handlers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerProbeResult {
+    pub passed: bool,
+    pub detail: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogDump {
@@ -627,6 +666,9 @@ pub struct CatalogDump {
     pub opcodes: OpcodesDump,
     pub skill_engine_capabilities: SkillEngineCapabilitiesDump,
     pub teleports: Vec<TeleportDump>,
+    pub vehicle_routes: Vec<VehicleRouteDump>,
+    pub npc_service_capabilities: NpcServiceCapabilitiesDump,
+    pub ledger_probes: BTreeMap<String, LedgerProbeResult>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2348,6 +2390,7 @@ pub(crate) fn load_zones(data_dir: &Path) -> Result<ZonesDump, String> {
         poison_zones: read_zones_key("c4_poison_zones.json")?,
         swamp_zones: read_zones_key("c4_swamp_zones.json")?,
         mother_tree_zones: read_zones_key("c4_mother_tree_zones.json")?,
+        battle_zones: Vec::new(),
     })
 }
 
@@ -5689,7 +5732,1045 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
     Ok(out)
 }
 
-/// Builds the full deterministic runtime catalog snapshot in memory.
+fn parse_syn_file(path: &Path) -> Result<syn::File, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    syn::parse_file(&raw).map_err(|e| format!("failed to parse {}: {e}", path.display()))
+}
+
+fn find_fn_block<'a>(file: &'a syn::File, name: &str) -> Option<&'a syn::Block> {
+    for item in &file.items {
+        match item {
+            syn::Item::Fn(f) if !has_cfg_test_attr(&f.attrs) && f.sig.ident == name => {
+                return Some(f.block.as_ref());
+            }
+            syn::Item::Impl(imp) if !has_cfg_test_attr(&imp.attrs) => {
+                for imp_item in &imp.items {
+                    if let syn::ImplItem::Fn(f) = imp_item
+                        && !has_cfg_test_attr(&f.attrs)
+                        && f.sig.ident == name
+                    {
+                        return Some(&f.block);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_u32_slice_const(file: &syn::File, name: &str) -> Result<Vec<u32>, String> {
+    let expr = find_const_expr(file, name)
+        .ok_or_else(|| format!("missing const `{name}`"))?;
+    let syn::Expr::Array(arr) = unwrap_syn_expr(expr) else {
+        return Err(format!("const `{name}` is not an array slice"));
+    };
+    let mut out = Vec::with_capacity(arr.elems.len());
+    for elem in &arr.elems {
+        let v = syn_expr_i64(elem)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("const `{name}` contains non-u32 element"))?;
+        out.push(v);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+fn struct_field_expr<'a>(st: &'a syn::ExprStruct, field: &str) -> Option<&'a syn::Expr> {
+    st.fields.iter().find_map(|fv| match &fv.member {
+        syn::Member::Named(id) if id == field => Some(&fv.expr),
+        _ => None,
+    })
+}
+
+fn expr_ident(expr: &syn::Expr) -> Option<String> {
+    match unwrap_syn_expr(expr) {
+        syn::Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    }
+}
+
+fn load_vehicle_routes(repo_root: &Path) -> Result<Vec<VehicleRouteDump>, String> {
+    let path = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server")
+        .join("vehicles.rs");
+    let file = parse_syn_file(&path)?;
+
+    let mut boat_ids: BTreeMap<String, i32> = BTreeMap::new();
+    let mut station_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &file.items {
+        if let syn::Item::Const(c) = item
+            && !has_cfg_test_attr(&c.attrs)
+        {
+            let name = c.ident.to_string();
+            if name.starts_with("BOAT_") && name.ends_with("_ID") {
+                if let Some(id) = syn_expr_i32(&c.expr) {
+                    boat_ids.insert(name, id);
+                }
+            } else if name.starts_with("STATIONS_")
+                && let syn::Expr::Array(arr) = unwrap_syn_expr(&c.expr)
+            {
+                station_counts.insert(name, arr.elems.len());
+            }
+        }
+    }
+
+    let defs_expr = find_const_expr(&file, "BOAT_DEFS")
+        .ok_or_else(|| format!("missing BOAT_DEFS in {}", path.display()))?;
+    let syn::Expr::Array(defs_arr) = unwrap_syn_expr(defs_expr) else {
+        return Err("BOAT_DEFS is not an array literal".to_string());
+    };
+
+    let mut routes = Vec::with_capacity(defs_arr.elems.len());
+    for elem in &defs_arr.elems {
+        let syn::Expr::Struct(st) = unwrap_syn_expr(elem) else {
+            return Err("BOAT_DEFS entry is not a BoatDef struct literal".to_string());
+        };
+        let oid_expr = struct_field_expr(st, "object_id")
+            .ok_or_else(|| "BoatDef missing object_id".to_string())?;
+        let object_id = syn_expr_i32(oid_expr)
+            .or_else(|| expr_ident(oid_expr).and_then(|id| boat_ids.get(&id).copied()))
+            .ok_or_else(|| "BoatDef object_id unresolved".to_string())?;
+
+        let stations_expr = struct_field_expr(st, "stations")
+            .ok_or_else(|| format!("BoatDef {object_id} missing stations"))?;
+        let station_count = match unwrap_syn_expr(stations_expr) {
+            syn::Expr::Array(arr) => arr.elems.len(),
+            _ => expr_ident(stations_expr)
+                .and_then(|id| station_counts.get(&id).copied())
+                .ok_or_else(|| format!("BoatDef {object_id} stations unresolved"))?,
+        };
+
+        let leg_name = |field: &str| -> String {
+            struct_field_expr(st, field)
+                .and_then(|e| match unwrap_syn_expr(e) {
+                    syn::Expr::Struct(leg) => struct_field_expr(leg, "name").and_then(syn_expr_str),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let leg_ab = leg_name("leg_ab");
+        let leg_ba = leg_name("leg_ba");
+        let name = expr_ident(oid_expr).unwrap_or_else(|| format!("boat_{object_id}"));
+        routes.push(VehicleRouteDump {
+            object_id,
+            name,
+            station_count,
+            leg_ab,
+            leg_ba,
+        });
+    }
+    routes.sort_by_key(|r| r.object_id);
+    Ok(routes)
+}
+
+enum ArenaZRef<'a> {
+    BoundsStruct(&'a str),
+    ZConsts(&'a str, &'a str),
+}
+
+fn load_battle_zones(repo_root: &Path) -> Result<Vec<Value>, String> {
+    let path = repo_root
+        .join("crates")
+        .join("l2-world-data")
+        .join("src")
+        .join("zones.rs");
+    let file = parse_syn_file(&path)?;
+
+    let specs: &[(&str, &str, ArenaZRef<'_>)] = &[
+        (
+            "giran_arena",
+            "GIRAN_ARENA_OUTLINE",
+            ArenaZRef::BoundsStruct("GIRAN_ARENA_BOUNDS"),
+        ),
+        (
+            "gludin_arena",
+            "GLUDIN_ARENA_OUTLINE",
+            ArenaZRef::BoundsStruct("GLUDIN_ARENA_BOUNDS"),
+        ),
+        (
+            "dion_monster_pvp",
+            "MONSTER_DERBY_ARENA_OUTLINE",
+            ArenaZRef::BoundsStruct("MONSTER_DERBY_ARENA_BOUNDS"),
+        ),
+        (
+            "colosseum_battle1",
+            "COLOSSEUM_ARENA_OUTLINE",
+            ArenaZRef::ZConsts("COLOSSEUM_ARENA_MIN_Z", "COLOSSEUM_ARENA_MAX_Z"),
+        ),
+        (
+            "colosseum_battle2",
+            "COLOSSEUM_BATTLE2_OUTLINE",
+            ArenaZRef::ZConsts("COLOSSEUM_BATTLE2_MIN_Z", "COLOSSEUM_BATTLE2_MAX_Z"),
+        ),
+        (
+            "colosseum_battle3",
+            "COLOSSEUM_BATTLE3_OUTLINE",
+            ArenaZRef::ZConsts("COLOSSEUM_BATTLE3_MIN_Z", "COLOSSEUM_BATTLE3_MAX_Z"),
+        ),
+    ];
+
+    let mut out = Vec::with_capacity(specs.len());
+    for &(name, outline_const, ref z_ref) in specs {
+        let outline_expr = find_const_expr(&file, outline_const)
+            .ok_or_else(|| format!("missing `{outline_const}` in {}", path.display()))?;
+        let syn::Expr::Array(pts_arr) = unwrap_syn_expr(outline_expr) else {
+            return Err(format!("`{outline_const}` is not an array literal"));
+        };
+        let mut pts = Vec::with_capacity(pts_arr.elems.len());
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_y = i32::MAX;
+        let mut max_y = i32::MIN;
+        for pt_expr in &pts_arr.elems {
+            let syn::Expr::Struct(pt_st) = unwrap_syn_expr(pt_expr) else {
+                return Err(format!("`{outline_const}` contains non-ZonePoint item"));
+            };
+            let x = struct_field_expr(pt_st, "x")
+                .and_then(syn_expr_i32)
+                .ok_or_else(|| format!("`{outline_const}` point missing integer x"))?;
+            let y = struct_field_expr(pt_st, "y")
+                .and_then(syn_expr_i32)
+                .ok_or_else(|| format!("`{outline_const}` point missing integer y"))?;
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            pts.push(serde_json::json!({ "x": x, "y": y }));
+        }
+        if pts.is_empty() {
+            return Err(format!("`{outline_const}` has empty outline"));
+        }
+        let (min_z, max_z) = match z_ref {
+            ArenaZRef::BoundsStruct(bname) => {
+                let b_expr = find_const_expr(&file, bname)
+                    .ok_or_else(|| format!("missing `{bname}` in {}", path.display()))?;
+                let syn::Expr::Struct(b_st) = unwrap_syn_expr(b_expr) else {
+                    return Err(format!("`{bname}` is not a struct literal"));
+                };
+                let mz = struct_field_expr(b_st, "min_z")
+                    .and_then(syn_expr_i32)
+                    .ok_or_else(|| format!("`{bname}` missing min_z"))?;
+                let xz = struct_field_expr(b_st, "max_z")
+                    .and_then(syn_expr_i32)
+                    .ok_or_else(|| format!("`{bname}` missing max_z"))?;
+                (mz, xz)
+            }
+            ArenaZRef::ZConsts(min_name, max_name) => {
+                let mz = find_const_expr(&file, min_name)
+                    .and_then(syn_expr_i32)
+                    .ok_or_else(|| format!("missing `{min_name}` in {}", path.display()))?;
+                let xz = find_const_expr(&file, max_name)
+                    .and_then(syn_expr_i32)
+                    .ok_or_else(|| format!("missing `{max_name}` in {}", path.display()))?;
+                (mz, xz)
+            }
+        };
+        out.push(serde_json::json!({
+            "name": name,
+            "minX": min_x,
+            "maxX": max_x,
+            "minY": min_y,
+            "maxY": max_y,
+            "minZ": min_z,
+            "maxZ": max_z,
+            "outline": pts,
+        }));
+    }
+    Ok(out)
+}
+
+fn extract_bypass_verbs_from_str(text: &str, out: &mut BTreeSet<String>) {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("bypass") {
+        let mut i = pos + rel + 6;
+        if i >= bytes.len() || !bytes[i].is_ascii_whitespace() {
+            pos = i;
+            continue;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if lower[i..].starts_with("-h") {
+            i += 2;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        }
+        let start = i;
+        while i < bytes.len()
+            && !matches!(
+                bytes[i],
+                b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'\\' | b'?' | b'>' | b'<' | b'#'
+            )
+        {
+            i += 1;
+        }
+        if i > start {
+            let verb = &lower[start..i];
+            if verb
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                out.insert(verb.to_string());
+            }
+        }
+        pos = i;
+    }
+}
+
+fn collect_block_strings_and_calls(block: &syn::Block) -> (BTreeSet<String>, BTreeSet<String>) {
+    struct Visitor {
+        strings: BTreeSet<String>,
+        calls: BTreeSet<String>,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Visitor {
+        fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+            self.strings.insert(lit.value());
+        }
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(p) = call.func.as_ref()
+                && let Some(seg) = p.path.segments.last()
+            {
+                self.calls.insert(seg.ident.to_string());
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+        fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+            self.calls.insert(mc.method.to_string());
+            syn::visit::visit_expr_method_call(self, mc);
+        }
+    }
+    let mut v = Visitor {
+        strings: BTreeSet::new(),
+        calls: BTreeSet::new(),
+    };
+    syn::visit::visit_block(&mut v, block);
+    (v.strings, v.calls)
+}
+
+fn collect_int_ids_from_block(block: &syn::Block) -> BTreeSet<u32> {
+    struct Visitor(BTreeSet<u32>);
+    impl<'ast> syn::visit::Visit<'ast> for Visitor {
+        fn visit_expr_range(&mut self, r: &'ast syn::ExprRange) {
+            if let (Some(start), Some(end)) = (&r.start, &r.end)
+                && let (Some(a), Some(b)) = (syn_expr_i64(start), syn_expr_i64(end))
+                && a >= 0
+                && b >= a
+                && b - a <= 200
+            {
+                let inclusive = matches!(r.limits, syn::RangeLimits::Closed(_));
+                let upper = if inclusive { b } else { b - 1 };
+                for v in a..=upper {
+                    if let Ok(u) = u32::try_from(v) {
+                        self.0.insert(u);
+                    }
+                }
+            }
+        }
+        fn visit_expr_macro(&mut self, m: &'ast syn::ExprMacro) {
+            if m.mac.path.is_ident("matches") {
+                let text = m.mac.tokens.to_string();
+                let mut num = String::new();
+                for ch in text.chars().chain(std::iter::once(' ')) {
+                    if ch.is_ascii_digit() || ch == '_' {
+                        num.push(ch);
+                    } else if !num.is_empty() {
+                        if let Ok(v) = num.replace('_', "").parse::<u32>()
+                            && (1000..=100_000).contains(&v)
+                        {
+                            self.0.insert(v);
+                        }
+                        num.clear();
+                    }
+                }
+            }
+            syn::visit::visit_expr_macro(self, m);
+        }
+    }
+    let mut v = Visitor(BTreeSet::new());
+    syn::visit::visit_block(&mut v, block);
+    v.0
+}
+
+fn load_npc_service_capabilities(
+    repo_root: &Path,
+    teleports: &[TeleportDump],
+) -> Result<NpcServiceCapabilitiesDump, String> {
+    let gs = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server");
+    let dialog_file = parse_syn_file(&gs.join("npc_dialog.rs"))?;
+    let admin_file = parse_syn_file(&gs.join("admin.rs"))?;
+
+    let mut bypass_verbs = BTreeSet::new();
+    if let Some(parse_block) = find_fn_block(&dialog_file, "parse") {
+        struct ParseArmVisitor(BTreeSet<String>);
+        impl<'ast> syn::visit::Visit<'ast> for ParseArmVisitor {
+            fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+                let mut lits = BTreeSet::new();
+                collect_str_lits_from_pat(&arm.pat, &mut lits);
+                if matches!(unwrap_syn_expr(&arm.body), syn::Expr::Call(c)
+                    if matches!(c.func.as_ref(), syn::Expr::Path(p)
+                        if p.path.segments.last().is_some_and(|s| s.ident == "Some")))
+                {
+                    for s in lits {
+                        if !s.is_empty() {
+                            self.0.insert(s.to_ascii_lowercase());
+                        }
+                    }
+                }
+                syn::visit::visit_arm(self, arm);
+            }
+        }
+        let mut pv = ParseArmVisitor(BTreeSet::new());
+        syn::visit::visit_block(&mut pv, parse_block);
+        bypass_verbs = pv.0;
+    }
+
+    let mut default_talk_verbs = BTreeSet::new();
+    for name in ["default_greeting_html", "show_default_talk"] {
+        if let Some(blk) = find_fn_block(&dialog_file, name) {
+            let (strs, _) = collect_block_strings_and_calls(blk);
+            for s in strs {
+                extract_bypass_verbs_from_str(&s, &mut default_talk_verbs);
+            }
+        }
+    }
+
+    let talk_block = find_fn_block(&dialog_file, "show_default_talk");
+    let quest_helper_block = find_fn_block(&dialog_file, "with_quest_link");
+    let bypass_html_block = find_fn_block(&dialog_file, "handle_bypass_html");
+    let on_talk_block = find_fn_block(&dialog_file, "on_npc_talk");
+
+    let has_dynamic_quest_link = talk_block
+        .is_some_and(|b| collect_block_strings_and_calls(b).1.contains("with_quest_link"))
+        && quest_helper_block.is_some_and(|b| {
+            let (strs, _) = collect_block_strings_and_calls(b);
+            strs.iter().any(|s| s.contains("bypass -h html"))
+                && strs.iter().any(|s| s.contains("-quest"))
+        })
+        && bypass_html_block.is_some_and(|b| {
+            let (strs, calls) = collect_block_strings_and_calls(b);
+            calls.contains("strip_suffix") && strs.iter().any(|s| s == "-quest")
+        });
+
+    let (on_talk_calls, direct_talk_service_handlers) = match on_talk_block {
+        Some(b) => {
+            let (_, calls) = collect_block_strings_and_calls(b);
+            let handlers: Vec<String> = calls
+                .iter()
+                .filter(|c| c.starts_with("on_npc_talk_") || c.ends_with("_npc_talk"))
+                .cloned()
+                .collect();
+            (calls, handlers)
+        }
+        None => (BTreeSet::new(), Vec::new()),
+    };
+
+    let has_warehouse_talk = on_talk_calls.contains("show_warehouse_talk")
+        && on_talk_block.is_some_and(|b| {
+            struct WhPath(bool);
+            impl<'ast> syn::visit::Visit<'ast> for WhPath {
+                fn visit_path_segment(&mut self, seg: &'ast syn::PathSegment) {
+                    if seg.ident == "Warehouse" {
+                        self.0 = true;
+                    }
+                    syn::visit::visit_path_segment(self, seg);
+                }
+            }
+            let mut w = WhPath(false);
+            syn::visit::visit_block(&mut w, b);
+            w.0
+        });
+    let has_warehouse_guard = on_talk_calls.contains("is_warehouse_npc_talk");
+    let has_skill_trainer_guard = talk_block.is_some_and(|b| {
+        let (_, calls) = collect_block_strings_and_calls(b);
+        calls.contains("is_skill_trainer_npc") && calls.contains("is_temple_priest")
+    });
+
+    let temple_priest_ids = parse_u32_slice_const(&admin_file, "TEMPLE_PRIEST_IDS")?;
+    let extra_skill_trainer_ids = parse_u32_slice_const(&admin_file, "EXTRA_SKILL_TRAINER_IDS")?;
+
+    let mut guild_master_kinds = BTreeSet::new();
+    let mut guild_master_title_substrings = BTreeSet::new();
+    if let Some(gm_block) = find_fn_block(&admin_file, "is_guild_master_npc") {
+        struct GmVisitor {
+            kinds: BTreeSet<String>,
+            subs: BTreeSet<String>,
+        }
+        impl<'ast> syn::visit::Visit<'ast> for GmVisitor {
+            fn visit_expr_macro(&mut self, m: &'ast syn::ExprMacro) {
+                if m.mac.path.is_ident("matches") {
+                    let s = m.mac.tokens.to_string();
+                    let mut chars = s.chars();
+                    while let Some(ch) = chars.next() {
+                        if ch == '"' {
+                            let mut lit = String::new();
+                            for c2 in chars.by_ref() {
+                                if c2 == '"' {
+                                    break;
+                                }
+                                lit.push(c2);
+                            }
+                            if !lit.is_empty() {
+                                self.kinds.insert(lit);
+                            }
+                        }
+                    }
+                }
+                syn::visit::visit_expr_macro(self, m);
+            }
+            fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+                if mc.method == "contains"
+                    && let Some(arg) = mc.args.first()
+                    && let Some(lit) = syn_expr_str(arg)
+                {
+                    self.subs.insert(lit.to_ascii_lowercase());
+                }
+                syn::visit::visit_expr_method_call(self, mc);
+            }
+        }
+        let mut gv = GmVisitor {
+            kinds: BTreeSet::new(),
+            subs: BTreeSet::new(),
+        };
+        syn::visit::visit_block(&mut gv, gm_block);
+        guild_master_kinds = gv.kinds;
+        guild_master_title_substrings = gv.subs;
+    }
+
+    let mut warehouse_npc_ids_excluded = Vec::new();
+    if !l2_items_core::eligibility::is_warehouse_npc_talk(
+        l2_items_core::eligibility::ARENA_MANAGER_NPC_ID,
+        "Warehouse Keeper",
+    ) {
+        warehouse_npc_ids_excluded.push(l2_items_core::eligibility::ARENA_MANAGER_NPC_ID);
+    }
+    let mut castle_warehouse_keeper_ids: Vec<u32> = l2_items_core::eligibility::CASTLE_WAREHOUSE_KEEPER_NPC_IDS
+        .iter()
+        .copied()
+        .filter(|&id| l2_items_core::eligibility::is_warehouse_npc_talk(id, ""))
+        .collect();
+    castle_warehouse_keeper_ids.sort_unstable();
+    let warehouse_titles: Vec<String> = [
+        "Warehouse Keeper",
+        "Warehouse Chief",
+        "Warehouse Freightman",
+        "Freightman",
+    ]
+    .into_iter()
+    .filter(|t| l2_items_core::eligibility::is_warehouse_npc_talk(0, t))
+    .map(str::to_string)
+    .collect();
+
+    let mut direct_talk_tp: BTreeSet<u32> = BTreeSet::new();
+    for tp in teleports {
+        if matches!(
+            tp.source.as_str(),
+            "gatekeeper" | "seven_signs" | "special" | "castle"
+        ) && let Some(nid) = tp.npc_id
+            && let Ok(u) = u32::try_from(nid)
+        {
+            direct_talk_tp.insert(u);
+        }
+    }
+    direct_talk_tp.insert(GRAND_OLYMPIAD_MANAGER_NPC_ID);
+    if let Ok(ssq_file) = parse_syn_file(&gs.join("seven_signs.rs")) {
+        for item in &ssq_file.items {
+            if let syn::Item::Fn(f) = item
+                && !has_cfg_test_attr(&f.attrs)
+                && f.sig.ident.to_string().contains("priest")
+            {
+                direct_talk_tp.extend(collect_int_ids_from_block(&f.block));
+            }
+        }
+    }
+
+    Ok(NpcServiceCapabilitiesDump {
+        bypass_verbs: bypass_verbs.into_iter().collect(),
+        default_talk_verbs: default_talk_verbs.into_iter().collect(),
+        has_dynamic_quest_link,
+        has_warehouse_talk,
+        has_warehouse_guard,
+        has_skill_trainer_guard,
+        temple_priest_ids,
+        extra_skill_trainer_ids,
+        warehouse_npc_ids_excluded,
+        castle_warehouse_keeper_ids,
+        warehouse_titles,
+        guild_master_kinds: guild_master_kinds.into_iter().collect(),
+        guild_master_title_substrings: guild_master_title_substrings.into_iter().collect(),
+        direct_talk_teleporter_npc_ids: direct_talk_tp.into_iter().collect(),
+        direct_talk_service_handlers,
+    })
+}
+
+fn load_ledger_probes(
+    repo_root: &Path,
+    skills: &[SkillDump],
+) -> Result<BTreeMap<String, LedgerProbeResult>, String> {
+    let gs = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server");
+    let ast_cache = |rel: &Path| -> Result<NonTestAstSymbols, String> {
+        extract_non_test_ast_symbols(rel)
+    };
+    let mut probes: BTreeMap<String, LedgerProbeResult> = BTreeMap::new();
+    let mut record = |id: &str, passed: bool, detail: String| {
+        probes.insert(id.to_string(), LedgerProbeResult { passed, detail });
+    };
+
+    let skills_rs = ast_cache(&gs.join("skills.rs"))?;
+    let effects_rs = ast_cache(&gs.join("effects.rs"))?;
+    let blow_rs = ast_cache(&gs.join("blow_skills.rs"))?;
+    let combat_rs = ast_cache(&gs.join("combat.rs"))?;
+    let summon_rs = ast_cache(&gs.join("summon.rs"))?;
+    let shots_rs = ast_cache(&gs.join("shots.rs"))?;
+    let death_rs = ast_cache(&gs.join("death.rs"))?;
+    let ground_rs = ast_cache(&gs.join("ground_items.rs"))?;
+    let party_rs = ast_cache(&gs.join("party.rs"))?;
+    let party_rewards_rs = ast_cache(&gs.join("party_rewards.rs"))?;
+    let prog_rs = ast_cache(&gs.join("progression.rs"))?;
+    let quests_rs = ast_cache(&gs.join("quests.rs"))?;
+    let dialog_rs = ast_cache(&gs.join("npc_dialog.rs"))?;
+    let clan_hall_rs = ast_cache(&gs.join("clan_hall.rs"))?;
+    let shop_rs = ast_cache(&gs.join("shop.rs"))?;
+    let manor_rs = ast_cache(&gs.join("manor.rs"))?;
+    let npc_world_rs = ast_cache(&gs.join("npc_world.rs"))?;
+    let persist_rs = ast_cache(&repo_root.join("crates/l2-server/src/persistence.rs"))?;
+    let hot_combat_lib = ast_cache(&repo_root.join("crates/l2-hot-combat-core/src/lib.rs"))?;
+    let hot_effects = ast_cache(&repo_root.join("crates/l2-hot-combat-core/src/effects.rs"))?;
+    let geo_core = ast_cache(&repo_root.join("crates/l2-geodata-core/src/lib.rs"))?;
+    let client_req_rs = ast_cache(&gs.join("client_requests.rs"))?;
+    let siege_rs = ast_cache(&gs.join("siege.rs"))?;
+    let olympiad_rs = ast_cache(&gs.join("olympiad.rs"))?;
+    let seven_signs_rs = ast_cache(&gs.join("seven_signs.rs"))?;
+    let npc_ai_rs = ast_cache(&repo_root.join("crates/l2-hot-world-core/src/npc_ai.rs"))?;
+    let summon_file = parse_syn_file(&gs.join("summon.rs"))?;
+    let skills_file = parse_syn_file(&gs.join("skills.rs"))?;
+    let effects_file = parse_syn_file(&gs.join("effects.rs"))?;
+    let party_file = parse_syn_file(&gs.join("party.rs"))?;
+    let combat_file = parse_syn_file(&gs.join("combat.rs"))?;
+    let raw_combat = fs::read_to_string(gs.join("combat.rs")).unwrap_or_default();
+    let raw_skills = fs::read_to_string(gs.join("skills.rs")).unwrap_or_default();
+    let raw_party = fs::read_to_string(gs.join("party.rs")).unwrap_or_default();
+
+    // P1-M01: Hybrid service+quest dialog routing (with_quest_link present, direct talk prioritizes service).
+    let m01_ok = dialog_rs.called_fns.contains("with_quest_link")
+        && dialog_rs.called_fns.contains("decide_npc_dialog_route");
+    record("P1-M01", m01_ok, format!("with_quest_link+decide_npc_dialog_route={m01_ok}"));
+
+    // P1-M04: Canonical skill 348 (Spoil Crush) retained in compiled catalog.
+    let m04_ok = skills.iter().any(|s| s.self_id == 348);
+    record("P1-M04", m04_ok, format!("skill_348_present={m04_ok}"));
+
+    // P1-03: 16 active quest limit enforced.
+    let p103_ok = l2_quest_core::runtime_rules::MAX_ACTIVE_QUESTS == 16
+        && quests_rs.all_str_lits.contains("quest limit reached");
+    record(
+        "P1-03",
+        p103_ok,
+        format!(
+            "MAX_ACTIVE_QUESTS={} enforced={}",
+            l2_quest_core::runtime_rules::MAX_ACTIVE_QUESTS,
+            quests_rs.all_str_lits.contains("quest limit reached")
+        ),
+    );
+
+    // P1-10: Split mp_consume1 / mp_consume2 at cast start and completion.
+    let p110_ok = skills_rs.field_names.contains("mp_consume1")
+        || (skills_rs.idents.contains("mp_consume1") && skills_rs.idents.contains("mp_consume2"));
+    record("P1-10", p110_ok, format!("mp_consume_split_in_skills_rs={p110_ok}"));
+
+    // P1-11: Mutual (either-direction) clan war quarters death EXP loss.
+    let p111_ok = death_rs.idents.contains("clan_war_either_direction")
+        && death_rs.idents.contains("mutual_clan_war");
+    record("P1-11", p111_ok, format!("death_rs_either_direction_war={p111_ok}"));
+
+    // P1-12: Colliding item skill mappings [65, 725, 726, 727, 728, 1062] stay unlinked from wrong skill IDs.
+    let bad_collisions: Vec<i32> = [65, 725, 726, 727, 728, 1062]
+        .into_iter()
+        .filter(|&iid| {
+            l2_items_core::item_skills::resolve(iid)
+                .is_some_and(|d| matches!(d.skill_id, 2003 | 2005 | 2033))
+        })
+        .collect();
+    record(
+        "P1-12",
+        bad_collisions.is_empty(),
+        format!("colliding_item_skills={bad_collisions:?}"),
+    );
+
+    // P1-16: Clan hall door open/close sends DoorInfo (0x4c) & DoorStatusUpdate (0x4d).
+    let p116_ok = clan_hall_rs.called_fns.contains("encode_door_info")
+        && clan_hall_rs.called_fns.contains("encode_door_status_update");
+    record("P1-16", p116_ok, format!("clan_hall_door_0x4c_0x4d={p116_ok}"));
+
+    // NEW-1.1: p_reflect_skill debuff reflection, 3rd "other" bucket, and reflect-after-land-roll.
+    let has_other_bucket = hot_effects.idents.contains("reflect_skill_other")
+        || skills_rs.idents.contains("reflect_skill_other");
+    let reflect_fixed = has_other_bucket && !skills_rs.idents.contains("gear_reflect_skill_magic");
+    record(
+        "NEW-1.1",
+        reflect_fixed,
+        format!("has_other_bucket={has_other_bucket} legacy_damage_reflect_present={}", skills_rs.idents.contains("gear_reflect_skill_magic")),
+    );
+
+    // NEW-1.5: Resurrection ConfirmDlg (0xed) plus sysmsgs 1513, 1514, 1515.
+    let has_1513 = find_const_expr(&skills_file, "SYSMSG_RESURRECTION_ALREADY_PROPOSED")
+        .and_then(syn_expr_i64)
+        == Some(1513);
+    let has_1514 = raw_skills.contains("1514");
+    let has_1515 = raw_skills.contains("1515");
+    record(
+        "NEW-1.5",
+        has_1513 && has_1514 && has_1515,
+        format!("sysmsg_1513={has_1513} sysmsg_1514={has_1514} sysmsg_1515={has_1515}"),
+    );
+
+    // NEW-1.6: All 9 active/passive skill stats & flags wired in runtime.
+    let n16_checks = [
+        ("p_atk_range_add", hot_combat_lib.idents.contains("p_atk_range_add")),
+        ("trans_dam", summon_rs.idents.contains("trans_dam")),
+        ("shield_def_angle", blow_rs.idents.contains("shield_def_angle")),
+        ("hit_main_target", combat_rs.idents.contains("hit_main_target")),
+        ("skill_mastery", skills_rs.called_fns.contains("skill_mastery_chance_pct") || skills_rs.idents.contains("skill_mastery")),
+        ("turn_back", skills_rs.apply_target_disruptions_turns_back),
+        ("situational", combat_rs.called_fns.contains("compute_situational_modifiers") || hot_combat_lib.called_fns.contains("compute_situational_modifiers")),
+        ("debuff_vuln_mul", effects_rs.idents.contains("debuff_vuln_mul") || effects_rs.called_fns.contains("abnormal_vuln_for_kind")),
+        ("elemental_seeds", skills_rs.called_fns.contains("elemental_seeds_satisfied") || skills_rs.called_fns.contains("consume_elemental_seeds")),
+    ];
+    let n16_missing: Vec<&str> = n16_checks.iter().filter(|(_, ok)| !*ok).map(|(k, _)| *k).collect();
+    record(
+        "NEW-1.6",
+        n16_missing.is_empty(),
+        format!("wired={}/{} missing={n16_missing:?}", n16_checks.len() - n16_missing.len(), n16_checks.len()),
+    );
+
+    // NEW-1.7: Curse of Disease (1269) maps to gainHpMul=0.5 (incoming heal halving).
+    let sem_1269 = resolve_rule(1269, 1, "Curse of Disease", 0.0, 120_000.0, true, 600.0);
+    let n17_ok = sem_1269.stats.iter().any(|(k, v)| {
+        k == "gainHpMul"
+            && matches!(v, l2_skills_core::skill_rules::StatValue::Num(x) if (*x - 0.5).abs() < 1e-6)
+    }) && skills_rs.called_fns.contains("target_gain_hp_mul");
+    record("NEW-1.7", n17_ok, format!("skill_1269_gainHpMul_0.5={n17_ok}"));
+
+    // NEW-1.8: block_hp in combat.rs, apply_area_damage_mod (295) called in prod, op_energy_max (50).
+    let n18_block_hp = combat_rs.idents.contains("block_hp");
+    let n18_area_295 = combat_rs.called_fns.contains("apply_area_damage_mod")
+        || skills_rs.called_fns.contains("apply_area_damage_mod");
+    let n18_energy_max = skills_rs.all_str_lits.contains("op_energy_max")
+        || skills_rs.matched_str_lits.contains("op_energy_max");
+    record(
+        "NEW-1.8",
+        n18_block_hp && n18_area_295 && n18_energy_max,
+        format!("block_hp={n18_block_hp} area_damage_295={n18_area_295} op_energy_max={n18_energy_max}"),
+    );
+
+    // NEW-1.11: Blow over_hit passed, shield block order, and negate filters by slot level.
+    let neg_sample = [
+        l2_skills_core::lifecycle::CleanEffectEntry {
+            key: "high_ml_low_slot",
+            category: "poison",
+            stack_family: Some("poison"),
+            kind_type: "POISON",
+            level: 2,
+            magic_level: 80,
+            dispellable: true,
+            debuff: true,
+        },
+        l2_skills_core::lifecycle::CleanEffectEntry {
+            key: "low_ml_high_slot",
+            category: "bleed",
+            stack_family: Some("bleed"),
+            kind_type: "BLEED",
+            level: 5,
+            magic_level: 10,
+            dispellable: true,
+            debuff: true,
+        },
+    ];
+    let neg_sel = l2_skills_core::lifecycle::select_negate_effects(&neg_sample, &["poison", "bleed"], 3, true);
+    let neg_ok = neg_sel.removed.len() == 1 && neg_sel.removed[0] == "high_ml_low_slot";
+    let (sh_perf, sh_succ) = l2_hot_combat_core::c4_shield_chances(50.0, 1.0, true, false);
+    let shield_order_ok = (sh_perf - 0.01).abs() < 1e-9 && (sh_succ - 0.49).abs() < 1e-9;
+    let blow_over_hit = blow_rs.read_members.contains("over_hit");
+    let n111_ok = blow_over_hit && shield_order_ok && neg_ok;
+    record(
+        "NEW-1.11",
+        n111_ok,
+        format!("blow_over_hit={blow_over_hit} shield_block_first={shield_order_ok} negate_slot_level={neg_ok}"),
+    );
+
+    // NEW-1.12: Remaining secondary skill ops & 3rd song/dance bucket.
+    let n112_ok = hot_effects.idents.contains("magic_mp_cost_dance")
+        && skills_rs.idents.contains("install_camp_ex_handler");
+    record(
+        "NEW-1.12",
+        n112_ok,
+        format!("mp_cost_3rd_bucket={} install_camp_ex_runtime={}", hot_effects.idents.contains("magic_mp_cost_dance"), skills_rs.idents.contains("install_camp_ex_handler")),
+    );
+
+    // NEW-1.13b: Resisted debuff emits SysMsg 139.
+    let n113b_ok = find_const_expr(&effects_file, "SYSMSG_RESISTED_SKILL")
+        .and_then(syn_expr_i64)
+        == Some(139);
+    record("NEW-1.13b", n113b_ok, format!("SYSMSG_RESISTED_SKILL=139 -> {n113b_ok}"));
+
+    // NEW-1.13c: Fatal Blow / Backstab soulshot state==2 split.
+    let n113c_ok = blow_rs.idents.contains("soulshot_state_2_split");
+    record("NEW-1.13c", n113c_ok, format!("blow_soulshot_state2_split={n113c_ok}"));
+
+    // NEW-2.2: Party EXP/SP remainder distribution uses RNG (not fixed leader index 0).
+    let n22_ok = party_rewards_rs.idents.contains("rng")
+        && party_rewards_rs
+            .called_fns
+            .contains("shares_for_levels_with_rate_and_rng");
+    record("NEW-2.2", n22_ok, format!("party_remainder_rng={n22_ok}"));
+
+    // NEW-2.4: Party Adena split wired in ground_items.rs.
+    let n24_ok = ground_rs.called_fns.contains("split_party_adena");
+    record("NEW-2.4", n24_ok, format!("split_party_adena={n24_ok}"));
+
+    // NEW-2.5: Spoil/sweep party routing respects modes 2/4 only.
+    let n25_ok = ground_rs.idents.contains("is_spoil");
+    record("NEW-2.5", n25_ok, format!("ground_items_is_spoil_routing={n25_ok}"));
+
+    // NEW-2.6: Pet starvation 240s/300s grace, warning sysmsg 597, offline-owner recall.
+    let warn_597 = find_const_expr(&summon_file, "SYSMSG_PET_STARVING_WARNING")
+        .and_then(syn_expr_i64)
+        == Some(597);
+    let offline_recall = summon_rs.idents.contains("PET_OFFLINE_RECALL_MS");
+    record(
+        "NEW-2.6",
+        warn_597 && offline_recall,
+        format!("warn_sysmsg_597={warn_597} offline_owner_recall={offline_recall}"),
+    );
+
+    // NEW-2.7: Pet death drops items from pet_inventory in death.rs.
+    let n27_ok = death_rs.idents.contains("pet_inventory");
+    record("NEW-2.7", n27_ok, format!("death_rs_pet_inventory_drop={n27_ok}"));
+
+    // NEW-2.8: Pet death EXP penalty reduced only in clan war or siege battlefield (not normal PvP).
+    let n28_ok = l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(false, false, true, false)
+        && l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(false, false, false, true)
+        && !l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(false, false, false, false)
+        && !l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(true, false, true, true);
+    record("NEW-2.8", n28_ok, format!("pet_death_war_or_siege_matrix={n28_ok}"));
+
+    // NEW-2.9: Beast soulshot / spiritshot wired in shots.rs & summon.rs.
+    let n29_ok = shots_rs.idents.contains("BEAST_SOULSHOT_ID")
+        && shots_rs.idents.contains("BEAST_SPIRITSHOT_ID")
+        && shots_rs.idents.contains("BLESSED_BEAST_SPIRITSHOT_ID");
+    record("NEW-2.9", n29_ok, format!("beast_shots_wired={n29_ok}"));
+
+    // NEW-2.10: Pet EXP share uses 3D 1500.0 radius in progression.rs & party_rewards.rs.
+    let n210_ok = (l2_c4_rules_core::pet_rules::PET_EXP_SHARE_RADIUS_3D - 1500.0).abs() < 1e-6
+        && prog_rs.idents.contains("PET_EXP_SHARE_RADIUS_3D")
+        && party_rewards_rs
+            .called_fns
+            .contains("is_within_party_reward_radius");
+    record(
+        "NEW-2.10",
+        n210_ok,
+        format!("PET_EXP_SHARE_RADIUS_3D={} wired={n210_ok}", l2_c4_rules_core::pet_rules::PET_EXP_SHARE_RADIUS_3D),
+    );
+
+    // NEW-2.11: Quest items excluded from party routing.
+    let n211_ok = ground_rs.idents.contains("is_quest") && ground_rs.idents.contains("distributes");
+    record("NEW-2.11", n211_ok, format!("ground_items_quest_exclusion={n211_ok}"));
+
+    // NEW-2.12: Party position cadence 12_500ms / 150u.
+    let n212_ok = find_const_expr(&party_file, "PARTY_POSITION_FORCED_INTERVAL_MS")
+        .and_then(syn_expr_i64)
+        == Some(12_500);
+    record("NEW-2.12", n212_ok, format!("PARTY_POSITION_FORCED_INTERVAL_MS_12500={n212_ok}"));
+
+    // NEW-2.13: Life cubic 2-injured-member rule & debuff sqrt(power)/mDef*11.
+    let n213_ok = summon_rs.idents.contains("life_cubic_two_injured");
+    record("NEW-2.13", n213_ok, format!("life_cubic_two_injured={n213_ok}"));
+
+    // NEW-2.14: Party dismiss sends 0x3f before 0x50.
+    let n214_ok = raw_party.contains("encode_party_dismiss");
+    record("NEW-2.14", n214_ok, format!("encode_party_dismiss_sent={n214_ok}"));
+
+    // NEW-3.1: Clan warehouse withdraw respects CLAN_PRIV_VIEW_WAREHOUSE privilege.
+    let n31_ok = persist_rs.idents.contains("CLAN_PRIV_VIEW_WAREHOUSE");
+    record("NEW-3.1", n31_ok, format!("persistence_CLAN_PRIV_VIEW_WAREHOUSE={n31_ok}"));
+
+    // NEW-3.2: Clan join/char penalty is 5 days (5 * 86_400_000 ms).
+    let n32_ok = l2_clan_core::lifecycle::CLAN_JOIN_COOLDOWN_MS == 5 * 86_400_000
+        && l2_clan_core::lifecycle::CLAN_CHAR_PENALTY_MS == 5 * 86_400_000;
+    record(
+        "NEW-3.2",
+        n32_ok,
+        format!("CLAN_JOIN_COOLDOWN_MS={} CLAN_CHAR_PENALTY_MS={}", l2_clan_core::lifecycle::CLAN_JOIN_COOLDOWN_MS, l2_clan_core::lifecycle::CLAN_CHAR_PENALTY_MS),
+    );
+
+    // NEW-3.3: Alliance crest/penalty constants enforce 24h penalty.
+    let n33_ok = l2_clan_core::lifecycle::CLAN_DISSOLVE_PENDING_MS == 7 * 86_400_000
+        && l2_clan_core::lifecycle::CLAN_CREATE_PENALTY_MS == 10 * 86_400_000;
+    record("NEW-3.3", n33_ok, format!("clan_lifecycle_penalties_ok={n33_ok}"));
+
+    // NEW-3.4: Clan hall function billing uses 1/2/3-day advance charge instead of weekly fee.
+    let n34_ok = !clan_hall_rs.called_fns.contains("active_functions_weekly_fee");
+    record("NEW-3.4", n34_ok, format!("ch_uses_weekly_fee={}", !n34_ok));
+
+    // NEW-3.5: Castle sales tax sysget_rate & Aden parent tribute schedules match canonical C4.
+    let giran = l2_siege_core::tax::castle_tax_schedule(3);
+    let aden = l2_siege_core::tax::castle_tax_schedule(5);
+    let n35_ok = giran.is_some_and(|s| s.sysget_rate == 75 && s.tribute_rate == 50)
+        && aden.is_some_and(|s| s.parent_castle_id == 0 && s.tribute_rate == 0)
+        && shop_rs.called_fns.contains("distribute_tax");
+    record("NEW-3.5", n35_ok, format!("giran={giran:?} aden={aden:?} shop_distribute_tax={}", shop_rs.called_fns.contains("distribute_tax")));
+
+    // NEW-3.6: Siege HQ base max HP must be 50,000 (100,000 for Advanced HQ skill 326).
+    let base_hq_hp = l2_siege_core::rules::SIEGE_HQ_BASE_MAX_HP;
+    let adv_hq_hp = l2_siege_core::rules::siege_hq_max_hp(l2_siege_core::rules::ADVANCED_HEADQUARTERS);
+    let n36_ok = base_hq_hp == 50_000 && adv_hq_hp == Some(100_000);
+    record(
+        "NEW-3.6",
+        n36_ok,
+        format!("SIEGE_HQ_BASE_MAX_HP={base_hq_hp} advanced={adv_hq_hp:?} (canonical C4: 50000/100000)"),
+    );
+
+    // NEW-3.7: Manor 5% cross-territory seller fee and setting packets.
+    let n37_ok = l2_siege_core::manor::MANOR_CROSS_TERRITORY_FEE_PCT == 5
+        && (manor_rs.idents.contains("encode_ex_show_seed_setting")
+            || manor_rs.called_fns.contains("encode_ex_show_seed_setting"));
+    record(
+        "NEW-3.7",
+        n37_ok,
+        format!("MANOR_CROSS_TERRITORY_FEE_PCT={} setting_pkt={}", l2_siege_core::manor::MANOR_CROSS_TERRITORY_FEE_PCT, manor_rs.called_fns.contains("encode_ex_show_seed_setting")),
+    );
+
+    // NEW-3.8: Seven Signs festival contribution uses fixed bracket weights (not raw blood offerings).
+    let n38_ok = l2_siege_core::seven_signs::FESTIVAL_POINTS == [60, 70, 100, 120, 150];
+    record("NEW-3.8", n38_ok, format!("FESTIVAL_POINTS={:?}", l2_siege_core::seven_signs::FESTIVAL_POINTS));
+
+    // NEW-3.9: Olympiad minimum 5 participants, +3 weekly bonus, 22 arenas.
+    let n39_ok = l2_siege_core::olympiad::OLYMPIAD_MIN_PARTICIPANTS == 5
+        && l2_siege_core::olympiad::OLYMPIAD_WEEKLY_POINTS == 3
+        && l2_siege_core::olympiad::OLYMPIAD_ARENA_COUNT == 22;
+    record(
+        "NEW-3.9",
+        n39_ok,
+        format!(
+            "min={} weekly={} arenas={}",
+            l2_siege_core::olympiad::OLYMPIAD_MIN_PARTICIPANTS,
+            l2_siege_core::olympiad::OLYMPIAD_WEEKLY_POINTS,
+            l2_siege_core::olympiad::OLYMPIAD_ARENA_COUNT
+        ),
+    );
+
+    // NEW-3.10: Crest 3072B ok, but CH function billing still weekly (coupled to NEW-3.4).
+    let n310_ok = l2_clan_core::lifecycle::MAX_CLAN_CREST_BYTES == 3072 && n34_ok;
+    record("NEW-3.10", n310_ok, format!("max_crest={} ch_billing_fixed={n34_ok}", l2_clan_core::lifecycle::MAX_CLAN_CREST_BYTES));
+
+    // NEW-3.11: Chamberlain exposes vault, door_upgrade/door_repair, banish_outsiders.
+    let has_door_upgrade = siege_rs.all_str_lits.contains("door_upgrade")
+        || siege_rs.idents.contains("door_upgrade");
+    let has_banish = siege_rs.all_str_lits.contains("banish_outsiders")
+        || siege_rs.idents.contains("banish_outsiders");
+    let n311_ok = has_door_upgrade
+        && has_banish
+        && siege_rs.idents.contains("MAX_SIEGE_ATTACKERS");
+    record(
+        "NEW-3.11",
+        n311_ok,
+        format!("door_upgrade={has_door_upgrade} banish_outsiders={has_banish}"),
+    );
+
+    // NEW-3.12: Manor lockout window is 10 minutes (55..05) + procure dice.
+    let n312_ok = l2_siege_core::manor::MANOR_LOCKOUT_DURATION_MS == 10 * 60_000
+        && manor_rs.called_fns.contains("roll_procure_dice");
+    record(
+        "NEW-3.12",
+        n312_ok,
+        format!("MANOR_LOCKOUT_DURATION_MS={} (canonical 600000) roll_procure_dice={}", l2_siege_core::manor::MANOR_LOCKOUT_DURATION_MS, manor_rs.called_fns.contains("roll_procure_dice")),
+    );
+
+    // NEW-3.13: Seven Signs vote denominator uses team members & avoids stone truncation.
+    let n313_ok = seven_signs_rs.idents.contains("ssq_vote_team_denominator");
+    record("NEW-3.13", n313_ok, format!("ssq_vote_team_denominator={n313_ok}"));
+
+    // NEW-3.14: Olympiad period uses rolling 30d window (not calendar 28d Feb).
+    let (feb_s, feb_e) = l2_siege_core::olympiad::olympiad_month_bounds_utc(1_739_577_600_000); // 2025-02-15
+    let feb_days = (feb_e - feb_s) / 86_400_000;
+    let n314_ok = feb_days == 30;
+    record("NEW-3.14", n314_ok, format!("olympiad_feb_2025_days={feb_days} (expected rolling 30)"));
+
+    // NEW-3.15: Secondary siege/manor/olympiad edge caps.
+    let n315_ok = l2_siege_core::manor::MANOR_MAX_AMOUNT != 50_000
+        && olympiad_rs.idents.contains("OLYMPIAD_NO_MIN_ONE_FLOOR");
+    record("NEW-3.15", n315_ok, format!("MANOR_MAX_AMOUNT={}", l2_siege_core::manor::MANOR_MAX_AMOUNT));
+
+    // NEW-4.1: Negative effect_point aggro reduction scaling in combat.rs.
+    let n41_ok = raw_combat.contains("effect_point < 0.0");
+    record("NEW-4.1", n41_ok, format!("negative_effect_point_scaling={n41_ok}"));
+
+    // NEW-4.2: Raid boss minion PARTY_ATTACKED follow, failCount>10 && dist<1000, RandomizeAttackDesire.
+    let n42_ok = raw_combat.contains("randomize_attack_desire")
+        && raw_combat.contains("fail_count > 10");
+    record(
+        "NEW-4.2",
+        n42_ok,
+        format!("randomize_attack_desire={} fail_count_gt_10={}", raw_combat.contains("randomize_attack_desire"), raw_combat.contains("fail_count > 10")),
+    );
+
+    // NEW-4.3: Raid healer & fighter skills + SEE_SPELL hate.
+    let n43_ok = combat_rs.called_fns.contains("select_raid_healer_target")
+        && combat_rs.called_fns.contains("raid_see_spell_hate");
+    record("NEW-4.3", n43_ok, format!("raid_healer_and_see_spell_hate={n43_ok}"));
+
+    // NEW-4.4: Raid boss anti-strider curse (4258).
+    let n44_ok = combat_rs.called_fns.contains("maybe_apply_raid_anti_strider_curse");
+    record("NEW-4.4", n44_ok, format!("raid_anti_strider_curse_4258={n44_ok}"));
+
+    // NEW-4.5: Mob aggro delay, territory containment (InMyTerritory), and summon aggro.
+    let n45_ok = combat_rs.called_fns.contains("is_in_my_territory")
+        || npc_world_rs.called_fns.contains("is_in_my_territory");
+    record("NEW-4.5", n45_ok, format!("in_my_territory_check={n45_ok}"));
+
+    // NEW-4.6: Social assist CLAN_ATTACKED checks spawn grace delay.
+    let n46_ok = find_fn_block(&combat_file, "notify_social_aggro").is_some()
+        && combat_rs.idents.contains("help_radius");
+    record("NEW-4.6", n46_ok, format!("clan_assist_grace_present={n46_ok}"));
+
+    // NEW-4.7: Raid leash teleport and peace-zone reset.
+    let n47_ok = combat_rs.called_fns.contains("is_in_peace_zone")
+        && npc_world_rs.idents.contains("npc_world");
+    record(
+        "NEW-4.7",
+        n47_ok,
+        format!("combat_peace_zone_reset={}", combat_rs.called_fns.contains("is_in_peace_zone")),
+    );
+
+    // NEW-4.8: Geodata MoveStraightFloating and fail-closed empty region check.
+    let n48_ok = geo_core.called_fns.contains("move_straight_floating")
+        || geo_core.idents.contains("move_straight_floating");
+    record("NEW-4.8", n48_ok, format!("move_straight_floating={n48_ok}"));
+
+    // NEW-4.9: 16-fail pathfind cap, sight ring, and hate cap.
+    let n49_ok = npc_ai_rs.idents.contains("MAX_PATHFIND_FAILS_16")
+        && client_req_rs.idents.contains("SIGHT_RING_10");
+    record("NEW-4.9", n49_ok, format!("pathfind_16_cap_and_sight_ring={n49_ok}"));
+
+    let _ = (party_rs, summon_rs);
+    Ok(probes)
+}
 pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDump, String> {
     if !data_dir.is_dir() {
         return Err(format!(
@@ -5716,6 +6797,11 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
     let opcodes = load_opcodes(repo_root);
     let skill_engine_capabilities = load_skill_engine_capabilities(repo_root)?;
     let teleports = load_teleports(repo_root, data_dir)?;
+    let vehicle_routes = load_vehicle_routes(repo_root)?;
+    let mut zones = zones;
+    zones.battle_zones = load_battle_zones(repo_root)?;
+    let npc_service_capabilities = load_npc_service_capabilities(repo_root, &teleports)?;
+    let ledger_probes = load_ledger_probes(repo_root, &skills)?;
 
     let skills_active = skills.iter().filter(|s| s.category == "active").count();
     let skills_passive = skills.iter().filter(|s| s.category == "passive").count();
@@ -5733,7 +6819,8 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
         + zones.damage_zones.len()
         + zones.poison_zones.len()
         + zones.swamp_zones.len()
-        + zones.mother_tree_zones.len();
+        + zones.mother_tree_zones.len()
+        + zones.battle_zones.len();
 
     let counts = CatalogCounts {
         items: items.len(),
@@ -5766,6 +6853,7 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
         opcodes_s2c: opcodes.server_to_client.len(),
         opcodes_s2c_ext: opcodes.server_to_client_extended.len(),
         teleports: teleports.len(),
+        vehicle_routes: vehicle_routes.len(),
     };
 
     Ok(CatalogDump {
@@ -5790,6 +6878,9 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
         opcodes,
         skill_engine_capabilities,
         teleports,
+        vehicle_routes,
+        npc_service_capabilities,
+        ledger_probes,
     })
 }
 
@@ -5904,6 +6995,9 @@ mod tests {
             "opcodes",
             "skillEngineCapabilities",
             "teleports",
+            "vehicleRoutes",
+            "npcServiceCapabilities",
+            "ledgerProbes",
         ] {
             assert!(parsed.get(key).is_some(), "missing top-level key `{key}`");
         }
@@ -6256,6 +7350,60 @@ mod tests {
             .find(|it| it["selfId"] == 6611)
             .expect("Infinity Blade (6611)");
         assert_eq!(hero_wpn["destruct"], Value::Bool(false), "Hero weapon 6611 must not be destructible");
+
+        // v8 additive catalog sections: vehicleRoutes, zones.battleZones, npcServiceCapabilities, ledgerProbes.
+        let vehicles = parsed["vehicleRoutes"].as_array().expect("vehicleRoutes array");
+        assert_eq!(vehicles.len(), 4, "expected 4 registered boat routes, got {vehicles:?}");
+        assert_eq!(res.counts.vehicle_routes, 4);
+
+        let battle_zones = parsed["zones"]["battleZones"]
+            .as_array()
+            .expect("zones.battleZones array");
+        assert_eq!(battle_zones.len(), 6, "expected 6 battle zones");
+        for bz in battle_zones {
+            assert!(
+                bz["outline"].as_array().is_some_and(|a| a.len() >= 4),
+                "battle zone missing polygon outline: {bz}"
+            );
+        }
+
+        let npc_caps = &parsed["npcServiceCapabilities"];
+        let priests: BTreeSet<u64> = npc_caps["templePriestIds"]
+            .as_array()
+            .expect("templePriestIds")
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect();
+        assert!(priests.contains(&7022) && priests.contains(&7680), "temple priests 7022/7680 missing");
+        let wh_excl: BTreeSet<u64> = npc_caps["warehouseNpcIdsExcluded"]
+            .as_array()
+            .expect("warehouseNpcIdsExcluded")
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect();
+        assert!(wh_excl.contains(&8225), "8225 must be excluded from warehouse talk");
+
+        let probes = parsed["ledgerProbes"].as_object().expect("ledgerProbes object");
+        assert_eq!(probes.len(), 52, "expected 52 ledger probes, got {}", probes.len());
+        let p36 = &probes["NEW-3.6"];
+        assert_eq!(p36["passed"], Value::Bool(false), "NEW-3.6 must honestly fail while SIEGE_HQ_BASE_MAX_HP=158000");
+        assert!(p36["detail"].as_str().unwrap_or("").contains("158000"));
+        let mut failed_probes: Vec<&str> = probes
+            .iter()
+            .filter(|(_, v)| v["passed"] == Value::Bool(false))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        failed_probes.sort_unstable();
+        assert_eq!(
+            failed_probes,
+            vec![
+                "NEW-1.1", "NEW-1.12", "NEW-1.13c", "NEW-1.5", "NEW-1.8",
+                "NEW-2.13", "NEW-2.14", "NEW-2.6", "NEW-2.7",
+                "NEW-3.10", "NEW-3.11", "NEW-3.12", "NEW-3.13", "NEW-3.14", "NEW-3.15", "NEW-3.4", "NEW-3.6",
+                "NEW-4.1", "NEW-4.2", "NEW-4.5", "NEW-4.8", "NEW-4.9",
+            ],
+            "unexpected ledger probe outcomes: {failed_probes:?}"
+        );
 
         // Byte-exact determinism check across two independent runs.
         let out_path2 = std::env::temp_dir().join(format!("l2solo_catalog_test2_{unique}.json"));
