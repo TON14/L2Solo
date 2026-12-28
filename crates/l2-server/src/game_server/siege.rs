@@ -1414,6 +1414,8 @@ pub(super) struct SiegeRuntimeState {
     pub initialized_castles: HashMap<u32, bool>,
     pub active_castles: HashSet<u32>,
     pub pending_mass_teleports: HashMap<u32, PendingMassTeleport>,
+    /// Active siege golems/cannons (`i_register_siege_golem`): `summon_object_id -> (castle_id, clan_id)`.
+    pub registered_siege_golems: HashMap<u32, (u32, i64)>,
     pub next_tick_ms: u64,
 }
 
@@ -1437,6 +1439,7 @@ impl Default for SiegeRuntimeState {
             initialized_castles: HashMap::new(),
             active_castles: HashSet::new(),
             pending_mass_teleports: HashMap::new(),
+            registered_siege_golems: HashMap::new(),
             next_tick_ms: 0,
         }
     }
@@ -1600,6 +1603,7 @@ fn build_structure_template(
         race: "etc".to_string(),
         undead: false,
         passive_damage_modifiers: Default::default(),
+        passive_abnormal_mods: Default::default(),
     })
 }
 
@@ -1936,6 +1940,7 @@ pub(super) fn hydrate_missing_castle_heralds(
                 race: "human".to_string(),
                 undead: false,
                 passive_damage_modifiers: Default::default(),
+                passive_abnormal_mods: Default::default(),
             })
         };
         let oid = npc_world.allocate_id();
@@ -2156,10 +2161,19 @@ pub(super) fn is_castle_door_id(state: &WorldState, object_id: u32) -> bool {
 /// Returns world coordinates `(x, y, z, radius)` for a castle door object id.
 pub(super) fn castle_door_target(state: &WorldState, object_id: u32) -> Option<(f64, f64, f64, f64)> {
     let door = state.npc_world.siege_runtime.doors.get(&object_id)?;
-    if door.is_destroyed() || door.open {
+    if !l2_skills_core::lifecycle::validate_unlock_target(true, door.is_destroyed(), door.open) {
         return None;
     }
     Some((door.x, door.y, door.z, 60.0))
+}
+
+/// Returns `(x, y, z, radius, is_destroyed, is_invulnerable)` for any live castle door.
+pub(super) fn castle_door_attack_target(
+    state: &WorldState,
+    object_id: u32,
+) -> Option<(f64, f64, f64, f64, bool, bool)> {
+    let door = state.npc_world.siege_runtime.doors.get(&object_id)?;
+    Some((door.x, door.y, door.z, 60.0, door.is_destroyed(), door.invulnerable))
 }
 
 /// Attempts to open a closed, intact castle door via `Unlock` (skill 27).
@@ -2174,7 +2188,7 @@ pub(super) fn try_unlock_door(
     let roll = state.npc_world.rng.next_f64() * 100.0;
     let updated = {
         let door = state.npc_world.siege_runtime.doors.get_mut(&object_id)?;
-        if door.is_destroyed() || door.open {
+        if !l2_skills_core::lifecycle::validate_unlock_target(true, door.is_destroyed(), door.open) {
             return None;
         }
         if !l2_skills_core::lifecycle::unlock_door_succeeds(chance_pct, roll) {
@@ -2673,11 +2687,20 @@ pub(super) fn apply_damage_to_door_with_pre_attack(
         return 0;
     }
     let attacker_clan = state
-        .char_to_conn
-        .get(&i64::from(attacker_id))
-        .and_then(|cid| state.sessions.get(cid))
-        .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
-        .unwrap_or(0);
+        .npc_world
+        .siege_runtime
+        .registered_siege_golems
+        .get(&attacker_id)
+        .filter(|&&(reg_castle, _)| reg_castle == castle_id)
+        .map(|&(_, reg_clan)| reg_clan)
+        .unwrap_or_else(|| {
+            state
+                .char_to_conn
+                .get(&i64::from(attacker_id))
+                .and_then(|cid| state.sessions.get(cid))
+                .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
+                .unwrap_or(0)
+        });
     let attacker_pos = state
         .hot_world
         .get_entity(attacker_id)
@@ -2963,6 +2986,63 @@ pub(super) fn can_summon_siege_golem(state: &WorldState, char_id: i64) -> bool {
     let in_residence =
         castle_grounds_zone(castle_id).is_some_and(|z| zone_contains(z, px, py, pz));
     in_battlefield && !in_residence
+}
+
+/// Registers a summoned siege golem or wild hog cannon (`i_register_siege_golem`,
+/// skills `13`/`299`) with the active castle siege so door-damage checks honor
+/// its attacking clan ownership.
+pub(super) fn register_siege_golem(
+    state: &mut WorldState,
+    summon_object_id: u32,
+    owner_char_id: i64,
+    skill_id: u32,
+) -> bool {
+    if !l2_skills_core::lifecycle::is_siege_golem_summon_skill(skill_id) {
+        return false;
+    }
+    let Some(&conn_id) = state.char_to_conn.get(&owner_char_id) else {
+        return false;
+    };
+    let Some(actor) = state.sessions.get(&conn_id).and_then(|s| s.actor.as_ref()) else {
+        return false;
+    };
+    let clan_id = actor.clan_id;
+    let Ok(owner_u32) = u32::try_from(owner_char_id) else {
+        return false;
+    };
+    let Some(psnap) = state.hot_world.get_entity(owner_u32) else {
+        return false;
+    };
+    let (px, py, pz) = (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z));
+    let Some((castle_id, SiegeFaction::Attacker)) =
+        active_siege_participant(state, clan_id, px, py, pz)
+    else {
+        return false;
+    };
+    state
+        .npc_world
+        .siege_runtime
+        .registered_siege_golems
+        .insert(summon_object_id, (castle_id, clan_id));
+    true
+}
+
+/// Removes a siege golem registration on death, unsummon, or despawn.
+pub(super) fn unregister_siege_golem(state: &mut WorldState, summon_object_id: u32) {
+    state
+        .npc_world
+        .siege_runtime
+        .registered_siege_golems
+        .remove(&summon_object_id);
+}
+
+#[cfg(test)]
+pub(super) fn is_registered_siege_golem(state: &WorldState, summon_object_id: u32) -> bool {
+    state
+        .npc_world
+        .siege_runtime
+        .registered_siege_golems
+        .contains_key(&summon_object_id)
 }
 
 /// Validates and places a Siege HQ flag (skill `247` = 1x HP, `326` = 2x HP, NPC `12024`).
@@ -3521,6 +3601,11 @@ pub(super) fn tick_siege_structures(
         .collect();
     for cid in ended_ids {
         state.npc_world.siege_runtime.owner_ally_ids.remove(&cid);
+        state
+            .npc_world
+            .siege_runtime
+            .registered_siege_golems
+            .retain(|_, &mut (castle_id, _)| castle_id != cid);
         cleanup_castle_on_siege_end(store, state, cid, outbound);
     }
     let started_ids: Vec<u32> = active_ids
@@ -7249,5 +7334,92 @@ mod tests {
             Some(attacker_id as u32),
             "guard must aggro and engage registered attacker"
         );
+    }
+
+    #[test]
+    fn register_siege_golem_enables_door_damage_and_unregisters_cleanly() {
+        let (_tmp, runtime) = setup_clan_runtime("register-siege-golem");
+        let mut state = runtime.state.lock().unwrap();
+        let castle_id = CASTLE_DEFS
+            .iter()
+            .find(|c| c.name == "Innadril")
+            .expect("Innadril castle def")
+            .id;
+        let owner_id = spawn_clan_player(&runtime, &mut state, 1, "headless-account-1", "HeadlessGolemOwn", 65);
+        let attacker_id = spawn_clan_player(&runtime, &mut state, 2, "headless-account-2", "HeadlessGolemAtk", 65);
+        let (owner_clan, atk_clan) = {
+            let mut st = runtime.store.lock().unwrap();
+            let c_owner = st.create_clan("headless-g-owner", owner_id).unwrap();
+            let c_atk = st.create_clan("headless-g-atk", attacker_id).unwrap();
+            (c_owner.id, c_atk.id)
+        };
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = owner_clan;
+        state.sessions.get_mut(&2).unwrap().actor.as_mut().unwrap().clan_id = atk_clan;
+        state.sim.sieges.push(CastleState {
+            id: castle_id,
+            name: "Innadril".to_string(),
+            starts_at: 0,
+            ends_at: 7_200_000,
+            active: true,
+            owner_clan_id: Some(owner_clan),
+            attacker_clan_id: None,
+            registrations: vec![(atk_clan, "attacker".to_string())],
+            lead_ms: 0,
+            interval_ms: 1,
+            duration_ms: 7_200_000,
+            score: 0.0,
+            tax_percent: l2_siege_core::tax::STARTING_TAX_PCT,
+            treasury: 0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            route: None,
+            route_requested: false,
+        });
+        state.npc_world.siege_runtime.active_castles.insert(castle_id);
+        let door_oid = 900_888u32;
+        state.npc_world.siege_runtime.doors.insert(
+            door_oid,
+            CastleDoorState {
+                object_id: door_oid,
+                door_id: 19160002,
+                castle_id,
+                group: "outer",
+                x: -18120.0,
+                y: 109450.0,
+                z: -2490.0,
+                hp: 10_000,
+                max_hp: 10_000,
+                open: false,
+                default_open: false,
+                invulnerable: false,
+                p_def: 100,
+            },
+        );
+        let golem_oid = 888_123u32;
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: golem_oid,
+            flags: FLAG_ALIVE,
+            hp: 5000.0, max_hp: 5000.0, mp: 100.0, max_mp: 100.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 0.0,
+            x: -18120.0, y: 109450.0, z: -2490.0, move_speed: 100.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        });
+        let mut out = Vec::new();
+        assert!(!register_siege_golem(&mut state, golem_oid, attacker_id, 1128));
+        assert!(!register_siege_golem(&mut state, golem_oid, owner_id, 13));
+        assert_eq!(apply_damage_to_door(&mut state, golem_oid, door_oid, 500, &mut out), 0);
+        if let Some(bf) = battlefield_for_castle(castle_id) {
+            let cx = ((bf.bounds[0] + bf.bounds[3]) / 2.0) as f32;
+            let cy = (bf.bounds[1] + 50.0) as f32;
+            let cz = ((bf.bounds[2] + bf.bounds[5]) / 2.0) as f32;
+            let _ = state.hot_world.set_position(attacker_id as u32, cx, cy, cz);
+        }
+        assert!(register_siege_golem(&mut state, golem_oid, attacker_id, 13));
+        assert!(is_registered_siege_golem(&state, golem_oid));
+        assert_eq!(apply_damage_to_door(&mut state, golem_oid, door_oid, 500, &mut out), 500);
+        unregister_siege_golem(&mut state, golem_oid);
+        assert!(!is_registered_siege_golem(&state, golem_oid));
+        assert_eq!(apply_damage_to_door(&mut state, golem_oid, door_oid, 500, &mut out), 0);
     }
 }

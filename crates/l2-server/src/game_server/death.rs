@@ -3803,6 +3803,7 @@ mod tests {
                     race: "demon".to_string(),
                     undead: false,
                     passive_damage_modifiers: l2_hot_combat_core::damage_modifiers::DamageModifierStats::default(),
+                    passive_abnormal_mods: Default::default(),
                 }),
                 blueprint: None,
                 head: 0,

@@ -919,6 +919,199 @@ pub fn calc_heal_clamped(hp: f64, max_hp: f64, power: f64) -> f64 {
     (safe_hp + safe_power).clamp(0.0, safe_max)
 }
 
+/// Required target race filter for active skills (`target_race`), reusing
+/// `undead_only` as `"undead"` when no explicit race string is present.
+#[inline]
+pub fn required_target_race(undead_only: bool, explicit_race: Option<&str>) -> Option<&str> {
+    if let Some(r) = explicit_race.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(r);
+    }
+    if undead_only {
+        Some("undead")
+    } else {
+        None
+    }
+}
+
+/// Evaluates `target_race` against an NPC's race string and undead trait flag.
+#[inline]
+pub fn target_race_satisfied(required_race: &str, npc_race: &str, is_undead: bool) -> bool {
+    let req = required_race
+        .trim()
+        .to_ascii_lowercase();
+    let req = req.strip_prefix("race_").unwrap_or(&req);
+    if req.is_empty() {
+        return true;
+    }
+    if req == "undead" {
+        return is_undead;
+    }
+    let actual = npc_race.trim().to_ascii_lowercase();
+    if actual.is_empty() {
+        return false;
+    }
+    match req {
+        "bug" | "insect" => matches!(actual.as_str(), "bug" | "insect"),
+        "demon" | "demonic" => matches!(actual.as_str(), "demon" | "demonic"),
+        "angel" | "divine" => matches!(actual.as_str(), "angel" | "divine"),
+        "construct" | "magic_creature" => matches!(actual.as_str(), "construct" | "magic_creature"),
+        _ => actual == req,
+    }
+}
+
+/// Companion class required by `op_companion` skills (e.g. `2179` -> `Pet`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompanionKind {
+    Any,
+    Pet,
+    Servitor,
+}
+
+/// Returns the `op_companion` requirement for `skill_id`, if any.
+#[inline]
+pub const fn companion_requirement_for_skill(skill_id: u32) -> Option<CompanionKind> {
+    match skill_id {
+        2179 => Some(CompanionKind::Pet),
+        _ => None,
+    }
+}
+
+/// Evaluates whether a target entity satisfies an `op_companion` requirement.
+#[inline]
+pub const fn companion_requirement_satisfied(
+    required: CompanionKind,
+    is_summon: bool,
+    is_pet: bool,
+) -> bool {
+    if !is_summon {
+        return false;
+    }
+    match required {
+        CompanionKind::Any => true,
+        CompanionKind::Pet => is_pet,
+        CompanionKind::Servitor => !is_pet,
+    }
+}
+
+/// Evaluates `op_unlock` target eligibility for castle doors.
+#[inline]
+pub const fn validate_unlock_target(
+    is_castle_door: bool,
+    is_destroyed: bool,
+    is_open: bool,
+) -> bool {
+    is_castle_door && !is_destroyed && !is_open
+}
+
+/// Returns `true` when `skill_id` requires the `op_siege_hammer` condition
+/// (`325` Strider Siege Assault).
+#[inline]
+pub const fn is_siege_hammer_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 325)
+}
+
+/// Validates `op_siege_hammer` caster mount and castle-door target state.
+#[inline]
+pub const fn validate_siege_hammer_target(
+    mounted_on_strider: bool,
+    is_castle_door: bool,
+    is_destroyed: bool,
+    is_invulnerable: bool,
+) -> Result<(), &'static str> {
+    if !mounted_on_strider {
+        return Err("Strider Siege Assault requires riding a strider.");
+    }
+    if !is_castle_door || is_destroyed || is_invulnerable {
+        return Err("Invalid target.");
+    }
+    Ok(())
+}
+
+/// Evaluates `op_resurrection` eligibility before starting or offering a revive.
+#[inline]
+pub const fn evaluate_resurrection_cond(
+    target_is_dead: bool,
+    target_is_playable_or_pet: bool,
+    is_pet_target: bool,
+    requires_pet: bool,
+    in_active_olympiad: bool,
+    has_better_or_equal_offer: bool,
+) -> Result<(), &'static str> {
+    if in_active_olympiad {
+        return Err("Resurrection cannot be used during a Grand Olympiad match.");
+    }
+    if !target_is_playable_or_pet || (is_pet_target != requires_pet) || !target_is_dead {
+        return Err("Invalid target.");
+    }
+    if has_better_or_equal_offer {
+        return Err("Resurrection has already been proposed.");
+    }
+    Ok(())
+}
+
+/// Returns the required character sex (`0` male, `1` female) for `check_sex`
+/// cosmetic potions (`2134`/`2135` hair styles 5 & 6 are female-only).
+#[inline]
+pub const fn required_sex_for_skill(skill_id: i32) -> Option<i32> {
+    match skill_id {
+        2134 | 2135 => Some(1),
+        _ => None,
+    }
+}
+
+/// Evaluates `check_sex` against a character's sex code (`0` male, `1` female).
+#[inline]
+pub const fn check_sex_satisfied(required_sex: i32, actual_sex: i32) -> bool {
+    required_sex == actual_sex
+}
+
+/// Evaluates `target_my_pledge`: both actors must belong to the same non-zero clan.
+#[inline]
+pub const fn same_pledge_satisfied(caster_clan_id: i64, target_clan_id: i64) -> bool {
+    caster_clan_id > 0 && caster_clan_id == target_clan_id
+}
+
+/// Computes the knockback destination for `i_fly_away` skills (`4107`/`4688`),
+/// pushing the target away from the caster along the 2D unit direction vector.
+pub fn compute_fly_away_destination(
+    caster_x: f64,
+    caster_y: f64,
+    target_x: f64,
+    target_y: f64,
+    target_z: f64,
+    distance: f64,
+) -> Option<(i32, i32, i32)> {
+    if !caster_x.is_finite()
+        || !caster_y.is_finite()
+        || !target_x.is_finite()
+        || !target_y.is_finite()
+        || !target_z.is_finite()
+        || !distance.is_finite()
+        || distance <= 0.0
+    {
+        return None;
+    }
+    let dx = target_x - caster_x;
+    let dy = target_y - caster_y;
+    let len = (dx * dx + dy * dy).sqrt();
+    let (ux, uy) = if len > 1e-6 {
+        (dx / len, dy / len)
+    } else {
+        (1.0, 0.0)
+    };
+    let dest_x = (target_x + ux * distance).round();
+    let dest_y = (target_y + uy * distance).round();
+    let dest_z = target_z.round();
+    if !dest_x.is_finite() || !dest_y.is_finite() || !dest_z.is_finite() {
+        return None;
+    }
+    Some((
+        dest_x.clamp(i32::MIN as f64, i32::MAX as f64) as i32,
+        dest_y.clamp(i32::MIN as f64, i32::MAX as f64) as i32,
+        dest_z.clamp(i32::MIN as f64, i32::MAX as f64) as i32,
+    ))
+}
+
 /// `C4Spec.SkillTargets.aggroHate`: `floor(150 * points / (npc_level + 7))`,
 /// clamped to `[0, i64::MAX]`.
 #[inline]
@@ -1583,5 +1776,75 @@ mod tests {
         assert_eq!(restore_by_level_self(0.0, 50, 50), 0.0);
         assert_eq!(restore_by_level_self(-10.0, 50, 50), 0.0);
         assert_eq!(restore_by_level_self(f64::NAN, 50, 50), 0.0);
+    }
+
+    #[test]
+    fn remaining_operate_conds_and_fly_away_controls() {
+        // target_race
+        assert_eq!(required_target_race(true, None), Some("undead"));
+        assert_eq!(required_target_race(false, None), None);
+        assert_eq!(required_target_race(false, Some("race_animal")), Some("race_animal"));
+        assert!(target_race_satisfied("race_undead", "humanoid", true));
+        assert!(!target_race_satisfied("race_undead", "humanoid", false));
+        assert!(target_race_satisfied("insect", "bug", false));
+        assert!(target_race_satisfied("demon", "demonic", false));
+        assert!(!target_race_satisfied("dragon", "animal", false));
+        assert!(!target_race_satisfied("dragon", "", false));
+
+        // op_companion
+        assert_eq!(companion_requirement_for_skill(2179), Some(CompanionKind::Pet));
+        assert_eq!(companion_requirement_for_skill(1016), None);
+        assert!(companion_requirement_satisfied(CompanionKind::Pet, true, true));
+        assert!(!companion_requirement_satisfied(CompanionKind::Pet, true, false));
+        assert!(!companion_requirement_satisfied(CompanionKind::Pet, false, true));
+        assert!(companion_requirement_satisfied(CompanionKind::Servitor, true, false));
+        assert!(companion_requirement_satisfied(CompanionKind::Any, true, false));
+
+        // op_unlock
+        assert!(validate_unlock_target(true, false, false));
+        assert!(!validate_unlock_target(false, false, false));
+        assert!(!validate_unlock_target(true, true, false));
+        assert!(!validate_unlock_target(true, false, true));
+
+        // op_siege_hammer
+        assert!(is_siege_hammer_skill(325));
+        assert!(!is_siege_hammer_skill(1));
+        assert!(validate_siege_hammer_target(true, true, false, false).is_ok());
+        assert!(validate_siege_hammer_target(false, true, false, false).is_err());
+        assert!(validate_siege_hammer_target(true, false, false, false).is_err());
+        assert!(validate_siege_hammer_target(true, true, true, false).is_err());
+        assert!(validate_siege_hammer_target(true, true, false, true).is_err());
+
+        // op_resurrection
+        assert!(evaluate_resurrection_cond(true, true, false, false, false, false).is_ok());
+        assert!(evaluate_resurrection_cond(false, true, false, false, false, false).is_err());
+        assert!(evaluate_resurrection_cond(true, false, false, false, false, false).is_err());
+        assert!(evaluate_resurrection_cond(true, true, false, true, false, false).is_err());
+        assert!(evaluate_resurrection_cond(true, true, false, false, true, false).is_err());
+        assert!(evaluate_resurrection_cond(true, true, false, false, false, true).is_err());
+
+        // check_sex
+        assert_eq!(required_sex_for_skill(2134), Some(1));
+        assert_eq!(required_sex_for_skill(2135), Some(1));
+        assert_eq!(required_sex_for_skill(2133), None);
+        assert!(check_sex_satisfied(1, 1));
+        assert!(!check_sex_satisfied(1, 0));
+
+        // target_my_pledge
+        assert!(same_pledge_satisfied(42, 42));
+        assert!(!same_pledge_satisfied(0, 0));
+        assert!(!same_pledge_satisfied(42, 43));
+
+        // i_fly_away
+        assert_eq!(
+            compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, -300.0, 250.0),
+            Some((350, 0, -300))
+        );
+        assert_eq!(
+            compute_fly_away_destination(10.0, 10.0, 10.0, 10.0, 50.0, 100.0),
+            Some((110, 10, 50))
+        );
+        assert_eq!(compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, 0.0, 0.0), None);
+        assert_eq!(compute_fly_away_destination(f64::NAN, 0.0, 100.0, 0.0, 0.0, 100.0), None);
     }
 }

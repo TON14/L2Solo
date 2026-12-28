@@ -7,8 +7,9 @@ use l2_c4_protocol::game_responses::{
 use l2_c4_rules_core::is_magic_weapon;
 use l2_economy_verified::apply_enchant;
 use l2_items_core::enchant_rules::{
-    break_crystal_yield, crystal_id_for_grade, enchant_category, enchant_chance, is_safe_enchant,
-    max_enchant_for, resolve_enchant_scroll, valid_enchant_target, EnchantCategory, EnchantConfig,
+    break_crystal_yield, crystal_id_for_grade, enchant_category, enchant_chance,
+    enchant_skill_crystal_spec, is_safe_enchant, max_enchant_for, resolve_enchant_scroll,
+    valid_enchant_target, valid_target_item_crystal_type, EnchantCategory, EnchantConfig,
     EnchantScrollType,
 };
 
@@ -97,6 +98,42 @@ fn send_enchant_failure(state: &mut WorldState, conn_id: u64, outbound: &mut Vec
     queue_send(&mut state.sessions, conn_id, &pkt, outbound);
 }
 
+/// Checks `target_item_crystal_type` for an enchant scroll skill ID when the
+/// skill has a verified `(grade, target)` binding (`2006`/`2007`, `2015..=2022`, `2026..=2030`).
+pub(super) fn validate_enchant_skill_crystal_type(
+    skill_id: i32,
+    category: EnchantCategory,
+    item_grade: &str,
+) -> bool {
+    let Some((req_grade, req_target)) = enchant_skill_crystal_spec(skill_id) else {
+        return true;
+    };
+    valid_target_item_crystal_type(Some(category.as_str()), Some(req_target), item_grade, req_grade)
+}
+
+/// Maps verified enchant scroll item IDs (`729..=960`, `6569..=6577`) to their
+/// corresponding enchant skill IDs (`2006..=2030`) for crystal-grade checks.
+fn enchant_skill_id_for_scroll_item(scroll_self_id: u32) -> Option<i32> {
+    match scroll_self_id {
+        729 => Some(2006),  // A weapon
+        730 => Some(2007),  // A armor
+        947 => Some(2015),  // B weapon
+        948 => Some(2016),  // B armor
+        951 => Some(2017),  // C weapon
+        952 => Some(2018),  // C armor
+        955 => Some(2019),  // D weapon
+        956 => Some(2020),  // D armor
+        959 => Some(2021),  // S weapon
+        960 => Some(2022),  // S armor
+        6577 => Some(2026), // Blessed S weapon
+        6569 => Some(2027), // Blessed A weapon
+        6571 => Some(2028), // Blessed B weapon
+        6573 => Some(2029), // Blessed C weapon
+        6575 => Some(2030), // Blessed D weapon
+        _ => None,
+    }
+}
+
 pub(super) fn validate_enchant_plan<'a>(
     world_data: &LoadedWorldData,
     config: &EnchantConfig,
@@ -136,6 +173,11 @@ pub(super) fn validate_enchant_plan<'a>(
         amount_i32,
     ) {
         return None;
+    }
+    if let Some(enchant_skill_id) = enchant_skill_id_for_scroll_item(scroll.self_id) {
+        if !validate_enchant_skill_crystal_type(enchant_skill_id, category, &grade) {
+            return None;
+        }
     }
 
     let old_level = i32::from(target.enchant.max(0));

@@ -18,7 +18,10 @@ pub mod effects;
 pub mod shots;
 pub mod damage_modifiers;
 pub use effects::{
-    abnormal_mask_for_key, apply_area_damage_mod, apply_base_stat_mod, can_apply_effect,
+    abnormal_mask_for_key, apply_abnormal_rate_limit, apply_area_damage_mod, apply_base_stat_mod,
+    can_apply_effect, AbnormalResistMods, ATTACK_ATTR_DARK, ATTACK_ATTR_EARTH, ATTACK_ATTR_FIRE,
+    ATTACK_ATTR_HOLY, ATTACK_ATTR_NONE, ATTACK_ATTR_WATER, ATTACK_ATTR_WIND,
+    MAX_ABNORMAL_RATE_LIMITED_PCT,
     can_attack, can_cast, can_change_hp, can_change_mp, can_fear_flee, can_move,
     can_preserve_abnormal, control_suspend_transition, ControlSuspendOutcome,
     CUBIC_HEAL_SKILL_ID, CubicActionSpec, MAX_CUBIC_SLOTS, can_take_damage,

@@ -3384,6 +3384,91 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     {
         effect_ops.insert("p_preserve_abnormal".to_string());
     }
+    // Category-wide abnormal resistance (`p_resist_abnormal_by_category`: 341, 342, 1338, 4122).
+    let mut abn_cat_mods = EffectStatModifiers::default();
+    abn_cat_mods.apply_stat("buffVuln", 0.5);
+    abn_cat_mods.apply_stat("debuffVuln", 0.7);
+    let rule_341_abn = resolve_rule(341, 1, "Touch of Life", 0.0, 0.0, false, 40.0);
+    let rule_1338_abn = resolve_rule(1338, 1, "Arcane Chaos", 0.0, 0.0, true, 600.0);
+    if stat_key_mutates_modifiers("buffVuln")
+        && stat_key_mutates_modifiers("debuffVuln")
+        && (abn_cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Buff) - 0.5).abs() < 1e-9
+        && (abn_cat_mods.abnormal_vuln_for_kind(l2_hot_combat_core::effects::EffectKind::Debuff) - 0.7).abs() < 1e-9
+        && rule_341_abn.stats.iter().any(|(k, _)| k == "debuffVuln")
+        && rule_1338_abn.stats.iter().any(|(k, _)| k == "debuffVuln")
+        && effects_ast.called_fns.contains("abnormal_vuln_for_kind")
+        && effects_ast.read_members.contains("buff_vuln_mul")
+        && effects_ast.read_members.contains("debuff_vuln_mul")
+    {
+        effect_ops.insert("p_resist_abnormal_by_category".to_string());
+    }
+    // Abnormal rate limit and confusion/derangement vulnerability (`p_abnormal_rate_limit`: 4045).
+    let mut abn_lim_mods = EffectStatModifiers::default();
+    abn_lim_mods.apply_stat("confusionVuln", 0.0);
+    abn_lim_mods.apply_stat("derangementVuln", 0.25);
+    abn_lim_mods.apply_stat("abnormalRateLimit", 1.0);
+    let rule_4045 = resolve_rule(4045, 1, "Resist Full Magic Attack", 0.0, 0.0, false, 0.0);
+    if abn_lim_mods.abnormal_rate_limit
+        && abn_lim_mods.trait_vuln_mul("confusionvuln") == 0.0
+        && (abn_lim_mods.trait_vuln_mul("derangementvuln") - 0.25).abs() < 1e-9
+        && (l2_hot_combat_core::apply_abnormal_rate_limit(80.0, true) - 10.0).abs() < 1e-9
+        && rule_4045.stats.iter().any(|(k, _)| k == "abnormalRateLimit")
+        && effects_ast.called_fns.contains("apply_abnormal_rate_limit")
+        && effects_ast.read_members.contains("abnormal_rate_limit")
+        && effects_ast.read_members.contains("passive_abnormal_mods")
+    {
+        effect_ops.insert("p_abnormal_rate_limit".to_string());
+    }
+    // Elemental physical attack attribute (`p_attack_attribute`: 1043, 277).
+    let mut holy_mods = EffectStatModifiers::default();
+    holy_mods.apply_stat("attackAttrHoly", 1.0);
+    let holy_atk = l2_hot_combat_core::DamageModifierStats::from_modifiers(&holy_mods);
+    let mut weak_mods = EffectStatModifiers::default();
+    weak_mods.apply_stat("holyVuln", 1.25);
+    let weak_tgt = l2_hot_combat_core::DamageModifierStats::from_modifiers(&weak_mods);
+    let rule_1043 = resolve_rule(1043, 1, "Holy Weapon", 1.0, 0.0, true, 400.0);
+    let holy_hit_mul = l2_hot_combat_core::target_modifier(
+        l2_hot_combat_core::TargetModifierHit {
+            magic: false,
+            skill: false,
+            trait_name: "physical",
+            weapon_kind: l2_hot_combat_core::WeaponKind::Sword,
+            race: "",
+            undead: false,
+        },
+        &weak_tgt,
+        &holy_atk,
+    );
+    if holy_atk.attack_attribute == l2_hot_combat_core::ATTACK_ATTR_HOLY
+        && (holy_hit_mul - 1.25).abs() < 1e-9
+        && rule_1043.stats.iter().any(|(k, _)| k == "attackAttrHoly")
+        && (skills_ast.called_fns.contains("skill_cast_modifier")
+            || combat_ast.called_fns.contains("combined_damage_modifier"))
+    {
+        effect_ops.insert("p_attack_attribute".to_string());
+    }
+    // Siege golem/cannon ownership registration (`i_register_siege_golem`: 13, 299).
+    if summon_ast.called_fns.contains("register_siege_golem")
+        && summon_ast.called_fns.contains("unregister_siege_golem")
+        && siege_ast.read_members.contains("registered_siege_golems")
+        && l2_skills_core::lifecycle::is_siege_golem_summon_skill(13)
+        && l2_skills_core::lifecycle::is_siege_golem_summon_skill(299)
+    {
+        effect_ops.insert("i_register_siege_golem".to_string());
+    }
+    // Knockback displacement (`i_fly_away`: 4107, 4688).
+    let rule_4107 = resolve_rule(4107, 1, "Shock", 11000.0, 0.0, false, -1.0);
+    if rule_4107.stack_family.as_deref() == Some("fly_away")
+        && l2_skills_core::lifecycle::compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, 0.0, 250.0)
+            == Some((350, 0, 0))
+        && l2_skills_core::lifecycle::compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, 0.0, 0.0)
+            .is_none()
+        && skills_ast.called_fns.contains("apply_fly_away_knockback")
+        && skills_ast.called_fns.contains("compute_fly_away_destination")
+        && skills_ast.called_fns.contains("encode_fly_to_location")
+    {
+        effect_ops.insert("i_fly_away".to_string());
+    }
     let mut cat_mods = EffectStatModifiers::default();
     cat_mods.apply_stat("cancelVuln", 0.4);
     cat_mods.apply_stat("cancelDebuffVuln", 1.3);
@@ -3711,6 +3796,77 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
             .contains("check_level_range_for_skill")
         && l2_skills_core::lifecycle::check_level_range_for_skill(2168, 1) == Some((1, 19))
         && !l2_skills_core::lifecycle::target_level_range_holds(20, 1, 19);
+    let target_race_edges_ok = skills_ast.called_fns.contains("required_target_race")
+        && skills_ast.called_fns.contains("target_race_satisfied")
+        && effects_ast.called_fns.contains("required_target_race")
+        && effects_ast.called_fns.contains("target_race_satisfied")
+        && l2_skills_core::lifecycle::target_race_satisfied("race_undead", "", true)
+        && !l2_skills_core::lifecycle::target_race_satisfied("race_undead", "humanoid", false);
+    let target_crystal_edges_ok = enchant_ast
+        .called_fns
+        .contains("validate_enchant_skill_crystal_type")
+        && enchant_ast
+            .called_fns
+            .contains("valid_target_item_crystal_type")
+        && l2_items_core::enchant_rules::enchant_skill_crystal_spec(2006) == Some(("A", "weapon"))
+        && l2_items_core::enchant_rules::valid_target_item_crystal_type(
+            Some("weapon"),
+            Some("weapon"),
+            "A",
+            "A",
+        )
+        && !l2_items_core::enchant_rules::valid_target_item_crystal_type(
+            Some("weapon"),
+            Some("weapon"),
+            "B",
+            "A",
+        );
+    let op_resurrection_edges_ok = skills_ast.called_fns.contains("evaluate_resurrection_cond")
+        && l2_skills_core::lifecycle::evaluate_resurrection_cond(true, true, false, false, false, false)
+            .is_ok()
+        && l2_skills_core::lifecycle::evaluate_resurrection_cond(true, true, false, false, true, false)
+            .is_err();
+    let op_unlock_edges_ok = siege_ast.called_fns.contains("validate_unlock_target")
+        && l2_skills_core::lifecycle::validate_unlock_target(true, false, false)
+        && !l2_skills_core::lifecycle::validate_unlock_target(true, false, true);
+    let op_siege_hammer_edges_ok = skills_ast.called_fns.contains("is_siege_hammer_skill")
+        && skills_ast
+            .called_fns
+            .contains("validate_siege_hammer_target")
+        && skills_ast.called_fns.contains("castle_door_attack_target")
+        && l2_skills_core::lifecycle::is_siege_hammer_skill(325)
+        && l2_skills_core::lifecycle::validate_siege_hammer_target(true, true, false, false).is_ok()
+        && l2_skills_core::lifecycle::validate_siege_hammer_target(false, true, false, false).is_err();
+    let op_companion_edges_ok = skills_ast
+        .called_fns
+        .contains("companion_requirement_for_skill")
+        && skills_ast
+            .called_fns
+            .contains("companion_requirement_satisfied")
+        && l2_skills_core::lifecycle::companion_requirement_satisfied(
+            l2_skills_core::lifecycle::CompanionKind::Pet,
+            true,
+            true,
+        )
+        && !l2_skills_core::lifecycle::companion_requirement_satisfied(
+            l2_skills_core::lifecycle::CompanionKind::Pet,
+            true,
+            false,
+        );
+    let check_sex_edges_ok = skill_requirements_ast
+        .called_fns
+        .contains("required_sex_for_skill")
+        && skill_requirements_ast
+            .called_fns
+            .contains("check_sex_satisfied")
+        && items_ast.called_fns.contains("required_sex_for_skill")
+        && items_ast.called_fns.contains("check_sex_satisfied")
+        && l2_skills_core::lifecycle::required_sex_for_skill(2134) == Some(1)
+        && !l2_skills_core::lifecycle::check_sex_satisfied(1, 0);
+    let target_my_pledge_edges_ok = skills_ast.called_fns.contains("same_pledge_satisfied")
+        && l2_skills_core::lifecycle::same_pledge_satisfied(7, 7)
+        && !l2_skills_core::lifecycle::same_pledge_satisfied(0, 0)
+        && !l2_skills_core::lifecycle::same_pledge_satisfied(7, 8);
     // Resource restore, shots, fishing mastery, pet food, enchant, siege, craft,
     // storage/weight/drop-penalty, cosmetic appearance, recipe book, and fixed teleport ops.
     if skills_ast.matched_str_lits.contains("healStatic")
@@ -4703,6 +4859,14 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
         ("op_wyvern", op_wyvern_edges_ok),
         ("op_use_firecracker", firecracker_edges_ok),
         ("check_level", check_level_edges_ok),
+        ("target_race", target_race_edges_ok),
+        ("target_item_crystal_type", target_crystal_edges_ok),
+        ("op_resurrection", op_resurrection_edges_ok),
+        ("op_unlock", op_unlock_edges_ok),
+        ("op_siege_hammer", op_siege_hammer_edges_ok),
+        ("op_companion", op_companion_edges_ok),
+        ("check_sex", check_sex_edges_ok),
+        ("target_my_pledge", target_my_pledge_edges_ok),
     ] {
         if ok {
             operate_conds.insert(name.to_string());
@@ -5827,6 +5991,11 @@ mod tests {
             "i_open_common_recipebook",
             "i_open_dwarf_recipebook",
             "i_teleport",
+            "p_resist_abnormal_by_category",
+            "p_abnormal_rate_limit",
+            "p_attack_attribute",
+            "i_register_siege_golem",
+            "i_fly_away",
         ] {
             assert!(eff_ops.contains(&want_op), "missing expected effect op `{want_op}`");
         }
@@ -5855,33 +6024,29 @@ mod tests {
             "op_wyvern",
             "op_use_firecracker",
             "check_level",
-        ] {
-            assert!(op_conds.contains(&want_cond), "missing expected operate cond `{want_cond}`");
-        }
-        // Negative controls: unimplemented or partial operations must never be emitted.
-        for forbid_op in [
+            "p_resist_abnormal_by_category",
             "p_abnormal_rate_limit",
             "p_attack_attribute",
-            "p_resist_abnormal_by_category",
-            "i_give_contribution",
             "i_register_siege_golem",
             "i_fly_away",
-            "i_save_position",
+            "target_race",
+            "target_item_crystal_type",
+            "op_resurrection",
+            "op_unlock",
+            "op_siege_hammer",
+            "op_companion",
+            "check_sex",
+            "target_my_pledge",
+        ] {
+            assert!(op_conds.contains(&want_cond) || eff_ops.contains(&want_cond), "missing expected op/cond `{want_cond}`");
+        }
+        // Negative controls: deferred unimplemented operations must never be emitted.
+        for forbid_op in [
+            "i_give_contribution",
             "i_summon_npc",
+            "i_save_position",
         ] {
             assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
-        }
-        for forbid_cond in [
-            "op_unlock",
-            "op_resurrection",
-            "op_siege_hammer",
-            "check_sex",
-            "target_race",
-            "op_companion",
-            "target_my_pledge",
-            "target_item_crystal_type",
-        ] {
-            assert!(!op_conds.contains(&forbid_cond), "must not emit unimplemented or partial operate cond `{forbid_cond}`");
         }
 
         // Negative controls: missing server source directory fails loudly (never silent empty).
@@ -6418,6 +6583,11 @@ const EXPAND_STORAGE_SKILL_ID: i32 = 1371;
             "i_open_common_recipebook",
             "i_open_dwarf_recipebook",
             "i_teleport",
+            "p_resist_abnormal_by_category",
+            "p_abnormal_rate_limit",
+            "p_attack_attribute",
+            "i_register_siege_golem",
+            "i_fly_away",
         ] {
             assert!(
                 !caps.implemented_effect_ops.iter().any(|op| op == forbid_op),
@@ -6445,6 +6615,14 @@ const EXPAND_STORAGE_SKILL_ID: i32 = 1371;
             "op_wyvern",
             "op_use_firecracker",
             "check_level",
+            "target_race",
+            "target_item_crystal_type",
+            "op_resurrection",
+            "op_unlock",
+            "op_siege_hammer",
+            "op_companion",
+            "check_sex",
+            "target_my_pledge",
         ] {
             assert!(
                 !caps.implemented_operate_conds.iter().any(|c| c == forbid_cond),

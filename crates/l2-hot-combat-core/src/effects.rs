@@ -41,6 +41,122 @@ pub struct EffectStackMeta<'a> {
     pub sequence: u64,
 }
 
+/// Elemental attack attribute codes carried by `p_attack_attribute` buffs
+/// (e.g. Holy Weapon 1043, Dance of Light 277).
+pub const ATTACK_ATTR_NONE: u8 = 0;
+pub const ATTACK_ATTR_FIRE: u8 = 1;
+pub const ATTACK_ATTR_WATER: u8 = 2;
+pub const ATTACK_ATTR_WIND: u8 = 3;
+pub const ATTACK_ATTR_EARTH: u8 = 4;
+pub const ATTACK_ATTR_HOLY: u8 = 5;
+pub const ATTACK_ATTR_DARK: u8 = 6;
+
+/// Maximum abnormal debuff land rate (%) when `p_abnormal_rate_limit` is active
+/// (e.g. raid boss passive `4045`).
+pub const MAX_ABNORMAL_RATE_LIMITED_PCT: f64 = 10.0;
+
+/// Applies `p_abnormal_rate_limit` cap to an abnormal debuff land chance (%).
+#[inline]
+pub fn apply_abnormal_rate_limit(chance_pct: f64, limited: bool) -> f64 {
+    if !chance_pct.is_finite() || chance_pct <= 0.0 {
+        return 0.0;
+    }
+    if limited {
+        chance_pct.min(MAX_ABNORMAL_RATE_LIMITED_PCT)
+    } else {
+        chance_pct
+    }
+}
+
+/// Compact abnormal vulnerability and rate-limit snapshot extracted from
+/// passive skills (e.g. NPC boss passives `4045` and `4122`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AbnormalResistMods {
+    pub buff_vuln_mul: f64,
+    pub debuff_vuln_mul: f64,
+    pub bleed_vuln_mul: f64,
+    pub poison_vuln_mul: f64,
+    pub sleep_vuln_mul: f64,
+    pub root_vuln_mul: f64,
+    pub stun_vuln_mul: f64,
+    pub paralyze_vuln_mul: f64,
+    pub confusion_vuln_mul: f64,
+    pub derangement_vuln_mul: f64,
+    pub abnormal_rate_limit: bool,
+}
+
+impl Default for AbnormalResistMods {
+    fn default() -> Self {
+        Self {
+            buff_vuln_mul: 1.0,
+            debuff_vuln_mul: 1.0,
+            bleed_vuln_mul: 1.0,
+            poison_vuln_mul: 1.0,
+            sleep_vuln_mul: 1.0,
+            root_vuln_mul: 1.0,
+            stun_vuln_mul: 1.0,
+            paralyze_vuln_mul: 1.0,
+            confusion_vuln_mul: 1.0,
+            derangement_vuln_mul: 1.0,
+            abnormal_rate_limit: false,
+        }
+    }
+}
+
+impl AbnormalResistMods {
+    #[inline]
+    pub fn from_modifiers(mods: &EffectStatModifiers) -> Self {
+        Self {
+            buff_vuln_mul: mods.buff_vuln_mul,
+            debuff_vuln_mul: mods.debuff_vuln_mul,
+            bleed_vuln_mul: mods.bleed_vuln_mul,
+            poison_vuln_mul: mods.poison_vuln_mul,
+            sleep_vuln_mul: mods.sleep_vuln_mul,
+            root_vuln_mul: mods.root_vuln_mul,
+            stun_vuln_mul: mods.stun_vuln_mul,
+            paralyze_vuln_mul: mods.paralyze_vuln_mul,
+            confusion_vuln_mul: mods.confusion_vuln_mul,
+            derangement_vuln_mul: mods.derangement_vuln_mul,
+            abnormal_rate_limit: mods.abnormal_rate_limit,
+        }
+    }
+
+    #[inline]
+    pub fn merge(&mut self, other: &Self) {
+        self.buff_vuln_mul *= other.buff_vuln_mul;
+        self.debuff_vuln_mul *= other.debuff_vuln_mul;
+        self.bleed_vuln_mul *= other.bleed_vuln_mul;
+        self.poison_vuln_mul *= other.poison_vuln_mul;
+        self.sleep_vuln_mul *= other.sleep_vuln_mul;
+        self.root_vuln_mul *= other.root_vuln_mul;
+        self.stun_vuln_mul *= other.stun_vuln_mul;
+        self.paralyze_vuln_mul *= other.paralyze_vuln_mul;
+        self.confusion_vuln_mul *= other.confusion_vuln_mul;
+        self.derangement_vuln_mul *= other.derangement_vuln_mul;
+        self.abnormal_rate_limit |= other.abnormal_rate_limit;
+    }
+
+    #[inline]
+    pub fn trait_vuln_mul(&self, vuln_key_lower: &str) -> f64 {
+        let raw = match vuln_key_lower {
+            "bleedvuln" => self.bleed_vuln_mul,
+            "poisonvuln" => self.poison_vuln_mul,
+            "sleepvuln" => self.sleep_vuln_mul,
+            "rootvuln" => self.root_vuln_mul,
+            "stunvuln" => self.stun_vuln_mul,
+            "paralyzevuln" => self.paralyze_vuln_mul,
+            "confusionvuln" => self.confusion_vuln_mul,
+            "derangementvuln" => self.derangement_vuln_mul,
+            _ => 1.0,
+        };
+        if raw.is_finite() && raw >= 0.0 {
+            raw
+        } else {
+            1.0
+        }
+    }
+}
+
 /// Accumulated C4 stat modifiers from active effects.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EffectStatModifiers {
@@ -193,6 +309,12 @@ pub struct EffectStatModifiers {
     pub root_vuln_mul: f64,
     pub stun_vuln_mul: f64,
     pub paralyze_vuln_mul: f64,
+    pub confusion_vuln_mul: f64,
+    pub derangement_vuln_mul: f64,
+    /// Caps abnormal debuff land chance when true (`p_abnormal_rate_limit`, e.g. 4045).
+    pub abnormal_rate_limit: bool,
+    /// Elemental attack attribute code (`ATTACK_ATTR_*`, set by `p_attack_attribute`).
+    pub attack_attribute: u8,
     /// Percent of incoming HP damage redirected to an active servitor (`transDam`, Transfer Pain 1262, `0..=100`).
     pub trans_dam: f64,
     /// Effective shield defense cone angle in degrees (`shieldDefAngle`, Aegis 316 / Aegis Stance 318).
@@ -332,6 +454,10 @@ impl Default for EffectStatModifiers {
             root_vuln_mul: 1.0,
             stun_vuln_mul: 1.0,
             paralyze_vuln_mul: 1.0,
+            confusion_vuln_mul: 1.0,
+            derangement_vuln_mul: 1.0,
+            abnormal_rate_limit: false,
+            attack_attribute: ATTACK_ATTR_NONE,
             trans_dam: 0.0,
             shield_def_angle: 0.0,
             hit_main_target: false,
@@ -478,6 +604,15 @@ impl EffectStatModifiers {
             "rootVuln" => self.root_vuln_mul *= value,
             "stunVuln" => self.stun_vuln_mul *= value,
             "paralyzeVuln" => self.paralyze_vuln_mul *= value,
+            "confusionVuln" => self.confusion_vuln_mul *= value,
+            "derangementVuln" => self.derangement_vuln_mul *= value,
+            "abnormalRateLimit" => self.abnormal_rate_limit |= value != 0.0,
+            "attackAttrFire" if value != 0.0 => self.attack_attribute = ATTACK_ATTR_FIRE,
+            "attackAttrWater" if value != 0.0 => self.attack_attribute = ATTACK_ATTR_WATER,
+            "attackAttrWind" if value != 0.0 => self.attack_attribute = ATTACK_ATTR_WIND,
+            "attackAttrEarth" if value != 0.0 => self.attack_attribute = ATTACK_ATTR_EARTH,
+            "attackAttrHoly" if value != 0.0 => self.attack_attribute = ATTACK_ATTR_HOLY,
+            "attackAttrDark" if value != 0.0 => self.attack_attribute = ATTACK_ATTR_DARK,
             "transDam" => self.trans_dam += value,
             "shieldDefAngle" => {
                 if value > self.shield_def_angle {
@@ -527,6 +662,8 @@ impl EffectStatModifiers {
             "rootvuln" => self.root_vuln_mul,
             "stunvuln" => self.stun_vuln_mul,
             "paralyzevuln" => self.paralyze_vuln_mul,
+            "confusionvuln" => self.confusion_vuln_mul,
+            "derangementvuln" => self.derangement_vuln_mul,
             _ => 1.0,
         };
         if raw.is_finite() && raw >= 0.0 {
@@ -2078,5 +2215,34 @@ mod periodic_tick_tests {
         assert!(!can_preserve_abnormal(&imp));
         imp.absorb_bool_stat("preserveAbnormal", true);
         assert!(can_preserve_abnormal(&imp));
+    }
+
+    #[test]
+    fn abnormal_rate_limit_confusion_derangement_and_attack_attribute_work() {
+        let mut mods = EffectStatModifiers::default();
+        mods.apply_stat("confusionVuln", 0.0);
+        mods.apply_stat("derangementVuln", 0.25);
+        mods.apply_stat("abnormalRateLimit", 1.0);
+        mods.apply_stat("attackAttrHoly", 1.0);
+        assert_eq!(mods.trait_vuln_mul("confusionvuln"), 0.0);
+        assert!((mods.trait_vuln_mul("derangementvuln") - 0.25).abs() < 1e-12);
+        assert!(mods.abnormal_rate_limit);
+        assert_eq!(mods.attack_attribute, ATTACK_ATTR_HOLY);
+
+        let abn = AbnormalResistMods::from_modifiers(&mods);
+        assert_eq!(abn.trait_vuln_mul("confusionvuln"), 0.0);
+        assert!((abn.trait_vuln_mul("derangementvuln") - 0.25).abs() < 1e-12);
+        assert!(abn.abnormal_rate_limit);
+
+        let mut merged = AbnormalResistMods::default();
+        merged.merge(&abn);
+        assert!(merged.abnormal_rate_limit);
+        assert_eq!(merged.trait_vuln_mul("confusionvuln"), 0.0);
+
+        assert_eq!(apply_abnormal_rate_limit(80.0, true), 10.0);
+        assert_eq!(apply_abnormal_rate_limit(5.0, true), 5.0);
+        assert_eq!(apply_abnormal_rate_limit(80.0, false), 80.0);
+        assert_eq!(apply_abnormal_rate_limit(-5.0, true), 0.0);
+        assert_eq!(apply_abnormal_rate_limit(f64::NAN, true), 0.0);
     }
 }

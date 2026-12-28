@@ -520,6 +520,7 @@ fn synthesize_pet_template(
         race: "animal".to_string(),
         undead: false,
         passive_damage_modifiers: l2_hot_combat_core::DamageModifierStats::default(),
+        passive_abnormal_mods: Default::default(),
     };
     apply_pet_stats_to_template(&mut tmpl, stats, collision);
     tmpl
@@ -1327,6 +1328,9 @@ pub(super) fn place_summon(
         ),
     );
     state.npc_world.owner_to_summon.insert(char_id, npc_id);
+    if l2_skills_core::lifecycle::is_siege_golem_summon_skill(def.self_id) {
+        super::siege::register_siege_golem(state, npc_id, char_id, def.self_id);
+    }
 
     // C4 fresh summons spawn in run/follow mode and play the client summon
     // materialization animation, so the run state must be set before NpcInfo.
@@ -1995,6 +1999,7 @@ pub(super) fn apply_transfer_pain(
         }
         state.npc_world.npc_effects.remove(&summon_id);
         if let Some(s) = state.npc_world.summons.remove(&summon_id) {
+            super::siege::unregister_siege_golem(state, summon_id);
             if state.npc_world.owner_to_summon.get(&s.owner_char_id).copied() == Some(summon_id) {
                 state.npc_world.owner_to_summon.remove(&s.owner_char_id);
             }
@@ -2242,6 +2247,7 @@ pub(super) fn unsummon_by_id(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let removed_summon = state.npc_world.summons.remove(&npc_id);
+    super::siege::unregister_siege_golem(state, npc_id);
     let owner_char_id = removed_summon.as_ref().map(|s| s.owner_char_id);
     if let Some(cid) = owner_char_id {
         if state.npc_world.owner_to_summon.get(&cid).copied() == Some(npc_id) {
@@ -5956,6 +5962,7 @@ mod tests {
                 race: String::new(),
                 undead: false,
                 passive_damage_modifiers: Default::default(),
+                passive_abnormal_mods: Default::default(),
             },
             NpcSpawnArea {
                 self_id: "summon_12006".to_string(),
@@ -6765,6 +6772,7 @@ mod tests {
             race: "animal".to_string(),
             undead: false,
             passive_damage_modifiers: l2_hot_combat_core::DamageModifierStats::default(),
+            passive_abnormal_mods: Default::default(),
         });
         state.npc_world.npcs.insert(
             npc_id,

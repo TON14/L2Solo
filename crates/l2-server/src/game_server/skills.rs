@@ -408,6 +408,7 @@ fn target_is_valid(
     state: &WorldState,
     conn_id: u64,
     player_id: u32,
+    skill_id: u32,
     target_id: u32,
     semantic: &SkillSemantic,
     ctrl: bool,
@@ -419,6 +420,7 @@ fn target_is_valid(
     if target_id == player_id {
         if (semantic.target == "enemy" && semantic.source_target.as_deref() != Some("aura") && semantic.skill_type != "seed")
             || (is_corpse_target_kind(&semantic.target) && semantic.target != "corpse_ally")
+            || l2_skills_core::lifecycle::is_siege_hammer_skill(skill_id)
         {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
@@ -449,8 +451,39 @@ fn target_is_valid(
     {
         return Err(None);
     }
+    // Strict `op_siege_hammer` gate (`325` Strider Siege Assault): ONLY this
+    // skill accepts intact castle doors, and ONLY while mounted on a strider.
+    if l2_skills_core::lifecycle::is_siege_hammer_skill(skill_id) {
+        let mounted_on_strider =
+            super::summon::is_strider_npc_id(session.mount_npc_id.max(0) as u32);
+        let door_info = super::siege::castle_door_attack_target(state, target_id);
+        let (is_door, is_destroyed, is_invuln) = door_info
+            .map(|(_, _, _, _, d, inv)| (true, d, inv))
+            .unwrap_or((false, false, false));
+        if l2_skills_core::lifecycle::validate_siege_hammer_target(
+            mounted_on_strider,
+            is_door,
+            is_destroyed,
+            is_invuln,
+        )
+        .is_err()
+        {
+            return Err(Some(CONSOLE_INCORRECT_TARGET));
+        }
+        let Some((x, y, z, radius, _, _)) = door_info else {
+            return Err(Some(CONSOLE_INCORRECT_TARGET));
+        };
+        return Ok((x, y, z, radius));
+    }
+    let required_race =
+        l2_skills_core::lifecycle::required_target_race(semantic.undead_only, None);
+    let companion_req = l2_skills_core::lifecycle::companion_requirement_for_skill(skill_id)
+        .or_else(|| {
+            (semantic.target == "corpse_pet")
+                .then_some(l2_skills_core::lifecycle::CompanionKind::Pet)
+        });
     if super::arena::is_arena_opponent(state, target_id) {
-        if semantic.target != "enemy" || semantic.undead_only {
+        if semantic.target != "enemy" || required_race.is_some() {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
         let Some((_, radius, x, y, z)) = super::arena::opponent_attack_target(state, target_id)
@@ -474,6 +507,13 @@ fn target_is_valid(
         ) {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
+        if semantic.target == "clan" || semantic.source_target.as_deref() == Some("clan") {
+            let viewer_clan = session.actor.as_ref().map(|a| a.clan_id).unwrap_or(0);
+            let target_clan = super::bots::bot_clan_id(&state.sim.living, target_i64).unwrap_or(0);
+            if !l2_skills_core::lifecycle::same_pledge_satisfied(viewer_clan, target_clan) {
+                return Err(Some(CONSOLE_INCORRECT_TARGET));
+            }
+        }
         // Bot targets: offensive skills only (bots have no effect store yet).
         if semantic.target != "enemy" {
             return Err(None);
@@ -485,7 +525,7 @@ fn target_is_valid(
         {
             return Err(None);
         }
-        if semantic.undead_only || semantic.mob_only || semantic.confusion_mob_only {
+        if required_race.is_some() || semantic.mob_only || semantic.confusion_mob_only {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
         let Some((x, y, z, radius)) = super::bots::bot_skill_target(state, target_id)
@@ -501,14 +541,20 @@ fn target_is_valid(
         if semantic.target == "corpse_player" {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
-        if semantic.target == "corpse_pet" {
-            let is_dead_pet = state
-                .npc_world
-                .summons
-                .get(&target_id)
-                .is_some_and(|s| s.is_pet && s.pet_dead)
-                && state.npc_world.npcs.get(&target_id).is_some_and(|n| n.dead);
-            if !is_dead_pet {
+        if let Some(req_kind) = companion_req {
+            let summon_opt = state.npc_world.summons.get(&target_id);
+            let companion_ok = l2_skills_core::lifecycle::companion_requirement_satisfied(
+                req_kind,
+                summon_opt.is_some(),
+                summon_opt.is_some_and(|s| s.is_pet),
+            );
+            let dead_ok = if semantic.target == "corpse_pet" {
+                summon_opt.is_some_and(|s| s.pet_dead)
+                    && state.npc_world.npcs.get(&target_id).is_some_and(|n| n.dead)
+            } else {
+                true
+            };
+            if !companion_ok || !dead_ok {
                 return Err(Some(CONSOLE_INCORRECT_TARGET));
             }
         }
@@ -543,7 +589,13 @@ fn target_is_valid(
         if semantic.target == "friendly" && npc.template.is_attackable() {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
-        if semantic.undead_only && !npc.template.undead {
+        if required_race.is_some_and(|req| {
+            !l2_skills_core::lifecycle::target_race_satisfied(
+                req,
+                &npc.template.race,
+                npc.template.undead,
+            )
+        }) {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
         }
         return Ok((
@@ -559,6 +611,19 @@ fn target_is_valid(
         // bots and player corpses are not valid targets in C4.
         if matches!(semantic.target.as_str(), "corpse_mob" | "corpse_pet") {
             return Err(Some(CONSOLE_INCORRECT_TARGET));
+        }
+        if semantic.target == "clan" || semantic.source_target.as_deref() == Some("clan") {
+            let caster_clan = session.actor.as_ref().map(|a| a.clan_id).unwrap_or(0);
+            let target_clan = state
+                .char_to_conn
+                .get(&target_i64)
+                .and_then(|tc| state.sessions.get(tc))
+                .and_then(|s| s.actor.as_ref())
+                .map(|a| a.clan_id)
+                .unwrap_or(0);
+            if !l2_skills_core::lifecycle::same_pledge_satisfied(caster_clan, target_clan) {
+                return Err(Some(CONSOLE_INCORRECT_TARGET));
+            }
         }
         if semantic.skill_type == "seed" {
             let Some(tsnap) = state.hot_world.get_entity(target_id) else {
@@ -583,7 +648,7 @@ fn target_is_valid(
             let Some(&tconn) = state.char_to_conn.get(&target_i64) else {
                 return Err(Some(CONSOLE_INCORRECT_TARGET));
             };
-            if semantic.undead_only || semantic.mob_only || semantic.confusion_mob_only {
+            if required_race.is_some() || semantic.mob_only || semantic.confusion_mob_only {
                 return Err(Some(CONSOLE_INCORRECT_TARGET));
             }
             let Some(tsnap) = state.hot_world.get_entity(target_id) else {
@@ -611,13 +676,30 @@ fn target_is_valid(
         // A player resurrection target must have a live player session; a dead
         // actor with no connection (for example a bot actor or a disconnected
         // corpse) is rejected before casting instead of consuming a scroll later.
-        if semantic.target == "corpse_player" && !state.char_to_conn.contains_key(&target_i64) {
-            return Err(Some(CONSOLE_INCORRECT_TARGET));
-        }
         let Some(tsnap) = state.hot_world.get_entity(target_id) else {
             return Err(None);
         };
         let dead = (tsnap.flags & FLAG_ALIVE) == 0;
+        if semantic.target == "corpse_player" {
+            let has_session = state.char_to_conn.contains_key(&target_i64);
+            let in_oly = super::olympiad::is_in_active_olympiad_match(state, target_i64);
+            if l2_skills_core::lifecycle::evaluate_resurrection_cond(
+                dead,
+                has_session,
+                false,
+                false,
+                in_oly,
+                false,
+            )
+            .is_err()
+            {
+                return Err(if has_session && !in_oly {
+                    None
+                } else {
+                    Some(CONSOLE_INCORRECT_TARGET)
+                });
+            }
+        }
         let corpse_target = is_corpse_target_kind(&semantic.target);
         if corpse_target != dead {
             return Err(None);
@@ -1860,7 +1942,7 @@ pub(super) fn handle_skill_use_request(
             }
         }
     } else {
-        match target_is_valid(state, conn_id, player_id, target_u32, &semantic, ctrl) {
+        match target_is_valid(state, conn_id, player_id, skill_u32, target_u32, &semantic, ctrl) {
             Ok(coords) => coords,
             Err(Some(caption_id)) => {
                 let msg = encode_console_text(caption_id, &[]);
@@ -2144,7 +2226,7 @@ pub(super) fn handle_resurrection_item_use(
         return;
     };
     let (tx, ty, tz, _target_radius) =
-        match target_is_valid(state, conn_id, player_id, target_u32, semantic, false) {
+        match target_is_valid(state, conn_id, player_id, skill_id, target_u32, semantic, false) {
             Ok(coords) => coords,
             Err(Some(caption_id)) => {
                 let msg = encode_console_text(caption_id, &[]);
@@ -2421,6 +2503,7 @@ pub(super) fn tick_player_skill_approach(
         state,
         conn_id,
         player_id,
+        approach.skill_id as u32,
         approach.target_id,
         &semantic,
         approach.ctrl,
@@ -2645,6 +2728,24 @@ pub(super) fn tick_player_skill_cast(
                     distance_2d(f64::from(psnap.x), f64::from(psnap.y), dx, dy) < WORLD_CLIENT_VIEW_RADIUS
                 });
                 (in_view, in_view)
+            } else if l2_skills_core::lifecycle::is_siege_hammer_skill(cast.skill_id) {
+                let mounted_on_strider = state
+                    .sessions
+                    .get(&conn_id)
+                    .is_some_and(|s| super::summon::is_strider_npc_id(s.mount_npc_id.max(0) as u32));
+                let in_view = super::siege::castle_door_attack_target(state, cast.target_id)
+                    .is_some_and(|(dx, dy, _, _, is_destroyed, is_invuln)| {
+                        l2_skills_core::lifecycle::validate_siege_hammer_target(
+                            mounted_on_strider,
+                            true,
+                            is_destroyed,
+                            is_invuln,
+                        )
+                        .is_ok()
+                            && distance_2d(f64::from(psnap.x), f64::from(psnap.y), dx, dy)
+                                < WORLD_CLIENT_VIEW_RADIUS
+                    });
+                (in_view, in_view)
             } else {
                 let in_view = state.hot_world.get_entity(cast.target_id).is_some_and(|ts| {
                     distance_2d(
@@ -2671,7 +2772,9 @@ pub(super) fn tick_player_skill_cast(
             // for `2179`, a dead persistent pet corpse); if the target went
             // invalid mid-cast, abort before consuming any scroll reagent so
             // the item is not spent on a no-op revive.
-            let resurrect_target_valid = if cast.skill_id == 2179 {
+            let resurrect_target_valid = if let Some(req_kind) =
+                l2_skills_core::lifecycle::companion_requirement_for_skill(cast.skill_id)
+            {
                 let in_effect_range = cast.effect_range <= 0.0
                     || state.hot_world.get_entity(cast.target_id).is_some_and(|ts| {
                         distance_2d(
@@ -2681,17 +2784,43 @@ pub(super) fn tick_player_skill_cast(
                             f64::from(ts.y),
                         ) <= cast.effect_range
                     });
+                let summon_opt = state.npc_world.summons.get(&cast.target_id);
+                let is_dead = summon_opt.is_some_and(|s| s.pet_dead)
+                    && state.npc_world.npcs.get(&cast.target_id).is_some_and(|n| n.dead);
                 in_effect_range
-                    && state
-                        .npc_world
-                        .summons
-                        .get(&cast.target_id)
-                        .is_some_and(|s| s.is_pet && s.pet_dead)
-                    && state.npc_world.npcs.get(&cast.target_id).is_some_and(|n| n.dead)
+                    && l2_skills_core::lifecycle::companion_requirement_satisfied(
+                        req_kind,
+                        summon_opt.is_some(),
+                        summon_opt.is_some_and(|s| s.is_pet),
+                    )
+                    && l2_skills_core::lifecycle::evaluate_resurrection_cond(
+                        is_dead,
+                        true,
+                        summon_opt.is_some_and(|s| s.is_pet),
+                        req_kind == l2_skills_core::lifecycle::CompanionKind::Pet,
+                        false,
+                        false,
+                    )
+                    .is_ok()
             } else {
-                state
+                let has_session = state
                     .char_to_conn
-                    .contains_key(&i64::from(cast.target_id))
+                    .contains_key(&i64::from(cast.target_id));
+                let is_dead = state
+                    .hot_world
+                    .get_entity(cast.target_id)
+                    .is_some_and(|ts| (ts.flags & FLAG_ALIVE) == 0);
+                let in_oly =
+                    super::olympiad::is_in_active_olympiad_match(state, i64::from(cast.target_id));
+                l2_skills_core::lifecycle::evaluate_resurrection_cond(
+                    is_dead,
+                    has_session,
+                    false,
+                    false,
+                    in_oly,
+                    false,
+                )
+                .is_ok()
             };
             if cast.is_resurrect_skill && !resurrect_target_valid {
                 if let Some(s) = state.sessions.get_mut(&conn_id) {
@@ -3136,6 +3265,24 @@ pub(super) fn tick_player_skill_cast(
                 && !landing_rejected
                 && cast.landing_kind != CastLandingKind::AggroReduceChar
             {
+                if world_data.skill_def(cast.skill_id).is_some_and(|d| {
+                    let lv = d.resolve_level_def(cast.skill_level);
+                    let pwr = lv.map(|l| l.power).unwrap_or(0.0);
+                    resolve_rule(
+                        cast.skill_id as i32,
+                        cast.skill_level,
+                        &d.name,
+                        pwr,
+                        f64::from(d.buff),
+                        d.spell,
+                        f64::from(d.distance),
+                    )
+                    .stack_family
+                    .as_deref()
+                        == Some("fly_away")
+                }) {
+                    let _ = apply_fly_away_knockback(state, player_id, cast.target_id, 250.0, outbound);
+                }
                 let double_duration = !cast.is_item_skill
                     && roll_player_skill_mastery_double_duration(
                         world_data,
@@ -3774,6 +3921,25 @@ fn apply_skill_damage(
     reflected_to_caster: &mut bool,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
+    if l2_skills_core::lifecycle::is_siege_hammer_skill(cast.skill_id) {
+        let Some(combat_stats) = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref().map(|a| a.combat))
+        else {
+            return true;
+        };
+        let raw_dmg = (cast.power.max(1.0) * (combat_stats.p_atk.max(1.0) / 100.0))
+            .round()
+            .clamp(1.0, f64::from(i32::MAX)) as i32;
+        return super::siege::apply_damage_to_door(
+            state,
+            player_id,
+            cast.target_id,
+            raw_dmg,
+            outbound,
+        ) > 0;
+    }
     // Blow skills (`Formulas.calcBlowDamage` + land roll) and sonic/force charge
     // skills have their own landing rules; everything else uses the generic
     // physical / magic formula below.
@@ -7208,11 +7374,21 @@ fn offer_resurrection_confirm_dlg(
         let Some(target) = state.sessions.get_mut(&target_conn) else {
             return;
         };
-        if !should_replace_resurrect_offer(
+        let can_replace = should_replace_resurrect_offer(
             target.pending_resurrect.as_ref(),
             restore_percent,
             now_ms as i64,
-        ) {
+        );
+        if l2_skills_core::lifecycle::evaluate_resurrection_cond(
+            is_dead,
+            true,
+            false,
+            false,
+            false,
+            !can_replace,
+        )
+        .is_err()
+        {
             false
         } else {
             target.pending_resurrect = Some(PendingResurrectOffer {
@@ -7243,6 +7419,61 @@ fn offer_resurrection_confirm_dlg(
         caster_id as i32,
     );
     queue_send(&mut state.sessions, target_conn, &dlg, outbound);
+}
+
+/// Displaces a target away from the caster for `i_fly_away` skills (`4107`/`4688`),
+/// clamping the landing position through geodata and broadcasting `FlyToLocation (0xc5)`.
+fn apply_fly_away_knockback(
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    distance: f64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(csnap) = state.hot_world.get_entity(caster_id) else {
+        return false;
+    };
+    let Some(tsnap) = state.hot_world.get_entity(target_id) else {
+        return false;
+    };
+    if (tsnap.flags & FLAG_ALIVE) == 0 || target_id == caster_id {
+        return false;
+    }
+    let Some((raw_dx, raw_dy, raw_dz)) = l2_skills_core::lifecycle::compute_fly_away_destination(
+        f64::from(csnap.x),
+        f64::from(csnap.y),
+        f64::from(tsnap.x),
+        f64::from(tsnap.y),
+        f64::from(tsnap.z),
+        distance,
+    ) else {
+        return false;
+    };
+    let (start_x, start_y, start_z) = (
+        f64_to_i32(f64::from(tsnap.x)),
+        f64_to_i32(f64::from(tsnap.y)),
+        f64_to_i32(f64::from(tsnap.z)),
+    );
+    let (_, (dx, dy, dz)) = state
+        .geodata
+        .walk_straight_end((start_x, start_y, start_z), (raw_dx, raw_dy, raw_dz));
+    let _ = state.hot_world.set_position(target_id, dx as f32, dy as f32, dz as f32);
+    let _ = state.hot_world.stop_movement(target_id);
+    let pkt = l2_c4_protocol::s2c_world_responses::encode_fly_to_location(
+        target_id as i32,
+        dx,
+        dy,
+        dz,
+        start_x,
+        start_y,
+        0,
+    );
+    if let Some(&tconn) = state.char_to_conn.get(&i64::from(target_id)) {
+        broadcast_to_player_and_viewers(state, tconn, &pkt, outbound);
+    } else {
+        broadcast_to_npc_viewers(state, target_id, None, &pkt, outbound);
+    }
+    true
 }
 
 /// Handles `DlgAnswer (0xc5)` responses for resurrection confirmation dialogs (`1510`).
@@ -7412,6 +7643,7 @@ mod tests {
             race: String::new(),
             undead: false,
             passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
         };
         world_data.add_test_npc(
             mob_tmpl,
@@ -8633,7 +8865,7 @@ mod tests {
 
         // Self is never a valid corpse target.
         assert!(matches!(
-            target_is_valid(&state, 1, player_id, player_id, &semantic, false),
+            target_is_valid(&state, 1, player_id, 1129, player_id, &semantic, false),
             Err(Some(CONSOLE_INCORRECT_TARGET))
         ));
 
@@ -8670,12 +8902,12 @@ mod tests {
             .known_actors
             .insert(i64::from(other_player_id));
         assert!(matches!(
-            target_is_valid(&state, 1, player_id, other_player_id, &semantic, false),
+            target_is_valid(&state, 1, player_id, 1129, other_player_id, &semantic, false),
             Err(Some(CONSOLE_INCORRECT_TARGET))
         ));
         state.hot_world.set_flags(other_player_id, 0);
         assert!(matches!(
-            target_is_valid(&state, 1, player_id, other_player_id, &semantic, false),
+            target_is_valid(&state, 1, player_id, 1129, other_player_id, &semantic, false),
             Err(Some(CONSOLE_INCORRECT_TARGET))
         ));
 
@@ -8688,7 +8920,7 @@ mod tests {
             .known_bots
             .insert(i64::from(bot_id));
         assert!(matches!(
-            target_is_valid(&state, 1, player_id, bot_id, &semantic, false),
+            target_is_valid(&state, 1, player_id, 1129, bot_id, &semantic, false),
             Err(Some(CONSOLE_INCORRECT_TARGET))
         ));
 
@@ -8696,14 +8928,14 @@ mod tests {
         // consumed as corpse_mob targets (JS SkillExec requires attackable && dead).
         let dead_summon_id = insert_dead_summon_for_test(&mut state, mob_id);
         assert!(matches!(
-            target_is_valid(&state, 1, player_id, dead_summon_id, &semantic, false),
+            target_is_valid(&state, 1, player_id, 1129, dead_summon_id, &semantic, false),
             Err(Some(CONSOLE_INCORRECT_TARGET))
         ));
 
         // Positive control: a dead attackable monster corpse is a valid corpse_mob target.
         state.npc_world.npcs.get_mut(&mob_id).unwrap().dead = true;
         state.hot_world.set_flags(mob_id, 0);
-        assert!(target_is_valid(&state, 1, player_id, mob_id, &semantic, false).is_ok());
+        assert!(target_is_valid(&state, 1, player_id, 1129, mob_id, &semantic, false).is_ok());
     }
 
     #[test]
@@ -9392,7 +9624,7 @@ mod tests {
         let self_sem = l2_skills_core::skill_rules::resolve_rule(1050, 1, "Return", 1.0, 0.0, false, -1.0);
         assert_eq!(self_sem.target, "self", "Return (1050) must be self-targeted");
         assert!(
-            target_is_valid(&state, 1, p1, p1, &self_sem, false).is_ok(),
+            target_is_valid(&state, 1, p1, 1050, p1, &self_sem, false).is_ok(),
             "positive control: non-spectator self skill target must be valid"
         );
         state.sim.olympiad.spectators.insert(
@@ -9405,7 +9637,7 @@ mod tests {
             },
         );
         assert_eq!(
-            target_is_valid(&state, 1, p1, p1, &self_sem, false),
+            target_is_valid(&state, 1, p1, 1050, p1, &self_sem, false),
             Err(None),
             "spectator must be blocked from self-skills"
         );
@@ -9431,7 +9663,7 @@ mod tests {
         assert_eq!(after_party_spec.y, orig.y, "party recall must not pull spectator out of stadium");
         state.sim.olympiad.spectators.clear();
         assert!(
-            target_is_valid(&state, 1, p1, p1, &self_sem, false).is_ok(),
+            target_is_valid(&state, 1, p1, 1050, p1, &self_sem, false).is_ok(),
             "cleared spectator must regain self skill validity"
         );
 
@@ -13219,5 +13451,187 @@ mod tests {
             (snap_after.x.round() as i32, snap_after.y.round() as i32, snap_after.z.round() as i32),
             (83_378, 147_999, -3_400)
         );
+    }
+
+    #[test]
+    fn slice_6b_operate_conds_fly_away_and_siege_hammer_runtime_controls() {
+        let (world_data, store, mut state, player_id, mob_id) = mystic_test_world(62.0, -90400);
+        state.sessions.get_mut(&1).unwrap().known_npcs.insert(mob_id);
+
+        // 1. target_race (1031 Disrupt Undead): rejects non-undead, accepts undead.
+        let disrupt_sem = resolve_rule(1031, 1, "Disrupt Undead", 19.0, 0.0, true, 600.0);
+        std::sync::Arc::make_mut(&mut state.npc_world.npcs.get_mut(&mob_id).unwrap().template).undead = false;
+        assert_eq!(
+            target_is_valid(&state, 1, player_id, 1031, mob_id, &disrupt_sem, false),
+            Err(Some(CONSOLE_INCORRECT_TARGET))
+        );
+        std::sync::Arc::make_mut(&mut state.npc_world.npcs.get_mut(&mob_id).unwrap().template).undead = true;
+        assert!(target_is_valid(&state, 1, player_id, 1031, mob_id, &disrupt_sem, false).is_ok());
+
+        // 2. op_siege_hammer (325) strictly gated to strider + intact castle door;
+        //    unrelated damage skill (1) must NEVER accept a castle door.
+        let door_oid = 900_777u32;
+        let castle_id = 1u32;
+        state.npc_world.siege_runtime.active_castles.insert(castle_id);
+        state.npc_world.siege_runtime.doors.insert(
+            door_oid,
+            super::siege::CastleDoorState {
+                object_id: door_oid,
+                door_id: 19160001,
+                castle_id,
+                group: "outer",
+                x: -90450.0,
+                y: 248250.0,
+                z: -3568.0,
+                hp: 10_000,
+                max_hp: 10_000,
+                open: false,
+                default_open: false,
+                invulnerable: false,
+                p_def: 100,
+            },
+        );
+        let hammer_sem = resolve_rule(325, 1, "Strider Siege Assault", 15005.0, 0.0, false, 40.0);
+        let unrelated_sem = resolve_rule(1, 1, "Triple Slash", 100.0, 0.0, false, 40.0);
+        // Unmounted rejected.
+        assert_eq!(
+            target_is_valid(&state, 1, player_id, 325, door_oid, &hammer_sem, false),
+            Err(Some(CONSOLE_INCORRECT_TARGET))
+        );
+        // Unrelated skill on castle door stays rejected even on strider.
+        state.sessions.get_mut(&1).unwrap().mount_npc_id = 12526;
+        assert!(target_is_valid(&state, 1, player_id, 1, door_oid, &unrelated_sem, false).is_err());
+        // Strider + intact door accepted for 325; non-door NPC rejected for 325.
+        assert!(target_is_valid(&state, 1, player_id, 325, door_oid, &hammer_sem, false).is_ok());
+        assert_eq!(
+            target_is_valid(&state, 1, player_id, 325, mob_id, &hammer_sem, false),
+            Err(Some(CONSOLE_INCORRECT_TARGET))
+        );
+        // op_unlock accepts closed intact door and rejects open door.
+        let unlock_sem = resolve_rule(27, 1, "Unlock", 1.0, 0.0, false, 40.0);
+        assert!(target_is_valid(&state, 1, player_id, 27, door_oid, &unlock_sem, false).is_ok());
+        state.npc_world.siege_runtime.doors.get_mut(&door_oid).unwrap().open = true;
+        assert_eq!(
+            target_is_valid(&state, 1, player_id, 27, door_oid, &unlock_sem, false),
+            Err(Some(CONSOLE_INCORRECT_TARGET))
+        );
+        state.npc_world.siege_runtime.doors.get_mut(&door_oid).unwrap().open = false;
+        // Strider Siege Assault landing damages the door via apply_damage_to_door for attackers.
+        let atk_clan = 777i64;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = atk_clan;
+        if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
+            c.registrations.push((atk_clan, "attacker".to_string()));
+        } else {
+            state.sim.sieges.push(super::siege::CastleState {
+                id: castle_id,
+                name: "Gludio".to_string(),
+                starts_at: 0,
+                ends_at: 7_200_000,
+                active: true,
+                owner_clan_id: Some(999),
+                attacker_clan_id: None,
+                registrations: vec![(atk_clan, "attacker".to_string())],
+                lead_ms: 0,
+                interval_ms: 1,
+                duration_ms: 7_200_000,
+                score: 0.0,
+                tax_percent: l2_siege_core::tax::STARTING_TAX_PCT,
+                treasury: 0,
+                herald_x: 0,
+                herald_y: 0,
+                herald_z: 0,
+                route: None,
+                route_requested: false,
+            });
+        }
+        let mut hammer_cast = base_test_cast(door_oid, CastLandingKind::None, 15005.0);
+        hammer_cast.skill_id = 325;
+        hammer_cast.magic_skill = false;
+        let mut hammer_out = Vec::new();
+        let mut reflected = false;
+        let hit = apply_skill_damage(
+            &world_data,
+            &store,
+            &mut state,
+            1,
+            player_id,
+            &hammer_cast,
+            10_000,
+            &mut reflected,
+            &mut hammer_out,
+        );
+        assert!(hit);
+        assert!(state.npc_world.siege_runtime.doors[&door_oid].hp < 10_000);
+
+        // 3. target_my_pledge (target == "clan"): rejects different clan, accepts same non-zero clan.
+        let other_id = player_id + 55;
+        let mut other_actor = state.sessions[&1].actor.as_ref().unwrap().clone();
+        other_actor.char_id = i64::from(other_id);
+        other_actor.clan_id = 888;
+        let mut other_sess = ConnSession::new([0u8; 8]);
+        other_sess.phase = ConnPhase::InWorld;
+        other_sess.actor = Some(other_actor);
+        state.sessions.insert(2, other_sess);
+        state.char_to_conn.insert(i64::from(other_id), 2);
+        state.sessions.get_mut(&1).unwrap().known_actors.insert(i64::from(other_id));
+        let _ = state.hot_world.upsert_entity(EntitySpec {
+            entity_id: other_id,
+            flags: FLAG_ALIVE | FLAG_REAL_PLAYER,
+            hp: 100.0, max_hp: 100.0, mp: 50.0, max_mp: 50.0, cp: 40.0, max_cp: 40.0,
+            hp_regen: 1.0, mp_regen: 1.0, cp_regen: 1.0,
+            x: -90400.0, y: 248260.0, z: -3568.0, move_speed: 120.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        });
+        let clan_sem = resolve_rule(4211, 1, "Clan Buff", 1.0, 0.0, true, 400.0);
+        assert_eq!(clan_sem.source_target.as_deref(), Some("clan"));
+        assert_eq!(
+            target_is_valid(&state, 1, player_id, 4211, other_id, &clan_sem, false),
+            Err(Some(CONSOLE_INCORRECT_TARGET))
+        );
+        state.sessions.get_mut(&2).unwrap().actor.as_mut().unwrap().clan_id = atk_clan;
+        assert!(target_is_valid(&state, 1, player_id, 4211, other_id, &clan_sem, false).is_ok());
+
+        // 4. op_resurrection rejects active Olympiad participant, accepts dead non-Olympiad player.
+        let res_sem = resolve_rule(1016, 1, "Resurrection", 20.0, 0.0, true, 400.0);
+        let _ = state.hot_world.set_flags(other_id, FLAG_REAL_PLAYER);
+        assert!(target_is_valid(&state, 1, player_id, 1016, other_id, &res_sem, false).is_ok());
+        state.sim.olympiad.matches.push(super::olympiad::OlympiadMatch {
+            id: 99,
+            cycle: 1,
+            fight_type: "non_classed",
+            stadium_idx: 0,
+            char_a_id: i64::from(other_id),
+            char_b_id: i64::from(other_id + 1),
+            return_a: (0, 0, 0, 0),
+            return_b: (0, 0, 0, 0),
+            damage_a: 0.0,
+            damage_b: 0.0,
+            started_at_ms: 0,
+            started_epoch_ms: 0,
+            phase: super::olympiad::OlympiadMatchPhase::Fighting,
+            defeated_char_id: None,
+            disconnected_char_id: None,
+            last_countdown_sec: None,
+            hud_dirty: false,
+            last_vitals_a: (0, 0, 0, 0),
+            last_vitals_b: (0, 0, 0, 0),
+        });
+        assert!(target_is_valid(&state, 1, player_id, 1016, other_id, &res_sem, false).is_err());
+        state.sim.olympiad.matches.clear();
+
+        // 5. i_fly_away displaces a living target away from caster and emits FlyToLocation (0xc5).
+        let _ = state.hot_world.set_flags(other_id, FLAG_ALIVE | FLAG_REAL_PLAYER);
+        let before_pos = state.hot_world.get_entity(mob_id).unwrap();
+        let mut fly_out = Vec::new();
+        assert!(apply_fly_away_knockback(&mut state, player_id, mob_id, 250.0, &mut fly_out));
+        let after_pos = state.hot_world.get_entity(mob_id).unwrap();
+        let dist_moved = ((f64::from(after_pos.x - before_pos.x)).powi(2)
+            + (f64::from(after_pos.y - before_pos.y)).powi(2))
+        .sqrt();
+        assert!(dist_moved >= 1.0, "fly_away must displace target away from caster");
+        assert!(fly_out.iter().any(|cmd| {
+            matches!(cmd, OutboundCmd::Send(_, frame)
+                if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0xc5))
+        }), "fly_away must emit FlyToLocation (0xc5)");
     }
 }

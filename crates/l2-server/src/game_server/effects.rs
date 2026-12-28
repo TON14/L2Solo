@@ -737,7 +737,7 @@ pub(super) fn trait_resist_modifier_for_test(
         return 1.0;
     };
     let gs = s.actor.as_ref().map(|a| &a.gear_stats);
-    trait_resist_modifier_for(&s.effects, now_ms, Some(trait_name), trait_name, gs)
+    trait_resist_modifier_for(&s.effects, now_ms, Some(trait_name), trait_name, gs, None)
 }
 
 /// Target's trait resistance multiplier from active effect stats
@@ -748,12 +748,16 @@ fn trait_resist_modifier_for(
     effect_trait: Option<&str>,
     trait_name: &str,
     gear_stats: Option<&super::stat_sources::GearCombatMultipliers>,
+    passive_abnormal: Option<&l2_hot_combat_core::AbnormalResistMods>,
 ) -> f64 {
     let (resist_key, vuln_key) = trait_resist_keys(effect_trait, trait_name);
     let mut resist = 0.0;
     let mut vuln = gear_stats
         .map(|g| g.trait_mods.trait_vuln_mul(&vuln_key))
-        .unwrap_or(1.0);
+        .unwrap_or(1.0)
+        * passive_abnormal
+            .map(|p| p.trait_vuln_mul(&vuln_key))
+            .unwrap_or(1.0);
     for eff in effects {
         if eff.expires_at_ms.is_some_and(|exp| exp <= now_ms) {
             continue;
@@ -783,9 +787,12 @@ struct EffectTargetLandInfo {
     base_men: f64,
     base_wit: f64,
     trait_resist_modifier: f64,
+    buff_vuln_mul: f64,
     debuff_vuln_mul: f64,
+    abnormal_rate_limit: bool,
     is_attackable_npc: bool,
     is_undead: bool,
+    npc_race: String,
 }
 
 fn effect_target_land_info(
@@ -805,6 +812,7 @@ fn effect_target_land_info(
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let mods = compute_modifiers(effs, now_ms);
+        let passive = &tmpl.passive_abnormal_mods;
         return Some(EffectTargetLandInfo {
             level: f64::from(tmpl.level.max(1)),
             m_def: tmpl.m_def,
@@ -820,11 +828,14 @@ fn effect_target_land_info(
                 effect_trait,
                 trait_name,
                 None,
+                Some(passive),
             ),
-            // Note: NPC templates in l2-world-data do not currently attach passive skills (e.g. 4122).
-            debuff_vuln_mul: mods.debuff_vuln_mul.max(0.0),
+            buff_vuln_mul: (mods.buff_vuln_mul * passive.buff_vuln_mul).max(0.0),
+            debuff_vuln_mul: (mods.debuff_vuln_mul * passive.debuff_vuln_mul).max(0.0),
+            abnormal_rate_limit: mods.abnormal_rate_limit || passive.abnormal_rate_limit,
             is_attackable_npc: tmpl.is_attackable(),
             is_undead: tmpl.undead,
+            npc_race: tmpl.race.clone(),
         });
     }
     if let Some(&target_conn) = state.char_to_conn.get(&i64::from(target_id)) {
@@ -874,10 +885,14 @@ fn effect_target_land_info(
                 effect_trait,
                 trait_name,
                 Some(&actor.gear_stats),
+                None,
             ),
+            buff_vuln_mul: actor.combat.buff_vuln_mul.max(0.0),
             debuff_vuln_mul: actor.combat.debuff_vuln_mul.max(0.0),
+            abnormal_rate_limit: mods.abnormal_rate_limit,
             is_attackable_npc: false,
             is_undead: false,
+            npc_race: String::new(),
         });
     }
     // Bots: only level/M.DEF are exposed by the visibility layer.
@@ -892,9 +907,12 @@ fn effect_target_land_info(
         base_men: 20.0,
         base_wit: 20.0,
         trait_resist_modifier: 1.0,
+        buff_vuln_mul: 1.0,
         debuff_vuln_mul: 1.0,
+        abnormal_rate_limit: false,
         is_attackable_npc: false,
         is_undead: false,
+        npc_race: String::new(),
     })
 }
 
@@ -965,9 +983,15 @@ pub(super) fn roll_effect_land(
     ) else {
         return true;
     };
-    if (semantic.mob_only && !target_info.is_attackable_npc)
-        || (semantic.undead_only && !target_info.is_undead)
-    {
+    let race_rejected = l2_skills_core::lifecycle::required_target_race(semantic.undead_only, None)
+        .is_some_and(|req| {
+            !l2_skills_core::lifecycle::target_race_satisfied(
+                req,
+                &target_info.npc_race,
+                target_info.is_undead,
+            )
+        });
+    if (semantic.mob_only && !target_info.is_attackable_npc) || race_rejected {
         emit_caster_attack_failed(state, caster_id, outbound);
         return false;
     }
@@ -1002,11 +1026,12 @@ pub(super) fn roll_effect_land(
         EffectKind::Debuff
     };
     let cat_mods = EffectStatModifiers {
+        buff_vuln_mul: target_info.buff_vuln_mul,
         debuff_vuln_mul: target_info.debuff_vuln_mul,
         ..EffectStatModifiers::default()
     };
     let resist_mod = target_info.trait_resist_modifier * cat_mods.abnormal_vuln_for_kind(incoming_kind);
-    let chance = calc_skill_effect_success_rate(
+    let raw_chance = calc_skill_effect_success_rate(
         semantic.base_land_rate.unwrap_or(100.0),
         magic,
         attacker_m_atk,
@@ -1024,6 +1049,10 @@ pub(super) fn roll_effect_land(
         resist_mod,
         stat_code,
         stat_val,
+    );
+    let chance = l2_hot_combat_core::apply_abnormal_rate_limit(
+        raw_chance,
+        target_info.abnormal_rate_limit && incoming_kind == EffectKind::Debuff,
     );
     let roll = state.npc_world.rng.next_f64();
     if chance > 0.0 && chance >= roll * 100.0 {
@@ -5049,7 +5078,7 @@ mod tests {
             npc_id,
             super::super::npc_world::NpcInstance {
                 id: npc_id,
-                template: tmpl,
+                template: tmpl.clone(),
                 blueprint: None,
                 head: 0,
                 dead: false,
@@ -5069,6 +5098,63 @@ mod tests {
         assert_eq!(npc_events.len(), 1);
         apply_npc_periodic_events(&wd, &store_m, &mut state, due_4082, npc_events, &mut out);
         assert!(state.npc_world.npcs[&npc_id].dead, "fatal DoT must kill killable NPC");
+
+        // Positive + negative controls for p_abnormal_rate_limit / confusionVuln /
+        // p_resist_abnormal_by_category through live roll_effect_land on an NPC.
+        let abn_npc_id = 12346u32;
+        let mut abn_tmpl = (*tmpl).clone();
+        abn_tmpl.m_def = 10.0;
+        abn_tmpl.passive_abnormal_mods = l2_hot_combat_core::AbnormalResistMods {
+            confusion_vuln_mul: 0.0,
+            abnormal_rate_limit: true,
+            ..Default::default()
+        };
+        let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: abn_npc_id,
+            flags: FLAG_ALIVE,
+            hp: 100.0, max_hp: 100.0, mp: 0.0, max_mp: 0.0, cp: 0.0, max_cp: 0.0,
+            hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
+            x: 0.0, y: 0.0, z: 0.0, move_speed: 100.0,
+            aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        });
+        state.npc_world.npcs.insert(
+            abn_npc_id,
+            super::super::npc_world::NpcInstance {
+                id: abn_npc_id,
+                template: Arc::new(abn_tmpl),
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: false,
+                show_summon_animation: false,
+                state_attack: false,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: 0,
+                home_y: 0,
+                home_z: 0,
+            },
+        );
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().combat.m_atk = 50_000.0;
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().level = 80;
+        let conf_sem = resolve_rule(1105, 1, "Madness", 0.0, 0.0, true, 600.0);
+        for _ in 0..20 {
+            assert!(
+                !roll_effect_land(&wd, &mut state, pid, abn_npc_id, true, &conf_sem, Some(80), true, now, &mut out),
+                "confusionVuln=0.0 passive must block confusion"
+            );
+        }
+        if let Some(npc) = state.npc_world.npcs.get_mut(&abn_npc_id) {
+            Arc::make_mut(&mut npc.template).passive_abnormal_mods.debuff_vuln_mul = 0.0;
+        }
+        let stun_sem = resolve_rule(100, 1, "Stun Attack", 0.0, 0.0, false, 40.0);
+        for _ in 0..20 {
+            assert!(
+                !roll_effect_land(&wd, &mut state, pid, abn_npc_id, false, &stun_sem, Some(80), true, now, &mut out),
+                "debuffVuln=0.0 passive must block debuff landing"
+            );
+        }
 
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db.display()));

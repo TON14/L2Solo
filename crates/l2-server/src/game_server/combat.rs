@@ -1179,6 +1179,7 @@ fn apply_damage_to_npc(
             state.npc_world.drop_attacker_levels.remove(&npc_id);
             state.npc_world.npc_damage_contrib.remove(&npc_id);
         } else if let Some(s) = state.npc_world.summons.remove(&npc_id) {
+            super::siege::unregister_siege_golem(state, npc_id);
             if state.npc_world.owner_to_summon.get(&s.owner_char_id).copied() == Some(npc_id) {
                 state.npc_world.owner_to_summon.remove(&s.owner_char_id);
             }
@@ -6698,6 +6699,7 @@ pub(super) mod tests {
             race: String::new(),
             undead: false,
             passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
         };
         let town_npc = NpcTemplate {
             self_id: 7009,
