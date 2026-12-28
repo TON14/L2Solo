@@ -102,7 +102,9 @@ fn maybe_take(ctx: &MidQuestContext, item_id: i32, amount: i64) -> Option<(i32, 
 
 const Q20_START_NPCS: &[i32] = &[8537];
 const Q20_NPCS: &[i32] = &[8537];
-const Q20_KILL_NPCS: &[i32] = &[];
+// Uses the 3 currently spawned Beast Farm templates (1451, 1470, 1489);
+// full spice growth-stage taming variants are not yet present in data/Npcs/.
+const Q20_KILL_NPCS: &[i32] = &[1451, 1470, 1489];
 const Q20_MIN_LEVEL: i32 = 65;
 const Q20_JEWEL_OF_INNOCENCE: i32 = 7185;
 const Q20_QUEST_ITEMS: &[i32] = &[Q20_JEWEL_OF_INNOCENCE];
@@ -186,6 +188,21 @@ fn q20_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             ))
         }
         _ => MidQuestOutcome::none(),
+    }
+}
+
+fn q20_on_kill(
+    ctx: &MidQuestContext,
+    npc_id: i32,
+    rng: &mut impl FnMut() -> f64,
+) -> MidQuestOutcome {
+    if !ctx.is_started() || ctx.has(Q20_JEWEL_OF_INNOCENCE) || !Q20_KILL_NPCS.contains(&npc_id) {
+        return MidQuestOutcome::none();
+    }
+    if rng() < 0.35 {
+        give_capped_drop(ctx, Q20_JEWEL_OF_INNOCENCE, 0, 1, Some("2"))
+    } else {
+        MidQuestOutcome::none()
     }
 }
 
@@ -351,6 +368,31 @@ fn q171_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "Turek Chief Burai",
             "Thirty heads—our debts are settled. Tell Guard Alvah the threat is broken.",
             &link(171, "burai_reward", "Hand over the 30 heads"),
+        )),
+        (7207, _) => MidQuestOutcome::html_only(page(
+            "Trader Arodin",
+            "Follow Guard Alvah's instructions regarding the raided wagon.",
+            "",
+        )),
+        (7420, _) => MidQuestOutcome::html_only(page(
+            "Trader Tyra",
+            "I am only expecting the 20 Blade Molds once Trader Arodin sends you.",
+            "",
+        )),
+        (7425, _) => MidQuestOutcome::html_only(page(
+            "Neti",
+            "Guard Alvah will let you know when my guild's certificate is needed.",
+            "",
+        )),
+        (7437, _) => MidQuestOutcome::html_only(page(
+            "Trader Rolento",
+            "Bring Neti's certificate if you need to discuss the weapon shipment.",
+            "",
+        )),
+        (7617, _) => MidQuestOutcome::html_only(page(
+            "Turek Chief Burai",
+            "Speak to me only with Rolento's cargo box or all 30 Ol Mahum Captain's Heads.",
+            "",
         )),
         _ => MidQuestOutcome::none(),
     }
@@ -582,7 +624,10 @@ fn q171_on_kill(
                 return MidQuestOutcome::none();
             };
             if rng() < 0.35 {
-                let is_last = item_id == Q171_REPORT_4;
+                let all_four = (item_id == Q171_REPORT_1 || ctx.has(Q171_REPORT_1))
+                    && (item_id == Q171_REPORT_2 || ctx.has(Q171_REPORT_2))
+                    && (item_id == Q171_REPORT_3 || ctx.has(Q171_REPORT_3))
+                    && (item_id == Q171_REPORT_4 || ctx.has(Q171_REPORT_4));
                 let mut out = MidQuestOutcome::none();
                 out.apply_step(step_spec(
                     Vec::new(),
@@ -590,7 +635,7 @@ fn q171_on_kill(
                     QuestStatus::Started,
                     ctx.variables.clone(),
                 ))
-                .sound(if is_last { SOUND_MIDDLE } else { SOUND_ITEMGET });
+                .sound(if all_four { SOUND_MIDDLE } else { SOUND_ITEMGET });
                 out
             } else {
                 MidQuestOutcome::none()
@@ -712,6 +757,21 @@ fn q299_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             "Guard Bright",
             "Here is the Fruit Basket for my mother's pie.",
             &link(299, "get_fruit", "Take Fruit Basket"),
+        )),
+        (7620, _) => MidQuestOutcome::html_only(page(
+            "Emily",
+            "Please bring the requested pie ingredient when you have it.",
+            "",
+        )),
+        (7063, _) => MidQuestOutcome::html_only(page(
+            "Trader Lara",
+            "Emily will send you here once she has the honey.",
+            "",
+        )),
+        (7466, _) => MidQuestOutcome::html_only(page(
+            "Guard Bright",
+            "Talk to my mother Emily first to see what she needs for her pie.",
+            "",
         )),
         _ => MidQuestOutcome::none(),
     }
@@ -956,14 +1016,15 @@ fn q504_on_kill(
 }
 
 // =========================================================================
-// Q505: Blood Offering (Seven Signs Festival Guides, 8127/8128/8137/8138)
+// Q505: Blood Offering (Seven Signs Festival Guides, 8127..=8131, 8137..=8141)
 // =========================================================================
 
-const Q505_START_NPCS: &[i32] = &[8127, 8128, 8137, 8138];
-const Q505_NPCS: &[i32] = &[8127, 8128, 8137, 8138];
+const Q505_START_NPCS: &[i32] = &[8127, 8128, 8129, 8130, 8131, 8137, 8138, 8139, 8140, 8141];
+const Q505_NPCS: &[i32] = &[8127, 8128, 8129, 8130, 8131, 8137, 8138, 8139, 8140, 8141];
 const Q505_KILL_NPCS: &[i32] = &[];
 const Q505_BLOOD_OFFERING: i32 = 5901;
-const Q505_QUEST_ITEMS: &[i32] = &[Q505_BLOOD_OFFERING];
+// Blood Offerings (5901) belong to the live Seven Signs Festival accounting; never wipe them on quest abort/quit.
+const Q505_QUEST_ITEMS: &[i32] = &[];
 
 fn q505_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     if !Q505_NPCS.contains(&npc_id) {
@@ -979,8 +1040,7 @@ fn q505_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     let offerings = ctx.count(Q505_BLOOD_OFFERING);
     let action = if offerings > 0 {
         format!(
-            "{}<br>{}",
-            link(505, "finish", "Turn in Blood Offerings"),
+            r#"<a action="bypass -h seven-signs festival submit-score">Submit Blood Offerings for Festival Score</a><br>{}"#,
             link(505, "quit", "Withdraw from Blood Offering")
         )
     } else {
@@ -988,7 +1048,7 @@ fn q505_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     };
     MidQuestOutcome::html_only(page(
         "Festival Guide",
-        &format!("You currently carry {offerings} Blood Offering(s)."),
+        &format!("You currently carry {offerings} Blood Offering(s). Submit them through the Festival Guide to credit your party's score."),
         &action,
     ))
 }
@@ -1000,26 +1060,21 @@ fn q505_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
     match event {
         "start" if !ctx.is_started() => accept_quest(
             "Festival Guide",
-            "Blood Offerings dropped during the Festival of Darkness accumulate with the party leader. Return within 40 minutes after the run ends.",
+            "Blood Offerings dropped during the Festival of Darkness accumulate with the party leader. Submit them through the Festival Guide before the round ends.",
             Vec::new(),
         ),
-        "finish" if ctx.is_started() && ctx.has(Q505_BLOOD_OFFERING) => {
-            let amount = ctx.count(Q505_BLOOD_OFFERING);
-            finish_quest(
-                QuestStatus::Created,
-                "Festival Guide",
-                &format!("Your {amount} Blood Offering(s) have been recorded."),
-                vec![(Q505_BLOOD_OFFERING, amount)],
-                Vec::new(),
-            )
-        }
+        "finish" if ctx.is_started() => MidQuestOutcome::html_only(page(
+            "Festival Guide",
+            "Submit Blood Offerings through the Festival Guide so your party's score and prizes are credited properly.",
+            r#"<a action="bypass -h seven-signs festival submit-score">Submit Blood Offerings</a>"#,
+        )),
         "quit" if ctx.is_started() => {
             let mut out = MidQuestOutcome::none();
             out.abandon(Q505_QUEST_ITEMS);
             out.sound(SOUND_FINISH);
             out.with_html(page(
                 "Festival Guide",
-                "You stepped down from the Blood Offering record.",
+                "You stepped down from the Blood Offering record. Any Blood Offerings you hold remain untouched.",
                 "",
             ))
         }
@@ -1028,11 +1083,11 @@ fn q505_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
 }
 
 // =========================================================================
-// Q507: Return from the Oracle (Seven Signs Festival Guides, 8127/8128/8137/8138)
+// Q507: Return from the Oracle (Seven Signs Festival Guides, 8127..=8131, 8137..=8141)
 // =========================================================================
 
-const Q507_START_NPCS: &[i32] = &[8127, 8128, 8137, 8138];
-const Q507_NPCS: &[i32] = &[8127, 8128, 8137, 8138];
+const Q507_START_NPCS: &[i32] = &[8127, 8128, 8129, 8130, 8131, 8137, 8138, 8139, 8140, 8141];
+const Q507_NPCS: &[i32] = &[8127, 8128, 8129, 8130, 8131, 8137, 8138, 8139, 8140, 8141];
 const Q507_KILL_NPCS: &[i32] = &[];
 const Q507_FALLBACK_VILLAGE: (i32, i32, i32) = (-80_826, 149_775, -3_043);
 
@@ -1068,23 +1123,23 @@ fn q507_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             "",
         ));
     }
-    let (x, y, z) = if ctx.get_int("oracle_return_set") != 0 {
-        (
-            ctx.get_int("oracle_return_x"),
-            ctx.get_int("oracle_return_y"),
-            ctx.get_int("oracle_return_z"),
-        )
+    let rx = ctx.get_int("oracle_return_x");
+    let ry = ctx.get_int("oracle_return_y");
+    let rz = ctx.get_int("oracle_return_z");
+    let (x, y, z) = if ctx.get_int("oracle_return_set") != 0 && (rx != 0 || ry != 0 || rz != 0) {
+        (rx, ry, rz)
     } else {
         Q507_FALLBACK_VILLAGE
     };
     let mut out = MidQuestOutcome::none();
-    out.apply_step(step_spec(
-        Vec::new(),
-        Vec::new(),
-        QuestStatus::Created,
-        BTreeMap::new(),
-    ))
-    .teleport(x, y, z);
+    // Execute teleport BEFORE clearing Q507 so a failed teleport preserves the return point.
+    out.teleport(x, y, z)
+        .apply_step(step_spec(
+            Vec::new(),
+            Vec::new(),
+            QuestStatus::Created,
+            BTreeMap::new(),
+        ));
     out.with_html(page(
         "Festival Guide",
         "Safe travels back to your village.",
@@ -1313,7 +1368,7 @@ fn q604_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         (8683, 1..=2) => MidQuestOutcome::html_only(page(
             "Eye of Argos",
             "Use the Summon Crystal at Daimon's Altar, defeat Daimon the White-Eyed, and bring back his essence.",
-            "",
+            &link(604, "quit", "Quit this quest"),
         )),
         (8683, 3) if ctx.has(Q604_ESSENCE_OF_DAIMON) => MidQuestOutcome::html_only(page(
             "Eye of Argos",
@@ -1323,12 +1378,25 @@ fn q604_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         (8541, 1) if ctx.has(Q604_SUMMON_CRYSTAL) => MidQuestOutcome::html_only(page(
             "Daimon's Altar",
             "The altar hums in anticipation of the Summon Crystal.",
-            &link(604, "summon_daimon", "Place the Summon Crystal on the altar"),
+            &format!(
+                "{}<br>{}",
+                link(604, "summon_daimon", "Place the Summon Crystal on the altar"),
+                link(604, "quit", "Quit this quest")
+            ),
+        )),
+        (8541, 2) if !ctx.has_owned_spawn(10290) => MidQuestOutcome::html_only(page(
+            "Daimon's Altar",
+            "Daimon vanished before you could claim his essence. Call him forth again.",
+            &format!(
+                "{}<br>{}",
+                link(604, "summon_daimon", "Re-summon Daimon the White-Eyed"),
+                link(604, "quit", "Quit this quest")
+            ),
         )),
         (8541, _) => MidQuestOutcome::html_only(page(
             "Daimon's Altar",
             "A Summon Crystal is required to awaken Daimon the White-Eyed.",
-            "",
+            &link(604, "quit", "Quit this quest"),
         )),
         _ => MidQuestOutcome::none(),
     }
@@ -1367,17 +1435,39 @@ fn q604_on_event(
             if ctx.is_started() && cond == 1 && ctx.has(Q604_SUMMON_CRYSTAL) =>
         {
             let mut out = MidQuestOutcome::none();
-            out.apply_step(step_spec(
-                vec![(Q604_SUMMON_CRYSTAL, 1)],
-                Vec::new(),
-                QuestStatus::Started,
-                with_var(ctx, "cond", "2"),
-            ))
-            .spawn_at_npc(10290, 1_200_000)
-            .sound(SOUND_MIDDLE);
+            // Spawn BEFORE consuming the crystal so a spawn failure never soft-locks the player.
+            out.spawn_at_npc(10290, 1_200_000)
+                .apply_step(step_spec(
+                    vec![(Q604_SUMMON_CRYSTAL, 1)],
+                    Vec::new(),
+                    QuestStatus::Started,
+                    with_var(ctx, "cond", "2"),
+                ))
+                .sound(SOUND_MIDDLE);
             out.with_html(page(
                 "Daimon's Altar",
                 "Daimon the White-Eyed answers the call of the crystal!",
+                "",
+            ))
+        }
+        ("summon_daimon", 8541)
+            if ctx.is_started() && cond == 2 && !ctx.has_owned_spawn(10290) =>
+        {
+            let mut out = MidQuestOutcome::none();
+            out.spawn_at_npc(10290, 1_200_000).sound(SOUND_MIDDLE);
+            out.with_html(page(
+                "Daimon's Altar",
+                "Daimon the White-Eyed rises once more!",
+                "",
+            ))
+        }
+        ("quit", 8683 | 8541) if ctx.is_started() => {
+            let mut out = MidQuestOutcome::none();
+            out.abandon(Q604_QUEST_ITEMS);
+            out.sound(SOUND_FINISH);
+            out.with_html(page(
+                "Eye of Argos",
+                "You abandoned the challenge against Daimon the White-Eyed.",
                 "",
             ))
         }
@@ -1466,7 +1556,7 @@ fn q625_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         (8521, 1..=2) => MidQuestOutcome::html_only(page(
             "Chef Jeremy",
             "Place the bait on the Yeti's Table, defeat Icicle Emperor Bumbalump, and bring back Special Yeti Meat.",
-            "",
+            &link(625, "quit", "Quit this quest"),
         )),
         (8521, 3) if ctx.has(Q625_SPECIAL_YETI_MEAT) => MidQuestOutcome::html_only(page(
             "Chef Jeremy",
@@ -1476,12 +1566,25 @@ fn q625_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         (8542, 1) if ctx.has(Q625_FOOD_FOR_BUMBALUMP) => MidQuestOutcome::html_only(page(
             "Yeti's Table",
             "A carved stone table dusted with frost—just the place to lure Bumbalump.",
-            &link(625, "place_food", "Place Food for Bumbalump"),
+            &format!(
+                "{}<br>{}",
+                link(625, "place_food", "Place Food for Bumbalump"),
+                link(625, "quit", "Quit this quest")
+            ),
+        )),
+        (8542, 2) if !ctx.has_owned_spawn(10296) => MidQuestOutcome::html_only(page(
+            "Yeti's Table",
+            "Bumbalump retreated into the snow. Lure him back out.",
+            &format!(
+                "{}<br>{}",
+                link(625, "place_food", "Re-summon Icicle Emperor Bumbalump"),
+                link(625, "quit", "Quit this quest")
+            ),
         )),
         (8542, _) => MidQuestOutcome::html_only(page(
             "Yeti's Table",
             "You need Food for Bumbalump from Chef Jeremy.",
-            "",
+            &link(625, "quit", "Quit this quest"),
         )),
         _ => MidQuestOutcome::none(),
     }
@@ -1518,17 +1621,39 @@ fn q625_on_event(
             if ctx.is_started() && cond == 1 && ctx.has(Q625_FOOD_FOR_BUMBALUMP) =>
         {
             let mut out = MidQuestOutcome::none();
-            out.apply_step(step_spec(
-                vec![(Q625_FOOD_FOR_BUMBALUMP, 1)],
-                Vec::new(),
-                QuestStatus::Started,
-                with_var(ctx, "cond", "2"),
-            ))
-            .spawn_at_npc(10296, 1_200_000)
-            .sound(SOUND_MIDDLE);
+            // Spawn BEFORE consuming bait so a spawn failure never soft-locks the player.
+            out.spawn_at_npc(10296, 1_200_000)
+                .apply_step(step_spec(
+                    vec![(Q625_FOOD_FOR_BUMBALUMP, 1)],
+                    Vec::new(),
+                    QuestStatus::Started,
+                    with_var(ctx, "cond", "2"),
+                ))
+                .sound(SOUND_MIDDLE);
             out.with_html(page(
                 "Yeti's Table",
                 "Heavy footsteps echo across the ice—Bumbalump is coming!",
+                "",
+            ))
+        }
+        ("place_food", 8542)
+            if ctx.is_started() && cond == 2 && !ctx.has_owned_spawn(10296) =>
+        {
+            let mut out = MidQuestOutcome::none();
+            out.spawn_at_npc(10296, 1_200_000).sound(SOUND_MIDDLE);
+            out.with_html(page(
+                "Yeti's Table",
+                "Heavy footsteps echo across the ice once more!",
+                "",
+            ))
+        }
+        ("quit", 8521 | 8542) if ctx.is_started() => {
+            let mut out = MidQuestOutcome::none();
+            out.abandon(Q625_QUEST_ITEMS);
+            out.sound(SOUND_FINISH);
+            out.with_html(page(
+                "Chef Jeremy",
+                "You abandoned the hunt for Bumbalump.",
                 "",
             ))
         }
@@ -1585,7 +1710,13 @@ const Q628_BADGE_RECRUIT: i32 = 7246;
 const Q628_BADGE_SOLDIER: i32 = 7247;
 const Q628_SPLINTER_CHITIN: i32 = 7248;
 const Q628_NEEDLE_CHITIN: i32 = 7249;
-const Q628_QUEST_ITEMS: &[i32] = &[Q628_SPLINTER_CHITIN, Q628_NEEDLE_CHITIN];
+// Leaving or aborting Golden Ram forfeits both chitins and mercenary badges consistently.
+const Q628_QUEST_ITEMS: &[i32] = &[
+    Q628_SPLINTER_CHITIN,
+    Q628_NEEDLE_CHITIN,
+    Q628_BADGE_RECRUIT,
+    Q628_BADGE_SOLDIER,
+];
 const Q628_CHITIN_CAP: i64 = 100;
 
 fn q628_on_talk(ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
@@ -1712,25 +1843,14 @@ fn q628_on_event(ctx: &MidQuestContext, event: &str) -> MidQuestOutcome {
             ))
         }
         "quit" if ctx.is_started() => {
-            let mut takes = Vec::new();
-            for &item_id in &[
-                Q628_SPLINTER_CHITIN,
-                Q628_NEEDLE_CHITIN,
-                Q628_BADGE_RECRUIT,
-                Q628_BADGE_SOLDIER,
-            ] {
-                let c = ctx.count(item_id);
-                if c > 0 {
-                    takes.push((item_id, c));
-                }
-            }
-            finish_quest(
-                QuestStatus::Created,
+            let mut out = MidQuestOutcome::none();
+            out.abandon(Q628_QUEST_ITEMS);
+            out.sound(SOUND_FINISH);
+            out.with_html(page(
                 "Mercenary Kahman",
                 "You have been discharged from the Golden Ram Mercenary Force.",
-                takes,
-                Vec::new(),
-            )
+                "",
+            ))
         }
         _ => MidQuestOutcome::none(),
     }
@@ -1903,7 +2023,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             kill_npcs: Q20_KILL_NPCS,
             quest_items: Q20_QUEST_ITEMS,
             quest_spawns: &[],
-            has_on_kill: false,
+            has_on_kill: true,
             has_on_abort: true,
             needs_adena_rate: true,
             needs_nearby_talk_npc: false,
@@ -2027,7 +2147,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             needs_adena_rate: false,
             needs_nearby_talk_npc: false,
             needs_active_npc_talk: true,
-            needs_owned_spawns: false,
+            needs_owned_spawns: true,
             needs_pk_and_sin_eater: false,
             needs_active_quest_count: false,
         }),
@@ -2044,7 +2164,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
             needs_adena_rate: false,
             needs_nearby_talk_npc: false,
             needs_active_npc_talk: true,
-            needs_owned_spawns: false,
+            needs_owned_spawns: true,
             needs_pk_and_sin_eater: false,
             needs_active_quest_count: false,
         }),
@@ -2111,8 +2231,10 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         (603, "tablet_5") => MidEventNpcs::One(8552),
         (604, "start" | "finish") => MidEventNpcs::One(8683),
         (604, "summon_daimon") => MidEventNpcs::One(8541),
+        (604, "quit") => MidEventNpcs::Many(Q604_NPCS),
         (625, "start" | "finish") => MidEventNpcs::One(8521),
         (625, "place_food") => MidEventNpcs::One(8542),
+        (625, "quit") => MidEventNpcs::Many(Q625_NPCS),
         (628, "start" | "promote_recruit" | "promote_soldier" | "quit") => MidEventNpcs::One(8554),
         (
             631,
@@ -2197,6 +2319,7 @@ pub fn on_kill(
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
     match id {
+        20 => q20_on_kill(ctx, npc_id, rng),
         171 => q171_on_kill(ctx, npc_id, rng),
         299 => q299_on_kill(ctx, npc_id, rng),
         504 => q504_on_kill(ctx, npc_id, rng),
@@ -2349,21 +2472,26 @@ mod tests {
             MidQuestAction::Abandon { quest_items } if !quest_items.contains(&5009)
         )));
 
-        // Q505: hidden when idle with zero offerings; visible with 5901 or started; turns in held Blood Offerings.
+        // Q505: hidden when idle with zero offerings; visible with 5901 or started; NEVER deletes 5901 on finish/quit.
         assert!(!can_talk(505, &ctx(50, 8127)));
         let mut c505_has = ctx(50, 8127);
         c505_has.item_counts.insert(5901, 1);
         assert!(can_talk(505, &c505_has));
+        let mut c505_8131 = ctx(50, 8131);
+        c505_8131.item_counts.insert(5901, 1);
+        assert!(can_talk(505, &c505_8131));
+        assert!(Q505_NPCS.contains(&8131) && Q505_NPCS.contains(&8141));
         let mut c505 = started(50, 8127, 1);
         c505.item_counts.insert(5901, 42);
         let out505 = on_event(505, &c505, "finish", &mut zero_rng());
-        assert!(out505.actions.iter().any(|a| matches!(
+        assert!(out505.actions.is_empty());
+        assert!(out505.html.unwrap_or_default().contains("festival submit-score"));
+        assert!(on_event(505, &c505, "quit", &mut zero_rng()).actions.iter().any(|a| matches!(
             a,
-            MidQuestAction::ApplyStep(s)
-                if s.status == QuestStatus::Created && s.takes == vec![(5901, 42)]
+            MidQuestAction::Abandon { quest_items } if quest_items.is_empty()
         )));
 
-        // Q507: hidden and refuses unflagged teleport; visible and teleports to recorded village when flagged.
+        // Q507: hidden and refuses unflagged teleport; visible and teleports BEFORE clearing state; (0,0,0) falls back.
         assert!(!can_talk(507, &ctx(50, 8127)));
         let denied = on_event(507, &ctx(50, 8127), "return_village", &mut zero_rng());
         assert!(denied.actions.is_empty());
@@ -2374,10 +2502,20 @@ mod tests {
         ret.variables.insert("oracle_return_z".to_owned(), "-3400".to_owned());
         assert!(can_talk(507, &ret));
         let ok = on_event(507, &ret, "return_village", &mut zero_rng());
-        assert!(ok.actions.iter().any(|a| matches!(
-            a,
-            MidQuestAction::Teleport { x: 83400, y: 148000, z: -3400 }
-        )));
+        assert!(matches!(
+            ok.actions.as_slice(),
+            [MidQuestAction::Teleport { x: 83400, y: 148000, z: -3400 }, MidQuestAction::ApplyStep(_)]
+        ));
+        let mut zero_ret = ctx(50, 8141);
+        zero_ret.variables.insert("oracle_return_set".to_owned(), "1".to_owned());
+        zero_ret.variables.insert("oracle_return_x".to_owned(), "0".to_owned());
+        zero_ret.variables.insert("oracle_return_y".to_owned(), "0".to_owned());
+        zero_ret.variables.insert("oracle_return_z".to_owned(), "0".to_owned());
+        let fb = on_event(507, &zero_ret, "return_village", &mut zero_rng());
+        assert!(matches!(
+            fb.actions.as_slice(),
+            [MidQuestAction::Teleport { x: -80_826, y: 149_775, z: -3_043 }, MidQuestAction::ApplyStep(_)]
+        ));
     }
 
     #[test]
@@ -2418,10 +2556,15 @@ mod tests {
         let mut altar = started(75, 8541, 1);
         altar.item_counts.insert(7193, 1);
         let sp = on_event(604, &altar, "summon_daimon", &mut zero_rng());
-        assert!(sp.actions.iter().any(|a| matches!(
-            a,
-            MidQuestAction::SpawnAtNpc { npc_id: 10290, .. }
-        )));
+        assert!(matches!(
+            sp.actions.first(),
+            Some(MidQuestAction::SpawnAtNpc { npc_id: 10290, .. })
+        ));
+        let resummon = on_event(604, &started(75, 8541, 2), "summon_daimon", &mut zero_rng());
+        assert!(matches!(
+            resummon.actions.first(),
+            Some(MidQuestAction::SpawnAtNpc { npc_id: 10290, .. })
+        ));
         let killed = on_kill(604, &started(75, 8541, 2), 10290, &mut zero_rng());
         assert!(killed.actions.iter().any(|a| matches!(
             a,
@@ -2443,10 +2586,15 @@ mod tests {
         let mut table = started(75, 8542, 1);
         table.item_counts.insert(7209, 1);
         let sp625 = on_event(625, &table, "place_food", &mut zero_rng());
-        assert!(sp625.actions.iter().any(|a| matches!(
-            a,
-            MidQuestAction::SpawnAtNpc { npc_id: 10296, .. }
-        )));
+        assert!(matches!(
+            sp625.actions.first(),
+            Some(MidQuestAction::SpawnAtNpc { npc_id: 10296, .. })
+        ));
+        let resummon625 = on_event(625, &started(75, 8542, 2), "place_food", &mut zero_rng());
+        assert!(matches!(
+            resummon625.actions.first(),
+            Some(MidQuestAction::SpawnAtNpc { npc_id: 10296, .. })
+        ));
         let mut fin625 = started(75, 8521, 3);
         fin625.item_counts.insert(7210, 1);
         let out625 = on_event(625, &fin625, "finish", &mut zero_rng());
@@ -2482,6 +2630,17 @@ mod tests {
                 if s.gives == vec![(7247, 1)]
                     && s.variables.get("cond").map(String::as_str) == Some("3")
         )));
+        let quit628 = on_event(628, &c628, "quit", &mut zero_rng());
+        let abort628 = on_abort(628, &c628);
+        assert!(quit628.actions.iter().any(|a| matches!(
+            a,
+            MidQuestAction::Abandon { quest_items }
+                if quest_items.contains(&7246) && quest_items.contains(&7247)
+        )));
+        assert_eq!(
+            quit628.actions.iter().find(|a| matches!(a, MidQuestAction::Abandon { .. })),
+            abort628.actions.iter().find(|a| matches!(a, MidQuestAction::Abandon { .. })),
+        );
 
         // Q631 rewards on 120 Top Quality Meat
         assert!(!can_talk(631, &ctx(64, 8537)));

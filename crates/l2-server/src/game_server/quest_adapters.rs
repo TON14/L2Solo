@@ -1460,7 +1460,7 @@ impl MidQuestHandler {
                         } else {
                             DEFAULT_QUEST_SPAWN_DESPAWN_MS
                         };
-                        let _ = spawn_quest_npc(
+                        if spawn_quest_npc(
                             world_data,
                             state,
                             char_id,
@@ -1471,7 +1471,18 @@ impl MidQuestHandler {
                             coords[2],
                             delay,
                             outbound,
-                        );
+                        )
+                        .is_none()
+                        {
+                            eprintln!(
+                                "l2-server: warning: Q{} failed to spawn quest NPC {} for char {}",
+                                self.id, uid, char_id
+                            );
+                            return (
+                                false,
+                                Some("<html><body>Unable to summon the quest creature right now.</body></html>".to_owned()),
+                            );
+                        }
                     }
                 }
                 MidQuestAction::SpawnAtActor {
@@ -1497,7 +1508,7 @@ impl MidQuestHandler {
                         } else {
                             DEFAULT_QUEST_SPAWN_DESPAWN_MS
                         };
-                        let _ = spawn_quest_npc(
+                        if spawn_quest_npc(
                             world_data,
                             state,
                             char_id,
@@ -1508,7 +1519,18 @@ impl MidQuestHandler {
                             coords[2],
                             delay,
                             outbound,
-                        );
+                        )
+                        .is_none()
+                        {
+                            eprintln!(
+                                "l2-server: warning: Q{} failed to spawn quest NPC {} at actor for char {}",
+                                self.id, uid, char_id
+                            );
+                            return (
+                                false,
+                                Some("<html><body>Unable to summon the quest creature right now.</body></html>".to_owned()),
+                            );
+                        }
                     }
                 }
                 MidQuestAction::DespawnOwned(npc_id) => {
@@ -1543,9 +1565,18 @@ impl MidQuestHandler {
                     }
                     let aoi_radius = state.npc_world.aoi_radius;
                     let show_level = state.npc_world.show_monster_level;
-                    let _ = teleport_to_with_deps(
+                    if !teleport_to_with_deps(
                         world_data, store, state, conn_id, x, y, z, 0, false, aoi_radius, show_level, outbound,
-                    );
+                    ) {
+                        eprintln!(
+                            "l2-server: warning: Q{} teleport failed for char {} to ({}, {}, {})",
+                            self.id, char_id, x, y, z
+                        );
+                        return (
+                            false,
+                            Some("<html><body>Unable to teleport right now.</body></html>".to_owned()),
+                        );
+                    }
                 }
             }
         }

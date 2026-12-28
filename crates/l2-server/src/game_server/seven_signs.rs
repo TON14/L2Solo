@@ -2073,6 +2073,178 @@ pub(super) fn tick_festival_rounds(
     }
 }
 
+pub(super) fn submit_festival_offerings_from_quest(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    actor_id: i64,
+    npc_obj: u32,
+    npc_self_id: u32,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Option<String> {
+    let (fest_side, bracket) = festival_guide_side_bracket(npc_self_id)?;
+    let cfg = state.sim.config.seven_signs.clone();
+    let now = state.epoch_now_ms();
+    let npc_name = runtime
+        .world_data
+        .npc_templates
+        .get(&npc_self_id)
+        .map_or("Festival Guide", |t| t.name.as_str())
+        .to_owned();
+    state.sim.seven_signs.hydrate_from_store(&runtime.store);
+    state.sim.seven_signs.flush_pending_prizes(&runtime.store);
+    submit_festival_offerings_inner(
+        runtime,
+        state,
+        conn_id,
+        actor_id,
+        npc_obj,
+        fest_side,
+        bracket,
+        &npc_name,
+        &cfg,
+        now,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn submit_festival_offerings_inner(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    actor_id: i64,
+    npc_obj: u32,
+    fest_side: u8,
+    bracket: u8,
+    npc_name: &str,
+    cfg: &SevenSignsConfig,
+    now: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> Option<String> {
+    let key = festival_key(fest_side, bracket);
+    let offered = runtime
+        .store
+        .lock()
+        .ok()
+        .and_then(|st| st.character_by_id(actor_id))
+        .map_or(0, |ch| held_unequipped_amount(&ch.items, BLOOD_OFFERING));
+    let guide_pos = state
+        .hot_world
+        .get_entity(npc_obj)
+        .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)));
+    let player_pos = state
+        .hot_world
+        .get_entity(actor_id as u32)
+        .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)));
+    let within_1300 = match (guide_pos, player_pos) {
+        (Some((gx, gy, gz)), Some((px, py, pz))) => {
+            let dx = px - gx;
+            let dy = py - gy;
+            let dz = pz - gz;
+            (dx * dx + dy * dy + dz * dz).sqrt() <= FESTIVAL_SCORE_RANGE
+        }
+        _ => false,
+    };
+    let (
+        admitted,
+        same_start,
+        before_end,
+        member_in_roster,
+        round_members,
+        next_score_base,
+        remaining_earned,
+    ) = match state.sim.seven_signs.festival_rounds.get(&key) {
+        Some(r) => (
+            r.admitted,
+            true,
+            now < r.end_ms,
+            r.members.contains(&actor_id),
+            r.members.clone(),
+            r.score,
+            r.offerings_earned.saturating_sub(r.score).max(0),
+        ),
+        None => (false, false, false, false, Vec::new(), 0, 0),
+    };
+    let accepted_offering = offered.min(remaining_earned);
+    let (counted, delta) = ssq_core::check_festival_score(
+        admitted,
+        same_start,
+        before_end,
+        member_in_roster,
+        within_1300,
+        accepted_offering,
+        false,
+    );
+    if !counted || delta <= 0 {
+        let html = festival_dialog_html(
+            &state.sim.seven_signs,
+            cfg,
+            npc_name,
+            fest_side,
+            bracket,
+            now,
+            "No valid Blood Offerings could be submitted for an active Festival round.",
+        );
+        send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+        return Some(html);
+    }
+    let total_score = next_score_base.saturating_add(delta);
+    let cycle = state.sim.seven_signs.cycle;
+    let submit_res = runtime.store.lock().ok().and_then(|mut st| {
+        st.submit_festival_offerings(
+            actor_id,
+            cycle,
+            bracket,
+            fest_side,
+            BLOOD_OFFERING,
+            delta,
+            total_score,
+            &round_members,
+            now,
+        )
+        .ok()
+    });
+    let Some(high_updated) = submit_res else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return None;
+    };
+    if let Some(r) = state.sim.seven_signs.festival_rounds.get_mut(&key) {
+        r.score = total_score;
+    }
+    if high_updated {
+        state.sim.seven_signs.festival_scores.insert(
+            (bracket, fest_side),
+            FestivalScoreEntry {
+                score: total_score,
+                members: round_members,
+            },
+        );
+    }
+    refresh_actor_equipment_and_stats(
+        &runtime.world_data,
+        &runtime.store,
+        state,
+        conn_id,
+        false,
+        false,
+        true,
+        outbound,
+    );
+    let html = festival_dialog_html(
+        &state.sim.seven_signs,
+        cfg,
+        npc_name,
+        fest_side,
+        bracket,
+        now,
+        &format!("Submitted {delta} Blood Offerings. Round score: {total_score}."),
+    );
+    send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+    Some(html)
+}
+
 pub(super) fn seven_signs_npc_talk(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -2622,126 +2794,19 @@ pub(super) fn seven_signs_bypass(
                     send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
                 }
                 "submit-score" => {
-                    let key = festival_key(fest_side, bracket);
-                    let offered = runtime
-                        .store
-                        .lock()
-                        .ok()
-                        .and_then(|st| st.character_by_id(actor_id))
-                        .map_or(0, |ch| held_unequipped_amount(&ch.items, BLOOD_OFFERING));
-                    let guide_pos = state
-                        .hot_world
-                        .get_entity(npc_obj)
-                        .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)));
-                    let player_pos = state
-                        .hot_world
-                        .get_entity(actor_id as u32)
-                        .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)));
-                    let within_1300 = match (guide_pos, player_pos) {
-                        (Some((gx, gy, gz)), Some((px, py, pz))) => {
-                            let dx = px - gx;
-                            let dy = py - gy;
-                            let dz = pz - gz;
-                            (dx * dx + dy * dy + dz * dz).sqrt() <= FESTIVAL_SCORE_RANGE
-                        }
-                        _ => false,
-                    };
-                    let (
-                        admitted,
-                        same_start,
-                        before_end,
-                        member_in_roster,
-                        round_members,
-                        next_score_base,
-                        remaining_earned,
-                    ) = match state.sim.seven_signs.festival_rounds.get(&key) {
-                        Some(r) => (
-                            r.admitted,
-                            true,
-                            now < r.end_ms,
-                            r.members.contains(&actor_id),
-                            r.members.clone(),
-                            r.score,
-                            r.offerings_earned.saturating_sub(r.score).max(0),
-                        ),
-                        None => (false, false, false, false, Vec::new(), 0, 0),
-                    };
-                    let accepted_offering = offered.min(remaining_earned);
-                    let (counted, delta) = ssq_core::check_festival_score(
-                        admitted,
-                        same_start,
-                        before_end,
-                        member_in_roster,
-                        within_1300,
-                        accepted_offering,
-                        false,
-                    );
-                    if !counted || delta <= 0 {
-                        let html = festival_dialog_html(
-                            &state.sim.seven_signs,
-                            &cfg,
-                            &npc_name,
-                            fest_side,
-                            bracket,
-                            now,
-                            "No valid Blood Offerings could be submitted for an active Festival round.",
-                        );
-                        send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
-                        return;
-                    }
-                    let total_score = next_score_base.saturating_add(delta);
-                    let cycle = state.sim.seven_signs.cycle;
-                    let submit_res = runtime.store.lock().ok().and_then(|mut st| {
-                        st.submit_festival_offerings(
-                            actor_id,
-                            cycle,
-                            bracket,
-                            fest_side,
-                            BLOOD_OFFERING,
-                            delta,
-                            total_score,
-                            &round_members,
-                            now,
-                        )
-                        .ok()
-                    });
-                    let Some(high_updated) = submit_res else {
-                        let fail = encode_action_failed();
-                        queue_send(&mut state.sessions, conn_id, &fail, outbound);
-                        return;
-                    };
-                    if let Some(r) = state.sim.seven_signs.festival_rounds.get_mut(&key) {
-                        r.score = total_score;
-                    }
-                    if high_updated {
-                        state.sim.seven_signs.festival_scores.insert(
-                            (bracket, fest_side),
-                            FestivalScoreEntry {
-                                score: total_score,
-                                members: round_members,
-                            },
-                        );
-                    }
-                    refresh_actor_equipment_and_stats(
-                        &runtime.world_data,
-                        &runtime.store,
+                    let _ = submit_festival_offerings_inner(
+                        runtime,
                         state,
                         conn_id,
-                        false,
-                        false,
-                        true,
-                        outbound,
-                    );
-                    let html = festival_dialog_html(
-                        &state.sim.seven_signs,
-                        &cfg,
-                        &npc_name,
+                        actor_id,
+                        npc_obj,
                         fest_side,
                         bracket,
+                        &npc_name,
+                        &cfg,
                         now,
-                        &format!("Submitted {delta} Blood Offerings. Round score: {total_score}."),
+                        outbound,
                     );
-                    send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
                 }
                 "claim-prize" => {
                     let pending = runtime
@@ -3982,6 +4047,10 @@ pub(super) fn seven_signs_bypass(
                     return;
                 }
             }
+            let origin_coords = state
+                .hot_world
+                .get_entity(actor_id as u32)
+                .map(|s| (s.x as i32, s.y as i32, s.z as i32));
             if !super::teleport::teleport_to(runtime, state, conn_id, dest.x, dest.y, dest.z, 0, false, outbound) {
                 if dest.price > 0 {
                     let refund = ssq_item_spec(&runtime.world_data, ssq_core::ANCIENT_ADENA, dest.price);
@@ -4005,6 +4074,17 @@ pub(super) fn seven_signs_bypass(
                 let fail = encode_action_failed();
                 queue_send(&mut state.sessions, conn_id, &fail, outbound);
                 return;
+            }
+            if let Some((ox, oy, oz)) = origin_coords {
+                super::quests::record_q507_oracle_return(
+                    &runtime.store,
+                    state,
+                    conn_id,
+                    actor_id,
+                    ox,
+                    oy,
+                    oz,
+                );
             }
             if dest.price > 0 {
                 refresh_actor_equipment_and_stats(

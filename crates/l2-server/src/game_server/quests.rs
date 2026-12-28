@@ -1134,7 +1134,7 @@ impl QuestHandler for ClanQuestHandler {
     }
 }
 
-/// Checks whether `char_id` is the leader of a clan meeting the minimum level for Q501/Q503.
+/// Checks whether `char_id` is the leader of a clan meeting the minimum level for Q501/Q503/Q504.
 fn check_clan_quest_eligibility(
     store: &Arc<Mutex<WorldStore>>,
     char_id: i64,
@@ -1162,6 +1162,57 @@ fn check_clan_quest_eligibility(
         return Err("clan_level_too_low");
     }
     Ok(())
+}
+
+/// Persists the player's pre-teleport town coordinates on `Q507` so any Festival Guide
+/// can return them to the exact origin village.
+pub(super) fn record_q507_oracle_return(
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    if x == 0 && y == 0 && z == 0 {
+        return;
+    }
+    let (prev_state, prev_vars) = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| quest_record(&s.quest_states, 507))
+        .map(|r| (r.state.clone(), r.variables.clone()))
+        .unwrap_or_else(|| ("created".to_owned(), BTreeMap::new()));
+    let mut next_vars = prev_vars.clone();
+    next_vars.insert("oracle_return_set".to_owned(), "1".to_owned());
+    next_vars.insert("oracle_return_x".to_owned(), x.to_string());
+    next_vars.insert("oracle_return_y".to_owned(), y.to_string());
+    next_vars.insert("oracle_return_z".to_owned(), z.to_string());
+    next_vars.entry("cond".to_owned()).or_insert_with(|| "1".to_owned());
+    let max_level = state.sim.config.general.max_level.max(1);
+    let committed = store.lock().ok().and_then(|mut db| {
+        db.apply_quest_step(
+            char_id,
+            507,
+            &prev_state,
+            &prev_vars,
+            "started",
+            &next_vars,
+            &[],
+            &[],
+            0,
+            0,
+            None,
+            max_level,
+        )
+        .ok()
+    });
+    if let Some(outcome) = committed {
+        if let Some(sess) = state.sessions.get_mut(&conn_id) {
+            upsert_session_quest(&mut sess.quest_states, 507, outcome.state, outcome.variables);
+        }
+    }
 }
 
 /// Read-only snapshot of quests registered in the production `QuestRegistry`.
@@ -1663,6 +1714,9 @@ fn talk_quests_for_npc<'a>(
         });
     for handler in reg.for_npc(npc_id) {
         if check_subclass_quest_gate(store, char_id, handler.id()).is_some() {
+            continue;
+        }
+        if check_clan_quest_eligibility(store, char_id, handler.id()).is_err() {
             continue;
         }
         let row = quest_record(quest_states, handler.id());
@@ -2264,6 +2318,9 @@ pub(super) fn has_started_quest_at_npc(
         if check_subclass_quest_gate(store, char_id, handler.id()).is_some() {
             continue;
         }
+        if check_clan_quest_eligibility(store, char_id, handler.id()).is_err() {
+            continue;
+        }
         let Some(row) = quest_record(&session.quest_states, handler.id()) else {
             continue;
         };
@@ -2440,13 +2497,27 @@ pub(super) fn handle_bypass_quest(
     if !npc_in_quest {
         return;
     }
-    if let Err(reason) = check_clan_quest_eligibility(&runtime.store, char_id, quest_id) {
-        let msg = match reason {
-            "not_leader" => "<html><body>Only a clan leader may undertake or complete this clan quest.</body></html>",
-            "clan_level_too_low" => "<html><body>Your clan level is too low for this clan quest.</body></html>",
-            _ => "<html><body>You must lead a qualifying clan to undertake this clan quest.</body></html>",
-        };
-        send_npc_html(&mut state.sessions, conn_id, talk.object_id, msg, outbound);
+    if event_name != "quit" {
+        if let Err(reason) = check_clan_quest_eligibility(&runtime.store, char_id, quest_id) {
+            let msg = match reason {
+                "not_leader" => "<html><body>Only a clan leader may undertake or complete this clan quest.</body></html>",
+                "clan_level_too_low" => "<html><body>Your clan level is too low for this clan quest.</body></html>",
+                _ => "<html><body>You must lead a qualifying clan to undertake this clan quest.</body></html>",
+            };
+            send_npc_html(&mut state.sessions, conn_id, talk.object_id, msg, outbound);
+            return;
+        }
+    }
+    if quest_id == 505 && event_name == "finish" {
+        let _ = super::seven_signs::submit_festival_offerings_from_quest(
+            runtime,
+            state,
+            conn_id,
+            char_id,
+            talk.object_id,
+            talk.self_id,
+            outbound,
+        );
         return;
     }
 
@@ -7008,22 +7079,253 @@ mod tests {
             );
         };
 
-        // 1. Q504 clan-leader Lv4+ eligibility gate (negative + positive controls).
+        // 1. Q504 clan-leader Lv4+ eligibility gate + full live run via spawned Messenger (12561).
         {
-            let (_d, rt, _conn, ch, _) = setup_quest_runtime(60);
+            let (_d, rt, conn, ch, _) = setup_quest_runtime(60);
+            let mut st = rt.state.lock().unwrap();
+            register_player(&mut st, conn, ch);
+            populate_world(&rt, &mut st);
             assert_eq!(check_clan_quest_eligibility(&rt.store, ch, 504), Err("no_clan"));
-            let mut db = rt.store.lock().unwrap();
-            let clan = db.create_clan("BanditTest", ch).unwrap();
-            drop(db);
+            assert!(
+                !open_quest_menu(&rt, &mut st, conn, ch, 12561).contains("quest 504 "),
+                "clanless player must not see Q504 in Messenger 12561 quest menu"
+            );
+            let clan = rt.store.lock().unwrap().create_clan("BanditTest", ch).unwrap();
             assert_eq!(
                 check_clan_quest_eligibility(&rt.store, ch, 504),
                 Err("clan_level_too_low")
+            );
+            assert!(
+                !open_quest_menu(&rt, &mut st, conn, ch, 12561).contains("quest 504 "),
+                "Lv0 clan leader must not see Q504 in Messenger 12561 quest menu"
             );
             rt.store
                 .lock()
                 .unwrap()
                 .conn_execute_for_test(&format!("UPDATE clans SET level = 4 WHERE id = {}", clan.id));
             assert_eq!(check_clan_quest_eligibility(&rt.store, ch, 504), Ok(()));
+            talk_real(&rt, &mut st, conn, ch, 12561, 504, "start");
+            assert_eq!(item_count(&rt, ch, 4333), 1, "Q504 start must grant Contest Certificate 4333");
+            kill_until_drop(&rt, &mut st, ch, 570, 4332, 30);
+            talk_real(&rt, &mut st, conn, ch, 12561, 504, "finish");
+            assert_eq!(item_count(&rt, ch, 4332), 0);
+            assert_eq!(item_count(&rt, ch, 5009), 1, "Q504 finish must grant Trophy of Alliance 5009");
+
+            // Abort preserves Trophy of Alliance (5009), and a former leader can still `quit`.
+            let mut out = Vec::new();
+            rt.on_quest_abort(&mut st, conn, 504, &mut out);
+            assert_eq!(item_count(&rt, ch, 5009), 1, "aborting Q504 must preserve Trophy 5009");
+            // Restart Q504 legitimately without Trophy 5009, then demote clan level to 1 and verify `quit` still works.
+            let _ = rt.store.lock().unwrap().consume_item_atomic(ch, 5009, 1);
+            talk_real(&rt, &mut st, conn, ch, 12561, 504, "start");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 504).unwrap().state, "started");
+            rt.store
+                .lock()
+                .unwrap()
+                .conn_execute_for_test(&format!("UPDATE clans SET level = 1 WHERE id = {}", clan.id));
+            let messenger_oid = find_npc(&st, 12561);
+            let msnap = st.hot_world.get_entity(messenger_oid).unwrap();
+            let _ = st.hot_world.set_position(ch as u32, msnap.x + 10.0, msnap.y, msnap.z);
+            out.clear();
+            super::npc_dialog::on_npc_talk(&rt.world_data, &rt.store, &mut st, conn, messenger_oid, &mut out);
+            out.clear();
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "504", "quit"], &mut out);
+            assert!(
+                quest_record(&st.sessions[&conn].quest_states, 504).is_none_or(|r| r.state != "started"),
+                "former leader must still be able to quit a started Q504"
+            );
+        }
+
+        // 1b. Q505 (real Festival 5901 credit + non-destructive quit) and Q507 (real priest travel -> return).
+        {
+            let (_d, rt, conn, ch, _) = setup_quest_runtime(30);
+            let (blue_req, _, _) = l2_siege_core::seven_signs::festival_stone_counts(0).unwrap();
+            rt.store
+                .lock()
+                .unwrap()
+                .add_item(
+                    ch,
+                    AddItemSpec {
+                        self_id: l2_siege_core::seven_signs::SEAL_STONE_BLUE,
+                        name: "Blue Seal Stone".to_owned(),
+                        amount: blue_req,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )
+                .unwrap();
+            let mut st = rt.state.lock().unwrap();
+            register_player(&mut st, conn, ch);
+            st.sim.config.seven_signs.enabled = true;
+            st.sim.config.seven_signs.festival_min_players = 1;
+            st.sim.config.seven_signs.phase_minutes = 0;
+            let now = st.epoch_now_ms();
+            st.sim.seven_signs.initialized = true;
+            st.sim.seven_signs.db_hydrated = true;
+            st.sim.seven_signs.cycle = 1;
+            st.sim.seven_signs.start_ms = now - 25 * l2_siege_core::seven_signs::MINUTE_MS;
+            st.sim.seven_signs.next_ms = now + 100 * l2_siege_core::seven_signs::MINUTE_MS;
+            st.sim.seven_signs.period = super::seven_signs::SSQ_COMPETE;
+            st.sim.seven_signs.players.insert(
+                ch,
+                super::seven_signs::SsqPlayer {
+                    side: l2_siege_core::seven_signs::SIDE_DAWN,
+                    seal: 1,
+                    ..Default::default()
+                },
+            );
+            st.sim.parties.insert_test_party(ch, 0, &[(ch, "EndgameHero")]);
+            // Spawn Dawn Novice Festival Guide (8127) and Dawn Priest (8078)
+            let guide_oid = 950_001u32;
+            let priest_oid = 950_002u32;
+            let make_ssq_npc = |st: &mut WorldState, oid: u32, self_id: u32, name: &str, x: f32, y: f32, z: f32| {
+                let tmpl = rt
+                    .world_data
+                    .npc_templates
+                    .get(&self_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let mut t = (**rt.world_data.npc_templates.values().next().unwrap()).clone();
+                        t.self_id = self_id;
+                        t.name = name.to_owned();
+                        Arc::new(t)
+                    });
+                st.hot_world
+                    .upsert_entity(l2_hot_world_core::EntitySpec {
+                        entity_id: oid,
+                        flags: l2_hot_world_core::FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+                        hp: 1000.0,
+                        max_hp: 1000.0,
+                        mp: 100.0,
+                        max_mp: 100.0,
+                        cp: 0.0,
+                        max_cp: 0.0,
+                        hp_regen: 1.0,
+                        mp_regen: 1.0,
+                        cp_regen: 0.0,
+                        x,
+                        y,
+                        z,
+                        move_speed: 0.0,
+                        aggro_radius: 0.0,
+                        aggro_eligible_at_ms: 0,
+                        lod_tier: 0,
+                    })
+                    .unwrap();
+                st.npc_world.npcs.insert(
+                    oid,
+                    super::npc_world::NpcInstance {
+                        id: oid,
+                        template: tmpl,
+                        blueprint: None,
+                        head: 0,
+                        dead: false,
+                        state_run: false,
+                        show_summon_animation: false,
+                        state_attack: false,
+                        combat: None,
+                        spoil: None,
+                        sown: None,
+                        home_x: x as i32,
+                        home_y: y as i32,
+                        home_z: z as i32,
+                    },
+                );
+            };
+            make_ssq_npc(&mut st, guide_oid, 8127, "Festival Guide", -80_000.0, 150_000.0, -3_040.0);
+            make_ssq_npc(&mut st, priest_oid, 8078, "Priest of Dawn", -80_555.0, 150_387.0, -3_040.0);
+            st.hot_world.set_position(ch as u32, -80_010.0, 150_000.0, -3_040.0);
+            st.sessions.get_mut(&conn).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: guide_oid,
+                self_id: 8127,
+                name: "Festival Guide".to_owned(),
+                title: String::new(),
+            });
+            let mut out = Vec::new();
+            super::seven_signs::seven_signs_bypass(
+                &rt,
+                &mut st,
+                conn,
+                &["seven-signs", "festival", "register", "6360"],
+                &mut out,
+            );
+            let round_key = format!("{}-0", l2_siege_core::seven_signs::SIDE_DAWN);
+            assert!(
+                st.sim.seven_signs.festival_rounds.contains_key(round_key.as_str()),
+                "festival register failed: {:?}",
+                last_html(&out)
+            );
+            let fest_mob = st.sim.seven_signs.festival_rounds[round_key.as_str()].spawned_npcs[0];
+            let fsnap = st.hot_world.get_entity(fest_mob).unwrap();
+            st.hot_world.set_position(ch as u32, fsnap.x + 10.0, fsnap.y, fsnap.z);
+            kill_real(&rt, &mut st, ch, fest_mob);
+            st.hot_world.set_position(ch as u32, -80_010.0, 150_000.0, -3_040.0);
+            let earned = item_count(&rt, ch, 5901);
+            assert!(earned > 0, "killing real Festival wave mob must award Blood Offerings (5901)");
+            // Accept Q505, verify quit does NOT destroy 5901, then submit via quest 505 finish -> real score credited!
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "start"], &mut out);
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "quit"], &mut out);
+            assert_eq!(item_count(&rt, ch, 5901), earned, "Q505 quit must preserve Festival 5901");
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "start"], &mut out);
+            out.clear();
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "505", "finish"], &mut out);
+            assert_eq!(item_count(&rt, ch, 5901), 0, "Q505 finish must delegate to Festival submit-score");
+            assert_eq!(
+                st.sim.seven_signs.festival_rounds[round_key.as_str()].score,
+                earned,
+                "Q505 finish must credit real Festival score"
+            );
+
+            // Q507: real priest travel during Seal Validation records exact origin, return_village brings player back.
+            st.sim.seven_signs.period = super::seven_signs::SSQ_VALIDATE;
+            st.sim.seven_signs.winner = l2_siege_core::seven_signs::SIDE_DAWN;
+            let dest_price = rt.world_data.seven_signs_catalog.priest_travel_for(8078)[0].price;
+            rt.store
+                .lock()
+                .unwrap()
+                .add_item(
+                    ch,
+                    AddItemSpec {
+                        self_id: l2_siege_core::seven_signs::ANCIENT_ADENA,
+                        name: "Ancient Adena".to_owned(),
+                        amount: dest_price,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )
+                .unwrap();
+            let (orig_x, orig_y, orig_z) = (-80_540.0f32, 150_380.0f32, -3_040.0f32);
+            st.hot_world.set_position(ch as u32, orig_x, orig_y, orig_z);
+            st.sessions.get_mut(&conn).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: priest_oid,
+                self_id: 8078,
+                name: "Priest of Dawn".to_owned(),
+                title: String::new(),
+            });
+            out.clear();
+            super::seven_signs::seven_signs_bypass(
+                &rt,
+                &mut st,
+                conn,
+                &["seven-signs", "tp", "0"],
+                &mut out,
+            );
+            let after_travel = st.hot_world.get_entity(ch as u32).unwrap();
+            assert!((after_travel.x - orig_x).hypot(after_travel.y - orig_y) > 500.0);
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 507).unwrap().state, "started");
+            st.sessions.get_mut(&conn).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: guide_oid,
+                self_id: 8127,
+                name: "Festival Guide".to_owned(),
+                title: String::new(),
+            });
+            out.clear();
+            handle_bypass_quest(&rt, &mut st, conn, &["quest", "507", "return_village"], &mut out);
+            let back = st.hot_world.get_entity(ch as u32).unwrap();
+            assert!((back.x - orig_x).abs() < 2.0 && (back.y - orig_y).abs() < 2.0);
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 507).unwrap().state, "created");
         }
 
         // 2. Q171 (Acts of Evil) full real-world NPC + combat chain.
@@ -7099,17 +7401,77 @@ mod tests {
             let mut st = rt75.state.lock().unwrap();
             register_player(&mut st, conn75, ch75);
             populate_world(&rt75, &mut st);
-            // Q20 accepts and aborts cleanly at Lv75 Tunatun.
+            // Q20 full live flow: accept -> kill real Alpen Kookaburra (1451) for 7185 -> turn in for 68,500 adena.
+            let adena20 = item_count(&rt75, ch75, 57);
             talk_real(&rt75, &mut st, conn75, ch75, 8537, 20, "start");
-            assert_eq!(quest_record(&st.sessions[&conn75].quest_states, 20).unwrap().state, "started");
-            talk_real(&rt75, &mut st, conn75, ch75, 8537, 20, "quit");
-            assert!(quest_record(&st.sessions[&conn75].quest_states, 20).is_none_or(|r| r.state != "started"));
+            kill_until_drop(&rt75, &mut st, ch75, 1451, 7185, 1);
+            talk_real(&rt75, &mut st, conn75, ch75, 8537, 20, "finish");
+            assert_eq!(quest_record(&st.sessions[&conn75].quest_states, 20).unwrap().state, "completed");
+            assert_eq!(item_count(&rt75, ch75, 57) - adena20, 68_500, "Q20 must pay 68,500 adena");
 
-            // Q603 accepts at Lv75 Eye of Argos; Q604/Q625 stay hidden without prereq crystals.
-            talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "start");
-            assert_eq!(quest_record(&st.sessions[&conn75].quest_states, 603).unwrap().state, "started");
+            // Q603 full live flow: 8683 -> real spawned tablets 8548..=8552 -> 200x 7190 from 1297 -> 7192.
             assert!(!open_quest_menu(&rt75, &mut st, conn75, ch75, 8683).contains("quest 604 "));
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "start");
+            for (idx, npc_tpl) in (1..=5).zip(8548u32..=8552) {
+                talk_real(&rt75, &mut st, conn75, ch75, npc_tpl, 603, &format!("tablet_{idx}"));
+            }
+            assert_eq!(item_count(&rt75, ch75, 7191), 5);
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "turnin_crystals");
+            kill_until_drop(&rt75, &mut st, ch75, 1297, 7190, 200);
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "finish");
+            assert_eq!(item_count(&rt75, ch75, 7192), 1, "Q603 must grant Unfinished Summon Crystal 7192");
+
+            // Q604 full live flow: 8683 (7192->7193) -> real spawned 8541 spawns 10290 -> free re-summon -> kill 10290 -> 5x dye.
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 604, "start");
+            assert_eq!(item_count(&rt75, ch75, 7193), 1);
+            talk_real(&rt75, &mut st, conn75, ch75, 8541, 604, "summon_daimon");
+            assert!(st.npc_world.has_living_quest_spawn(ch75, 604, 10290));
+            super::npc_world::clear_quest_spawns_for_owner(&mut st, ch75, Some(604), Some(10290), &mut Vec::new());
+            assert!(!st.npc_world.has_living_quest_spawn(ch75, 604, 10290));
+            talk_real(&rt75, &mut st, conn75, ch75, 8541, 604, "summon_daimon");
+            let daimon_oid = st
+                .npc_world
+                .quest_spawns
+                .iter()
+                .find_map(|(&nid, m)| (m.owner_char_id == ch75 && m.quest_id == 604 && m.template_id == 10290).then_some(nid))
+                .expect("re-summoned Daimon 10290");
+            kill_real(&rt75, &mut st, ch75, daimon_oid);
+            assert_eq!(item_count(&rt75, ch75, 7194), 1);
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 604, "finish");
+            assert!((4595u32..=4600).any(|id| item_count(&rt75, ch75, id) == 5), "Q604 must award 5 Greater Dyes");
+
+            // Q624 (prereq) -> Q625 full live flow: 8521 (7205->7209) -> real spawned 8542 spawns 10296 -> kill 10296 -> 5x dye.
             assert!(!open_quest_menu(&rt75, &mut st, conn75, ch75, 8521).contains("quest 625 "));
+            talk_real(&rt75, &mut st, conn75, ch75, 8521, 624, "start");
+            kill_until_drop(&rt75, &mut st, ch75, 1314, 7203, 50);
+            kill_until_drop(&rt75, &mut st, ch75, 1317, 7204, 50);
+            kill_until_drop(&rt75, &mut st, ch75, 1319, 7202, 50);
+            talk_real(&rt75, &mut st, conn75, ch75, 8521, 624, "reward");
+            assert_eq!(item_count(&rt75, ch75, 7205), 1, "Q624 must grant Soy Sauce Jar 7205");
+            talk_real(&rt75, &mut st, conn75, ch75, 8521, 625, "start");
+            talk_real(&rt75, &mut st, conn75, ch75, 8542, 625, "place_food");
+            let bump_oid = st
+                .npc_world
+                .quest_spawns
+                .iter()
+                .find_map(|(&nid, m)| (m.owner_char_id == ch75 && m.quest_id == 625 && m.template_id == 10296).then_some(nid))
+                .expect("summoned Bumbalump 10296");
+            kill_real(&rt75, &mut st, ch75, bump_oid);
+            assert_eq!(item_count(&rt75, ch75, 7210), 1);
+            talk_real(&rt75, &mut st, conn75, ch75, 8521, 625, "finish");
+            assert!((4589u32..=4594).any(|id| item_count(&rt75, ch75, id) == 5), "Q625 must award 5 Greater Dyes");
+
+            // Q628 full live flow: real spawned 8554 -> 100x 7248 -> Recruit (7246) -> 100x 7248 + 100x 7249 -> Soldier (7247) -> quit strips 7247.
+            talk_real(&rt75, &mut st, conn75, ch75, 8554, 628, "start");
+            kill_until_drop(&rt75, &mut st, ch75, 1512, 7248, 100);
+            talk_real(&rt75, &mut st, conn75, ch75, 8554, 628, "promote_recruit");
+            assert_eq!(item_count(&rt75, ch75, 7246), 1);
+            kill_until_drop(&rt75, &mut st, ch75, 1512, 7248, 100);
+            kill_until_drop(&rt75, &mut st, ch75, 1517, 7249, 100);
+            talk_real(&rt75, &mut st, conn75, ch75, 8554, 628, "promote_soldier");
+            assert_eq!(item_count(&rt75, ch75, 7247), 1);
+            talk_real(&rt75, &mut st, conn75, ch75, 8554, 628, "quit");
+            assert_eq!(item_count(&rt75, ch75, 7247), 0, "Q628 quit must match on_abort and strip badge 7247");
 
             // Q631 full real-world hunt on spawned Alpen Kookaburra (1451) + Enria turn-in.
             talk_real(&rt75, &mut st, conn75, ch75, 8537, 631, "start");
