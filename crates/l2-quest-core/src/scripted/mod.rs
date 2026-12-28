@@ -844,5 +844,18 @@ mod tests {
                 amount: 1
             }
         )));
+
+        // Negative controls: 0 letters held must never award Adena, next order, or advance cond.
+        let mut q107_c3_empty = q107_c3;
+        q107_c3_empty.item_counts.remove(&1557);
+        let empty3 = on_talk(107, &q107_c3_empty, 7568, &mut zero_rng);
+        assert!(empty3.actions.is_empty(), "cond 3 without 1557 must not mutate state");
+        assert!(empty3.html.unwrap_or_default().contains("Letter to Human"));
+
+        let mut q107_c5_empty = q107_c5;
+        q107_c5_empty.item_counts.remove(&1556);
+        let empty5 = on_talk(107, &q107_c5_empty, 7568, &mut zero_rng);
+        assert!(empty5.actions.is_empty(), "cond 5 without 1556 must not mutate state");
+        assert!(empty5.html.unwrap_or_default().contains("Letter to Dark Elf"));
     }
 }

@@ -1500,16 +1500,44 @@ mod tests {
 
     #[test]
     fn saga_tablet_3_and_sepulcher_bosses_award_expected_amulets() {
-        let cases: &[(i32, i32, i32, i32)] = &[
-            (70, 5286, 7330, 7392),
-            (88, 5250, 7348, 7410),
-            (100, 5259, 7360, 7422),
+        let cases: &[(i32, i32, i32, i32, i32)] = &[
+            (70, 5286, 7299, 7330, 7392),
+            (88, 5250, 7317, 7348, 7410),
+            (100, 5259, 7329, 7360, 7422),
         ];
-        for &(qid, t3_boss, a3, a5) in cases {
+        for &(qid, t3_boss, a2, a3, a5) in cases {
             let m = meta(qid).expect("saga meta");
             assert!(m.kill_npcs.contains(&t3_boss), "Q{qid} missing {t3_boss}");
             assert!(m.kill_npcs.contains(&13047) && m.kill_npcs.contains(&13054));
 
+            // With `a2` still held, killing `tablet_3_boss` flags `guardian_2` without orphaning `a2` or skipping Tablet 2.
+            let mut c3_with_a2 = MidQuestContext {
+                status: QuestStatus::Started,
+                level: 76,
+                ..Default::default()
+            };
+            c3_with_a2.variables.insert("cond".to_owned(), "3".to_owned());
+            c3_with_a2.item_counts.insert(a2, 1);
+            let k3_flagged = on_kill(qid, &c3_with_a2, t3_boss, &mut fixed_rng(0.0));
+            assert!(k3_flagged.actions.iter().any(|a| matches!(
+                a,
+                MidQuestAction::ApplyStep(s)
+                    if s.gives.is_empty()
+                        && s.variables.get("cond").map(String::as_str) == Some("3")
+                        && s.variables.get("guardian_2").map(String::as_str) == Some("1")
+            )));
+            c3_with_a2.variables.insert("guardian_2".to_owned(), "1".to_owned());
+            c3_with_a2.active_npc_talk_id = 8647;
+            let t2 = on_event(qid, &c3_with_a2, "tablet_2", &mut fixed_rng(0.0));
+            assert!(t2.actions.iter().any(|a| matches!(
+                a,
+                MidQuestAction::ApplyStep(s)
+                    if s.takes == vec![(a2, 1)]
+                        && s.gives == vec![(a3, 1)]
+                        && s.variables.get("cond").map(String::as_str) == Some("4")
+            )));
+
+            // Without `a2` or `a3`, killing `tablet_3_boss` directly grants `a3` and advances to `cond = 4`.
             let mut c3 = MidQuestContext {
                 status: QuestStatus::Started,
                 level: 76,

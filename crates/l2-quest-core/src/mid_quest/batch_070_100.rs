@@ -1029,9 +1029,27 @@ pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     }
     let cond = ctx.cond();
     if cond == 3 && npc_id == spec.tablet_3_boss {
+        let a2 = amulet(spec.id, 2);
         let a3 = amulet(spec.id, 3);
         if ctx.has(a3) {
             return MidQuestOutcome::none();
+        }
+        if ctx.has(a2) {
+            // Keep `a2` intact and `cond == 3` so Tablet 2 still consumes `a2` and reveals `a3`.
+            if ctx.get_int("guardian_2") > 0 {
+                return MidQuestOutcome::none();
+            }
+            let mut out = MidQuestOutcome::none();
+            out.apply_step(step_spec(
+                Vec::new(),
+                Vec::new(),
+                0,
+                0,
+                QuestStatus::Started,
+                with_cond_flag(ctx, 3, "guardian_2", "1"),
+            ))
+            .sound(SOUND_MIDDLE);
+            return out;
         }
         let mut out = MidQuestOutcome::none();
         out.apply_step(step_spec(
