@@ -413,6 +413,14 @@ pub fn encode_ex_event_match_spelled_info(
     w.finish(false)
 }
 
+/// Encodes `ExEventMatchFirecracker` (`0xfe:0x000b`, `chd`).
+pub fn encode_ex_event_match_firecracker(object_id: i32) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0xfe, 12);
+    w.write_h_u16(0x000b);
+    w.write_d(object_id);
+    w.finish(false)
+}
+
 /// Encodes `ExEventMatchTeamUnlocked` (`0xfe:0x000c`, `chdc`).
 pub fn encode_ex_event_match_team_unlocked(match_id: i32, team_index: u8) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 16);
@@ -932,6 +940,12 @@ mod tests {
             (1, 2, 3)
         );
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (400, 300));
+        assert_eof_zero_padded(&mut r);
+
+        let fc = encode_ex_event_match_firecracker(12345);
+        let (mut r, sub) = read_ex_header(&fc);
+        assert_eq!(sub, 0x000b);
+        assert_eq!(r.read_d().unwrap(), 12345);
         assert_eof_zero_padded(&mut r);
 
         let unlocked = encode_ex_event_match_team_unlocked(9, 2);

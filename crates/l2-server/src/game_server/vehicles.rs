@@ -9,7 +9,7 @@
 //! - C->S `0x42`: `GetOnVehicle` (17B: `dddd`), `0x43`: `GetOffVehicle` (17B: `dddd`)
 //! - C->S `0x5c`: `MoveToLocationInVehicle` (29B: `ddddddd`)
 //! - C->S `0x5d`: `CannotMoveAnymoreInVehicle` (21B: `ddddd`)
-//! - S->C `0x59` `VehicleInfo`, `0x5a` `VehicleDeparture`, `0x5b` `VehicleCheckLocation`,
+//! - S->C `0x59` `VehicleInfo`, `0x5a` `VehicleDeparture`,
 //!   `0x5c` `GetOnVehicle`, `0x5d` `GetOffVehicle`, `0x71` `MoveToLocationInVehicle`,
 //!   `0x72` `StopMoveInVehicle`, `0x73` `ValidateLocationInVehicle`.
 
@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 
 use l2_c4_protocol::vehicle_packets::{
     encode_get_off_vehicle, encode_get_on_vehicle, encode_move_to_location_in_vehicle,
-    encode_stop_move_in_vehicle, encode_validate_location_in_vehicle,
-    encode_vehicle_check_location, encode_vehicle_departure, encode_vehicle_info,
+    encode_stop_move_in_vehicle, encode_validate_location_in_vehicle, encode_vehicle_departure,
+    encode_vehicle_info,
 };
 
 use l2_sim_clock::SimClock;
@@ -51,7 +51,6 @@ const TICKET_GIRAN_TO_TI: u32 = 3946;
 pub(super) const BOAT_MOVE_SPEED: i32 = 350;
 pub(super) const BOAT_ROTATION_SPEED: i32 = 800;
 const DOCK_WAIT_MS: u64 = 60_000;
-const CHECK_LOCATION_INTERVAL_MS: u64 = 2_000;
 const BOARDING_RADIUS: f64 = 1_000.0;
 const BOARDING_MAX_Z_DELTA: f64 = 300.0;
 const WHARF_TALK_RADIUS: f64 = 500.0;
@@ -236,7 +235,6 @@ struct BoatState {
     heading: i32,
     next_wp_idx: usize,
     dock_until_ms: u64,
-    last_check_ms: u64,
     passengers: BTreeMap<i64, PassengerState>,
     viewers: HashSet<u64>,
 }
@@ -254,7 +252,6 @@ impl BoatState {
             heading: def.leg_ab.dock_heading,
             next_wp_idx: 1,
             dock_until_ms: DOCK_WAIT_MS,
-            last_check_ms: 0,
             passengers: BTreeMap::new(),
             viewers: HashSet::new(),
         }
@@ -1190,7 +1187,6 @@ fn depart_boat(
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     boat_id: i32,
-    now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
     let Some((leg, passenger_list)) = state.sim.vehicles.boats.get(&boat_id).and_then(|boat| {
@@ -1262,7 +1258,6 @@ fn depart_boat(
         boat.phase = BoatPhase::Moving;
         boat.next_wp_idx = 1;
         boat.heading = heading_towards(boat.x, boat.y, f64::from(first_wp.x), f64::from(first_wp.y));
-        boat.last_check_ms = now_ms;
     } else {
         return false;
     }
@@ -1301,7 +1296,6 @@ fn arrive_boat(
             boat.phase = BoatPhase::Docked;
             boat.next_wp_idx = 1;
             boat.dock_until_ms = now_ms.saturating_add(DOCK_WAIT_MS);
-            boat.last_check_ms = now_ms;
             let ps: Vec<PassengerState> = boat.passengers.values().copied().collect();
             Some((last_wp, next_leg.dock_heading, next_leg.kick_pos, ps))
         })
@@ -1333,8 +1327,8 @@ fn arrive_boat(
         state.last_committed_pos.insert(p.char_id, (next_kick.x, next_kick.y, next_kick.z));
     }
 
-    let chk_pkt = encode_vehicle_check_location(boat_id, dest.x, dest.y, dest.z, next_heading);
-    broadcast_to_boat(state, boat_id, &chk_pkt, outbound);
+    let info_pkt = encode_vehicle_info(boat_id, dest.x, dest.y, dest.z, next_heading);
+    broadcast_to_boat(state, boat_id, &info_pkt, outbound);
     true
 }
 
@@ -1402,7 +1396,7 @@ pub(super) fn tick_vehicles(
         match action {
             Some((BoatPhase::Docked, dock_until_ms)) => {
                 if now_ms >= dock_until_ms {
-                    if depart_boat(world_data, store, state, boat_id, now_ms, outbound) {
+                    if depart_boat(world_data, store, state, boat_id, outbound) {
                         any_passenger_moved = true;
                     }
                 }
@@ -1410,7 +1404,6 @@ pub(super) fn tick_vehicles(
             Some((BoatPhase::Moving, _)) => {
                 let step = f64::from(dt_sec.max(0.0)) * f64::from(BOAT_MOVE_SPEED);
                 let mut arrived_dock = false;
-                let mut check_pkt: Option<Vec<u8>> = None;
                 let mut dep_pkt: Option<Vec<u8>> = None;
                 let mut moved_passengers: Vec<(i64, i32, i32, i32)> = Vec::new();
                 if let Some(boat) = state.sim.vehicles.boats.get_mut(&boat_id) {
@@ -1468,27 +1461,12 @@ pub(super) fn tick_vehicles(
                             bz.saturating_add(p.rel_z),
                         ));
                     }
-                    if !arrived_dock
-                        && now_ms.saturating_sub(boat.last_check_ms) >= CHECK_LOCATION_INTERVAL_MS
-                    {
-                        boat.last_check_ms = now_ms;
-                        check_pkt = Some(encode_vehicle_check_location(
-                            boat_id,
-                            bx,
-                            by,
-                            bz,
-                            boat.heading,
-                        ));
-                    }
                 }
                 if !moved_passengers.is_empty() {
                     any_passenger_moved = true;
                 }
                 for (cid, x, y, z) in moved_passengers {
                     sync_passenger_world_pos(state, None, cid, x, y, z, false);
-                }
-                if let Some(pkt) = check_pkt {
-                    broadcast_to_boat(state, boat_id, &pkt, outbound);
                 }
                 if let Some(pkt) = dep_pkt {
                     broadcast_to_boat(state, boat_id, &pkt, outbound);
@@ -1526,7 +1504,6 @@ fn dock_boat(
             boat.phase = BoatPhase::Docked;
             boat.next_wp_idx = 1;
             boat.dock_until_ms = now_ms.saturating_add(DOCK_WAIT_MS);
-            boat.last_check_ms = now_ms;
             let ps: Vec<PassengerState> = boat.passengers.values().copied().collect();
             boat.passengers.clear();
             (wp, leg.dock_heading, leg.kick_pos, ps)
@@ -1541,8 +1518,8 @@ fn dock_boat(
         broadcast_to_player_and_viewers(state, p.conn_id, &off_pkt, outbound);
         emit_player_boat_identity_refresh(world_data, store, state, p.conn_id, false, outbound);
     }
-    let chk_pkt = encode_vehicle_check_location(boat_id, dock_wp.x, dock_wp.y, dock_wp.z, dock_head);
-    broadcast_to_boat(state, boat_id, &chk_pkt, outbound);
+    let info_pkt = encode_vehicle_info(boat_id, dock_wp.x, dock_wp.y, dock_wp.z, dock_head);
+    broadcast_to_boat(state, boat_id, &info_pkt, outbound);
     true
 }
 
@@ -1585,7 +1562,6 @@ pub(super) fn handle_bypass_admin_boat(
                 &runtime.store,
                 state,
                 boat_id,
-                now_ms,
                 outbound,
             ) {
                 refresh_all_aoi(

@@ -486,7 +486,7 @@ proptest! {
         check_valid_encoded_packet(&encode_login_success(a, b), 0x03)?;
         check_valid_encoded_packet(&encode_server_list(1, [127, 0, 0, 1], 7777, 1, 200), 0x04)?;
         check_valid_encoded_packet(&encode_game_fail(a), 0x06)?;
-        check_valid_encoded_packet(&encode_game_success(a, b), 0x07)?;
+        check_valid_encoded_packet(&encode_game_success(a, b, 1), 0x07)?;
         check_valid_encoded_packet(&encode_auth_gg(a), 0x0b)?;
 
         // Core GameServer, Door, and Seven Signs responses (including unaligned slices).
