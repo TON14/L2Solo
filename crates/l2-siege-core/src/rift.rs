@@ -584,9 +584,17 @@ impl RiftRoomState {
         self.tick_timer_available(now_ms, room_rng, boss_rng, 0)
     }
 
+    /// Hard run expiration deadline (`entered_at_ms + room_duration_ms * (max_rotations + 1)`).
+    /// Ensures a party stuck inside a full bracket still exits on time.
+    pub fn hard_deadline_ms(&self) -> i64 {
+        let total_rooms = i64::from(self.max_rotations.saturating_add(1));
+        self.entered_at_ms
+            .saturating_add(self.room_duration_ms.saturating_mul(total_rooms))
+    }
+
     /// Advances the room timer, skipping rooms already locked in `occupied_mask`.
-    /// Expires cleanly after `max_rotations`. Leaves the current room intact
-    /// (`Unchanged`) if no other room in the bracket is currently free.
+    /// Expires cleanly after `max_rotations` OR once [`Self::hard_deadline_ms`]
+    /// is reached (even if no other room is free to rotate into).
     pub fn tick_timer_available(
         &mut self,
         now_ms: i64,
@@ -594,6 +602,9 @@ impl RiftRoomState {
         boss_rng: f64,
         occupied_mask: u16,
     ) -> RiftTickOutcome {
+        if now_ms >= self.hard_deadline_ms() {
+            return RiftTickOutcome::Expired;
+        }
         if now_ms < self.next_rotate_ms {
             return RiftTickOutcome::Unchanged;
         }
@@ -763,6 +774,11 @@ mod tests {
         );
         assert_eq!(full_r.room_index, 0);
         assert_eq!(full_r.rotation_count, 0);
+        // Hard deadline STILL expires a party stuck inside a full bracket.
+        assert_eq!(
+            full_r.tick_timer_available(full_r.hard_deadline_ms(), 0.5, 0.01, all_others),
+            RiftTickOutcome::Expired
+        );
 
         // Boss chamber chance boundary: 0.20 must NOT enter boss chamber under C4 0.15 chance.
         let mut b_r = RiftRoomState::new_entry(RiftBracket::Recruit, 4, 1000, 0.0);

@@ -261,6 +261,9 @@ fn despawn_rift_npc_ids(
             if session.target_id == Some(npc_i32) {
                 session.target_id = None;
             }
+            if session.combat.repeat_target_id == Some(npc_id) {
+                session.combat.repeat_target_id = None;
+            }
             if session.known_npcs.remove(&npc_id) {
                 if let Some(framed) = session.frame_outbound(&del_pkt) {
                     outbound.push(OutboundCmd::Send(cid, framed));
@@ -742,7 +745,7 @@ fn tick_room_respawns(
         };
         let spawned = spawn_dynamic_rift_npc(
             state,
-            tmpl.clone(),
+            Arc::clone(&tmpl),
             mx,
             my,
             mz,
@@ -1393,16 +1396,29 @@ pub(super) fn on_party_member_removed(
             "Your party dropped below 2 members and was returned from the Dimensional Rift.",
             outbound,
         );
-    } else if removed_still_in_rift {
-        teleport_member_to(
-            state,
-            aoi_radius,
-            show_monster_level,
-            removed_char_id,
-            RIFT_OUTPOST,
-            false,
-            outbound,
-        );
+    } else {
+        if removed_still_in_rift {
+            teleport_member_to(
+                state,
+                aoi_radius,
+                show_monster_level,
+                removed_char_id,
+                RIFT_OUTPOST,
+                false,
+                outbound,
+            );
+        }
+        // If the last living member left/disconnected while remaining members are dead,
+        // schedule a deferred wipe exit so corpses are not stranded in the room.
+        let any_alive = remaining_members.iter().any(|&mid| {
+            state
+                .hot_world
+                .get_entity(mid as u32)
+                .is_some_and(|snap| (snap.flags & FLAG_ALIVE) != 0)
+        });
+        if !any_alive && !state.sim.rift.pending_wipe_exits.contains(&party_id) {
+            state.sim.rift.pending_wipe_exits.push(party_id);
+        }
     }
 }
 

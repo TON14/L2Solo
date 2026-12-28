@@ -6,11 +6,11 @@
 
 | Input | SHA-256 | Bytes |
 | --- | --- | --- |
-| mapping.json | `b88d70ee7d455412763543528554da915dd57ce19ee8bf404b4e58d58fe22c40` | 627,308 |
-| adapter-results.json | `d1d1d903239f2c9cdcb287581bc5b1fdb98e80f3da4fc0cbcbe28b07182318e9` | 64,947 |
+| mapping.json | `318cb4d05bbeb95bfbac124b90150169c9e95a189e90a72e77ec670f01dcb6e9` | 627,308 |
+| adapter-results.json | `a1d04c260ae5b32093f15438592d12200c87a2bc480319a902cf62198c184aeb` | 64,947 |
 | existing-test-results.json | `e375d5afbd0b06034ed09f507a99f96e9c4a576566af6c94a265c17cac3466fa` | 6,352 |
 | blocking-rules.json | `06a385af305ab279b48be9d7a6bb17ccbc57842679dd3d12d1a87361c4a65952` | 10,506 |
-| runtime-wiring.json | `5d518fbc03734666094757d43bc09652fda28826f18fb56f96afecf05503e7ac` | 114,781 |
+| runtime-wiring.json | `366809bd22638cf59453c45eff1a75ab46a22b6146a003ca3ffc9d4d3c779a52` | 114,797 |
 | handoff-notes.md | `fe861659ea4e87a75c44a74d4f30940d46028f0642e0963eba48bc81d8af410e` | 65,969 |
 | verification/c4/reference-divergences.json | `6349e14c877043102ea4fe88457c4d4f6b9fc37136d762eeda770305d722ad4c` | 741,147 |
 | divergence-crosswalk.json | `be85fc57a89403adf0af33d5c643b45449c07245f2670652fd6219ff80b41db6` | 696 |
@@ -24,13 +24,13 @@
 | Rules with any mapped result (existing test and/or adapter-handled, incl. unsupported-only) | 316 |
 | Rules with no mapped executor result (not executed) | 0 |
 | Rule execution status | pass 316 / fail 0 / unsupported 0 / not-executed 0 |
-| Oracle vectors: adapter-handled (incl. unsupported) | 7,442 / 7,515 (99.03%) |
-| Oracle vectors: adapter supported (pass+fail) | 7,442 / 7,515 (99.03%) |
-| Oracle vectors: existing oracle tests executed | 549 / 7,515 (7.31%); file-level vectors in linked oracle files: 638 |
-| Oracle vectors: combined union lower..upper bound | 7,493..7,493 / 7,515 (99.71%..99.71%) - exact at rule level; overlap 11 rule(s) / 498..498 vector(s) |
-| Oracle files / vectors | 103 files / 7,515 vectors |
+| Oracle vectors: adapter-handled (incl. unsupported) | 7,446 / 7,519 (99.03%) |
+| Oracle vectors: adapter supported (pass+fail) | 7,446 / 7,519 (99.03%) |
+| Oracle vectors: existing oracle tests executed | 549 / 7,519 (7.3%); file-level vectors in linked oracle files: 638 |
+| Oracle vectors: combined union lower..upper bound | 7,497..7,497 / 7,519 (99.71%..99.71%) - exact at rule level; overlap 11 rule(s) / 498..498 vector(s) |
+| Oracle files / vectors | 103 files / 7,519 vectors |
 | Existing C4 Rust tests | 6 binaries, 40 tests: 40 pass, 0 fail, 0 ignored |
-| Adapter execution (handled vs supported) | 313 rules with adapter; 313 rules with supported verdict; 0 all-unsupported; 7,515 vectors, 7,442 adapter-handled (incl. unsupported), 7,442 adapter supported (pass+fail); 7,442 pass; 0 fail; 0 unsupported |
+| Adapter execution (handled vs supported) | 313 rules with adapter; 313 rules with supported verdict; 0 all-unsupported; 7,519 vectors, 7,446 adapter-handled (incl. unsupported), 7,446 adapter supported (pass+fail); 7,446 pass; 0 fail; 0 unsupported |
 | Failures | 0 adapter vector failure(s); 0 existing test failure(s) |
 | Mismatch candidates vs documented divergences | 0 vector(s) across 0 rule(s): 0 documented-divergence rule(s), 0 new finding rule(s) |
 | New conformance findings | 0 vector(s) across 0 rule(s) -> new handoff/issue candidate |
@@ -395,7 +395,7 @@ Baseline: Goal v14 Lean Reference Completeness & Aeneas Bridge Maximization + Go
 
 | Class | Rules | % rules | Executed | Passing | Failing | Unsupported | Not executed | Oracle vectors | Adapter handled (incl. unsupported) | Adapter supported (pass+fail) | Existing oracle executed | Union lower bound |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| vector-executable | 316 | 100% | 316 | 316 | 0 | 0 | 0 | 7,515 | 7,442 | 7,442 | 549 | 7,493 |
+| vector-executable | 316 | 100% | 316 | 316 | 0 | 0 | 0 | 7,519 | 7,446 | 7,446 | 549 | 7,497 |
 | known-divergence | 0 | 0% | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | uncovered | 0 | 0% | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | runtime-path | 0 | 0% | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -411,22 +411,22 @@ Baseline: Goal v14 Lean Reference Completeness & Aeneas Bridge Maximization + Go
 | D3 | 71 | 71 | 71 | 0 | 0 | 0 | 2,249 | 2,241 | 2,241 | 78 | 2,244 |
 | D4 | 43 | 43 | 43 | 0 | 0 | 0 | 868 | 868 | 868 | 296 | 868 |
 | D5 | 20 | 20 | 20 | 0 | 0 | 0 | 289 | 289 | 289 | 0 | 289 |
-| D6 | 54 | 54 | 54 | 0 | 0 | 0 | 634 | 617 | 617 | 0 | 617 |
+| D6 | 54 | 54 | 54 | 0 | 0 | 0 | 638 | 621 | 621 | 0 | 621 |
 | D7 | 34 | 34 | 34 | 0 | 0 | 0 | 230 | 230 | 230 | 0 | 230 |
 | D8 | 3 | 3 | 3 | 0 | 0 | 0 | 117 | 117 | 117 | 0 | 117 |
 
 ## Oracle vector coverage
 
-- Total: **7,515** oracle vectors in **103** files.
-- Adapter-handled (incl. unsupported; runner `executed`): **7,442** (99.03%).
-- Adapter supported (pass+fail, i.e. vectors with an adapter verdict): **7,442** (99.03%): 7,442 pass / 0 fail / 0 unsupported.
-- Existing oracle-corpus tests execute **549** oracle vectors at vector level (7.31%); file-level vectors in linked oracle files: 638 (filtered/audit subsets execute fewer). Reported separately from adapters.
+- Total: **7,519** oracle vectors in **103** files.
+- Adapter-handled (incl. unsupported; runner `executed`): **7,446** (99.03%).
+- Adapter supported (pass+fail, i.e. vectors with an adapter verdict): **7,446** (99.03%): 7,446 pass / 0 fail / 0 unsupported.
+- Existing oracle-corpus tests execute **549** oracle vectors at vector level (7.3%); file-level vectors in linked oracle files: 638 (filtered/audit subsets execute fewer). Reported separately from adapters.
 - Overlap: **11** rule(s) have both adapter-supported and existing-oracle-covered vectors (498..498 vector(s) overlap). Adapter supported + existing executed is therefore not additive.
-- Combined per-rule union: **7,493..7,493** / 7,515 (99.71%..99.71%) - exact at rule level for this snapshot.
+- Combined per-rule union: **7,497..7,497** / 7,519 (99.71%..99.71%) - exact at rule level for this snapshot.
 
-**Coverage statement:** at least 99.03% of oracle vectors have an adapter verdict (pass+fail); existing oracle-corpus tests additionally execute 549 oracle vectors at vector level (7.31%). See the union bounds and overlap above before combining them.
+**Coverage statement:** at least 99.03% of oracle vectors have an adapter verdict (pass+fail); existing oracle-corpus tests additionally execute 549 oracle vectors at vector level (7.3%). See the union bounds and overlap above before combining them.
 
-Oracle vectors are the committed vectors in verification/c4/oracle-vectors (103 files, 7515 vectors). adapterHandled = vectors handed to Rust adapters, including Unsupported outcomes (runner totals.executed). adapterSupported = vectors that received an adapter verdict (pass + fail); coverage percentages use adapterSupported / total, never adapterHandled. executedByExistingOracleTests = rule vectors actually executed by existing oracle-corpus tests that ran in existing-test-results.json (mapping executor.oracleVectorsExecutable = sum of existing-test-coverage vectorsByRule; filtered tests count only what they execute, e.g. karma-exp-wash.json 16 file vectors -> 2 executed); executableByExistingOracleTests/fileLevelByExistingOracleTests = rule vectors in the linked oracle files before filtering (mapping executor.oracleVectorsFileLevel). Reported separately from adapters. union lower/upper bounds are summed per rule as max(adapterSupported, existingOracleExecuted) and min(total, adapterSupported + existingOracleExecuted); they are exact when no rule mixes partial existing coverage with adapter verdicts. Overlap between adapter-supported and existing-oracle-covered vectors is bounded per rule by max(0, a+e-total)..min(a,e). adapterSupported + existingExecuted is never treated as additive when overlap rules exist.
+Oracle vectors are the committed vectors in verification/c4/oracle-vectors (103 files, 7519 vectors). adapterHandled = vectors handed to Rust adapters, including Unsupported outcomes (runner totals.executed). adapterSupported = vectors that received an adapter verdict (pass + fail); coverage percentages use adapterSupported / total, never adapterHandled. executedByExistingOracleTests = rule vectors actually executed by existing oracle-corpus tests that ran in existing-test-results.json (mapping executor.oracleVectorsExecutable = sum of existing-test-coverage vectorsByRule; filtered tests count only what they execute, e.g. karma-exp-wash.json 16 file vectors -> 2 executed); executableByExistingOracleTests/fileLevelByExistingOracleTests = rule vectors in the linked oracle files before filtering (mapping executor.oracleVectorsFileLevel). Reported separately from adapters. union lower/upper bounds are summed per rule as max(adapterSupported, existingOracleExecuted) and min(total, adapterSupported + existingOracleExecuted); they are exact when no rule mixes partial existing coverage with adapter verdicts. Overlap between adapter-supported and existing-oracle-covered vectors is bounded per rule by max(0, a+e-total)..min(a,e). adapterSupported + existingExecuted is never treated as additive when overlap rules exist.
 
 ## Existing C4 Rust test results
 
@@ -455,7 +455,7 @@ Failed existing tests: none.
 ## Adapter results
 
 - Rules with adapter: **313**; with supported verdict: **313**; fully passing: **313**; with failures: **0**; with unsupported: **0**; all-unsupported (not executable): **0**.
-- Vectors: **7,515**; adapter-handled (incl. unsupported): **7,442**; adapter supported (pass+fail): **7,442**; pass: **7,442**; fail: **0**; unsupported: **0**; rules with adapter execution: **313**.
+- Vectors: **7,519**; adapter-handled (incl. unsupported): **7,446**; adapter supported (pass+fail): **7,446**; pass: **7,446**; fail: **0**; unsupported: **0**; rules with adapter execution: **313**.
 
 | Domain | Rules with adapter | Rules executed | Vectors executed | Pass | Fail | Unsupported |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -464,7 +464,7 @@ Failed existing tests: none.
 | D3 | 70 | 70 | 2,241 | 2,241 | 0 | 0 |
 | D4 | 43 | 43 | 868 | 868 | 0 | 0 |
 | D5 | 20 | 20 | 289 | 289 | 0 | 0 |
-| D6 | 53 | 53 | 617 | 617 | 0 | 0 |
+| D6 | 53 | 53 | 621 | 621 | 0 | 0 |
 | D7 | 34 | 34 | 230 | 230 | 0 | 0 |
 | D8 | 3 | 3 | 117 | 117 | 0 | 0 |
 

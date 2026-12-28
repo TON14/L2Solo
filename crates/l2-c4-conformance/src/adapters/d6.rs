@@ -3616,19 +3616,24 @@ fn rift_passage_access(vector: &Value) -> Outcome {
             let Ok(occupied_mask) = u16::try_from(occ_raw) else {
                 return Outcome::Unsupported("rift.passage_access: invalid occupiedMask".into());
             };
-            if RiftRoomState::new_entry_available(bracket, 1, 1000, 0.0, occupied_mask).is_none() {
-                Err(RiftEntryError::AllRoomsOccupied)
-            } else {
-                validate_rift_entry(RiftEntryInput {
-                    bracket,
-                    is_in_party: in_party,
-                    is_leader: leader,
-                    already_in_rift: already,
-                    member_levels: &levels,
-                    all_alive: alive,
-                    fragments_held: frags,
-                })
-            }
+            validate_rift_entry(RiftEntryInput {
+                bracket,
+                is_in_party: in_party,
+                is_leader: leader,
+                already_in_rift: already,
+                member_levels: &levels,
+                all_alive: alive,
+                fragments_held: frags,
+            })
+            .and_then(|cost| {
+                if RiftRoomState::new_entry_available(bracket, 1, 1000, 0.0, occupied_mask)
+                    .is_none()
+                {
+                    Err(RiftEntryError::AllRoomsOccupied)
+                } else {
+                    Ok(cost)
+                }
+            })
         } else {
             validate_rift_entry(RiftEntryInput {
                 bracket,

@@ -7577,6 +7577,16 @@ pub fn load_rift_room_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataL
     };
     let mut out = Vec::with_capacity(arr.len());
     parse_spawn_areas(arr, &mut out);
+    if out.len() != l2_siege_core::rift::RIFT_ROOMS_PER_BRACKET * 6 {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: format!(
+                "expected {} Dimensional Rift rooms, found {}",
+                l2_siege_core::rift::RIFT_ROOMS_PER_BRACKET * 6,
+                out.len()
+            ),
+        });
+    }
     Ok(out)
 }
 
