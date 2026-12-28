@@ -13829,7 +13829,36 @@ mod tests {
             Some("Stun")
         );
 
-        // 6. Mid-cast invalidation controls (no MP/reagent spend when siege ends mid-cast).
+        // 6. Mid-cast invalidation controls (seed real reagents so checks are non-vacuous).
+        {
+            let mut st = store.lock().unwrap();
+            let _ = st
+                .add_item(
+                    i64::from(player_id),
+                    crate::persistence::AddItemSpec {
+                        self_id: 3031,
+                        name: "Spirit Ore".to_string(),
+                        amount: 5,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )
+                .expect("seed Spirit Ore");
+            let _ = st
+                .add_item(
+                    i64::from(player_id),
+                    crate::persistence::AddItemSpec {
+                        self_id: 1459,
+                        name: "Crystal (C-Grade)".to_string(),
+                        amount: 300,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: true,
+                    },
+                )
+                .expect("seed C-crystals");
+        }
         let mp_before = state.hot_world.get_entity(player_id).unwrap().mp;
         let spirit_ore_before: i64 = store
             .lock()
@@ -13851,6 +13880,8 @@ mod tests {
             .filter(|it| it.self_id == 1459)
             .map(|it| it.amount)
             .sum();
+        assert!(spirit_ore_before >= 5, "must seed >= 5 Spirit Ore");
+        assert!(crystal_before >= 300, "must seed >= 300 C-crystals");
         state.npc_world.siege_runtime.active_castles.remove(&castle_id);
         if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
             c.active = false;
@@ -13877,6 +13908,11 @@ mod tests {
             .map(|it| it.amount)
             .sum();
         assert_eq!(spirit_ore_after, spirit_ore_before, "mid-cast invalid 325 must not consume Spirit Ore");
+        assert!(
+            mid_out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, frame)
+                if l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied()) == Some(0x25))),
+            "mid-cast invalid 325 must emit ActionFailed"
+        );
 
         let mut mid_golem = base_test_cast(player_id, CastLandingKind::None, 0.0);
         mid_golem.skill_id = 13;

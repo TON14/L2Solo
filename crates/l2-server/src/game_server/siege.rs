@@ -3074,12 +3074,12 @@ pub(super) fn is_castle_door_attackable_by_clan(
         && is_castle_attacker(state, door.castle_id, attacker_clan, attacker_pos)
 }
 
-/// Returns `true` when `summon_object_id` is a registered siege golem/cannon
-/// whose owner's live clan is still an active attacker on `door_object_id`'s castle.
-pub(super) fn is_registered_siege_golem_for_door(
+/// Returns `true` when `summon_object_id`'s siege golem registration itself is
+/// still valid: the castle siege is active and the owner's live clan still
+/// matches the registered attacking clan (independent of any target door's state).
+pub(super) fn siege_golem_registration_valid(
     state: &WorldState,
     summon_object_id: u32,
-    door_object_id: u32,
 ) -> bool {
     let Some(&(reg_castle, reg_clan)) = state
         .npc_world
@@ -3089,14 +3089,7 @@ pub(super) fn is_registered_siege_golem_for_door(
     else {
         return false;
     };
-    let Some(door) = state.npc_world.siege_runtime.doors.get(&door_object_id) else {
-        return false;
-    };
-    if door.castle_id != reg_castle
-        || !is_castle_siege_active(state, reg_castle)
-        || door.is_destroyed()
-        || door.invulnerable
-    {
+    if !is_castle_siege_active(state, reg_castle) {
         return false;
     }
     let live_clan = state
@@ -3114,6 +3107,30 @@ pub(super) fn is_registered_siege_golem_for_door(
         .get_entity(summon_object_id)
         .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)));
     is_castle_attacker(state, reg_castle, reg_clan, pos)
+}
+
+/// Returns `true` when `summon_object_id` is a registered siege golem/cannon
+/// whose owner's live clan is still an active attacker on `door_object_id`'s castle.
+pub(super) fn is_registered_siege_golem_for_door(
+    state: &WorldState,
+    summon_object_id: u32,
+    door_object_id: u32,
+) -> bool {
+    if !siege_golem_registration_valid(state, summon_object_id) {
+        return false;
+    }
+    let Some(&(reg_castle, _)) = state
+        .npc_world
+        .siege_runtime
+        .registered_siege_golems
+        .get(&summon_object_id)
+    else {
+        return false;
+    };
+    let Some(door) = state.npc_world.siege_runtime.doors.get(&door_object_id) else {
+        return false;
+    };
+    door.castle_id == reg_castle && !door.is_destroyed() && !door.invulnerable
 }
 
 /// Removes a siege golem registration on death, unsummon, or despawn.

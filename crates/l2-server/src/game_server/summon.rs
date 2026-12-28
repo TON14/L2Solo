@@ -4420,13 +4420,16 @@ pub(super) fn tick_summons(
                 .then(|| super::siege::door_attack_target(state, target_id))
                 .flatten();
             let target_alive = if let Some((attackable, dead, ..)) = door_info {
-                let reg_ok = super::siege::is_registered_siege_golem_for_door(
-                    state, npc_id, target_id,
-                );
-                if !reg_ok {
+                if !super::siege::siege_golem_registration_valid(state, npc_id) {
                     super::siege::unregister_siege_golem(state, npc_id);
+                    false
+                } else {
+                    attackable
+                        && !dead
+                        && super::siege::is_registered_siege_golem_for_door(
+                            state, npc_id, target_id,
+                        )
                 }
-                attackable && !dead && reg_ok
             } else {
                 state
                     .hot_world
@@ -10489,6 +10492,22 @@ mod tests {
             state.npc_world.siege_runtime.doors[&door_oid].hp < 50_000,
             "registered siege golem must damage castle door through tick_summons"
         );
+        // Destroying the outer door must drop the attack target WITHOUT unregistering the golem.
+        if let Some(d) = state.npc_world.siege_runtime.doors.get_mut(&door_oid) {
+            d.hp = 0;
+        }
+        tick_summons(&world_data, &store, &mut state, 50_200, &mut out_sg);
+        assert!(
+            super::siege::is_registered_siege_golem(&state, golem_oid),
+            "destroyed outer door must not unregister the siege golem"
+        );
+        assert_ne!(state.npc_world.summons[&golem_oid].attack_target_id, Some(door_oid));
+        // Restore door and re-lock target for switched-clan negative control.
+        if let Some(d) = state.npc_world.siege_runtime.doors.get_mut(&door_oid) {
+            d.hp = 50_000;
+        }
+        on_action_use_with_store(&world_data, &mut state, 1, 0x10, false, Some(&store), &mut out_sg);
+        assert_eq!(state.npc_world.summons[&golem_oid].attack_target_id, Some(door_oid));
         // Switched-clan negative control: owner changes clan -> next tick drops door target & unregisters.
         let hp_before = state.npc_world.siege_runtime.doors[&door_oid].hp;
         state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = 9999;
@@ -10498,5 +10517,9 @@ mod tests {
         tick_summons(&world_data, &store, &mut state, 60_000, &mut out_sg);
         assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].hp, hp_before);
         assert_ne!(state.npc_world.summons[&golem_oid].attack_target_id, Some(door_oid));
+        assert!(
+            !super::siege::is_registered_siege_golem(&state, golem_oid),
+            "switched clan must unregister the siege golem"
+        );
     }
 }

@@ -3462,7 +3462,9 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     }
     // Knockback displacement (`i_fly_away`: 4107, 4688; decoupled from Stun stack_family).
     let rule_4107 = resolve_rule(4107, 1, "Shock", 11000.0, 0.0, false, -1.0);
+    let rule_4688 = resolve_rule(4688, 1, "Shock", 21423.0, 0.0, false, -1.0);
     if rule_4107.stack_family.as_deref() == Some("Stun")
+        && rule_4688.stack_family.as_deref() == Some("Stun")
         && l2_skills_core::lifecycle::is_fly_away_skill(4107)
         && l2_skills_core::lifecycle::is_fly_away_skill(4688)
         && l2_skills_core::lifecycle::compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, 0.0, 250.0)
