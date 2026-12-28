@@ -538,32 +538,38 @@ pub fn run(config: &SmokeConfig, ctx: &mut SuiteCtx) -> SmokeResult {
     ctx.pass("relogin restored level 2 / exp 79 / sp 2", None);
 
     // Clean shutdown + restart over the same DB.
-    let stop1 = harness.stop_strict("clean restart").map_err(err_msg)?;
-    ctx.pass(
-        "clean shutdown exited with code 0 (no SIGTERM/SIGKILL fallback)",
-        Some(format!("exit={:?}", stop1.exit_code)),
-    );
+    if harness.is_external() {
+        if !ctx.quiet {
+            println!("[SKIP] exp: clean restart-relogin skipped on external endpoint");
+        }
+    } else {
+        let stop1 = harness.stop_strict("clean restart").map_err(err_msg)?;
+        ctx.pass(
+            "clean shutdown exited with code 0 (no SIGTERM/SIGKILL fallback)",
+            Some(format!("exit={:?}", stop1.exit_code)),
+        );
 
-    harness.restart(Duration::from_secs(30)).map_err(err_msg)?;
-    let port2 = harness.game_port();
-    ctx.pass(
-        "clean restart on the same database",
-        Some(format!("auth={} game={}", harness.auth_port(), port2)),
-    );
+        harness.restart(Duration::from_secs(30)).map_err(err_msg)?;
+        let port2 = harness.game_port();
+        ctx.pass(
+            "clean restart on the same database",
+            Some(format!("auth={} game={}", harness.auth_port(), port2)),
+        );
 
-    let (mut after_restart, ar_ui) = login_and_read(port2, KILLER_ACCOUNT, true, 700, config.timeout)
-        .map_err(|e| with_tail(e, &harness))?;
-    if (ar_ui.level, ar_ui.exp, ar_ui.sp) != (Some(2), Some(79), Some(2)) {
-        return Err(with_tail("Restart did not restore level 2 / exp 79 / sp 2", &harness));
+        let (mut after_restart, ar_ui) = login_and_read(port2, KILLER_ACCOUNT, true, 700, config.timeout)
+            .map_err(|e| with_tail(e, &harness))?;
+        if (ar_ui.level, ar_ui.exp, ar_ui.sp) != (Some(2), Some(79), Some(2)) {
+            return Err(with_tail("Restart did not restore level 2 / exp 79 / sp 2", &harness));
+        }
+        let db_restart = get_char_progress_by_name(&db_path, KILLER_NAME)
+            .map_err(|e| with_tail(e, &harness))?
+            .ok_or_else(|| with_tail("DB row missing after restart", &harness))?;
+        if (db_restart.level, db_restart.exp, db_restart.sp) != (2, 79, 2) {
+            return Err(with_tail("SQLite row mismatch after restart", &harness));
+        }
+        after_restart.logout_graceful(Duration::from_millis(1500));
+        ctx.pass("restart restored level 2 / exp 79 / sp 2 and SQLite row", None);
     }
-    let db_restart = get_char_progress_by_name(&db_path, KILLER_NAME)
-        .map_err(|e| with_tail(e, &harness))?
-        .ok_or_else(|| with_tail("DB row missing after restart", &harness))?;
-    if (db_restart.level, db_restart.exp, db_restart.sp) != (2, 79, 2) {
-        return Err(with_tail("SQLite row mismatch after restart", &harness));
-    }
-    after_restart.logout_graceful(Duration::from_millis(1500));
-    ctx.pass("restart restored level 2 / exp 79 / sp 2 and SQLite row", None);
 
     let _ = harness.stop_strict("final shutdown").map_err(err_msg)?;
     harness.shutdown();

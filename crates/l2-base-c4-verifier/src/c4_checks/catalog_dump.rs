@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use l2_c4_protocol::game_requests::{decode_game_request, GameRequest, RequestDecodeError};
@@ -428,6 +428,21 @@ pub struct RecipeDump {
     pub npc_fee: Vec<ItemCountDump>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuestCatalogEntry {
+    pub quest_id: i32,
+    pub name: String,
+    pub min_level: Option<i32>,
+    pub start_npcs: Vec<i32>,
+    pub all_npcs: Vec<i32>,
+    pub kill_npcs: Vec<i32>,
+    pub attack_npcs: Vec<i32>,
+    pub reward_items: Vec<i32>,
+    pub awards_exp_sp: Option<bool>,
+    pub client_journal: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestsDump {
@@ -435,6 +450,8 @@ pub struct QuestsDump {
     pub disabled_quest_ids: Vec<i32>,
     pub disabled_reasons: BTreeMap<i32, String>,
     pub recipe_quest_catalog_ids: Vec<i32>,
+    #[serde(default)]
+    pub entries: Vec<QuestCatalogEntry>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -678,6 +695,8 @@ pub struct CatalogDump {
     pub vehicle_routes: Vec<VehicleRouteDump>,
     pub npc_service_capabilities: NpcServiceCapabilitiesDump,
     pub ledger_probes: BTreeMap<String, LedgerProbeResult>,
+    #[serde(default)]
+    pub wire_samples: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2223,42 +2242,328 @@ pub(crate) fn load_recipes(data_dir: &Path) -> Result<Vec<RecipeDump>, String> {
     Ok(recipes)
 }
 
+fn sort_dedup_i32(mut vals: Vec<i32>) -> Vec<i32> {
+    vals.sort_unstable();
+    vals.dedup();
+    vals
+}
+
+fn collect_reward_def_stats(
+    reward: &l2_quest_core::declarative::RewardDef,
+    items_out: &mut BTreeSet<i32>,
+    has_exp_sp: &mut bool,
+) {
+    if reward.adena > 0 || !reward.per_item_adena.is_empty() {
+        items_out.insert(l2_quest_core::declarative::ADENA_ITEM_ID);
+    }
+    for &(item_id, _) in &reward.items {
+        if item_id != 0 {
+            items_out.insert(item_id);
+        }
+    }
+    if reward.exp > 0 || reward.sp > 0 {
+        *has_exp_sp = true;
+    }
+    for choice in &reward.choices {
+        if choice.adena > 0 || !choice.per_item_adena.is_empty() {
+            items_out.insert(l2_quest_core::declarative::ADENA_ITEM_ID);
+        }
+        for &(item_id, _) in &choice.items {
+            if item_id != 0 {
+                items_out.insert(item_id);
+            }
+        }
+        if choice.exp > 0 || choice.sp > 0 {
+            *has_exp_sp = true;
+        }
+    }
+    if let Some(cond) = &reward.if_owned {
+        collect_reward_def_stats(&cond.yes, items_out, has_exp_sp);
+        collect_reward_def_stats(&cond.no, items_out, has_exp_sp);
+    }
+}
+
+fn declarative_quest_entry(def: &l2_quest_core::declarative::DeclarativeQuestDef) -> QuestCatalogEntry {
+    let meta = l2_quest_core::declarative::compiled_meta(def);
+    let mut reward_items = BTreeSet::new();
+    let mut has_exp_sp = false;
+    let priced_items: BTreeSet<i32> = def
+        .stages
+        .iter()
+        .flat_map(|st| st.prices.iter().map(|&(id, _)| id))
+        .collect();
+    if let Some(br) = &def.beginner_reward {
+        if br.soulshots > 0 {
+            reward_items.insert(l2_quest_core::beginner_reward::SOULSHOT);
+        }
+        if br.spiritshots > 0 {
+            reward_items.insert(l2_quest_core::beginner_reward::SPIRITSHOT);
+        }
+    }
+    if let Some(r) = &def.reward {
+        collect_reward_def_stats(r, &mut reward_items, &mut has_exp_sp);
+    }
+    for ex in &def.exchanges {
+        if let Some(r) = &ex.reward {
+            collect_reward_def_stats(r, &mut reward_items, &mut has_exp_sp);
+        }
+        for &(item_id, _) in &ex.gives {
+            if item_id != 0 && !def.quest_items.contains(&item_id) && !priced_items.contains(&item_id) {
+                reward_items.insert(item_id);
+            }
+        }
+    }
+    for st in &def.stages {
+        if !st.prices.is_empty()
+            || st.bonus_adena > 0
+            || !st.owned_bonuses.is_empty()
+            || !st.hand_in_extras.is_empty()
+        {
+            reward_items.insert(l2_quest_core::declarative::ADENA_ITEM_ID);
+        }
+        for b in &st.bonuses {
+            if b.adena > 0 {
+                reward_items.insert(l2_quest_core::declarative::ADENA_ITEM_ID);
+            }
+            for &(item_id, _) in &b.give {
+                if item_id != 0 {
+                    reward_items.insert(item_id);
+                }
+            }
+        }
+        if let Some(once) = &st.once_reward {
+            for &(item_id, _) in &once.items {
+                if item_id != 0 && !def.quest_items.contains(&item_id) {
+                    reward_items.insert(item_id);
+                }
+            }
+        }
+        for d in &st.deliveries {
+            if let Some(once) = &d.once_reward {
+                for &(item_id, _) in &once.items {
+                    if item_id != 0 && !def.quest_items.contains(&item_id) {
+                        reward_items.insert(item_id);
+                    }
+                }
+            }
+        }
+        for ch in &st.choices {
+            if let Some(r) = &ch.reward {
+                collect_reward_def_stats(r, &mut reward_items, &mut has_exp_sp);
+            }
+        }
+    }
+    QuestCatalogEntry {
+        quest_id: def.id,
+        name: def.name.clone(),
+        min_level: Some(def.min_level),
+        start_npcs: sort_dedup_i32(meta.start_npcs),
+        all_npcs: sort_dedup_i32(meta.npcs),
+        kill_npcs: sort_dedup_i32(meta.kill_npcs),
+        attack_npcs: Vec::new(),
+        reward_items: reward_items.into_iter().collect(),
+        awards_exp_sp: Some(has_exp_sp),
+        client_journal: true,
+    }
+}
+
 pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
     let mut registered: BTreeSet<i32> = BTreeSet::new();
+    let mut entries_map: BTreeMap<i32, QuestCatalogEntry> = BTreeMap::new();
     for def in beginner_defs::definitions()
         .iter()
         .chain(low_level_defs::definitions().iter())
     {
         if disabled_reason(def.id).is_none() {
             registered.insert(def.id);
+            entries_map.insert(def.id, declarative_quest_entry(def));
         }
     }
     for ch in forest_watch::CHAPTERS {
         if disabled_reason(ch.id).is_none() {
             registered.insert(ch.id);
+            let meta = forest_watch::meta(ch.id);
+            let (start_npcs, all_npcs, kill_npcs) = match meta {
+                Some(m) => (
+                    sort_dedup_i32(m.start_npcs),
+                    sort_dedup_i32(m.npcs),
+                    sort_dedup_i32(m.kill_npcs),
+                ),
+                None => (vec![ch.start_npc], vec![ch.start_npc], Vec::new()),
+            };
+            entries_map.insert(
+                ch.id,
+                QuestCatalogEntry {
+                    quest_id: ch.id,
+                    name: ch.name.to_string(),
+                    min_level: Some(forest_watch::MIN_LEVEL),
+                    start_npcs,
+                    all_npcs,
+                    kill_npcs,
+                    attack_npcs: Vec::new(),
+                    reward_items: if ch.reward.adena > 0 {
+                        vec![l2_quest_core::declarative::ADENA_ITEM_ID]
+                    } else {
+                        Vec::new()
+                    },
+                    awards_exp_sp: Some(ch.reward.exp > 0 || ch.reward.sp > 0),
+                    client_journal: true,
+                },
+            );
         }
     }
     for &id in CLAN_QUEST_IDS {
         if disabled_reason(id).is_none() {
             registered.insert(id);
+            let entry = match id {
+                501 => QuestCatalogEntry {
+                    quest_id: 501,
+                    name: "Proof of Clan Alliance".to_string(),
+                    min_level: None,
+                    start_npcs: vec![l2_clan_core::clan_rules_ext::ALLIANCE_NPC_RODEMAI as i32],
+                    all_npcs: sort_dedup_i32(vec![
+                        l2_clan_core::clan_rules_ext::ALLIANCE_NPC_RODEMAI as i32,
+                        l2_clan_core::clan_rules_ext::ALLIANCE_NPC_KALIS as i32,
+                    ]),
+                    kill_npcs: sort_dedup_i32(
+                        l2_clan_core::clan_rules_ext::ALLIANCE_HERBS
+                            .iter()
+                            .map(|h| h.npc_id as i32)
+                            .collect(),
+                    ),
+                    attack_npcs: Vec::new(),
+                    reward_items: vec![3874],
+                    awards_exp_sp: Some(
+                        l2_clan_core::clan_rules_ext::ALLIANCE_SP_REWARD > 0
+                            || l2_clan_core::clan_rules_ext::CLAN_QUEST_EXP_REWARD > 0,
+                    ),
+                    client_journal: true,
+                },
+                503 => QuestCatalogEntry {
+                    quest_id: 503,
+                    name: "Pursuit of Clan Ambition".to_string(),
+                    min_level: None,
+                    start_npcs: vec![7760],
+                    all_npcs: sort_dedup_i32(vec![7760, 7645, 7764, 7868]),
+                    kill_npcs: sort_dedup_i32(
+                        l2_clan_core::clan_rules_ext::AMBITION_KILL_NPCS
+                            .iter()
+                            .map(|&npc| npc as i32)
+                            .collect(),
+                    ),
+                    attack_npcs: Vec::new(),
+                    reward_items: vec![3870],
+                    awards_exp_sp: Some(
+                        l2_clan_core::clan_rules_ext::AMBITION_SP_REWARD > 0
+                            || l2_clan_core::clan_rules_ext::CLAN_QUEST_EXP_REWARD > 0,
+                    ),
+                    client_journal: true,
+                },
+                _ => continue,
+            };
+            entries_map.insert(id, entry);
         }
     }
-    for id in scripted::all_ids()
-        .into_iter()
-        .chain(mid_quest::all_ids())
-        .chain(second_prof::all_ids())
-    {
+    for id in scripted::all_ids() {
         if disabled_reason(id).is_none() {
             registered.insert(id);
+            if let Some(m) = scripted::meta(id) {
+                entries_map.insert(
+                    id,
+                    QuestCatalogEntry {
+                        quest_id: m.id,
+                        name: m.name.to_string(),
+                        min_level: None,
+                        start_npcs: sort_dedup_i32(m.start_npcs.to_vec()),
+                        all_npcs: sort_dedup_i32(m.npcs.to_vec()),
+                        kill_npcs: sort_dedup_i32(m.kill_npcs.to_vec()),
+                        attack_npcs: Vec::new(),
+                        reward_items: Vec::new(),
+                        awards_exp_sp: None,
+                        client_journal: true,
+                    },
+                );
+            }
+        }
+    }
+    for id in mid_quest::all_ids() {
+        if disabled_reason(id).is_none() {
+            registered.insert(id);
+            if let Some(m) = mid_quest::meta(id) {
+                entries_map.insert(
+                    id,
+                    QuestCatalogEntry {
+                        quest_id: m.id,
+                        name: m.name.to_string(),
+                        min_level: None,
+                        start_npcs: sort_dedup_i32(m.start_npcs.to_vec()),
+                        all_npcs: sort_dedup_i32(m.npcs.to_vec()),
+                        kill_npcs: sort_dedup_i32(m.kill_npcs.to_vec()),
+                        attack_npcs: sort_dedup_i32(mid_quest::attack_npcs(id).to_vec()),
+                        reward_items: Vec::new(),
+                        awards_exp_sp: None,
+                        client_journal: !matches!(id, 201..=208 | 255),
+                    },
+                );
+            }
+        }
+    }
+    for id in second_prof::all_ids() {
+        if disabled_reason(id).is_none() {
+            registered.insert(id);
+            if let Some(m) = second_prof::meta(id) {
+                entries_map.insert(
+                    id,
+                    QuestCatalogEntry {
+                        quest_id: m.id,
+                        name: m.name.to_string(),
+                        min_level: None,
+                        start_npcs: sort_dedup_i32(m.start_npcs.to_vec()),
+                        all_npcs: sort_dedup_i32(m.npcs.to_vec()),
+                        kill_npcs: sort_dedup_i32(m.kill_npcs.to_vec()),
+                        attack_npcs: sort_dedup_i32(m.attack_npcs.to_vec()),
+                        reward_items: Vec::new(),
+                        awards_exp_sp: None,
+                        client_journal: true,
+                    },
+                );
+            }
         }
     }
     for &id in RECIPE_CONTRACT_QUEST_IDS {
         if disabled_reason(id).is_none() {
             registered.insert(id);
+            entries_map.entry(id).or_insert_with(|| QuestCatalogEntry {
+                quest_id: id,
+                name: String::new(),
+                min_level: None,
+                start_npcs: Vec::new(),
+                all_npcs: Vec::new(),
+                kill_npcs: Vec::new(),
+                attack_npcs: Vec::new(),
+                reward_items: Vec::new(),
+                awards_exp_sp: None,
+                client_journal: true,
+            });
         }
     }
     if disabled_reason(third_profession::QUEST_ID).is_none() {
         registered.insert(third_profession::QUEST_ID);
+        entries_map.insert(
+            third_profession::QUEST_ID,
+            QuestCatalogEntry {
+                quest_id: third_profession::QUEST_ID,
+                name: third_profession::QUEST_NAME.to_string(),
+                min_level: Some(third_profession::MIN_LEVEL),
+                start_npcs: Vec::new(),
+                all_npcs: Vec::new(),
+                kill_npcs: sort_dedup_i32(third_profession::kill_npcs()),
+                attack_npcs: Vec::new(),
+                reward_items: Vec::new(),
+                awards_exp_sp: None,
+                client_journal: false,
+            },
+        );
     }
 
     let mut disabled_reasons: BTreeMap<i32, String> = BTreeMap::new();
@@ -2291,6 +2596,7 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
         disabled_quest_ids,
         disabled_reasons,
         recipe_quest_catalog_ids: recipe_quest_catalog_ids.into_iter().collect(),
+        entries: entries_map.into_values().collect(),
     })
 }
 
@@ -6917,7 +7223,817 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
+    // =========================================================================
+    // 24 FIXED ledger IDs (17 genuine compiled pure-core/catalog checks + 7
+    // runtime-only/constant-only IDs reported honestly as false)
+    // =========================================================================
+
+    for id in ["P1-16", "NEW-1.13b", "NEW-2.12", "NEW-2.14"] {
+        record(
+            id,
+            false,
+            "unmapped_in_pure_core: rule semantics live outside l2-*-core catalog; verify via live server oracle".to_string(),
+        );
+    }
+
+    for id in ["NEW-2.6", "NEW-3.1", "NEW-4.3"] {
+        record(
+            id,
+            false,
+            "unmapped_in_pure_core: constant-only check (no pure-core predicate yet); verify via live server oracle".to_string(),
+        );
+    }
+
+    // P1-10: C4 MP consume split (magic default 20%/80%, min mp1=1, explicit override, physical all on completion).
+    let mp_magic = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(0.0, 0.0, 100.0, true);
+    let mp_min1 = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(0.0, 0.0, 3.0, true);
+    let mp_explicit = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(5.0, 40.0, 100.0, true);
+    let mp_phys = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(0.0, 0.0, 60.0, false);
+    let mp_nan = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(f64::NAN, 0.0, f64::NAN, true);
+    let p110_ok = mp_magic == (20.0, 80.0)
+        && mp_min1 == (1.0, 2.0)
+        && mp_explicit == (5.0, 40.0)
+        && mp_phys == (0.0, 60.0)
+        && mp_nan == (0.0, 0.0);
+    record(
+        "P1-10",
+        p110_ok,
+        format!("magic={mp_magic:?} min1={mp_min1:?} explicit={mp_explicit:?} phys={mp_phys:?} nan={mp_nan:?}"),
+    );
+
+    // P1-11: Clan war either-direction (outgoing || incoming) quarters death EXP penalty (playable killer & clan > 0 only).
+    let base_death = l2_cold_world_core::death::DeathContextInputs {
+        source: l2_cold_world_core::death::DeathSourceKind::Playable,
+        victim_clan_id: 10,
+        killer_clan_id: 20,
+        ..l2_cold_world_core::death::DeathContextInputs::default()
+    };
+    let out_ctx = l2_cold_world_core::death::derive_death_penalty_context(
+        l2_cold_world_core::death::DeathContextInputs { clan_war_outgoing: true, ..base_death },
+    );
+    let in_ctx = l2_cold_world_core::death::derive_death_penalty_context(
+        l2_cold_world_core::death::DeathContextInputs { clan_war_incoming: true, ..base_death },
+    );
+    let neutral_ctx = l2_cold_world_core::death::derive_death_penalty_context(base_death);
+    let npc_ctx = l2_cold_world_core::death::derive_death_penalty_context(
+        l2_cold_world_core::death::DeathContextInputs {
+            source: l2_cold_world_core::death::DeathSourceKind::Npc,
+            clan_war_outgoing: true,
+            ..base_death
+        },
+    );
+    let noclan_ctx = l2_cold_world_core::death::derive_death_penalty_context(
+        l2_cold_world_core::death::DeathContextInputs {
+            victim_clan_id: 0,
+            clan_war_outgoing: true,
+            ..base_death
+        },
+    );
+    let p111_ok = out_ctx.context.clan_war
+        && out_ctx.context.quarter_penalty()
+        && in_ctx.context.clan_war
+        && in_ctx.context.quarter_penalty()
+        && !neutral_ctx.context.clan_war
+        && !npc_ctx.context.clan_war
+        && !noclan_ctx.context.clan_war;
+    record(
+        "P1-11",
+        p111_ok,
+        format!(
+            "out={} in={} neutral={} npc={} noclan={}",
+            out_ctx.context.quarter_penalty(),
+            in_ctx.context.quarter_penalty(),
+            neutral_ctx.context.clan_war,
+            npc_ctx.context.clan_war,
+            noclan_ctx.context.clan_war
+        ),
+    );
+
+    // NEW-1.13c: Fatal Blow (1->2->0) vs Backstab (always ->0) soulshot state transition.
+    let mut s_fb = 1u8;
+    let fb1 = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_fb, true, false);
+    let fb1_state = s_fb;
+    let fb2 = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_fb, false, false);
+    let fb2_state = s_fb;
+    let mut s_fb_off = 1u8;
+    let fb_off = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_fb_off, false, false);
+    let mut s_bs1 = 1u8;
+    let bs1 = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_bs1, true, true);
+    let mut s_bs2 = 2u8;
+    let bs2 = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_bs2, true, true);
+    let mut s_bs2_off = 2u8;
+    let bs2_off = l2_hot_combat_core::shots::apply_blow_soulshot_transition(&mut s_bs2_off, false, true);
+    let n113c_ok = fb1 && fb1_state == 2
+        && fb2 && fb2_state == 0
+        && !fb_off && s_fb_off == 0
+        && bs1 && s_bs1 == 0
+        && bs2 && s_bs2 == 0
+        && !bs2_off && s_bs2_off == 0;
+    record(
+        "NEW-1.13c",
+        n113c_ok,
+        format!(
+            "fb_1_to_2={fb1}:{fb1_state} fb_2_to_0={fb2}:{fb2_state} bs_1_to_0={bs1}:{s_bs1} bs_2_to_0={bs2}:{s_bs2} bs_uncharged={bs2_off}:{s_bs2_off}"
+        ),
+    );
+
+    // NEW-2.7: PK>=6 chaotic drop rules (max 5 drops, Adena/5575 excluded, siege/arena/PvP-zone guards).
+    // (Note: pet inventory, equip, rename, and foreign-owner checks are verified live in c4_party_pets_ai.)
+    let pk_guards = l2_cold_world_core::pk_drop::PkDeathDropContext::default();
+    let n27_ok = l2_cold_world_core::pk_drop::PK_DROP_MIN_PK == 6
+        && l2_cold_world_core::pk_drop::PK_DROP_MAX_DROPS == 5
+        && l2_cold_world_core::pk_drop::PK_DROP_EXCLUDED_IDS == [57, 5575]
+        && l2_cold_world_core::pk_drop::pk_drop_enabled(240, 6)
+        && !l2_cold_world_core::pk_drop::pk_drop_enabled(240, 5)
+        && !l2_cold_world_core::pk_drop::pk_drop_enabled(0, 6)
+        && l2_cold_world_core::pk_drop::pk_death_drop_allowed(240, 6, pk_guards)
+        && !l2_cold_world_core::pk_drop::pk_death_drop_allowed(
+            240,
+            6,
+            l2_cold_world_core::pk_drop::PkDeathDropContext { siege_or_arena: true, ..pk_guards },
+        )
+        && !l2_cold_world_core::pk_drop::pk_death_drop_allowed(
+            240,
+            6,
+            l2_cold_world_core::pk_drop::PkDeathDropContext { pvp_zone_with_playable_killer: true, ..pk_guards },
+        );
+    record(
+        "NEW-2.7",
+        n27_ok,
+        format!(
+            "pk_drop_min_6_max_5_guards_ok={n27_ok} (pet inv/equip/rename/owner verified in live oracle)"
+        ),
+    );
+
+    // NEW-1.5: Resurrection offer replacement strictly requires higher percentage (or absent/expired).
+    let existing_offer = l2_c4_rules_core::skills_buffs::PendingResurrectOffer {
+        requester_id: 100,
+        restore_pct: 60.0,
+        expires_at_ms: 5_000,
+    };
+    let n15_ok = l2_c4_rules_core::skills_buffs::should_replace_resurrect_offer(None, 20.0, 1_000)
+        && l2_c4_rules_core::skills_buffs::should_replace_resurrect_offer(Some(&existing_offer), 10.0, 5_000)
+        && l2_c4_rules_core::skills_buffs::should_replace_resurrect_offer(Some(&existing_offer), 60.1, 4_999)
+        && !l2_c4_rules_core::skills_buffs::should_replace_resurrect_offer(Some(&existing_offer), 60.0, 4_999)
+        && !l2_c4_rules_core::skills_buffs::should_replace_resurrect_offer(Some(&existing_offer), 30.0, 4_999)
+        && !l2_c4_rules_core::skills_buffs::should_replace_resurrect_offer(Some(&existing_offer), f64::NAN, 4_999);
+    record("NEW-1.5", n15_ok, format!("resurrect_offer_replacement_matrix={n15_ok}"));
+
+    // NEW-1.6: Required active skill catalog IDs present with metadata + skill mastery formula check.
+    let required_16 = [
+        113_u32, 1262, 316, 318, 317, 330, 334, 358, 353, 347, 356, 355, 341, 1288, 1289,
+    ];
+    let missing_16: Vec<u32> = required_16
+        .into_iter()
+        .filter(|&sid| {
+            !skills
+                .iter()
+                .any(|s| s.self_id == sid && !s.name.trim().is_empty() && !s.levels.is_empty())
+        })
+        .collect();
+    let mastery_ok = (l2_hot_combat_core::effects::skill_mastery_chance_pct(1.2, 2.0, 11.0) - 26.4).abs() < 1e-6;
+    record(
+        "NEW-1.6",
+        missing_16.is_empty() && mastery_ok,
+        format!("missing={missing_16:?} skill_mastery_formula_ok={mastery_ok}"),
+    );
+
+    // NEW-1.11: Block-first shield probabilities and roll outcome matrix.
+    let (sh_perf, sh_succ) = l2_hot_combat_core::c4_shield_chances(20.0, 1.0, true, false);
+    let n111_ok = (sh_perf - 0.004).abs() < 1e-6
+        && (sh_succ - 0.196).abs() < 1e-6
+        && l2_hot_combat_core::c4_roll_shield(20.0, 1.0, true, false, 0.50, 0.0) == l2_hot_combat_core::SHIELD_DEFENSE_FAILED
+        && l2_hot_combat_core::c4_roll_shield(20.0, 1.0, true, false, 0.05, 0.01) == l2_hot_combat_core::SHIELD_DEFENSE_PERFECT_BLOCK
+        && l2_hot_combat_core::c4_roll_shield(20.0, 1.0, true, false, 0.05, 0.10) == l2_hot_combat_core::SHIELD_DEFENSE_SUCCEED
+        && l2_hot_combat_core::roll_shield_use(20.0, 30, true, false, 0.0, 0.50) == l2_hot_combat_core::SHIELD_DEFENSE_FAILED
+        && l2_hot_combat_core::roll_shield_use(20.0, 30, true, false, 0.01, 0.05) == l2_hot_combat_core::SHIELD_DEFENSE_PERFECT_BLOCK
+        && l2_hot_combat_core::roll_shield_use(20.0, 30, true, false, 0.10, 0.05) == l2_hot_combat_core::SHIELD_DEFENSE_SUCCEED;
+    record(
+        "NEW-1.11",
+        n111_ok,
+        format!("perfect={sh_perf:.5} succeed={sh_succ:.5} block_first_ok={n111_ok}"),
+    );
+
+    // NEW-2.9: Beast Soulshot / Spiritshot / Blessed Spiritshot item-skill mappings.
+    let ss_6645 = l2_items_core::item_skills::resolve(6645).map(|d| d.skill_id);
+    let sps_6646 = l2_items_core::item_skills::resolve(6646).map(|d| d.skill_id);
+    let bsps_6647 = l2_items_core::item_skills::resolve(6647).map(|d| d.skill_id);
+    let n29_ok = ss_6645 == Some(2033) && sps_6646 == Some(2008) && bsps_6647 == Some(2009);
+    record(
+        "NEW-2.9",
+        n29_ok,
+        format!("6645={ss_6645:?} 6646={sps_6646:?} 6647={bsps_6647:?}"),
+    );
+
+    // NEW-3.4: Clan hall regen multipliers and decoupled advance function billing spec.
+    let n34_ok = l2_clan_core::clan_hall::evaluate_clan_hall_regen("hp", 20) == (Some(700), 1.2, 0)
+        && l2_clan_core::clan_hall::evaluate_clan_hall_regen("hp", 200) == (Some(2500), 3.0, 0)
+        && l2_clan_core::clan_hall::evaluate_clan_hall_regen("hp", 300) == (Some(5167), 4.0, 0)
+        && l2_clan_core::clan_hall::evaluate_clan_hall_regen("mp", 30) == (Some(13750), 1.3, 0)
+        && l2_clan_core::clan_hall::evaluate_clan_hall_regen("mp", 40) == (Some(20000), 1.4, 0)
+        && l2_clan_core::clan_hall::evaluate_clan_hall_regen("hp", 0) == (None, 1.0, 0)
+        && l2_clan_core::clan_hall::clan_hall_function_billing_spec("hp", 20) == Some((700, 1))
+        && l2_clan_core::clan_hall::clan_hall_function_billing_spec("mp", 10) == Some((7500, 2))
+        && l2_clan_core::clan_hall::clan_hall_function_billing_spec("exp", 20) == Some((35000, 3))
+        && l2_clan_core::clan_hall::clan_hall_function_billing_spec("teleport", 1) == Some((7000, 7))
+        && l2_clan_core::clan_hall::evaluate_clan_hall_function_advance_charge(699, 700) == (false, 699)
+        && l2_clan_core::clan_hall::evaluate_clan_hall_function_advance_charge(700, 700) == (true, 0);
+    record("NEW-3.4", n34_ok, format!("clan_hall_regen_and_billing_ok={n34_ok}"));
+
+    // NEW-3.10: Crest cap 3072B and clan-hall multi-bid guard.
+    let n310_ok = l2_clan_core::lifecycle::MAX_CLAN_CREST_BYTES == 3072
+        && l2_clan_core::lifecycle::check_set_clan_crest(
+            true,
+            l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
+            false,
+            3,
+            3072,
+        ) == Ok(false)
+        && l2_clan_core::lifecycle::check_set_clan_crest(
+            true,
+            l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
+            false,
+            3,
+            3073,
+        ) == Err("crest_too_large")
+        && l2_clan_core::clan_hall::clan_hall_multi_bid_blocked(0, true)
+        && !l2_clan_core::clan_hall::clan_hall_multi_bid_blocked(0, false)
+        && !l2_clan_core::clan_hall::clan_hall_multi_bid_blocked(20_000_000, true);
+    record("NEW-3.10", n310_ok, format!("crest_3072_and_multi_bid_ok={n310_ok}"));
+
+    // NEW-3.11: Siege attacker/defender limits (256/255) and owner-ally rejection.
+    let n311_ok = l2_siege_core::rules::check_siege_registration_limits("attack", 255, 0, false).is_ok()
+        && l2_siege_core::rules::check_siege_registration_limits("attack", 256, 0, false) == Err("attacker_limit_reached")
+        && l2_siege_core::rules::check_siege_registration_limits("attack", 0, 0, true) == Err("allied_with_owner")
+        && l2_siege_core::rules::check_siege_registration_limits("defend", 0, 254, false).is_ok()
+        && l2_siege_core::rules::check_siege_registration_limits("defend", 0, 255, false) == Err("defender_limit_reached")
+        && l2_siege_core::rules::check_siege_registration_limits("approve", 0, 255, false) == Err("defender_limit_reached");
+    record("NEW-3.11", n311_ok, format!("siege_reg_limits_256_255_ok={n311_ok}"));
+
+    // NEW-4.1: Exact inverse-level skill hate scaling and AggroReduce subtraction.
+    let n41_ok = [
+        (1000, 13, 7500),
+        (1000, 53, 2500),
+        (10, 1, 187),
+        (100, 20, 555),
+        (150, 43, 450),
+        (500, 78, 882),
+        (0, 20, 0),
+    ]
+    .into_iter()
+    .all(|(pts, lv, want)| l2_skills_core::lifecycle::aggro_hate_for_skill(pts, lv) == want)
+        && l2_skills_core::lifecycle::aggro_reduce_amount(120, 50) == 70
+        && l2_skills_core::lifecycle::aggro_reduce_amount(40, 100) == 0
+        && l2_skills_core::lifecycle::aggro_reduce_amount(40, 0) == 0;
+    record("NEW-4.1", n41_ok, format!("aggro_hate_and_reduce_ok={n41_ok}"));
+
+    // NEW-4.2: Raid boss/minion leash ranges and unreachable reset window.
+    let n42_ok = (l2_hot_world_core::npc_ai::RAID_MINION_LEASH_RANGE - 500.0).abs() < 1e-6
+        && (l2_hot_world_core::npc_ai::RAID_BOSS_LEASH_RANGE - 1_500.0).abs() < 1e-6
+        && (l2_hot_world_core::npc_ai::RAID_UNREACHABLE_MAX_DZ - 250.0).abs() < 1e-6
+        && l2_hot_world_core::npc_ai::RAID_UNREACHABLE_RESET_MS == 5_000
+        && !l2_hot_world_core::npc_ai::raid_minion_exceeds_leash(500.0)
+        && l2_hot_world_core::npc_ai::raid_minion_exceeds_leash(500.1)
+        && !l2_hot_world_core::npc_ai::raid_boss_exceeds_leash(1_500.0)
+        && l2_hot_world_core::npc_ai::raid_boss_exceeds_leash(1_500.1)
+        && !l2_hot_world_core::npc_ai::raid_target_unreachable(false, 0.0, 4_999)
+        && l2_hot_world_core::npc_ai::raid_target_unreachable(false, 0.0, 5_000);
+    record("NEW-4.2", n42_ok, format!("raid_leash_and_unreachable_ok={n42_ok}"));
+
+    // NEW-4.4: Raid boss anti-strider curse (4258:1) non-dispellable 1200s 0.5x runSpdMul.
+    let sem_4258 = resolve_rule(4258, 1, "Anti Strider Slow", 0.0, 0.0, false, 1000.0);
+    let speed_4258 = sem_4258.stats.iter().find_map(|(k, v)| match (k.as_str(), v) {
+        ("runSpdMul", l2_skills_core::skill_rules::StatValue::Num(x)) => Some(*x),
+        _ => None,
+    });
+    let n44_ok = sem_4258.effect.as_deref() == Some("anti_strider_slow")
+        && sem_4258.dispellable == Some(false)
+        && sem_4258.duration_ms == Some(1_200_000.0)
+        && speed_4258 == Some(0.5);
+    record(
+        "NEW-4.4",
+        n44_ok,
+        format!(
+            "effect={:?} dispellable={:?} duration_ms={:?} runSpdMul={speed_4258:?}",
+            sem_4258.effect, sem_4258.dispellable, sem_4258.duration_ms
+        ),
+    );
+
+    // NEW-4.5: Spawn aggro grace window (3..=7s) and chase limits (4000u 3D / |dZ| <= 500).
+    let n45_ok = l2_hot_world_core::aggro_rules::SPAWN_AGGRO_DELAY_MIN_MS == 3_000
+        && l2_hot_world_core::aggro_rules::SPAWN_AGGRO_DELAY_MAX_MS == 7_000
+        && (0..l2_hot_world_core::aggro_rules::SPAWN_AGGRO_DELAY_BUCKETS).all(|r| {
+            let d = l2_hot_world_core::aggro_rules::sample_spawn_aggro_delay_ms(r);
+            (3_000..=7_000).contains(&d)
+        })
+        && !l2_hot_world_core::aggro_rules::spawn_aggro_eligible_with_delay(0, 4_999, 5_000)
+        && l2_hot_world_core::aggro_rules::spawn_aggro_eligible_with_delay(0, 5_000, 5_000)
+        && (l2_hot_world_core::npc_ai::NPC_CHASE_GIVEUP_RANGE - 4_000.0).abs() < 1e-6
+        && (l2_hot_world_core::npc_ai::NPC_CHASE_MAX_Z_DIFF - 500.0).abs() < 1e-6
+        && !l2_hot_world_core::npc_ai::npc_should_forget_target_3d(3_999.0, 500.0)
+        && l2_hot_world_core::npc_ai::npc_should_forget_target_3d(4_000.0, 0.0)
+        && l2_hot_world_core::npc_ai::npc_should_forget_target_3d(100.0, 500.1);
+    record("NEW-4.5", n45_ok, format!("aggro_grace_and_chase_3d_ok={n45_ok}"));
+
+    // NEW-4.6: CLAN_ATTACKED social assist 7s post-spawn delay.
+    let n46_ok = l2_hot_world_core::aggro_rules::SOCIAL_ASSIST_SPAWN_DELAY_MS == 7_000
+        && !l2_hot_world_core::aggro_rules::social_assist_spawn_ready(6_999, 0)
+        && l2_hot_world_core::aggro_rules::social_assist_spawn_ready(7_000, 0);
+    record("NEW-4.6", n46_ok, format!("social_assist_7s_ok={n46_ok}"));
+
+    // NEW-4.7: Raid leash and stuck anti-glitch teleport thresholds.
+    let n47_ok = (l2_hot_world_core::npc_ai::RAID_BOSS_LEASH_RANGE - 1_500.0).abs() < 1e-6
+        && (l2_hot_world_core::npc_ai::RAID_MINION_LEASH_RANGE - 500.0).abs() < 1e-6
+        && l2_hot_world_core::npc_ai::RAID_UNREACHABLE_RESET_MS == 5_000
+        && l2_hot_world_core::npc_ai::RAID_BOSS_STUCK_TELEPORT_FAILS == 10
+        && (l2_hot_world_core::npc_ai::RAID_BOSS_STUCK_TELEPORT_RANGE - 1_000.0).abs() < 1e-6
+        && !l2_hot_world_core::npc_ai::raid_boss_should_anti_glitch_teleport(10, 500.0)
+        && l2_hot_world_core::npc_ai::raid_boss_should_anti_glitch_teleport(11, 999.0)
+        && !l2_hot_world_core::npc_ai::raid_boss_should_anti_glitch_teleport(11, 1_000.0);
+    record("NEW-4.7", n47_ok, format!("raid_leash_and_anti_glitch_tp_ok={n47_ok}"));
+
+    // =========================================================================
+    // 7 PARTIAL ledger IDs — MUST honestly evaluate `passed: false` until fixed
+    // =========================================================================
+
+    // P1-M01: Guild Master direct talk masks `is_temple_priest` with `!has_quest_dialog`
+    // in npc_dialog.rs, routing to QuestDirect instead of hybrid DefaultGreeting { quest_link: true }.
+    let gm_masked_route = l2_quest_core::runtime_rules::decide_npc_dialog_route(
+        l2_quest_core::runtime_rules::NpcDialogFacts {
+            click: l2_quest_core::runtime_rules::NpcClickKind::DirectTalk,
+            service: l2_quest_core::runtime_rules::PrimaryServiceFlags {
+                is_temple_priest: false,
+                ..l2_quest_core::runtime_rules::PrimaryServiceFlags::default()
+            },
+            npc_handles_quest: true,
+            has_quest_dialog: true,
+        },
+    );
+    let gm_hybrid_ok = matches!(
+        gm_masked_route,
+        l2_quest_core::runtime_rules::NpcDialogRoute::DefaultGreeting { quest_link: true }
+    );
+    record(
+        "P1-M01",
+        gm_hybrid_ok,
+        format!(
+            "guild_master_active_quest_route={gm_masked_route:?} (expected DefaultGreeting {{ quest_link: true }})"
+        ),
+    );
+
+    // NEW-1.1: Pure-core supports 3-bucket reflect, but server target_reflect_skill_chance_for_bucket
+    // still sums gear + typed + untyped instead of overwrite and omits bucket-2 typed stats.
+    let refl_b2_core = l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 2, 0.0, 0.0, 50.0, 25.0,
+    );
+    record(
+        "NEW-1.1",
+        false,
+        format!(
+            "pure_core_bucket2={refl_b2_core} runtime_gap: target_reflect_skill_chance_for_bucket sums gear+typed+untyped, omits bucket-2 typed stat and post-land-roll separation"
+        ),
+    );
+
+    // NEW-1.8: 368 only applies NPC hate (no player forced-retarget i_target_me); 1285/1289 use dedicated seed handlers.
+    let sem_368 = resolve_rule(368, 1, "Vengeance", 0.0, 30_000.0, false, 0.0);
+    let sem_1285 = resolve_rule(1285, 1, "Seed of Fire", 0.0, 20_000.0, true, 0.0);
+    let sem_1289 = resolve_rule(1289, 1, "Inferno", 0.0, 0.0, true, 0.0);
+    record(
+        "NEW-1.8",
+        false,
+        format!(
+            "runtime_gap: i_target_me player forced-retarget missing in apply_skill_aggro (368:{:?} handles NPC hate only) and generic i_transmit_m_power/i_remove_m_power dispatch unwired (1285:{:?}/1289:{:?} use dedicated seed handlers)",
+            sem_368.effect, sem_1285.effect, sem_1289.effect
+        ),
+    );
+
+    // NEW-1.12: mp_consume_diff, 3rd-bucket reuse_delay, summon-shot/pet-food/summon-pet, fishing mastery.
+    record(
+        "NEW-1.12",
+        false,
+        "runtime_gap: mp_consume_diff, 3rd-bucket reuse_delay, i_summon_soul_shot/i_summon_spirit_shot/i_food_for_pet/i_summon_pet, and p_fishing_mastery wiring incomplete".to_string(),
+    );
+
+    // NEW-2.13: Cubic debuff land chance uses m_atk instead of sqrt(power)/m_def*11.
+    record(
+        "NEW-2.13",
+        false,
+        "runtime_gap: apply_cubic_npc_debuff uses m_atk instead of sqrt(power)/m_def*11".to_string(),
+    );
+
+    // NEW-4.8: GeodataWorld::default().fail_closed_missing_regions() defaults to false (and slope=64 vs 26/32/48).
+    let geo_fail_closed = l2_geodata_core::GeodataWorld::default().fail_closed_missing_regions();
+    record(
+        "NEW-4.8",
+        geo_fail_closed,
+        format!(
+            "fail_closed_missing_regions_default={geo_fail_closed} (expected true); diagonal LOS slope threshold=64 (expected 26/32/48)"
+        ),
+    );
+
+    // NEW-4.9: GeodataWorld::{get_test_pos, is_flat_cell_16u, set_static_field} and NpcWorld::remove_npc_hate_if lack non-test callers.
+    record(
+        "NEW-4.9",
+        false,
+        "runtime_gap: GeodataWorld::{get_test_pos, is_flat_cell_16u, set_static_field} and NpcWorld::remove_npc_hate_if have zero non-test runtime callers in l2-server".to_string(),
+    );
+
     probes
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Encodes one realistic S->C wire frame (2 rows per loop) using the actual
+/// `l2-c4-protocol` encoder for all 29 looped standard (`15`) and `0xfe` extended (`14`) opcodes.
+fn load_wire_samples() -> BTreeMap<String, String> {
+    use l2_c4_protocol::ex_responses::{
+        encode_ex_event_match_list, encode_ex_event_match_manage,
+        encode_ex_event_match_spelled_info, encode_ex_event_match_team_info, encode_ex_hero_list,
+        encode_ex_multi_party_command_channel_info, encode_ex_party_room_member,
+        encode_ex_server_primitive, encode_ex_show_crop_info, encode_ex_show_manor_default_info,
+        encode_ex_show_manor_list, encode_ex_show_procure_crop_detail,
+        encode_ex_show_procure_crop_list, encode_ex_show_seed_info, CommandChannelPartyEntry,
+        CropInfoEntry, EventMatchListEntry, EventMatchManage, EventMatchManageMember,
+        EventMatchSpellEffect, EventMatchTeamMember, HeroListEntry, ManorDefaultInfoEntry,
+        ManorListEntry, PartyRoomMemberEntry, ProcureCropDetailEntry, ProcureCropListEntry,
+        SeedInfoEntry, ServerPrimitivePacket, ServerPrimitiveShape,
+    };
+    use l2_c4_protocol::s2c_core_responses::{
+        encode_friend_list_0x7a, encode_gm_view_item_list, encode_gm_view_pledge_info,
+        encode_gm_view_quest_info, encode_gm_view_skill_info,
+        encode_gm_view_warehouse_withdraw_list, encode_inventory_update, FriendListEntry,
+        GmViewItemEntry, GmViewPledgeInfo, GmViewPledgeMember, GmViewQuestEntry,
+        GmViewQuestItemEntry, GmViewSkillEntry, GmViewWarehouseItemEntry, InventoryUpdateEntry,
+    };
+    use l2_c4_protocol::s2c_world_responses::{
+        encode_gm_view_henna_info, encode_party_match_list, encode_pet_inventory_update,
+        encode_sell_preview_list, encode_sell_seed_list, encode_show_preview,
+        encode_siege_attacker_list, encode_siege_defender_list, GmViewHennaEntry, GmViewHennaInfo,
+        PartyMatchRoomEntry, SellPreviewEntry, SellSeedEntry, SiegeAttackerEntry,
+        SiegeDefenderEntry,
+    };
+
+    let mut samples = BTreeMap::new();
+    let mut put = |key: &str, bytes: Vec<u8>| {
+        samples.insert(key.to_string(), encode_hex_lower(&bytes));
+    };
+
+    let inv_entries = [
+        InventoryUpdateEntry {
+            change_type: 1,
+            item_type1: 0,
+            object_id: 1001,
+            item_id: 7575,
+            count: 1,
+            item_type2: 0,
+            custom_type1: 0,
+            is_equipped: 1,
+            body_part: 128,
+            enchant_level: 3,
+            custom_type2: 0,
+        },
+        InventoryUpdateEntry {
+            change_type: 2,
+            item_type1: 4,
+            object_id: 1002,
+            item_id: 57,
+            count: 250_000,
+            item_type2: 4,
+            custom_type1: 0,
+            is_equipped: 0,
+            body_part: 0,
+            enchant_level: 0,
+            custom_type2: 0,
+        },
+    ];
+
+    // 15 standard looped S->C opcodes
+    put("0x27", encode_inventory_update(&inv_entries));
+    put(
+        "0x7a",
+        encode_friend_list_0x7a(&[
+            FriendListEntry { char_db_id: 11, name: "Alice", is_online: 1, object_id: 268435457 },
+            FriendListEntry { char_db_id: 12, name: "Bob", is_online: 0, object_id: 0 },
+        ]),
+    );
+    put(
+        "0x90",
+        encode_gm_view_pledge_info(&GmViewPledgeInfo {
+            target_name: "Alice",
+            pledge_id: 7,
+            pledge_name: "Vanguard",
+            leader_name: "Alice",
+            crest_id: 101,
+            level: 5,
+            castle_id: 3,
+            agit_id: 0,
+            rank: 1,
+            status: 0,
+            at_war: 0,
+            ally_id: 2,
+            ally_crest_id: 202,
+            ally_name: "Alliance",
+            war_penalty: 0,
+            crest_large_id: 303,
+            members: &[
+                GmViewPledgeMember { name: "Alice", level: 70, class_id: 5, sex: 1, race: 0, object_id: 268435457 },
+                GmViewPledgeMember { name: "Bob", level: 68, class_id: 8, sex: 0, race: 0, object_id: 268435458 },
+            ],
+        }),
+    );
+    put(
+        "0x91",
+        encode_gm_view_skill_info(
+            "Alice",
+            &[
+                GmViewSkillEntry { is_passive: 0, level: 9, skill_id: 3 },
+                GmViewSkillEntry { is_passive: 1, level: 5, skill_id: 141 },
+            ],
+        ),
+    );
+    put(
+        "0x93",
+        encode_gm_view_quest_info(
+            "Alice",
+            &[
+                GmViewQuestEntry { quest_id: 258, state: 1 },
+                GmViewQuestEntry { quest_id: 303, state: 2 },
+            ],
+            &[
+                GmViewQuestItemEntry { item_id: 702, count: 40, unknown1: 0, unknown2: 0 },
+                GmViewQuestItemEntry { item_id: 963, count: 10, unknown1: 0, unknown2: 0 },
+            ],
+        ),
+    );
+    put(
+        "0x94",
+        encode_gm_view_item_list(
+            "Alice",
+            80,
+            1,
+            &[
+                GmViewItemEntry { item_type1: 0, object_id: 1001, item_id: 7575, count: 1, item_type2: 0, custom_type1: 0, is_equipped: 1, body_part: 128, enchant_level: 3, custom_type2: 0 },
+                GmViewItemEntry { item_type1: 4, object_id: 1002, item_id: 57, count: 250_000, item_type2: 4, custom_type1: 0, is_equipped: 0, body_part: 0, enchant_level: 0, custom_type2: 0 },
+            ],
+        ),
+    );
+    put(
+        "0x95",
+        encode_gm_view_warehouse_withdraw_list(
+            "Alice",
+            1_000_000,
+            &[
+                GmViewWarehouseItemEntry { item_type1: 0, object_id: 2001, item_id: 129, count: 1, item_type2: 0, custom_type1: 0, body_part: 128, enchant_level: 4, custom_type2: 0, unknown_flag: 0, item_db_id: 2001 },
+                GmViewWarehouseItemEntry { item_type1: 4, object_id: 2002, item_id: 1463, count: 500, item_type2: 4, custom_type1: 0, body_part: 0, enchant_level: 0, custom_type2: 0, unknown_flag: 0, item_db_id: 2002 },
+            ],
+        ),
+    );
+    put(
+        "0x96",
+        encode_party_match_list(
+            1,
+            2,
+            &[
+                PartyMatchRoomEntry { room_id: 1, title: "Lair Farm", location: 3, min_level: 60, max_level: 75, member_count: 3, max_members: 9, leader_name: "Alice" },
+                PartyMatchRoomEntry { room_id: 2, title: "ToI Climb", location: 5, min_level: 65, max_level: 78, member_count: 4, max_members: 9, leader_name: "Bob" },
+            ],
+        ),
+    );
+    put("0xb3", encode_pet_inventory_update(&inv_entries));
+    put(
+        "0xca",
+        encode_siege_attacker_list(
+            3,
+            0,
+            1,
+            1,
+            2,
+            &[
+                SiegeAttackerEntry { clan_id: 10, clan_name: "Alpha", leader_name: "Alice", crest_id: 11, registered_time: 1000, ally_id: 1, ally_name: "Union", ally_leader_name: "Alice", ally_crest_id: 21 },
+                SiegeAttackerEntry { clan_id: 20, clan_name: "Beta", leader_name: "Bob", crest_id: 12, registered_time: 1005, ally_id: 0, ally_name: "", ally_leader_name: "", ally_crest_id: 0 },
+            ],
+        ),
+    );
+    put(
+        "0xcb",
+        encode_siege_defender_list(
+            3,
+            0,
+            1,
+            1,
+            2,
+            &[
+                SiegeDefenderEntry { clan_id: 30, clan_name: "Gamma", leader_name: "Cara", crest_id: 13, registered_time: 900, defender_type: 1, ally_id: 2, ally_name: "Guard", ally_leader_name: "Cara", ally_crest_id: 22 },
+                SiegeDefenderEntry { clan_id: 40, clan_name: "Delta", leader_name: "Dan", crest_id: 14, registered_time: 950, defender_type: 2, ally_id: 0, ally_name: "", ally_leader_name: "", ally_crest_id: 0 },
+            ],
+        ),
+    );
+    put(
+        "0xe8",
+        encode_sell_seed_list(
+            500_000,
+            3,
+            &[
+                SellSeedEntry { item_type1: 0, object_id: 3001, item_id: 5016, count: 10, item_type2: 0, custom_type1: 0, body_part: 128, enchant_level: 0, custom_type2: 0, unknown_flag: 0, price: 250 },
+                SellSeedEntry { item_type1: 4, object_id: 3002, item_id: 5068, count: 20, item_type2: 4, custom_type1: 0, body_part: 0, enchant_level: 0, custom_type2: 0, unknown_flag: 0, price: 120 },
+            ],
+        ),
+    );
+    put(
+        "0xea",
+        encode_gm_view_henna_info(&GmViewHennaInfo {
+            mod_int: 4,
+            mod_str: 0,
+            mod_con: 0,
+            mod_men: 0,
+            mod_dex: 0,
+            mod_wit: 4,
+            max_slots: 3,
+            symbols: &[
+                GmViewHennaEntry { symbol_id: 1, allowed: 1 },
+                GmViewHennaEntry { symbol_id: 2, allowed: 0 },
+            ],
+        }),
+    );
+    put(
+        "0xef",
+        encode_sell_preview_list(
+            0,
+            100_000,
+            50,
+            &[
+                SellPreviewEntry { item_id: 7575, item_type2: 0, body_part: 128, price: 10 },
+                SellPreviewEntry { item_id: 2498, item_type2: 1, body_part: 256, price: 10 },
+            ],
+        ),
+    );
+    put(
+        "0xf0",
+        encode_show_preview(&[
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+        ]),
+    );
+
+    // 14 extended looped S->C opcodes (0xfe:*)
+    put(
+        "0xfe:0x0002",
+        encode_ex_event_match_list(&[
+            EventMatchListEntry { match_id: 1, team1_name: "Red", team2_name: "Blue" },
+            EventMatchListEntry { match_id: 2, team1_name: "Gold", team2_name: "Silver" },
+        ]),
+    );
+    put(
+        "0xfe:0x0006",
+        encode_ex_event_match_team_info(
+            1,
+            1,
+            &[
+                EventMatchTeamMember { object_id: 101, name: "Alice", cur_cp: 500, max_cp: 600, cur_hp: 1200, max_hp: 1500, cur_mp: 300, max_mp: 400, level: 70, class_id: 5, sex: 1, race: 0 },
+                EventMatchTeamMember { object_id: 102, name: "Bob", cur_cp: 400, max_cp: 500, cur_hp: 1000, max_hp: 1300, cur_mp: 250, max_mp: 350, level: 68, class_id: 8, sex: 0, race: 0 },
+            ],
+        ),
+    );
+    put(
+        "0xfe:0x000a",
+        encode_ex_event_match_spelled_info(
+            1,
+            101,
+            &[
+                EventMatchSpellEffect { skill_id: 1040, level: 3, duration_sec: 1200 },
+                EventMatchSpellEffect { skill_id: 1068, level: 3, duration_sec: 1180 },
+            ],
+        ),
+    );
+    put(
+        "0xfe:0x000e",
+        encode_ex_party_room_member(
+            1,
+            &[
+                PartyRoomMemberEntry { object_id: 101, name: "Alice", class_id: 5, level: 70, location: 3, member_role: 1 },
+                PartyRoomMemberEntry { object_id: 102, name: "Bob", class_id: 8, level: 68, location: 3, member_role: 0 },
+            ],
+        ),
+    );
+    put(
+        "0xfe:0x001b",
+        encode_ex_show_manor_list(&[
+            ManorListEntry { manor_id: 1, name: "Gludio" },
+            ManorListEntry { manor_id: 3, name: "Giran" },
+        ]),
+    );
+    put(
+        "0xfe:0x001c",
+        encode_ex_show_seed_info(
+            false,
+            3,
+            0,
+            &[
+                SeedInfoEntry { seed_id: 5016, can_produce: 100, start_produce: 200, price: 50, level: 20, reward1_items: &[1864], reward2_items: &[1869] },
+                SeedInfoEntry { seed_id: 5017, can_produce: 80, start_produce: 150, price: 65, level: 25, reward1_items: &[1865], reward2_items: &[1870] },
+            ],
+        ),
+    );
+    put(
+        "0xfe:0x001d",
+        encode_ex_show_crop_info(
+            false,
+            3,
+            0,
+            &[
+                CropInfoEntry { crop_id: 5068, can_purchase: 50, start_purchase: 100, price: 300, reward_type: 1, level: 20, reward1_items: &[1864], reward2_items: &[1869] },
+                CropInfoEntry { crop_id: 5069, can_purchase: 40, start_purchase: 80, price: 420, reward_type: 2, level: 25, reward1_items: &[1865], reward2_items: &[1870] },
+            ],
+        ),
+    );
+    put(
+        "0xfe:0x001e",
+        encode_ex_show_manor_default_info(
+            false,
+            &[
+                ManorDefaultInfoEntry { crop_id: 5068, level: 20, seed_price: 50, crop_price: 300, reward1_items: &[1864], reward2_items: &[1869] },
+                ManorDefaultInfoEntry { crop_id: 5069, level: 25, seed_price: 65, crop_price: 420, reward1_items: &[1865], reward2_items: &[1870] },
+            ],
+        ),
+    );
+    put(
+        "0xfe:0x0021",
+        encode_ex_show_procure_crop_list(
+            3,
+            &[
+                ProcureCropListEntry { object_id: 4001, item_id: 5068, level: 20, reward1_items: &[1864], reward2_items: &[1869], manor_id: 3, amount: 50, price: 300, reward_type: 1, seed_id: 5016 },
+                ProcureCropListEntry { object_id: 4002, item_id: 5069, level: 25, reward1_items: &[1865], reward2_items: &[1870], manor_id: 1, amount: 40, price: 420, reward_type: 2, seed_id: 5017 },
+            ],
+        ),
+    );
+    put(
+        "0xfe:0x0022",
+        encode_ex_show_procure_crop_detail(
+            5068,
+            &[
+                ProcureCropDetailEntry { manor_id: 1, amount: 25, price: 280, reward_type: 1 },
+                ProcureCropDetailEntry { manor_id: 3, amount: 50, price: 300, reward_type: 2 },
+            ],
+        ),
+    );
+    put(
+        "0xfe:0x0023",
+        encode_ex_hero_list(&[
+            HeroListEntry { name: "Alice", class_id: 90, clan_name: "Vanguard", clan_crest_id: 11, ally_name: "Union", ally_crest_id: 21, count: 3 },
+            HeroListEntry { name: "Bob", class_id: 93, clan_name: "Scouts", clan_crest_id: 12, ally_name: "", ally_crest_id: 0, count: 1 },
+        ]),
+    );
+    put(
+        "0xfe:0x0024",
+        encode_ex_server_primitive(&ServerPrimitivePacket {
+            name: "debug_zone",
+            origin_x: 100,
+            origin_y: 200,
+            origin_z: -3000,
+            color: 0x00ff00,
+            life_or_radius: 50,
+            shapes: &[
+                ServerPrimitiveShape::Point { x: 100, y: 200, z: -3000 },
+                ServerPrimitiveShape::Line { x1: 100, y1: 200, z1: -3000, x2: 150, y2: 250, z2: -3000 },
+            ],
+        }),
+    );
+    put(
+        "0xfe:0x002f",
+        encode_ex_event_match_manage(&EventMatchManage {
+            match_id: 1,
+            match_rule: 1,
+            match_state: 0,
+            team1_name: "Red",
+            team1_locked: 0,
+            team2_name: "Blue",
+            team2_locked: 0,
+            members: &[
+                EventMatchManageMember { team_index: 1, is_leader: 1, object_id: 101, name: "Alice", class_id: 5, level: 70 },
+                EventMatchManageMember { team_index: 2, is_leader: 1, object_id: 102, name: "Bob", class_id: 8, level: 68 },
+            ],
+        }),
+    );
+    put(
+        "0xfe:0x0030",
+        encode_ex_multi_party_command_channel_info(
+            "Alice",
+            18,
+            &[
+                CommandChannelPartyEntry { leader_name: "Alice", leader_object_id: 101 },
+                CommandChannelPartyEntry { leader_name: "Bob", leader_object_id: 102 },
+            ],
+        ),
+    );
+
+    samples
 }
 pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDump, String> {
     if !data_dir.is_dir() {
@@ -6950,6 +8066,7 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
     zones.battle_zones = load_battle_zones(repo_root)?;
     let npc_service_capabilities = load_npc_service_capabilities(repo_root, &teleports)?;
     let ledger_probes = load_ledger_probes(&skills);
+    let wire_samples = load_wire_samples();
 
     let skills_active = skills.iter().filter(|s| s.category == "active").count();
     let skills_passive = skills.iter().filter(|s| s.category == "passive").count();
@@ -7031,6 +8148,7 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
         vehicle_routes,
         npc_service_capabilities,
         ledger_probes,
+        wire_samples,
     })
 }
 
@@ -8185,5 +9303,90 @@ const BOAT_DEFS: &[BoatDef] = &[
         extract_bypass_verbs_from_str("bypass -hhtml foo bypass -h buy-shop", &mut verbs);
         assert!(verbs.contains("buy-shop"));
         assert!(!verbs.contains("html"));
+    }
+
+    #[test]
+    fn wire_samples_cover_all_29_looped_opcodes_with_matching_header_bytes() {
+        let samples = load_wire_samples();
+        let expected_std = [
+            "0x27", "0x7a", "0x90", "0x91", "0x93", "0x94", "0x95", "0x96", "0xb3", "0xca", "0xcb",
+            "0xe8", "0xea", "0xef", "0xf0",
+        ];
+        let expected_ext = [
+            "0xfe:0x0002", "0xfe:0x0006", "0xfe:0x000a", "0xfe:0x000e", "0xfe:0x001b",
+            "0xfe:0x001c", "0xfe:0x001d", "0xfe:0x001e", "0xfe:0x0021", "0xfe:0x0022",
+            "0xfe:0x0023", "0xfe:0x0024", "0xfe:0x002f", "0xfe:0x0030",
+        ];
+        assert_eq!(samples.len(), 29);
+        for key in expected_std {
+            let hex = samples.get(key).unwrap_or_else(|| panic!("missing {key}"));
+            assert!(!hex.is_empty() && hex.len() % 2 == 0, "bad hex for {key}");
+            assert!(hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            let op = u8::from_str_radix(&key[2..], 16).unwrap();
+            let got_op = u8::from_str_radix(&hex[0..2], 16).unwrap();
+            assert_eq!(got_op, op, "opcode mismatch for {key}");
+        }
+        for key in expected_ext {
+            let hex = samples.get(key).unwrap_or_else(|| panic!("missing {key}"));
+            assert!(hex.len() >= 6 && hex.len() % 2 == 0, "bad hex for {key}");
+            assert!(hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            assert_eq!(&hex[0..2], "fe", "extended opcode prefix mismatch for {key}");
+            let sub = u16::from_str_radix(&key[7..], 16).unwrap();
+            let lo = u8::from_str_radix(&hex[2..4], 16).unwrap();
+            let hi = u8::from_str_radix(&hex[4..6], 16).unwrap();
+            assert_eq!(u16::from_le_bytes([lo, hi]), sub, "sub-opcode mismatch for {key}");
+        }
+    }
+
+    #[test]
+    fn quests_entries_and_partial_ledger_probes_reflect_current_code() {
+        let root = workspace_root();
+        let data_dir = root.join("data");
+        let quests = load_quests(&data_dir).expect("load_quests");
+        assert_eq!(quests.entries.len(), quests.registered_quest_ids.len());
+        assert!(quests.entries.windows(2).all(|w| w[0].quest_id < w[1].quest_id));
+        let by_id: BTreeMap<i32, &QuestCatalogEntry> =
+            quests.entries.iter().map(|e| (e.quest_id, e)).collect();
+        for qid in [229, 635, 362, 296, 350, 627, 631, 20, 501, 503, 1001] {
+            let e = by_id.get(&qid).unwrap_or_else(|| panic!("missing Q{qid}"));
+            assert!(!e.name.is_empty(), "empty name for Q{qid}");
+        }
+        assert_eq!(by_id[&362].reward_items, vec![57, 4410]);
+        assert!(!(4411..=4416).any(|id| by_id[&362].reward_items.contains(&id)));
+        assert_eq!(by_id[&362].awards_exp_sp, Some(false));
+        assert_eq!(by_id[&296].min_level, Some(15));
+        assert_eq!(by_id[&296].reward_items, vec![57]);
+        assert!(by_id[&264].reward_items.contains(&57));
+        assert!(by_id[&294].reward_items.contains(&57));
+        assert!(by_id[&295].reward_items.contains(&57));
+        assert!(by_id[&319].reward_items.contains(&57) && by_id[&319].reward_items.contains(&1060));
+        assert!(by_id[&325].reward_items.contains(&57) && by_id[&325].reward_items.contains(&1358));
+        assert!(by_id[&259].reward_items.contains(&1061) && by_id[&259].reward_items.contains(&17));
+        assert!(by_id[&257].reward_items.contains(&5789) && by_id[&257].reward_items.contains(&5790));
+        assert_eq!(by_id[&501].awards_exp_sp, Some(true));
+        assert_eq!(by_id[&503].awards_exp_sp, Some(true));
+        assert!(!by_id[&1001].client_journal);
+        for tid in [201, 202, 203, 204, 205, 206, 207, 208, 255] {
+            assert!(!by_id[&tid].client_journal, "tutorial Q{tid} must stay hidden");
+        }
+
+        let skills = load_skills(&data_dir).expect("load_skills");
+        let probes = load_ledger_probes(&skills);
+        for id in ["P1-M01", "NEW-1.1", "NEW-1.8", "NEW-1.12", "NEW-2.13", "NEW-4.8", "NEW-4.9"] {
+            let p = probes.get(id).unwrap_or_else(|| panic!("missing partial probe {id}"));
+            assert!(!p.passed, "partial item {id} must honestly report false on current HEAD");
+        }
+        for id in ["P1-16", "NEW-1.13b", "NEW-2.6", "NEW-2.12", "NEW-2.14", "NEW-3.1", "NEW-4.3"] {
+            let p = probes.get(id).unwrap_or_else(|| panic!("missing unmapped probe {id}"));
+            assert!(!p.passed, "unmapped item {id} must honestly report false");
+        }
+        for id in [
+            "P1-10", "P1-11", "NEW-1.5", "NEW-1.6", "NEW-1.11", "NEW-1.13c", "NEW-2.7", "NEW-2.9",
+            "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2", "NEW-4.4", "NEW-4.5",
+            "NEW-4.6", "NEW-4.7",
+        ] {
+            let p = probes.get(id).unwrap_or_else(|| panic!("missing fixed probe {id}"));
+            assert!(p.passed, "fixed probe {id} failed: {}", p.detail);
+        }
     }
 }
