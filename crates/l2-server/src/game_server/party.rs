@@ -927,6 +927,7 @@ pub(super) fn remove_member_from_party(
                 let _ = state.sim.parties.remove_party_from_command_channel(group_id);
                 state.sim.parties.groups.remove(&group_id);
                 super::rift::on_party_member_removed(state, group_id, removed, &remaining, true, outbound);
+                super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
                 return true;
             }
             if let Some(group) = state.sim.parties.groups.get_mut(&group_id) {
@@ -936,6 +937,7 @@ pub(super) fn remove_member_from_party(
                 group.last_pos.remove(&removed);
             }
             super::rift::on_party_member_removed(state, group_id, removed, &remaining, false, outbound);
+            super::sepulchers::on_party_member_removed(state, group_id, removed, false, outbound);
             false
         }
         LeaveOutcome::LeaderChanged { removed, new_leader, .. } => {
@@ -959,6 +961,7 @@ pub(super) fn remove_member_from_party(
                 let _ = state.sim.parties.remove_party_from_command_channel(group_id);
                 state.sim.parties.groups.remove(&group_id);
                 super::rift::on_party_member_removed(state, group_id, removed, &remaining, true, outbound);
+                super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
                 return true;
             }
             // Ensure a human player holds leadership if the next member was a bot.
@@ -1023,6 +1026,7 @@ pub(super) fn remove_member_from_party(
                 }
             }
             super::rift::on_party_member_removed(state, group_id, removed, &remaining, false, outbound);
+            super::sepulchers::on_party_member_removed(state, group_id, removed, false, outbound);
             false
         }
         LeaveOutcome::Disbanded { removed, remaining_members } => {
@@ -1061,6 +1065,7 @@ pub(super) fn remove_member_from_party(
             let _ = state.sim.parties.remove_party_from_command_channel(group_id);
             state.sim.parties.groups.remove(&group_id);
             super::rift::on_party_member_removed(state, group_id, removed, &remaining_members, true, outbound);
+            super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
             true
         }
     }

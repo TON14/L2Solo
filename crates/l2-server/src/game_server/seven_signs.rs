@@ -109,6 +109,8 @@ pub(super) struct SevenSignsState {
     pub pending_cleanup_members: Vec<i64>,
     pub last_festival_tick_ms: i64,
     pub mammon_npcs: Vec<(u32, u32)>,
+    /// Winning cabal side currently backing dynamic `preacher_of_doom_*` / `orator_of_revelations_*` spawns.
+    pub mammon_gnosis_winner: u8,
 }
 
 /// `Rules.periods[period]`.
@@ -520,8 +522,22 @@ fn is_mammon_npc(npc_self_id: u32) -> bool {
     )
 }
 
+fn is_preacher_npc(npc_self_id: u32) -> bool {
+    npc_self_id == GNOSIS_NPC_PREACHER
+        || ((8172..=8200).contains(&npc_self_id) && npc_self_id % 2 == 0)
+        || (8231..=8246).contains(&npc_self_id)
+        || (8713..=8720).contains(&npc_self_id)
+}
+
+fn is_orator_npc(npc_self_id: u32) -> bool {
+    npc_self_id == GNOSIS_NPC_ORATOR
+        || ((8173..=8201).contains(&npc_self_id) && npc_self_id % 2 == 1)
+        || (8247..=8254).contains(&npc_self_id)
+        || (8721..=8728).contains(&npc_self_id)
+}
+
 fn is_gnosis_priest_npc(npc_self_id: u32) -> bool {
-    matches!(npc_self_id, GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR)
+    is_preacher_npc(npc_self_id) || is_orator_npc(npc_self_id)
 }
 
 fn controls_seal(state: &SevenSignsState, seal: u8) -> bool {
@@ -529,7 +545,7 @@ fn controls_seal(state: &SevenSignsState, seal: u8) -> bool {
 }
 
 fn gnosis_priest_html(state: &SevenSignsState, npc_self_id: u32, npc_name: &str) -> String {
-    let message = if npc_self_id == GNOSIS_NPC_ORATOR {
+    let message = if is_orator_npc(npc_self_id) {
         "I bless nearby members of the winning faction."
     } else {
         "I curse nearby members of the defeated faction."
@@ -1373,15 +1389,15 @@ fn sync_mammon_npcs(
     let validating = state.sim.seven_signs.period == SSQ_VALIDATE && state.sim.seven_signs.winner != 0;
     let want_merchant = validating && controls_seal(&state.sim.seven_signs, ssq_core::SEAL_AVARICE);
     let want_gnosis = validating && controls_seal(&state.sim.seven_signs, ssq_core::SEAL_GNOSIS);
+    let winner = state.sim.seven_signs.winner;
+    let gnosis_winner_changed = state.sim.seven_signs.mammon_gnosis_winner != winner;
 
     let mut keep = Vec::new();
     let mut despawn = Vec::new();
     for (obj_id, self_id) in std::mem::take(&mut state.sim.seven_signs.mammon_npcs) {
         let still_wanted = (self_id == MAMMON_NPC_MERCHANT && want_merchant)
-            || (matches!(
-                self_id,
-                MAMMON_NPC_BLACKSMITH | GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR
-            ) && want_gnosis);
+            || (self_id == MAMMON_NPC_BLACKSMITH && want_gnosis)
+            || (is_gnosis_priest_npc(self_id) && want_gnosis && !gnosis_winner_changed);
         if still_wanted {
             keep.push((obj_id, self_id));
         } else {
@@ -1391,6 +1407,7 @@ fn sync_mammon_npcs(
     if !despawn.is_empty() {
         despawn_festival_npcs(state, &despawn, outbound);
     }
+    state.sim.seven_signs.mammon_gnosis_winner = if want_gnosis { winner } else { 0 };
 
     let now_u64 = state.wall_clock.now_ms();
     for (wanted, self_id, fallback_name) in [
@@ -1447,6 +1464,53 @@ fn sync_mammon_npcs(
                 }
             }
         }
+        // Spawn winning-cabal Preachers/Orators (2..40 / 2..32) from event-scoped catalog.
+        let event_prefix = if winner == SIDE_DAWN {
+            "ssq:ssq_seal2_dawn:"
+        } else if winner == SIDE_DUSK {
+            "ssq:ssq_seal2_twilight:"
+        } else {
+            ""
+        };
+        if !event_prefix.is_empty() {
+            for area in &world_data.ssq_dynamic_spawns {
+                if !area.self_id.starts_with(event_prefix) {
+                    continue;
+                }
+                for def in &area.spawns {
+                    if matches!(def.self_id, GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR)
+                        || !is_gnosis_priest_npc(def.self_id)
+                        || keep.iter().any(|&(_, sid)| sid == def.self_id)
+                    {
+                        continue;
+                    }
+                    let Some(pt) = def.coords.first() else {
+                        continue;
+                    };
+                    let fallback = if is_orator_npc(def.self_id) {
+                        "Orator of Revelations"
+                    } else {
+                        "Preacher of Doom"
+                    };
+                    if let Some(npc_id) = spawn_dynamic_ssq_npc(
+                        world_data,
+                        state,
+                        def.self_id,
+                        fallback,
+                        pt.loc_x,
+                        pt.loc_y,
+                        pt.loc_z,
+                        pt.head,
+                        now_u64,
+                        aoi_radius,
+                        show_monster_level,
+                        outbound,
+                    ) {
+                        keep.push((npc_id, def.self_id));
+                    }
+                }
+            }
+        }
     }
     state.sim.seven_signs.mammon_npcs = keep;
 }
@@ -1487,7 +1551,7 @@ fn tick_priest_blessings(
     let mut preacher_pts: Vec<(i32, i32, i32)> = Vec::new();
     let mut orator_pts: Vec<(i32, i32, i32)> = Vec::new();
     for &(obj_id, self_id) in &state.sim.seven_signs.mammon_npcs {
-        if !matches!(self_id, GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR) {
+        if !is_gnosis_priest_npc(self_id) {
             continue;
         }
         let Some(npc) = state.npc_world.npcs.get(&obj_id) else {
@@ -1497,7 +1561,7 @@ fn tick_priest_blessings(
             continue;
         }
         let pt = (npc.home_x, npc.home_y, npc.home_z);
-        if self_id == GNOSIS_NPC_PREACHER {
+        if is_preacher_npc(self_id) {
             preacher_pts.push(pt);
         } else {
             orator_pts.push(pt);
@@ -5695,6 +5759,145 @@ mod tests {
         state.sim.seven_signs.owners = [0; 4];
         sync_mammon_npcs(world_data, &mut state, 1000.0, false, &mut out);
         assert!(!state.sim.seven_signs.mammon_npcs.iter().any(|&(_, sid)| is_gnosis_priest_npc(sid)));
+    }
+
+    #[test]
+    fn ssq_dynamic_preachers_and_orators_spawn_per_winning_cabal_only() {
+        let (_tmp, rt, _conn_id, _char_id) =
+            setup_ssq_runtime("ssq-dyn-gnosis", GNOSIS_NPC_ORATOR, "Orator of Revelations");
+        let wd = &rt.world_data;
+        assert_eq!(wd.ssq_dynamic_spawns.len(), 136);
+        let total_entries: u64 = wd
+            .ssq_dynamic_spawns
+            .iter()
+            .flat_map(|a| a.spawns.iter().map(|s| u64::from(s.total)))
+            .sum();
+        assert_eq!(total_entries, 152);
+        let mut per_id: HashMap<u32, u32> = HashMap::new();
+        for a in &wd.ssq_dynamic_spawns {
+            for s in &a.spawns {
+                *per_id.entry(s.self_id).or_default() += s.total;
+            }
+        }
+        assert_eq!(per_id.len(), 74);
+        assert_eq!(per_id.get(&8093).copied(), Some(2));
+        assert_eq!(per_id.get(&8094).copied(), Some(2));
+        assert_eq!(per_id.get(&8113).copied(), Some(4));
+        assert_eq!(per_id.get(&8126).copied(), Some(4));
+
+        // Dawn controls Gnosis -> 70 dynamic Preacher/Orator 2..40/2..32 spawn once each (no duplicates).
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        state.sim.seven_signs.period = SSQ_VALIDATE;
+        state.sim.seven_signs.winner = SIDE_DAWN;
+        state.sim.seven_signs.owners = [0, 0, SIDE_DAWN, 0];
+        sync_mammon_npcs(wd, &mut state, 1000.0, false, &mut out);
+        let dawn_dyn: Vec<(u32, u32)> = state
+            .sim
+            .seven_signs
+            .mammon_npcs
+            .iter()
+            .copied()
+            .filter(|&(_, sid)| {
+                is_gnosis_priest_npc(sid)
+                    && !matches!(sid, GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR)
+            })
+            .collect();
+        let dawn_obj_ids: HashSet<u32> = dawn_dyn.iter().map(|&(oid, _)| oid).collect();
+        let mut dyn_ids: Vec<u32> = dawn_dyn.iter().map(|&(_, sid)| sid).collect();
+        dyn_ids.sort_unstable();
+        let unique_len = {
+            let mut u = dyn_ids.clone();
+            u.dedup();
+            u.len()
+        };
+        assert_eq!(dawn_dyn.len(), 70);
+        assert_eq!(unique_len, 70, "opposite-cabal NPCs must not double-spawn");
+
+        // Switching winner to Dusk despawns all 70 previous Dawn object IDs and spawns 70 new Dusk ones.
+        state.sim.seven_signs.winner = SIDE_DUSK;
+        state.sim.seven_signs.owners = [0, 0, SIDE_DUSK, 0];
+        sync_mammon_npcs(wd, &mut state, 1000.0, false, &mut out);
+        let dusk_dyn: Vec<(u32, u32)> = state
+            .sim
+            .seven_signs
+            .mammon_npcs
+            .iter()
+            .copied()
+            .filter(|&(_, sid)| {
+                is_gnosis_priest_npc(sid)
+                    && !matches!(sid, GNOSIS_NPC_PREACHER | GNOSIS_NPC_ORATOR)
+            })
+            .collect();
+        assert_eq!(dusk_dyn.len(), 70);
+        for dawn_oid in &dawn_obj_ids {
+            assert!(
+                !state.npc_world.npcs.contains_key(dawn_oid),
+                "stale Dawn NPC obj_id {dawn_oid} was not despawned on winner flip"
+            );
+            assert!(
+                !dusk_dyn.iter().any(|&(oid, _)| oid == *dawn_oid),
+                "Dawn NPC obj_id {dawn_oid} remained in mammon_npcs after winner flip"
+            );
+        }
+
+        // Verify tick_priest_blessings applies winner buff (4364) from a dynamic Orator (!= 8094)
+        // and loser curse (4361) from a dynamic Preacher (!= 8093).
+        let dyn_orator_oid = dusk_dyn
+            .iter()
+            .find(|&&(_, sid)| is_orator_npc(sid))
+            .expect("dynamic orator present")
+            .0;
+        let dyn_preacher_oid = dusk_dyn
+            .iter()
+            .find(|&&(_, sid)| is_preacher_npc(sid))
+            .expect("dynamic preacher present")
+            .0;
+        let (ox, oy, oz) = {
+            let n = state.npc_world.npcs.get(&dyn_orator_oid).unwrap();
+            (n.home_x, n.home_y, n.home_z)
+        };
+        let (px, py, pz) = {
+            let n = state.npc_world.npcs.get(&dyn_preacher_oid).unwrap();
+            (n.home_x, n.home_y, n.home_z)
+        };
+        state.sim.seven_signs.players.insert(
+            _char_id,
+            SsqPlayer {
+                side: SIDE_DUSK,
+                seal: ssq_core::SEAL_GNOSIS,
+                ..SsqPlayer::default()
+            },
+        );
+        state.sessions.get_mut(&_conn_id).unwrap().effects.clear();
+        state.sessions.get_mut(&_conn_id).unwrap().next_effect_expiry_ms = None;
+        state.hot_world.set_position(_char_id as u32, (ox + 100) as f32, oy as f32, oz as f32);
+        tick_priest_blessings(wd, &rt.store, &mut state, &mut out);
+        assert_eq!(
+            state.sessions.get(&_conn_id).unwrap().effects[0].id,
+            ssq_core::SSQ_BLESSING_WINNER_FIGHTER as u32,
+            "dynamic Orator (!= 8094) must grant winner fighter buff 4364"
+        );
+        state.sessions.get_mut(&_conn_id).unwrap().effects.clear();
+        state.sessions.get_mut(&_conn_id).unwrap().next_effect_expiry_ms = None;
+        state.sim.seven_signs.players.get_mut(&_char_id).unwrap().side = SIDE_DAWN;
+        state.hot_world.set_position(_char_id as u32, (px + 100) as f32, py as f32, pz as f32);
+        tick_priest_blessings(wd, &rt.store, &mut state, &mut out);
+        assert_eq!(
+            state.sessions.get(&_conn_id).unwrap().effects[0].id,
+            ssq_core::SSQ_BLESSING_LOSER_FIGHTER as u32,
+            "dynamic Preacher (!= 8093) must apply loser fighter curse 4361"
+        );
+
+        // Losing Gnosis despawns every dynamic Preacher/Orator.
+        state.sim.seven_signs.owners = [0; 4];
+        sync_mammon_npcs(wd, &mut state, 1000.0, false, &mut out);
+        assert!(!state
+            .sim
+            .seven_signs
+            .mammon_npcs
+            .iter()
+            .any(|&(_, sid)| is_gnosis_priest_npc(sid)));
     }
 
     #[test]

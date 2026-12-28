@@ -96,6 +96,7 @@ pub use quests::{registered_handles_npc_for_quest, registered_has_quest, registe
 pub use summon::{probe_summon_action_dispatch, SummonActionDispatchProbe};
 mod monrace;
 mod rift;
+mod sepulchers;
 mod session;
 mod seven_signs;
 mod siege;
@@ -1916,6 +1917,13 @@ impl GameRuntime {
             self.opts.show_monster_level,
             &mut outbound,
         );
+        sepulchers::tick_sepulchers(
+            &mut state,
+            rift_now_ms,
+            self.opts.aoi_radius,
+            self.opts.show_monster_level,
+            &mut outbound,
+        );
         olympiad::tick_olympiad(
             &self.world_data,
             &self.store,
@@ -2421,6 +2429,14 @@ impl GameServer {
         if !world_data.grand_boss_ambient_spawns.is_empty() {
             npc_count += spawn_extra_npc_areas(
                 &world_data.grand_boss_ambient_spawns,
+                &world_data,
+                &mut npc_world,
+                &mut hot_world,
+                &mut aoi_grid,
+            );
+        }
+        if !world_data.sepulcher_spawns.is_empty() {
+            npc_count += sepulchers::spawn_static_sepulcher_npcs(
                 &world_data,
                 &mut npc_world,
                 &mut hot_world,

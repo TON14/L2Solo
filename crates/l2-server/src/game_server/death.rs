@@ -272,6 +272,7 @@ pub(super) fn on_player_died(
     }
     super::siege::on_player_died(state, conn_id, outbound);
     super::rift::on_player_died(state, char_id);
+    super::sepulchers::on_player_died(state, char_id);
     super::summon::force_dismount_if_mounted(state, conn_id, outbound);
 
     // 1. Derive the C4/JS death-penalty context from live state (`arena` uses
