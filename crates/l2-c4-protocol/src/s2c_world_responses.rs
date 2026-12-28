@@ -382,6 +382,26 @@ pub fn encode_vehicle_started(object_id: i32, state: i32) -> Vec<u8> {
     w.finish(false)
 }
 
+/// Encodes `Earthquake` (`0xc4`, `cdddddd`).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_earthquake(
+    x: i32,
+    y: i32,
+    z: i32,
+    intensity: i32,
+    duration: i32,
+    unknown: i32,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0xc4, 28);
+    w.write_d(x);
+    w.write_d(y);
+    w.write_d(z);
+    w.write_d(intensity);
+    w.write_d(duration);
+    w.write_d(unknown);
+    w.finish(false)
+}
+
 /// Encodes `FlyToLocation` (`0xc5`, `cddddddd`).
 #[allow(clippy::too_many_arguments)]
 pub fn encode_fly_to_location(
@@ -460,6 +480,34 @@ pub fn encode_siege_info(info: &SiegeInfo<'_>) -> Vec<u8> {
     for &t in info.selectable_times_sec {
         w.write_d(t);
     }
+    w.finish(false)
+}
+
+/// Encodes `NicknameChanged` (`0xcc`, `cdS`).
+pub fn encode_nickname_changed(object_id: i32, title: &str) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0xcc, 12 + title.len() * 2);
+    w.write_d(object_id);
+    w.write_s(title);
+    w.finish(false)
+}
+
+/// Encodes `PledgeStatusChanged` (`0xcd`, `cdddddd`).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_pledge_status_changed(
+    object_id: i32,
+    pledge_id: i32,
+    crest_id: i32,
+    ally_id: i32,
+    ally_crest_id: i32,
+    crest_large_id: i32,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0xcd, 28);
+    w.write_d(object_id);
+    w.write_d(pledge_id);
+    w.write_d(crest_id);
+    w.write_d(ally_id);
+    w.write_d(ally_crest_id);
+    w.write_d(crest_large_id);
     w.finish(false)
 }
 
@@ -1356,6 +1404,29 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1);
         assert_eq!(r.read_s().unwrap(), "F");
         assert_eq!(r.read_d().unwrap(), 77);
+        assert_eof_zero_padded(&mut r);
+
+        let eq = encode_earthquake(100, -200, -300, 20, 3, 1);
+        let mut r = PacketReader::new(&eq);
+        assert_eq!(r.opcode(), Some(0xc4));
+        for expected in [100, -200, -300, 20, 3, 1] {
+            assert_eq!(r.read_d().unwrap(), expected);
+        }
+        assert_eof_zero_padded(&mut r);
+
+        let nick = encode_nickname_changed(42, "Knight");
+        let mut r = PacketReader::new(&nick);
+        assert_eq!(r.opcode(), Some(0xcc));
+        assert_eq!(r.read_d().unwrap(), 42);
+        assert_eq!(r.read_s().unwrap(), "Knight");
+        assert_eof_zero_padded(&mut r);
+
+        let ps = encode_pledge_status_changed(1, 2, 3, 4, 5, 6);
+        let mut r = PacketReader::new(&ps);
+        assert_eq!(r.opcode(), Some(0xcd));
+        for expected in [1, 2, 3, 4, 5, 6] {
+            assert_eq!(r.read_d().unwrap(), expected);
+        }
         assert_eof_zero_padded(&mut r);
 
         let fsay = encode_friend_say(0, "Dst", "Src", "Hey");

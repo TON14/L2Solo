@@ -560,7 +560,7 @@ impl AuthRuntime {
 
         self.admissions
             .register(username, key1, key2, req.server_id);
-        match pack_encrypted(&self.blowfish, encode_game_success(key1, key2)) {
+        match pack_encrypted(&self.blowfish, encode_game_success(key1, key2, req.server_id)) {
             Some(bytes) => OutboundAction::Send(bytes),
             None => OutboundAction::End,
         }
@@ -845,6 +845,7 @@ mod tests {
         let mut gl_r = PacketReader::new(&gl_resp);
         assert_eq!(gl_r.read_d().unwrap(), key1);
         assert_eq!(gl_r.read_d().unwrap(), key2);
+        assert_eq!(gl_r.read_c().unwrap(), 2);
 
         // 6. Verify admission ticket works once and rejects wrong keys + replay.
         assert_eq!(

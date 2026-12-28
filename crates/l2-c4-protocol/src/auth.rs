@@ -63,9 +63,9 @@ pub fn encode_game_fail(error_code: i32) -> Vec<u8> {
     w.finish(true)
 }
 
-pub fn encode_game_success(key1: i32, key2: i32) -> Vec<u8> {
+pub fn encode_game_success(key1: i32, key2: i32, server_id: u8) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x07, 16);
-    w.write_d(key1).write_d(key2);
+    w.write_d(key1).write_d(key2).write_c(server_id);
     w.finish(true)
 }
 
@@ -170,7 +170,12 @@ mod tests {
         assert_eq!(encode_auth_gg(9)[0], 0x0b);
         assert_eq!(encode_login_fail(2)[0], 0x01);
         assert_eq!(encode_game_fail(1)[0], 0x06);
-        assert_eq!(encode_game_success(10, 20)[0], 0x07);
+        let gs = encode_game_success(10, 20, 7);
+        assert_eq!(gs[0], 0x07);
+        assert_eq!(gs.len(), 16);
+        assert_eq!(i32::from_le_bytes([gs[1], gs[2], gs[3], gs[4]]), 10);
+        assert_eq!(i32::from_le_bytes([gs[5], gs[6], gs[7], gs[8]]), 20);
+        assert_eq!(gs[9], 7);
     }
 }
 
@@ -362,12 +367,14 @@ mod proofs {
     fn encode_game_success_contract() {
         let key1: i32 = kani::any();
         let key2: i32 = kani::any();
-        let gs = encode_game_success(key1, key2);
+        let server_id: u8 = kani::any();
+        let gs = encode_game_success(key1, key2, server_id);
         assert_eq!(gs[0], 0x07);
         assert_eq!(gs.len(), 16);
         assert_eq!(gs.len() % 8, 0);
         assert_eq!(i32::from_le_bytes([gs[1], gs[2], gs[3], gs[4]]), key1);
         assert_eq!(i32::from_le_bytes([gs[5], gs[6], gs[7], gs[8]]), key2);
+        assert_eq!(gs[9], server_id);
         kani::cover!(key1 != key2, "game_success distinct keys");
     }
 

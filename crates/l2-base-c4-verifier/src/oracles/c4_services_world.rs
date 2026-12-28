@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use l2_world_data::zones::is_in_giran_arena;
 use l2_c4_protocol::vehicle_packets::{
     decode_get_off_vehicle, decode_get_on_vehicle, decode_move_to_location_in_vehicle,
-    decode_stop_move_in_vehicle, decode_validate_location_in_vehicle,
-    decode_vehicle_check_location, decode_vehicle_departure, decode_vehicle_info,
+    decode_stop_move_in_vehicle, decode_validate_location_in_vehicle, decode_vehicle_departure,
+    decode_vehicle_info,
 };
 use l2_c4_protocol::PacketWriter;
 use serde_json::Value;
@@ -8212,7 +8212,11 @@ fn check_d4_boats_vehicles(
     const FIRON_SPOT: (i32, i32, i32) = (-97_131, 258_946, -3_622);
     const CLANCY_SPOT: (i32, i32, i32) = (-91_792, 149_968, -3_629);
     const FELTON_SPOT: (i32, i32, i32) = (48_564, 186_548, -3_445);
+    const TI_DOCK_X: i32 = -96_622;
     const TI_DOCK_SPOT: (i32, i32, i32) = (-96_041, 261_133, -3_484);
+    const SEA_UNDERWATER_Z: i32 = -3_850;
+    // Exceeds the removed 2_000 ms periodic check interval so any regression emitting 0x5b is caught.
+    const SAIL_NO_0X5B_WINDOW: Duration = Duration::from_millis(2_400);
     const GLUDIN_DOCK: (i32, i32, i32) = (-95_686, 150_576, -3_610);
     const GLUDIN_DISEMBARK: (i32, i32, i32) = (-95_000, 150_576, -3_610);
     const TICKET_TI_GLUDIN: i32 = 1074;
@@ -8509,19 +8513,59 @@ fn check_d4_boats_vehicles(
         let _ = p1.wait_packet(s_off_mv, timeout, |p| p.opcode == Some(0x25))
             .map_err(|e| fail_ev("disembarking moving boat mid-voyage was not rejected", e))?;
 
-        // 11. Observe real tick-driven VehicleCheckLocation (0x5b) advancing westward along sea leg.
-        let chk_pkt = p1
-            .wait_packet(s_p1_dep, Duration::from_secs(5), |p| {
-                p.opcode == Some(0x5b)
-                    && decode_vehicle_check_location(&p.body)
-                        .is_ok_and(|c| c.object_id == BOAT_TI_GLUDIN && c.x < -96_622)
+        // 11. Sail westward past the old 2_000 ms check interval, assert non-C4 S->C 0x5b is
+        //     never emitted, and confirm live tick-driven boat motion via admin-boat status.
+        p1.pump(SAIL_NO_0X5B_WINDOW);
+        p2.pump(Duration::from_millis(120));
+        if p1.packets_from(s_p1_dep).any(|p| p.opcode == Some(0x5b))
+            || p2.packets_from(s_p2_dep).any(|p| p.opcode == Some(0x5b))
+        {
+            return Err(fail_msg("server unexpectedly emitted non-C4 S->C 0x5b during voyage"));
+        }
+        let s_status = p1.next_seq();
+        p1.bypass("admin-boat status").map_err(fail_msg)?;
+        let boat_prefix = format!("{BOAT_TI_GLUDIN}: ");
+        let status_pkt = p1
+            .wait_packet(s_status, timeout, |p| {
+                p.opcode == Some(0x4a)
+                    && crate::wire_client::decode_speak(&p.body)
+                        .is_ok_and(|sp| sp.text.contains(&boat_prefix))
             })
-            .map_err(|e| fail_ev("tick-driven VehicleCheckLocation (0x5b) did not advance westward", e))?;
-        let chk = decode_vehicle_check_location(&chk_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-        // Send StopMove (0x36) mid-voyage with underwater Z (-3850): must reply 0x72 (NOT land 0x47)
-        // and must NOT persist mid-ocean coordinates to SQLite.
+            .map_err(|e| fail_ev("admin-boat status reply missing", e))?;
+        let status_text = crate::wire_client::decode_speak(&status_pkt.body)
+            .map_err(|e| fail_msg(format!("{e}")))?
+            .text;
+        let boat_status = status_text
+            .split(" | ")
+            .find(|seg| seg.starts_with(&boat_prefix))
+            .ok_or_else(|| fail_ev("boat 600001 missing from admin-boat status", status_text.clone()))?;
+        if !boat_status.contains("[sailing]") {
+            return Err(fail_ev("boat 600001 not in sailing phase during voyage", boat_status.to_string()));
+        }
+        let coords_str = boat_status
+            .split('(')
+            .nth(1)
+            .and_then(|s| s.split(')').next())
+            .ok_or_else(|| fail_ev("boat 600001 coordinates missing in status", boat_status.to_string()))?;
+        let coords: Vec<i32> = coords_str
+            .split(',')
+            .map(|part| part.trim().parse::<i32>())
+            .collect::<Result<_, _>>()
+            .map_err(|e| fail_ev("failed to parse boat 600001 status coordinates", format!("{boat_status}: {e}")))?;
+        let (sea_x, sea_y) = match coords.as_slice() {
+            &[x, y, _z] => (x, y),
+            _ => return Err(fail_ev("unexpected boat 600001 coordinate tuple", boat_status.to_string())),
+        };
+        if sea_x >= TI_DOCK_X {
+            return Err(fail_ev(
+                "live tick-driven boat did not advance westward past TI dock",
+                format!("sea_x={sea_x} expected<{TI_DOCK_X} status={boat_status}"),
+            ));
+        }
+        // Send StopMove (0x36) mid-voyage west of TI_DOCK_X with underwater Z: must reply 0x72
+        // (NOT land 0x47) and must NOT persist mid-ocean coordinates to SQLite.
         let s_stop_sea = p1.next_seq();
-        p1.stop_move(chk.x + 80, chk.y - 25, -3_850, 5_000).map_err(fail_msg)?;
+        p1.stop_move(sea_x + 80, sea_y - 25, SEA_UNDERWATER_Z, 5_000).map_err(fail_msg)?;
         let sea_stop_pkt = p1
             .wait_packet(s_stop_sea, timeout, |p| {
                 p.opcode == Some(0x72)
@@ -8564,11 +8608,14 @@ fn check_d4_boats_vehicles(
         p1.bypass(&format!("admin-boat arrive {BOAT_TI_GLUDIN}")).map_err(fail_msg)?;
         let _arr_pkt = p1
             .wait_packet(s_arr, timeout, |p| {
-                p.opcode == Some(0x5b)
-                    && decode_vehicle_check_location(&p.body)
+                p.opcode == Some(0x59)
+                    && decode_vehicle_info(&p.body)
                         .is_ok_and(|c| c.object_id == BOAT_TI_GLUDIN && c.x == GLUDIN_DOCK.0 && c.y == GLUDIN_DOCK.1)
             })
-            .map_err(|e| fail_ev("arrival VehicleCheckLocation at Gludin dock missing", e))?;
+            .map_err(|e| fail_ev("arrival VehicleInfo (0x59) at Gludin dock missing", e))?;
+        if p1.packets_from(s_arr).any(|p| p.opcode == Some(0x5b)) {
+            return Err(fail_msg("server unexpectedly emitted non-C4 S->C 0x5b on boat arrival"));
+        }
         let _p1_sees_p2 = p1
             .wait_packet(s_arr, timeout, |p| {
                 p.opcode == Some(0x03)
@@ -8583,6 +8630,9 @@ fn check_d4_boats_vehicles(
                         .is_ok_and(|ci| ci.actor_id == p1_id && ci.boat_id == BOAT_TI_GLUDIN)
             })
             .map_err(|e| fail_ev("p2 CharInfo on arrival missing p1 boat_id == 600001", e))?;
+        if p2.packets_from(s_p2_arr).any(|p| p.opcode == Some(0x5b)) {
+            return Err(fail_msg("viewer p2 unexpectedly received non-C4 S->C 0x5b on boat arrival"));
+        }
 
         let s_dis = p1.next_seq();
         let s_p2_dis = p2.next_seq();
@@ -8641,8 +8691,7 @@ fn check_d4_boats_vehicles(
         }
 
         Ok(format!(
-            "Boats & Vehicles 0x59-0x5d/0x71-0x73 verified (ticket buy/consume, ticketless kick, sea tick x={}, Gludin arrival AOI + CharInfo boat_id + disembark/relog + Clancy 1075, all negative guards)",
-            chk.x
+            "Boats & Vehicles 0x59/0x5a/0x5c/0x5d/0x71-0x73 verified (ticket buy/consume, ticketless kick, live sea tick x={sea_x}, no 0x5b, Gludin arrival 0x59 + AOI + CharInfo boat_id + disembark/relog + Clancy 1075, all negative guards)"
         ))
     })();
     p1.logout_graceful(Duration::from_secs(2));
