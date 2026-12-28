@@ -1132,10 +1132,27 @@ pub(super) fn handle_bypass_manor(
                 parts.get(3).and_then(|v| v.parse::<i64>().ok()),
             ) {
                 (Some(crop_id), Some(amount)) => {
-                    let source_castle_id = match parts.get(4) {
+                    // Derive the seller's source territory strictly server-side from the
+                    // interacting Manor Manager NPC's castle; optional `parts.get(4)` selects
+                    // the target procuring castle (defaulting to the NPC's own castle).
+                    let source_castle_id = castle.castle_id;
+                    let target_castle = match parts.get(4) {
                         Some(raw) => match raw.parse::<u32>() {
-                            Ok(id) if world_data.manor_castle_by_id(id).is_some() => id,
-                            _ => {
+                            Ok(id) => match world_data.manor_castle_by_id(id) {
+                                Some(target) => target,
+                                None => {
+                                    let html = render_crop_info_html(
+                                        world_data,
+                                        store,
+                                        castle,
+                                        now_ms,
+                                        "Unknown source castle territory.",
+                                    );
+                                    send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
+                                    return;
+                                }
+                            },
+                            Err(_) => {
                                 let html = render_crop_info_html(
                                     world_data,
                                     store,
@@ -1147,10 +1164,10 @@ pub(super) fn handle_bypass_manor(
                                 return;
                             }
                         },
-                        None => castle.castle_id,
+                        None => castle,
                     };
-                    let cross_territory = source_castle_id != castle.castle_id;
-                    let Some(seed_def) = castle.crop_by_id(crop_id) else {
+                    let cross_territory = target_castle.castle_id != source_castle_id;
+                    let Some(seed_def) = target_castle.crop_by_id(crop_id) else {
                         let html = render_crop_info_html(
                             world_data,
                             store,
@@ -1177,7 +1194,7 @@ pub(super) fn handle_bypass_manor(
                     let res = match store.lock() {
                         Ok(mut st) => Some(st.manor_sell_crop(
                             char_id,
-                            i64::from(castle.castle_id),
+                            i64::from(target_castle.castle_id),
                             crop_id,
                             amount,
                             seed_def.reward1_id as u32,
@@ -1196,7 +1213,7 @@ pub(super) fn handle_bypass_manor(
                     };
                     match res {
                         Some(Ok(outcome)) => {
-                            set_castle_treasury(state, castle.castle_id, outcome.treasury_after);
+                            set_castle_treasury(state, target_castle.castle_id, outcome.treasury_after);
                             send_obtained_item_console(
                                 &mut state.sessions,
                                 conn_id,
@@ -2304,10 +2321,119 @@ pub(in crate::game_server) mod tests {
             period: 0,
         })
         .unwrap();
+        // Same-territory sale with 0 seller Adena charges 0 commission.
         let same = st
             .manor_sell_crop(i64::from(player_id), 1, 5073, 1, 1864, 10, 1878, 25, false, 0, 100_000.0, 72_000_000)
             .unwrap();
         assert_eq!((same.cost, same.commission, same.treasury_after, same.reward_amount), (50, 0, 0, 5));
+    }
+
+    #[test]
+    fn handle_bypass_manor_derives_source_castle_from_npc_and_charges_cross_territory_fee() {
+        let (world, store, mut state, conn_id, player_id) = setup_fixture();
+        // Stand at Dion (castle 2) Manor Manager NPC while selling crop 5073 to Gludio (castle 1).
+        let dion_npc_id = world.manor_castle_by_id(2).unwrap().manor_npc_ids[0];
+        spawn_mob(&world, &mut state, 2_000_010, 70, false, "Npc", Vec::new());
+        Arc::make_mut(&mut state.npc_world.npcs.get_mut(&2_000_010).unwrap().template).self_id =
+            dion_npc_id;
+        state.sessions.get_mut(&conn_id).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+            self_id: dion_npc_id,
+            object_id: 2_000_010,
+            name: "Manor Manager".into(),
+            title: String::new(),
+        });
+        give_item(&store, player_id, 5073, 10);
+        give_item(&store, player_id, 57, 100);
+        {
+            let mut st = store.lock().unwrap();
+            st.save_castle_finance(&[
+                CastleFinanceUpdate { castle_id: 1, tax_percent: 5, treasury: 500 },
+                CastleFinanceUpdate { castle_id: 2, tax_percent: 5, treasury: 500 },
+            ])
+            .unwrap();
+            st.upsert_manor_procure(&ManorProcureRow {
+                castle_id: 1,
+                crop_id: 5073,
+                can_buy: 10,
+                start_buy: 10,
+                price: 50,
+                reward_type: 1,
+                period: 0,
+            })
+            .unwrap();
+        }
+        let dummy_clock = WallClock::new();
+        let dummy_start = dummy_clock.now_ms();
+        let dummy_state = WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(dummy_start),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(dummy_start),
+            wall_clock: dummy_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: dummy_start,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data: Arc::clone(&world),
+            store: Arc::clone(&store),
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(dummy_state),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        let mut out = Vec::new();
+        // Forging `parts.get(4)` to Dion ("2") cannot sell against Gludio's order for 5073.
+        handle_bypass_manor(
+            &runtime,
+            &mut state,
+            conn_id,
+            &["manor", "sell_crop", "5073", "10", "2"],
+            &mut out,
+        );
+        assert_eq!(item_count(&store, player_id, 5073), 10);
+        assert_eq!(item_count(&store, player_id, 57), 100);
+        assert_eq!(
+            store.lock().unwrap().load_castle_finance().unwrap().iter().find(|f| f.castle_id == 1).unwrap().treasury,
+            500
+        );
+        out.clear();
+
+        // Real cross-territory sale to Gludio (1) from Dion (2) NPC debits 5% (25 Adena) from seller
+        // and debits crop cost (500) from Gludio's treasury while leaving Dion's treasury untouched.
+        handle_bypass_manor(
+            &runtime,
+            &mut state,
+            conn_id,
+            &["manor", "sell_crop", "5073", "10", "1"],
+            &mut out,
+        );
+        assert_eq!(item_count(&store, player_id, 5073), 0);
+        assert_eq!(item_count(&store, player_id, 57), 75);
+        let fin = store.lock().unwrap().load_castle_finance().unwrap();
+        assert_eq!(fin.iter().find(|f| f.castle_id == 1).unwrap().treasury, 0);
+        assert_eq!(fin.iter().find(|f| f.castle_id == 2).unwrap().treasury, 500);
     }
 
     #[test]
@@ -2406,8 +2532,8 @@ pub(in crate::game_server) mod tests {
         };
         let runtime = GameRuntime {
             opts: GameServerOptions::default(),
-            world_data: world.clone(),
-            store: store.clone(),
+            world_data: Arc::clone(&world),
+            store: Arc::clone(&store),
             admissions: SessionAdmissionBook::new(),
             state: Mutex::new(dummy_state),
             tcp: Mutex::new(None),

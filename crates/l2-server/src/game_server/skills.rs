@@ -2914,9 +2914,11 @@ pub(super) fn tick_player_skill_cast(
 
             // Pre-validate siege skill placement before consuming reagents so a
             // failed landing (e.g. moved out of HQ field during cast) never
-            // destroys the caster's Gemstones.
+            // destroys the caster's Gemstones. Seal of Ruler (246) allows
+            // knockback up to `SEAL_OF_RULER_EFFECTIVE_RANGE` (400) at landing
+            // while cast-start remains strictly `SEAL_OF_RULER_MAX_DISTANCE` (85).
             if super::siege::is_siege_skill(cast.skill_id) {
-                if let Err(msg) = super::siege::validate_siege_skill_target(
+                if let Err(msg) = super::siege::validate_siege_skill_landing_target(
                     world_data,
                     store,
                     state,
@@ -3889,6 +3891,35 @@ pub(super) fn tick_player_skill_cast(
                         }
                     }
                 }
+            }
+
+            if cast.magic_skill && !state.npc_world.active_combat_npcs.is_empty() {
+                let effect_point = world_data
+                    .skill_def(cast.skill_id)
+                    .and_then(|d| {
+                        let lv = d.resolve_level_def(cast.skill_level)?;
+                        let sem = resolve_rule(
+                            cast.skill_id as i32,
+                            lv.level,
+                            &d.name,
+                            lv.power,
+                            f64::from(d.buff),
+                            d.spell,
+                            f64::from(d.distance),
+                        );
+                        (sem.aggro_points > 0.0).then_some(sem.aggro_points)
+                    })
+                    .unwrap_or(0.0);
+                super::combat::notify_raid_see_spell(
+                    world_data,
+                    store,
+                    state,
+                    player_id,
+                    cast.is_enemy_target,
+                    effect_point,
+                    now_ms,
+                    outbound,
+                );
             }
 
             if cast.cool_end_ms > now_ms {
@@ -14350,5 +14381,96 @@ mod tests {
         assert!(state.npc_world.saved_positions.contains_key(&player_id));
         super::super::session::despawn_session_actor(&mut state, &store, 1, &mut out);
         assert!(!state.npc_world.saved_positions.contains_key(&player_id));
+    }
+
+    #[test]
+    fn seal_of_ruler_cast_start_stays_85_while_landing_allows_up_to_400() {
+        use l2_siege_core::rules::SEAL;
+        let (world_data, store, mut state, player_id, _mob_id) = mystic_test_world(62.0, -90400);
+        // Set up an active siege of Gludio (castle 1) with an attacking clan leader (level 4).
+        let clan_id = {
+            let mut st = store.lock().unwrap();
+            let c = st.create_clan("SealTest", i64::from(player_id)).unwrap();
+            st.set_clan_level(c.id, 4).unwrap();
+            c.id
+        };
+        if let Some(actor) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+            actor.clan_id = clan_id;
+        }
+        let art_pos = l2_siege_core::catalog_data::GLUDIO_DEF.artifact.position;
+        let art_oid = 550_001u32;
+        state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: art_oid,
+            flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+            hp: 1000.0,
+            max_hp: 1000.0,
+            mp: 0.0,
+            max_mp: 0.0,
+            cp: 0.0,
+            max_cp: 0.0,
+            hp_regen: 0.0,
+            mp_regen: 0.0,
+            cp_regen: 0.0,
+            x: art_pos.loc_x as f32,
+            y: art_pos.loc_y as f32,
+            z: art_pos.loc_z as f32,
+            move_speed: 0.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        }).unwrap();
+        state.sessions.get_mut(&1).unwrap().known_npcs.insert(art_oid);
+        state.npc_world.siege_runtime.active_castles.insert(1);
+        state.npc_world.siege_runtime.artifact_by_object_id.insert(art_oid, 1);
+        state.npc_world.siege_runtime.artifacts.insert(1, vec![super::super::siege::CastleArtifactState {
+            object_id: art_oid,
+            x: art_pos.loc_x,
+            y: art_pos.loc_y,
+            z: art_pos.loc_z,
+            required_doors: &[],
+            seal_owner_clan_id: 0,
+        }]);
+        state.sim.sieges.push(super::super::siege::CastleState {
+            id: 1,
+            name: "Gludio".to_string(),
+            starts_at: 0,
+            ends_at: 999_999,
+            active: true,
+            owner_clan_id: None,
+            attacker_clan_id: Some(clan_id),
+            tax_percent: 0,
+            treasury: 0,
+            registrations: vec![(clan_id, "attacker".to_string())],
+            score: 0.0,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            interval_ms: 0,
+            lead_ms: 0,
+            duration_ms: 0,
+            route: None,
+            route_requested: false,
+        });
+
+        // Distance 85: cast-start succeeds.
+        state.hot_world.set_position(player_id, (art_pos.loc_x + 85.0) as f32, art_pos.loc_y as f32, art_pos.loc_z as f32);
+        assert!(super::super::siege::validate_siege_skill_target(
+            &world_data, &store, &mut state, 1, SEAL as u32, art_oid,
+        ).is_ok());
+
+        // Distance 200: cast-start fails (> 85), mid-cast landing succeeds (<= 400).
+        state.hot_world.set_position(player_id, (art_pos.loc_x + 200.0) as f32, art_pos.loc_y as f32, art_pos.loc_z as f32);
+        assert!(super::super::siege::validate_siege_skill_target(
+            &world_data, &store, &mut state, 1, SEAL as u32, art_oid,
+        ).is_err());
+        assert!(super::super::siege::validate_siege_skill_landing_target(
+            &world_data, &store, &mut state, 1, SEAL as u32, art_oid,
+        ).is_ok());
+
+        // Distance 401: landing fails (> 400).
+        state.hot_world.set_position(player_id, (art_pos.loc_x + 401.0) as f32, art_pos.loc_y as f32, art_pos.loc_z as f32);
+        assert!(super::super::siege::validate_siege_skill_landing_target(
+            &world_data, &store, &mut state, 1, SEAL as u32, art_oid,
+        ).is_err());
     }
 }
