@@ -1239,27 +1239,25 @@ impl GameRuntime {
         let mut consumed_with_pre_persist = false;
         if semantic.skill_type == "giveSp" {
             let sp_power = semantic.power.unwrap_or(level_def.power);
-            let res = self.store.lock().ok().and_then(|mut st| {
-                let ch = st.character_by_id(char_id)?;
-                let (gained, after) = l2_skills_core::lifecycle::apply_give_sp(ch.sp, sp_power);
-                if let Err(err) = st.record_experience(char_id, ch.level, ch.exp, after, true) {
-                    eprintln!("l2-server: giveSp persist failed for char {char_id}: {err}");
-                    return None;
-                }
-                let updated_items = if item_skill.consume {
-                    match st.consume_item(char_id, item_obj_id, 1, true) {
-                        Ok(_) => st.character_by_id(char_id).map(|c| c.items),
+            let res = self.store.lock().map_err(|_| ()).and_then(|mut st| {
+                let (gained, after) =
+                    match st.consume_item_and_grant_sp(char_id, item_obj_id, item_skill.consume, sp_power) {
+                        Ok(pair) => pair,
                         Err(err) => {
-                            eprintln!("l2-server: giveSp consume failed for char {char_id}: {err}");
-                            None
+                            eprintln!(
+                                "l2-server: atomic giveSp failed for char {char_id}: {err}"
+                            );
+                            return Err(());
                         }
-                    }
+                    };
+                let updated_items = if item_skill.consume {
+                    st.character_by_id(char_id).map(|c| c.items)
                 } else {
                     None
                 };
-                Some((gained, after, updated_items))
+                Ok((gained, after, updated_items))
             });
-            let Some((gained, after, updated_items)) = res else {
+            let Ok((gained, after, updated_items)) = res else {
                 queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
                 return;
             };
@@ -1277,29 +1275,28 @@ impl GameRuntime {
                 queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
                 return;
             };
-            let res = self.store.lock().ok().and_then(|mut st| {
-                if let Err(err) = st.update_character_appearance(char_id, face, hair, hair_color) {
+            let res = self.store.lock().map_err(|_| ()).and_then(|mut st| {
+                if let Err(err) = st.consume_item_and_update_appearance(
+                    char_id,
+                    item_obj_id,
+                    item_skill.consume,
+                    face,
+                    hair,
+                    hair_color,
+                ) {
                     eprintln!(
-                        "l2-server: cosmetic appearance persist failed for char {char_id}: {err}"
+                        "l2-server: atomic cosmetic update failed for char {char_id}: {err}"
                     );
-                    return None;
+                    return Err(());
                 }
                 let updated_items = if item_skill.consume {
-                    match st.consume_item(char_id, item_obj_id, 1, true) {
-                        Ok(_) => st.character_by_id(char_id).map(|c| c.items),
-                        Err(err) => {
-                            eprintln!(
-                                "l2-server: cosmetic consume failed for char {char_id}: {err}"
-                            );
-                            None
-                        }
-                    }
+                    st.character_by_id(char_id).map(|c| c.items)
                 } else {
                     None
                 };
-                Some(updated_items)
+                Ok(updated_items)
             });
-            let Some(updated_items) = res else {
+            let Ok(updated_items) = res else {
                 queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
                 return;
             };
@@ -3868,6 +3865,33 @@ mod tests {
         let after_sp = store.lock().unwrap().character_by_id(char_id).unwrap();
         assert_eq!(after_sp.sp, sp_before + 500);
         assert!(after_sp.items.iter().all(|it| it.id != sp_item || it.amount == 0));
+
+        // Direct atomic transaction rollback controls: missing item_id rolls back cleanly.
+        let sp_before_fail = after_sp.sp;
+        let sp_fail_res = store
+            .lock()
+            .unwrap()
+            .consume_item_and_grant_sp(char_id, 999_999_999, true, 500.0);
+        assert!(sp_fail_res.is_err(), "missing SP scroll must fail atomically");
+        assert_eq!(
+            store.lock().unwrap().character_by_id(char_id).unwrap().sp,
+            sp_before_fail,
+            "failed SP scroll tx must roll back SP"
+        );
+        let app_before_fail = {
+            let c = store.lock().unwrap().character_by_id(char_id).unwrap();
+            (c.face, c.hair, c.hair_color)
+        };
+        let app_fail_res = store
+            .lock()
+            .unwrap()
+            .consume_item_and_update_appearance(char_id, 999_999_999, true, Some(2), Some(3), Some(1));
+        assert!(app_fail_res.is_err(), "missing cosmetic potion must fail atomically");
+        let app_after_fail = {
+            let c = store.lock().unwrap().character_by_id(char_id).unwrap();
+            (c.face, c.hair, c.hair_color)
+        };
+        assert_eq!(app_after_fail, app_before_fail, "failed cosmetic tx must roll back appearance");
 
         // Negative control: Charm of Luck No-Grade (5703 -> 2168:1, lv 1..=19) rejected on lv 60 player.
         let charm_ng = add_item(char_id, 5703);

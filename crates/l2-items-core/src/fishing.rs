@@ -397,6 +397,9 @@ impl FishingFightState {
                 // Fish regenerates while pulling, and periodically toggles state.
                 if self.behavior == FishBehavior::Pulling {
                     self.hp = (self.hp + self.regen_per_sec).min(self.max_hp);
+                    if self.hp >= self.max_hp {
+                        self.hp_frac_micros = 0;
+                    }
                 }
                 if r < 0.35 {
                     self.behavior = match self.behavior {
@@ -475,15 +478,21 @@ impl FishingFightState {
 
     fn set_exact_hp(&mut self, after_exact: f64) {
         let clamped = after_exact.clamp(0.0, self.max_hp as f64);
-        let new_hp = clamped.floor() as i32;
-        self.hp = new_hp;
-        self.hp_frac_micros = if new_hp == 0 || new_hp >= self.max_hp {
-            0
+        let mut new_hp = clamped.floor() as i32;
+        if new_hp == 0 || new_hp >= self.max_hp {
+            self.hp = new_hp;
+            self.hp_frac_micros = 0;
+            return;
+        }
+        let micros = ((clamped - f64::from(new_hp)) * 1_000_000.0).round() as u32;
+        if micros >= 1_000_000 {
+            new_hp = (new_hp + 1).min(self.max_hp);
+            self.hp = new_hp;
+            self.hp_frac_micros = 0;
         } else {
-            ((clamped - f64::from(new_hp)) * 1_000_000.0)
-                .round()
-                .clamp(0.0, 999_999.0) as u32
-        };
+            self.hp = new_hp;
+            self.hp_frac_micros = micros;
+        }
     }
 
     fn apply_action(
