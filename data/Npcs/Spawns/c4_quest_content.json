@@ -794,6 +794,36 @@
         "total": 1,
         "respawn": 60,
         "bias": 0
+      },
+      {
+        "selfId": 8148,
+        "name": "Pirates T Chest",
+        "coords": [
+          {
+            "locX": 106354,
+            "locY": 197181,
+            "locZ": -4200,
+            "head": 48000
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
+      },
+      {
+        "selfId": 8530,
+        "name": "Rust Box1",
+        "coords": [
+          {
+            "locX": 56393,
+            "locY": -47191,
+            "locZ": -2993,
+            "head": 54736
+          }
+        ],
+        "total": 1,
+        "respawn": 60,
+        "bias": 0
       }
     ]
   }
