@@ -4016,7 +4016,8 @@ pub(super) fn tick_player_skill_cast(
                             d.spell,
                             f64::from(d.distance),
                         );
-                        (sem.aggro_points > 0.0).then_some(sem.aggro_points)
+                        let ep = see_spell_effect_point_from_aggro(sem.aggro_points);
+                        (ep != 0.0).then_some(ep)
                     })
                     .unwrap_or(0.0);
                 super::combat::notify_raid_see_spell(
@@ -8041,6 +8042,17 @@ pub(super) fn base_test_cast_for_siege(
         launch_at_ms: Some(0),
         land_at_ms: 0,
         ..tests::base_test_cast(target_id, CastLandingKind::None, 0.0)
+    }
+}
+
+/// Filters a skill's `aggro_points` (`EffectPoint`) for `SEE_SPELL` forwarding,
+/// preserving both positive (heal/buff) and negative (offensive) finite values.
+#[inline]
+pub(super) fn see_spell_effect_point_from_aggro(aggro_points: f64) -> f64 {
+    if aggro_points.is_finite() && aggro_points != 0.0 {
+        aggro_points
+    } else {
+        0.0
     }
 }
 
