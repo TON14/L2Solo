@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_console_text, encode_magic_skill_canceld,
-    encode_short_buff_status_update, encode_stop_move,
+    encode_short_buff_status_update, encode_stop_move, ConsoleParam,
 };
 use l2_c4_protocol::social_responses::encode_abnormal_status_update;
 use l2_c4_rules_core::{
@@ -32,6 +32,8 @@ use super::*;
 
 const EXPAND_INVENTORY_SKILL_ID: i32 = 1372;
 const CONSOLE_ATTACK_FAILED: i32 = 158;
+/// C4 `SystemMessageId`: `$c1 has resisted your $s2.`
+const SYSMSG_RESISTED_SKILL: i32 = 139;
 const DOT_DEFAULT_INTERVAL_MS: u64 = 3000;
 pub(super) const HOT_DEFAULT_INTERVAL_MS: u64 = 1000;
 pub(super) const RAID_CURSE_SKILL_ID: u32 = 4215;
@@ -930,15 +932,56 @@ fn emit_caster_attack_failed(state: &mut WorldState, caster_id: u32, outbound: &
     }
 }
 
+fn emit_caster_effect_resisted(
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    skill_id: i32,
+    skill_level: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(&caster_conn) = state.char_to_conn.get(&i64::from(caster_id)) else {
+        return;
+    };
+    let target_name = state
+        .char_to_conn
+        .get(&i64::from(target_id))
+        .and_then(|conn| state.sessions.get(conn))
+        .and_then(|s| s.actor.as_ref().map(|a| a.name.clone()))
+        .or_else(|| super::bots::bot_display_name(state, target_id))
+        .or_else(|| {
+            state
+                .npc_world
+                .npcs
+                .get(&target_id)
+                .map(|n| n.template.name.clone())
+        })
+        .unwrap_or_default();
+    let msg = encode_console_text(
+        SYSMSG_RESISTED_SKILL,
+        &[
+            ConsoleParam::Text(&target_name),
+            ConsoleParam::Skill {
+                id: skill_id,
+                level: skill_level,
+            },
+        ],
+    );
+    queue_send(&mut state.sessions, caster_conn, &msg, outbound);
+}
+
 /// Rolls an offensive effect's C4 land chance (`HitRules.effectLandChance`) and
 /// returns `true` when it lands. Self/party buffs and non-offensive effects do
-/// not roll. On a resisted roll the caster receives ConsoleText 158.
+/// not roll. On a resisted roll the caster receives SystemMessage 139
+/// (`$c1 has resisted your $s2.`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn roll_effect_land(
     world_data: &LoadedWorldData,
     state: &mut WorldState,
     caster_id: u32,
     target_id: u32,
+    skill_id: i32,
+    skill_level: i32,
     magic: bool,
     semantic: &SkillSemantic,
     level_magic_level: Option<i32>,
@@ -1029,7 +1072,14 @@ pub(super) fn roll_effect_land(
     if chance > 0.0 && chance >= roll * 100.0 {
         return true;
     }
-    emit_caster_attack_failed(state, caster_id, outbound);
+    emit_caster_effect_resisted(
+        state,
+        caster_id,
+        target_id,
+        skill_id,
+        skill_level,
+        outbound,
+    );
     false
 }
 
@@ -2535,6 +2585,8 @@ fn apply_semantic_effect_to_target_with_mastery(
         state,
         caster_id,
         target_id,
+        skill_id as i32,
+        skill_level,
         magic,
         semantic,
         magic_level,
@@ -5073,5 +5125,72 @@ mod tests {
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_file(format!("{}-wal", db.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db.display()));
+    }
+
+    #[cfg(feature = "bots")]
+    #[test]
+    fn emit_caster_effect_resisted_resolves_bot_display_name() {
+        let wd = LoadedWorldData::minimal_builtin();
+        let now = 10_000u64;
+        let caster_id = 2_000_001u32;
+        let mut state = WorldState {
+            sim: WorldSim::default(),
+            sessions: std::collections::HashMap::new(),
+            char_to_conn: std::collections::HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: super::super::npc_world::NpcWorld::new(1),
+            ground_items: super::super::ground_items::GroundItemWorld::new(),
+            geodata: super::super::geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(now),
+            wall_clock: WallClock::new(),
+            tick_count: 0,
+            last_committed_pos: std::collections::HashMap::new(),
+            last_checkpoint_ms: now,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: std::collections::HashSet::new(),
+            aoi_desired_npcs: std::collections::HashSet::new(),
+            aoi_desired_ground_items: std::collections::HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let mut sess = ConnSession::new([0u8; 8]);
+        sess.phase = ConnPhase::InWorld;
+        state.sessions.insert(1, sess);
+        state.char_to_conn.insert(i64::from(caster_id), 1);
+        let bot_id = 3_000_001i64;
+        super::super::bots::bot_visibility::insert_test_bot_with_cp(
+            &mut state, &wd, bot_id, 0, 0, 0, 0.0, 0.0, 0, 0,
+        );
+        let expected_name = super::super::bots::bot_display_name(&state, bot_id as u32)
+            .expect("bot_display_name must resolve live bot");
+        assert!(!expected_name.is_empty());
+
+        let mut out = Vec::new();
+        emit_caster_effect_resisted(&mut state, caster_id, bot_id as u32, 129, 1, &mut out);
+        let body = out
+            .iter()
+            .find_map(|cmd| match cmd {
+                OutboundCmd::Send(1, frame) => l2_c4_protocol::unframe_body(frame).ok(),
+                _ => None,
+            })
+            .expect("expected SystemMessage 139");
+        let mut r = l2_c4_protocol::PacketReader::new(&body);
+        assert_eq!(r.opcode(), Some(0x64));
+        assert_eq!(r.read_d().unwrap(), SYSMSG_RESISTED_SKILL);
+        assert_eq!(r.read_d().unwrap(), 2);
+        assert_eq!(r.read_d().unwrap(), 0);
+        assert_eq!(r.read_s().unwrap(), expected_name);
+        assert_eq!(r.read_d().unwrap(), 4);
+        assert_eq!(r.read_d().unwrap(), 129);
+        assert_eq!(r.read_d().unwrap(), 1);
     }
 }

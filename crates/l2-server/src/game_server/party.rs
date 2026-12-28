@@ -56,6 +56,18 @@ const SYSMSG_LEFT_PARTY: i32 = 108;
 const SYSMSG_EXPELLED_FROM_PARTY: i32 = 201;
 /// C4 `SystemMessageId`: `$c1 has become the party leader.`
 const SYSMSG_BECAME_PARTY_LEADER: i32 = 1384;
+/// C4 `SystemMessageId`: `You have invited the wrong target.`
+const SYSMSG_INVITED_WRONG_TARGET: i32 = 152;
+/// C4 `SystemMessageId`: `$c1 is on another task. Please try again later.`
+const SYSMSG_PLAYER_ON_ANOTHER_TASK: i32 = 153;
+/// C4 `SystemMessageId`: `Only the leader can give out invitations.`
+const SYSMSG_ONLY_LEADER_CAN_INVITE: i32 = 154;
+/// C4 `SystemMessageId`: `The party is full.`
+const SYSMSG_PARTY_FULL: i32 = 155;
+/// C4 `SystemMessageId`: `$c1 is a member of another party and cannot be invited.`
+const SYSMSG_ALREADY_IN_PARTY: i32 = 160;
+/// C4 `SystemMessageId`: `Waiting for another reply.`
+const SYSMSG_WAITING_FOR_ANOTHER_REPLY: i32 = 164;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PartyRemovalReason {
@@ -1390,6 +1402,19 @@ fn send_action_failed(state: &mut WorldState, conn_id: u64, outbound: &mut Vec<O
     queue_send(&mut state.sessions, conn_id, &fail, outbound);
 }
 
+fn send_party_invite_error(
+    state: &mut WorldState,
+    conn_id: u64,
+    sysmsg_id: i32,
+    params: &[ConsoleParam<'_>],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let join_fail = encode_join_party(0);
+    let msg = encode_console_text(sysmsg_id, params);
+    queue_send(&mut state.sessions, conn_id, &join_fail, outbound);
+    queue_send(&mut state.sessions, conn_id, &msg, outbound);
+}
+
 /// True when the session has a live pending party/trade request or an open
 /// trade. C4's shared transaction state blocks a second invitation or trade.
 pub(super) fn has_pending_transaction(session: &ConnSession, now: u64) -> bool {
@@ -1611,12 +1636,12 @@ impl GameRuntime {
             .get(&conn_id)
             .is_some_and(|s| has_pending_transaction(s, now))
         {
-            send_action_failed(state, conn_id, outbound);
+            send_party_invite_error(state, conn_id, SYSMSG_WAITING_FOR_ANOTHER_REPLY, &[], outbound);
             return;
         }
         let target_name = name.trim();
         if target_name.is_empty() {
-            send_action_failed(state, conn_id, outbound);
+            send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
             return;
         }
         // Resolve an online player target by name.
@@ -1649,7 +1674,7 @@ impl GameRuntime {
                 };
                 if stale_party {
                     clear_session_party_state(state, conn_id);
-                    send_action_failed(state, conn_id, outbound);
+                    send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
                     return;
                 }
                 let (invite_ok, _, _) = evaluate_party_invite(
@@ -1750,10 +1775,10 @@ impl GameRuntime {
             if super::bots::on_bot_ask_for_team_up(state, conn_id, target_name, outbound) {
                 return;
             }
-            send_action_failed(state, conn_id, outbound);
+            send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
             return;
         };
-        let Some((target_char, _target_name, target_party, target_pending, target_blocked)) =
+        let Some((target_char, target_display_name, target_party, target_pending, target_blocked)) =
             state.sessions.get(&target_conn).and_then(|s| {
                 let actor = s.actor.as_ref()?;
                 let pending = has_pending_transaction(s, now);
@@ -1761,11 +1786,11 @@ impl GameRuntime {
                 Some((actor.char_id, actor.name.clone(), s.party_id, pending, blocked))
             })
         else {
-            send_action_failed(state, conn_id, outbound);
+            send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
             return;
         };
         if target_blocked {
-            send_action_failed(state, conn_id, outbound);
+            send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
             return;
         }
         let (party_size, is_leader, stale_party, effective_distribution) = match party_id {
@@ -1782,7 +1807,7 @@ impl GameRuntime {
         };
         if stale_party {
             clear_session_party_state(state, conn_id);
-            send_action_failed(state, conn_id, outbound);
+            send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
             return;
         }
         let (invite_ok, _, _) = evaluate_party_invite(
@@ -1795,7 +1820,31 @@ impl GameRuntime {
             target_pending,
         );
         if !invite_ok {
-            send_action_failed(state, conn_id, outbound);
+            if target_char == requester_char {
+                send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
+            } else if party_id.is_some() && !is_leader {
+                send_party_invite_error(state, conn_id, SYSMSG_ONLY_LEADER_CAN_INVITE, &[], outbound);
+            } else if party_id.is_some() && party_size >= l2_party_core::MAX_PARTY_MEMBERS {
+                send_party_invite_error(state, conn_id, SYSMSG_PARTY_FULL, &[], outbound);
+            } else if target_party.is_some() {
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    SYSMSG_ALREADY_IN_PARTY,
+                    &[ConsoleParam::Text(&target_display_name)],
+                    outbound,
+                );
+            } else if target_pending {
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    SYSMSG_PLAYER_ON_ANOTHER_TASK,
+                    &[ConsoleParam::Text(&target_display_name)],
+                    outbound,
+                );
+            } else {
+                send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
+            }
             return;
         }
         let invite = PendingPartyInvite {
@@ -2931,5 +2980,96 @@ mod command_channel_tests {
         state.sessions.get_mut(&1).unwrap().effects.push(mk_buff(1040, 2));
         broadcast_party_spelled_for_char(&mut state, a_id, now, &mut out);
         assert!(extract_spelled(&out, 2).is_empty());
+    }
+
+    #[test]
+    fn party_invite_errors_emit_join_party_zero_and_c4_sysmsgs() {
+        let (_temp, runtime) = super::super::clan::tests::setup_clan_runtime("party_invite_sysmsgs");
+        let mut state = runtime.state.lock().unwrap();
+        let mut cids = Vec::new();
+        for idx in 1..=11u64 {
+            let cid = super::super::clan::tests::spawn_clan_player(
+                &runtime,
+                &mut state,
+                idx,
+                &format!("headless-account-{idx}"),
+                &format!("HeadlessMsg{idx}"),
+                50,
+            );
+            cids.push(cid);
+        }
+        let has_join_zero = |out: &[OutboundCmd], conn: u64| {
+            out.iter().any(|cmd| match cmd {
+                OutboundCmd::Send(c, frame) if *c == conn => l2_c4_protocol::unframe_body(frame)
+                    .ok()
+                    .is_some_and(|b| b.len() >= 5 && b[0] == 0x3a && i32::from_le_bytes([b[1], b[2], b[3], b[4]]) == 0),
+                _ => false,
+            })
+        };
+        let sysmsg_ids = |cmds: &[OutboundCmd], conn: u64| -> Vec<i32> {
+            cmds.iter()
+                .filter_map(|c| match c {
+                    OutboundCmd::Send(cid, frame) if *cid == conn && frame.len() >= 7 && frame[2] == 0x64 => {
+                        Some(i32::from_le_bytes([frame[3], frame[4], frame[5], frame[6]]))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut out = Vec::new();
+
+        // 152: empty target, missing target, self target.
+        for bad in ["", "NoSuchPlayer", "HeadlessMsg1"] {
+            out.clear();
+            runtime.on_ask_for_team_up(&mut state, 1, bad, 0, &mut out);
+            assert!(has_join_zero(&out, 1), "invite '{bad}' must emit JoinParty(0)");
+            assert!(sysmsg_ids(&out, 1).contains(&SYSMSG_INVITED_WRONG_TARGET), "invite '{bad}' must emit 152");
+        }
+
+        // Positive control: valid invite emits AskForTeamUp (0x39) and no JoinParty(0).
+        out.clear();
+        runtime.on_ask_for_team_up(&mut state, 1, "HeadlessMsg2", 0, &mut out);
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(2, frame) if frame.len() >= 3 && frame[2] == 0x39)),
+            "valid invite must emit AskForTeamUp (0x39)"
+        );
+        assert!(!has_join_zero(&out, 1));
+
+        // 164: requester waiting for another reply.
+        out.clear();
+        runtime.on_ask_for_team_up(&mut state, 1, "HeadlessMsg3", 0, &mut out);
+        assert!(has_join_zero(&out, 1));
+        assert!(sysmsg_ids(&out, 1).contains(&SYSMSG_WAITING_FOR_ANOTHER_REPLY));
+
+        // 153: target waiting on another task.
+        out.clear();
+        runtime.on_ask_for_team_up(&mut state, 3, "HeadlessMsg2", 0, &mut out);
+        assert!(has_join_zero(&out, 3));
+        assert!(sysmsg_ids(&out, 3).contains(&SYSMSG_PLAYER_ON_ANOTHER_TASK));
+
+        // Accept 1 -> 2, then test 154 (non-leader), 160 (already in party), 155 (full).
+        runtime.on_answer_for_team_up(&mut state, 2, 1, &mut out);
+        out.clear();
+        runtime.on_ask_for_team_up(&mut state, 2, "HeadlessMsg3", 0, &mut out);
+        assert!(has_join_zero(&out, 2));
+        assert!(sysmsg_ids(&out, 2).contains(&SYSMSG_ONLY_LEADER_CAN_INVITE));
+
+        out.clear();
+        runtime.on_ask_for_team_up(&mut state, 3, "HeadlessMsg2", 0, &mut out);
+        assert!(has_join_zero(&out, 3));
+        assert!(sysmsg_ids(&out, 3).contains(&SYSMSG_ALREADY_IN_PARTY));
+
+        let pid = state.sessions[&1].party_id.unwrap();
+        for idx in 3..=9usize {
+            let group = state.sim.parties.groups.get_mut(&pid).unwrap();
+            group.roster.add_member(cids[idx - 1]).unwrap();
+            group.names.insert(cids[idx - 1], format!("HeadlessMsg{idx}"));
+            state.sessions.get_mut(&(idx as u64)).unwrap().party_id = Some(pid);
+        }
+        assert_eq!(state.sim.parties.groups[&pid].roster.len(), 9);
+        out.clear();
+        runtime.on_ask_for_team_up(&mut state, 1, "HeadlessMsg10", 0, &mut out);
+        assert!(has_join_zero(&out, 1));
+        assert!(sysmsg_ids(&out, 1).contains(&SYSMSG_PARTY_FULL));
     }
 }

@@ -1363,13 +1363,17 @@ pub(super) fn build_pet_info_packet(
     let npc = state.npc_world.npcs.get(&npc_id)?;
     let summon = state.npc_world.summons.get(&npc_id)?;
     let snap = state.hot_world.get_entity(npc_id)?;
-    let owner_karma = state
+    let (owner_karma, owner_pvp_flag) = state
         .char_to_conn
         .get(&summon.owner_char_id)
         .and_then(|cid| state.sessions.get(cid))
-        .and_then(|s| s.actor.as_ref())
-        .map(|a| a.karma)
-        .unwrap_or(0);
+        .map(|s| {
+            (
+                s.actor.as_ref().map(|a| a.karma).unwrap_or(0),
+                super::pvp::session_pvp_flag_wire(s, now_ms),
+            )
+        })
+        .unwrap_or((0, 0));
     let effects = state
         .npc_world
         .npc_effects
@@ -1453,7 +1457,7 @@ pub(super) fn build_pet_info_packet(
     ints[13] = i32::from(summon.control_mode == SummonControlMode::Attack);
     ints[14] = i32::from(npc.dead);
     ints[15] = val;
-    ints[16] = 0; // owner_pvp_flag
+    ints[16] = owner_pvp_flag;
     ints[17] = owner_karma;
     if summon.is_pet {
         ints[18] = summon.pet_fed.max(0);
@@ -1493,7 +1497,7 @@ pub(super) fn build_pet_info_packet(
     ints[35] = accur;
     ints[36] = evasion;
     ints[37] = if summon.is_pet { tmpl.crit.round().max(0.0) as i32 } else { 0 };
-    ints[38] = 0; // rideable
+    ints[38] = i32::from(is_strider_npc_id(tmpl.self_id) && !npc.dead);
 
     let display_name = if summon.is_pet && !summon.pet_name.is_empty() {
         summon.pet_name.as_str()
@@ -10354,5 +10358,72 @@ mod tests {
             validate_summon_use(&world_data, &store, &state, i64::from(player_id), golem_def, golem_lv, &golem_sem).is_ok(),
             "Summon Siege Golem (13) must succeed for attacker inside Gludio battlefield outside castle grounds"
         );
+    }
+
+    #[test]
+    fn pet_info_populates_live_owner_pvp_flag_and_rideable() {
+        let (world_data, _store, mut state, player_id) = summon_test_world(10);
+        let def = world_data.skill_def(1111).unwrap();
+        let ldef = def.resolve_level_def(1).unwrap();
+        let now_ms = 50_000u64;
+        let mut out = Vec::new();
+        let summon_id = place_summon(
+            &world_data,
+            &mut state,
+            1,
+            i64::from(player_id),
+            def,
+            ldef,
+            12006,
+            now_ms,
+            3200.0,
+            &mut out,
+        )
+        .expect("place_summon");
+        let decode_pvp_and_rideable = |pkt: &[u8]| -> (i32, i32) {
+            let mut r = PacketReader::new(pkt);
+            assert_eq!(r.opcode(), Some(0xb1));
+            for _ in 0..19 {
+                let _ = r.read_d().unwrap();
+            }
+            for _ in 0..4 {
+                let _ = r.read_f().unwrap();
+            }
+            for _ in 0..3 {
+                let _ = r.read_d().unwrap();
+            }
+            for _ in 0..5 {
+                let _ = r.read_c().unwrap();
+            }
+            let _ = r.read_s().unwrap();
+            let _ = r.read_s().unwrap();
+            let _ = r.read_d().unwrap(); // 1
+            let owner_pvp_flag = r.read_d().unwrap();
+            for _ in 0..25 {
+                let _ = r.read_d().unwrap();
+            }
+            let rideable = r.read_d().unwrap();
+            (owner_pvp_flag, rideable)
+        };
+
+        // 1. Non-strider summon with unflagged owner -> (0, 0).
+        state.sessions.get_mut(&1).unwrap().pvp_flag_started_ms = 0;
+        state.sessions.get_mut(&1).unwrap().pvp_flag_until_ms = 0;
+        let pkt = build_pet_info_packet(&state, summon_id, now_ms, 0).unwrap();
+        assert_eq!(decode_pvp_and_rideable(&pkt), (0, 0));
+
+        // 2. Strider (12526) with actively flagged owner -> (1, 1), then expired -> (0, 1).
+        let mut tmpl = (*state.npc_world.npcs[&summon_id].template).clone();
+        tmpl.self_id = 12526;
+        state.npc_world.npcs.get_mut(&summon_id).unwrap().template = Arc::new(tmpl);
+        state.sessions.get_mut(&1).unwrap().pvp_flag_started_ms = now_ms;
+        state.sessions.get_mut(&1).unwrap().pvp_flag_until_ms = now_ms + 20_000;
+        let pkt_flagged = build_pet_info_packet(&state, summon_id, now_ms + 1_000, 0).unwrap();
+        assert_eq!(decode_pvp_and_rideable(&pkt_flagged), (1, 1));
+        let pkt_expired = build_pet_info_packet(&state, summon_id, now_ms + 25_000, 0).unwrap();
+        assert_eq!(decode_pvp_and_rideable(&pkt_expired), (0, 1));
+        state.npc_world.npcs.get_mut(&summon_id).unwrap().dead = true;
+        let pkt_dead = build_pet_info_packet(&state, summon_id, now_ms + 25_000, 0).unwrap();
+        assert_eq!(decode_pvp_and_rideable(&pkt_dead), (0, 0));
     }
 }
