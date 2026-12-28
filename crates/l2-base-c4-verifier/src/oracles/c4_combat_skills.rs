@@ -11661,21 +11661,26 @@ fn decode_ex_enchant_skill_list(body: &[u8]) -> Option<Vec<(i32, i32, i32, i64)>
     }
     let count_i32 = i32::from_le_bytes([body[3], body[4], body[5], body[6]]);
     let count = usize::try_from(count_i32).ok()?;
+    if count > (body.len() - 7) / 16 {
+        return None;
+    }
     let mut out = Vec::with_capacity(count);
     let mut pos = 7;
     for _ in 0..count {
-        if pos + 20 > body.len() {
+        if pos + 16 > body.len() {
             return None;
         }
         let sid = i32::from_le_bytes([body[pos], body[pos + 1], body[pos + 2], body[pos + 3]]);
         let lv = i32::from_le_bytes([body[pos + 4], body[pos + 5], body[pos + 6], body[pos + 7]]);
         let sp = i32::from_le_bytes([body[pos + 8], body[pos + 9], body[pos + 10], body[pos + 11]]);
-        let exp = i64::from_le_bytes([
-            body[pos + 12], body[pos + 13], body[pos + 14], body[pos + 15],
-            body[pos + 16], body[pos + 17], body[pos + 18], body[pos + 19],
-        ]);
+        let exp = i64::from(i32::from_le_bytes([
+            body[pos + 12],
+            body[pos + 13],
+            body[pos + 14],
+            body[pos + 15],
+        ]));
         out.push((sid, lv, sp, exp));
-        pos += 20;
+        pos += 16;
     }
     Some(out)
 }
@@ -11683,7 +11688,7 @@ fn decode_ex_enchant_skill_list(body: &[u8]) -> Option<Vec<(i32, i32, i32, i64)>
 fn decode_ex_enchant_skill_info(
     body: &[u8],
 ) -> Option<(i32, i32, i32, i64, i32, Vec<(i32, i32, i32, i32)>)> {
-    if body.len() < 31 || body[0] != 0xfe || u16::from_le_bytes([body[1], body[2]]) != 0x18 {
+    if body.len() < 27 || body[0] != 0xfe || u16::from_le_bytes([body[1], body[2]]) != 0x18 {
         return None;
     }
     let read_d = |off: usize| -> i32 {
@@ -11692,13 +11697,14 @@ fn decode_ex_enchant_skill_info(
     let sid = read_d(3);
     let lv = read_d(7);
     let sp = read_d(11);
-    let exp = i64::from_le_bytes([
-        body[15], body[16], body[17], body[18], body[19], body[20], body[21], body[22],
-    ]);
-    let rate = read_d(23);
-    let count = usize::try_from(read_d(27)).ok()?;
+    let exp = i64::from(read_d(15));
+    let rate = read_d(19);
+    let count = usize::try_from(read_d(23)).ok()?;
+    if count > (body.len() - 27) / 16 {
+        return None;
+    }
     let mut reqs = Vec::with_capacity(count);
-    let mut pos = 31;
+    let mut pos = 27;
     for _ in 0..count {
         if pos + 16 > body.len() {
             return None;

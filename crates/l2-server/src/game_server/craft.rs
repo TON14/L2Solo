@@ -387,7 +387,172 @@ impl GameRuntime {
 
         send_make_info_packet(state, conn_id, recipe_id, dwarven, mp, max_mp, -1, outbound);
     }
+}
 
+/// Handles canonical C4 `bypass -h recipe [dwarven|common|<recipe_id>]`.
+pub(super) fn handle_bypass_recipe(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let arg = parts.get(1).copied().unwrap_or("dwarven");
+    match arg {
+        "" | "dwarven" => runtime.on_recipe_book_open(state, conn_id, true, outbound),
+        "common" => runtime.on_recipe_book_open(state, conn_id, false, outbound),
+        "book" => match parts.get(2).copied().unwrap_or("0") {
+            "0" | "dwarven" => runtime.on_recipe_book_open(state, conn_id, true, outbound),
+            "1" | "common" => runtime.on_recipe_book_open(state, conn_id, false, outbound),
+            _ => {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            }
+        },
+        other => {
+            if let Ok(recipe_id) = other.parse::<i32>()
+                && recipe_id > 0
+            {
+                runtime.on_recipe_item_make_info(state, conn_id, recipe_id, outbound);
+            } else {
+                let fail = encode_action_failed();
+                queue_send(&mut state.sessions, conn_id, &fail, outbound);
+            }
+        }
+    }
+}
+
+/// Handles canonical C4 `bypass -h recipenpc [list [page]|<recipe_id>]` (read-only NPC recipe browser).
+pub(super) fn handle_bypass_recipe_npc(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(talk_obj_id) = state.sessions.get(&conn_id).and_then(|s| {
+        if s.phase != ConnPhase::InWorld {
+            return None;
+        }
+        let actor = s.actor.as_ref()?;
+        let talk = s.active_npc_talk.as_ref()?;
+        let npc = state.npc_world.npcs.get(&talk.object_id)?;
+        if npc.dead || npc.template.self_id != talk.self_id {
+            return None;
+        }
+        let psnap = state.hot_world.get_entity(actor.char_id as u32)?;
+        if (psnap.flags & FLAG_ALIVE) == 0 {
+            return None;
+        }
+        let nsnap = state.hot_world.get_entity(talk.object_id)?;
+        let dx = f64::from(psnap.x) - f64::from(nsnap.x);
+        let dy = f64::from(psnap.y) - f64::from(nsnap.y);
+        let dz = (f64::from(psnap.z) - f64::from(nsnap.z)).abs();
+        let r = super::npc_dialog::TALK_RANGE;
+        (dx * dx + dy * dy <= r * r && dz <= r).then_some(talk.object_id)
+    }) else {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    };
+
+    const PAGE_SIZE: usize = 20;
+    let sub = parts.get(1).copied().unwrap_or("list");
+    if let Ok(recipe_id) = sub.parse::<i32>()
+        && recipe_id > 0
+        && let Some(rec) = runtime.world_data.recipe_by_id(recipe_id)
+    {
+        let prod_name = u32::try_from(rec.product_id)
+            .ok()
+            .and_then(|id| runtime.world_data.static_world.get_item_meta(id))
+            .map_or("Unknown", |m| m.name.as_str());
+        let mut html = format!(
+            "<html><body><center><font color=\"LEVEL\">Recipe #{}</font></center><br>\
+             Type: {} | Lv.{} | Product: {} x{} (id {})<br>\
+             MP Cost: {} | Success Rate: {}%<br><br>Ingredients:<br>",
+            rec.recipe_id,
+            rec.recipe_type,
+            rec.level,
+            super::npc_dialog::html_esc(prod_name),
+            rec.product_count,
+            rec.product_id,
+            rec.mp_cost,
+            rec.success_rate,
+        );
+        for mat in &rec.materials {
+            let mname = u32::try_from(mat.self_id)
+                .ok()
+                .and_then(|id| runtime.world_data.static_world.get_item_meta(id))
+                .map_or("Item", |m| m.name.as_str());
+            html.push_str(&format!(
+                "- {} (id {}) x{}<br>",
+                super::npc_dialog::html_esc(mname),
+                mat.self_id,
+                mat.amount
+            ));
+        }
+        html.push_str(&format!(
+            "<br><a action=\"bypass -h recipe {}\">Open Craft Window</a><br>\
+             <a action=\"bypass -h recipenpc list 0\">Back to Recipe List</a></body></html>",
+            rec.recipe_id
+        ));
+        super::npc_dialog::send_npc_html(&mut state.sessions, conn_id, talk_obj_id, &html, outbound);
+        return;
+    }
+
+    if sub != "list" && sub != "" {
+        let fail = encode_action_failed();
+        queue_send(&mut state.sessions, conn_id, &fail, outbound);
+        return;
+    }
+    let req_page = parts
+        .get(2)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut ids: Vec<i32> = runtime.world_data.recipes_by_id.keys().copied().collect();
+    ids.sort_unstable();
+    let total_pages = ids.len().div_ceil(PAGE_SIZE).max(1);
+    let page = req_page.min(total_pages - 1);
+    let start = page * PAGE_SIZE;
+    let end = (start + PAGE_SIZE).min(ids.len());
+    let mut html = format!(
+        "<html><body><center><font color=\"LEVEL\">NPC Recipe Catalog (Page {}/{total_pages})</font></center><br>",
+        page + 1
+    );
+    for rid in &ids[start..end] {
+        if let Some(rec) = runtime.world_data.recipe_by_id(*rid) {
+            let prod_name = u32::try_from(rec.product_id)
+                .ok()
+                .and_then(|id| runtime.world_data.static_world.get_item_meta(id))
+                .map_or("Item", |m| m.name.as_str());
+            html.push_str(&format!(
+                "<a action=\"bypass -h recipenpc {rid}\">#{} {} ({}, Lv.{})</a><br>",
+                rec.recipe_id,
+                super::npc_dialog::html_esc(prod_name),
+                rec.recipe_type,
+                rec.level
+            ));
+        }
+    }
+    html.push_str("<br>");
+    if page > 0 {
+        html.push_str(&format!(
+            "<a action=\"bypass -h recipenpc list {}\">Prev</a> ",
+            page - 1
+        ));
+    }
+    if page + 1 < total_pages {
+        html.push_str(&format!(
+            "<a action=\"bypass -h recipenpc list {}\">Next</a>",
+            page + 1
+        ));
+    }
+    html.push_str("<br><a action=\"bypass -h recipe dwarven\">Dwarven Recipe Book</a> | ");
+    html.push_str("<a action=\"bypass -h recipe common\">Common Recipe Book</a></body></html>");
+    super::npc_dialog::send_npc_html(&mut state.sessions, conn_id, talk_obj_id, &html, outbound);
+}
+
+impl GameRuntime {
     pub(super) fn on_recipe_item_make_self(
         &self,
         state: &mut WorldState,

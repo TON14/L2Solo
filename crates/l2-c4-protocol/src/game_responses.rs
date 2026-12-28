@@ -252,6 +252,17 @@ pub fn encode_delete_ob(id: i32) -> Vec<u8> {
     encode_two_d(0x12, id, 0)
 }
 
+/// Encodes `TargetSelected` (`0x29`, `cddddd`) broadcast to nearby observers.
+pub fn encode_target_selected(
+    actor_id: i32,
+    target_id: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Vec<u8> {
+    encode_five_d(0x29, actor_id, target_id, x, y, z)
+}
+
 pub fn encode_dest_deselected(actor_id: i32, x: i32, y: i32, z: i32) -> Vec<u8> {
     encode_five_d(0x2a, actor_id, x, y, z, 0)
 }
@@ -402,23 +413,22 @@ pub struct EnchantSkillRequirement {
     pub unk: i32,
 }
 
-/// Encodes C4 `ExEnchantSkillList` (`0xfe`, sub-opcode `0x17`).
+/// Encodes C4 `ExEnchantSkillList` (`0xfe`, sub-opcode `0x17`, `chdb` + `count * dddd`).
 pub fn encode_ex_enchant_skill_list(entries: &[EnchantSkillListEntry]) -> Vec<u8> {
     let count_i32 = i32::try_from(entries.len()).unwrap_or(i32::MAX);
     let count = usize::try_from(count_i32).unwrap_or(0);
-    let mut w = PacketWriter::with_capacity(0xfe, 12 + count * 20);
+    let mut w = PacketWriter::with_capacity(0xfe, 12 + count * 16);
     w.write_h(0x17).write_d(count_i32);
     for e in &entries[..count] {
         w.write_d(e.skill_id)
             .write_d(e.skill_level)
             .write_d(e.sp_cost)
-        .write_d(i32::from_le_bytes(e.exp_cost.to_le_bytes()[0..4].try_into().unwrap_or([0; 4])))
-        .write_d(i32::from_le_bytes(e.exp_cost.to_le_bytes()[4..8].try_into().unwrap_or([0; 4])));
+            .write_d(e.exp_cost.clamp(0, i64::from(i32::MAX)) as i32);
     }
     w.finish(true)
 }
 
-/// Encodes C4 `ExEnchantSkillInfo` (`0xfe`, sub-opcode `0x18`).
+/// Encodes C4 `ExEnchantSkillInfo` (`0xfe`, sub-opcode `0x18`, `chddddddb` + `count * dddd`).
 pub fn encode_ex_enchant_skill_info(
     skill_id: i32,
     skill_level: i32,
@@ -429,13 +439,12 @@ pub fn encode_ex_enchant_skill_info(
 ) -> Vec<u8> {
     let count_i32 = i32::try_from(reqs.len()).unwrap_or(i32::MAX);
     let count = usize::try_from(count_i32).unwrap_or(0);
-    let mut w = PacketWriter::with_capacity(0xfe, 32 + count * 16);
+    let mut w = PacketWriter::with_capacity(0xfe, 28 + count * 16);
     w.write_h(0x18)
         .write_d(skill_id)
         .write_d(skill_level)
         .write_d(sp_cost)
-        .write_d(i32::from_le_bytes(exp_cost.to_le_bytes()[0..4].try_into().unwrap_or([0; 4])))
-        .write_d(i32::from_le_bytes(exp_cost.to_le_bytes()[4..8].try_into().unwrap_or([0; 4])))
+        .write_d(exp_cost.clamp(0, i64::from(i32::MAX)) as i32)
         .write_d(rate_pct)
         .write_d(count_i32);
     for req in &reqs[..count] {
@@ -1171,9 +1180,11 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1230);
         assert_eq!(r.read_d().unwrap(), 101);
         assert_eq!(r.read_d().unwrap(), 550_000);
-        let lo = r.read_d().unwrap() as u32;
-        let hi = r.read_d().unwrap() as u32;
-        assert_eq!((i64::from(hi) << 32) | i64::from(lo), 5_500_000);
+        assert_eq!(r.read_d().unwrap(), 5_500_000);
+        // Header (3B) + count (4B) + 1 entry (16B) = 23B -> padded to 32B (8B checksum block, all zeros).
+        assert_eq!(r.offset(), 23);
+        assert_eq!(list.len(), 32);
+        assert!(list[23..].iter().all(|&b| b == 0));
 
         let info = encode_ex_enchant_skill_info(
             1230,
@@ -1194,15 +1205,17 @@ mod tests {
         assert_eq!(ir.read_d().unwrap(), 1230);
         assert_eq!(ir.read_d().unwrap(), 101);
         assert_eq!(ir.read_d().unwrap(), 550_000);
-        let ilo = ir.read_d().unwrap() as u32;
-        let ihi = ir.read_d().unwrap() as u32;
-        assert_eq!((i64::from(ihi) << 32) | i64::from(ilo), 5_500_000);
+        assert_eq!(ir.read_d().unwrap(), 5_500_000);
         assert_eq!(ir.read_d().unwrap(), 92);
         assert_eq!(ir.read_d().unwrap(), 1);
         assert_eq!(ir.read_d().unwrap(), 4);
         assert_eq!(ir.read_d().unwrap(), 6622);
         assert_eq!(ir.read_d().unwrap(), 1);
         assert_eq!(ir.read_d().unwrap(), 0);
+        // Header (3B) + 6 dwords (24B) + 1 req (16B) = 43B -> padded to 48B (all zeros).
+        assert_eq!(ir.offset(), 43);
+        assert_eq!(info.len(), 48);
+        assert!(info[43..].iter().all(|&b| b == 0));
     }
 
     #[test]
@@ -1297,6 +1310,23 @@ mod tests {
         }
         assert_eq!(tfr.read_d().unwrap(), 1);
         assert_ne!(tp, tp_fast);
+
+        let sel = encode_target_selected(101, 202, 11, 22, 33);
+        let mut sr = PacketReader::new(&sel);
+        assert_eq!(sr.opcode(), Some(0x29));
+        assert_eq!(
+            (
+                sr.read_d().unwrap(),
+                sr.read_d().unwrap(),
+                sr.read_d().unwrap(),
+                sr.read_d().unwrap(),
+                sr.read_d().unwrap(),
+            ),
+            (101, 202, 11, 22, 33)
+        );
+        assert_eq!(sel.len(), 32);
+        assert_eq!(sr.remaining(), 11);
+        assert!(sr.read_b(11).unwrap().iter().all(|&b| b == 0));
 
         let desel = encode_dest_deselected(202, 11, 22, 33);
         let mut dr = PacketReader::new(&desel);

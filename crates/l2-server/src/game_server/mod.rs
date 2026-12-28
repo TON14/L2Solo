@@ -21,7 +21,7 @@ use l2_c4_protocol::game_responses::{
     encode_cipher_init, encode_delete_ob, encode_dest_deselected, encode_dest_selected,
     encode_die, encode_logout_success, encode_move_to_location, encode_restart, encode_revive,
     encode_skill_cool_time, encode_social_action, encode_speak, encode_status_update, encode_stop_move,
-    encode_teleport_to_location, encode_validate_location,
+    encode_target_selected, encode_teleport_to_location, encode_validate_location,
 };
 use l2_c4_protocol::social_responses::{
     encode_etc_status_update, encode_relation_changed, encode_shortcut_init,

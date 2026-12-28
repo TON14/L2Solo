@@ -1531,6 +1531,176 @@ fn render_bbs_clan(
     }
 }
 
+fn require_clan_leader_for_bbs(
+    runtime: &GameRuntime,
+    char_id: i64,
+) -> Option<(i64, String, Option<crate::persistence::BbsClanNoticeRecord>)> {
+    let st = runtime.store.lock().ok()?;
+    let clan_id = st.character_by_id(char_id).map_or(0, |c| c.clan_id);
+    if clan_id <= 0 {
+        return None;
+    }
+    let clan = st.clan_by_id(clan_id)?;
+    if clan.leader_id != char_id {
+        return None;
+    }
+    let notice = st.get_clan_notice(clan_id).ok().flatten();
+    Some((clan.id, clan.name, notice))
+}
+
+fn render_bbs_clan_announce_write_form(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((clan_id, clan_name, notice)) = require_clan_leader_for_bbs(runtime, char_id) else {
+        send_action_failed_in_world(state, conn_id, outbound);
+        return;
+    };
+    let current_text = notice.as_ref().map_or("", |n| n.notice.as_str());
+    let enabled = notice.as_ref().is_some_and(|n| n.enabled);
+    let html = format!(
+        "<html><body><center><font color=\"LEVEL\">Clan Notice Write Form - {}</font></center><br>\
+         Current Status: {}<br>Current Notice: {}<br><br>\
+         <edit var=\"notice\" width=240 height=16 length=512><br>\
+         <a action=\"bypass _bbsclan setnotice 1 $notice\">Save &amp; Enable</a> | \
+         <a action=\"bypass _bbsclan setnotice 0 $notice\">Save &amp; Disable</a><br><br>\
+         <a action=\"bypass _clbbsadmi\">Back to Clan Admin</a> | \
+         <a action=\"bypass _bbsclan view {clan_id}\">View Clan Page</a></body></html>",
+        html_esc(&clan_name),
+        if enabled { "enabled" } else { "disabled" },
+        html_esc(current_text),
+    );
+    send_show_board(state, conn_id, &html, outbound);
+}
+
+fn render_bbs_clan_admin(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((clan_id, clan_name, notice)) = require_clan_leader_for_bbs(runtime, char_id) else {
+        send_action_failed_in_world(state, conn_id, outbound);
+        return;
+    };
+    let member_count = runtime
+        .store
+        .lock()
+        .map(|st| st.fetch_clan_members(clan_id).len())
+        .unwrap_or(0);
+    let enabled = notice.as_ref().is_some_and(|n| n.enabled);
+    let html = format!(
+        "<html><body><center><font color=\"LEVEL\">Clan Board Administration - {}</font></center><br>\
+         Members: {member_count} | Notice: {}<br><br>\
+         <a action=\"bypass _announcepledgewriteform_\">Write Clan Announcement / Notice</a><br>\
+         <a action=\"bypass _mailwritepledgeform_\">Write Clan Mail</a><br>\
+         <a action=\"bypass _bbsclan view {clan_id}\">View Clan Page</a><br>\
+         <a action=\"bypass _bbsclan\">Back to Clan List</a></body></html>",
+        html_esc(&clan_name),
+        if enabled { "enabled" } else { "disabled" },
+    );
+    send_show_board(state, conn_id, &html, outbound);
+}
+
+fn render_bbs_clan_mail_write_form(
+    runtime: &GameRuntime,
+    state: &mut WorldState,
+    conn_id: u64,
+    char_id: i64,
+    char_name: &str,
+    parts: &[&str],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some((clan_id, clan_name, _)) = require_clan_leader_for_bbs(runtime, char_id) else {
+        send_action_failed_in_world(state, conn_id, outbound);
+        return;
+    };
+    let sub = parts.get(1).copied().unwrap_or("");
+    if sub.is_empty() {
+        let html = format!(
+            "<html><body><center><font color=\"LEVEL\">Clan Mail - {}</font></center><br>\
+             Send a Community Board mail to all other members of your clan.<br><br>\
+             Title: <edit var=\"title\" width=200 height=16 length=64><br>\
+             Body: <edit var=\"body\" width=240 height=32 length=512><br>\
+             <a action=\"bypass _mailwritepledgeform_ send $title|$body\">Send Clan Mail</a><br><br>\
+             <a action=\"bypass _clbbsadmi\">Back to Clan Admin</a> | \
+             <a action=\"bypass _bbsclan view {clan_id}\">View Clan Page</a></body></html>",
+            html_esc(&clan_name),
+        );
+        send_show_board(state, conn_id, &html, outbound);
+        return;
+    }
+    if sub != "send" {
+        send_action_failed_in_world(state, conn_id, outbound);
+        return;
+    }
+    let joined = parts.get(2..).map(|r| r.join(" ")).unwrap_or_default();
+    let Some((raw_title, raw_body)) = joined.split_once('|') else {
+        send_action_failed_in_world(state, conn_id, outbound);
+        return;
+    };
+    let title = raw_title.trim();
+    let body = raw_body.trim();
+    let tlen = utf16_count(title);
+    let blen = utf16_count(body);
+    if tlen == 0 || tlen > MAX_BBS_MAIL_TITLE_UTF16 || blen == 0 || blen > MAX_BBS_MAIL_BODY_UTF16 {
+        send_action_failed_in_world(state, conn_id, outbound);
+        return;
+    }
+    let now_ms = state.epoch_now_ms();
+    let batch = {
+        let Ok(mut st) = runtime.store.lock() else {
+            send_action_failed_in_world(state, conn_id, outbound);
+            return;
+        };
+        let recipients: Vec<(i64, String)> = st
+            .fetch_clan_members(clan_id)
+            .into_iter()
+            .filter(|m| m.id != char_id)
+            .map(|m| (m.id, m.name))
+            .collect();
+        st.send_bbs_mail_batch_atomic(char_id, char_name, &recipients, title, body, now_ms)
+    };
+    let Ok((delivered_ids, skipped_full, skipped_other)) = batch else {
+        send_action_failed_in_world(state, conn_id, outbound);
+        return;
+    };
+    let skip_summary = if skipped_full > 0 || skipped_other > 0 {
+        format!(
+            "<br>Skipped: {skipped_full} (inbox full), {skipped_other} (error)."
+        )
+    } else {
+        String::new()
+    };
+    let html = format!(
+        "<html><body><center><font color=\"LEVEL\">Clan Mail Sent</font></center><br>\
+         Delivered to {} member(s) of {}.{skip_summary}<br>Title: {}<br><br>\
+         <a action=\"bypass _clbbsadmi\">Back to Clan Admin</a> | \
+         <a action=\"bypass _bbsclan view {clan_id}\">View Clan Page</a></body></html>",
+        delivered_ids.len(),
+        html_esc(&clan_name),
+        html_esc(title),
+    );
+    send_show_board(state, conn_id, &html, outbound);
+    for recipient_id in delivered_ids {
+        if let Some(&target_conn) = state.char_to_conn.get(&recipient_id)
+            && recipient_id != char_id
+        {
+            let note = encode_speak(
+                char_id as i32,
+                CHAT_SYSTEM,
+                char_name,
+                &format!("You received new clan mail from {char_name}."),
+            );
+            queue_send(&mut state.sessions, target_conn, &note, outbound);
+        }
+    }
+}
+
 fn render_bbs_memo(
     runtime: &GameRuntime,
     state: &mut WorldState,
@@ -1985,6 +2155,15 @@ pub(super) fn handle_bypass_bbs(
             send_show_board(state, conn_id, &html, outbound);
         }
         "_bbsclan" => render_bbs_clan(runtime, state, conn_id, char_id, parts, outbound),
+        "_announcepledgewriteform_" => {
+            render_bbs_clan_announce_write_form(runtime, state, conn_id, char_id, outbound);
+        }
+        "_clbbsadmi" => {
+            render_bbs_clan_admin(runtime, state, conn_id, char_id, outbound);
+        }
+        "_mailwritepledgeform_" => {
+            render_bbs_clan_mail_write_form(runtime, state, conn_id, char_id, &char_name, parts, outbound);
+        }
         "_bbsmemo" => render_bbs_memo(runtime, state, conn_id, char_id, parts, outbound),
         "_bbsmail" => render_bbs_mail(runtime, state, conn_id, char_id, &char_name, parts, outbound),
         "_bbsfriends" => {

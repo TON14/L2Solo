@@ -1,8 +1,7 @@
 //! C4 Castle Manor extended server packets (`0xfe:0x1f` / `0xfe:0x20`).
 //!
 //! Uses 32-bit `d` fields matching Lineage 2 Chronicle 4 (protocol 656).
-//! Reward-slot markers emit `c(1)` then `c(2)` (variant-dependent across L2 emulators;
-//! verify against a real C4 656 client capture when available).
+//! Reward-slot counts emit `c(1)` for both slot 1 and slot 2 in C4 protocol 656.
 
 use crate::wire::PacketWriter;
 
@@ -59,7 +58,7 @@ pub fn encode_ex_show_seed_setting(manor_id: i32, entries: &[SeedSettingEntry]) 
         w.write_d(e.level);
         w.write_c(1);
         w.write_d(e.reward1_id);
-        w.write_c(2);
+        w.write_c(1);
         w.write_d(e.reward2_id);
         w.write_d(e.sales_limit);
         w.write_d(e.base_price);
@@ -85,7 +84,7 @@ pub fn encode_ex_show_crop_setting(manor_id: i32, entries: &[CropSettingEntry]) 
         w.write_d(e.level);
         w.write_c(1);
         w.write_d(e.reward1_id);
-        w.write_c(2);
+        w.write_c(1);
         w.write_d(e.reward2_id);
         w.write_d(e.buy_limit);
         w.write_d(e.base_price);
@@ -134,7 +133,7 @@ mod tests {
         assert_eq!(r.read_d(), Ok(10));
         assert_eq!(r.read_c(), Ok(1));
         assert_eq!(r.read_d(), Ok(1864));
-        assert_eq!(r.read_c(), Ok(2));
+        assert_eq!(r.read_c(), Ok(1));
         assert_eq!(r.read_d(), Ok(1878));
         assert_eq!(r.read_d(), Ok(8100));
         assert_eq!(r.read_d(), Ok(5));
@@ -175,7 +174,7 @@ mod tests {
         assert_eq!(cr.read_d(), Ok(10));
         assert_eq!(cr.read_c(), Ok(1));
         assert_eq!(cr.read_d(), Ok(1864));
-        assert_eq!(cr.read_c(), Ok(2));
+        assert_eq!(cr.read_c(), Ok(1));
         assert_eq!(cr.read_d(), Ok(1878));
         assert_eq!(cr.read_d(), Ok(9000));
         assert_eq!(cr.read_d(), Ok(50));

@@ -121,6 +121,7 @@ const NPC_SPAWN_FILES: &[&str] = &[
     "c4_symbol_makers.json",
     "c4_special_teleporters.json",
     "c4_dimensional_rift.json",
+    "c4_monrace_npcs.json",
 ];
 
 const LATE_TOWN_NPC_SYNTHETIC: &[(u32, &str, &str, &str, i32, i32, i32)] = &[
@@ -6104,6 +6105,35 @@ fn extract_bypass_verbs_from_str(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+fn collect_str_lits_from_stream(input: syn::parse::ParseStream<'_>, out: &mut BTreeSet<String>) -> syn::Result<()> {
+    while !input.is_empty() {
+        if input.peek(syn::LitStr) {
+            let lit: syn::LitStr = input.parse()?;
+            out.insert(lit.value());
+        } else if input.peek(syn::token::Paren) {
+            let inner;
+            syn::parenthesized!(inner in input);
+            collect_str_lits_from_stream(&inner, out)?;
+        } else if input.peek(syn::token::Bracket) {
+            let inner;
+            syn::bracketed!(inner in input);
+            collect_str_lits_from_stream(&inner, out)?;
+        } else if input.peek(syn::token::Brace) {
+            let inner;
+            syn::braced!(inner in input);
+            collect_str_lits_from_stream(&inner, out)?;
+        } else {
+            let _ = input.step(|cursor| {
+                cursor
+                    .token_tree()
+                    .map(|(_, next)| ((), next))
+                    .ok_or_else(|| cursor.error("unexpected eof"))
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn collect_block_strings_and_calls(block: &syn::Block) -> (BTreeSet<String>, BTreeSet<String>) {
     struct Visitor {
         strings: BTreeSet<String>,
@@ -6112,6 +6142,21 @@ fn collect_block_strings_and_calls(block: &syn::Block) -> (BTreeSet<String>, BTr
     impl<'ast> syn::visit::Visit<'ast> for Visitor {
         fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
             self.strings.insert(lit.value());
+        }
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            let is_fmt_macro = mac.path.segments.last().is_some_and(|seg| {
+                matches!(
+                    seg.ident.to_string().as_str(),
+                    "format" | "write" | "writeln" | "format_args"
+                )
+            });
+            if is_fmt_macro {
+                // Skip non-standard macro bodies silently: `syn` parses real Rust source compiled
+                // by `rustc`, so malformed format macro arguments fail compilation directly.
+                let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+                    collect_str_lits_from_stream(input, &mut self.strings)
+                });
+            }
         }
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if let syn::Expr::Path(p) = call.func.as_ref()
@@ -7471,6 +7516,21 @@ mod tests {
             .collect();
         assert!(tp_direct.contains(&8692) && tp_direct.contains(&8695), "priest_side IDs missing");
         assert!(!tp_direct.contains(&4361), "skill ID 4361 must not leak from seven_signs.rs");
+        assert_eq!(
+            npc_caps["hasDynamicQuestLink"],
+            Value::Bool(true),
+            "with_quest_link format! strings must be extracted so hasDynamicQuestLink is true"
+        );
+        let default_verbs: BTreeSet<&str> = npc_caps["defaultTalkVerbs"]
+            .as_array()
+            .expect("defaultTalkVerbs")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            default_verbs.contains("multisell"),
+            "default_greeting_html/show_default_talk format! strings must yield multisell: {default_verbs:?}"
+        );
 
         // Structural validation of pure-core ledger probes (no brittle snapshot lists).
         let probes = parsed["ledgerProbes"].as_object().expect("ledgerProbes object");

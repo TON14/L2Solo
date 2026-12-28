@@ -684,7 +684,7 @@ pub fn encode_mon_race_info(unknown1: i32, unknown2: i32, racers: &[MonRaceEntry
         w.write_b(&r.speeds);
         w.write_d(r.trailer);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `NpcHtmlMessage2` (`0xde`, `cSdd`).
@@ -704,9 +704,8 @@ pub fn encode_static_object_state(state: i32, static_object_id: i32) -> Vec<u8> 
     w.finish(false)
 }
 
-/// Encodes `SellSeedList` (`0xe8`, `cddhb` with 11-field `hdddhhdhhhd` rows for equippable items;
-/// note C4 also emits a compact 7-field `hdddhhd` row variant for non-equippable items when omitted
-/// fields are zero/unused).
+/// Encodes `SellSeedList` (`0xe8`, `cddhb` with tagged rows: `item_type2 < 3` => 11-field
+/// `hdddhhdhhhd`, `3..=5` => compact 7-field `hdddhhd`).
 pub fn encode_sell_seed_list(adena: i32, castle_id: i32, entries: &[SellSeedEntry]) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xe8, 16 + entries.len() * 30);
     w.write_d(adena);
@@ -719,10 +718,12 @@ pub fn encode_sell_seed_list(adena: i32, castle_id: i32, entries: &[SellSeedEntr
         w.write_d(e.count);
         w.write_h(e.item_type2);
         w.write_h(e.custom_type1);
-        w.write_d(e.body_part);
-        w.write_h(e.enchant_level);
-        w.write_h(e.custom_type2);
-        w.write_h(e.unknown_flag);
+        if (0..3).contains(&e.item_type2) {
+            w.write_d(e.body_part);
+            w.write_h(e.enchant_level);
+            w.write_h(e.custom_type2);
+            w.write_h(e.unknown_flag);
+        }
         w.write_d(e.price);
     }
     w.finish(false)
@@ -1265,7 +1266,12 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 0);
         assert_eq!(r.read_b(20).unwrap(), &[5; 20]);
         assert_eq!(r.read_d().unwrap(), 0);
-        assert_eof_zero_padded(&mut r);
+        // Header + 1 racer = 89B -> finish(true) pads to 96B (8B checksum alignment, all zeros).
+        let expected_finish = ((r.offset() + 4) + 7) & !7;
+        assert_eq!(race.len(), expected_finish);
+        assert_eq!(race.len() % 8, 0);
+        let pad_len = r.remaining();
+        assert!(r.read_b(pad_len).unwrap().iter().all(|&b| b == 0));
 
         let html2 = encode_npc_html_message2("hi", 1, 2);
         let mut r = PacketReader::new(&html2);
@@ -1283,35 +1289,59 @@ mod tests {
         let seeds = encode_sell_seed_list(
             1000,
             3,
-            &[SellSeedEntry {
-                item_type1: 4,
-                object_id: 11,
-                item_id: 5000,
-                count: 5,
-                item_type2: 5,
-                custom_type1: 0,
-                body_part: 0,
-                enchant_level: 0,
-                custom_type2: 0,
-                unknown_flag: 0,
-                price: 25,
-            }],
+            &[
+                SellSeedEntry {
+                    item_type1: 4,
+                    object_id: 11,
+                    item_id: 5000,
+                    count: 5,
+                    item_type2: 5,
+                    custom_type1: 0,
+                    body_part: 0,
+                    enchant_level: 0,
+                    custom_type2: 0,
+                    unknown_flag: 0,
+                    price: 25,
+                },
+                SellSeedEntry {
+                    item_type1: 0,
+                    object_id: 12,
+                    item_id: 2369,
+                    count: 1,
+                    item_type2: 0,
+                    custom_type1: 1,
+                    body_part: 128,
+                    enchant_level: 3,
+                    custom_type2: 2,
+                    unknown_flag: 4,
+                    price: 99,
+                },
+            ],
         );
         let mut r = PacketReader::new(&seeds);
         assert_eq!(r.opcode(), Some(0xe8));
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1000, 3));
-        assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (1, 4));
+        // Compact 7-field row for type2 == 5
+        assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (2, 4));
         assert_eq!(
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (11, 5000, 5)
         );
         assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (5, 0));
-        assert_eq!(r.read_d().unwrap(), 0);
+        assert_eq!(r.read_d().unwrap(), 25);
+        // Full 11-field row for type2 == 0
+        assert_eq!(r.read_h().unwrap(), 0);
+        assert_eq!(
+            (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
+            (12, 2369, 1)
+        );
+        assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (0, 1));
+        assert_eq!(r.read_d().unwrap(), 128);
         assert_eq!(
             (r.read_h().unwrap(), r.read_h().unwrap(), r.read_h().unwrap()),
-            (0, 0, 0)
+            (3, 2, 4)
         );
-        assert_eq!(r.read_d().unwrap(), 25);
+        assert_eq!(r.read_d().unwrap(), 99);
         assert_eof_zero_padded(&mut r);
 
         let henna_empty = encode_gm_view_henna_info_empty(1, 2, 3, 4, 5, 6, 3);
