@@ -36,6 +36,35 @@ pub const FISHING_ROD_IDS: [i32; 7] = [6529, 6530, 6531, 6532, 6533, 6534, 7560]
 pub const FISHING_SHOT_IDS: [i32; 6] = [6535, 6536, 6537, 6538, 6539, 6540];
 /// All C4 fishing shot skill IDs in grade order (none..=s).
 pub const FISHING_SHOT_SKILL_IDS: [i32; 6] = [2181, 2182, 2183, 2184, 2185, 2186];
+/// All C4 fishing monster (`fishing_blocker`) NPC template IDs (`Lv10..=Lv80`).
+pub const FISHING_MONSTER_IDS: [u32; 8] = [13245, 13246, 13247, 13248, 13249, 13250, 13251, 13252];
+/// Probability of hooking a fishing monster ambush upon landing a catch.
+pub const FISHING_MONSTER_SPAWN_CHANCE: f64 = 0.05;
+
+/// Resolves the C4 fishing monster NPC template ID (`13245..=13252`) for a caught fish level.
+#[inline]
+pub const fn fishing_monster_id_for_level(fish_level: i32) -> u32 {
+    match fish_level {
+        ..=15 => 13245,
+        16..=25 => 13246,
+        26..=35 => 13247,
+        36..=45 => 13248,
+        46..=55 => 13249,
+        56..=65 => 13250,
+        66..=75 => 13251,
+        _ => 13252,
+    }
+}
+
+/// Returns `Some(npc_self_id)` when a catch roll triggers a C4 fishing monster spawn.
+#[inline]
+pub fn roll_fishing_monster_spawn(fish_level: i32, rng: f64) -> Option<u32> {
+    if rng.is_finite() && (0.0..FISHING_MONSTER_SPAWN_CHANCE).contains(&rng) {
+        Some(fishing_monster_id_for_level(fish_level))
+    } else {
+        None
+    }
+}
 
 /// Base bite wait duration range in seconds (`WaitingForBite` phase).
 pub const FISHING_WAIT_MIN_SEC: u32 = 5;
@@ -858,5 +887,23 @@ mod tests {
             panic!("expected Hit");
         };
         assert!(rd1 > rd0, "reeling Lv1 must exceed Lv0: {rd1} vs {rd0}");
+    }
+
+    #[test]
+    fn fishing_monster_id_and_roll_match_c4_bands() {
+        assert_eq!(FISHING_MONSTER_IDS, [13245, 13246, 13247, 13248, 13249, 13250, 13251, 13252]);
+        assert_eq!(fishing_monster_id_for_level(1), 13245);
+        assert_eq!(fishing_monster_id_for_level(15), 13245);
+        assert_eq!(fishing_monster_id_for_level(20), 13246);
+        assert_eq!(fishing_monster_id_for_level(30), 13247);
+        assert_eq!(fishing_monster_id_for_level(40), 13248);
+        assert_eq!(fishing_monster_id_for_level(50), 13249);
+        assert_eq!(fishing_monster_id_for_level(60), 13250);
+        assert_eq!(fishing_monster_id_for_level(70), 13251);
+        assert_eq!(fishing_monster_id_for_level(80), 13252);
+        assert_eq!(roll_fishing_monster_spawn(40, 0.0), Some(13248));
+        assert_eq!(roll_fishing_monster_spawn(40, 0.0499), Some(13248));
+        assert_eq!(roll_fishing_monster_spawn(40, 0.05), None);
+        assert_eq!(roll_fishing_monster_spawn(40, f64::NAN), None);
     }
 }

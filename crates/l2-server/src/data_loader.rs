@@ -6820,6 +6820,7 @@ fn synthetic_town_npc_template(
     title: &str,
     kind: &str,
 ) -> NpcTemplate {
+    let (radius, size) = l2_world_data::spawn::synthetic_npc_collision(self_id);
     NpcTemplate {
         self_id,
         display_id: None,
@@ -6853,8 +6854,8 @@ fn synthetic_town_npc_template(
         rev_hp: 7.5,
         rev_mp: 2.7,
         corpse_time_ms: 7000,
-        radius: 8.0,
-        size: 25.0,
+        radius,
+        size,
         weapon: 0,
         shield: 0,
         armor: 0,
