@@ -32658,14 +32658,7 @@
       {
         "selfId": 1554,
         "name": "Oppressed One a",
-        "coords": [
-          {
-            "locX": 53034,
-            "locY": -59997,
-            "locZ": -3044,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 2,
         "respawn": 30,
         "bias": 0,
@@ -32711,14 +32704,7 @@
       {
         "selfId": 1554,
         "name": "Oppressed One a",
-        "coords": [
-          {
-            "locX": 55192,
-            "locY": -58762,
-            "locZ": -3284,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 2,
         "respawn": 30,
         "bias": 0,
@@ -32764,14 +32750,7 @@
       {
         "selfId": 1554,
         "name": "Oppressed One a",
-        "coords": [
-          {
-            "locX": 48043,
-            "locY": -57279,
-            "locZ": -2422,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 2,
         "respawn": 30,
         "bias": 0,
@@ -32817,14 +32796,7 @@
       {
         "selfId": 1554,
         "name": "Oppressed One a",
-        "coords": [
-          {
-            "locX": 50362,
-            "locY": -56050,
-            "locZ": -2699,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 2,
         "respawn": 30,
         "bias": 0,
@@ -32876,14 +32848,7 @@
       {
         "selfId": 1558,
         "name": "Bone Snatcher a",
-        "coords": [
-          {
-            "locX": 50376,
-            "locY": -61053,
-            "locZ": -2610,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 2,
         "respawn": 30,
         "bias": 0,
@@ -32929,14 +32894,7 @@
       {
         "selfId": 1558,
         "name": "Bone Snatcher a",
-        "coords": [
-          {
-            "locX": 53034,
-            "locY": -59997,
-            "locZ": -3044,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 1,
         "respawn": 30,
         "bias": 0,
@@ -32982,14 +32940,7 @@
       {
         "selfId": 1558,
         "name": "Bone Snatcher a",
-        "coords": [
-          {
-            "locX": 55192,
-            "locY": -58762,
-            "locZ": -3284,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 1,
         "respawn": 30,
         "bias": 0,
@@ -33035,14 +32986,7 @@
       {
         "selfId": 1558,
         "name": "Bone Snatcher a",
-        "coords": [
-          {
-            "locX": 51038,
-            "locY": -58760,
-            "locZ": -2864,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 1,
         "respawn": 30,
         "bias": 0,
@@ -33094,14 +33038,7 @@
       {
         "selfId": 1558,
         "name": "Bone Snatcher a",
-        "coords": [
-          {
-            "locX": 57896,
-            "locY": -56434,
-            "locZ": -3207,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 6,
         "respawn": 30,
         "bias": 0,
@@ -33153,14 +33090,7 @@
       {
         "selfId": 1575,
         "name": "Bone Grinder a",
-        "coords": [
-          {
-            "locX": 55684,
-            "locY": -48652,
-            "locZ": -3162,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 6,
         "respawn": 30,
         "bias": 0,
@@ -33206,14 +33136,7 @@
       {
         "selfId": 1575,
         "name": "Bone Grinder a",
-        "coords": [
-          {
-            "locX": 60410,
-            "locY": -46896,
-            "locZ": -2797,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 6,
         "respawn": 30,
         "bias": 0,
@@ -33259,14 +33182,7 @@
       {
         "selfId": 1575,
         "name": "Bone Grinder a",
-        "coords": [
-          {
-            "locX": 51834,
-            "locY": -43785,
-            "locZ": -2754,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 4,
         "respawn": 30,
         "bias": 0,
@@ -33312,14 +33228,7 @@
       {
         "selfId": 1575,
         "name": "Bone Grinder a",
-        "coords": [
-          {
-            "locX": 51067,
-            "locY": -39621,
-            "locZ": -2219,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 4,
         "respawn": 30,
         "bias": 0,
@@ -33365,14 +33274,7 @@
       {
         "selfId": 1584,
         "name": "Bone Scavenger a",
-        "coords": [
-          {
-            "locX": 56427,
-            "locY": -45098,
-            "locZ": -2815,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 3,
         "respawn": 30,
         "bias": 0,
@@ -33418,14 +33320,7 @@
       {
         "selfId": 1584,
         "name": "Bone Scavenger a",
-        "coords": [
-          {
-            "locX": 51067,
-            "locY": -39621,
-            "locZ": -2219,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 3,
         "respawn": 30,
         "bias": 0,
@@ -33471,14 +33366,7 @@
       {
         "selfId": 1584,
         "name": "Bone Scavenger a",
-        "coords": [
-          {
-            "locX": 47125,
-            "locY": -39344,
-            "locZ": -1822,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 2,
         "respawn": 30,
         "bias": 0,
@@ -33524,14 +33412,7 @@
       {
         "selfId": 1584,
         "name": "Bone Scavenger a",
-        "coords": [
-          {
-            "locX": 49748,
-            "locY": -36392,
-            "locZ": -1547,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 1,
         "respawn": 30,
         "bias": 0,
@@ -33577,14 +33458,7 @@
       {
         "selfId": 1584,
         "name": "Bone Scavenger a",
-        "coords": [
-          {
-            "locX": 54031,
-            "locY": -40113,
-            "locZ": -2505,
-            "head": 0
-          }
-        ],
+        "coords": [],
         "total": 1,
         "respawn": 30,
         "bias": 0,

@@ -7976,7 +7976,9 @@ mod tests {
         let world = LoadedWorldData::load_from_dir(&data_dir).expect("load real data dir");
         // 3,750 base data ids + 32 synthetic gatekeepers (4 late-town + 28
         // ziggurat) + 26 Seven Signs priests/guides + 4 newly added Mammon/dungeon
-        // NPCs (8111, 8112, 8113, 8126; 8092 already in base data) + 60 Festival
+        // NPCs (8111, 8112, 8113, 8126; 8092 already in base data; 8112 and Festival
+        // monster templates 12622..=12671 now load from c4_missing_active_npcs.json
+        // before load_seven_signs_npcs runs) + 60 Festival
         // monster templates + 6 synthetic Manor Managers (7996..=8000, 8058; 8402
         // is already in c4_goddard_rune.json) = 3,878. The overlay replaces
         // 12 existing placeholder rows, so the count is unchanged (no duplicate

@@ -174349,146 +174349,6 @@
     "bounds": [],
     "spawns": [
       {
-        "selfId": 1548,
-        "name": "Resurrected Knight",
-        "coords": [
-          {
-            "locX": 47300,
-            "locY": -58346,
-            "locZ": -2336,
-            "head": 29655
-          },
-          {
-            "locX": 47822,
-            "locY": -57091,
-            "locZ": -2496,
-            "head": 0
-          },
-          {
-            "locX": 48426,
-            "locY": -57447,
-            "locZ": -2822,
-            "head": 0
-          },
-          {
-            "locX": 48729,
-            "locY": -57625,
-            "locZ": -2822,
-            "head": 0
-          },
-          {
-            "locX": 49051,
-            "locY": -57981,
-            "locZ": -2728,
-            "head": 13613
-          },
-          {
-            "locX": 50668,
-            "locY": -56789,
-            "locZ": -3099,
-            "head": 0
-          },
-          {
-            "locX": 50750,
-            "locY": -56306,
-            "locZ": -2635,
-            "head": 14089
-          },
-          {
-            "locX": 50828,
-            "locY": -54706,
-            "locZ": -3071,
-            "head": 11121
-          },
-          {
-            "locX": 51070,
-            "locY": -56789,
-            "locZ": -3099,
-            "head": 0
-          },
-          {
-            "locX": 51170,
-            "locY": -57323,
-            "locZ": -3099,
-            "head": 0
-          }
-        ],
-        "total": 10,
-        "respawn": 30,
-        "bias": 0,
-        "period": "night"
-      },
-      {
-        "selfId": 1548,
-        "name": "Resurrected Knight",
-        "coords": [
-          {
-            "locX": 47300,
-            "locY": -58346,
-            "locZ": -2336,
-            "head": 29655
-          },
-          {
-            "locX": 47822,
-            "locY": -57091,
-            "locZ": -2496,
-            "head": 0
-          },
-          {
-            "locX": 48426,
-            "locY": -57447,
-            "locZ": -2822,
-            "head": 0
-          },
-          {
-            "locX": 48729,
-            "locY": -57625,
-            "locZ": -2822,
-            "head": 0
-          },
-          {
-            "locX": 49051,
-            "locY": -57981,
-            "locZ": -2728,
-            "head": 13613
-          },
-          {
-            "locX": 50668,
-            "locY": -56789,
-            "locZ": -3099,
-            "head": 0
-          },
-          {
-            "locX": 50750,
-            "locY": -56306,
-            "locZ": -2635,
-            "head": 14089
-          },
-          {
-            "locX": 50828,
-            "locY": -54706,
-            "locZ": -3071,
-            "head": 11121
-          },
-          {
-            "locX": 51070,
-            "locY": -56789,
-            "locZ": -3099,
-            "head": 0
-          },
-          {
-            "locX": 51170,
-            "locY": -57323,
-            "locZ": -3099,
-            "head": 0
-          }
-        ],
-        "total": 7,
-        "respawn": 30,
-        "bias": 0,
-        "period": "day"
-      },
-      {
         "selfId": 1551,
         "name": "Resurrected Guard",
         "coords": [
@@ -174887,112 +174747,6 @@
         "respawn": 30,
         "bias": 0,
         "period": "night"
-      },
-      {
-        "selfId": 1553,
-        "name": "Trampled Man",
-        "coords": [
-          {
-            "locX": 48127,
-            "locY": -58500,
-            "locZ": -2669,
-            "head": 0
-          },
-          {
-            "locX": 48325,
-            "locY": -57700,
-            "locZ": -2636,
-            "head": 0
-          },
-          {
-            "locX": 48665,
-            "locY": -56346,
-            "locZ": -2672,
-            "head": 0
-          },
-          {
-            "locX": 49084,
-            "locY": -56652,
-            "locZ": -2625,
-            "head": 0
-          },
-          {
-            "locX": 49209,
-            "locY": -55832,
-            "locZ": -2669,
-            "head": 0
-          },
-          {
-            "locX": 49286,
-            "locY": -57626,
-            "locZ": -2692,
-            "head": 0
-          },
-          {
-            "locX": 49793,
-            "locY": -59267,
-            "locZ": -2688,
-            "head": 0
-          },
-          {
-            "locX": 49833,
-            "locY": -56757,
-            "locZ": -2586,
-            "head": 0
-          },
-          {
-            "locX": 49876,
-            "locY": -55365,
-            "locZ": -2683,
-            "head": 0
-          },
-          {
-            "locX": 50183,
-            "locY": -58715,
-            "locZ": -2766,
-            "head": 0
-          },
-          {
-            "locX": 50362,
-            "locY": -60677,
-            "locZ": -2680,
-            "head": 0
-          },
-          {
-            "locX": 51005,
-            "locY": -61221,
-            "locZ": -2690,
-            "head": 0
-          },
-          {
-            "locX": 51137,
-            "locY": -58952,
-            "locZ": -2860,
-            "head": 0
-          },
-          {
-            "locX": 51849,
-            "locY": -60206,
-            "locZ": -2883,
-            "head": 0
-          },
-          {
-            "locX": 52404,
-            "locY": -59630,
-            "locZ": -2947,
-            "head": 0
-          },
-          {
-            "locX": 53574,
-            "locY": -59686,
-            "locZ": -3168,
-            "head": 0
-          }
-        ],
-        "total": 6,
-        "respawn": 30,
-        "bias": 0,
-        "period": "day"
       },
       {
         "selfId": 1555,
@@ -308721,6 +308475,288 @@
         "total": 1,
         "respawn": 28,
         "bias": 0
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_01_oppressed_one_day",
+    "bounds": [
+      {
+        "locX": 51088,
+        "locY": -61979,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 51906,
+        "locY": -61281,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 51096,
+        "locY": -60374,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 49342,
+        "locY": -60066,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 48950,
+        "locY": -60699,
+        "minZ": -2885,
+        "maxZ": -2335
+      },
+      {
+        "locX": 49872,
+        "locY": -61921,
+        "minZ": -2885,
+        "maxZ": -2335
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1553,
+        "name": "Trampled Man",
+        "coords": [],
+        "total": 3,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_04_oppressed_one_day",
+    "bounds": [
+      {
+        "locX": 50875,
+        "locY": -59952,
+        "minZ": -3364,
+        "maxZ": -2364
+      },
+      {
+        "locX": 53186,
+        "locY": -58121,
+        "minZ": -3364,
+        "maxZ": -2364
+      },
+      {
+        "locX": 52429,
+        "locY": -57584,
+        "minZ": -3364,
+        "maxZ": -2364
+      },
+      {
+        "locX": 49356,
+        "locY": -58742,
+        "minZ": -3364,
+        "maxZ": -2364
+      },
+      {
+        "locX": 49343,
+        "locY": -59399,
+        "minZ": -3364,
+        "maxZ": -2364
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1553,
+        "name": "Trampled Man",
+        "coords": [],
+        "total": 3,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_05_reanimated_knight_day",
+    "bounds": [
+      {
+        "locX": 47991,
+        "locY": -58773,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 49889,
+        "locY": -57367,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 48562,
+        "locY": -55344,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 47061,
+        "locY": -56908,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 46714,
+        "locY": -58004,
+        "minZ": -2822,
+        "maxZ": -2022
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1548,
+        "name": "Resurrected Knight",
+        "coords": [],
+        "total": 5,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_06_reanimated_knight_day",
+    "bounds": [
+      {
+        "locX": 49958,
+        "locY": -57323,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 51530,
+        "locY": -57076,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 51827,
+        "locY": -55793,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 49874,
+        "locY": -54770,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 48623,
+        "locY": -55290,
+        "minZ": -3099,
+        "maxZ": -2299
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1548,
+        "name": "Resurrected Knight",
+        "coords": [],
+        "total": 2,
+        "respawn": 30,
+        "bias": 0,
+        "period": "day"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_05_reanimated_knight_night",
+    "bounds": [
+      {
+        "locX": 47991,
+        "locY": -58773,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 49889,
+        "locY": -57367,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 48562,
+        "locY": -55344,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 47061,
+        "locY": -56908,
+        "minZ": -2822,
+        "maxZ": -2022
+      },
+      {
+        "locX": 46714,
+        "locY": -58004,
+        "minZ": -2822,
+        "maxZ": -2022
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1548,
+        "name": "Resurrected Knight",
+        "coords": [],
+        "total": 5,
+        "respawn": 30,
+        "bias": 0,
+        "period": "night"
+      }
+    ]
+  },
+  {
+    "selfId": "c4_fod_rune09_2116_06_reanimated_knight_night",
+    "bounds": [
+      {
+        "locX": 49958,
+        "locY": -57323,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 51530,
+        "locY": -57076,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 51827,
+        "locY": -55793,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 49874,
+        "locY": -54770,
+        "minZ": -3099,
+        "maxZ": -2299
+      },
+      {
+        "locX": 48623,
+        "locY": -55290,
+        "minZ": -3099,
+        "maxZ": -2299
+      }
+    ],
+    "spawns": [
+      {
+        "selfId": 1548,
+        "name": "Resurrected Knight",
+        "coords": [],
+        "total": 5,
+        "respawn": 30,
+        "bias": 0,
+        "period": "night"
       }
     ]
   }
