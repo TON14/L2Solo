@@ -1467,9 +1467,9 @@
         "audit": "data/Npcs/Skills"
       },
       "expected": {
-        "fileCount": 74,
-        "bindingCount": 9627,
-        "uniqueNpcIds": 2316,
+        "fileCount": 75,
+        "bindingCount": 13596,
+        "uniqueNpcIds": 3419,
         "skillDefCount": 56,
         "skillDefIds": [
           4001,

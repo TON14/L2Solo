@@ -199,8 +199,8 @@ mod tests {
         assert!(!is_manor_config_window_open(71_940_000));
         assert!(is_manor_config_window_open(21_540_000));
         assert!(!is_manor_config_window_open(21_600_000));
-        assert_eq!(evaluate_manor_turnover(72_001_000, 86_400_000, 72_360_000), (-86_400_000, 0));
-        assert_eq!(evaluate_manor_turnover(72_360_000, 86_400_000, 72_360_000), (0, 86_400_000));
+        assert_eq!(evaluate_manor_turnover(72_001_000, 86_400_000, 72_300_000), (-86_400_000, 0));
+        assert_eq!(evaluate_manor_turnover(72_300_000, 86_400_000, 72_300_000), (0, 86_400_000));
         assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).1, 1);
         assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).2, 0);
         assert_eq!(evaluate_manor_settlement(1000, 0, 0, 2).1, 1);
@@ -453,7 +453,7 @@ pub fn manor_configure_allowed_at(
     window_ok && qty_ok && price_ok && reward_ok
 }
 
-/// Evaluates daily manor turnover offsets relative to `boundary_ms` (`20:06`).
+/// Evaluates daily manor turnover offsets relative to `boundary_ms` (`20:05`).
 #[inline]
 pub fn evaluate_manor_turnover(now_ms: i64, day_ms: i64, boundary_ms: i64) -> (i64, i64) {
     if day_ms <= 0 {

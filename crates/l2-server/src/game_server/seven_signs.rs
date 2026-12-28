@@ -441,10 +441,22 @@ impl SevenSignsState {
     }
 
     fn status_page4(&self, page: u8) -> Vec<u8> {
-        let decided = self.period >= SSQ_RESULTS;
-        let outcome_winner = if decided { self.winner } else { 0 };
-        let outcome_owners = self.owners;
-        let prior = self.previous_owners.unwrap_or(self.owners);
+        let (outcome_winner, outcome_owners, prior) = match self.period {
+            SSQ_COMPETE => {
+                let live = compute_standings(
+                    &self.core_records(),
+                    &self.core_festival_records(),
+                    self.owners,
+                );
+                (live.winner, live.owners, self.owners)
+            }
+            p if p >= SSQ_RESULTS => (
+                self.winner,
+                self.owners,
+                self.previous_owners.unwrap_or(self.owners),
+            ),
+            _ => (0, [0; 4], self.owners),
+        };
         let mut seal_owners = [0u8; 3];
         let mut messages = [0u16; 3];
         for seal in 1..=3usize {
@@ -6080,5 +6092,123 @@ mod tests {
             q_ok.contains("bypass -h quest 635 passage"),
             "Quest bypass should offer Q635 passage link with fragment held: {q_ok}"
         );
+    }
+
+    #[test]
+    fn ssq_status_page4_and_default_max_contribution_controls() {
+        // Default cap check: 1,000,000 points per cycle; enforce positive & negative controls.
+        let cfg = SevenSignsConfig::default();
+        assert_eq!(cfg.max_contribution, 1_000_000);
+        let ok = ssq_core::evaluate_stone_exchange(
+            SSQ_COMPETE,
+            0,
+            SIDE_DAWN,
+            SIDE_DAWN,
+            ssq_core::SEAL_AVARICE,
+            0,
+            "contribute",
+            ssq_core::SEAL_STONE_RED,
+            100_000,
+            0,
+            0,
+            0,
+            cfg.max_contribution,
+        );
+        assert!(ok.is_ok(), "100,000 red stones = 1,000,000 pts must be accepted");
+        let over = ssq_core::evaluate_stone_exchange(
+            SSQ_COMPETE,
+            0,
+            SIDE_DAWN,
+            SIDE_DAWN,
+            ssq_core::SEAL_AVARICE,
+            0,
+            "contribute",
+            ssq_core::SEAL_STONE_RED,
+            1,
+            cfg.max_contribution,
+            cfg.max_contribution,
+            0,
+            cfg.max_contribution,
+        );
+        assert_eq!(over.unwrap_err(), "contribution_limit");
+
+        let parse_page4 = |pkt: &[u8]| -> (u8, u8, u8, [(u8, u8, u16); 3]) {
+            let mut r = PacketReader::new(pkt);
+            assert_eq!(r.opcode(), Some(0xf5));
+            let page = r.read_c().unwrap();
+            let period = r.read_c().unwrap();
+            let winner = r.read_c().unwrap();
+            let count = r.read_c().unwrap();
+            assert_eq!(count, 3);
+            let mut seals = [(0u8, 0u8, 0u16); 3];
+            for entry in &mut seals {
+                let sid = r.read_c().unwrap();
+                let owner = r.read_c().unwrap();
+                let msg = r.read_h().unwrap() as u16;
+                assert_eq!(r.read_h().unwrap(), 0);
+                *entry = (sid, owner, msg);
+            }
+            (page, period, winner, seals)
+        };
+
+        // Positive control during SSQ_COMPETE: live standings project winner & seal messages.
+        let mut st = competing_state();
+        st.owners = [0, SIDE_DUSK, 0, SIDE_DUSK];
+        // Dusk voters: seal 1 -> 1/10 (10%, retain -> 1289), seal 2 -> 4/10 (40%, claim -> 1290),
+        // seal 3 -> 0/10 (0%, lost -> 1291); Dawn voter gives fewer points so Dusk leads.
+        for id in 1..=10 {
+            let seal = match id {
+                1 => ssq_core::SEAL_AVARICE,
+                2..=5 => ssq_core::SEAL_GNOSIS,
+                _ => 0,
+            };
+            st.players.insert(
+                id,
+                SsqPlayer {
+                    side: SIDE_DUSK,
+                    seal,
+                    contribution: 100,
+                    ..SsqPlayer::default()
+                },
+            );
+        }
+        st.players.insert(
+            99,
+            SsqPlayer {
+                side: SIDE_DAWN,
+                seal: ssq_core::SEAL_STRIFE,
+                contribution: 50,
+                ..SsqPlayer::default()
+            },
+        );
+        let (page, period, winner, seals) = parse_page4(&st.status_packet(0, 4, 0));
+        assert_eq!((page, period, winner), (4, SSQ_COMPETE, SIDE_DUSK));
+        assert_eq!(seals[0], (1, SIDE_DUSK, 1289)); // retained (>= 10%)
+        assert_eq!(seals[1], (2, SIDE_DUSK, 1290)); // claimed (>= 35%)
+        assert_eq!(seals[2], (3, 0, 1291)); // lost (< 10%)
+
+        // Negative control during SSQ_COMPETE: claim under 35% returns 1292 with owner 0.
+        st.owners = [0, 0, 0, 0];
+        st.players.get_mut(&2).unwrap().seal = 0; // seal 2 drops to 3/10 (30% < 35%)
+        let (_, _, winner2, seals2) = parse_page4(&st.status_packet(0, 4, 0));
+        assert_eq!(winner2, SIDE_DUSK);
+        assert_eq!(seals2[1], (2, 0, 1292));
+
+        // Negative control during SSQ_PREPARE: winner and outcome owners are gated to 0
+        // (even when prior-cycle owners are non-zero) and all messages are 1294.
+        st.owners = [0, SIDE_DUSK, SIDE_DAWN, SIDE_DUSK];
+        st.period = SSQ_PREPARE;
+        let (_, p_prep, w_prep, s_prep) = parse_page4(&st.status_packet(0, 4, 0));
+        assert_eq!((p_prep, w_prep), (SSQ_PREPARE, 0));
+        assert_eq!(s_prep, [(1, 0, 1294), (2, 0, 1294), (3, 0, 1294)]);
+
+        // Decided periods (SSQ_RESULTS / SSQ_VALIDATE) report stored winner/owners vs previous_owners.
+        st.period = SSQ_VALIDATE;
+        st.winner = SIDE_DAWN;
+        st.previous_owners = Some([0, SIDE_DAWN, 0, SIDE_DAWN]);
+        st.owners = [0, SIDE_DAWN, SIDE_DAWN, 0];
+        let (_, p_val, w_val, s_val) = parse_page4(&st.status_packet(0, 4, 0));
+        assert_eq!((p_val, w_val), (SSQ_VALIDATE, SIDE_DAWN));
+        assert_eq!(s_val, [(1, SIDE_DAWN, 1289), (2, SIDE_DAWN, 1290), (3, 0, 1291)]);
     }
 }

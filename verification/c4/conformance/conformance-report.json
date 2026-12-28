@@ -7,12 +7,12 @@
     "timestamps": false,
     "inputs": {
       "mapping.json": {
-        "sha256": "318cb4d05bbeb95bfbac124b90150169c9e95a189e90a72e77ec670f01dcb6e9",
-        "bytes": 627308
+        "sha256": "7ba6cf5b4e6be5feae4b48682616eb449dac0c20d8ade36ac97957728f056154",
+        "bytes": 627330
       },
       "adapter-results.json": {
-        "sha256": "a1d04c260ae5b32093f15438592d12200c87a2bc480319a902cf62198c184aeb",
-        "bytes": 64947
+        "sha256": "b04140214accf8df125da4195c21e803a2111bbdd3f64019003bf1a085790749",
+        "bytes": 64950
       },
       "existing-test-results.json": {
         "sha256": "e375d5afbd0b06034ed09f507a99f96e9c4a576566af6c94a265c17cac3466fa",
@@ -23,8 +23,8 @@
         "bytes": 10506
       },
       "runtime-wiring.json": {
-        "sha256": "366809bd22638cf59453c45eff1a75ab46a22b6146a003ca3ffc9d4d3c779a52",
-        "bytes": 114797
+        "sha256": "a8c3ab9104d65abf2f0fe299a3f016c38b70c8212aa52c250b5c082adda2d9eb",
+        "bytes": 114828
       },
       "handoff-notes.md": {
         "sha256": "fe861659ea4e87a75c44a74d4f30940d46028f0642e0963eba48bc81d8af410e",
@@ -76,10 +76,10 @@
     },
     "oracleVectors": {
       "files": 103,
-      "total": 7519,
-      "adapterHandled": 7446,
-      "adapterSupported": 7446,
-      "adapterPass": 7446,
+      "total": 7529,
+      "adapterHandled": 7456,
+      "adapterSupported": 7456,
+      "adapterPass": 7456,
       "adapterFail": 0,
       "adapterUnsupported": 0,
       "executableByExistingOracleTests": 638,
@@ -104,18 +104,18 @@
         "vectorsUpperBound": 498
       },
       "union": {
-        "lowerBound": 7497,
-        "upperBound": 7497,
+        "lowerBound": 7507,
+        "upperBound": 7507,
         "exact": true
       },
       "coverage": {
         "adapterVerdictPct": 99.03,
         "adapterHandledPct": 99.03,
-        "existingOracleTestsPct": 7.3,
+        "existingOracleTestsPct": 7.29,
         "combinedLowerBoundPct": 99.71,
         "combinedUpperBoundPct": 99.71
       },
-      "definition": "Oracle vectors are the committed vectors in verification/c4/oracle-vectors (103 files, 7519 vectors). adapterHandled = vectors handed to Rust adapters, including Unsupported outcomes (runner totals.executed). adapterSupported = vectors that received an adapter verdict (pass + fail); coverage percentages use adapterSupported / total, never adapterHandled. executedByExistingOracleTests = rule vectors actually executed by existing oracle-corpus tests that ran in existing-test-results.json (mapping executor.oracleVectorsExecutable = sum of existing-test-coverage vectorsByRule; filtered tests count only what they execute, e.g. karma-exp-wash.json 16 file vectors -> 2 executed); executableByExistingOracleTests/fileLevelByExistingOracleTests = rule vectors in the linked oracle files before filtering (mapping executor.oracleVectorsFileLevel). Reported separately from adapters. union lower/upper bounds are summed per rule as max(adapterSupported, existingOracleExecuted) and min(total, adapterSupported + existingOracleExecuted); they are exact when no rule mixes partial existing coverage with adapter verdicts. Overlap between adapter-supported and existing-oracle-covered vectors is bounded per rule by max(0, a+e-total)..min(a,e). adapterSupported + existingExecuted is never treated as additive when overlap rules exist."
+      "definition": "Oracle vectors are the committed vectors in verification/c4/oracle-vectors (103 files, 7529 vectors). adapterHandled = vectors handed to Rust adapters, including Unsupported outcomes (runner totals.executed). adapterSupported = vectors that received an adapter verdict (pass + fail); coverage percentages use adapterSupported / total, never adapterHandled. executedByExistingOracleTests = rule vectors actually executed by existing oracle-corpus tests that ran in existing-test-results.json (mapping executor.oracleVectorsExecutable = sum of existing-test-coverage vectorsByRule; filtered tests count only what they execute, e.g. karma-exp-wash.json 16 file vectors -> 2 executed); executableByExistingOracleTests/fileLevelByExistingOracleTests = rule vectors in the linked oracle files before filtering (mapping executor.oracleVectorsFileLevel). Reported separately from adapters. union lower/upper bounds are summed per rule as max(adapterSupported, existingOracleExecuted) and min(total, adapterSupported + existingOracleExecuted); they are exact when no rule mixes partial existing coverage with adapter verdicts. Overlap between adapter-supported and existing-oracle-covered vectors is bounded per rule by max(0, a+e-total)..min(a,e). adapterSupported + existingExecuted is never treated as additive when overlap rules exist."
     },
     "existingTests": {
       "binaries": 6,
@@ -134,11 +134,11 @@
       "rulesWithFailures": 0,
       "rulesWithUnsupported": 0,
       "rulesAllUnsupported": 0,
-      "vectors": 7519,
-      "executed": 7446,
-      "supported": 7446,
+      "vectors": 7529,
+      "executed": 7456,
+      "supported": 7456,
       "rulesWithAdapterExecution": 313,
-      "pass": 7446,
+      "pass": 7456,
       "fail": 0,
       "unsupported": 0
     },
@@ -545,20 +545,20 @@
         "not-executed": 0
       },
       "oracleVectors": {
-        "total": 7519,
+        "total": 7529,
         "executableByExistingOracleTests": 638,
         "executedByExistingOracleTests": 549,
-        "adapterHandled": 7446,
-        "adapterSupported": 7446,
-        "unionLowerBound": 7497,
-        "unionUpperBound": 7497
+        "adapterHandled": 7456,
+        "adapterSupported": 7456,
+        "unionLowerBound": 7507,
+        "unionUpperBound": 7507
       },
       "adapter": {
         "rulesWithAdapter": 313,
         "rulesExecuted": 313,
-        "supported": 7446,
-        "executed": 7446,
-        "pass": 7446,
+        "supported": 7456,
+        "executed": 7456,
+        "pass": 7456,
         "fail": 0,
         "unsupported": 0,
         "allUnsupportedRules": 0
@@ -931,20 +931,20 @@
         "not-executed": 0
       },
       "oracleVectors": {
-        "total": 868,
+        "total": 878,
         "executableByExistingOracleTests": 296,
         "executedByExistingOracleTests": 296,
-        "adapterHandled": 868,
-        "adapterSupported": 868,
-        "unionLowerBound": 868,
-        "unionUpperBound": 868
+        "adapterHandled": 878,
+        "adapterSupported": 878,
+        "unionLowerBound": 878,
+        "unionUpperBound": 878
       },
       "adapter": {
         "rulesWithAdapter": 43,
         "rulesExecuted": 43,
-        "supported": 868,
-        "executed": 868,
-        "pass": 868,
+        "supported": 878,
+        "executed": 878,
+        "pass": 878,
         "fail": 0,
         "unsupported": 0,
         "allUnsupportedRules": 0
@@ -1140,10 +1140,10 @@
   },
   "oracleVectors": {
     "files": 103,
-    "total": 7519,
-    "adapterHandled": 7446,
-    "adapterSupported": 7446,
-    "adapterPass": 7446,
+    "total": 7529,
+    "adapterHandled": 7456,
+    "adapterSupported": 7456,
+    "adapterPass": 7456,
     "adapterFail": 0,
     "adapterUnsupported": 0,
     "executableByExistingOracleTests": 638,
@@ -1168,18 +1168,18 @@
       "vectorsUpperBound": 498
     },
     "union": {
-      "lowerBound": 7497,
-      "upperBound": 7497,
+      "lowerBound": 7507,
+      "upperBound": 7507,
       "exact": true
     },
     "coverage": {
       "adapterVerdictPct": 99.03,
       "adapterHandledPct": 99.03,
-      "existingOracleTestsPct": 7.3,
+      "existingOracleTestsPct": 7.29,
       "combinedLowerBoundPct": 99.71,
       "combinedUpperBoundPct": 99.71
     },
-    "definition": "Oracle vectors are the committed vectors in verification/c4/oracle-vectors (103 files, 7519 vectors). adapterHandled = vectors handed to Rust adapters, including Unsupported outcomes (runner totals.executed). adapterSupported = vectors that received an adapter verdict (pass + fail); coverage percentages use adapterSupported / total, never adapterHandled. executedByExistingOracleTests = rule vectors actually executed by existing oracle-corpus tests that ran in existing-test-results.json (mapping executor.oracleVectorsExecutable = sum of existing-test-coverage vectorsByRule; filtered tests count only what they execute, e.g. karma-exp-wash.json 16 file vectors -> 2 executed); executableByExistingOracleTests/fileLevelByExistingOracleTests = rule vectors in the linked oracle files before filtering (mapping executor.oracleVectorsFileLevel). Reported separately from adapters. union lower/upper bounds are summed per rule as max(adapterSupported, existingOracleExecuted) and min(total, adapterSupported + existingOracleExecuted); they are exact when no rule mixes partial existing coverage with adapter verdicts. Overlap between adapter-supported and existing-oracle-covered vectors is bounded per rule by max(0, a+e-total)..min(a,e). adapterSupported + existingExecuted is never treated as additive when overlap rules exist."
+    "definition": "Oracle vectors are the committed vectors in verification/c4/oracle-vectors (103 files, 7529 vectors). adapterHandled = vectors handed to Rust adapters, including Unsupported outcomes (runner totals.executed). adapterSupported = vectors that received an adapter verdict (pass + fail); coverage percentages use adapterSupported / total, never adapterHandled. executedByExistingOracleTests = rule vectors actually executed by existing oracle-corpus tests that ran in existing-test-results.json (mapping executor.oracleVectorsExecutable = sum of existing-test-coverage vectorsByRule; filtered tests count only what they execute, e.g. karma-exp-wash.json 16 file vectors -> 2 executed); executableByExistingOracleTests/fileLevelByExistingOracleTests = rule vectors in the linked oracle files before filtering (mapping executor.oracleVectorsFileLevel). Reported separately from adapters. union lower/upper bounds are summed per rule as max(adapterSupported, existingOracleExecuted) and min(total, adapterSupported + existingOracleExecuted); they are exact when no rule mixes partial existing coverage with adapter verdicts. Overlap between adapter-supported and existing-oracle-covered vectors is bounded per rule by max(0, a+e-total)..min(a,e). adapterSupported + existingExecuted is never treated as additive when overlap rules exist."
   },
   "existingTests": {
     "binaries": [
@@ -1278,11 +1278,11 @@
     "rulesWithFailures": 0,
     "rulesWithUnsupported": 0,
     "rulesAllUnsupported": 0,
-    "vectors": 7519,
-    "executed": 7446,
-    "supported": 7446,
+    "vectors": 7529,
+    "executed": 7456,
+    "supported": 7456,
     "rulesWithAdapterExecution": 313,
-    "pass": 7446,
+    "pass": 7456,
     "fail": 0,
     "unsupported": 0
   },
@@ -16787,14 +16787,14 @@
     {
       "ruleId": "aggro.spawn_grace",
       "domain": "D4",
-      "title": "10-second spawn aggro grace for attackable NPCs",
+      "title": "Discrete 3-to-7-second spawn aggro grace for attackable NPCs",
       "conformanceClass": "vector-executable",
       "handoffPriority": "none",
       "classification": "proven",
       "leanStatus": "proven",
       "issue": null,
       "knownDivergences": 0,
-      "reason": "vector-executable: l2-c4-conformance adapter supported 4/4 vectors (pass 4, fail 0, unsupported 0).",
+      "reason": "vector-executable: l2-c4-conformance adapter supported 14/14 vectors (pass 14, fail 0, unsupported 0).",
       "rustImpl": {
         "pureCore": [
           "crates/l2-hot-world-core/src/aosoa.rs::sweep_aggro"
@@ -16808,16 +16808,16 @@
       "executed": true,
       "status": "pass",
       "reasons": [
-        "adapter: 4/4 vector(s) passed"
+        "adapter: 14/14 vector(s) passed"
       ],
       "oracleVectors": {
-        "total": 4,
+        "total": 14,
         "executableByExistingOracleTests": 0,
         "executedByExistingOracleTests": 0,
-        "adapterHandled": 4,
-        "adapterSupported": 4,
-        "unionLowerBound": 4,
-        "unionUpperBound": 4
+        "adapterHandled": 14,
+        "adapterSupported": 14,
+        "unionLowerBound": 14,
+        "unionUpperBound": 14
       },
       "oracleFiles": [
         "oracle-vectors/aggro-detection.json"
@@ -16833,10 +16833,10 @@
       "adapter": {
         "expected": true,
         "hasAdapter": true,
-        "vectors": 4,
-        "executed": 4,
-        "supported": 4,
-        "pass": 4,
+        "vectors": 14,
+        "executed": 14,
+        "supported": 14,
+        "pass": 14,
         "fail": 0,
         "unsupported": 0,
         "allUnsupported": false
