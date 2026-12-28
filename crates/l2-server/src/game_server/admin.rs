@@ -53,9 +53,32 @@ pub(super) const TEMPLE_PRIEST_IDS: &[u32] = &[
     7857, 7858, 7859, 7860, 7861, // Aden
 ];
 
+/// Additional Chronicle 4 skill-trainer NPC ids whose template kind/title do not
+/// match guild-master or temple-priest predicates (mainland/Dwarven blacksmiths
+/// and specialty coaches that offer skill learning without class transfer or clan services).
+pub(super) const EXTRA_SKILL_TRAINER_IDS: &[u32] = &[
+    7298, // Blacksmith Pinter (Gludio)
+    7300, // Blacksmith Pushkin (Giran)
+    7317, // Blacksmith Kluto (Gludin)
+    7458, // Blacksmith Poitan (Dion)
+    7471, // Blacksmith Rupio (Giran)
+    7526, // Blacksmith Brunon (Dwarven Village)
+    7527, // Blacksmith Silvera (Dwarven Village)
+    7678, // Blacksmith Helton (Oren)
+    7688, // Blacksmith Duning (Hunters Village)
+    7835, // Lich King Icarus (Hardin's Academy)
+    7846, // Blacksmith Wilbert (Aden)
+    8582, // Dark Knight Mordred (Hardin's Academy)
+];
+
 #[inline]
 pub(super) fn is_temple_priest(npc_self_id: u32) -> bool {
     TEMPLE_PRIEST_IDS.contains(&npc_self_id)
+}
+
+#[inline]
+pub(super) fn is_extra_skill_trainer(npc_self_id: u32) -> bool {
+    EXTRA_SKILL_TRAINER_IDS.contains(&npc_self_id)
 }
 
 #[inline]

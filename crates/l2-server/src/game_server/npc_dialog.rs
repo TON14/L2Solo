@@ -1251,7 +1251,8 @@ fn show_default_talk(
     }
 
     let is_trainer = super::admin::is_skill_trainer_npc(npc_kind, npc_title)
-        || super::admin::is_temple_priest(npc_self_id);
+        || super::admin::is_temple_priest(npc_self_id)
+        || super::admin::is_extra_skill_trainer(npc_self_id);
     if is_trainer && !html.to_ascii_lowercase().contains("bypass -h skill-learn") {
         html = inject_before_body_end(
             &html,
@@ -2287,6 +2288,147 @@ mod tests {
             failures.len(),
             TALK_RANGE,
             failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn extra_skill_trainers_and_castle_warehouse_keepers_work() {
+        let (_tmp, runtime, conn_id, _lector_id) = test_runtime_with_real_data();
+        let mut state = runtime.state.lock().unwrap();
+        let char_id = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id as u32))
+            .expect("actor");
+        let (ax, ay, az) = state
+            .hot_world
+            .get_entity(char_id)
+            .map(|s| (s.x as i32, s.y as i32, s.z as i32))
+            .expect("actor pos");
+
+        let read_html = |out: &[OutboundCmd]| -> String {
+            let pkts = extract_packets(out);
+            let body = pkts
+                .iter()
+                .find(|p| p.first() == Some(&0x0f))
+                .expect("expected NpcHtmlMessage");
+            decode_npc_html(body).1
+        };
+
+        for &id in super::super::admin::EXTRA_SKILL_TRAINER_IDS {
+            let tmpl = runtime
+                .world_data
+                .npc_templates
+                .get(&id)
+                .unwrap_or_else(|| panic!("missing template {id}"));
+            let oid = super::super::teleport::tests::spawn_npc_in_world(
+                &runtime.world_data,
+                &mut state,
+                id,
+                ax,
+                ay,
+                az,
+            );
+            let mut talk_out = Vec::new();
+            on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, oid, &mut talk_out);
+            let html = read_html(&talk_out);
+            assert!(
+                html.contains("bypass -h skill-learn"),
+                "trainer {id} ({}) must expose skill-learn: {html}",
+                tmpl.name
+            );
+            assert!(
+                !html.contains("change-class")
+                    && !html.contains("clan menu")
+                    && !html.contains("subclass"),
+                "trainer {id} ({}) must not expose class-transfer/clan/subclass: {html}",
+                tmpl.name
+            );
+            let mut learn_out = Vec::new();
+            super::super::skills_list::handle_bypass_skill_learn(
+                &runtime,
+                &mut state,
+                conn_id,
+                &["skill-learn"],
+                &mut learn_out,
+            );
+            assert!(
+                extract_packets(&learn_out)
+                    .iter()
+                    .any(|p| p.first() == Some(&0x8a)),
+                "trainer {id} ({}) must serve AquireSkillList (0x8a)",
+                tmpl.name
+            );
+        }
+
+        // Negative controls: starting-village blacksmiths that do not teach skills in C4.
+        for id in [7283u32, 7307, 7363, 7564] {
+            let oid = super::super::teleport::tests::spawn_npc_in_world(
+                &runtime.world_data,
+                &mut state,
+                id,
+                ax,
+                ay,
+                az,
+            );
+            let mut talk_out = Vec::new();
+            on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, oid, &mut talk_out);
+            let html = read_html(&talk_out);
+            assert!(
+                !html.contains("skill-learn"),
+                "non-trainer blacksmith {id} must not expose skill-learn: {html}"
+            );
+            let mut learn_out = Vec::new();
+            super::super::skills_list::handle_bypass_skill_learn(
+                &runtime,
+                &mut state,
+                conn_id,
+                &["skill-learn"],
+                &mut learn_out,
+            );
+            assert!(
+                extract_packets(&learn_out)
+                    .iter()
+                    .any(|p| p.first() == Some(&0x25)),
+                "non-trainer blacksmith {id} must reject skill-learn with ActionFailed (0x25)"
+            );
+        }
+
+        // Castle warehouse keepers expose warehouse deposit/withdraw dialogs.
+        for &id in l2_items_core::eligibility::CASTLE_WAREHOUSE_KEEPER_NPC_IDS {
+            let oid = super::super::teleport::tests::spawn_npc_in_world(
+                &runtime.world_data,
+                &mut state,
+                id,
+                ax,
+                ay,
+                az,
+            );
+            let mut talk_out = Vec::new();
+            on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, oid, &mut talk_out);
+            let html = read_html(&talk_out);
+            assert!(
+                html.contains("bypass -h warehouse deposit")
+                    && html.contains("bypass -h warehouse withdraw"),
+                "castle warehouse keeper {id} must expose warehouse deposit/withdraw: {html}"
+            );
+        }
+
+        // Negative control: Arena Cp Booster B (8226) does not expose warehouse in C4.
+        let oid_8226 = super::super::teleport::tests::spawn_npc_in_world(
+            &runtime.world_data,
+            &mut state,
+            8226,
+            ax,
+            ay,
+            az,
+        );
+        let mut out_8226 = Vec::new();
+        on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, oid_8226, &mut out_8226);
+        let html_8226 = read_html(&out_8226);
+        assert!(
+            !html_8226.contains("warehouse deposit"),
+            "arena cp booster B (8226) must not expose warehouse: {html_8226}"
         );
     }
 }

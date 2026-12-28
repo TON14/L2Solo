@@ -23,7 +23,8 @@ use crate::data_loader::LoadedWorldData;
 use crate::persistence::{AcquireSkillError, ItemRecord, NewSkillSpec};
 
 use super::admin::{
-    broadcast_char_info_to_viewers, class_lineage, is_skill_trainer_npc, is_temple_priest,
+    broadcast_char_info_to_viewers, class_lineage, is_extra_skill_trainer, is_skill_trainer_npc,
+    is_temple_priest,
 };
 use super::packets::build_items_list_sorted_packet;
 use super::progression::{
@@ -150,6 +151,7 @@ fn nearby_trainer_npc(state: &WorldState, conn_id: u64) -> Option<(u32, u32)> {
     let (npc_obj_id, npc_self_id) = has_nearby_talk_npc(state, conn_id)?;
     let npc = state.npc_world.npcs.get(&npc_obj_id)?;
     if is_temple_priest(npc_self_id)
+        || is_extra_skill_trainer(npc_self_id)
         || is_skill_trainer_npc(&npc.template.kind, &npc.template.title)
     {
         Some((npc_obj_id, npc_self_id))
