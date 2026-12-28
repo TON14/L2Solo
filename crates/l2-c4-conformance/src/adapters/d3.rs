@@ -7244,17 +7244,17 @@ mod w6_d3_closure_tests {
         let dtm_pos = json!({
             "inputs": { "audit": "loaded_npc_passive_modifiers" },
             "expected": {
-                "passiveModifiedTemplates": 1204,
+                "passiveModifiedTemplates": 1327,
                 "modifierKeyTemplateCounts": {
-                    "bowWpnVuln": 325,
-                    "holyVuln": 557,
-                    "fireVuln": 147,
-                    "darkVuln": 319,
-                    "daggerWpnVuln": 140,
-                    "bluntWpnVuln": 290,
-                    "windVuln": 119,
+                    "bowWpnVuln": 384,
+                    "holyVuln": 588,
+                    "fireVuln": 155,
+                    "darkVuln": 346,
+                    "daggerWpnVuln": 155,
+                    "bluntWpnVuln": 322,
+                    "windVuln": 129,
                     "earthVuln": 12,
-                    "waterVuln": 32
+                    "waterVuln": 34
                 },
                 "contributingSkills": [
                     "4009:2", "4009:3", "4010:3", "4011:3", "4021:1",

@@ -57,8 +57,8 @@
           "missing": 0
         },
         "strongType": {
-          "resolved": 854,
-          "total": 854
+          "resolved": 953,
+          "total": 953
         },
         "questNpcRewardRefs": {
           "resolved": 35,
@@ -70,7 +70,7 @@
           "missing": 0,
           "missingIds": []
         },
-        "npcSkillIdsWithoutNpcTemplate": 135,
+        "npcSkillIdsWithoutNpcTemplate": 158,
         "petOnlyNpcBindings": [
           12526,
           12527
@@ -159,10 +159,10 @@
         "liveDeclarativeQuestsRuntimeCovered": 41,
         "activeQuestsTotal": 308,
         "activeQuestsUnchecked": 0,
-        "strongTypeBindingsValueAudited": 854,
+        "strongTypeBindingsValueAudited": 953,
         "spawnTemplateRowsCountAudited": 4614,
         "spawnDefsReferentialAudit": 28334,
-        "skillBindingsCountDuplicateTemplateAudit": 13759,
+        "skillBindingsCountDuplicateTemplateAudit": 15125,
         "representativeRewardRowsCompared": 7,
         "recipeSourceQuestsItemAudited": 11,
         "disabledReasonsAudited": 0,
