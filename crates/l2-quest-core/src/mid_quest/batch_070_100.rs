@@ -43,6 +43,8 @@ const TABLET_5: &[i32] = &[8655];
 const TABLET_6: &[i32] = &[8656, 8657, 8658, 8659];
 
 const SAGA_SHRINE_MOBS: &[i32] = &[1646, 1647, 1648, 1649, 1650, 1651];
+// 30 active Archon of Halisha quest bosses (`5225` is an unused unspawned slot in C4;
+// `5226` serves both `Q76` and `Q77`) plus the 4 Four Sepulchers Halisha bosses.
 const SAGA_HALISHA_BOSSES: &[i32] = &[
     5219, 5220, 5221, 5222, 5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234,
     5235, 5236, 5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,

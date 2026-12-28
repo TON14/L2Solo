@@ -632,7 +632,7 @@ mod tests {
             (39, 7334, 0, 20),
             (101, 7008, 0, 9),
             (102, 7284, 1, 12),
-            (103, 7307, 2, 11),
+            (103, 7307, 2, 10),
             (104, 7017, 0, 10),
             (105, 7218, 1, 10),
             (106, 7137, 2, 10),
@@ -719,6 +719,12 @@ mod tests {
                 "Q{qid} on_talk offered Accept below min_level {level}: {html_low}"
             );
         }
+        let low_103 = on_talk(103, &ScriptedContext { race: 2, level: 9, ..Default::default() }, 7307, &mut zero_rng);
+        assert!(low_103.html.is_some_and(|h| !h.contains("Accept")));
+        let ok_103 = on_talk(103, &ScriptedContext { race: 2, level: 10, ..Default::default() }, 7307, &mut zero_rng);
+        assert!(ok_103.html.is_some_and(|h| h.contains("Accept")));
+        assert!(on_event(103, &ScriptedContext { race: 2, level: 9, ..Default::default() }, "start", &mut zero_rng).actions.is_empty());
+        assert!(!on_event(103, &ScriptedContext { race: 2, level: 10, ..Default::default() }, "start", &mut zero_rng).actions.is_empty());
     }
 
     #[test]

@@ -52,8 +52,8 @@
           "total": 182
         },
         "spawnDefs": {
-          "resolved": 20624,
-          "total": 20624,
+          "resolved": 20634,
+          "total": 20634,
           "missing": 0
         },
         "strongType": {
@@ -157,11 +157,11 @@
       },
       "expected": {
         "liveDeclarativeQuestsRuntimeCovered": 41,
-        "activeQuestsTotal": 228,
+        "activeQuestsTotal": 245,
         "activeQuestsUnchecked": 0,
         "strongTypeBindingsValueAudited": 853,
         "spawnTemplateRowsCountAudited": 4614,
-        "spawnDefsReferentialAudit": 20624,
+        "spawnDefsReferentialAudit": 20634,
         "skillBindingsCountDuplicateTemplateAudit": 13573,
         "representativeRewardRowsCompared": 7,
         "recipeSourceQuestsItemAudited": 11,
@@ -173,7 +173,7 @@
         },
         "perQuestScriptsModeledInLean": 0,
         "uncheckedLedger": [
-          "full per-quest reward values for 228 active quests",
+          "full per-quest reward values for 245 active quests",
           "full 3,787 NPC row audit",
           "full item/recipe catalog audit (D2)",
           "public C4 per-quest script comparison for every quest"

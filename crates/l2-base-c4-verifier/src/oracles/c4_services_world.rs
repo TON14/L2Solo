@@ -12469,6 +12469,65 @@ fn check_d6_skill_trainer_learning(
     res
 }
 
+fn complete_q235_via_live_rpcs(
+    cli: &mut C4WireClient,
+    actor_id: i32,
+    char_name: &str,
+    db_path: &Path,
+    timeout: Duration,
+) -> Result<(), (String, Option<String>)> {
+    // Prerequisite items from Q234 (5011), Q373 (6019, 6029), and Q235 Chimera Piece drop (6322);
+    // Q373 NPCs/mobs and minion 965 are spawned in world, granted here to skip multi-hour drop grinding.
+    for item_id in [5011, 6019, 6029, 6322] {
+        d9_admin_give_item(cli, char_name, item_id, 1, timeout).map_err(fail_msg)?;
+    }
+    let ladd_spot = (84_985, 15_991, -1_769);
+    let wesley_spot = (85_655, 16_767, -4_271);
+    let joan_spot = (84_985, 15_991, -2_285);
+    let jar_spot = (85_515, 16_192, -4_272);
+    let _ = quest_event_at(cli, 7721, ladd_spot, 235, "start", timeout).map_err(fail_msg)?;
+    let _ = quest_event_at(cli, 7166, wesley_spot, 235, "wesley_tip", timeout).map_err(fail_msg)?;
+    let _ = quest_event_at(cli, 8149, jar_spot, 235, "mix_silver", timeout).map_err(fail_msg)?;
+    let _ = quest_event_at(cli, 7721, ladd_spot, 235, "show_silver", timeout).map_err(fail_msg)?;
+    let _ = quest_event_at(cli, 7718, joan_spot, 235, "joan_gold", timeout).map_err(fail_msg)?;
+    let _ = quest_event_at(cli, 7721, ladd_spot, 235, "show_gold", timeout).map_err(fail_msg)?;
+    admin_full_buff(cli, timeout).map_err(fail_msg)?;
+    let mut excluded_1090 = HashSet::new();
+    let mut killed_1090 = false;
+    for bg_spot in [
+        (150_694, 114_119, -5_419),
+        (152_883, 113_396, -5_467),
+        (145_701, 112_734, -3_673),
+    ] {
+        let seq_bg = cli.next_seq();
+        if wait_and_kill_spawned_quest_mob(
+            cli,
+            actor_id,
+            1090,
+            bg_spot,
+            seq_bg,
+            &mut excluded_1090,
+            30,
+            timeout,
+        )
+        .is_ok()
+        {
+            killed_1090 = true;
+            break;
+        }
+    }
+    if !killed_1090 {
+        return Err(fail_msg("Q235 live walkthrough failed to locate/kill Bloody Guardian (1090) in Antharas Lair"));
+    }
+    let _ = quest_event_at(cli, 8149, jar_spot, 235, "mix_elixir", timeout).map_err(fail_msg)?;
+    let _ = quest_event_at(cli, 7721, ladd_spot, 235, "finish", timeout).map_err(fail_msg)?;
+    let (q235_state, _) = quest_cond_ro(db_path, char_name, 235).map_err(fail_msg)?;
+    if q235_state != "completed" {
+        return Err(fail_ev("Q235 live walkthrough did not reach completed state", q235_state));
+    }
+    Ok(())
+}
+
 fn check_d6_subclass_system(
     game_port: u16,
     db_path: &Path,
@@ -12558,6 +12617,32 @@ fn check_d6_subclass_system(
         if !sub_menu.contains("subclass add-menu") || !sub_menu.contains("subclass change-menu") || !sub_menu.contains("subclass cancel-menu") {
             return Err(fail_ev("subclass menu missing sub-links", sub_menu));
         }
+
+        // Negative guard: Lv76 Phoenix Knight WITHOUT Q235 (Mimir's Elixir) completed is refused on both add-menu and add.
+        let unq_menu = wait_npc_html_after_bypass(&mut cli, "subclass add-menu", timeout).map_err(fail_msg)?;
+        if !unq_menu.contains("Mimir's Elixir") {
+            return Err(fail_ev("add-menu allowed without completed Q235 (Mimir's Elixir)", unq_menu));
+        }
+        let unq_add = wait_npc_html_after_bypass(&mut cli, "subclass add 12", timeout).map_err(fail_msg)?;
+        if !unq_add.contains("Mimir's Elixir") {
+            return Err(fail_ev("subclass add allowed without completed Q235 (Mimir's Elixir)", unq_add));
+        }
+        let (c_no_q235, _, _) = read_char_class_level_ro(db_path, char1).map_err(fail_msg)?;
+        if c_no_q235 != 90 {
+            return Err(fail_ev("subclass added without completed Q235", format!("class={c_no_q235}")));
+        }
+
+        // Complete Q235 (Mimir's Elixir) via real live NPC RPCs and a real Bloody Guardian (1090) kill (zero SQL seeding).
+        complete_q235_via_live_rpcs(&mut cli, aid, char1, db_path, timeout)?;
+
+        // Re-open Hannavalt (7109) now that Q235 is completed and proceed with subclass checks.
+        let _ = talk_to_npc_at(
+            &mut cli,
+            GRAND_MASTER_HANNAVALT_ID,
+            GRAND_MASTER_HANNAVALT_SPOT,
+            timeout,
+        )
+        .map_err(fail_msg)?;
         let add_menu = wait_npc_html_after_bypass(&mut cli, "subclass add-menu", timeout).map_err(fail_msg)?;
         if !add_menu.contains(r#"bypass -h subclass add 12""#) {
             return Err(fail_ev("add-menu missing legal Sorcerer (12) option", add_menu));
@@ -12796,8 +12881,8 @@ fn check_d6_subclass_system(
     relog.logout_graceful(Duration::from_secs(2));
     relog_res?;
 
-    // Separate Elf 3rd-class character (Eva's Templar 99) verifies Elf base cannot take Dark Elf subclass (40).
-    let (mut elf, _) = login_or_create_char(game_port, "headless_sub2", "HeadlessSubEl", 18, timeout)
+    // Separate Elf 3rd-class character (Eva's Templar 99) verifies Elf base cannot take Dark Elf subclass (40) even after Q235.
+    let (mut elf, elf_ui) = login_or_create_char(game_port, "headless_sub2", "HeadlessSubEl", 18, timeout)
         .map_err(fail_msg)?;
     let elf_res = (|| -> Result<(), (String, Option<String>)> {
         admin_set_level(&mut elf, 20, timeout).map_err(fail_msg)?;
@@ -12806,6 +12891,16 @@ fn check_d6_subclass_system(
         admin_change_class(&mut elf, 20, timeout).map_err(fail_msg)?;
         admin_set_level(&mut elf, 76, timeout).map_err(fail_msg)?;
         admin_change_class(&mut elf, 99, timeout).map_err(fail_msg)?;
+        admin_give_adena(&mut elf, "HeadlessSubEl", 1_000_000, timeout).map_err(fail_msg)?;
+        let elf_inv = admin_shop_buy(&mut elf, "weapon-d", 123, 1, timeout).map_err(fail_msg)?;
+        let elf_saber_oid = elf_inv
+            .iter()
+            .find(|i| i.item_id == 123)
+            .map(|i| i.object_id)
+            .ok_or_else(|| fail_msg("missing Saber 123 for HeadlessSubEl"))?;
+        elf.use_item(elf_saber_oid).map_err(fail_msg)?;
+        elf.pump(Duration::from_millis(200));
+        complete_q235_via_live_rpcs(&mut elf, elf_ui.actor_id, "HeadlessSubEl", db_path, timeout)?;
         let _ = talk_to_npc_at(
             &mut elf,
             GRAND_MASTER_HANNAVALT_ID,
@@ -12813,7 +12908,10 @@ fn check_d6_subclass_system(
             timeout,
         )
         .map_err(fail_msg)?;
-        let _ = wait_npc_html_after_bypass(&mut elf, "subclass add 40", timeout).map_err(fail_msg)?;
+        let de_resp = wait_npc_html_after_bypass(&mut elf, "subclass add 40", timeout).map_err(fail_msg)?;
+        if !de_resp.contains("That class cannot be added as a sub class") {
+            return Err(fail_ev("Elf subclass check did not return Elf/DE exclusion refusal", de_resp));
+        }
         let (ec, el, _) = read_char_class_level_ro(db_path, "HeadlessSubEl").map_err(fail_msg)?;
         if ec != 99 || el != 76 {
             return Err(fail_ev("Elf base accepted Dark Elf subclass 40", format!("class={ec} lv={el}")));
@@ -12823,5 +12921,5 @@ fn check_d6_subclass_system(
     elf.logout_graceful(Duration::from_secs(2));
     elf_res?;
 
-    Ok("Lv75+ gate, Lv40 start, Overlord/Warsmith/group/Elf-DE bans, max-3 cap, cancel/replace, isolated skills, equipped-item + stat recomputation, and relog switching verified live".to_string())
+    Ok("Q235 gate (refusal + live completion), Lv75+ gate, Lv40 start, Overlord/Warsmith/group/Elf-DE bans, max-3 cap, cancel/replace, isolated skills, equipped-item + stat recomputation, and relog switching verified live".to_string())
 }
