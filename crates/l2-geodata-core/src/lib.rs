@@ -1890,7 +1890,9 @@ impl GeodataWorld {
                 stop_cz: cz,
             };
         }
-        // Check a single cardinal transition allowing floating swim steps up to `FLOATING_MAX_CLIMB`.
+        // Check a single cardinal transition: always require the exit bit, cap climb
+        // at `FLOATING_MAX_CLIMB` (32u) when floating/swimming below a surface, and
+        // reject upward climb when `surface_height` is absent.
         let step_floating = |from_z_s: f64,
                              from_nswe_s: u8,
                              ncx: i32,
@@ -1899,15 +1901,21 @@ impl GeodataWorld {
                              memo_s: &mut (u64, usize),
                              slot_s: &mut CellSlot|
          -> Result<Option<(f64, u8)>, (i32, i32)> {
+            if (from_nswe_s & exit) == 0 {
+                return Ok(None);
+            }
             let (nz, nn) =
                 self.get_cell_data_f64((ncx << 4) + 8, (ncy << 4) + 8, from_z_s, memo_s, slot_s)?;
             if nn == 0 {
                 return Ok(None);
             }
             let clamped_nz = clamp_surface(nz);
-            if (from_nswe_s & exit) != 0 && clamped_nz <= from_z_s + (MAX_LAYER_STEP as f64) {
-                Ok(Some((clamped_nz, nn)))
-            } else if clamped_nz <= from_z_s + FLOATING_MAX_CLIMB && surface_height.is_some() {
+            let max_climb = if surface_height.is_some() {
+                FLOATING_MAX_CLIMB
+            } else {
+                0.0
+            };
+            if clamped_nz <= from_z_s + max_climb {
                 Ok(Some((clamped_nz, nn)))
             } else {
                 Ok(None)
@@ -1938,24 +1946,32 @@ impl GeodataWorld {
                 };
             }
             let remaining = total_dist - traveled;
+            let mut final_short_step = false;
             if !fine && remaining < FLOATING_STEP_SIZE {
                 step_x = unit_x * FLOATING_SUB_STEP_FACTOR;
                 step_y = unit_y * FLOATING_SUB_STEP_FACTOR;
                 step_z = unit_z * FLOATING_SUB_STEP_FACTOR;
                 if step_x * step_x + step_y * step_y < 0.5 {
-                    break;
+                    final_short_step = true;
                 }
                 fine = true;
             }
-            let step_len = (step_x * step_x + step_y * step_y + step_z * step_z).sqrt();
-            let ratio = if step_len > remaining {
-                remaining / step_len.max(1e-9)
+            let (nx, ny, nz, step_advance) = if final_short_step {
+                (to_x, to_y, end_z, remaining)
             } else {
-                1.0
+                let step_len = (step_x * step_x + step_y * step_y + step_z * step_z).sqrt();
+                let ratio = if step_len > remaining {
+                    remaining / step_len.max(1e-9)
+                } else {
+                    1.0
+                };
+                (
+                    px + step_x * ratio,
+                    py + step_y * ratio,
+                    clamp_surface(pz + step_z * ratio),
+                    step_len * ratio,
+                )
             };
-            let nx = px + step_x * ratio;
-            let ny = py + step_y * ratio;
-            let nz = clamp_surface(pz + step_z * ratio);
             let ncx = js_to_i32(nx) >> 4;
             let ncy = js_to_i32(ny) >> 4;
 
@@ -2014,7 +2030,10 @@ impl GeodataWorld {
             px = nx;
             py = ny;
             pz = nz;
-            traveled += step_len * ratio;
+            traveled += step_advance;
+            if final_short_step {
+                break;
+            }
         }
 
         WalkStraightOutcome::Result {
@@ -2097,6 +2116,7 @@ impl GeodataWorld {
         field_type: u8,
         field_bit: u8,
     ) -> usize {
+        let (min_z, max_z) = (min_z.min(max_z), min_z.max(max_z));
         let sx = min_x.min(max_x).saturating_sub(15) >> 4;
         let ex = min_x.max(max_x).saturating_add(15) >> 4;
         let sy = min_y.min(max_y).saturating_sub(15) >> 4;
@@ -3836,6 +3856,80 @@ mod tests {
             world.walk_straight_floating(8.0, 40.0, -100.0, 18.0, 40.0, -100.0, None, barriers),
             WalkStraightOutcome::Result { reached: true, .. }
         ));
+
+        // Directional wall check with surface_height.is_some(): block EAST exit on (0,4)
+        // while leaving destination (1,4) open (`nswe=0x0F`). Must fail even below surface.
+        let mut dir_world = GeodataWorld::new();
+        let mut d_index = vec![0i32; 65_536];
+        let z200_open = (((-200i16 / 8) << 4) as u16 & 0xFFF0) | 0x0F;
+        let z200_no_east = (((-200i16 / 8) << 4) as u16 & 0xFFF0) | u16::from(0x0F & !EAST);
+        let z200_closed = (((-200i16 / 8) << 4) as u16) & 0xFFF0;
+        let mut d_bytes = vec![1u8];
+        for cx in 0..8 {
+            for cy in 0..8 {
+                let raw = if cx == 0 && cy == 4 {
+                    z200_no_east
+                } else if cx == 1 && cy == 0 {
+                    z200_closed
+                } else {
+                    z200_open
+                };
+                d_bytes.extend_from_slice(&raw.to_le_bytes());
+            }
+        }
+        // Flat blocks at exact 1u heights for +32u (-168) and +33u (-167) climb cap checks.
+        let flat_200 = d_bytes.len() as i32;
+        d_bytes.push(0u8);
+        d_bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let flat_168 = d_bytes.len() as i32;
+        d_bytes.push(0u8);
+        d_bytes.extend_from_slice(&(-168i16).to_le_bytes());
+        let flat_167 = d_bytes.len() as i32;
+        d_bytes.push(0u8);
+        d_bytes.extend_from_slice(&(-167i16).to_le_bytes());
+        for (i, slot) in d_index.iter_mut().enumerate() {
+            *slot = match i {
+                0 => 0,
+                // Block (1,0) at x=128..255 (+32u), block (2,0) at x=256..383 (+33u)
+                256 => flat_168,
+                512 => flat_167,
+                _ => flat_200,
+            };
+        }
+        dir_world.register_region(rx, ry, d_index, d_bytes).unwrap();
+        // Closed EAST exit blocks even with surface_height.is_some().
+        assert!(matches!(
+            dir_world.walk_straight_floating(8.0, 72.0, -200.0, 24.0, 72.0, -200.0, Some(-100.0), barriers),
+            WalkStraightOutcome::Result { reached: false, .. }
+        ));
+        // Steep vertical < 16u final step crossing from (15.5, 8.0) into blocked (1,0) (17.5, 8.0).
+        assert!(matches!(
+            dir_world.walk_straight_floating(15.5, 8.0, -200.0, 17.5, 8.0, -186.0, Some(-100.0), barriers),
+            WalkStraightOutcome::Result { reached: false, .. }
+        ));
+        // +32u climb (-200 -> -168) passes when surface_height.is_some(), fails when None.
+        assert!(matches!(
+            dir_world.walk_straight_floating(120.0, 40.0, -200.0, 136.0, 40.0, -168.0, Some(-100.0), barriers),
+            WalkStraightOutcome::Result { reached: true, .. }
+        ));
+        assert!(matches!(
+            dir_world.walk_straight_floating(120.0, 40.0, -200.0, 136.0, 40.0, -168.0, None, barriers),
+            WalkStraightOutcome::Result { reached: false, .. }
+        ));
+        // +33u climb (-200 -> -167) fails even with surface_height.is_some().
+        let mut c33 = GeodataWorld::new();
+        let mut c33_idx = vec![0i32; 65_536];
+        let mut c33_bytes = vec![0u8];
+        c33_bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let off_167 = c33_bytes.len() as i32;
+        c33_bytes.push(0u8);
+        c33_bytes.extend_from_slice(&(-167i16).to_le_bytes());
+        c33_idx[256] = off_167;
+        c33.register_region(rx, ry, c33_idx, c33_bytes).unwrap();
+        assert!(matches!(
+            c33.walk_straight_floating(120.0, 8.0, -200.0, 136.0, 8.0, -167.0, Some(-100.0), barriers),
+            WalkStraightOutcome::Result { reached: false, .. }
+        ));
     }
 
     #[test]
@@ -3872,5 +3966,9 @@ mod tests {
         // Type 3 checks cell_z <= max_z.
         assert_eq!(world.set_static_field(800, 800, 832, 832, -500, -150, STATIC_FIELD_CEIL_CHECK, 0x04), 16);
         assert_eq!(world.static_field_mask_at(808, 808), 0x04);
+        // Reversed (min_z > max_z) arguments are normalized cleanly.
+        // [1000-15, 1032+15] = [985, 1047] covers cells 61..=65 on both axes (5x5 = 25 cells).
+        assert_eq!(world.set_static_field(1000, 1000, 1032, 1032, -100, -250, STATIC_FIELD_WATER, 0x08), 25);
+        assert_eq!(world.static_water_bounds_at(1008, 1008), Some((-250, -100)));
     }
 }

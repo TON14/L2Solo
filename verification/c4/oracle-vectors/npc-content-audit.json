@@ -446,9 +446,9 @@
       "expected": {
         "files": 75,
         "rows": 13759,
-        "distinctTriples": 13283,
+        "distinctTriples": 13292,
         "duplicateTriples": 467,
-        "npcs": 3470,
+        "npcs": 3471,
         "skills": 600,
         "npcTemplateLessSkillIds": 135,
         "petOnlyNpcIds": [

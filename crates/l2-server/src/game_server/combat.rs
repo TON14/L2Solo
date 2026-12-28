@@ -1310,6 +1310,10 @@ pub(super) fn apply_damage_to_npc(
         state.npc_world.npc_damage_contrib.remove(&npc_id);
         state.npc_world.npc_skill_cooldowns.remove(&npc_id);
         state.npc_world.npc_last_debuff_at_ms.remove(&npc_id);
+        state.npc_world.npc_pathfind_fails.remove(&npc_id);
+        state.npc_world.npc_next_randomize_hate_ms.remove(&npc_id);
+        state.npc_world.npc_next_minion_timer_ms.remove(&npc_id);
+        state.npc_world.npc_sight_history.remove(&npc_id);
         let respawn_delay_opt = blueprint
             .as_ref()
             .and_then(|bp| state.npc_world.compute_respawn_delay_for_npc(Some(npc_id), bp));
@@ -1808,6 +1812,8 @@ fn command_minion_follow_leader(
     let _ = state
         .hot_world
         .set_destination(minion_id, sx as f32, sy as f32, sz as f32, run_spd);
+    let walk_pkt = encode_walk_and_run(minion_id as i32, 1);
+    broadcast_to_npc_viewers(state, minion_id, None, &walk_pkt, outbound);
     let mv = encode_move_to_pawn(
         minion_id as i32,
         leader_id as i32,
@@ -6948,8 +6954,21 @@ c.unreachable_since_ms = None;
                 now_ms.saturating_add(l2_hot_world_core::npc_ai::RAID_BOSS_RANDOMIZE_INTERVAL_MS);
             if state.npc_world.rng.next_f64()
                 < l2_hot_world_core::npc_ai::RAID_BOSS_RANDOMIZE_CHANCE
+                && randomize_npc_hate(state, npc_id, now_ms, outbound)
             {
-                let _ = randomize_npc_hate(state, npc_id, now_ms, outbound);
+                let still_same = state
+                    .npc_world
+                    .npcs
+                    .get(&npc_id)
+                    .and_then(|n| n.combat.as_ref())
+                    .is_some_and(|c| c.target_id == target_id);
+                if !still_same {
+                    return state
+                        .npc_world
+                        .npcs
+                        .get(&npc_id)
+                        .is_some_and(|n| n.combat.is_some());
+                }
             }
         }
     } else if is_regular_minion_now {
@@ -6965,8 +6984,21 @@ c.unreachable_since_ms = None;
                 now_ms.saturating_add(l2_hot_world_core::npc_ai::RAID_MINION_TIMER_INTERVAL_MS);
             if state.npc_world.rng.next_f64()
                 < l2_hot_world_core::npc_ai::RAID_MINION_RANDOMIZE_CHANCE
+                && randomize_npc_hate(state, npc_id, now_ms, outbound)
             {
-                let _ = randomize_npc_hate(state, npc_id, now_ms, outbound);
+                let still_same = state
+                    .npc_world
+                    .npcs
+                    .get(&npc_id)
+                    .and_then(|n| n.combat.as_ref())
+                    .is_some_and(|c| c.target_id == target_id);
+                if !still_same {
+                    return state
+                        .npc_world
+                        .npcs
+                        .get(&npc_id)
+                        .is_some_and(|n| n.combat.is_some());
+                }
             }
         }
     }
@@ -7000,6 +7032,10 @@ c.unreachable_since_ms = None;
                             let _ = state.hot_world.set_flags(npc_id, snap.flags & !FLAG_COMBAT);
                         }
                         state.npc_world.npc_hate.remove(&npc_id);
+                        state.npc_world.npc_pathfind_fails.remove(&npc_id);
+                        state.npc_world.npc_next_randomize_hate_ms.remove(&npc_id);
+                        state.npc_world.npc_next_minion_timer_ms.remove(&npc_id);
+                        state.npc_world.npc_sight_history.remove(&npc_id);
                         return false;
                     }
                     if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
@@ -15185,7 +15221,7 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert_eq!(scaled_raid_direct_damage_hate(-10, 73), 0.0);
         assert!((scaled_raid_direct_damage_hate(100, 73) - 25_000.0).abs() < 1e-6);
 
-        let (world_data, store, mut state, player_id, boss_id, helper_id) =
+        let (world_data, store, mut state, player_id, boss_id, _helper_id) =
             test_world_state_seeded(10_000.0, 50, 0, 0, 78);
         if let Some(n) = state.npc_world.npcs.get_mut(&boss_id) {
             let mut t = (*n.template).clone();
@@ -15217,10 +15253,18 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             mp: 500.0, max_mp: 500.0, cp: 0.0, max_cp: 0.0, hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
             x: 150.0, y: 100.0, z: 0.0, move_speed: 120.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
         }).unwrap();
+        // NEW-4.1: skills.rs see_spell_effect_point_from_aggro preserves negative finite EffectPoint
+        // and forwards it to notify_raid_see_spell (positive/negative/zero/non-finite controls).
+        assert_eq!(super::super::skills::see_spell_effect_point_from_aggro(600.0), 600.0);
+        assert_eq!(super::super::skills::see_spell_effect_point_from_aggro(-600.0), -600.0);
+        assert_eq!(super::super::skills::see_spell_effect_point_from_aggro(0.0), 0.0);
+        assert_eq!(super::super::skills::see_spell_effect_point_from_aggro(f64::NAN), 0.0);
+        assert_eq!(super::super::skills::see_spell_effect_point_from_aggro(f64::NEG_INFINITY), 0.0);
+        let forwarded_neg_ep = super::super::skills::see_spell_effect_point_from_aggro(-600.0);
         let mut out_see = Vec::new();
-        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, -600.0, 2_000, &mut out_see);
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, forwarded_neg_ep, 2_000, &mut out_see);
         assert_eq!(state.npc_world.get_npc_hate(boss_id, speller_id), 0.0);
-        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, true, -600.0, 2_000, &mut out_see);
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, true, forwarded_neg_ep, 2_000, &mut out_see);
         assert!(
             (state.npc_world.get_npc_hate(boss_id, speller_id) - 180.0).abs() < 1e-6,
             "enemy spell negative effect_point=-600 on max_hp=10000 boss must add 180 hate"
@@ -15228,22 +15272,8 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
 
         // NEW-4.2: raid boss anti-glitch teleport fires at fail_count > 10 && dist < 1000.
         let (rx, ry) = (l2_geodata_core::region_x_of(200), l2_geodata_core::region_y_of(200));
-        let mut idx = vec![0i32; 65_536];
-        let mut bytes = vec![0u8, 0u8, 0u8]; // flat z=0
-        let wall_off = bytes.len() as i32;
-        bytes.push(0u8);
-        bytes.extend_from_slice(&500i16.to_le_bytes()); // impassable wall at block (2, 1)
-        idx[(2 << 8) + 1] = wall_off;
-        // Build enclosed wall around target cell so A* cannot reach it.
-        let mut wall_idx = vec![wall_off; 65_536];
-        let flat_x = 128i32; // block (1,0)
-        let flat_y = 0i32;
-        wall_idx[((flat_x >> 7) << 8) as usize + (flat_y >> 7) as usize] = 0;
-        let tx = 400; // block (3,0) surrounded by +500 wall blocks
+        let tx = 400; // block (3,0) surrounded by closed wall blocks
         let ty = 8;
-        wall_idx[((tx >> 7) << 8) as usize + (ty >> 7) as usize] = 0;
-        let _ = idx;
-        state.geodata.register_test_region(rx, ry, wall_idx, bytes).unwrap();
         state.hot_world.set_position(boss_id, 136.0, 8.0, 0.0);
         state.hot_world.set_position(player_id, tx as f32, ty as f32, 0.0);
         if let Some(n) = state.npc_world.npcs.get_mut(&boss_id) {
@@ -15254,16 +15284,9 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
                 c.target_id = player_id;
                 c.combat_start_at_ms = 0;
                 c.swing_end_ms = 0;
-                c.unreachable_since_ms = Some(1_000);
+                c.unreachable_since_ms = None;
             }
         }
-        state.npc_world.npc_pathfind_fails.insert(boss_id, 10);
-        // Set leader/helper link so we also verify helper isn't hurt.
-        let _ = helper_id;
-        // Directly invoke with LOS bypassed via same-Z? Notice wall raises Z to 500, blocking LOS,
-        // so test the normal-mob 16-fail cap helper path on a wall-boxed non-raid mob, and test
-        // raid boss anti-glitch teleport when fail_count = 10 -> 11 with a walkable-ceiling wall
-        // (nswe=0 at floor z=0 so LOS holds or straight walk fails cleanly).
         let mut wall_idx2 = vec![0i32; 65_536];
         let mut bytes2 = vec![0u8, 0u8, 0u8]; // flat z=0 open
         let closed_block_off = bytes2.len() as i32;
@@ -15278,7 +15301,6 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         wall_idx2[(2 << 8) + 1] = closed_block_off;
         wall_idx2[(4 << 8) + 1] = closed_block_off;
         state.geodata.register_test_region(rx, ry, wall_idx2, bytes2).unwrap();
-        state.npc_world.npcs.get_mut(&boss_id).unwrap().combat.as_mut().unwrap().unreachable_since_ms = None;
         state.npc_world.npc_pathfind_fails.insert(boss_id, 10);
         let mut out_tp = Vec::new();
         assert!(tick_single_npc_combat(&world_data, &store, &mut state, boss_id, 3_000, &mut out_tp));
@@ -15286,6 +15308,63 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert_eq!((bsnap.x.round() as i32, bsnap.y.round() as i32), (tx, ty),
             "raid boss at fail_count=10->11 and dist<1000 must anti-glitch teleport onto target");
         assert!(!state.npc_world.npc_pathfind_fails.contains_key(&boss_id));
+
+        // NEW-4.2: periodic 60s raid-boss hate randomize defers tick cleanly when target switches.
+        let summon_tmpl = Arc::clone(&state.npc_world.npcs.get(&boss_id).unwrap().template);
+        state.npc_world.npcs.insert(speller_id, super::super::npc_world::NpcInstance {
+            id: speller_id, template: summon_tmpl, blueprint: None, home_x: 140, home_y: 8, home_z: 0, head: 0,
+            dead: false, state_attack: false, state_run: false, show_summon_animation: false,
+            combat: None, spoil: None, sown: None,
+        });
+        state.npc_world.summons.insert(
+            speller_id,
+            super::super::summon::SummonState::new_servitor(
+                i64::from(player_id), 1128, super::super::summon::SummonControlMode::Follow, true,
+                600_000, 600_000, 1_000, 1_000, 0, 0, 0, 0, 0, 0,
+            ),
+        );
+        state.npc_world.npc_hate.remove(&boss_id);
+        state.npc_world.record_npc_hate(boss_id, player_id, 500.0);
+        state.npc_world.record_npc_hate(boss_id, speller_id, 100.0);
+        state.hot_world.set_position(boss_id, 136.0, 8.0, 0.0);
+        state.hot_world.set_position(player_id, 150.0, 8.0, 0.0); // in melee range
+        state.hot_world.set_position(speller_id, 140.0, 8.0, 0.0);
+        if let Some(c) = state.npc_world.npcs.get_mut(&boss_id).and_then(|n| n.combat.as_mut()) {
+            c.target_id = player_id;
+            c.combat_start_at_ms = 0;
+            c.swing_end_ms = 0;
+            c.pending_hit = None;
+        }
+        // Pick a seed whose first shuffle swaps player_id (500) and speller_id (100).
+        let mut swap_seed = 0u64;
+        for s in 1..100u64 {
+            let r = l2_hot_combat_core::CombatRng::new(s).next_f64();
+            if (r.clamp(0.0, 0.999_999_9) * 2.0) as usize == 0 {
+                let mut probe = l2_hot_combat_core::CombatRng::new(s);
+                let first = probe.next_f64();
+                let second = probe.next_f64();
+                if first < l2_hot_world_core::npc_ai::RAID_BOSS_RANDOMIZE_CHANCE
+                    && (second.clamp(0.0, 0.999_999_9) * 2.0) as usize == 0
+                {
+                    swap_seed = s;
+                    break;
+                }
+            }
+        }
+        assert!(swap_seed > 0, "must find deterministic swap seed");
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(swap_seed);
+        state.npc_world.npc_next_randomize_hate_ms.insert(boss_id, 5_000);
+        let mut out_rand = Vec::new();
+        assert!(tick_single_npc_combat(&world_data, &store, &mut state, boss_id, 5_000, &mut out_rand));
+        assert_eq!(
+            state.npc_world.npcs.get(&boss_id).and_then(|n| n.combat).map(|c| c.target_id),
+            Some(speller_id),
+            "raid boss 60s randomize must switch top target"
+        );
+        assert!(
+            !out_rand.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(_, f) if unframe_body(f).ok().and_then(|b| b.first().copied()) == Some(0x05))),
+            "switched target must return before swinging at stale pre-shuffle target"
+        );
     }
 
     #[test]
@@ -15425,9 +15504,8 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert!(state.npc_world.npcs.get(&mob_id).unwrap().combat.is_none());
 
         // NEW-4.9: hollow-ring minion spawn validation with loaded geodata.
-        let mut ring_idx = vec![0i32; 65_536];
+        let ring_idx = vec![0i32; 65_536];
         let ring_bytes = vec![0u8, 0u8, 0u8];
-        let _ = ring_idx.as_mut_slice();
         state.geodata.register_test_region(rx, ry, ring_idx, ring_bytes).unwrap();
         let minion_tmpl = Arc::clone(&state.npc_world.npcs.get(&helper_id).unwrap().template);
         state.npc_world.leader_minion_defs.insert(90_001, Arc::from(vec![super::super::npc_world::ResolvedMinionSpec {
@@ -15445,6 +15523,49 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             let oy = my - 500;
             assert!((-200..=-51).contains(&ox) || (50..=199).contains(&ox), "ox={ox} outside hollow ring");
             assert!((-200..=-51).contains(&oy) || (50..=199).contains(&oy), "oy={oy} outside hollow ring");
+        }
+
+        // Negative control: when ALL 10 hollow-ring attempts fail bidirectional geo validation,
+        // minion falls back to leader coords (500, 500) instead of spawning inside a wall.
+        let mut all_closed_bytes = vec![1u8];
+        for _ in 0..64 {
+            all_closed_bytes.extend_from_slice(&0u16.to_le_bytes()); // z=0, nswe=0
+        }
+        let all_closed_idx = vec![0i32; 65_536];
+        state.geodata.register_test_region(rx, ry, all_closed_idx, all_closed_bytes).unwrap();
+        let leader2 = 90_002u32;
+        let fallback_spawned = super::super::npc_world::spawn_minions_for_leader_with_geo(
+            leader2, 90_001, 500, 500, 0, crate::data_loader::SpawnPeriod::Always,
+            &mut state.npc_world, &mut state.hot_world, &mut state.aoi_grid, Some(&mut state.geodata),
+        );
+        assert_eq!(fallback_spawned.len(), 3);
+        for (_, mx, my) in fallback_spawned {
+            assert_eq!((mx, my), (500, 500), "all-failed hollow ring must fall back to leader coords");
+        }
+
+        // Wall-rejection control: block everything east of x=512 (blocks x >= 4);
+        // every spawned minion MUST land strictly west of the wall (`mx < 512`).
+        let mut east_wall_bytes = vec![0u8, 0u8, 0u8];
+        let e_closed_off = east_wall_bytes.len() as i32;
+        east_wall_bytes.push(1u8);
+        for _ in 0..64 {
+            east_wall_bytes.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let mut east_wall_idx = vec![0i32; 65_536];
+        for bx in 4..8 {
+            for by in 0..8 {
+                east_wall_idx[(bx << 8) + by] = e_closed_off;
+            }
+        }
+        state.geodata.register_test_region(rx, ry, east_wall_idx, east_wall_bytes).unwrap();
+        let leader3 = 90_003u32;
+        let west_spawned = super::super::npc_world::spawn_minions_for_leader_with_geo(
+            leader3, 90_001, 500, 500, 0, crate::data_loader::SpawnPeriod::Always,
+            &mut state.npc_world, &mut state.hot_world, &mut state.aoi_grid, Some(&mut state.geodata),
+        );
+        assert_eq!(west_spawned.len(), 3);
+        for (_, mx, _my) in west_spawned {
+            assert!(mx < 512, "minion spawned inside east wall at mx={mx}");
         }
     }
 }

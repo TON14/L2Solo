@@ -1547,7 +1547,7 @@ pub(super) fn sync_day_night_spawns(
                         .get_entity(npc_id)
                         .map(|s| s.z.round() as i32)
                         .unwrap_or(0);
-                    let adds = spawn_minions_for_leader(
+                    let adds = spawn_minions_for_leader_with_geo(
                         npc_id,
                         spawn_def.self_id,
                         x.round() as i32,
@@ -1557,6 +1557,7 @@ pub(super) fn sync_day_night_spawns(
                         &mut state.npc_world,
                         &mut state.hot_world,
                         &mut state.aoi_grid,
+                        Some(&mut state.geodata),
                     );
                     spawned_minions.extend(adds);
                 }
@@ -2015,7 +2016,6 @@ pub(super) fn spawn_minions_for_leader_with_geo(
                         chosen = Some(cand);
                         break;
                     }
-                    chosen = Some(cand);
                 }
                 chosen.unwrap_or(NpcSpawnCoord {
                     loc_x: leader_x,

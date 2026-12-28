@@ -1468,8 +1468,8 @@
       },
       "expected": {
         "fileCount": 75,
-        "bindingCount": 13596,
-        "uniqueNpcIds": 3419,
+        "bindingCount": 13605,
+        "uniqueNpcIds": 3420,
         "skillDefCount": 56,
         "skillDefIds": [
           4001,
