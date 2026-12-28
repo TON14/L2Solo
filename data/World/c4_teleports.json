@@ -8901,7 +8901,7 @@
       "z": -4835
     },
     {
-      "npcId": 8101,
+      "npcId": 8102,
       "dungeonName": "Necropolis of Saints",
       "outside": true,
       "seal": 1,
@@ -8910,7 +8910,7 @@
       "z": -5443
     },
     {
-      "npcId": 8109,
+      "npcId": 8110,
       "dungeonName": "Necropolis of Saints",
       "outside": false,
       "seal": 1,
@@ -8919,7 +8919,7 @@
       "z": -5443
     },
     {
-      "npcId": 8102,
+      "npcId": 8101,
       "dungeonName": "Necropolis of the Disciples",
       "outside": true,
       "seal": 1,
@@ -8928,7 +8928,7 @@
       "z": -4903
     },
     {
-      "npcId": 8110,
+      "npcId": 8109,
       "dungeonName": "Necropolis of the Disciples",
       "outside": false,
       "seal": 1,

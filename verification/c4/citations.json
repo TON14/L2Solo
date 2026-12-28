@@ -7596,7 +7596,7 @@
       ]
     },
     "oracle-vectors/damage-modifiers.json": {
-      "sha256": "ff0662d1d2e2e8bc67ee5265d797f36e85bf6f0a6fb5f7a3a3f49a7463228831",
+      "sha256": "bdde0af197739038e3fe25b83046bc8c9d97bb965d5a630f5c9e51060ac5492f",
       "rules": [
         "stats.effect_stat_keys",
         "damage.target_modifiers",
