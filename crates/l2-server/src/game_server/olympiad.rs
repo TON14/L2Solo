@@ -935,9 +935,13 @@ fn render_monument_html(
     out
 }
 
-fn build_hero_list_packet(store: &Arc<Mutex<WorldStore>>) -> Option<Vec<u8>> {
-    let st = store.lock().ok()?;
-    let heroes = st.list_heroes().ok()?;
+fn build_hero_list_packet(store: &Arc<Mutex<WorldStore>>) -> Result<Vec<u8>, String> {
+    let st = store
+        .lock()
+        .map_err(|_| "store lock poisoned".to_string())?;
+    let heroes = st
+        .list_heroes()
+        .map_err(|e| format!("list heroes failed: {e}"))?;
     let rows: Vec<(String, i32, String, i32, String, i32, i32)> = heroes
         .into_iter()
         .map(|h| {
@@ -976,7 +980,7 @@ fn build_hero_list_packet(store: &Arc<Mutex<WorldStore>>) -> Option<Vec<u8>> {
             },
         )
         .collect();
-    Some(encode_ex_hero_list(&entries))
+    Ok(encode_ex_hero_list(&entries))
 }
 
 /// Custom NPC greeting for `8688` (Grand Olympiad Manager) and `8690` (Monument of Heroes).
@@ -1138,8 +1142,12 @@ pub(super) fn handle_bypass_olympiad(
             return;
         }
         "heroes" => {
-            if let Some(pkt) = build_hero_list_packet(&runtime.store) {
-                queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+            match build_hero_list_packet(&runtime.store) {
+                Ok(pkt) => queue_send(&mut state.sessions, conn_id, &pkt, outbound),
+                Err(err) => {
+                    eprintln!("l2-server: olympiad ExHeroList failed: {err}");
+                    queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+                }
             }
             Ok(String::new())
         }
@@ -5184,14 +5192,23 @@ mod tests {
                 .collect()
         };
 
-        // Empty control: no heroes yet -> count == 0 and checksum padded.
+        // Empty control: no heroes yet -> count == 0 and exact 8-byte checksum zero-padding.
+        let assert_checksum_pad = |r: &mut PacketReader<'_>| {
+            let off = r.offset();
+            let aligned4 = (off + 3) & !3;
+            let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
+            assert_eq!(expected_total % 8, 0);
+            assert_eq!(off + r.remaining(), expected_total);
+            let rem = r.remaining();
+            assert!(r.read_b(rem).unwrap().iter().all(|&b| b == 0));
+        };
         let mut out = Vec::new();
         handle_bypass_olympiad(&runtime, &mut state, 1, &["olympiad", "heroes"], &mut out);
         let empty = extract_ex_23(&out, 1).into_iter().next().expect("empty 0xfe:0x23");
         let mut r = PacketReader::new(&empty);
         assert_eq!(r.read_h().unwrap(), 0x0023);
         assert_eq!(r.read_d().unwrap(), 0);
-        assert_eq!(empty.len() % 8, 0);
+        assert_checksum_pad(&mut r);
 
         // Positive control: win 5 real Olympiad matches, settle cycle -> ExHeroList carries clan & wins.
         {

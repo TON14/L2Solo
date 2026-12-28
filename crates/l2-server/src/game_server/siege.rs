@@ -554,20 +554,34 @@ pub(super) fn siege_npc_talk(
 fn clan_siege_identity(
     store: &WorldStore,
     state: &WorldState,
+    clans: &HashMap<i64, crate::persistence::ClanRecord>,
+    ally_cache: &mut HashMap<i64, Option<crate::persistence::AllianceRecord>>,
+    char_name_cache: &mut HashMap<i64, String>,
     clan_id: i64,
 ) -> (String, String, i32, i32, String, String, i32) {
-    if let Some(c) = store.clan_by_id(clan_id) {
-        let leader_name = store
-            .character_by_id(c.leader_id)
+    let char_name = |cache: &mut HashMap<i64, String>, char_id: i64| -> String {
+        if let Some(n) = cache.get(&char_id) {
+            return n.clone();
+        }
+        let n = store
+            .character_by_id(char_id)
             .map(|ch| ch.name)
             .unwrap_or_default();
+        cache.insert(char_id, n.clone());
+        n
+    };
+    if let Some(c) = clans.get(&clan_id) {
+        let leader_name = char_name(char_name_cache, c.leader_id);
         let (ally_leader_name, ally_crest_id) = if c.ally_id > 0 {
-            match store.alliance_by_id(c.ally_id) {
+            let ally = ally_cache
+                .entry(c.ally_id)
+                .or_insert_with(|| store.alliance_by_id(c.ally_id))
+                .clone();
+            match ally {
                 Some(ally) => {
-                    let aln = store
-                        .clan_by_id(ally.leader_clan_id)
-                        .and_then(|lc| store.character_by_id(lc.leader_id))
-                        .map(|ch| ch.name)
+                    let aln = clans
+                        .get(&ally.leader_clan_id)
+                        .map(|lc| char_name(char_name_cache, lc.leader_id))
                         .unwrap_or_default();
                     (aln, ally.crest_id)
                 }
@@ -577,11 +591,11 @@ fn clan_siege_identity(
             (String::new(), 0)
         };
         (
-            c.name,
+            c.name.clone(),
             leader_name,
             c.crest_id,
             c.ally_id as i32,
-            c.ally_name,
+            c.ally_name.clone(),
             ally_leader_name,
             ally_crest_id,
         )
@@ -608,6 +622,14 @@ fn clan_siege_identity(
     }
 }
 
+fn snapshot_clans(store: &WorldStore) -> HashMap<i64, crate::persistence::ClanRecord> {
+    store
+        .fetch_clans()
+        .into_iter()
+        .map(|c| (c.id, c))
+        .collect()
+}
+
 fn ms_to_sec_i32(ms: i64) -> i32 {
     (ms.max(0) / 1000).min(i64::from(i32::MAX)) as i32
 }
@@ -626,8 +648,11 @@ pub(super) fn build_siege_info_packet(
         return Some(encode_siege_info_empty(castle_id as i32, now_sec, siege_sec));
     };
     let st = store.lock().ok()?;
+    let clans = snapshot_clans(&st);
+    let mut ally_cache = HashMap::new();
+    let mut char_cache = HashMap::new();
     let (owner_clan_name, owner_leader_name, _crest, ally_id, ally_name, _al, _ac) =
-        clan_siege_identity(&st, state, owner_id);
+        clan_siege_identity(&st, state, &clans, &mut ally_cache, &mut char_cache, owner_id);
     let is_owner = i32::from(viewer_clan_id > 0 && viewer_clan_id == owner_id);
     Some(encode_siege_info(&SiegeInfo {
         castle_id: castle_id as i32,
@@ -664,11 +689,14 @@ pub(super) fn build_siege_attacker_list_packet(
         ));
     }
     let st = store.lock().ok()?;
+    let clans = snapshot_clans(&st);
+    let mut ally_cache = HashMap::new();
+    let mut char_cache = HashMap::new();
     let rows: Vec<(i64, String, String, i32, i32, String, String, i32)> = attacker_ids
         .into_iter()
         .map(|id| {
             let (cname, lname, crest_id, ally_id, ally_name, ally_leader, ally_crest) =
-                clan_siege_identity(&st, state, id);
+                clan_siege_identity(&st, state, &clans, &mut ally_cache, &mut char_cache, id);
             (
                 id,
                 cname,
@@ -739,11 +767,14 @@ pub(super) fn build_siege_defender_list_packet(
         ));
     }
     let st = store.lock().ok()?;
+    let clans = snapshot_clans(&st);
+    let mut ally_cache = HashMap::new();
+    let mut char_cache = HashMap::new();
     let rows: Vec<(i64, String, String, i32, i32, i32, String, String, i32)> = def_ids
         .into_iter()
         .map(|(id, dtype)| {
             let (cname, lname, crest_id, ally_id, ally_name, ally_leader, ally_crest) =
-                clan_siege_identity(&st, state, id);
+                clan_siege_identity(&st, state, &clans, &mut ally_cache, &mut char_cache, id);
             (
                 id,
                 cname,

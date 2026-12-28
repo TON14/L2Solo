@@ -1095,7 +1095,19 @@ pub(super) fn remove_member_from_party(
                     }
                 }
             }
-            let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+            if let Some((cc_id, _outcome, closed_parties)) =
+                state.sim.parties.remove_party_from_command_channel(group_id)
+            {
+                let close_pkt = encode_ex_close_mpcc();
+                for member in std::iter::once(removed).chain(remaining_members.iter().copied()) {
+                    send_to_char(state, member, &close_pkt, outbound);
+                }
+                let other_closed: Vec<u64> = closed_parties
+                    .into_iter()
+                    .filter(|&pid| pid != group_id)
+                    .collect();
+                broadcast_mpcc_close_and_refresh(state, cc_id, &other_closed, outbound);
+            }
             state.sim.parties.groups.remove(&group_id);
             super::rift::on_party_member_removed(state, group_id, removed, &remaining_members, true, outbound);
             super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
@@ -1121,7 +1133,7 @@ pub(super) fn relay_command_channel_speak(
     else {
         return false;
     };
-        let members: Vec<i64> = {
+    let members: Vec<i64> = {
         let Some(cc) = state.sim.parties.command_channel_for_char(speaker_char) else {
             return false;
         };
@@ -1443,6 +1455,10 @@ impl GameRuntime {
                 return;
             };
             if room.leader_char_id != char_id {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            }
+            if max_members < room.members.len() as i32 {
                 send_action_failed(state, conn_id, outbound);
                 return;
             }
@@ -3742,12 +3758,24 @@ mod command_channel_tests {
     fn party_match_rooms_and_mpcc_ex_opcodes_roundtrip_and_guards() {
         use l2_c4_protocol::PacketReader;
 
+        let assert_checksum_pad = |r: &mut PacketReader<'_>| {
+            let off = r.offset();
+            let aligned4 = (off + 3) & !3;
+            let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
+            assert_eq!(expected_total % 8, 0);
+            assert_eq!(off + r.remaining(), expected_total);
+        };
         let (_dir, runtime) = super::clan::tests::setup_clan_runtime("rooms_mpcc_2c4b");
         let mut state = runtime.state.lock().unwrap();
         let c1 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 1, "headless_rm1", "RoomLead", 50);
         let c2 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 2, "headless_rm2", "RoomMem", 45);
         let c3 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 3, "headless_rm3", "RoomLow", 10);
         let c4 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 4, "headless_rm4", "RoomP2L", 55);
+        let c5 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 5, "headless_rm5", "RoomMid", 48);
+        let c6 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 6, "headless_rm6", "RoomP3L", 60);
+        let c7 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 7, "headless_rm7", "RoomP3M", 58);
+        let c1_class = state.sessions[&1].actor.as_ref().unwrap().class_id;
+        let c2_class = state.sessions[&2].actor.as_ref().unwrap().class_id;
         let clan_id = {
             let mut st = runtime.store.lock().unwrap();
             let c = st.create_clan("MpccClan", c1).unwrap();
@@ -3772,7 +3800,7 @@ mod command_channel_tests {
                 .cloned()
         };
 
-        // 1. Create room (0x70) -> PartyMatchDetail (0x97) + ExPartyRoomMember (0xfe:0x0e).
+        // 1. Create room (0x70) -> PartyMatchDetail (0x97) + ExPartyRoomMember (0xfe:0x0e) full decode.
         let mut out = Vec::new();
         runtime.on_manage_party_room(&mut state, 1, 0, 9, 40, 60, 0, "TOI Hunt".into(), &mut out);
         let p1 = bodies_for(&out, 1);
@@ -3780,13 +3808,19 @@ mod command_channel_tests {
         let mut r = PacketReader::new(det);
         let room_id = r.read_d().unwrap();
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (9, 40, 60));
-        let _ = (r.read_d().unwrap(), r.read_d().unwrap());
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (0, 0));
         assert_eq!(r.read_s().unwrap(), "TOI Hunt");
-        assert_eq!(det.len() % 8, 0);
+        assert_checksum_pad(&mut r);
         let mem = find_ex(&p1, 0x000e).expect("0xfe:0x0e");
-        assert_eq!(mem.len() % 8, 0);
+        let mut r = PacketReader::new(&mem);
+        assert_eq!(r.read_h().unwrap(), 0x000e);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1));
+        assert_eq!(r.read_d().unwrap(), c1 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c1_class, 50, 0, 1));
+        assert_checksum_pad(&mut r);
 
-        // 2. List rooms (0x6f) -> PartyMatchList (0x96).
+        // 2. List rooms (0x6f) -> PartyMatchList (0x96) full field decode.
         out.clear();
         runtime.on_list_party_waiting(&mut state, 2, 1, 40, 60, &mut out);
         let list = bodies_for(&out, 2).into_iter().find(|b| b.first() == Some(&0x96)).expect("0x96");
@@ -3794,7 +3828,10 @@ mod command_channel_tests {
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (1, 1, 1));
         assert_eq!(r.read_d().unwrap(), room_id);
         assert_eq!(r.read_s().unwrap(), "TOI Hunt");
-        assert_eq!(list.len() % 8, 0);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (0, 40, 60));
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 9));
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_checksum_pad(&mut r);
 
         // 3. Negative control: level 10 rejected from 40..=60 room.
         out.clear();
@@ -3802,12 +3839,67 @@ mod command_channel_tests {
         assert!(bodies_for(&out, 3).iter().any(|b| b.first() == Some(&0x25)));
         assert!(bodies_for(&out, 3).iter().all(|b| b.first() != Some(&0x97)));
 
-        // 4. Positive join (0x71) -> leader receives ExManagePartyRoomMember (0xfe:0x10).
+        // 4. Positive join (0x71) -> joiner gets 0xfe:0x0e (role 0, 2 rows), leader gets 0xfe:0x10 (update_type=0).
         out.clear();
         runtime.on_join_party_room(&mut state, 2, room_id, &mut out);
-        assert!(find_ex(&bodies_for(&out, 2), 0x000e).is_some());
+        let join_mem = find_ex(&bodies_for(&out, 2), 0x000e).expect("joiner 0xfe:0x0e");
+        let mut r = PacketReader::new(&join_mem);
+        assert_eq!(r.read_h().unwrap(), 0x000e);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (0, 2));
+        assert_eq!(r.read_d().unwrap(), c1 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c1_class, 50, 0, 1));
+        assert_eq!(r.read_d().unwrap(), c2 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomMem");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c2_class, 45, 0, 0));
+        assert_checksum_pad(&mut r);
+
         let upd = find_ex(&bodies_for(&out, 1), 0x0010).expect("0xfe:0x10 add");
-        assert_eq!(upd.len() % 8, 0);
+        let mut r = PacketReader::new(&upd);
+        assert_eq!(r.read_h().unwrap(), 0x0010);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (0, c2 as i32));
+        assert_eq!(r.read_s().unwrap(), "RoomMem");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c2_class, 45, 0, 0));
+        assert_checksum_pad(&mut r);
+
+        // 4b. Positive update (0x70) -> update_type=1 + new detail; shrinking max_members below occupancy rejected.
+        out.clear();
+        runtime.on_join_party_room(&mut state, 5, room_id, &mut out);
+        out.clear();
+        runtime.on_manage_party_room(&mut state, 1, room_id, 2, 40, 60, 0, "TooSmall".into(), &mut out);
+        assert!(bodies_for(&out, 1).iter().any(|b| b.first() == Some(&0x25)));
+        assert_eq!(state.sim.parties.rooms[&room_id].max_members, 9);
+
+        out.clear();
+        runtime.on_manage_party_room(&mut state, 1, room_id, 6, 40, 65, 2, "TOI Core".into(), &mut out);
+        let upd1 = find_ex(&bodies_for(&out, 2), 0x0010).expect("0xfe:0x10 update");
+        let mut r = PacketReader::new(&upd1);
+        assert_eq!(r.read_h().unwrap(), 0x0010);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, c1 as i32));
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c1_class, 50, 0, 1));
+        assert_checksum_pad(&mut r);
+        assert_eq!(state.sim.parties.rooms[&room_id].max_members, 6);
+        assert_eq!(state.sim.parties.rooms[&room_id].title, "TOI Core");
+
+        // 4c. Withdraw (0xd0:0x03): spoofed room_id rejected; member leave emits 0xfe:0x0f to leaver & 0xfe:0x10(2) to others.
+        out.clear();
+        runtime.on_ex_withdraw_party_room(&mut state, 5, room_id + 99, &mut out);
+        assert!(bodies_for(&out, 5).iter().any(|b| b.first() == Some(&0x25)));
+        out.clear();
+        runtime.on_ex_withdraw_party_room(&mut state, 5, room_id, &mut out);
+        let leave_close = find_ex(&bodies_for(&out, 5), 0x000f).expect("leaver 0xfe:0x0f");
+        let mut r = PacketReader::new(&leave_close);
+        assert_eq!(r.read_h().unwrap(), 0x000f);
+        assert_checksum_pad(&mut r);
+        let leave_upd = find_ex(&bodies_for(&out, 1), 0x0010).expect("0xfe:0x10 leave");
+        let mut r = PacketReader::new(&leave_upd);
+        assert_eq!(r.read_h().unwrap(), 0x0010);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (2, c5 as i32));
+        assert_eq!(r.read_s().unwrap(), "RoomMid");
+        let c5_class = state.sessions[&5].actor.as_ref().unwrap().class_id;
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c5_class, 48, 0, 0));
+        assert_checksum_pad(&mut r);
 
         // 5. Negative control: non-leader rejected from update/oust/dismiss.
         out.clear();
@@ -3820,32 +3912,49 @@ mod command_channel_tests {
         runtime.on_ex_dismiss_party_room(&mut state, 2, &mut out);
         assert!(bodies_for(&out, 2).iter().any(|b| b.first() == Some(&0x25)));
 
-        // 6. Oust (0xd0:0x01) -> ousted gets ExClosePartyRoom (0xfe:0x0f), leader gets 0xfe:0x10.
+        // 6. Oust (0xd0:0x01) -> ousted gets ExClosePartyRoom (0xfe:0x0f), leader gets 0xfe:0x10(2).
         out.clear();
         runtime.on_ex_oust_from_party_room(&mut state, 1, c2 as i32, &mut out);
         let close = find_ex(&bodies_for(&out, 2), 0x000f).expect("0xfe:0x0f oust");
-        assert_eq!(close.len() % 8, 0);
-        assert!(find_ex(&bodies_for(&out, 1), 0x0010).is_some());
+        let mut r = PacketReader::new(&close);
+        assert_eq!(r.read_h().unwrap(), 0x000f);
+        assert_checksum_pad(&mut r);
+        let oust_upd = find_ex(&bodies_for(&out, 1), 0x0010).expect("0xfe:0x10 oust");
+        let mut r = PacketReader::new(&oust_upd);
+        assert_eq!(r.read_h().unwrap(), 0x0010);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (2, c2 as i32));
+        assert_eq!(r.read_s().unwrap(), "RoomMem");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c2_class, 45, 0, 0));
+        assert_checksum_pad(&mut r);
 
-        // 7. Rejoin + disconnect cleanup dismisses room when leader disconnects.
+        // 7. Rejoin + leader withdraw (0xd0:0x03) dismisses room; then recreate + disconnect cleanup.
         out.clear();
         runtime.on_join_party_room(&mut state, 2, room_id, &mut out);
         out.clear();
-        on_session_removed(&mut state, 1, &mut out);
+        runtime.on_ex_withdraw_party_room(&mut state, 1, room_id, &mut out);
         assert!(find_ex(&bodies_for(&out, 2), 0x000f).is_some());
         assert!(!state.sim.parties.rooms.contains_key(&room_id));
 
-        // 8. MPCC ExAskJoinMpcc/ExAcceptJoinMpcc/ExOustFromMpcc (0xd0:0x0d..0x0f).
-        let _p1 = state.sim.parties.insert_test_party(c1, 0, &[(c1, "RoomLead"), (c2, "RoomMem")]);
-        let _p2 = state.sim.parties.insert_test_party(c4, 0, &[(c4, "RoomP2L"), (c3, "RoomLow")]);
-        state.sessions.get_mut(&1).unwrap().party_id = state.sim.parties.group_for_char(c1).map(|(p, _)| p);
-        state.sessions.get_mut(&2).unwrap().party_id = state.sessions[&1].party_id;
-        state.sessions.get_mut(&4).unwrap().party_id = state.sim.parties.group_for_char(c4).map(|(p, _)| p);
-        state.sessions.get_mut(&3).unwrap().party_id = state.sessions[&4].party_id;
+        out.clear();
+        runtime.on_manage_party_room(&mut state, 1, 0, 5, 40, 60, 0, "Temp".into(), &mut out);
+        let room2 = state.sim.parties.char_to_room[&c1];
+        runtime.on_join_party_room(&mut state, 2, room2, &mut out);
+        out.clear();
+        on_session_removed(&mut state, 1, &mut out);
+        assert!(find_ex(&bodies_for(&out, 2), 0x000f).is_some());
+        assert!(!state.sim.parties.rooms.contains_key(&room2));
+
+        // 8. MPCC ExAskJoinMpcc/ExAcceptJoinMpcc/ExOustFromMpcc (0xd0:0x0d..0x0f) + full 0xfe:0x30 decode.
+        let p1_id = state.sim.parties.insert_test_party(c1, 0, &[(c1, "RoomLead"), (c2, "RoomMem")]);
+        let p2_id = state.sim.parties.insert_test_party(c4, 0, &[(c4, "RoomP2L"), (c3, "RoomLow")]);
+        state.sessions.get_mut(&1).unwrap().party_id = Some(p1_id);
+        state.sessions.get_mut(&2).unwrap().party_id = Some(p1_id);
+        state.sessions.get_mut(&4).unwrap().party_id = Some(p2_id);
+        state.sessions.get_mut(&3).unwrap().party_id = Some(p2_id);
 
         // Negative control: invalid target does NOT auto-create a zombie CC.
         out.clear();
-        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomLow".into(), &mut out); // not party leader
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomLow".into(), &mut out);
         assert!(bodies_for(&out, 1).iter().any(|b| b.first() == Some(&0x25)));
         assert!(state.sim.parties.command_channel_for_char(c1).is_none());
 
@@ -3858,9 +3967,9 @@ mod command_channel_tests {
         let mut r = PacketReader::new(&ask);
         assert_eq!(r.read_h().unwrap(), 0x0027);
         assert_eq!(r.read_s().unwrap(), "RoomLead");
-        assert_eq!(ask.len() % 8, 0);
+        assert_checksum_pad(&mut r);
 
-        // Accept -> second party gets 0xfe:0x25 + 0xfe:0x30 with total_members=4.
+        // Accept -> decode ALL party rows in 0xfe:0x30.
         out.clear();
         runtime.on_ex_accept_join_mpcc(&mut state, 4, 1, &mut out);
         assert!(find_ex(&bodies_for(&out, 4), 0x0025).is_some());
@@ -3869,12 +3978,48 @@ mod command_channel_tests {
         assert_eq!(r.read_h().unwrap(), 0x0030);
         assert_eq!(r.read_s().unwrap(), "RoomLead");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (4, 2));
-        assert_eq!(info.len() % 8, 0);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!(r.read_d().unwrap(), c1 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomP2L");
+        assert_eq!(r.read_d().unwrap(), c4 as i32);
+        assert_checksum_pad(&mut r);
 
         // Oust -> ousted party gets ExCloseMpcc (0xfe:0x26).
         out.clear();
         runtime.on_ex_oust_from_mpcc(&mut state, 1, "RoomP2L".into(), &mut out);
         let closed = find_ex(&bodies_for(&out, 4), 0x0026).expect("0xfe:0x26");
-        assert_eq!(closed.len() % 8, 0);
+        let mut r = PacketReader::new(&closed);
+        assert_eq!(r.read_h().unwrap(), 0x0026);
+        assert_checksum_pad(&mut r);
+
+        // 9. Party disband MPCC notifications: 3-party -> Party B disbands => Party B gets 0xfe:0x26,
+        //    Party A & Party C get refreshed 0xfe:0x30 with 2 parties.
+        let p3_id = state.sim.parties.insert_test_party(c6, 0, &[(c6, "RoomP3L"), (c7, "RoomP3M")]);
+        state.sessions.get_mut(&6).unwrap().party_id = Some(p3_id);
+        state.sessions.get_mut(&7).unwrap().party_id = Some(p3_id);
+        out.clear();
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomP2L".into(), &mut out);
+        runtime.on_ex_accept_join_mpcc(&mut state, 4, 1, &mut out);
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomP3L".into(), &mut out);
+        runtime.on_ex_accept_join_mpcc(&mut state, 6, 1, &mut out);
+
+        out.clear();
+        remove_member_from_party(&mut state, p2_id, c4, PartyRemovalReason::Left, &mut out);
+        assert!(find_ex(&bodies_for(&out, 3), 0x0026).is_some(), "disbanded party B member must get 0xfe:0x26");
+        let refresh_c = find_ex(&bodies_for(&out, 6), 0x0030).expect("party C must get refreshed 0xfe:0x30");
+        let mut r = PacketReader::new(&refresh_c);
+        assert_eq!(r.read_h().unwrap(), 0x0030);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (4, 2));
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!(r.read_d().unwrap(), c1 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomP3L");
+        assert_eq!(r.read_d().unwrap(), c6 as i32);
+        assert_checksum_pad(&mut r);
+
+        // 2-party remaining: Party C disbands -> Party A gets 0xfe:0x26 (channel disbanded!).
+        out.clear();
+        remove_member_from_party(&mut state, p3_id, c6, PartyRemovalReason::Left, &mut out);
+        assert!(find_ex(&bodies_for(&out, 1), 0x0026).is_some(), "party A leader must get 0xfe:0x26 when CC disbands");
     }
 }

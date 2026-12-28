@@ -2679,6 +2679,12 @@ mod d9_social_tests {
         );
         assert!(has_mail_arrived(&out, 2), "online clan member must receive ExMailArrived");
         assert!(!has_mail_arrived(&out, 1), "clan mail sender must not receive ExMailArrived");
+        assert!(
+            !out.iter().any(|c| matches!(c, OutboundCmd::Send(id, _) if *id != 1 && *id != 2)),
+            "offline clan member ch3 must not receive any outbound packet"
+        );
+        let ch3_inbox = store.lock().unwrap().fetch_bbs_mail_inbox(ch3.id).unwrap();
+        assert_eq!(ch3_inbox.len(), 1, "offline clan member mail must still persist in DB");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

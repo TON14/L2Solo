@@ -151,7 +151,7 @@ pub struct ManorDefaultInfoEntry<'a> {
 /// One procured crop row in `ExShowProcureCropList` (`0xfe:0x0021`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcureCropListEntry<'a> {
-    pub crop_id: i32,
+    pub object_id: i32,
     pub item_id: i32,
     pub level: i32,
     pub reward1_items: &'a [i32],
@@ -588,7 +588,7 @@ pub fn encode_ex_show_procure_crop_list(
     w.write_d(manor_id);
     w.write_d(count);
     for e in entries.iter().take(i32::MAX as usize) {
-        w.write_d(e.crop_id);
+        w.write_d(e.object_id);
         w.write_d(e.item_id);
         w.write_d(e.level);
         write_manor_reward_pair(&mut w, e.reward1_items, e.reward2_items);
@@ -1250,8 +1250,8 @@ mod tests {
         let proc_list = encode_ex_show_procure_crop_list(
             1,
             &[ProcureCropListEntry {
-                crop_id: 5068,
-                item_id: 5069,
+                object_id: 9001,
+                item_id: 5068,
                 level: 12,
                 reward1_items: &[1864],
                 reward2_items: &[1865],
@@ -1267,7 +1267,7 @@ mod tests {
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1));
         assert_eq!(
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
-            (5068, 5069, 12)
+            (9001, 5068, 12)
         );
         assert_eq!((r.read_c().unwrap(), r.read_d().unwrap()), (1, 1864));
         assert_eq!((r.read_c().unwrap(), r.read_d().unwrap()), (1, 1865));
