@@ -13458,7 +13458,11 @@ pub fn run(config: &OracleConfig) -> OracleModuleResult {
             // 8) rift_passage_access (Dimension Keeper 8495 + Rift Post Recruit 8488 live negative controls + wiring)
             let rift_res: Result<String, String> = (|| {
                 let (_, (rift_n, _)) = fish_rift_vec_res.as_ref().map_err(Clone::clone)?;
-                let syms = ["validate_rift_passage", "validate_rift_entry"];
+                let syms = [
+                    "validate_rift_passage",
+                    "validate_rift_entry_party",
+                    "new_entry_available",
+                ];
                 let wired = layer1_server_uses_crate_symbols(&config.repo_root, "l2_siege_core", &syms)?;
                 if wired.len() != syms.len() {
                     return Err(format!("missing l2_siege_core rift kernels: {wired:?}"));
