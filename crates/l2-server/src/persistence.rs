@@ -9501,6 +9501,82 @@ impl WorldStore {
         Ok(created)
     }
 
+    /// Atomically debits `(character_id, self_id, amount)` across multiple
+    /// characters in a single `IMMEDIATE` transaction. Rolls back all debits
+    /// if any character is missing or lacks enough unequipped items.
+    pub fn debit_items_multi(&mut self, debits: &[(i64, u32, i64)]) -> io::Result<()> {
+        if debits.is_empty() {
+            return Ok(());
+        }
+        let mut char_ids: Vec<i64> = debits.iter().map(|&(cid, _, _)| cid).collect();
+        char_ids.sort_unstable();
+        char_ids.dedup();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &char_ids)?;
+        for &cid in &char_ids {
+            tx_require_character(&tx, cid)?;
+        }
+        for &(cid, self_id, amount) in debits {
+            tx_debit_by_self_id(&tx, cid, self_id, amount)?;
+        }
+        tx.commit().map_err(sql_err)?;
+        for cid in char_ids {
+            self.pending.remove(&cid);
+        }
+        Ok(())
+    }
+
+    /// Reads a character's current level and total unequipped, non-pet (`petData IS NULL`)
+    /// stack amount for `self_id` directly from SQLite (consistent with `tx_debit_by_self_id`).
+    pub fn character_level_and_unequipped_item_sum(
+        &self,
+        character_id: i64,
+        self_id: u32,
+    ) -> io::Result<Option<(i32, i64)>> {
+        let level: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT level FROM characters WHERE id = ?1",
+                params![character_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        let Some(db_level) = level else {
+            return Ok(None);
+        };
+        let pending_hot = self.pending.get(&character_id);
+        let eff_level = pending_hot
+            .and_then(|c| c.experience.map(|(lvl, _, _)| lvl))
+            .unwrap_or(db_level as i32);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, amount FROM items \
+                 WHERE characterId = ?1 AND selfId = ?2 AND equipped = 0 AND petData IS NULL",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![character_id, i64::from(self_id)], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(sql_err)?;
+        let mut sum = 0i64;
+        for row in rows {
+            let (row_id, db_amt) = row.map_err(sql_err)?;
+            let eff_amt = pending_hot
+                .and_then(|p| p.item_amounts.get(&row_id).copied())
+                .unwrap_or(db_amt);
+            if eff_amt > 0 {
+                sum = sum.saturating_add(eff_amt);
+            }
+        }
+        Ok(Some((eff_level, sum)))
+    }
+
     /// Returns the number of Dawn's Certificates issued by `castle_id` in `cycle`.
     pub fn ssq_certificates_issued(&self, castle_id: u32, cycle: i32) -> io::Result<i64> {
         let issued: Option<i64> = self

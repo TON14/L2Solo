@@ -2977,11 +2977,11 @@
         },
         {
           "file": "crates/l2-server/src/game_server/rift.rs",
-          "symbol": "validate_rift_entry"
+          "symbol": "validate_rift_entry_party"
         },
         {
           "file": "crates/l2-server/src/game_server/rift.rs",
-          "symbol": "new_entry"
+          "symbol": "new_entry_available"
         }
       ]
     },

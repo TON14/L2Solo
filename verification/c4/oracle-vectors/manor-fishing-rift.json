@@ -3428,7 +3428,7 @@
             "postNpcId": 8488,
             "minLevel": 20,
             "maxLevel": 39,
-            "fragmentCost": 18,
+            "fragmentCost": 21,
             "bossNpcId": 10333
           },
           {
@@ -3436,7 +3436,7 @@
             "postNpcId": 8489,
             "minLevel": 30,
             "maxLevel": 49,
-            "fragmentCost": 21,
+            "fragmentCost": 24,
             "bossNpcId": 10334
           },
           {
@@ -3444,7 +3444,7 @@
             "postNpcId": 8490,
             "minLevel": 40,
             "maxLevel": 59,
-            "fragmentCost": 24,
+            "fragmentCost": 27,
             "bossNpcId": 10335
           },
           {
@@ -3452,7 +3452,7 @@
             "postNpcId": 8491,
             "minLevel": 50,
             "maxLevel": 69,
-            "fragmentCost": 27,
+            "fragmentCost": 30,
             "bossNpcId": 10336
           },
           {
@@ -3460,7 +3460,7 @@
             "postNpcId": 8492,
             "minLevel": 60,
             "maxLevel": 79,
-            "fragmentCost": 30,
+            "fragmentCost": 33,
             "bossNpcId": 10337
           },
           {
@@ -3468,7 +3468,7 @@
             "postNpcId": 8493,
             "minLevel": 70,
             "maxLevel": 80,
-            "fragmentCost": 33,
+            "fragmentCost": 36,
             "bossNpcId": 10338
           }
         ],
@@ -3558,11 +3558,11 @@
           30
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": true,
-        "cost": 18,
+        "cost": 21,
         "error": null
       },
       "provenance": {
@@ -3587,7 +3587,7 @@
           30
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3615,7 +3615,7 @@
           25
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3644,7 +3644,7 @@
           30
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3673,7 +3673,7 @@
           30
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3702,7 +3702,7 @@
           30
         ],
         "allAlive": false,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3731,7 +3731,7 @@
           45
         ],
         "allAlive": true,
-        "fragmentsHeld": 18
+        "fragmentsHeld": 21
       },
       "expected": {
         "ok": false,
@@ -3760,7 +3760,7 @@
           78
         ],
         "allAlive": true,
-        "fragmentsHeld": 32
+        "fragmentsHeld": 35
       },
       "expected": {
         "ok": false,
@@ -3791,6 +3791,127 @@
         "initialRoom": 0,
         "firstChangeIsBoss": true,
         "firstChangeRoom": 8,
+        "secondChangeRejected": true,
+        "rotationsBeforeExpiry": 4,
+        "expiredOnFifthTick": true
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-rust-quest-second-prof",
+          "l2solo-js-datacache"
+        ]
+      }
+    },
+    {
+      "id": "entry-member-insufficient",
+      "ruleId": "rift.passage_access",
+      "arithmetic": "boolean+integer+state",
+      "inputs": {
+        "bracket": "recruit",
+        "isInParty": true,
+        "isLeader": true,
+        "alreadyInRift": false,
+        "memberLevels": [
+          25,
+          30
+        ],
+        "allAlive": true,
+        "fragmentsHeld": 21,
+        "memberFragments": [
+          21,
+          20
+        ]
+      },
+      "expected": {
+        "ok": false,
+        "cost": null,
+        "error": "insufficient_fragments"
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-rust-quest-second-prof",
+          "l2solo-js-datacache"
+        ]
+      }
+    },
+    {
+      "id": "entry-all-rooms-occupied",
+      "ruleId": "rift.passage_access",
+      "arithmetic": "boolean+integer+state",
+      "inputs": {
+        "bracket": "recruit",
+        "isInParty": true,
+        "isLeader": true,
+        "alreadyInRift": false,
+        "memberLevels": [
+          25,
+          30
+        ],
+        "allAlive": true,
+        "fragmentsHeld": 21,
+        "occupiedMask": 255
+      },
+      "expected": {
+        "ok": false,
+        "cost": null,
+        "error": "all_rooms_occupied"
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-rust-quest-second-prof",
+          "l2solo-js-datacache"
+        ]
+      }
+    },
+    {
+      "id": "gatekeeper-ids",
+      "ruleId": "rift.passage_access",
+      "arithmetic": "data_census+boolean",
+      "inputs": {
+        "ids": [
+          12900,
+          12901,
+          12909,
+          12954,
+          12955
+        ]
+      },
+      "expected": {
+        "gatekeeperMatch": [
+          false,
+          true,
+          true,
+          true,
+          false
+        ]
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-rust-quest-second-prof",
+          "l2solo-js-datacache"
+        ]
+      }
+    },
+    {
+      "id": "room-jump-boss-chance-boundary",
+      "ruleId": "rift.passage_access",
+      "arithmetic": "integer+boolean+state",
+      "inputs": {
+        "bracket": "commander",
+        "partyId": 8,
+        "nowMs": 1000,
+        "initialRng": 0,
+        "bossRng": 0.2,
+        "normalRng": 0.5
+      },
+      "expected": {
+        "initialRoom": 0,
+        "firstChangeIsBoss": false,
+        "firstChangeRoom": 4,
         "secondChangeRejected": true,
         "rotationsBeforeExpiry": 4,
         "expiredOnFifthTick": true

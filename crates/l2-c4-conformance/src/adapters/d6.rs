@@ -3505,6 +3505,25 @@ fn rift_passage_access(vector: &Value) -> Outcome {
             }),
         );
     }
+    if vid == "gatekeeper-ids" {
+        let matches: Vec<bool> = inputs
+            .get("ids")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(as_i64)
+                    .map(|id| {
+                        u32::try_from(id).ok().is_some_and(|nid| {
+                            is_rift_gatekeeper_npc(nid)
+                                && RiftBracket::from_gatekeeper_npc(nid)
+                                    .is_some_and(|(br, ri)| br.gatekeeper_npc_id(ri) == nid)
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        return strict_cmp(expected, &json!({ "gatekeeperMatch": matches }));
+    }
     if let (Some(level), Some(frags)) = (i(inputs, "level"), i(inputs, "fragmentsHeld")) {
         let Ok(lv) = i32::try_from(level) else {
             return Outcome::Unsupported("rift.passage_access: level out of i32".into());
@@ -3518,7 +3537,7 @@ fn rift_passage_access(vector: &Value) -> Outcome {
         let Some(bracket) = RiftBracket::from_slug(slug) else {
             return Outcome::Unsupported("rift.passage_access: unknown bracket".into());
         };
-        if vid == "room-jump-and-rotation" {
+        if vid == "room-jump-and-rotation" || vid == "room-jump-boss-chance-boundary" {
             let (Some(party_id), Some(now_ms), Some(init_rng), Some(boss_rng), Some(norm_rng)) = (
                 i(inputs, "partyId").and_then(|v| u64::try_from(v).ok()),
                 i(inputs, "nowMs"),
@@ -3576,15 +3595,56 @@ fn rift_passage_access(vector: &Value) -> Outcome {
         let Some(levels) = levels else {
             return Outcome::Unsupported("rift.passage_access: invalid memberLevels".into());
         };
-        let res = validate_rift_entry(RiftEntryInput {
-            bracket,
-            is_in_party: in_party,
-            is_leader: leader,
-            already_in_rift: already,
-            member_levels: &levels,
-            all_alive: alive,
-            fragments_held: frags,
-        });
+        let res = if let Some(mf_arr) = inputs.get("memberFragments").and_then(Value::as_array) {
+            let member_frags: Option<Vec<i64>> = mf_arr.iter().map(as_i64).collect();
+            let Some(member_frags) = member_frags else {
+                return Outcome::Unsupported("rift.passage_access: invalid memberFragments".into());
+            };
+            validate_rift_entry_party(
+                RiftEntryInput {
+                    bracket,
+                    is_in_party: in_party,
+                    is_leader: leader,
+                    already_in_rift: already,
+                    member_levels: &levels,
+                    all_alive: alive,
+                    fragments_held: frags,
+                },
+                &member_frags,
+            )
+        } else if let Some(occ_raw) = i(inputs, "occupiedMask") {
+            let Ok(occupied_mask) = u16::try_from(occ_raw) else {
+                return Outcome::Unsupported("rift.passage_access: invalid occupiedMask".into());
+            };
+            validate_rift_entry(RiftEntryInput {
+                bracket,
+                is_in_party: in_party,
+                is_leader: leader,
+                already_in_rift: already,
+                member_levels: &levels,
+                all_alive: alive,
+                fragments_held: frags,
+            })
+            .and_then(|cost| {
+                if RiftRoomState::new_entry_available(bracket, 1, 1000, 0.0, occupied_mask)
+                    .is_none()
+                {
+                    Err(RiftEntryError::AllRoomsOccupied)
+                } else {
+                    Ok(cost)
+                }
+            })
+        } else {
+            validate_rift_entry(RiftEntryInput {
+                bracket,
+                is_in_party: in_party,
+                is_leader: leader,
+                already_in_rift: already,
+                member_levels: &levels,
+                all_alive: alive,
+                fragments_held: frags,
+            })
+        };
         let (ok, cost, error) = match res {
             Ok(c) => (true, Some(c), None),
             Err(RiftEntryError::NotInParty) => (false, None, Some("not_in_party")),
@@ -3593,9 +3653,11 @@ fn rift_passage_access(vector: &Value) -> Outcome {
             Err(RiftEntryError::AlreadyInRift) => (false, None, Some("already_in_rift")),
             Err(RiftEntryError::MemberDead) => (false, None, Some("member_dead")),
             Err(RiftEntryError::LevelOutOfRange { .. }) => (false, None, Some("level_out_of_range")),
-            Err(RiftEntryError::InsufficientFragments { .. }) => {
+            Err(RiftEntryError::InsufficientFragments { .. })
+            | Err(RiftEntryError::MemberInsufficientFragments { .. }) => {
                 (false, None, Some("insufficient_fragments"))
             }
+            Err(RiftEntryError::AllRoomsOccupied) => (false, None, Some("all_rooms_occupied")),
         };
         return strict_cmp(expected, &json!({ "ok": ok, "cost": cost, "error": error }));
     }

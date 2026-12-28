@@ -120,6 +120,7 @@ const NPC_SPAWN_FILES: &[&str] = &[
     "c4_goddard_rune.json",
     "c4_symbol_makers.json",
     "c4_special_teleporters.json",
+    "c4_dimensional_rift.json",
 ];
 
 const LATE_TOWN_NPC_SYNTHETIC: &[(u32, &str, &str, &str, i32, i32, i32)] = &[

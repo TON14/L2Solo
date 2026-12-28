@@ -2283,14 +2283,14 @@
       "vectors": 8
     },
     {
-      "executed": 13,
+      "executed": 17,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 13,
+      "pass": 17,
       "ruleId": "rift.passage_access",
-      "supported": 13,
+      "supported": 17,
       "unsupported": 0,
-      "vectors": 13
+      "vectors": 17
     },
     {
       "executed": 37,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7442,
+    "executed": 7446,
     "fail": 0,
-    "pass": 7442,
+    "pass": 7446,
     "rules": 316,
     "rulesWithAdapter": 313,
     "rulesWithAdapterExecution": 313,
-    "supported": 7442,
+    "supported": 7446,
     "unsupported": 0,
-    "vectors": 7515
+    "vectors": 7519
   },
   "unsupported": [],
   "vectorsDir": "verification/c4/oracle-vectors"
