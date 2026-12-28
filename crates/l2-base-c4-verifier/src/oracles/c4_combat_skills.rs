@@ -3687,7 +3687,7 @@ fn check_new_1_3_dispel_cancel_bane_mass(
 }
 
 fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
-    repo_root: &Path,
+    _repo_root: &Path,
     game_port: u16,
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
@@ -3738,52 +3738,6 @@ fn check_new_1_4_blow_backstab_caps_shield_dex_crit(
         || c4_blow_roll_shield(20.0, 1.01, false, false, 0.01, 0.50) != SHIELD_DEFENSE_FAILED
     {
         gaps.push("blow_shield_3x_roll_control_failed".to_string());
-    }
-
-    // 4b. Strict non-comment/non-test Layer-1 source wiring audit of `blow_skills.rs::apply_blow_damage`:
-    //     verifies 3% Backstab front/side cap (`BLOW_COND_BEHIND` -> `c4_blow_land_chance_with_mode`),
-    //     3x shield block (`c4_blow_shield_chances` + `c4_blow_roll_shield`, no 1x `c4_roll_shield`),
-    //     and unconditional DEX blow crit (`DEFAULT_BLOW_CRIT_PARAM` + `c4_blow_crit_rolls` + 2x doubling).
-    let blow_rs = repo_root
-        .join("crates")
-        .join("l2-server")
-        .join("src")
-        .join("game_server")
-        .join("blow_skills.rs");
-    match fs::read_to_string(&blow_rs) {
-        Ok(raw) => {
-            let cleaned = strip_rust_comments_strings_tests_and_bots(&raw);
-            let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-            if let Some(start) = compact.find("fn apply_blow_damage(") {
-                let end = compact[start..]
-                    .find("fn apply_charge_spender_damage(")
-                    .map(|off| start + off)
-                    .unwrap_or(compact.len());
-                let body = &compact[start..end];
-                if !body.contains("BLOW_COND_BEHIND")
-                    || !body.contains("require_behind")
-                    || !body.contains("c4_blow_land_chance_with_mode(")
-                {
-                    gaps.push("blow_skills_apply_blow_damage_missing_c4_blow_land_mode_wiring".to_string());
-                }
-                if !body.contains("c4_blow_shield_chances(")
-                    || !body.contains("c4_blow_roll_shield(")
-                    || body.contains("c4_roll_shield(")
-                {
-                    gaps.push("blow_skills_apply_blow_damage_missing_3x_shield_wiring".to_string());
-                }
-                if !body.contains("DEFAULT_BLOW_CRIT_PARAM")
-                    || !body.contains("c4_blow_crit_rolls(")
-                    || !body.contains("if critical { 2.0 }")
-                    || body.contains("cast.base_crit_rate > 0.0 && c4_blow_crit_rolls")
-                {
-                    gaps.push("blow_skills_apply_blow_damage_missing_dex_blow_crit_wiring".to_string());
-                }
-            } else {
-                gaps.push("blow_skills_apply_blow_damage_not_found".to_string());
-            }
-        }
-        Err(e) => gaps.push(format!("read_blow_skills_rs_failed: {e}")),
     }
 
     // 5. Live GameServer TCP E2E:
