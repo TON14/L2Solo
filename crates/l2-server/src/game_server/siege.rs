@@ -4936,6 +4936,16 @@ pub(super) fn chamberlain_bypass(
                                 c.treasury = new_treasury;
                             }
                             send_inventory_refresh(&runtime.store, state, conn_id, char_id, outbound);
+                            super::items::refresh_actor_equipment_and_stats(
+                                &runtime.world_data,
+                                &runtime.store,
+                                state,
+                                conn_id,
+                                true,
+                                false,
+                                true,
+                                outbound,
+                            );
                             format!("Castle treasury updated ({mode} {amount} Adena; balance {new_treasury}).")
                         }
                         Err(err) => {
@@ -5055,7 +5065,8 @@ pub(super) fn chamberlain_bypass(
             for &(_, oid, _, new_max) in &valid_upgrades {
                 if let Some(door) = state.npc_world.siege_runtime.doors.get_mut(&oid) {
                     door.max_hp = new_max;
-                    door.hp = new_max;
+                    // Preserve current HP on reinforcement (no free repair of damaged doors).
+                    door.hp = door.hp.min(new_max);
                     upgraded.push(door.clone());
                 }
             }
@@ -8149,9 +8160,10 @@ mod tests {
         assert_eq!(state.sim.sieges[0].treasury, 10_500_000);
         assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].max_hp, base_hp);
         state.npc_world.siege_runtime.doors.get_mut(&door_oid).unwrap().hp = base_hp;
-        // Valid tier 2 upgrade persists to SQLite.
+        // Valid tier 2 upgrade persists to SQLite without free-healing current HP.
         chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_upgrade", "19210001", "2"], &mut out);
         assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].max_hp, base_hp * 2);
+        assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].hp, base_hp);
         assert_eq!(state.sim.sieges[0].treasury, 7_500_000);
         // Duplicate tier 2 upgrade rejected with 0 debit.
         chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_upgrade", "19210001", "2"], &mut out);
@@ -8207,9 +8219,89 @@ mod tests {
         assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid).is_ok());
         assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4230, door_oid).is_ok());
         assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4079, chmb_oid).is_err());
-        // Unregistered caster cannot apply 4079 door damage.
-        assert!(apply_siege_skill_landing(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid, &mut out).is_err());
-        // Registered siege golem applies real door damage on 4079 landing.
+        // Drive the real `tick_player_skill_cast` dispatcher with `is_damage_skill: true` so
+        // `4079`/`4230` cannot be shadowed by generic `apply_skill_damage`.
+        let make_hammer_cast = |land_at_ms: u64| super::skills::PlayerActiveCast {
+            is_aura_enemy: false,
+            unlock_door_chance: 0.0,
+            skill_id: 4079,
+            skill_level: 1,
+            target_id: door_oid,
+            magic_skill: false,
+            uses_magic_formula: false,
+            trait_kind: l2_hot_combat_core::DamageTrait::None,
+            mp_cost: 0.0,
+            hp_cost: 0.0,
+            power: 500.0,
+            base_crit_rate: 0.0,
+            magic_level: 60.0,
+            level_depend: 0.0,
+            rolls_magic_level: false,
+            is_enemy_target: true,
+            is_damage_skill: true,
+            is_effect_skill: false,
+            is_spoil: false,
+            is_sweep: false,
+            is_sow: false,
+            is_harvest: false,
+            spoil_on_hit: false,
+            is_drain_skill: false,
+            is_cleanse_skill: false,
+            is_create_item_skill: false,
+            landing_kind: super::skills::CastLandingKind::None,
+            area_radius: 0.0,
+            is_aura: false,
+            force: true,
+            target_is_party: false,
+            target_is_ally: false,
+            cp_damage_percent: 0.0,
+            mana_heal_percent: 0.0,
+            recall_where: super::skills::RecallWhere::Town,
+            over_hit: false,
+            hp_link: false,
+            turn_back: false,
+            remove_target: false,
+            is_seed_skill: false,
+            is_resurrect_skill: false,
+            resurrect_percent: 0.0,
+            effect_range: 150.0,
+            lethal: None,
+            is_summon_skill: false,
+            absorb_part: 0.0,
+            absorb_abs: 0.0,
+            consume_item_id: 0,
+            consume_item_count: 0,
+            summon_npc_template_id: 0,
+            summon_item_id: 0,
+            summon_item_count: 0,
+            is_corpse_target: false,
+            launch_at_ms: None,
+            launched: true,
+            land_at_ms,
+            cool_end_ms: land_at_ms,
+            landed: false,
+            is_item_skill: false,
+            weapon_self_id: 0,
+        };
+        let out_contains_text = |cmds: &[OutboundCmd], needle: &str| {
+            let needle_bytes: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            cmds.iter().any(|cmd| match cmd {
+                OutboundCmd::Send(_, data) => {
+                    data.windows(needle_bytes.len()).any(|w| w == needle_bytes.as_slice())
+                }
+                _ => false,
+            })
+        };
+        let now_cast = state.wall_clock.now_ms();
+        // Unregistered caster rejected through `tick_player_skill_cast` (0 door damage).
+        let hp_unreg = state.npc_world.siege_runtime.doors[&door_oid].hp;
+        out.clear();
+        state.sessions.get_mut(&3).unwrap().combat.active_cast = Some(make_hammer_cast(now_cast));
+        super::skills::tick_player_skill_cast(&runtime.world_data, &runtime.store, &mut state, 3, outsider_id as u32, true, now_cast + 1, &mut out);
+        assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].hp, hp_unreg);
+        assert!(state.sessions[&3].combat.active_cast.is_none());
+        assert!(out_contains_text(&out, "registered siege golem"), "expected golem rejection message");
+        // Registered siege golem applies real door damage through `tick_player_skill_cast`.
         let golem_oid = 995_001_u32;
         state.npc_world.summons.insert(
             golem_oid,
@@ -8232,7 +8324,33 @@ mod tests {
         );
         assert!(register_siege_golem(&mut state, golem_oid, outsider_id, 13));
         let hp_before_hammer = state.npc_world.siege_runtime.doors[&door_oid].hp;
-        assert!(apply_siege_skill_landing(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid, &mut out).is_ok());
+        out.clear();
+        state.sessions.get_mut(&3).unwrap().combat.active_cast = Some(make_hammer_cast(now_cast + 10));
+        super::skills::tick_player_skill_cast(&runtime.world_data, &runtime.store, &mut state, 3, outsider_id as u32, true, now_cast + 11, &mut out);
         assert!(state.npc_world.siege_runtime.doors[&door_oid].hp < hp_before_hammer);
+        // LoS-blocked 4079 is rejected at cast start AND landing.
+        let door_pos = state.npc_world.siege_runtime.doors[&door_oid].clone();
+        let (dx, dy, dz) = (door_pos.x.round() as i32, door_pos.y.round() as i32, door_pos.z.round() as i32);
+        let wall_x = dx - 128;
+        let rx = l2_geodata_core::region_x_of(dx);
+        let ry = l2_geodata_core::region_y_of(dy);
+        let (ridx, rbytes) = super::super::geodata::NativeGeodata::test_region_with_wall_block(
+            dz as i16,
+            (dz + 500) as i16,
+            wall_x,
+            dy,
+        );
+        state.geodata.register_test_region(rx, ry, ridx, rbytes).unwrap();
+        let _ = state.hot_world.set_position(outsider_id as u32, (dx - 256) as f32, dy as f32, dz as f32);
+        assert_eq!(
+            validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid),
+            Err("Cannot see target door.")
+        );
+        let hp_before_los_block = state.npc_world.siege_runtime.doors[&door_oid].hp;
+        out.clear();
+        state.sessions.get_mut(&3).unwrap().combat.active_cast = Some(make_hammer_cast(now_cast + 20));
+        super::skills::tick_player_skill_cast(&runtime.world_data, &runtime.store, &mut state, 3, outsider_id as u32, true, now_cast + 21, &mut out);
+        assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].hp, hp_before_los_block);
+        assert!(out_contains_text(&out, "Cannot see target door."), "expected LoS rejection message");
     }
 }

@@ -2602,15 +2602,19 @@ pub(super) fn tick_clan_halls(
                         }
                     }
                 } else {
-                    let _ = set_hall_func_level(&mut row, &func.kind, 0);
+                    let mut updated_row = row.clone();
+                    let _ = set_hall_func_level(&mut updated_row, &func.kind, 0);
                     match st.apply_clan_hall_function_atomic(
                         leader_id,
                         0,
-                        &row,
+                        &updated_row,
                         None,
                         Some(&func.kind),
                     ) {
-                        Ok(_) => func_changed = true,
+                        Ok(_) => {
+                            row = updated_row;
+                            func_changed = true;
+                        }
                         Err(err) => {
                             eprintln!("clan_hall deactivate function error (hall {}, kind {}): {err}", row.hall_id, func.kind);
                         }
