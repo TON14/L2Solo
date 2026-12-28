@@ -308,7 +308,7 @@ fn build_definitions() -> Vec<DeclarativeQuestDef> {
                 st.prices = vec![(1493, 20)];
                 st.bonus_at = Some(10);
                 st.bonus_adena = 2000;
-                st.drops = [394, 403, 508]
+                st.drops = [403, 508]
                     .into_iter()
                     .map(|npc| DropDef {
                         outcomes: vec![
@@ -1588,14 +1588,16 @@ mod tests {
     }
 
     #[test]
-    fn q296_includes_crimson_tarantula_with_matching_drops() {
+    fn q296_spawned_tarantulas_drop_spinnerette_and_silk() {
         let q = find(296).expect("Q296 must exist");
         let drops = &q.stages[0].drops;
-        for mob_id in [394, 403, 508] {
+        for mob_id in [403, 508] {
             let drop = drops
                 .iter()
                 .find(|d| d.npc == mob_id)
                 .unwrap_or_else(|| panic!("Q296 missing drop entry for mob {mob_id}"));
+            assert_eq!(drop.chance, Some(1.0));
+            assert_eq!(drop.outcomes.len(), 2);
             assert!(drop
                 .outcomes
                 .iter()
@@ -1605,7 +1607,7 @@ mod tests {
                 .iter()
                 .any(|o| o.item == 1493 && (o.chance - 0.5).abs() < f64::EPSILON));
         }
-        // Negative control: unrelated NPC IDs do not drop tarantula silk.
-        assert!(!drops.iter().any(|d| d.npc == 395));
+        // Negative control: unspawned Crimson Tarantula (394) is excluded until spawned.
+        assert!(!drops.iter().any(|d| d.npc == 394));
     }
 }

@@ -1175,7 +1175,10 @@ fn q327_on_event(
                 };
                 (scroll, 1)
             }
-            _ => (Q327_SPIRITSHOT_D, 50_i64 + i64::from(rng_int(41, rng()))),
+            Q327_ANCIENT_NECKLACE => {
+                (Q327_SPIRITSHOT_D, 50_i64 + i64::from(rng_int(41, rng())))
+            }
+            _ => return MidQuestOutcome::none(),
         };
         let mut out = MidQuestOutcome::none();
         out.apply_step(step_spec(
@@ -1300,8 +1303,8 @@ mod tests {
             MidEventNpcs::One(Q327_IRIS)
         ));
 
-        // Negative control: unstarted talk shows no bypass action links.
-        let unstarted = MidQuestContext {
+        // Negative control: unstarted talk shows no bypass action links, and unstarted trade does nothing.
+        let mut unstarted = MidQuestContext {
             status: QuestStatus::Created,
             ..Default::default()
         };
@@ -1311,6 +1314,10 @@ mod tests {
             .html
             .unwrap_or_default()
             .contains("bypass -h quest 327"));
+        unstarted.item_counts.insert(Q327_ANCIENT_URN, 1);
+        assert!(q327_on_event(&unstarted, "tradeUrn", &mut || 0.0)
+            .actions
+            .is_empty());
 
         let mut ctx = MidQuestContext {
             status: QuestStatus::Started,
@@ -1318,41 +1325,55 @@ mod tests {
         };
         ctx.variables.insert("cond".to_owned(), "1".to_owned());
 
+        // Started talk exposes all four Nestle exchange links.
+        let talk_started = q327_on_talk(&ctx, Q327_NESTLE)
+            .html
+            .unwrap_or_default();
+        for ev in ["tradeUrn", "tradeTiara", "tradeMirror", "tradeNecklace"] {
+            assert!(
+                talk_started.contains(&format!("bypass -h quest 327 {ev}")),
+                "missing Q327 Nestle link for {ev}"
+            );
+        }
+
         // Negative control: trading without holding the relic performs no exchange.
-        assert!(q327_on_event(&ctx, "tradeUrn", &mut || 0.0).actions.is_empty());
+        assert!(q327_on_event(&ctx, "tradeUrn", &mut || 0.0)
+            .actions
+            .is_empty());
 
         ctx.item_counts.insert(Q327_ANCIENT_URN, 1);
-        let urn = q327_on_event(&ctx, "tradeUrn", &mut || 0.99);
-        assert_eq!(step_takes(&urn), vec![(Q327_ANCIENT_URN, 1)]);
-        assert_eq!(step_gives(&urn), vec![(Q327_SOULSHOT_D, 110)]);
+        let urn_min = q327_on_event(&ctx, "tradeUrn", &mut || 0.0);
+        assert_eq!(step_takes(&urn_min), vec![(Q327_ANCIENT_URN, 1)]);
+        assert_eq!(step_gives(&urn_min), vec![(Q327_SOULSHOT_D, 70)]);
+        let urn_max = q327_on_event(&ctx, "tradeUrn", &mut || 0.99);
+        assert_eq!(step_takes(&urn_max), vec![(Q327_ANCIENT_URN, 1)]);
+        assert_eq!(step_gives(&urn_max), vec![(Q327_SOULSHOT_D, 110)]);
 
         ctx.item_counts.insert(Q327_ANCIENT_NECKLACE, 1);
-        let neck = q327_on_event(&ctx, "tradeNecklace", &mut || 0.0);
-        assert_eq!(step_takes(&neck), vec![(Q327_ANCIENT_NECKLACE, 1)]);
-        assert_eq!(step_gives(&neck), vec![(Q327_SPIRITSHOT_D, 50)]);
+        let neck_min = q327_on_event(&ctx, "tradeNecklace", &mut || 0.0);
+        assert_eq!(step_takes(&neck_min), vec![(Q327_ANCIENT_NECKLACE, 1)]);
+        assert_eq!(step_gives(&neck_min), vec![(Q327_SPIRITSHOT_D, 50)]);
+        let neck_max = q327_on_event(&ctx, "tradeNecklace", &mut || 0.99);
+        assert_eq!(step_takes(&neck_max), vec![(Q327_ANCIENT_NECKLACE, 1)]);
+        assert_eq!(step_gives(&neck_max), vec![(Q327_SPIRITSHOT_D, 90)]);
 
         ctx.item_counts.insert(Q327_ANCIENT_TIARA, 1);
-        assert_eq!(
-            step_gives(&q327_on_event(&ctx, "tradeTiara", &mut || 0.1)),
-            vec![(Q327_HEALING_POTION, 1)]
-        );
-        assert_eq!(
-            step_gives(&q327_on_event(&ctx, "tradeTiara", &mut || 0.5)),
-            vec![(Q327_HASTE_POTION, 1)]
-        );
-        assert_eq!(
-            step_gives(&q327_on_event(&ctx, "tradeTiara", &mut || 0.85)),
-            vec![(Q327_ALACRITY_POTION, 1)]
-        );
+        let tiara_heal = q327_on_event(&ctx, "tradeTiara", &mut || 0.1);
+        assert_eq!(step_takes(&tiara_heal), vec![(Q327_ANCIENT_TIARA, 1)]);
+        assert_eq!(step_gives(&tiara_heal), vec![(Q327_HEALING_POTION, 1)]);
+        let tiara_haste = q327_on_event(&ctx, "tradeTiara", &mut || 0.5);
+        assert_eq!(step_takes(&tiara_haste), vec![(Q327_ANCIENT_TIARA, 1)]);
+        assert_eq!(step_gives(&tiara_haste), vec![(Q327_HASTE_POTION, 1)]);
+        let tiara_alacrity = q327_on_event(&ctx, "tradeTiara", &mut || 0.85);
+        assert_eq!(step_takes(&tiara_alacrity), vec![(Q327_ANCIENT_TIARA, 1)]);
+        assert_eq!(step_gives(&tiara_alacrity), vec![(Q327_ALACRITY_POTION, 1)]);
 
         ctx.item_counts.insert(Q327_ANCIENT_MIRROR, 1);
-        assert_eq!(
-            step_gives(&q327_on_event(&ctx, "tradeMirror", &mut || 0.1)),
-            vec![(Q327_SCROLL_OF_ESCAPE, 1)]
-        );
-        assert_eq!(
-            step_gives(&q327_on_event(&ctx, "tradeMirror", &mut || 0.9)),
-            vec![(Q327_SCROLL_OF_RES, 1)]
-        );
+        let mirror_soe = q327_on_event(&ctx, "tradeMirror", &mut || 0.1);
+        assert_eq!(step_takes(&mirror_soe), vec![(Q327_ANCIENT_MIRROR, 1)]);
+        assert_eq!(step_gives(&mirror_soe), vec![(Q327_SCROLL_OF_ESCAPE, 1)]);
+        let mirror_sor = q327_on_event(&ctx, "tradeMirror", &mut || 0.9);
+        assert_eq!(step_takes(&mirror_sor), vec![(Q327_ANCIENT_MIRROR, 1)]);
+        assert_eq!(step_gives(&mirror_sor), vec![(Q327_SCROLL_OF_RES, 1)]);
     }
 }
