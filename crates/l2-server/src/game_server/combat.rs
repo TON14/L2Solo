@@ -5648,7 +5648,7 @@ fn execute_npc_combat_skill(
             );
             let mut buff_targets: Vec<u32> = vec![npc_id];
             if sem.source_target.as_deref() == Some("clan") {
-                let radius = if sem.radius > 0.0 { sem.radius } else { 900.0 };
+                let radius = if sem.radius > 0.0 { sem.radius } else { 400.0 };
                 let leader_opt = state
                     .npc_world
                     .minion_leader_by_npc
@@ -5685,7 +5685,8 @@ fn execute_npc_combat_skill(
                             f64::from(asnap.x),
                             f64::from(asnap.y),
                         );
-                        if dist <= radius {
+                        let dz = (f64::from(nsnap.z) - f64::from(asnap.z)).abs();
+                        if dist <= radius && dz <= 600.0 {
                             buff_targets.push(ally_id);
                         }
                     }
@@ -5815,12 +5816,23 @@ pub(super) fn notify_raid_see_spell(
     let Some(ssnap) = state.hot_world.get_entity(speller_id) else {
         return;
     };
+    if (ssnap.flags & FLAG_ALIVE) == 0 {
+        return;
+    }
     let sx = f64::from(ssnap.x);
     let sy = f64::from(ssnap.y);
     let sz = f64::from(ssnap.z);
-    let mut nearby: Vec<(u32, bool, bool, u32, u64, f64, Arc<crate::data_loader::NpcTemplate>)> =
-        Vec::new();
-    for nid in state.aoi_grid.query_radius(sx, sy, 2_000.0) {
+    let mut nearby: Vec<(
+        u32,
+        bool,
+        Option<l2_cold_world_core::npc_choice::RaidMinionRole>,
+        u32,
+        u64,
+        f64,
+        Arc<crate::data_loader::NpcTemplate>,
+    )> = Vec::new();
+    let candidate_ids: Vec<u32> = state.aoi_grid.query_radius(sx, sy, 2_000.0);
+    for nid in candidate_ids {
         let Some(npc) = state.npc_world.npcs.get(&nid) else {
             continue;
         };
@@ -5837,20 +5849,47 @@ pub(super) fn notify_raid_see_spell(
             continue;
         }
         let is_boss = is_regular_raid_boss(&npc.template);
-        let is_minion = !is_boss
+        let minion_role = if !is_boss
             && state
                 .npc_world
                 .minion_leader_by_npc
                 .get(&nid)
                 .and_then(|lid| state.npc_world.npcs.get(lid))
-                .is_some_and(|l| is_regular_raid_boss(&l.template));
-        if !is_boss && !is_minion {
+                .is_some_and(|l| is_regular_raid_boss(&l.template))
+        {
+            let skills = world_data
+                .npc_combat_skills
+                .get(&npc.template.self_id)
+                .map(|s| s.as_ref())
+                .unwrap_or(&[]);
+            let ai_type = l2_cold_world_core::npc_choice::ai_type_for(
+                parse_npc_ai_type(world_data.npc_ai_type(npc.template.self_id)),
+                skills,
+                f64::from(npc.template.atk_radius),
+            );
+            Some(l2_cold_world_core::npc_choice::classify_raid_minion_role(
+                ai_type, skills,
+            ))
+        } else {
+            None
+        };
+        if !is_boss && minion_role.is_none() {
+            continue;
+        }
+        if !state.geodata.has_line_of_sight(
+            (
+                f64_to_i32(f64::from(nsnap.x)),
+                f64_to_i32(f64::from(nsnap.y)),
+                f64_to_i32(f64::from(nsnap.z)),
+            ),
+            (f64_to_i32(sx), f64_to_i32(sy), f64_to_i32(sz)),
+        ) {
             continue;
         }
         nearby.push((
             nid,
             is_boss,
-            is_minion,
+            minion_role,
             combat.target_id,
             combat.swing_end_ms,
             f64::from(nsnap.max_hp),
@@ -5866,7 +5905,11 @@ pub(super) fn notify_raid_see_spell(
         .and_then(|s| s.actor.as_ref())
         .map(|a| (a.combat.m_def, a.combat.p_def))
         .unwrap_or((100.0, 100.0));
-    for (nid, is_boss, is_minion, combat_target_id, swing_end_ms, max_hp, tmpl) in nearby {
+    for (nid, is_boss, minion_role, combat_target_id, swing_end_ms, max_hp, tmpl) in nearby {
+        // Raid healers override `SEE_SPELL` with an empty handler (0 hate, 0 counter).
+        if minion_role == Some(l2_cold_world_core::npc_choice::RaidMinionRole::Healer) {
+            continue;
+        }
         if !is_enemy_spell && effect_point > 0.0 && combat_target_id != speller_id {
             let hate =
                 l2_cold_world_core::npc_choice::raid_see_spell_hate(effect_point, max_hp, is_boss);
@@ -5874,7 +5917,10 @@ pub(super) fn notify_raid_see_spell(
                 let _ = state.npc_world.record_npc_hate(nid, speller_id, hate);
             }
         }
-        if is_minion && combat_target_id == speller_id && now_ms >= swing_end_ms {
+        if minion_role == Some(l2_cold_world_core::npc_choice::RaidMinionRole::Fighter)
+            && combat_target_id == speller_id
+            && now_ms >= swing_end_ms
+        {
             let Some(target_conn) = target_conn_opt else {
                 continue;
             };
@@ -14681,26 +14727,9 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert_eq!(state.hot_world.get_entity(boss_id).unwrap().hp, 25_000.0);
         assert!((state.hot_world.get_entity(sibling_id).unwrap().hp - 2_115.0).abs() < 1.0);
 
-        // 4. SEE_SPELL hate: non-enemy spell with effect_point=600 adds 36 hate to boss and 18 to minion;
-        //    enemy spell and zero effect_point add 0 hate.
-        let speller_id = 9_999u32;
-        state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
-            entity_id: speller_id, flags: FLAG_ALIVE, hp: 1000.0, max_hp: 1000.0,
-            mp: 500.0, max_mp: 500.0, cp: 0.0, max_cp: 0.0, hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
-            x: 200.0, y: 100.0, z: 0.0, move_speed: 120.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
-        }).unwrap();
-        let mut out_see = Vec::new();
-        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, true, 600.0, 31_000, &mut out_see);
-        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, 0.0, 31_000, &mut out_see);
-        assert_eq!(state.npc_world.get_npc_hate(boss_id, speller_id), 0.0);
-        assert_eq!(state.npc_world.get_npc_hate(healer_id, speller_id), 0.0);
-        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, 600.0, 31_000, &mut out_see);
-        let b_hate = state.npc_world.get_npc_hate(boss_id, speller_id);
-        let m_hate = state.npc_world.get_npc_hate(healer_id, speller_id);
-        assert!((b_hate - 36.0).abs() < 1e-6, "boss SEE_SPELL hate expected 36.0, got {b_hate}");
-        assert!((m_hate - 90.0).abs() < 1e-6, "minion SEE_SPELL hate expected 90.0 (600/10000*1500), got {m_hate}");
-
-        // 5. raid_fighter SEE_SPELL: minion whose current target casts a spell fires physical special 4733:2 on 1/15 roll.
+        // 4. SEE_SPELL hate: non-enemy spell with effect_point=600 adds 36 hate to boss and 90 to
+        //    raid_fighter minion; raid_healer overrides SEE_SPELL with an empty handler (0 hate).
+        //    Enemy spell, zero effect_point, and dead speller add 0 hate.
         let blow_skill = NpcCombatSkill {
             self_id: 4733, level: 2, target_kind: l2_world_data::SKILL_TARGET_ENEMY,
             category: l2_world_data::SKILL_CAT_DAMAGE, flags: l2_world_data::NPC_SKILL_FLAG_BLOW,
@@ -14712,6 +14741,40 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             buff_muls: [1.0; 7], buff_adds: [0.0; 3],
         };
         world_data.npc_combat_skills.insert(10_358, Arc::from(vec![blow_skill]));
+        let other_target_id = 8_888u32;
+        state.npc_world.npcs.get_mut(&sibling_id).unwrap().combat = Some(super::super::npc_world::NpcCombatState {
+            target_id: other_target_id, combat_start_at_ms: 0, combat_active_at_ms: 0, swing_end_ms: 0, pending_hit: None, unreachable_since_ms: None,
+        });
+        state.npc_world.register_combat_npc(sibling_id);
+
+        let speller_id = 9_999u32;
+        state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: speller_id, flags: 0, hp: 0.0, max_hp: 1000.0,
+            mp: 500.0, max_mp: 500.0, cp: 0.0, max_cp: 0.0, hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
+            x: 200.0, y: 100.0, z: 0.0, move_speed: 120.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        }).unwrap();
+        let mut out_see = Vec::new();
+        // Dead speller negative control.
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, 600.0, 31_000, &mut out_see);
+        assert_eq!(state.npc_world.get_npc_hate(boss_id, speller_id), 0.0);
+        // Revive speller and verify enemy / zero-effect-point negative controls.
+        state.hot_world.set_flags(speller_id, FLAG_ALIVE);
+        state.hot_world.set_vitals(speller_id, 1000.0, 1000.0, 500.0, 500.0, 0.0, 0.0);
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, true, 600.0, 31_000, &mut out_see);
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, 0.0, 31_000, &mut out_see);
+        assert_eq!(state.npc_world.get_npc_hate(boss_id, speller_id), 0.0);
+        assert_eq!(state.npc_world.get_npc_hate(healer_id, speller_id), 0.0);
+        assert_eq!(state.npc_world.get_npc_hate(sibling_id, speller_id), 0.0);
+        // Positive control: boss gets 36.0, raid_fighter gets 90.0 (600/10000*1500), raid_healer stays 0.0.
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, 600.0, 31_000, &mut out_see);
+        let b_hate = state.npc_world.get_npc_hate(boss_id, speller_id);
+        let f_hate = state.npc_world.get_npc_hate(sibling_id, speller_id);
+        let h_hate = state.npc_world.get_npc_hate(healer_id, speller_id);
+        assert!((b_hate - 36.0).abs() < 1e-6, "boss SEE_SPELL hate expected 36.0, got {b_hate}");
+        assert!((f_hate - 90.0).abs() < 1e-6, "fighter minion SEE_SPELL hate expected 90.0 (600/10000*1500), got {f_hate}");
+        assert_eq!(h_hate, 0.0, "raid_healer must gain 0.0 SEE_SPELL hate");
+
+        // 5. raid_fighter SEE_SPELL: minion whose current target casts a spell fires physical special 4733:2 on 1/15 roll.
         let _ = state.hot_world.set_vitals(sibling_id, 10_000.0, 10_000.0, 200.0, 200.0, 0.0, 0.0);
         let _ = state.hot_world.set_vitals(player_id, 1_000.0, 1_000.0, 500.0, 500.0, 0.0, 0.0);
         state.npc_world.npcs.get_mut(&sibling_id).unwrap().combat = Some(super::super::npc_world::NpcCombatState {

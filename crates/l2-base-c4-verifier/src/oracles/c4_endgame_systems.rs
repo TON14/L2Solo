@@ -4368,57 +4368,78 @@ fn check_new_3_7_manor_5pct_seller_fee(
             return Err(fail_ev("sell_crop negative controls leaked mutation", format!("spoof={spoof_html} over={over_html}")));
         }
 
-        // Positive control A: same-territory (source=1 -> Gludio=1), 0% commission, debit 101.
+        // Positive control A: same-territory at Gludio (7996 -> target Gludio=1), 0% commission, debit 101.
+        let adena_a0 = read_char_adena_ro(&db_path, user_name).map_err(fail_msg)?;
         let h_same = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} 1 1"), t).map_err(fail_msg)?;
         let tr_a = read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)?;
         let spent_a = read_manor_state_ro(&db_path, 1).map_err(fail_msg)?.map_or(0, |s| s.4);
         let stem_a = read_char_item_qty_ro(&db_path, user_name, REWARD_STEM).map_err(fail_msg)?;
+        let adena_a = read_char_adena_ro(&db_path, user_name).map_err(fail_msg)?;
         if !h_same.contains("(commission 0)")
             || tr_a != tr_after_buy - 101
             || spent_a != spent0 + 101
+            || adena_a != adena_a0
             || stem_a != stem0 + 1
             || read_char_item_qty_ro(&db_path, user_name, CROP_DARK_CODA).map_err(fail_msg)? != harvested_qty - 1
             || read_manor_procure_ro(&db_path, 1, CROP_DARK_CODA, 0).map_err(fail_msg)?.map(|p| p.0) != Some(9)
         {
             farm.logout_graceful(Duration::from_secs(2));
-            return Err(fail_ev("same-territory sell_crop mismatch", format!("tr={tr_after_buy}->{tr_a} spent={spent0}->{spent_a} stem={stem0}->{stem_a} html={h_same}")));
+            return Err(fail_ev("same-territory sell_crop mismatch", format!("tr={tr_after_buy}->{tr_a} spent={spent0}->{spent_a} adena={adena_a0}->{adena_a} stem={stem0}->{stem_a} html={h_same}")));
         }
 
-        // Positive control B: cross-territory (source=5 Oren -> Gludio=1), 1x101 + floor(5%)=5 => debit 106.
-        let h_x1 = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} 1 5"), t).map_err(fail_msg)?;
+        // Move to Oren Manor Manager (8000, castle 5): server derives source=5 from NPC.
+        talk_to_npc_at(&mut farm, 8000, (146_504, 28_468, -2_264), t).map_err(fail_msg)?;
+        // Negative control: forging Oren (5) at Oren cannot sell against Gludio's Dark Coda order.
+        let spoof_oren = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} 1 5"), t).map_err(fail_msg)?;
+        if !spoof_oren.contains("This castle does not procure that crop.")
+            || read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)? != tr_a
+            || read_char_adena_ro(&db_path, user_name).map_err(fail_msg)? != adena_a
+        {
+            farm.logout_graceful(Duration::from_secs(2));
+            return Err(fail_ev("forged same-territory bypass at Oren leaked mutation", spoof_oren));
+        }
+
+        // Positive control B: cross-territory (NPC source=5 Oren -> target Gludio=1),
+        // seller pays floor(101*5%)=5 Adena; Gludio treasury debits cost 101 only.
+        let h_x1 = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} 1 1"), t).map_err(fail_msg)?;
         let tr_b = read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)?;
         let spent_b = read_manor_state_ro(&db_path, 1).map_err(fail_msg)?.map_or(0, |s| s.4);
         let stem_b = read_char_item_qty_ro(&db_path, user_name, REWARD_STEM).map_err(fail_msg)?;
+        let adena_b = read_char_adena_ro(&db_path, user_name).map_err(fail_msg)?;
         if !h_x1.contains("(commission 5)")
-            || tr_b != tr_a - 106
-            || spent_b != spent_a + 106
+            || tr_b != tr_a - 101
+            || spent_b != spent_a + 101
+            || adena_b != adena_a - 5
             || stem_b != stem_a + 1
             || read_char_item_qty_ro(&db_path, user_name, CROP_DARK_CODA).map_err(fail_msg)? != harvested_qty - 2
             || read_manor_procure_ro(&db_path, 1, CROP_DARK_CODA, 0).map_err(fail_msg)?.map(|p| p.0) != Some(8)
         {
             farm.logout_graceful(Duration::from_secs(2));
-            return Err(fail_ev("cross-territory 1x101 sell_crop 5% fee mismatch", format!("tr={tr_a}->{tr_b} spent={spent_a}->{spent_b} stem={stem_a}->{stem_b} html={h_x1}")));
+            return Err(fail_ev("cross-territory 1x101 sell_crop 5% fee mismatch", format!("tr={tr_a}->{tr_b} spent={spent_a}->{spent_b} adena={adena_a}->{adena_b} stem={stem_a}->{stem_b} html={h_x1}")));
         }
 
-        // Positive control C: cross-territory (source=5 Oren -> Gludio=1), 3x101=303 + floor(5%)=15 => debit 318.
-        let h_x3 = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} 3 5"), t).map_err(fail_msg)?;
+        // Positive control C: cross-territory (NPC source=5 Oren -> target Gludio=1),
+        // seller pays floor(303*5%)=15 Adena; Gludio treasury debits cost 303 only.
+        let h_x3 = send_manor_bypass_drained(&mut farm, &format!("manor sell_crop {CROP_DARK_CODA} 3 1"), t).map_err(fail_msg)?;
         let tr_c = read_castle_treasury_ro(&db_path, 1).map_err(fail_msg)?;
         let spent_c = read_manor_state_ro(&db_path, 1).map_err(fail_msg)?.map_or(0, |s| s.4);
         let stem_c = read_char_item_qty_ro(&db_path, user_name, REWARD_STEM).map_err(fail_msg)?;
+        let adena_c = read_char_adena_ro(&db_path, user_name).map_err(fail_msg)?;
         if !h_x3.contains("(commission 15)")
-            || tr_c != tr_b - 318
-            || spent_c != spent_b + 318
+            || tr_c != tr_b - 303
+            || spent_c != spent_b + 303
+            || adena_c != adena_b - 15
             || stem_c != stem_b + 3
             || read_char_item_qty_ro(&db_path, user_name, CROP_DARK_CODA).map_err(fail_msg)? != harvested_qty - 5
             || read_manor_procure_ro(&db_path, 1, CROP_DARK_CODA, 0).map_err(fail_msg)?.map(|p| p.0) != Some(5)
         {
             farm.logout_graceful(Duration::from_secs(2));
-            return Err(fail_ev("cross-territory 3x101 sell_crop 5% fee mismatch", format!("tr={tr_b}->{tr_c} spent={spent_b}->{spent_c} stem={stem_b}->{stem_c} html={h_x3}")));
+            return Err(fail_ev("cross-territory 3x101 sell_crop 5% fee mismatch", format!("tr={tr_b}->{tr_c} spent={spent_b}->{spent_c} adena={adena_b}->{adena_c} stem={stem_b}->{stem_c} html={h_x3}")));
         }
 
         farm.logout_graceful(Duration::from_secs(2));
         Ok(format!(
-            "live manor 5% fee & 0xfe:0x1f/0x20 verified: 8402+7996 non-leak/refusal, lord 0xfe:0x1f/0x20 (32 entries, next->today), seed buy (+600), harvest({harvested_qty}), same(-101, fee 0), cross 1x101(-106, fee 5) & 3x101(-318, fee 15)"
+            "live manor 5% fee & 0xfe:0x1f/0x20 verified: 8402+7996 non-leak/refusal, lord 0xfe:0x1f/0x20 (32 entries, next->today), seed buy (+600), harvest({harvested_qty}), same(-101, fee 0), Oren->Gludio 1x101(-101 treasury, -5 seller fee) & 3x101(-303 treasury, -15 seller fee)"
         ))
     })();
     match res {

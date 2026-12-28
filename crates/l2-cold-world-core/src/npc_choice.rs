@@ -301,6 +301,53 @@ pub fn select_raid_healer_target(
     best.map(|(id, _)| id)
 }
 
+/// Raid minion AI role inferred from template AI type and combat skills
+/// (zero hardcoded NPC IDs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RaidMinionRole {
+    /// Carries an ally/self heal skill: empty `SEE_SPELL` handler (0 hate, 0 counter).
+    Healer,
+    /// Ranged physical minion: receives standard `SEE_SPELL` hate, no `raid_fighter` counter.
+    Archer,
+    /// Caster minion: receives standard `SEE_SPELL` hate, no `raid_fighter` counter.
+    Wizard,
+    /// Melee minion: receives standard `SEE_SPELL` hate and `1/15` physical special counter.
+    Fighter,
+}
+
+/// Classifies a raid minion's `SEE_SPELL` role from its explicit `ai_type` and
+/// loaded combat skills.
+#[inline]
+pub fn classify_raid_minion_role(ai_type: u8, skills: &[NpcCombatSkill]) -> RaidMinionRole {
+    if skills.iter().any(|sk| {
+        sk.category == SKILL_CAT_HEAL
+            && (sk.target_kind == SKILL_TARGET_FRIENDLY || sk.target_kind == SKILL_TARGET_SELF)
+    }) {
+        return RaidMinionRole::Healer;
+    }
+    if ai_type == CHOICE_AI_ARCHER
+        || skills.iter().any(|sk| {
+            sk.target_kind == SKILL_TARGET_ENEMY
+                && sk.category == SKILL_CAT_DAMAGE
+                && (sk.flags & NPC_SKILL_FLAG_SPELL) == 0
+                && sk.distance >= 200.0
+        })
+    {
+        return RaidMinionRole::Archer;
+    }
+    if ai_type == CHOICE_AI_MAGE
+        || skills.iter().any(|sk| {
+            sk.target_kind == SKILL_TARGET_ENEMY
+                && sk.category == SKILL_CAT_DAMAGE
+                && (sk.flags & NPC_SKILL_FLAG_SPELL) != 0
+                && sk.distance >= 200.0
+        })
+    {
+        return RaidMinionRole::Wizard;
+    }
+    RaidMinionRole::Fighter
+}
+
 /// Converts a raid boss or raid minion `SEE_SPELL` effect-point reaction into
 /// the server's normalized `npc_hate` scale (`1.0` hate = `200.0` desire units,
 /// matching `scaled_direct_damage_hate` where direct damage uses `100 / (lv + 7)`).
@@ -474,5 +521,21 @@ mod tests {
         ];
         assert_eq!(select_physical_special_skill(&skills, |sk| sk.consumed_mp <= 30.0), Some(2));
         assert_eq!(select_physical_special_skill(&skills, |sk| sk.consumed_mp <= 10.0), None);
+
+        // Role classification covers healer (empty SEE_SPELL), archer, wizard, and fighter.
+        let mut phys_ranged = skill(4120, SKILL_CAT_DAMAGE, SKILL_TARGET_ENEMY, 20.0);
+        phys_ranged.flags = 0;
+        phys_ranged.distance = 600.0;
+        let mut phys_melee = skill(4733, SKILL_CAT_DAMAGE, SKILL_TARGET_ENEMY, 25.0);
+        phys_melee.flags = 0;
+        phys_melee.distance = 40.0;
+        let mage_nuke = skill(4100, SKILL_CAT_DAMAGE, SKILL_TARGET_ENEMY, 30.0);
+        let heal = skill(4783, SKILL_CAT_HEAL, SKILL_TARGET_FRIENDLY, 34.0);
+        assert_eq!(classify_raid_minion_role(CHOICE_AI_FIGHTER, &[heal]), RaidMinionRole::Healer);
+        assert_eq!(classify_raid_minion_role(CHOICE_AI_FIGHTER, &[phys_ranged]), RaidMinionRole::Archer);
+        assert_eq!(classify_raid_minion_role(CHOICE_AI_ARCHER, &[]), RaidMinionRole::Archer);
+        assert_eq!(classify_raid_minion_role(CHOICE_AI_FIGHTER, &[mage_nuke]), RaidMinionRole::Wizard);
+        assert_eq!(classify_raid_minion_role(CHOICE_AI_MAGE, &[]), RaidMinionRole::Wizard);
+        assert_eq!(classify_raid_minion_role(CHOICE_AI_FIGHTER, &[phys_melee]), RaidMinionRole::Fighter);
     }
 }

@@ -744,117 +744,6 @@ fn target_is_valid(
     Err(None)
 }
 
-/// Landing-range pre-validation for Seal of Ruler (`246`): cast-start requires
-/// `SEAL_OF_RULER_MAX_DISTANCE` (`85`), while completion tolerates knockback up
-/// to `SEAL_OF_RULER_EFFECTIVE_RANGE` (`400`).
-fn validate_seal_of_ruler_landing(
-    store: &Arc<Mutex<WorldStore>>,
-    state: &mut WorldState,
-    conn_id: u64,
-    artifact_id: u32,
-) -> Result<(), &'static str> {
-    let Some(actor) = state.sessions.get(&conn_id).and_then(|s| s.actor.as_ref()) else {
-        return Err("Character unavailable.");
-    };
-    let player_id = actor.char_id as u32;
-    let clan_id = actor.clan_id;
-    let (is_leader, clan_level) = if clan_id <= 0 {
-        (false, 0)
-    } else {
-        store
-            .lock()
-            .ok()
-            .and_then(|st| {
-                st.clan_by_id(clan_id)
-                    .map(|c| (c.leader_id == actor.char_id, c.level))
-            })
-            .unwrap_or((false, 0))
-    };
-    let Some(psnap) = state.hot_world.get_entity(player_id) else {
-        return Err("Character not in world.");
-    };
-    let (px, py, pz) = (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z));
-    let Some((castle_id, faction)) =
-        super::siege::active_siege_participant(state, clan_id, px, py, pz)
-    else {
-        return Err("You are not participating in an active siege.");
-    };
-    if !state
-        .sessions
-        .get(&conn_id)
-        .is_some_and(|s| s.known_npcs.contains(&artifact_id))
-    {
-        return Err("Holy Artifact is not visible.");
-    }
-    let Some(&art_castle) = state
-        .npc_world
-        .siege_runtime
-        .artifact_by_object_id
-        .get(&artifact_id)
-    else {
-        return Err("Target must be a Holy Artifact.");
-    };
-    if art_castle != castle_id {
-        return Err("Target artifact does not belong to this siege.");
-    }
-    let Some(tsnap) = state.hot_world.get_entity(artifact_id) else {
-        return Err("Holy Artifact unavailable.");
-    };
-    let (ax, ay, az) = (f64::from(tsnap.x), f64::from(tsnap.y), f64::from(tsnap.z));
-    let (required_doors, already_own_seal) = state
-        .npc_world
-        .siege_runtime
-        .artifacts
-        .get(&castle_id)
-        .and_then(|list| list.iter().find(|a| a.object_id == artifact_id))
-        .map(|a| (a.required_doors, clan_id > 0 && a.seal_owner_clan_id == clan_id))
-        .ok_or("Holy Artifact unavailable.")?;
-    let distance = ((px - ax).powi(2) + (py - ay).powi(2) + (pz - az).powi(2))
-        .sqrt()
-        .round() as i64;
-    let los = state.geodata.has_line_of_sight(
-        (px.round() as i32, py.round() as i32, pz.round() as i32),
-        (ax.round() as i32, ay.round() as i32, az.round() as i32),
-    );
-    let outer_door_open = {
-        let mut has_outer = false;
-        let mut any_open = false;
-        for door in state.npc_world.siege_runtime.doors.values() {
-            if door.castle_id == castle_id && door.group == "outer" {
-                has_outer = true;
-                if door.open || door.is_destroyed() {
-                    any_open = true;
-                }
-            }
-        }
-        !has_outer || any_open
-    };
-    let required_inner_open = required_doors.is_empty()
-        || required_doors.iter().all(|did| {
-            state
-                .npc_world
-                .siege_runtime
-                .door_by_catalog_id
-                .get(did)
-                .and_then(|oid| state.npc_world.siege_runtime.doors.get(oid))
-                .is_none_or(|d| d.open || d.is_destroyed())
-        });
-    if !l2_siege_core::rules::check_seal_of_ruler_within(
-        faction == super::siege::SiegeFaction::Attacker,
-        is_leader,
-        clan_level,
-        distance,
-        l2_siege_core::rules::SEAL_OF_RULER_EFFECTIVE_RANGE,
-        los,
-        outer_door_open,
-        required_inner_open,
-        already_own_seal,
-    ) {
-        return Err("Seal of Ruler preconditions not met.");
-    }
-    Ok(())
-}
-
 fn target_alive_for_cast(state: &WorldState, player_id: u32, target_id: u32, corpse_target: bool) -> bool {
     if target_id == player_id {
         return state
@@ -3029,20 +2918,14 @@ pub(super) fn tick_player_skill_cast(
             // knockback up to `SEAL_OF_RULER_EFFECTIVE_RANGE` (400) at landing
             // while cast-start remains strictly `SEAL_OF_RULER_MAX_DISTANCE` (85).
             if super::siege::is_siege_skill(cast.skill_id) {
-                let res = if cast.skill_id == l2_siege_core::rules::SEAL as u32 {
-                    validate_seal_of_ruler_landing(store, state, conn_id, cast.target_id)
-                        .map(|()| (0.0, 0.0, 0.0, 0.0))
-                } else {
-                    super::siege::validate_siege_skill_target(
-                        world_data,
-                        store,
-                        state,
-                        conn_id,
-                        cast.skill_id,
-                        cast.target_id,
-                    )
-                };
-                if let Err(msg) = res {
+                if let Err(msg) = super::siege::validate_siege_skill_landing_target(
+                    world_data,
+                    store,
+                    state,
+                    conn_id,
+                    cast.skill_id,
+                    cast.target_id,
+                ) {
                     if let Some(s) = state.sessions.get_mut(&conn_id) {
                         s.combat.active_cast = None;
                     }
@@ -4010,7 +3893,7 @@ pub(super) fn tick_player_skill_cast(
                 }
             }
 
-            if !state.npc_world.active_combat_npcs.is_empty() {
+            if cast.magic_skill && !state.npc_world.active_combat_npcs.is_empty() {
                 let effect_point = world_data
                     .skill_def(cast.skill_id)
                     .and_then(|d| {
@@ -4024,24 +3907,7 @@ pub(super) fn tick_player_skill_cast(
                             d.spell,
                             f64::from(d.distance),
                         );
-                        if sem.aggro_points > 0.0 {
-                            Some(sem.aggro_points)
-                        } else if matches!(
-                            cast.landing_kind,
-                            CastLandingKind::Heal
-                                | CastLandingKind::HealStatic
-                                | CastLandingKind::HealHot
-                                | CastLandingKind::HealCleanse
-                        ) {
-                            Some(cast.power.max(0.0))
-                        } else if cast.landing_kind == CastLandingKind::HealPercent {
-                            state
-                                .hot_world
-                                .get_entity(cast.target_id)
-                                .map(|t| (f64::from(t.max_hp) * (cast.power / 100.0)).max(0.0))
-                        } else {
-                            None
-                        }
+                        (sem.aggro_points > 0.0).then_some(sem.aggro_points)
                     })
                     .unwrap_or(0.0);
                 super::combat::notify_raid_see_spell(
@@ -14597,10 +14463,14 @@ mod tests {
         assert!(super::super::siege::validate_siege_skill_target(
             &world_data, &store, &mut state, 1, SEAL as u32, art_oid,
         ).is_err());
-        assert!(validate_seal_of_ruler_landing(&store, &mut state, 1, art_oid).is_ok());
+        assert!(super::super::siege::validate_siege_skill_landing_target(
+            &world_data, &store, &mut state, 1, SEAL as u32, art_oid,
+        ).is_ok());
 
         // Distance 401: landing fails (> 400).
         state.hot_world.set_position(player_id, (art_pos.loc_x + 401.0) as f32, art_pos.loc_y as f32, art_pos.loc_z as f32);
-        assert!(validate_seal_of_ruler_landing(&store, &mut state, 1, art_oid).is_err());
+        assert!(super::super::siege::validate_siege_skill_landing_target(
+            &world_data, &store, &mut state, 1, SEAL as u32, art_oid,
+        ).is_err());
     }
 }

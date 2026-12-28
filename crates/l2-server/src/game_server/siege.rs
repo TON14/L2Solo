@@ -1280,7 +1280,7 @@ use l2_economy_verified::siege_mass_teleporter_delay_ms;
 use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_NPC, FLAG_SIEGE_GUARD};
 use l2_siege_core::catalog_data::{CatalogArtifactDef, CatalogDoorDef, CatalogTowerDef};
 use l2_siege_core::rules::{
-    check_hq_placement, check_seal_of_ruler, check_seal_of_ruler_within, check_wyvern_mount,
+    check_hq_placement, check_seal_of_ruler_within, check_wyvern_mount,
     evaluate_artifact_capture, evaluate_siege_guard_respawn, scale_siege_door_hp,
     siege_hq_max_hp, ADVANCED_HEADQUARTERS, HEADQUARTERS, SEAL, SEAL_OF_RULER_EFFECTIVE_RANGE,
     SIEGE_HQ_NPC_ID, WYVERN_MOUNT_CRYSTAL_COUNT, WYVERN_MOUNT_CRYSTAL_ID, WYVERN_NPC_ID,
@@ -3470,6 +3470,48 @@ pub(super) fn validate_siege_skill_target(
     skill_id: u32,
     target_id: u32,
 ) -> Result<(f64, f64, f64, f64), &'static str> {
+    validate_siege_skill_target_with_seal_range(
+        world_data,
+        store,
+        state,
+        conn_id,
+        skill_id,
+        target_id,
+        l2_siege_core::rules::SEAL_OF_RULER_MAX_DISTANCE,
+    )
+}
+
+/// Validates a siege skill right before cast landing: headquarters skills keep
+/// full placement checks, while Seal of Ruler (`246`) allows knockback up to
+/// `SEAL_OF_RULER_EFFECTIVE_RANGE` (`400`) after starting within `85`.
+pub(super) fn validate_siege_skill_landing_target(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    skill_id: u32,
+    target_id: u32,
+) -> Result<(f64, f64, f64, f64), &'static str> {
+    validate_siege_skill_target_with_seal_range(
+        world_data,
+        store,
+        state,
+        conn_id,
+        skill_id,
+        target_id,
+        SEAL_OF_RULER_EFFECTIVE_RANGE,
+    )
+}
+
+fn validate_siege_skill_target_with_seal_range(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    conn_id: u64,
+    skill_id: u32,
+    target_id: u32,
+    max_seal_distance: i64,
+) -> Result<(f64, f64, f64, f64), &'static str> {
     let Some((player_id, clan_id, is_leader, clan_level)) =
         actor_clan_leader_level(store, state, conn_id)
     else {
@@ -3478,6 +3520,9 @@ pub(super) fn validate_siege_skill_target(
     let Some(psnap) = state.hot_world.get_entity(player_id) else {
         return Err("Character not in world.");
     };
+    if (psnap.flags & FLAG_ALIVE) == 0 {
+        return Err("You cannot use this siege skill while dead.");
+    }
     let (px, py, pz) = (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z));
     let Some((castle_id, faction)) = active_siege_participant(state, clan_id, px, py, pz) else {
         return Err("You are not participating in an active siege.");
@@ -3587,11 +3632,12 @@ pub(super) fn validate_siege_skill_target(
                 .and_then(|oid| state.npc_world.siege_runtime.doors.get(oid))
                 .is_none_or(|d| d.open || d.is_destroyed())
         });
-    if !check_seal_of_ruler(
+    if !check_seal_of_ruler_within(
         true,
         is_leader,
         clan_level,
         distance,
+        max_seal_distance,
         los,
         outer_door_open,
         required_inner_open,
