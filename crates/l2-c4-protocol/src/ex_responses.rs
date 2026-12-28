@@ -5,8 +5,8 @@
 //! Every encoder uses typed parameter structs and writes the exact wire field widths
 //! (`c`, `h`, `d`, `f`, `S`, `b`) without unsafe code or external dependencies.
 //!
-//! Encoders wired into `l2-server` finalize with `finish(true)` (4-byte alignment plus
-//! trailing 8-byte checksum slot); unwired stubs retain `finish(false)` until hooked up.
+//! Frames are finalized with `finish(true)` (4-byte alignment plus trailing checksum
+//! slot and 8-byte Blowfish block alignment), matching canonical C4 protocol 656 framing.
 
 use crate::wire::PacketWriter;
 
@@ -264,7 +264,7 @@ pub fn encode_ex_reg_max(count: i32, duration_sec: i32, interval_sec: i32, ratio
         .write_d(duration_sec)
         .write_d(interval_sec)
         .write_f(ratio);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchList` (`0xfe:0x0002`, `chdb` with `dSS` entries).
@@ -277,7 +277,7 @@ pub fn encode_ex_event_match_list(entries: &[EventMatchListEntry<'_>]) -> Vec<u8
         w.write_s(entry.team1_name);
         w.write_s(entry.team2_name);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchObserver` OFF (`0xfe:0x0003`, `chdc`).
@@ -286,7 +286,7 @@ pub fn encode_ex_event_match_observer_off(match_id: i32) -> Vec<u8> {
     w.write_h_u16(0x0003);
     w.write_d(match_id);
     w.write_c(0);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchObserver` ON (`0xfe:0x0003`, `chdccSSddd`).
@@ -304,7 +304,7 @@ pub fn encode_ex_event_match_observer_on(info: &EventMatchObserverOn<'_>) -> Vec
     w.write_d(info.x);
     w.write_d(info.y);
     w.write_d(info.z);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchMessage` (`0xfe:0x0004`, `chcS`).
@@ -313,7 +313,7 @@ pub fn encode_ex_event_match_message(msg_type: u8, message: &str) -> Vec<u8> {
     w.write_h_u16(0x0004);
     w.write_c(msg_type);
     w.write_s(message);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchScore` (`0xfe:0x0005`, `chddd`).
@@ -323,7 +323,7 @@ pub fn encode_ex_event_match_score(match_id: i32, team1_score: i32, team2_score:
     w.write_d(match_id);
     w.write_d(team1_score);
     w.write_d(team2_score);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchTeamInfo` (`0xfe:0x0006`, `chdcdb` with `dSdddddddddd` entries).
@@ -351,7 +351,7 @@ pub fn encode_ex_event_match_team_info(
         w.write_d(m.sex);
         w.write_d(m.race);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchCreate` (`0xfe:0x0007`, `chd`).
@@ -359,7 +359,7 @@ pub fn encode_ex_event_match_create(match_id: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 12);
     w.write_h_u16(0x0007);
     w.write_d(match_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchUserInfo` (`0xfe:0x0008`, `chdSdddddddd`).
@@ -376,7 +376,7 @@ pub fn encode_ex_event_match_user_info(info: &EventMatchUserInfo<'_>) -> Vec<u8>
     w.write_d(info.max_mp);
     w.write_d(info.level);
     w.write_d(info.class_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchInfo` (`0xfe:0x0009`, `chddddddd`).
@@ -390,7 +390,7 @@ pub fn encode_ex_event_match_info(info: &EventMatchInfo) -> Vec<u8> {
     w.write_d(info.z);
     w.write_d(info.fence_width);
     w.write_d(info.fence_height);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchSpelledInfo` (`0xfe:0x000a`, `chdddb` with `dhd` entries).
@@ -409,7 +409,7 @@ pub fn encode_ex_event_match_spelled_info(
         w.write_h(eff.level);
         w.write_d(eff.duration_sec);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchFirecracker` (`0xfe:0x000b`, `chd`).
@@ -417,7 +417,7 @@ pub fn encode_ex_event_match_firecracker(object_id: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 12);
     w.write_h_u16(0x000b);
     w.write_d(object_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchTeamUnlocked` (`0xfe:0x000c`, `chdc`).
@@ -426,14 +426,14 @@ pub fn encode_ex_event_match_team_unlocked(match_id: i32, team_index: u8) -> Vec
     w.write_h_u16(0x000c);
     w.write_d(match_id);
     w.write_c(team_index);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchGMTest` (`0xfe:0x000d`, `ch`).
 pub fn encode_ex_event_match_gm_test() -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 8);
     w.write_h_u16(0x000d);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExPartyRoomMember` (`0xfe:0x000e`, `chddb` with `dSdddd` entries).
@@ -482,7 +482,7 @@ pub fn encode_ex_manage_party_room_member(member: &ManagePartyRoomMember<'_>) ->
 pub fn encode_ex_show_quest_info() -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 8);
     w.write_h_u16(0x0019);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExShowQuestMark` (`0xfe:0x001a`, `chd`).
@@ -490,7 +490,7 @@ pub fn encode_ex_show_quest_mark(quest_id: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 12);
     w.write_h_u16(0x001a);
     w.write_d(quest_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExShowManorList` (`0xfe:0x001b`, `chdb` with `dS` entries).
@@ -678,7 +678,7 @@ pub fn encode_ex_server_primitive(packet: &ServerPrimitivePacket<'_>) -> Vec<u8>
             }
         }
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExOpenMPCC` (`0xfe:0x0025`, `ch`).
@@ -755,7 +755,7 @@ pub fn encode_ex_event_match_manage(manage: &EventMatchManage<'_>) -> Vec<u8> {
         w.write_d(m.class_id);
         w.write_d(m.level);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExMultiPartyCommandChannelInfo` (`0xfe:0x0030`, `chSddb` with `Sd` entries).
@@ -792,14 +792,6 @@ mod tests {
         (r, sub)
     }
 
-    fn assert_eof_zero_padded(r: &mut PacketReader<'_>) {
-        let expected_pad = (4 - (r.offset() % 4)) % 4;
-        assert_eq!(r.remaining(), expected_pad, "unexpected trailing payload bytes");
-        if expected_pad > 0 {
-            assert!(r.read_b(expected_pad).unwrap().iter().all(|&b| b == 0));
-        }
-    }
-
     fn assert_eof_checksum_padded(r: &mut PacketReader<'_>) {
         let off = r.offset();
         let aligned4 = (off + 3) & !3;
@@ -819,7 +811,7 @@ mod tests {
         let p = encode_ex_event_match_gm_test();
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x000d);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let p = encode_ex_close_party_room();
         let (mut r, sub) = read_ex_header(&p);
@@ -829,13 +821,13 @@ mod tests {
         let p = encode_ex_show_quest_info();
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x0019);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let p = encode_ex_show_quest_mark(105);
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x001a);
         assert_eq!(r.read_d().unwrap(), 105);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let p = encode_ex_open_mpcc();
         let (mut r, sub) = read_ex_header(&p);
@@ -868,14 +860,14 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 30);
         assert_eq!(r.read_d().unwrap(), 3);
         assert_eq!(r.read_f().unwrap(), 1.5);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let off = encode_ex_event_match_observer_off(7);
         let (mut r, sub) = read_ex_header(&off);
         assert_eq!(sub, 0x0003);
         assert_eq!(r.read_d().unwrap(), 7);
         assert_eq!(r.read_c().unwrap(), 0);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let on = encode_ex_event_match_observer_on(&EventMatchObserverOn {
             match_id: 7,
@@ -897,14 +889,14 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (100, -200, -3000)
         );
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let msg = encode_ex_event_match_message(3, "Start!");
         let (mut r, sub) = read_ex_header(&msg);
         assert_eq!(sub, 0x0004);
         assert_eq!(r.read_c().unwrap(), 3);
         assert_eq!(r.read_s().unwrap(), "Start!");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let score = encode_ex_event_match_score(7, 5, 4);
         let (mut r, sub) = read_ex_header(&score);
@@ -913,13 +905,13 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (7, 5, 4)
         );
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let create = encode_ex_event_match_create(42);
         let (mut r, sub) = read_ex_header(&create);
         assert_eq!(sub, 0x0007);
         assert_eq!(r.read_d().unwrap(), 42);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let ui = encode_ex_event_match_user_info(&EventMatchUserInfo {
             object_id: 1001,
@@ -946,7 +938,7 @@ mod tests {
             (40, 50, 60)
         );
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (75, 88));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let info = encode_ex_event_match_info(&EventMatchInfo {
             match_id: 9,
@@ -966,20 +958,20 @@ mod tests {
             (1, 2, 3)
         );
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (400, 300));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let fc = encode_ex_event_match_firecracker(12345);
         let (mut r, sub) = read_ex_header(&fc);
         assert_eq!(sub, 0x000b);
         assert_eq!(r.read_d().unwrap(), 12345);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let unlocked = encode_ex_event_match_team_unlocked(9, 2);
         let (mut r, sub) = read_ex_header(&unlocked);
         assert_eq!(sub, 0x000c);
         assert_eq!(r.read_d().unwrap(), 9);
         assert_eq!(r.read_c().unwrap(), 2);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
     }
 
     #[test]
@@ -995,7 +987,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 3);
         assert_eq!(r.read_s().unwrap(), "Alpha");
         assert_eq!(r.read_s().unwrap(), "Beta");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let team = encode_ex_event_match_team_info(
             3,
@@ -1025,7 +1017,7 @@ mod tests {
         for expected in [1, 2, 3, 4, 5, 6, 78, 92, 0, 1] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let spelled = encode_ex_event_match_spelled_info(
             3,
@@ -1045,7 +1037,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1204);
         assert_eq!(r.read_h().unwrap(), 2);
         assert_eq!(r.read_d().unwrap(), 1200);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let manage = encode_ex_event_match_manage(&EventMatchManage {
             match_id: 3,
@@ -1077,7 +1069,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 50);
         assert_eq!(r.read_s().unwrap(), "Cap");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (88, 78));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
     }
 
     #[test]
@@ -1371,7 +1363,7 @@ mod tests {
             ),
             (1, 2, 3, 4, 5, 6)
         );
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let crest_missing = encode_ex_pledge_crest_missing(10, 20);
         let (mut r, sub) = read_ex_header(&crest_missing);

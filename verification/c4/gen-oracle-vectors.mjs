@@ -9992,7 +9992,7 @@ function crossCheck() {
     } else if (v.id === "residence-tax-complement-audit") {
       assertClose(v.expected.castleCount, 7, "residence audit c4 castle count " + v.id);
       assertClose(v.expected.worldCastleServiceCount, 7, "residence audit world castle count " + v.id);
-      assertClose(v.expected.agitCount, 27, "residence audit agit count " + v.id);
+      assertClose(v.expected.agitCount, 30, "residence audit agit count " + v.id);
     } else if (v.id.startsWith("residence-reporter-")) {
       assertClose(refResidenceReport(v.inputs), v.expected, "residence reporter " + v.id);
     } else {

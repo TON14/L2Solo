@@ -803,6 +803,7 @@ impl NativeGeodata {
             (-1, 1),
             (-1, -1),
         ];
+        let mut first_walkable: Option<(i32, i32, i32)> = None;
         for radius in [32i32, 64, 96, 128] {
             for (dx, dy) in DIRS {
                 let cx = x.saturating_add(dx.saturating_mul(radius));
@@ -820,8 +821,14 @@ impl NativeGeodata {
                 }
                 if self.world.stand_point_walkable(cx, cy, z, 128) == Some(true) {
                     let fz = self.world.floor_z(cx, cy, z).unwrap_or(z);
-                    return Some((cx, cy, fz));
+                    if self.world.is_flat_cell_16u(cx, cy, fz) == Some(true) {
+                        return Some((cx, cy, fz));
+                    }
+                    first_walkable.get_or_insert((cx, cy, fz));
                 }
+            }
+            if let Some(pos) = first_walkable {
+                return Some(pos);
             }
         }
         // Only fall back to wide Z tolerance when no ground-level neighbor exists
@@ -832,6 +839,29 @@ impl NativeGeodata {
         {
             let fz = self.world.floor_z(x, y, z).unwrap_or(z);
             return Some((x, y, fz));
+        }
+        if origin_loaded && !in_virtual {
+            let rx = (x >> 15) + 20;
+            let ry = (y >> 15) + 18;
+            let mut seed = u32::from_ne_bytes(x.to_ne_bytes()).wrapping_mul(31)
+                ^ u32::from_ne_bytes(y.to_ne_bytes()).wrapping_mul(17)
+                ^ u32::from_ne_bytes(z.to_ne_bytes());
+            if let Some((tx, ty, tz)) = self.world.get_test_pos(rx, ry, z, || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                seed
+            }) {
+                let dx = i64::from(tx - x);
+                let dy = i64::from(ty - y);
+                if dx * dx + dy * dy <= 256 * 256
+                    && !self.world.is_in_virtual_obstacle(tx, ty)
+                    && self.world.stand_point_walkable(tx, ty, z, 128) == Some(true)
+                    && let Some(fz) = self.world.floor_z(tx, ty, z)
+                    && self.world.is_flat_cell_16u(tx, ty, fz) == Some(true)
+                    && (fz - tz).abs() <= 16
+                {
+                    return Some((tx, ty, fz));
+                }
+            }
         }
         None
     }
@@ -1173,8 +1203,19 @@ impl NativeGeodata {
         self.world.get_test_pos(rx, ry, fallback_z, next_roll)
     }
 
+    /// Returns whether `(x, y, query_z)` is flat (`|dz| < 16`) across all 8 neighbors.
+    #[allow(dead_code)]
+    pub(super) fn is_flat_cell_16u(&mut self, x: i32, y: i32, query_z: i32) -> Option<bool> {
+        let rx = (x >> 15) + 20;
+        let ry = (y >> 15) + 18;
+        if !self.ensure_region(rx, ry) {
+            return None;
+        }
+        self.world.is_flat_cell_16u(x, y, query_z)
+    }
+
     /// `SetStaticField`: stamps static terrain flags (and optional water bounds).
-    #[allow(clippy::too_many_arguments, dead_code)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_static_field(
         &mut self,
         min_x: i32,
@@ -1188,6 +1229,51 @@ impl NativeGeodata {
     ) -> usize {
         self.world
             .set_static_field(min_x, min_y, max_x, max_y, min_z, max_z, field_type, field_bit)
+    }
+
+    /// Stamps `STATIC_FIELD_WATER` metadata across every loaded region intersecting each water
+    /// zone's bounding box, ignoring unloaded regions and dry cells outside `[min_z, max_z]`.
+    pub(super) fn stamp_water_zone_static_fields(
+        &mut self,
+        zones: &[l2_world_data::zones::WaterZone],
+    ) -> usize {
+        let mut marked = 0usize;
+        for z in zones {
+            let (min_x, max_x) = (z.min_x.min(z.max_x), z.min_x.max(z.max_x));
+            let (min_y, max_y) = (z.min_y.min(z.max_y), z.min_y.max(z.max_y));
+            let rx_min = (min_x >> 15) + l2_geodata_core::REGION_OFFSET_X;
+            let rx_max = (max_x >> 15) + l2_geodata_core::REGION_OFFSET_X;
+            let ry_min = (min_y >> 15) + l2_geodata_core::REGION_OFFSET_Y;
+            let ry_max = (max_y >> 15) + l2_geodata_core::REGION_OFFSET_Y;
+            for rx in rx_min..=rx_max {
+                for ry in ry_min..=ry_max {
+                    let r_min_x = (rx - l2_geodata_core::REGION_OFFSET_X) << 15;
+                    let r_max_x = r_min_x + 32_767;
+                    let r_min_y = (ry - l2_geodata_core::REGION_OFFSET_Y) << 15;
+                    let r_max_y = r_min_y + 32_767;
+                    if !self.world.has_loaded_region(r_min_x, r_min_y) {
+                        continue;
+                    }
+                    marked += self.set_static_field(
+                        min_x.max(r_min_x),
+                        min_y.max(r_min_y),
+                        max_x.min(r_max_x),
+                        max_y.min(r_max_y),
+                        z.min_z,
+                        z.max_z,
+                        l2_geodata_core::STATIC_FIELD_WATER,
+                        0x01,
+                    );
+                }
+            }
+        }
+        marked
+    }
+
+    /// Returns static water zone bounds `(min_z, max_z)` stamped at `(x, y)`, if any.
+    #[allow(dead_code)]
+    pub(super) fn static_water_bounds_at(&self, x: i32, y: i32) -> Option<(i16, i16)> {
+        self.world.static_water_bounds_at(x, y)
     }
 
     /// `GetPassingPosOnSight`: checks straight-line walk within `4096u`, then
@@ -1844,5 +1930,39 @@ mod tests {
             }
             _ => false,
         }));
+    }
+
+    #[test]
+    fn stamp_water_zone_checks_middle_regions_and_excludes_dry_cells_above_max_z() {
+        let mut geo = NativeGeodata::new(std::path::PathBuf::new());
+        // Load ONLY middle region (21, 18) -> world x in [32768, 65535], y in [0, 32767].
+        // Leave corner regions (20, 18) and (22, 18) unloaded.
+        let mut index = vec![0i32; BLOCKS];
+        // Block (0, 0) = flat floor at z=-200 (inside water [-300, -100]).
+        let wet_z = (-200i16).to_le_bytes();
+        // Block (1, 0) = dry raised floor at z=50 (above max_z=-100).
+        let dry_z = (50i16).to_le_bytes();
+        let bytes = vec![0u8, wet_z[0], wet_z[1], 0u8, dry_z[0], dry_z[1]];
+        index[256] = 3; // block (1, 0)
+        geo.register_test_region(21, 18, index, bytes).unwrap();
+
+        let zone = l2_world_data::zones::WaterZone {
+            id: 99,
+            shape: l2_world_data::zones::WaterZoneShape::Cuboid,
+            min_x: 0,      // unloaded region (20, 18)
+            max_x: 70_000, // unloaded region (22, 18)
+            min_y: 0,
+            max_y: 120,
+            min_z: -300,
+            max_z: -100,
+        };
+        let marked = geo.stamp_water_zone_static_fields(&[zone]);
+        assert!(marked > 0, "middle loaded region must be stamped even when corners are unloaded");
+        assert_eq!(geo.static_water_bounds_at(32_776, 8), Some((-300, -100)));
+        assert_eq!(
+            geo.static_water_bounds_at(32_768 + 128 + 8, 8),
+            None,
+            "dry terrain above max_z must not be stamped as water"
+        );
     }
 }

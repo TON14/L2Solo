@@ -121,6 +121,7 @@ impl GroundItemWorld {
     }
 
     /// Inserts a new ground item, returning `(spawned_id, optional_evicted_id)`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn(
         &mut self,

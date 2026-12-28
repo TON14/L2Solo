@@ -5391,12 +5391,13 @@ fn try_cast_npc_combat_skill(
             if ally_npc.dead || (asnap.flags & FLAG_ALIVE) == 0 || asnap.max_hp <= 0.0 {
                 continue;
             }
-            let ratio = f64::from(asnap.hp) / f64::from(asnap.max_hp);
-            if !ratio.is_finite()
-                || ratio >= l2_hot_world_core::npc_ai::RAID_HEALER_HP_THRESHOLD
-            {
+            if !l2_hot_world_core::npc_ai::raid_healer_should_heal(
+                f64::from(asnap.hp),
+                f64::from(asnap.max_hp),
+            ) {
                 continue;
             }
+            let ratio = f64::from(asnap.hp) / f64::from(asnap.max_hp);
             let a_dist = if ally_id == npc_id {
                 0.0
             } else {
@@ -7023,6 +7024,31 @@ c.unreachable_since_ms = None;
                         distance_2d(tx, ty, lx, ly),
                     );
                     if target_far {
+                        let leash = l2_hot_world_core::npc_ai::RAID_MINION_LEASH_RANGE;
+                        let next_target = state.npc_world.remove_npc_hate_if(
+                            npc_id,
+                            super::npc_world::HateClearCondition::BeyondDistSq {
+                                origin: (lx, ly, lz),
+                                max_dist_sq: leash * leash,
+                            },
+                            |id| {
+                                state
+                                    .hot_world
+                                    .get_entity(id)
+                                    .filter(|s| (s.flags & FLAG_ALIVE) != 0)
+                                    .map(|s| (f64::from(s.x), f64::from(s.y), f64::from(s.z)))
+                            },
+                        );
+                        if let Some(new_target) = next_target {
+                            if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                                if let Some(c) = n.combat.as_mut() {
+                                    c.target_id = new_target;
+                                    c.combat_active_at_ms = now_ms;
+                                    c.pending_hit = None;
+                                }
+                            }
+                            return true;
+                        }
                         if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
                             n.combat = None;
                             n.state_attack = false;
@@ -7031,7 +7057,6 @@ c.unreachable_since_ms = None;
                         if let Some(snap) = state.hot_world.get_entity(npc_id) {
                             let _ = state.hot_world.set_flags(npc_id, snap.flags & !FLAG_COMBAT);
                         }
-                        state.npc_world.npc_hate.remove(&npc_id);
                         state.npc_world.npc_pathfind_fails.remove(&npc_id);
                         state.npc_world.npc_next_randomize_hate_ms.remove(&npc_id);
                         state.npc_world.npc_next_minion_timer_ms.remove(&npc_id);

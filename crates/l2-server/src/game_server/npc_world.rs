@@ -344,6 +344,15 @@ pub(super) struct NpcWorld {
     pub random_spawn_member_by_npc: HashMap<u32, (usize, usize)>,
     /// Scheduled respawn seq -> `(group_idx, old_candidate_idx)` for `random_spawn` re-rolls.
     pub random_spawn_respawn_by_seq: HashMap<u64, (usize, usize)>,
+    /// Indexed dynamic siege/agit/event/SSQ extra spawn blueprints keyed by `spawnTrigger`.
+    pub dynamic_extra_blueprints: HashMap<String, Vec<crate::data_loader::NpcSpawnArea>>,
+    /// Active runtime NPC object IDs spawned from `dynamic_extra_blueprints` per trigger key.
+    #[allow(dead_code)]
+    pub active_dynamic_extra_npcs: HashMap<String, Vec<u32>>,
+    /// Active runtime NPC object IDs keyed by `(trigger, area_self_id, spawn_index)` for
+    /// exact area-spawn deduplication on empty-`coords` blueprints.
+    #[allow(dead_code)]
+    pub active_dynamic_extra_slots: HashMap<(String, String, usize), Vec<u32>>,
 }
 
 impl NpcWorld {
@@ -403,6 +412,9 @@ impl NpcWorld {
             random_spawn_groups: Vec::new(),
             random_spawn_member_by_npc: HashMap::new(),
             random_spawn_respawn_by_seq: HashMap::new(),
+            dynamic_extra_blueprints: HashMap::new(),
+            active_dynamic_extra_npcs: HashMap::new(),
+            active_dynamic_extra_slots: HashMap::new(),
         }
     }
 
@@ -786,7 +798,6 @@ impl NpcWorld {
 
     /// Conditionally clears hate entries (`RemoveAllHateInfoIF`):
     /// `All`, `Invalid`, `Below(threshold)`, or `BeyondDistSq { origin, max_dist_sq }`.
-    #[allow(dead_code)]
     pub(super) fn remove_npc_hate_if<F>(
         &mut self,
         npc_id: u32,
@@ -1616,6 +1627,11 @@ pub(super) fn spawn_initial_npcs_for_period(
 ) -> usize {
     npc_world.last_is_night = Some(is_night);
     hydrate_leader_minion_defs(world_data, npc_world);
+    hydrate_dynamic_extra_blueprints(
+        &world_data.dynamic_world_extra_spawns,
+        &world_data.dynamic_world_extra_triggers,
+        npc_world,
+    );
     let mut spawned = 0usize;
     for area in &world_data.npc_spawns {
         let bounds: Arc<[NpcTerritoryBound]> = Arc::from(area.bounds.as_slice());
@@ -1679,6 +1695,206 @@ pub(super) fn spawn_initial_npcs_for_period(
     }
     spawned += spawn_random_spawn_groups(world_data, npc_world, hot_world, aoi_grid, is_night);
     spawned
+}
+
+/// Indexes dynamic world extra spawn blueprints (`dynamic: true`) by `spawnTrigger`
+/// without spawning them at boot (siege/agit/SSQ/on-demand NPCs stay inactive until triggered).
+pub(super) fn hydrate_dynamic_extra_blueprints(
+    blueprints: &[crate::data_loader::NpcSpawnArea],
+    triggers: &HashMap<String, String>,
+    npc_world: &mut NpcWorld,
+) {
+    npc_world.dynamic_extra_blueprints.clear();
+    for area in blueprints {
+        let key = triggers
+            .get(&area.self_id)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("on_demand")
+            .to_string();
+        npc_world
+            .dynamic_extra_blueprints
+            .entry(key)
+            .or_default()
+            .push(area.clone());
+    }
+}
+
+/// Spawns all dynamic extra areas matching `trigger`, deduplicating fixed-coordinate entries
+/// within `±2u` (including intra-batch duplicates) and capping empty-`coords` territory entries
+/// against currently live spawned NPCs for the same `(trigger, area, spawn_index)` slot.
+#[allow(dead_code)]
+pub(super) fn spawn_dynamic_extra_by_trigger(
+    world_data: &LoadedWorldData,
+    trigger: &str,
+    npc_world: &mut NpcWorld,
+    hot_world: &mut HotWorldEngine,
+    aoi_grid: &mut SpatialGrid2D,
+) -> usize {
+    let Some(areas) = npc_world.dynamic_extra_blueprints.get(trigger).cloned() else {
+        return 0;
+    };
+    let mut existing_coords: HashMap<u32, Vec<(i32, i32, i32)>> = HashMap::new();
+    for n in npc_world.npcs.values() {
+        if !n.dead {
+            existing_coords
+                .entry(n.template.self_id)
+                .or_default()
+                .push((n.home_x, n.home_y, n.home_z));
+        }
+    }
+    let has_nearby_coord = |map: &HashMap<u32, Vec<(i32, i32, i32)>>,
+                            self_id: u32,
+                            x: i32,
+                            y: i32,
+                            z: i32|
+     -> bool {
+        map.get(&self_id).is_some_and(|pts| {
+            pts.iter().any(|&(ex, ey, ez)| {
+                (ex.saturating_sub(x)).abs() <= 2
+                    && (ey.saturating_sub(y)).abs() <= 2
+                    && (ez.saturating_sub(z)).abs() <= 2
+            })
+        })
+    };
+    let mut spawned_ids = Vec::new();
+    for area in &areas {
+        let bounds: Arc<[NpcTerritoryBound]> = Arc::from(area.bounds.as_slice());
+        for (spawn_idx, spawn_def) in area.spawns.iter().enumerate() {
+            let Some(tmpl) = world_data.npc_templates.get(&spawn_def.self_id) else {
+                continue;
+            };
+            let aggro_radius = world_data
+                .npc_aggro_ranges
+                .get(&spawn_def.self_id)
+                .copied()
+                .unwrap_or(DEFAULT_HOSTILE_AGGRO_RANGE);
+            let (clan_name, help_radius) = world_data
+                .npc_clans
+                .get(&spawn_def.self_id)
+                .map(|c| (Arc::from(c.clan_name.as_str()), c.help_radius))
+                .unwrap_or_else(|| (Arc::from(""), 0.0));
+            let has_spoils = npc_has_spoils(world_data, spawn_def.self_id);
+            let slot_key = (trigger.to_string(), area.self_id.clone(), spawn_idx);
+            if !spawn_def.coords.is_empty() {
+                let mut filtered = spawn_def.clone();
+                let mut kept = Vec::with_capacity(spawn_def.coords.len());
+                for c in &spawn_def.coords {
+                    if has_nearby_coord(&existing_coords, spawn_def.self_id, c.loc_x, c.loc_y, c.loc_z)
+                    {
+                        continue;
+                    }
+                    existing_coords
+                        .entry(spawn_def.self_id)
+                        .or_default()
+                        .push((c.loc_x, c.loc_y, c.loc_z));
+                    kept.push(*c);
+                }
+                if kept.is_empty() {
+                    continue;
+                }
+                // `spawn_definition_instances_with_ids` spawns `total` copies per fixed coord.
+                filtered.total = 1;
+                filtered.coords = kept;
+                let added = spawn_definition_instances_with_ids(
+                    tmpl,
+                    &filtered,
+                    &bounds,
+                    aggro_radius,
+                    clan_name,
+                    help_radius,
+                    has_spoils,
+                    npc_world,
+                    hot_world,
+                    aoi_grid,
+                );
+                let mut slot_added = Vec::with_capacity(added.len());
+                for (oid, _, _, _) in added {
+                    spawned_ids.push(oid);
+                    slot_added.push(oid);
+                }
+                if !slot_added.is_empty() {
+                    npc_world
+                        .active_dynamic_extra_slots
+                        .entry(slot_key)
+                        .or_default()
+                        .extend(slot_added);
+                }
+            } else {
+                let slot_ids = npc_world
+                    .active_dynamic_extra_slots
+                    .entry(slot_key.clone())
+                    .or_default();
+                slot_ids.retain(|oid| npc_world.npcs.get(oid).is_some_and(|n| !n.dead));
+                let live_count = u32::try_from(slot_ids.len()).unwrap_or(u32::MAX);
+                if live_count >= spawn_def.total {
+                    continue;
+                }
+                let mut capped = spawn_def.clone();
+                capped.total = spawn_def.total - live_count;
+                let added = spawn_definition_instances_with_ids(
+                    tmpl,
+                    &capped,
+                    &bounds,
+                    aggro_radius,
+                    clan_name,
+                    help_radius,
+                    has_spoils,
+                    npc_world,
+                    hot_world,
+                    aoi_grid,
+                );
+                let mut slot_added = Vec::with_capacity(added.len());
+                for (oid, _, _, _) in added {
+                    spawned_ids.push(oid);
+                    slot_added.push(oid);
+                }
+                if !slot_added.is_empty() {
+                    npc_world
+                        .active_dynamic_extra_slots
+                        .entry(slot_key)
+                        .or_default()
+                        .extend(slot_added);
+                }
+            }
+        }
+    }
+    let count = spawned_ids.len();
+    if !spawned_ids.is_empty() {
+        npc_world
+            .active_dynamic_extra_npcs
+            .entry(trigger.to_string())
+            .or_default()
+            .extend(spawned_ids);
+    }
+    count
+}
+
+/// Despawns every live dynamic extra NPC spawned under `trigger`.
+#[allow(dead_code)]
+pub(super) fn despawn_dynamic_extra_by_trigger(
+    trigger: &str,
+    npc_world: &mut NpcWorld,
+    hot_world: &mut HotWorldEngine,
+    aoi_grid: &mut SpatialGrid2D,
+) -> usize {
+    npc_world
+        .active_dynamic_extra_slots
+        .retain(|(t, _, _), _| t != trigger);
+    let Some(ids) = npc_world.active_dynamic_extra_npcs.remove(trigger) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for npc_id in ids {
+        if npc_world.npcs.remove(&npc_id).is_some() {
+            npc_world.remove_npc_runtime_state(npc_id);
+            npc_world.active_wander_npcs.remove(&npc_id);
+            let _ = hot_world.remove_entity(npc_id);
+            aoi_grid.remove(npc_id);
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn roll_random_group_candidate(
@@ -4360,6 +4576,39 @@ mod tests {
         let after_count = st.npc_world.npcs.values().filter(|n| n.template.self_id == 12003).count();
         assert_eq!(after_count, before_count, "dead minion must not respawn while leader is dead");
 
+        // Dynamic world extra spawns (219 blueprints) stay inactive at boot and
+        // deduplicate cleanly across repeated trigger invocations.
+        assert_eq!(
+            st.npc_world.dynamic_extra_blueprints.values().map(Vec::len).sum::<usize>(),
+            219
+        );
+        assert!(st.npc_world.active_dynamic_extra_npcs.is_empty());
+        let trigger = "agit_defend_warfare_start(34)";
+        let first_dyn = spawn_dynamic_extra_by_trigger(
+            &wd,
+            trigger,
+            &mut st.npc_world,
+            &mut st.hot_world,
+            &mut st.aoi_grid,
+        );
+        assert!(first_dyn > 0, "expected dynamic spawns for {trigger}");
+        let second_dyn = spawn_dynamic_extra_by_trigger(
+            &wd,
+            trigger,
+            &mut st.npc_world,
+            &mut st.hot_world,
+            &mut st.aoi_grid,
+        );
+        assert_eq!(second_dyn, 0, "repeated trigger must deduplicate against live spawns");
+        let removed_dyn = despawn_dynamic_extra_by_trigger(
+            trigger,
+            &mut st.npc_world,
+            &mut st.hot_world,
+            &mut st.aoi_grid,
+        );
+        assert_eq!(removed_dyn, first_dyn);
+        assert!(st.npc_world.active_dynamic_extra_npcs.is_empty());
+
         // Positive control: dead minion DOES respawn when its leader is alive (respawn_sec > 0).
         let nurse_bp2 = Arc::clone(st.npc_world.npcs.get(&nurse_oid).unwrap().blueprint.as_ref().unwrap());
         st.npc_world.npcs.get_mut(&qa_oid).unwrap().dead = false;
@@ -5533,5 +5782,119 @@ mod random_spawn_tests {
                 .sum::<u32>(),
             1
         );
+    }
+
+    #[test]
+    fn spawn_dynamic_extra_dedups_empty_coords_and_boundary_coords() {
+        let mut wd = LoadedWorldData::minimal_builtin();
+        let tmpl = Arc::new(NpcTemplate {
+            self_id: 99_901,
+            display_id: None,
+            kind: "Monster".to_string(),
+            name: "Dyn Test Guard".to_string(),
+            title: String::new(),
+            level: 50,
+            hostile: false,
+            raid_boss: false,
+            base_str: 40,
+            base_dex: 30,
+            base_con: 43,
+            base_int: 21,
+            base_wit: 20,
+            base_men: 10,
+            p_atk: 100.0,
+            p_atk_rnd: 10.0,
+            p_def: 100.0,
+            m_atk: 50.0,
+            m_def: 50.0,
+            accur: 4.75,
+            evasion: 0.0,
+            crit: 40.0,
+            atk_spd: 253,
+            cast_spd: 333,
+            atk_radius: 40,
+            walk_spd: 50,
+            run_spd: 120,
+            max_hp: 1000.0,
+            max_mp: 500.0,
+            rev_hp: 5.0,
+            rev_mp: 2.0,
+            corpse_time_ms: 7000,
+            radius: 10.0,
+            size: 20.0,
+            weapon: 0,
+            shield: 0,
+            armor: 0,
+            reuse_time: 0,
+            exp: 0.0,
+            sp: 0,
+            strong_type_max_hp_mul: 1.0,
+            strong_type_skill_ids: Vec::new(),
+            passive_damage_modifiers: l2_hot_combat_core::DamageModifierStats::default(),
+            passive_abnormal_mods: l2_hot_combat_core::AbnormalResistMods::default(),
+            race: String::new(),
+            undead: false,
+        });
+        wd.npc_templates.insert(99_901, tmpl);
+        let bounds = vec![
+            crate::data_loader::NpcTerritoryBound { loc_x: 0, loc_y: 0, min_z: -500, max_z: 500 },
+            crate::data_loader::NpcTerritoryBound { loc_x: 200, loc_y: 0, min_z: -500, max_z: 500 },
+            crate::data_loader::NpcTerritoryBound { loc_x: 200, loc_y: 200, min_z: -500, max_z: 500 },
+            crate::data_loader::NpcTerritoryBound { loc_x: 0, loc_y: 200, min_z: -500, max_z: 500 },
+        ];
+        let trigger = "test_dyn_dedup";
+        let fixed_area = crate::data_loader::NpcSpawnArea {
+            self_id: "dyn_fixed".to_string(),
+            bounds: Vec::new(),
+            spawns: vec![crate::data_loader::NpcSpawnDef {
+                self_id: 99_901,
+                name: "Dyn Test Guard".to_string(),
+                // (99,100) and (100,100) straddle the old >>1 bucket boundary (1u apart -> dedup);
+                // (103,100) is 4u from (99,100) -> kept (positive control).
+                coords: vec![
+                    crate::data_loader::NpcSpawnCoord { loc_x: 99, loc_y: 100, loc_z: -100, head: 0 },
+                    crate::data_loader::NpcSpawnCoord { loc_x: 100, loc_y: 100, loc_z: -100, head: 0 },
+                    crate::data_loader::NpcSpawnCoord { loc_x: 103, loc_y: 100, loc_z: -100, head: 0 },
+                ],
+                total: 3,
+                respawn_sec: 60,
+                bias_sec: 0,
+                period: SpawnPeriod::Always,
+            }],
+        };
+        let empty_area = crate::data_loader::NpcSpawnArea {
+            self_id: "dyn_empty".to_string(),
+            bounds,
+            spawns: vec![crate::data_loader::NpcSpawnDef {
+                self_id: 99_901,
+                name: "Dyn Test Guard".to_string(),
+                coords: Vec::new(),
+                total: 2,
+                respawn_sec: 60,
+                bias_sec: 0,
+                period: SpawnPeriod::Always,
+            }],
+        };
+        wd.dynamic_world_extra_spawns = vec![fixed_area, empty_area];
+        wd.dynamic_world_extra_triggers.insert("dyn_fixed".to_string(), trigger.to_string());
+        wd.dynamic_world_extra_triggers.insert("dyn_empty".to_string(), trigger.to_string());
+
+        let mut nw = NpcWorld::new(11);
+        let mut hot = HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let mut grid = SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        hydrate_dynamic_extra_blueprints(
+            &wd.dynamic_world_extra_spawns,
+            &wd.dynamic_world_extra_triggers,
+            &mut nw,
+        );
+
+        let first = spawn_dynamic_extra_by_trigger(&wd, trigger, &mut nw, &mut hot, &mut grid);
+        assert_eq!(first, 4, "2 deduped fixed coords + 2 empty-coords area spawns");
+        let second = spawn_dynamic_extra_by_trigger(&wd, trigger, &mut nw, &mut hot, &mut grid);
+        assert_eq!(second, 0, "repeat trigger must spawn 0 for both fixed and empty-coords slots");
+        let removed = despawn_dynamic_extra_by_trigger(trigger, &mut nw, &mut hot, &mut grid);
+        assert_eq!(removed, 4);
+        let third = spawn_dynamic_extra_by_trigger(&wd, trigger, &mut nw, &mut hot, &mut grid);
+        assert_eq!(third, 4, "re-trigger after despawn must cleanly respawn all 4");
     }
 }

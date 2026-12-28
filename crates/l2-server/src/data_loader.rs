@@ -5,7 +5,7 @@
 //! starter inventories, and item catalogs from `data/` using [`crate::json`]
 //! and populates an [`Arc<StaticWorldData>`] alongside spawn/starter/wire metadata.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -931,10 +931,16 @@ pub struct LoadedWorldData {
     pub random_spawn_chests: Vec<RandomSpawnGroupDef>,
     /// Dynamic siege/agit/on-demand/SSQ-emblem spawn blueprints (`data/Npcs/Spawns/c4_world_town_siege_extras.json`).
     pub dynamic_world_extra_spawns: Vec<NpcSpawnArea>,
+    /// Trigger key (`spawnTrigger`) indexed by dynamic area `selfId`.
+    pub dynamic_world_extra_triggers: HashMap<String, String>,
     /// C4 town and peace-zone polygons (`data/World/c4_town_zones.json`).
     pub zones: l2_world_data::zones::ZoneIndex,
     /// C4 water zone volumes (`data/World/c4_water_zones.json`).
     pub water_zones: Vec<l2_world_data::zones::WaterZone>,
+    /// C4 explicit fishing place polygons (`data/World/c4_fishing_places.json`).
+    pub fishing_places: Vec<FishingPlace>,
+    /// C4 localized NPC/system string catalog (`data/World/fstrings.json`).
+    pub fstrings: BTreeMap<u32, String>,
     /// C4 environmental zones (`data/World/c4_{damage,poison,swamp,mother_tree}_zones.json`).
     pub env_zones: l2_world_data::zones::EnvironmentalZones,
     /// C4 special rule zones (`data/World/c4_{no_restart,ssq,instant_skill}_zones.json`).
@@ -959,6 +965,26 @@ pub struct LoadedWorldData {
     pub henna_by_symbol: HashMap<i32, l2_c4_rules_core::henna::HennaSymbol>,
     /// C4 Henna class equip trees (`data/Henna/c4-henna-trees.json`).
     pub henna_trees_by_class: HashMap<i32, Vec<i32>>,
+}
+
+/// One 3D polygon vertex of a C4 fishing place (`data/World/c4_fishing_places.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FishingPlaceVertex {
+    pub loc_x: i32,
+    pub loc_y: i32,
+    pub min_z: i32,
+    pub max_z: i32,
+}
+
+/// C4 fishing place polygon and distribution metadata (`data/World/c4_fishing_places.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FishingPlace {
+    pub id: u32,
+    pub territory: Vec<FishingPlaceVertex>,
+    pub limit_grid: i32,
+    pub distribution_id: u32,
+    pub place_type: String,
+    pub maintain_distribution_time: u32,
 }
 
 /// C4 castle support buff entry loaded from `data/World/c4_castle_services.json`.
@@ -1114,6 +1140,8 @@ impl fmt::Debug for LoadedWorldData {
             .field("dynamic_world_extra_spawns_len", &self.dynamic_world_extra_spawns.len())
             .field("weapon_sa_len", &self.weapon_sa.len())
             .field("water_zones_len", &self.water_zones.len())
+            .field("fishing_places_len", &self.fishing_places.len())
+            .field("fstrings_len", &self.fstrings.len())
             .field("env_zones_len", &self.env_zones.total_len())
             .field("world_doors_len", &self.world_doors.len())
             .field("garden_of_eva_doors_len", &self.garden_of_eva_doors.len())
@@ -1176,12 +1204,15 @@ impl LoadedWorldData {
         let npc_wander_exclusions = load_npc_wander_exclusions(data_dir)?;
         let zones = load_world_zones(data_dir)?;
         let water_zones = load_water_zones(data_dir)?;
+        let fishing_places = load_fishing_places(data_dir)?;
+        let fstrings = load_fstrings(data_dir)?;
         let npc_spawns = load_npc_spawns(data_dir)?;
         let rift_room_spawns = load_rift_room_spawns(data_dir)?;
         let sepulcher_spawns = load_sepulcher_spawns(data_dir)?;
         let ssq_dynamic_spawns = load_ssq_dynamic_spawns(data_dir)?;
         let random_spawn_chests = load_random_spawn_chests(data_dir)?;
         let dynamic_world_extra_spawns = load_dynamic_world_extra_spawns(data_dir)?;
+        let dynamic_world_extra_triggers = load_dynamic_world_extra_triggers(data_dir)?;
         let (seven_signs_npcs, seven_signs_catalog) =
             load_seven_signs_npcs(data_dir, &mut npc_templates, &npc_spawns)?;
         apply_festival_monster_clans(&npc_templates, &mut npc_clans);
@@ -1296,8 +1327,11 @@ impl LoadedWorldData {
             ssq_dynamic_spawns,
             random_spawn_chests,
             dynamic_world_extra_spawns,
+            dynamic_world_extra_triggers,
             zones,
             water_zones,
+            fishing_places,
+            fstrings,
             env_zones,
             special_zones,
             clan_halls,
@@ -1833,8 +1867,11 @@ impl LoadedWorldData {
             ssq_dynamic_spawns: Vec::new(),
             random_spawn_chests: Vec::new(),
             dynamic_world_extra_spawns: Vec::new(),
+            dynamic_world_extra_triggers: HashMap::new(),
             zones: l2_world_data::zones::ZoneIndex::default(),
             water_zones: Vec::new(),
+            fishing_places: Vec::new(),
+            fstrings: BTreeMap::new(),
             env_zones: l2_world_data::zones::EnvironmentalZones::default(),
             special_zones: l2_world_data::zones::SpecialZones::default(),
             clan_halls: Vec::new(),
@@ -7815,6 +7852,115 @@ pub fn load_random_spawn_chests(
     Ok(out)
 }
 
+/// Loads explicit C4 fishing place polygons from `data/World/c4_fishing_places.json`.
+pub fn load_fishing_places(data_dir: &Path) -> Result<Vec<FishingPlace>, DataLoadError> {
+    let p = data_dir.join("World").join("c4_fishing_places.json");
+    if !p.exists() {
+        return Ok(Vec::new());
+    }
+    let val = read_json_file(&p)?;
+    let Some(arr) = val.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of fishing places".to_string(),
+        });
+    };
+    let to_i32 = |v: i64, field: &str, idx: usize| -> Result<i32, DataLoadError> {
+        i32::try_from(v).map_err(|_| DataLoadError::InvalidSchema {
+            path: p.clone(),
+            message: format!("fishing place row {idx} field `{field}`={v} out of i32 range"),
+        })
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, row) in arr.iter().enumerate() {
+        let Some(id) = row.get("id").and_then(JsonValue::as_u32) else {
+            return Err(DataLoadError::InvalidSchema {
+                path: p,
+                message: format!("fishing place row {idx} missing valid u32 `id`"),
+            });
+        };
+        let Some(verts) = row.get("territory").and_then(JsonValue::as_array) else {
+            return Err(DataLoadError::InvalidSchema {
+                path: p,
+                message: format!("fishing place {id} missing `territory` array"),
+            });
+        };
+        let mut territory = Vec::with_capacity(verts.len());
+        for (vidx, v) in verts.iter().enumerate() {
+            let (Some(loc_x), Some(loc_y), Some(min_z), Some(max_z)) = (
+                v.get("locX").and_then(JsonValue::as_i64),
+                v.get("locY").and_then(JsonValue::as_i64),
+                v.get("minZ").and_then(JsonValue::as_i64),
+                v.get("maxZ").and_then(JsonValue::as_i64),
+            ) else {
+                return Err(DataLoadError::InvalidSchema {
+                    path: p,
+                    message: format!(
+                        "fishing place {id} vertex {vidx} missing valid i64 locX/locY/minZ/maxZ"
+                    ),
+                });
+            };
+            territory.push(FishingPlaceVertex {
+                loc_x: to_i32(loc_x, "locX", idx)?,
+                loc_y: to_i32(loc_y, "locY", idx)?,
+                min_z: to_i32(min_z, "minZ", idx)?,
+                max_z: to_i32(max_z, "maxZ", idx)?,
+            });
+        }
+        let limit_grid_raw = match row.get("limitGrid") {
+            Some(v) => v.as_i64().ok_or_else(|| DataLoadError::InvalidSchema {
+                path: p.clone(),
+                message: format!("fishing place {id} has non-integer `limitGrid`"),
+            })?,
+            None => 0,
+        };
+        out.push(FishingPlace {
+            id,
+            territory,
+            limit_grid: to_i32(limit_grid_raw, "limitGrid", idx)?,
+            distribution_id: row
+                .get("distributionId")
+                .and_then(JsonValue::as_u32)
+                .unwrap_or(0),
+            place_type: row
+                .get("placeType")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("fishing_place_default")
+                .to_string(),
+            maintain_distribution_time: row
+                .get("maintainDistributionTime")
+                .and_then(JsonValue::as_u32)
+                .unwrap_or(60),
+        });
+    }
+    Ok(out)
+}
+
+/// Loads localized C4 NPC/system string entries from `data/World/fstrings.json`.
+pub fn load_fstrings(data_dir: &Path) -> Result<BTreeMap<u32, String>, DataLoadError> {
+    let p = data_dir.join("World").join("fstrings.json");
+    if !p.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let val = read_json_file(&p)?;
+    let Some(arr) = val.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of fstring entries".to_string(),
+        });
+    };
+    let mut out = BTreeMap::new();
+    for row in arr {
+        if let (Some(id), Some(text)) = (
+            row.get("id").and_then(JsonValue::as_u32),
+            row.get("text").and_then(JsonValue::as_str),
+        ) {
+            out.insert(id, text.to_string());
+        }
+    }
+    Ok(out)
+}
+
 /// Loads event/siege/on-demand dynamic spawn blueprints (`"dynamic": true`) from
 /// `data/Npcs/Spawns/c4_world_town_siege_extras.json`. Kept separate from static
 /// `npc_spawns` so siege guards, exit cubes, and SSQ emblems never spawn at boot.
@@ -7853,6 +7999,43 @@ pub fn load_dynamic_world_extra_spawns(
                 out.len()
             ),
         });
+    }
+    Ok(out)
+}
+
+/// Loads `selfId -> spawnTrigger` mappings for dynamic extra spawn blueprints.
+pub fn load_dynamic_world_extra_triggers(
+    data_dir: &Path,
+) -> Result<HashMap<String, String>, DataLoadError> {
+    let p = data_dir
+        .join("Npcs")
+        .join("Spawns")
+        .join("c4_world_town_siege_extras.json");
+    if !p.exists() {
+        return Ok(HashMap::new());
+    }
+    let val = read_json_file(&p)?;
+    let Some(arr) = val.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of spawn areas".to_string(),
+        });
+    };
+    let mut out = HashMap::new();
+    for area in arr {
+        if area.get("dynamic").and_then(JsonValue::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(id) = area.get("selfId").and_then(JsonValue::as_str) else {
+            continue;
+        };
+        let trigger = area
+            .get("spawnTrigger")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("on_demand")
+            .trim()
+            .to_string();
+        out.insert(id.to_string(), trigger);
     }
     Ok(out)
 }
@@ -8299,7 +8482,8 @@ mod tests {
         // + 8 fishing monster templates (13245..=13252) = 5,589.
         // + 33 templates in c4_missing_active_npcs.json (860 Seal Angel + 32 Innadril/Goddard
         //   castle lord/guard/doorman templates) = 5,622.
-        assert_eq!(world.npc_templates.len(), 5622);
+        // + 711 unspawned/legacy/dynamic C4 templates in c4_unspawned_templates.json = 6,333.
+        assert_eq!(world.npc_templates.len(), 6333);
         // Added quest NPCs must carry collision.size (not silently fall back to 16.0).
         for &(id, expected_size) in &[
             (8147_u32, 19.7_f64),
@@ -8679,9 +8863,11 @@ mod tests {
         // + 1 exit gatekeeper template (8112) carrying traits.race = "undead" = 4,109
         // + 33 templates in c4_missing_active_npcs.json (1 divine + 27 castle_guard + 5 human) = 4,142
         // (race_stat stays 1,242; undead stays 1,046).
+        // + 711 templates in c4_unspawned_templates.json (697 non-empty race = 4,839;
+        //   +282 race_stat = 1,524; +37 undead = 1,083).
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
-            4142,
+            4839,
             "templates with traits.race"
         );
         assert_eq!(
@@ -8689,12 +8875,12 @@ mod tests {
                 .iter()
                 .filter(|t| l2_hot_combat_core::race_stat(&t.race).is_some())
                 .count(),
-            1242,
+            1524,
             "templates mapping to a race bonus stat"
         );
         assert_eq!(
             templates.iter().filter(|t| t.undead).count(),
-            1046,
+            1083,
             "undead templates under NpcTraits.isUndead"
         );
         // + 244 active C4 NPC templates with bound passive vulnerability/resistance
@@ -9499,5 +9685,46 @@ mod tests {
             !world.npc_templates.get(&13091).expect("treasure box 13091").hostile,
             "halisha_treasurebox 13091 must stay non-hostile"
         );
+    }
+
+    #[test]
+    fn loads_fishing_places_fstrings_unspawned_templates_missing_town_npcs_and_siege_skills() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = LoadedWorldData::load_from_dir(&dir).expect("load world data");
+        assert_eq!(world.fishing_places.len(), 35);
+        assert!(world.fishing_places.iter().all(|p| p.territory.len() >= 3));
+        assert_eq!(world.fstrings.len(), 3046);
+        assert_eq!(world.fstrings.get(&3).map(String::as_str), Some("Opening"));
+        for id in [12526u32, 12527, 12528, 12563, 12564, 12609] {
+            assert!(
+                world.npc_templates.contains_key(&id),
+                "missing unspawned C4 template {id}"
+            );
+        }
+        for id in [7991u32, 7992, 7993, 7994, 8760] {
+            assert!(
+                world.npc_spawns.iter().any(|a| a.spawns.iter().any(|s| s.self_id == id)),
+                "missing static spawn for {id}"
+            );
+            assert!(
+                world.html_pages.contains_key(&id.to_string()),
+                "missing HTML page for {id}"
+            );
+        }
+        assert_eq!(
+            world.npc_spawns.iter().flat_map(|a| a.spawns.iter()).filter(|s| s.self_id == 8760).map(|s| s.coords.len()).sum::<usize>(),
+            11
+        );
+        for id in [12575u32, 12588, 12796, 12809] {
+            assert_eq!(world.npc_skill_levels.get(&(id, 4026)).copied(), Some(1));
+        }
+        for id in [12576u32, 12589, 12797, 12810] {
+            assert_eq!(world.npc_skill_levels.get(&(id, 4027)).copied(), Some(1));
+            assert_eq!(world.npc_aggro_ranges.get(&id).copied(), Some(0.0));
+        }
+        assert_eq!(world.npc_aggro_ranges.get(&12211).copied(), Some(2048.0));
+        assert_eq!(world.npc_aggro_ranges.get(&12899).copied(), Some(2048.0));
+        assert_eq!(world.npc_aggro_ranges.get(&12372).copied(), Some(500.0));
+        assert_eq!(world.npc_aggro_ranges.get(&12012).copied(), Some(500.0));
     }
 }

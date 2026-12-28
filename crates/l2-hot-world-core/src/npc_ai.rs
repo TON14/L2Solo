@@ -18,6 +18,17 @@ pub const RAID_MINION_LEASH_RANGE: f64 = 500.0;
 /// 2D leash radius from spawn home for an engaged raid boss.
 pub const RAID_BOSS_LEASH_RANGE: f64 = 1_500.0;
 
+/// Returns `true` when a living raid leader or minion is strictly below
+/// [`RAID_HEALER_HP_THRESHOLD`] (`< 50%`) and eligible for a raid healer cast.
+#[inline]
+pub fn raid_healer_should_heal(boss_hp: f64, boss_max_hp: f64) -> bool {
+    if !boss_hp.is_finite() || !boss_max_hp.is_finite() || boss_max_hp <= 0.0 || boss_hp <= 0.0 {
+        return false;
+    }
+    let ratio = boss_hp / boss_max_hp;
+    ratio.is_finite() && ratio < RAID_HEALER_HP_THRESHOLD
+}
+
 /// Boss HP ratio strictly below which raid healer minions cast heals (`< 50%`).
 pub const RAID_HEALER_HP_THRESHOLD: f64 = 0.50;
 
@@ -595,5 +606,18 @@ mod tests {
         assert_eq!(recent[9], (3, 3, 0));
         ring.clear();
         assert_eq!(ring.iter_recent().count(), 0);
+    }
+
+    #[test]
+    fn raid_healer_threshold_boundary_and_invalid_inputs() {
+        assert!(raid_healer_should_heal(49.9, 100.0));
+        assert!(raid_healer_should_heal(1.0, 1000.0));
+        assert!(!raid_healer_should_heal(50.0, 100.0));
+        assert!(!raid_healer_should_heal(80.0, 100.0));
+        assert!(!raid_healer_should_heal(0.0, 100.0));
+        assert!(!raid_healer_should_heal(-10.0, 100.0));
+        assert!(!raid_healer_should_heal(10.0, 0.0));
+        assert!(!raid_healer_should_heal(f64::NAN, 100.0));
+        assert!(!raid_healer_should_heal(10.0, f64::INFINITY));
     }
 }
