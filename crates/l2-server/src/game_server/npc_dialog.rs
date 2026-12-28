@@ -1063,6 +1063,7 @@ pub(super) fn on_npc_talk(
     let is_merchant = is_merchant_npc(&npc_kind, &npc_title, is_warehouse, is_blacksmith);
     let is_guild_master = super::admin::is_guild_master_npc(&npc_kind, &npc_title);
     let is_temple_priest = super::admin::is_temple_priest(npc_self_id);
+    let is_extra_skill_trainer = super::admin::is_extra_skill_trainer(npc_self_id);
     let has_service_html_bypass = world_data
         .html_pages
         .get(&npc_self_id.to_string())
@@ -1078,7 +1079,8 @@ pub(super) fn on_npc_talk(
         || is_blacksmith
         || is_warehouse
         || has_service_html_bypass
-        || is_temple_priest;
+        || is_temple_priest
+        || is_extra_skill_trainer;
     let has_quest_dialog = if !has_core_service && has_quest {
         super::quests::has_started_quest_at_npc(store, state, conn_id, npc_self_id)
     } else {
@@ -1087,7 +1089,9 @@ pub(super) fn on_npc_talk(
     let service = PrimaryServiceFlags {
         has_npc_shop: has_npc_shop || is_merchant,
         has_multisell: has_multisell || is_blacksmith,
-        is_temple_priest: is_temple_priest || (is_guild_master && !has_quest_dialog),
+        is_temple_priest: is_temple_priest
+            || is_extra_skill_trainer
+            || (is_guild_master && !has_quest_dialog),
         is_warehouse,
         has_service_html_bypass,
         is_blacksmith_service: is_blacksmith,
@@ -2394,7 +2398,59 @@ mod tests {
             );
         }
 
-        // Castle warehouse keepers expose warehouse deposit/withdraw dialogs.
+        // Regression control: a started quest (Q95) on Dark Knight Mordred (8582)
+        // must not hijack DirectTalk into QuestDirect and hide skill-learn.
+        {
+            let session = state.sessions.get_mut(&conn_id).unwrap();
+            session.quest_states_loaded = true;
+            session.quest_states.push(crate::persistence::CharacterQuestRecord {
+                quest_id: 95,
+                state: "started".to_string(),
+                variables: std::collections::BTreeMap::from([(
+                    "cond".to_string(),
+                    "1".to_string(),
+                )]),
+            });
+            let mordred_oid = super::super::teleport::tests::spawn_npc_in_world(
+                &runtime.world_data,
+                &mut state,
+                8582,
+                ax,
+                ay,
+                az,
+            );
+            let mut q95_out = Vec::new();
+            on_npc_talk(
+                &runtime.world_data,
+                &runtime.store,
+                &mut state,
+                conn_id,
+                mordred_oid,
+                &mut q95_out,
+            );
+            let q95_html = read_html(&q95_out);
+            assert!(
+                q95_html.contains("bypass -h skill-learn")
+                    && q95_html.contains("bypass -h html 8582-quest"),
+                "8582 with started Q95 must expose both skill-learn and 8582-quest: {q95_html}"
+            );
+            let session = state.sessions.get_mut(&conn_id).unwrap();
+            session.quest_states.retain(|r| r.quest_id != 95);
+        }
+
+        // Equip actor with a level-1 clan so clan warehouse bypasses are exercised end-to-end.
+        let clan_id = {
+            let mut st = runtime.store.lock().unwrap();
+            let clan = st.create_clan("CastleWhTest", i64::from(char_id)).unwrap();
+            st.set_clan_level(clan.id, 1).unwrap();
+            clan.id
+        };
+        if let Some(a) = state.sessions.get_mut(&conn_id).and_then(|s| s.actor.as_mut()) {
+            a.clan_id = clan_id;
+            a.clan_privileges = l2_clan_core::lifecycle::CLAN_PRIV_ALL;
+        }
+
+        // Castle warehouse keepers expose and serve both Personal and Clan Warehouse bypasses.
         for &id in l2_items_core::eligibility::CASTLE_WAREHOUSE_KEEPER_NPC_IDS {
             let oid = super::super::teleport::tests::spawn_npc_in_world(
                 &runtime.world_data,
@@ -2409,12 +2465,43 @@ mod tests {
             let html = read_html(&talk_out);
             assert!(
                 html.contains("bypass -h warehouse deposit")
-                    && html.contains("bypass -h warehouse withdraw"),
-                "castle warehouse keeper {id} must expose warehouse deposit/withdraw: {html}"
+                    && html.contains("bypass -h warehouse withdraw")
+                    && html.contains("bypass -h warehouse clan-deposit")
+                    && html.contains("bypass -h warehouse clan-withdraw"),
+                "castle warehouse keeper {id} must expose personal and clan warehouse links: {html}"
             );
+
+            for (sub, expected_opcode, expected_type) in [
+                ("deposit", 0x41u8, 1i16),
+                ("withdraw", 0x42u8, 1i16),
+                ("clan-deposit", 0x41u8, 2i16),
+                ("clan-withdraw", 0x42u8, 2i16),
+            ] {
+                let mut wh_out = Vec::new();
+                super::super::warehouse::handle_bypass_warehouse(
+                    &runtime,
+                    &mut state,
+                    conn_id,
+                    &["warehouse", sub],
+                    &mut wh_out,
+                );
+                let pkts = extract_packets(&wh_out);
+                let pkt = pkts
+                    .iter()
+                    .find(|p| p.first() == Some(&expected_opcode))
+                    .unwrap_or_else(|| {
+                        panic!("castle keeper {id} warehouse {sub} must emit 0x{expected_opcode:02x}")
+                    });
+                let mut r = PacketReader::new(pkt);
+                assert_eq!(
+                    r.read_h().unwrap(),
+                    expected_type,
+                    "castle keeper {id} warehouse {sub} unexpected warehouse type"
+                );
+            }
         }
 
-        // Negative control: Arena Cp Booster B (8226) does not expose warehouse in C4.
+        // Negative control: Arena Cp Booster B (8226) neither exposes nor serves warehouse.
         let oid_8226 = super::super::teleport::tests::spawn_npc_in_world(
             &runtime.world_data,
             &mut state,
@@ -2430,5 +2517,21 @@ mod tests {
             !html_8226.contains("warehouse deposit"),
             "arena cp booster B (8226) must not expose warehouse: {html_8226}"
         );
+        for sub in ["deposit", "withdraw", "clan-deposit", "clan-withdraw"] {
+            let mut wh_out = Vec::new();
+            super::super::warehouse::handle_bypass_warehouse(
+                &runtime,
+                &mut state,
+                conn_id,
+                &["warehouse", sub],
+                &mut wh_out,
+            );
+            let pkts = extract_packets(&wh_out);
+            assert!(
+                pkts.iter().any(|p| p.first() == Some(&0x25))
+                    && !pkts.iter().any(|p| matches!(p.first(), Some(0x41 | 0x42))),
+                "arena cp booster B (8226) must reject warehouse {sub} with ActionFailed (0x25)"
+            );
+        }
     }
 }
