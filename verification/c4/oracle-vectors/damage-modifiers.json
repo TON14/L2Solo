@@ -2002,10 +2002,10 @@
       },
       "expected": {
         "loadedTemplates": 5568,
-        "baseTemplates": 5446,
+        "baseTemplates": 5497,
         "syntheticGatekeeperTemplates": 31,
-        "sevenSignsStaticTemplates": 91,
-        "racePresent": 4058,
+        "sevenSignsStaticTemplates": 40,
+        "racePresent": 4109,
         "raceMapped": 1242,
         "raceMappedByRace": {
           "plant": 39,
@@ -2017,8 +2017,8 @@
           "giant": 24
         },
         "raceUnmappedByRace": {
-          "humanoid": 675,
-          "undead": 1045,
+          "humanoid": 725,
+          "undead": 1046,
           "fairy": 41,
           "demonic": 472,
           "castle_guard": 141,
@@ -2031,8 +2031,8 @@
           "elemental": 122,
           "siege_weapon": 60
         },
-        "undeadFlag": 1025,
-        "undeadJs": 1045,
+        "undeadFlag": 1026,
+        "undeadJs": 1046,
         "raceOnlyUndead": 20,
         "examples": [
           {

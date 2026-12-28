@@ -2854,7 +2854,7 @@
         "audit": "item-skills"
       },
       "expected": {
-        "totalEntries": 716,
+        "totalEntries": 728,
         "sampleFirst": {
           "selfId": 729,
           "skillId": 2006,

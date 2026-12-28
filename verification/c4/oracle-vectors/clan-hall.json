@@ -43,7 +43,7 @@
         "source": "data/ClanHalls/catalog.json"
       },
       "expected": {
-        "halls": 27,
+        "halls": 30,
         "gradeCounts": {
           "1": 3,
           "2": 9,
@@ -52,10 +52,11 @@
         "townCounts": {
           "Gludio": 4,
           "Gludin": 5,
-          "Dion": 3,
-          "Aden": 6,
+          "Dion": 4,
+          "Aden": 7,
           "Giran": 5,
-          "Goddard": 4
+          "Goddard": 4,
+          "Oren": 1
         },
         "auctioneerIds": [
           7767,

@@ -1904,7 +1904,7 @@ pub(in crate::game_server) mod tests {
             // Seed reservedBudget = 1000 so turnover refunds max(0, 1000 - 500) = 500
             st.save_manor_state(&ManorStateRow {
                 castle_id: 1,
-                next_turnover_ms: 72_360_000,
+                next_turnover_ms: 72_300_000,
                 last_turnover_ms: 0,
                 approved: true,
                 reserved_budget: 1_000,
@@ -1913,8 +1913,8 @@ pub(in crate::game_server) mod tests {
             .unwrap();
         }
 
-        // Run manor tick at 20:06 boundary
-        run_manor_tick_now(&world, &store, &mut state, 72_360_000);
+        // Run manor tick at 20:05 boundary
+        run_manor_tick_now(&world, &store, &mut state, 72_300_000);
 
         let st = store.lock().unwrap();
         let fin = st.load_castle_finance().unwrap();
@@ -1994,9 +1994,9 @@ pub(in crate::game_server) mod tests {
             .unwrap();
         assert_eq!(sell.treasury_after, 99_400, "reserved sale must not double-debit treasury");
 
-        // 20:06 turnover refunds unspent 500 (1_000 - 500) -> 99_900 == 100_000 + 400 - 500.
+        // 20:05 turnover refunds unspent 500 (1_000 - 500) -> 99_900 == 100_000 + 400 - 500.
         let done = st
-            .manor_run_turnover(1, None, 72_360_000, 158_760_000, &HashMap::new())
+            .manor_run_turnover(1, None, 72_300_000, 158_700_000, &HashMap::new())
             .unwrap();
         assert!(done.ran);
         assert_eq!(done.refund, 500);
@@ -2142,7 +2142,7 @@ pub(in crate::game_server) mod tests {
             wh_store
                 .save_manor_state(&ManorStateRow {
                     castle_id: 1,
-                    next_turnover_ms: 72_360_000,
+                    next_turnover_ms: 72_300_000,
                     last_turnover_ms: 0,
                     approved: false,
                     reserved_budget: 6_000,
@@ -2152,7 +2152,7 @@ pub(in crate::game_server) mod tests {
             let mut mature_map = HashMap::new();
             mature_map.insert(5073, 5103);
             let done = wh_store
-                .manor_run_turnover(1, Some(clan_id), 72_360_000, 158_760_000, &mature_map)
+                .manor_run_turnover(1, Some(clan_id), 72_300_000, 158_700_000, &mature_map)
                 .unwrap();
             assert!(done.ran);
             assert_eq!(done.refund, 1_000);
@@ -2160,7 +2160,7 @@ pub(in crate::game_server) mod tests {
             assert_eq!(done.transferred_crops, vec![(5103, 90)]);
             // Same-day turnover re-run must be a safe idempotent no-op.
             let done2 = wh_store
-                .manor_run_turnover(1, Some(clan_id), 72_360_001, 158_760_000, &mature_map)
+                .manor_run_turnover(1, Some(clan_id), 72_300_001, 158_700_000, &mature_map)
                 .unwrap();
             assert!(!done2.ran);
             assert_eq!(done2.refund, 0);
@@ -2735,7 +2735,7 @@ pub(in crate::game_server) mod tests {
         let npc_id = castle.manor_npc_ids[0];
         let clan_id = {
             let mut st = store.lock().unwrap();
-            st.manor_configure_seed(7, castle.seeds[0].seed_id, 55, item_price_for(&world, castle.seeds[0].seed_id), castle.seeds[0].seed_limit, 72_360_000).unwrap();
+            st.manor_configure_seed(7, castle.seeds[0].seed_id, 55, item_price_for(&world, castle.seeds[0].seed_id), castle.seeds[0].seed_limit, 72_300_000).unwrap();
             let clan = st.create_clan("headless-manor-lord", i64::from(player_id)).unwrap();
             clan.id
         };

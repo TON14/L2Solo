@@ -112,15 +112,16 @@ fn verify_gremlin_catalog_and_exp_table(data_dir: &Path) -> Result<(), String> {
                     .max(1);
                 let exp = npc
                     .pointer("/rewards/exp")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0)
-                    .max(0);
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0)
+                    .max(0.0);
                 let sp = npc
                     .pointer("/rewards/sp")
                     .and_then(Value::as_i64)
                     .unwrap_or(0)
                     .max(0);
-                let granted_exp = level * level * exp;
+                let granted_exp = ((level * level) as f64 * exp).round() as i64;
                 if granted_exp != FRESH_EXP || sp != FRESH_SP {
                     return Err(format!(
                         "C4 reference reward sanity failed for Gremlin: expected 29/2, got {granted_exp}/{sp}"
@@ -567,4 +568,43 @@ pub fn run(config: &SmokeConfig, ctx: &mut SuiteCtx) -> SmokeResult {
     let _ = harness.stop_strict("final shutdown").map_err(err_msg)?;
     harness.shutdown();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn verify_gremlin_accepts_float_exp_and_rejects_mismatch() {
+        let base = std::env::temp_dir().join(format!(
+            "l2-exp-smoke-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let exp_dir = base.join("Templates/Experience");
+        let npcs_dir = base.join("Npcs");
+        fs::create_dir_all(&exp_dir).unwrap();
+        fs::create_dir_all(&npcs_dir).unwrap();
+        fs::write(exp_dir.join("experience.json"), "[0, 68]").unwrap();
+        fs::write(
+            npcs_dir.join("c4_mobius_monsters.json"),
+            r#"[{"selfId": 5198, "template": {"level": 1}, "rewards": {"exp": 29.39, "sp": 2}}]"#,
+        )
+        .unwrap();
+        assert!(verify_gremlin_catalog_and_exp_table(&base).is_ok());
+
+        // Negative control: wrong reward fails loudly.
+        fs::write(
+            npcs_dir.join("c4_mobius_monsters.json"),
+            r#"[{"selfId": 5198, "template": {"level": 1}, "rewards": {"exp": 20.0, "sp": 2}}]"#,
+        )
+        .unwrap();
+        let err = verify_gremlin_catalog_and_exp_table(&base).unwrap_err();
+        assert!(err.contains("20/2"), "unexpected error: {err}");
+        let _ = fs::remove_dir_all(&base);
+    }
 }
