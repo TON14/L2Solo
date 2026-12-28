@@ -1691,7 +1691,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/movement.rs",
-          "symbol": "evaluate_fall"
+          "symbol": "evaluate_fall_with_area_damage"
         }
       ]
     },
@@ -3379,7 +3379,7 @@
       "calls": [
         {
           "file": "crates/l2-server/src/game_server/siege.rs",
-          "symbol": "check_seal_of_ruler"
+          "symbol": "check_seal_of_ruler_within"
         },
         {
           "file": "crates/l2-server/src/game_server/siege.rs",
@@ -3490,7 +3490,7 @@
         },
         {
           "file": "crates/l2-server/src/game_server/siege.rs",
-          "symbol": "check_seal_of_ruler"
+          "symbol": "check_seal_of_ruler_within"
         },
         {
           "file": "crates/l2-server/src/game_server/siege.rs",

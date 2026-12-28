@@ -188,8 +188,8 @@
       },
       "expected": {
         "classes": 89,
-        "distinctSkillIds": 510,
-        "entries": 1647,
+        "distinctSkillIds": 511,
+        "entries": 1648,
         "missingDefinitions": 0,
         "pLevelMin": 1,
         "pLevelMax": 78
@@ -214,7 +214,7 @@
       },
       "expected": {
         "baselineId": "d2-item-inventory-data-audit",
-        "sourceFiles": 212,
+        "sourceFiles": 214,
         "sections": 9
       },
       "provenance": {

@@ -20,7 +20,8 @@ use l2_quest_core::{beginner_defs, forest_watch, low_level_defs, mid_quest, thir
 use l2_server::data_loader::{
     apply_grand_boss_npc_overlay, apply_raid_boss_balance_to_templates,
     collect_npc_skill_bindings, load_npc_ai_types, load_npc_combat_skills, load_npc_spawns,
-    load_npc_strong_type_data, load_npc_templates, load_raid_minion_ids,
+    load_npc_strong_type_data, load_npc_templates, load_raid_minion_ids, load_rift_room_spawns,
+    load_sepulcher_spawns, load_seven_signs_npcs, load_ssq_dynamic_spawns,
     synthetic_late_town_npc_ids, synthetic_ziggurat_npc_ids, LoadedWorldData, NpcTemplate,
     SpawnPeriod,
 };
@@ -37,6 +38,12 @@ use crate::{arr, cmp_b, finish, i, s, Outcome};
 // Cached real-world loaders (initialized once per process)
 // ---------------------------------------------------------------------------
 
+const DYNAMIC_SPAWN_FILES: [&str; 3] = [
+    "c4_dimensional_rift.json",
+    "c4_four_sepulchers.json",
+    "c4_ssq_dynamic.json",
+];
+
 struct RepoSnapshot {
     root: PathBuf,
     data_dir: PathBuf,
@@ -47,6 +54,12 @@ struct RepoSnapshot {
     spawn_dir_areas: usize,
     spawn_dir_defs: usize,
     spawn_dir_instances: u64,
+    spawn_static_areas: usize,
+    spawn_static_defs: usize,
+    spawn_static_instances: u64,
+    spawn_dyn_areas: usize,
+    spawn_dyn_defs: usize,
+    spawn_dyn_instances: u64,
     spawn_missing_templates: usize,
     quest_content_npcs: usize,
     quest_content_spawns: usize,
@@ -213,6 +226,12 @@ fn load_snapshot() -> Result<RepoSnapshot, String> {
         }
     }
 
+    let mut ssq_templates = load_npc_templates(&data_dir)
+        .map_err(|e| format!("load_npc_templates: {e:?}"))?
+        .0;
+    load_seven_signs_npcs(&data_dir, &mut ssq_templates, &[])
+        .map_err(|e| format!("load_seven_signs_npcs: {e:?}"))?;
+
     let spawns_dir = data_dir.join("Npcs/Spawns");
     let mut spawn_entries: Vec<_> = fs::read_dir(&spawns_dir)
         .map_err(|e| format!("read_dir {}: {e}", spawns_dir.display()))?
@@ -223,18 +242,23 @@ fn load_snapshot() -> Result<RepoSnapshot, String> {
     let mut spawn_dir_areas = 0usize;
     let mut spawn_dir_defs = 0usize;
     let mut spawn_dir_instances = 0u64;
+    let mut spawn_static_areas = 0usize;
+    let mut spawn_static_defs = 0usize;
+    let mut spawn_static_instances = 0u64;
+    let mut spawn_dyn_areas = 0usize;
+    let mut spawn_dyn_defs = 0usize;
+    let mut spawn_dyn_instances = 0u64;
     let mut spawn_missing_templates = 0usize;
     let mut spawned_dir_ids = BTreeSet::new();
     for entry in spawn_entries {
         let path = entry.path();
-        let is_dotfile = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with('.'));
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let is_dotfile = fname.starts_with('.');
         if is_dotfile || !path.is_file() || path.extension().and_then(|x| x.to_str()) != Some("json")
         {
             continue;
         }
+        let is_dynamic = DYNAMIC_SPAWN_FILES.contains(&fname);
         spawn_dir_files += 1;
         let doc = read_json_path(&path)?;
         let Some(areas) = doc.as_array() else {
@@ -242,22 +266,43 @@ fn load_snapshot() -> Result<RepoSnapshot, String> {
         };
         for area in areas {
             spawn_dir_areas += 1;
+            if is_dynamic {
+                spawn_dyn_areas += 1;
+            } else {
+                spawn_static_areas += 1;
+            }
             if let Some(spawns) = area.get("spawns").and_then(Value::as_array) {
                 for sp in spawns {
                     spawn_dir_defs += 1;
+                    if is_dynamic {
+                        spawn_dyn_defs += 1;
+                    } else {
+                        spawn_static_defs += 1;
+                    }
                     let sid = sp
                         .get("selfId")
                         .and_then(Value::as_u64)
                         .and_then(|n| u32::try_from(n).ok());
                     if let Some(uid) = sid {
                         spawned_dir_ids.insert(uid);
-                        if !raw_npc_ids.contains(&uid) {
+                        let resolved = if is_dynamic {
+                            ssq_templates.contains_key(&uid)
+                        } else {
+                            raw_npc_ids.contains(&uid)
+                        };
+                        if !resolved {
                             spawn_missing_templates += 1;
                         }
                     } else {
                         spawn_missing_templates += 1;
                     }
-                    spawn_dir_instances += sp.get("total").and_then(Value::as_u64).unwrap_or(0);
+                    let total = sp.get("total").and_then(Value::as_u64).unwrap_or(0);
+                    spawn_dir_instances += total;
+                    if is_dynamic {
+                        spawn_dyn_instances += total;
+                    } else {
+                        spawn_static_instances += total;
+                    }
                 }
             }
         }
@@ -515,6 +560,12 @@ fn load_snapshot() -> Result<RepoSnapshot, String> {
         spawn_dir_areas,
         spawn_dir_defs,
         spawn_dir_instances,
+        spawn_static_areas,
+        spawn_static_defs,
+        spawn_static_instances,
+        spawn_dyn_areas,
+        spawn_dyn_defs,
+        spawn_dyn_instances,
         spawn_missing_templates,
         quest_content_npcs,
         quest_content_spawns,
@@ -1479,28 +1530,82 @@ pub(crate) fn npc_spawn_catalogue_integrity(vector: &Value) -> Outcome {
                 .map(|s| u64::from(s.total))
                 .sum();
             let mut diffs = Vec::new();
-            if prod_areas.len() != snap.spawn_dir_areas + syn_areas.len() {
+            if prod_areas.len() != snap.spawn_static_areas + syn_areas.len() {
                 diffs.push(format!(
-                    "load_npc_spawns areas {} != dir {} + synthetic {}",
+                    "load_npc_spawns areas {} != static dir {} + synthetic {}",
                     prod_areas.len(),
-                    snap.spawn_dir_areas,
+                    snap.spawn_static_areas,
                     syn_areas.len()
                 ));
             }
-            if prod_defs != snap.spawn_dir_defs + syn_defs {
+            if prod_defs != snap.spawn_static_defs + syn_defs {
                 diffs.push(format!(
-                    "load_npc_spawns defs {} != dir {} + synthetic {}",
-                    prod_defs, snap.spawn_dir_defs, syn_defs
+                    "load_npc_spawns defs {} != static dir {} + synthetic {}",
+                    prod_defs, snap.spawn_static_defs, syn_defs
                 ));
             }
-            if prod_instances != snap.spawn_dir_instances + syn_instances {
+            if prod_instances != snap.spawn_static_instances + syn_instances {
                 diffs.push(format!(
-                    "load_npc_spawns instances {} != dir {} + synthetic {}",
-                    prod_instances, snap.spawn_dir_instances, syn_instances
+                    "load_npc_spawns instances {} != static dir {} + synthetic {}",
+                    prod_instances, snap.spawn_static_instances, syn_instances
                 ));
             }
             if prod_missing != 0 {
                 diffs.push(format!("load_npc_spawns has {prod_missing} missing templates"));
+            }
+            let rift_areas = match load_rift_room_spawns(&snap.data_dir) {
+                Ok(a) => a,
+                Err(e) => return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}")),
+            };
+            let sep_areas = match load_sepulcher_spawns(&snap.data_dir) {
+                Ok(a) => a,
+                Err(e) => return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}")),
+            };
+            let ssq_dyn_areas = match load_ssq_dynamic_spawns(&snap.data_dir) {
+                Ok(a) => a,
+                Err(e) => return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}")),
+            };
+            let mut ssq_templates = prod_templates.clone();
+            if let Err(e) = load_seven_signs_npcs(&snap.data_dir, &mut ssq_templates, &[]) {
+                return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}"));
+            }
+            let dyn_areas: Vec<_> = rift_areas
+                .iter()
+                .chain(sep_areas.iter())
+                .chain(ssq_dyn_areas.iter())
+                .collect();
+            let dyn_defs: usize = dyn_areas.iter().map(|a| a.spawns.len()).sum();
+            let dyn_instances: u64 = dyn_areas
+                .iter()
+                .flat_map(|a| a.spawns.iter())
+                .map(|s| u64::from(s.total))
+                .sum();
+            let dyn_missing: usize = dyn_areas
+                .iter()
+                .flat_map(|a| a.spawns.iter())
+                .filter(|s| !ssq_templates.contains_key(&s.self_id))
+                .count();
+            if dyn_areas.len() != snap.spawn_dyn_areas {
+                diffs.push(format!(
+                    "dynamic spawn loaders areas {} != dynamic dir {}",
+                    dyn_areas.len(),
+                    snap.spawn_dyn_areas
+                ));
+            }
+            if dyn_defs != snap.spawn_dyn_defs {
+                diffs.push(format!(
+                    "dynamic spawn loaders defs {} != dynamic dir {}",
+                    dyn_defs, snap.spawn_dyn_defs
+                ));
+            }
+            if dyn_instances != snap.spawn_dyn_instances {
+                diffs.push(format!(
+                    "dynamic spawn loaders instances {} != dynamic dir {}",
+                    dyn_instances, snap.spawn_dyn_instances
+                ));
+            }
+            if dyn_missing != 0 {
+                diffs.push(format!("dynamic spawn loaders have {dyn_missing} missing templates"));
             }
             let prod_no_respawn = prod_areas
                 .iter()
@@ -1517,11 +1622,13 @@ pub(crate) fn npc_spawn_catalogue_integrity(vector: &Value) -> Outcome {
                 .count();
             let prod_day = prod_areas
                 .iter()
+                .chain(dyn_areas.iter().copied())
                 .flat_map(|a| a.spawns.iter())
                 .filter(|s| s.period == SpawnPeriod::Day)
                 .count();
             let prod_night = prod_areas
                 .iter()
+                .chain(dyn_areas.iter().copied())
                 .flat_map(|a| a.spawns.iter())
                 .filter(|s| s.period == SpawnPeriod::Night)
                 .count();
@@ -1530,7 +1637,7 @@ pub(crate) fn npc_spawn_catalogue_integrity(vector: &Value) -> Outcome {
                 "areas": snap.spawn_dir_areas,
                 "definitions": snap.spawn_dir_defs,
                 "instances": snap.spawn_dir_instances,
-                "missingTemplates": prod_missing,
+                "missingTemplates": prod_missing + dyn_missing,
                 "noRespawnDefinitions": prod_no_respawn,
                 "day": prod_day,
                 "night": prod_night,

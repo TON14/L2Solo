@@ -46441,7 +46441,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 28,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -46505,7 +46505,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 38,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -46569,7 +46569,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 48,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -46633,7 +46633,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 58,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -46697,7 +46697,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 68,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -46761,7 +46761,7 @@
       "name": "Anakazel",
       "title": "Rift Boss",
       "level": 78,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -46825,7 +46825,7 @@
       "name": "Halisha Alectia",
       "title": "Raid Boss",
       "level": 81,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -46889,7 +46889,7 @@
       "name": "Halisha Tishas",
       "title": "Raid Boss",
       "level": 81,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -46953,7 +46953,7 @@
       "name": "Halisha Mekara",
       "title": "Raid Boss",
       "level": 81,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -47017,7 +47017,7 @@
       "name": "Halisha Morigul",
       "title": "Raid Boss",
       "level": 81,
-      "hostile": false,
+      "hostile": true,
       "raidBoss": true
     },
     "base": {
@@ -54956,7 +54956,7 @@
       "name": "R11 Roomboss Strong",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55019,7 +55019,7 @@
       "name": "R11 Roomboss Weak",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55082,7 +55082,7 @@
       "name": "R11 Roomboss Teleport",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55145,7 +55145,7 @@
       "name": "R12 Roomboss Strong",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55208,7 +55208,7 @@
       "name": "R12 Roomboss Weak",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55271,7 +55271,7 @@
       "name": "R12 Roomboss Teleport",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55334,7 +55334,7 @@
       "name": "R13 Roomboss Strong",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55397,7 +55397,7 @@
       "name": "R13 Roomboss Weak",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55460,7 +55460,7 @@
       "name": "R13 Roomboss Teleport",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55523,7 +55523,7 @@
       "name": "R14 Roomboss Strong",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55586,7 +55586,7 @@
       "name": "R14 Roomboss Weak",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55649,7 +55649,7 @@
       "name": "R14 Roomboss Teleport",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55712,7 +55712,7 @@
       "name": "R1 Beatle Healer",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55775,7 +55775,7 @@
       "name": "R1 Scorpion Warrior",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55838,7 +55838,7 @@
       "name": "R1 Warrior Longatk1 H",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55901,7 +55901,7 @@
       "name": "R1 Warrior Longatk2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -55964,7 +55964,7 @@
       "name": "R1 Warrior Selfbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56027,7 +56027,7 @@
       "name": "R1 Wizard H",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56090,7 +56090,7 @@
       "name": "R1 Wizard Clanbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56153,7 +56153,7 @@
       "name": "R1 Wizard Debuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56216,7 +56216,7 @@
       "name": "R1 Wizard Selfbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56279,7 +56279,7 @@
       "name": "R21 Scarab Roombosss",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56342,7 +56342,7 @@
       "name": "R22 Scarab Roombosss",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56405,7 +56405,7 @@
       "name": "R23 Scarab Roombosss",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56468,7 +56468,7 @@
       "name": "R24 Scarab Roombosss",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56531,7 +56531,7 @@
       "name": "R2 Wizard Clanbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56594,7 +56594,7 @@
       "name": "R2 Warrior Longatk2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56657,7 +56657,7 @@
       "name": "R2 Wizard",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56720,7 +56720,7 @@
       "name": "R2 Warrior",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56783,7 +56783,7 @@
       "name": "R2 Bomb",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56846,7 +56846,7 @@
       "name": "R31 Mission Roomboss1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56909,7 +56909,7 @@
       "name": "R31 Mission Roomboss2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -56972,7 +56972,7 @@
       "name": "R32 Mission Roomboss1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57035,7 +57035,7 @@
       "name": "R32 Mission Roomboss2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57098,7 +57098,7 @@
       "name": "R33 Mission Roomboss1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57161,7 +57161,7 @@
       "name": "R33 Mission Roomboss2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57224,7 +57224,7 @@
       "name": "R34 Mission Roomboss1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57287,7 +57287,7 @@
       "name": "R34 Mission Roomboss2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57350,7 +57350,7 @@
       "name": "R3 Warrior",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57413,7 +57413,7 @@
       "name": "R3 Warrior Longatk1 H",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57476,7 +57476,7 @@
       "name": "R3 Warrior Longatk2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57539,7 +57539,7 @@
       "name": "R3 Warrior Selfbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57602,7 +57602,7 @@
       "name": "R3 Wizard H",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57665,7 +57665,7 @@
       "name": "R3 Wizard Clanbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57728,7 +57728,7 @@
       "name": "R3 Wizard Selfbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57791,7 +57791,7 @@
       "name": "R41 Roomboss Strong",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57854,7 +57854,7 @@
       "name": "R41 Roomboss Weak",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57917,7 +57917,7 @@
       "name": "R41 Roomboss Teleport",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -57980,7 +57980,7 @@
       "name": "R42 Roomboss Strong",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58043,7 +58043,7 @@
       "name": "R42 Roomboss Weak",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58106,7 +58106,7 @@
       "name": "R42 Roomboss Teleport",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58169,7 +58169,7 @@
       "name": "R43 Roomboss Strong",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58232,7 +58232,7 @@
       "name": "R43 Roomboss Weak",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58295,7 +58295,7 @@
       "name": "R43 Roomboss Teleport",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58358,7 +58358,7 @@
       "name": "R44 Roomboss Strong",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58421,7 +58421,7 @@
       "name": "R44 Roomboss Weak",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58484,7 +58484,7 @@
       "name": "R44 Roomboss Teleport",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58547,7 +58547,7 @@
       "name": "R4 Healer Srddmagic",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58610,7 +58610,7 @@
       "name": "R4 Hearler Srdebuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58673,7 +58673,7 @@
       "name": "R4 Warrior",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58736,7 +58736,7 @@
       "name": "R4 Warrior Longatk1 H",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58799,7 +58799,7 @@
       "name": "R4 Warrior Longatk2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58862,7 +58862,7 @@
       "name": "R4 Warrior Selfbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58925,7 +58925,7 @@
       "name": "R4 Wizard H",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -58988,7 +58988,7 @@
       "name": "R4 Wizard Clanbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -59051,7 +59051,7 @@
       "name": "R4 Wizard Debuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -59114,7 +59114,7 @@
       "name": "R4 Wizard Selfbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -59177,7 +59177,7 @@
       "name": "R4 Bomb",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60248,7 +60248,7 @@
       "name": "R51 Roomboss Clanbuff1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60311,7 +60311,7 @@
       "name": "R52 Roomboss Clanbuff1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60374,7 +60374,7 @@
       "name": "R52 Roomboss Clanbuff2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60437,7 +60437,7 @@
       "name": "R53 Roomboss Clanbuff1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60500,7 +60500,7 @@
       "name": "R53 Roomboss Clanbuff2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60563,7 +60563,7 @@
       "name": "R54 Roomboss Clanbuff1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60626,7 +60626,7 @@
       "name": "R54 Roomboss Clanbuff2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60689,7 +60689,7 @@
       "name": "R5 Healer1",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60752,7 +60752,7 @@
       "name": "R5 Healer2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60815,7 +60815,7 @@
       "name": "R5 Warrior",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60878,7 +60878,7 @@
       "name": "R5 Warrior Longatk1 H",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -60941,7 +60941,7 @@
       "name": "R5 Warrior Longatk2",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -61004,7 +61004,7 @@
       "name": "R5 Warrior Sbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -61067,7 +61067,7 @@
       "name": "R5 Wizard H",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -61130,7 +61130,7 @@
       "name": "R5 Wizard Clanbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -61193,7 +61193,7 @@
       "name": "R5 Wizard Debuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -61256,7 +61256,7 @@
       "name": "R5 Wizard Slefbuff",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -61319,7 +61319,7 @@
       "name": "R5 Bomb",
       "title": "",
       "level": 81,
-      "hostile": false
+      "hostile": true
     },
     "base": {
       "str": 40,
@@ -63210,7 +63210,7 @@
   {
     "selfId": 13187,
     "template": {
-      "kind": "Monster",
+      "kind": "Citizen",
       "name": "El Lord Chamber Ghost",
       "title": "",
       "level": 70,
@@ -63273,7 +63273,7 @@
   {
     "selfId": 13188,
     "template": {
-      "kind": "Monster",
+      "kind": "Citizen",
       "name": "El Chamber Ghost",
       "title": "",
       "level": 70,
@@ -63336,7 +63336,7 @@
   {
     "selfId": 13189,
     "template": {
-      "kind": "Monster",
+      "kind": "Citizen",
       "name": "Conquerors Keeper",
       "title": "",
       "level": 70,
@@ -63399,7 +63399,7 @@
   {
     "selfId": 13190,
     "template": {
-      "kind": "Monster",
+      "kind": "Citizen",
       "name": "Lords Keeper",
       "title": "",
       "level": 70,
@@ -63462,7 +63462,7 @@
   {
     "selfId": 13191,
     "template": {
-      "kind": "Monster",
+      "kind": "Citizen",
       "name": "Savants Keeper",
       "title": "",
       "level": 70,
@@ -63525,7 +63525,7 @@
   {
     "selfId": 13192,
     "template": {
-      "kind": "Monster",
+      "kind": "Citizen",
       "name": "Magistrates Keeper",
       "title": "",
       "level": 70,
@@ -68056,6 +68056,2052 @@
     "traits": {
       "race": "undead",
       "undead": true
+    }
+  },
+  {
+    "selfId": 860,
+    "template": {
+      "kind": "Monster",
+      "name": "Seal Angel",
+      "title": "",
+      "level": 73,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 684.31,
+      "pAtkRnd": 30,
+      "pDef": 341.03,
+      "mAtk": 514.02,
+      "mDef": 226.87,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 30,
+      "run": 170
+    },
+    "vitals": {
+      "maxHp": 12933.34,
+      "maxMp": 1442.4,
+      "revHp": 42.5,
+      "revMp": 3,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 13.5,
+      "size": 36.5
+    },
+    "equipment": {
+      "weapon": 148,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "tower_guard_clan",
+      "helpRadius": 400
+    },
+    "rewards": {
+      "exp": 13.088114,
+      "sp": 7177
+    },
+    "traits": {
+      "race": "divine"
+    }
+  },
+  {
+    "selfId": 12572,
+    "template": {
+      "kind": "Monster",
+      "name": "Baron Lionel Hunter",
+      "title": "",
+      "level": 65,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 2331.27,
+      "pAtkRnd": 30,
+      "pDef": 271.89,
+      "mAtk": 397.99,
+      "mDef": 198.96,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 35094.9,
+      "maxMp": 3566.4,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 79,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12573,
+    "template": {
+      "kind": "Monster",
+      "name": "Sir Schacht",
+      "title": "",
+      "level": 62,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 2084.5,
+      "pAtkRnd": 30,
+      "pDef": 257.34,
+      "mAtk": 355.86,
+      "mDef": 188.31,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 32604.97,
+      "maxMp": 3291,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 142,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12574,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Knight",
+      "title": "",
+      "level": 60,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 962.69,
+      "pAtkRnd": 30,
+      "pDef": 247.65,
+      "mAtk": 328.7,
+      "mDef": 181.22,
+      "accur": 4.75,
+      "evasion": -6,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 15465.92,
+      "maxMp": 3110.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 76,
+      "shield": 2497,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12575,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Wizard",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 50,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 9,
+      "evasion": 0,
+      "crit": 10,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 22.5
+    },
+    "equipment": {
+      "weapon": 325,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12576,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Cleric",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 50,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 9,
+      "evasion": 0,
+      "crit": 10,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 193,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12577,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Court Guard",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 30,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 0,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 216,
+      "castSpd": 333,
+      "atkRadius": 80
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 94,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12579,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Sword Guard E",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 811.93,
+      "pAtkRnd": 30,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 2499,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12580,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Bow Guard E",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1804.11,
+      "pAtkRnd": 10,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 0,
+      "evasion": 0,
+      "crit": 80,
+      "atkSpd": 227,
+      "castSpd": 333,
+      "atkRadius": 1100
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 276,
+      "shield": 0,
+      "reuseTime": 1500
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12587,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Knight S",
+      "title": "",
+      "level": 60,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 962.69,
+      "pAtkRnd": 30,
+      "pDef": 247.65,
+      "mAtk": 328.7,
+      "mDef": 181.22,
+      "accur": 4.75,
+      "evasion": -6,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 15465.92,
+      "maxMp": 3110.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 76,
+      "shield": 2497,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12588,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Wizard S",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 50,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 9,
+      "evasion": 0,
+      "crit": 10,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 22.5
+    },
+    "equipment": {
+      "weapon": 325,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12589,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Cleric S",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 50,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 9,
+      "evasion": 0,
+      "crit": 10,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 193,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12590,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Court Guard S",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 30,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 0,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 216,
+      "castSpd": 333,
+      "atkRadius": 80
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 94,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12591,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Sp Guard S E",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 811.93,
+      "pAtkRnd": 30,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 0,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 216,
+      "castSpd": 333,
+      "atkRadius": 80
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 93,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12592,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Sw Guard S E",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 811.93,
+      "pAtkRnd": 30,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 2499,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12593,
+    "template": {
+      "kind": "Monster",
+      "name": "Innadrile Bow Guard S E",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1804.11,
+      "pAtkRnd": 10,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 0,
+      "evasion": 0,
+      "crit": 80,
+      "atkSpd": 227,
+      "castSpd": 333,
+      "atkRadius": 1100
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 276,
+      "shield": 0,
+      "reuseTime": 1500
+    },
+    "clan": {
+      "clanName": "door_clan, innadrile_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12607,
+    "template": {
+      "kind": "Teleporter",
+      "name": "Innadrile Outter Doorman",
+      "title": "",
+      "level": 70,
+      "hostile": false
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 688.86,
+      "pAtkRnd": 30,
+      "pDef": 295.92,
+      "mAtk": 470.4,
+      "mDef": 216.54,
+      "accur": 3.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 257,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 2444.5,
+      "maxMp": 1345.8,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 300
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 10
+    },
+    "traits": {
+      "race": "human"
+    }
+  },
+  {
+    "selfId": 12608,
+    "template": {
+      "kind": "Teleporter",
+      "name": "Innadrile Inner Doorman",
+      "title": "",
+      "level": 70,
+      "hostile": false
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 688.86,
+      "pAtkRnd": 30,
+      "pDef": 295.92,
+      "mAtk": 470.4,
+      "mDef": 216.54,
+      "accur": 3.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 257,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 2444.5,
+      "maxMp": 1345.8,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 300
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 10
+    },
+    "traits": {
+      "race": "human"
+    }
+  },
+  {
+    "selfId": 12793,
+    "template": {
+      "kind": "Monster",
+      "name": "Sir Haenz",
+      "title": "",
+      "level": 62,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 2084.5,
+      "pAtkRnd": 30,
+      "pDef": 257.34,
+      "mAtk": 355.86,
+      "mDef": 188.31,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 32604.97,
+      "maxMp": 3291,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 142,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12794,
+    "template": {
+      "kind": "Monster",
+      "name": "Duke Morah Ken Abigail",
+      "title": "",
+      "level": 65,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 2331.27,
+      "pAtkRnd": 30,
+      "pDef": 271.89,
+      "mAtk": 397.99,
+      "mDef": 198.96,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 35094.9,
+      "maxMp": 3566.4,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 79,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12795,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Knight",
+      "title": "",
+      "level": 60,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 962.69,
+      "pAtkRnd": 30,
+      "pDef": 247.65,
+      "mAtk": 328.7,
+      "mDef": 181.22,
+      "accur": 4.75,
+      "evasion": -6,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 15465.92,
+      "maxMp": 3110.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 76,
+      "shield": 2497,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12796,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Wizard",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 50,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 9,
+      "evasion": 0,
+      "crit": 10,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 22.5
+    },
+    "equipment": {
+      "weapon": 325,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12797,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Cleric",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 50,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 9,
+      "evasion": 0,
+      "crit": 10,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 193,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12799,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Spear Guard Dw",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 811.93,
+      "pAtkRnd": 30,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 0,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 216,
+      "castSpd": 333,
+      "atkRadius": 80
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 19
+    },
+    "equipment": {
+      "weapon": 93,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12808,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Knight S",
+      "title": "",
+      "level": 60,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 962.69,
+      "pAtkRnd": 30,
+      "pDef": 247.65,
+      "mAtk": 328.7,
+      "mDef": 181.22,
+      "accur": 4.75,
+      "evasion": -6,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 15465.92,
+      "maxMp": 3110.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 76,
+      "shield": 2497,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12809,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Wizard S",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 50,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 9,
+      "evasion": 0,
+      "crit": 10,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 22.5
+    },
+    "equipment": {
+      "weapon": 325,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12810,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Cleric S",
+      "title": "",
+      "level": 58,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 885.8,
+      "pAtkRnd": 50,
+      "pDef": 237.99,
+      "mAtk": 302.44,
+      "mDef": 174.15,
+      "accur": 9,
+      "evasion": 0,
+      "crit": 10,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 14629.46,
+      "maxMp": 2932.2,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 193,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12812,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Sp Guard S Dw",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 811.93,
+      "pAtkRnd": 30,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 0,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 216,
+      "castSpd": 333,
+      "atkRadius": 80
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 19
+    },
+    "equipment": {
+      "weapon": 93,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12819,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Sw Guard S Or",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 811.93,
+      "pAtkRnd": 30,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 76,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12820,
+    "template": {
+      "kind": "Monster",
+      "name": "Godad Bow Guard S Hu",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1804.11,
+      "pAtkRnd": 10,
+      "pDef": 228.4,
+      "mAtk": 277.22,
+      "mDef": 167.13,
+      "accur": 0,
+      "evasion": 0,
+      "crit": 80,
+      "atkSpd": 227,
+      "castSpd": 333,
+      "atkRadius": 1100
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 13797.46,
+      "maxMp": 2756.4,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 280,
+      "shield": 0,
+      "reuseTime": 1500
+    },
+    "clan": {
+      "clanName": "door_clan, godad_siege_clan",
+      "helpRadius": 1200
+    },
+    "rewards": {
+      "exp": 0.1,
+      "sp": 1
+    },
+    "traits": {
+      "race": "castle_guard"
+    }
+  },
+  {
+    "selfId": 12825,
+    "template": {
+      "kind": "Teleporter",
+      "name": "Godad Outter Doorman",
+      "title": "",
+      "level": 70,
+      "hostile": false
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 688.86,
+      "pAtkRnd": 30,
+      "pDef": 295.92,
+      "mAtk": 470.4,
+      "mDef": 216.54,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 2444.47,
+      "maxMp": 1345.8,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 300
+    },
+    "rewards": {
+      "exp": 0.0,
+      "sp": 0
+    },
+    "traits": {
+      "race": "human"
+    }
+  },
+  {
+    "selfId": 12826,
+    "template": {
+      "kind": "Teleporter",
+      "name": "Godad Side Doorman1",
+      "title": "",
+      "level": 70,
+      "hostile": false
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 688.86,
+      "pAtkRnd": 30,
+      "pDef": 295.92,
+      "mAtk": 470.4,
+      "mDef": 216.54,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 2444.47,
+      "maxMp": 1345.8,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 300
+    },
+    "rewards": {
+      "exp": 0.0,
+      "sp": 0
+    },
+    "traits": {
+      "race": "human"
+    }
+  },
+  {
+    "selfId": 12827,
+    "template": {
+      "kind": "Teleporter",
+      "name": "Godad Side Doorman2",
+      "title": "",
+      "level": 70,
+      "hostile": false
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 688.86,
+      "pAtkRnd": 30,
+      "pDef": 295.92,
+      "mAtk": 470.4,
+      "mDef": 216.54,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 253,
+      "castSpd": 333,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 120
+    },
+    "vitals": {
+      "maxHp": 2444.47,
+      "maxMp": 1345.8,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 8,
+      "size": 23.5
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 300
+    },
+    "rewards": {
+      "exp": 0.0,
+      "sp": 0
+    },
+    "traits": {
+      "race": "human"
     }
   }
 ]

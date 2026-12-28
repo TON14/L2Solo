@@ -207,6 +207,22 @@ pub(super) struct ResolvedMinionSpec {
     pub has_spoils: bool,
 }
 
+/// Pre-resolved candidate entry inside a mutually exclusive `random_spawn` maker group.
+#[derive(Debug, Clone)]
+pub(super) struct RandomSpawnCandidateState {
+    pub total: u32,
+    pub blueprint: Arc<SpawnBlueprint>,
+}
+
+/// Runtime state for a mutually exclusive `random_spawn` maker group (e.g. Box vs Mimic).
+#[derive(Debug, Clone)]
+pub(super) struct RandomSpawnGroupState {
+    pub max_npc: u32,
+    pub candidates: Vec<RandomSpawnCandidateState>,
+    pub living_by_cand: Vec<u32>,
+    pub living_plus_pending_total: u32,
+}
+
 /// Owns all spawned NPC instances, combat-active IDs, and decay/respawn min-heaps.
 pub(super) struct NpcWorld {
     pub next_npc_id: u32,
@@ -300,6 +316,12 @@ pub(super) struct NpcWorld {
     pub minion_respawn_leader_by_seq: HashMap<u64, u32>,
     /// Pre-resolved minion specs keyed by leader template id.
     pub leader_minion_defs: HashMap<u32, Arc<[ResolvedMinionSpec]>>,
+    /// Runtime state for mutually exclusive `random_spawn` maker groups.
+    pub random_spawn_groups: Vec<RandomSpawnGroupState>,
+    /// Live NPC runtime id -> `(group_idx, candidate_idx)` for `random_spawn` members.
+    pub random_spawn_member_by_npc: HashMap<u32, (usize, usize)>,
+    /// Scheduled respawn seq -> `(group_idx, old_candidate_idx)` for `random_spawn` re-rolls.
+    pub random_spawn_respawn_by_seq: HashMap<u64, (usize, usize)>,
 }
 
 impl NpcWorld {
@@ -352,6 +374,9 @@ impl NpcWorld {
             minions_by_leader: HashMap::new(),
             minion_respawn_leader_by_seq: HashMap::new(),
             leader_minion_defs: HashMap::new(),
+            random_spawn_groups: Vec::new(),
+            random_spawn_member_by_npc: HashMap::new(),
+            random_spawn_respawn_by_seq: HashMap::new(),
         }
     }
 
@@ -379,6 +404,9 @@ impl NpcWorld {
         self.minions_by_leader.clear();
         self.minion_respawn_leader_by_seq.clear();
         self.leader_minion_defs.clear();
+        self.random_spawn_groups.clear();
+        self.random_spawn_member_by_npc.clear();
+        self.random_spawn_respawn_by_seq.clear();
         self.summons.clear();
         self.owner_to_summon.clear();
         self.active_combat_npcs.clear();
@@ -418,6 +446,15 @@ impl NpcWorld {
                 if list.is_empty() {
                     self.minions_by_leader.remove(&leader_id);
                 }
+            }
+        }
+        if let Some((group_idx, cand_idx)) = self.random_spawn_member_by_npc.remove(&npc_id) {
+            if let Some(group) = self.random_spawn_groups.get_mut(group_idx) {
+                if let Some(cnt) = group.living_by_cand.get_mut(cand_idx) {
+                    *cnt = cnt.saturating_sub(1);
+                }
+                group.living_plus_pending_total =
+                    group.living_plus_pending_total.saturating_sub(1);
             }
         }
         self.minions_by_leader.remove(&npc_id);
@@ -800,6 +837,18 @@ impl NpcWorld {
         if let Some(nid) = npc_id {
             if let Some(&leader_id) = self.minion_leader_by_npc.get(&nid) {
                 self.minion_respawn_leader_by_seq.insert(seq, leader_id);
+            }
+            if let Some((group_idx, cand_idx)) = self.random_spawn_member_by_npc.remove(&nid) {
+                // Free the dead candidate count so the scheduled respawn re-rolls across
+                // all candidates, while keeping `living_plus_pending_total` reserved until
+                // the respawn timer fires.
+                if let Some(group) = self.random_spawn_groups.get_mut(group_idx) {
+                    if let Some(cnt) = group.living_by_cand.get_mut(cand_idx) {
+                        *cnt = cnt.saturating_sub(1);
+                    }
+                }
+                self.random_spawn_respawn_by_seq
+                    .insert(seq, (group_idx, cand_idx));
             }
         }
         self.pending_respawns.push(Reverse(ScheduledRespawn {
@@ -1524,6 +1573,121 @@ pub(super) fn spawn_initial_npcs_for_period(
             }
         }
     }
+    spawned += spawn_random_spawn_groups(world_data, npc_world, hot_world, aoi_grid, is_night);
+    spawned
+}
+
+fn roll_random_group_candidate(
+    group: &RandomSpawnGroupState,
+    is_night: bool,
+    rng: &mut CombatRng,
+) -> Option<usize> {
+    let eligible: Vec<usize> = group
+        .candidates
+        .iter()
+        .enumerate()
+        .filter(|(idx, cand)| {
+            group.living_by_cand.get(*idx).copied().unwrap_or(0) < cand.total
+                && spawn_period_active(cand.blueprint.period, is_night)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+    let pick = (rng.next_f64() * eligible.len() as f64)
+        .floor()
+        .clamp(0.0, (eligible.len() - 1) as f64) as usize;
+    Some(eligible[pick])
+}
+
+/// Initializes and spawns mutually exclusive `random_spawn` maker groups
+/// (e.g. Treasure Box vs Mimic), respecting each maker's `maximum_npc` cap.
+fn spawn_random_spawn_groups(
+    world_data: &LoadedWorldData,
+    npc_world: &mut NpcWorld,
+    hot_world: &mut HotWorldEngine,
+    aoi_grid: &mut SpatialGrid2D,
+    is_night: bool,
+) -> usize {
+    npc_world.random_spawn_groups.clear();
+    npc_world.random_spawn_member_by_npc.clear();
+    npc_world.random_spawn_respawn_by_seq.clear();
+
+    let mut spawned = 0usize;
+    for group_def in &world_data.random_spawn_chests {
+        let bounds: Arc<[NpcTerritoryBound]> = Arc::from(group_def.bounds.as_slice());
+        let mut candidates = Vec::with_capacity(group_def.candidates.len());
+        let mut total_cap = 0u32;
+        for cand in &group_def.candidates {
+            let Some(tmpl) = world_data.npc_templates.get(&cand.self_id) else {
+                continue;
+            };
+            let aggro_radius = world_data
+                .npc_aggro_ranges
+                .get(&cand.self_id)
+                .copied()
+                .unwrap_or(DEFAULT_HOSTILE_AGGRO_RANGE);
+            let (clan_name, help_radius) = world_data
+                .npc_clans
+                .get(&cand.self_id)
+                .map(|c| (Arc::from(c.clan_name.as_str()), c.help_radius))
+                .unwrap_or_else(|| (Arc::from(""), 0.0));
+            let has_spoils = npc_has_spoils(world_data, cand.self_id);
+            let bp = Arc::new(SpawnBlueprint {
+                template: Arc::clone(tmpl),
+                fixed_coord: cand.coords.first().copied(),
+                bounds: Arc::clone(&bounds),
+                respawn_sec: cand.respawn_sec,
+                bias_sec: cand.bias_sec,
+                period: cand.period,
+                aggro_radius,
+                clan_name,
+                help_radius,
+                has_spoils,
+            });
+            let cand_total = cand.total.max(1);
+            total_cap = total_cap.saturating_add(cand_total);
+            candidates.push(RandomSpawnCandidateState {
+                total: cand_total,
+                blueprint: bp,
+            });
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        let group_idx = npc_world.random_spawn_groups.len();
+        let cand_len = candidates.len();
+        let max_slots = group_def.maximum_npc.min(total_cap);
+        npc_world.random_spawn_groups.push(RandomSpawnGroupState {
+            max_npc: group_def.maximum_npc,
+            candidates,
+            living_by_cand: vec![0; cand_len],
+            living_plus_pending_total: 0,
+        });
+        for _ in 0..max_slots {
+            let Some(cand_idx) = roll_random_group_candidate(
+                &npc_world.random_spawn_groups[group_idx],
+                is_night,
+                &mut npc_world.rng,
+            ) else {
+                break;
+            };
+            let bp = Arc::clone(&npc_world.random_spawn_groups[group_idx].candidates[cand_idx].blueprint);
+            if let Some((npc_id, _, _, _)) =
+                spawn_instance_from_blueprint(npc_world, hot_world, aoi_grid, &bp)
+            {
+                let group = &mut npc_world.random_spawn_groups[group_idx];
+                group.living_by_cand[cand_idx] = group.living_by_cand[cand_idx].saturating_add(1);
+                group.living_plus_pending_total =
+                    group.living_plus_pending_total.saturating_add(1);
+                npc_world
+                    .random_spawn_member_by_npc
+                    .insert(npc_id, (group_idx, cand_idx));
+                spawned += 1;
+            }
+        }
+    }
     spawned
 }
 
@@ -2042,6 +2206,62 @@ pub(super) fn tick_npc_lifecycle_with_store(
             break;
         };
         let is_night = state.npc_world.last_is_night.unwrap_or_else(super::stat_sources::is_game_night_now);
+        let random_group_opt = state.npc_world.random_spawn_respawn_by_seq.remove(&ev.seq);
+        if let Some((group_idx, _old_cand)) = random_group_opt {
+            let Some(max_npc) = state.npc_world.random_spawn_groups.get_mut(group_idx).map(|g| {
+                g.living_plus_pending_total = g.living_plus_pending_total.saturating_sub(1);
+                g.max_npc
+            }) else {
+                continue;
+            };
+            if state.npc_world.random_spawn_groups[group_idx].living_plus_pending_total >= max_npc {
+                continue;
+            }
+            let Some(new_cand_idx) = roll_random_group_candidate(
+                &state.npc_world.random_spawn_groups[group_idx],
+                is_night,
+                &mut state.npc_world.rng,
+            ) else {
+                continue;
+            };
+            let chosen_bp = Arc::clone(
+                &state.npc_world.random_spawn_groups[group_idx].candidates[new_cand_idx].blueprint,
+            );
+            state.npc_world.aggro_spawn_at_ms = now_ms;
+            let spawn_result = spawn_instance_from_blueprint_with_geodata(
+                &mut state.npc_world,
+                &mut state.hot_world,
+                &mut state.aoi_grid,
+                &chosen_bp,
+                Some(&mut state.geodata),
+            );
+            if let Some((npc_id, x, y, _z)) = spawn_result {
+                let group = &mut state.npc_world.random_spawn_groups[group_idx];
+                group.living_by_cand[new_cand_idx] =
+                    group.living_by_cand[new_cand_idx].saturating_add(1);
+                group.living_plus_pending_total =
+                    group.living_plus_pending_total.saturating_add(1);
+                state
+                    .npc_world
+                    .random_spawn_member_by_npc
+                    .insert(npc_id, (group_idx, new_cand_idx));
+                state
+                    .npc_world
+                    .social_assist_spawn_at_ms
+                    .insert(npc_id, now_ms);
+                notify_npc_spawned_to_nearby(
+                    state,
+                    npc_id,
+                    f64::from(x),
+                    f64::from(y),
+                    aoi_radius,
+                    show_monster_level,
+                    outbound,
+                );
+            }
+            state.npc_world.aggro_spawn_at_ms = 0;
+            continue;
+        }
         let minion_leader_opt = state.npc_world.minion_respawn_leader_by_seq.remove(&ev.seq);
         if let Some(leader_id) = minion_leader_opt {
             if !state.npc_world.npcs.get(&leader_id).is_some_and(|n| !n.dead) {
@@ -4924,4 +5144,222 @@ pub fn probe_npc_and_quest_regen(rev_hp: f64, rev_mp: f64) -> Result<(f32, f32, 
         .get_regen(quest_id)
         .ok_or_else(|| "quest npc regen missing".to_string())?;
     Ok((npc_hp_regen, npc_mp_regen, quest_hp_regen, quest_mp_regen))
+}
+
+#[cfg(test)]
+mod random_spawn_tests {
+    use super::*;
+    use crate::data_loader::{NpcSpawnDef, RandomSpawnGroupDef};
+
+    fn dummy_template(self_id: u32, name: &str, kind: &str, hostile: bool) -> Arc<NpcTemplate> {
+        Arc::new(NpcTemplate {
+            self_id,
+            display_id: None,
+            kind: kind.to_string(),
+            name: name.to_string(),
+            title: String::new(),
+            level: 21,
+            hostile,
+            raid_boss: false,
+            base_str: 40,
+            base_dex: 30,
+            base_con: 43,
+            base_int: 21,
+            base_wit: 20,
+            base_men: 10,
+            p_atk: 50.0,
+            p_atk_rnd: 10.0,
+            p_def: 100.0,
+            m_atk: 50.0,
+            m_def: 100.0,
+            accur: 4.75,
+            evasion: 0.0,
+            crit: 40.0,
+            atk_spd: 253,
+            cast_spd: 253,
+            atk_radius: 40,
+            walk_spd: 50,
+            run_spd: 120,
+            max_hp: 500.0,
+            max_mp: 200.0,
+            rev_hp: 2.5,
+            rev_mp: 1.5,
+            corpse_time_ms: 7000,
+            radius: 10.0,
+            size: 20.0,
+            weapon: 0,
+            shield: 0,
+            armor: 0,
+            reuse_time: 0,
+            exp: 100.0,
+            sp: 10,
+            strong_type_max_hp_mul: 1.0,
+            strong_type_skill_ids: Vec::new(),
+            race: String::new(),
+            undead: false,
+            passive_damage_modifiers: l2_hot_combat_core::DamageModifierStats::default(),
+            passive_abnormal_mods: l2_hot_combat_core::AbnormalResistMods::default(),
+        })
+    }
+
+    fn make_group_world(max_npc: u32, box_total: u32, mimic_total: u32) -> LoadedWorldData {
+        let mut wd = LoadedWorldData::minimal_builtin();
+        wd.npc_templates.insert(13100, dummy_template(13100, "Treasure Box", "Monster", false));
+        wd.npc_templates.insert(1801, dummy_template(1801, "Treasure Chest", "Monster", false));
+        wd.random_spawn_chests.push(RandomSpawnGroupDef {
+            self_id: "random_spawn:test_marker".to_string(),
+            maximum_npc: max_npc,
+            bounds: vec![
+                NpcTerritoryBound { loc_x: 0, loc_y: 0, min_z: -100, max_z: 100 },
+                NpcTerritoryBound { loc_x: 500, loc_y: 0, min_z: -100, max_z: 100 },
+                NpcTerritoryBound { loc_x: 500, loc_y: 500, min_z: -100, max_z: 100 },
+                NpcTerritoryBound { loc_x: 0, loc_y: 500, min_z: -100, max_z: 100 },
+            ],
+            candidates: vec![
+                NpcSpawnDef {
+                    self_id: 13100,
+                    name: "Treasure Box".to_string(),
+                    coords: vec![],
+                    total: box_total,
+                    respawn_sec: 60,
+                    bias_sec: 0,
+                    period: SpawnPeriod::Always,
+                },
+                NpcSpawnDef {
+                    self_id: 1801,
+                    name: "Treasure Chest".to_string(),
+                    coords: vec![],
+                    total: mimic_total,
+                    respawn_sec: 60,
+                    bias_sec: 0,
+                    period: SpawnPeriod::Always,
+                },
+            ],
+        });
+        wd
+    }
+
+    fn make_state(seed: u64) -> WorldState {
+        let hot_world =
+            HotWorldEngine::new(l2_hot_world_core::DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let aoi_grid =
+            SpatialGrid2D::new(l2_hot_world_core::DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let wall_clock = WallClock::new();
+        WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world,
+            aoi_grid,
+            npc_world: NpcWorld::new(seed),
+            ground_items: GroundItemWorld::new(),
+            geodata: super::super::geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(1_000_000),
+            wall_clock,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: 1_000_000,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn random_spawn_chest_and_mimic_never_coexist_and_reroll_on_respawn() {
+        let wd = make_group_world(1, 1, 1);
+        let mut state = make_state(42);
+        let spawned = spawn_initial_npcs_for_period(
+            &wd,
+            &mut state.npc_world,
+            &mut state.hot_world,
+            &mut state.aoi_grid,
+            false,
+        );
+        assert_eq!(spawned, 1, "max_npc=1 must spawn strictly 1 instance (never both)");
+        assert_eq!(state.npc_world.npcs.len(), 1);
+        assert_eq!(state.npc_world.random_spawn_groups[0].living_plus_pending_total, 1);
+
+        let mut seen_box = false;
+        let mut seen_mimic = false;
+        let mut outbound = Vec::new();
+        let mut now_ms = 1_000_000u64;
+
+        for _ in 0..40 {
+            let live: Vec<(u32, u32)> = state
+                .npc_world
+                .npcs
+                .values()
+                .filter(|n| !n.dead)
+                .map(|n| (n.id, n.template.self_id))
+                .collect();
+            assert_eq!(live.len(), 1, "box and mimic must never coexist at max_npc=1");
+            let (oid, tid) = live[0];
+            if tid == 13100 {
+                seen_box = true;
+            } else if tid == 1801 {
+                seen_mimic = true;
+            } else {
+                panic!("unexpected template id {tid}");
+            }
+
+            let bp = Arc::clone(state.npc_world.npcs[&oid].blueprint.as_ref().unwrap());
+            state.npc_world.npcs.get_mut(&oid).unwrap().dead = true;
+            state.npc_world.push_scheduled_respawn(Some(oid), bp, now_ms + 60_000);
+            state.npc_world.remove_npc_runtime_state(oid);
+            state.hot_world.remove_entity(oid);
+            state.aoi_grid.remove(oid);
+
+            // Slot remains reserved during pending respawn; no extra entity exists.
+            assert_eq!(state.npc_world.random_spawn_groups[0].living_plus_pending_total, 1);
+            assert_eq!(state.npc_world.random_spawn_groups[0].living_by_cand, vec![0, 0]);
+            assert!(state.npc_world.npcs.is_empty());
+
+            now_ms += 60_000;
+            tick_npc_lifecycle(&mut state, now_ms, 2000.0, false, &mut outbound);
+        }
+        assert!(seen_box && seen_mimic, "respawns must re-roll both Box (13100) and Mimic (1801)");
+    }
+
+    #[test]
+    fn random_spawn_respects_max_npc_and_candidate_totals_and_despawn_releases_slot() {
+        let wd = make_group_world(2, 1, 2);
+        let mut state = make_state(7);
+        let spawned = spawn_initial_npcs_for_period(
+            &wd,
+            &mut state.npc_world,
+            &mut state.hot_world,
+            &mut state.aoi_grid,
+            false,
+        );
+        assert_eq!(spawned, 2);
+        let g = &state.npc_world.random_spawn_groups[0];
+        assert_eq!(g.living_plus_pending_total, 2);
+        assert!(g.living_by_cand[0] <= 1, "box candidate cap must hold");
+        assert!(g.living_by_cand[1] <= 2, "mimic candidate cap must hold");
+
+        let one_oid = *state.npc_world.npcs.keys().next().unwrap();
+        state.npc_world.remove_npc_runtime_state(one_oid);
+        state.hot_world.remove_entity(one_oid);
+        state.aoi_grid.remove(one_oid);
+        assert_eq!(state.npc_world.random_spawn_groups[0].living_plus_pending_total, 1);
+        assert_eq!(
+            state.npc_world.random_spawn_groups[0]
+                .living_by_cand
+                .iter()
+                .sum::<u32>(),
+            1
+        );
+    }
 }

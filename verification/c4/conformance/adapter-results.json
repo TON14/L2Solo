@@ -53,14 +53,14 @@
       "vectors": 14
     },
     {
-      "executed": 4,
+      "executed": 14,
       "fail": 0,
       "hasAdapter": true,
-      "pass": 4,
+      "pass": 14,
       "ruleId": "aggro.spawn_grace",
-      "supported": 4,
+      "supported": 14,
       "unsupported": 0,
-      "vectors": 4
+      "vectors": 14
     },
     {
       "executed": 15,
@@ -3166,15 +3166,15 @@
   "schemaVersion": 1,
   "tool": "l2-c4-conformance",
   "totals": {
-    "executed": 7446,
+    "executed": 7456,
     "fail": 0,
-    "pass": 7446,
+    "pass": 7456,
     "rules": 316,
     "rulesWithAdapter": 313,
     "rulesWithAdapterExecution": 313,
-    "supported": 7446,
+    "supported": 7456,
     "unsupported": 0,
-    "vectors": 7519
+    "vectors": 7529
   },
   "unsupported": [],
   "vectorsDir": "verification/c4/oracle-vectors"
