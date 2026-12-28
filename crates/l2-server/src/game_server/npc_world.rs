@@ -344,6 +344,11 @@ pub(super) struct NpcWorld {
     pub random_spawn_member_by_npc: HashMap<u32, (usize, usize)>,
     /// Scheduled respawn seq -> `(group_idx, old_candidate_idx)` for `random_spawn` re-rolls.
     pub random_spawn_respawn_by_seq: HashMap<u64, (usize, usize)>,
+    /// Indexed dynamic siege/agit/event/SSQ extra spawn blueprints keyed by `spawnTrigger`.
+    pub dynamic_extra_blueprints: HashMap<String, Vec<crate::data_loader::NpcSpawnArea>>,
+    /// Active runtime NPC object IDs spawned from `dynamic_extra_blueprints` per trigger key.
+    #[allow(dead_code)]
+    pub active_dynamic_extra_npcs: HashMap<String, Vec<u32>>,
 }
 
 impl NpcWorld {
@@ -403,6 +408,8 @@ impl NpcWorld {
             random_spawn_groups: Vec::new(),
             random_spawn_member_by_npc: HashMap::new(),
             random_spawn_respawn_by_seq: HashMap::new(),
+            dynamic_extra_blueprints: HashMap::new(),
+            active_dynamic_extra_npcs: HashMap::new(),
         }
     }
 
@@ -786,7 +793,6 @@ impl NpcWorld {
 
     /// Conditionally clears hate entries (`RemoveAllHateInfoIF`):
     /// `All`, `Invalid`, `Below(threshold)`, or `BeyondDistSq { origin, max_dist_sq }`.
-    #[allow(dead_code)]
     pub(super) fn remove_npc_hate_if<F>(
         &mut self,
         npc_id: u32,
@@ -1616,6 +1622,11 @@ pub(super) fn spawn_initial_npcs_for_period(
 ) -> usize {
     npc_world.last_is_night = Some(is_night);
     hydrate_leader_minion_defs(world_data, npc_world);
+    hydrate_dynamic_extra_blueprints(
+        &world_data.dynamic_world_extra_spawns,
+        &world_data.dynamic_world_extra_triggers,
+        npc_world,
+    );
     let mut spawned = 0usize;
     for area in &world_data.npc_spawns {
         let bounds: Arc<[NpcTerritoryBound]> = Arc::from(area.bounds.as_slice());
@@ -1679,6 +1690,149 @@ pub(super) fn spawn_initial_npcs_for_period(
     }
     spawned += spawn_random_spawn_groups(world_data, npc_world, hot_world, aoi_grid, is_night);
     spawned
+}
+
+/// Indexes dynamic world extra spawn blueprints (`dynamic: true`) by `spawnTrigger`
+/// without spawning them at boot (siege/agit/SSQ/on-demand NPCs stay inactive until triggered).
+pub(super) fn hydrate_dynamic_extra_blueprints(
+    blueprints: &[crate::data_loader::NpcSpawnArea],
+    triggers: &HashMap<String, String>,
+    npc_world: &mut NpcWorld,
+) {
+    npc_world.dynamic_extra_blueprints.clear();
+    for area in blueprints {
+        let key = triggers
+            .get(&area.self_id)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("on_demand")
+            .to_string();
+        npc_world
+            .dynamic_extra_blueprints
+            .entry(key)
+            .or_default()
+            .push(area.clone());
+    }
+}
+
+/// Spawns all dynamic extra areas matching `trigger`, deduplicating against any already-live
+/// NPC with the same template ID within 2 units of a fixed spawn coordinate.
+#[allow(dead_code)]
+pub(super) fn spawn_dynamic_extra_by_trigger(
+    world_data: &LoadedWorldData,
+    trigger: &str,
+    npc_world: &mut NpcWorld,
+    hot_world: &mut HotWorldEngine,
+    aoi_grid: &mut SpatialGrid2D,
+) -> usize {
+    let Some(areas) = npc_world.dynamic_extra_blueprints.get(trigger).cloned() else {
+        return 0;
+    };
+    let existing_coords: HashSet<(u32, i32, i32, i32)> = npc_world
+        .npcs
+        .values()
+        .filter(|n| !n.dead)
+        .map(|n| (n.template.self_id, n.home_x >> 1, n.home_y >> 1, n.home_z >> 1))
+        .collect();
+    let mut spawned_ids = Vec::new();
+    for area in &areas {
+        let bounds: Arc<[NpcTerritoryBound]> = Arc::from(area.bounds.as_slice());
+        for spawn_def in &area.spawns {
+            let Some(tmpl) = world_data.npc_templates.get(&spawn_def.self_id) else {
+                continue;
+            };
+            let aggro_radius = world_data
+                .npc_aggro_ranges
+                .get(&spawn_def.self_id)
+                .copied()
+                .unwrap_or(DEFAULT_HOSTILE_AGGRO_RANGE);
+            let (clan_name, help_radius) = world_data
+                .npc_clans
+                .get(&spawn_def.self_id)
+                .map(|c| (Arc::from(c.clan_name.as_str()), c.help_radius))
+                .unwrap_or_else(|| (Arc::from(""), 0.0));
+            let has_spoils = npc_has_spoils(world_data, spawn_def.self_id);
+            if !spawn_def.coords.is_empty() {
+                let mut filtered = spawn_def.clone();
+                filtered.coords.retain(|c| {
+                    !existing_coords.contains(&(
+                        spawn_def.self_id,
+                        c.loc_x >> 1,
+                        c.loc_y >> 1,
+                        c.loc_z >> 1,
+                    ))
+                });
+                if filtered.coords.is_empty() {
+                    continue;
+                }
+                filtered.total = filtered.total.min(filtered.coords.len() as u32);
+                let added = spawn_definition_instances_with_ids(
+                    tmpl,
+                    &filtered,
+                    &bounds,
+                    aggro_radius,
+                    clan_name,
+                    help_radius,
+                    has_spoils,
+                    npc_world,
+                    hot_world,
+                    aoi_grid,
+                );
+                for (oid, _, _, _) in added {
+                    spawned_ids.push(oid);
+                }
+            } else {
+                let added = spawn_definition_instances_with_ids(
+                    tmpl,
+                    spawn_def,
+                    &bounds,
+                    aggro_radius,
+                    clan_name,
+                    help_radius,
+                    has_spoils,
+                    npc_world,
+                    hot_world,
+                    aoi_grid,
+                );
+                for (oid, _, _, _) in added {
+                    spawned_ids.push(oid);
+                }
+            }
+        }
+    }
+    let count = spawned_ids.len();
+    if !spawned_ids.is_empty() {
+        npc_world
+            .active_dynamic_extra_npcs
+            .entry(trigger.to_string())
+            .or_default()
+            .extend(spawned_ids);
+    }
+    count
+}
+
+/// Despawns every live dynamic extra NPC spawned under `trigger`.
+#[allow(dead_code)]
+pub(super) fn despawn_dynamic_extra_by_trigger(
+    trigger: &str,
+    npc_world: &mut NpcWorld,
+    hot_world: &mut HotWorldEngine,
+    aoi_grid: &mut SpatialGrid2D,
+) -> usize {
+    let Some(ids) = npc_world.active_dynamic_extra_npcs.remove(trigger) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for npc_id in ids {
+        if npc_world.npcs.remove(&npc_id).is_some() {
+            npc_world.remove_npc_runtime_state(npc_id);
+            npc_world.active_wander_npcs.remove(&npc_id);
+            let _ = hot_world.remove_entity(npc_id);
+            aoi_grid.remove(npc_id);
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn roll_random_group_candidate(
@@ -4359,6 +4513,39 @@ mod tests {
         tick_npc_lifecycle(&mut st, now_ms + 600_000, 3200.0, true, &mut out);
         let after_count = st.npc_world.npcs.values().filter(|n| n.template.self_id == 12003).count();
         assert_eq!(after_count, before_count, "dead minion must not respawn while leader is dead");
+
+        // Dynamic world extra spawns (219 blueprints) stay inactive at boot and
+        // deduplicate cleanly across repeated trigger invocations.
+        assert_eq!(
+            st.npc_world.dynamic_extra_blueprints.values().map(Vec::len).sum::<usize>(),
+            219
+        );
+        assert!(st.npc_world.active_dynamic_extra_npcs.is_empty());
+        let trigger = "agit_defend_warfare_start(34)";
+        let first_dyn = spawn_dynamic_extra_by_trigger(
+            &wd,
+            trigger,
+            &mut st.npc_world,
+            &mut st.hot_world,
+            &mut st.aoi_grid,
+        );
+        assert!(first_dyn > 0, "expected dynamic spawns for {trigger}");
+        let second_dyn = spawn_dynamic_extra_by_trigger(
+            &wd,
+            trigger,
+            &mut st.npc_world,
+            &mut st.hot_world,
+            &mut st.aoi_grid,
+        );
+        assert_eq!(second_dyn, 0, "repeated trigger must deduplicate against live spawns");
+        let removed_dyn = despawn_dynamic_extra_by_trigger(
+            trigger,
+            &mut st.npc_world,
+            &mut st.hot_world,
+            &mut st.aoi_grid,
+        );
+        assert_eq!(removed_dyn, first_dyn);
+        assert!(st.npc_world.active_dynamic_extra_npcs.is_empty());
 
         // Positive control: dead minion DOES respawn when its leader is alive (respawn_sec > 0).
         let nurse_bp2 = Arc::clone(st.npc_world.npcs.get(&nurse_oid).unwrap().blueprint.as_ref().unwrap());

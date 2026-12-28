@@ -803,6 +803,7 @@ impl NativeGeodata {
             (-1, 1),
             (-1, -1),
         ];
+        let mut first_walkable: Option<(i32, i32, i32)> = None;
         for radius in [32i32, 64, 96, 128] {
             for (dx, dy) in DIRS {
                 let cx = x.saturating_add(dx.saturating_mul(radius));
@@ -820,8 +821,14 @@ impl NativeGeodata {
                 }
                 if self.world.stand_point_walkable(cx, cy, z, 128) == Some(true) {
                     let fz = self.world.floor_z(cx, cy, z).unwrap_or(z);
-                    return Some((cx, cy, fz));
+                    if self.world.is_flat_cell_16u(cx, cy, fz) == Some(true) {
+                        return Some((cx, cy, fz));
+                    }
+                    first_walkable.get_or_insert((cx, cy, fz));
                 }
+            }
+            if let Some(pos) = first_walkable {
+                return Some(pos);
             }
         }
         // Only fall back to wide Z tolerance when no ground-level neighbor exists
@@ -832,6 +839,21 @@ impl NativeGeodata {
         {
             let fz = self.world.floor_z(x, y, z).unwrap_or(z);
             return Some((x, y, fz));
+        }
+        if origin_loaded && !in_virtual {
+            let rx = (x >> 15) + 20;
+            let ry = (y >> 15) + 18;
+            let mut seed = ((x as u32).wrapping_mul(31)) ^ ((y as u32).wrapping_mul(17)) ^ (z as u32);
+            if let Some((tx, ty, tz)) = self.world.get_test_pos(rx, ry, z, || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                seed
+            }) {
+                let dx = i64::from(tx - x);
+                let dy = i64::from(ty - y);
+                if dx * dx + dy * dy <= 256 * 256 && !self.world.is_in_virtual_obstacle(tx, ty) {
+                    return Some((tx, ty, tz));
+                }
+            }
         }
         None
     }
@@ -1173,8 +1195,19 @@ impl NativeGeodata {
         self.world.get_test_pos(rx, ry, fallback_z, next_roll)
     }
 
+    /// Returns whether `(x, y, query_z)` is flat (`|dz| < 16`) across all 8 neighbors.
+    #[allow(dead_code)]
+    pub(super) fn is_flat_cell_16u(&mut self, x: i32, y: i32, query_z: i32) -> Option<bool> {
+        let rx = (x >> 15) + 20;
+        let ry = (y >> 15) + 18;
+        if !self.ensure_region(rx, ry) {
+            return None;
+        }
+        self.world.is_flat_cell_16u(x, y, query_z)
+    }
+
     /// `SetStaticField`: stamps static terrain flags (and optional water bounds).
-    #[allow(clippy::too_many_arguments, dead_code)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn set_static_field(
         &mut self,
         min_x: i32,
@@ -1188,6 +1221,32 @@ impl NativeGeodata {
     ) -> usize {
         self.world
             .set_static_field(min_x, min_y, max_x, max_y, min_z, max_z, field_type, field_bit)
+    }
+
+    /// Stamps `STATIC_FIELD_WATER` metadata for water zones whose regions are already loaded.
+    pub(super) fn stamp_water_zone_static_fields(
+        &mut self,
+        zones: &[l2_world_data::zones::WaterZone],
+    ) -> usize {
+        let mut marked = 0usize;
+        for z in zones {
+            if !self.world.has_loaded_region(z.min_x, z.min_y)
+                && !self.world.has_loaded_region(z.max_x, z.max_y)
+            {
+                continue;
+            }
+            marked += self.set_static_field(
+                z.min_x,
+                z.min_y,
+                z.max_x,
+                z.max_y,
+                z.min_z,
+                z.max_z,
+                l2_geodata_core::STATIC_FIELD_WATER,
+                0x01,
+            );
+        }
+        marked
     }
 
     /// `GetPassingPosOnSight`: checks straight-line walk within `4096u`, then

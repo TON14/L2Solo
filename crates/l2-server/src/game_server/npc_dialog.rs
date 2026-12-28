@@ -1124,6 +1124,7 @@ pub(super) fn on_npc_talk(
         || is_blacksmith
         || is_warehouse
         || has_service_html_bypass
+        || is_guild_master
         || is_temple_priest
         || is_extra_skill_trainer;
     let has_quest_dialog = if !has_core_service && has_quest {
@@ -1134,9 +1135,7 @@ pub(super) fn on_npc_talk(
     let service = PrimaryServiceFlags {
         has_npc_shop: has_npc_shop || is_merchant,
         has_multisell: has_multisell || is_blacksmith,
-        is_temple_priest: is_temple_priest
-            || is_extra_skill_trainer
-            || (is_guild_master && !has_quest_dialog),
+        is_temple_priest: is_temple_priest || is_extra_skill_trainer || is_guild_master,
         is_warehouse,
         has_service_html_bypass,
         is_blacksmith_service: is_blacksmith,
@@ -2494,6 +2493,56 @@ mod tests {
             );
             let session = state.sessions.get_mut(&conn_id).unwrap();
             session.quest_states.retain(|r| r.quest_id != 95);
+        }
+
+        // P1-M01 regression control: a Guild Master with a started quest routes to
+        // DefaultGreeting { quest_link: true } instead of QuestDirect.
+        {
+            let gm_route = decide_npc_dialog_route(NpcDialogFacts {
+                click: NpcClickKind::DirectTalk,
+                service: PrimaryServiceFlags {
+                    is_temple_priest: true,
+                    ..PrimaryServiceFlags::default()
+                },
+                npc_handles_quest: true,
+                has_quest_dialog: false,
+            });
+            assert_eq!(gm_route, NpcDialogRoute::DefaultGreeting { quest_link: true });
+            let gm_id = runtime
+                .world_data
+                .npc_templates
+                .values()
+                .find(|t| {
+                    super::super::admin::is_guild_master_npc(&t.kind, &t.title)
+                        && super::super::quests::handles_npc(t.self_id)
+                })
+                .map(|t| t.self_id);
+            if let Some(gm_npc_id) = gm_id {
+                let gm_oid = super::super::teleport::tests::spawn_npc_in_world(
+                    &runtime.world_data,
+                    &mut state,
+                    gm_npc_id,
+                    ax,
+                    ay,
+                    az,
+                );
+                let mut gm_out = Vec::new();
+                on_npc_talk(
+                    &runtime.world_data,
+                    &runtime.store,
+                    &mut state,
+                    conn_id,
+                    gm_oid,
+                    &mut gm_out,
+                );
+                let gm_html = read_html(&gm_out);
+                assert!(
+                    gm_html.contains("bypass -h change-class")
+                        || gm_html.contains("bypass -h clan")
+                        || gm_html.contains("bypass -h skill-learn"),
+                    "guild master {gm_npc_id} must expose core service dialog: {gm_html}"
+                );
+            }
         }
 
         // Equip actor with a level-1 clan so clan warehouse bypasses are exercised end-to-end.

@@ -722,7 +722,9 @@ fn track1_worldwide_npc_dialog_and_service_oracle() {
         "positive control failed: QUEST_REFUSAL_MARKERS must match Lv1 Human QuestLink refusal on Talloth (7141), got: {t_refusal_html}"
     );
 
-    // Positive control 7: true-returning end-to-end test for has_started_quest_at_npc on non-service NPC (7141 Talloth).
+    // Positive control 7: Guild Master Talloth (7141) retains core services even with
+    // started Q3 cond=2 (P1-M01); explicit QuestLink opens active Q3, and
+    // `has_started_quest_at_npc` stays true for that character.
     let char2_id = state.sessions[&2].selected_char_id.unwrap();
     let mut q3_vars = BTreeMap::new();
     q3_vars.insert("cond".to_string(), "2".to_string());
@@ -747,13 +749,25 @@ fn track1_worldwide_npc_dialog_and_service_oracle() {
     }
     state.sessions.get_mut(&2).unwrap().quest_states.clear();
     state.sessions.get_mut(&2).unwrap().quest_states_loaded = false;
+    assert!(
+        super::quests::has_started_quest_at_npc(&runtime.store, &mut state, 2, 7141),
+        "positive control failed: has_started_quest_at_npc must return true for started Q3 on 7141"
+    );
     let mut out = Vec::new();
     npc_dialog::on_npc_talk(&runtime.world_data, &runtime.store, &mut state, 2, talloth_obj, &mut out);
     let t_active_html = first_npc_html(&out).expect("Talloth active Q3 HTML");
     assert!(
-        !t_active_html.contains("Greetings, traveler.")
-            && t_active_html.to_ascii_lowercase().contains("ritual ingredients"),
-        "positive control failed: active started Q3 cond=2 on non-service NPC Talloth (7141) must route to QuestDirect, got: {t_active_html}"
+        t_active_html.contains("bypass -h change-class")
+            && t_active_html.contains("bypass -h skill-learn")
+            && t_active_html.to_ascii_lowercase().contains("html 7141-quest"),
+        "P1-M01 failed: Guild Master Talloth (7141) with started Q3 must keep core services + Quest link, got: {t_active_html}"
+    );
+    let mut tq_active_out = Vec::new();
+    runtime.on_html_link(&mut state, 2, "html 7141-quest", &mut tq_active_out);
+    let t_q3_html = first_npc_html(&tq_active_out).expect("Talloth active Q3 QuestLink HTML");
+    assert!(
+        t_q3_html.to_ascii_lowercase().contains("ritual ingredients"),
+        "positive control failed: explicit QuestLink on Talloth (7141) must open active Q3 cond=2, got: {t_q3_html}"
     );
 
     assert!(
