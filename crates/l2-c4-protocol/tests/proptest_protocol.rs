@@ -461,6 +461,7 @@ proptest! {
         f in extreme_f64(),
         a in any::<i32>(),
         b in any::<i32>(),
+        server_id in any::<u8>(),
         flag in any::<bool>(),
         text in arb_unicode_string(24),
         title in arb_unicode_string(18),
@@ -486,7 +487,7 @@ proptest! {
         check_valid_encoded_packet(&encode_login_success(a, b), 0x03)?;
         check_valid_encoded_packet(&encode_server_list(1, [127, 0, 0, 1], 7777, 1, 200), 0x04)?;
         check_valid_encoded_packet(&encode_game_fail(a), 0x06)?;
-        check_valid_encoded_packet(&encode_game_success(a, b, 1), 0x07)?;
+        check_valid_encoded_packet(&encode_game_success(a, b, server_id), 0x07)?;
         check_valid_encoded_packet(&encode_auth_gg(a), 0x0b)?;
 
         // Core GameServer, Door, and Seven Signs responses (including unaligned slices).
