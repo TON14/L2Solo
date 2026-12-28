@@ -3,9 +3,8 @@
 //! Covers missing core combat, actor, item, pledge, party, trade, friend, siege-unit, and GM view
 //! packets with typed structs and exact field layouts.
 //!
-//! All encoders are standalone typed protocol codecs awaiting subsystem hookup (no live
-//! send-site wiring in this module). Frames are finalized with `finish(false)` (4-byte
-//! zero-padding only); the transport layer appends checksum/XOR framing separately.
+//! Frames are finalized with `finish(true)` (4-byte alignment plus trailing checksum
+//! slot and 8-byte Blowfish block alignment), matching canonical C4 protocol 656 framing.
 
 use crate::wire::PacketWriter;
 
@@ -207,22 +206,22 @@ pub fn encode_npc_say(object_id: i32, message_type: i32, npc_id: i32, text: &str
     w.write_d(message_type);
     w.write_d(npc_id);
     w.write_s(text);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `AttackOutOfRange` (`0x08`, `c`).
 pub fn encode_attack_out_of_range() -> Vec<u8> {
-    PacketWriter::with_capacity(0x08, 4).finish(false)
+    PacketWriter::with_capacity(0x08, 4).finish(true)
 }
 
 /// Encodes `AttackInCoolTime` (`0x09`, `c`).
 pub fn encode_attack_in_cool_time() -> Vec<u8> {
-    PacketWriter::with_capacity(0x09, 4).finish(false)
+    PacketWriter::with_capacity(0x09, 4).finish(true)
 }
 
 /// Encodes `AttackDeadTarget` (`0x0a`, `c`).
 pub fn encode_attack_dead_target() -> Vec<u8> {
-    PacketWriter::with_capacity(0x0a, 4).finish(false)
+    PacketWriter::with_capacity(0x0a, 4).finish(true)
 }
 
 /// Encodes `DropItem` (`0x0c`, `cddddddddd`).
@@ -248,24 +247,24 @@ pub fn encode_drop_item(
     w.write_d(stackable);
     w.write_d(count);
     w.write_d(reserved);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes game-server login abort notification (`0x14`, `c`).
 pub fn encode_auth_login_abort() -> Vec<u8> {
-    PacketWriter::with_capacity(0x14, 4).finish(false)
+    PacketWriter::with_capacity(0x14, 4).finish(true)
 }
 
 /// Encodes `NewCharacterSuccess` (`0x18`, `c`).
 pub fn encode_new_character_success() -> Vec<u8> {
-    PacketWriter::with_capacity(0x18, 4).finish(false)
+    PacketWriter::with_capacity(0x18, 4).finish(true)
 }
 
 /// Encodes `CharDeleteFail` (`0x24`, `cd`).
 pub fn encode_char_delete_fail(reason_code: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x24, 8);
     w.write_d(reason_code);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `InventoryUpdate` (`0x27`, `chb` with `hhdddhhhdhh` rows).
@@ -285,61 +284,61 @@ pub fn encode_inventory_update(items: &[InventoryUpdateEntry]) -> Vec<u8> {
         w.write_h(it.enchant_level);
         w.write_h(it.custom_type2);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PledgeCreateResult` (`0x31`, `cd`).
 pub fn encode_pledge_create_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x31, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PledgeWithdrawResult` (`0x34`, `cd`).
 pub fn encode_pledge_withdraw_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x34, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PledgeOustResult` (`0x35`, `cd`).
 pub fn encode_pledge_oust_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x35, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PledgeQuit` (`0x36`, `c`).
 pub fn encode_pledge_quit() -> Vec<u8> {
-    PacketWriter::with_capacity(0x36, 4).finish(false)
+    PacketWriter::with_capacity(0x36, 4).finish(true)
 }
 
 /// Encodes `PartyWithdrawResult` (`0x3b`, `cd`).
 pub fn encode_party_withdraw_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x3b, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PartyOustResult` (`0x3c`, `cd`).
 pub fn encode_party_oust_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x3c, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PartyDismissResult` (`0x3e`, `cd`).
 pub fn encode_party_dismiss_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x3e, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PartyDismiss` (`0x3f`, `cd`).
 pub fn encode_party_dismiss(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x3f, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes server check/prompt triple (`0x40`, `cddd`).
@@ -348,14 +347,14 @@ pub fn encode_check_prompt(target_id: i32, param1: i32, param2: i32) -> Vec<u8> 
     w.write_d(target_id);
     w.write_d(param1);
     w.write_d(param2);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `WarehouseResult` (`0x43`, `cd`).
 pub fn encode_warehouse_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x43, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `MenuTargetUserResult` (`0x70`, `cSd`).
@@ -363,19 +362,19 @@ pub fn encode_menu_target_user_result(target_name: &str, result: i32) -> Vec<u8>
     let mut w = PacketWriter::with_capacity(0x70, 12 + target_name.len() * 2);
     w.write_s(target_name);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `TradePressOtherOk` (`0x75`, `c`).
 pub fn encode_trade_press_other_ok() -> Vec<u8> {
-    PacketWriter::with_capacity(0x75, 4).finish(false)
+    PacketWriter::with_capacity(0x75, 4).finish(true)
 }
 
 /// Encodes `FriendAddResult` (`0x77`, `cd`).
 pub fn encode_friend_add_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x77, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `FriendList` (`0x7a`, `cdb` with canonical `dSdd` rows: `[char_db_id, name, online, object_id]`).
@@ -390,12 +389,12 @@ pub fn encode_friend_list_0x7a(friends: &[FriendListEntry<'_>]) -> Vec<u8> {
         w.write_d(f.is_online);
         w.write_d(f.object_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `TradePressOwnOk` (`0x7c`, `c`).
 pub fn encode_trade_press_own_ok() -> Vec<u8> {
-    PacketWriter::with_capacity(0x7c, 4).finish(false)
+    PacketWriter::with_capacity(0x7c, 4).finish(true)
 }
 
 /// Encodes `PledgeExtendedInfo` when absent (`0x84`, `cSd`).
@@ -403,7 +402,7 @@ pub fn encode_pledge_extended_info_missing(name: &str) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x84, 12 + name.len() * 2);
     w.write_s(name);
     w.write_d(0);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PledgeExtendedInfo` (`0x84`, `cSddSddddddd`).
@@ -423,7 +422,7 @@ pub fn encode_pledge_extended_info(info: &PledgeExtendedInfo<'_>) -> Vec<u8> {
     w.write_d(info.ally_crest_id);
     w.write_d(info.rank);
     w.write_d(info.reputation);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PledgeSetNicknameResult` (`0x87`, `cSSd`).
@@ -432,14 +431,14 @@ pub fn encode_pledge_set_nickname_result(target_name: &str, title: &str, result:
     w.write_s(target_name);
     w.write_s(title);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `IconActionResult` (`0x89`, `cd`).
 pub fn encode_icon_action_result(result: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x89, 8);
     w.write_d(result);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes siege unit info (`0x8c`, `cddSdddddffffdddd`).
@@ -461,19 +460,19 @@ pub fn encode_siege_npc_info(info: &SiegeNpcInfo<'_>) -> Vec<u8> {
     w.write_d(info.cur_hp);
     w.write_d(info.unit_kind);
     w.write_d(info.show_name);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes GM `HideStatus` (`0x8d`, `cd`).
 pub fn encode_hide_status(is_hidden: bool) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x8d, 8);
     w.write_d(i32::from(is_hidden));
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SkillAcquireStart` (`0x8e`, `c`).
 pub fn encode_skill_acquire_start() -> Vec<u8> {
-    PacketWriter::with_capacity(0x8e, 4).finish(false)
+    PacketWriter::with_capacity(0x8e, 4).finish(true)
 }
 
 /// Encodes `GMViewCharacterInfo` (`0x8f`, exact 105-field layout).
@@ -530,7 +529,7 @@ pub fn encode_gm_view_character_info(info: &GmViewCharacterInfo<'_>) -> Vec<u8> 
     w.write_d(info.clan_crest_large_id);
     w.write_c(info.is_fishing);
     w.write_c(info.abnormal_flag);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `GMViewPledgeInfo` (`0x90`, `cSdSSdddddddddSdddb` with `Sddddd` rows).
@@ -569,7 +568,7 @@ pub fn encode_gm_view_pledge_info(info: &GmViewPledgeInfo<'_>) -> Vec<u8> {
         w.write_d(m.race);
         w.write_d(m.object_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `GMViewSkillInfo` (`0x91`, `cSdb` with `ddd` rows).
@@ -582,7 +581,7 @@ pub fn encode_gm_view_skill_info(target_name: &str, skills: &[GmViewSkillEntry])
         w.write_d(s.level);
         w.write_d(s.skill_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `GMViewQuestInfo` (`0x93`, `cShbhb` with `dd` quests and `dddd` quest items).
@@ -608,7 +607,7 @@ pub fn encode_gm_view_quest_info(
         w.write_d(qi.unknown1);
         w.write_d(qi.unknown2);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `GMViewItemList` (`0x94`, `cSdhhb` with `hdddhhhdhh` rows).
@@ -635,7 +634,7 @@ pub fn encode_gm_view_item_list(
         w.write_h(it.enchant_level);
         w.write_h(it.custom_type2);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `GMViewWarehouseWithdrawList` (`0x95`, `cSdhb` with tagged rows: `item_type2 < 3` =>
@@ -664,7 +663,7 @@ pub fn encode_gm_view_warehouse_withdraw_list(
         }
         w.write_d(it.item_db_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 #[cfg(test)]
@@ -672,12 +671,18 @@ mod tests {
     use super::*;
     use crate::wire::PacketReader;
 
-    fn assert_eof_zero_padded(r: &mut PacketReader<'_>) {
-        let expected_pad = (4 - (r.offset() % 4)) % 4;
-        assert_eq!(r.remaining(), expected_pad, "unexpected trailing payload bytes");
-        if expected_pad > 0 {
-            assert!(r.read_b(expected_pad).unwrap().iter().all(|&b| b == 0));
-        }
+    fn assert_eof_checksum_padded(r: &mut PacketReader<'_>) {
+        let off = r.offset();
+        let aligned4 = (off + 3) & !3;
+        let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
+        assert_eq!(expected_total % 8, 0);
+        assert_eq!(
+            off + r.remaining(),
+            expected_total,
+            "unexpected trailing checksum padding"
+        );
+        let rem = r.remaining();
+        assert!(r.read_b(rem).unwrap().iter().all(|&b| b == 0));
     }
 
     #[test]
@@ -690,7 +695,7 @@ mod tests {
             (10, 0, 30001)
         );
         assert_eq!(r.read_s().unwrap(), "Hello");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         for (pkt, op) in [
             (encode_attack_out_of_range(), 0x08),
@@ -705,8 +710,8 @@ mod tests {
         ] {
             let mut r = PacketReader::new(&pkt);
             assert_eq!(r.opcode(), Some(op));
-            assert_eq!(pkt.len(), 4);
-            assert_eof_zero_padded(&mut r);
+            assert_eq!(pkt.len(), 8);
+            assert_eof_checksum_padded(&mut r);
         }
 
         let drop_pkt = encode_drop_item(1, 2, 57, 10, 20, 30, 1, 500, 0);
@@ -715,7 +720,7 @@ mod tests {
         for expected in [1, 2, 57, 10, 20, 30, 1, 500, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         for (pkt, op, val) in [
             (encode_char_delete_fail(2), 0x24, 2),
@@ -734,7 +739,7 @@ mod tests {
             let mut r = PacketReader::new(&pkt);
             assert_eq!(r.opcode(), Some(op));
             assert_eq!(r.read_d().unwrap(), val);
-            assert_eof_zero_padded(&mut r);
+            assert_eof_checksum_padded(&mut r);
         }
 
         let prompt = encode_check_prompt(1, 2, 3);
@@ -744,14 +749,14 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (1, 2, 3)
         );
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let target_res = encode_menu_target_user_result("Alice", 0);
         let mut r = PacketReader::new(&target_res);
         assert_eq!(r.opcode(), Some(0x70));
         assert_eq!(r.read_s().unwrap(), "Alice");
         assert_eq!(r.read_d().unwrap(), 0);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let nick_res = encode_pledge_set_nickname_result("Alice", "Guard", 1);
         let mut r = PacketReader::new(&nick_res);
@@ -759,7 +764,7 @@ mod tests {
         assert_eq!(r.read_s().unwrap(), "Alice");
         assert_eq!(r.read_s().unwrap(), "Guard");
         assert_eq!(r.read_d().unwrap(), 1);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
     }
 
     #[test]
@@ -791,7 +796,7 @@ mod tests {
         );
         assert_eq!(r.read_d().unwrap(), 0);
         assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (0, 0));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let fl = encode_friend_list_0x7a(&[
             FriendListEntry {
@@ -816,14 +821,14 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 77);
         assert_eq!(r.read_s().unwrap(), "Offline");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (0, 0));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let pe_miss = encode_pledge_extended_info_missing("NoClan");
         let mut r = PacketReader::new(&pe_miss);
         assert_eq!(r.opcode(), Some(0x84));
         assert_eq!(r.read_s().unwrap(), "NoClan");
         assert_eq!(r.read_d().unwrap(), 0);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let pe = encode_pledge_extended_info(&PledgeExtendedInfo {
             name: "MyClan",
@@ -846,7 +851,7 @@ mod tests {
         for expected in [5, 3, 0, 9, 8, 2, 1500] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let npc = encode_siege_npc_info(&SiegeNpcInfo {
             object_id: 77,
@@ -880,7 +885,7 @@ mod tests {
         for expected in [50000, 40000, 1, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let mut core_d_fields = [0i32; 71];
         core_d_fields[0] = 1;
@@ -954,7 +959,7 @@ mod tests {
         assert_eq!((r.read_c().unwrap(), r.read_c().unwrap()), (0, 1));
         assert_eq!(r.read_d().unwrap(), 99);
         assert_eq!((r.read_c().unwrap(), r.read_c().unwrap()), (0, 4));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let gm_pledge = encode_gm_view_pledge_info(&GmViewPledgeInfo {
             target_name: "T",
@@ -999,7 +1004,7 @@ mod tests {
         for expected in [50, 2, 0, 0, 99] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let gm_sk = encode_gm_view_skill_info(
             "T",
@@ -1017,7 +1022,7 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (1, 5, 141)
         );
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let gm_q = encode_gm_view_quest_info(
             "T",
@@ -1041,7 +1046,7 @@ mod tests {
         for expected in [750, 2, 0, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let gm_il = encode_gm_view_item_list(
             "T",
@@ -1076,7 +1081,7 @@ mod tests {
         );
         assert_eq!(r.read_d().unwrap(), 128);
         assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (3, 0));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let gm_wh = encode_gm_view_warehouse_withdraw_list(
             "T",
@@ -1135,6 +1140,6 @@ mod tests {
         );
         assert_eq!((r.read_h().unwrap(), r.read_h().unwrap()), (5, 0));
         assert_eq!(r.read_d().unwrap(), 999);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
     }
 }

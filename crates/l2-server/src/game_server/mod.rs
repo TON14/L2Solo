@@ -55,6 +55,7 @@ mod combat;
 mod craft;
 mod damage_modifiers;
 mod death;
+mod dice;
 mod effects;
 mod enchant;
 mod enter_world;
@@ -1011,7 +1012,9 @@ impl GameRuntime {
                 self.on_move_to_location(state, conn_id, dst_x, dst_y, dst_z, outbound);
             }
             GameRequest::Say { text } => {
-                self.on_speak(state, conn_id, 0, text, None, outbound);
+                if !dice::try_handle_dice_chat(state, conn_id, &text, outbound) {
+                    self.on_speak(state, conn_id, 0, text, None, outbound);
+                }
             }
             GameRequest::MoveBackwardToLocation {
                 dst_x,
@@ -1041,7 +1044,20 @@ impl GameRuntime {
                 );
             }
             GameRequest::Speak(speak_req) => {
-                self.on_speak(state, conn_id, speak_req.kind, speak_req.text, speak_req.target, outbound);
+                if speak_req.kind == 0
+                    && dice::try_handle_dice_chat(state, conn_id, &speak_req.text, outbound)
+                {
+                    // Handled by rolling dice broadcast (0xd4).
+                } else {
+                    self.on_speak(
+                        state,
+                        conn_id,
+                        speak_req.kind,
+                        speak_req.text,
+                        speak_req.target,
+                        outbound,
+                    );
+                }
             }
             GameRequest::Action { id, .. } => {
                 self.on_action(state, conn_id, id, outbound);
@@ -1109,7 +1125,9 @@ impl GameRuntime {
                 self.on_drop_item(state, conn_id, id, count, loc_x, loc_y, loc_z, outbound);
             }
             GameRequest::UseItem { id, .. } => {
-                self.on_use_item(state, conn_id, id, outbound);
+                if !dice::try_handle_dice_use_item(&self.store, state, conn_id, id, outbound) {
+                    self.on_use_item(state, conn_id, id, outbound);
+                }
             }
             GameRequest::EnchantItem { object_id } => {
                 self.on_enchant_item(state, conn_id, object_id, outbound);
@@ -1612,6 +1630,9 @@ impl GameRuntime {
                     queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
                 }
             }
+            GameRequest::RequestNetPing { ping_id, .. } => {
+                self.on_net_ping(state, conn_id, ping_id, outbound);
+            }
             // Decoded C4 656 notification / legacy / UI-toggle / GM-only requests with no
             // active response required on base C4 656.
             GameRequest::ChangeMoveType { .. }
@@ -1652,7 +1673,6 @@ impl GameRuntime {
             | GameRequest::StopAllianceWar
             | GameRequest::ReplyStopAllianceWar
             | GameRequest::SurrenderAllianceWar
-            | GameRequest::RequestNetPing { .. }
             | GameRequest::RequestRemainTime
             | GameRequest::SnoopQuit { .. }
             | GameRequest::RequestSellProcureDeprecated

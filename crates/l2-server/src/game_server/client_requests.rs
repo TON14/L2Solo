@@ -14,7 +14,10 @@
 //! outside the native domain answers `ActionFailed` (`0x25`) or is a documented
 //! no-op, so no client request silently falls through the dispatcher.
 
-use l2_c4_protocol::ex_responses::encode_ex_mail_arrived;
+use l2_c4_protocol::ex_responses::{
+    encode_ex_mail_arrived, encode_ex_show_quest_info, encode_ex_show_quest_mark,
+};
+use l2_c4_protocol::s2c_world_responses::encode_net_ping;
 use l2_c4_protocol::social_responses::encode_show_board;
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_auto_soul_shot, encode_console_text, encode_show_map_with_period,
@@ -670,6 +673,50 @@ impl GameRuntime {
     /// Handles `ExtendedRequest` (`0xd0`) sub-opcodes other than AutoSoulShot (`5`):
     /// the reference server ignores them, so this is an explicit no-op.
     pub(super) fn on_extended_other(&self) {}
+
+    /// Handles `RequestNetPing` (`0xa8`): echoes `ping_id` via C4 `NetPing` (`0xd3`, `cd`).
+    pub(super) fn on_net_ping(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        ping_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        if actor_in_world(state, conn_id).is_none() {
+            return;
+        }
+        let pkt = encode_net_ping(ping_id);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
+
+    /// Emits C4 `ExShowQuestInfo` (`0xfe:0x0019`, `ch`) to an in-world session.
+    #[allow(dead_code)]
+    pub(super) fn send_ex_show_quest_info(
+        state: &mut WorldState,
+        conn_id: u64,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        if actor_in_world(state, conn_id).is_none() {
+            return;
+        }
+        let pkt = encode_ex_show_quest_info();
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
+
+    /// Emits C4 `ExShowQuestMark` (`0xfe:0x001a`, `chd`) to an in-world session.
+    #[allow(dead_code)]
+    pub(super) fn send_ex_show_quest_mark(
+        state: &mut WorldState,
+        conn_id: u64,
+        quest_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        if quest_id <= 0 || actor_in_world(state, conn_id).is_none() {
+            return;
+        }
+        let pkt = encode_ex_show_quest_mark(quest_id);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
 
     /// Handles `UserCommand` (`0xaa`): C4 `/unstuck` (`52`) starts recall skill
     /// `2099` (`Escape: 5 minutes`), clan-war list commands `88/89/90` answer
@@ -2685,6 +2732,147 @@ mod d9_social_tests {
         );
         let ch3_inbox = store.lock().unwrap().fetch_bbs_mail_inbox(ch3.id).unwrap();
         assert_eq!(ch3_inbox.len(), 1, "offline clan member mail must still persist in DB");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn net_ping_and_ex_quest_emitters_use_checksum_padded_c4_frames() {
+        use l2_c4_protocol::PacketReader;
+
+        let dir = std::env::temp_dir().join(format!(
+            "l2_net_ping_ex_quest_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let world_data = Arc::new(LoadedWorldData::minimal_builtin());
+        let (mut st, _) = WorldStore::open(&dir.join("world.sqlite")).unwrap();
+        st.set_world_data(Arc::clone(&world_data));
+        st.ensure_account("headless_np1", "test").unwrap();
+        let ch = st
+            .create_character(crate::persistence::NewCharacterSpec {
+                username: "headless_np1".to_string(),
+                name: "PingTester".to_string(),
+                class_id: 0,
+                race: 0,
+                sex: 0,
+                face: 0,
+                hair: 0,
+                hair_color: 0,
+                level: 1,
+                hp: 100.0,
+                max_hp: 100.0,
+                mp: 50.0,
+                max_mp: 50.0,
+                cp: 40.0,
+                max_cp: 40.0,
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                starter_items: vec![],
+                starter_skills: vec![],
+                starter_shortcuts: vec![],
+            })
+            .unwrap();
+        let store = Arc::new(Mutex::new(st));
+        let wall = WallClock::new();
+        let now = wall.now_ms();
+        let make_state = |w: WallClock| WorldState {
+            sim: WorldSim::default(),
+            sessions: HashMap::new(),
+            char_to_conn: HashMap::new(),
+            hot_world: HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            aoi_grid: SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap(),
+            npc_world: NpcWorld::new(now),
+            ground_items: GroundItemWorld::new(),
+            geodata: geodata::NativeGeodata::new(std::path::PathBuf::new()),
+            arena_duel: None,
+            clock: MultiRateClock::new(now),
+            wall_clock: w,
+            tick_count: 0,
+            last_committed_pos: HashMap::new(),
+            last_checkpoint_ms: now,
+            closing: false,
+            scratch_combat_conns: Vec::new(),
+            aoi_online_scratch: Vec::new(),
+            aoi_scratch_ids: Vec::new(),
+            aoi_desired_actors: HashSet::new(),
+            aoi_desired_npcs: HashSet::new(),
+            aoi_desired_ground_items: HashSet::new(),
+            aoi_arrived_actors: Vec::new(),
+            aoi_departed_actors: Vec::new(),
+            aoi_arrived_npcs: Vec::new(),
+            aoi_departed_npcs: Vec::new(),
+            aoi_arrived_ground_items: Vec::new(),
+            aoi_departed_ground_items: Vec::new(),
+        };
+        let mut state = make_state(wall);
+        let mut s = ConnSession::new([0; 8]);
+        s.phase = ConnPhase::InWorld;
+        s.username = Some(ch.username.clone());
+        s.selected_char_id = Some(ch.id);
+        s.actor = Some(build_user_info_and_view_with_stats(&ch, &world_data, 0, true).1);
+        state.char_to_conn.insert(ch.id, 1);
+        state.sessions.insert(1, s);
+
+        let runtime = GameRuntime {
+            opts: GameServerOptions::default(),
+            world_data,
+            store,
+            admissions: SessionAdmissionBook::new(),
+            state: Mutex::new(make_state(WallClock::new())),
+            tcp: Mutex::new(None),
+            tick_stop: (Mutex::new(false), Condvar::new()),
+            perf: Default::default(),
+        };
+        let mut out = Vec::new();
+
+        runtime.on_net_ping(&mut state, 1, 777, &mut out);
+        assert_eq!(out.len(), 1);
+        let OutboundCmd::Send(1, ref frame) = out[0] else {
+            panic!("expected Send to conn 1");
+        };
+        let body = l2_c4_protocol::unframe_body(frame).unwrap();
+        assert_eq!(body.len(), 16, "NetPing (0xd3) must be 16B finish(true)");
+        assert_eq!(body[0], 0xd3);
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.read_d().unwrap(), 777);
+        assert!(body[5..].iter().all(|&b| b == 0));
+
+        out.clear();
+        GameRuntime::send_ex_show_quest_info(&mut state, 1, &mut out);
+        let OutboundCmd::Send(1, ref frame) = out[0] else {
+            panic!("expected Send to conn 1");
+        };
+        let body = l2_c4_protocol::unframe_body(frame).unwrap();
+        assert_eq!(body.len(), 8, "ExShowQuestInfo (0xfe:0x19) must be 8B finish(true)");
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.opcode(), Some(0xfe));
+        assert_eq!(r.read_h().unwrap(), 0x0019);
+        assert!(body[3..].iter().all(|&b| b == 0));
+
+        out.clear();
+        GameRuntime::send_ex_show_quest_mark(&mut state, 1, 258, &mut out);
+        let OutboundCmd::Send(1, ref frame) = out[0] else {
+            panic!("expected Send to conn 1");
+        };
+        let body = l2_c4_protocol::unframe_body(frame).unwrap();
+        assert_eq!(body.len(), 16, "ExShowQuestMark (0xfe:0x1a) must be 16B finish(true)");
+        let mut r = PacketReader::new(&body);
+        assert_eq!(r.opcode(), Some(0xfe));
+        assert_eq!(r.read_h().unwrap(), 0x001a);
+        assert_eq!(r.read_d().unwrap(), 258);
+        assert!(body[7..].iter().all(|&b| b == 0));
+
+        // Guard: quest_id <= 0 and non-world sessions emit nothing.
+        out.clear();
+        GameRuntime::send_ex_show_quest_mark(&mut state, 1, 0, &mut out);
+        runtime.on_net_ping(&mut state, 99, 1, &mut out);
+        assert!(out.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

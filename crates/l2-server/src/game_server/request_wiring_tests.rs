@@ -1302,6 +1302,35 @@ fn live_simple_wired_requests_over_tcp() {
     c.send_packet(d_packet(0xaa, 0));
     expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
+    // RequestNetPing (0xa8) -> NetPing (0xd3) echoing ping_id with 16B checksum-padded frame.
+    let mut ping_req = Vec::with_capacity(13);
+    ping_req.push(0xa8);
+    ping_req.extend_from_slice(&4242i32.to_le_bytes());
+    ping_req.extend_from_slice(&0i32.to_le_bytes());
+    ping_req.extend_from_slice(&0i32.to_le_bytes());
+    c.send_packet(ping_req);
+    let ping_reply = recv_ignoring_ambient_move(&mut c, char_id as i32);
+    assert_eq!(ping_reply[0], 0xd3, "RequestNetPing -> NetPing");
+    assert_eq!(ping_reply.len(), 16, "NetPing must be 16B finish(true)");
+    let mut npr = PacketReader::new(&ping_reply);
+    assert_eq!(npr.read_d().unwrap(), 4242);
+    assert!(ping_reply[5..].iter().all(|&b| b == 0));
+
+    // /dice chat (0x38, CHAT_ALL=0) -> broadcast Dice (0xd4) with face 1..=6 and 32B checksum-padded frame.
+    let mut dice_req = vec![0x38u8];
+    for ch in "/dice\0".encode_utf16() {
+        dice_req.extend_from_slice(&ch.to_le_bytes());
+    }
+    dice_req.extend_from_slice(&0i32.to_le_bytes());
+    c.send_packet(dice_req);
+    let dice_reply = recv_ignoring_ambient_move(&mut c, char_id as i32);
+    assert_eq!(dice_reply[0], 0xd4, "/dice -> Dice");
+    assert_eq!(dice_reply.len(), 32, "Dice must be 32B finish(true)");
+    let mut dr = PacketReader::new(&dice_reply);
+    assert_eq!(dr.read_d().unwrap(), char_id as i32);
+    assert_eq!(dr.read_d().unwrap(), 4625);
+    assert!((1..=6).contains(&dr.read_d().unwrap()));
+
     // SocialAction (0x1b) -> broadcast SocialAction (0x2d).
     c.send_packet(d_packet(0x1b, 12));
     let social = recv_ignoring_ambient_move(&mut c, char_id as i32);
