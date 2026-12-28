@@ -264,6 +264,93 @@ where
     })
 }
 
+/// Selects a raid healer's target among eligible living party members strictly
+/// below `hp_threshold` (`0.50`): the living leader (boss) takes priority when
+/// wounded below the threshold; otherwise the lowest HP-ratio ally (tie-broken
+/// by lowest entity ID) is chosen. Returns `None` when everyone is at or above
+/// `hp_threshold` (including `100%` HP).
+#[inline]
+pub fn select_raid_healer_target(
+    leader: Option<(u32, f64)>,
+    allies: &[(u32, f64)],
+    hp_threshold: f64,
+) -> Option<u32> {
+    if !hp_threshold.is_finite() || hp_threshold <= 0.0 {
+        return None;
+    }
+    if let Some((leader_id, ratio)) = leader {
+        if ratio.is_finite() && ratio >= 0.0 && ratio < hp_threshold {
+            return Some(leader_id);
+        }
+    }
+    let mut best: Option<(u32, f64)> = None;
+    for &(ally_id, ratio) in allies {
+        if !ratio.is_finite() || ratio < 0.0 || ratio >= hp_threshold {
+            continue;
+        }
+        let replace = match best {
+            None => true,
+            Some((best_id, best_ratio)) => {
+                ratio < best_ratio || ((ratio - best_ratio).abs() <= f64::EPSILON && ally_id < best_id)
+            }
+        };
+        if replace {
+            best = Some((ally_id, ratio));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+/// Converts a raid boss or raid minion `SEE_SPELL` effect-point reaction into
+/// the server's normalized `npc_hate` scale (`1.0` hate = `200.0` desire units,
+/// matching `scaled_direct_damage_hate` where direct damage uses `100 / (lv + 7)`).
+#[inline]
+pub fn raid_see_spell_hate(effect_point: f64, target_max_hp: f64, is_boss: bool) -> f64 {
+    if !effect_point.is_finite()
+        || !target_max_hp.is_finite()
+        || effect_point <= 0.0
+        || target_max_hp <= 0.0
+    {
+        return 0.0;
+    }
+    // Boss uses 4000 * 150 / 200 = 3000; minion uses 2000 * 150 / 200 = 1500.
+    let coeff = if is_boss { 3_000.0 } else { 1_500.0 };
+    let hate = (effect_point / target_max_hp) * coeff;
+    if hate.is_finite() && hate > 0.0 {
+        hate
+    } else {
+        0.0
+    }
+}
+
+/// Canonical `1/15` roll used by raid fighter minions on `PARTY_ATTACKED` and
+/// `SEE_SPELL` when their current target acts (`roll` in `[0, 1)`).
+#[inline]
+pub fn should_raid_fighter_use_skill(roll_0_to_1: f64) -> bool {
+    roll_0_to_1.is_finite()
+        && roll_0_to_1 >= 0.0
+        && roll_0_to_1 < 1.0
+        && (roll_0_to_1 * 15.0).floor() == 0.0
+}
+
+/// Selects the first usable enemy-targeted physical special skill (`SKILL_CAT_DAMAGE`
+/// without `NPC_SKILL_FLAG_SPELL`).
+#[inline]
+pub fn select_physical_special_skill<FUsable>(
+    skills: &[NpcCombatSkill],
+    mut is_usable: FUsable,
+) -> Option<usize>
+where
+    FUsable: FnMut(&NpcCombatSkill) -> bool,
+{
+    skills.iter().position(|sk| {
+        sk.target_kind == SKILL_TARGET_ENEMY
+            && sk.category == SKILL_CAT_DAMAGE
+            && (sk.flags & NPC_SKILL_FLAG_SPELL) == 0
+            && is_usable(sk)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +418,61 @@ mod tests {
             select_heal_skill(&skills, 0.30, 0.50, |sk| sk.consumed_mp <= 10.0),
             None
         );
+    }
+
+    #[test]
+    fn raid_healer_target_prioritizes_boss_then_lowest_ally_below_threshold() {
+        // Boss below 50% always beats a lower-HP minion.
+        assert_eq!(
+            select_raid_healer_target(Some((10, 0.49)), &[(20, 0.10), (30, 0.20)], 0.50),
+            Some(10)
+        );
+        // Boss at/above 50% lets lowest-HP minion below 50% receive healing (tie-broken by ID).
+        assert_eq!(
+            select_raid_healer_target(Some((10, 0.50)), &[(30, 0.30), (20, 0.30), (40, 0.45)], 0.50),
+            Some(20)
+        );
+        assert_eq!(
+            select_raid_healer_target(None, &[(20, 0.40), (30, 0.25)], 0.50),
+            Some(30)
+        );
+        // Negative controls: full HP, exact threshold, NaN, and negative ratios produce None.
+        assert_eq!(
+            select_raid_healer_target(Some((10, 1.0)), &[(20, 1.0), (30, 0.50)], 0.50),
+            None
+        );
+        assert_eq!(
+            select_raid_healer_target(Some((10, f64::NAN)), &[(20, -0.2)], 0.50),
+            None
+        );
+    }
+
+    #[test]
+    fn raid_see_spell_hate_and_fighter_skill_selection_match_c4_bounds() {
+        let boss_hate = raid_see_spell_hate(600.0, 50_000.0, true);
+        let minion_hate = raid_see_spell_hate(600.0, 50_000.0, false);
+        assert!((boss_hate - 36.0).abs() < 1e-9);
+        assert!((minion_hate - 18.0).abs() < 1e-9);
+        assert_eq!(raid_see_spell_hate(0.0, 50_000.0, true), 0.0);
+        assert_eq!(raid_see_spell_hate(-10.0, 50_000.0, true), 0.0);
+        assert_eq!(raid_see_spell_hate(100.0, 0.0, true), 0.0);
+        assert_eq!(raid_see_spell_hate(f64::NAN, 50_000.0, true), 0.0);
+
+        assert!(should_raid_fighter_use_skill(0.0));
+        assert!(should_raid_fighter_use_skill(1.0 / 15.0 - 1e-9));
+        assert!(!should_raid_fighter_use_skill(1.0 / 15.0));
+        assert!(!should_raid_fighter_use_skill(1.0));
+        assert!(!should_raid_fighter_use_skill(-0.01));
+        assert!(!should_raid_fighter_use_skill(f64::NAN));
+
+        let mut phys_blow = skill(4733, SKILL_CAT_DAMAGE, SKILL_TARGET_ENEMY, 25.0);
+        phys_blow.flags = 0;
+        let skills = vec![
+            skill(4001, SKILL_CAT_DAMAGE, SKILL_TARGET_ENEMY, 10.0), // spell, ignored
+            skill(4783, SKILL_CAT_HEAL, SKILL_TARGET_FRIENDLY, 34.0), // heal, ignored
+            phys_blow,
+        ];
+        assert_eq!(select_physical_special_skill(&skills, |sk| sk.consumed_mp <= 30.0), Some(2));
+        assert_eq!(select_physical_special_skill(&skills, |sk| sk.consumed_mp <= 10.0), None);
     }
 }

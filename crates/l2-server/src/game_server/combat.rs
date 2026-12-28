@@ -5081,13 +5081,8 @@ fn try_cast_npc_combat_skill(
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
-    use l2_cold_world_core::npc_choice::{
-        ai_type_for, select_skill, SelectedActionKind, TargetImpairments, DEBUFF_GAP_MS,
-    };
-    use l2_world_data::{
-        NPC_SKILL_FLAG_DAMAGE_EFFECT, NPC_SKILL_FLAG_MAGIC_FORMULA, NPC_SKILL_FLAG_SPELL,
-        SKILL_TARGET_SELF,
-    };
+    use l2_cold_world_core::npc_choice::{ai_type_for, select_skill, TargetImpairments, DEBUFF_GAP_MS};
+    use l2_world_data::{NPC_SKILL_FLAG_SPELL, SKILL_TARGET_SELF};
 
     let Some(skills) = world_data.npc_combat_skills.get(&tmpl.self_id) else {
         return false;
@@ -5136,112 +5131,167 @@ fn try_cast_npc_combat_skill(
     let cur_mp = f64::from(nsnap.mp);
     let mob_hp = f64::from(nsnap.hp);
     let mob_max_hp = f64::from(nsnap.max_hp);
-    // Raid healer minion AI: strictly heal living leader ONLY when leader HP < 50%.
+    // Raid healer minion AI: heal living leader (boss priority) or lowest-HP living
+    // sibling minion/self strictly below 50% HP (`RAID_HEALER_HP_THRESHOLD`).
     if let Some(leader_id) = state.npc_world.minion_leader_by_npc.get(&npc_id).copied() {
-        if let (Some(leader_npc), Some(lsnap)) = (
-            state.npc_world.npcs.get(&leader_id),
-            state.hot_world.get_entity(leader_id),
+        let mut eligible_leader: Option<(u32, f64)> = None;
+        let mut eligible_allies: Vec<(u32, f64)> = Vec::new();
+        let mut chosen_skill_by_ally: Vec<(u32, usize)> = Vec::new();
+        let mut candidate_ids: Vec<(u32, bool)> = Vec::new();
+        candidate_ids.push((leader_id, true));
+        if let Some(siblings) = state.npc_world.minions_by_leader.get(&leader_id) {
+            for &mid in siblings {
+                candidate_ids.push((mid, false));
+            }
+        }
+        if !candidate_ids.iter().any(|&(id, _)| id == npc_id) {
+            candidate_ids.push((npc_id, false));
+        }
+        for (ally_id, is_leader) in candidate_ids {
+            let (Some(ally_npc), Some(asnap)) = (
+                state.npc_world.npcs.get(&ally_id),
+                state.hot_world.get_entity(ally_id),
+            ) else {
+                continue;
+            };
+            if ally_npc.dead || (asnap.flags & FLAG_ALIVE) == 0 || asnap.max_hp <= 0.0 {
+                continue;
+            }
+            let ratio = f64::from(asnap.hp) / f64::from(asnap.max_hp);
+            if !ratio.is_finite()
+                || ratio >= l2_hot_world_core::npc_ai::RAID_HEALER_HP_THRESHOLD
+            {
+                continue;
+            }
+            let a_dist = if ally_id == npc_id {
+                0.0
+            } else {
+                ((f64::from(asnap.x) - f64::from(nsnap.x)).powi(2)
+                    + (f64::from(asnap.y) - f64::from(nsnap.y)).powi(2)
+                    + (f64::from(asnap.z) - f64::from(nsnap.z)).powi(2))
+                .sqrt()
+            };
+            let heal_idx = l2_cold_world_core::npc_choice::select_heal_skill(
+                skills,
+                ratio,
+                l2_hot_world_core::npc_ai::RAID_HEALER_HP_THRESHOLD,
+                |sk| {
+                    let is_magic = (sk.flags & NPC_SKILL_FLAG_SPELL) != 0;
+                    if !l2_hot_combat_core::can_cast(npc_impairments, is_magic) {
+                        return false;
+                    }
+                    if cur_mp < sk.consumed_mp {
+                        return false;
+                    }
+                    let ready_at = cd_map
+                        .and_then(|m| m.get(&sk.self_id).copied())
+                        .unwrap_or(0);
+                    if now_ms < ready_at {
+                        return false;
+                    }
+                    ally_id == npc_id || a_dist <= sk.distance.max(40.0)
+                },
+            );
+            let Some(hidx) = heal_idx else {
+                continue;
+            };
+            if ally_id != npc_id
+                && !state.geodata.has_line_of_sight(
+                    (
+                        f64_to_i32(f64::from(nsnap.x)),
+                        f64_to_i32(f64::from(nsnap.y)),
+                        f64_to_i32(f64::from(nsnap.z)),
+                    ),
+                    (
+                        f64_to_i32(f64::from(asnap.x)),
+                        f64_to_i32(f64::from(asnap.y)),
+                        f64_to_i32(f64::from(asnap.z)),
+                    ),
+                )
+            {
+                continue;
+            }
+            if is_leader {
+                eligible_leader = Some((ally_id, ratio));
+            } else {
+                eligible_allies.push((ally_id, ratio));
+            }
+            chosen_skill_by_ally.push((ally_id, hidx));
+        }
+        if let Some(heal_target_id) = l2_cold_world_core::npc_choice::select_raid_healer_target(
+            eligible_leader,
+            &eligible_allies,
+            l2_hot_world_core::npc_ai::RAID_HEALER_HP_THRESHOLD,
         ) {
-            if !leader_npc.dead && (lsnap.flags & FLAG_ALIVE) != 0 && lsnap.max_hp > 0.0 {
-                let leader_ratio = f64::from(lsnap.hp) / f64::from(lsnap.max_hp);
-                let l_dist = ((f64::from(lsnap.x) - f64::from(nsnap.x)).powi(2)
-                    + (f64::from(lsnap.y) - f64::from(nsnap.y)).powi(2)
-                    + (f64::from(lsnap.z) - f64::from(nsnap.z)).powi(2))
-                .sqrt();
-                let heal_idx = l2_cold_world_core::npc_choice::select_heal_skill(
-                    skills,
-                    leader_ratio,
-                    l2_hot_world_core::npc_ai::RAID_HEALER_HP_THRESHOLD,
-                    |sk| {
-                        let is_magic = (sk.flags & NPC_SKILL_FLAG_SPELL) != 0;
-                        if !l2_hot_combat_core::can_cast(npc_impairments, is_magic) {
-                            return false;
-                        }
-                        if cur_mp < sk.consumed_mp {
-                            return false;
-                        }
-                        let ready_at = cd_map
-                            .and_then(|m| m.get(&sk.self_id).copied())
-                            .unwrap_or(0);
-                        if now_ms < ready_at {
-                            return false;
-                        }
-                        l_dist <= sk.distance.max(40.0)
-                    },
+            if let (Some(&(_, hidx)), Some(asnap)) = (
+                chosen_skill_by_ally.iter().find(|&&(id, _)| id == heal_target_id),
+                state.hot_world.get_entity(heal_target_id),
+            ) {
+                let sk = skills[hidx].clone();
+                let new_mp = (nsnap.mp - sk.consumed_mp as f32).max(0.0);
+                let _ = state.hot_world.set_vitals(
+                    npc_id,
+                    nsnap.hp,
+                    nsnap.max_hp,
+                    new_mp,
+                    nsnap.max_mp,
+                    nsnap.cp,
+                    nsnap.max_cp,
                 );
-                if let Some(hidx) = heal_idx {
-                    let sk = skills[hidx].clone();
-                    if state.geodata.has_line_of_sight(
-                        (
-                            f64_to_i32(f64::from(nsnap.x)),
-                            f64_to_i32(f64::from(nsnap.y)),
-                            f64_to_i32(f64::from(nsnap.z)),
-                        ),
-                        (
-                            f64_to_i32(f64::from(lsnap.x)),
-                            f64_to_i32(f64::from(lsnap.y)),
-                            f64_to_i32(f64::from(lsnap.z)),
-                        ),
-                    ) {
-                        let new_mp = (nsnap.mp - sk.consumed_mp as f32).max(0.0);
-                        let _ = state.hot_world.set_vitals(
-                            npc_id,
-                            nsnap.hp,
-                            nsnap.max_hp,
-                            new_mp,
-                            nsnap.max_mp,
-                            nsnap.cp,
-                            nsnap.max_cp,
-                        );
-                        let reuse_ms = l2_cold_world_core::fight_loop::npc_skill_reuse_ms(
-                            sk.reuse_ms.round() as i64,
-                        )
-                        .max(4_000) as u64;
-                        state
-                            .npc_world
-                            .npc_skill_cooldowns
-                            .entry(npc_id)
-                            .or_default()
-                            .insert(sk.self_id, now_ms.saturating_add(reuse_ms));
-                        let cast_ms = sk.hit_time_ms.round().max(500.0) as u64;
-                        let started_pkt = encode_skill_started(
-                            npc_id as i32,
-                            leader_id as i32,
-                            sk.self_id as i32,
-                            sk.level as i32,
-                            cast_ms.min(i32::MAX as u64) as i32,
-                            reuse_ms.min(i32::MAX as u64) as i32,
-                            f64_to_i32(f64::from(nsnap.x)),
-                            f64_to_i32(f64::from(nsnap.y)),
-                            f64_to_i32(f64::from(nsnap.z)),
-                        );
-                        broadcast_to_npc_viewers(state, npc_id, Some(target_id), &started_pkt, outbound);
-                        let healed_hp = (lsnap.hp + sk.power.max(1.0) as f32).min(lsnap.max_hp);
-                        let _ = state.hot_world.set_vitals(
-                            leader_id,
-                            healed_hp,
-                            lsnap.max_hp,
-                            lsnap.mp,
-                            lsnap.max_mp,
-                            lsnap.cp,
-                            lsnap.max_cp,
-                        );
-                        let su_pkt = encode_status_update(
-                            leader_id as i32,
-                            &[9, 10],
-                            &[f64::from(healed_hp.round()), f64::from(lsnap.max_hp.round())],
-                        );
-                        broadcast_to_npc_viewers(state, leader_id, Some(target_id), &su_pkt, outbound);
-                        if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
-                            if let Some(c) = n.combat.as_mut() {
-                                c.combat_active_at_ms = now_ms;
-                                c.swing_end_ms = now_ms.saturating_add(cast_ms);
-                                c.pending_hit = None;
-                            }
-                        }
-                        return true;
+                let reuse_ms = l2_cold_world_core::fight_loop::npc_skill_reuse_ms(
+                    sk.reuse_ms.round() as i64,
+                )
+                .max(4_000) as u64;
+                state
+                    .npc_world
+                    .npc_skill_cooldowns
+                    .entry(npc_id)
+                    .or_default()
+                    .insert(sk.self_id, now_ms.saturating_add(reuse_ms));
+                let cast_ms = sk.hit_time_ms.round().max(500.0) as u64;
+                let started_pkt = encode_skill_started(
+                    npc_id as i32,
+                    heal_target_id as i32,
+                    sk.self_id as i32,
+                    sk.level as i32,
+                    cast_ms.min(i32::MAX as u64) as i32,
+                    reuse_ms.min(i32::MAX as u64) as i32,
+                    f64_to_i32(f64::from(nsnap.x)),
+                    f64_to_i32(f64::from(nsnap.y)),
+                    f64_to_i32(f64::from(nsnap.z)),
+                );
+                broadcast_to_npc_viewers(state, npc_id, Some(target_id), &started_pkt, outbound);
+                let launched_pkt = encode_magic_skill_launched(
+                    npc_id as i32,
+                    sk.self_id as i32,
+                    sk.level as i32,
+                    &[heal_target_id as i32],
+                );
+                broadcast_to_npc_viewers(state, npc_id, Some(target_id), &launched_pkt, outbound);
+                let healed_hp = (asnap.hp + sk.power.max(1.0) as f32).min(asnap.max_hp);
+                let _ = state.hot_world.set_vitals(
+                    heal_target_id,
+                    healed_hp,
+                    asnap.max_hp,
+                    asnap.mp,
+                    asnap.max_mp,
+                    asnap.cp,
+                    asnap.max_cp,
+                );
+                let su_pkt = encode_status_update(
+                    heal_target_id as i32,
+                    &[9, 10],
+                    &[f64::from(healed_hp.round()), f64::from(asnap.max_hp.round())],
+                );
+                broadcast_to_npc_viewers(state, heal_target_id, Some(target_id), &su_pkt, outbound);
+                if let Some(n) = state.npc_world.npcs.get_mut(&npc_id) {
+                    if let Some(c) = n.combat.as_mut() {
+                        c.combat_active_at_ms = now_ms;
+                        c.swing_end_ms = now_ms.saturating_add(cast_ms);
+                        c.pending_hit = None;
                     }
                 }
+                return true;
             }
         }
     }
@@ -5287,6 +5337,46 @@ fn try_cast_npc_combat_skill(
         return false;
     };
     let sk = skills[skill_idx].clone();
+    execute_npc_combat_skill(
+        world_data,
+        store,
+        state,
+        npc_id,
+        tmpl,
+        target_id,
+        target_conn,
+        target_m_def,
+        target_p_def,
+        nsnap,
+        &sk,
+        kind,
+        now_ms,
+        outbound,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_npc_combat_skill(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    npc_id: u32,
+    tmpl: &Arc<crate::data_loader::NpcTemplate>,
+    target_id: u32,
+    target_conn: u64,
+    target_m_def: f64,
+    target_p_def: f64,
+    nsnap: l2_hot_world_core::EntitySnapshot,
+    sk: &l2_world_data::NpcCombatSkill,
+    kind: l2_cold_world_core::npc_choice::SelectedActionKind,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    use l2_cold_world_core::npc_choice::SelectedActionKind;
+    use l2_world_data::{
+        NPC_SKILL_FLAG_DAMAGE_EFFECT, NPC_SKILL_FLAG_MAGIC_FORMULA, NPC_SKILL_FLAG_SPELL,
+        SKILL_TARGET_SELF,
+    };
     let uses_magic_formula = (sk.flags & (NPC_SKILL_FLAG_SPELL | NPC_SKILL_FLAG_MAGIC_FORMULA)) != 0;
     let skill_target_id = if sk.target_kind == SKILL_TARGET_SELF {
         npc_id
@@ -5547,18 +5637,82 @@ fn try_cast_npc_combat_skill(
         }
         SelectedActionKind::Buff => {
             let show_lvl = state.npc_world.show_monster_level;
-            let _ = super::effects::apply_skill_effect_to_target(
-                world_data,
-                store,
-                state,
-                npc_id,
-                npc_id,
-                sk.self_id,
+            let sem = l2_skills_core::skill_rules::resolve_rule(
+                sk.self_id as i32,
                 sk.level as i32,
-                now_ms,
-                show_lvl,
-                outbound,
+                "",
+                sk.power,
+                sk.duration_ms,
+                (sk.flags & NPC_SKILL_FLAG_SPELL) != 0,
+                sk.raw_distance,
             );
+            let mut buff_targets: Vec<u32> = vec![npc_id];
+            if sem.source_target.as_deref() == Some("clan") {
+                let radius = if sem.radius > 0.0 { sem.radius } else { 900.0 };
+                let leader_opt = state
+                    .npc_world
+                    .minion_leader_by_npc
+                    .get(&npc_id)
+                    .copied()
+                    .or_else(|| {
+                        state
+                            .npc_world
+                            .minions_by_leader
+                            .contains_key(&npc_id)
+                            .then_some(npc_id)
+                    });
+                if let Some(leader_id) = leader_opt {
+                    let mut group: Vec<u32> = vec![leader_id];
+                    if let Some(siblings) = state.npc_world.minions_by_leader.get(&leader_id) {
+                        group.extend(siblings.iter().copied());
+                    }
+                    for ally_id in group {
+                        if ally_id == npc_id || buff_targets.contains(&ally_id) {
+                            continue;
+                        }
+                        let (Some(ally_npc), Some(asnap)) = (
+                            state.npc_world.npcs.get(&ally_id),
+                            state.hot_world.get_entity(ally_id),
+                        ) else {
+                            continue;
+                        };
+                        if ally_npc.dead || (asnap.flags & FLAG_ALIVE) == 0 {
+                            continue;
+                        }
+                        let dist = distance_2d(
+                            f64::from(nsnap.x),
+                            f64::from(nsnap.y),
+                            f64::from(asnap.x),
+                            f64::from(asnap.y),
+                        );
+                        if dist <= radius {
+                            buff_targets.push(ally_id);
+                        }
+                    }
+                }
+                let wire_targets: Vec<i32> = buff_targets.iter().map(|&id| id as i32).collect();
+                let launched_pkt = encode_magic_skill_launched(
+                    npc_id as i32,
+                    sk.self_id as i32,
+                    sk.level as i32,
+                    &wire_targets,
+                );
+                broadcast_to_npc_viewers(state, npc_id, Some(target_id), &launched_pkt, outbound);
+            }
+            for ally_id in buff_targets {
+                let _ = super::effects::apply_skill_effect_to_target(
+                    world_data,
+                    store,
+                    state,
+                    npc_id,
+                    ally_id,
+                    sk.self_id,
+                    sk.level as i32,
+                    now_ms,
+                    show_lvl,
+                    outbound,
+                );
+            }
         }
         SelectedActionKind::HardControl
         | SelectedActionKind::Sleep
@@ -5635,6 +5789,141 @@ fn try_cast_npc_combat_skill(
         }
     }
     true
+}
+
+/// Processes C4 `SEE_SPELL` reactions for nearby engaged regular raid bosses
+/// and raid minions within `2000u`:
+/// - Non-enemy spells with `effect_point > 0` add normalized hate against
+///   engaged raid bosses (`3000 * ep / max_hp`) and raid minions
+///   (`1500 * ep / max_hp`) when the speller is not already their top target.
+/// - Engaged raid minions whose current target casts any spell roll the C4
+///   `1/15` trigger to counter with a usable physical special skill.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn notify_raid_see_spell(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    speller_id: u32,
+    is_enemy_spell: bool,
+    effect_point: f64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if state.npc_world.active_combat_npcs.is_empty() {
+        return;
+    }
+    let Some(ssnap) = state.hot_world.get_entity(speller_id) else {
+        return;
+    };
+    let sx = f64::from(ssnap.x);
+    let sy = f64::from(ssnap.y);
+    let sz = f64::from(ssnap.z);
+    let mut nearby: Vec<(u32, bool, bool, u32, u64, f64, Arc<crate::data_loader::NpcTemplate>)> =
+        Vec::new();
+    for nid in state.aoi_grid.query_radius(sx, sy, 2_000.0) {
+        let Some(npc) = state.npc_world.npcs.get(&nid) else {
+            continue;
+        };
+        if npc.dead {
+            continue;
+        }
+        let Some(combat) = npc.combat else {
+            continue;
+        };
+        let Some(nsnap) = state.hot_world.get_entity(nid) else {
+            continue;
+        };
+        if (nsnap.flags & FLAG_ALIVE) == 0 || (f64::from(nsnap.z) - sz).abs() > 600.0 {
+            continue;
+        }
+        let is_boss = is_regular_raid_boss(&npc.template);
+        let is_minion = !is_boss
+            && state
+                .npc_world
+                .minion_leader_by_npc
+                .get(&nid)
+                .and_then(|lid| state.npc_world.npcs.get(lid))
+                .is_some_and(|l| is_regular_raid_boss(&l.template));
+        if !is_boss && !is_minion {
+            continue;
+        }
+        nearby.push((
+            nid,
+            is_boss,
+            is_minion,
+            combat.target_id,
+            combat.swing_end_ms,
+            f64::from(nsnap.max_hp),
+            Arc::clone(&npc.template),
+        ));
+    }
+    if nearby.is_empty() {
+        return;
+    }
+    let target_conn_opt = state.char_to_conn.get(&i64::from(speller_id)).copied();
+    let (target_m_def, target_p_def) = target_conn_opt
+        .and_then(|tc| state.sessions.get(&tc))
+        .and_then(|s| s.actor.as_ref())
+        .map(|a| (a.combat.m_def, a.combat.p_def))
+        .unwrap_or((100.0, 100.0));
+    for (nid, is_boss, is_minion, combat_target_id, swing_end_ms, max_hp, tmpl) in nearby {
+        if !is_enemy_spell && effect_point > 0.0 && combat_target_id != speller_id {
+            let hate =
+                l2_cold_world_core::npc_choice::raid_see_spell_hate(effect_point, max_hp, is_boss);
+            if hate > 0.0 {
+                let _ = state.npc_world.record_npc_hate(nid, speller_id, hate);
+            }
+        }
+        if is_minion && combat_target_id == speller_id && now_ms >= swing_end_ms {
+            let Some(target_conn) = target_conn_opt else {
+                continue;
+            };
+            let Some(skills) = world_data.npc_combat_skills.get(&tmpl.self_id) else {
+                continue;
+            };
+            let Some(nsnap) = state.hot_world.get_entity(nid) else {
+                continue;
+            };
+            let npc_imp = super::effects::npc_impairments(state, nid, now_ms);
+            let cd_map = state.npc_world.npc_skill_cooldowns.get(&nid);
+            let cur_mp = f64::from(nsnap.mp);
+            let dist_3d = ((sx - f64::from(nsnap.x)).powi(2)
+                + (sy - f64::from(nsnap.y)).powi(2)
+                + (sz - f64::from(nsnap.z)).powi(2))
+            .sqrt();
+            let chosen = l2_cold_world_core::npc_choice::select_physical_special_skill(
+                skills,
+                |sk| {
+                    l2_hot_combat_core::can_cast(&npc_imp, false)
+                        && cur_mp >= sk.consumed_mp
+                        && now_ms >= cd_map.and_then(|m| m.get(&sk.self_id).copied()).unwrap_or(0)
+                        && dist_3d <= sk.distance.max(40.0)
+                },
+            );
+            if let Some(idx) = chosen {
+                let roll = state.npc_world.rng.next_f64();
+                if l2_cold_world_core::npc_choice::should_raid_fighter_use_skill(roll) {
+                    let sk = skills[idx].clone();
+                    let _ = execute_npc_combat_skill(
+                        world_data,
+                        store,
+                        state,
+                        nid,
+                        &tmpl,
+                        speller_id,
+                        target_conn,
+                        target_m_def,
+                        target_p_def,
+                        nsnap,
+                        &sk,
+                        l2_cold_world_core::npc_choice::SelectedActionKind::Damage,
+                        now_ms,
+                        outbound,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn handle_post_npc_skill_deaths(
@@ -14195,5 +14484,262 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             0.0,
             "passive Grand Boss 12002 helper must accumulate zero social hate"
         );
+    }
+
+    #[test]
+    fn raid_healer_prioritizes_boss_heals_siblings_emits_launch_and_clan_buffs() {
+        use l2_world_data::{
+            NpcCombatSkill, NPC_SKILL_FLAG_BUFF_EFFECT, SKILL_CAT_DEBUFF, SKILL_CAT_HEAL,
+            SKILL_TARGET_FRIENDLY, SKILL_TARGET_SELF,
+        };
+        let (mut world_data, store, mut state, player_id, boss_id, healer_id) =
+            test_world_state_seeded(50_000.0, 21, 0, 0, 78);
+        let sibling_id = healer_id + 1;
+        // Clone healer template as sibling minion.
+        let mut boss_tmpl = (*state.npc_world.npcs.get(&boss_id).unwrap().template).clone();
+        boss_tmpl.self_id = 10_357;
+        boss_tmpl.raid_boss = true;
+        boss_tmpl.max_hp = 50_000.0;
+        let boss_tmpl = Arc::new(boss_tmpl);
+        state.npc_world.npcs.get_mut(&boss_id).unwrap().template = Arc::clone(&boss_tmpl);
+
+        let mut healer_tmpl = (*state.npc_world.npcs.get(&healer_id).unwrap().template).clone();
+        healer_tmpl.self_id = 10_359;
+        healer_tmpl.level = 20;
+        healer_tmpl.max_hp = 10_000.0;
+        healer_tmpl.max_mp = 500.0;
+        let healer_tmpl = Arc::new(healer_tmpl);
+        state.npc_world.npcs.get_mut(&healer_id).unwrap().template = Arc::clone(&healer_tmpl);
+
+        let mut sib_tmpl = (*healer_tmpl).clone();
+        sib_tmpl.self_id = 10_358;
+        let sib_tmpl = Arc::new(sib_tmpl);
+        state.npc_world.npcs.insert(
+            sibling_id,
+            super::super::npc_world::NpcInstance {
+                id: sibling_id,
+                template: Arc::clone(&sib_tmpl),
+                blueprint: None,
+                head: 0,
+                dead: false,
+                state_run: true,
+                show_summon_animation: false,
+                state_attack: true,
+                combat: None,
+                spoil: None,
+                sown: None,
+                home_x: 120,
+                home_y: 100,
+                home_z: 0,
+            },
+        );
+        state
+            .hot_world
+            .upsert_entity(l2_hot_world_core::EntitySpec {
+                entity_id: sibling_id,
+                flags: FLAG_ALIVE | l2_hot_world_core::FLAG_NPC,
+                hp: 10_000.0,
+                max_hp: 10_000.0,
+                mp: 200.0,
+                max_mp: 200.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                hp_regen: 0.0,
+                mp_regen: 0.0,
+                cp_regen: 0.0,
+                x: 120.0,
+                y: 100.0,
+                z: 0.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            })
+            .unwrap();
+        state.aoi_grid.upsert(sibling_id, 120.0, 100.0);
+        state.hot_world.set_position(boss_id, 100.0, 100.0, 0.0);
+        state.hot_world.set_position(healer_id, 160.0, 100.0, 0.0);
+        state.hot_world.set_position(player_id, 180.0, 100.0, 0.0);
+        state.aoi_grid.upsert(boss_id, 100.0, 100.0);
+        state.aoi_grid.upsert(healer_id, 160.0, 100.0);
+        state.sessions.get_mut(&1).unwrap().known_npcs.insert(boss_id);
+        state.sessions.get_mut(&1).unwrap().known_npcs.insert(healer_id);
+        state.sessions.get_mut(&1).unwrap().known_npcs.insert(sibling_id);
+
+        state.npc_world.minion_leader_by_npc.insert(healer_id, boss_id);
+        state.npc_world.minion_leader_by_npc.insert(sibling_id, boss_id);
+        state.npc_world.minions_by_leader.insert(boss_id, vec![healer_id, sibling_id]);
+        state.npc_world.npcs.get_mut(&boss_id).unwrap().combat = Some(super::super::npc_world::NpcCombatState {
+            target_id: player_id, combat_start_at_ms: 0, combat_active_at_ms: 0, swing_end_ms: 0, pending_hit: None, unreachable_since_ms: None,
+        });
+        state.npc_world.npcs.get_mut(&healer_id).unwrap().combat = Some(super::super::npc_world::NpcCombatState {
+            target_id: player_id, combat_start_at_ms: 0, combat_active_at_ms: 0, swing_end_ms: 0, pending_hit: None, unreachable_since_ms: None,
+        });
+        state.npc_world.register_combat_npc(boss_id);
+        state.npc_world.register_combat_npc(healer_id);
+
+        let heal_skill = NpcCombatSkill {
+            self_id: 4783, level: 2, target_kind: SKILL_TARGET_FRIENDLY, category: SKILL_CAT_HEAL,
+            flags: 0, vuln_idx: 0, resist_stat_code: 0, consumed_mp: 34.0, power: 1115.0,
+            hit_time_ms: 2000.0, reuse_ms: 8000.0, distance: 700.0, raw_distance: 700.0,
+            duration_ms: 0.0, magic_level: 0.0, level_depend: 0.0, eff_level_depend: 0.0,
+            base_land_rate: 100.0, dot_count: 0, dot_interval_ms: 0.0, dot_damage: 0.0,
+            effect_name: String::new(), resist_stat_name: String::new(), vuln_stat_name: String::new(),
+            buff_muls: [1.0; 7], buff_adds: [0.0; 3],
+        };
+        let buff_skill = NpcCombatSkill {
+            self_id: 4211, level: 2, target_kind: SKILL_TARGET_SELF, category: SKILL_CAT_DEBUFF,
+            flags: NPC_SKILL_FLAG_BUFF_EFFECT, vuln_idx: 0, resist_stat_code: 0, consumed_mp: 10.0,
+            power: 0.0, hit_time_ms: 1500.0, reuse_ms: 0.0, distance: 0.0, raw_distance: 0.0,
+            duration_ms: 60_000.0, magic_level: 24.0, level_depend: 1.0, eff_level_depend: 0.0,
+            base_land_rate: 100.0, dot_count: 0, dot_interval_ms: 0.0, dot_damage: 0.0,
+            effect_name: "boss_might".to_string(), resist_stat_name: String::new(), vuln_stat_name: String::new(),
+            buff_muls: [1.0; 7], buff_adds: [0.0; 3],
+        };
+        world_data.add_test_skill(crate::data_loader::SkillDef {
+            self_id: 4211,
+            name: "BOSS Might".to_string(),
+            passive: false,
+            spell: false,
+            distance: -1,
+            hit_time: 1500,
+            reuse: 0,
+            buff: 60_000,
+            summon_total_life_time: 0,
+            summon_time_lost_idle: 0,
+            summon_time_lost_active: 0,
+            summon_item_id_ot: 0,
+            summon_item_consume_steps: 0,
+            summon_is_cubic: false,
+            summon_activation_time_s: 0,
+            summon_activation_chance: 0,
+            summon_save_cubic_on_exit: false,
+            levels: vec![2],
+            level_defs: vec![crate::data_loader::SkillLevelDef {
+                level: 2,
+                power: 0.0,
+                mp: 10.0,
+                mp_consume1: 0.0,
+                mp_consume2: 10.0,
+                hp: 0.0,
+                magic_level: Some(24),
+                item_id: 0,
+                item_count: 0,
+                item_count_ot: 0,
+                npc_id: 0,
+                reuse: None,
+            }],
+        });
+        world_data.npc_combat_skills.insert(10_359, Arc::from(vec![buff_skill, heal_skill]));
+        let no_imp = l2_hot_combat_core::EffectImpairments::default();
+
+        // 1. All at 100% HP: healer MUST NOT heal; instead casts clan buff 4211 covering boss + sibling + self.
+        let _ = state.hot_world.set_vitals(boss_id, 50_000.0, 50_000.0, 100.0, 100.0, 0.0, 0.0);
+        let _ = state.hot_world.set_vitals(healer_id, 10_000.0, 10_000.0, 500.0, 500.0, 0.0, 0.0);
+        let _ = state.hot_world.set_vitals(sibling_id, 10_000.0, 10_000.0, 200.0, 200.0, 0.0, 0.0);
+        let hsnap = state.hot_world.get_entity(healer_id).unwrap();
+        let mut out = Vec::new();
+        assert!(try_cast_npc_combat_skill(
+            &world_data, &store, &mut state, healer_id, &healer_tmpl, player_id, 1,
+            &no_imp, hsnap, 20.0, 10_000, &mut out,
+        ));
+        let ops: Vec<u8> = out.iter().filter_map(|c| match c {
+            OutboundCmd::Send(_, f) => unframe_body(f).ok().and_then(|b| b.first().copied()),
+            _ => None,
+        }).collect();
+        assert!(ops.contains(&0x48) && ops.contains(&0x76), "clan buff must emit 0x48 and 0x76: {ops:?}");
+        assert!(state.npc_world.npc_effects.get(&boss_id).is_some_and(|e| e.iter().any(|x| x.id == 4211)));
+        assert!(state.npc_world.npc_effects.get(&sibling_id).is_some_and(|e| e.iter().any(|x| x.id == 4211)));
+        assert!(state.npc_world.npc_effects.get(&healer_id).is_some_and(|e| e.iter().any(|x| x.id == 4211)));
+        assert_eq!(state.hot_world.get_entity(boss_id).unwrap().hp, 50_000.0);
+
+        // 2. Boss < 50% (49%) and sibling much lower (10%): boss takes heal priority and emits 0x48 -> 0x76 -> 0x0e.
+        let _ = state.hot_world.set_vitals(boss_id, 24_500.0, 50_000.0, 100.0, 100.0, 0.0, 0.0);
+        let _ = state.hot_world.set_vitals(sibling_id, 1_000.0, 10_000.0, 200.0, 200.0, 0.0, 0.0);
+        let hsnap2 = state.hot_world.get_entity(healer_id).unwrap();
+        let mut out_boss = Vec::new();
+        assert!(try_cast_npc_combat_skill(
+            &world_data, &store, &mut state, healer_id, &healer_tmpl, player_id, 1,
+            &no_imp, hsnap2, 20.0, 20_000, &mut out_boss,
+        ));
+        let boss_ops: Vec<u8> = out_boss.iter().filter_map(|c| match c {
+            OutboundCmd::Send(_, f) => unframe_body(f).ok().and_then(|b| b.first().copied()),
+            _ => None,
+        }).collect();
+        assert_eq!(boss_ops, vec![0x48, 0x76, 0x0e], "heal wire order must be 0x48->0x76->0x0e");
+        assert!((state.hot_world.get_entity(boss_id).unwrap().hp - 25_615.0).abs() < 1.0);
+        assert_eq!(state.hot_world.get_entity(sibling_id).unwrap().hp, 1_000.0);
+
+        // 3. Boss at 50% (negative control for boss heal) while sibling is 10%: sibling receives heal.
+        let _ = state.hot_world.set_vitals(boss_id, 25_000.0, 50_000.0, 100.0, 100.0, 0.0, 0.0);
+        let hsnap3 = state.hot_world.get_entity(healer_id).unwrap();
+        let mut out_sib = Vec::new();
+        assert!(try_cast_npc_combat_skill(
+            &world_data, &store, &mut state, healer_id, &healer_tmpl, player_id, 1,
+            &no_imp, hsnap3, 20.0, 30_000, &mut out_sib,
+        ));
+        assert_eq!(state.hot_world.get_entity(boss_id).unwrap().hp, 25_000.0);
+        assert!((state.hot_world.get_entity(sibling_id).unwrap().hp - 2_115.0).abs() < 1.0);
+
+        // 4. SEE_SPELL hate: non-enemy spell with effect_point=600 adds 36 hate to boss and 18 to minion;
+        //    enemy spell and zero effect_point add 0 hate.
+        let speller_id = 9_999u32;
+        state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: speller_id, flags: FLAG_ALIVE, hp: 1000.0, max_hp: 1000.0,
+            mp: 500.0, max_mp: 500.0, cp: 0.0, max_cp: 0.0, hp_regen: 0.0, mp_regen: 0.0, cp_regen: 0.0,
+            x: 200.0, y: 100.0, z: 0.0, move_speed: 120.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+        }).unwrap();
+        let mut out_see = Vec::new();
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, true, 600.0, 31_000, &mut out_see);
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, 0.0, 31_000, &mut out_see);
+        assert_eq!(state.npc_world.get_npc_hate(boss_id, speller_id), 0.0);
+        assert_eq!(state.npc_world.get_npc_hate(healer_id, speller_id), 0.0);
+        notify_raid_see_spell(&world_data, &store, &mut state, speller_id, false, 600.0, 31_000, &mut out_see);
+        let b_hate = state.npc_world.get_npc_hate(boss_id, speller_id);
+        let m_hate = state.npc_world.get_npc_hate(healer_id, speller_id);
+        assert!((b_hate - 36.0).abs() < 1e-6, "boss SEE_SPELL hate expected 36.0, got {b_hate}");
+        assert!((m_hate - 90.0).abs() < 1e-6, "minion SEE_SPELL hate expected 90.0 (600/10000*1500), got {m_hate}");
+
+        // 5. raid_fighter SEE_SPELL: minion whose current target casts a spell fires physical special 4733:2 on 1/15 roll.
+        let blow_skill = NpcCombatSkill {
+            self_id: 4733, level: 2, target_kind: l2_world_data::SKILL_TARGET_ENEMY,
+            category: l2_world_data::SKILL_CAT_DAMAGE, flags: l2_world_data::NPC_SKILL_FLAG_BLOW,
+            vuln_idx: 0, resist_stat_code: 0, consumed_mp: 25.0, power: 179.0,
+            hit_time_ms: 830.0, reuse_ms: 5_000.0, distance: 120.0, raw_distance: 120.0,
+            duration_ms: 0.0, magic_level: 20.0, level_depend: 0.0, eff_level_depend: 0.0,
+            base_land_rate: 100.0, dot_count: 0, dot_interval_ms: 0.0, dot_damage: 0.0,
+            effect_name: String::new(), resist_stat_name: String::new(), vuln_stat_name: String::new(),
+            buff_muls: [1.0; 7], buff_adds: [0.0; 3],
+        };
+        world_data.npc_combat_skills.insert(10_358, Arc::from(vec![blow_skill]));
+        let _ = state.hot_world.set_vitals(sibling_id, 10_000.0, 10_000.0, 200.0, 200.0, 0.0, 0.0);
+        let _ = state.hot_world.set_vitals(player_id, 1_000.0, 1_000.0, 500.0, 500.0, 0.0, 0.0);
+        state.npc_world.npcs.get_mut(&sibling_id).unwrap().combat = Some(super::super::npc_world::NpcCombatState {
+            target_id: player_id, combat_start_at_ms: 0, combat_active_at_ms: 0, swing_end_ms: 0, pending_hit: None, unreachable_since_ms: None,
+        });
+        state.npc_world.register_combat_npc(sibling_id);
+        // Find a seed whose first roll is < 1/15 (triggers raid_fighter SEE_SPELL) and one >= 1/15 (skips).
+        let mut low_seed = 1u64;
+        let mut high_seed = 1u64;
+        let (mut found_low, mut found_high) = (false, false);
+        for s in 1..200u64 {
+            let r = l2_hot_combat_core::CombatRng::new(s).next_f64();
+            if !found_low && r < 1.0 / 15.0 { low_seed = s; found_low = true; }
+            if !found_high && r >= 1.0 / 15.0 { high_seed = s; found_high = true; }
+            if found_low && found_high { break; }
+        }
+        assert!(found_low && found_high);
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(high_seed);
+        let mut out_skip = Vec::new();
+        notify_raid_see_spell(&world_data, &store, &mut state, player_id, true, 0.0, 32_000, &mut out_skip);
+        assert!(out_skip.is_empty(), "roll >= 1/15 must not trigger raid_fighter SEE_SPELL");
+        state.npc_world.rng = l2_hot_combat_core::CombatRng::new(low_seed);
+        let mut out_fire = Vec::new();
+        notify_raid_see_spell(&world_data, &store, &mut state, player_id, true, 0.0, 32_000, &mut out_fire);
+        let fire_ops: Vec<u8> = out_fire.iter().filter_map(|c| match c {
+            OutboundCmd::Send(_, f) => unframe_body(f).ok().and_then(|b| b.first().copied()),
+            _ => None,
+        }).collect();
+        assert!(fire_ops.contains(&0x48), "roll < 1/15 must fire raid_fighter SEE_SPELL skill 0x48, got {fire_ops:?}");
     }
 }
