@@ -214,7 +214,6 @@ pub(super) struct PlayerActiveCast {
     pub is_drain_skill: bool,
     pub is_cleanse_skill: bool,
     pub is_create_item_skill: bool,
-    pub is_aura_enemy: bool,
     pub unlock_door_chance: f64,
     pub landing_kind: CastLandingKind,
     pub area_radius: f64,
@@ -1453,7 +1452,6 @@ fn begin_skill_cast(
             is_drain_skill,
             is_cleanse_skill,
             is_create_item_skill,
-            is_aura_enemy,
             unlock_door_chance,
             landing_kind,
             area_radius,
@@ -5542,7 +5540,6 @@ pub(super) fn apply_sa_cancel_proc(
         is_drain_skill: false,
         is_cleanse_skill: false,
         is_create_item_skill: false,
-        is_aura_enemy: false,
         unlock_door_chance: 0.0,
         landing_kind: CastLandingKind::Cancel,
         area_radius: 0.0,
@@ -9208,7 +9205,6 @@ mod tests {
             is_drain_skill: true,
             is_cleanse_skill: false,
             is_create_item_skill: false,
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             landing_kind: CastLandingKind::None,
             area_radius: 0.0,
@@ -9941,7 +9937,6 @@ mod tests {
             is_drain_skill: false,
             is_cleanse_skill: false,
             is_create_item_skill: false,
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             landing_kind,
             area_radius: 0.0,
@@ -10886,7 +10881,6 @@ mod tests {
             is_drain_skill: false,
             is_cleanse_skill: false,
             is_create_item_skill: false,
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             landing_kind: CastLandingKind::Heal,
             area_radius: 0.0,
@@ -12203,7 +12197,6 @@ mod tests {
         sess.effects.push(make_paralyze(super::effects::RAID_PETRIFICATION_SKILL_ID, "raid_petrification", false, 50));
         sess.effects.push(make_paralyze(9991, "paralyze", true, 51));
         let purify_cast = PlayerActiveCast {
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             skill_id: 1018,
             skill_level: 3,
@@ -12612,7 +12605,6 @@ mod tests {
         // 1. Self-centered offensive aura cast (cast.target_id == player_id && is_enemy_target == true)
         //    with 5606 (Branch of The Mother Tree - Magic Damage) must NEVER deal bonus damage to caster.
         let mut aura_cast = PlayerActiveCast {
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             skill_id: 1171,
             skill_level: 1,
@@ -12803,7 +12795,6 @@ mod tests {
             PaperdollSlot { id: 99_7711, self_id: 7711, enchant: 0 };
 
         let make_cast = |skill_id: u32, is_corpse_target: bool, landing_kind: CastLandingKind, is_res: bool| PlayerActiveCast {
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             skill_id,
             skill_level: 1,
@@ -13008,7 +12999,6 @@ mod tests {
         state.sessions.get_mut(&tconn).unwrap().actor.as_mut().unwrap().level = 77;
 
         let make_bluff = |land_at_ms: u64| PlayerActiveCast {
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             skill_id: 358,
             skill_level: 1,
@@ -13198,7 +13188,6 @@ mod tests {
         let _ = state.hot_world.set_position(player_id, 100_000.0, 100_000.0, -3500.0);
 
         let make_aoe = |skill_id: u32, skill_level: i32, target_id: u32, is_aura: bool, is_damage: bool, radius: f64, land_at_ms: u64| PlayerActiveCast {
-            is_aura_enemy: false,
             unlock_door_chance: 0.0,
             skill_id,
             skill_level,
@@ -13504,7 +13493,6 @@ mod tests {
         v_cast.skill_id = 368;
         v_cast.skill_level = 1;
         v_cast.area_radius = 80.0;
-        v_cast.is_aura_enemy = true;
         apply_skill_aggro(&world_data, &store, &mut state, player_id, &v_cast, now, &mut out);
         assert!(
             state.npc_world.npcs[&mob_id].combat.is_some(),

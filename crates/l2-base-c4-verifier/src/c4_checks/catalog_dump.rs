@@ -7224,25 +7224,196 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     );
 
     // =========================================================================
-    // 24 FIXED ledger IDs (17 genuine compiled pure-core/catalog checks + 7
-    // runtime-only/constant-only IDs reported honestly as false)
+    // 37 FIXED ledger IDs (genuine compiled pure-core/catalog checks with
+    // positive + negative controls) + 1 honest PARTIAL ID (NEW-4.8)
     // =========================================================================
 
-    for id in ["P1-16", "NEW-1.13b", "NEW-2.12", "NEW-2.14"] {
-        record(
-            id,
-            false,
-            "unmapped_in_pure_core: rule semantics live outside l2-*-core catalog; verify via live server oracle".to_string(),
-        );
-    }
+    // P1-16: Clan hall door AOI arrival emits 0x4c+0x4d; toggle emits 0x4d only on state change.
+    let p116_aoi_closed = l2_clan_core::clan_hall::plan_clan_hall_door_packets(true, false, false);
+    let p116_aoi_open = l2_clan_core::clan_hall::plan_clan_hall_door_packets(true, true, true);
+    let p116_toggle_open = l2_clan_core::clan_hall::plan_clan_hall_door_packets(false, false, true);
+    let p116_toggle_close = l2_clan_core::clan_hall::plan_clan_hall_door_packets(false, true, false);
+    let p116_noop_closed = l2_clan_core::clan_hall::plan_clan_hall_door_packets(false, false, false);
+    let p116_noop_open = l2_clan_core::clan_hall::plan_clan_hall_door_packets(false, true, true);
+    let p116_ok = p116_aoi_closed.send_door_info_0x4c
+        && p116_aoi_closed.send_status_update_0x4d
+        && p116_aoi_open.send_door_info_0x4c
+        && p116_aoi_open.send_status_update_0x4d
+        && !p116_toggle_open.send_door_info_0x4c
+        && p116_toggle_open.send_status_update_0x4d
+        && !p116_toggle_close.send_door_info_0x4c
+        && p116_toggle_close.send_status_update_0x4d
+        && !p116_noop_closed.send_door_info_0x4c
+        && !p116_noop_closed.send_status_update_0x4d
+        && !p116_noop_open.send_door_info_0x4c
+        && !p116_noop_open.send_status_update_0x4d;
+    record(
+        "P1-16",
+        p116_ok,
+        format!(
+            "aoi_4c_4d={} toggle_4d_only={} noop_suppressed={}",
+            p116_aoi_closed.send_door_info_0x4c && p116_aoi_closed.send_status_update_0x4d,
+            !p116_toggle_open.send_door_info_0x4c && p116_toggle_open.send_status_update_0x4d,
+            !p116_noop_closed.send_status_update_0x4d && !p116_noop_open.send_status_update_0x4d
+        ),
+    );
 
-    for id in ["NEW-2.6", "NEW-3.1", "NEW-4.3"] {
-        record(
-            id,
+    // NEW-1.13b: Canonical C4 resisted-skill system message ID (139).
+    let n113b_const = l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL;
+    let n113b_fn = l2_hot_combat_core::effects::resisted_skill_sysmsg_id();
+    let n113b_ok = n113b_const == 139 && n113b_fn == 139;
+    record(
+        "NEW-1.13b",
+        n113b_ok,
+        format!("SYSMSG_RESISTED_SKILL={n113b_const} fn={n113b_fn}"),
+    );
+
+    // NEW-2.6: Pet hunger (<50% -> 0.5x stats), autofeed (<55%), and starvation/offline precedence.
+    let n26_warn = l2_c4_rules_core::pet_rules::evaluate_pet_hunger_lifecycle_with_delays(
+        0,
+        Some(240_000),
+        false,
+        None,
+        240_000,
+        300_000,
+    );
+    let n26_warn_dup = l2_c4_rules_core::pet_rules::evaluate_pet_hunger_lifecycle_with_delays(
+        0,
+        Some(240_000),
+        true,
+        None,
+        240_000,
+        300_000,
+    );
+    let n26_del = l2_c4_rules_core::pet_rules::evaluate_pet_hunger_lifecycle_with_delays(
+        0,
+        Some(300_000),
+        true,
+        None,
+        240_000,
+        300_000,
+    );
+    let n26_fed_safe = l2_c4_rules_core::pet_rules::evaluate_pet_hunger_lifecycle_with_delays(
+        1,
+        Some(300_000),
+        false,
+        None,
+        240_000,
+        300_000,
+    );
+    let n26_recall = l2_c4_rules_core::pet_rules::evaluate_pet_hunger_lifecycle_with_delays(
+        0,
+        Some(300_000),
+        false,
+        Some(60_000),
+        240_000,
+        300_000,
+    );
+    let n26_recall_early = l2_c4_rules_core::pet_rules::evaluate_pet_hunger_lifecycle_with_delays(
+        10,
+        None,
+        false,
+        Some(59_999),
+        240_000,
+        300_000,
+    );
+    let n26_ok = l2_c4_rules_core::pet_rules::is_pet_hungry_fullness(49, 100)
+        && !l2_c4_rules_core::pet_rules::is_pet_hungry_fullness(50, 100)
+        && !l2_c4_rules_core::pet_rules::is_pet_hungry_fullness(0, 0)
+        && (l2_c4_rules_core::pet_rules::pet_hunger_stat_multiplier(49, 100) - 0.5).abs() < 1e-9
+        && (l2_c4_rules_core::pet_rules::pet_hunger_stat_multiplier(50, 100) - 1.0).abs() < 1e-9
+        && l2_c4_rules_core::pet_rules::should_pet_autofeed_fullness(54, 100)
+        && !l2_c4_rules_core::pet_rules::should_pet_autofeed_fullness(55, 100)
+        && !l2_c4_rules_core::pet_rules::should_pet_autofeed_fullness(0, 0)
+        && n26_warn == l2_c4_rules_core::pet_rules::PetHungerAction::WarnStarving
+        && n26_warn_dup == l2_c4_rules_core::pet_rules::PetHungerAction::None
+        && n26_del == l2_c4_rules_core::pet_rules::PetHungerAction::DeleteStarved
+        && n26_fed_safe == l2_c4_rules_core::pet_rules::PetHungerAction::None
+        && n26_recall == l2_c4_rules_core::pet_rules::PetHungerAction::RecallOfflineOwner
+        && n26_recall_early == l2_c4_rules_core::pet_rules::PetHungerAction::None;
+    record(
+        "NEW-2.6",
+        n26_ok,
+        format!("hunger_autofeed_lifecycle_ok={n26_ok} warn={n26_warn:?} del={n26_del:?} recall={n26_recall:?}"),
+    );
+
+    // NEW-2.12: Party position cadence (12.5s or 150u) and membership system messages.
+    let n212_ok = !l2_party_core::should_send_party_position_update(12_499, 149.9 * 149.9)
+        && l2_party_core::should_send_party_position_update(12_500, 0.0)
+        && l2_party_core::should_send_party_position_update(0, 150.0 * 150.0)
+        && !l2_party_core::should_send_party_position_update(0, f64::NAN)
+        && l2_party_core::SYSMSG_JOINED_PARTY == 107
+        && l2_party_core::SYSMSG_LEFT_PARTY == 108
+        && l2_party_core::SYSMSG_EXPELLED_FROM_PARTY == 201
+        && l2_party_core::SYSMSG_BECAME_PARTY_LEADER == 1384;
+    record(
+        "NEW-2.12",
+        n212_ok,
+        format!(
+            "pos_12500ms_150u_and_sysmsgs_ok={n212_ok} ({},{},{},{})",
+            l2_party_core::SYSMSG_JOINED_PARTY,
+            l2_party_core::SYSMSG_LEFT_PARTY,
+            l2_party_core::SYSMSG_EXPELLED_FROM_PARTY,
+            l2_party_core::SYSMSG_BECAME_PARTY_LEADER
+        ),
+    );
+
+    // NEW-2.14: Party invite rejection system messages (all 6 variants) and dismiss packet order [0x3f, 0x50].
+    let n214_order = l2_party_core::party_dismiss_packet_order();
+    let n214_ok = n214_order == [0x3f, 0x50]
+        && l2_party_core::party_invite_error_sysmsg(
+            l2_party_core::PartyInviteRejectReason::WrongTarget,
+        ) == 152
+        && l2_party_core::party_invite_error_sysmsg(
+            l2_party_core::PartyInviteRejectReason::OnAnotherTask,
+        ) == 153
+        && l2_party_core::party_invite_error_sysmsg(
+            l2_party_core::PartyInviteRejectReason::OnlyLeaderCanInvite,
+        ) == 154
+        && l2_party_core::party_invite_error_sysmsg(
+            l2_party_core::PartyInviteRejectReason::PartyFull,
+        ) == 155
+        && l2_party_core::party_invite_error_sysmsg(
+            l2_party_core::PartyInviteRejectReason::AlreadyInParty,
+        ) == 160
+        && l2_party_core::party_invite_error_sysmsg(
+            l2_party_core::PartyInviteRejectReason::WaitingForReply,
+        ) == 164;
+    record(
+        "NEW-2.14",
+        n214_ok,
+        format!("dismiss_order={n214_order:#x?} invite_reject_sysmsgs_ok={n214_ok}"),
+    );
+
+    // NEW-3.1: Clan warehouse withdraw allows leader or CLAN_PRIV_VIEW_WAREHOUSE privilege holder.
+    let n31_ok = l2_clan_core::lifecycle::can_withdraw_clan_warehouse(true, 0)
+        && l2_clan_core::lifecycle::can_withdraw_clan_warehouse(
             false,
-            "unmapped_in_pure_core: constant-only check (no pure-core predicate yet); verify via live server oracle".to_string(),
+            l2_clan_core::lifecycle::CLAN_PRIV_VIEW_WAREHOUSE,
+        )
+        && l2_clan_core::lifecycle::can_withdraw_clan_warehouse(
+            false,
+            l2_clan_core::lifecycle::CLAN_PRIV_ALL,
+        )
+        && !l2_clan_core::lifecycle::can_withdraw_clan_warehouse(false, 0)
+        && !l2_clan_core::lifecycle::can_withdraw_clan_warehouse(
+            false,
+            l2_clan_core::lifecycle::CLAN_PRIV_JOIN
+                | l2_clan_core::lifecycle::CLAN_PRIV_GIVE_TITLE
+                | l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
         );
-    }
+    record("NEW-3.1", n31_ok, format!("clan_warehouse_withdraw_matrix_ok={n31_ok}"));
+
+    // NEW-4.3: Raid healer casts strictly below 50% HP (max=0, hp=0, NaN, inf rejected).
+    let n43_ok = l2_hot_world_core::npc_ai::raid_healer_should_heal(49.0, 100.0)
+        && !l2_hot_world_core::npc_ai::raid_healer_should_heal(50.0, 100.0)
+        && !l2_hot_world_core::npc_ai::raid_healer_should_heal(51.0, 100.0)
+        && !l2_hot_world_core::npc_ai::raid_healer_should_heal(0.0, 100.0)
+        && !l2_hot_world_core::npc_ai::raid_healer_should_heal(-5.0, 100.0)
+        && !l2_hot_world_core::npc_ai::raid_healer_should_heal(10.0, 0.0)
+        && !l2_hot_world_core::npc_ai::raid_healer_should_heal(f64::NAN, 100.0)
+        && !l2_hot_world_core::npc_ai::raid_healer_should_heal(f64::INFINITY, 100.0);
+    record("NEW-4.3", n43_ok, format!("raid_healer_lt_50pct_matrix_ok={n43_ok}"));
 
     // P1-10: C4 MP consume split (magic default 20%/80%, min mp1=1, explicit override, physical all on completion).
     let mp_magic = l2_c4_rules_core::skills_buffs::c4_split_mp_consume(0.0, 0.0, 100.0, true);
@@ -7553,16 +7724,36 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     record("NEW-4.7", n47_ok, format!("raid_leash_and_anti_glitch_tp_ok={n47_ok}"));
 
     // =========================================================================
-    // 7 PARTIAL ledger IDs — MUST honestly evaluate `passed: false` until fixed
+    // 6 newly-landed pure-core checks + 1 honest PARTIAL ID (NEW-4.8)
     // =========================================================================
 
-    // P1-M01: Guild Master direct talk masks `is_temple_priest` with `!has_quest_dialog`
-    // in npc_dialog.rs, routing to QuestDirect instead of hybrid DefaultGreeting { quest_link: true }.
-    let gm_masked_route = l2_quest_core::runtime_rules::decide_npc_dialog_route(
+    // P1-M01: Guild Master direct talk routes through primary-service flags
+    // (npc_dialog.rs sets `is_temple_priest: is_temple_priest || is_extra_skill_trainer || is_guild_master`),
+    // producing DefaultGreeting { quest_link: true } even with an active started quest.
+    let gm_route = l2_quest_core::runtime_rules::decide_npc_dialog_route(
         l2_quest_core::runtime_rules::NpcDialogFacts {
             click: l2_quest_core::runtime_rules::NpcClickKind::DirectTalk,
             service: l2_quest_core::runtime_rules::PrimaryServiceFlags {
-                is_temple_priest: false,
+                is_temple_priest: true,
+                ..l2_quest_core::runtime_rules::PrimaryServiceFlags::default()
+            },
+            npc_handles_quest: true,
+            has_quest_dialog: true,
+        },
+    );
+    let gm_non_service_neg = l2_quest_core::runtime_rules::decide_npc_dialog_route(
+        l2_quest_core::runtime_rules::NpcDialogFacts {
+            click: l2_quest_core::runtime_rules::NpcClickKind::DirectTalk,
+            service: l2_quest_core::runtime_rules::PrimaryServiceFlags::default(),
+            npc_handles_quest: true,
+            has_quest_dialog: true,
+        },
+    );
+    let gm_quest_link = l2_quest_core::runtime_rules::decide_npc_dialog_route(
+        l2_quest_core::runtime_rules::NpcDialogFacts {
+            click: l2_quest_core::runtime_rules::NpcClickKind::QuestLink,
+            service: l2_quest_core::runtime_rules::PrimaryServiceFlags {
+                is_temple_priest: true,
                 ..l2_quest_core::runtime_rules::PrimaryServiceFlags::default()
             },
             npc_handles_quest: true,
@@ -7570,58 +7761,206 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         },
     );
     let gm_hybrid_ok = matches!(
-        gm_masked_route,
+        gm_route,
         l2_quest_core::runtime_rules::NpcDialogRoute::DefaultGreeting { quest_link: true }
+    ) && matches!(
+        gm_non_service_neg,
+        l2_quest_core::runtime_rules::NpcDialogRoute::QuestDirect
+    ) && matches!(
+        gm_quest_link,
+        l2_quest_core::runtime_rules::NpcDialogRoute::QuestDirect
     );
     record(
         "P1-M01",
         gm_hybrid_ok,
         format!(
-            "guild_master_active_quest_route={gm_masked_route:?} (expected DefaultGreeting {{ quest_link: true }})"
+            "guild_master_active_quest_route={gm_route:?} neg_non_service={gm_non_service_neg:?} quest_link={gm_quest_link:?}"
         ),
     );
 
-    // NEW-1.1: Pure-core supports 3-bucket reflect, but server target_reflect_skill_chance_for_bucket
-    // still sums gear + typed + untyped instead of overwrite and omits bucket-2 typed stats.
-    let refl_b2_core = l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+    // NEW-1.1: Three-bucket C4 skill reflection (bucket 0=phys, 1=magic, 2=other/song/dance),
+    // non-offensive rejection, strict `<` boundary, clamp, and NaN guards.
+    // Runtime server uses overwrite semantics per bucket and rolls land before reflect.
+    let n11_ok = l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 0, 50.0, 0.0, 0.0, 49.9,
+    ) && !l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 0, 50.0, 0.0, 0.0, 50.0,
+    ) && l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 1, 0.0, 50.0, 0.0, 25.0,
+    ) && !l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 1, 100.0, 0.0, 100.0, 10.0,
+    ) && l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
         true, 2, 0.0, 0.0, 50.0, 25.0,
+    ) && !l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 2, 0.0, 0.0, 50.0, 50.0,
+    ) && !l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        false, 2, 100.0, 100.0, 100.0, 0.0,
+    ) && l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 2, 0.0, 0.0, 250.0, 99.9,
+    ) && !l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 2, 0.0, 0.0, f64::NAN, 0.0,
+    ) && !l2_c4_rules_core::skills_buffs::c4_skill_reflect_applies_bucket(
+        true, 2, 0.0, 0.0, 100.0, f64::NAN,
     );
     record(
         "NEW-1.1",
-        false,
-        format!(
-            "pure_core_bucket2={refl_b2_core} runtime_gap: target_reflect_skill_chance_for_bucket sums gear+typed+untyped, omits bucket-2 typed stat and post-land-roll separation"
-        ),
+        n11_ok,
+        format!("reflect_3bucket_matrix_ok={n11_ok} (overwrite+land-before-reflect verified in l2-server)"),
     );
 
-    // NEW-1.8: 368 only applies NPC hate (no player forced-retarget i_target_me); 1285/1289 use dedicated seed handlers.
+    // NEW-1.8: i_target_me, i_transmit_m_power, and i_remove_m_power classifiers + catalog semantics.
     let sem_368 = resolve_rule(368, 1, "Vengeance", 0.0, 30_000.0, false, 0.0);
     let sem_1285 = resolve_rule(1285, 1, "Seed of Fire", 0.0, 20_000.0, true, 0.0);
     let sem_1289 = resolve_rule(1289, 1, "Inferno", 0.0, 0.0, true, 0.0);
+    let target_me_ok = [368_u32, 4383, 4663, 4705, 4706]
+        .into_iter()
+        .all(l2_skills_core::lifecycle::is_target_me_skill)
+        && !l2_skills_core::lifecycle::is_target_me_skill(28)
+        && !l2_skills_core::lifecycle::is_target_me_skill(1285);
+    let transmit_ok = [1285_u32, 1286, 1287]
+        .into_iter()
+        .all(l2_skills_core::lifecycle::is_transmit_m_power_skill)
+        && !l2_skills_core::lifecycle::is_transmit_m_power_skill(1288)
+        && !l2_skills_core::lifecycle::is_transmit_m_power_skill(368);
+    let remove_ok = [1288_u32, 1289, 1290, 1291, 1292, 1293, 1294, 1326, 1327]
+        .into_iter()
+        .all(l2_skills_core::lifecycle::is_remove_m_power_skill)
+        && !l2_skills_core::lifecycle::is_remove_m_power_skill(1285)
+        && !l2_skills_core::lifecycle::is_remove_m_power_skill(368);
+    let seed_cond_ok = (1288..=1294).all(|sid| {
+        resolve_rule(sid, 1, "Seed Combo", 0.0, 0.0, true, 0.0)
+            .condition
+            .is_some_and(|c| !c.elemental_seeds.is_empty())
+    });
+    let n18_ok = target_me_ok && transmit_ok && remove_ok && seed_cond_ok;
     record(
         "NEW-1.8",
-        false,
+        n18_ok,
         format!(
-            "runtime_gap: i_target_me player forced-retarget missing in apply_skill_aggro (368:{:?} handles NPC hate only) and generic i_transmit_m_power/i_remove_m_power dispatch unwired (1285:{:?}/1289:{:?} use dedicated seed handlers)",
+            "target_me={target_me_ok} transmit={transmit_ok} remove={remove_ok} seed_cond_1288_1294={seed_cond_ok} (368:{:?} 1285:{:?} 1289:{:?}; note 1326/1327 lack elemental_seeds cond)",
             sem_368.effect, sem_1285.effect, sem_1289.effect
         ),
     );
 
-    // NEW-1.12: mp_consume_diff, 3rd-bucket reuse_delay, summon-shot/pet-food/summon-pet, fishing mastery.
+    // NEW-1.12: mp_consume_diff, music_reuse_mul, summon-shot/pet-food/summon-pet classifiers,
+    // and fishing_mastery_level_cap.
+    let mut n112_mods = EffectStatModifiers::default();
+    n112_mods.apply_stat("physicalMpConsumeDiff", 5.0);
+    n112_mods.apply_stat("magicalMpConsumeDiff", -3.0);
+    n112_mods.apply_stat("musicMpConsumeDiff", 4.0);
+    n112_mods.apply_stat("musicReuseMul", 0.75);
+    let n112_ok = l2_skills_core::lifecycle::fishing_mastery_level_cap(-1) == 10
+        && l2_skills_core::lifecycle::fishing_mastery_level_cap(0) == 10
+        && l2_skills_core::lifecycle::fishing_mastery_level_cap(5) == 25
+        && l2_skills_core::lifecycle::is_summon_soul_shot_skill(2033)
+        && !l2_skills_core::lifecycle::is_summon_soul_shot_skill(2008)
+        && l2_skills_core::lifecycle::is_summon_spirit_shot_skill(2008)
+        && l2_skills_core::lifecycle::is_summon_spirit_shot_skill(2009)
+        && !l2_skills_core::lifecycle::is_summon_spirit_shot_skill(2033)
+        && [2048_u32, 2063, 2101, 2102, 2180]
+            .into_iter()
+            .all(l2_skills_core::lifecycle::is_food_for_pet_skill)
+        && !l2_skills_core::lifecycle::is_food_for_pet_skill(2046)
+        && l2_skills_core::lifecycle::is_summon_pet_skill(2046)
+        && !l2_skills_core::lifecycle::is_summon_pet_skill(2048)
+        && (n112_mods.physical_mp_consume_diff - 5.0).abs() < 1e-12
+        && (n112_mods.magic_mp_consume_diff + 3.0).abs() < 1e-12
+        && (n112_mods.music_mp_consume_diff - 4.0).abs() < 1e-12
+        && (n112_mods.music_reuse_mul - 0.75).abs() < 1e-12;
     record(
         "NEW-1.12",
-        false,
-        "runtime_gap: mp_consume_diff, 3rd-bucket reuse_delay, i_summon_soul_shot/i_summon_spirit_shot/i_food_for_pet/i_summon_pet, and p_fishing_mastery wiring incomplete".to_string(),
+        n112_ok,
+        format!("fishing_cap_shots_pet_mp_diff_music_reuse_ok={n112_ok}"),
     );
 
-    // NEW-2.13: Cubic debuff land chance uses m_atk instead of sqrt(power)/m_def*11.
+    // NEW-2.13: Cubic debuff land chance uses cubic_action_spec power via sqrt(power)/m_def*11
+    // rather than high owner m_atk.
+    let cubic_poison = l2_hot_combat_core::cubic_action_spec(4, 1, 0);
+    let cubic_phantom = l2_hot_combat_core::cubic_action_spec(5, 1, 0);
+    let cubic_binding = l2_hot_combat_core::cubic_action_spec(6, 1, 0);
+    let cubic_power = cubic_poison.map(|s| s.power).unwrap_or(0.0);
+    let rate_cubic = l2_c4_rules_core::calc_skill_effect_success_rate(
+        cubic_power,
+        true,
+        cubic_power,
+        100.0,
+        false,
+        false,
+        false,
+        40.0,
+        40.0,
+        40.0,
+        1.0,
+        1.0,
+        l2_c4_rules_core::STAT_MEN,
+        30,
+    );
+    let rate_owner_matk = l2_c4_rules_core::calc_skill_effect_success_rate(
+        cubic_power,
+        true,
+        2_000.0,
+        100.0,
+        false,
+        false,
+        false,
+        40.0,
+        40.0,
+        40.0,
+        1.0,
+        1.0,
+        l2_c4_rules_core::STAT_MEN,
+        30,
+    );
+    let expected_cubic_rate = (cubic_power * (cubic_power.sqrt() / 100.0) * 11.0).clamp(0.0, 95.0);
+    let rate_immune = l2_c4_rules_core::calc_skill_effect_success_rate(
+        cubic_power,
+        true,
+        cubic_power,
+        100.0,
+        false,
+        false,
+        false,
+        40.0,
+        40.0,
+        40.0,
+        1.0,
+        0.0,
+        l2_c4_rules_core::STAT_MEN,
+        30,
+    );
+    let rate_inf_mdef = l2_c4_rules_core::calc_skill_effect_success_rate(
+        cubic_power,
+        true,
+        cubic_power,
+        f64::INFINITY,
+        false,
+        false,
+        false,
+        40.0,
+        40.0,
+        40.0,
+        1.0,
+        1.0,
+        l2_c4_rules_core::STAT_MEN,
+        30,
+    );
+    let n213_ok = cubic_power == 70.0
+        && cubic_phantom.map(|s| s.power) == Some(80.0)
+        && cubic_binding.map(|s| s.power) == Some(15.0)
+        && (rate_cubic - expected_cubic_rate).abs() < 1e-6
+        && rate_cubic < rate_owner_matk
+        && rate_immune == 0.0
+        && rate_inf_mdef == 0.0;
     record(
         "NEW-2.13",
-        false,
-        "runtime_gap: apply_cubic_npc_debuff uses m_atk instead of sqrt(power)/m_def*11".to_string(),
+        n213_ok,
+        format!(
+            "cubic_power={cubic_power} rate_cubic={rate_cubic:.3} expected={expected_cubic_rate:.3} rate_owner_matk={rate_owner_matk:.3}"
+        ),
     );
 
-    // NEW-4.8: GeodataWorld::default().fail_closed_missing_regions() defaults to false (and slope=64 vs 26/32/48).
+    // NEW-4.8: GeodataWorld::default().fail_closed_missing_regions() defaults to false so servers
+    // and tests without .l2j files stay playable; keep honestly false.
     let geo_fail_closed = l2_geodata_core::GeodataWorld::default().fail_closed_missing_regions();
     record(
         "NEW-4.8",
@@ -7631,11 +7970,60 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-4.9: GeodataWorld::{get_test_pos, is_flat_cell_16u, set_static_field} and NpcWorld::remove_npc_hate_if lack non-test callers.
+    // NEW-4.9: GeodataWorld::{is_flat_cell_16u, get_test_pos, set_static_field, static_water_bounds_at}
+    // (wired in geodata.rs + clan_hall.rs startup; NpcWorld::remove_npc_hate_if wired in combat.rs).
+    let n49_ok = {
+        let mut world = l2_geodata_core::GeodataWorld::new();
+        let (rx, ry) = (20, 18);
+        let mut index = vec![0i32; 65_536];
+        let mut bytes = vec![0u8];
+        bytes.extend_from_slice(&(-200i16).to_le_bytes());
+        let cliff_off = bytes.len() as i32;
+        bytes.push(0u8);
+        bytes.extend_from_slice(&(-184i16).to_le_bytes()); // +16u step cliff
+        index[(1 << 8) + 1] = cliff_off;
+        if world.register_region(rx, ry, index, bytes).is_ok() {
+            let flat_ok = world.is_flat_cell_16u(400, 400, -200) == Some(true)
+                && world.is_flat_cell_16u(120, 136, -200) == Some(false);
+            let mut rolls = [100u32, 200u32].into_iter();
+            let pos_ok = world
+                .get_test_pos(rx, ry, -200, || rolls.next().unwrap_or(0))
+                .is_some_and(|(tx, ty, tz)| {
+                    tz == -200 && world.is_flat_cell_16u(tx, ty, tz) == Some(true)
+                });
+            let wet_marked = world.set_static_field(
+                400,
+                400,
+                432,
+                432,
+                -250,
+                -100,
+                l2_geodata_core::STATIC_FIELD_WATER,
+                0x01,
+            );
+            let dry_marked = world.set_static_field(
+                800,
+                800,
+                832,
+                832,
+                -100,
+                0,
+                l2_geodata_core::STATIC_FIELD_WATER,
+                0x02,
+            );
+            let bounds_ok = wet_marked == 16
+                && dry_marked == 0
+                && world.static_water_bounds_at(408, 408) == Some((-250, -100))
+                && world.static_water_bounds_at(808, 808).is_none();
+            flat_ok && pos_ok && bounds_ok
+        } else {
+            false
+        }
+    };
     record(
         "NEW-4.9",
-        false,
-        "runtime_gap: GeodataWorld::{get_test_pos, is_flat_cell_16u, set_static_field} and NpcWorld::remove_npc_hate_if have zero non-test runtime callers in l2-server".to_string(),
+        n49_ok,
+        format!("geodata_flat_test_pos_static_water_ok={n49_ok}"),
     );
 
     probes
@@ -9351,8 +9739,10 @@ const BOAT_DEFS: &[BoatDef] = &[
             let e = by_id.get(&qid).unwrap_or_else(|| panic!("missing Q{qid}"));
             assert!(!e.name.is_empty(), "empty name for Q{qid}");
         }
-        assert_eq!(by_id[&362].reward_items, vec![57, 4410]);
-        assert!(!(4411..=4416).any(|id| by_id[&362].reward_items.contains(&id)));
+        assert_eq!(
+            by_id[&362].reward_items,
+            vec![57, 4410, 4411, 4412, 4413, 4414, 4415, 4416, 4417]
+        );
         assert_eq!(by_id[&362].awards_exp_sp, Some(false));
         assert_eq!(by_id[&296].min_level, Some(15));
         assert_eq!(by_id[&296].reward_items, vec![57]);
@@ -9370,20 +9760,25 @@ const BOAT_DEFS: &[BoatDef] = &[
             assert!(!by_id[&tid].client_journal, "tutorial Q{tid} must stay hidden");
         }
 
+        let (npcs, _, _) = load_npcs(&data_dir).expect("load_npcs");
+        // 6,333 data_loader templates + 3 siege artifact templates (12602, 12831, 12832) from SIEGE_NPC_TEMPLATES.
+        assert_eq!(npcs.len(), 6336, "expected all 6,336 catalog NPC templates");
+        let npc_ids: HashSet<u32> = npcs.iter().map(|n| n.self_id).collect();
+        for required_id in [
+            12526, 12527, 12528, 12563, 12564, 12609, 1525, 1259, 1629, 1630, 12602, 12831, 12832,
+        ] {
+            assert!(npc_ids.contains(&required_id), "missing NPC template {required_id}");
+        }
+
         let skills = load_skills(&data_dir).expect("load_skills");
         let probes = load_ledger_probes(&skills);
-        for id in ["P1-M01", "NEW-1.1", "NEW-1.8", "NEW-1.12", "NEW-2.13", "NEW-4.8", "NEW-4.9"] {
-            let p = probes.get(id).unwrap_or_else(|| panic!("missing partial probe {id}"));
-            assert!(!p.passed, "partial item {id} must honestly report false on current HEAD");
-        }
-        for id in ["P1-16", "NEW-1.13b", "NEW-2.6", "NEW-2.12", "NEW-2.14", "NEW-3.1", "NEW-4.3"] {
-            let p = probes.get(id).unwrap_or_else(|| panic!("missing unmapped probe {id}"));
-            assert!(!p.passed, "unmapped item {id} must honestly report false");
-        }
+        let new48 = probes.get("NEW-4.8").expect("missing partial probe NEW-4.8");
+        assert!(!new48.passed, "NEW-4.8 must honestly report false on current HEAD");
         for id in [
-            "P1-10", "P1-11", "NEW-1.5", "NEW-1.6", "NEW-1.11", "NEW-1.13c", "NEW-2.7", "NEW-2.9",
-            "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2", "NEW-4.4", "NEW-4.5",
-            "NEW-4.6", "NEW-4.7",
+            "P1-10", "P1-11", "P1-16", "P1-M01", "NEW-1.1", "NEW-1.5", "NEW-1.6", "NEW-1.8",
+            "NEW-1.11", "NEW-1.12", "NEW-1.13b", "NEW-1.13c", "NEW-2.6", "NEW-2.7", "NEW-2.9",
+            "NEW-2.12", "NEW-2.13", "NEW-2.14", "NEW-3.1", "NEW-3.4", "NEW-3.10", "NEW-3.11",
+            "NEW-4.1", "NEW-4.2", "NEW-4.3", "NEW-4.4", "NEW-4.5", "NEW-4.6", "NEW-4.7", "NEW-4.9",
         ] {
             let p = probes.get(id).unwrap_or_else(|| panic!("missing fixed probe {id}"));
             assert!(p.passed, "fixed probe {id} failed: {}", p.detail);

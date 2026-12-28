@@ -7323,9 +7323,10 @@ mod tests {
         let templates = load_npc_template_ids(&data_dir).expect("load npc templates");
         let sp_census = compute_spawn_census(&data_dir, &templates).expect("compute spawn census");
         let spawn_ids = &sp_census.all_spawn_ids;
-        let ok = verify_live_quest_npc_closure(&templates, spawn_ids, 41, 185, 0, 0)
+        // 186 declarative quest NPC references (includes Q296 drop target 394).
+        let ok = verify_live_quest_npc_closure(&templates, spawn_ids, 41, 186, 0, 0)
             .expect("all live declarative quest NPCs must resolve");
-        assert!(ok.contains("185/185") && ok.contains("41 quests"), "{ok}");
+        assert!(ok.contains("186/186") && ok.contains("41 quests"), "{ok}");
 
         // Negative controls: removing either a template or a static spawn for an active
         // declarative quest talk NPC or kill target NPC must fail closure verification.
@@ -7334,13 +7335,13 @@ mod tests {
         for sample_npc in [sample_talk_npc, sample_kill_npc] {
             let mut tpl_missing = templates.clone();
             tpl_missing.remove(&sample_npc);
-            let tpl_err = verify_live_quest_npc_closure(&tpl_missing, spawn_ids, 41, 185, 0, 0)
+            let tpl_err = verify_live_quest_npc_closure(&tpl_missing, spawn_ids, 41, 186, 0, 0)
                 .expect_err("missing template must fail closure");
             assert!(tpl_err.contains(&sample_npc.to_string()), "{tpl_err}");
 
             let mut sp_missing = spawn_ids.clone();
             sp_missing.remove(&sample_npc);
-            let sp_err = verify_live_quest_npc_closure(&templates, &sp_missing, 41, 185, 0, 0)
+            let sp_err = verify_live_quest_npc_closure(&templates, &sp_missing, 41, 186, 0, 0)
                 .expect_err("missing static spawn must fail closure");
             assert!(sp_err.contains(&sample_npc.to_string()), "{sp_err}");
         }

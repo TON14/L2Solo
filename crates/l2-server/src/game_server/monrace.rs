@@ -29,12 +29,15 @@ const MAX_BET_AMOUNT: u64 = 100_000_000;
 const MAX_TICKETS_PER_PLAYER_PER_RACE: usize = 64;
 
 pub(super) const RETURN_RATE_PCT: u64 = 70;
+#[cfg(test)]
 pub(super) const RESIDENCE_ID: i32 = 2;
 pub(super) const LANE_COUNT: usize = 8;
 pub(super) const RUNNER_COUNT: usize = 24;
 pub(super) const SPEED_STEPS: usize = 20;
 
+#[cfg(test)]
 pub(super) const ITEM_TICKET_SINGLE: u32 = 4443;
+#[cfg(test)]
 pub(super) const ITEM_TICKET_DOUBLE: u32 = 4444;
 
 const BETTING_DURATION_MS: u64 = 540_000;
@@ -159,6 +162,7 @@ impl RacePhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TicketKind {
     Single { lane: u8 },
+    #[cfg_attr(not(test), allow(dead_code))]
     Double { first: u8, second: u8 },
 }
 

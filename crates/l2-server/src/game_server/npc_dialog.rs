@@ -287,6 +287,7 @@ pub(super) enum BypassCommand {
 }
 
 impl BypassCommand {
+    #[cfg(test)]
     pub(super) const ALL: &'static [Self] = &[
         Self::Html,
         Self::Quest,
