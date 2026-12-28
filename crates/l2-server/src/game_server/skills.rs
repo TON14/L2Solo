@@ -5220,7 +5220,7 @@ fn apply_target_me_player_retarget(
         .get(&tconn)
         .and_then(|s| s.actor.as_ref().map(|a| a.level))
         .unwrap_or(1);
-    let lvl_diff = (caster_lvl - target_lvl).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    let lvl_diff = (target_lvl - caster_lvl).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
     if let Some(ts) = state.sessions.get_mut(&tconn) {
         ts.target_id = Some(player_id as i32);
     }
@@ -15364,11 +15364,15 @@ mod tests {
         let (_minimal, _store, mut state, player_id, _mob_id) = mystic_test_world(1000.0, 50);
         let tconn = 2u64;
         let target_id = player_id + 100;
+        if let Some(a) = state.sessions.get_mut(&1).unwrap().actor.as_mut() {
+            a.level = 70;
+        }
         let mut ts = ConnSession::new([0u8; 8]);
         ts.phase = ConnPhase::InWorld;
         ts.actor = state.sessions[&1].actor.clone();
         if let Some(a) = ts.actor.as_mut() {
             a.char_id = i64::from(target_id);
+            a.level = 50;
         }
         state.sessions.insert(tconn, ts);
         state.char_to_conn.insert(i64::from(target_id), tconn);
@@ -15401,10 +15405,19 @@ mod tests {
         let mut out = Vec::new();
         apply_target_me_player_retarget(&world_data, &mut state, player_id, target_id, 4705, true, &mut out);
         assert_eq!(state.sessions[&tconn].target_id, Some(player_id as i32));
-        assert!(
-            out.iter().any(|c| matches!(c, OutboundCmd::Send(cid, b) if *cid == tconn && b.get(2) == Some(&0xa6))),
-            "forced retarget must send MyTargetSelected (0xa6) to target"
+        let dest_pkt = out
+            .iter()
+            .find_map(|c| match c {
+                OutboundCmd::Send(cid, b) if *cid == tconn && b.get(2) == Some(&0xa6) => Some(b),
+                _ => None,
+            })
+            .expect("forced retarget must send MyTargetSelected (0xa6) to target");
+        assert_eq!(
+            i32::from_le_bytes(dest_pkt[3..7].try_into().unwrap()),
+            player_id as i32
         );
+        // C4 MyTargetSelected lvl_diff = viewer_level (50) - target_level (70) = -20.
+        assert_eq!(i16::from_le_bytes(dest_pkt[7..9].try_into().unwrap()), -20);
         // Peace-zone negative control (Giran town center).
         state.sessions.get_mut(&tconn).unwrap().target_id = None;
         let _ = state.hot_world.set_position(player_id, 82698.0, 148638.0, -3473.0);

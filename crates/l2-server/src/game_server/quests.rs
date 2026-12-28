@@ -2850,11 +2850,11 @@ pub(super) fn on_npc_kill(
     }
 
     // Q350 Soul Crystal absorption on death: ONLY when primed by skill 2096 on this mob,
-    // eligible under Normal (last-hitter only) vs Boss (primed participants) rules,
+    // within TTL, eligible under Normal (last-hitter only) vs Boss (primed participants) rules,
     // and player has Q350 started or carries an unequipped eligible Soul Crystal.
+    // Check eligibility BEFORE consuming the prime entry (so Boss primers are not wasted).
     if l2_quest_core::soul_crystal::is_soul_crystal_mob(npc_id)
         && let Some(npc_obj_id) = hook.npc_object_id
-        && take_soul_crystal_prime_for_kill(state, npc_obj_id, npc_id, char_id, hook.is_party_credit)
     {
         let q350_started = state
             .sessions
@@ -2862,7 +2862,17 @@ pub(super) fn on_npc_kill(
             .and_then(|s| quest_record(&s.quest_states, 350))
             .is_some_and(|r| r.state == "started");
         let has_crystal = !eligible_soul_crystals(store, char_id).is_empty();
-        if q350_started || has_crystal {
+        let now_ms = state.wall_clock.now_ms();
+        if (q350_started || has_crystal)
+            && take_soul_crystal_prime_for_kill(
+                state,
+                npc_obj_id,
+                npc_id,
+                char_id,
+                hook.is_party_credit,
+                now_ms,
+            )
+        {
             let _ = apply_soul_crystal_absorption(
                 world_data, store, state, conn_id, npc_id, outbound,
             );
@@ -2937,45 +2947,28 @@ pub(super) fn on_npc_skill_hit_player(
     sync_quest_list_after_hook(store, char_id, state, conn_id, &before_active, outbound);
 }
 
-#[derive(Clone, Debug)]
-struct SoulCrystalPrimeEntry {
-    npc_self_id: i32,
-    primed_at_ms: u64,
-    primers: HashSet<i64>,
-}
-
 const SOUL_CRYSTAL_PRIME_TTL_MS: u64 = 5 * 60_000;
 
-fn soul_crystal_primes() -> &'static Mutex<HashMap<(usize, u32), SoulCrystalPrimeEntry>> {
-    static PRIMES: std::sync::OnceLock<Mutex<HashMap<(usize, u32), SoulCrystalPrimeEntry>>> =
-        std::sync::OnceLock::new();
-    PRIMES.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// Records that `char_id` primed `npc_object_id` with Soul Crystal skill `2096` at `<= 50%` HP.
-/// Keyed by `(world_addr, npc_object_id)` so isolated worlds/tests stay disjoint without mutating `NpcWorld`.
 pub(super) fn prime_soul_crystal_target(
-    state: &WorldState,
+    state: &mut WorldState,
     npc_object_id: u32,
     npc_self_id: i32,
     char_id: i64,
     now_ms: u64,
 ) {
-    let world_key = std::ptr::from_ref(&state.npc_world) as usize;
-    let Ok(mut map) = soul_crystal_primes().lock() else {
-        return;
-    };
-    if map.len() > 1024 {
-        map.retain(|_, entry| now_ms.saturating_sub(entry.primed_at_ms) < SOUL_CRYSTAL_PRIME_TTL_MS);
-    }
-    let entry = map
-        .entry((world_key, npc_object_id))
-        .or_insert_with(|| SoulCrystalPrimeEntry {
+    let entry = state
+        .npc_world
+        .soul_crystal_primes
+        .entry(npc_object_id)
+        .or_insert_with(|| super::npc_world::SoulCrystalPrimeEntry {
             npc_self_id,
             primed_at_ms: now_ms,
             primers: HashSet::new(),
         });
-    if entry.npc_self_id != npc_self_id {
+    if entry.npc_self_id != npc_self_id
+        || now_ms.saturating_sub(entry.primed_at_ms) >= SOUL_CRYSTAL_PRIME_TTL_MS
+    {
         entry.npc_self_id = npc_self_id;
         entry.primers.clear();
     }
@@ -2983,45 +2976,45 @@ pub(super) fn prime_soul_crystal_target(
     entry.primers.insert(char_id);
 }
 
-/// Consumes priming eligibility on mob death: `Normal` mobs credit the last-hitter only;
-/// `Boss` targets allow each primed player once.
+/// Consumes priming eligibility on mob death (enforcing TTL): `Normal` mobs credit the
+/// last-hitter only; `Boss` targets allow each primed player once.
 fn take_soul_crystal_prime_for_kill(
-    state: &WorldState,
+    state: &mut WorldState,
     npc_object_id: u32,
     npc_self_id: i32,
     char_id: i64,
     is_party_credit: bool,
+    now_ms: u64,
 ) -> bool {
     use l2_quest_core::soul_crystal::{soul_crystal_rule, SoulCrystalTargetRule};
     let Some(rule) = soul_crystal_rule(npc_self_id) else {
         return false;
     };
-    let world_key = std::ptr::from_ref(&state.npc_world) as usize;
-    let Ok(mut map) = soul_crystal_primes().lock() else {
+    let map = &mut state.npc_world.soul_crystal_primes;
+    if let Some(entry) = map.get(&npc_object_id)
+        && (entry.npc_self_id != npc_self_id
+            || now_ms.saturating_sub(entry.primed_at_ms) >= SOUL_CRYSTAL_PRIME_TTL_MS)
+    {
+        map.remove(&npc_object_id);
         return false;
-    };
+    }
     match rule {
         SoulCrystalTargetRule::Normal { .. } => {
             if is_party_credit {
                 return false;
             }
-            let Some(entry) = map.remove(&(world_key, npc_object_id)) else {
+            let Some(entry) = map.remove(&npc_object_id) else {
                 return false;
             };
-            entry.npc_self_id == npc_self_id && entry.primers.contains(&char_id)
+            entry.primers.contains(&char_id)
         }
         SoulCrystalTargetRule::Boss { .. } => {
-            let key = (world_key, npc_object_id);
-            let Some(entry) = map.get_mut(&key) else {
+            let Some(entry) = map.get_mut(&npc_object_id) else {
                 return false;
             };
-            if entry.npc_self_id != npc_self_id {
-                map.remove(&key);
-                return false;
-            }
             let hit = entry.primers.remove(&char_id);
             if entry.primers.is_empty() {
-                map.remove(&key);
+                map.remove(&npc_object_id);
             }
             hit
         }
@@ -8306,10 +8299,32 @@ mod tests {
         assert_eq!(item_count(&rt, char_id, 4630), 1, "unprimed kill must not absorb");
 
         let primed_obj = 777002u32;
-        prime_soul_crystal_target(&st, primed_obj, 588, char_id, 100_000);
-        assert!(!take_soul_crystal_prime_for_kill(&st, primed_obj, 588, char_id, true), "Normal mob must ignore party credit");
-        assert!(take_soul_crystal_prime_for_kill(&st, primed_obj, 588, char_id, false), "Normal mob must credit primed last-hitter once");
-        assert!(!take_soul_crystal_prime_for_kill(&st, primed_obj, 588, char_id, false), "prime must be consumed on death");
+        prime_soul_crystal_target(&mut st, primed_obj, 588, char_id, 100_000);
+        assert!(!take_soul_crystal_prime_for_kill(&mut st, primed_obj, 588, char_id, true, 101_000), "Normal mob must ignore party credit");
+        assert!(take_soul_crystal_prime_for_kill(&mut st, primed_obj, 588, char_id, false, 101_000), "Normal mob must credit primed last-hitter once");
+        assert!(!take_soul_crystal_prime_for_kill(&mut st, primed_obj, 588, char_id, false, 101_000), "prime must be consumed on death");
+
+        // Negative control: expired priming entry must be rejected and dropped on TTL boundary.
+        let expired_obj = 777003u32;
+        prime_soul_crystal_target(&mut st, expired_obj, 588, char_id, 100_000);
+        assert!(
+            !take_soul_crystal_prime_for_kill(
+                &mut st,
+                expired_obj,
+                588,
+                char_id,
+                false,
+                100_000 + SOUL_CRYSTAL_PRIME_TTL_MS,
+            ),
+            "expired Soul Crystal prime must not absorb"
+        );
+        assert!(!st.npc_world.soul_crystal_primes.contains_key(&expired_obj));
+
+        // Cleanup check: remove_npc_runtime_state drops priming state.
+        let removed_obj = 777004u32;
+        prime_soul_crystal_target(&mut st, removed_obj, 588, char_id, 100_000);
+        st.npc_world.remove_npc_runtime_state(removed_obj);
+        assert!(!st.npc_world.soul_crystal_primes.contains_key(&removed_obj));
 
         // Verify Q605 betrayal downgrade: tier 3 -> Started cond=3 with tier-2 mark; tier 1 -> Created.
         let mut mctx_t3 = l2_quest_core::mid_quest::MidQuestContext {

@@ -4291,7 +4291,7 @@ mod tests {
                 face: 0,
                 hair: 0,
                 hair_color: 0,
-                level: 20,
+                level: 21,
                 hp: 200.0,
                 max_hp: 200.0,
                 mp: 100.0,
