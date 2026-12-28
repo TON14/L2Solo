@@ -3802,6 +3802,127 @@
           "l2solo-js-datacache"
         ]
       }
+    },
+    {
+      "id": "entry-member-insufficient",
+      "ruleId": "rift.passage_access",
+      "arithmetic": "boolean+integer+state",
+      "inputs": {
+        "bracket": "recruit",
+        "isInParty": true,
+        "isLeader": true,
+        "alreadyInRift": false,
+        "memberLevels": [
+          25,
+          30
+        ],
+        "allAlive": true,
+        "fragmentsHeld": 21,
+        "memberFragments": [
+          21,
+          20
+        ]
+      },
+      "expected": {
+        "ok": false,
+        "cost": null,
+        "error": "insufficient_fragments"
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-rust-quest-second-prof",
+          "l2solo-js-datacache"
+        ]
+      }
+    },
+    {
+      "id": "entry-all-rooms-occupied",
+      "ruleId": "rift.passage_access",
+      "arithmetic": "boolean+integer+state",
+      "inputs": {
+        "bracket": "recruit",
+        "isInParty": true,
+        "isLeader": true,
+        "alreadyInRift": false,
+        "memberLevels": [
+          25,
+          30
+        ],
+        "allAlive": true,
+        "fragmentsHeld": 21,
+        "occupiedMask": 255
+      },
+      "expected": {
+        "ok": false,
+        "cost": null,
+        "error": "all_rooms_occupied"
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-rust-quest-second-prof",
+          "l2solo-js-datacache"
+        ]
+      }
+    },
+    {
+      "id": "gatekeeper-ids",
+      "ruleId": "rift.passage_access",
+      "arithmetic": "data_census+boolean",
+      "inputs": {
+        "ids": [
+          12900,
+          12901,
+          12909,
+          12954,
+          12955
+        ]
+      },
+      "expected": {
+        "gatekeeperMatch": [
+          false,
+          true,
+          true,
+          true,
+          false
+        ]
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-rust-quest-second-prof",
+          "l2solo-js-datacache"
+        ]
+      }
+    },
+    {
+      "id": "room-jump-boss-chance-boundary",
+      "ruleId": "rift.passage_access",
+      "arithmetic": "integer+boolean+state",
+      "inputs": {
+        "bracket": "commander",
+        "partyId": 8,
+        "nowMs": 1000,
+        "initialRng": 0,
+        "bossRng": 0.2,
+        "normalRng": 0.5
+      },
+      "expected": {
+        "initialRoom": 0,
+        "firstChangeIsBoss": false,
+        "firstChangeRoom": 4,
+        "secondChangeRejected": true,
+        "rotationsBeforeExpiry": 4,
+        "expiredOnFifthTick": true
+      },
+      "provenance": {
+        "method": "reference_formula",
+        "citationIds": [
+          "l2solo-rust-quest-second-prof",
+          "l2solo-js-datacache"
+        ]
+      }
     }
   ]
 }

@@ -450,6 +450,7 @@ pub enum RiftChangeRoomError {
     AlreadyChangedRoom,
     NotInRift,
     NotPartyLeader,
+    NoFreeRoomAvailable,
 }
 
 impl RiftChangeRoomError {
@@ -458,6 +459,9 @@ impl RiftChangeRoomError {
             Self::AlreadyChangedRoom => "Your party has already changed rooms once in this Rift.",
             Self::NotInRift => "Your party is not currently inside the Dimensional Rift.",
             Self::NotPartyLeader => "Only the party leader may change rooms.",
+            Self::NoFreeRoomAvailable => {
+                "No other room is currently available in this Rift bracket."
+            }
         }
     }
 }
@@ -552,7 +556,9 @@ impl RiftRoomState {
     }
 
     /// Changes rooms at most once per Rift entry (`1x change-room` invariant),
-    /// skipping any room locked in `occupied_mask`.
+    /// skipping any room locked in `occupied_mask`. Returns
+    /// [`RiftChangeRoomError::NoFreeRoomAvailable`] without consuming the 1x
+    /// jump when no other room in the bracket is free.
     pub fn try_change_room_available(
         &mut self,
         now_ms: i64,
@@ -563,8 +569,10 @@ impl RiftRoomState {
         if self.changed_room_once {
             return Err(RiftChangeRoomError::AlreadyChangedRoom);
         }
+        let Some(mv) = self.select_next_room_available(room_rng, boss_rng, occupied_mask) else {
+            return Err(RiftChangeRoomError::NoFreeRoomAvailable);
+        };
         self.changed_room_once = true;
-        let mv = self.select_next_room_available(room_rng, boss_rng, occupied_mask);
         self.room_index = mv.room_index;
         self.in_boss_room = mv.is_boss_room;
         self.next_rotate_ms = now_ms.saturating_add(self.room_duration_ms);
@@ -577,7 +585,8 @@ impl RiftRoomState {
     }
 
     /// Advances the room timer, skipping rooms already locked in `occupied_mask`.
-    /// Expires cleanly after `max_rotations`.
+    /// Expires cleanly after `max_rotations`. Leaves the current room intact
+    /// (`Unchanged`) if no other room in the bracket is currently free.
     pub fn tick_timer_available(
         &mut self,
         now_ms: i64,
@@ -591,8 +600,10 @@ impl RiftRoomState {
         if self.rotation_count >= self.max_rotations {
             return RiftTickOutcome::Expired;
         }
+        let Some(mv) = self.select_next_room_available(room_rng, boss_rng, occupied_mask) else {
+            return RiftTickOutcome::Unchanged;
+        };
         self.rotation_count = self.rotation_count.saturating_add(1);
-        let mv = self.select_next_room_available(room_rng, boss_rng, occupied_mask);
         self.room_index = mv.room_index;
         self.in_boss_room = mv.is_boss_room;
         self.next_rotate_ms = now_ms.saturating_add(self.room_duration_ms);
@@ -604,28 +615,26 @@ impl RiftRoomState {
         room_rng: f64,
         boss_rng: f64,
         occupied_mask: u16,
-    ) -> RiftRoomMove {
+    ) -> Option<RiftRoomMove> {
         let br = clamp_unit_rng(boss_rng);
         let boss_free = (occupied_mask & (1u16 << RIFT_BOSS_ROOM_INDEX)) == 0;
         if !self.in_boss_room && boss_free && br < RIFT_BOSS_ROOM_CHANCE {
-            return RiftRoomMove {
+            return Some(RiftRoomMove {
                 room_index: RIFT_BOSS_ROOM_INDEX,
                 is_boss_room: true,
                 coords: self.bracket.room_coords(RIFT_BOSS_ROOM_INDEX),
-            };
+            });
         }
         let rr = clamp_unit_rng(room_rng);
         let start = ((rr * RIFT_STANDARD_ROOMS as f64) as usize).min(RIFT_STANDARD_ROOMS - 1);
-        // Prefer another unoccupied standard room; if none remain, keep current room.
         let next = (0..RIFT_STANDARD_ROOMS)
             .map(|offset| (start + offset) % RIFT_STANDARD_ROOMS)
-            .find(|&idx| idx != self.room_index && (occupied_mask & (1u16 << idx)) == 0)
-            .unwrap_or(self.room_index);
-        RiftRoomMove {
+            .find(|&idx| idx != self.room_index && (occupied_mask & (1u16 << idx)) == 0)?;
+        Some(RiftRoomMove {
             room_index: next,
             is_boss_room: next == RIFT_BOSS_ROOM_INDEX,
             coords: self.bracket.room_coords(next),
-        }
+        })
     }
 }
 
@@ -737,6 +746,29 @@ mod tests {
         assert!(!mv.is_boss_room);
         assert_ne!(mv.room_index, 0);
         assert_ne!(mv.room_index, 1);
+
+        // When ALL other rooms (including boss chamber) are occupied, change-room rejects
+        // without consuming changed_room_once, and tick_timer returns Unchanged without rotating.
+        let mut full_r = RiftRoomState::new_entry(RiftBracket::Recruit, 3, 1000, 0.0);
+        let all_others = ((1u16 << RIFT_ROOMS_PER_BRACKET) - 1) & !(1u16 << full_r.room_index);
+        assert_eq!(
+            full_r.try_change_room_available(2000, 0.5, 0.01, all_others),
+            Err(RiftChangeRoomError::NoFreeRoomAvailable)
+        );
+        assert!(!full_r.changed_room_once, "rejected change-room must not consume 1x jump");
+        assert_eq!(full_r.room_index, 0);
+        assert_eq!(
+            full_r.tick_timer_available(1000 + RIFT_ROOM_DURATION_MS + 1, 0.5, 0.01, all_others),
+            RiftTickOutcome::Unchanged
+        );
+        assert_eq!(full_r.room_index, 0);
+        assert_eq!(full_r.rotation_count, 0);
+
+        // Boss chamber chance boundary: 0.20 must NOT enter boss chamber under C4 0.15 chance.
+        let mut b_r = RiftRoomState::new_entry(RiftBracket::Recruit, 4, 1000, 0.0);
+        let mv_b = b_r.try_change_room_available(2000, 0.5, 0.20, 0).unwrap();
+        assert!(!mv_b.is_boss_room);
+        assert_ne!(mv_b.room_index, RIFT_BOSS_ROOM_INDEX);
     }
 
     #[test]

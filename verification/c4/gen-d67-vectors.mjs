@@ -1177,11 +1177,22 @@ function buildD67Siege(ctx) {
     ['entry-member-dead', { bracket: 'recruit', isInParty: true, isLeader: true, alreadyInRift: false, memberLevels: [25, 30], allAlive: false, fragmentsHeld: 21 }, { ok: false, cost: null, error: 'member_dead' }],
     ['entry-level-out', { bracket: 'recruit', isInParty: true, isLeader: true, alreadyInRift: false, memberLevels: [25, 45], allAlive: true, fragmentsHeld: 21 }, { ok: false, cost: null, error: 'level_out_of_range' }],
     ['entry-low-fragments', { bracket: 'hero', isInParty: true, isLeader: true, alreadyInRift: false, memberLevels: [75, 78], allAlive: true, fragmentsHeld: 35 }, { ok: false, cost: null, error: 'insufficient_fragments' }],
+    ['entry-member-insufficient', { bracket: 'recruit', isInParty: true, isLeader: true, alreadyInRift: false, memberLevels: [25, 30], allAlive: true, fragmentsHeld: 21, memberFragments: [21, 20] }, { ok: false, cost: null, error: 'insufficient_fragments' }],
+    ['entry-all-rooms-occupied', { bracket: 'recruit', isInParty: true, isLeader: true, alreadyInRift: false, memberLevels: [25, 30], allAlive: true, fragmentsHeld: 21, occupiedMask: 255 }, { ok: false, cost: null, error: 'all_rooms_occupied' }],
   ]) pushM('rift.passage_access', id, inp, exp, 'boolean+integer+state', riftCits);
+  pushM('rift.passage_access', 'gatekeeper-ids', { ids: [12900, 12901, 12909, 12954, 12955] }, { gatekeeperMatch: [false, true, true, true, false] }, 'data_census+boolean', riftCits);
   pushM('rift.passage_access', 'room-jump-and-rotation', { bracket: 'commander', partyId: 7, nowMs: 1000, initialRng: 0.0, bossRng: 0.1, normalRng: 0.9 }, {
     initialRoom: 0,
     firstChangeIsBoss: true,
     firstChangeRoom: 8,
+    secondChangeRejected: true,
+    rotationsBeforeExpiry: 4,
+    expiredOnFifthTick: true,
+  }, 'integer+boolean+state', riftCits);
+  pushM('rift.passage_access', 'room-jump-boss-chance-boundary', { bracket: 'commander', partyId: 8, nowMs: 1000, initialRng: 0.0, bossRng: 0.2, normalRng: 0.5 }, {
+    initialRoom: 0,
+    firstChangeIsBoss: false,
+    firstChangeRoom: 4,
     secondChangeRejected: true,
     rotationsBeforeExpiry: 4,
     expiredOnFifthTick: true,

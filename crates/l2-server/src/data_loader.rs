@@ -7559,15 +7559,24 @@ pub fn load_npc_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadErr
 
 /// Loads dynamic Dimensional Rift room spawn blueprints (`c4_dimensional_rift.json`).
 /// Kept separate from static `npc_spawns` so empty Rift chambers do not idle at boot
-/// and reset cleanly per party run.
+/// and reset cleanly per party run. Fails loudly if the catalog file is missing or malformed.
 pub fn load_rift_room_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadError> {
-    let mut out = Vec::with_capacity(54);
     let p = data_dir.join("Npcs").join("Spawns").join("c4_dimensional_rift.json");
-    if p.exists() {
-        if let Some(arr) = read_json_file(&p)?.as_array() {
-            parse_spawn_areas(arr, &mut out);
-        }
+    if !p.exists() {
+        return Err(DataLoadError::Io {
+            path: p,
+            message: "required Dimensional Rift spawn catalog is missing".to_string(),
+        });
     }
+    let val = read_json_file(&p)?;
+    let Some(arr) = val.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of spawn areas".to_string(),
+        });
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    parse_spawn_areas(arr, &mut out);
     Ok(out)
 }
 
