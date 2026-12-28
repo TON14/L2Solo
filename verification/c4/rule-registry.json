@@ -67707,7 +67707,7 @@
       ]
     },
     "oracle-vectors/manor-fishing-rift.json": {
-      "sha256": "733038920cdcee22b48ad09d04c9e00a740c86a1c914ae4d3a5b911f61d36ac1",
+      "sha256": "735fb93623ec83bee432d74e74076c0d3fd0957a4cbddc7c95935934fb111c1b",
       "rules": [
         "manor.seed_catalog",
         "manor.sow_chance",
@@ -68567,7 +68567,7 @@
       ]
     },
     "oracle-vectors/shop-tax.json": {
-      "sha256": "73a841a4e03339a89c719177c3a9937cf9a1aaf442b9ecb106fdf29fe9e1f1e7",
+      "sha256": "55a5eec8e500d249c1aca66109090257ce6929d75535dcdf4bd9681bd0f94e23",
       "rules": [
         "shop.castle_tax"
       ],
@@ -68607,7 +68607,7 @@
       ]
     },
     "oracle-vectors/siege-rules.json": {
-      "sha256": "062af90362f19ca269e84b4675fa60ce5af567865bc2fe72565f82da65198ddc",
+      "sha256": "b94c7c322383d4fbb3678b2f2225d4bd30f0f93410b1bf785ff5b3a09d3850eb",
       "rules": [
         "siege.registration_eligibility",
         "siege.side_and_participant",

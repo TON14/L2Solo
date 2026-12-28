@@ -753,12 +753,19 @@ pub(super) fn on_npc_talk_clan_hall(
             } else {
                 String::new()
             };
+            let is_owner = actor_clan_id > 0 && row.owner_clan_id == actor_clan_id;
+            let warehouse_links = if is_owner {
+                "<a action=\"bypass -h warehouse clan-deposit\">Clan Warehouse: Deposit item</a><br>\
+                 <a action=\"bypass -h warehouse clan-withdraw\">Clan Warehouse: Withdraw item</a><br>"
+            } else {
+                ""
+            };
             format!(
                 "{} ({}, Grade {})<br>Owner Clan ID: {}<br>HP Regen x{:.2} (Lv {}){} | MP Regen x{:.2} (Lv {}) | EXP Restore {}% (Lv {}) | Support Lv {} | Teleport Lv {} | Items Lv {}<br>\
                  <a action=\"bypass -h clan-hall support {}\">Support magic</a><br>\
                  <a action=\"bypass -h clan-hall teleport {}\">Teleport destinations</a><br>\
                  <a action=\"bypass -h clan-hall items {}\">Item creation</a><br>\
-                 {}<a action=\"bypass -h clan-hall banish {}\">Banish outsiders</a><br>\
+                 {}{}<a action=\"bypass -h clan-hall banish {}\">Banish outsiders</a><br>\
                  <a action=\"bypass -h clan-hall leave {}\">Teleport to town</a><br>\
                  <a action=\"bypass -h clan-hall door {}\">Toggle Door</a>{}",
                 def.name,
@@ -778,8 +785,7 @@ pub(super) fn on_npc_talk_clan_hall(
                 def.id,
                 def.id,
                 def.id,
-                if actor_clan_id > 0
-                    && row.owner_clan_id == actor_clan_id
+                if is_owner
                     && row.item_level > 0
                     && active
                     && i32::try_from(npc_self_id).is_ok_and(|id| {
@@ -790,6 +796,7 @@ pub(super) fn on_npc_talk_clan_hall(
                 } else {
                     ""
                 },
+                warehouse_links,
                 def.id,
                 def.id,
                 def.id,
@@ -3120,6 +3127,101 @@ mod tests {
         assert!(html.contains(&format!("HP Regen x{:.2}", 1.0 + hp_lvl as f64 / 100.0)), "html={html}");
         assert!(html.contains(&format!("MP Regen x{:.2}", 1.0 + mp_lvl as f64 / 100.0)), "html={html}");
         assert!(html.contains(&format!("EXP Restore {exp_lvl}%")), "html={html}");
+        // Owner sees Clan Warehouse links only (no personal warehouse links).
+        assert!(html.contains("bypass -h warehouse clan-deposit"), "owner html={html}");
+        assert!(html.contains("bypass -h warehouse clan-withdraw"), "owner html={html}");
+        assert!(!html.contains("bypass -h warehouse deposit"), "CH manager must not show personal deposit: {html}");
+        assert!(!html.contains("bypass -h warehouse withdraw"), "CH manager must not show personal withdraw: {html}");
+
+        // Non-owner does not see Clan Warehouse or personal warehouse links.
+        let other_leader_view = {
+            let mut st = runtime.store.lock().unwrap();
+            st.ensure_account("headless_ch_no", "pw").unwrap();
+            let other_leader = st
+                .create_character(NewCharacterSpec {
+                    username: "headless_ch_no".to_string(),
+                    name: "NonOwnerLead".to_string(),
+                    class_id: 0,
+                    race: 0,
+                    sex: 0,
+                    face: 0,
+                    hair: 0,
+                    hair_color: 0,
+                    level: 20,
+                    hp: 100.0,
+                    max_hp: 100.0,
+                    mp: 50.0,
+                    max_mp: 50.0,
+                    cp: 50.0,
+                    max_cp: 50.0,
+                    loc_x: 0,
+                    loc_y: 0,
+                    loc_z: 0,
+                    starter_items: vec![],
+                    starter_skills: vec![],
+                    starter_shortcuts: vec![],
+                })
+                .unwrap();
+            let _ = st.create_clan("OtherNonOwner", other_leader.id).unwrap();
+            let rec = st.character_by_id(other_leader.id).unwrap();
+            build_user_info_and_view(&rec, &runtime.world_data, 0).1
+        };
+        let non_owner_conn = 99u64;
+        let mut s_no = ConnSession::new([0u8; 8]);
+        s_no.phase = ConnPhase::InWorld;
+        s_no.actor = Some(other_leader_view);
+        state.sessions.insert(non_owner_conn, s_no);
+        out.clear();
+        assert!(on_npc_talk_clan_hall(
+            &runtime.world_data,
+            &runtime.store,
+            &mut state,
+            non_owner_conn,
+            mgr_obj,
+            def_a.manager_ids[0],
+            &mut out
+        ));
+        let non_owner_html = out
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(99, framed) => {
+                    let body = l2_c4_protocol::framing::unframe_body(framed).ok()?;
+                    (body.first() == Some(&0x0f))
+                        .then(|| {
+                            let mut r = l2_c4_protocol::wire::PacketReader::new(body);
+                            let _ = r.read_d().ok()?;
+                            r.read_s().ok()
+                        })
+                        .flatten()
+                }
+                _ => None,
+            })
+            .next()
+            .expect("non-owner manager HTML");
+        state.sessions.remove(&non_owner_conn);
+        assert!(!non_owner_html.contains("bypass -h warehouse clan-deposit"), "non-owner must not see clan deposit: {non_owner_html}");
+        assert!(!non_owner_html.contains("bypass -h warehouse clan-withdraw"), "non-owner must not see clan withdraw: {non_owner_html}");
+        assert!(!non_owner_html.contains("bypass -h warehouse deposit"), "non-owner must not see personal deposit: {non_owner_html}");
+        assert!(!non_owner_html.contains("bypass -h warehouse withdraw"), "non-owner must not see personal withdraw: {non_owner_html}");
+
+        // Verify all 30 C4 Clan Hall Manager NPC IDs are loaded and unique.
+        let mut mgr_ids: Vec<u32> = runtime
+            .world_data
+            .clan_halls
+            .iter()
+            .flat_map(|h| h.manager_ids.iter().copied())
+            .collect();
+        mgr_ids.sort_unstable();
+        mgr_ids.dedup();
+        assert_eq!(mgr_ids.len(), 30, "expected 30 unique C4 clan hall managers");
+        assert!(mgr_ids.contains(&12562) && mgr_ids.contains(&12844) && mgr_ids.contains(&12887));
+        for id in (12833..=12837)
+            .chain(12846..=12854)
+            .chain(12861..=12863)
+            .chain(12889..=12898)
+        {
+            assert!(mgr_ids.contains(&id), "missing CH manager {id}");
+        }
     }
 
     #[test]

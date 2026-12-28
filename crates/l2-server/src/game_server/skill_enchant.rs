@@ -28,6 +28,9 @@ use super::*;
 const CONSOLE_SKILL_ENCHANT_SUCCESS: i32 = 1440;
 const CONSOLE_SKILL_ENCHANT_FAIL: i32 = 1441;
 const ENCHANT_BOOK_REQ_TYPE: i32 = 4;
+/// Additional C4 NPCs that offer skill enchanting via their base dialog despite
+/// using the `Citizen` template kind (Lich King Icarus `7835`, Dark Knight Mordred `8582`).
+const EXTRA_SKILL_ENCHANT_NPC_IDS: &[u32] = &[7835, 8582];
 
 fn skill_base_max_and_mp(world_data: &LoadedWorldData, skill_id: u32) -> Option<(i32, bool, String)> {
     let def = world_data.skill_def(skill_id)?;
@@ -71,6 +74,7 @@ fn nearby_skill_enchant_npc(state: &WorldState, conn_id: u64) -> Option<u32> {
     let npc = state.npc_world.npcs.get(&npc_obj_id)?;
     if super::admin::is_temple_priest(npc_self_id)
         || super::admin::is_skill_trainer_npc(&npc.template.kind, &npc.template.title)
+        || EXTRA_SKILL_ENCHANT_NPC_IDS.contains(&npc_self_id)
     {
         Some(npc_obj_id)
     } else {
@@ -1050,6 +1054,112 @@ mod tests {
         let klo = kr.read_d().unwrap() as u32;
         let khi = kr.read_d().unwrap() as u32;
         assert_eq!((i64::from(khi) << 32) | i64::from(klo), 3_060_000);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn extra_skill_enchant_npcs_7835_and_8582_are_accepted_in_range_and_rejected_far() {
+        let (wd, store, mut state, char_id, _book_id, db) = test_world();
+        let is_action_failed = |out: &[OutboundCmd]| -> bool {
+            out.iter().any(|c| match c {
+                OutboundCmd::Send(1, frame) => {
+                    l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first()) == Some(&0x25)
+                }
+                _ => false,
+            })
+        };
+        let has_ex_subop = |out: &[OutboundCmd], expected_sub: i16| -> bool {
+            out.iter().any(|c| match c {
+                OutboundCmd::Send(1, frame) => {
+                    let Ok(b) = l2_c4_protocol::unframe_body(frame) else {
+                        return false;
+                    };
+                    if b.first() != Some(&0xfe) {
+                        return false;
+                    }
+                    let mut r = l2_c4_protocol::PacketReader::new(&b);
+                    r.read_h().ok() == Some(expected_sub)
+                }
+                _ => false,
+            })
+        };
+        for (idx, npc_id) in [7835u32, 8582u32].into_iter().enumerate() {
+            let tmpl = Arc::clone(
+                wd.npc_templates
+                    .get(&npc_id)
+                    .unwrap_or_else(|| panic!("NPC template {npc_id} missing")),
+            );
+            let obj_id = 0x4000_0100u32 + idx as u32;
+            state.npc_world.npcs.insert(
+                obj_id,
+                super::npc_world::NpcInstance {
+                    id: obj_id,
+                    template: Arc::clone(&tmpl),
+                    blueprint: None,
+                    head: 0,
+                    dead: false,
+                    state_run: false,
+                    show_summon_animation: false,
+                    state_attack: false,
+                    combat: None,
+                    spoil: None,
+                    sown: None,
+                    home_x: 0,
+                    home_y: 0,
+                    home_z: 0,
+                },
+            );
+            let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+                entity_id: obj_id,
+                flags: FLAG_ALIVE,
+                hp: 1000.0,
+                max_hp: 1000.0,
+                mp: 500.0,
+                max_mp: 500.0,
+                cp: 0.0,
+                max_cp: 0.0,
+                hp_regen: 1.0,
+                mp_regen: 1.0,
+                cp_regen: 0.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                move_speed: 0.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            });
+            if let Some(s) = state.sessions.get_mut(&1u64) {
+                s.active_npc_talk = Some(super::npc_dialog::ActiveNpcTalk {
+                    self_id: tmpl.self_id,
+                    object_id: obj_id,
+                    name: tmpl.name.clone(),
+                    title: tmpl.title.clone(),
+                });
+                s.active_skill_trainer = None;
+            }
+            let _ = state.hot_world.set_position(char_id as u32, 0.0, 0.0, 0.0);
+            let mut out = Vec::new();
+            send_enchant_skill_list(&wd, &store, &mut state, 1, &mut out);
+            assert!(
+                has_ex_subop(&out, 0x17) && !is_action_failed(&out),
+                "NPC {npc_id} in range must send ExEnchantSkillList (0xfe:0x17)"
+            );
+            out.clear();
+            on_request_ex_enchant_skill_info(&wd, &store, &mut state, 1, 1230, 101, &mut out);
+            assert!(
+                has_ex_subop(&out, 0x18) && !is_action_failed(&out),
+                "NPC {npc_id} in range must send ExEnchantSkillInfo (0xfe:0x18)"
+            );
+            // Negative control: moving outside TALK_RANGE rejects.
+            let _ = state.hot_world.set_position(char_id as u32, 300.0, 0.0, 0.0);
+            out.clear();
+            on_request_ex_enchant_skill_info(&wd, &store, &mut state, 1, 1230, 101, &mut out);
+            assert!(
+                is_action_failed(&out) && !has_ex_subop(&out, 0x18),
+                "NPC {npc_id} out of range must reject"
+            );
+        }
         let _ = std::fs::remove_file(&db);
     }
 }
