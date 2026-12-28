@@ -1264,6 +1264,15 @@ fn show_default_talk(
         );
     }
 
+    if super::skill_enchant::is_extra_skill_enchant_npc(npc_self_id)
+        && !html.to_ascii_lowercase().contains("bypass -h enchant-skill-list")
+    {
+        html = inject_before_body_end(
+            &html,
+            r#"<br><a action="bypass -h enchant-skill-list">Enchant skills</a><br></body>"#,
+        );
+    }
+
     let is_sub_master = super::admin::is_subclass_master_npc(npc_self_id, npc_kind, npc_title);
     if is_sub_master && !html.to_ascii_lowercase().contains("bypass -h subclass") {
         html = inject_before_body_end(

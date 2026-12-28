@@ -756,6 +756,11 @@ impl GameRuntime {
             || pairs_flat.len() % 2 != 0
             || pairs_flat.len() / 2 > MAX_WAREHOUSE_LINES
         {
+            if !deposit_npc_ok {
+                if let Some(session) = state.sessions.get_mut(&conn_id) {
+                    session.active_warehouse = None;
+                }
+            }
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;
@@ -951,6 +956,11 @@ impl GameRuntime {
             || pairs_flat.len() % 2 != 0
             || pairs_flat.len() / 2 > MAX_WAREHOUSE_LINES
         {
+            if !withdraw_npc_ok {
+                if let Some(session) = state.sessions.get_mut(&conn_id) {
+                    session.active_warehouse = None;
+                }
+            }
             let fail = encode_action_failed();
             queue_send(&mut state.sessions, conn_id, &fail, outbound);
             return;

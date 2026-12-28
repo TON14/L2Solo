@@ -32,6 +32,12 @@ const ENCHANT_BOOK_REQ_TYPE: i32 = 4;
 /// using the `Citizen` template kind (Lich King Icarus `7835`, Dark Knight Mordred `8582`).
 const EXTRA_SKILL_ENCHANT_NPC_IDS: &[u32] = &[7835, 8582];
 
+/// Returns `true` for C4 NPCs that expose skill enchanting outside guild master/priest titles.
+#[inline]
+pub(super) fn is_extra_skill_enchant_npc(npc_self_id: u32) -> bool {
+    EXTRA_SKILL_ENCHANT_NPC_IDS.contains(&npc_self_id)
+}
+
 fn skill_base_max_and_mp(world_data: &LoadedWorldData, skill_id: u32) -> Option<(i32, bool, String)> {
     let def = world_data.skill_def(skill_id)?;
     // Passive and toggle skills currently lack canonical enchant stat-route scaling
@@ -74,7 +80,7 @@ fn nearby_skill_enchant_npc(state: &WorldState, conn_id: u64) -> Option<u32> {
     let npc = state.npc_world.npcs.get(&npc_obj_id)?;
     if super::admin::is_temple_priest(npc_self_id)
         || super::admin::is_skill_trainer_npc(&npc.template.kind, &npc.template.title)
-        || EXTRA_SKILL_ENCHANT_NPC_IDS.contains(&npc_self_id)
+        || is_extra_skill_enchant_npc(npc_self_id)
     {
         Some(npc_obj_id)
     } else {
@@ -1130,16 +1136,43 @@ mod tests {
                 lod_tier: 0,
             });
             if let Some(s) = state.sessions.get_mut(&1u64) {
-                s.active_npc_talk = Some(super::npc_dialog::ActiveNpcTalk {
-                    self_id: tmpl.self_id,
-                    object_id: obj_id,
-                    name: tmpl.name.clone(),
-                    title: tmpl.title.clone(),
-                });
+                s.known_npcs.insert(obj_id);
+                s.active_npc_talk = None;
                 s.active_skill_trainer = None;
             }
             let _ = state.hot_world.set_position(char_id as u32, 0.0, 0.0, 0.0);
             let mut out = Vec::new();
+            super::npc_dialog::on_npc_talk(&wd, &store, &mut state, 1, obj_id, &mut out);
+            let html = out
+                .iter()
+                .find_map(|c| match c {
+                    OutboundCmd::Send(1, frame) => {
+                        let b = l2_c4_protocol::unframe_body(frame).ok()?;
+                        if b.first() != Some(&0x0f) {
+                            return None;
+                        }
+                        let mut r = l2_c4_protocol::PacketReader::new(&b);
+                        let _ = r.read_d().ok()?;
+                        r.read_s().ok()
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("NPC {npc_id} on_npc_talk must emit NpcHtmlMessage"));
+            assert!(
+                html.contains("bypass -h enchant-skill-list"),
+                "NPC {npc_id} dialog must expose enchant-skill-list: {html}"
+            );
+            assert!(
+                html.contains("bypass -h skill-learn"),
+                "NPC {npc_id} dialog must expose skill-learn: {html}"
+            );
+            if npc_id == 8582 {
+                assert!(
+                    html.contains("8582-quest"),
+                    "NPC 8582 dialog must preserve 8582-quest: {html}"
+                );
+            }
+            out.clear();
             send_enchant_skill_list(&wd, &store, &mut state, 1, &mut out);
             assert!(
                 has_ex_subop(&out, 0x17) && !is_action_failed(&out),
@@ -1151,13 +1184,19 @@ mod tests {
                 has_ex_subop(&out, 0x18) && !is_action_failed(&out),
                 "NPC {npc_id} in range must send ExEnchantSkillInfo (0xfe:0x18)"
             );
-            // Negative control: moving outside TALK_RANGE rejects.
+            // Negative control: moving outside TALK_RANGE rejects both list and info.
             let _ = state.hot_world.set_position(char_id as u32, 300.0, 0.0, 0.0);
+            out.clear();
+            send_enchant_skill_list(&wd, &store, &mut state, 1, &mut out);
+            assert!(
+                is_action_failed(&out) && !has_ex_subop(&out, 0x17),
+                "NPC {npc_id} out of range list must reject"
+            );
             out.clear();
             on_request_ex_enchant_skill_info(&wd, &store, &mut state, 1, 1230, 101, &mut out);
             assert!(
                 is_action_failed(&out) && !has_ex_subop(&out, 0x18),
-                "NPC {npc_id} out of range must reject"
+                "NPC {npc_id} out of range info must reject"
             );
         }
         let _ = std::fs::remove_file(&db);
