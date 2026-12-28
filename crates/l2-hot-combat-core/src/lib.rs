@@ -1631,7 +1631,7 @@ pub fn c4_blow_crit_rolls(dex_factor: f64, crit_param: f64, roll: f64) -> bool {
 }
 
 /// Canonical C4 cast-break chance in percent:
-/// `ratio = trunc(damage * cancel_mul + cancel_add) / target_max_hp`;
+/// `ratio = trunc(max(0, damage * cancel_mul + cancel_add)) / target_max_hp`;
 /// when `target_level + max(0, men) * 0.125 - attacker_level < ratio * 100.0`,
 /// returns `clamp(floor(ratio * 200.0), 0.0, 98.0)`, else `5.0`.
 #[inline]
@@ -1645,7 +1645,7 @@ pub fn cast_break_chance_pct(
     cancel_mul: f64,
     cancel_add: f64,
 ) -> f64 {
-    if !damage.is_finite() || !target_max_hp.is_finite() || target_max_hp <= 0.0 {
+    if !damage.is_finite() || !target_max_hp.is_finite() || damage <= 0.0 || target_max_hp <= 0.0 {
         return 0.0;
     }
     let mul = if cancel_mul.is_finite() {
@@ -1654,7 +1654,7 @@ pub fn cast_break_chance_pct(
         1.0
     };
     let cancel = finite_or_zero(cancel_add);
-    let eff_dmg = (damage * mul + cancel).trunc();
+    let eff_dmg = (damage * mul + cancel).trunc().max(0.0);
     let ratio = eff_dmg / target_max_hp;
     let threshold =
         f64::from(target_level) + f64::from(men.max(0)) * 0.125 - f64::from(attacker_level);
@@ -3028,6 +3028,9 @@ mod blow_tests {
         close(cast_break_chance_pct(500.0, 500.0, 40, 40, 20, 1.0, 0.0), 98.0, "cast break cap 98");
         close(cast_break_chance_pct(1.0, 100.0, 20, 30, 24, 1.0, 0.0), 2.0, "cast break over threshold low ratio");
         close(cast_break_chance_pct(100.0, 0.0, 40, 40, 20, 1.0, 0.0), 0.0, "cast break zero max_hp");
+        close(cast_break_chance_pct(0.0, 1000.0, 40, 40, 20, 1.0, 0.0), 0.0, "cast break zero dmg");
+        close(cast_break_chance_pct(-15.0, 1000.0, 40, 40, 20, 1.0, 0.0), 0.0, "cast break negative dmg");
+        close(cast_break_chance_pct(10.0, 500.0, 40, 50, 0, 1.0, -50.0), 0.0, "cast break negative effective dmg clamped");
         close(cast_break_chance_pct(f64::NAN, 500.0, 40, 40, 20, 1.0, 0.0), 0.0, "cast break nan dmg");
         assert!(cast_break_rolls(100.0, 500.0, 40, 40, 20, 1.0, 0.0, 0.3999));
         assert!(cast_break_rolls(100.0, 500.0, 40, 40, 20, 1.0, 0.0, 0.0));

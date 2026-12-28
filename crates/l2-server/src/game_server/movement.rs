@@ -297,6 +297,7 @@ pub(super) fn apply_lethal_non_combat_death(
     );
     let mut had_effects = false;
     let mut had_water = false;
+    state.npc_world.saved_positions.remove(&entity_id);
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         had_water = session.in_water || clear_breath_gauge;
         session.in_water = false;

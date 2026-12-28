@@ -1071,6 +1071,68 @@ pub const fn same_pledge_satisfied(caster_clan_id: i64, target_clan_id: i64) -> 
     caster_clan_id > 0 && caster_clan_id == target_clan_id
 }
 
+/// Maximum number of NPC instances that a single `i_summon_npc` execution may spawn.
+pub const MAX_SUMMON_NPC_COUNT: u32 = 64;
+
+/// Maximum concurrent active `i_summon_npc` instances owned by a single player.
+pub const MAX_SUMMON_NPCS_PER_PLAYER: usize = 16;
+
+/// Maximum concurrent active `i_summon_npc` instances server-wide.
+pub const MAX_SUMMON_NPCS_GLOBAL: usize = 512;
+
+/// Returns the exact `(item_id, count)` required to learn `skill_id` at `level`
+/// for skills that consume multi-copy reagents on every level (and must never be
+/// granted for free by `auto_learn_skills`).
+#[inline]
+pub const fn skill_learn_item_override(skill_id: u32, level: i32) -> Option<(u32, i64)> {
+    match (skill_id, level) {
+        (1368, 1) => Some((7609, 2_000)),
+        (1368, 2) => Some((7609, 4_000)),
+        (1368, 3) => Some((7609, 6_000)),
+        (1368, 4 | 5 | 6) => Some((7609, 10_000)),
+        (1368, 7 | 8) => Some((7609, 20_000)),
+        _ => None,
+    }
+}
+
+/// Returns `true` when an NPC template `kind` represents a C4 unlockable treasure
+/// chest or box (`Mimic`, `Treasure Box`, `Invader Box`), excluding regular mobs and bosses.
+#[inline]
+pub fn is_unlockable_chest_kind(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("Chest")
+}
+
+/// Returns the NPC contribution amount added by `i_give_contribution` skills
+/// (`27` Unlock, `2065` Box Key, `2229` Treasure Chest Key).
+#[inline]
+pub const fn skill_contribution_amount(skill_id: u32) -> Option<f64> {
+    match skill_id {
+        27 | 2065 | 2229 => Some(10.0),
+        _ => None,
+    }
+}
+
+/// Returns `(npc_template_id, count, despawn_delay_ms)` for canonical C4
+/// `i_summon_npc` skills (`2003`/`2004` gourds, `2137`/`2138` Christmas trees).
+#[inline]
+pub const fn summon_npc_spec(skill_id: u32) -> Option<(u32, u32, u64)> {
+    match skill_id {
+        2003 => Some((12_774, 1, 120_000)),
+        2004 => Some((12_777, 1, 120_000)),
+        2137 => Some((12_619, 1, 3_600_000)),
+        2138 => Some((12_620, 1, 3_600_000)),
+        _ => None,
+    }
+}
+
+/// Returns `true` when `skill_id` carries `i_save_position` (`4108` Antharas
+/// Fear, `4689` Valakas Fear), saving the caster's position on the affected
+/// target so flee direction stays anchored to the origin of the fear.
+#[inline]
+pub const fn is_save_position_skill(skill_id: u32) -> bool {
+    matches!(skill_id, 4108 | 4689)
+}
+
 /// Returns `true` when `skill_id` applies `i_fly_away` knockback displacement
 /// (`4107` Shock, `4688` Valakas/boss shock). Decoupled from `stack_family` so
 /// these skills still stack under `"Stun"`.
@@ -1854,5 +1916,40 @@ mod tests {
         );
         assert_eq!(compute_fly_away_destination(0.0, 0.0, 100.0, 0.0, 0.0, 0.0), None);
         assert_eq!(compute_fly_away_destination(f64::NAN, 0.0, 100.0, 0.0, 0.0, 100.0), None);
+
+        // i_give_contribution
+        assert_eq!(skill_contribution_amount(27), Some(10.0));
+        assert_eq!(skill_contribution_amount(2065), Some(10.0));
+        assert_eq!(skill_contribution_amount(2229), Some(10.0));
+        assert_eq!(skill_contribution_amount(1), None);
+
+        // i_summon_npc
+        assert_eq!(summon_npc_spec(2003), Some((12_774, 1, 120_000)));
+        assert_eq!(summon_npc_spec(2004), Some((12_777, 1, 120_000)));
+        assert_eq!(summon_npc_spec(2137), Some((12_619, 1, 3_600_000)));
+        assert_eq!(summon_npc_spec(2138), Some((12_620, 1, 3_600_000)));
+        assert_eq!(summon_npc_spec(1), None);
+
+        // i_save_position
+        assert!(is_save_position_skill(4108));
+        assert!(is_save_position_skill(4689));
+        assert!(!is_save_position_skill(1092));
+
+        // Unlockable chest kind & Expand Dwarven Craft per-level ticket counts
+        assert!(is_unlockable_chest_kind("Chest"));
+        assert!(is_unlockable_chest_kind("chest"));
+        assert!(!is_unlockable_chest_kind("Monster"));
+        assert!(!is_unlockable_chest_kind("Boss"));
+        assert!(!is_unlockable_chest_kind("Guard"));
+        assert_eq!(skill_learn_item_override(1368, 1), Some((7609, 2_000)));
+        assert_eq!(skill_learn_item_override(1368, 2), Some((7609, 4_000)));
+        assert_eq!(skill_learn_item_override(1368, 3), Some((7609, 6_000)));
+        assert_eq!(skill_learn_item_override(1368, 4), Some((7609, 10_000)));
+        assert_eq!(skill_learn_item_override(1368, 5), Some((7609, 10_000)));
+        assert_eq!(skill_learn_item_override(1368, 6), Some((7609, 10_000)));
+        assert_eq!(skill_learn_item_override(1368, 7), Some((7609, 20_000)));
+        assert_eq!(skill_learn_item_override(1368, 8), Some((7609, 20_000)));
+        assert_eq!(skill_learn_item_override(1368, 9), None);
+        assert_eq!(skill_learn_item_override(3, 1), None);
     }
 }

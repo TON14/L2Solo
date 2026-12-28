@@ -3460,6 +3460,40 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
     {
         effect_ops.insert("i_register_siege_golem".to_string());
     }
+    // NPC contribution grant (`i_give_contribution`: 27, 2065, 2229).
+    if l2_skills_core::lifecycle::skill_contribution_amount(27) == Some(10.0)
+        && l2_skills_core::lifecycle::skill_contribution_amount(2065) == Some(10.0)
+        && l2_skills_core::lifecycle::skill_contribution_amount(2229) == Some(10.0)
+        && l2_skills_core::lifecycle::skill_contribution_amount(1).is_none()
+        && skills_ast.called_fns.contains("skill_contribution_amount")
+        && skills_ast.called_fns.contains("record_npc_damage_contrib")
+        && skills_ast.called_fns.contains("apply_skill_give_contribution")
+    {
+        effect_ops.insert("i_give_contribution".to_string());
+    }
+    // Temporary NPC summon (`i_summon_npc`: 2003, 2004, 2137, 2138).
+    if l2_skills_core::lifecycle::summon_npc_spec(2003).is_some_and(|(id, n, _)| id == 12_774 && n == 1)
+        && l2_skills_core::lifecycle::summon_npc_spec(2004).is_some_and(|(id, n, _)| id == 12_777 && n == 1)
+        && l2_skills_core::lifecycle::summon_npc_spec(2137).is_some_and(|(id, n, _)| id == 12_619 && n == 1)
+        && l2_skills_core::lifecycle::summon_npc_spec(2138).is_some_and(|(id, n, _)| id == 12_620 && n == 1)
+        && l2_skills_core::lifecycle::summon_npc_spec(1).is_none()
+        && skills_ast.called_fns.contains("summon_npc_spec")
+        && skills_ast.called_fns.contains("spawn_summoned_skill_npc")
+        && items_ast.called_fns.contains("apply_skill_summon_npc")
+    {
+        effect_ops.insert("i_summon_npc".to_string());
+    }
+    // Caster position save for fear flee origin (`i_save_position`: 4108, 4689).
+    if l2_skills_core::lifecycle::is_save_position_skill(4108)
+        && l2_skills_core::lifecycle::is_save_position_skill(4689)
+        && !l2_skills_core::lifecycle::is_save_position_skill(1092)
+        && effects_ast.called_fns.contains("is_save_position_skill")
+        && effects_ast.called_fns.contains("save_effect_origin_position")
+        && combat_ast.called_fns.contains("player_fear_origin")
+        && combat_ast.called_fns.contains("npc_fear_origin")
+    {
+        effect_ops.insert("i_save_position".to_string());
+    }
     // Knockback displacement (`i_fly_away`: 4107, 4688; C4 abnormal_type = "fly_away").
     let rule_4107 = resolve_rule(4107, 1, "Shock", 11000.0, 0.0, false, -1.0);
     let rule_4688 = resolve_rule(4688, 1, "Shock", 21423.0, 0.0, false, -1.0);
@@ -6048,13 +6082,13 @@ mod tests {
         ] {
             assert!(op_conds.contains(&want_cond), "missing expected operate cond `{want_cond}`");
         }
-        // Negative controls: deferred unimplemented operations must never be emitted.
-        for forbid_op in [
+        // All three remaining C4 effect ops are now wired with live handlers.
+        for req_op in [
             "i_give_contribution",
             "i_summon_npc",
             "i_save_position",
         ] {
-            assert!(!eff_ops.contains(&forbid_op), "must not emit unimplemented or partial effect op `{forbid_op}`");
+            assert!(eff_ops.contains(&req_op), "missing implemented effect op `{req_op}`");
         }
 
         // Negative controls: missing server source directory fails loudly (never silent empty).

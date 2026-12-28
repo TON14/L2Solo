@@ -2022,6 +2022,13 @@ pub(super) fn refresh_player_after_effect_change(
     };
 
     let entity_id = char_id as u32;
+    let has_active_save_pos = effects.iter().any(|e| {
+        e.expires_at_ms.is_none_or(|exp| exp > now_ms)
+            && l2_skills_core::lifecycle::is_save_position_skill(e.id)
+    });
+    if !has_active_save_pos {
+        state.npc_world.saved_positions.remove(&entity_id);
+    }
     let mut status_vitals_pkt: Option<Vec<u8>> = None;
     let mut user_info_pkt: Option<Vec<u8>> = None;
     let mut etc_grades: Option<(i32, i32)> = None;
@@ -2765,6 +2772,7 @@ fn apply_built_effect_to_target(
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
     let new_has_stats = effect.has_stats();
+    let save_origin = l2_skills_core::lifecycle::is_save_position_skill(effect.id);
 
     if let Some(&target_conn) = state.char_to_conn.get(&i64::from(target_id)) {
         let mut next_seq = state.npc_world.next_effect_seq;
@@ -2776,6 +2784,17 @@ fn apply_built_effect_to_target(
         let Some(removed) = removed_opt else {
             return false;
         };
+        if save_origin
+            && let Some(csnap) = state.hot_world.get_entity(caster_id)
+        {
+            save_effect_origin_position(
+                state,
+                target_id,
+                f64::from(csnap.x),
+                f64::from(csnap.y),
+                f64::from(csnap.z),
+            );
+        }
         if let Some(s) = state.sessions.get_mut(&target_conn) {
             s.next_effect_expiry_ms = next_expiry_ms(&s.effects);
         }
@@ -2797,12 +2816,23 @@ fn apply_built_effect_to_target(
         let mut next_seq = state.npc_world.next_effect_seq;
         let entry = state.npc_world.npc_effects.entry(target_id).or_default();
         let applied = apply_to_store(entry, &mut next_seq, effect, now_ms);
+        let next_exp = next_expiry_ms(entry);
         state.npc_world.next_effect_seq = next_seq;
         if applied.is_none() {
             return false;
         }
-        let next_exp = next_expiry_ms(entry);
         state.npc_world.schedule_effect_expiry(target_id, next_exp);
+        if save_origin
+            && let Some(csnap) = state.hot_world.get_entity(caster_id)
+        {
+            save_effect_origin_position(
+                state,
+                target_id,
+                f64::from(csnap.x),
+                f64::from(csnap.y),
+                f64::from(csnap.z),
+            );
+        }
         interrupt_npc_on_effect(state, target_id, caster_id, now_ms, outbound);
         // A passive mob hit by Fear (1092) or Confusion (1105/1163) enters combat AI
         // so it immediately flees away or retargets another nearby mob.
@@ -2851,6 +2881,65 @@ pub(super) fn active_elemental_seed_count(effects: &[ActiveEffect], now_ms: u64)
             .filter(|e| e.expires_at_ms.is_none_or(|exp| exp > now_ms))
             .map(|e| e.key.as_str()),
     )
+}
+
+/// Saves the caster's world position for `i_save_position` skills (`4108`, `4689`).
+pub(super) fn save_effect_origin_position(
+    state: &mut WorldState,
+    target_id: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+) {
+    if target_id == 0 || !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return;
+    }
+    state.npc_world.saved_positions.insert(target_id, (x, y, z));
+}
+
+/// Returns the saved `(x, y)` origin position for an active `i_save_position`
+/// fear debuff on a player session, if present.
+pub(super) fn player_fear_origin(
+    state: &WorldState,
+    session: &ConnSession,
+    player_id: u32,
+    now_ms: u64,
+) -> Option<(f64, f64)> {
+    let has_saved_fear = session.effects.iter().any(|e| {
+        e.kind == EffectKind::Debuff
+            && e.expires_at_ms.is_none_or(|exp| exp > now_ms)
+            && (e.key == "fear" || e.category == "fear")
+            && l2_skills_core::lifecycle::is_save_position_skill(e.id)
+    });
+    has_saved_fear
+        .then(|| state.npc_world.saved_positions.get(&player_id))
+        .flatten()
+        .map(|&(x, y, _)| (x, y))
+}
+
+/// Returns the saved `(x, y)` origin position for an active `i_save_position`
+/// fear debuff on `npc_id`, if present.
+pub(super) fn npc_fear_origin(
+    state: &WorldState,
+    npc_id: u32,
+    now_ms: u64,
+) -> Option<(f64, f64)> {
+    let has_saved_fear = state
+        .npc_world
+        .npc_effects
+        .get(&npc_id)
+        .is_some_and(|effects| {
+            effects.iter().any(|e| {
+                e.kind == EffectKind::Debuff
+                    && e.expires_at_ms.is_none_or(|exp| exp > now_ms)
+                    && (e.key == "fear" || e.category == "fear")
+                    && l2_skills_core::lifecycle::is_save_position_skill(e.id)
+            })
+        });
+    has_saved_fear
+        .then(|| state.npc_world.saved_positions.get(&npc_id))
+        .flatten()
+        .map(|&(x, y, _)| (x, y))
 }
 
 /// Returns the caster entity id of an active `fear` debuff on a player session, if any.
