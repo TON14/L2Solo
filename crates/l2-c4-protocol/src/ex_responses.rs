@@ -5,9 +5,8 @@
 //! Every encoder uses typed parameter structs and writes the exact wire field widths
 //! (`c`, `h`, `d`, `f`, `S`, `b`) without unsafe code or external dependencies.
 //!
-//! All encoders are standalone typed protocol codecs awaiting subsystem hookup (no live
-//! send-site wiring in this module). Frames are finalized with `finish(false)` (4-byte
-//! zero-padding only); the transport layer appends checksum/XOR framing separately.
+//! Encoders wired into `l2-server` finalize with `finish(true)` (4-byte alignment plus
+//! trailing 8-byte checksum slot); unwired stubs retain `finish(false)` until hooked up.
 
 use crate::wire::PacketWriter;
 
@@ -152,7 +151,7 @@ pub struct ManorDefaultInfoEntry<'a> {
 /// One procured crop row in `ExShowProcureCropList` (`0xfe:0x0021`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcureCropListEntry<'a> {
-    pub crop_id: i32,
+    pub object_id: i32,
     pub item_id: i32,
     pub level: i32,
     pub reward1_items: &'a [i32],
@@ -442,11 +441,12 @@ pub fn encode_ex_party_room_member(
     player_role: i32,
     members: &[PartyRoomMemberEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 20 + members.len() * 36);
+    let count = i32::try_from(members.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 20 + members.len().min(i32::MAX as usize) * 36);
     w.write_h_u16(0x000e);
     w.write_d(player_role);
-    w.write_d(members.len() as i32);
-    for m in members {
+    w.write_d(count);
+    for m in members.iter().take(i32::MAX as usize) {
         w.write_d(m.object_id);
         w.write_s(m.name);
         w.write_d(m.class_id);
@@ -454,14 +454,14 @@ pub fn encode_ex_party_room_member(
         w.write_d(m.location);
         w.write_d(m.member_role);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExClosePartyRoom` (`0xfe:0x000f`, `ch`).
 pub fn encode_ex_close_party_room() -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 8);
     w.write_h_u16(0x000f);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExManagePartyRoomMember` (`0xfe:0x0010`, `chddSdddd`).
@@ -475,7 +475,7 @@ pub fn encode_ex_manage_party_room_member(member: &ManagePartyRoomMember<'_>) ->
     w.write_d(member.level);
     w.write_d(member.location);
     w.write_d(member.member_role);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExShowQuestInfo` (`0xfe:0x0019`, `ch`).
@@ -495,14 +495,15 @@ pub fn encode_ex_show_quest_mark(quest_id: i32) -> Vec<u8> {
 
 /// Encodes `ExShowManorList` (`0xfe:0x001b`, `chdb` with `dS` entries).
 pub fn encode_ex_show_manor_list(entries: &[ManorListEntry<'_>]) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 16 + entries.len() * 24);
+    let count = i32::try_from(entries.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 16 + entries.len().min(i32::MAX as usize) * 24);
     w.write_h_u16(0x001b);
-    w.write_d(entries.len() as i32);
-    for entry in entries {
+    w.write_d(count);
+    for entry in entries.iter().take(i32::MAX as usize) {
         w.write_d(entry.manor_id);
         w.write_s(entry.name);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExShowSeedInfo` (`0xfe:0x001c`, `chcdddb` with `ddddd` + reward pairs).
@@ -512,13 +513,14 @@ pub fn encode_ex_show_seed_info(
     next_period: i32,
     seeds: &[SeedInfoEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 24 + seeds.len() * 32);
+    let count = i32::try_from(seeds.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 24 + seeds.len().min(i32::MAX as usize) * 32);
     w.write_h_u16(0x001c);
     w.write_c(u8::from(hide_buttons));
     w.write_d(manor_id);
     w.write_d(next_period);
-    w.write_d(seeds.len() as i32);
-    for s in seeds {
+    w.write_d(count);
+    for s in seeds.iter().take(i32::MAX as usize) {
         w.write_d(s.seed_id);
         w.write_d(s.can_produce);
         w.write_d(s.start_produce);
@@ -526,7 +528,7 @@ pub fn encode_ex_show_seed_info(
         w.write_d(s.level);
         write_manor_reward_pair(&mut w, s.reward1_items, s.reward2_items);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExShowCropInfo` (`0xfe:0x001d`, `chcdddb` with `ddddcd` + reward pairs).
@@ -536,13 +538,14 @@ pub fn encode_ex_show_crop_info(
     next_period: i32,
     crops: &[CropInfoEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 24 + crops.len() * 32);
+    let count = i32::try_from(crops.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 24 + crops.len().min(i32::MAX as usize) * 32);
     w.write_h_u16(0x001d);
     w.write_c(u8::from(hide_buttons));
     w.write_d(manor_id);
     w.write_d(next_period);
-    w.write_d(crops.len() as i32);
-    for c in crops {
+    w.write_d(count);
+    for c in crops.iter().take(i32::MAX as usize) {
         w.write_d(c.crop_id);
         w.write_d(c.can_purchase);
         w.write_d(c.start_purchase);
@@ -551,7 +554,7 @@ pub fn encode_ex_show_crop_info(
         w.write_d(c.level);
         write_manor_reward_pair(&mut w, c.reward1_items, c.reward2_items);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExShowManorDefaultInfo` (`0xfe:0x001e`, `chcdb` with `dddd` + reward pairs).
@@ -559,18 +562,19 @@ pub fn encode_ex_show_manor_default_info(
     hide_buttons: bool,
     entries: &[ManorDefaultInfoEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 16 + entries.len() * 28);
+    let count = i32::try_from(entries.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 16 + entries.len().min(i32::MAX as usize) * 28);
     w.write_h_u16(0x001e);
     w.write_c(u8::from(hide_buttons));
-    w.write_d(entries.len() as i32);
-    for e in entries {
+    w.write_d(count);
+    for e in entries.iter().take(i32::MAX as usize) {
         w.write_d(e.crop_id);
         w.write_d(e.level);
         w.write_d(e.seed_price);
         w.write_d(e.crop_price);
         write_manor_reward_pair(&mut w, e.reward1_items, e.reward2_items);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExShowProcureCropList` (`0xfe:0x0021`, `chddb` with `ddd` + reward pairs + `dddcd`).
@@ -578,12 +582,13 @@ pub fn encode_ex_show_procure_crop_list(
     manor_id: i32,
     entries: &[ProcureCropListEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 16 + entries.len() * 44);
+    let count = i32::try_from(entries.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 16 + entries.len().min(i32::MAX as usize) * 44);
     w.write_h_u16(0x0021);
     w.write_d(manor_id);
-    w.write_d(entries.len() as i32);
-    for e in entries {
-        w.write_d(e.crop_id);
+    w.write_d(count);
+    for e in entries.iter().take(i32::MAX as usize) {
+        w.write_d(e.object_id);
         w.write_d(e.item_id);
         w.write_d(e.level);
         write_manor_reward_pair(&mut w, e.reward1_items, e.reward2_items);
@@ -593,7 +598,7 @@ pub fn encode_ex_show_procure_crop_list(
         w.write_c(e.reward_type);
         w.write_d(e.seed_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExShowProcureCropDetail` (`0xfe:0x0022`, `chddb` with `dddc` entries).
@@ -601,25 +606,27 @@ pub fn encode_ex_show_procure_crop_detail(
     crop_id: i32,
     details: &[ProcureCropDetailEntry],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 16 + details.len() * 13);
+    let count = i32::try_from(details.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 16 + details.len().min(i32::MAX as usize) * 13);
     w.write_h_u16(0x0022);
     w.write_d(crop_id);
-    w.write_d(details.len() as i32);
-    for d in details {
+    w.write_d(count);
+    for d in details.iter().take(i32::MAX as usize) {
         w.write_d(d.manor_id);
         w.write_d(d.amount);
         w.write_d(d.price);
         w.write_c(d.reward_type);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExHeroList` (`0xfe:0x0023`, `chdb` with `SdSdSdd` entries).
 pub fn encode_ex_hero_list(heroes: &[HeroListEntry<'_>]) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 16 + heroes.len() * 48);
+    let count = i32::try_from(heroes.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 16 + heroes.len().min(i32::MAX as usize) * 48);
     w.write_h_u16(0x0023);
-    w.write_d(heroes.len() as i32);
-    for h in heroes {
+    w.write_d(count);
+    for h in heroes.iter().take(i32::MAX as usize) {
         w.write_s(h.name);
         w.write_d(h.class_id);
         w.write_s(h.clan_name);
@@ -628,7 +635,7 @@ pub fn encode_ex_hero_list(heroes: &[HeroListEntry<'_>]) -> Vec<u8> {
         w.write_d(h.ally_crest_id);
         w.write_d(h.count);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExServerPrimitive` (`0xfe:0x0024`, `chSddddddb`).
@@ -678,14 +685,14 @@ pub fn encode_ex_server_primitive(packet: &ServerPrimitivePacket<'_>) -> Vec<u8>
 pub fn encode_ex_open_mpcc() -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 8);
     w.write_h_u16(0x0025);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExCloseMPCC` (`0xfe:0x0026`, `ch`).
 pub fn encode_ex_close_mpcc() -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 8);
     w.write_h_u16(0x0026);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExAskJoinMPCC` (`0xfe:0x0027`, `chS`).
@@ -693,7 +700,7 @@ pub fn encode_ex_ask_join_mpcc(requestor_name: &str) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 12 + requestor_name.len() * 2);
     w.write_h_u16(0x0027);
     w.write_s(requestor_name);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExPledgeCrest` when the requested emblem is missing (`0xfe:0x0028`, `chddd`).
@@ -703,25 +710,26 @@ pub fn encode_ex_pledge_crest_missing(pledge_id: i32, crest_id: i32) -> Vec<u8> 
     w.write_d(pledge_id);
     w.write_d(crest_id);
     w.write_d(0);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExPledgeCrest` with emblem payload bytes (`0xfe:0x0028`, `chdddb`).
 pub fn encode_ex_pledge_crest(pledge_id: i32, crest_id: i32, emblem_bytes: &[u8]) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 24 + emblem_bytes.len());
+    let len = i32::try_from(emblem_bytes.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xfe, 24 + emblem_bytes.len().min(i32::MAX as usize));
     w.write_h_u16(0x0028);
     w.write_d(pledge_id);
     w.write_d(crest_id);
-    w.write_d(emblem_bytes.len() as i32);
-    w.write_b(emblem_bytes);
-    w.finish(false)
+    w.write_d(len);
+    w.write_b(&emblem_bytes[..emblem_bytes.len().min(i32::MAX as usize)]);
+    w.finish(true)
 }
 
 /// Encodes `ExMailArrived` (`0xfe:0x002d`, `ch`).
 pub fn encode_ex_mail_arrived() -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 8);
     w.write_h_u16(0x002d);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `ExEventMatchManage` (`0xfe:0x002f`, `chdccScScdb` with `ccdSdd` entries).
@@ -756,16 +764,20 @@ pub fn encode_ex_multi_party_command_channel_info(
     total_members: i32,
     parties: &[CommandChannelPartyEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xfe, 24 + leader_name.len() * 2 + parties.len() * 24);
+    let count = i32::try_from(parties.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(
+        0xfe,
+        24 + leader_name.len() * 2 + parties.len().min(i32::MAX as usize) * 24,
+    );
     w.write_h_u16(0x0030);
     w.write_s(leader_name);
     w.write_d(total_members);
-    w.write_d(parties.len() as i32);
-    for p in parties {
+    w.write_d(count);
+    for p in parties.iter().take(i32::MAX as usize) {
         w.write_s(p.leader_name);
         w.write_d(p.leader_object_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 #[cfg(test)]
@@ -788,6 +800,20 @@ mod tests {
         }
     }
 
+    fn assert_eof_checksum_padded(r: &mut PacketReader<'_>) {
+        let off = r.offset();
+        let aligned4 = (off + 3) & !3;
+        let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
+        assert_eq!(expected_total % 8, 0);
+        assert_eq!(
+            off + r.remaining(),
+            expected_total,
+            "unexpected trailing checksum padding"
+        );
+        let rem = r.remaining();
+        assert!(r.read_b(rem).unwrap().iter().all(|&b| b == 0));
+    }
+
     #[test]
     fn simple_empty_and_scalar_ex_packets() {
         let p = encode_ex_event_match_gm_test();
@@ -798,7 +824,7 @@ mod tests {
         let p = encode_ex_close_party_room();
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x000f);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let p = encode_ex_show_quest_info();
         let (mut r, sub) = read_ex_header(&p);
@@ -814,23 +840,23 @@ mod tests {
         let p = encode_ex_open_mpcc();
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x0025);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let p = encode_ex_close_mpcc();
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x0026);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let p = encode_ex_ask_join_mpcc("Leader");
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x0027);
         assert_eq!(r.read_s().unwrap(), "Leader");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let p = encode_ex_mail_arrived();
         let (mut r, sub) = read_ex_header(&p);
         assert_eq!(sub, 0x002d);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
     }
 
     #[test]
@@ -1081,7 +1107,7 @@ mod tests {
             ),
             (15, 40, 2, 1)
         );
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let managed = encode_ex_manage_party_room_member(&ManagePartyRoomMember {
             update_type: 2,
@@ -1105,7 +1131,7 @@ mod tests {
             ),
             (15, 41, 2, 0)
         );
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let manor = encode_ex_show_manor_list(&[ManorListEntry {
             manor_id: 1,
@@ -1115,7 +1141,7 @@ mod tests {
         assert_eq!(sub, 0x001b);
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1));
         assert_eq!(r.read_s().unwrap(), "gludio");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let seed = encode_ex_show_seed_info(
             true,
@@ -1152,7 +1178,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 1864);
         assert_eq!(r.read_c().unwrap(), 2);
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1865, 1866));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let crop = encode_ex_show_crop_info(
             false,
@@ -1190,7 +1216,7 @@ mod tests {
         assert_eq!(r.read_c().unwrap(), 0);
         assert_eq!(r.read_c().unwrap(), 1);
         assert_eq!(r.read_d().unwrap(), 1872);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let def = encode_ex_show_manor_default_info(
             false,
@@ -1219,13 +1245,13 @@ mod tests {
         assert_eq!(r.read_c().unwrap(), 1);
         assert_eq!(r.read_d().unwrap(), 1864);
         assert_eq!(r.read_c().unwrap(), 0);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let proc_list = encode_ex_show_procure_crop_list(
             1,
             &[ProcureCropListEntry {
-                crop_id: 5068,
-                item_id: 5069,
+                object_id: 9001,
+                item_id: 5068,
                 level: 12,
                 reward1_items: &[1864],
                 reward2_items: &[1865],
@@ -1241,7 +1267,7 @@ mod tests {
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1));
         assert_eq!(
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
-            (5068, 5069, 12)
+            (9001, 5068, 12)
         );
         assert_eq!((r.read_c().unwrap(), r.read_d().unwrap()), (1, 1864));
         assert_eq!((r.read_c().unwrap(), r.read_d().unwrap()), (1, 1865));
@@ -1250,7 +1276,7 @@ mod tests {
             (1, 30, 400)
         );
         assert_eq!((r.read_c().unwrap(), r.read_d().unwrap()), (2, 5000));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let detail = encode_ex_show_procure_crop_detail(
             5068,
@@ -1269,7 +1295,7 @@ mod tests {
         );
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (50, 600));
         assert_eq!(r.read_c().unwrap(), 1);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let heroes = encode_ex_hero_list(&[HeroListEntry {
             name: "HeroOne",
@@ -1289,7 +1315,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 123);
         assert_eq!(r.read_s().unwrap(), "AllyA");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (456, 2));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let prim = encode_ex_server_primitive(&ServerPrimitivePacket {
             name: "debug",
@@ -1354,7 +1380,7 @@ mod tests {
             (r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()),
             (10, 20, 0)
         );
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let crest = encode_ex_pledge_crest(10, 20, &[1, 2, 3, 4]);
         let (mut r, sub) = read_ex_header(&crest);
@@ -1364,7 +1390,7 @@ mod tests {
             (10, 20, 4)
         );
         assert_eq!(r.read_b(4).unwrap(), &[1, 2, 3, 4]);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let mpcc = encode_ex_multi_party_command_channel_info(
             "CmdLead",
@@ -1380,6 +1406,6 @@ mod tests {
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (14, 1));
         assert_eq!(r.read_s().unwrap(), "PartyA");
         assert_eq!(r.read_d().unwrap(), 99);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
     }
 }

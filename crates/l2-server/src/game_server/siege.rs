@@ -1,5 +1,10 @@
 //! Castle siege herald dialog (`Siege/Herald.js`) and schedule helpers.
 
+use l2_c4_protocol::s2c_world_responses::{
+    encode_siege_attacker_list, encode_siege_attacker_list_empty, encode_siege_defender_list,
+    encode_siege_defender_list_empty, encode_siege_info, encode_siege_info_empty,
+    SiegeAttackerEntry, SiegeDefenderEntry, SiegeInfo,
+};
 use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF, SIEGE_NPC_TEMPLATES};
 use l2_siege_core::rules::{first_window, next_start_at, settings, SiegeSettings, SiegeSettingsInput};
 
@@ -538,9 +543,358 @@ pub(super) fn siege_npc_talk(
     };
     let now = state.epoch_now_ms();
     let view = build_view(store, state, castle_id, conn_id);
+    if let Some(info_pkt) = build_siege_info_packet(store, state, castle_id, view.viewer_clan_id, now) {
+        queue_send(&mut state.sessions, conn_id, &info_pkt, outbound);
+    }
     let html = render_herald_html(&cfg, castle_id, now, "", &view);
     send_npc_html(&mut state.sessions, conn_id, npc_object_id, &html, outbound);
     true
+}
+
+fn clan_siege_identity(
+    store: &WorldStore,
+    state: &WorldState,
+    clans: &HashMap<i64, crate::persistence::ClanRecord>,
+    ally_cache: &mut HashMap<i64, Option<crate::persistence::AllianceRecord>>,
+    char_name_cache: &mut HashMap<i64, String>,
+    clan_id: i64,
+) -> (String, String, i32, i32, String, String, i32) {
+    let char_name = |cache: &mut HashMap<i64, String>, char_id: i64| -> String {
+        if let Some(n) = cache.get(&char_id) {
+            return n.clone();
+        }
+        let n = store
+            .character_by_id(char_id)
+            .map(|ch| ch.name)
+            .unwrap_or_default();
+        cache.insert(char_id, n.clone());
+        n
+    };
+    if let Some(c) = clans.get(&clan_id) {
+        let leader_name = char_name(char_name_cache, c.leader_id);
+        let (ally_leader_name, ally_crest_id) = if c.ally_id > 0 {
+            let ally = ally_cache
+                .entry(c.ally_id)
+                .or_insert_with(|| store.alliance_by_id(c.ally_id))
+                .clone();
+            match ally {
+                Some(ally) => {
+                    let aln = clans
+                        .get(&ally.leader_clan_id)
+                        .map(|lc| char_name(char_name_cache, lc.leader_id))
+                        .unwrap_or_default();
+                    (aln, ally.crest_id)
+                }
+                None => (String::new(), c.ally_crest_id),
+            }
+        } else {
+            (String::new(), 0)
+        };
+        (
+            c.name.clone(),
+            leader_name,
+            c.crest_id,
+            c.ally_id as i32,
+            c.ally_name.clone(),
+            ally_leader_name,
+            ally_crest_id,
+        )
+    } else if let Some(bot_name) = super::bots::clan_name(&state.sim.living, clan_id) {
+        (
+            bot_name,
+            String::new(),
+            0,
+            0,
+            String::new(),
+            String::new(),
+            0,
+        )
+    } else {
+        (
+            format!("Clan {clan_id}"),
+            String::new(),
+            0,
+            0,
+            String::new(),
+            String::new(),
+            0,
+        )
+    }
+}
+
+fn snapshot_clans(store: &WorldStore) -> HashMap<i64, crate::persistence::ClanRecord> {
+    store
+        .fetch_clans()
+        .into_iter()
+        .map(|c| (c.id, c))
+        .collect()
+}
+
+fn ms_to_sec_i32(ms: i64) -> i32 {
+    (ms.max(0) / 1000).min(i64::from(i32::MAX)) as i32
+}
+
+pub(super) fn build_siege_info_packet(
+    store: &Arc<Mutex<WorldStore>>,
+    state: &WorldState,
+    castle_id: u32,
+    viewer_clan_id: i64,
+    now_ms: i64,
+) -> Option<Vec<u8>> {
+    let castle = state.sim.sieges.iter().find(|c| c.id == castle_id)?;
+    let now_sec = ms_to_sec_i32(now_ms);
+    let siege_sec = ms_to_sec_i32(castle.starts_at);
+    let Some(owner_id) = castle.owner_clan_id.filter(|&id| id > 0) else {
+        return Some(encode_siege_info_empty(castle_id as i32, now_sec, siege_sec));
+    };
+    let st = store.lock().ok()?;
+    let clans = snapshot_clans(&st);
+    let mut ally_cache = HashMap::new();
+    let mut char_cache = HashMap::new();
+    let (owner_clan_name, owner_leader_name, _crest, ally_id, ally_name, _al, _ac) =
+        clan_siege_identity(&st, state, &clans, &mut ally_cache, &mut char_cache, owner_id);
+    let is_owner = i32::from(viewer_clan_id > 0 && viewer_clan_id == owner_id);
+    Some(encode_siege_info(&SiegeInfo {
+        castle_id: castle_id as i32,
+        is_owner,
+        owner_clan_id: owner_id as i32,
+        owner_clan_name: &owner_clan_name,
+        owner_leader_name: &owner_leader_name,
+        ally_id,
+        ally_name: &ally_name,
+        now_time_sec: now_sec,
+        siege_time_sec: siege_sec,
+        selectable_times_sec: &[],
+    }))
+}
+
+pub(super) fn build_siege_attacker_list_packet(
+    store: &Arc<Mutex<WorldStore>>,
+    state: &WorldState,
+    castle_id: u32,
+) -> Option<Vec<u8>> {
+    let castle = state.sim.sieges.iter().find(|c| c.id == castle_id)?;
+    let reg_state = i32::from(!castle.active);
+    let attacker_ids: Vec<i64> = castle
+        .registrations
+        .iter()
+        .filter(|(_, side)| side == "attacker")
+        .map(|(id, _)| *id)
+        .collect();
+    if attacker_ids.is_empty() {
+        return Some(encode_siege_attacker_list_empty(
+            castle_id as i32,
+            reg_state,
+            0,
+        ));
+    }
+    let st = store.lock().ok()?;
+    let clans = snapshot_clans(&st);
+    let mut ally_cache = HashMap::new();
+    let mut char_cache = HashMap::new();
+    let rows: Vec<(i64, String, String, i32, i32, String, String, i32)> = attacker_ids
+        .into_iter()
+        .map(|id| {
+            let (cname, lname, crest_id, ally_id, ally_name, ally_leader, ally_crest) =
+                clan_siege_identity(&st, state, &clans, &mut ally_cache, &mut char_cache, id);
+            (
+                id,
+                cname,
+                lname,
+                crest_id,
+                ally_id,
+                ally_name,
+                ally_leader,
+                ally_crest,
+            )
+        })
+        .collect();
+    let entries: Vec<SiegeAttackerEntry<'_>> = rows
+        .iter()
+        .map(
+            |(id, cname, lname, crest_id, ally_id, ally_name, ally_leader, ally_crest)| {
+                SiegeAttackerEntry {
+                    clan_id: *id as i32,
+                    clan_name: cname,
+                    leader_name: lname,
+                    crest_id: *crest_id,
+                    registered_time: 0,
+                    ally_id: *ally_id,
+                    ally_name,
+                    ally_leader_name: ally_leader,
+                    ally_crest_id: *ally_crest,
+                }
+            },
+        )
+        .collect();
+    let total = i32::try_from(entries.len()).unwrap_or(i32::MAX);
+    Some(encode_siege_attacker_list(
+        castle_id as i32,
+        reg_state,
+        1,
+        0,
+        total,
+        &entries,
+    ))
+}
+
+pub(super) fn build_siege_defender_list_packet(
+    store: &Arc<Mutex<WorldStore>>,
+    state: &WorldState,
+    castle_id: u32,
+) -> Option<Vec<u8>> {
+    let castle = state.sim.sieges.iter().find(|c| c.id == castle_id)?;
+    let reg_state = i32::from(!castle.active);
+    let mut def_ids: Vec<(i64, i32)> = Vec::new();
+    if let Some(owner_id) = castle.owner_clan_id.filter(|&id| id > 0) {
+        def_ids.push((owner_id, 1));
+    }
+    for (id, side) in &castle.registrations {
+        let dtype = match side.as_str() {
+            "defender" => 2,
+            "defender_pending" => 3,
+            _ => continue,
+        };
+        if !def_ids.iter().any(|(existing, _)| *existing == *id) {
+            def_ids.push((*id, dtype));
+        }
+    }
+    if def_ids.is_empty() {
+        return Some(encode_siege_defender_list_empty(
+            castle_id as i32,
+            reg_state,
+            0,
+        ));
+    }
+    let st = store.lock().ok()?;
+    let clans = snapshot_clans(&st);
+    let mut ally_cache = HashMap::new();
+    let mut char_cache = HashMap::new();
+    let rows: Vec<(i64, String, String, i32, i32, i32, String, String, i32)> = def_ids
+        .into_iter()
+        .map(|(id, dtype)| {
+            let (cname, lname, crest_id, ally_id, ally_name, ally_leader, ally_crest) =
+                clan_siege_identity(&st, state, &clans, &mut ally_cache, &mut char_cache, id);
+            (
+                id,
+                cname,
+                lname,
+                crest_id,
+                dtype,
+                ally_id,
+                ally_name,
+                ally_leader,
+                ally_crest,
+            )
+        })
+        .collect();
+    let entries: Vec<SiegeDefenderEntry<'_>> = rows
+        .iter()
+        .map(
+            |(id, cname, lname, crest_id, dtype, ally_id, ally_name, ally_leader, ally_crest)| {
+                SiegeDefenderEntry {
+                    clan_id: *id as i32,
+                    clan_name: cname,
+                    leader_name: lname,
+                    crest_id: *crest_id,
+                    registered_time: 0,
+                    defender_type: *dtype,
+                    ally_id: *ally_id,
+                    ally_name,
+                    ally_leader_name: ally_leader,
+                    ally_crest_id: *ally_crest,
+                }
+            },
+        )
+        .collect();
+    let total = i32::try_from(entries.len()).unwrap_or(i32::MAX);
+    Some(encode_siege_defender_list(
+        castle_id as i32,
+        reg_state,
+        1,
+        0,
+        total,
+        &entries,
+    ))
+}
+
+impl GameRuntime {
+    /// Handles `RequestCastleSiegeInfo` (`0xa1`): replies `SiegeInfo` (`0xc9`).
+    pub(super) fn on_request_castle_siege_info(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        castle_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some(viewer_clan_id) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
+        else {
+            return;
+        };
+        let Ok(cid) = u32::try_from(castle_id) else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
+        match build_siege_info_packet(&self.store, state, cid, viewer_clan_id, state.epoch_now_ms())
+        {
+            Some(pkt) => queue_send(&mut state.sessions, conn_id, &pkt, outbound),
+            None => queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound),
+        }
+    }
+
+    /// Handles `RequestCastleSiegeAttackerList` (`0xa2`): replies `SiegeAttackerList` (`0xca`).
+    pub(super) fn on_request_castle_siege_attacker_list(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        castle_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        if !state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.phase == ConnPhase::InWorld && s.actor.is_some())
+        {
+            return;
+        }
+        let Ok(cid) = u32::try_from(castle_id) else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
+        match build_siege_attacker_list_packet(&self.store, state, cid) {
+            Some(pkt) => queue_send(&mut state.sessions, conn_id, &pkt, outbound),
+            None => queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound),
+        }
+    }
+
+    /// Handles `RequestCastleSiegeDefenderList` (`0xa3`): replies `SiegeDefenderList` (`0xcb`).
+    pub(super) fn on_request_castle_siege_defender_list(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        castle_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        if !state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.phase == ConnPhase::InWorld && s.actor.is_some())
+        {
+            return;
+        }
+        let Ok(cid) = u32::try_from(castle_id) else {
+            queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound);
+            return;
+        };
+        match build_siege_defender_list_packet(&self.store, state, cid) {
+            Some(pkt) => queue_send(&mut state.sessions, conn_id, &pkt, outbound),
+            None => queue_send(&mut state.sessions, conn_id, &encode_action_failed(), outbound),
+        }
+    }
 }
 
 pub(super) fn siege_bypass(
@@ -8352,5 +8706,117 @@ mod tests {
         super::skills::tick_player_skill_cast(&runtime.world_data, &runtime.store, &mut state, 3, outsider_id as u32, true, now_cast + 21, &mut out);
         assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].hp, hp_before_los_block);
         assert!(out_contains_text(&out, "Cannot see target door."), "expected LoS rejection message");
+    }
+
+    #[test]
+    fn siege_info_attacker_and_defender_lists_emit_c4_wire_and_reject_invalid_castle() {
+        use l2_c4_protocol::PacketReader;
+
+        let (_dir, runtime) = super::clan::tests::setup_clan_runtime("siege_wire_2c4b");
+        let mut state = runtime.state.lock().unwrap();
+        let owner_lead = super::clan::tests::spawn_clan_player(&runtime, &mut state, 1, "headless_sw1", "SiegeOwner", 50);
+        let att_lead = super::clan::tests::spawn_clan_player(&runtime, &mut state, 2, "headless_sw2", "SiegeAtt", 50);
+        let def_lead = super::clan::tests::spawn_clan_player(&runtime, &mut state, 3, "headless_sw3", "SiegeDef", 50);
+        let (owner_clan, att_clan, def_clan) = {
+            let mut st = runtime.store.lock().unwrap();
+            let c1 = st.create_clan("OwnerClan", owner_lead).unwrap();
+            let c2 = st.create_clan("AttClan", att_lead).unwrap();
+            let c3 = st.create_clan("DefClan", def_lead).unwrap();
+            (c1.id, c2.id, c3.id)
+        };
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = owner_clan;
+        let castle_id = 1_u32;
+        if !state.sim.sieges.iter().any(|c| c.id == castle_id) {
+            state.sim.sieges.push(CastleState {
+                id: castle_id,
+                name: "Gludio".to_string(),
+                starts_at: 1_700_000_000_000,
+                ends_at: 1_700_007_200_000,
+                active: false,
+                owner_clan_id: Some(owner_clan),
+                attacker_clan_id: None,
+                tax_percent: 5,
+                treasury: 0,
+                registrations: vec![
+                    (att_clan, "attacker".to_string()),
+                    (def_clan, "defender".to_string()),
+                ],
+                score: 0.0,
+                herald_x: 0,
+                herald_y: 0,
+                herald_z: 0,
+                interval_ms: 0,
+                lead_ms: 0,
+                duration_ms: 7_200_000,
+                route: None,
+                route_requested: false,
+            });
+        } else if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
+            c.owner_clan_id = Some(owner_clan);
+            c.registrations = vec![
+                (att_clan, "attacker".to_string()),
+                (def_clan, "defender".to_string()),
+            ];
+            c.active = false;
+        }
+        let bodies_for = |cmds: &[OutboundCmd], cid: u64| -> Vec<Vec<u8>> {
+            cmds.iter()
+                .filter_map(|cmd| match cmd {
+                    OutboundCmd::Send(id, f) if *id == cid => {
+                        l2_c4_protocol::unframe_body(f).ok().map(|b| b.to_vec())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // SiegeInfo (0xc9): owner sees is_owner=1 with real clan/leader names.
+        let mut out = Vec::new();
+        runtime.on_request_castle_siege_info(&mut state, 1, castle_id as i32, &mut out);
+        let c9 = bodies_for(&out, 1).into_iter().find(|b| b.first() == Some(&0xc9)).expect("0xc9");
+        let mut r = PacketReader::new(&c9);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (1, 1, owner_clan as i32));
+        assert_eq!(r.read_s().unwrap(), "OwnerClan");
+        assert_eq!(r.read_s().unwrap(), "SiegeOwner");
+        assert_eq!(c9.len() % 8, 0);
+
+        // SiegeAttackerList (0xca): carries AttClan.
+        out.clear();
+        runtime.on_request_castle_siege_attacker_list(&mut state, 2, castle_id as i32, &mut out);
+        let ca = bodies_for(&out, 2).into_iter().find(|b| b.first() == Some(&0xca)).expect("0xca");
+        let mut r = PacketReader::new(&ca);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (1, 1, 1, 0, 1, 1));
+        assert_eq!(r.read_d().unwrap(), att_clan as i32);
+        assert_eq!(r.read_s().unwrap(), "AttClan");
+        assert_eq!(r.read_s().unwrap(), "SiegeAtt");
+        assert_eq!(ca.len() % 8, 0);
+
+        // SiegeDefenderList (0xcb): owner (type 1) + approved defender (type 2).
+        out.clear();
+        runtime.on_request_castle_siege_defender_list(&mut state, 1, castle_id as i32, &mut out);
+        let cb = bodies_for(&out, 1).into_iter().find(|b| b.first() == Some(&0xcb)).expect("0xcb");
+        let mut r = PacketReader::new(&cb);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (1, 1, 1, 0, 2, 2));
+        assert_eq!(r.read_d().unwrap(), owner_clan as i32);
+        assert_eq!(r.read_s().unwrap(), "OwnerClan");
+        let _ = (r.read_s().unwrap(), r.read_d().unwrap(), r.read_d().unwrap());
+        assert_eq!(r.read_d().unwrap(), 1);
+        let _ = (r.read_d().unwrap(), r.read_s().unwrap(), r.read_s().unwrap(), r.read_d().unwrap());
+        assert_eq!(r.read_d().unwrap(), def_clan as i32);
+        assert_eq!(r.read_s().unwrap(), "DefClan");
+        let _ = (r.read_s().unwrap(), r.read_d().unwrap(), r.read_d().unwrap());
+        assert_eq!(r.read_d().unwrap(), 2);
+        assert_eq!(cb.len() % 8, 0);
+
+        // Negative control: invalid castle id rejected with ActionFailed (0x25).
+        out.clear();
+        runtime.on_request_castle_siege_info(&mut state, 1, 999, &mut out);
+        assert!(bodies_for(&out, 1).iter().any(|b| b.first() == Some(&0x25)));
+        out.clear();
+        runtime.on_request_castle_siege_attacker_list(&mut state, 1, -1, &mut out);
+        assert!(bodies_for(&out, 1).iter().any(|b| b.first() == Some(&0x25)));
+        out.clear();
+        runtime.on_request_castle_siege_defender_list(&mut state, 1, 999, &mut out);
+        assert!(bodies_for(&out, 1).iter().any(|b| b.first() == Some(&0x25)));
     }
 }
