@@ -5747,6 +5747,7 @@ fn find_impl_fn_block<'a>(
     for item in &file.items {
         if let syn::Item::Impl(imp) = item
             && !has_cfg_test_attr(&imp.attrs)
+            && imp.trait_.is_none()
             && let syn::Type::Path(tp) = imp.self_ty.as_ref()
             && tp.path.segments.last().is_some_and(|s| s.ident == type_name)
         {
@@ -5878,6 +5879,9 @@ fn load_vehicle_routes(repo_root: &Path) -> Result<Vec<VehicleRouteDump>, String
         };
         let leg_ab = leg_name("leg_ab")?;
         let leg_ba = leg_name("leg_ba")?;
+        if station_count == 0 {
+            return Err(format!("BoatDef {object_id} has zero stations"));
+        }
         let name = expr_ident(oid_expr).unwrap_or_else(|| format!("boat_{object_id}"));
         routes.push(VehicleRouteDump {
             object_id,
@@ -5886,6 +5890,12 @@ fn load_vehicle_routes(repo_root: &Path) -> Result<Vec<VehicleRouteDump>, String
             leg_ab,
             leg_ba,
         });
+    }
+    let mut seen_boat_ids = BTreeSet::new();
+    for r in &routes {
+        if !seen_boat_ids.insert(r.object_id) {
+            return Err(format!("duplicate BoatDef object_id {}", r.object_id));
+        }
     }
     routes.sort_by_key(|r| r.object_id);
     Ok(routes)
@@ -6031,7 +6041,9 @@ fn load_battle_zones(repo_root: &Path) -> Result<Vec<Value>, String> {
             && !has_cfg_test_attr(&c.attrs)
         {
             let cname = c.ident.to_string();
-            if (cname.ends_with("_ARENA_OUTLINE") || cname.starts_with("COLOSSEUM_"))
+            if (cname.ends_with("_ARENA_OUTLINE")
+                || cname.ends_with("_PVP_OUTLINE")
+                || cname.starts_with("COLOSSEUM_"))
                 && cname.ends_with("_OUTLINE")
                 && !known_outlines.contains(cname.as_str())
             {
@@ -6059,7 +6071,12 @@ fn extract_bypass_verbs_from_str(text: &str, out: &mut BTreeSet<String>) {
             i += 1;
         }
         if lower[i..].starts_with("-h") {
-            i += 2;
+            let after_h = i + 2;
+            if after_h >= bytes.len() || !bytes[after_h].is_ascii_whitespace() {
+                pos = after_h;
+                continue;
+            }
+            i = after_h;
             while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                 i += 1;
             }
@@ -6408,20 +6425,27 @@ fn load_npc_service_capabilities(
 
 /// Executes ONLY genuine compiled pure-core (`l2-*-core`) checks and catalog assertions
 /// with positive and negative controls. Entries requiring full server runtime/TCP execution
-/// stay in `pts_parity_ledger.toml` as honest manual entries (no source-grep theater).
+/// stay as honest manual behavioral parity checks (no source-grep theater).
 fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResult> {
     let mut probes: BTreeMap<String, LedgerProbeResult> = BTreeMap::new();
     let mut record = |id: &str, passed: bool, detail: String| {
         probes.insert(id.to_string(), LedgerProbeResult { passed, detail });
     };
 
-    // P1-M04: Canonical skill 348 (Spoil Crush) retained in compiled skill catalog.
-    let m04_ok = skills.iter().any(|s| s.self_id == 348);
-    record("P1-M04", m04_ok, format!("skill_348_present={m04_ok}"));
+    // P1-M04: Canonical skill 348 (Spoil Crush) retained in compiled skill catalog with metadata.
+    let m04_ok = skills
+        .iter()
+        .find(|s| s.self_id == 348)
+        .is_some_and(|s| !s.name.trim().is_empty() && !s.levels.is_empty());
+    record("P1-M04", m04_ok, format!("skill_348_complete={m04_ok}"));
 
-    // P1-03: 16 active quest limit constant.
+    // P1-03: 16 active quest limit enforced (15 ok, 16 rejected, already-started always allowed).
     let max_q = l2_quest_core::runtime_rules::MAX_ACTIVE_QUESTS;
-    record("P1-03", max_q == 16, format!("MAX_ACTIVE_QUESTS={max_q}"));
+    let p103_ok = max_q == 16
+        && l2_quest_core::runtime_rules::can_start_new_quest(15, false)
+        && !l2_quest_core::runtime_rules::can_start_new_quest(16, false)
+        && l2_quest_core::runtime_rules::can_start_new_quest(16, true);
+    record("P1-03", p103_ok, format!("MAX_ACTIVE_QUESTS={max_q} cap_behavior_ok={p103_ok}"));
 
     // P1-12: item_skills sorted strictly, colliding IDs unlinked, valid IDs intact.
     let sorted = l2_items_core::item_skills::ITEM_SKILLS
@@ -6466,13 +6490,18 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         && !l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(false, true, true, true);
     record("NEW-2.8", n28_ok, format!("pet_death_war_or_siege_matrix={n28_ok}"));
 
-    // NEW-2.10: Pet & party EXP share enforce strict 3D radius < 1500.0.
+    // NEW-2.10: Pet EXP share constant is 1500.0; party reward helper enforces strict 3D < 1500.0.
+    // (Note: runtime progression.rs applies `<= 1500.0` for pet EXP sharing; check that separately.)
     let pet_r = l2_c4_rules_core::pet_rules::PET_EXP_SHARE_RADIUS_3D;
-    let r3d_ok = (pet_r - 1500.0).abs() < 1e-6
-        && l2_party_core::is_within_party_reward_radius(1499.0, 0.0, 0.0)
+    let party_r3d_ok = l2_party_core::is_within_party_reward_radius(1499.0, 0.0, 0.0)
         && !l2_party_core::is_within_party_reward_radius(1500.0, 0.0, 0.0)
         && !l2_party_core::is_within_party_reward_radius(0.0, 0.0, 1500.0);
-    record("NEW-2.10", r3d_ok, format!("PET_EXP_SHARE_RADIUS_3D={pet_r} strict_3d_lt_1500={r3d_ok}"));
+    let n210_ok = (pet_r - 1500.0).abs() < 1e-6 && party_r3d_ok;
+    record(
+        "NEW-2.10",
+        n210_ok,
+        format!("PET_EXP_SHARE_RADIUS_3D={pet_r} party_reward_radius_lt_1500={party_r3d_ok}"),
+    );
 
     // NEW-3.2: Clan join/oust cooldown is 5 days (5 * 86_400_000 ms).
     let day = 86_400_000_i64;
@@ -6492,18 +6521,34 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     );
 
     // NEW-3.3: Alliance oust/dismiss penalty (24h), clan crest cap (3072B), dissolve (7d), create penalty (10d).
-    let ally_h = l2_clan_core::lifecycle::ALLIANCE_OUST_DISMISS_PENALTY_HOURS;
-    let crest_b = l2_clan_core::lifecycle::MAX_CLAN_CREST_BYTES;
-    let dissolve_ms = l2_clan_core::lifecycle::CLAN_DISSOLVE_PENDING_MS;
-    let create_ms = l2_clan_core::lifecycle::CLAN_CREATE_PENALTY_MS;
-    let n33_ok = ally_h == 24
-        && crest_b == 3072
-        && dissolve_ms == 7 * day
-        && create_ms == 10 * day;
+    let (dissolve_exp, create_exp) = l2_clan_core::lifecycle::clan_dissolve_expiries(0);
+    let oust_exp = l2_clan_core::lifecycle::alliance_oust_penalty_expiry(0);
+    let ally_cd_ok = l2_clan_core::lifecycle::evaluate_alliance_cooldowns(9, 23) == (false, false)
+        && l2_clan_core::lifecycle::evaluate_alliance_cooldowns(10, 24) == (true, true);
+    let crest_ok = l2_clan_core::lifecycle::check_set_clan_crest(
+        true,
+        l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
+        false,
+        3,
+        3072,
+    ) == Ok(true)
+        && l2_clan_core::lifecycle::check_set_clan_crest(
+            true,
+            l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
+            false,
+            3,
+            3073,
+        )
+        .is_err();
+    let n33_ok = oust_exp == 24 * 3_600_000
+        && ally_cd_ok
+        && crest_ok
+        && dissolve_exp == 7 * day
+        && create_exp == 10 * day;
     record(
         "NEW-3.3",
         n33_ok,
-        format!("ally_oust_h={ally_h} max_crest={crest_b} dissolve_ms={dissolve_ms} create_ms={create_ms}"),
+        format!("oust_exp={oust_exp} ally_cd_ok={ally_cd_ok} crest_3072_ok={crest_ok} dissolve_exp={dissolve_exp} create_exp={create_exp}"),
     );
 
     // NEW-3.5: Castle sales tax sysget_rate & Aden parent tribute (independent of Aden tax rate).
@@ -6547,8 +6592,8 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         format!("SIEGE_HQ_BASE_MAX_HP={base_hq_hp} std={std_hq_hp:?} adv={adv_hq_hp:?} (canonical 50000/100000)"),
     );
 
-    // NEW-3.7: Manor 5% cross-territory seller fee vs 0% home territory + rejection without funds.
-    let cross_ok = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+    // NEW-3.7: Manor 5% cross-territory seller fee vs 0% home territory + treasury debit/insufficient-funds controls.
+    let base_manor_in = l2_siege_core::manor::ManorTradeInput {
         is_crop: true,
         amount: 10,
         quantity: 100,
@@ -6558,30 +6603,36 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         treasury: 10_000,
         cross_territory: true,
         reward_item_price: 10,
-    });
+    };
+    let cross_ok = l2_siege_core::manor::evaluate_manor_trade(&base_manor_in);
     let home_ok = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
         cross_territory: false,
-        ..l2_siege_core::manor::ManorTradeInput {
-            is_crop: true,
-            amount: 10,
-            quantity: 100,
-            price: 100,
-            reward_type: 1,
-            max_adena: 10_000,
-            treasury: 10_000,
-            cross_territory: false,
-            reward_item_price: 10,
-        }
+        ..base_manor_in
+    });
+    let low_treasury = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        treasury: 999,
+        ..base_manor_in
     });
     let n37_ok = l2_siege_core::manor::MANOR_CROSS_TERRITORY_FEE_PCT == 5
         && cross_ok.ok
         && cross_ok.commission == 50
+        && cross_ok.treasury_delta == -1_000
         && home_ok.ok
-        && home_ok.commission == 0;
+        && home_ok.commission == 0
+        && home_ok.treasury_delta == -1_000
+        && !low_treasury.ok
+        && low_treasury.treasury_delta == 0;
     record(
         "NEW-3.7",
         n37_ok,
-        format!("fee_pct={} cross_comm={} home_comm={}", l2_siege_core::manor::MANOR_CROSS_TERRITORY_FEE_PCT, cross_ok.commission, home_ok.commission),
+        format!(
+            "fee_pct={} cross_comm={} cross_delta={} home_comm={} low_treasury_ok={}",
+            l2_siege_core::manor::MANOR_CROSS_TERRITORY_FEE_PCT,
+            cross_ok.commission,
+            cross_ok.treasury_delta,
+            home_ok.commission,
+            low_treasury.ok
+        ),
     );
 
     // NEW-3.8: Seven Signs festival uses fixed bracket points [60,70,100,120,150] (501 offerings cannot beat stone majority).
@@ -6636,22 +6687,31 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-3.12: Manor lockout window 05:55..06:05 / 19:55..20:05 (10 min) and 0.6x..10x price bounds.
-    let lock_0555 = l2_siege_core::manor::is_manor_lockout_window(5 * 3_600_000 + 55 * 60_000);
-    let lock_1955 = l2_siege_core::manor::is_manor_lockout_window(19 * 3_600_000 + 55 * 60_000);
+    // NEW-3.12: Manor lockout window 05:55:00..06:04:59 / 19:55:00..20:04:59 (10 min) and 0.6x..10x price bounds.
+    let sec = 1_000_i64;
+    let hms = |h: i64, m: i64, s: i64| h * 3_600_000 + m * 60_000 + s * sec;
+    let inside_ok = l2_siege_core::manor::is_manor_lockout_window(hms(5, 55, 0))
+        && l2_siege_core::manor::is_manor_lockout_window(hms(6, 4, 59))
+        && l2_siege_core::manor::is_manor_lockout_window(hms(19, 55, 0))
+        && l2_siege_core::manor::is_manor_lockout_window(hms(20, 4, 59));
+    let outside_ok = !l2_siege_core::manor::is_manor_lockout_window(hms(5, 54, 59))
+        && !l2_siege_core::manor::is_manor_lockout_window(hms(6, 5, 0))
+        && !l2_siege_core::manor::is_manor_lockout_window(hms(19, 54, 59))
+        && !l2_siege_core::manor::is_manor_lockout_window(hms(20, 5, 0))
+        && !l2_siege_core::manor::is_manor_lockout_window(hms(12, 0, 0));
     let bounds_ok = l2_siege_core::manor::manor_price_within_bounds(60, 100)
         && !l2_siege_core::manor::manor_price_within_bounds(59, 100)
         && l2_siege_core::manor::manor_price_within_bounds(1000, 100)
         && !l2_siege_core::manor::manor_price_within_bounds(1001, 100);
     let n312_ok = l2_siege_core::manor::MANOR_LOCKOUT_DURATION_MS == 10 * 60_000
-        && lock_0555
-        && lock_1955
+        && inside_ok
+        && outside_ok
         && bounds_ok;
     record(
         "NEW-3.12",
         n312_ok,
         format!(
-            "lockout_ms={} lock_0555={lock_0555} lock_1955={lock_1955} bounds_0.6x_10x={bounds_ok}",
+            "lockout_ms={} inside_ok={inside_ok} outside_ok={outside_ok} bounds_0.6x_10x={bounds_ok}",
             l2_siege_core::manor::MANOR_LOCKOUT_DURATION_MS
         ),
     );
@@ -6683,35 +6743,92 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         );
     }
     let st_313 = l2_siege_core::seven_signs::compute_standings(&players_313, &BTreeMap::new(), [0; 4]);
+    let mut players_313_pos = players_313;
+    players_313_pos.insert(
+        2,
+        l2_siege_core::seven_signs::SsqPlayerRecord {
+            side: l2_siege_core::seven_signs::SIDE_DAWN,
+            seal: 1,
+            contribution: 100,
+            credit: 0,
+            bonus: 0,
+            count: 1,
+        },
+    );
+    let st_313_pos = l2_siege_core::seven_signs::compute_standings(&players_313_pos, &BTreeMap::new(), [0; 4]);
     let dawn_s1_pct = st_313.dawn.percent[1];
-    let n313_ok = dawn_s1_pct == 33 && st_313.owners[1] == 0;
+    let pos_claim_ok = st_313_pos.dawn.percent[1] == 66
+        && st_313_pos.owners[1] == l2_siege_core::seven_signs::SIDE_DAWN;
+    let n313_ok = dawn_s1_pct == 33 && st_313.owners[1] == 0 && pos_claim_ok;
     record(
         "NEW-3.13",
         n313_ok,
-        format!("dawn_seal1_pct={dawn_s1_pct} owner={} (expected 33% over 3 team members, unowned)", st_313.owners[1]),
+        format!(
+            "dawn_seal1_pct={dawn_s1_pct} owner={} pos_claim_ok={pos_claim_ok} (expected 33% unowned / 66% claimed over 3 team members)",
+            st_313.owners[1]
+        ),
     );
 
-    // NEW-3.14: Olympiad ceil(min/3.0) point transfer and rolling 30d cycle duration.
-    let (d1, _, _) = l2_siege_core::olympiad::olympiad_point_transfer(1, 1, 3);
-    let (d4, _, _) = l2_siege_core::olympiad::olympiad_point_transfer(4, 4, 3);
-    let (d6, _, _) = l2_siege_core::olympiad::olympiad_point_transfer(6, 6, 3);
-    let ceil_ok = d1 == 1 && d4 == 2 && d6 == 2;
+    // NEW-3.14: Olympiad ceil(min/3.0) point transfer (incl. asymmetric + conservation) and rolling 30d cycle duration.
+    let (d1, w1, l1) = l2_siege_core::olympiad::olympiad_point_transfer(1, 1, 3);
+    let (d4, w4, l4) = l2_siege_core::olympiad::olympiad_point_transfer(4, 4, 3);
+    let (d6, w6, l6) = l2_siege_core::olympiad::olympiad_point_transfer(6, 6, 3);
+    let (da, wa, la) = l2_siege_core::olympiad::olympiad_point_transfer(10, 1, 3);
+    let (d0, w0, l0) = l2_siege_core::olympiad::olympiad_point_transfer(0, 0, 3);
+    let ceil_ok = d1 == 1 && w1 + l1 == 2
+        && d4 == 2 && w4 + l4 == 8
+        && d6 == 2 && w6 + l6 == 12
+        && da == 1 && wa + la == 11
+        && d0 == 0 && w0 + l0 == 0;
     let (feb_s, feb_e) = l2_siege_core::olympiad::olympiad_month_bounds_utc(1_739_577_600_000);
     let feb_days = (feb_e - feb_s) / day;
     record(
         "NEW-3.14",
         ceil_ok && feb_days == 30,
-        format!("ceil_div3_ok={ceil_ok} (d1={d1},d4={d4},d6={d6}) feb_2025_days={feb_days} (expected rolling 30)"),
+        format!("ceil_div3_ok={ceil_ok} (d1={d1},d4={d4},d6={d6},da={da},d0={d0}) feb_2025_days={feb_days} (expected rolling 30)"),
     );
 
-    // NEW-3.15: Seal of Ruler distance (85/400) and manor seed amount cap (> 50k).
+    // NEW-3.15: Seal of Ruler distance (85 ok / 86 rejected) and canonical manor max amount boundary execution.
     let seal_d = l2_siege_core::rules::SEAL_OF_RULER_MAX_DISTANCE;
     let seal_eff = l2_siege_core::rules::SEAL_OF_RULER_EFFECTIVE_RANGE;
+    let seal_ok = seal_d == 85
+        && seal_eff == 400
+        && l2_siege_core::rules::check_seal_of_ruler(true, true, 4, 85, true, true, true, false)
+        && !l2_siege_core::rules::check_seal_of_ruler(true, true, 4, 86, true, true, true, false);
     let max_amt = l2_siege_core::manor::MANOR_MAX_AMOUNT;
+    let trade_at_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        is_crop: false,
+        amount: max_amt,
+        quantity: max_amt + 10,
+        price: 1,
+        reward_type: 0,
+        max_adena: i64::MAX,
+        treasury: i64::MAX,
+        cross_territory: false,
+        reward_item_price: 1,
+    });
+    let trade_over_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        amount: max_amt + 1,
+        ..l2_siege_core::manor::ManorTradeInput {
+            is_crop: false,
+            amount: max_amt,
+            quantity: max_amt + 10,
+            price: 1,
+            reward_type: 0,
+            max_adena: i64::MAX,
+            treasury: i64::MAX,
+            cross_territory: false,
+            reward_item_price: 1,
+        }
+    });
+    let manor_cap_ok = max_amt == i32::MAX as i64 && trade_at_cap.ok && !trade_over_cap.ok;
     record(
         "NEW-3.15",
-        seal_d == 85 && seal_eff == 400 && max_amt > 50_000,
-        format!("seal_max={seal_d} seal_eff={seal_eff} MANOR_MAX_AMOUNT={max_amt}"),
+        seal_ok && manor_cap_ok,
+        format!(
+            "seal_ok={seal_ok} (max={seal_d},eff={seal_eff}) manor_cap_ok={manor_cap_ok} (MANOR_MAX_AMOUNT={max_amt}, at_cap={}, over_cap={})",
+            trade_at_cap.ok, trade_over_cap.ok
+        ),
     );
 
     probes
@@ -7349,17 +7466,16 @@ mod tests {
                 "probe {pid} missing non-empty `detail`"
             );
         }
-        if let Some(p36) = probes.get("NEW-3.6") {
-            let expected_ok = l2_siege_core::rules::SIEGE_HQ_BASE_MAX_HP == 50_000
-                && l2_siege_core::rules::siege_hq_max_hp(
-                    l2_siege_core::rules::ADVANCED_HEADQUARTERS,
-                ) == Some(100_000);
-            assert_eq!(
-                p36["passed"],
-                Value::Bool(expected_ok),
-                "NEW-3.6 probe must match live l2-siege-core HQ HP rule"
-            );
-        }
+        let p36 = probes.get("NEW-3.6").expect("NEW-3.6 probe present");
+        let expected_ok = l2_siege_core::rules::SIEGE_HQ_BASE_MAX_HP == 50_000
+            && l2_siege_core::rules::siege_hq_max_hp(
+                l2_siege_core::rules::ADVANCED_HEADQUARTERS,
+            ) == Some(100_000);
+        assert_eq!(
+            p36["passed"],
+            Value::Bool(expected_ok),
+            "NEW-3.6 probe must match live l2-siege-core HQ HP rule"
+        );
 
         // Byte-exact determinism check across two independent runs.
         let out_path2 = std::env::temp_dir().join(format!("l2solo_catalog_test2_{unique}.json"));
@@ -7856,10 +7972,109 @@ const GIRAN_ARENA_OUTLINE: &[ZonePoint] = &[ZonePoint { x: 0, y: 0 }, ZonePoint 
             load_npc_service_capabilities(&tmp, &[]).is_err(),
             "missing seven_signs.rs must fail loudly"
         );
-        fs::write(gs.join("seven_signs.rs"), "fn unrelated() {}").expect("write bad seven_signs.rs");
+        fs::write(
+            gs.join("seven_signs.rs"),
+            "fn unrelated() {}",
+        )
+        .expect("write bad seven_signs.rs");
         assert!(
             load_npc_service_capabilities(&tmp, &[]).is_err_and(|e| e.contains("priest_side")),
             "missing priest_side must fail loudly"
         );
+
+        // Missing BypassCommand::parse fails loudly
+        fs::write(gs.join("npc_dialog.rs"), "fn unrelated() {}").expect("write bad npc_dialog.rs");
+        assert!(
+            load_npc_service_capabilities(&tmp, &[]).is_err_and(|e| e.contains("BypassCommand::parse")),
+            "missing BypassCommand::parse must fail loudly"
+        );
+
+        // Missing TEMPLE_PRIEST_IDS fails loudly
+        fs::write(
+            gs.join("npc_dialog.rs"),
+            r#"impl BypassCommand { fn parse(command: &str) -> Option<Self> { match command { "html" => Some(Self::Html), _ => None } } }"#,
+        )
+        .expect("restore npc_dialog.rs");
+        fs::write(gs.join("admin.rs"), "fn unrelated() {}").expect("write bad admin.rs");
+        assert!(
+            load_npc_service_capabilities(&tmp, &[]).is_err_and(|e| e.contains("TEMPLE_PRIEST_IDS")),
+            "missing TEMPLE_PRIEST_IDS must fail loudly"
+        );
+
+        // Inverted Z bounds fail loudly
+        let valid_arenas = r#"
+const GIRAN_ARENA_BOUNDS: ArenaBounds = ArenaBounds { min_x: 0, max_x: 10, min_y: 0, max_y: 10, min_z: 5, max_z: 1 };
+const GIRAN_ARENA_OUTLINE: &[ZonePoint] = &[ZonePoint { x: 0, y: 0 }, ZonePoint { x: 10, y: 0 }, ZonePoint { x: 10, y: 10 }, ZonePoint { x: 0, y: 10 }];
+"#;
+        fs::write(wd.join("zones.rs"), valid_arenas).expect("write inverted z zones.rs");
+        assert!(
+            load_battle_zones(&tmp).is_err_and(|e| e.contains("inverted Z")),
+            "inverted Z bounds must fail loudly"
+        );
+
+        // Disagreeing ArenaBounds fails loudly
+        let bad_bounds = r#"
+const GIRAN_ARENA_BOUNDS: ArenaBounds = ArenaBounds { min_x: 1, max_x: 10, min_y: 0, max_y: 10, min_z: 0, max_z: 10 };
+const GIRAN_ARENA_OUTLINE: &[ZonePoint] = &[ZonePoint { x: 0, y: 0 }, ZonePoint { x: 10, y: 0 }, ZonePoint { x: 10, y: 10 }, ZonePoint { x: 0, y: 10 }];
+"#;
+        fs::write(wd.join("zones.rs"), bad_bounds).expect("write disagreeing bounds zones.rs");
+        assert!(
+            load_battle_zones(&tmp).is_err_and(|e| e.contains("disagrees")),
+            "disagreeing ArenaBounds must fail loudly"
+        );
+
+        // Unregistered *_PVP_OUTLINE const fails loudly when all 6 known specs match
+        let real_zones = fs::read_to_string(workspace_root().join("crates/l2-world-data/src/zones.rs"))
+            .expect("read real zones.rs");
+        let extra = format!(
+            "{real_zones}\nconst CUSTOM_PVP_OUTLINE: &[ZonePoint] = &[ZonePoint {{ x: 0, y: 0 }}, ZonePoint {{ x: 1, y: 0 }}, ZonePoint {{ x: 0, y: 1 }}];\n"
+        );
+        fs::write(wd.join("zones.rs"), extra).expect("write extra arena outline zones.rs");
+        assert!(
+            load_battle_zones(&tmp).is_err_and(|e| e.contains("unregistered arena outline")),
+            "unregistered *_PVP_OUTLINE const must fail loudly"
+        );
+
+        // Duplicate BoatDef object_id and zero-station boat fail loudly
+        fs::write(
+            gs.join("vehicles.rs"),
+            r#"
+const BOAT_A_ID: i32 = 600_001;
+const STATIONS_EMPTY: &[StationDef] = &[];
+const BOAT_DEFS: &[BoatDef] = &[BoatDef {
+    object_id: BOAT_A_ID,
+    stations: STATIONS_EMPTY,
+    leg_ab: BoatLegDef { name: "A" },
+    leg_ba: BoatLegDef { name: "B" },
+}];
+"#,
+        )
+        .expect("write zero-station vehicles.rs");
+        assert!(
+            load_vehicle_routes(&tmp).is_err_and(|e| e.contains("zero stations")),
+            "zero-station BoatDef must fail loudly"
+        );
+        fs::write(
+            gs.join("vehicles.rs"),
+            r#"
+const BOAT_A_ID: i32 = 600_001;
+const STATIONS_ONE: &[StationDef] = &[StationDef { x: 0 }];
+const BOAT_DEFS: &[BoatDef] = &[
+    BoatDef { object_id: BOAT_A_ID, stations: STATIONS_ONE, leg_ab: BoatLegDef { name: "A" }, leg_ba: BoatLegDef { name: "B" } },
+    BoatDef { object_id: BOAT_A_ID, stations: STATIONS_ONE, leg_ab: BoatLegDef { name: "C" }, leg_ba: BoatLegDef { name: "D" } },
+];
+"#,
+        )
+        .expect("write dup BoatDef vehicles.rs");
+        assert!(
+            load_vehicle_routes(&tmp).is_err_and(|e| e.contains("duplicate BoatDef")),
+            "duplicate BoatDef object_id must fail loudly"
+        );
+
+        // extract_bypass_verbs_from_str requires whitespace after `-h`
+        let mut verbs = BTreeSet::new();
+        extract_bypass_verbs_from_str("bypass -hhtml foo bypass -h buy-shop", &mut verbs);
+        assert!(verbs.contains("buy-shop"));
+        assert!(!verbs.contains("html"));
     }
 }
