@@ -2396,6 +2396,7 @@ mod tests {
         assert_eq!(ir.read_d().unwrap(), 106);
         assert_eq!(ir.read_d().unwrap(), 106);
         assert_eq!(ir.read_d().unwrap(), -1);
+        assert_eq!(ir.read_d().unwrap(), 250);
 
         // Self-preview guard on 0xb5 must emit ActionFailed (0x25).
         out.clear();
@@ -2423,6 +2424,7 @@ mod tests {
         assert_eq!(dr.read_d().unwrap(), 76);
         assert_eq!(dr.read_d().unwrap(), 106);
         assert_eq!(dr.read_d().unwrap(), 1);
+        assert_eq!(dr.read_d().unwrap(), 250);
         {
             let st = store.lock().unwrap();
             let b = st.character_by_id(buyer_id).unwrap();
@@ -2461,6 +2463,7 @@ mod tests {
         assert_eq!(fir.read_d().unwrap(), 76);
         assert_eq!(fir.read_d().unwrap(), 106);
         assert_eq!(fir.read_d().unwrap(), 0);
+        assert_eq!(fir.read_d().unwrap(), 900);
         assert!(fail_frames.iter().any(|(_, op, _)| *op == 0x25));
         {
             let st = store.lock().unwrap();

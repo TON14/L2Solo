@@ -5791,7 +5791,7 @@ fn check_d9_friend_list(
             wait_sysmsg(a, s, expect_msg, &format!("invalid friend_invite({bad})"))?;
         }
 
-        // Invite and decline: AskJoinFriend(0x7d) carries (name, 0) + SystemMessage(168); decline emits 526.
+        // Invite and decline: AskJoinFriend(0x7d, cS) carries requestor name + SystemMessage(168); decline emits 526.
         let sb = b.next_seq();
         let sa = a.next_seq();
         a.friend_invite("HeadlessFrTwo").map_err(fail_msg)?;

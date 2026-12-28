@@ -662,10 +662,10 @@ pub fn decode_petition_vote(buf: &[u8]) -> Result<PetitionVoteRequest, RequestDe
     for _ in 0..count {
         votes.push(r.read_d()?);
     }
-    let comment = if r.remaining() >= 2 {
-        r.read_s()?
-    } else {
+    let comment = if r.remaining() == 0 {
         String::new()
+    } else {
+        r.read_s()?
     };
     Ok(PetitionVoteRequest { votes, comment })
 }
@@ -3372,17 +3372,33 @@ mod proofs {
             }
             1 => {
                 let res = decode_game_request(&buf[..3]);
-                if matches!(sub, 1..=19) {
-                    assert!(matches!(res, Err(RequestDecodeError::Wire(_))) || matches!(sub, 2 | 8 | 18 | 19));
-                    kani::cover!(true, "ext sub=1..=19 truncated or empty");
-                } else {
-                    match res {
+                match sub {
+                    2 => {
+                        assert_eq!(res, Ok(GameRequest::ExDismissPartyRoom));
+                        kani::cover!(true, "ext sub=2 empty decoded");
+                    }
+                    8 => {
+                        assert_eq!(res, Ok(GameRequest::ExRequestManorList));
+                        kani::cover!(true, "ext sub=8 empty decoded");
+                    }
+                    18 => {
+                        assert_eq!(res, Ok(GameRequest::ExOlympiadObserverEnd));
+                        kani::cover!(true, "ext sub=18 empty decoded");
+                    }
+                    19 => {
+                        assert_eq!(res, Ok(GameRequest::ExOlympiadMatchList));
+                        kani::cover!(true, "ext sub=19 empty decoded");
+                    }
+                    1 | 3..=7 | 9..=17 => {
+                        assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
+                        kani::cover!(true, "ext sub payload truncated");
+                    }
+                    _ => match res {
                         Ok(GameRequest::ExtendedOther { sub_opcode }) => {
                             assert_eq!(sub_opcode, sub);
                         }
                         _ => panic!("ext sub outside 1..=19 must decode ExtendedOther"),
-                    }
-                    kani::cover!(true, "ext other decoded");
+                    },
                 }
             }
             _ => {

@@ -1419,8 +1419,8 @@ fn check_private_manufacture_store(
             .map_err(|e| fail_ev("0xb5 missing RecipeShopItemInfo (0xda)", e))?;
         let info_dec =
             decode_recipe_shop_item_info(&info_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
-        if info_dec.status != -1 || info_dec.max_mp <= 0 {
-            return Err(fail_ev("0xb5 unexpected status/max_mp", format!("{info_dec:?}")));
+        if info_dec.status != -1 || info_dec.max_mp <= 0 || info_dec.cost != 250 {
+            return Err(fail_ev("0xb5 unexpected status/max_mp/cost", format!("{info_dec:?}")));
         }
         let seq_prev = buyer.next_seq();
         buyer.recipe_shop_manage_prev(crafter_obj).map_err(fail_msg)?;
@@ -1454,9 +1454,9 @@ fn check_private_manufacture_store(
         let nm_fail = buyer
             .wait_packet(seq_nomat, Duration::from_millis(500), |p| p.opcode == Some(0x25))
             .is_ok();
-        if nm_dec.status != 0 || !nm_fail {
+        if nm_dec.status != 0 || nm_dec.cost != 250 || !nm_fail {
             return Err(fail_ev(
-                "insufficient-ingredients 0xb6 must emit 0xda(status=0) + 0x25",
+                "insufficient-ingredients 0xb6 must emit 0xda(status=0, cost=250) + 0x25",
                 format!("dec={nm_dec:?}, saw_25={nm_fail}"),
             ));
         }
@@ -1501,9 +1501,9 @@ fn check_private_manufacture_store(
         let na_fail = buyer
             .wait_packet(seq_noadena, Duration::from_millis(500), |p| p.opcode == Some(0x25))
             .is_ok();
-        if na_dec.status != 0 || !na_fail {
+        if na_dec.status != 0 || na_dec.cost != 50_000 || !na_fail {
             return Err(fail_ev(
-                "insufficient-adena 0xb6 must emit 0xda(status=0) + 0x25",
+                "insufficient-adena 0xb6 must emit 0xda(status=0, cost=50000) + 0x25",
                 format!("dec={na_dec:?}, saw_25={na_fail}"),
             ));
         }
@@ -1556,6 +1556,9 @@ fn check_private_manufacture_store(
             .map_err(|e| fail_ev("pre-craft 0xb5 missing 0xda", e))?;
         let pre_info =
             decode_recipe_shop_item_info(&pre_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
+        if pre_info.cost != 250 {
+            return Err(fail_ev("pre-craft 0xb5 unexpected cost", format!("{pre_info:?}")));
+        }
 
         let seq_craft_b = buyer.next_seq();
         let seq_craft_c = crafter.next_seq();
@@ -1581,9 +1584,9 @@ fn check_private_manufacture_store(
             decode_items_list(&crafter_inv_pkt.body).map_err(|e| fail_msg(format!("{e}")))?;
 
         let mp_drop = pre_info.mp - ok_dec.mp;
-        if ok_dec.status != 1 || !(25..=35).contains(&mp_drop) {
+        if ok_dec.status != 1 || ok_dec.cost != 250 || !(25..=35).contains(&mp_drop) {
             return Err(fail_ev(
-                "positive 0xb6 status/MP mismatch",
+                "positive 0xb6 status/cost/MP mismatch",
                 format!("pre={pre_info:?}, post={ok_dec:?}, mp_drop={mp_drop}"),
             ));
         }

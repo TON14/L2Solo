@@ -626,6 +626,20 @@ mod tests {
         assert_eq!(ir.read_d().unwrap(), 57);
         assert_eq!(ir.read_d().unwrap(), -1); // 0xffffffff saturated u32
 
+        let rsi = encode_recipe_shop_item_info(10, 20, 75, 100, 1, 250);
+        let mut rsr = PacketReader::new(&rsi);
+        assert_eq!(rsr.opcode(), Some(0xda));
+        assert_eq!(rsr.read_d().unwrap(), 10);
+        assert_eq!(rsr.read_d().unwrap(), 20);
+        assert_eq!(rsr.read_d().unwrap(), 75);
+        assert_eq!(rsr.read_d().unwrap(), 100);
+        assert_eq!(rsr.read_d().unwrap(), 1);
+        assert_eq!(rsr.read_d().unwrap(), 250);
+        // 1 (op) + 6*4 = 25 bytes; padded with 4-byte checksum slot to 32 bytes.
+        assert_eq!(rsi.len(), 32);
+        assert_eq!(rsr.remaining(), 7);
+        assert!(rsr.read_b(7).unwrap().iter().all(|&b| b == 0));
+
         let pet_items = encode_pet_item_list(&[4.0, 1002.0, 1835.0, 10.0, 5.0, f64::NAN, 0.0, 0.0]);
         let mut pr = PacketReader::new(&pet_items);
         assert_eq!(pr.opcode(), Some(0xb2));
