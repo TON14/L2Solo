@@ -4375,7 +4375,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_activates_all_245_c4_quests_with_zero_disabled() {
+    fn registry_activates_all_252_c4_quests_with_zero_disabled() {
         let reg = QuestRegistry::global();
         let active_ids: std::collections::BTreeSet<i32> = reg
             .by_id
@@ -4390,8 +4390,8 @@ mod tests {
         );
         assert_eq!(
             active_ids.len(),
-            245,
-            "expected all 245 active quests registered in QuestRegistry, got {}",
+            252,
+            "expected all 252 active quests registered in QuestRegistry, got {}",
             active_ids.len()
         );
 
@@ -4404,7 +4404,7 @@ mod tests {
         }
 
         // Exact per-family reachability counts:
-        // 5 beginner + 36 low-level + 82 scripted + 82 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 245
+        // 5 beginner + 36 low-level + 82 scripted + 89 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 252
         let beginner: usize = l2_quest_core::beginner_defs::definitions()
             .iter()
             .filter(|d| active_ids.contains(&d.id))
@@ -4434,12 +4434,12 @@ mod tests {
         let clan = usize::from(active_ids.contains(&501)) + usize::from(active_ids.contains(&503));
         assert_eq!(
             (beginner, low_level, scripted, mid, second_prof, forest, recipe, third_prof, clan),
-            (5, 36, 82, 82, 25, 5, 7, 1, 2),
+            (5, 36, 82, 89, 25, 5, 7, 1, 2),
             "per-family active quest counts mismatch"
         );
 
         // Representative NPCs across every family must be exposed by handles_npc.
-        for npc_id in [7029u32, 7141, 7010, 7417, 7115, 7731, 7648, 7103, 8340, 7862, 90002, 7070, 7756] {
+        for npc_id in [7029u32, 7141, 7010, 7417, 7115, 7731, 7648, 7103, 8340, 7862, 90002, 7070, 7756, 7753, 7864, 8522] {
             assert!(handles_npc(npc_id), "handles_npc({npc_id}) must be true");
         }
     }
@@ -5817,6 +5817,301 @@ mod tests {
             assert!(!st.npc_world.is_quest_spawn_visible_to(chest_oid, char4, now_ms + 120_001), "boss chest must expire after 120s");
             super::npc_world::clear_quest_spawns_for_owner(&mut st, char4, None, None, &mut out);
             assert!(st.npc_world.npcs.contains_key(&chest_oid), "single-player cleanup must not despawn public boss chest");
+        }
+    }
+
+    #[test]
+    fn epic_and_rune_quests_end_to_end_live_db() {
+        let item_count = |rt: &GameRuntime, char_id: i64, self_id: u32| -> i64 {
+            rt.store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|it| it.self_id == self_id)
+                .map(|it| it.amount)
+                .sum()
+        };
+        let talk_at = |rt: &GameRuntime, st: &mut WorldState, conn: u64, npc_obj: u32, npc_id: u32, qid: &str, ev: &str| {
+            st.sessions.get_mut(&conn).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                object_id: npc_obj,
+                self_id: npc_id,
+                name: format!("Npc{npc_id}"),
+                title: String::new(),
+            });
+            let mut out = Vec::new();
+            handle_bypass_quest(rt, st, conn, &["quest", qid, ev], &mut out);
+        };
+
+        // 1. Q21 -> Q22 -> Q23 -> Q24 -> Q25 full chain on fresh isolated DB (no SQL outcome seeding).
+        {
+            let (_d_low, rt_low, conn_low, _ch_low, obj_low) = setup_quest_runtime(62);
+            let mut st = rt_low.state.lock().unwrap();
+            talk_at(&rt_low, &mut st, conn_low, obj_low, 8522, "21", "start");
+            assert!(quest_record(&st.sessions[&conn_low].quest_states, 21).is_none(), "Q21 must reject Lv62");
+        }
+        {
+            let (_d, rt, conn, ch, obj) = setup_quest_runtime(66);
+            let (exp_before, _sp_before) = {
+                let db = rt.store.lock().unwrap();
+                let c = db.character_by_id(ch).unwrap();
+                (c.exp, c.sp)
+            };
+            let mut st = rt.state.lock().unwrap();
+            st.char_to_conn.insert(ch, conn);
+            st.npc_world.last_is_night = Some(false);
+            let mut out = Vec::new();
+
+            // Negative: Q22 cannot start before Q21 is completed.
+            talk_at(&rt, &mut st, conn, obj, 8334, "22", "start");
+            assert!(quest_record(&st.sessions[&conn].quest_states, 22).is_none());
+
+            // Q21
+            talk_at(&rt, &mut st, conn, obj, 8522, "21", "start");
+            talk_at(&rt, &mut st, conn, obj, 8523, "21", "inspect_stone");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 21, 8524));
+            talk_at(&rt, &mut st, conn, obj, 8524, "21", "ghost_speak");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 21, 8525));
+            talk_at(&rt, &mut st, conn, obj, 8525, "21", "page_speak");
+            talk_at(&rt, &mut st, conn, obj, 8526, "21", "take_cross");
+            talk_at(&rt, &mut st, conn, obj, 8349, "21", "benedict_send");
+            talk_at(&rt, &mut st, conn, obj, 8328, "21", "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 21).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 7141), 1);
+
+            // Q22
+            talk_at(&rt, &mut st, conn, obj, 8334, "22", "start");
+            for _ in 0..200 {
+                if item_count(&rt, ch, 7142) >= 1 {
+                    break;
+                }
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 1555, QuestHookTarget::none(), &mut out);
+            }
+            assert_eq!(item_count(&rt, ch, 7142), 1, "Q22 must drop Lost Skull of Elf (7142)");
+            talk_at(&rt, &mut st, conn, obj, 8334, "22", "begin_rite");
+            talk_at(&rt, &mut st, conn, obj, 8528, "22", "priest_done");
+            talk_at(&rt, &mut st, conn, obj, 8328, "22", "innocentin_letter");
+            talk_at(&rt, &mut st, conn, obj, 8529, "22", "take_jewel");
+            talk_at(&rt, &mut st, conn, obj, 8527, "22", "wake_umul");
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5217, QuestHookTarget::none(), &mut out);
+            assert_eq!(item_count(&rt, ch, 7145), 1);
+            talk_at(&rt, &mut st, conn, obj, 8527, "22", "well_clue");
+            talk_at(&rt, &mut st, conn, obj, 8530, "22", "take_box");
+            talk_at(&rt, &mut st, conn, obj, 8328, "22", "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 22).unwrap().state, "completed");
+
+            // Q23
+            talk_at(&rt, &mut st, conn, obj, 8328, "23", "start");
+            talk_at(&rt, &mut st, conn, obj, 8526, "23", "open_desk");
+            talk_at(&rt, &mut st, conn, obj, 8328, "23", "quiz_wrong");
+            assert_eq!(quest_cond(quest_record(&st.sessions[&conn].quest_states, 23).unwrap()), 3);
+            talk_at(&rt, &mut st, conn, obj, 8328, "23", "quiz1_ok");
+            talk_at(&rt, &mut st, conn, obj, 8328, "23", "quiz2_ok");
+            talk_at(&rt, &mut st, conn, obj, 8524, "23", "ghost_ack");
+            talk_at(&rt, &mut st, conn, obj, 8531, "23", "stone_read");
+            talk_at(&rt, &mut st, conn, obj, 8389, "23", "dorian_send");
+            talk_at(&rt, &mut st, conn, obj, 8386, "23", "violet_ask");
+            talk_at(&rt, &mut st, conn, obj, 8530, "23", "take_spear");
+            talk_at(&rt, &mut st, conn, obj, 8386, "23", "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 23).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 7064), 1, "Q23 must retain Lidia's Diary (7064) on completion");
+            assert!(item_count(&rt, ch, 57) >= 350_000);
+
+            // Q24 (day blocks cross breaking; night allows it)
+            talk_at(&rt, &mut st, conn, obj, 8389, "24", "start");
+            talk_at(&rt, &mut st, conn, obj, 8531, "24", "lay_flowers");
+            talk_at(&rt, &mut st, conn, obj, 8389, "24", "take_cross");
+            talk_at(&rt, &mut st, conn, obj, 8531, "24", "break_cross");
+            assert_eq!(item_count(&rt, ch, 7154), 0, "daytime must block Q24 break_cross");
+            st.npc_world.last_is_night = Some(true);
+            talk_at(&rt, &mut st, conn, obj, 8531, "24", "break_cross");
+            assert_eq!(item_count(&rt, ch, 7154), 1);
+            talk_at(&rt, &mut st, conn, obj, 8389, "24", "dorian_cross");
+            talk_at(&rt, &mut st, conn, obj, 8532, "24", "maid_letter");
+            talk_at(&rt, &mut st, conn, obj, 8522, "24", "wizard_hunt");
+            for _ in 0..300 {
+                if item_count(&rt, ch, 7151) >= 1 {
+                    break;
+                }
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 1557, QuestHookTarget::none(), &mut out);
+            }
+            assert_eq!(item_count(&rt, ch, 7151), 1, "Q24 must drop Suspicious Totem Doll (7151)");
+            talk_at(&rt, &mut st, conn, obj, 8522, "24", "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 24).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 7156), 1);
+
+            // Q25 (day blocks Maid of Lidia; night completes Maid path with Blessed jewelry + EXP/SP)
+            talk_at(&rt, &mut st, conn, obj, 8349, "25", "start");
+            talk_at(&rt, &mut st, conn, obj, 8348, "25", "agripel_key");
+            talk_at(&rt, &mut st, conn, obj, 8522, "25", "wizard_desks");
+            talk_at(&rt, &mut st, conn, obj, 8535, "25", "spawn_pawn");
+            assert!(st.npc_world.has_living_quest_spawn(ch, 25, 5218));
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5218, QuestHookTarget::none(), &mut out);
+            assert_eq!(item_count(&rt, ch, 7158), 1);
+            talk_at(&rt, &mut st, conn, obj, 8535, "25", "take_contract");
+            st.npc_world.last_is_night = Some(false);
+            talk_at(&rt, &mut st, conn, obj, 8532, "25", "maid_send_coffin");
+            assert_eq!(quest_cond(quest_record(&st.sessions[&conn].quest_states, 25).unwrap()), 5);
+            st.npc_world.last_is_night = Some(true);
+            talk_at(&rt, &mut st, conn, obj, 8532, "25", "maid_send_coffin");
+            talk_at(&rt, &mut st, conn, obj, 8536, "25", "take_dress");
+            talk_at(&rt, &mut st, conn, obj, 8532, "25", "finish_maid");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 25).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 7066), 1, "Q25 Maid path must retain Contract (7066)");
+            assert_eq!(item_count(&rt, ch, 874), 1);
+            assert_eq!(item_count(&rt, ch, 905), 2);
+            let db = rt.store.lock().unwrap();
+            let c = db.character_by_id(ch).unwrap();
+            assert!(c.exp >= exp_before + 1_607_062, "Q25 must grant C4 EXP");
+        }
+
+        // 2. Q337 Audience with the Land Dragon -> Portal Stone (3865) via attack & kill hooks.
+        {
+            let (_d, rt, conn, ch, obj) = setup_quest_runtime(50);
+            let mut st = rt.state.lock().unwrap();
+            st.char_to_conn.insert(ch, conn);
+            let mut out = Vec::new();
+            let hit = QuestHookTarget { damage: 25, ..QuestHookTarget::none() };
+            talk_at(&rt, &mut st, conn, obj, 7753, "337", "start");
+            assert_eq!(item_count(&rt, ch, 3852), 1);
+            for _ in 0..200 {
+                if item_count(&rt, ch, 3853) >= 1 && item_count(&rt, ch, 3854) >= 1 {
+                    break;
+                }
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 679, QuestHookTarget::none(), &mut out);
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 680, QuestHookTarget::none(), &mut out);
+            }
+            talk_at(&rt, &mut st, conn, obj, 7720, "337", "kaiena_mark");
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 12079, QuestHookTarget::none(), &mut out);
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5171, QuestHookTarget::none(), &mut out);
+            talk_at(&rt, &mut st, conn, obj, 7857, "337", "orven_mark");
+            for _ in 0..200 {
+                if st.npc_world.has_living_quest_spawn(ch, 337, 5172) {
+                    break;
+                }
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 644, QuestHookTarget::none(), &mut out);
+            }
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5172, QuestHookTarget::none(), &mut out);
+            talk_at(&rt, &mut st, conn, obj, 7851, "337", "kendra_mark");
+            for _ in 0..200 {
+                if item_count(&rt, ch, 3855) >= 1 && item_count(&rt, ch, 3856) >= 1 {
+                    break;
+                }
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 650, QuestHookTarget::none(), &mut out);
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 649, QuestHookTarget::none(), &mut out);
+            }
+            talk_at(&rt, &mut st, conn, obj, 7705, "337", "chakiris_mark");
+            assert_eq!(item_count(&rt, ch, 3864), 4);
+            talk_at(&rt, &mut st, conn, obj, 7753, "337", "phase_2");
+            on_npc_attacked(&rt.world_data, &rt.store, &mut st, conn, 5165, hit, &mut out);
+            assert!(st.npc_world.has_living_quest_spawn(ch, 337, 5168));
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5168, QuestHookTarget::none(), &mut out);
+            talk_at(&rt, &mut st, conn, obj, 7498, "337", "moke_mark");
+            on_npc_attacked(&rt.world_data, &rt.store, &mut st, conn, 5166, hit, &mut out);
+            assert!(st.npc_world.has_living_quest_spawn(ch, 337, 5169));
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5169, QuestHookTarget::none(), &mut out);
+            talk_at(&rt, &mut st, conn, obj, 7678, "337", "helton_mark");
+            talk_at(&rt, &mut st, conn, obj, 7753, "337", "phase_3");
+            talk_at(&rt, &mut st, conn, obj, 7754, "337", "gilmore_go");
+            for _ in 0..200 {
+                if st.npc_world.has_living_quest_spawn(ch, 337, 5167) {
+                    break;
+                }
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 134, QuestHookTarget::none(), &mut out);
+            }
+            on_npc_attacked(&rt.world_data, &rt.store, &mut st, conn, 5167, hit, &mut out);
+            talk_at(&rt, &mut st, conn, obj, 7755, "337", "finish");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 337).unwrap().state, "completed");
+            assert_eq!(item_count(&rt, ch, 3865), 1, "Q337 must award Portal Stone (3865)");
+        }
+
+        // 3. Q348 An Arrogant Search (money branch -> 9 Blooded Fabrics via attack hook, repeatable, never stripped)
+        //    + Q234 Baium on_attack turning Pipette Knife (4665) into Red Pipette Knife (4673).
+        {
+            let (_d, rt, conn, ch, obj) = setup_quest_runtime(75);
+            // Add store-bought potions (1539 x1, 1831 x5) required by Hanellin's recipe step.
+            {
+                let mut db = rt.store.lock().unwrap();
+                for (iid, qty) in [(1539u32, 1i64), (1831u32, 5i64)] {
+                    let wire = rt.world_data.item_wire.get(&iid).unwrap().clone();
+                    db.add_item(ch, AddItemSpec {
+                        self_id: iid, name: wire.name, amount: qty, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+                    }).unwrap();
+                }
+            }
+            let mut st = rt.state.lock().unwrap();
+            st.char_to_conn.insert(ch, conn);
+            let mut out = Vec::new();
+            let hit = QuestHookTarget { damage: 15, ..QuestHookTarget::none() };
+            talk_at(&rt, &mut st, conn, obj, 7864, "348", "start");
+            for _ in 0..200 {
+                if item_count(&rt, ch, 4287) >= 1 {
+                    break;
+                }
+                on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 657, QuestHookTarget::none(), &mut out);
+            }
+            talk_at(&rt, &mut st, conn, obj, 7864, "348", "take_letters");
+            talk_at(&rt, &mut st, conn, obj, 8001, "348", "claudia_ack");
+            talk_at(&rt, &mut st, conn, obj, 7978, "348", "spawn_elberoth");
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5182, QuestHookTarget::none(), &mut out);
+            talk_at(&rt, &mut st, conn, obj, 7978, "348", "open_ark_2");
+            talk_at(&rt, &mut st, conn, obj, 7645, "348", "martien_ack");
+            talk_at(&rt, &mut st, conn, obj, 7979, "348", "spawn_shadowfang");
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5183, QuestHookTarget::none(), &mut out);
+            talk_at(&rt, &mut st, conn, obj, 7979, "348", "open_ark_3");
+            talk_at(&rt, &mut st, conn, obj, 7144, "348", "harne_ack");
+            talk_at(&rt, &mut st, conn, obj, 7980, "348", "spawn_angel_killer");
+            on_npc_kill(&rt.world_data, &rt.store, &mut st, conn, 5184, QuestHookTarget::none(), &mut out);
+            talk_at(&rt, &mut st, conn, obj, 7980, "348", "take_key_1");
+            talk_at(&rt, &mut st, conn, obj, 7977, "348", "open_ark_1");
+            talk_at(&rt, &mut st, conn, obj, 7864, "348", "deliver_relics");
+            talk_at(&rt, &mut st, conn, obj, 7864, "348", "branch_money");
+            for _ in 0..400 {
+                if item_count(&rt, ch, 4295) >= 1 {
+                    break;
+                }
+                on_npc_attacked(&rt.world_data, &rt.store, &mut st, conn, 828, hit, &mut out);
+            }
+            assert_eq!(item_count(&rt, ch, 4295), 1);
+            talk_at(&rt, &mut st, conn, obj, 7864, "348", "take_nine_fabrics");
+            assert_eq!(item_count(&rt, ch, 4294), 9);
+            assert!(item_count(&rt, ch, 57) >= 49_000);
+            for _ in 0..3000 {
+                if item_count(&rt, ch, 4294) == 0 {
+                    break;
+                }
+                on_npc_attacked(&rt.world_data, &rt.store, &mut st, conn, 830, hit, &mut out);
+            }
+            assert_eq!(item_count(&rt, ch, 4295), 9, "all 9 White Fabrics must convert to Blooded Fabric (4295)");
+            talk_at(&rt, &mut st, conn, obj, 7864, "348", "finish_money");
+            assert_eq!(quest_record(&st.sessions[&conn].quest_states, 348).unwrap().state, "created");
+            assert_eq!(item_count(&rt, ch, 4295), 9, "Blooded Fabrics must persist after Q348 completion");
+            let bonus_ids: &[u32] = &[
+                1872, 1874, 1879, 1881, 1887, 1888, 4042, 4104, 4105, 4106, 4107, 4108, 4109,
+                4110, 4111, 4112, 4113, 4114, 4115, 4117, 4118, 4119, 4120, 4121,
+            ];
+            assert!(
+                bonus_ids.iter().any(|&id| item_count(&rt, ch, id) > 0),
+                "Q348 money branch completion must grant one material/part bonus"
+            );
+
+            // Q234 live Baium attack hook: Pipette Knife (4665) -> Red Pipette Knife (4673).
+            {
+                let mut db = rt.store.lock().unwrap();
+                let mut vars = BTreeMap::new();
+                vars.insert("cond".to_string(), "8".to_string());
+                let _ = db.apply_quest_step(ch, 234, "created", &BTreeMap::new(), "started", &vars, &[], &[], 0, 0, None, 78).unwrap();
+                let wire = rt.world_data.item_wire.get(&4665).unwrap().clone();
+                db.add_item(ch, AddItemSpec {
+                    self_id: 4665, name: wire.name, amount: 1, enchant: 0, slot: wire.slot as i32, stackable: wire.stackable,
+                }).unwrap();
+            }
+            st.sessions.get_mut(&conn).unwrap().quest_states_loaded = false;
+            on_npc_attacked(&rt.world_data, &rt.store, &mut st, conn, 12372, hit, &mut out);
+            assert_eq!(item_count(&rt, ch, 4665), 0);
+            assert_eq!(item_count(&rt, ch, 4673), 1, "attacking Baium (12372) must yield Red Pipette Knife (4673)");
         }
     }
 }

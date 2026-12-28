@@ -1500,6 +1500,40 @@ pub fn on_event(id: i32, ctx: &MidQuestContext, event: &str) -> MidQuestOutcome 
     }
 }
 
+const Q234_ATTACK_NPCS: &[i32] = &[Q234_BAIUM];
+
+pub fn attack_npcs(id: i32) -> &'static [i32] {
+    if id == 234 {
+        Q234_ATTACK_NPCS
+    } else {
+        &[]
+    }
+}
+
+pub fn on_attack(id: i32, ctx: &MidQuestContext, npc_id: i32, damage: i32) -> MidQuestOutcome {
+    if id != 234 || !ctx.is_started() || damage <= 0 {
+        return MidQuestOutcome::none();
+    }
+    if ctx.cond() == 8
+        && npc_id == Q234_BAIUM
+        && ctx.has(Q234_PIPETTE_KNIFE)
+        && !ctx.has(Q234_RED_PIPETTE_KNIFE)
+    {
+        let mut out = MidQuestOutcome::none();
+        out.apply_step(step_spec(
+            vec![(Q234_PIPETTE_KNIFE, 1)],
+            vec![(Q234_RED_PIPETTE_KNIFE, 1)],
+            0,
+            0,
+            QuestStatus::Started,
+            ctx.variables.clone(),
+        ))
+        .sound(SOUND_ITEMGET);
+        return out;
+    }
+    MidQuestOutcome::none()
+}
+
 pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     if matches!(id, 241 | 242 | 246 | 247) && !ctx.is_subclass {
         return MidQuestOutcome::none();

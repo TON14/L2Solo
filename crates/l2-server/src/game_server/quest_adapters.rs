@@ -988,6 +988,18 @@ impl MidQuestHandler {
                 eprintln!("l2-server: warning: store mutex poisoned reading subclass index for char {char_id}: {e}");
                 false
             });
+        let is_night = super::stat_sources::is_game_night_for(state.npc_world.last_is_night);
+        let completed_quests = state
+            .sessions
+            .get(&conn_id)
+            .map(|s| {
+                s.quest_states
+                    .iter()
+                    .filter(|r| r.state == "completed")
+                    .map(|r| r.quest_id)
+                    .collect()
+            })
+            .unwrap_or_default();
         Some(MidQuestContext {
             status: base.status,
             variables: base.variables,
@@ -1002,6 +1014,8 @@ impl MidQuestHandler {
             active_npc_talk_id,
             kill_npc_level,
             quest_adena_rate: base.quest_adena_rate,
+            is_night,
+            completed_quests,
             owned_spawns,
             item_counts: base.item_counts,
             unequipped_item_counts: base.unequipped_item_counts,
@@ -1554,6 +1568,9 @@ impl QuestHandler for MidQuestHandler {
     fn kill_npcs(&self) -> &[i32] {
         self.meta.kill_npcs
     }
+    fn attack_npcs(&self) -> &[i32] {
+        mid_quest::attack_npcs(self.id)
+    }
     fn can_talk(&self, ctx: &ActorContext, npc_id: i32) -> bool {
         self.can_talk_with_subclass(ctx, npc_id, &[], false)
     }
@@ -1561,9 +1578,14 @@ impl QuestHandler for MidQuestHandler {
         &self,
         ctx: &ActorContext,
         _npc_id: i32,
-        _quest_states: &[CharacterQuestRecord],
+        quest_states: &[CharacterQuestRecord],
         is_subclass: bool,
     ) -> bool {
+        let completed_quests = quest_states
+            .iter()
+            .filter(|r| r.state == "completed")
+            .map(|r| r.quest_id)
+            .collect();
         let mctx = MidQuestContext {
             status: ctx.status,
             variables: ctx.variables.clone(),
@@ -1572,6 +1594,7 @@ impl QuestHandler for MidQuestHandler {
             class_id: ctx.class_id,
             is_subclass,
             quest_adena_rate: ctx.quest_adena_rate,
+            completed_quests,
             item_counts: ctx.item_counts.clone(),
             unequipped_item_counts: ctx.unequipped_item_counts.clone(),
             ..Default::default()
@@ -1688,6 +1711,31 @@ impl QuestHandler for MidQuestHandler {
         if let Some(mctx) = self.build_context(store, state, conn_id, char_id, row.as_ref(), kill_lvl) {
             let mut rng = || state.npc_world.rng.next_f64();
             let outcome = mid_quest::on_kill(self.id, &mctx, npc_id, &mut rng);
+            let _ = self.execute_outcome(world_data, store, state, conn_id, char_id, outcome, outbound);
+        }
+        true
+    }
+    fn run_attack(
+        &self,
+        world_data: &LoadedWorldData,
+        store: &Arc<Mutex<WorldStore>>,
+        state: &mut WorldState,
+        conn_id: u64,
+        char_id: i64,
+        npc_id: i32,
+        hook: QuestHookTarget,
+        outbound: &mut Vec<OutboundCmd>,
+    ) -> bool {
+        if mid_quest::attack_npcs(self.id).is_empty() {
+            return false;
+        }
+        let row = state
+            .sessions
+            .get(&conn_id)
+            .and_then(|s| quest_record(&s.quest_states, self.id).cloned());
+        if let Some(mctx) = self.build_context(store, state, conn_id, char_id, row.as_ref(), 0) {
+            let mut rng = || state.npc_world.rng.next_f64();
+            let outcome = mid_quest::on_attack(self.id, &mctx, npc_id, hook.damage, &mut rng);
             let _ = self.execute_outcome(world_data, store, state, conn_id, char_id, outcome, outbound);
         }
         true

@@ -57,6 +57,8 @@ pub struct MidQuestContext {
     pub active_npc_talk_id: i32,
     pub kill_npc_level: i32,
     pub quest_adena_rate: f64,
+    pub is_night: bool,
+    pub completed_quests: Vec<i32>,
     pub owned_spawns: Vec<i32>,
     pub item_counts: HashMap<i32, i64>,
     pub unequipped_item_counts: HashMap<i32, i64>,
@@ -110,6 +112,10 @@ impl MidQuestContext {
 
     pub fn has_owned_spawn(&self, self_id: i32) -> bool {
         self.owned_spawns.contains(&self_id)
+    }
+
+    pub fn has_completed(&self, quest_id: i32) -> bool {
+        self.completed_quests.contains(&quest_id)
     }
 
     pub fn scaled_adena(&self, amount: i64) -> i64 {
@@ -431,10 +437,12 @@ pub fn wolf_quiz_data() -> Option<&'static WolfQuizData> {
     WOLF_QUIZ.get()
 }
 
+mod batch_021_025;
 mod batch_070_100;
 mod batch_234_247;
 mod batch_267_327;
 mod batch_330_334;
+mod batch_337_348;
 mod batch_340_378;
 mod batch_373;
 mod batch_385_635;
@@ -447,10 +455,12 @@ pub use batch_070_100::saga_target_class;
 
 pub fn all_ids() -> Vec<i32> {
     let mut ids = Vec::with_capacity(
-        batch_070_100::IDS.len()
+        batch_021_025::IDS.len()
+            + batch_070_100::IDS.len()
             + batch_234_247::IDS.len()
             + batch_267_327::IDS.len()
             + batch_330_334::IDS.len()
+            + batch_337_348::IDS.len()
             + batch_340_378::IDS.len()
             + batch_373::IDS.len()
             + batch_385_635::IDS.len()
@@ -459,10 +469,12 @@ pub fn all_ids() -> Vec<i32> {
             + batch_605_616::IDS.len()
             + batch_repeatable_300_631::IDS.len(),
     );
+    ids.extend_from_slice(batch_021_025::IDS);
     ids.extend_from_slice(batch_070_100::IDS);
     ids.extend_from_slice(batch_234_247::IDS);
     ids.extend_from_slice(batch_267_327::IDS);
     ids.extend_from_slice(batch_330_334::IDS);
+    ids.extend_from_slice(batch_337_348::IDS);
     ids.extend_from_slice(batch_340_378::IDS);
     ids.extend_from_slice(batch_373::IDS);
     ids.extend_from_slice(batch_385_635::IDS);
@@ -474,10 +486,12 @@ pub fn all_ids() -> Vec<i32> {
 }
 
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
-    batch_070_100::meta(id)
+    batch_021_025::meta(id)
+        .or_else(|| batch_070_100::meta(id))
         .or_else(|| batch_234_247::meta(id))
         .or_else(|| batch_267_327::meta(id))
         .or_else(|| batch_330_334::meta(id))
+        .or_else(|| batch_337_348::meta(id))
         .or_else(|| batch_340_378::meta(id))
         .or_else(|| batch_373::meta(id))
         .or_else(|| batch_385_635::meta(id))
@@ -487,8 +501,20 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
         .or_else(|| batch_repeatable_300_631::meta(id))
 }
 
+pub fn attack_npcs(id: i32) -> &'static [i32] {
+    if batch_234_247::IDS.contains(&id) {
+        batch_234_247::attack_npcs(id)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::attack_npcs(id)
+    } else {
+        &[]
+    }
+}
+
 pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
-    if batch_070_100::IDS.contains(&id) {
+    if batch_021_025::IDS.contains(&id) {
+        batch_021_025::event_npcs(id, event)
+    } else if batch_070_100::IDS.contains(&id) {
         batch_070_100::event_npcs(id, event)
     } else if batch_234_247::IDS.contains(&id) {
         batch_234_247::event_npcs(id, event)
@@ -496,6 +522,8 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         batch_267_327::event_npcs(id, event)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::event_npcs(id, event)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::event_npcs(id, event)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::event_npcs(id, event)
     } else if batch_373::IDS.contains(&id) {
@@ -516,7 +544,9 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
 }
 
 pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
-    if batch_070_100::IDS.contains(&id) {
+    if batch_021_025::IDS.contains(&id) {
+        batch_021_025::can_talk(id, ctx)
+    } else if batch_070_100::IDS.contains(&id) {
         batch_070_100::can_talk(id, ctx)
     } else if batch_234_247::IDS.contains(&id) {
         batch_234_247::can_talk(id, ctx)
@@ -524,6 +554,8 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
         batch_267_327::can_talk(id, ctx)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::can_talk(id, ctx)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::can_talk(id, ctx)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::can_talk(id, ctx)
     } else if batch_373::IDS.contains(&id) {
@@ -549,7 +581,9 @@ pub fn on_event(
     event: &str,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
-    if batch_070_100::IDS.contains(&id) {
+    if batch_021_025::IDS.contains(&id) {
+        batch_021_025::on_event(id, ctx, event)
+    } else if batch_070_100::IDS.contains(&id) {
         batch_070_100::on_event(id, ctx, event)
     } else if batch_234_247::IDS.contains(&id) {
         batch_234_247::on_event(id, ctx, event)
@@ -557,6 +591,8 @@ pub fn on_event(
         batch_267_327::on_event(id, ctx, event, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_event(id, ctx, event, rng)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::on_event(id, ctx, event, rng)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::on_event(id, ctx, event, rng)
     } else if batch_373::IDS.contains(&id) {
@@ -582,7 +618,9 @@ pub fn on_talk(
     npc_id: i32,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
-    if batch_070_100::IDS.contains(&id) {
+    if batch_021_025::IDS.contains(&id) {
+        batch_021_025::on_talk(id, ctx, npc_id)
+    } else if batch_070_100::IDS.contains(&id) {
         batch_070_100::on_talk(id, ctx, npc_id)
     } else if batch_234_247::IDS.contains(&id) {
         batch_234_247::on_talk(id, ctx, npc_id)
@@ -590,6 +628,8 @@ pub fn on_talk(
         batch_267_327::on_talk(id, ctx, npc_id, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_talk(id, ctx, npc_id, rng)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::on_talk(id, ctx, npc_id)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::on_talk(id, ctx, npc_id, rng)
     } else if batch_373::IDS.contains(&id) {
@@ -609,13 +649,31 @@ pub fn on_talk(
     }
 }
 
+pub fn on_attack(
+    id: i32,
+    ctx: &MidQuestContext,
+    npc_id: i32,
+    damage: i32,
+    rng: &mut impl FnMut() -> f64,
+) -> MidQuestOutcome {
+    if batch_234_247::IDS.contains(&id) {
+        batch_234_247::on_attack(id, ctx, npc_id, damage)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::on_attack(id, ctx, npc_id, damage, rng)
+    } else {
+        MidQuestOutcome::none()
+    }
+}
+
 pub fn on_kill(
     id: i32,
     ctx: &MidQuestContext,
     npc_id: i32,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
-    if batch_070_100::IDS.contains(&id) {
+    if batch_021_025::IDS.contains(&id) {
+        batch_021_025::on_kill(id, ctx, npc_id, rng)
+    } else if batch_070_100::IDS.contains(&id) {
         batch_070_100::on_kill(id, ctx, npc_id)
     } else if batch_234_247::IDS.contains(&id) {
         batch_234_247::on_kill(id, ctx, npc_id)
@@ -623,6 +681,8 @@ pub fn on_kill(
         batch_267_327::on_kill(id, ctx, npc_id, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_kill(id, ctx, npc_id, rng)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::on_kill(id, ctx, npc_id, rng)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::on_kill(id, ctx, npc_id, rng)
     } else if batch_373::IDS.contains(&id) {
@@ -643,7 +703,9 @@ pub fn on_kill(
 }
 
 pub fn on_abort(id: i32, ctx: &MidQuestContext) -> MidQuestOutcome {
-    if batch_070_100::IDS.contains(&id) {
+    if batch_021_025::IDS.contains(&id) {
+        batch_021_025::on_abort(id, ctx)
+    } else if batch_070_100::IDS.contains(&id) {
         batch_070_100::on_abort(id, ctx)
     } else if batch_234_247::IDS.contains(&id) {
         batch_234_247::on_abort(id, ctx)
@@ -651,6 +713,8 @@ pub fn on_abort(id: i32, ctx: &MidQuestContext) -> MidQuestOutcome {
         batch_267_327::on_abort(id, ctx)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_abort(id, ctx)
+    } else if batch_337_348::IDS.contains(&id) {
+        batch_337_348::on_abort(id, ctx)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::on_abort(id, ctx)
     } else if batch_373::IDS.contains(&id) {
@@ -679,13 +743,13 @@ mod tests {
     }
 
     #[test]
-    fn all_82_mid_quests_have_unique_ids_and_valid_meta() {
+    fn all_89_mid_quests_have_unique_ids_and_valid_meta() {
         let ids = all_ids();
-        assert_eq!(ids.len(), 82);
+        assert_eq!(ids.len(), 89);
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 82);
+        assert_eq!(sorted.len(), 89);
         for id in ids {
             let m = meta(id).expect("meta must exist for listed mid quest");
             assert_eq!(m.id, id);
@@ -1564,5 +1628,117 @@ mod tests {
                 MidQuestAction::ApplyStep(s) if s.gives == vec![(a5, 1)] && s.variables.get("cond").map(String::as_str) == Some("9")
             )));
         }
+    }
+
+    #[test]
+    fn rune_forest_of_the_dead_chain_q21_to_q25_gates_and_rewards() {
+        // Q21 rejects Lv62, allows Lv63 -> Mysterious Wizard -> Tombstone -> Ghost -> Page -> Desk -> Innocentin -> 7141.
+        assert!(!can_talk(21, &MidQuestContext { level: 62, ..Default::default() }));
+        let mut c21 = MidQuestContext { level: 63, active_npc_talk_id: 8522, ..Default::default() };
+        assert!(can_talk(21, &c21));
+        assert!(on_event(21, &c21, "start", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Started)));
+        c21.status = QuestStatus::Started;
+        c21.variables.insert("cond".to_owned(), "1".to_owned());
+        c21.active_npc_talk_id = 8523;
+        assert!(on_event(21, &c21, "inspect_stone", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 8524, .. })));
+        c21.variables.insert("cond".to_owned(), "5".to_owned());
+        c21.active_npc_talk_id = 8328;
+        c21.item_counts.insert(7140, 1);
+        let fin21 = on_event(21, &c21, "finish", &mut fixed_rng(0.0));
+        assert!(fin21.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.takes == vec![(7140, 1)] && s.gives == vec![(7141, 1)])));
+
+        // Q22 requires Q21 completed and 7141 Cross of Einhasad; abort preserves 7141.
+        assert!(!can_talk(22, &MidQuestContext { level: 63, ..Default::default() }));
+        let mut c22 = MidQuestContext { level: 63, completed_quests: vec![21], ..Default::default() };
+        assert!(!can_talk(22, &c22));
+        c22.item_counts.insert(7141, 1);
+        assert!(can_talk(22, &c22));
+        assert!(on_abort(22, &c22).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&7141))));
+
+        // Q23 enforces Q22, Lv64, diary quiz wrong/right branches, and awards 350,000 Adena.
+        assert!(!can_talk(23, &MidQuestContext { level: 64, ..Default::default() }));
+        assert!(!can_talk(23, &MidQuestContext { level: 63, completed_quests: vec![22], ..Default::default() }));
+        let mut c23 = MidQuestContext { status: QuestStatus::Started, level: 64, completed_quests: vec![22], active_npc_talk_id: 8328, quest_adena_rate: 1.0, ..Default::default() };
+        c23.variables.insert("cond".to_owned(), "3".to_owned());
+        assert!(on_event(23, &c23, "quiz_wrong", &mut fixed_rng(0.0)).actions.is_empty());
+        assert!(on_event(23, &c23, "quiz1_ok", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.variables.get("cond").map(String::as_str) == Some("4"))));
+        c23.variables.insert("cond".to_owned(), "10".to_owned());
+        c23.active_npc_talk_id = 8386;
+        c23.item_counts.insert(7150, 1);
+        let fin23 = on_event(23, &c23, "finish", &mut fixed_rng(0.0));
+        assert!(fin23.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.gives == vec![(57, 350_000)])));
+
+        // Q24 enforces Q23, Lv66, and night-only Silver Cross shattering.
+        assert!(!can_talk(24, &MidQuestContext { level: 65, completed_quests: vec![23], ..Default::default() }));
+        assert!(can_talk(24, &MidQuestContext { level: 66, completed_quests: vec![23], ..Default::default() }));
+        let mut c24 = MidQuestContext { status: QuestStatus::Started, level: 66, active_npc_talk_id: 8531, is_night: false, ..Default::default() };
+        c24.variables.insert("cond".to_owned(), "3".to_owned());
+        c24.item_counts.insert(7153, 1);
+        assert!(on_event(24, &c24, "break_cross", &mut fixed_rng(0.0)).actions.is_empty(), "daytime must refuse breaking Silver Cross");
+        c24.is_night = true;
+        assert!(on_event(24, &c24, "break_cross", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(7153, 1)] && s.gives == vec![(7154, 1)])));
+
+        // Q25 enforces Q24 + 7156, night-only Maid of Lidia, and both Maid & Hardin Blessed jewelry + EXP/SP endings.
+        assert!(!can_talk(25, &MidQuestContext { level: 66, completed_quests: vec![24], ..Default::default() }));
+        let mut c25 = MidQuestContext { status: QuestStatus::Started, level: 66, completed_quests: vec![24], active_npc_talk_id: 8532, is_night: false, ..Default::default() };
+        c25.variables.insert("cond".to_owned(), "5".to_owned());
+        assert!(on_event(25, &c25, "maid_send_coffin", &mut fixed_rng(0.0)).actions.is_empty());
+        c25.is_night = true;
+        assert!(!on_event(25, &c25, "maid_send_coffin", &mut fixed_rng(0.0)).actions.is_empty());
+        c25.variables.insert("cond".to_owned(), "7".to_owned());
+        c25.item_counts.insert(7155, 1);
+        c25.item_counts.insert(7066, 1);
+        let fin25_maid = on_event(25, &c25, "finish_maid", &mut fixed_rng(0.0));
+        assert!(fin25_maid.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.gives == vec![(874, 1), (905, 2)] && s.exp == 1_607_062 && s.sp == 0)));
+        c25.active_npc_talk_id = 7832;
+        let fin25_hardin = on_event(25, &c25, "finish_hardin", &mut fixed_rng(0.0));
+        assert!(fin25_hardin.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.gives == vec![(874, 1), (936, 1)] && s.exp == 1_607_062 && s.sp == 0)));
+        assert!(on_abort(25, &c25).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&7156))));
+    }
+
+    #[test]
+    fn epic_quests_q337_q348_and_q234_baium_attack_behave_canonically() {
+        // Q337: Lv49 refused, Lv50 accepted, Jewel attack spawns guardian & grants fragment, Portal Stone (3865) kept on abort.
+        assert!(!can_talk(337, &MidQuestContext { level: 49, ..Default::default() }));
+        assert!(can_talk(337, &MidQuestContext { level: 50, ..Default::default() }));
+        assert_eq!(attack_npcs(337), &[12079, 5165, 5166, 5167]);
+        let mut q337 = MidQuestContext { status: QuestStatus::Started, level: 50, ..Default::default() };
+        q337.variables.insert("cond".to_owned(), "2".to_owned());
+        let j1 = on_attack(337, &q337, 5165, 100, &mut fixed_rng(0.0));
+        assert!(j1.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id: 5168, .. })));
+        assert!(j1.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(3859, 1)])));
+        q337.variables.insert("cond".to_owned(), "4".to_owned());
+        q337.active_npc_talk_id = 7755;
+        q337.item_counts.insert(3861, 1);
+        let fin337 = on_event(337, &q337, "finish", &mut fixed_rng(0.0));
+        assert!(fin337.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Completed && s.gives == vec![(3865, 1)])));
+        assert!(on_abort(337, &q337).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&3865))));
+
+        // Q348: Lv59 refused, Lv60 accepted, Money branch yields 9 White Fabrics + Blooded Fabrics (4295) on attack, never stripped on abort.
+        assert!(!can_talk(348, &MidQuestContext { level: 59, ..Default::default() }));
+        assert!(can_talk(348, &MidQuestContext { level: 60, ..Default::default() }));
+        assert_eq!(attack_npcs(348), &[828, 829, 830, 831, 860]);
+        let mut q348 = MidQuestContext { status: QuestStatus::Started, level: 60, quest_adena_rate: 1.0, active_npc_talk_id: 7864, ..Default::default() };
+        q348.variables.insert("cond".to_owned(), "24".to_owned());
+        q348.variables.insert("path".to_owned(), "2".to_owned());
+        q348.item_counts.insert(4294, 1);
+        assert!(on_attack(348, &q348, 828, 0, &mut fixed_rng(0.0)).actions.is_empty(), "zero damage must not soak fabric");
+        let soak1 = on_attack(348, &q348, 828, 10, &mut fixed_rng(0.01));
+        assert!(soak1.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(4294, 1)] && s.gives == vec![(4295, 1)] && s.variables.get("cond").map(String::as_str) == Some("25"))));
+        q348.variables.insert("cond".to_owned(), "25".to_owned());
+        q348.item_counts.insert(4294, 0);
+        q348.item_counts.insert(4295, 1);
+        let nine = on_event(348, &q348, "take_nine_fabrics", &mut fixed_rng(0.0));
+        assert!(nine.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(4295, 1)] && s.gives == vec![(4294, 9), (57, 49_000)] && s.variables.get("cond").map(String::as_str) == Some("26"))));
+        assert!(on_abort(348, &q348).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&4295))));
+
+        // Q234: attacking Baium (12372) with Pipette Knife (4665) turns it into Red Pipette Knife (4673).
+        assert_eq!(attack_npcs(234), &[12372]);
+        let mut q234 = MidQuestContext { status: QuestStatus::Started, level: 75, ..Default::default() };
+        q234.variables.insert("cond".to_owned(), "8".to_owned());
+        q234.item_counts.insert(4665, 1);
+        assert!(on_attack(234, &q234, 12372, 0, &mut fixed_rng(0.0)).actions.is_empty());
+        let stab = on_attack(234, &q234, 12372, 50, &mut fixed_rng(0.0));
+        assert!(stab.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(4665, 1)] && s.gives == vec![(4673, 1)])));
     }
 }
