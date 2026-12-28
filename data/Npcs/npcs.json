@@ -25110,7 +25110,7 @@
     "rewards": { "exp": 0.1, "sp": 1 }
 },{
     "selfId": 12325,
-    "template": { "kind": "Monster", "name": "Gludio Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Gludio Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25121,7 +25121,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12326,
-    "template": { "kind": "Monster", "name": "Gludio Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Gludio Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25132,7 +25132,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12327,
-    "template": { "kind": "Monster", "name": "Gludio Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Gludio Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25143,7 +25143,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12328,
-    "template": { "kind": "Monster", "name": "Dion Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Dion Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25154,7 +25154,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12329,
-    "template": { "kind": "Monster", "name": "Dion Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Dion Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25165,7 +25165,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12330,
-    "template": { "kind": "Monster", "name": "Dion Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Dion Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25176,7 +25176,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12331,
-    "template": { "kind": "Monster", "name": "Giran Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Giran Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25187,7 +25187,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12332,
-    "template": { "kind": "Monster", "name": "Giran Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Giran Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25198,7 +25198,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12333,
-    "template": { "kind": "Monster", "name": "Giran Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Giran Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25209,7 +25209,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12334,
-    "template": { "kind": "Monster", "name": "Oren Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Oren Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25220,7 +25220,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12335,
-    "template": { "kind": "Monster", "name": "Oren Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Oren Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25231,7 +25231,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12336,
-    "template": { "kind": "Monster", "name": "Oren Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Oren Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25242,7 +25242,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12337,
-    "template": { "kind": "Monster", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25253,7 +25253,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12338,
-    "template": { "kind": "Monster", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25264,7 +25264,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12339,
-    "template": { "kind": "Monster", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25275,7 +25275,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12340,
-    "template": { "kind": "Monster", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },
@@ -25286,7 +25286,7 @@
     "rewards": { "exp": 0.1, "sp": 10 }
 },{
     "selfId": 12341,
-    "template": { "kind": "Monster", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
+    "template": { "kind": "Citizen", "name": "Aden Default Teleporter", "title": "", "level": 56, "hostile": false },
     "base": { "str": 40, "dex": 30, "con": 43, "int": 21, "wit": 20, "men": 10 },
     "stats": { "pAtk": 405.964549260878, "pAtkRnd": 30, "pDef": 228.401349641403, "mAtk": 277.221162111016, "mDef": 167.13419521427, "accur": 3.75, "atkSpd": 257, "castSpd": 333, "atkRadius": 40 },
     "speed": { "walk": 80, "run": 120 },

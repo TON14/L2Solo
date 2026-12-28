@@ -778,35 +778,5 @@
     "minionId": 5034,
     "min": 1,
     "max": 1
-  },
-  {
-    "bossId": 12622,
-    "minionId": 12623,
-    "min": 0,
-    "max": 0
-  },
-  {
-    "bossId": 12632,
-    "minionId": 12633,
-    "min": 0,
-    "max": 0
-  },
-  {
-    "bossId": 12642,
-    "minionId": 12643,
-    "min": 0,
-    "max": 0
-  },
-  {
-    "bossId": 12652,
-    "minionId": 12653,
-    "min": 0,
-    "max": 0
-  },
-  {
-    "bossId": 12662,
-    "minionId": 12663,
-    "min": 0,
-    "max": 0
   }
 ]

@@ -4018,6 +4018,41 @@ fn spawn_grand_boss_respawn(vector: &Value) -> Outcome {
 // spawn.managed_spawns
 // ---------------------------------------------------------------------------
 
+fn read_minion_spawn_rows_and_unique_ids(rel: &str) -> Result<(usize, usize), String> {
+    let path = d4_repo_root().join(rel);
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}"))?;
+    let val: Value = serde_json::from_str(&raw).map_err(|e| format!("parse {rel}: {e}"))?;
+    let arr = val
+        .as_array()
+        .ok_or_else(|| format!("{rel}: expected JSON array"))?;
+    let mut unique = std::collections::BTreeSet::new();
+    for (idx, row) in arr.iter().enumerate() {
+        let boss_id = row
+            .get("bossId")
+            .and_then(Value::as_u64)
+            .filter(|&id| id > 0)
+            .ok_or_else(|| format!("{rel}[{idx}]: bossId must be > 0"))?;
+        let minion_id = row
+            .get("minionId")
+            .and_then(Value::as_u64)
+            .filter(|&id| id > 0)
+            .ok_or_else(|| format!("{rel}[{idx}]: minionId must be > 0 (bossId={boss_id})"))?;
+        let min = row
+            .get("min")
+            .and_then(Value::as_u64)
+            .filter(|&n| n >= 1)
+            .ok_or_else(|| format!("{rel}[{idx}]: min must be >= 1 (bossId={boss_id}, minionId={minion_id})"))?;
+        let max = row
+            .get("max")
+            .and_then(Value::as_u64)
+            .filter(|&n| n >= min)
+            .ok_or_else(|| format!("{rel}[{idx}]: max must be >= min ({min}) (bossId={boss_id}, minionId={minion_id})"))?;
+        let _ = max;
+        unique.insert(minion_id);
+    }
+    Ok((arr.len(), unique.len()))
+}
+
 fn read_json_array_len_and_unique_minion_ids(rel: &str) -> Result<(usize, usize), String> {
     let path = d4_repo_root().join(rel);
     let raw = std::fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}"))?;
@@ -4061,13 +4096,13 @@ fn spawn_managed_spawns(vector: &Value) -> Outcome {
             Ok(v) => v,
             Err(err) => return Outcome::Unsupported(format!("spawn.managed_spawns: {err}")),
         };
-        let (gl_rows, gl_unique_minions) = match read_json_array_len_and_unique_minion_ids(
+        let (gl_rows, gl_unique_minions) = match read_minion_spawn_rows_and_unique_ids(
             "data/Npcs/Minions/c4_group_leaders.json",
         ) {
             Ok(v) => v,
             Err(err) => return Outcome::Unsupported(format!("spawn.managed_spawns: {err}")),
         };
-        let (rm_rows, _) = match read_json_array_len_and_unique_minion_ids(
+        let (rm_rows, _) = match read_minion_spawn_rows_and_unique_ids(
             "data/Npcs/Minions/c4_raid_bosses.json",
         ) {
             Ok(v) => v,
@@ -4934,8 +4969,8 @@ mod barrier_zone_audit_tests {
                 "grandBossMinions": 9,
                 "ambientSpawns": 27,
                 "groupLeaderMinionTemplates": 76,
-                "groupLeaderSpawnRows": 135,
-                "groupLeaderUniqueMinionIds": 130,
+                "groupLeaderSpawnRows": 130,
+                "groupLeaderUniqueMinionIds": 125,
                 "raidBossMinionTemplates": 311,
                 "raidBossSpawnRows": 311,
                 "sealManagedSpawnIds": [10283, 10286, 8092, 8126],

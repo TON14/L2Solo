@@ -7342,13 +7342,31 @@ mod tests {
         assert_eq!(wiz_snap.flags & l2_hot_world_core::FLAG_HOSTILE, 0);
         assert_eq!(wiz_bp.clan_name.as_ref(), "door_clan, innadrile_siege_clan");
 
-        // Non-hostile artifact/doorman helper stays passive with zero aggro.
-        let (dm_tmpl, _dm_bp, dm_aggro, dm_flags) =
+        // Non-hostile artifact/doorman helper stays passive with zero aggro and empty clan.
+        let (dm_tmpl, dm_bp, dm_aggro, dm_flags) =
             build_siege_guard_template_and_blueprint(&runtime.world_data, 12825);
         assert!(!dm_tmpl.hostile);
         assert_eq!(dm_aggro, 0.0);
         assert_eq!(dm_flags & l2_hot_world_core::FLAG_HOSTILE, 0);
+        assert_eq!(dm_bp.expect("doorman 12825 blueprint").clan_name.as_ref(), "");
         assert!(knight_snap.move_speed > 0.0, "mobile siege guard must carry run_spd move_speed");
+
+        // Goddard siege guards carry canonical godad_siege_clan; doormen have empty clan.
+        let (_, god_bp, _, _) =
+            build_siege_guard_template_and_blueprint(&runtime.world_data, 12793);
+        assert_eq!(
+            god_bp.expect("Goddard guard 12793 blueprint").clan_name.as_ref(),
+            "door_clan, godad_siege_clan"
+        );
+        for dm_id in [12825, 12826, 12827] {
+            let (_, bp, _, _) =
+                build_siege_guard_template_and_blueprint(&runtime.world_data, dm_id);
+            assert_eq!(
+                bp.expect("Goddard doorman blueprint").clan_name.as_ref(),
+                "",
+                "Goddard doorman {dm_id} clan must be empty"
+            );
+        }
     }
 
     #[test]
