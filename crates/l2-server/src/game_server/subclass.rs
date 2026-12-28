@@ -45,6 +45,7 @@ pub(super) const MIMIRS_ELIXIR_QUEST_ID: i32 = 235;
 
 fn has_completed_mimirs_elixir(store: &std::sync::Mutex<WorldStore>, char_id: i64) -> bool {
     let Ok(st) = store.lock() else {
+        eprintln!("[subclass] warning: store mutex poisoned checking Q235 for char_id={char_id}");
         return false;
     };
     match st.quests_for_character(char_id) {

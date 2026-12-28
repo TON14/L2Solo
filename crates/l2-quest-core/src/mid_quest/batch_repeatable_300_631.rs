@@ -1,5 +1,9 @@
 //! Pure-safe Rust table-driven repeatable hunting quests:
-//! `Q300`, `Q431`, `Q432`, `Q629`, `Q631`.
+//! `Q300`, `Q431`, `Q432`, `Q629`.
+//!
+//! Note: `Q631` (Delicious Top Choice Meat) is temporarily unregistered until the 24 Beast Farm
+//! growth-stage templates (`1460..=1467`, `1479..=1486`, `1498..=1505`) and feeding mechanics
+//! are added under `data/Npcs/`.
 //!
 //! Reference: public Chronicle 4 quest catalogs (https://l2hub.info/c4/quests).
 
@@ -11,24 +15,18 @@ use crate::mid_quest::{
     ADENA_ITEM_ID, SOUND_ACCEPT, SOUND_FINISH, SOUND_ITEMGET, SOUND_MIDDLE,
 };
 
-pub const IDS: &[i32] = &[300, 431, 432, 629, 631];
+pub const IDS: &[i32] = &[300, 431, 432, 629];
 
 const Q300_MOBS: &[i32] = &[577, 578, 579, 580, 582];
 const Q431_MOBS: &[i32] = &[786, 787];
 const Q432_MOBS: &[i32] = &[1103];
 const Q629_MOBS: &[i32] = &[1508, 1509, 1510, 1511, 1512, 1513, 1514, 1515, 1516, 1517];
-const Q631_MOBS: &[i32] = &[
-    1460, 1461, 1462, 1463, 1464, 1465, 1466, 1467, 1479, 1480, 1481, 1482, 1483, 1484, 1485, 1486,
-    1498, 1499, 1500, 1501, 1502, 1503, 1504, 1505,
-];
 
 #[derive(Clone, Copy)]
 enum TurnInReward {
     Fixed(&'static [(i32, i64)]),
     /// Random equal-weight pick among `(item_id, qty, is_adena)`.
     Random(&'static [(i32, i64, bool)]),
-    /// Player selects by event key `pick_<key>`.
-    Choice(&'static [(&'static str, &'static str, i32, i64)]),
 }
 
 #[derive(Clone, Copy)]
@@ -52,15 +50,6 @@ const Q300_RANDOM_REWARDS: &[(i32, i64, bool)] = &[
     (ADENA_ITEM_ID, 30_000, true),
     (1867, 50, false),
     (1872, 50, false),
-];
-
-const Q631_CHOICES: &[(&str, &str, i32, i64)] = &[
-    ("mold_glue", "15 Mold Glue", 4039, 15),
-    ("asofe", "15 Asofe", 4043, 15),
-    ("thons", "15 Thons", 4044, 15),
-    ("mold_lubricant", "10 Mold Lubricant", 4040, 10),
-    ("enria", "10 Enria", 4042, 10),
-    ("mold_hardener", "5 Mold Hardener", 4041, 5),
 ];
 
 const SPECS: &[HuntQuestSpec] = &[
@@ -112,6 +101,7 @@ const SPECS: &[HuntQuestSpec] = &[
     HuntQuestSpec {
         id: 629,
         name: "Clean Up the Swamp of Screams",
+        // C4 NPC 8553 (public title: Mercenary Captain Pierce).
         npc_name: "Mercenary Captain Pierce",
         npc: 8553,
         npcs: &[8553],
@@ -123,21 +113,6 @@ const SPECS: &[HuntQuestSpec] = &[
         mobs: Q629_MOBS,
         quest_items: &[7250],
         reward: TurnInReward::Fixed(&[(7251, 20)]),
-    },
-    HuntQuestSpec {
-        id: 631,
-        name: "Delicious Top Choice Meat",
-        npc_name: "Beast Herder Tunatun",
-        npc: 8537,
-        npcs: &[8537],
-        min_level: 65,
-        drop_item: 7546,
-        drop_name: "Top Quality Meat",
-        cap: 120,
-        drop_chance_pct: 80,
-        mobs: Q631_MOBS,
-        quest_items: &[7546],
-        reward: TurnInReward::Choice(Q631_CHOICES),
     },
 ];
 
@@ -196,7 +171,7 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
     let Some(s) = spec_for(id) else {
         return MidEventNpcs::None;
     };
-    if matches!(event, "start" | "reward" | "quit") || event.starts_with("pick_") {
+    if matches!(event, "start" | "reward" | "quit") {
         MidEventNpcs::One(s.npc)
     } else {
         MidEventNpcs::None
@@ -233,24 +208,11 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     }
     let have = ctx.count(s.drop_item);
     if have >= s.cap {
-        let actions = match s.reward {
-            TurnInReward::Fixed(_) | TurnInReward::Random(_) => {
-                format!(
-                    "{}<br>{}",
-                    link(s.id, "reward", "Claim reward"),
-                    link(s.id, "quit", "Quit quest"),
-                )
-            }
-            TurnInReward::Choice(choices) => {
-                let mut html = String::new();
-                for &(key, label, _, _) in choices {
-                    html.push_str(&link(s.id, &format!("pick_{key}"), label));
-                    html.push_str("<br>");
-                }
-                html.push_str(&link(s.id, "quit", "Quit quest"));
-                html
-            }
-        };
+        let actions = format!(
+            "{}<br>{}",
+            link(s.id, "reward", "Claim reward"),
+            link(s.id, "quit", "Quit quest"),
+        );
         return MidQuestOutcome::html_only(page(
             s.npc_name,
             &format!("You have gathered {}/{}.", have, s.cap),
@@ -298,10 +260,7 @@ pub fn on_event(
             .sound(SOUND_FINISH);
         return out.with_html(page(s.npc_name, "Come back if you change your mind.", ""));
     }
-    if !ctx.is_started() || ctx.count(s.drop_item) < s.cap {
-        return MidQuestOutcome::none();
-    }
-    if event == "reward" {
+    if event == "reward" && ctx.is_started() && ctx.count(s.drop_item) >= s.cap {
         let gives: Vec<(i32, i64)> = match s.reward {
             TurnInReward::Fixed(items) => items.to_vec(),
             TurnInReward::Random(pool) => {
@@ -309,7 +268,6 @@ pub fn on_event(
                 let (item_id, qty, is_adena) = pool[idx];
                 vec![(item_id, if is_adena { ctx.scaled_adena(qty) } else { qty })]
             }
-            TurnInReward::Choice(_) => return MidQuestOutcome::none(),
         };
         let mut out = MidQuestOutcome::none();
         out.apply_step(step_spec(
@@ -320,20 +278,6 @@ pub fn on_event(
         ))
         .sound(SOUND_FINISH);
         return out.with_html(page(s.npc_name, "Well done. Take your reward.", ""));
-    }
-    if let Some(key) = event.strip_prefix("pick_")
-        && let TurnInReward::Choice(choices) = s.reward
-        && let Some(&(_, _, item_id, qty)) = choices.iter().find(|&&(k, _, _, _)| k == key)
-    {
-        let mut out = MidQuestOutcome::none();
-        out.apply_step(step_spec(
-            vec![(s.drop_item, s.cap)],
-            vec![(item_id, qty)],
-            QuestStatus::Created,
-            BTreeMap::new(),
-        ))
-        .sound(SOUND_FINISH);
-        return out.with_html(page(s.npc_name, "Thank you for the fine delivery.", ""));
     }
     MidQuestOutcome::none()
 }
@@ -347,7 +291,7 @@ pub fn on_kill(
     let Some(s) = spec_for(id) else {
         return MidQuestOutcome::none();
     };
-    if !ctx.is_started() || ctx.cond() != 1 || !s.mobs.contains(&npc_id) {
+    if !ctx.is_started() || !matches!(ctx.cond(), 1 | 2) || !s.mobs.contains(&npc_id) {
         return MidQuestOutcome::none();
     }
     let have = ctx.count(s.drop_item);
@@ -358,11 +302,8 @@ pub fn on_kill(
         return MidQuestOutcome::none();
     }
     let reached = have.saturating_add(1) >= s.cap;
-    let vars = if reached {
-        with_cond(2)
-    } else {
-        ctx.variables.clone()
-    };
+    // Flip cond back to 1 if a player drops below cap while at cond 2 (prevents soft-lock).
+    let vars = with_cond(if reached { 2 } else { 1 });
     let mut out = MidQuestOutcome::none();
     out.apply_step(step_spec(
         Vec::new(),

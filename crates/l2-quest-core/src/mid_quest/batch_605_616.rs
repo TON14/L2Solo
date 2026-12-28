@@ -45,13 +45,13 @@ const KETRA_MOLAR_MOBS: &[i32] = &[
 const KETRA_ALLIANCE_NPCS: &[i32] = &[8371];
 const KETRA_WAR_NPCS: &[i32] = &[8370];
 const KETRA_MAGIC1_NPCS: &[i32] = &[8371, 8372, 8561];
-const KETRA_MAGIC2_NPCS: &[i32] = &[8372];
+const KETRA_MAGIC2_NPCS: &[i32] = &[8372, 8560];
 const KETRA_ALLIANCE_ITEMS: &[i32] = &[7216, 7217, 7218];
 
 const VARKA_ALLIANCE_NPCS: &[i32] = &[8378];
 const VARKA_WAR_NPCS: &[i32] = &[8377];
 const VARKA_MAGIC1_NPCS: &[i32] = &[8378, 8379, 8559];
-const VARKA_MAGIC2_NPCS: &[i32] = &[8379];
+const VARKA_MAGIC2_NPCS: &[i32] = &[8379, 8558];
 const VARKA_ALLIANCE_ITEMS: &[i32] = &[7226, 7227, 7228];
 
 #[derive(Clone, Copy)]
@@ -87,6 +87,7 @@ struct FactionSpec {
     commander_totem: i32,
     stolen_totem: i32,
     totem: i32,
+    enemy_altar: i32,
     spirit_boss: i32,
     spirit_heart: i32,
 }
@@ -123,6 +124,7 @@ const KETRA: FactionSpec = FactionSpec {
     commander_totem: 7220,
     stolen_totem: 7237,
     totem: 7238,
+    enemy_altar: 8560,
     spirit_boss: 10316,
     spirit_heart: 7239,
 };
@@ -159,6 +161,7 @@ const VARKA: FactionSpec = FactionSpec {
     commander_totem: 7230,
     stolen_totem: 7242,
     totem: 7243,
+    enemy_altar: 8558,
     spirit_boss: 10306,
     spirit_heart: 7244,
 };
@@ -278,7 +281,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
         needs_adena_rate: false,
         needs_nearby_talk_npc: false,
         needs_active_npc_talk: true,
-        needs_owned_spawns: false,
+        needs_owned_spawns: matches!(id, 610 | 616),
         needs_pk_and_sin_eater: false,
         needs_active_quest_count: false,
     })
@@ -318,10 +321,10 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         };
     }
     if id == f.magic2_qid {
-        return if matches!(event, "start" | "finish" | "quit") {
-            MidEventNpcs::One(f.shaman)
-        } else {
-            MidEventNpcs::None
+        return match event {
+            "start" | "finish" | "quit" => MidEventNpcs::One(f.shaman),
+            "summon" => MidEventNpcs::One(f.enemy_altar),
+            _ => MidEventNpcs::None,
         };
     }
     MidEventNpcs::None
@@ -331,6 +334,9 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
     let Some(f) = faction_for(id) else {
         return false;
     };
+    if has_any(ctx, f.enemy_marks) {
+        return false;
+    }
     if ctx.is_started() {
         return true;
     }
@@ -389,6 +395,9 @@ fn alliance_on_talk(f: &FactionSpec, ctx: &MidQuestContext, npc_id: i32) -> MidQ
             &link(qid, "start", "Swear alliance"),
         ));
     }
+    if has_any(ctx, f.enemy_marks) {
+        return MidQuestOutcome::none();
+    }
     let tier = alliance_level(ctx, f.marks);
     if tier >= 5 {
         return MidQuestOutcome::html_only(page(
@@ -440,7 +449,7 @@ fn alliance_on_event(f: &FactionSpec, ctx: &MidQuestContext, event: &str) -> Mid
                 "",
             ))
         }
-        "upgrade" if ctx.is_started() => {
+        "upgrade" if ctx.is_started() && !has_any(ctx, f.enemy_marks) => {
             let tier = alliance_level(ctx, f.marks);
             let next = tier + 1;
             let Some((req_g, req_c, req_o, req_totem)) = tier_requirements(f, next) else {
@@ -512,6 +521,9 @@ fn alliance_on_kill(
     npc_id: i32,
     rng: &mut impl FnMut() -> f64,
 ) -> MidQuestOutcome {
+    if has_any(ctx, f.enemy_marks) {
+        return MidQuestOutcome::none();
+    }
     let tier = alliance_level(ctx, f.marks);
     if tier >= 5 {
         return MidQuestOutcome::none();
@@ -551,6 +563,9 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
     let Some(f) = faction_for(id) else {
         return MidQuestOutcome::none();
     };
+    if has_any(ctx, f.enemy_marks) {
+        return MidQuestOutcome::none();
+    }
     if id == f.alliance_qid {
         return alliance_on_talk(f, ctx, npc_id);
     }
@@ -680,7 +695,27 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             _ => MidQuestOutcome::none(),
         };
     }
-    if id == f.magic2_qid && npc_id == f.shaman {
+    if id == f.magic2_qid {
+        if npc_id == f.enemy_altar {
+            if ctx.is_started() && ctx.cond() == 1 && ctx.has(f.totem) {
+                return MidQuestOutcome::html_only(page(
+                    "Sacred Totem",
+                    "Offer the totem to summon the elemental spirit.",
+                    &link(id, "summon", "Summon the elemental spirit"),
+                ));
+            }
+            if ctx.is_started() && ctx.cond() == 2 && !ctx.has(f.spirit_heart) && !ctx.has_owned_spawn(f.spirit_boss) {
+                return MidQuestOutcome::html_only(page(
+                    "Sacred Totem",
+                    "The elemental spirit faded before defeat. Summon it again.",
+                    &link(id, "summon", "Summon the elemental spirit"),
+                ));
+            }
+            return MidQuestOutcome::none();
+        }
+        if npc_id != f.shaman {
+            return MidQuestOutcome::none();
+        }
         if !ctx.is_started() {
             if ctx.level < HIGH_MIN_LEVEL || alliance_level(ctx, f.marks) < 2 || !ctx.has(f.totem) {
                 return MidQuestOutcome::html_only(page(
@@ -691,7 +726,7 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             }
             return MidQuestOutcome::html_only(page(
                 f.label,
-                "Defeat the rival elemental spirit and bring back its heart.",
+                "Take the totem to the enemy altar to summon and defeat the rival elemental spirit.",
                 &link(id, "start", "Accept Part 2"),
             ));
         }
@@ -704,7 +739,7 @@ pub fn on_talk(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         }
         return MidQuestOutcome::html_only(page(
             f.label,
-            "Bring back the elemental spirit's heart.",
+            "Summon the elemental spirit at the enemy altar and bring back its heart.",
             &link(id, "quit", "Abandon"),
         ));
     }
@@ -720,6 +755,9 @@ pub fn on_event(
     let Some(f) = faction_for(id) else {
         return MidQuestOutcome::none();
     };
+    if has_any(ctx, f.enemy_marks) {
+        return MidQuestOutcome::none();
+    }
     let npc = ctx.active_npc_talk_id;
     if id == f.alliance_qid {
         return alliance_on_event(f, ctx, event);
@@ -873,26 +911,60 @@ pub fn on_event(
             _ => MidQuestOutcome::none(),
         };
     }
-    if id == f.magic2_qid && npc == f.shaman {
+    if id == f.magic2_qid {
         return match event {
             "start"
                 if !ctx.is_started()
+                    && npc == f.shaman
+                    && !has_any(ctx, f.enemy_marks)
                     && ctx.level >= HIGH_MIN_LEVEL
                     && alliance_level(ctx, f.marks) >= 2
                     && ctx.has(f.totem) =>
             {
                 let mut out = MidQuestOutcome::none();
                 out.apply_step(step_spec(
-                    vec![(f.totem, 1)],
+                    Vec::new(),
                     Vec::new(),
                     0,
                     QuestStatus::Started,
                     with_cond(1),
                 ))
                 .sound(SOUND_ACCEPT);
-                out.with_html(page(f.label, "Destroy the elemental spirit and bring back its heart.", ""))
+                out.with_html(page(
+                    f.label,
+                    "Take the totem to the enemy altar to summon the elemental spirit.",
+                    "",
+                ))
             }
-            "finish" if ctx.is_started() && ctx.has(f.spirit_heart) => {
+            "summon"
+                if ctx.is_started()
+                    && npc == f.enemy_altar
+                    && !ctx.has(f.spirit_heart)
+                    && !ctx.has_owned_spawn(f.spirit_boss)
+                    && ((ctx.cond() == 1 && ctx.has(f.totem)) || ctx.cond() == 2) =>
+            {
+                let takes = if ctx.cond() == 1 {
+                    vec![(f.totem, 1)]
+                } else {
+                    Vec::new()
+                };
+                let mut out = MidQuestOutcome::none();
+                out.apply_step(step_spec(
+                    takes,
+                    Vec::new(),
+                    0,
+                    QuestStatus::Started,
+                    with_cond(2),
+                ))
+                .spawn_at_npc(f.spirit_boss, 600_000)
+                .sound(SOUND_MIDDLE);
+                out.with_html(page(
+                    "Sacred Totem",
+                    "The elemental spirit appears!",
+                    "",
+                ))
+            }
+            "finish" if ctx.is_started() && npc == f.shaman && ctx.has(f.spirit_heart) => {
                 let mut out = MidQuestOutcome::none();
                 out.apply_step(step_spec(
                     vec![(f.spirit_heart, ctx.count(f.spirit_heart))],
@@ -904,7 +976,7 @@ pub fn on_event(
                 .sound(SOUND_FINISH);
                 out.with_html(page(f.label, "The spirit is defeated. Take your reward.", ""))
             }
-            "quit" if ctx.is_started() => {
+            "quit" if ctx.is_started() && npc == f.shaman => {
                 let c = ctx.count(f.spirit_heart);
                 let takes = if c > 0 { vec![(f.spirit_heart, c)] } else { Vec::new() };
                 let mut out = MidQuestOutcome::none();
@@ -930,6 +1002,9 @@ pub fn on_kill(
     let Some(f) = faction_for(id) else {
         return MidQuestOutcome::none();
     };
+    if has_any(ctx, f.enemy_marks) {
+        return MidQuestOutcome::none();
+    }
     if id == f.alliance_qid {
         return alliance_on_kill(f, ctx, npc_id, rng);
     }
@@ -946,22 +1021,22 @@ pub fn on_kill(
         return out;
     }
     let boss_drop = if id == f.courage_qid && npc_id == f.courage_boss && !ctx.has(f.courage_head) {
-        Some(f.courage_head)
+        Some((f.courage_head, 2))
     } else if id == f.commander_qid && npc_id == f.commander_boss && !ctx.has(f.commander_head) {
-        Some(f.commander_head)
-    } else if id == f.magic2_qid && npc_id == f.spirit_boss && !ctx.has(f.spirit_heart) {
-        Some(f.spirit_heart)
+        Some((f.commander_head, 2))
+    } else if id == f.magic2_qid && ctx.cond() == 2 && npc_id == f.spirit_boss && !ctx.has(f.spirit_heart) {
+        Some((f.spirit_heart, 3))
     } else {
         None
     };
-    if let Some(item_id) = boss_drop {
+    if let Some((item_id, next_cond)) = boss_drop {
         let mut out = MidQuestOutcome::none();
         out.apply_step(step_spec(
             Vec::new(),
             vec![(item_id, 1)],
             0,
             QuestStatus::Started,
-            with_cond(2),
+            with_cond(next_cond),
         ))
         .sound(SOUND_MIDDLE);
         return out;

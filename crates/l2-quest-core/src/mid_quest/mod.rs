@@ -679,13 +679,13 @@ mod tests {
     }
 
     #[test]
-    fn all_83_mid_quests_have_unique_ids_and_valid_meta() {
+    fn all_82_mid_quests_have_unique_ids_and_valid_meta() {
         let ids = all_ids();
-        assert_eq!(ids.len(), 83);
+        assert_eq!(ids.len(), 82);
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 83);
+        assert_eq!(sorted.len(), 82);
         for id in ids {
             let m = meta(id).expect("meta must exist for listed mid quest");
             assert_eq!(m.id, id);
@@ -1199,6 +1199,13 @@ mod tests {
         // Abort removes Mixing Stone (5904) only, preserving player reagents (6019/6029/6033).
         let abort = on_abort(373, &active);
         assert!(abort.actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if quest_items == &vec![5904])));
+
+        // Phoenix (t3) failure consumes ingredients without yield; quit at Wesley returns 5904.
+        let t3_fail = on_event(373, &active, "mix_lunargent_t3", &mut fixed_rng(0.21));
+        assert!(t3_fail.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives.is_empty() && s.takes == vec![(6023, 10), (6019, 1)])));
+        active.active_npc_talk_id = 7166;
+        let quit = on_event(373, &active, "quit", &mut fixed_rng(0.0));
+        assert!(quit.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Created && s.takes == vec![(5904, 1)])));
     }
 
     #[test]
@@ -1243,17 +1250,61 @@ mod tests {
             assert!(on_abort(qid, &ctx).actions.iter().any(|a| matches!(a, MidQuestAction::Abandon { quest_items } if !quest_items.contains(&7081) && !quest_items.contains(&1661))));
         }
 
-        // Q607/Q608/Q610/Q613/Q614/Q616 boss drops & 10,000 EXP reward.
-        for (qid, npc, mark, boss, head, reward_item) in [
-            (607, 8370, 7213, 10309, 7235, Some(7219)),
-            (608, 8370, 7214, 10312, 7236, Some(7220)),
-            (610, 8372, 7212, 10316, 7239, None),
-            (613, 8377, 7223, 10299, 7240, Some(7229)),
-            (614, 8377, 7224, 10302, 7241, Some(7230)),
-            (616, 8379, 7222, 10306, 7244, None),
+        // Dual-start exploit guard: even if Q605 is already started, holding a Varka mark blocks upgrade, talk, and kills.
+        let mut dual = MidQuestContext { status: QuestStatus::Started, level: 76, active_npc_talk_id: 8371, ..Default::default() };
+        dual.item_counts.insert(7221, 1);
+        dual.item_counts.insert(7216, 100);
+        assert!(!can_talk(605, &dual));
+        assert!(on_event(605, &dual, "upgrade", &mut fixed_rng(0.0)).actions.is_empty());
+        assert!(on_kill(605, &dual, 1350, &mut fixed_rng(0.0)).actions.is_empty());
+
+        // Q606/Q612 war trophy exchange: 100 manes/molars -> 20 horns/seeds.
+        for (qid, elder, mark, mob, trophy, reward) in [
+            (606, 8370, 7211, 1350, 7233, 7186),
+            (612, 8377, 7221, 1324, 7234, 7187),
+        ] {
+            let mut wctx = MidQuestContext { status: QuestStatus::Started, level: 75, active_npc_talk_id: elder, ..Default::default() };
+            wctx.item_counts.insert(mark, 1);
+            assert!(on_kill(qid, &wctx, mob, &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(trophy, 1)])));
+            wctx.item_counts.insert(trophy, 100);
+            assert!(on_event(qid, &wctx, "exchange", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(trophy, 100)] && s.gives == vec![(reward, 20)])));
+        }
+
+        // Q609/Q615 cond=2 box reminder mentions Key of Thief when missing.
+        for (qid, box_id, mark) in [(609, 8561, 7212), (615, 8559, 7222)] {
+            let mut bctx = MidQuestContext { status: QuestStatus::Started, level: 75, active_npc_talk_id: box_id, ..Default::default() };
+            bctx.variables.insert("cond".to_owned(), "2".to_owned());
+            bctx.item_counts.insert(mark, 1);
+            assert!(on_talk(qid, &bctx, box_id, &mut fixed_rng(0.0)).html.is_some_and(|h| h.contains("Key of Thief")));
+        }
+
+        // Q607/Q608/Q613/Q614 head quests + Q610/Q616 altar-summon spirit quests (totem kept on start, consumed on summon).
+        for (qid, npc, altar, mark, totem, boss, head, reward_item) in [
+            (607, 8370, 0, 7213, 0, 10309, 7235, Some(7219)),
+            (608, 8370, 0, 7214, 0, 10312, 7236, Some(7220)),
+            (610, 8372, 8560, 7212, 7238, 10316, 7239, None),
+            (613, 8377, 0, 7223, 0, 10299, 7240, Some(7229)),
+            (614, 8377, 0, 7224, 0, 10302, 7241, Some(7230)),
+            (616, 8379, 8558, 7222, 7243, 10306, 7244, None),
         ] {
             let mut ctx = MidQuestContext { status: QuestStatus::Started, level: 75, active_npc_talk_id: npc, ..Default::default() };
             ctx.item_counts.insert(mark, 1);
+            if altar != 0 {
+                // Start does not consume totem; altar summon consumes totem, sets cond=2, and spawns boss.
+                let mut start_ctx = MidQuestContext { level: 75, active_npc_talk_id: npc, ..Default::default() };
+                start_ctx.item_counts.insert(mark, 1);
+                start_ctx.item_counts.insert(totem, 1);
+                let started = on_event(qid, &start_ctx, "start", &mut fixed_rng(0.0));
+                assert!(started.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes.is_empty())));
+                ctx.variables.insert("cond".to_owned(), "1".to_owned());
+                ctx.active_npc_talk_id = altar;
+                ctx.item_counts.insert(totem, 1);
+                let summoned = on_event(qid, &ctx, "summon", &mut fixed_rng(0.0));
+                assert!(summoned.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.takes == vec![(totem, 1)])));
+                assert!(summoned.actions.iter().any(|a| matches!(a, MidQuestAction::SpawnAtNpc { npc_id, despawn_delay: 600_000 } if *npc_id == boss)));
+                ctx.variables.insert("cond".to_owned(), "2".to_owned());
+                ctx.active_npc_talk_id = npc;
+            }
             let kd = on_kill(qid, &ctx, boss, &mut fixed_rng(0.0));
             assert!(kd.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(head, 1)])));
             ctx.item_counts.insert(head, 1);
@@ -1264,23 +1315,35 @@ mod tests {
     }
 
     #[test]
-    fn repeatable_batch_300_to_631_and_phase_b_mob_fixes() {
+    fn repeatable_batch_300_to_629_and_phase_b_mob_fixes() {
         for (qid, npc, lv, mob, drop_item, cap, evt, expected_item, expected_qty) in [
             (300, 7126, 34, 577, 7139, 60, "reward", 57, 30_000),
             (431, 8042, 38, 786, 7540, 50, "reward", 7062, 25),
             (432, 8043, 31, 1103, 7541, 50, "reward", 7061, 25),
             (629, 8553, 66, 1508, 7250, 100, "reward", 7251, 20),
-            (631, 8537, 65, 1460, 7546, 120, "pick_mold_hardener", 4041, 5),
         ] {
             assert!(!can_talk(qid, &MidQuestContext { level: lv - 1, ..Default::default() }));
             let mut ctx = MidQuestContext { status: QuestStatus::Started, level: lv, active_npc_talk_id: npc, quest_adena_rate: 1.0, ..Default::default() };
             ctx.variables.insert("cond".to_owned(), "1".to_owned());
             let kd = on_kill(qid, &ctx, mob, &mut fixed_rng(0.0));
             assert!(kd.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(drop_item, 1)])));
+            // cond=2 with count below cap must still drop and reset cond back to 1 (prevents soft-lock).
+            ctx.variables.insert("cond".to_owned(), "2".to_owned());
+            ctx.item_counts.insert(drop_item, cap - 2);
+            let recover = on_kill(qid, &ctx, mob, &mut fixed_rng(0.0));
+            assert!(recover.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(drop_item, 1)] && s.variables.get("cond").map(String::as_str) == Some("1"))));
             ctx.item_counts.insert(drop_item, cap);
             let fin = on_event(qid, &ctx, evt, &mut fixed_rng(0.0));
             assert!(fin.actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(expected_item, expected_qty)])));
         }
+        // Q300 random reward branches (1867 Animal Skin, 1872 Animal Bone), miss roll, and quit cleanup.
+        let mut q300 = MidQuestContext { status: QuestStatus::Started, level: 34, active_npc_talk_id: 7126, quest_adena_rate: 1.0, ..Default::default() };
+        q300.variables.insert("cond".to_owned(), "1".to_owned());
+        assert!(on_kill(300, &q300, 577, &mut fixed_rng(0.9)).actions.is_empty());
+        q300.item_counts.insert(7139, 60);
+        assert!(on_event(300, &q300, "reward", &mut fixed_rng(0.4)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(1867, 50)])));
+        assert!(on_event(300, &q300, "reward", &mut fixed_rng(0.9)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.gives == vec![(1872, 50)])));
+        assert!(on_event(300, &q300, "quit", &mut fixed_rng(0.0)).actions.iter().any(|a| matches!(a, MidQuestAction::ApplyStep(s) if s.status == QuestStatus::Created && s.takes == vec![(7139, 60)])));
 
         let mut q333 = MidQuestContext { status: QuestStatus::Started, level: 30, ..Default::default() };
         q333.variables.insert("part".to_owned(), "3".to_owned());

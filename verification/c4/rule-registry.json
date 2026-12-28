@@ -67093,7 +67093,7 @@
       ]
     },
     "oracle-vectors/content-audit.json": {
-      "sha256": "ebd8044aff8fab904a46c1602838c56c011cc13277f72e070826dfd13fabf74b",
+      "sha256": "926badc84a1ef232cdac823af3f0a6f6f2a88862721a2028341be45bb553bcde",
       "rules": [
         "content.cross_reference_integrity",
         "content.hash_manifest",
@@ -68245,7 +68245,7 @@
       ]
     },
     "oracle-vectors/quest-runtime-state.json": {
-      "sha256": "578d876614f274e197a0b513ff8bc5b140af28c0c77a5cc7134a8fd707c655d2",
+      "sha256": "ac17eddf6fe5a3137d887fd17b1b7df70c69e198e22abc68ce6bbbbb23f137f2",
       "rules": [
         "quest.registry_activation",
         "quest.family_runtime_adapters",
