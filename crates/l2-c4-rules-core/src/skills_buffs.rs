@@ -151,13 +151,35 @@ pub fn c4_skill_reflect_applies(
     reflect_physic_pct: f64,
     roll_0_to_100: f64,
 ) -> bool {
+    let bucket = u8::from(is_magic);
+    c4_skill_reflect_applies_bucket(
+        is_offensive_debuff,
+        bucket,
+        reflect_physic_pct,
+        reflect_magic_pct,
+        0.0,
+        roll_0_to_100,
+    )
+}
+
+/// Three-bucket C4 skill reflection (`0` = physical, `1` = magic, `2` = other/song/dance).
+/// Friendly heals and buffs (`!is_offensive_debuff`) are never reflected.
+#[inline]
+pub fn c4_skill_reflect_applies_bucket(
+    is_offensive_debuff: bool,
+    bucket: u8,
+    reflect_physic_pct: f64,
+    reflect_magic_pct: f64,
+    reflect_other_pct: f64,
+    roll_0_to_100: f64,
+) -> bool {
     if !is_offensive_debuff || !roll_0_to_100.is_finite() {
         return false;
     }
-    let raw = if is_magic {
-        reflect_magic_pct
-    } else {
-        reflect_physic_pct
+    let raw = match bucket {
+        0 => reflect_physic_pct,
+        1 => reflect_magic_pct,
+        _ => reflect_other_pct,
     };
     if !raw.is_finite() {
         return false;
@@ -298,6 +320,10 @@ mod tests {
         assert!(!c4_skill_reflect_applies(true, true, f64::NAN, 100.0, 0.0));
         assert!(!c4_skill_reflect_applies(true, true, 50.0, 0.0, f64::NAN));
         assert!(c4_skill_reflect_applies(true, true, 150.0, 0.0, 99.9));
+        // 3rd bucket ("other" / song / dance) isolated from phys/magic.
+        assert!(c4_skill_reflect_applies_bucket(true, 2, 0.0, 0.0, 40.0, 39.9));
+        assert!(!c4_skill_reflect_applies_bucket(true, 2, 100.0, 100.0, 40.0, 40.0));
+        assert!(!c4_skill_reflect_applies_bucket(false, 2, 0.0, 0.0, 100.0, 0.0));
     }
 
     #[test]

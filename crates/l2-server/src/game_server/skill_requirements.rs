@@ -183,7 +183,7 @@ fn requirement_failure_text(
             .max(0.0)
             .round() as i32;
         if max_charges > 0 && charges >= max_charges {
-            return Some("Your force has reached maximum capacity.".to_string());
+            return Some(SYSMSG_FORCE_MAX_MARKER.to_string());
         }
     }
     evaluate_active_skill_requirements(&state, &req).map(|f| f.message)
@@ -488,7 +488,11 @@ pub(super) fn bow_skill_arrow_item(
     }
 }
 
-/// `handle_skill_use_request` hook: sends `ActionFailed` + `Speak` on a failed
+/// C4 `SystemMessageId` for `op_energy_max` rejection (`0x4ac` = 1196).
+pub(super) const SYSMSG_FORCE_MAX: i32 = 1196;
+const SYSMSG_FORCE_MAX_MARKER: &str = "Your force has reached maximum capacity.";
+
+/// `handle_skill_use_request` hook: sends `ActionFailed` + C4 system message/speak on a failed
 /// requirement check and reports whether the request was consumed.
 pub(super) fn reject_if_unmet(
     world_data: &LoadedWorldData,
@@ -507,11 +511,17 @@ pub(super) fn reject_if_unmet(
     }) else {
         return false;
     };
-    // Attack.rejectSkillUseCondition sends ActionFailed first, then Speak.
+    // Attack.rejectSkillUseCondition sends ActionFailed first, then numeric SysMsg (for
+    // op_energy_max) or Speak.
     let fail = encode_action_failed();
     queue_send(&mut state.sessions, conn_id, &fail, outbound);
-    let speak = encode_speak(player_id, 0, &actor_name, &message);
-    queue_send(&mut state.sessions, conn_id, &speak, outbound);
+    if message == SYSMSG_FORCE_MAX_MARKER {
+        let msg = l2_c4_protocol::game_responses::encode_console_text(SYSMSG_FORCE_MAX, &[]);
+        queue_send(&mut state.sessions, conn_id, &msg, outbound);
+    } else {
+        let speak = encode_speak(player_id, 0, &actor_name, &message);
+        queue_send(&mut state.sessions, conn_id, &speak, outbound);
+    }
     true
 }
 
@@ -993,6 +1003,26 @@ mod tests {
         );
         assert_eq!(
             requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ext_ok, 1050, &recall_sem, &no_item_level, &sword_shield, 1),
+            None
+        );
+
+        // op_energy_max (skill 50 Focus Force): at max charges, emits the SYSMSG_FORCE_MAX
+        // marker mapped by reject_if_unmet to numeric SysMsg 1196 (0x4ac).
+        let focus_force_sem = resolve_rule(50, 1, "Focus Force", 0.0, 0.0, false, -1.0);
+        let fist_gear = GearRequirementContext {
+            weapon_mask: 1024,
+            weapon_kind: "Weapon.DualFist".to_string(),
+            has_shield: false,
+        };
+        assert_eq!(SYSMSG_FORCE_MAX, 1196);
+        assert_eq!(
+            requirement_failure_text(&store, false, 100.0, 100.0, 1, 0, false, ext_ok, 50, &focus_force_sem, &no_item_level, &fist_gear, 1)
+                .as_deref(),
+            Some(SYSMSG_FORCE_MAX_MARKER)
+        );
+        // Negative control: below max charges succeeds.
+        assert_eq!(
+            requirement_failure_text(&store, false, 100.0, 100.0, 0, 0, false, ext_ok, 50, &focus_force_sem, &no_item_level, &fist_gear, 1),
             None
         );
     }

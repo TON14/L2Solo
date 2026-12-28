@@ -106,6 +106,7 @@ pub(super) fn despawn_session_actor(
         session.expertise_penalty = 0;
         session.auto_soulshots.clear();
         session.soulshot_loaded = false;
+        session.soulshot_state = 0;
         session.spiritshot_loaded = false;
         session.blessed_spiritshot_loaded = false;
         session.walking = false;
@@ -202,6 +203,7 @@ pub(super) fn despawn_session_actor(
     session.expertise_penalty = 0;
     session.auto_soulshots.clear();
     session.soulshot_loaded = false;
+    session.soulshot_state = 0;
     session.spiritshot_loaded = false;
     session.blessed_spiritshot_loaded = false;
     session.walking = false;

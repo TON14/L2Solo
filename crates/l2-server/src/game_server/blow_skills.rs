@@ -336,6 +336,7 @@ fn apply_blow_damage(
         land_chance > 0.0 && land_roll.is_finite() && land_roll * 100.0 < land_chance
     };
     if !landed {
+        super::shots::clear_loaded_shot_for_cast(state, conn_id, false);
         let miss_msg = encode_console_text(CONSOLE_MISSED_HIT, &[]);
         queue_send(&mut state.sessions, conn_id, &miss_msg, outbound);
         // Attack.recordPlayerAggression: a missed hostile blow still draws aggro.
@@ -368,6 +369,7 @@ fn apply_blow_damage(
         roll_perfect,
     );
     if shield == SHIELD_DEFENSE_PERFECT_BLOCK {
+        super::shots::clear_loaded_shot_for_cast(state, conn_id, false);
         apply_cast_hit(
             world_data, store, state, conn_id, player_id, cast, 1, target.npc_attackable, now_ms,
             outbound,
@@ -380,9 +382,11 @@ fn apply_blow_damage(
         } else {
             0.0
         };
-    // `Attack.prepareSkillDamage`: a loaded soulshot doubles the P.Atk term of
-    // the blow; the loaded flag is cleared at landing by the cast dispatcher.
-    let soulshot = super::shots::loaded_shots(state, conn_id).soulshot;
+    // C4 Fatal Blow vs Backstab soulshot state transition:
+    // Fatal Blow triggers on `charged || state == 2` (1 -> 2, 2 -> 0, else 0);
+    // Backstab boosts only when `charged` and always discharges to 0.
+    let is_backstab = (condition & BLOW_COND_BEHIND) != 0;
+    let soulshot = super::shots::apply_blow_soulshot_transition(state, conn_id, is_backstab);
     let spread_roll = state.npc_world.rng.next_f64();
     // HitRules.physicalSkill multiplies the blow formula by
     // hitModifier(attacker, target) * C4WeaponSA.pvpMultiplier(attacker,

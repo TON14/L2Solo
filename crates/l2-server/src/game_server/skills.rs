@@ -20,8 +20,9 @@ use l2_cold_world_core::hit_rules::{calc_drain_heal, calc_heal_amount};
 use l2_hot_world_core::{FLAG_ALIVE, FLAG_MOVING};
 use l2_c4_rules_core::calc_resurrect_restore_pct;
 use l2_c4_rules_core::skills_buffs::{
-    c4_cast_break_rolls, c4_dance_song_mp_cost, c4_skill_reflect_applies, c4_split_mp_consume,
-    music_group_for_skill, should_replace_resurrect_offer, PendingResurrectOffer,
+    c4_cast_break_rolls, c4_dance_song_mp_cost, c4_skill_reflect_applies_bucket,
+    c4_split_mp_consume, music_group_for_skill, should_replace_resurrect_offer,
+    PendingResurrectOffer,
 };
 use l2_siege_core::catalog_data::{CASTLE_DEFS, GLUDIO_DEF};
 use l2_skills_core::lifecycle::{
@@ -50,6 +51,10 @@ const CONSOLE_INCORRECT_TARGET: i32 = 109;
 const SYSMSG_S1_S2: i32 = 614;
 /// C4 `SystemMessageId`: `Resurrection has already been proposed.`
 const SYSMSG_RESURRECTION_ALREADY_PROPOSED: i32 = 1513;
+/// C4 `SystemMessageId`: pet already has a pending resurrection proposal (`0x5ea`).
+const SYSMSG_RESURRECTION_PET_ALREADY_PROPOSED: i32 = 1514;
+/// C4 `SystemMessageId`: owner already has a pending resurrection proposal (`0x5eb`).
+const SYSMSG_RESURRECTION_OWNER_ALREADY_PROPOSED: i32 = 1515;
 /// C4 `SystemMessageId::CANT_SEE_TARGET` ("Cannot see target.").
 const SYSMSG_CANT_SEE_TARGET: i32 = 181;
 const MAGIC_LAUNCH_LEAD_THRESHOLD_MS: u64 = 420;
@@ -264,6 +269,59 @@ fn is_self_centered_skill(semantic: &SkillSemantic) -> bool {
         semantic.target.as_str(),
         "self" | "party" | "ally" | "corpse_ally"
     ) || semantic.source_target.as_deref() == Some("aura")
+}
+
+/// Hostile self/enemy aura predicate using an explicit allowlist so utility
+/// auras (`createItem`, `summon`, `teleport`, `heal`, `buff`) are never treated
+/// as hostile. Covers canonical C4 `target="self"` hostile auras (`4690`, `4738`).
+fn is_hostile_aura_skill(semantic: &SkillSemantic) -> bool {
+    semantic.source_target.as_deref() == Some("aura")
+        && (semantic.target == "enemy"
+            || (semantic.target == "self"
+                && (matches!(
+                    semantic.skill_type.as_str(),
+                    "damage"
+                        | "damageEffect"
+                        | "aggroDamage"
+                        | "aggro"
+                        | "aggroHate"
+                        | "cancel"
+                        | "bane"
+                        | "negate"
+                ) || semantic.effect_type.as_deref() == Some("debuff"))))
+}
+
+fn is_blow_cast(world_data: &LoadedWorldData, cast: &PlayerActiveCast) -> bool {
+    if cast.magic_skill {
+        return false;
+    }
+    world_data
+        .skill_def(cast.skill_id)
+        .and_then(|d| {
+            let lv = d.resolve_level_def(cast.skill_level)?;
+            let sem = resolve_rule(
+                cast.skill_id as i32,
+                lv.level,
+                &d.name,
+                lv.power,
+                f64::from(d.buff),
+                d.spell,
+                f64::from(d.distance),
+            );
+            Some(sem.skill_type == "blow")
+        })
+        .unwrap_or(false)
+}
+
+/// C4 skill reflection bucket: `0` = physical, `1` = magic, `2` = other (song/dance).
+fn skill_reflect_bucket(skill_id: u32, magic_skill: bool) -> u8 {
+    if music_group_for_skill(skill_id as i32).is_some() {
+        2
+    } else if magic_skill {
+        1
+    } else {
+        0
+    }
 }
 
 fn is_corpse_target_kind(target_kind: &str) -> bool {
@@ -957,12 +1015,15 @@ fn begin_skill_cast(
 
     let base_mp = semantic.mp_consume.unwrap_or(level_def.mp);
     let magic_skill = semantic.is_magic.unwrap_or(def.spell);
-    let mp_mul = if magic_skill {
+    let music_group = music_group_for_skill(skill_id as i32);
+    let mp_mul = if music_group.is_some() {
+        1.0
+    } else if magic_skill {
         mods.magic_mp_consume_mul * gear_magic_mp_mul
     } else {
         mods.physical_mp_consume_mul
     } * ench_scale.mp_cost_mul;
-    let stacked_mp = if let Some(group) = music_group_for_skill(skill_id as i32) {
+    let stacked_mp = if let Some(group) = music_group {
         let active_same_group = state
             .sessions
             .get(&conn_id)
@@ -985,7 +1046,7 @@ fn begin_skill_cast(
     } else {
         base_mp
     };
-    let total_mp_cost = calc_skill_mp_cost(stacked_mp, mp_mul, 1.0);
+    let total_mp_cost = calc_skill_mp_cost(stacked_mp, mp_mul, 1.0).max(0.0);
     let (raw_mp1, raw_mp2) = c4_split_mp_consume(
         level_def.mp_consume1,
         level_def.mp_consume2,
@@ -998,7 +1059,7 @@ fn begin_skill_cast(
         0.0
     };
     let mp_consume2 = if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
-        calc_skill_mp_cost(raw_mp2, mp_mul, 1.0)
+        calc_skill_mp_cost(raw_mp2, mp_mul, 1.0).max(0.0)
     } else {
         total_mp_cost
     };
@@ -1292,7 +1353,8 @@ fn begin_skill_cast(
     let mana_heal_percent = semantic.mana_heal_percent.unwrap_or(0.0);
     let recall_where = RecallWhere::from_semantic(semantic.teleport_where_type.as_deref());
     let hp_cost = semantic.hp_consume.unwrap_or(level_def.hp).max(0.0);
-    let is_enemy_target = semantic.target == "enemy";
+    let is_aura_enemy = is_hostile_aura_skill(semantic);
+    let is_enemy_target = semantic.target == "enemy" || is_aura_enemy;
     let is_damage_skill = is_damage_skill_type(&semantic.skill_type);
     let is_drain_skill = is_drain_skill_type(&semantic.skill_type);
     let is_drain_with_effect = is_drain_skill && semantic.effect.is_some();
@@ -1308,7 +1370,6 @@ fn begin_skill_cast(
     let is_harvest = semantic.skill_type == "harvest";
     let spoil_on_hit = semantic.spoil_on_hit;
     let is_create_item_skill = semantic.skill_type == "createItem";
-    let is_aura_enemy = semantic.source_target.as_deref() == Some("aura") && semantic.target == "enemy";
     let unlock_door_chance = semantic.unlock_door_chance.unwrap_or(0.0);
     let is_resurrect_skill =
         semantic.skill_type == "resurrect" && is_supported_resurrect_skill(skill_id);
@@ -3413,7 +3474,11 @@ pub(super) fn tick_player_skill_cast(
                 // `C4SkillEffects` DAMAGE_EFFECT: the damage branch calls
                 // `prepareSkillDamage`, which clears the loaded shot before
                 // `resistEffect`; pure EFFECT and DRAIN branches roll first.
-                if cast.is_damage_skill {
+                if cast.is_damage_skill
+                    && (cast.magic_skill
+                        || !(is_blow_cast(world_data, &cast)
+                            && super::shots::soulshot_state(state, conn_id) == 2))
+                {
                     super::shots::clear_loaded_shot_for_cast(state, conn_id, cast.magic_skill);
                 }
                 let is_fly_away = l2_skills_core::lifecycle::is_fly_away_skill(cast.skill_id);
@@ -3463,17 +3528,16 @@ pub(super) fn tick_player_skill_cast(
                     for tid in targets {
                         let mut target_reflected = false;
                         if cast.is_enemy_target && !cast.is_seed_skill && tid != player_id && is_offensive_debuff {
-                            let refl_m = target_reflect_skill_chance(state, tid, true, now_ms);
-                            let refl_p = target_reflect_skill_chance(state, tid, false, now_ms);
-                            if refl_m > 0.0 || refl_p > 0.0 {
+                            let bucket = skill_reflect_bucket(cast.skill_id, cast.magic_skill);
+                            let refl = target_reflect_skill_chance_for_bucket(state, tid, bucket, now_ms);
+                            if refl > 0.0 {
                                 let roll = state.npc_world.rng.next_f64() * 100.0;
-                                if c4_skill_reflect_applies(
-                                    true,
-                                    cast.magic_skill,
-                                    refl_m,
-                                    refl_p,
-                                    roll,
-                                ) {
+                                let (rp, rm, ro) = match bucket {
+                                    0 => (refl, 0.0, 0.0),
+                                    1 => (0.0, refl, 0.0),
+                                    _ => (0.0, 0.0, refl),
+                                };
+                                if c4_skill_reflect_applies_bucket(true, bucket, rp, rm, ro, roll) {
                                     target_reflected = true;
                                 }
                             }
@@ -3545,19 +3609,21 @@ pub(super) fn tick_player_skill_cast(
                         && cast.target_id != player_id
                         && is_offensive_debuff
                     {
-                        let refl_m =
-                            target_reflect_skill_chance(state, cast.target_id, true, now_ms);
-                        let refl_p =
-                            target_reflect_skill_chance(state, cast.target_id, false, now_ms);
-                        if refl_m > 0.0 || refl_p > 0.0 {
+                        let bucket = skill_reflect_bucket(cast.skill_id, cast.magic_skill);
+                        let refl = target_reflect_skill_chance_for_bucket(
+                            state,
+                            cast.target_id,
+                            bucket,
+                            now_ms,
+                        );
+                        if refl > 0.0 {
                             let roll = state.npc_world.rng.next_f64() * 100.0;
-                            if c4_skill_reflect_applies(
-                                true,
-                                cast.magic_skill,
-                                refl_m,
-                                refl_p,
-                                roll,
-                            ) {
+                            let (rp, rm, ro) = match bucket {
+                                0 => (refl, 0.0, 0.0),
+                                1 => (0.0, refl, 0.0),
+                                _ => (0.0, 0.0, refl),
+                            };
+                            if c4_skill_reflect_applies_bucket(true, bucket, rp, rm, ro, roll) {
                                 reflected_to_caster = true;
                             }
                         }
@@ -3750,9 +3816,14 @@ pub(super) fn tick_player_skill_cast(
             }
 
             // `C4SkillEffects.clearLoadedShot` / `Attack.finishRemoteCast`: magic
-            // clears spiritshot + blessed, physical clears soulshot. A resisted
-            // effect, missed blow or blocked hit still clears at landing.
-            super::shots::clear_loaded_shot_for_cast(state, conn_id, cast.magic_skill);
+            // clears spiritshot + blessed, physical clears soulshot unless a landed
+            // unblocked Fatal/Mortal Blow transitioned it to retained `state == 2`.
+            if cast.magic_skill
+                || !(is_blow_cast(world_data, &cast)
+                    && super::shots::soulshot_state(state, conn_id) == 2)
+            {
+                super::shots::clear_loaded_shot_for_cast(state, conn_id, cast.magic_skill);
+            }
 
             if cast.magic_skill && !cast.is_item_skill && cast.weapon_self_id != 0 {
                 let is_toggle = world_data
@@ -4089,7 +4160,7 @@ fn apply_skill_damage(
     player_id: u32,
     cast: &PlayerActiveCast,
     now_ms: u64,
-    reflected_to_caster: &mut bool,
+    _reflected_to_caster: &mut bool,
     outbound: &mut Vec<OutboundCmd>,
 ) -> bool {
     if l2_skills_core::lifecycle::is_siege_hammer_skill(cast.skill_id) {
@@ -4245,37 +4316,6 @@ fn apply_skill_damage(
         );
 
         if damage > 0 {
-            let reflected = if cast.is_enemy_target && tid != player_id {
-                let refl_m = target_reflect_skill_chance(state, tid, true, now_ms);
-                let refl_p = target_reflect_skill_chance(state, tid, false, now_ms);
-                if refl_m > 0.0 || refl_p > 0.0 {
-                    let roll = state.npc_world.rng.next_f64() * 100.0;
-                    c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if reflected {
-                if !is_hostile_aoe {
-                    *reflected_to_caster = true;
-                }
-                super::combat::apply_damage_with_stats_overhit_flags(
-                    world_data,
-                    store,
-                    state,
-                    tid,
-                    player_id,
-                    damage,
-                    now_ms,
-                    false,
-                    is_crit,
-                    cast.uses_magic_formula,
-                    outbound,
-                );
-                continue;
-            }
             let hit_msg = encode_console_text(
                 CONSOLE_ACTOR_HIT,
                 &[ConsoleParam::Int {
@@ -4351,7 +4391,7 @@ fn apply_skill_drain(
     player_id: u32,
     cast: &PlayerActiveCast,
     now_ms: u64,
-    reflected_to_caster: &mut bool,
+    _reflected_to_caster: &mut bool,
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let Some((attacker_level, combat_stats)) = state
@@ -4405,36 +4445,8 @@ fn apply_skill_drain(
     }
 
     let mut hp_lost = 0i32;
+    let _ = _reflected_to_caster;
     if damage > 0 {
-        let reflected = if cast.is_enemy_target && cast.target_id != player_id {
-            let refl_m = target_reflect_skill_chance(state, cast.target_id, true, now_ms);
-            let refl_p = target_reflect_skill_chance(state, cast.target_id, false, now_ms);
-            if refl_m > 0.0 || refl_p > 0.0 {
-                let roll = state.npc_world.rng.next_f64() * 100.0;
-                c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if reflected {
-            *reflected_to_caster = true;
-            super::combat::apply_damage_with_stats_overhit_flags(
-                world_data,
-                store,
-                state,
-                cast.target_id,
-                player_id,
-                damage,
-                now_ms,
-                false,
-                is_crit,
-                cast.uses_magic_formula,
-                outbound,
-            );
-            return;
-        }
         let hit_msg = encode_console_text(
             CONSOLE_ACTOR_HIT,
             &[ConsoleParam::Int {
@@ -4854,10 +4866,22 @@ pub(super) fn target_gain_hp_mul(state: &WorldState, target_id: u32, now_ms: u64
     }
 }
 
+#[cfg(test)]
 fn target_reflect_skill_chance(
     state: &WorldState,
     target_id: u32,
     is_magic: bool,
+    now_ms: u64,
+) -> f64 {
+    target_reflect_skill_chance_for_bucket(state, target_id, u8::from(is_magic), now_ms)
+}
+
+/// Three-bucket C4 skill reflection chance (`0` = phys, `1` = magic, `2` = other/song/dance)
+/// with overwrite semantics (last active value per bucket wins, never summed).
+fn target_reflect_skill_chance_for_bucket(
+    state: &WorldState,
+    target_id: u32,
+    bucket: u8,
     now_ms: u64,
 ) -> f64 {
     let is_raid_boss = state
@@ -4871,12 +4895,10 @@ fn target_reflect_skill_chance(
         let Some(session) = state.sessions.get(&tconn) else {
             return 0.0;
         };
-        let gear = session.actor.as_ref().map_or(0.0, |a| {
-            if is_magic {
-                a.combat.gear_reflect_skill_magic
-            } else {
-                a.combat.gear_reflect_skill_physic
-            }
+        let gear = session.actor.as_ref().map_or(0.0, |a| match bucket {
+            0 => a.combat.gear_reflect_skill_physic,
+            1 => a.combat.gear_reflect_skill_magic,
+            _ => 0.0,
         });
         (gear.max(0.0), session.effects.as_slice())
     } else if let Some(npc_effs) = state.npc_world.npc_effects.get(&target_id) {
@@ -4887,10 +4909,10 @@ fn target_reflect_skill_chance(
     // Filter strictly by expires_at_ms > now_ms so expired buffs drop immediately even when
     // tick_combat runs before tick_effects in the same tick.
     let mods = super::effects::compute_modifiers(effs, now_ms);
-    let active_typed = if is_magic {
-        mods.reflect_skill_magic
-    } else {
-        mods.reflect_skill_physic
+    let active_typed = match bucket {
+        0 => mods.reflect_skill_physic,
+        1 => mods.reflect_skill_magic,
+        _ => 0.0,
     };
     let active_untyped: f64 = effs
         .iter()
@@ -4898,7 +4920,8 @@ fn target_reflect_skill_chance(
         .flat_map(|e| e.stats.iter())
         .filter(|(k, v)| k == "reflectSkill" && v.is_finite())
         .map(|(_, v)| *v)
-        .sum();
+        .last()
+        .unwrap_or(0.0);
     (gear_reflect + active_typed + active_untyped).max(0.0)
 }
 
@@ -5275,8 +5298,8 @@ fn apply_skill_dispel(
         def.spell,
         f64::from(def.distance),
     );
-    let target_ids: Vec<u32> =
-        if semantic.source_target.as_deref() == Some("aura") && semantic.target == "enemy" {
+    let is_aura_dispel = is_hostile_aura_skill(&semantic);
+    let target_ids: Vec<u32> = if is_aura_dispel {
             let radius = if cast.area_radius > 0.0 {
                 cast.area_radius
             } else {
@@ -5310,8 +5333,6 @@ fn apply_skill_dispel(
         .or_else(|| semantic.magic_level.map(|v| v.round() as i64))
         .or_else(|| (cast.magic_level > 0.0).then(|| cast.magic_level.round() as i64));
     let caster_conn = state.char_to_conn.get(&i64::from(caster_id)).copied();
-    let is_aura_dispel =
-        semantic.source_target.as_deref() == Some("aura") && semantic.target == "enemy";
     let mut total_removed = 0usize;
     for raw_target_id in target_ids {
         if is_aura_dispel
@@ -5338,11 +5359,16 @@ fn apply_skill_dispel(
             );
         }
         let reflected_to_caster = if cast.is_enemy_target && raw_target_id != caster_id {
-            let refl_m = target_reflect_skill_chance(state, raw_target_id, true, now_ms);
-            let refl_p = target_reflect_skill_chance(state, raw_target_id, false, now_ms);
-            if refl_m > 0.0 || refl_p > 0.0 {
+            let bucket = skill_reflect_bucket(cast.skill_id, cast.magic_skill);
+            let refl = target_reflect_skill_chance_for_bucket(state, raw_target_id, bucket, now_ms);
+            if refl > 0.0 {
                 let roll = state.npc_world.rng.next_f64() * 100.0;
-                c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll)
+                let (rp, rm, ro) = match bucket {
+                    0 => (refl, 0.0, 0.0),
+                    1 => (0.0, refl, 0.0),
+                    _ => (0.0, 0.0, refl),
+                };
+                c4_skill_reflect_applies_bucket(true, bucket, rp, rm, ro, roll)
             } else {
                 false
             }
@@ -5915,9 +5941,7 @@ fn apply_skill_aggro(
         Some((sem, ml)) => (Some(sem), ml),
         None => (None, None),
     };
-    let is_aura = semantic_opt
-        .as_ref()
-        .is_some_and(|s| s.source_target.as_deref() == Some("aura") && s.target == "enemy");
+    let is_aura = semantic_opt.as_ref().is_some_and(is_hostile_aura_skill);
     let target_ids: Vec<u32> = if is_aura {
         let radius = semantic_opt
             .as_ref()
@@ -6047,11 +6071,16 @@ fn apply_skill_aggro(
                     .is_some_and(|s| s.effect_type.as_deref() == Some("debuff"));
                 let mut target_reflected = false;
                 if cast.is_enemy_target && tid != player_id && is_offensive_debuff {
-                    let refl_m = target_reflect_skill_chance(state, tid, true, now_ms);
-                    let refl_p = target_reflect_skill_chance(state, tid, false, now_ms);
-                    if refl_m > 0.0 || refl_p > 0.0 {
+                    let bucket = skill_reflect_bucket(cast.skill_id, cast.magic_skill);
+                    let refl = target_reflect_skill_chance_for_bucket(state, tid, bucket, now_ms);
+                    if refl > 0.0 {
                         let roll = state.npc_world.rng.next_f64() * 100.0;
-                        if c4_skill_reflect_applies(true, cast.magic_skill, refl_m, refl_p, roll) {
+                        let (rp, rm, ro) = match bucket {
+                            0 => (refl, 0.0, 0.0),
+                            1 => (0.0, refl, 0.0),
+                            _ => (0.0, 0.0, refl),
+                        };
+                        if c4_skill_reflect_applies_bucket(true, bucket, rp, rm, ro, roll) {
                             target_reflected = true;
                         }
                     }
@@ -7318,6 +7347,7 @@ fn revive_dead_pet(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
+    caster_id: Option<u32>,
     pet_npc_id: u32,
     recovery_percent: f64,
     now_ms: u64,
@@ -7344,6 +7374,23 @@ fn revive_dead_pet(
     else {
         return;
     };
+    // C4 mutual exclusion: if the pet's owner already has a pending resurrection
+    // proposal, reject pet resurrection with SysMsg 1515 (0x5eb) sent to the caster.
+    if let Some(&owner_conn) = state.char_to_conn.get(&owner_char_id) {
+        let owner_has_pending = state
+            .sessions
+            .get(&owner_conn)
+            .and_then(|s| s.pending_resurrect.as_ref())
+            .is_some_and(|offer| offer.expires_at_ms > now_ms as i64);
+        if owner_has_pending {
+            let recipient = caster_id
+                .and_then(|cid| state.char_to_conn.get(&i64::from(cid)).copied())
+                .unwrap_or(owner_conn);
+            let msg = encode_console_text(SYSMSG_RESURRECTION_OWNER_ALREADY_PROPOSED, &[]);
+            queue_send(&mut state.sessions, recipient, &msg, outbound);
+            return;
+        }
+    }
     let clamped_recovery =
         l2_cold_world_core::resurrect::clamp_pet_recovery_percent(recovery_percent);
     let restored_exp =
@@ -7360,6 +7407,7 @@ fn revive_dead_pet(
     if let Some(s) = state.npc_world.summons.get_mut(&pet_npc_id) {
         s.pet_dead = false;
         s.pet_lost_exp = 0;
+        s.pending_resurrect = None;
         s.pet_exp = exp_after;
         s.pet_level = new_level;
         s.pet_exp_this = exp_this;
@@ -7439,8 +7487,8 @@ fn revive_dead_pet(
 /// Hot resurrection skill (`1016`/`2014`/`2049`/`2062` on `corpse_player`,
 /// `1254` Mass Resurrection on `corpse_ally`, or `2179` on `corpse_pet`).
 fn apply_resurrection_skill(
-    world_data: &LoadedWorldData,
-    store: &Arc<Mutex<WorldStore>>,
+    _world_data: &LoadedWorldData,
+    _store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     player_id: u32,
     cast: &PlayerActiveCast,
@@ -7451,10 +7499,9 @@ fn apply_resurrection_skill(
         return;
     }
     if cast.skill_id == 2179 {
-        revive_dead_pet(
-            world_data,
-            store,
+        offer_pet_resurrection_confirm_dlg(
             state,
+            player_id,
             cast.target_id,
             cast.resurrect_percent,
             now_ms,
@@ -7624,6 +7671,23 @@ fn offer_resurrection_confirm_dlg(
     if !is_dead {
         return;
     }
+    // C4 mutual exclusion: if the target player's pet already has a pending
+    // resurrection proposal, reject player resurrection with SysMsg 1514 (0x5ea).
+    // Note: use `owner_to_summon` directly because `active_summon_for_owner` skips dead pets.
+    let pet_has_pending = state
+        .npc_world
+        .owner_to_summon
+        .get(&i64::from(target_id))
+        .and_then(|sid| state.npc_world.summons.get(sid))
+        .and_then(|s| s.pending_resurrect.as_ref())
+        .is_some_and(|offer| offer.expires_at_ms > now_ms as i64);
+    if pet_has_pending {
+        if let Some(&caster_conn) = state.char_to_conn.get(&i64::from(caster_id)) {
+            let msg = encode_console_text(SYSMSG_RESURRECTION_PET_ALREADY_PROPOSED, &[]);
+            queue_send(&mut state.sessions, caster_conn, &msg, outbound);
+        }
+        return;
+    }
     let caster_name = state
         .char_to_conn
         .get(&i64::from(caster_id))
@@ -7680,6 +7744,102 @@ fn offer_resurrection_confirm_dlg(
         caster_id as i32,
     );
     queue_send(&mut state.sessions, target_conn, &dlg, outbound);
+}
+
+/// Emits `ConfirmDlg (0xed)` to a dead pet's owner and records `pending_resurrect`
+/// on the pet (`SummonState`), enforcing C4 mutual exclusion with owner offers
+/// (`SysMsg 1515` to `caster_conn`) and better-offer replacement (`SysMsg 1513`).
+fn offer_pet_resurrection_confirm_dlg(
+    state: &mut WorldState,
+    caster_id: u32,
+    pet_npc_id: u32,
+    recovery_percent: f64,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(owner_char_id) = state
+        .npc_world
+        .summons
+        .get(&pet_npc_id)
+        .filter(|s| s.is_pet && s.pet_dead)
+        .filter(|_| state.npc_world.npcs.get(&pet_npc_id).is_some_and(|n| n.dead))
+        .map(|s| s.owner_char_id)
+    else {
+        return;
+    };
+    let Some(&owner_conn) = state.char_to_conn.get(&owner_char_id) else {
+        return;
+    };
+    let owner_has_pending = state
+        .sessions
+        .get(&owner_conn)
+        .and_then(|s| s.pending_resurrect.as_ref())
+        .is_some_and(|offer| offer.expires_at_ms > now_ms as i64);
+    if owner_has_pending {
+        if let Some(&caster_conn) = state.char_to_conn.get(&i64::from(caster_id)) {
+            let msg = encode_console_text(SYSMSG_RESURRECTION_OWNER_ALREADY_PROPOSED, &[]);
+            queue_send(&mut state.sessions, caster_conn, &msg, outbound);
+        }
+        return;
+    }
+    let clamped_recovery =
+        l2_cold_world_core::resurrect::clamp_pet_recovery_percent(recovery_percent);
+    let caster_name = state
+        .char_to_conn
+        .get(&i64::from(caster_id))
+        .and_then(|&cconn| {
+            state
+                .sessions
+                .get(&cconn)?
+                .actor
+                .as_ref()
+                .map(|a| a.name.clone())
+        })
+        .unwrap_or_default();
+    let accepted = {
+        let Some(summon) = state.npc_world.summons.get_mut(&pet_npc_id) else {
+            return;
+        };
+        let can_replace = should_replace_resurrect_offer(
+            summon.pending_resurrect.as_ref(),
+            clamped_recovery,
+            now_ms as i64,
+        );
+        if l2_skills_core::lifecycle::evaluate_resurrection_cond(
+            true,
+            true,
+            false,
+            false,
+            false,
+            !can_replace,
+        )
+        .is_err()
+        {
+            false
+        } else {
+            summon.pending_resurrect = Some(PendingResurrectOffer {
+                requester_id: caster_id as i32,
+                restore_pct: clamped_recovery,
+                expires_at_ms: now_ms.saturating_add(CONFIRM_DLG_RESURRECT_TTL_MS) as i64,
+            });
+            true
+        }
+    };
+    if !accepted {
+        if let Some(&caster_conn) = state.char_to_conn.get(&i64::from(caster_id)) {
+            let msg = encode_console_text(SYSMSG_RESURRECTION_ALREADY_PROPOSED, &[]);
+            queue_send(&mut state.sessions, caster_conn, &msg, outbound);
+        }
+        return;
+    }
+    let pct_str = format!("{}%", clamped_recovery.round() as i32);
+    let dlg = encode_confirm_dlg(
+        CONFIRM_DLG_RESURRECT_MSG_ID,
+        &[ConsoleParam::Text(&caster_name), ConsoleParam::Text(&pct_str)],
+        CONFIRM_DLG_RESURRECT_TTL_MS as i32,
+        caster_id as i32,
+    );
+    queue_send(&mut state.sessions, owner_conn, &dlg, outbound);
 }
 
 /// Displaces a target away from the caster for `i_fly_away` skills (`4107`/`4688`),
@@ -7758,7 +7918,7 @@ pub(super) fn on_dlg_answer(
         return;
     }
     let now_ms = state.wall_clock.now_ms() as i64;
-    let Some((target_id, offer)) = state.sessions.get_mut(&conn_id).and_then(|s| {
+    let player_offer = state.sessions.get_mut(&conn_id).and_then(|s| {
         let cur = s.pending_resurrect?;
         if cur.expires_at_ms <= now_ms {
             s.pending_resurrect = None;
@@ -7770,16 +7930,54 @@ pub(super) fn on_dlg_answer(
         let target_id = s.actor.as_ref()?.char_id as u32;
         s.pending_resurrect = None;
         Some((target_id, cur))
+    });
+    if let Some((target_id, offer)) = player_offer {
+        if answer == 1 {
+            revive_connected_player(
+                world_data,
+                store,
+                state,
+                target_id,
+                offer.restore_pct,
+                outbound,
+            );
+        }
+        return;
+    }
+    let owner_char_id = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref().map(|a| a.char_id));
+    let Some(owner_char_id) = owner_char_id else {
+        return;
+    };
+    let Some(pet_id) = state.npc_world.owner_to_summon.get(&owner_char_id).copied() else {
+        return;
+    };
+    let Some(pet_offer) = state.npc_world.summons.get_mut(&pet_id).and_then(|s| {
+        let cur = s.pending_resurrect?;
+        if cur.expires_at_ms <= now_ms {
+            s.pending_resurrect = None;
+            return None;
+        }
+        if requester_id != 0 && cur.requester_id != requester_id {
+            return None;
+        }
+        s.pending_resurrect = None;
+        Some(cur)
     }) else {
         return;
     };
     if answer == 1 {
-        revive_connected_player(
+        let caster_id = u32::try_from(pet_offer.requester_id).ok().filter(|&id| id > 0);
+        revive_dead_pet(
             world_data,
             store,
             state,
-            target_id,
-            offer.restore_pct,
+            caster_id,
+            pet_id,
+            pet_offer.restore_pct,
+            now_ms.max(0) as u64,
             outbound,
         );
     }
@@ -10452,7 +10650,8 @@ mod tests {
         let saved_effs = std::mem::take(&mut state.sessions.get_mut(&1).unwrap().effects);
         assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 10.0);
         assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 10.0);
-        // Multiple untyped reflectSkill buffs sum additively with equipped gear
+        // Multiple untyped reflectSkill buffs overwrite (last wins, matching C4 p_reflect_skill)
+        // and stack with equipped gear.
         for (idx, val) in [(9903, 15.0), (9904, 5.0)] {
             state.sessions.get_mut(&1).unwrap().effects.push(super::super::effects::ActiveEffect {
                 key: format!("untyped_reflect_{idx}"),
@@ -10477,8 +10676,8 @@ mod tests {
                 sequence: idx as u64,
             });
         }
-        assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 30.0);
-        assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 30.0);
+        assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 15.0);
+        assert_eq!(target_reflect_skill_chance(&state, player_id, false, now), 15.0);
         let pflags = state.hot_world.get_entity(player_id).unwrap().flags;
         let _ = state.hot_world.set_flags(player_id, pflags | l2_hot_world_core::FLAG_RAID_BOSS);
         assert_eq!(target_reflect_skill_chance(&state, player_id, true, now), 0.0, "raid boss excluded from skill reflect");
@@ -10662,8 +10861,8 @@ mod tests {
         let _ = state.hot_world.set_flags(ally, aflags & !FLAG_ALIVE);
         assert_eq!(party_member_targets(&state, 1, player_id, 200.0).len(), 1, "dead party member excluded");
 
-        // 6. Live redirected skill reflection: target with 100% reflectSkillMagic takes 0
-        // damage while caster takes reflected damage.
+        // 6. C4 p_reflect_skill does NOT reflect raw skill HP damage; target takes damage
+        // while caster takes 0 reflected HP damage (only abnormal effects reflect).
         let _ = state.hot_world.set_flags(ally, aflags | FLAG_ALIVE);
         let _ = state.hot_world.set_vitals(player_id, 1000.0, 1000.0, 500.0, 500.0, 0.0, 0.0);
         let _ = state.hot_world.set_vitals(ally, 1000.0, 1000.0, 500.0, 500.0, 0.0, 0.0);
@@ -10710,9 +10909,9 @@ mod tests {
             &mut dmg_reflected,
             &mut out,
         );
-        assert!(dmg_reflected, "reflected_to_caster flag must be set");
-        assert_eq!(state.hot_world.get_entity(ally).unwrap().hp, 1000.0, "reflected spell must deal 0 damage to target");
-        assert!(state.hot_world.get_entity(player_id).unwrap().hp < 1000.0, "reflected spell must damage caster");
+        assert!(!dmg_reflected, "p_reflect_skill must NOT reflect raw skill damage");
+        assert!(state.hot_world.get_entity(ally).unwrap().hp < 1000.0, "target must take unreflected spell damage");
+        assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 1000.0, "caster must take 0 reflected spell damage");
 
         // 7a. Peace-zone negative control: Mass Warrior Bane (1344) inside Giran peace zone
         // MUST NOT dispel a nearby bystander player's buffs.
@@ -14510,5 +14709,173 @@ mod tests {
         assert!(super::super::siege::validate_siege_skill_landing_target(
             &world_data, &store, &mut state, 1, SEAL as u32, art_oid,
         ).is_err());
+    }
+
+    #[test]
+    fn resurrect_mutual_exclusion_emits_sysmsg_1514_and_1515() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let (_, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, 50);
+        let world_data = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        let now = state.wall_clock.now_ms();
+        let caster_id = add_second_player(&mut state, &store, &world_data, 2, "HeadlessResCast", 1000.0, 500.0);
+
+        // Reuse `mob_id` as a dead pet owned by `player_id` (NO manual pending_resurrect seeding).
+        let pet_id = mob_id;
+        let mut s = super::super::summon::SummonState::new_servitor(
+            i64::from(player_id), 2046, super::super::summon::SummonControlMode::Idle, false,
+            0, 0, 0, 0, 0, 0, 0, -1, u64::MAX, u64::MAX,
+        );
+        s.is_pet = true;
+        s.pet_dead = true;
+        s.pet_level = 1;
+        s.pet_lost_exp = 100;
+        if let Some(npc) = state.npc_world.npcs.get_mut(&pet_id) {
+            npc.dead = true;
+        }
+        state.npc_world.summons.insert(pet_id, s);
+        state.npc_world.owner_to_summon.insert(i64::from(player_id), pet_id);
+
+        let has_msg = |cmds: &[OutboundCmd], conn: u64, id: i32| {
+            cmds.iter().any(|c| match c {
+                OutboundCmd::Send(conn_id, frame) if *conn_id == conn => {
+                    l2_c4_protocol::unframe_body(frame).ok().is_some_and(|packet| {
+                        packet.len() >= 5
+                            && packet[0] == 0x64
+                            && i32::from_le_bytes([packet[1], packet[2], packet[3], packet[4]]) == id
+                    })
+                }
+                _ => false,
+            })
+        };
+        let has_dlg = |cmds: &[OutboundCmd], conn: u64| {
+            cmds.iter().any(|c| match c {
+                OutboundCmd::Send(conn_id, frame) if *conn_id == conn => {
+                    l2_c4_protocol::unframe_body(frame)
+                        .ok()
+                        .is_some_and(|packet| packet.first() == Some(&0xed))
+                }
+                _ => false,
+            })
+        };
+
+        // 1. Offer pet resurrection through the real ConfirmDlg path.
+        let mut out = Vec::new();
+        offer_pet_resurrection_confirm_dlg(&mut state, caster_id, pet_id, 50.0, now, &mut out);
+        assert!(has_dlg(&out, 1), "pet resurrect must emit ConfirmDlg (0xed) to owner");
+        assert!(state.npc_world.summons[&pet_id].pending_resurrect.is_some());
+
+        // Kill player_id and attempt player resurrection -> SysMsg 1514 to caster_conn (2), no ConfirmDlg.
+        let pflags = state.hot_world.get_entity(player_id).unwrap().flags;
+        let _ = state.hot_world.set_flags(player_id, pflags & !FLAG_ALIVE);
+        out.clear();
+        offer_resurrection_confirm_dlg(&mut state, caster_id, player_id, 70.0, now, &mut out);
+        assert!(has_msg(&out, 2, 1514), "must emit SysMsg 1514 to caster_conn when pet has pending resurrect");
+        assert!(!has_msg(&out, 1, 1514), "SysMsg 1514 must go to caster, not target owner");
+        assert!(!has_dlg(&out, 1), "must not emit ConfirmDlg when blocked by 1514");
+
+        // 2. Decline pet offer via DlgAnswer, then offer player resurrection via real path.
+        out.clear();
+        on_dlg_answer(&world_data, &store, &mut state, 1, CONFIRM_DLG_RESURRECT_MSG_ID, 0, caster_id as i32, &mut out);
+        assert!(state.npc_world.summons[&pet_id].pending_resurrect.is_none());
+        out.clear();
+        offer_resurrection_confirm_dlg(&mut state, caster_id, player_id, 70.0, now, &mut out);
+        assert!(has_dlg(&out, 1), "player resurrect must emit ConfirmDlg (0xed)");
+
+        // Attempt pet resurrection -> SysMsg 1515 to caster_conn (2), pet remains dead.
+        out.clear();
+        offer_pet_resurrection_confirm_dlg(&mut state, caster_id, pet_id, 100.0, now, &mut out);
+        assert!(has_msg(&out, 2, 1515), "must emit SysMsg 1515 to caster_conn when owner has pending resurrect");
+        assert!(!has_msg(&out, 1, 1515), "SysMsg 1515 must go to caster, not owner");
+        assert!(!has_dlg(&out, 1), "must not emit ConfirmDlg when blocked by 1515");
+        assert!(state.npc_world.summons[&pet_id].pet_dead, "pet must remain dead when blocked by 1515");
+
+        // 3. Decline player offer, re-offer pet resurrect, accept via DlgAnswer -> pet revives!
+        out.clear();
+        on_dlg_answer(&world_data, &store, &mut state, 1, CONFIRM_DLG_RESURRECT_MSG_ID, 0, caster_id as i32, &mut out);
+        out.clear();
+        offer_pet_resurrection_confirm_dlg(&mut state, caster_id, pet_id, 100.0, now, &mut out);
+        assert!(has_dlg(&out, 1));
+        out.clear();
+        on_dlg_answer(&world_data, &store, &mut state, 1, CONFIRM_DLG_RESURRECT_MSG_ID, 1, caster_id as i32, &mut out);
+        assert!(!state.npc_world.summons[&pet_id].pet_dead, "accepting ConfirmDlg must revive dead pet");
+    }
+
+    #[test]
+    fn music_mp_consume_mul_applies_once_without_squaring() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let (_, store, mut state, player_id, _) = mystic_test_world(1000.0, 50);
+        let world_data = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        let now = state.wall_clock.now_ms();
+        let skill_id = 271u32; // Dance of the Warrior
+        let def = world_data.skill_def(skill_id).expect("skill 271");
+        let lv = def.resolve_level_def(1).expect("lv 1");
+        let sem = resolve_rule(skill_id as i32, lv.level, &def.name, lv.power, f64::from(def.buff), def.spell, f64::from(def.distance));
+        let start_mp = 500.0f32;
+        if let Some(s) = state.sessions.get_mut(&1) {
+            s.known_skills.insert(skill_id as i32, (1, false));
+            if let Some(a) = s.actor.as_mut() {
+                a.level = 55;
+            }
+        }
+        let _ = state.hot_world.set_vitals(player_id, 1000.0, 1000.0, start_mp, 1000.0, 0.0, 0.0);
+        let mut out = Vec::new();
+        begin_skill_cast(&world_data, &store, &mut state, 1, player_id, skill_id, 1, player_id, false, def, lv, &sem, false, now, &mut out);
+        let base_cost = state.sessions[&1].combat.active_cast.as_ref().expect("base cast").mp_cost;
+        assert!(base_cost > 1.0, "Dance of the Warrior must have positive MP cost, got {base_cost}");
+
+        // Reset and apply a 0.5x musicMpConsumeMul buff -> cost must be halved ONCE (0.5x), not 0.25x.
+        state.sessions.get_mut(&1).unwrap().combat.active_cast = None;
+        state.sessions.get_mut(&1).unwrap().skill_reuse_until.clear();
+        state.sessions.get_mut(&1).unwrap().effects.push(super::super::effects::ActiveEffect {
+            key: "test_music_mp".to_string(),
+            id: 9910,
+            level: 1,
+            name: "Half Music MP".to_string(),
+            kind: l2_hot_combat_core::EffectKind::Buff,
+            category: "buff".to_string(),
+            stack_family: None,
+            stack_order: 1.0,
+            dispellable: false,
+            toggle: false,
+            stats: vec![("musicMpConsumeMul".to_string(), 0.5)],
+            conditional_stats: Vec::new(),
+            bool_stats: Vec::new(),
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: player_id,
+            expires_at_ms: Some(now + 60_000),
+            sequence: 10,
+        });
+        let _ = state.hot_world.set_vitals(player_id, 1000.0, 1000.0, start_mp, 1000.0, 0.0, 0.0);
+        out.clear();
+        begin_skill_cast(&world_data, &store, &mut state, 1, player_id, skill_id, 1, player_id, false, def, lv, &sem, false, now, &mut out);
+        let buffed_cost = state.sessions[&1].combat.active_cast.as_ref().expect("buffed cast").mp_cost;
+        assert!(
+            (buffed_cost - base_cost * 0.5).abs() < 0.01,
+            "0.5x musicMpConsumeMul must halve MP cost once ({base_cost} -> {}), got {buffed_cost}",
+            base_cost * 0.5
+        );
+    }
+
+    #[test]
+    fn hostile_aura_allowlist_covers_4690_4738_and_excludes_non_hostile_auras() {
+        let s4690 = resolve_rule(4690, 1, "Valakas Meteor Storm", 834.0, 0.0, true, -1.0);
+        let s4738 = resolve_rule(4738, 1, "BOSS Spinning Slasher", 23.0, 0.0, false, -1.0);
+        assert!(is_hostile_aura_skill(&s4690));
+        assert!(is_hostile_aura_skill(&s4738));
+
+        let haste_aura = resolve_rule(4644, 1, "Boss Haste Aura", 0.0, 5.0, false, -1.0);
+        assert!(!is_hostile_aura_skill(&haste_aura));
+        for non_hostile in ["heal", "createItem", "summon", "teleport", "effect"] {
+            let mut sem = haste_aura.clone();
+            sem.skill_type = non_hostile.to_string();
+            sem.effect_type = None;
+            assert!(
+                !is_hostile_aura_skill(&sem),
+                "non-hostile self aura skill_type={non_hostile} must not be classified as hostile"
+            );
+        }
     }
 }

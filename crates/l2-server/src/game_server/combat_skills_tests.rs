@@ -3661,8 +3661,208 @@ fn hot_physical_skills_use_loaded_soulshot() {
     let _ = land_skill(&mut shot_blow, hit_ms);
     let shot_blow_damage = hp_before - shot_blow.entity_hp(shot_blow.mob_id);
     assert!(shot_blow_damage > control_blow_damage);
-    assert_eq!(session_shots(&shot_blow).0, false, "blow clears soulshot at landing");
+    assert_eq!(shot_blow.session().soulshot_state, 2, "first fatal blow retains soulshot state == 2");
+    assert_eq!(session_shots(&shot_blow).0, true, "retained state == 2 keeps soulshot active for next blow");
+    assert_eq!(
+        session_shots(&shot_blow).0,
+        shot_blow.session().soulshot_state != 0,
+        "soulshot_loaded must mirror soulshot_state != 0"
+    );
     assert_eq!(owned_amount(&shot_blow, 1835), 9);
+
+    let reset_blow_round = |w: &mut CombatWorld, skill_id: u32, seed: u64| {
+        {
+            let sess = w.state.sessions.get_mut(&1).expect("session");
+            sess.auto_soulshots.clear();
+            sess.skill_reuse_until.remove(&skill_id);
+            sess.combat.active_cast = None;
+            sess.combat.swing_end_ms = 0;
+        }
+        if let Some(m) = w.state.hot_world.get_entity(w.mob_id) {
+            let _ = w.state.hot_world.set_vitals(w.mob_id, m.max_hp, m.max_hp, m.mp, m.max_mp, 0.0, 0.0);
+            let _ = w.state.hot_world.set_flags(w.mob_id, m.flags | l2_hot_world_core::FLAG_ALIVE);
+        }
+        if let Some(npc) = w.state.npc_world.npcs.get_mut(&w.mob_id) {
+            npc.dead = false;
+        }
+        if let Some(p) = w.state.hot_world.get_entity(w.player_id) {
+            let _ = w.state.hot_world.set_vitals(w.player_id, p.max_hp, p.max_hp, p.max_mp, p.max_mp, p.cp, p.max_cp);
+        }
+        w.state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+    };
+
+    // (a) Mortal Blow -> Mortal Blow: discharges retained state == 2 -> 0 (NO manual loaded reset!).
+    reset_blow_round(&mut shot_blow, 16, land_seed);
+    let hp_before2 = shot_blow.entity_hp(shot_blow.mob_id);
+    let pkts2 = request_skill(&mut shot_blow, 16);
+    let hit_ms2 = skill_started_time_for(&pkts2, 16);
+    assert_eq!(shot_blow.session().soulshot_state, 2);
+    assert_eq!(session_shots(&shot_blow).0, true);
+    let _ = land_skill(&mut shot_blow, hit_ms2);
+    let shot_blow_damage2 = hp_before2 - shot_blow.entity_hp(shot_blow.mob_id);
+    assert!(shot_blow_damage2 > control_blow_damage, "second mortal blow consumes retained state 2 bonus");
+    assert_eq!(shot_blow.session().soulshot_state, 0, "second blow discharges retained state 2 -> 0");
+    assert_eq!(session_shots(&shot_blow).0, false, "soulshot cleared after state 2 discharge");
+    assert_eq!(owned_amount(&shot_blow, 1835), 9, "exactly 1 soulshot spent across 1 -> 2 -> 0 pair");
+
+    // (b) Mortal Blow -> Backstab -> Backstab: Backstab discharges state 2 -> 0 (never sticks at 2).
+    let mut backstab_control = build_world(
+        "shot_backstab_control",
+        WorldSpec {
+            equipped: &[(10, 7)],
+            carried: &[(1835, 10)],
+            skills: &[(16, 6), (30, 1)],
+            seed: land_seed,
+            ..base_spec()
+        },
+    );
+    let bc_hp = backstab_control.entity_hp(backstab_control.mob_id);
+    let bc_pkts = request_skill(&mut backstab_control, 30);
+    let _ = land_skill(&mut backstab_control, skill_started_time_for(&bc_pkts, 30));
+    let bc_dmg = bc_hp - backstab_control.entity_hp(backstab_control.mob_id);
+    assert!(bc_dmg > 0.0, "Backstab control must land positive damage from behind");
+
+    let mut blow_bs = build_world(
+        "shot_mortal_then_backstab",
+        WorldSpec {
+            equipped: &[(10, 7)],
+            carried: &[(1835, 10)],
+            skills: &[(16, 6), (30, 1)],
+            seed: land_seed,
+            ..base_spec()
+        },
+    );
+    set_auto_shots(&mut blow_bs, &[1835]);
+    let pkts = request_skill(&mut blow_bs, 16);
+    let _ = land_skill(&mut blow_bs, skill_started_time_for(&pkts, 16));
+    assert_eq!(blow_bs.session().soulshot_state, 2);
+    assert_eq!(session_shots(&blow_bs).0, true);
+    assert_eq!(owned_amount(&blow_bs, 1835), 9);
+
+    reset_blow_round(&mut blow_bs, 30, land_seed);
+    let bs_pkts1 = request_skill(&mut blow_bs, 30);
+    let _ = land_skill(&mut blow_bs, skill_started_time_for(&bs_pkts1, 30));
+    assert_eq!(blow_bs.session().soulshot_state, 0, "Backstab must discharge retained state 2 -> 0");
+    assert_eq!(session_shots(&blow_bs).0, false);
+    assert_eq!(owned_amount(&blow_bs, 1835), 9);
+
+    reset_blow_round(&mut blow_bs, 30, land_seed);
+    let bs_hp2 = blow_bs.entity_hp(blow_bs.mob_id);
+    let bs_pkts2 = request_skill(&mut blow_bs, 30);
+    let _ = land_skill(&mut blow_bs, skill_started_time_for(&bs_pkts2, 30));
+    let bs_dmg2 = bs_hp2 - blow_bs.entity_hp(blow_bs.mob_id);
+    assert_eq!(bs_dmg2, bc_dmg, "second Backstab without reload must not receive free soulshot boost");
+    assert_eq!(blow_bs.session().soulshot_state, 0);
+    assert_eq!(session_shots(&blow_bs).0, false);
+
+    // (c) Mortal Blow -> non-blow physical skill (Power Strike 3): must clear state 2 -> 0.
+    let mut blow_ps = build_world(
+        "shot_mortal_then_powerstrike",
+        WorldSpec {
+            equipped: &[(10, 7)],
+            carried: &[(1835, 10)],
+            skills: &[(16, 6), (3, 6)],
+            seed: land_seed,
+            ..base_spec()
+        },
+    );
+    set_auto_shots(&mut blow_ps, &[1835]);
+    let pkts = request_skill(&mut blow_ps, 16);
+    let _ = land_skill(&mut blow_ps, skill_started_time_for(&pkts, 16));
+    assert_eq!(blow_ps.session().soulshot_state, 2);
+    assert_eq!(session_shots(&blow_ps).0, true);
+
+    reset_blow_round(&mut blow_ps, 3, land_seed);
+    if let Some(a) = blow_ps.state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+        a.paperdoll[7].self_id = 2; // Long Sword for non-blow Power Strike (3)
+        a.combat.weapon_kind = l2_hot_combat_core::WeaponKind::Sword;
+    }
+    let ps_pkts = request_skill(&mut blow_ps, 3);
+    let _ = land_skill(&mut blow_ps, skill_started_time_for(&ps_pkts, 3));
+    assert_eq!(blow_ps.session().soulshot_state, 0, "non-blow physical skill must clear state 2 -> 0");
+    assert_eq!(session_shots(&blow_ps).0, false);
+    assert_eq!(owned_amount(&blow_ps, 1835), 9);
+
+    // (d) Mortal Blow -> perfect-blocked blow (against a shielded player): must clear state 2 -> 0.
+    // Note: NPCs have `shield_rate = 0.0`, so test shield block against a second player entity.
+    let block_seed = seed_with_rolls(3, |r| r[0] < 0.5 && r[1] < 0.99 && r[2] < 0.01);
+    let mut blow_blk = build_world(
+        "shot_mortal_then_blocked_blow",
+        WorldSpec {
+            equipped: &[(10, 7)],
+            carried: &[(1835, 10)],
+            skills: &[(16, 6)],
+            seed: land_seed,
+            ..base_spec()
+        },
+    );
+    set_auto_shots(&mut blow_blk, &[1835]);
+    let pkts = request_skill(&mut blow_blk, 16);
+    let _ = land_skill(&mut blow_blk, skill_started_time_for(&pkts, 16));
+    assert_eq!(blow_blk.session().soulshot_state, 2);
+
+    let shield_pid = blow_blk.player_id + 100;
+    let p_snap = blow_blk.state.hot_world.get_entity(blow_blk.player_id).unwrap();
+    let px = 0.0f32;
+    let py = 0.0f32;
+    let pz = 0.0f32;
+    let _ = blow_blk.state.hot_world.set_position(blow_blk.player_id, px, py, pz);
+    blow_blk.state.aoi_grid.upsert(blow_blk.player_id, f64::from(px), f64::from(py));
+    let mut target_sess = ConnSession::new([0u8; 8]);
+    target_sess.phase = ConnPhase::InWorld;
+    let mut target_actor = blow_blk.session().actor.clone().expect("actor");
+    target_actor.char_id = i64::from(shield_pid);
+    target_actor.name = "HeadlessShieldTarget".to_string();
+    target_actor.combat.shield_rate = 100.0;
+    target_actor.combat.shield_def_angle = 360.0;
+    target_actor.combat.shield_p_def = 100.0;
+    target_sess.actor = Some(target_actor);
+    blow_blk.state.sessions.insert(2, target_sess);
+    blow_blk.state.char_to_conn.insert(i64::from(shield_pid), 2);
+    let _ = blow_blk.state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+        entity_id: shield_pid,
+        flags: l2_hot_world_core::FLAG_ALIVE | l2_hot_world_core::FLAG_REAL_PLAYER,
+        hp: 10_000.0,
+        max_hp: 10_000.0,
+        mp: 100.0,
+        max_mp: 100.0,
+        cp: 0.0,
+        max_cp: 0.0,
+        hp_regen: 0.0,
+        mp_regen: 0.0,
+        cp_regen: 0.0,
+        x: px + 25.0,
+        y: py,
+        z: pz,
+        move_speed: p_snap.move_speed,
+        aggro_radius: 0.0,
+        aggro_eligible_at_ms: 0,
+        lod_tier: p_snap.lod_tier,
+    });
+    blow_blk.state.aoi_grid.upsert(shield_pid, f64::from(px + 25.0), f64::from(py));
+    reset_blow_round(&mut blow_blk, 16, block_seed);
+    if let Some(sess) = blow_blk.state.sessions.get_mut(&1) {
+        sess.known_actors.insert(i64::from(shield_pid));
+        sess.target_id = Some(shield_pid as i32);
+    }
+    let hp_blk_before = blow_blk.entity_hp(shield_pid);
+    let mut blk_out = Vec::new();
+    handle_skill_use_request(&blow_blk.world_data, &blow_blk.store, &mut blow_blk.state, 1, 16, true, &mut blk_out);
+    let blk_pkts = packets_of(&blk_out);
+    assert!(
+        blk_pkts.iter().any(|p| p.first() == Some(&0x48)),
+        "expected SkillStarted (0x48) for shielded player target, got ops={:?} captions={:?}",
+        opcodes(&blk_pkts),
+        console_captions(&blk_pkts)
+    );
+    let _ = land_skill(&mut blow_blk, skill_started_time_for(&blk_pkts, 16));
+    assert_eq!(
+        hp_blk_before - blow_blk.entity_hp(shield_pid),
+        1.0,
+        "positive control: second blow actually hit SHIELD_DEFENSE_PERFECT_BLOCK"
+    );
+    assert_eq!(blow_blk.session().soulshot_state, 0, "blocked blow must clear state 2 -> 0");
+    assert_eq!(session_shots(&blow_blk).0, false);
 }
 
 #[test]

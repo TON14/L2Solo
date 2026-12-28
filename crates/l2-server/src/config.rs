@@ -244,7 +244,7 @@ impl Default for GeneralConfig {
             auto_learn_skills: false,
             auto_class_master: false,
             pet_feed_interval_ms: 10_000,
-            pet_starvation_grace_ms: 60_000,
+            pet_starvation_grace_ms: 300_000,
             pet_corpse_vanish_ms: l2_c4_rules_core::pet_rules::PET_CORPSE_VANISH_MS,
             epoch_offset_ms: 0,
         }

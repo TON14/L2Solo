@@ -3782,8 +3782,11 @@ fn load_skill_engine_capabilities(repo_root: &Path) -> Result<SkillEngineCapabil
             effect_ops.insert("cub_hp_drain".to_string());
         }
         if summon_ast.called_fns.contains("try_fire_life_cubic")
-            && summon_ast.called_fns.contains("life_cubic_heal_chance_pct")
-            && l2_hot_combat_core::life_cubic_heal_chance_pct(0.2) == 53
+            && summon_ast.called_fns.contains("life_cubic_pair_heal_chance_pct")
+            && l2_hot_combat_core::life_cubic_pair_heal_chance_pct(0.30) == 53
+            && l2_hot_combat_core::life_cubic_pair_heal_chance_pct(0.60) == 33
+            && l2_hot_combat_core::life_cubic_pair_heal_chance_pct(0.90) == 13
+            && l2_hot_combat_core::life_cubic_pair_heal_chance_pct(0.91) == 0
         {
             effect_ops.insert("cub_heal".to_string());
         }

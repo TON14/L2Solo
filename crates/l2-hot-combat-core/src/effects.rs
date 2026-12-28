@@ -284,6 +284,8 @@ pub struct EffectStatModifiers {
     pub p_reuse_div: f64,
     pub magic_mp_consume_mul: f64,
     pub physical_mp_consume_mul: f64,
+    /// Percentage aggro-avoidance chance (`p_avoid_agro`, overwrite semantics).
+    pub avoid_agro_pct: f64,
     /// Experience-gain multiplier from active effects and the Expertise grade
     /// penalty (`EffectStats.multiplier(actor, 'expMul')`).
     pub exp_mul: f64,
@@ -438,6 +440,7 @@ impl Default for EffectStatModifiers {
             p_reuse_div: 1.0,
             magic_mp_consume_mul: 1.0,
             physical_mp_consume_mul: 1.0,
+            avoid_agro_pct: 0.0,
             exp_mul: 1.0,
             breath_add: 0.0,
             breath_mul: 1.0,
@@ -587,6 +590,7 @@ impl EffectStatModifiers {
                 self.magic_mp_consume_mul *= value
             }
             "physicalMpConsumeMul" => self.physical_mp_consume_mul *= value,
+            "avoidAgroPct" => self.avoid_agro_pct = value,
             "expMul" => self.exp_mul *= value,
             "atkCountMaxAdd" => self.atk_count_max_add += value,
             "breathAdd" => self.breath_add += value,
@@ -1809,6 +1813,37 @@ pub fn life_cubic_heal_chance_pct(hp_ratio: f64) -> u32 {
     }
 }
 
+/// Canonical Life Cubic activation chance for the two-most-injured combined HP ratio
+/// `(hp1 + hp2) / (max_hp1 + max_hp2)`. Ratios above `0.90` never trigger a heal;
+/// `<= 0.30` => `53%`, `<= 0.60` => `33%`, `<= 0.90` => `13%`.
+#[inline]
+pub fn life_cubic_pair_heal_chance_pct(combined_hp_ratio: f64) -> u32 {
+    if !combined_hp_ratio.is_finite() || combined_hp_ratio < 0.0 || combined_hp_ratio > 0.90 {
+        0
+    } else if combined_hp_ratio <= 0.30 {
+        53
+    } else if combined_hp_ratio <= 0.60 {
+        33
+    } else {
+        13
+    }
+}
+
+/// Canonical offensive/debuff cubic target HP eligibility thresholds:
+/// Poison (`4`) and Icy Air (`7`) require `hp > 0.80 * max_hp || hp > 4000.0`;
+/// other offensive cubics require `hp > 0.33 * max_hp || hp > 1000.0`.
+#[inline]
+pub fn cubic_target_hp_eligible(cubic_id: i16, hp: f64, max_hp: f64) -> bool {
+    if !hp.is_finite() || !max_hp.is_finite() || hp <= 0.0 || max_hp <= 0.0 {
+        return false;
+    }
+    if matches!(cubic_id, 4 | 7) {
+        hp > max_hp * 0.80 || hp > 4000.0
+    } else {
+        hp > max_hp * 0.33 || hp > 1000.0
+    }
+}
+
 /// Whether an effect is eligible for persist-all serialization at `now_ms`
 /// (`effect.expiry_persistence` target policy).
 #[inline]
@@ -2244,5 +2279,33 @@ mod periodic_tick_tests {
         assert_eq!(apply_abnormal_rate_limit(80.0, false), 80.0);
         assert_eq!(apply_abnormal_rate_limit(-5.0, true), 0.0);
         assert_eq!(apply_abnormal_rate_limit(f64::NAN, true), 0.0);
+    }
+
+    #[test]
+    fn avoid_agro_overwrite_and_cubic_pair_thresholds() {
+        let mut mods = EffectStatModifiers::default();
+        mods.apply_stat("musicMpConsumeMul", 0.5);
+        assert!((mods.dance_mp_consume_mul - 0.5).abs() < 1e-12);
+        assert!((mods.song_mp_consume_mul - 0.5).abs() < 1e-12);
+
+        mods.apply_stat("avoidAgroPct", 80.0);
+        mods.apply_stat("avoidAgroPct", 70.0);
+        assert_eq!(mods.avoid_agro_pct, 70.0, "avoidAgroPct overwrites");
+
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.30), 53);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.301), 33);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.60), 33);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.601), 13);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.90), 13);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.901), 0);
+        assert_eq!(life_cubic_pair_heal_chance_pct(1.0), 0);
+
+        assert!(cubic_target_hp_eligible(4, 801.0, 1000.0));
+        assert!(!cubic_target_hp_eligible(4, 800.0, 1000.0));
+        assert!(cubic_target_hp_eligible(7, 4001.0, 10_000.0));
+        assert!(!cubic_target_hp_eligible(7, 4000.0, 10_000.0));
+        assert!(cubic_target_hp_eligible(1, 331.0, 1000.0));
+        assert!(!cubic_target_hp_eligible(1, 330.0, 1000.0));
+        assert!(cubic_target_hp_eligible(5, 1001.0, 10_000.0));
     }
 }

@@ -1141,6 +1141,7 @@ pub(super) fn apply_damage_to_npc(
             };
             if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
                 s.pet_dead = true;
+                s.pending_resurrect = None;
                 s.pet_level = new_level.max(1);
                 s.pet_exp = new_exp.max(0);
                 s.pet_lost_exp = lost_exp.max(0);
@@ -1185,8 +1186,34 @@ pub(super) fn apply_damage_to_npc(
                     }
                 }
             }
-            if let Some((_, store)) = refresh {
-                super::summon::persist_pet_state(store, state, npc_id);
+            if let Some((world_data, store)) = refresh {
+                let ssq_no_item_drop = world_data
+                    .special_zones
+                    .ssq_zone_at(f64::from(snap.x), f64::from(snap.y), f64::from(snap.z))
+                    .is_some_and(|sz| !sz.item_drop);
+                if ssq_no_item_drop {
+                    super::summon::persist_pet_state(store, state, npc_id);
+                } else {
+                    match super::death::drop_pet_items_on_death(
+                        world_data,
+                        store,
+                        state,
+                        npc_id,
+                        owner_char_id,
+                        siege_battlefield,
+                        f64::from(snap.x),
+                        f64::from(snap.y),
+                        f64::from(snap.z),
+                        outbound,
+                    ) {
+                        Ok(0) => super::summon::persist_pet_state(store, state, npc_id),
+                        Ok(_) => {}
+                        Err(err) => {
+                            eprintln!("drop_pet_items_on_death failed for pet {npc_id}: {err}");
+                            super::summon::persist_pet_state(store, state, npc_id);
+                        }
+                    }
+                }
             }
             if let Some(&owner_conn) = state.char_to_conn.get(&owner_char_id) {
                 if let Some(info) = super::summon::build_pet_info_packet(state, npc_id, now_ms, 0) {
@@ -3750,10 +3777,11 @@ pub(super) fn tick_npc_aggro(state: &mut WorldState, now_ms: u64, outbound: &mut
                 return None;
             }
             let actor = session.actor.as_ref()?;
-            Some((
-                actor.char_id as u32,
-                session_is_silent_moving(session, now_ms),
-            ))
+            let player_id = actor.char_id as u32;
+            let base_silent = session_is_silent_moving(session, now_ms);
+            let avoid_pct = super::effects::compute_modifiers(&session.effects, now_ms)
+                .avoid_agro_pct;
+            Some((player_id, base_silent || avoid_pct >= 100.0))
         })
         .collect();
     for (player_id, silent) in silent_updates {

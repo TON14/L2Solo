@@ -40,7 +40,7 @@ use l2_c4_rules_core::{evaluate_kill_reward_eligibility, KillRewardCandidate, KI
 use l2_geodata_core::{
     region_x_of, region_y_of, CellSlot, DynamicBarriers, GeodataWorld, LosOutcome,
 };
-use l2_hot_combat_core::effects::{cubic_slots, cubic_slots_capped, life_cubic_heal_chance_pct};
+use l2_hot_combat_core::effects::{cubic_slots, cubic_slots_capped, life_cubic_pair_heal_chance_pct};
 use l2_hot_world_core::aggro_rules::{
     sample_spawn_aggro_delay_ms, social_assist_spawn_ready, spawn_aggro_eligible_with_delay,
     SOCIAL_ASSIST_SPAWN_DELAY_MS, SPAWN_AGGRO_DELAY_MAX_MS, SPAWN_AGGRO_DELAY_MIN_MS,
@@ -5671,9 +5671,20 @@ fn check_new_2_13_cubics_limit_3(
             gaps.push(format!("cubic_slots_capped({lv})={} != {want}", cubic_slots_capped(lv)));
         }
     }
-    for (ratio, want) in [(1.0, 0), (0.85, 13), (0.60, 13), (0.59, 33), (0.30, 33), (0.29, 53)] {
-        if life_cubic_heal_chance_pct(ratio) != want {
-            gaps.push(format!("life_cubic_heal_chance_pct({ratio})={} != {want}", life_cubic_heal_chance_pct(ratio)));
+    for (ratio, want) in [
+        (1.0, 0),
+        (0.91, 0),
+        (0.90, 13),
+        (0.601, 13),
+        (0.60, 33),
+        (0.301, 33),
+        (0.30, 53),
+    ] {
+        if life_cubic_pair_heal_chance_pct(ratio) != want {
+            gaps.push(format!(
+                "life_cubic_pair_heal_chance_pct({ratio})={} != {want}",
+                life_cubic_pair_heal_chance_pct(ratio)
+            ));
         }
     }
 

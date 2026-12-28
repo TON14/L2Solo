@@ -1597,12 +1597,29 @@ maxBots = 48
     let mut srv = ServerGuard::spawn("bots_coop", &dir, ini);
     let mut client = LiveClient::login_direct(srv.game_port, "headless_5", "HeadlessChar5");
 
-    // 1. Negative control: inviting a nonexistent character must fail cleanly with ActionFailed (0x25).
+    // 1. Negative control: inviting a nonexistent character must fail cleanly with
+    // JoinParty(0) (0x3a) and SystemMessage 152 (no ActionFailed).
     let neg_missing_from = client.logged.len();
     client.invite_party("NoSuchBot99", 0);
+    let neg_missing = client
+        .wait_opcode_from(neg_missing_from, 0x3a, IO_TIMEOUT)
+        .and_then(|p| decode_join_party(&p));
+    assert_eq!(
+        neg_missing,
+        Some(0),
+        "inviting nonexistent player must return JoinParty(0) (0x3a)"
+    );
+    client.pump(Duration::from_millis(150));
+    let saw_wrong_target_sysmsg = client.logged[neg_missing_from..].iter().any(|p| {
+        p.len() >= 5 && p[0] == 0x64 && i32::from_le_bytes([p[1], p[2], p[3], p[4]]) == 152
+    });
     assert!(
-        client.wait_opcode_from(neg_missing_from, 0x25, IO_TIMEOUT).is_some(),
-        "inviting nonexistent player must return ActionFailed (0x25)"
+        saw_wrong_target_sysmsg,
+        "inviting nonexistent player must emit SystemMessage 152"
+    );
+    assert!(
+        !client.logged[neg_missing_from..].iter().any(|p| p.first() == Some(&0x25)),
+        "inviting nonexistent player must not emit ActionFailed (0x25)"
     );
 
     // 2. Negative control: inviting a seated Giran merchant bot must be refused (shop rule).

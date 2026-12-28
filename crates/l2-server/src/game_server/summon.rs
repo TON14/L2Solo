@@ -42,7 +42,13 @@ const SUMMON_INTERACTION_DISTANCE: i32 = 150;
 const PET_MAX_LOAD: f64 = 30_000.0;
 const PET_MAX_INVENTORY_SLOTS: usize = 80;
 const SYSMSG_PET_STARVED_AWAY: i32 = 593;
-const SYSMSG_PET_STARVING_WARNING: i32 = 595;
+const SYSMSG_PET_HUNGRY: i32 = 595;
+const SYSMSG_PET_NOT_HUNGRY: i32 = 596;
+const SYSMSG_PET_STARVING_WARNING: i32 = 597;
+/// C4 pet recall delay when owner stays offline (`60s`).
+const PET_OFFLINE_OWNER_RECALL_MS: u64 = 60_000;
+/// C4 pet starvation warning delay (`240s`, 4 min before `300s` deletion).
+const PET_STARVATION_WARN_MS: u64 = 240_000;
 const SYSMSG_PET_ATE_FOOD: i32 = 1527;
 const BABY_PET_HEAL_TICK_MS: u64 = 1000;
 const BABY_PET_HEAL_RANGE: f64 = 600.0;
@@ -285,6 +291,10 @@ pub(super) struct SummonState {
     pub pet_name: String,
     pub next_feed_tick_ms: u64,
     pub starving_since_ms: Option<u64>,
+    pub starving_warning_sent: bool,
+    pub hungry_warning_active: bool,
+    pub owner_offline_since_ms: Option<u64>,
+    pub pending_resurrect: Option<l2_c4_rules_core::skills_buffs::PendingResurrectOffer>,
     pub next_baby_heal_tick_ms: u64,
     pub next_baby_cast_end_ms: u64,
     pub baby_resume_follow_at_ms: Option<u64>,
@@ -346,6 +356,10 @@ impl SummonState {
             pet_name: String::new(),
             next_feed_tick_ms: 0,
             starving_since_ms: None,
+            starving_warning_sent: false,
+            hungry_warning_active: false,
+            owner_offline_since_ms: None,
+            pending_resurrect: None,
             next_baby_heal_tick_ms: 0,
             next_baby_cast_end_ms: 0,
             baby_resume_follow_at_ms: None,
@@ -1030,6 +1044,10 @@ pub(super) fn on_use_pet_control_item(
             pet_name,
             next_feed_tick_ms: now_ms.saturating_add(feed_interval_ms),
             starving_since_ms: None,
+            starving_warning_sent: false,
+            hungry_warning_active: false,
+            owner_offline_since_ms: None,
+            pending_resurrect: None,
             next_baby_heal_tick_ms: now_ms.saturating_add(BABY_PET_HEAL_TICK_MS),
             next_baby_cast_end_ms: 0,
             baby_resume_follow_at_ms: None,
@@ -2257,7 +2275,10 @@ pub(super) fn unsummon_by_id(
     npc_id: u32,
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let removed_summon = state.npc_world.summons.remove(&npc_id);
+    let mut removed_summon = state.npc_world.summons.remove(&npc_id);
+    if let Some(s) = removed_summon.as_mut() {
+        s.pending_resurrect = None;
+    }
     super::siege::unregister_siege_golem(state, npc_id);
     let owner_char_id = removed_summon.as_ref().map(|s| s.owner_char_id);
     if let Some(cid) = owner_char_id {
@@ -2704,6 +2725,7 @@ fn consume_pet_food_item(
     let Ok(res) = tx_res else {
         return false;
     };
+    let mut emit_not_hungry_msg = false;
     let new_load = compute_pet_load(world_data, &res.pet.inventory);
     if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
         s.pet_inventory = res.pet.inventory;
@@ -2711,6 +2733,14 @@ fn consume_pet_food_item(
         s.pet_fed = res.pet.fed.clamp(0, s.pet_max_fed);
         if s.pet_fed > 0 {
             s.starving_since_ms = None;
+            s.starving_warning_sent = false;
+            if s.hungry_warning_active
+                && s.pet_max_fed > 0
+                && i64::from(s.pet_fed).saturating_mul(10) > i64::from(s.pet_max_fed)
+            {
+                s.hungry_warning_active = false;
+                emit_not_hungry_msg = true;
+            }
         }
     }
     let msg = encode_console_text(
@@ -2721,6 +2751,10 @@ fn consume_pet_food_item(
         }],
     );
     queue_send(&mut state.sessions, owner_conn, &msg, outbound);
+    if emit_not_hungry_msg {
+        let recovered = encode_console_text(SYSMSG_PET_NOT_HUNGRY, &[]);
+        queue_send(&mut state.sessions, owner_conn, &recovered, outbound);
+    }
     send_pet_item_list(world_data, state, owner_conn, npc_id, outbound);
     true
 }
@@ -4215,6 +4249,27 @@ pub(super) fn tick_summons(
             continue;
         }
 
+        // C4 pet timer: recall persistent pet after 60s with offline owner.
+        if is_pet {
+            let owner_online = state.char_to_conn.contains_key(&owner_char_id);
+            let recall_offline = if owner_online {
+                if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
+                    s.owner_offline_since_ms = None;
+                }
+                false
+            } else if let Some(s) = state.npc_world.summons.get_mut(&npc_id) {
+                let since = *s.owner_offline_since_ms.get_or_insert(now_ms);
+                now_ms.saturating_sub(since) >= PET_OFFLINE_OWNER_RECALL_MS
+            } else {
+                false
+            };
+            if recall_offline {
+                persist_pet_state(store, state, npc_id);
+                unsummon_by_id_with_store(state, npc_id, Some(store), outbound);
+                continue;
+            }
+        }
+
         if let Some(snap) = state.hot_world.get_entity(npc_id) {
             if (snap.flags & FLAG_MOVING) != 0 {
                 state
@@ -4281,9 +4336,13 @@ pub(super) fn tick_summons(
         if is_pet && now_ms >= next_feed_tick {
             let mut starved_control: Option<(i64, u64)> = None;
             let mut autofeed_candidate: Option<(i64, u64, i64, u32)> = None;
+            let mut emit_hungry_msg = false;
+            let mut emit_not_hungry_msg = false;
             let mut emit_starving_warning = false;
             let mut walk_run_change: Option<bool> = None;
             let mut persist_and_publish = false;
+            let warn_delay_ms =
+                PET_STARVATION_WARN_MS.min(starvation_grace_ms.saturating_mul(4) / 5);
             let owner_conn_opt = state.char_to_conn.get(&owner_char_id).copied();
             let owner_in_combat = owner_conn_opt
                 .and_then(|oc| state.sessions.get(&oc))
@@ -4345,19 +4404,38 @@ pub(super) fn tick_summons(
                         if was_running != want_run {
                             walk_run_change = Some(want_run);
                         }
+                        let max_fed = s.pet_max_fed.max(1);
+                        let below_1pct = i64::from(s.pet_fed).saturating_mul(100) < i64::from(max_fed);
+                        let above_10pct = i64::from(s.pet_fed).saturating_mul(10) > i64::from(max_fed);
+                        if above_10pct {
+                            if s.hungry_warning_active {
+                                emit_not_hungry_msg = true;
+                            }
+                            s.hungry_warning_active = false;
+                            s.starving_since_ms = None;
+                            s.starving_warning_sent = false;
+                        } else if below_1pct && !s.hungry_warning_active {
+                            s.hungry_warning_active = true;
+                            emit_hungry_msg = true;
+                        }
                         if s.pet_fed == 0 {
                             if let Some(since) = s.starving_since_ms {
-                                if now_ms.saturating_sub(since) >= starvation_grace_ms {
+                                let elapsed = now_ms.saturating_sub(since);
+                                if elapsed >= starvation_grace_ms {
                                     if let (Some(cid), Some(oc)) = (control_item_opt, owner_conn_opt) {
                                         starved_control = Some((cid, oc));
                                     }
+                                } else if !s.starving_warning_sent && elapsed >= warn_delay_ms {
+                                    s.starving_warning_sent = true;
+                                    emit_starving_warning = true;
                                 }
                             } else {
                                 s.starving_since_ms = Some(now_ms);
-                                emit_starving_warning = true;
+                                s.starving_warning_sent = false;
                             }
                         } else {
                             s.starving_since_ms = None;
+                            s.starving_warning_sent = false;
                         }
                         persist_and_publish = true;
                     }
@@ -4367,6 +4445,18 @@ pub(super) fn tick_summons(
                         }
                         let pkt = encode_walk_and_run(npc_id as i32, i32::from(want_run));
                         broadcast_to_npc_viewers(state, npc_id, None, &pkt, outbound);
+                    }
+                    if emit_hungry_msg {
+                        if let Some(oc) = owner_conn_opt {
+                            let msg = encode_console_text(SYSMSG_PET_HUNGRY, &[]);
+                            queue_send(&mut state.sessions, oc, &msg, outbound);
+                        }
+                    }
+                    if emit_not_hungry_msg {
+                        if let Some(oc) = owner_conn_opt {
+                            let msg = encode_console_text(SYSMSG_PET_NOT_HUNGRY, &[]);
+                            queue_send(&mut state.sessions, oc, &msg, outbound);
+                        }
                     }
                     if emit_starving_warning {
                         if let Some(oc) = owner_conn_opt {
@@ -5638,7 +5728,12 @@ fn try_fire_life_cubic(
     if !candidates.contains(&owner_char_id) {
         candidates.push(owner_char_id);
     }
-    let mut best: Option<(u32, f32, f32, f32, f32, f32, f32, f64)> = None;
+    // C4 Life Cubic two-most-injured party member rule: select the lowest two
+    // HP ratios among eligible alive party members in range, compute their
+    // combined `(hp1 + hp2) / (max_hp1 + max_hp2)` ratio (for a single member,
+    // second slot falls back to the first), and gate against <= 0.90/0.60/0.30.
+    let mut best1: Option<(u32, f32, f32, f32, f32, f32, f32, f64)> = None;
+    let mut best2: Option<(f32, f32, f64)> = None;
     for cid in candidates {
         if !state.char_to_conn.contains_key(&cid) {
             continue;
@@ -5658,14 +5753,21 @@ fn try_fire_life_cubic(
             continue;
         }
         let ratio = f64::from(snap.hp) / f64::from(snap.max_hp);
-        if best.is_none_or(|b| ratio < b.7) {
-            best = Some((eid, snap.hp, snap.max_hp, snap.mp, snap.max_mp, snap.cp, snap.max_cp, ratio));
+        if best1.is_none_or(|b| ratio < b.7) {
+            if let Some(prev) = best1 {
+                best2 = Some((prev.1, prev.2, prev.7));
+            }
+            best1 = Some((eid, snap.hp, snap.max_hp, snap.mp, snap.max_mp, snap.cp, snap.max_cp, ratio));
+        } else if best2.is_none_or(|b| ratio < b.2) {
+            best2 = Some((snap.hp, snap.max_hp, ratio));
         }
     }
-    let Some((target_id, hp, max_hp, mp, max_mp, cp, max_cp, hp_ratio)) = best else {
+    let Some((target_id, hp, max_hp, mp, max_mp, cp, max_cp, _hp_ratio)) = best1 else {
         return;
     };
-    let chance = l2_hot_combat_core::life_cubic_heal_chance_pct(hp_ratio);
+    let (hp2, max_hp2) = best2.map_or((hp, max_hp), |b| (b.0, b.1));
+    let combined_ratio = (f64::from(hp) + f64::from(hp2)) / (f64::from(max_hp) + f64::from(max_hp2));
+    let chance = l2_hot_combat_core::life_cubic_pair_heal_chance_pct(combined_ratio);
     if chance == 0 {
         return;
     }
@@ -5811,6 +5913,11 @@ pub(super) fn tick_cubics(
                 continue;
             };
             if (tsnap.flags & FLAG_ALIVE) == 0
+                || !l2_hot_combat_core::cubic_target_hp_eligible(
+                    cubic_id,
+                    f64::from(tsnap.hp),
+                    f64::from(tsnap.max_hp),
+                )
                 || dist_3d_sq(owner_snap.x, owner_snap.y, owner_snap.z, tsnap.x, tsnap.y, tsnap.z)
                     > CUBIC_ACTION_RANGE_SQ
             {
@@ -7466,6 +7573,9 @@ mod tests {
         };
         out.clear();
         tick_combat(&world_data, &store, &mut state, end_at + 1, &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0xed), "ConfirmDlg (0xed) emitted for 2179");
+        out.clear();
+        super::super::skills::on_dlg_answer(&world_data, &store, &mut state, 1, 1510, 1, player_id as i32, &mut out);
         assert!(!state.npc_world.npcs.get(&wolf_id).unwrap().dead);
         assert!(!state.npc_world.summons.get(&wolf_id).unwrap().pet_dead);
         let revived_rec = store.lock().unwrap().load_pet_data(collar).unwrap().unwrap();
@@ -7670,6 +7780,9 @@ mod tests {
         }
         out.clear();
         tick_combat(&world_data, &store, &mut state, end_at + 1, &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0xed), "ConfirmDlg emitted for 2179");
+        out.clear();
+        super::super::skills::on_dlg_answer(&world_data, &store, &mut state, 1, 1510, 1, player_id as i32, &mut out);
         let revive_pkts = packets_of(&out);
         let ops: Vec<u8> = revive_pkts.iter().map(|p| p[0]).collect();
         assert!(revive_pkts.iter().any(|p| p[0] == 0x07), "Revive emitted; got ops {ops:?}");
@@ -7770,6 +7883,9 @@ mod tests {
             .expect("2179 active cast")
             .land_at_ms;
         tick_combat(&world_data, &store, &mut state, land_at + 1, &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0xed), "ConfirmDlg emitted for 2179");
+        out.clear();
+        super::super::skills::on_dlg_answer(&world_data, &store, &mut state, 1, 1510, 1, player_id as i32, &mut out);
         assert!(!state.npc_world.npcs.get(&wolf_id).unwrap().dead);
         assert!(!state.npc_world.active_decay_at.contains_key(&wolf_id));
 
@@ -8072,6 +8188,9 @@ mod tests {
         }
         out.clear();
         tick_combat(&world_data, &store2, &mut state, end_at2 + 1, &mut out);
+        assert!(packets_of(&out).iter().any(|p| p[0] == 0xed), "ConfirmDlg emitted for 2179");
+        out.clear();
+        super::super::skills::on_dlg_answer(&world_data, &store2, &mut state, 1, 1510, 1, player_id as i32, &mut out);
         let revived = store2.lock().unwrap().load_pet_data(collar).unwrap().unwrap();
         assert!(!revived.dead);
         assert_eq!(revived.lost_exp, 0);
@@ -10343,6 +10462,10 @@ mod tests {
         assert_eq!(poison_dot.amount, 31.0);
 
         // Aqua Cubic (4165) exercised through tick_cubics (real resolve_rule base_land_rate path).
+        // Restore mob HP above the C4 80% / 4000 HP Aqua Cubic threshold after the Poison ticks above.
+        if let Some(msnap) = state.hot_world.get_entity(mob_id) {
+            let _ = state.hot_world.set_vitals(mob_id, msnap.max_hp, msnap.max_hp, msnap.mp, msnap.max_mp, 0.0, 0.0);
+        }
         state.npc_world.npc_effects.remove(&mob_id);
         state.sessions.get_mut(&1).unwrap().cubics.clear();
         let def1280 = world_data.skill_def(1280).unwrap();
@@ -10592,5 +10715,206 @@ mod tests {
         state.npc_world.npcs.get_mut(&summon_id).unwrap().dead = true;
         let pkt_dead = build_pet_info_packet(&state, summon_id, now_ms + 25_000, 0).unwrap();
         assert_eq!(decode_pvp_and_rideable(&pkt_dead), (0, 0));
+    }
+
+    #[test]
+    fn pet_starvation_warnings_595_596_597_593_and_offline_owner_60s_recall() {
+        let (world_data, store, mut state, player_id) = pet_test_world();
+        let now_ms = state.wall_clock.now_ms();
+        let mut out = Vec::new();
+        let stats = world_data.pet_catalog.stats_for(12077, 1).expect("wolf stats");
+        let pet_id = insert_test_monster(
+            &mut state,
+            12077,
+            1,
+            100.0,
+            10.0,
+            10,
+            116_500,
+            145_000,
+            -2500,
+        );
+        if let Some(npc) = state.npc_world.npcs.get_mut(&pet_id) {
+            let mut tmpl = (*npc.template).clone();
+            tmpl.kind = "Pet".into();
+            tmpl.name = "Wolf".into();
+            npc.template = Arc::new(tmpl);
+        }
+        let control_item_id = {
+            let mut st = store.lock().unwrap();
+            let items = st
+                .add_item(
+                    i64::from(player_id),
+                    AddItemSpec {
+                        self_id: 2375,
+                        name: "Wolf Collar".into(),
+                        amount: 1,
+                        enchant: 0,
+                        slot: 0,
+                        stackable: false,
+                    },
+                )
+                .unwrap();
+            items[0].id
+        };
+        let mut s = SummonState::new_servitor(
+            i64::from(player_id), 2046, SummonControlMode::Idle, false,
+            0, 0, 0, 0, 0, 0, 0, -1, u64::MAX, u64::MAX,
+        );
+        s.is_pet = true;
+        s.control_item_id = Some(control_item_id);
+        s.pet_level = 1;
+        s.pet_max_fed = stats.max_feed.max(100);
+        s.pet_fed = 0;
+        s.next_feed_tick_ms = now_ms;
+        state.npc_world.summons.insert(pet_id, s);
+        state.npc_world.owner_to_summon.insert(i64::from(player_id), pet_id);
+
+        let sysmsgs = |cmds: &[OutboundCmd]| -> Vec<i32> {
+            packets_of(cmds)
+                .into_iter()
+                .filter_map(|p| {
+                    (p.len() >= 5 && p[0] == 0x64)
+                        .then(|| i32::from_le_bytes([p[1], p[2], p[3], p[4]]))
+                })
+                .collect()
+        };
+
+        // Positive control for <1% (>0): emits SysMsg 595 WITHOUT arming 300s starvation timer.
+        if let Some(ps) = state.npc_world.summons.get_mut(&pet_id) {
+            let consume = stats.feed_normal.max(1);
+            ps.pet_max_fed = stats.max_feed.max(consume * 300);
+            ps.pet_fed = consume + 1;
+            ps.next_feed_tick_ms = now_ms;
+        }
+        tick_summons(&world_data, &store, &mut state, now_ms, &mut out);
+        assert!(sysmsgs(&out).contains(&595), "must emit 595 on <1% fed: {:?}", sysmsgs(&out));
+        assert!(
+            state.npc_world.summons[&pet_id].pet_fed > 0,
+            "pet_fed must remain > 0 after feed tick for the <1% (>0) control"
+        );
+        assert!(
+            state.npc_world.summons[&pet_id].starving_since_ms.is_none(),
+            "<1% (>0) fed must NOT arm starvation deletion timer"
+        );
+
+        // Recover above 10% via real consume_pet_food_item: emits SysMsg 596 and clears hungry warning.
+        out.clear();
+        let gain = pet_food_gain(2515);
+        assert!(gain > 0, "Wolf Food (2515) must provide positive feed gain");
+        let needed = {
+            let ps = state.npc_world.summons.get_mut(&pet_id).unwrap();
+            let threshold = ps.pet_max_fed / 10 + 1;
+            let count = ((threshold - ps.pet_fed).max(1) + gain - 1) / gain;
+            ps.pet_inventory.push(PetInventoryItemRecord {
+                id: 5001,
+                self_id: 2515,
+                name: "Food for Wolves".into(),
+                amount: i64::from(count),
+                enchant: 0,
+                equipped: false,
+            });
+            count
+        };
+        persist_pet_state(&store, &state, pet_id);
+        for _ in 0..needed {
+            assert!(
+                consume_pet_food_item(
+                    &world_data,
+                    &store,
+                    &mut state,
+                    1,
+                    i64::from(player_id),
+                    pet_id,
+                    control_item_id,
+                    5001,
+                    2515,
+                    &mut out,
+                ),
+                "consume_pet_food_item must succeed"
+            );
+        }
+        assert!(sysmsgs(&out).contains(&596), "consume_pet_food_item must emit 596 above 10% fed: {:?}", sysmsgs(&out));
+        assert!(!state.npc_world.summons[&pet_id].hungry_warning_active);
+        assert!(state.npc_world.summons[&pet_id].starving_since_ms.is_none());
+
+        // Offline owner recall (checked before starvation deletes the pet): stays at 59s, recalls at 60s.
+        state.char_to_conn.remove(&i64::from(player_id));
+        if let Some(ps) = state.npc_world.summons.get_mut(&pet_id) {
+            ps.next_feed_tick_ms = u64::MAX;
+        }
+        out.clear();
+        let t_off = now_ms + 15_000;
+        tick_summons(&world_data, &store, &mut state, t_off, &mut out);
+        assert!(state.npc_world.summons.contains_key(&pet_id));
+        tick_summons(&world_data, &store, &mut state, t_off + 59_000, &mut out);
+        assert!(state.npc_world.summons.contains_key(&pet_id));
+        tick_summons(&world_data, &store, &mut state, t_off + 60_000, &mut out);
+        assert!(!state.npc_world.summons.contains_key(&pet_id), "pet must recall after 60s offline owner");
+
+        // Re-insert pet and starve at pet_fed == 0: 240s warns 597, 300s emits 593 + deletes collar.
+        state.char_to_conn.insert(i64::from(player_id), 1);
+        let pet_id2 = insert_test_monster(
+            &mut state,
+            12077,
+            1,
+            100.0,
+            10.0,
+            10,
+            116_500,
+            145_000,
+            -2500,
+        );
+        if let Some(npc) = state.npc_world.npcs.get_mut(&pet_id2) {
+            let mut tmpl = (*npc.template).clone();
+            tmpl.kind = "Pet".into();
+            tmpl.name = "Wolf".into();
+            npc.template = Arc::new(tmpl);
+        }
+        let mut s2 = SummonState::new_servitor(
+            i64::from(player_id), 2046, SummonControlMode::Idle, false,
+            0, 0, 0, 0, 0, 0, 0, -1, u64::MAX, u64::MAX,
+        );
+        s2.is_pet = true;
+        s2.control_item_id = Some(control_item_id);
+        s2.pet_level = 1;
+        s2.pet_max_fed = stats.max_feed.max(100);
+        s2.pet_fed = 0;
+        let t_starve = now_ms + 100_000;
+        s2.next_feed_tick_ms = t_starve;
+        state.npc_world.summons.insert(pet_id2, s2);
+        state.npc_world.owner_to_summon.insert(i64::from(player_id), pet_id2);
+
+        out.clear();
+        tick_summons(&world_data, &store, &mut state, t_starve, &mut out);
+        assert!(sysmsgs(&out).contains(&595));
+        assert_eq!(state.npc_world.summons[&pet_id2].starving_since_ms, Some(t_starve));
+
+        out.clear();
+        if let Some(ps) = state.npc_world.summons.get_mut(&pet_id2) {
+            ps.next_feed_tick_ms = t_starve + 240_000;
+        }
+        tick_summons(&world_data, &store, &mut state, t_starve + 240_000, &mut out);
+        assert!(sysmsgs(&out).contains(&597), "240s must emit SysMsg 597: {:?}", sysmsgs(&out));
+        assert!(state.npc_world.summons.contains_key(&pet_id2));
+
+        out.clear();
+        if let Some(ps) = state.npc_world.summons.get_mut(&pet_id2) {
+            ps.next_feed_tick_ms = t_starve + 300_000;
+        }
+        tick_summons(&world_data, &store, &mut state, t_starve + 300_000, &mut out);
+        assert!(sysmsgs(&out).contains(&593), "300s must emit SysMsg 593: {:?}", sysmsgs(&out));
+        assert!(!state.npc_world.summons.contains_key(&pet_id2), "300s starvation must unsummon pet");
+        assert!(
+            !store
+                .lock()
+                .unwrap()
+                .character_by_id(i64::from(player_id))
+                .unwrap()
+                .items
+                .iter()
+                .any(|i| i.id == control_item_id),
+            "300s starvation must delete pet collar control item"
+        );
     }
 }
