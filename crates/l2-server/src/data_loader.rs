@@ -7842,9 +7842,9 @@ mod tests {
         // Verify the NPC reward catalog is loaded in DataCache.npcRewards order:
         // quest-NPC rewards, rewards.json (minus 135), all 51 per-zone files, and
         // the GrandBosses.epicDrops overlay. The catalog has 3617 unique NPC rows
-        // (+3 Grand Bosses: Baium 12372, Zaken 12374, Valakas 12899; +239 c4_missing_active_npcs.json).
-        assert_eq!(world.static_world.reward_rows_len(), 3617);
-        assert_eq!(world.static_world.rewards_len(), 3617);
+        // (+3 Grand Bosses: Baium 12372, Zaken 12374, Valakas 12899; +292 c4_missing_active_npcs.json).
+        assert_eq!(world.static_world.reward_rows_len(), 3670);
+        assert_eq!(world.static_world.rewards_len(), 3670);
         let gremlin_reward = world.static_world.get_reward(5198).expect("Gremlin reward");
         assert_eq!(gremlin_reward.rewards.len(), 1);
         let gremlin_adena = &gremlin_reward.rewards[0];
@@ -8366,9 +8366,12 @@ mod tests {
         // (+229 race bonus stat = 1,238; +586 undead = 1,044).
         // + 8 fishing monster templates (13245..=13252) carrying traits.race = 4,058
         // (+4 race bonus stat: beast/construct/plant = 1,242; +1 undead = 1,045).
+        // + 50 Festival monster templates (12622..=12671) carrying traits.race = "humanoid" = 4,108
+        // + 1 exit gatekeeper template (8112) carrying traits.race = "undead" = 4,109
+        // (race_stat stays 1,242; +1 undead = 1,046).
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
-            4058,
+            4109,
             "templates with traits.race"
         );
         assert_eq!(
@@ -8381,7 +8384,7 @@ mod tests {
         );
         assert_eq!(
             templates.iter().filter(|t| t.undead).count(),
-            1045,
+            1046,
             "undead templates under NpcTraits.isUndead"
         );
         // + 243 active C4 NPC templates with bound passive vulnerability/resistance

@@ -69695,5 +69695,68 @@
       "race": "humanoid",
       "undead": false
     }
+  },
+  {
+    "selfId": 8112,
+    "template": {
+      "kind": "Citizen",
+      "name": "Catacomb Gatekeeper",
+      "title": "",
+      "level": 70,
+      "hostile": false
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1314.35,
+      "pAtkRnd": 30,
+      "pDef": 470.51,
+      "mAtk": 780.25,
+      "mDef": 382.17,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 55,
+      "run": 132
+    },
+    "vitals": {
+      "maxHp": 3862,
+      "maxMp": 1494,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 7000
+    },
+    "collision": {
+      "radius": 7,
+      "size": 15
+    },
+    "equipment": {
+      "weapon": 0,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 0.0,
+      "sp": 0
+    },
+    "traits": {
+      "race": "undead",
+      "undead": true
+    }
   }
 ]
