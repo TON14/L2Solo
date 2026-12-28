@@ -7328,19 +7328,19 @@ mod tests {
             )
         };
 
-        // Aggressive Innadril leader (12572): 500 aggro radius, FLAG_HOSTILE, door_clan + innadril_siege_clan.
+        // Aggressive Innadril leader (12572): 500 aggro radius, FLAG_HOSTILE, door_clan + innadrile_siege_clan.
         let (knight_snap, knight_bp) = find_guard(12572);
         assert_eq!(knight_snap.aggro_radius, 500.0);
         assert_ne!(knight_snap.flags & l2_hot_world_core::FLAG_HOSTILE, 0);
         assert_ne!(knight_snap.flags & FLAG_SIEGE_GUARD, 0);
-        assert_eq!(knight_bp.clan_name.as_ref(), "door_clan, innadril_siege_clan");
+        assert_eq!(knight_bp.clan_name.as_ref(), "door_clan, innadrile_siege_clan");
         assert_eq!(knight_bp.help_radius, 1200.0);
 
         // Passive Innadril wizard (12575): 0 aggro radius, no FLAG_HOSTILE, still shares door_clan.
         let (wiz_snap, wiz_bp) = find_guard(12575);
         assert_eq!(wiz_snap.aggro_radius, 0.0);
         assert_eq!(wiz_snap.flags & l2_hot_world_core::FLAG_HOSTILE, 0);
-        assert_eq!(wiz_bp.clan_name.as_ref(), "door_clan, innadril_siege_clan");
+        assert_eq!(wiz_bp.clan_name.as_ref(), "door_clan, innadrile_siege_clan");
 
         // Non-hostile artifact/doorman helper stays passive with zero aggro.
         let (dm_tmpl, _dm_bp, dm_aggro, dm_flags) =

@@ -2613,6 +2613,81 @@
         "total": 1,
         "respawn": 129600,
         "bias": 43200
+      },
+      {
+        "selfId": 13122,
+        "name": "Fenril Hound Kerinne",
+        "coords": [
+          {
+            "locX": 190064,
+            "locY": -116720,
+            "locZ": -1524,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 604800,
+        "bias": 0
+      },
+      {
+        "selfId": 13125,
+        "name": "Fenril Hound Freki",
+        "coords": [
+          {
+            "locX": 193360,
+            "locY": -114936,
+            "locZ": -1344,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 604800,
+        "bias": 0
+      },
+      {
+        "selfId": 13128,
+        "name": "Fenril Hound Uruz",
+        "coords": [
+          {
+            "locX": 189488,
+            "locY": -109376,
+            "locZ": -964,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 604800,
+        "bias": 0
+      },
+      {
+        "selfId": 13129,
+        "name": "Fenril Hound Kinaz",
+        "coords": [
+          {
+            "locX": 192256,
+            "locY": -108880,
+            "locZ": -960,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 604800,
+        "bias": 0
+      },
+      {
+        "selfId": 13132,
+        "name": "Valakas Sentinel Ixion",
+        "coords": [
+          {
+            "locX": 189904,
+            "locY": -105900,
+            "locZ": -744,
+            "head": 0
+          }
+        ],
+        "total": 1,
+        "respawn": 604800,
+        "bias": 0
       }
     ]
   }

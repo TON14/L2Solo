@@ -2592,10 +2592,9 @@ const NON_STATIC_RAID_BOSS_IDS: &[i32] = &[
     10349,
 ];
 
-/// Deferred Valakas-approach `template.raidBoss == true` templates present in
-/// `data/Npcs/c4_missing_active_npcs.json` without static spawn rows yet (5):
-/// `13122`, `13125`, `13128`, `13129`, `13132`.
-const DEFERRED_UNSPAWNED_RAID_BOSS_IDS: &[i32] = &[13122, 13125, 13128, 13129, 13132];
+/// Deferred Valakas-approach `template.raidBoss == true` templates without static spawn rows yet
+/// (empty after spawning 13122, 13125, 13128, 13129, 13132 in `c4_raid_bosses.json`).
+const DEFERRED_UNSPAWNED_RAID_BOSS_IDS: &[i32] = &[];
 
 fn audit_raid_boss_spawns_catalog(data_dir: &Path) -> Result<RaidSpawnCatalogAudit, String> {
     let (templates, raid_boss_tmpl_ids) = load_npc_templates_map(data_dir)?;
@@ -18903,7 +18902,7 @@ mod tests {
         audit_grand_boss_catalog(&cfg).unwrap();
         assert_eq!(audit_raid_entity_balance_vectors(&cfg).unwrap(), (8, 0));
         let rb_cat = audit_raid_boss_spawns_catalog(&cfg.data_dir).unwrap();
-        assert_eq!(rb_cat.standard_count, 174);
+        assert_eq!(rb_cat.standard_count, 179);
         assert_eq!(rb_cat.low_level_count, 5);
         assert_eq!(rb_cat.minion_row_count, 311);
         assert!(audit_clan_hall_functions_and_support(&cfg).is_ok());
