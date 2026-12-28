@@ -1504,6 +1504,84 @@ impl GameRuntime {
                     outbound,
                 );
             }
+            GameRequest::ListPartyWaiting {
+                page,
+                min_level,
+                max_level,
+            } => {
+                self.on_list_party_waiting(state, conn_id, page, min_level, max_level, outbound);
+            }
+            GameRequest::ManagePartyRoom {
+                room_id,
+                max_members,
+                min_level,
+                max_level,
+                loot_distribution,
+                title,
+            } => {
+                self.on_manage_party_room(
+                    state,
+                    conn_id,
+                    room_id,
+                    max_members,
+                    min_level,
+                    max_level,
+                    loot_distribution,
+                    title,
+                    outbound,
+                );
+            }
+            GameRequest::JoinPartyRoom { room_id, .. } => {
+                self.on_join_party_room(state, conn_id, room_id, outbound);
+            }
+            GameRequest::ExOustFromPartyRoom { member_id } => {
+                self.on_ex_oust_from_party_room(state, conn_id, member_id, outbound);
+            }
+            GameRequest::ExDismissPartyRoom => {
+                self.on_ex_dismiss_party_room(state, conn_id, outbound);
+            }
+            GameRequest::ExWithdrawPartyRoom { room_id } => {
+                self.on_ex_withdraw_party_room(state, conn_id, room_id, outbound);
+            }
+            GameRequest::ExRequestManorList => {
+                self.on_ex_request_manor_list(state, conn_id, outbound);
+            }
+            GameRequest::RequestBuySeed(req) => {
+                self.on_request_buy_seed(state, conn_id, req, outbound);
+            }
+            GameRequest::ExProcureCropList { entries } => {
+                self.on_ex_procure_crop_list(state, conn_id, entries, outbound);
+            }
+            GameRequest::ExSetSeed { manor_id, entries } => {
+                self.on_ex_set_seed(state, conn_id, manor_id, entries, outbound);
+            }
+            GameRequest::ExSetCrop { manor_id, entries } => {
+                self.on_ex_set_crop(state, conn_id, manor_id, entries, outbound);
+            }
+            GameRequest::ExAskJoinMpcc { name } => {
+                self.on_ex_ask_join_mpcc(state, conn_id, name, outbound);
+            }
+            GameRequest::ExAcceptJoinMpcc { answer } => {
+                self.on_ex_accept_join_mpcc(state, conn_id, answer, outbound);
+            }
+            GameRequest::ExOustFromMpcc { name } => {
+                self.on_ex_oust_from_mpcc(state, conn_id, name, outbound);
+            }
+            GameRequest::ExRequestPledgeEmblem { crest_id } => {
+                self.on_request_pledge_emblem(state, conn_id, crest_id, outbound);
+            }
+            GameRequest::ExSetPledgeEmblem(outcome) => {
+                self.on_request_set_pledge_emblem(state, conn_id, outcome, outbound);
+            }
+            GameRequest::RequestCastleSiegeInfo { castle_id } => {
+                self.on_request_castle_siege_info(state, conn_id, castle_id, outbound);
+            }
+            GameRequest::RequestCastleSiegeAttackerList { castle_id } => {
+                self.on_request_castle_siege_attacker_list(state, conn_id, castle_id, outbound);
+            }
+            GameRequest::RequestCastleSiegeDefenderList { castle_id } => {
+                self.on_request_castle_siege_defender_list(state, conn_id, castle_id, outbound);
+            }
             // Decoded C4 656 interactive requests whose server subsystem is not yet wired:
             // respond with ActionFailed while in-world so clients never hang waiting.
             // Note: EquipItem (0x10) must not route to on_use_item (which consumes items/unequips),
@@ -1517,29 +1595,14 @@ impl GameRuntime {
             | GameRequest::RequestRide { .. }
             | GameRequest::PetGetItem { .. }
             | GameRequest::TargetUserFromMenu { .. }
-            | GameRequest::ManagePartyRoom { .. }
-            | GameRequest::JoinPartyRoom { .. }
             | GameRequest::RequestJoinCastleSiege { .. }
             | GameRequest::RequestConfirmCastleSiegeWaitingList { .. }
             | GameRequest::RequestSetCastleSiegeTime { .. }
             | GameRequest::RequestRecipeBookItemDelete { .. }
-            | GameRequest::RequestBuySeed(_)
             | GameRequest::BuyPreview(_)
             | GameRequest::RequestPetitionVote(_)
             | GameRequest::L2FriendSay { .. }
-            | GameRequest::ExOustFromPartyRoom { .. }
-            | GameRequest::ExDismissPartyRoom
-            | GameRequest::ExWithdrawPartyRoom { .. }
-            | GameRequest::ExRequestManorList
-            | GameRequest::ExProcureCropList { .. }
-            | GameRequest::ExSetSeed { .. }
-            | GameRequest::ExSetCrop { .. }
             | GameRequest::ExWriteHeroWords { .. }
-            | GameRequest::ExAskJoinMpcc { .. }
-            | GameRequest::ExAcceptJoinMpcc { .. }
-            | GameRequest::ExOustFromMpcc { .. }
-            | GameRequest::ExRequestPledgeEmblem { .. }
-            | GameRequest::ExSetPledgeEmblem(_)
             | GameRequest::ExOlympiadMatchList => {
                 if state
                     .sessions
@@ -1573,7 +1636,6 @@ impl GameRuntime {
             | GameRequest::PledgeExtendedInfo { .. }
             | GameRequest::SurrenderPersonally
             | GameRequest::RequestGmCommand { .. }
-            | GameRequest::ListPartyWaiting { .. }
             | GameRequest::PrivateStoreManageCancel
             | GameRequest::PrivateStoreListReq
             | GameRequest::ReviveReply
@@ -1590,9 +1652,6 @@ impl GameRuntime {
             | GameRequest::StopAllianceWar
             | GameRequest::ReplyStopAllianceWar
             | GameRequest::SurrenderAllianceWar
-            | GameRequest::RequestCastleSiegeInfo { .. }
-            | GameRequest::RequestCastleSiegeAttackerList { .. }
-            | GameRequest::RequestCastleSiegeDefenderList { .. }
             | GameRequest::RequestNetPing { .. }
             | GameRequest::RequestRemainTime
             | GameRequest::SnoopQuit { .. }

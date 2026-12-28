@@ -3117,6 +3117,53 @@ impl WorldStore {
         Ok(crest_id)
     }
 
+    /// Stores a player-uploaded large pledge emblem for `clan_id` (`kind = 'pledge_large'`)
+    /// and points `clans.crestLargeId` at it. Empty `data` clears the large emblem.
+    pub fn set_clan_large_crest(&mut self, clan_id: i64, data: &[u8]) -> io::Result<Option<i32>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM clans WHERE id = ?1",
+                params![clan_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_err)?;
+        if exists.is_none() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "clan not found"));
+        }
+        let crest_id = if data.is_empty() {
+            tx.execute(
+                "UPDATE clans SET crestLargeId = ?1 WHERE id = ?2",
+                params![CLAN_CREST_CLEARED_ID, clan_id],
+            )
+            .map_err(sql_err)?;
+            None
+        } else {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let crest_id = allocate_clan_crest_id(&tx, clan_crest_seed(clan_id))?;
+            tx.execute(
+                "INSERT INTO clan_crests (id, clanId, kind, data, createdAt) VALUES (?1, ?2, 'pledge_large', ?3, ?4)",
+                params![crest_id, clan_id, data, now_ms],
+            )
+            .map_err(sql_err)?;
+            tx.execute(
+                "UPDATE clans SET crestLargeId = ?1 WHERE id = ?2",
+                params![crest_id, clan_id],
+            )
+            .map_err(sql_err)?;
+            Some(crest_id)
+        };
+        tx.commit().map_err(sql_err)?;
+        Ok(crest_id)
+    }
+
     /// Learned recipe `(recipeId, type)` pairs from `character_recipes`, ordered by insertion (`rowid`).
     pub fn fetch_character_recipes(&self, character_id: i64) -> Vec<(i32, String)> {
         let Ok(mut stmt) = self.conn.prepare_cached(

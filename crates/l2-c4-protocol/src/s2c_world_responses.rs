@@ -4,9 +4,8 @@
 //! castle siege, event controller, monster race, manor sell-seed, GM henna view, preview,
 //! agit decoration, and friend messaging packets.
 //!
-//! All encoders are standalone typed protocol codecs awaiting subsystem hookup (no live
-//! send-site wiring in this module). Frames are finalized with `finish(false)` (4-byte
-//! zero-padding only); the transport layer appends checksum/XOR framing separately.
+//! Encoders wired into `l2-server` finalize with `finish(true)` (4-byte alignment plus
+//! trailing 8-byte checksum slot); unwired stubs retain `finish(false)` until hooked up.
 
 use crate::s2c_core_responses::InventoryUpdateEntry;
 use crate::wire::PacketWriter;
@@ -185,11 +184,12 @@ pub fn encode_party_match_list(
     total_rooms: i32,
     rooms: &[PartyMatchRoomEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0x96, 16 + rooms.len() * 48);
+    let count = i32::try_from(rooms.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0x96, 16 + rooms.len().min(i32::MAX as usize) * 48);
     w.write_d(page);
     w.write_d(total_rooms);
-    w.write_d(rooms.len() as i32);
-    for room in rooms {
+    w.write_d(count);
+    for room in rooms.iter().take(i32::MAX as usize) {
         w.write_d(room.room_id);
         w.write_s(room.title);
         w.write_d(room.location);
@@ -199,7 +199,7 @@ pub fn encode_party_match_list(
         w.write_d(room.max_members);
         w.write_s(room.leader_name);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PartyMatchDetail` (`0x97`, `cddddddS`).
@@ -212,7 +212,7 @@ pub fn encode_party_match_detail(detail: &PartyMatchDetail<'_>) -> Vec<u8> {
     w.write_d(detail.loot_type);
     w.write_d(detail.location);
     w.write_s(detail.title);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `StaticObject` (`0x99`, `cdd`).
@@ -347,23 +347,24 @@ pub fn encode_alliance_info_empty(
     w.write_s(leader_clan_name);
     w.write_s(leader_name);
     w.write_d(0);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `AllianceInfo` with allied clan entries (`0xb4`, `cSddSSdb` with `SddSdd`).
 pub fn encode_alliance_info(info: &AllianceInfo<'_>) -> Vec<u8> {
+    let count = i32::try_from(info.clans.len()).unwrap_or(i32::MAX);
     let mut w = PacketWriter::with_capacity(
         0xb4,
         28 + (info.ally_name.len() + info.leader_clan_name.len() + info.leader_name.len()) * 2
-            + info.clans.len() * 48,
+            + info.clans.len().min(i32::MAX as usize) * 48,
     );
     w.write_s(info.ally_name);
     w.write_d(info.total_members);
     w.write_d(info.online_members);
     w.write_s(info.leader_clan_name);
     w.write_s(info.leader_name);
-    w.write_d(info.clans.len() as i32);
-    for clan in info.clans {
+    w.write_d(count);
+    for clan in info.clans.iter().take(i32::MAX as usize) {
         w.write_s(clan.clan_name);
         w.write_d(clan.crest_id);
         w.write_d(clan.level);
@@ -371,7 +372,7 @@ pub fn encode_alliance_info(info: &AllianceInfo<'_>) -> Vec<u8> {
         w.write_d(clan.member_count);
         w.write_d(clan.online_count);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `VehicleStarted` (`0xba`, `cdd`).
@@ -457,15 +458,16 @@ pub fn encode_siege_info_empty(castle_id: i32, now_time_sec: i32, siege_time_sec
     w.write_d(now_time_sec);
     w.write_d(siege_time_sec);
     w.write_d(0);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SiegeInfo` with selectable siege times (`0xc9`, `cdddSSdSdddb`).
 pub fn encode_siege_info(info: &SiegeInfo<'_>) -> Vec<u8> {
+    let count = i32::try_from(info.selectable_times_sec.len()).unwrap_or(i32::MAX);
     let mut w = PacketWriter::with_capacity(
         0xc9,
         48 + (info.owner_clan_name.len() + info.owner_leader_name.len() + info.ally_name.len()) * 2
-            + info.selectable_times_sec.len() * 4,
+            + info.selectable_times_sec.len().min(i32::MAX as usize) * 4,
     );
     w.write_d(info.castle_id);
     w.write_d(info.is_owner);
@@ -476,11 +478,11 @@ pub fn encode_siege_info(info: &SiegeInfo<'_>) -> Vec<u8> {
     w.write_s(info.ally_name);
     w.write_d(info.now_time_sec);
     w.write_d(info.siege_time_sec);
-    w.write_d(info.selectable_times_sec.len() as i32);
-    for &t in info.selectable_times_sec {
+    w.write_d(count);
+    for &t in info.selectable_times_sec.iter().take(i32::MAX as usize) {
         w.write_d(t);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `NicknameChanged` (`0xcc`, `cdS`).
@@ -488,7 +490,7 @@ pub fn encode_nickname_changed(object_id: i32, title: &str) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xcc, 12 + title.len() * 2);
     w.write_d(object_id);
     w.write_s(title);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `PledgeStatusChanged` (`0xcd`, `cdddddd`).
@@ -508,7 +510,7 @@ pub fn encode_pledge_status_changed(
     w.write_d(ally_id);
     w.write_d(ally_crest_id);
     w.write_d(crest_large_id);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes empty `SiegeAttackerList` (`0xca`, `cdddddd`).
@@ -520,7 +522,7 @@ pub fn encode_siege_attacker_list_empty(castle_id: i32, state: i32, page: i32) -
     w.write_d(page);
     w.write_d(0);
     w.write_d(0);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SiegeAttackerList` (`0xca`, `cddddb` with `dSSdddSSd` rows).
@@ -532,14 +534,15 @@ pub fn encode_siege_attacker_list(
     total_count: i32,
     attackers: &[SiegeAttackerEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xca, 28 + attackers.len() * 64);
+    let count = i32::try_from(attackers.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xca, 28 + attackers.len().min(i32::MAX as usize) * 64);
     w.write_d(castle_id);
     w.write_d(state);
     w.write_d(page_count);
     w.write_d(current_page);
     w.write_d(total_count);
-    w.write_d(attackers.len() as i32);
-    for a in attackers {
+    w.write_d(count);
+    for a in attackers.iter().take(i32::MAX as usize) {
         w.write_d(a.clan_id);
         w.write_s(a.clan_name);
         w.write_s(a.leader_name);
@@ -550,7 +553,7 @@ pub fn encode_siege_attacker_list(
         w.write_s(a.ally_leader_name);
         w.write_d(a.ally_crest_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes empty `SiegeDefenderList` (`0xcb`, `cdddddd`).
@@ -562,7 +565,7 @@ pub fn encode_siege_defender_list_empty(castle_id: i32, state: i32, page: i32) -
     w.write_d(page);
     w.write_d(0);
     w.write_d(0);
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `SiegeDefenderList` (`0xcb`, `cddddb` with `dSSddddSSd` rows).
@@ -574,14 +577,15 @@ pub fn encode_siege_defender_list(
     total_count: i32,
     defenders: &[SiegeDefenderEntry<'_>],
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xcb, 28 + defenders.len() * 68);
+    let count = i32::try_from(defenders.len()).unwrap_or(i32::MAX);
+    let mut w = PacketWriter::with_capacity(0xcb, 28 + defenders.len().min(i32::MAX as usize) * 68);
     w.write_d(castle_id);
     w.write_d(state);
     w.write_d(page_count);
     w.write_d(current_page);
     w.write_d(total_count);
-    w.write_d(defenders.len() as i32);
-    for d in defenders {
+    w.write_d(count);
+    for d in defenders.iter().take(i32::MAX as usize) {
         w.write_d(d.clan_id);
         w.write_s(d.clan_name);
         w.write_s(d.leader_name);
@@ -593,7 +597,7 @@ pub fn encode_siege_defender_list(
         w.write_s(d.ally_leader_name);
         w.write_d(d.ally_crest_id);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `EventTrigger` (`0xcf`, `cdc`).
@@ -726,7 +730,7 @@ pub fn encode_sell_seed_list(adena: i32, castle_id: i32, entries: &[SellSeedEntr
         }
         w.write_d(e.price);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes `GMViewHennaInfo` with zero symbols (`0xea`, `cccccccdd`).
@@ -886,6 +890,20 @@ mod tests {
         }
     }
 
+    fn assert_eof_checksum_padded(r: &mut PacketReader<'_>) {
+        let off = r.offset();
+        let aligned4 = (off + 3) & !3;
+        let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
+        assert_eq!(expected_total % 8, 0);
+        assert_eq!(
+            off + r.remaining(),
+            expected_total,
+            "unexpected trailing checksum padding"
+        );
+        let rem = r.remaining();
+        assert!(r.read_b(rem).unwrap().iter().all(|&b| b == 0));
+    }
+
     #[test]
     fn party_match_tutorial_radar_ally_and_camera_packets() {
         let pm = encode_party_match_list(
@@ -914,7 +932,7 @@ mod tests {
             assert_eq!(r.read_d().unwrap(), expected);
         }
         assert_eq!(r.read_s().unwrap(), "Lead");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let pd = encode_party_match_detail(&PartyMatchDetail {
             room_id: 10,
@@ -931,7 +949,7 @@ mod tests {
             assert_eq!(r.read_d().unwrap(), expected);
         }
         assert_eq!(r.read_s().unwrap(), "Raid");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let sobj = encode_static_object(100, 200);
         let mut r = PacketReader::new(&sobj);
@@ -1060,7 +1078,7 @@ mod tests {
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (99, 5));
         assert_eq!(r.read_s().unwrap(), "L1");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (20, 10));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let ally_empty = encode_alliance_info_empty("Ally", 0, 0, "C", "L");
         let mut r = PacketReader::new(&ally_empty);
@@ -1070,7 +1088,7 @@ mod tests {
         assert_eq!(r.read_s().unwrap(), "C");
         assert_eq!(r.read_s().unwrap(), "L");
         assert_eq!(r.read_d().unwrap(), 0);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let veh = encode_vehicle_started(70, 1);
         let mut r = PacketReader::new(&veh);
@@ -1110,7 +1128,7 @@ mod tests {
         for expected in [1000, 2000, 2, 2100, 2200] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let s_empty = encode_siege_info_empty(1, 10, 20);
         let mut r = PacketReader::new(&s_empty);
@@ -1121,7 +1139,7 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), 0);
         assert_eq!(r.read_s().unwrap(), "");
         assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (10, 20, 0));
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let att_empty = encode_siege_attacker_list_empty(1, 1, 2);
         let mut r = PacketReader::new(&att_empty);
@@ -1129,7 +1147,7 @@ mod tests {
         for expected in [1, 1, 0, 2, 0, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let def_empty = encode_siege_defender_list_empty(4, 1, 3);
         let mut r = PacketReader::new(&def_empty);
@@ -1137,7 +1155,7 @@ mod tests {
         for expected in [4, 1, 0, 3, 0, 0] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let att = encode_siege_attacker_list(
             3,
@@ -1170,7 +1188,7 @@ mod tests {
         assert_eq!(r.read_s().unwrap(), "AA");
         assert_eq!(r.read_s().unwrap(), "AAL");
         assert_eq!(r.read_d().unwrap(), 4);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let def = encode_siege_defender_list(
             3,
@@ -1204,7 +1222,7 @@ mod tests {
         assert_eq!(r.read_s().unwrap(), "DA");
         assert_eq!(r.read_s().unwrap(), "DAL");
         assert_eq!(r.read_d().unwrap(), 4);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let trig = encode_event_trigger(55, true);
         let mut r = PacketReader::new(&trig);
@@ -1342,7 +1360,7 @@ mod tests {
             (3, 2, 4)
         );
         assert_eq!(r.read_d().unwrap(), 99);
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let henna_empty = encode_gm_view_henna_info_empty(1, 2, 3, 4, 5, 6, 3);
         let mut r = PacketReader::new(&henna_empty);
@@ -1449,7 +1467,7 @@ mod tests {
         assert_eq!(r.opcode(), Some(0xcc));
         assert_eq!(r.read_d().unwrap(), 42);
         assert_eq!(r.read_s().unwrap(), "Knight");
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let ps = encode_pledge_status_changed(1, 2, 3, 4, 5, 6);
         let mut r = PacketReader::new(&ps);
@@ -1457,7 +1475,7 @@ mod tests {
         for expected in [1, 2, 3, 4, 5, 6] {
             assert_eq!(r.read_d().unwrap(), expected);
         }
-        assert_eof_zero_padded(&mut r);
+        assert_eof_checksum_padded(&mut r);
 
         let fsay = encode_friend_say(0, "Dst", "Src", "Hey");
         let mut r = PacketReader::new(&fsay);
