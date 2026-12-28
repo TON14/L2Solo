@@ -62,21 +62,6 @@ fn assert_checksum_padding(buf: &[u8], r: &PacketReader<'_>) {
     );
 }
 
-fn assert_no_checksum_padding(buf: &[u8], r: &PacketReader<'_>) {
-    assert_eq!(
-        buf.len() % 4,
-        0,
-        "finish(false) length must be 4k, got {}",
-        buf.len()
-    );
-    let rem = r.remaining();
-    assert!(rem <= 3, "expected 0..=3 trailing pad bytes, got {rem}");
-    assert!(
-        buf[buf.len() - rem..].iter().all(|&b| b == 0),
-        "trailing pad bytes must be zero"
-    );
-}
-
 fn read_u16_le(r: &mut PacketReader<'_>) -> u16 {
     u16::from_le_bytes(r.read_h().unwrap().to_le_bytes())
 }
@@ -1087,7 +1072,7 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
     }
     assert_checksum_padding(&smc, &smcr);
 
-    // Manor ExShowSeedSetting (0xfe:0x1f) & ExShowCropSetting (0xfe:0x20) intentionally use finish(false).
+    // Manor ExShowSeedSetting (0xfe:0x1f) & ExShowCropSetting (0xfe:0x20) use finish(true) checksum padding.
     let seed = encode_ex_show_seed_setting(
         1,
         &[SeedSettingEntry {
@@ -1125,7 +1110,7 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
     for expected in [1000, 100, 60, 1000, 50, 120, 60, 130] {
         assert_eq!(seedr.read_d().unwrap(), expected);
     }
-    assert_no_checksum_padding(&seed, &seedr);
+    assert_checksum_padding(&seed, &seedr);
 
     let crop = encode_ex_show_crop_setting(
         2,
@@ -1171,7 +1156,7 @@ fn ex_0xfe_packets_and_olympiad_module_parity() {
         (cropr.read_d().unwrap(), cropr.read_d().unwrap(), cropr.read_c().unwrap()),
         (30, 230, 2)
     );
-    assert_no_checksum_padding(&crop, &cropr);
+    assert_checksum_padding(&crop, &cropr);
 
     assert_eq!(
         encode_ex_olympiad_user_info(1, 77, "Champ", 88, 1500, 2000, 400, 600),

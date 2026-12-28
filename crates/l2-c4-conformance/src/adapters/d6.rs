@@ -2114,10 +2114,21 @@ fn clan_war_relation_bits(vector: &Value) -> Outcome {
 // ---------------------------------------------------------------------------
 
 fn siege_hq_template_matches_data() -> bool {
-    use l2_siege_core::rules::{SIEGE_HQ_BASE_MAX_HP, SIEGE_HQ_NPC_ID};
+    use l2_siege_core::rules::{
+        siege_hq_max_hp, ADVANCED_HEADQUARTERS, HEADQUARTERS, SIEGE_HQ_BASE_MAX_HP,
+        SIEGE_HQ_NPC_ID,
+    };
     use std::sync::OnceLock;
     static MATCHED: OnceLock<bool> = OnceLock::new();
     *MATCHED.get_or_init(|| {
+        // Exact canonical C4 runtime overrides (247 = 50,000; 326 = 100,000) paired with
+        // template 12024's raw catalog row (158,000) in `data/Npcs/npcs.json`.
+        if SIEGE_HQ_BASE_MAX_HP != 50_000
+            || siege_hq_max_hp(HEADQUARTERS) != Some(50_000)
+            || siege_hq_max_hp(ADVANCED_HEADQUARTERS) != Some(100_000)
+        {
+            return false;
+        }
         let Ok(doc) = crate::read_repo_json("data/Npcs/npcs.json") else {
             return false;
         };
@@ -2128,7 +2139,7 @@ fn siege_hq_template_matches_data() -> bool {
                         .get("vitals")
                         .and_then(|v| v.get("maxHp"))
                         .and_then(as_f64)
-                        .is_some_and(|hp| (hp - SIEGE_HQ_BASE_MAX_HP as f64).abs() < 1e-6)
+                        .is_some_and(|hp| (hp - 158_000.0).abs() < 1e-6)
             })
         })
     })

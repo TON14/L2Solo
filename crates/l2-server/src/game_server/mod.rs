@@ -2483,6 +2483,11 @@ impl GameServer {
             &mut npc_world.siege_runtime,
             &mut geodata,
         );
+        siege::apply_persisted_door_upgrades(
+            &store,
+            sim.config.sieges.door_hp_scale,
+            &mut npc_world.siege_runtime,
+        );
         siege::hydrate_missing_castle_heralds(
             &world_data,
             &mut npc_world,

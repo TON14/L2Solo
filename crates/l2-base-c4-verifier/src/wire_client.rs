@@ -4954,7 +4954,8 @@ pub fn decode_ex_show_seed_setting(buf: &[u8]) -> Result<ExShowSeedSettingDecode
         });
     }
     let rem = r.remaining();
-    if rem > 3 || buf[buf.len() - rem..].iter().any(|&b| b != 0) {
+    // Matches `PacketWriter::finish(true)` checksum padding (8-byte aligned, 4..=11 zero bytes).
+    if buf.len() % 8 != 0 || !(4..=11).contains(&rem) || buf[buf.len() - rem..].iter().any(|&b| b != 0) {
         return Err(DecodeError::InvalidCount {
             field: "ex_show_seed_setting.trailing",
             count: rem as i64,
@@ -5040,7 +5041,8 @@ pub fn decode_ex_show_crop_setting(buf: &[u8]) -> Result<ExShowCropSettingDecode
         });
     }
     let rem = r.remaining();
-    if rem > 3 || buf[buf.len() - rem..].iter().any(|&b| b != 0) {
+    // Matches `PacketWriter::finish(true)` checksum padding (8-byte aligned, 4..=11 zero bytes).
+    if buf.len() % 8 != 0 || !(4..=11).contains(&rem) || buf[buf.len() - rem..].iter().any(|&b| b != 0) {
         return Err(DecodeError::InvalidCount {
             field: "ex_show_crop_setting.trailing",
             count: rem as i64,

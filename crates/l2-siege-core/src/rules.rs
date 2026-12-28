@@ -10,8 +10,8 @@ pub const HEADQUARTERS: i32 = 247;
 pub const ADVANCED_HEADQUARTERS: i32 = 326;
 /// C4 Siege Headquarters NPC template ID (`data/Npcs/npcs.json`).
 pub const SIEGE_HQ_NPC_ID: u32 = 12024;
-/// C4 Siege Headquarters NPC (`12024`) base max HP; Advanced HQ (`326`) doubles it.
-pub const SIEGE_HQ_BASE_MAX_HP: i64 = 158_000;
+/// C4 Siege Headquarters NPC (`12024`) base max HP (`247` = 50,000, `326` = 100,000).
+pub const SIEGE_HQ_BASE_MAX_HP: i64 = 50_000;
 /// Maximum attacking clans allowed per C4 castle siege.
 pub const MAX_SIEGE_ATTACKERS: usize = 256;
 /// Maximum defending clans allowed per C4 castle siege.
@@ -713,6 +713,31 @@ pub fn evaluate_siege_guard_respawn(
     (outer_breached, allowed, blocked)
 }
 
+/// Returns `(hp_multiplier, adena_cost)` for a castle door reinforcement tier
+/// (`2` = 200% HP, `3` = 300% HP, `5` = 500% HP).
+#[inline]
+pub const fn castle_door_upgrade_spec(tier: i32) -> Option<(i64, i64)> {
+    match tier {
+        2 => Some((2, 3_000_000)),
+        3 => Some((3, 4_000_000)),
+        5 => Some((5, 5_000_000)),
+        _ => None,
+    }
+}
+
+/// Computes the Adena cost to repair a castle door from `hp` back to `max_hp`.
+/// Returns `0` when the door is undamaged or has non-positive `max_hp`.
+#[inline]
+pub fn castle_door_repair_cost(hp: i64, max_hp: i64) -> i64 {
+    if max_hp <= 0 || hp >= max_hp {
+        return 0;
+    }
+    let missing = max_hp.saturating_sub(hp.max(0));
+    (((missing as i128) * 1_000_000) / (max_hp as i128))
+        .max(1)
+        .min(i64::MAX as i128) as i64
+}
+
 /// Castle function type IDs persisted in `castle_functions`.
 pub const CASTLE_FUNC_TELEPORT: i32 = 1;
 pub const CASTLE_FUNC_SUPPORT: i32 = 2;
@@ -850,8 +875,8 @@ mod tests {
         assert_eq!(classify_siege_skill(247, true, true, true, 4), (true, false, true));
         assert_eq!(classify_siege_skill(326, true, true, true, 4), (true, false, true));
         assert_eq!(classify_siege_skill(326, true, true, false, 4), (false, false, true));
-        assert_eq!(siege_hq_max_hp(247), Some(158_000));
-        assert_eq!(siege_hq_max_hp(326), Some(316_000));
+        assert_eq!(siege_hq_max_hp(247), Some(50_000));
+        assert_eq!(siege_hq_max_hp(326), Some(100_000));
         assert_eq!(siege_hq_max_hp(1), None);
         let def_settings = settings(&SiegeSettingsInput {
             enabled: true,
@@ -918,5 +943,17 @@ mod tests {
         assert_eq!(evaluate_castle_regen("hp", 5), (Some(5_166), 4.0, 300));
         assert_eq!(evaluate_castle_regen("mp", 3), (Some(13_750), 1.3, 30));
         assert_eq!(evaluate_castle_regen("hp", 0), (None, 1.0, 0));
+
+        assert_eq!(castle_door_upgrade_spec(2), Some((2, 3_000_000)));
+        assert_eq!(castle_door_upgrade_spec(3), Some((3, 4_000_000)));
+        assert_eq!(castle_door_upgrade_spec(5), Some((5, 5_000_000)));
+        assert_eq!(castle_door_upgrade_spec(1), None);
+        assert_eq!(castle_door_upgrade_spec(4), None);
+        assert_eq!(castle_door_repair_cost(100, 100), 0);
+        assert_eq!(castle_door_repair_cost(120, 100), 0);
+        assert_eq!(castle_door_repair_cost(0, 0), 0);
+        assert_eq!(castle_door_repair_cost(50, 100), 500_000);
+        assert_eq!(castle_door_repair_cost(0, 100), 1_000_000);
+        assert_eq!(castle_door_repair_cost(999_999, 1_000_000), 1);
     }
 }

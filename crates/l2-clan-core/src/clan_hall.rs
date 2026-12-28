@@ -464,6 +464,38 @@ pub fn clan_hall_deco_for_function(kind: &str, level: i64) -> Option<&'static Cl
     }
 }
 
+/// Returns canonical `(advance_fee, period_days)` billing terms for a clan hall
+/// function `(kind, level)` using the 1/2/3/7-day decoration cycle catalog.
+#[inline]
+pub fn clan_hall_function_billing_spec(kind: &str, level: i64) -> Option<(i64, i64)> {
+    if level <= 0 {
+        return None;
+    }
+    if kind == "item" {
+        return clan_hall_function_fee(kind, level).map(|fee| (fee, 1));
+    }
+    clan_hall_deco_for_function(kind, level)
+        .map(|d| (d.fee, i64::from(d.period_days)))
+        .or_else(|| clan_hall_function_fee(kind, level).map(|fee| (fee, 1)))
+}
+
+/// Computes the paid-through epoch timestamp (seconds) after paying one billing cycle.
+#[inline]
+pub fn clan_hall_function_due_sec(now_sec: i64, period_days: i64) -> i64 {
+    now_sec.saturating_add(period_days.max(1).saturating_mul(CLAN_HALL_DAY_SEC))
+}
+
+/// Evaluates whether an advance clan hall function fee can be paid from `spendable`.
+/// Returns `(payable, remaining_adena)`.
+#[inline]
+pub fn evaluate_clan_hall_function_advance_charge(spendable: i64, fee: i64) -> (bool, i64) {
+    if fee < 0 || spendable < fee {
+        (false, spendable)
+    } else {
+        (true, spendable - fee)
+    }
+}
+
 /// Canonical C4 Clan Hall teleport destination entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClanHallTeleportDest {
@@ -1006,6 +1038,35 @@ mod tests {
         assert_eq!(clan_hall_deco_for_function("support", 8).unwrap().name, "bunting_8");
         assert!(clan_hall_deco_for_function("hp", 0).is_none());
         assert!(clan_hall_deco_by_id(999).is_none());
+        // Advance billing specs honor canonical 1/2/3/7-day cycles.
+        assert_eq!(clan_hall_function_billing_spec("hp", 20), Some((700, 1)));
+        assert_eq!(clan_hall_function_billing_spec("hp", 100), Some((3500, 3)));
+        assert_eq!(clan_hall_function_billing_spec("hp", 200), Some((7500, 3)));
+        assert_eq!(clan_hall_function_billing_spec("mp", 10), Some((7500, 2)));
+        assert_eq!(clan_hall_function_billing_spec("mp", 30), Some((27500, 2)));
+        assert_eq!(clan_hall_function_billing_spec("exp", 20), Some((35000, 3)));
+        assert_eq!(clan_hall_function_billing_spec("exp", 40), Some((70000, 3)));
+        assert_eq!(clan_hall_function_billing_spec("teleport", 1), Some((7000, 7)));
+        assert_eq!(clan_hall_function_billing_spec("teleport", 2), Some((6000, 3)));
+        assert_eq!(clan_hall_function_billing_spec("item", 1), Some((3000, 1)));
+        assert_eq!(clan_hall_function_billing_spec("hp", 0), None);
+        assert_eq!(clan_hall_function_billing_spec("unknown", 1), None);
+        assert_eq!(clan_hall_function_due_sec(1000, 3), 1000 + 3 * CLAN_HALL_DAY_SEC);
+        assert_eq!(clan_hall_function_due_sec(1000, 0), 1000 + CLAN_HALL_DAY_SEC);
+        assert_eq!(evaluate_clan_hall_function_advance_charge(700, 700), (true, 0));
+        assert_eq!(evaluate_clan_hall_function_advance_charge(699, 700), (false, 699));
+        assert_eq!(evaluate_clan_hall_function_advance_charge(1000, -1), (false, 1000));
+        // Every allowed grade level resolves to a valid billing spec.
+        for g in [1_i64, 2, 3, 31, 32, 33] {
+            for kind in ["hp", "mp", "exp", "support", "teleport", "item"] {
+                for &lvl in clan_hall_grade_levels(g, kind) {
+                    assert!(
+                        clan_hall_function_billing_spec(kind, lvl).is_some(),
+                        "missing billing spec for grade={g} kind={kind} lvl={lvl}"
+                    );
+                }
+            }
+        }
         // Contestable hall residence grades (31, 32, 33) support tier-3 function levels.
         for g in [31_i64, 32, 33] {
             assert_eq!(clan_hall_grade_levels(g, "teleport"), &[1, 2]);

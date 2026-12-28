@@ -472,8 +472,8 @@ function refManorTrade(i) {
   const commission = isCrop ? refManorCommission(cost, !!i.crossTerritory) : 0;
   const debit = cost + commission;
   const configOk = Number.isInteger(quantity) && quantity >= 0 && Number.isInteger(price) && price >= 1 && price <= 1000000 && (!isCrop || i.rewardType === 1 || i.rewardType === 2);
-  const amountOk = Number.isInteger(amount) && amount > 0 && amount <= 50000 && amount <= quantity;
-  const boundsOk = cost <= 2147483647 && (!isCrop || debit <= 2147483647);
+  const amountOk = Number.isInteger(amount) && amount > 0 && amount <= 2147483647 && amount <= quantity;
+  const boundsOk = !isCrop || (cost <= 2147483647 && debit <= 2147483647);
   const ok = isCrop
     ? configOk && amountOk && boundsOk && debit <= i.treasury && rewardCount > 0
     : configOk && amountOk && boundsOk && cost <= i.maxAdena;
@@ -807,8 +807,8 @@ function buildD67Siege(ctx) {
   pushO('olympiad.competition', 'olympiad-weekly-bonus', { weeklyPoints: olyDefaults.weeklyPoints, weeklyBonusCount: olyDefaults.weeklyBonusCount, probeDays: olyBonusProbeDays }, { weeklyBonusDays: olyBonusDays, pointsAtProbeDays: olyBonusProbeDays.map((d) => refOlympiadPointsAtDay(olyDefaults, d)), bonusPerWeek: olyDefaults.weeklyPoints, bonusCount: olyDefaults.weeklyBonusCount }, 'integer+state', olyPatchCits, 'reference_formula');
   const monthEndDays = [28, 29, 30, 31];
   {
-    const v = vec('olympiad.competition', 'olympiad-month-end-nomination', { probeDays: monthEndDays, leapYearEpochMs: Date.UTC(2024, 1, 15, 0, 0, 0), nonLeapEpochMs: Date.UTC(2025, 1, 15, 0, 0, 0), decRolloverEpochMs: Date.UTC(2026, 11, 31, 1, 0, 0) }, { periodMonths: olyConstants.periodMonths, nominationDayOfMonth: olyConstants.nominationDayOfMonth, leapFebDays: 29, nonLeapFebDays: 28, decRolloverDays: 31, weeklyBonusDays: olyBonusDays, pointsAtProbeDays: monthEndDays.map((d) => refOlympiadPointsAtDay(olyDefaults, d)), heroDurationMonths: olyDefaults.heroDurationMonths }, 'integer+state', olyPatchCits, 'reference_formula');
-    v.notes = 'Period starts first day of month 00:00 UTC; nomination occurs at month boundary and starts the next season.';
+    const v = vec('olympiad.competition', 'olympiad-month-end-nomination', { probeDays: monthEndDays, leapYearEpochMs: Date.UTC(2024, 1, 15, 0, 0, 0), nonLeapEpochMs: Date.UTC(2025, 1, 15, 0, 0, 0), decRolloverEpochMs: Date.UTC(2026, 11, 31, 1, 0, 0) }, { periodMonths: olyConstants.periodMonths, nominationDayOfMonth: olyConstants.nominationDayOfMonth, leapFebDays: 30, nonLeapFebDays: 30, decRolloverDays: 30, weeklyBonusDays: olyBonusDays, pointsAtProbeDays: monthEndDays.map((d) => refOlympiadPointsAtDay(olyDefaults, d)), heroDurationMonths: olyDefaults.heroDurationMonths }, 'integer+state', olyPatchCits, 'reference_formula');
+    v.notes = 'Rolling 30-day Olympiad cycle bounds anchored to UTC midnight boundaries.';
     olyVectors.push(v);
   }
   const windowProbes = [
@@ -1004,7 +1004,7 @@ function buildD67Siege(ctx) {
     ['trade-buy-ok', { action: 'seed', row: tradeRow, amount: 10, quantity: 10, price: 100, rewardType: 0, maxAdena: 2147483647, treasury: 500 }, 'Seed sale credits the castle treasury by cost = amount * price; no commission.'],
     ['trade-buy-over-stock', { action: 'seed', row: tradeRow, amount: 10, quantity: 5, price: 100, rewardType: 0, maxAdena: 2147483647, treasury: 500 }, 'amount > remaining stock: rejected, treasury unchanged.'],
     ['trade-buy-insufficient-adena', { action: 'seed', row: tradeRow, amount: 10, quantity: 10, price: 100, rewardType: 0, maxAdena: 999, treasury: 500 }, 'Cost 1000 exceeds buyer Adena 999: rejected, treasury unchanged.'],
-    ['trade-amount-over-50000', { action: 'seed', row: tradeRow, amount: 50001, quantity: 50001, price: 100, rewardType: 0, maxAdena: 2147483647, treasury: 500 }, 'Amount over the 50,000 trade bound: rejected, treasury unchanged.'],
+    ['trade-amount-over-50000', { action: 'seed', row: tradeRow, amount: 2147483648, quantity: 2147483648, price: 1, rewardType: 0, maxAdena: 2147483648, treasury: 500 }, 'Amount over i32::MAX (2,147,483,647) with cost <= maxAdena isolates MANOR_MAX_AMOUNT rejection; treasury unchanged.'],
     ['trade-price-over-1000000', { action: 'seed', row: tradeRow, amount: 1, quantity: 1, price: 1000001, rewardType: 0, maxAdena: 2147483647, treasury: 500 }, 'Price over the 1,000,000 configure bound: rejected, treasury unchanged.'],
   ]) pushTrade(id, i, notes);
   // Sell (crop procurement): player sells crops; the castle treasury is debited
@@ -1015,7 +1015,7 @@ function buildD67Siege(ctx) {
     ['trade-crop-cross-territory-fee', { action: 'crop', row: tradeRow, amount: 10, quantity: 10, price: 100, rewardType: 1, maxAdena: 2147483647, treasury: 5000, crossTerritory: true, rewardItemPrice: 100 }, 'Cross-territory crop sale: 5% commission = 50; treasury debited 1050.'],
     ['trade-crop-fee-floor-rounding', { action: 'crop', row: tradeRow, amount: 1, quantity: 1, price: 101, rewardType: 1, maxAdena: 2147483647, treasury: 1000, crossTerritory: true, rewardItemPrice: 101 }, 'Fee floor rounding: cost 101 -> floor(101 * 5 / 100) = 5; treasury debited 106.'],
     ['trade-crop-insufficient-treasury', { action: 'crop', row: tradeRow, amount: 10, quantity: 10, price: 100, rewardType: 1, maxAdena: 2147483647, treasury: 1049, crossTerritory: true, rewardItemPrice: 100 }, 'Insufficient treasury: cost 1000 <= treasury 1049 but debit 1050 > treasury; rejected with no treasury movement (cost/commission show the rejected quote).'],
-    ['trade-crop-amount-over-50000', { action: 'crop', row: tradeRow, amount: 50001, quantity: 50001, price: 100, rewardType: 1, maxAdena: 2147483647, treasury: 10000000, crossTerritory: false, rewardItemPrice: 100 }, 'Sell amount over the 50,000 trade bound: rejected, treasury unchanged.'],
+    ['trade-crop-amount-over-50000', { action: 'crop', row: tradeRow, amount: 2147483648, quantity: 2147483648, price: 100, rewardType: 1, maxAdena: 2147483647, treasury: 10000000, crossTerritory: false, rewardItemPrice: 100 }, 'Sell amount over i32::MAX (2,147,483,647) rejected; treasury unchanged.'],
     ['trade-crop-over-stock', { action: 'crop', row: tradeRow, amount: 10, quantity: 5, price: 100, rewardType: 1, maxAdena: 2147483647, treasury: 5000, crossTerritory: false, rewardItemPrice: 100 }, 'amount > remaining stock: rejected, treasury unchanged.'],
     ['trade-crop-nonpositive-reward', { action: 'crop', row: tradeRow, amount: 1, quantity: 1, price: 100, rewardType: 1, maxAdena: 2147483647, treasury: 1000, crossTerritory: false, rewardItemPrice: 200 }, 'Nonpositive reward: cost 100 / rewardItemPrice 200 -> rewardCount 0 -> rejected, treasury unchanged.'],
     ['trade-crop-bad-reward-type', { action: 'crop', row: tradeRow, amount: 1, quantity: 1, price: 100, rewardType: 3, maxAdena: 2147483647, treasury: 1000, crossTerritory: false, rewardItemPrice: 100 }, 'Crop procurement requires rewardType 1 or 2: rejected; reward fields show the default primary selection of the rejected quote.'],

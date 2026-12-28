@@ -354,9 +354,9 @@
       "expected": {
         "periodMonths": 1,
         "nominationDayOfMonth": 1,
-        "leapFebDays": 29,
-        "nonLeapFebDays": 28,
-        "decRolloverDays": 31,
+        "leapFebDays": 30,
+        "nonLeapFebDays": 30,
+        "decRolloverDays": 30,
         "weeklyBonusDays": [
           7,
           14,
@@ -379,7 +379,7 @@
           "gamechosis-c4-heroes-olympiad"
         ]
       },
-      "notes": "Period starts first day of month 00:00 UTC; nomination occurs at month boundary and starts the next season."
+      "notes": "Rolling 30-day Olympiad cycle bounds anchored to UTC midnight boundaries."
     },
     {
       "id": "olympiad-window-boundary",

@@ -2624,7 +2624,8 @@ pub(super) fn tick_player_skill_approach(
         }
         if !is_self_centered_skill(&semantic)
             && approach.target_id != player_id
-            && !u32::try_from(approach.skill_id).is_ok_and(super::siege::is_siege_skill)
+            && !u32::try_from(approach.skill_id)
+                .is_ok_and(|sid| super::siege::is_siege_skill(sid) && !matches!(sid, 4079 | 4230))
         {
             let from_pos = (
                 f64_to_i32(f64::from(psnap.x)),
@@ -2797,6 +2798,27 @@ pub(super) fn tick_player_skill_cast(
                             is_invuln,
                         )
                         .is_ok()
+                            && super::siege::is_castle_door_attackable_by_clan(
+                                state,
+                                cast.target_id,
+                                caster_clan,
+                                Some(caster_pos),
+                            )
+                            && distance_2d(caster_pos.0, caster_pos.1, dx, dy)
+                                < WORLD_CLIENT_VIEW_RADIUS
+                    });
+                (in_view, in_view)
+            } else if matches!(cast.skill_id, 4079 | 4230) {
+                let caster_pos = (f64::from(psnap.x), f64::from(psnap.y), f64::from(psnap.z));
+                let caster_clan = state
+                    .sessions
+                    .get(&conn_id)
+                    .and_then(|s| s.actor.as_ref().map(|a| a.clan_id))
+                    .unwrap_or(0);
+                let in_view = super::siege::castle_door_attack_target(state, cast.target_id)
+                    .is_some_and(|(dx, dy, _, _, is_destroyed, is_invuln)| {
+                        !is_destroyed
+                            && !is_invuln
                             && super::siege::is_castle_door_attackable_by_clan(
                                 state,
                                 cast.target_id,
@@ -3215,6 +3237,22 @@ pub(super) fn tick_player_skill_cast(
                     &mut reflected_to_caster,
                     outbound,
                 );
+            } else if matches!(cast.skill_id, 4079 | 4230) {
+                if let Err(msg) = super::siege::apply_siege_skill_landing(
+                    world_data,
+                    store,
+                    state,
+                    conn_id,
+                    cast.skill_id,
+                    cast.target_id,
+                    outbound,
+                ) {
+                    landing_rejected = true;
+                    let text_pkt = encode_console_text(SYSMSG_S1_S2, &[ConsoleParam::Text(msg)]);
+                    let fail = encode_action_failed();
+                    queue_send(&mut state.sessions, conn_id, &text_pkt, outbound);
+                    queue_send(&mut state.sessions, conn_id, &fail, outbound);
+                }
             } else if cast.is_damage_skill {
                 landing_rejected = !apply_skill_damage(
                     world_data,
