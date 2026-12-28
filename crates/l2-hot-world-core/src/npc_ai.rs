@@ -42,6 +42,40 @@ pub const WANDER_TERRITORY_RADIUS: f64 = 300.0;
 /// Fixed-spawn away-from-home threshold radius.
 pub const WANDER_AWAY_THRESHOLD: f64 = 400.0;
 
+/// Maximum consecutive pathfinding failures before a normal NPC drops its target (`> 16`).
+pub const NPC_MAX_PATHFIND_FAILS: u32 = 16;
+
+/// Consecutive pathfinding failures after which a regular raid boss teleports
+/// onto a close-range target (`> 10` and `dist_3d < 1000`).
+pub const RAID_BOSS_STUCK_TELEPORT_FAILS: u32 = 10;
+
+/// Maximum 3D distance for a regular raid boss anti-glitch teleport.
+pub const RAID_BOSS_STUCK_TELEPORT_RANGE: f64 = 1_000.0;
+
+/// Interval (ms) for a regular raid boss's `RandomizeAttackDesire` roll (60s).
+pub const RAID_BOSS_RANDOMIZE_INTERVAL_MS: u64 = 60_000;
+
+/// Probability (`1 / 5`) that a regular raid boss randomizes hate on each 60s tick.
+pub const RAID_BOSS_RANDOMIZE_CHANCE: f64 = 0.2;
+
+/// Interval (ms) for a regular raid minion's periodic follow/leash/randomize timer (2s).
+pub const RAID_MINION_TIMER_INTERVAL_MS: u64 = 2_000;
+
+/// Probability (`1 / 3`) that a regular raid minion randomizes hate on each 2s tick.
+pub const RAID_MINION_RANDOMIZE_CHANCE: f64 = 1.0 / 3.0;
+
+/// Number of recent world positions retained for corner-rounding sight fallback.
+pub const SIGHT_HISTORY_LEN: usize = 10;
+
+/// Maximum sight-line straight-walk distance checked before pathfinding fallback.
+pub const PASSING_POS_MAX_SIGHT_DIST: f64 = 4_096.0;
+
+/// Bounded A* node budget for NPC corner-rounding sight fallback.
+pub const PASSING_POS_PATHFIND_MAX_NODES: u32 = 1_000;
+
+/// Maximum retained entries per NPC hate table (evicts lowest-hate entry when full).
+pub const MAX_NPC_HATE_ENTRIES: usize = 64;
+
 /// L2Solo per-tick geodata check budget for NPC wandering.
 pub const WANDER_MAX_GEO_CHECKS: usize = 32;
 
@@ -99,6 +133,91 @@ pub fn raid_boss_exceeds_leash(distance_from_home_2d: f64) -> bool {
 pub fn raid_target_unreachable(has_los: bool, dz: f64, elapsed_unreachable_ms: u64) -> bool {
     let blocked = !has_los || !dz.is_finite() || dz.abs() > RAID_UNREACHABLE_MAX_DZ;
     blocked && elapsed_unreachable_ms >= RAID_UNREACHABLE_RESET_MS
+}
+
+/// Whether an NPC has exceeded the consecutive pathfinding failure cap (`> 16`).
+#[inline]
+pub const fn npc_pathfind_failed_out(fail_count: u32) -> bool {
+    fail_count > NPC_MAX_PATHFIND_FAILS
+}
+
+/// Whether a regular raid boss should anti-glitch teleport onto its target
+/// (`fail_count > 10 && dist_3d < 1000`).
+#[inline]
+pub fn raid_boss_should_anti_glitch_teleport(fail_count: u32, dist_3d: f64) -> bool {
+    fail_count > RAID_BOSS_STUCK_TELEPORT_FAILS
+        && dist_3d.is_finite()
+        && dist_3d < RAID_BOSS_STUCK_TELEPORT_RANGE
+}
+
+#[inline]
+const fn map_hollow_axis(roll: u32) -> i32 {
+    let m = (roll % 300) as i32;
+    if m < 150 {
+        m - 200
+    } else {
+        m - 100
+    }
+}
+
+/// Maps two integer RNG rolls onto the C4 hollow minion spawn ring
+/// `[-200..=-51] U [50..=199]` on each axis.
+#[inline]
+pub const fn sample_hollow_minion_offset(roll_x: u32, roll_y: u32) -> (i32, i32) {
+    (map_hollow_axis(roll_x), map_hollow_axis(roll_y))
+}
+
+/// Fixed 10-slot circular history buffer of recent positions used for
+/// `GetPassingPosOnSight` corner-rounding fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SightPosRing {
+    slots: [Option<(i32, i32, i32)>; SIGHT_HISTORY_LEN],
+    next: usize,
+}
+
+impl Default for SightPosRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SightPosRing {
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            slots: [None; SIGHT_HISTORY_LEN],
+            next: 0,
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, pos: (i32, i32, i32)) {
+        // Deduplicate consecutive identical cells to maximize distinct stepping stones.
+        let last_idx = if self.next == 0 {
+            SIGHT_HISTORY_LEN - 1
+        } else {
+            self.next - 1
+        };
+        if self.slots[last_idx] == Some(pos) {
+            return;
+        }
+        self.slots[self.next] = Some(pos);
+        self.next = (self.next + 1) % SIGHT_HISTORY_LEN;
+    }
+
+    /// Iterates stored positions from most recent to oldest.
+    pub fn iter_recent(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
+        (0..SIGHT_HISTORY_LEN).filter_map(move |offset| {
+            let idx = (self.next + SIGHT_HISTORY_LEN - 1 - offset) % SIGHT_HISTORY_LEN;
+            self.slots[idx]
+        })
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.slots = [None; SIGHT_HISTORY_LEN];
+        self.next = 0;
+    }
 }
 
 /// Whether an NPC combat engagement has exceeded `NPC_ATTACK_TIMEOUT_MS`.
@@ -443,5 +562,38 @@ mod tests {
         assert!(raid_target_unreachable(false, 0.0, 5_000));
         assert!(!raid_target_unreachable(false, 0.0, 4_999));
         assert!(raid_target_unreachable(true, f64::NAN, 5_000));
+    }
+
+    #[test]
+    fn pathfind_fail_caps_hollow_ring_and_sight_history() {
+        assert!(!npc_pathfind_failed_out(16));
+        assert!(npc_pathfind_failed_out(17));
+        assert!(!raid_boss_should_anti_glitch_teleport(10, 500.0));
+        assert!(raid_boss_should_anti_glitch_teleport(11, 999.9));
+        assert!(!raid_boss_should_anti_glitch_teleport(11, 1_000.0));
+        assert!(!raid_boss_should_anti_glitch_teleport(11, f64::NAN));
+
+        assert_eq!(sample_hollow_minion_offset(0, 149), (-200, -51));
+        assert_eq!(sample_hollow_minion_offset(150, 299), (50, 199));
+        assert_eq!(sample_hollow_minion_offset(300, 449), (-200, -51));
+        for r in 0..300u32 {
+            let (ox, _) = sample_hollow_minion_offset(r, r);
+            assert!((-200..=-51).contains(&ox) || (50..=199).contains(&ox));
+        }
+
+        let mut ring = SightPosRing::new();
+        assert_eq!(ring.iter_recent().count(), 0);
+        ring.push((1, 1, 0));
+        ring.push((1, 1, 0));
+        assert_eq!(ring.iter_recent().collect::<Vec<_>>(), vec![(1, 1, 0)]);
+        for i in 2..=12 {
+            ring.push((i, i, 0));
+        }
+        let recent: Vec<_> = ring.iter_recent().collect();
+        assert_eq!(recent.len(), SIGHT_HISTORY_LEN);
+        assert_eq!(recent[0], (12, 12, 0));
+        assert_eq!(recent[9], (3, 3, 0));
+        ring.clear();
+        assert_eq!(ring.iter_recent().count(), 0);
     }
 }

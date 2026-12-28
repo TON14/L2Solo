@@ -837,8 +837,8 @@
         ]
       },
       "expected": {
-        "strongNpcCount": 853,
-        "catalogStrongNpcCount": 849,
+        "strongNpcCount": 854,
+        "catalogStrongNpcCount": 850,
         "questStrongNpcCount": 4,
         "strongTypeSkillIds": [
           4303,
@@ -862,12 +862,12 @@
           "2": 233,
           "3": 108,
           "4": 160,
-          "5": 54,
+          "5": 55,
           "6": 157,
           "9": 35,
           "0.5": 106
         },
-        "strongTypeBindingRowCount": 853,
+        "strongTypeBindingRowCount": 854,
         "multiSkillNpcCount": 0,
         "maxHpAddSkillIds": [
           211

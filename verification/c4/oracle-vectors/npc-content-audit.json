@@ -369,8 +369,8 @@
         "source": "data/Npcs/Skills/*.json and data/Pets/c4-quest-npcs.json skills[] where skillId in 4303..=4311"
       },
       "expected": {
-        "uniqueNpcs": 853,
-        "bindings": 853,
+        "uniqueNpcs": 854,
+        "bindings": 854,
         "skills": [
           4303,
           4304,
@@ -445,7 +445,7 @@
       },
       "expected": {
         "files": 75,
-        "rows": 13750,
+        "rows": 13759,
         "distinctTriples": 13283,
         "duplicateTriples": 467,
         "npcs": 3470,
