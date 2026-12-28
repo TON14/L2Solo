@@ -196,6 +196,8 @@ pub struct CatalogCounts {
     pub opcodes_s2c: usize,
     pub opcodes_s2c_ext: usize,
     pub teleports: usize,
+    pub vehicle_routes: usize,
+    pub battle_zones: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -468,6 +470,7 @@ pub struct ZonesDump {
     pub poison_zones: Vec<Value>,
     pub swamp_zones: Vec<Value>,
     pub mother_tree_zones: Vec<Value>,
+    pub battle_zones: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -603,6 +606,43 @@ pub struct TeleportDump {
     pub item_id: Option<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VehicleRouteDump {
+    pub object_id: i32,
+    pub name: String,
+    pub station_count: usize,
+    pub leg_ab: String,
+    pub leg_ba: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NpcServiceCapabilitiesDump {
+    pub bypass_verbs: Vec<String>,
+    pub default_talk_verbs: Vec<String>,
+    pub has_dynamic_quest_link: bool,
+    pub has_warehouse_talk: bool,
+    pub has_warehouse_guard: bool,
+    pub has_skill_trainer_guard: bool,
+    pub temple_priest_ids: Vec<u32>,
+    pub extra_skill_trainer_ids: Vec<u32>,
+    pub warehouse_npc_ids_excluded: Vec<u32>,
+    pub castle_warehouse_keeper_ids: Vec<u32>,
+    pub warehouse_titles: Vec<String>,
+    pub guild_master_kinds: Vec<String>,
+    pub guild_master_title_substrings: Vec<String>,
+    pub direct_talk_teleporter_npc_ids: Vec<u32>,
+    pub direct_talk_service_handlers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerProbeResult {
+    pub passed: bool,
+    pub detail: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogDump {
@@ -627,6 +667,9 @@ pub struct CatalogDump {
     pub opcodes: OpcodesDump,
     pub skill_engine_capabilities: SkillEngineCapabilitiesDump,
     pub teleports: Vec<TeleportDump>,
+    pub vehicle_routes: Vec<VehicleRouteDump>,
+    pub npc_service_capabilities: NpcServiceCapabilitiesDump,
+    pub ledger_probes: BTreeMap<String, LedgerProbeResult>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2348,6 +2391,7 @@ pub(crate) fn load_zones(data_dir: &Path) -> Result<ZonesDump, String> {
         poison_zones: read_zones_key("c4_poison_zones.json")?,
         swamp_zones: read_zones_key("c4_swamp_zones.json")?,
         mother_tree_zones: read_zones_key("c4_mother_tree_zones.json")?,
+        battle_zones: Vec::new(),
     })
 }
 
@@ -5689,7 +5733,1121 @@ fn load_teleports(repo_root: &Path, data_dir: &Path) -> Result<Vec<TeleportDump>
     Ok(out)
 }
 
-/// Builds the full deterministic runtime catalog snapshot in memory.
+fn parse_syn_file(path: &Path) -> Result<syn::File, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    syn::parse_file(&raw).map_err(|e| format!("failed to parse {}: {e}", path.display()))
+}
+
+fn find_impl_fn_block<'a>(
+    file: &'a syn::File,
+    type_name: &str,
+    fn_name: &str,
+) -> Option<&'a syn::Block> {
+    for item in &file.items {
+        if let syn::Item::Impl(imp) = item
+            && !has_cfg_test_attr(&imp.attrs)
+            && imp.trait_.is_none()
+            && let syn::Type::Path(tp) = imp.self_ty.as_ref()
+            && tp.path.segments.last().is_some_and(|s| s.ident == type_name)
+        {
+            for imp_item in &imp.items {
+                if let syn::ImplItem::Fn(f) = imp_item
+                    && !has_cfg_test_attr(&f.attrs)
+                    && f.sig.ident == fn_name
+                {
+                    return Some(&f.block);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_fn_block<'a>(file: &'a syn::File, name: &str) -> Option<&'a syn::Block> {
+    for item in &file.items {
+        if let syn::Item::Fn(f) = item
+            && !has_cfg_test_attr(&f.attrs)
+            && f.sig.ident == name
+        {
+            return Some(f.block.as_ref());
+        }
+    }
+    None
+}
+
+fn parse_u32_slice_const(file: &syn::File, name: &str) -> Result<Vec<u32>, String> {
+    let expr = find_const_expr(file, name)
+        .ok_or_else(|| format!("missing const `{name}`"))?;
+    let syn::Expr::Array(arr) = unwrap_syn_expr(expr) else {
+        return Err(format!("const `{name}` is not an array slice"));
+    };
+    let mut out = Vec::with_capacity(arr.elems.len());
+    for elem in &arr.elems {
+        let v = syn_expr_i64(elem)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| format!("const `{name}` contains non-u32 element"))?;
+        out.push(v);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+fn struct_field_expr<'a>(st: &'a syn::ExprStruct, field: &str) -> Option<&'a syn::Expr> {
+    st.fields.iter().find_map(|fv| match &fv.member {
+        syn::Member::Named(id) if id == field => Some(&fv.expr),
+        _ => None,
+    })
+}
+
+fn expr_ident(expr: &syn::Expr) -> Option<String> {
+    match unwrap_syn_expr(expr) {
+        syn::Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    }
+}
+
+fn load_vehicle_routes(repo_root: &Path) -> Result<Vec<VehicleRouteDump>, String> {
+    let path = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server")
+        .join("vehicles.rs");
+    let file = parse_syn_file(&path)?;
+
+    let mut boat_ids: BTreeMap<String, i32> = BTreeMap::new();
+    let mut station_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for item in &file.items {
+        if let syn::Item::Const(c) = item
+            && !has_cfg_test_attr(&c.attrs)
+        {
+            let name = c.ident.to_string();
+            if name.starts_with("BOAT_") && name.ends_with("_ID") {
+                if let Some(id) = syn_expr_i32(&c.expr) {
+                    boat_ids.insert(name, id);
+                }
+            } else if name.starts_with("STATIONS_")
+                && let syn::Expr::Array(arr) = unwrap_syn_expr(&c.expr)
+            {
+                station_counts.insert(name, arr.elems.len());
+            }
+        }
+    }
+
+    let defs_expr = find_const_expr(&file, "BOAT_DEFS")
+        .ok_or_else(|| format!("missing BOAT_DEFS in {}", path.display()))?;
+    let syn::Expr::Array(defs_arr) = unwrap_syn_expr(defs_expr) else {
+        return Err("BOAT_DEFS is not an array literal".to_string());
+    };
+
+    let mut routes = Vec::with_capacity(defs_arr.elems.len());
+    for elem in &defs_arr.elems {
+        let syn::Expr::Struct(st) = unwrap_syn_expr(elem) else {
+            return Err("BOAT_DEFS entry is not a BoatDef struct literal".to_string());
+        };
+        let oid_expr = struct_field_expr(st, "object_id")
+            .ok_or_else(|| "BoatDef missing object_id".to_string())?;
+        let object_id = syn_expr_i32(oid_expr)
+            .or_else(|| expr_ident(oid_expr).and_then(|id| boat_ids.get(&id).copied()))
+            .ok_or_else(|| "BoatDef object_id unresolved".to_string())?;
+
+        let stations_expr = struct_field_expr(st, "stations")
+            .ok_or_else(|| format!("BoatDef {object_id} missing stations"))?;
+        let station_count = match unwrap_syn_expr(stations_expr) {
+            syn::Expr::Array(arr) => arr.elems.len(),
+            _ => expr_ident(stations_expr)
+                .and_then(|id| station_counts.get(&id).copied())
+                .ok_or_else(|| format!("BoatDef {object_id} stations unresolved"))?,
+        };
+
+        let leg_name = |field: &str| -> Result<String, String> {
+            let leg_expr = struct_field_expr(st, field)
+                .ok_or_else(|| format!("BoatDef {object_id} missing `{field}`"))?;
+            let syn::Expr::Struct(leg) = unwrap_syn_expr(leg_expr) else {
+                return Err(format!("BoatDef {object_id}.{field} is not a struct literal"));
+            };
+            let name_expr = struct_field_expr(leg, "name")
+                .ok_or_else(|| format!("BoatDef {object_id}.{field} missing `name`"))?;
+            let s = syn_expr_str(name_expr)
+                .ok_or_else(|| format!("BoatDef {object_id}.{field}.name is not a string literal"))?;
+            if s.trim().is_empty() {
+                return Err(format!("BoatDef {object_id}.{field}.name is empty"));
+            }
+            Ok(s)
+        };
+        let leg_ab = leg_name("leg_ab")?;
+        let leg_ba = leg_name("leg_ba")?;
+        if station_count == 0 {
+            return Err(format!("BoatDef {object_id} has zero stations"));
+        }
+        let name = expr_ident(oid_expr).unwrap_or_else(|| format!("boat_{object_id}"));
+        routes.push(VehicleRouteDump {
+            object_id,
+            name,
+            station_count,
+            leg_ab,
+            leg_ba,
+        });
+    }
+    let mut seen_boat_ids = BTreeSet::new();
+    for r in &routes {
+        if !seen_boat_ids.insert(r.object_id) {
+            return Err(format!("duplicate BoatDef object_id {}", r.object_id));
+        }
+    }
+    routes.sort_by_key(|r| r.object_id);
+    Ok(routes)
+}
+
+enum ArenaZRef<'a> {
+    BoundsStruct(&'a str),
+    ZConsts(&'a str, &'a str),
+}
+
+fn load_battle_zones(repo_root: &Path) -> Result<Vec<Value>, String> {
+    let path = repo_root
+        .join("crates")
+        .join("l2-world-data")
+        .join("src")
+        .join("zones.rs");
+    let file = parse_syn_file(&path)?;
+
+    let specs: &[(&str, &str, ArenaZRef<'_>)] = &[
+        (
+            "giran_arena",
+            "GIRAN_ARENA_OUTLINE",
+            ArenaZRef::BoundsStruct("GIRAN_ARENA_BOUNDS"),
+        ),
+        (
+            "gludin_arena",
+            "GLUDIN_ARENA_OUTLINE",
+            ArenaZRef::BoundsStruct("GLUDIN_ARENA_BOUNDS"),
+        ),
+        (
+            "dion_monster_pvp",
+            "MONSTER_DERBY_ARENA_OUTLINE",
+            ArenaZRef::BoundsStruct("MONSTER_DERBY_ARENA_BOUNDS"),
+        ),
+        (
+            "colosseum_battle1",
+            "COLOSSEUM_ARENA_OUTLINE",
+            ArenaZRef::ZConsts("COLOSSEUM_ARENA_MIN_Z", "COLOSSEUM_ARENA_MAX_Z"),
+        ),
+        (
+            "colosseum_battle2",
+            "COLOSSEUM_BATTLE2_OUTLINE",
+            ArenaZRef::ZConsts("COLOSSEUM_BATTLE2_MIN_Z", "COLOSSEUM_BATTLE2_MAX_Z"),
+        ),
+        (
+            "colosseum_battle3",
+            "COLOSSEUM_BATTLE3_OUTLINE",
+            ArenaZRef::ZConsts("COLOSSEUM_BATTLE3_MIN_Z", "COLOSSEUM_BATTLE3_MAX_Z"),
+        ),
+    ];
+
+    let mut out = Vec::with_capacity(specs.len());
+    for &(name, outline_const, ref z_ref) in specs {
+        let outline_expr = find_const_expr(&file, outline_const)
+            .ok_or_else(|| format!("missing `{outline_const}` in {}", path.display()))?;
+        let syn::Expr::Array(pts_arr) = unwrap_syn_expr(outline_expr) else {
+            return Err(format!("`{outline_const}` is not an array literal"));
+        };
+        let mut pts = Vec::with_capacity(pts_arr.elems.len());
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_y = i32::MAX;
+        let mut max_y = i32::MIN;
+        for pt_expr in &pts_arr.elems {
+            let syn::Expr::Struct(pt_st) = unwrap_syn_expr(pt_expr) else {
+                return Err(format!("`{outline_const}` contains non-ZonePoint item"));
+            };
+            let x = struct_field_expr(pt_st, "x")
+                .and_then(syn_expr_i32)
+                .ok_or_else(|| format!("`{outline_const}` point missing integer x"))?;
+            let y = struct_field_expr(pt_st, "y")
+                .and_then(syn_expr_i32)
+                .ok_or_else(|| format!("`{outline_const}` point missing integer y"))?;
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            pts.push(serde_json::json!({ "x": x, "y": y }));
+        }
+        if pts.len() < 3 {
+            return Err(format!(
+                "`{outline_const}` must have at least 3 polygon vertices (got {})",
+                pts.len()
+            ));
+        }
+        let (min_z, max_z) = match z_ref {
+            ArenaZRef::BoundsStruct(bname) => {
+                let b_expr = find_const_expr(&file, bname)
+                    .ok_or_else(|| format!("missing `{bname}` in {}", path.display()))?;
+                let syn::Expr::Struct(b_st) = unwrap_syn_expr(b_expr) else {
+                    return Err(format!("`{bname}` is not a struct literal"));
+                };
+                for (field, derived) in [
+                    ("min_x", min_x),
+                    ("max_x", max_x),
+                    ("min_y", min_y),
+                    ("max_y", max_y),
+                ] {
+                    let expected = struct_field_expr(b_st, field)
+                        .and_then(syn_expr_i32)
+                        .ok_or_else(|| format!("`{bname}` missing integer `{field}`"))?;
+                    if expected != derived {
+                        return Err(format!(
+                            "`{bname}.{field}` ({expected}) disagrees with `{outline_const}` derived bound ({derived})"
+                        ));
+                    }
+                }
+                let mz = struct_field_expr(b_st, "min_z")
+                    .and_then(syn_expr_i32)
+                    .ok_or_else(|| format!("`{bname}` missing min_z"))?;
+                let xz = struct_field_expr(b_st, "max_z")
+                    .and_then(syn_expr_i32)
+                    .ok_or_else(|| format!("`{bname}` missing max_z"))?;
+                (mz, xz)
+            }
+            ArenaZRef::ZConsts(min_name, max_name) => {
+                let mz = find_const_expr(&file, min_name)
+                    .and_then(syn_expr_i32)
+                    .ok_or_else(|| format!("missing `{min_name}` in {}", path.display()))?;
+                let xz = find_const_expr(&file, max_name)
+                    .and_then(syn_expr_i32)
+                    .ok_or_else(|| format!("missing `{max_name}` in {}", path.display()))?;
+                (mz, xz)
+            }
+        };
+        if min_z > max_z {
+            return Err(format!("`{name}` has inverted Z bounds ({min_z} > {max_z})"));
+        }
+        out.push(serde_json::json!({
+            "name": name,
+            "minX": min_x,
+            "maxX": max_x,
+            "minY": min_y,
+            "maxY": max_y,
+            "minZ": min_z,
+            "maxZ": max_z,
+            "outline": pts,
+        }));
+    }
+    let known_outlines: BTreeSet<&str> = specs.iter().map(|(_, o, _)| *o).collect();
+    for item in &file.items {
+        if let syn::Item::Const(c) = item
+            && !has_cfg_test_attr(&c.attrs)
+        {
+            let cname = c.ident.to_string();
+            if (cname.ends_with("_ARENA_OUTLINE")
+                || cname.ends_with("_PVP_OUTLINE")
+                || cname.starts_with("COLOSSEUM_"))
+                && cname.ends_with("_OUTLINE")
+                && !known_outlines.contains(cname.as_str())
+            {
+                return Err(format!(
+                    "unregistered arena outline const `{cname}` in {} — add it to load_battle_zones",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn extract_bypass_verbs_from_str(text: &str, out: &mut BTreeSet<String>) {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("bypass") {
+        let mut i = pos + rel + 6;
+        if i >= bytes.len() || !bytes[i].is_ascii_whitespace() {
+            pos = i;
+            continue;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if lower[i..].starts_with("-h") {
+            let after_h = i + 2;
+            if after_h >= bytes.len() || !bytes[after_h].is_ascii_whitespace() {
+                pos = after_h;
+                continue;
+            }
+            i = after_h;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        }
+        let start = i;
+        while i < bytes.len()
+            && !matches!(
+                bytes[i],
+                b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'\\' | b'?' | b'>' | b'<' | b'#'
+            )
+        {
+            i += 1;
+        }
+        if i > start {
+            let verb = &lower[start..i];
+            if verb
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                out.insert(verb.to_string());
+            }
+        }
+        pos = i;
+    }
+}
+
+fn collect_block_strings_and_calls(block: &syn::Block) -> (BTreeSet<String>, BTreeSet<String>) {
+    struct Visitor {
+        strings: BTreeSet<String>,
+        calls: BTreeSet<String>,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Visitor {
+        fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+            self.strings.insert(lit.value());
+        }
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(p) = call.func.as_ref()
+                && let Some(seg) = p.path.segments.last()
+            {
+                self.calls.insert(seg.ident.to_string());
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+        fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+            self.calls.insert(mc.method.to_string());
+            syn::visit::visit_expr_method_call(self, mc);
+        }
+    }
+    let mut v = Visitor {
+        strings: BTreeSet::new(),
+        calls: BTreeSet::new(),
+    };
+    syn::visit::visit_block(&mut v, block);
+    (v.strings, v.calls)
+}
+
+fn collect_int_ids_from_block(block: &syn::Block) -> BTreeSet<u32> {
+    struct Visitor(BTreeSet<u32>);
+    impl<'ast> syn::visit::Visit<'ast> for Visitor {
+        fn visit_expr_range(&mut self, r: &'ast syn::ExprRange) {
+            if let (Some(start), Some(end)) = (&r.start, &r.end)
+                && let (Some(a), Some(b)) = (syn_expr_i64(start), syn_expr_i64(end))
+                && a >= 0
+                && b >= a
+                && b - a <= 200
+            {
+                let inclusive = matches!(r.limits, syn::RangeLimits::Closed(_));
+                let upper = if inclusive { b } else { b - 1 };
+                for v in a..=upper {
+                    if let Ok(u) = u32::try_from(v) {
+                        self.0.insert(u);
+                    }
+                }
+            }
+        }
+        fn visit_expr_macro(&mut self, m: &'ast syn::ExprMacro) {
+            if m.mac.path.is_ident("matches") {
+                let text = m.mac.tokens.to_string();
+                let mut num = String::new();
+                for ch in text.chars().chain(std::iter::once(' ')) {
+                    if ch.is_ascii_digit() || ch == '_' {
+                        num.push(ch);
+                    } else if !num.is_empty() {
+                        if let Ok(v) = num.replace('_', "").parse::<u32>()
+                            && (1000..=100_000).contains(&v)
+                        {
+                            self.0.insert(v);
+                        }
+                        num.clear();
+                    }
+                }
+            }
+            syn::visit::visit_expr_macro(self, m);
+        }
+    }
+    let mut v = Visitor(BTreeSet::new());
+    syn::visit::visit_block(&mut v, block);
+    v.0
+}
+
+fn load_npc_service_capabilities(
+    repo_root: &Path,
+    teleports: &[TeleportDump],
+) -> Result<NpcServiceCapabilitiesDump, String> {
+    let gs = repo_root
+        .join("crates")
+        .join("l2-server")
+        .join("src")
+        .join("game_server");
+    let dialog_file = parse_syn_file(&gs.join("npc_dialog.rs"))?;
+    let admin_file = parse_syn_file(&gs.join("admin.rs"))?;
+
+    let bypass_verbs;
+    let parse_block = find_impl_fn_block(&dialog_file, "BypassCommand", "parse")
+        .ok_or_else(|| format!("missing BypassCommand::parse in {}", gs.join("npc_dialog.rs").display()))?;
+    {
+        struct ParseArmVisitor(BTreeSet<String>);
+        impl<'ast> syn::visit::Visit<'ast> for ParseArmVisitor {
+            fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+                let mut lits = BTreeSet::new();
+                collect_str_lits_from_pat(&arm.pat, &mut lits);
+                if matches!(unwrap_syn_expr(&arm.body), syn::Expr::Call(c)
+                    if matches!(c.func.as_ref(), syn::Expr::Path(p)
+                        if p.path.segments.last().is_some_and(|s| s.ident == "Some")))
+                {
+                    for s in lits {
+                        if !s.is_empty() {
+                            self.0.insert(s.to_ascii_lowercase());
+                        }
+                    }
+                }
+                syn::visit::visit_arm(self, arm);
+            }
+        }
+        let mut pv = ParseArmVisitor(BTreeSet::new());
+        syn::visit::visit_block(&mut pv, parse_block);
+        bypass_verbs = pv.0;
+    }
+
+    let mut default_talk_verbs = BTreeSet::new();
+    for name in ["default_greeting_html", "show_default_talk"] {
+        if let Some(blk) = find_fn_block(&dialog_file, name) {
+            let (strs, _) = collect_block_strings_and_calls(blk);
+            for s in strs {
+                extract_bypass_verbs_from_str(&s, &mut default_talk_verbs);
+            }
+        }
+    }
+
+    let talk_block = find_fn_block(&dialog_file, "show_default_talk");
+    let quest_helper_block = find_fn_block(&dialog_file, "with_quest_link");
+    let bypass_html_block = find_fn_block(&dialog_file, "handle_bypass_html");
+    let on_talk_block = find_fn_block(&dialog_file, "on_npc_talk");
+
+    let has_dynamic_quest_link = talk_block
+        .is_some_and(|b| collect_block_strings_and_calls(b).1.contains("with_quest_link"))
+        && quest_helper_block.is_some_and(|b| {
+            let (strs, _) = collect_block_strings_and_calls(b);
+            strs.iter().any(|s| s.contains("bypass -h html"))
+                && strs.iter().any(|s| s.contains("-quest"))
+        })
+        && bypass_html_block.is_some_and(|b| {
+            let (strs, calls) = collect_block_strings_and_calls(b);
+            calls.contains("strip_suffix") && strs.iter().any(|s| s == "-quest")
+        });
+
+    let (on_talk_calls, direct_talk_service_handlers) = match on_talk_block {
+        Some(b) => {
+            let (_, calls) = collect_block_strings_and_calls(b);
+            let handlers: Vec<String> = calls
+                .iter()
+                .filter(|c| c.starts_with("on_npc_talk_") || c.ends_with("_npc_talk"))
+                .cloned()
+                .collect();
+            (calls, handlers)
+        }
+        None => (BTreeSet::new(), Vec::new()),
+    };
+
+    let has_warehouse_talk = on_talk_block.is_some_and(|b| {
+        struct WhArmVisitor(bool);
+        impl<'ast> syn::visit::Visit<'ast> for WhArmVisitor {
+            fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+                struct PatHasWh(bool);
+                impl<'p> syn::visit::Visit<'p> for PatHasWh {
+                    fn visit_path_segment(&mut self, seg: &'p syn::PathSegment) {
+                        if seg.ident == "Warehouse" {
+                            self.0 = true;
+                        }
+                        syn::visit::visit_path_segment(self, seg);
+                    }
+                }
+                let mut ph = PatHasWh(false);
+                syn::visit::visit_pat(&mut ph, &arm.pat);
+                if ph.0 {
+                    struct BodyCallsWh(bool);
+                    impl<'e> syn::visit::Visit<'e> for BodyCallsWh {
+                        fn visit_expr_call(&mut self, call: &'e syn::ExprCall) {
+                            if let syn::Expr::Path(p) = call.func.as_ref()
+                                && p.path
+                                    .segments
+                                    .last()
+                                    .is_some_and(|s| s.ident == "show_warehouse_talk")
+                            {
+                                self.0 = true;
+                            }
+                            syn::visit::visit_expr_call(self, call);
+                        }
+                    }
+                    let mut bc = BodyCallsWh(false);
+                    syn::visit::visit_expr(&mut bc, &arm.body);
+                    if bc.0 {
+                        self.0 = true;
+                    }
+                }
+                syn::visit::visit_arm(self, arm);
+            }
+        }
+        let mut v = WhArmVisitor(false);
+        syn::visit::visit_block(&mut v, b);
+        v.0
+    });
+    let has_warehouse_guard = on_talk_calls.contains("is_warehouse_npc_talk");
+    let has_skill_trainer_guard = talk_block.is_some_and(|b| {
+        let (_, calls) = collect_block_strings_and_calls(b);
+        calls.contains("is_skill_trainer_npc") && calls.contains("is_temple_priest")
+    });
+
+    let temple_priest_ids = parse_u32_slice_const(&admin_file, "TEMPLE_PRIEST_IDS")?;
+    let extra_skill_trainer_ids = parse_u32_slice_const(&admin_file, "EXTRA_SKILL_TRAINER_IDS")?;
+
+    let mut guild_master_kinds = BTreeSet::new();
+    let mut guild_master_title_substrings = BTreeSet::new();
+    if let Some(gm_block) = find_fn_block(&admin_file, "is_guild_master_npc") {
+        struct GmVisitor {
+            kinds: BTreeSet<String>,
+            subs: BTreeSet<String>,
+        }
+        impl<'ast> syn::visit::Visit<'ast> for GmVisitor {
+            fn visit_expr_macro(&mut self, m: &'ast syn::ExprMacro) {
+                if m.mac.path.is_ident("matches") {
+                    let s = m.mac.tokens.to_string();
+                    let mut chars = s.chars();
+                    while let Some(ch) = chars.next() {
+                        if ch == '"' {
+                            let mut lit = String::new();
+                            let mut escaped = false;
+                            for c2 in chars.by_ref() {
+                                if escaped {
+                                    lit.push(c2);
+                                    escaped = false;
+                                } else if c2 == '\\' {
+                                    escaped = true;
+                                } else if c2 == '"' {
+                                    break;
+                                } else {
+                                    lit.push(c2);
+                                }
+                            }
+                            if !lit.is_empty() {
+                                self.kinds.insert(lit);
+                            }
+                        }
+                    }
+                }
+                syn::visit::visit_expr_macro(self, m);
+            }
+            fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
+                if mc.method == "contains"
+                    && let Some(arg) = mc.args.first()
+                    && let Some(lit) = syn_expr_str(arg)
+                {
+                    self.subs.insert(lit.to_ascii_lowercase());
+                }
+                syn::visit::visit_expr_method_call(self, mc);
+            }
+        }
+        let mut gv = GmVisitor {
+            kinds: BTreeSet::new(),
+            subs: BTreeSet::new(),
+        };
+        syn::visit::visit_block(&mut gv, gm_block);
+        guild_master_kinds = gv.kinds;
+        guild_master_title_substrings = gv.subs;
+    }
+
+    let mut warehouse_npc_ids_excluded = Vec::new();
+    if !l2_items_core::eligibility::is_warehouse_npc_talk(
+        l2_items_core::eligibility::ARENA_MANAGER_NPC_ID,
+        "Warehouse Keeper",
+    ) {
+        warehouse_npc_ids_excluded.push(l2_items_core::eligibility::ARENA_MANAGER_NPC_ID);
+    }
+    let mut castle_warehouse_keeper_ids: Vec<u32> = l2_items_core::eligibility::CASTLE_WAREHOUSE_KEEPER_NPC_IDS
+        .iter()
+        .copied()
+        .filter(|&id| l2_items_core::eligibility::is_warehouse_npc_talk(id, ""))
+        .collect();
+    castle_warehouse_keeper_ids.sort_unstable();
+    let warehouse_titles: Vec<String> = [
+        "Warehouse Keeper",
+        "Warehouse Chief",
+        "Warehouse Freightman",
+        "Freightman",
+    ]
+    .into_iter()
+    .filter(|t| l2_items_core::eligibility::is_warehouse_npc_talk(0, t))
+    .map(str::to_string)
+    .collect();
+
+    let mut direct_talk_tp: BTreeSet<u32> = BTreeSet::new();
+    for tp in teleports {
+        if matches!(
+            tp.source.as_str(),
+            "gatekeeper" | "seven_signs" | "special" | "castle"
+        ) && let Some(nid) = tp.npc_id
+            && let Ok(u) = u32::try_from(nid)
+        {
+            direct_talk_tp.insert(u);
+        }
+    }
+    direct_talk_tp.insert(GRAND_OLYMPIAD_MANAGER_NPC_ID);
+    let ssq_file = parse_syn_file(&gs.join("seven_signs.rs"))?;
+    let priest_side_block = find_fn_block(&ssq_file, "priest_side")
+        .ok_or_else(|| format!("missing fn priest_side in {}", gs.join("seven_signs.rs").display()))?;
+    direct_talk_tp.extend(collect_int_ids_from_block(priest_side_block));
+
+    Ok(NpcServiceCapabilitiesDump {
+        bypass_verbs: bypass_verbs.into_iter().collect(),
+        default_talk_verbs: default_talk_verbs.into_iter().collect(),
+        has_dynamic_quest_link,
+        has_warehouse_talk,
+        has_warehouse_guard,
+        has_skill_trainer_guard,
+        temple_priest_ids,
+        extra_skill_trainer_ids,
+        warehouse_npc_ids_excluded,
+        castle_warehouse_keeper_ids,
+        warehouse_titles,
+        guild_master_kinds: guild_master_kinds.into_iter().collect(),
+        guild_master_title_substrings: guild_master_title_substrings.into_iter().collect(),
+        direct_talk_teleporter_npc_ids: direct_talk_tp.into_iter().collect(),
+        direct_talk_service_handlers,
+    })
+}
+
+/// Executes ONLY genuine compiled pure-core (`l2-*-core`) checks and catalog assertions
+/// with positive and negative controls. Entries requiring full server runtime/TCP execution
+/// stay as honest manual behavioral parity checks (no source-grep theater).
+fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResult> {
+    let mut probes: BTreeMap<String, LedgerProbeResult> = BTreeMap::new();
+    let mut record = |id: &str, passed: bool, detail: String| {
+        probes.insert(id.to_string(), LedgerProbeResult { passed, detail });
+    };
+
+    // P1-M04: Canonical skill 348 (Spoil Crush) retained in compiled skill catalog with metadata.
+    let m04_ok = skills
+        .iter()
+        .find(|s| s.self_id == 348)
+        .is_some_and(|s| !s.name.trim().is_empty() && !s.levels.is_empty());
+    record("P1-M04", m04_ok, format!("skill_348_complete={m04_ok}"));
+
+    // P1-03: 16 active quest limit enforced (15 ok, 16 rejected, already-started always allowed).
+    let max_q = l2_quest_core::runtime_rules::MAX_ACTIVE_QUESTS;
+    let p103_ok = max_q == 16
+        && l2_quest_core::runtime_rules::can_start_new_quest(15, false)
+        && !l2_quest_core::runtime_rules::can_start_new_quest(16, false)
+        && l2_quest_core::runtime_rules::can_start_new_quest(16, true);
+    record("P1-03", p103_ok, format!("MAX_ACTIVE_QUESTS={max_q} cap_behavior_ok={p103_ok}"));
+
+    // P1-12: item_skills sorted strictly, colliding IDs unlinked, valid IDs intact.
+    let sorted = l2_items_core::item_skills::ITEM_SKILLS
+        .windows(2)
+        .all(|w| w[0].self_id < w[1].self_id);
+    let bad_collisions: Vec<i32> = [65, 725, 726, 727, 728, 1062]
+        .into_iter()
+        .filter(|&iid| {
+            l2_items_core::item_skills::resolve(iid)
+                .is_some_and(|d| matches!(d.skill_id, 2003 | 2005 | 2033))
+        })
+        .collect();
+    let pos_ok = l2_items_core::item_skills::resolve(736).is_some_and(|d| d.skill_id == 2013)
+        && l2_items_core::item_skills::resolve(1539).is_some_and(|d| d.skill_id == 2037)
+        && l2_items_core::item_skills::resolve(6389).is_some_and(|d| d.skill_id == 2003)
+        && l2_items_core::item_skills::resolve(6391).is_some_and(|d| d.skill_id == 2005)
+        && l2_items_core::item_skills::resolve(6645).is_some_and(|d| d.skill_id == 2033);
+    record(
+        "P1-12",
+        sorted && bad_collisions.is_empty() && pos_ok,
+        format!("sorted={sorted} bad_collisions={bad_collisions:?} positive_controls={pos_ok}"),
+    );
+
+    // NEW-1.7: Curse of Disease (1269) maps to gainHpMul=0.5 (not regHp).
+    let sem_1269 = resolve_rule(1269, 1, "Curse of Disease", 0.0, 120_000.0, true, 600.0);
+    let has_gain_hp_half = sem_1269.stats.iter().any(|(k, v)| {
+        k == "gainHpMul"
+            && matches!(v, l2_skills_core::skill_rules::StatValue::Num(x) if (*x - 0.5).abs() < 1e-6)
+    });
+    let has_reg_hp = sem_1269.stats.iter().any(|(k, _)| k == "regHp");
+    record(
+        "NEW-1.7",
+        has_gain_hp_half && !has_reg_hp,
+        format!("gainHpMul_0.5={has_gain_hp_half} regHp_absent={}", !has_reg_hp),
+    );
+
+    // NEW-2.8: Pet death EXP penalty reduction applies only in clan war or siege (not normal PvP/peace/safe).
+    let n28_ok = l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(false, false, true, false)
+        && l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(false, false, false, true)
+        && !l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(false, false, false, false)
+        && !l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(true, false, true, true)
+        && !l2_c4_rules_core::pet_rules::pet_death_war_or_siege_applies(false, true, true, true);
+    record("NEW-2.8", n28_ok, format!("pet_death_war_or_siege_matrix={n28_ok}"));
+
+    // NEW-2.10: Pet EXP share constant is 1500.0; party reward helper enforces strict 3D < 1500.0.
+    // (Note: runtime progression.rs applies `<= 1500.0` for pet EXP sharing; check that separately.)
+    let pet_r = l2_c4_rules_core::pet_rules::PET_EXP_SHARE_RADIUS_3D;
+    let party_r3d_ok = l2_party_core::is_within_party_reward_radius(1499.0, 0.0, 0.0)
+        && !l2_party_core::is_within_party_reward_radius(1500.0, 0.0, 0.0)
+        && !l2_party_core::is_within_party_reward_radius(0.0, 0.0, 1500.0);
+    let n210_ok = (pet_r - 1500.0).abs() < 1e-6 && party_r3d_ok;
+    record(
+        "NEW-2.10",
+        n210_ok,
+        format!("PET_EXP_SHARE_RADIUS_3D={pet_r} party_reward_radius_lt_1500={party_r3d_ok}"),
+    );
+
+    // NEW-3.2: Clan join/oust cooldown is 5 days (5 * 86_400_000 ms).
+    let day = 86_400_000_i64;
+    let cd_before = l2_clan_core::lifecycle::clan_join_cooldown(0, 5 * day - 1);
+    let cd_after = l2_clan_core::lifecycle::clan_join_cooldown(0, 5 * day);
+    let n32_ok = l2_clan_core::lifecycle::CLAN_JOIN_COOLDOWN_MS == 5 * day
+        && l2_clan_core::lifecycle::CLAN_CHAR_PENALTY_MS == 5 * day
+        && !cd_before.can_join
+        && cd_after.can_join;
+    record(
+        "NEW-3.2",
+        n32_ok,
+        format!(
+            "CLAN_JOIN_COOLDOWN_MS={} can_join_at_5d_minus_1ms={} can_join_at_5d={}",
+            l2_clan_core::lifecycle::CLAN_JOIN_COOLDOWN_MS, cd_before.can_join, cd_after.can_join
+        ),
+    );
+
+    // NEW-3.3: Alliance oust/dismiss penalty (24h), clan crest cap (3072B), dissolve (7d), create penalty (10d).
+    let (dissolve_exp, create_exp) = l2_clan_core::lifecycle::clan_dissolve_expiries(0);
+    let oust_exp = l2_clan_core::lifecycle::alliance_oust_penalty_expiry(0);
+    let ally_cd_ok = l2_clan_core::lifecycle::evaluate_alliance_cooldowns(9, 23) == (false, false)
+        && l2_clan_core::lifecycle::evaluate_alliance_cooldowns(10, 24) == (true, true);
+    let crest_ok = l2_clan_core::lifecycle::check_set_clan_crest(
+        true,
+        l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
+        false,
+        3,
+        0,
+    ) == Ok(true)
+        && l2_clan_core::lifecycle::check_set_clan_crest(
+            true,
+            l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
+            false,
+            3,
+            3072,
+        ) == Ok(false)
+        && l2_clan_core::lifecycle::check_set_clan_crest(
+            true,
+            l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
+            false,
+            3,
+            3073,
+        ) == Err("crest_too_large");
+    let n33_ok = oust_exp == 24 * 3_600_000
+        && ally_cd_ok
+        && crest_ok
+        && dissolve_exp == 7 * day
+        && create_exp == 10 * day;
+    record(
+        "NEW-3.3",
+        n33_ok,
+        format!("oust_exp={oust_exp} ally_cd_ok={ally_cd_ok} crest_3072_ok={crest_ok} dissolve_exp={dissolve_exp} create_exp={create_exp}"),
+    );
+
+    // NEW-3.5: Castle sales tax sysget_rate & Aden parent tribute (independent of Aden tax rate).
+    let giran = l2_siege_core::tax::castle_tax_schedule(3);
+    let gludio = l2_siege_core::tax::castle_tax_schedule(1);
+    let aden = l2_siege_core::tax::castle_tax_schedule(5);
+    let seller_f = l2_siege_core::tax::CastleFinance {
+        castle_id: 3,
+        owner_clan_id: Some(10),
+        tax_pct: 10,
+        treasury: 0,
+    };
+    let aden_low = l2_siege_core::tax::CastleFinance {
+        castle_id: 5,
+        owner_clan_id: Some(20),
+        tax_pct: 0,
+        treasury: 0,
+    };
+    let aden_high = l2_siege_core::tax::CastleFinance { tax_pct: 15, ..aden_low };
+    let d1 = l2_siege_core::tax::distribute_tax(seller_f, Some(aden_low), 15, 1_000);
+    let d2 = l2_siege_core::tax::distribute_tax(seller_f, Some(aden_high), 15, 1_000);
+    let n35_ok = giran.is_some_and(|s| s.sysget_rate == 75 && s.tribute_rate == 50)
+        && gludio.is_some_and(|s| s.sysget_rate == 40 && s.tribute_rate == 25)
+        && aden.is_some_and(|s| s.parent_castle_id == 0 && s.tribute_rate == 0)
+        && d1.is_some_and(|x| x.tribute == 125 && x.seller_credit == 125 && x.aden_credit == 125)
+        && d1 == d2;
+    record(
+        "NEW-3.5",
+        n35_ok,
+        format!("giran={giran:?} d_low={d1:?} aden_rate_invariant={}", d1 == d2),
+    );
+
+    // NEW-3.6: Canonical Siege HQ max HP is 50,000 (100,000 for Advanced HQ skill 326).
+    let base_hq_hp = l2_siege_core::rules::SIEGE_HQ_BASE_MAX_HP;
+    let std_hq_hp = l2_siege_core::rules::siege_hq_max_hp(l2_siege_core::rules::HEADQUARTERS);
+    let adv_hq_hp = l2_siege_core::rules::siege_hq_max_hp(l2_siege_core::rules::ADVANCED_HEADQUARTERS);
+    let n36_ok = base_hq_hp == 50_000 && std_hq_hp == Some(50_000) && adv_hq_hp == Some(100_000);
+    record(
+        "NEW-3.6",
+        n36_ok,
+        format!("SIEGE_HQ_BASE_MAX_HP={base_hq_hp} std={std_hq_hp:?} adv={adv_hq_hp:?} (canonical 50000/100000)"),
+    );
+
+    // NEW-3.7: Manor 5% cross-territory seller fee vs 0% home territory + treasury debit/insufficient-funds controls.
+    let base_manor_in = l2_siege_core::manor::ManorTradeInput {
+        is_crop: true,
+        amount: 10,
+        quantity: 100,
+        price: 100,
+        reward_type: 1,
+        max_adena: 10_000,
+        treasury: 10_000,
+        cross_territory: true,
+        reward_item_price: 10,
+    };
+    let cross_ok = l2_siege_core::manor::evaluate_manor_trade(&base_manor_in);
+    let home_ok = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        cross_territory: false,
+        ..base_manor_in
+    });
+    let low_treasury = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        treasury: 999,
+        ..base_manor_in
+    });
+    let n37_ok = l2_siege_core::manor::MANOR_CROSS_TERRITORY_FEE_PCT == 5
+        && cross_ok.ok
+        && cross_ok.commission == 50
+        && cross_ok.treasury_delta == -1_000
+        && cross_ok.treasury_after == 9_000
+        && home_ok.ok
+        && home_ok.commission == 0
+        && home_ok.treasury_delta == -1_000
+        && home_ok.treasury_after == 9_000
+        && !low_treasury.ok
+        && low_treasury.treasury_delta == 0
+        && low_treasury.treasury_after == 999;
+    record(
+        "NEW-3.7",
+        n37_ok,
+        format!(
+            "fee_pct={} cross_comm={} cross_delta={} home_comm={} low_treasury_ok={}",
+            l2_siege_core::manor::MANOR_CROSS_TERRITORY_FEE_PCT,
+            cross_ok.commission,
+            cross_ok.treasury_delta,
+            home_ok.commission,
+            low_treasury.ok
+        ),
+    );
+
+    // NEW-3.8: Seven Signs festival uses fixed bracket points [60,70,100,120,150] (501 offerings cannot beat stone majority).
+    let mut players_38 = BTreeMap::new();
+    players_38.insert(
+        1,
+        l2_siege_core::seven_signs::SsqPlayerRecord {
+            side: l2_siege_core::seven_signs::SIDE_DAWN,
+            seal: 1,
+            contribution: 10_000,
+            credit: 0,
+            bonus: 0,
+            count: 1,
+        },
+    );
+    let mut recs_38 = BTreeMap::new();
+    recs_38.insert(
+        0,
+        l2_siege_core::seven_signs::FestivalRecord {
+            side: l2_siege_core::seven_signs::SIDE_DUSK,
+            members: vec![2],
+            score: 501,
+        },
+    );
+    let st_38 = l2_siege_core::seven_signs::compute_standings(&players_38, &recs_38, [0; 4]);
+    let n38_ok = l2_siege_core::seven_signs::FESTIVAL_POINTS == [60, 70, 100, 120, 150]
+        && st_38.dusk.festival == 60
+        && st_38.dawn.stones == 500
+        && st_38.winner == l2_siege_core::seven_signs::SIDE_DAWN;
+    record(
+        "NEW-3.8",
+        n38_ok,
+        format!("dusk_festival={} dawn_stones={} winner={}", st_38.dusk.festival, st_38.dawn.stones, st_38.winner),
+    );
+
+    // NEW-3.9: Olympiad minimum 5 participants, +3 weekly points, 22 arenas.
+    let n39_ok = l2_siege_core::olympiad::OLYMPIAD_MIN_PARTICIPANTS == 5
+        && l2_siege_core::olympiad::OLYMPIAD_WEEKLY_POINTS == 3
+        && l2_siege_core::olympiad::OLYMPIAD_ARENA_COUNT == 22
+        && !l2_siege_core::olympiad::olympiad_queue_can_start(4, false, 5)
+        && l2_siege_core::olympiad::olympiad_queue_can_start(5, false, 5);
+    record(
+        "NEW-3.9",
+        n39_ok,
+        format!(
+            "min={} weekly={} arenas={} q4_starts={} q5_starts={}",
+            l2_siege_core::olympiad::OLYMPIAD_MIN_PARTICIPANTS,
+            l2_siege_core::olympiad::OLYMPIAD_WEEKLY_POINTS,
+            l2_siege_core::olympiad::OLYMPIAD_ARENA_COUNT,
+            l2_siege_core::olympiad::olympiad_queue_can_start(4, false, 5),
+            l2_siege_core::olympiad::olympiad_queue_can_start(5, false, 5),
+        ),
+    );
+
+    // NEW-3.12: Manor lockout window 05:55:00..06:04:59 / 19:55:00..20:04:59 (10 min) and 0.6x..10x price bounds.
+    let sec = 1_000_i64;
+    let hms = |h: i64, m: i64, s: i64| h * 3_600_000 + m * 60_000 + s * sec;
+    let inside_ok = l2_siege_core::manor::is_manor_lockout_window(hms(5, 55, 0))
+        && l2_siege_core::manor::is_manor_lockout_window(hms(6, 4, 59))
+        && l2_siege_core::manor::is_manor_lockout_window(hms(19, 55, 0))
+        && l2_siege_core::manor::is_manor_lockout_window(hms(20, 4, 59));
+    let outside_ok = !l2_siege_core::manor::is_manor_lockout_window(hms(5, 54, 59))
+        && !l2_siege_core::manor::is_manor_lockout_window(hms(6, 5, 0))
+        && !l2_siege_core::manor::is_manor_lockout_window(hms(19, 54, 59))
+        && !l2_siege_core::manor::is_manor_lockout_window(hms(20, 5, 0))
+        && !l2_siege_core::manor::is_manor_lockout_window(hms(12, 0, 0));
+    let bounds_ok = l2_siege_core::manor::manor_price_within_bounds(60, 100)
+        && !l2_siege_core::manor::manor_price_within_bounds(59, 100)
+        && l2_siege_core::manor::manor_price_within_bounds(1000, 100)
+        && !l2_siege_core::manor::manor_price_within_bounds(1001, 100);
+    let n312_ok = l2_siege_core::manor::MANOR_LOCKOUT_DURATION_MS == 10 * 60_000
+        && inside_ok
+        && outside_ok
+        && bounds_ok;
+    record(
+        "NEW-3.12",
+        n312_ok,
+        format!(
+            "lockout_ms={} inside_ok={inside_ok} outside_ok={outside_ok} bounds_0.6x_10x={bounds_ok}",
+            l2_siege_core::manor::MANOR_LOCKOUT_DURATION_MS
+        ),
+    );
+
+    // NEW-3.13: Seven Signs seal vote denominator must be total team members (incl. non-voters), not voted_total.
+    let mut players_313 = BTreeMap::new();
+    players_313.insert(
+        1,
+        l2_siege_core::seven_signs::SsqPlayerRecord {
+            side: l2_siege_core::seven_signs::SIDE_DAWN,
+            seal: 1,
+            contribution: 100,
+            credit: 0,
+            bonus: 0,
+            count: 1,
+        },
+    );
+    for id in [2_i64, 3_i64] {
+        players_313.insert(
+            id,
+            l2_siege_core::seven_signs::SsqPlayerRecord {
+                side: l2_siege_core::seven_signs::SIDE_DAWN,
+                seal: 0,
+                contribution: 100,
+                credit: 0,
+                bonus: 0,
+                count: 1,
+            },
+        );
+    }
+    let st_313 = l2_siege_core::seven_signs::compute_standings(&players_313, &BTreeMap::new(), [0; 4]);
+    let mut players_313_pos = players_313;
+    players_313_pos.insert(
+        2,
+        l2_siege_core::seven_signs::SsqPlayerRecord {
+            side: l2_siege_core::seven_signs::SIDE_DAWN,
+            seal: 1,
+            contribution: 100,
+            credit: 0,
+            bonus: 0,
+            count: 1,
+        },
+    );
+    let st_313_pos = l2_siege_core::seven_signs::compute_standings(&players_313_pos, &BTreeMap::new(), [0; 4]);
+    let dawn_s1_pct = st_313.dawn.percent[1];
+    let pos_claim_ok = st_313_pos.dawn.percent[1] == 66
+        && st_313_pos.owners[1] == l2_siege_core::seven_signs::SIDE_DAWN;
+    let n313_ok = dawn_s1_pct == 33 && st_313.owners[1] == 0 && pos_claim_ok;
+    record(
+        "NEW-3.13",
+        n313_ok,
+        format!(
+            "dawn_seal1_pct={dawn_s1_pct} owner={} pos_claim_ok={pos_claim_ok} (expected 33% unowned / 66% claimed over 3 team members)",
+            st_313.owners[1]
+        ),
+    );
+
+    // NEW-3.14: Olympiad ceil(min/3.0) point transfer (incl. asymmetric + conservation) and rolling 30d cycle duration.
+    let (d1, w1, l1) = l2_siege_core::olympiad::olympiad_point_transfer(1, 1, 3);
+    let (d4, w4, l4) = l2_siege_core::olympiad::olympiad_point_transfer(4, 4, 3);
+    let (d6, w6, l6) = l2_siege_core::olympiad::olympiad_point_transfer(6, 6, 3);
+    let (da, wa, la) = l2_siege_core::olympiad::olympiad_point_transfer(10, 1, 3);
+    let (d0, w0, l0) = l2_siege_core::olympiad::olympiad_point_transfer(0, 0, 3);
+    let ceil_ok = d1 == 1 && w1 == 2 && l1 == 0
+        && d4 == 2 && w4 == 6 && l4 == 2
+        && d6 == 2 && w6 == 8 && l6 == 4
+        && da == 1 && wa == 11 && la == 0
+        && d0 == 0 && w0 == 0 && l0 == 0;
+    let (feb_s, feb_e) = l2_siege_core::olympiad::olympiad_month_bounds_utc(1_739_577_600_000);
+    let feb_days = (feb_e - feb_s) / day;
+    record(
+        "NEW-3.14",
+        ceil_ok && feb_days == 30,
+        format!("ceil_div3_ok={ceil_ok} (d1={d1},d4={d4},d6={d6},da={da},d0={d0}) feb_2025_days={feb_days} (expected rolling 30)"),
+    );
+
+    // NEW-3.15: Seal of Ruler distance (85 ok / 86 rejected) and canonical manor max amount boundary execution.
+    let seal_d = l2_siege_core::rules::SEAL_OF_RULER_MAX_DISTANCE;
+    let seal_eff = l2_siege_core::rules::SEAL_OF_RULER_EFFECTIVE_RANGE;
+    let seal_ok = seal_d == 85
+        && seal_eff == 400
+        && l2_siege_core::rules::check_seal_of_ruler(true, true, 4, 85, true, true, true, false)
+        && !l2_siege_core::rules::check_seal_of_ruler(true, true, 4, 86, true, true, true, false);
+    let max_amt = l2_siege_core::manor::MANOR_MAX_AMOUNT;
+    let base_cap_in = l2_siege_core::manor::ManorTradeInput {
+        is_crop: false,
+        amount: max_amt,
+        quantity: max_amt + 10,
+        price: 1,
+        reward_type: 0,
+        max_adena: i64::MAX,
+        treasury: i64::MAX,
+        cross_territory: false,
+        reward_item_price: 1,
+    };
+    let trade_at_cap = l2_siege_core::manor::evaluate_manor_trade(&base_cap_in);
+    let trade_over_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        amount: max_amt + 1,
+        ..base_cap_in
+    });
+    let crop_at_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        is_crop: true,
+        reward_type: 1,
+        ..base_cap_in
+    });
+    let crop_over_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        is_crop: true,
+        reward_type: 1,
+        amount: max_amt + 1,
+        ..base_cap_in
+    });
+    let manor_cap_ok = max_amt == i32::MAX as i64
+        && trade_at_cap.ok
+        && !trade_over_cap.ok
+        && crop_at_cap.ok
+        && !crop_over_cap.ok;
+    record(
+        "NEW-3.15",
+        seal_ok && manor_cap_ok,
+        format!(
+            "seal_ok={seal_ok} (max={seal_d},eff={seal_eff}) manor_cap_ok={manor_cap_ok} (MANOR_MAX_AMOUNT={max_amt}, seed_at_cap={}, seed_over_cap={}, crop_at_cap={}, crop_over_cap={})",
+            trade_at_cap.ok, trade_over_cap.ok, crop_at_cap.ok, crop_over_cap.ok
+        ),
+    );
+
+    probes
+}
 pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDump, String> {
     if !data_dir.is_dir() {
         return Err(format!(
@@ -5716,6 +6874,11 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
     let opcodes = load_opcodes(repo_root);
     let skill_engine_capabilities = load_skill_engine_capabilities(repo_root)?;
     let teleports = load_teleports(repo_root, data_dir)?;
+    let vehicle_routes = load_vehicle_routes(repo_root)?;
+    let mut zones = zones;
+    zones.battle_zones = load_battle_zones(repo_root)?;
+    let npc_service_capabilities = load_npc_service_capabilities(repo_root, &teleports)?;
+    let ledger_probes = load_ledger_probes(&skills);
 
     let skills_active = skills.iter().filter(|s| s.category == "active").count();
     let skills_passive = skills.iter().filter(|s| s.category == "passive").count();
@@ -5727,13 +6890,15 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
         + doors.world_doors.len()
         + doors.garden_of_eva_doors.len()
         + doors.castle_doors.len();
+    // `zones_total` counts all 8 exported buckets including `battle_zones` (also reported separately).
     let zones_total = zones.towns.len()
         + zones.peace_zones.len()
         + zones.water_zones.len()
         + zones.damage_zones.len()
         + zones.poison_zones.len()
         + zones.swamp_zones.len()
-        + zones.mother_tree_zones.len();
+        + zones.mother_tree_zones.len()
+        + zones.battle_zones.len();
 
     let counts = CatalogCounts {
         items: items.len(),
@@ -5766,6 +6931,8 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
         opcodes_s2c: opcodes.server_to_client.len(),
         opcodes_s2c_ext: opcodes.server_to_client_extended.len(),
         teleports: teleports.len(),
+        vehicle_routes: vehicle_routes.len(),
+        battle_zones: zones.battle_zones.len(),
     };
 
     Ok(CatalogDump {
@@ -5790,6 +6957,9 @@ pub fn build_catalog_dump(repo_root: &Path, data_dir: &Path) -> Result<CatalogDu
         opcodes,
         skill_engine_capabilities,
         teleports,
+        vehicle_routes,
+        npc_service_capabilities,
+        ledger_probes,
     })
 }
 
@@ -5904,6 +7074,9 @@ mod tests {
             "opcodes",
             "skillEngineCapabilities",
             "teleports",
+            "vehicleRoutes",
+            "npcServiceCapabilities",
+            "ledgerProbes",
         ] {
             assert!(parsed.get(key).is_some(), "missing top-level key `{key}`");
         }
@@ -6256,6 +7429,76 @@ mod tests {
             .find(|it| it["selfId"] == 6611)
             .expect("Infinity Blade (6611)");
         assert_eq!(hero_wpn["destruct"], Value::Bool(false), "Hero weapon 6611 must not be destructible");
+
+        // v8 additive catalog sections: vehicleRoutes, zones.battleZones, npcServiceCapabilities, ledgerProbes.
+        let vehicles = parsed["vehicleRoutes"].as_array().expect("vehicleRoutes array");
+        assert_eq!(vehicles.len(), 4, "expected 4 registered boat routes, got {vehicles:?}");
+        assert_eq!(res.counts.vehicle_routes, 4);
+
+        let battle_zones = parsed["zones"]["battleZones"]
+            .as_array()
+            .expect("zones.battleZones array");
+        assert_eq!(battle_zones.len(), 6, "expected 6 battle zones");
+        assert_eq!(res.counts.battle_zones, 6);
+        for bz in battle_zones {
+            assert!(
+                bz["outline"].as_array().is_some_and(|a| a.len() >= 4),
+                "battle zone missing polygon outline: {bz}"
+            );
+        }
+
+        let npc_caps = &parsed["npcServiceCapabilities"];
+        let priests: BTreeSet<u64> = npc_caps["templePriestIds"]
+            .as_array()
+            .expect("templePriestIds")
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect();
+        assert!(priests.contains(&7022) && priests.contains(&7680), "temple priests 7022/7680 missing");
+        let wh_excl: BTreeSet<u64> = npc_caps["warehouseNpcIdsExcluded"]
+            .as_array()
+            .expect("warehouseNpcIdsExcluded")
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect();
+        assert!(wh_excl.contains(&8225), "8225 must be excluded from warehouse talk");
+        let tp_direct: BTreeSet<u64> = npc_caps["directTalkTeleporterNpcIds"]
+            .as_array()
+            .expect("directTalkTeleporterNpcIds")
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect();
+        assert!(tp_direct.contains(&8692) && tp_direct.contains(&8695), "priest_side IDs missing");
+        assert!(!tp_direct.contains(&4361), "skill ID 4361 must not leak from seven_signs.rs");
+
+        // Structural validation of pure-core ledger probes (no brittle snapshot lists).
+        let probes = parsed["ledgerProbes"].as_object().expect("ledgerProbes object");
+        assert!(!probes.is_empty(), "expected non-empty pure-core ledgerProbes");
+        for (pid, entry) in probes {
+            assert!(entry["passed"].is_boolean(), "probe {pid} missing bool `passed`");
+            assert!(
+                entry["detail"].as_str().is_some_and(|d| !d.trim().is_empty()),
+                "probe {pid} missing non-empty `detail`"
+            );
+        }
+        let p36 = probes.get("NEW-3.6").expect("NEW-3.6 probe present");
+        let expected_ok = l2_siege_core::rules::SIEGE_HQ_BASE_MAX_HP == 50_000
+            && l2_siege_core::rules::siege_hq_max_hp(
+                l2_siege_core::rules::ADVANCED_HEADQUARTERS,
+            ) == Some(100_000);
+        assert_eq!(
+            p36["passed"],
+            Value::Bool(expected_ok),
+            "NEW-3.6 probe must match live l2-siege-core HQ HP rule"
+        );
+        for passing_id in ["P1-03", "P1-12", "P1-M04", "NEW-1.7", "NEW-2.8", "NEW-2.10", "NEW-3.2", "NEW-3.3", "NEW-3.5", "NEW-3.7", "NEW-3.8", "NEW-3.9"] {
+            assert_eq!(
+                probes.get(passing_id).and_then(|e| e["passed"].as_bool()),
+                Some(true),
+                "passing pure-core probe {passing_id} must evaluate true: {:?}",
+                probes.get(passing_id)
+            );
+        }
 
         // Byte-exact determinism check across two independent runs.
         let out_path2 = std::env::temp_dir().join(format!("l2solo_catalog_test2_{unique}.json"));
@@ -6679,5 +7922,182 @@ const EXPAND_STORAGE_SKILL_ID: i32 = 1371;
                 "dummy uncalled fn / unused field must not emit operate cond `{forbid_cond}`"
             );
         }
+    }
+
+    #[test]
+    fn v8_catalog_loaders_fail_loudly_on_missing_or_malformed_sources() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("l2solo_v8_neg_{unique}"));
+        let _guard = TempDirGuard(tmp.clone());
+        let gs = tmp.join("crates/l2-server/src/game_server");
+        let wd = tmp.join("crates/l2-world-data/src");
+        fs::create_dir_all(&gs).expect("mkdir gs");
+        fs::create_dir_all(&wd).expect("mkdir wd");
+
+        // Missing vehicles.rs fails loudly
+        assert!(load_vehicle_routes(&tmp).is_err());
+
+        // Malformed BoatDef missing leg_ab.name fails loudly (never defaults to "")
+        fs::write(
+            gs.join("vehicles.rs"),
+            r#"
+const BOAT_TEST_ID: i32 = 600_001;
+const STATIONS_TEST: &[StationDef] = &[StationDef { x: 0 }];
+const BOAT_DEFS: &[BoatDef] = &[BoatDef {
+    object_id: BOAT_TEST_ID,
+    stations: STATIONS_TEST,
+    leg_ab: BoatLegDef { ticket_id: None },
+    leg_ba: BoatLegDef { name: "Back" },
+}];
+"#,
+        )
+        .expect("write bad vehicles.rs");
+        assert!(
+            load_vehicle_routes(&tmp).is_err_and(|e| e.contains("leg_ab")),
+            "expected explicit error on missing leg_ab.name"
+        );
+
+        // Battle zone with < 3 vertices fails loudly
+        fs::write(
+            wd.join("zones.rs"),
+            r#"
+const GIRAN_ARENA_BOUNDS: ArenaBounds = ArenaBounds { min_x: 0, max_x: 1, min_y: 0, max_y: 1, min_z: 0, max_z: 1 };
+const GIRAN_ARENA_OUTLINE: &[ZonePoint] = &[ZonePoint { x: 0, y: 0 }, ZonePoint { x: 1, y: 1 }];
+"#,
+        )
+        .expect("write bad zones.rs");
+        assert!(
+            load_battle_zones(&tmp).is_err_and(|e| e.contains("at least 3")),
+            "expected error on < 3 polygon vertices"
+        );
+
+        // Missing seven_signs.rs / priest_side fails loudly (never swallowed)
+        fs::write(
+            gs.join("npc_dialog.rs"),
+            r#"impl BypassCommand { fn parse(command: &str) -> Option<Self> { match command { "html" => Some(Self::Html), _ => None } } }"#,
+        )
+        .expect("write npc_dialog.rs");
+        fs::write(
+            gs.join("admin.rs"),
+            "const TEMPLE_PRIEST_IDS: &[u32] = &[7022]; const EXTRA_SKILL_TRAINER_IDS: &[u32] = &[]; fn is_guild_master_npc() {}",
+        )
+        .expect("write admin.rs");
+        assert!(
+            load_npc_service_capabilities(&tmp, &[]).is_err(),
+            "missing seven_signs.rs must fail loudly"
+        );
+        fs::write(
+            gs.join("seven_signs.rs"),
+            "fn unrelated() {}",
+        )
+        .expect("write bad seven_signs.rs");
+        assert!(
+            load_npc_service_capabilities(&tmp, &[]).is_err_and(|e| e.contains("priest_side")),
+            "missing priest_side must fail loudly"
+        );
+
+        // Missing BypassCommand::parse fails loudly
+        fs::write(gs.join("npc_dialog.rs"), "fn unrelated() {}").expect("write bad npc_dialog.rs");
+        assert!(
+            load_npc_service_capabilities(&tmp, &[]).is_err_and(|e| e.contains("BypassCommand::parse")),
+            "missing BypassCommand::parse must fail loudly"
+        );
+
+        // Missing TEMPLE_PRIEST_IDS fails loudly
+        fs::write(
+            gs.join("npc_dialog.rs"),
+            r#"impl BypassCommand { fn parse(command: &str) -> Option<Self> { match command { "html" => Some(Self::Html), _ => None } } }"#,
+        )
+        .expect("restore npc_dialog.rs");
+        fs::write(gs.join("admin.rs"), "fn unrelated() {}").expect("write bad admin.rs");
+        assert!(
+            load_npc_service_capabilities(&tmp, &[]).is_err_and(|e| e.contains("TEMPLE_PRIEST_IDS")),
+            "missing TEMPLE_PRIEST_IDS must fail loudly"
+        );
+
+        // Inverted Z bounds fail loudly
+        let valid_arenas = r#"
+const GIRAN_ARENA_BOUNDS: ArenaBounds = ArenaBounds { min_x: 0, max_x: 10, min_y: 0, max_y: 10, min_z: 5, max_z: 1 };
+const GIRAN_ARENA_OUTLINE: &[ZonePoint] = &[ZonePoint { x: 0, y: 0 }, ZonePoint { x: 10, y: 0 }, ZonePoint { x: 10, y: 10 }, ZonePoint { x: 0, y: 10 }];
+"#;
+        fs::write(wd.join("zones.rs"), valid_arenas).expect("write inverted z zones.rs");
+        assert!(
+            load_battle_zones(&tmp).is_err_and(|e| e.contains("inverted Z")),
+            "inverted Z bounds must fail loudly"
+        );
+
+        // Disagreeing ArenaBounds fails loudly
+        let bad_bounds = r#"
+const GIRAN_ARENA_BOUNDS: ArenaBounds = ArenaBounds { min_x: 1, max_x: 10, min_y: 0, max_y: 10, min_z: 0, max_z: 10 };
+const GIRAN_ARENA_OUTLINE: &[ZonePoint] = &[ZonePoint { x: 0, y: 0 }, ZonePoint { x: 10, y: 0 }, ZonePoint { x: 10, y: 10 }, ZonePoint { x: 0, y: 10 }];
+"#;
+        fs::write(wd.join("zones.rs"), bad_bounds).expect("write disagreeing bounds zones.rs");
+        assert!(
+            load_battle_zones(&tmp).is_err_and(|e| e.contains("disagrees")),
+            "disagreeing ArenaBounds must fail loudly"
+        );
+
+        // Unregistered *_PVP_OUTLINE const fails loudly when all 6 known specs match
+        let real_zones = fs::read_to_string(workspace_root().join("crates/l2-world-data/src/zones.rs"))
+            .expect("read real zones.rs");
+        let extra = format!(
+            "{real_zones}\nconst CUSTOM_PVP_OUTLINE: &[ZonePoint] = &[ZonePoint {{ x: 0, y: 0 }}, ZonePoint {{ x: 1, y: 0 }}, ZonePoint {{ x: 0, y: 1 }}];\n"
+        );
+        fs::write(wd.join("zones.rs"), extra).expect("write extra arena outline zones.rs");
+        assert!(
+            load_battle_zones(&tmp).is_err_and(|e| e.contains("unregistered arena outline")),
+            "unregistered *_PVP_OUTLINE const must fail loudly"
+        );
+
+        // Duplicate BoatDef object_id and zero-station boat fail loudly
+        fs::write(
+            gs.join("vehicles.rs"),
+            r#"
+const BOAT_A_ID: i32 = 600_001;
+const STATIONS_EMPTY: &[StationDef] = &[];
+const BOAT_DEFS: &[BoatDef] = &[BoatDef {
+    object_id: BOAT_A_ID,
+    stations: STATIONS_EMPTY,
+    leg_ab: BoatLegDef { name: "A" },
+    leg_ba: BoatLegDef { name: "B" },
+}];
+"#,
+        )
+        .expect("write zero-station vehicles.rs");
+        assert!(
+            load_vehicle_routes(&tmp).is_err_and(|e| e.contains("zero stations")),
+            "zero-station BoatDef must fail loudly"
+        );
+        fs::write(
+            gs.join("vehicles.rs"),
+            r#"
+const BOAT_A_ID: i32 = 600_001;
+const STATIONS_ONE: &[StationDef] = &[StationDef { x: 0 }];
+const BOAT_DEFS: &[BoatDef] = &[
+    BoatDef { object_id: BOAT_A_ID, stations: STATIONS_ONE, leg_ab: BoatLegDef { name: "A" }, leg_ba: BoatLegDef { name: "B" } },
+    BoatDef { object_id: BOAT_A_ID, stations: STATIONS_ONE, leg_ab: BoatLegDef { name: "C" }, leg_ba: BoatLegDef { name: "D" } },
+];
+"#,
+        )
+        .expect("write dup BoatDef vehicles.rs");
+        assert!(
+            load_vehicle_routes(&tmp).is_err_and(|e| e.contains("duplicate BoatDef")),
+            "duplicate BoatDef object_id must fail loudly"
+        );
+
+        // extract_bypass_verbs_from_str requires whitespace after `-h`
+        let mut verbs = BTreeSet::new();
+        extract_bypass_verbs_from_str("bypass -hhtml foo bypass -h buy-shop", &mut verbs);
+        assert!(verbs.contains("buy-shop"));
+        assert!(!verbs.contains("html"));
     }
 }
