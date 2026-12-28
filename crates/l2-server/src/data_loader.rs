@@ -373,6 +373,18 @@ pub struct NpcSpawnArea {
     pub spawns: Vec<NpcSpawnDef>,
 }
 
+/// Mutually exclusive `random_spawn` maker group (`data/Npcs/Spawns/c4_random_spawn_chests.json`).
+///
+/// Up to `maximum_npc` simultaneous instances are kept alive/pending across `candidates`
+/// (e.g. Treasure Box vs Mimic), re-rolling among eligible candidates on respawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RandomSpawnGroupDef {
+    pub self_id: String,
+    pub maximum_npc: u32,
+    pub bounds: Vec<NpcTerritoryBound>,
+    pub candidates: Vec<NpcSpawnDef>,
+}
+
 /// Static minion spawn group for a Grand Boss, raid boss, or group leader.
 #[derive(Debug, Clone)]
 pub struct MinionGroupDef {
@@ -915,6 +927,10 @@ pub struct LoadedWorldData {
     pub sepulcher_spawns: Vec<NpcSpawnArea>,
     /// Seven Signs event-scoped dynamic spawn blueprints (`data/Npcs/Spawns/c4_ssq_dynamic.json`).
     pub ssq_dynamic_spawns: Vec<NpcSpawnArea>,
+    /// Mutually exclusive `random_spawn` chest/mimic maker groups (`data/Npcs/Spawns/c4_random_spawn_chests.json`).
+    pub random_spawn_chests: Vec<RandomSpawnGroupDef>,
+    /// Dynamic siege/agit/on-demand/SSQ-emblem spawn blueprints (`data/Npcs/Spawns/c4_world_town_siege_extras.json`).
+    pub dynamic_world_extra_spawns: Vec<NpcSpawnArea>,
     /// C4 town and peace-zone polygons (`data/World/c4_town_zones.json`).
     pub zones: l2_world_data::zones::ZoneIndex,
     /// C4 water zone volumes (`data/World/c4_water_zones.json`).
@@ -1094,6 +1110,8 @@ impl fmt::Debug for LoadedWorldData {
             .field("skill_defs_len", &self.skill_defs.len())
             .field("npc_templates_len", &self.npc_templates.len())
             .field("npc_spawns_len", &self.npc_spawns.len())
+            .field("random_spawn_chests_len", &self.random_spawn_chests.len())
+            .field("dynamic_world_extra_spawns_len", &self.dynamic_world_extra_spawns.len())
             .field("weapon_sa_len", &self.weapon_sa.len())
             .field("water_zones_len", &self.water_zones.len())
             .field("env_zones_len", &self.env_zones.total_len())
@@ -1162,6 +1180,8 @@ impl LoadedWorldData {
         let rift_room_spawns = load_rift_room_spawns(data_dir)?;
         let sepulcher_spawns = load_sepulcher_spawns(data_dir)?;
         let ssq_dynamic_spawns = load_ssq_dynamic_spawns(data_dir)?;
+        let random_spawn_chests = load_random_spawn_chests(data_dir)?;
+        let dynamic_world_extra_spawns = load_dynamic_world_extra_spawns(data_dir)?;
         let (seven_signs_npcs, seven_signs_catalog) =
             load_seven_signs_npcs(data_dir, &mut npc_templates, &npc_spawns)?;
         apply_festival_monster_clans(&npc_templates, &mut npc_clans);
@@ -1274,6 +1294,8 @@ impl LoadedWorldData {
             rift_room_spawns,
             sepulcher_spawns,
             ssq_dynamic_spawns,
+            random_spawn_chests,
+            dynamic_world_extra_spawns,
             zones,
             water_zones,
             env_zones,
@@ -1809,6 +1831,8 @@ impl LoadedWorldData {
             rift_room_spawns: Vec::new(),
             sepulcher_spawns: Vec::new(),
             ssq_dynamic_spawns: Vec::new(),
+            random_spawn_chests: Vec::new(),
+            dynamic_world_extra_spawns: Vec::new(),
             zones: l2_world_data::zones::ZoneIndex::default(),
             water_zones: Vec::new(),
             env_zones: l2_world_data::zones::EnvironmentalZones::default(),
@@ -7569,6 +7593,32 @@ pub fn load_npc_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadErr
                 }
             }
         }
+        // Static world/town/quest/doorman/day spawns from `c4_world_town_siege_extras.json`
+        // (dynamic siege/agit/on-demand/SSQ-emblem entries load separately).
+        let extras_path = spawns_dir.join("c4_world_town_siege_extras.json");
+        if extras_path.exists() {
+            if let Some(arr) = read_json_file(&extras_path)?.as_array() {
+                let static_only: Vec<JsonValue> = arr
+                    .iter()
+                    .filter(|a| a.get("dynamic").and_then(JsonValue::as_bool) != Some(true))
+                    .cloned()
+                    .collect();
+                parse_spawn_areas(&static_only, &mut out);
+            }
+        }
+        // Non-random night-only chest spawns from `c4_random_spawn_chests.json`
+        // (`randomSpawn: true` groups load separately into `random_spawn_chests`).
+        let chests_path = spawns_dir.join("c4_random_spawn_chests.json");
+        if chests_path.exists() {
+            if let Some(arr) = read_json_file(&chests_path)?.as_array() {
+                let static_only: Vec<JsonValue> = arr
+                    .iter()
+                    .filter(|a| a.get("randomSpawn").and_then(JsonValue::as_bool) != Some(true))
+                    .cloned()
+                    .collect();
+                parse_spawn_areas(&static_only, &mut out);
+            }
+        }
     }
     let quest_npcs_path = data_dir.join("Pets").join("c4-quest-npcs.json");
     if quest_npcs_path.exists() {
@@ -7677,6 +7727,116 @@ pub fn load_ssq_dynamic_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, Dat
             path: p,
             message: format!(
                 "expected 136 non-empty Seven Signs dynamic spawn areas, found {}",
+                out.len()
+            ),
+        });
+    }
+    Ok(out)
+}
+
+/// Loads mutually exclusive `random_spawn` chest/mimic maker groups from
+/// `data/Npcs/Spawns/c4_random_spawn_chests.json`. Kept separate from static
+/// `npc_spawns` so Treasure Boxes and Mimics never statically double-spawn.
+pub fn load_random_spawn_chests(
+    data_dir: &Path,
+) -> Result<Vec<RandomSpawnGroupDef>, DataLoadError> {
+    let p = data_dir
+        .join("Npcs")
+        .join("Spawns")
+        .join("c4_random_spawn_chests.json");
+    if !p.exists() {
+        return Err(DataLoadError::Io {
+            path: p,
+            message: "required random_spawn chests catalog is missing".to_string(),
+        });
+    }
+    let val = read_json_file(&p)?;
+    let Some(arr) = val.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of spawn areas".to_string(),
+        });
+    };
+    let mut out = Vec::new();
+    for raw in arr {
+        if raw.get("randomSpawn").and_then(JsonValue::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(max_npc) = raw
+            .get("maximumNpc")
+            .and_then(JsonValue::as_u32)
+            .filter(|&n| n > 0)
+        else {
+            return Err(DataLoadError::InvalidSchema {
+                path: p,
+                message: "randomSpawn area missing positive maximumNpc".to_string(),
+            });
+        };
+        let mut parsed = Vec::with_capacity(1);
+        parse_spawn_areas(std::slice::from_ref(raw), &mut parsed);
+        let Some(area) = parsed.into_iter().next() else {
+            return Err(DataLoadError::InvalidSchema {
+                path: p,
+                message: "randomSpawn area has no valid spawn candidates".to_string(),
+            });
+        };
+        if area.bounds.len() < 3 {
+            return Err(DataLoadError::InvalidSchema {
+                path: p,
+                message: format!("randomSpawn area '{}' has fewer than 3 bounds", area.self_id),
+            });
+        }
+        out.push(RandomSpawnGroupDef {
+            self_id: area.self_id,
+            maximum_npc: max_npc,
+            bounds: area.bounds,
+            candidates: area.spawns,
+        });
+    }
+    if out.is_empty() {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected non-empty randomSpawn chest maker groups".to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// Loads event/siege/on-demand dynamic spawn blueprints (`"dynamic": true`) from
+/// `data/Npcs/Spawns/c4_world_town_siege_extras.json`. Kept separate from static
+/// `npc_spawns` so siege guards, exit cubes, and SSQ emblems never spawn at boot.
+pub fn load_dynamic_world_extra_spawns(
+    data_dir: &Path,
+) -> Result<Vec<NpcSpawnArea>, DataLoadError> {
+    let p = data_dir
+        .join("Npcs")
+        .join("Spawns")
+        .join("c4_world_town_siege_extras.json");
+    if !p.exists() {
+        return Err(DataLoadError::Io {
+            path: p,
+            message: "required world/town/siege extras spawn catalog is missing".to_string(),
+        });
+    }
+    let val = read_json_file(&p)?;
+    let Some(arr) = val.as_array() else {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: "expected top-level JSON array of spawn areas".to_string(),
+        });
+    };
+    let dynamic_only: Vec<JsonValue> = arr
+        .iter()
+        .filter(|a| a.get("dynamic").and_then(JsonValue::as_bool) == Some(true))
+        .cloned()
+        .collect();
+    let mut out = Vec::with_capacity(dynamic_only.len());
+    parse_spawn_areas(&dynamic_only, &mut out);
+    if out.is_empty() || out.iter().any(|a| a.spawns.is_empty()) {
+        return Err(DataLoadError::InvalidSchema {
+            path: p,
+            message: format!(
+                "expected non-empty dynamic extra spawn areas, found {}",
                 out.len()
             ),
         });
@@ -8124,7 +8284,9 @@ mod tests {
         // + 600 enchanted summon templates (13253..=13852) in summons.json = 4,533.
         // + 1,048 active C4 NPC templates in c4_missing_active_npcs.json = 5,581.
         // + 8 fishing monster templates (13245..=13252) = 5,589.
-        assert_eq!(world.npc_templates.len(), 5589);
+        // + 33 templates in c4_missing_active_npcs.json (860 Seal Angel + 32 Innadril/Goddard
+        //   castle lord/guard/doorman templates) = 5,622.
+        assert_eq!(world.npc_templates.len(), 5622);
         // Added quest NPCs must carry collision.size (not silently fall back to 16.0).
         for &(id, expected_size) in &[
             (8147_u32, 19.7_f64),
@@ -8502,10 +8664,11 @@ mod tests {
         // (+4 race bonus stat: beast/construct/plant = 1,242; +1 undead = 1,045).
         // + 50 Festival monster templates (12622..=12671) carrying traits.race = "humanoid" = 4,108
         // + 1 exit gatekeeper template (8112) carrying traits.race = "undead" = 4,109
-        // (race_stat stays 1,242; +1 undead = 1,046).
+        // + 33 templates in c4_missing_active_npcs.json (1 divine + 27 castle_guard + 5 human) = 4,142
+        // (race_stat stays 1,242; undead stays 1,046).
         assert_eq!(
             templates.iter().filter(|t| !t.race.is_empty()).count(),
-            4109,
+            4142,
             "templates with traits.race"
         );
         assert_eq!(
@@ -9150,6 +9313,111 @@ mod tests {
             load_ssq_dynamic_spawns(&dir),
             Err(DataLoadError::InvalidSchema { .. })
         ));
+        std::fs::write(spawns_dir.join("c4_random_spawn_chests.json"), "[]").unwrap();
+        std::fs::write(spawns_dir.join("c4_world_town_siege_extras.json"), "[]").unwrap();
+        assert!(matches!(
+            load_random_spawn_chests(&dir),
+            Err(DataLoadError::InvalidSchema { .. })
+        ));
+        assert!(matches!(
+            load_dynamic_world_extra_spawns(&dir),
+            Err(DataLoadError::InvalidSchema { .. })
+        ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave3_world_extras_random_chests_and_handoffs_load_cleanly() {
+        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world = LoadedWorldData::load_from_dir(&data_dir).expect("load real data dir");
+
+        assert_eq!(world.random_spawn_chests.len(), 851);
+        assert_eq!(world.dynamic_world_extra_spawns.len(), 219);
+
+        // Zero missing templates and normalized heading across all static + dynamic + random spawns.
+        let mut count_8530 = 0u32;
+        for area in world
+            .npc_spawns
+            .iter()
+            .chain(world.dynamic_world_extra_spawns.iter())
+        {
+            for sp in &area.spawns {
+                if sp.self_id == 8530 {
+                    count_8530 += sp.total.max(1);
+                }
+                if area.self_id.starts_with("c4_extra:") {
+                    assert!(
+                        world.npc_templates.contains_key(&sp.self_id),
+                        "missing template {} in {}",
+                        sp.self_id,
+                        area.self_id
+                    );
+                    for c in &sp.coords {
+                        assert!(
+                            (0..65536).contains(&c.head),
+                            "unnormalized head {} for {} in {}",
+                            c.head,
+                            sp.self_id,
+                            area.self_id
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(count_8530, 1, "Rust Box1 (8530) must be deduplicated to total == 1");
+        for g in &world.random_spawn_chests {
+            assert!(g.maximum_npc > 0);
+            assert!(g.bounds.len() >= 3);
+            for cand in &g.candidates {
+                assert!(
+                    world.npc_templates.contains_key(&cand.self_id),
+                    "missing chest/mimic template {} in {}",
+                    cand.self_id,
+                    g.self_id
+                );
+            }
+        }
+
+        // Dynamic siege/on-demand/emblem NPCs must NOT leak into static npc_spawns.
+        let static_ids: HashSet<u32> = world
+            .npc_spawns
+            .iter()
+            .flat_map(|a| a.spawns.iter().map(|s| s.self_id))
+            .collect();
+        for dyn_id in [8170_u32, 8171, 8759, 12009, 12038, 12534, 12565, 12572, 12793] {
+            assert!(
+                !static_ids.contains(&dyn_id),
+                "dynamic NPC {dyn_id} must not spawn statically at boot"
+            );
+        }
+        assert!(static_ids.contains(&8387), "day_kurstin (8387) must load into static npc_spawns");
+        assert!(static_ids.contains(&8061), "gludio_smith (8061) must load into static npc_spawns");
+        assert!(static_ids.contains(&8068), "gludio_keeper (8068) must load into static npc_spawns");
+
+        // Handoffs: 13187..=13192 are Citizen; 860 Seal Angel present; Anakazel/Halisha/Sepulcher mobile mobs hostile.
+        for id in 13187..=13192_u32 {
+            let t = world.npc_templates.get(&id).expect("sepulcher keeper template");
+            assert_eq!(t.kind, "Citizen", "expected {id} to be Citizen");
+            assert!(!t.hostile, "expected {id} to be non-hostile");
+        }
+        let seal_angel = world.npc_templates.get(&860).expect("860 Seal Angel template");
+        assert_eq!(seal_angel.kind, "Monster");
+        assert_eq!(seal_angel.level, 73);
+        assert!(seal_angel.hostile);
+        assert_eq!(seal_angel.race, "divine");
+        for id in (10333..=10338_u32).chain([10339, 10342, 10346, 10349, 12955, 13047, 13065]) {
+            assert!(
+                world.npc_templates.get(&id).expect("template").hostile,
+                "expected {id} to be hostile"
+            );
+        }
+        assert!(
+            !world.npc_templates.get(&13031).expect("controller 13031").hostile,
+            "immobile room controller 13031 must stay non-hostile"
+        );
+        assert!(
+            !world.npc_templates.get(&13091).expect("treasure box 13091").hostile,
+            "halisha_treasurebox 13091 must stay non-hostile"
+        );
     }
 }

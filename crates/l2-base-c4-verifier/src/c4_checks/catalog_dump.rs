@@ -125,6 +125,8 @@ const NPC_SPAWN_FILES: &[&str] = &[
     "c4_monrace_npcs.json",
     "c4_four_sepulchers.json",
     "c4_ssq_dynamic.json",
+    "c4_world_town_siege_extras.json",
+    "c4_random_spawn_chests.json",
 ];
 
 const LATE_TOWN_NPC_SYNTHETIC: &[(u32, &str, &str, &str, i32, i32, i32)] = &[
