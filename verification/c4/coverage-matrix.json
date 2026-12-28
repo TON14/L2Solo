@@ -7902,8 +7902,8 @@
       "area": "Zones and region boundaries",
       "title": "Giran Arena cuboid zone (L2Solo extension; C4/Lisvus arenaZones 11010)",
       "inScope": true,
-      "formula": "isInside(x,y,z): finite x/y/z && 72496<=x<=73472 && 142272<=y<=143248 && -3800<=z<=-3600; restart=(73890,142656,-3778); npc=(73579,142709,-3768)",
-      "model": "Giran Arena cuboid: exact bounds (72496..73472, 142272..143248, -3800..-3600), corner/outside cases and restart/NPC coordinates proved in C4Spec/WorldRules.lean; the general AABB predicate iff (aabbContains_iff) and arena bound iff (aabbContains_giranArena_iff) are owned by arena.giran_zone (cross-referenced). Runtime arena zone registration/duel interaction is covered by arena.* rules.",
+      "formula": "isInside(x,y,z): finite x/y/z && 72496<=x<=73472 && 142272<=y<=143248 && -3850<=z<=-3350; restart=(73890,142656,-3778); npc=(73579,142709,-3768)",
+      "model": "Giran Arena cuboid: exact bounds (72496..73472, 142272..143248, -3850..-3350), corner/outside cases and restart/NPC coordinates proved in C4Spec/WorldRules.lean; the general AABB predicate iff (aabbContains_iff) and arena bound iff (aabbContains_giranArena_iff) are owned by arena.giran_zone (cross-referenced). Runtime arena zone registration/duel interaction is covered by arena.* rules.",
       "c4Authority": "Lisvus arenaZones.xml zone 11010 geometry > pre-cutover GiranArena.js; L2Solo extension (no C4 formal duel)",
       "semanticOwner": "l2-world-data arena zone data (future) + D5 arena extension",
       "publicCitations": [
@@ -12184,7 +12184,7 @@
       "area": "Duel and arena rules",
       "title": "Giran Arena zone, restart point and manager data (L2Solo extension)",
       "inScope": true,
-      "formula": "isInside(x,y,z) = finite && 72496<=x<=73472 && 142272<=y<=143248 && -3800<=z<=-3600; RESTART=(73890,142656,-3778); NPC=(73579,142709,-3768); manager 8225",
+      "formula": "isInside(x,y,z) = finite && 72496<=x<=73472 && 142272<=y<=143248 && -3850<=z<=-3350; RESTART=(73890,142656,-3778); NPC=(73579,142709,-3768); manager 8225",
       "model": "Giran Arena zone: general inclusive AABB containment iff (aabbContains_iff) and the exact arena bound iff (aabbContains_giranArena_iff) proved in C4Spec/WorldRules.lean; the arena bounds/known/restart/NPC values are owned by zone.arena_giran (cross-referenced). Runtime arena zone registration/duel checks are integration-owned (limit).",
       "c4Authority": "Lisvus arenaZones.xml zone 11010 geometry > pre-cutover GiranArena.js; L2Solo extension (no C4 formal duel)",
       "semanticOwner": "D4 world-data arena zone data (future) + D5 arena extension",
@@ -36559,7 +36559,7 @@
           "MANA_HOT"
         ]
       },
-      "dataAudit": "Actual oracle-vector coverage: oracle-vectors/skill-restore.json (19 vectors): hot-tick-1229, hot-tick-1256, hot-tick-2001, hot-tick-2002, hot-tick-2031, hot-tick-2032, hot-tick-2037, hot-tick-4097, hot-tick-4210, hot-tick-4784, hot-tick-4785, hot-tick-4786, hot-tick-4788, manahot-tick-2003, tick-schedule-hot-schedule, tick-schedule-hot-partial, tick-schedule-manahot-schedule, tick-schedule-hot-cap, tick-schedule-hot-stalled-once-per-tick. Provenance/method/citation ids are recorded per vector in the file and citations.json; expected values come from the reference formulas, pinned reference data or pre-cutover JS as stated there.",
+      "dataAudit": "Actual oracle-vector coverage: oracle-vectors/skill-restore.json (18 vectors): hot-tick-1229, hot-tick-1256, hot-tick-2001, hot-tick-2002, hot-tick-2031, hot-tick-2032, hot-tick-2037, hot-tick-4097, hot-tick-4210, hot-tick-4784, hot-tick-4785, hot-tick-4786, hot-tick-4788, tick-schedule-hot-schedule, tick-schedule-hot-partial, tick-schedule-manahot-schedule, tick-schedule-hot-cap, tick-schedule-hot-stalled-once-per-tick. Provenance/method/citation ids are recorded per vector in the file and citations.json; expected values come from the reference formulas, pinned reference data or pre-cutover JS as stated there.",
       "gapStatus": "partial",
       "gapNotes": "Fixed/array/power amount resolution, tick-count identity, stalled-once, final-tick and clamp known outcomes are proved on the shared Effects tick engine. Party/ally fanout is collapsed to self (#331), item-skill/potion reachability is missing, tick state is not persisted and healHot immediate part is R-D3b-6 (#293 items 3/4/10).",
       "owner": "cov-d3",
@@ -36663,7 +36663,7 @@
           "resolve"
         ]
       },
-      "dataAudit": "Actual oracle-vector coverage: oracle-vectors/skill-restore.json (16 vectors): item-skill-65, item-skill-725, item-skill-726, item-skill-736, item-skill-737, item-skill-1060, item-skill-1061, item-skill-1062, item-skill-1538, item-skill-1539, item-skill-1540, item-skill-5587, item-skill-audit-totals, item-use-potion-hot-2031, item-use-potion-fail-no-consume, item-use-potion-success-consume-one. Provenance/method/citation ids are recorded per vector in the file and citations.json; expected values come from the reference formulas, pinned reference data or pre-cutover JS as stated there.",
+      "dataAudit": "Actual oracle-vector coverage: oracle-vectors/skill-restore.json (13 vectors): item-skill-729, item-skill-736, item-skill-737, item-skill-1060, item-skill-1061, item-skill-1538, item-skill-1539, item-skill-1540, item-skill-5587, item-skill-audit-totals, item-use-potion-hot-2031, item-use-potion-fail-no-consume, item-use-potion-success-consume-one. Provenance/method/citation ids are recorded per vector in the file and citations.json; expected values come from the reference formulas, pinned reference data or pre-cutover JS as stated there.",
       "gapStatus": "open",
       "gapNotes": "Catalog lookup/ids/consume flags, consume conservation/failure preservation, at-most-one consumption and hot potion 2031 total are proved. Full 431-row catalog, item counts/handlers, dispatch execution order, packets and the absent hot item-skill caller remain vector/runtime-pinned (#331, #293 item 1).",
       "owner": "cov-d3",

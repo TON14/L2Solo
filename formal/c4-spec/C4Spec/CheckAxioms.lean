@@ -5021,6 +5021,7 @@ import C4Spec.WeaponSets
 #print axioms C4Spec.Proofs.WorldRules.giranArena_upper_corner_inside
 #print axioms C4Spec.Proofs.WorldRules.giranArena_outside_x
 #print axioms C4Spec.Proofs.WorldRules.giranArena_outside_z
+#print axioms C4Spec.Proofs.WorldRules.giranArena_below_z
 #print axioms C4Spec.Proofs.WorldRules.giranArena_restart_value
 #print axioms C4Spec.Proofs.WorldRules.giranArena_npc_value
 #print axioms C4Spec.Proofs.WorldRules.waterContains_npoly_upper_edge_excluded
