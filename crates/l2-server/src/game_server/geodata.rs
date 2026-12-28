@@ -851,7 +851,7 @@ impl NativeGeodata {
         let start_ry = l2_geodata_core::region_y_of(from.1);
         let end_rx = l2_geodata_core::region_x_of(to.0);
         let end_ry = l2_geodata_core::region_y_of(to.1);
-        let mut clear = true;
+        let mut clear = !self.world.fail_closed_missing_regions();
         if self.ensure_region_inner(start_rx, start_ry, false)
             && self.ensure_region_inner(end_rx, end_ry, false)
         {
@@ -908,8 +908,8 @@ impl NativeGeodata {
         let start_ry = l2_geodata_core::region_y_of(from.1);
         let end_rx = l2_geodata_core::region_x_of(to.0);
         let end_ry = l2_geodata_core::region_y_of(to.1);
-        let mut can_walk = true;
-        let mut end_pos = to;
+        let mut can_walk = !self.world.fail_closed_missing_regions();
+        let mut end_pos = if can_walk { to } else { from };
         if self.ensure_region_inner(start_rx, start_ry, false)
             && self.ensure_region_inner(end_rx, end_ry, false)
         {
@@ -1071,6 +1071,166 @@ impl NativeGeodata {
         }
         self.record_perf_since(t0);
         result
+    }
+
+    /// Configures whether missing/empty regions fail closed (blocking LOS and straight walk).
+    #[allow(dead_code)]
+    pub(super) fn set_fail_closed_missing_regions(&mut self, fail_closed: bool) {
+        self.world.set_fail_closed_missing_regions(fail_closed);
+    }
+
+    /// Returns whether missing/empty regions currently fail closed.
+    #[allow(dead_code)]
+    pub(super) fn fail_closed_missing_regions(&self) -> bool {
+        self.world.fail_closed_missing_regions()
+    }
+
+    /// Floating / swimming straight-line walk check (`MoveStraightFloating`).
+    #[allow(dead_code)]
+    pub(super) fn walk_straight_floating_end(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        surface_height: Option<f64>,
+    ) -> (bool, (i32, i32, i32)) {
+        let t0 = self.perf_start();
+        let (garden_closed, siege_masks, clan_hall_closed_mask) = self.barrier_snapshot();
+        let barriers = DynamicBarriers {
+            garden_closed,
+            siege_masks: &siege_masks,
+            clan_hall_closed_mask,
+        };
+        let start_rx = l2_geodata_core::region_x_of(from.0);
+        let start_ry = l2_geodata_core::region_y_of(from.1);
+        let end_rx = l2_geodata_core::region_x_of(to.0);
+        let end_ry = l2_geodata_core::region_y_of(to.1);
+        let mut can_walk = !self.world.fail_closed_missing_regions();
+        let mut end_pos = if can_walk { to } else { from };
+        if self.ensure_region_inner(start_rx, start_ry, false)
+            && self.ensure_region_inner(end_rx, end_ry, false)
+        {
+            for _ in 0..16 {
+                match self.world.walk_straight_floating(
+                    f64::from(from.0),
+                    f64::from(from.1),
+                    f64::from(from.2),
+                    f64::from(to.0),
+                    f64::from(to.1),
+                    f64::from(to.2),
+                    surface_height,
+                    barriers,
+                ) {
+                    l2_geodata_core::WalkStraightOutcome::Result {
+                        reached,
+                        stop_cx,
+                        stop_cy,
+                        stop_cz,
+                    } => {
+                        can_walk = reached;
+                        if !reached {
+                            end_pos = (
+                                stop_cx.saturating_mul(16).saturating_add(8),
+                                stop_cy.saturating_mul(16).saturating_add(8),
+                                super::f64_to_i32(stop_cz),
+                            );
+                        }
+                        break;
+                    }
+                    l2_geodata_core::WalkStraightOutcome::NeedRegion(rx, ry) => {
+                        if !self.ensure_region_inner(rx, ry, false) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.record_perf_since(t0);
+        (can_walk, end_pos)
+    }
+
+    /// Bidirectional straight-walk validation (`MoveStraightTest` both ways).
+    pub(super) fn can_walk_straight_bidirectional(
+        &mut self,
+        a: (i32, i32, i32),
+        b: (i32, i32, i32),
+    ) -> bool {
+        self.can_walk_straight(a, b) && self.can_walk_straight(b, a)
+    }
+
+    /// `GetTestPos`: probes up to 11 random cells inside region `(rx, ry)` for a
+    /// `±16u` flat stand position.
+    #[allow(dead_code)]
+    pub(super) fn get_test_pos<R: FnMut() -> u32>(
+        &mut self,
+        rx: i32,
+        ry: i32,
+        fallback_z: i32,
+        next_roll: R,
+    ) -> Option<(i32, i32, i32)> {
+        if !self.ensure_region(rx, ry) {
+            return None;
+        }
+        self.world.get_test_pos(rx, ry, fallback_z, next_roll)
+    }
+
+    /// `SetStaticField`: stamps static terrain flags (and optional water bounds).
+    #[allow(clippy::too_many_arguments, dead_code)]
+    pub(super) fn set_static_field(
+        &mut self,
+        min_x: i32,
+        min_y: i32,
+        max_x: i32,
+        max_y: i32,
+        min_z: i32,
+        max_z: i32,
+        field_type: u8,
+        field_bit: u8,
+    ) -> usize {
+        self.world
+            .set_static_field(min_x, min_y, max_x, max_y, min_z, max_z, field_type, field_bit)
+    }
+
+    /// `GetPassingPosOnSight`: checks straight-line walk within `4096u`, then
+    /// tests the 10-slot sight history ring for a mutually visible stepping stone,
+    /// and finally falls back to a bounded 1,000-node A* search.
+    pub(super) fn find_passing_pos_on_sight(
+        &mut self,
+        from: (i32, i32, i32),
+        to: (i32, i32, i32),
+        sight_ring: &l2_hot_world_core::npc_ai::SightPosRing,
+    ) -> Option<(i32, i32, i32)> {
+        use l2_hot_world_core::npc_ai::{
+            PASSING_POS_MAX_SIGHT_DIST, PASSING_POS_PATHFIND_MAX_NODES,
+        };
+        let dist_3d = |a: (i32, i32, i32), b: (i32, i32, i32)| -> f64 {
+            let dx = f64::from(b.0 - a.0);
+            let dy = f64::from(b.1 - a.1);
+            let dz = f64::from(b.2 - a.2);
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        };
+        if dist_3d(from, to) <= PASSING_POS_MAX_SIGHT_DIST && self.can_walk_straight(from, to) {
+            return Some(to);
+        }
+        for stone in sight_ring.iter_recent() {
+            if stone == from {
+                continue;
+            }
+            if dist_3d(from, stone) <= PASSING_POS_MAX_SIGHT_DIST
+                && dist_3d(stone, to) <= PASSING_POS_MAX_SIGHT_DIST
+                && self.can_walk_straight(from, stone)
+                && self.can_walk_straight(stone, to)
+            {
+                return Some(stone);
+            }
+        }
+        let path = self.find_path_with_options(
+            from,
+            to,
+            PASSING_POS_PATHFIND_MAX_NODES,
+            48.0,
+            128.0,
+        )?;
+        path.into_iter().find(|&pt| pt != from)
     }
 }
 

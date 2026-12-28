@@ -2149,12 +2149,14 @@ fn live_clan_info_crest_power_title_and_oust_over_tcp() {
     member.send_packet(pledge_power_packet(leader_id as i32, 2, None));
     assert_eq!(member.recv_packet()[0], 0x25);
 
-    // Action 3: leader sets member privileges to 8 -> target gets UserInfo + info update.
+    // Action 3: leader sets member privileges to 8 -> leader receives 0x54 member update;
+    // target gets UserInfo + info update + 0x54 member update.
     leader.send_packet(pledge_power_packet(member_id as i32, 3, Some(8)));
-    expect_silence(&mut leader);
+    assert_eq!(leader.recv_packet()[0], 0x54, "leader PledgeShowMemberListUpdate");
     assert_eq!(member.recv_packet()[0], 0x04, "privilege update UserInfo");
     let info_update = member.recv_packet();
     assert_eq!(info_update[0], 0x88, "PledgeShowInfoUpdate");
+    assert_eq!(member.recv_packet()[0], 0x54, "member PledgeShowMemberListUpdate");
     let mut ur = PacketReader::new(&info_update);
     assert_eq!(ur.read_d().unwrap(), clan_id as i32);
     assert_eq!(ur.read_d().unwrap(), 0, "no crest yet");
@@ -2208,13 +2210,14 @@ fn live_clan_info_crest_power_title_and_oust_over_tcp() {
     push_s(&mut too_long, "ClanMate");
     push_s(&mut too_long, &"t".repeat(33));
     leader.send_packet(too_long);
-    assert_eq!(leader.recv_packet()[0], 0x25);
+    assert_eq!(leader.recv_until_opcode(0x25)[0], 0x25);
 
     // RequestSetPledgeCrest (0x53): reset member privileges to 0, then both paths.
     leader.send_packet(pledge_power_packet(member_id as i32, 3, Some(0)));
-    expect_silence(&mut leader);
+    assert_eq!(leader.recv_until_opcode(0x54)[0], 0x54);
     assert_eq!(member.recv_until_opcode(0x04)[0], 0x04);
     assert_eq!(member.recv_until_opcode(0x88)[0], 0x88);
+    assert_eq!(member.recv_until_opcode(0x54)[0], 0x54);
 
     let crest_data = b"DDS wave1-crest".to_vec();
     let mut member_upload = vec![0x53];
@@ -2380,9 +2383,10 @@ fn live_clan_info_crest_power_title_and_oust_over_tcp() {
         assert_eq!(store.character_by_id(leader_id).unwrap().clan_id, clan_id);
     }
 
-    // Once clanless, the member's pledge power query fails.
+    // Ousted member receives PledgeStatusChanged (0xcd); pledge power query then fails.
+    assert_eq!(member.recv_until_opcode(0xcd)[0], 0xcd);
     member.send_packet(pledge_power_packet(0, 1, None));
-    assert_eq!(member.recv_packet()[0], 0x25);
+    assert_eq!(member.recv_until_opcode(0x25)[0], 0x25);
 
     send_logout(&mut leader);
     send_logout(&mut member);

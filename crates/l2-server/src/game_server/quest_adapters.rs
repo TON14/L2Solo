@@ -1075,6 +1075,14 @@ impl MidQuestHandler {
         let mut pending_dirty = false;
         let mut pending_takes: Vec<(i32, i64)> = Vec::new();
         let mut pending_gives: Vec<(i32, i64)> = Vec::new();
+        let mut spawned_this_outcome: Vec<u32> = Vec::new();
+        let rollback_spawns = |state: &mut WorldState,
+                               spawned: &mut Vec<u32>,
+                               outbound: &mut Vec<OutboundCmd>| {
+            for nid in spawned.drain(..) {
+                super::npc_world::despawn_quest_npc(state, nid, outbound);
+            }
+        };
 
         let flush_pending = |live_row: &mut Option<CharacterQuestRecord>,
                              live_status: &mut QuestStatus,
@@ -1139,6 +1147,7 @@ impl MidQuestHandler {
                         state,
                         outbound,
                     ) {
+                        rollback_spawns(state, &mut spawned_this_outcome, outbound);
                         return (false, None);
                     }
                     let next_vars = if spec.preserve_live_vars {
@@ -1161,15 +1170,18 @@ impl MidQuestHandler {
                             }),
                             Err(e) => {
                                 eprintln!("l2-server: Q{} noblesse store lock poisoned for char {}: {}", self.id, char_id, e);
+                                rollback_spawns(state, &mut spawned_this_outcome, outbound);
                                 return (false, None);
                             }
                         };
                         let Some((class_id, char_name, level, is_sub)) = ch_snap else {
                             eprintln!("l2-server: Q{} missing character {} for noblesse grant", self.id, char_id);
+                            rollback_spawns(state, &mut spawned_this_outcome, outbound);
                             return (false, None);
                         };
                         if !is_sub {
                             eprintln!("l2-server: Q{} refused noblesse grant on main class for char {}", self.id, char_id);
+                            rollback_spawns(state, &mut spawned_this_outcome, outbound);
                             return (false, None);
                         }
                         Some(NoblesseGrantSpec {
@@ -1209,6 +1221,7 @@ impl MidQuestHandler {
                             "l2-server: Q{} apply_step failed for char {}: {}",
                             self.id, char_id, err
                         );
+                        rollback_spawns(state, &mut spawned_this_outcome, outbound);
                         return (false, None);
                     }
                     if noblesse_requested {
@@ -1460,7 +1473,7 @@ impl MidQuestHandler {
                         } else {
                             DEFAULT_QUEST_SPAWN_DESPAWN_MS
                         };
-                        let _ = spawn_quest_npc(
+                        match spawn_quest_npc(
                             world_data,
                             state,
                             char_id,
@@ -1471,7 +1484,20 @@ impl MidQuestHandler {
                             coords[2],
                             delay,
                             outbound,
-                        );
+                        ) {
+                            Some(nid) => spawned_this_outcome.push(nid),
+                            None => {
+                                eprintln!(
+                                    "l2-server: warning: Q{} failed to spawn quest NPC {} for char {}",
+                                    self.id, uid, char_id
+                                );
+                                rollback_spawns(state, &mut spawned_this_outcome, outbound);
+                                return (
+                                    false,
+                                    Some("<html><body>Unable to summon the quest creature right now.</body></html>".to_owned()),
+                                );
+                            }
+                        }
                     }
                 }
                 MidQuestAction::SpawnAtActor {
@@ -1497,7 +1523,7 @@ impl MidQuestHandler {
                         } else {
                             DEFAULT_QUEST_SPAWN_DESPAWN_MS
                         };
-                        let _ = spawn_quest_npc(
+                        match spawn_quest_npc(
                             world_data,
                             state,
                             char_id,
@@ -1508,7 +1534,20 @@ impl MidQuestHandler {
                             coords[2],
                             delay,
                             outbound,
-                        );
+                        ) {
+                            Some(nid) => spawned_this_outcome.push(nid),
+                            None => {
+                                eprintln!(
+                                    "l2-server: warning: Q{} failed to spawn quest NPC {} at actor for char {}",
+                                    self.id, uid, char_id
+                                );
+                                rollback_spawns(state, &mut spawned_this_outcome, outbound);
+                                return (
+                                    false,
+                                    Some("<html><body>Unable to summon the quest creature right now.</body></html>".to_owned()),
+                                );
+                            }
+                        }
                     }
                 }
                 MidQuestAction::DespawnOwned(npc_id) => {
@@ -1543,9 +1582,19 @@ impl MidQuestHandler {
                     }
                     let aoi_radius = state.npc_world.aoi_radius;
                     let show_level = state.npc_world.show_monster_level;
-                    let _ = teleport_to_with_deps(
+                    if !teleport_to_with_deps(
                         world_data, store, state, conn_id, x, y, z, 0, false, aoi_radius, show_level, outbound,
-                    );
+                    ) {
+                        eprintln!(
+                            "l2-server: warning: Q{} teleport failed for char {} to ({}, {}, {})",
+                            self.id, char_id, x, y, z
+                        );
+                        rollback_spawns(state, &mut spawned_this_outcome, outbound);
+                        return (
+                            false,
+                            Some("<html><body>Unable to teleport right now.</body></html>".to_owned()),
+                        );
+                    }
                 }
             }
         }

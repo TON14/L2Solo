@@ -2183,7 +2183,7 @@
         "formula": "per template: multiply every bound passive target-bonus/vulnerability stat (default 1)"
       },
       "expected": {
-        "passiveModifiedTemplates": 1203,
+        "passiveModifiedTemplates": 1204,
         "modifierKeyTemplateCounts": {
           "bowWpnVuln": 325,
           "holyVuln": 557,
@@ -2191,7 +2191,7 @@
           "darkVuln": 319,
           "daggerWpnVuln": 140,
           "bluntWpnVuln": 290,
-          "windVuln": 118,
+          "windVuln": 119,
           "earthVuln": 12,
           "waterVuln": 32
         },

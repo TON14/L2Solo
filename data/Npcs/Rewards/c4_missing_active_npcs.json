@@ -1,5 +1,157 @@
 [
   {
+    "selfId": 860,
+    "template": {
+      "name": "Seal Angel"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 9685,
+            "max": 19719,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      },
+      {
+        "items": [
+          {
+            "selfId": 5287,
+            "name": "Sealed Dark Crystal breastplate",
+            "min": 1,
+            "max": 1,
+            "chance": 0.2057
+          },
+          {
+            "selfId": 5520,
+            "name": "Sealed Dark Crystal Breastplate Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 30.7117
+          },
+          {
+            "selfId": 5293,
+            "name": "Sealed Tallum Plate Armor",
+            "min": 1,
+            "max": 1,
+            "chance": 0.1407
+          },
+          {
+            "selfId": 5521,
+            "name": "Sealed Tallum Plate Armor Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 21.6714
+          },
+          {
+            "selfId": 5288,
+            "name": "Sealed Dark Crystal Gaiters",
+            "min": 1,
+            "max": 1,
+            "chance": 0.3296
+          },
+          {
+            "selfId": 5524,
+            "name": "Sealed Dark Crystal Gaiters Pattern",
+            "min": 1,
+            "max": 1,
+            "chance": 46.9409
+          }
+        ],
+        "overall": 2.4846
+      },
+      {
+        "items": [
+          {
+            "selfId": 1873,
+            "name": "Silver Nugget",
+            "min": 2,
+            "max": 6,
+            "chance": 38.3352
+          },
+          {
+            "selfId": 1868,
+            "name": "Thread",
+            "min": 15,
+            "max": 45,
+            "chance": 25.5568
+          },
+          {
+            "selfId": 1876,
+            "name": "Mithril Ore",
+            "min": 3,
+            "max": 9,
+            "chance": 10.9529
+          },
+          {
+            "selfId": 1895,
+            "name": "Metallic Fiber",
+            "min": 3,
+            "max": 9,
+            "chance": 18.2548
+          },
+          {
+            "selfId": 4042,
+            "name": "Enria",
+            "min": 1,
+            "max": 1,
+            "chance": 6.3892
+          },
+          {
+            "selfId": 5271,
+            "name": "Recipe: Greater Soulshot (A) Compressed Package(100%)",
+            "min": 1,
+            "max": 1,
+            "chance": 0.5111
+          }
+        ],
+        "overall": 30.8637
+      }
+    ],
+    "spoils": [
+      {
+        "items": [
+          {
+            "selfId": 5482,
+            "name": "Sealed Dark Crystal Leggings Design",
+            "min": 1,
+            "max": 1,
+            "chance": 31.7205
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5156,
+            "name": "Recipe: Soulshot (A) Compressed Package (100%)",
+            "min": 1,
+            "max": 1,
+            "chance": 3.2044
+          }
+        ],
+        "overall": 100
+      },
+      {
+        "items": [
+          {
+            "selfId": 5485,
+            "name": "Sealed Tallum Tunic Texture",
+            "min": 1,
+            "max": 1,
+            "chance": 20.2094
+          }
+        ],
+        "overall": 100
+      }
+    ]
+  },
+  {
     "selfId": 1554,
     "template": {
       "name": "Oppressed One a"

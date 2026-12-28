@@ -1,5 +1,50 @@
 [
   {
+    "npcId": 860,
+    "skillId": 4297,
+    "level": 1
+  },
+  {
+    "npcId": 860,
+    "skillId": 4306,
+    "level": 1
+  },
+  {
+    "npcId": 860,
+    "skillId": 4281,
+    "level": 2
+  },
+  {
+    "npcId": 860,
+    "skillId": 4085,
+    "level": 1
+  },
+  {
+    "npcId": 860,
+    "skillId": 4086,
+    "level": 1
+  },
+  {
+    "npcId": 860,
+    "skillId": 4084,
+    "level": 4
+  },
+  {
+    "npcId": 860,
+    "skillId": 4087,
+    "level": 7
+  },
+  {
+    "npcId": 860,
+    "skillId": 4066,
+    "level": 7
+  },
+  {
+    "npcId": 860,
+    "skillId": 4118,
+    "level": 7
+  },
+  {
     "npcId": 1554,
     "skillId": 4275,
     "level": 3

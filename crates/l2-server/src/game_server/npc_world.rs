@@ -46,6 +46,19 @@ pub(super) struct SpawnBlueprint {
     pub has_spoils: bool,
 }
 
+/// Conditional filter for `NpcWorld::remove_npc_hate_if` (`RemoveAllHateInfoIF`).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub(super) enum HateClearCondition {
+    All,
+    Invalid,
+    Below(f64),
+    BeyondDistSq {
+        origin: (f64, f64, f64),
+        max_dist_sq: f64,
+    },
+}
+
 /// Active retaliation swing state for an NPC in combat.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct NpcPendingHit {
@@ -286,6 +299,15 @@ pub(super) struct NpcWorld {
     /// social-assist delay (`social_assist_spawn_ready`). Entries are pruned
     /// once elapsed and on NPC removal.
     pub social_assist_spawn_at_ms: HashMap<u32, u64>,
+    /// Consecutive pathfinding failures per engaged NPC (`>10` raid anti-glitch
+    /// teleport when `<1000u`, `>16` normal target drop).
+    pub npc_pathfind_fails: HashMap<u32, u32>,
+    /// Next timestamp (ms) when a regular raid boss rolls `RandomizeAttackDesire` (60s).
+    pub npc_next_randomize_hate_ms: HashMap<u32, u64>,
+    /// Next timestamp (ms) when a regular raid minion runs its 2s follow/randomize timer.
+    pub npc_next_minion_timer_ms: HashMap<u32, u64>,
+    /// 10-slot circular history buffer of recent positions for `GetPassingPosOnSight`.
+    pub npc_sight_history: HashMap<u32, l2_hot_world_core::npc_ai::SightPosRing>,
     /// Live castle siege structures (doors, towers, HQ flags, holy artifacts, guards).
     pub siege_runtime: super::siege::SiegeRuntimeState,
     /// Live clan hall doors keyed by runtime object ID (`600_000..=699_999`).
@@ -360,6 +382,10 @@ impl NpcWorld {
             npc_skill_cooldowns: HashMap::new(),
             npc_last_debuff_at_ms: HashMap::new(),
             social_assist_spawn_at_ms: HashMap::new(),
+            npc_pathfind_fails: HashMap::new(),
+            npc_next_randomize_hate_ms: HashMap::new(),
+            npc_next_minion_timer_ms: HashMap::new(),
+            npc_sight_history: HashMap::new(),
             siege_runtime: super::siege::SiegeRuntimeState::default(),
             clan_hall_doors: HashMap::new(),
             garden_of_eva_doors: HashMap::new(),
@@ -393,6 +419,10 @@ impl NpcWorld {
         self.npc_skill_cooldowns.clear();
         self.npc_last_debuff_at_ms.clear();
         self.social_assist_spawn_at_ms.clear();
+        self.npc_pathfind_fails.clear();
+        self.npc_next_randomize_hate_ms.clear();
+        self.npc_next_minion_timer_ms.clear();
+        self.npc_sight_history.clear();
         self.siege_runtime.clear();
         self.last_is_night = None;
         self.suppressed_boss_spawns.clear();
@@ -439,6 +469,10 @@ impl NpcWorld {
         self.npc_skill_cooldowns.remove(&npc_id);
         self.npc_last_debuff_at_ms.remove(&npc_id);
         self.social_assist_spawn_at_ms.remove(&npc_id);
+        self.npc_pathfind_fails.remove(&npc_id);
+        self.npc_next_randomize_hate_ms.remove(&npc_id);
+        self.npc_next_minion_timer_ms.remove(&npc_id);
+        self.npc_sight_history.remove(&npc_id);
         self.quest_spawns.remove(&npc_id);
         if let Some(leader_id) = self.minion_leader_by_npc.remove(&npc_id) {
             if let Some(list) = self.minions_by_leader.get_mut(&leader_id) {
@@ -689,6 +723,24 @@ impl NpcWorld {
         }));
     }
 
+    /// Enforces `MAX_NPC_HATE_ENTRIES` by evicting the lowest-hate entry when a
+    /// new target would exceed capacity.
+    fn enforce_hate_cap(entries: &mut Vec<(String, f64)>, incoming_key: &str) {
+        if entries.iter().any(|(id, _)| id == incoming_key) {
+            return;
+        }
+        while entries.len() >= l2_hot_world_core::npc_ai::MAX_NPC_HATE_ENTRIES {
+            let Some((min_idx, _)) = entries
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.1.total_cmp(&b.1.1))
+            else {
+                break;
+            };
+            entries.remove(min_idx);
+        }
+    }
+
     /// Records hate against `attacker_id` using `l2_cold_world_core::fight_loop::apply_hate_table_action`
     /// and returns the most-hated actor ID (if any).
     pub(super) fn record_npc_hate(
@@ -699,6 +751,7 @@ impl NpcWorld {
     ) -> Option<u32> {
         let key = attacker_id.to_string();
         let cur = self.npc_hate.entry(npc_id).or_default();
+        Self::enforce_hate_cap(cur, &key);
         let (next, sel, _) = l2_cold_world_core::fight_loop::apply_hate_table_action(
             cur,
             l2_cold_world_core::fight_loop::HateTableAction::Attack {
@@ -719,6 +772,7 @@ impl NpcWorld {
     ) -> Option<u32> {
         let key = attacker_id.to_string();
         let cur = self.npc_hate.entry(npc_id).or_default();
+        Self::enforce_hate_cap(cur, &key);
         let (next, sel, _) = l2_cold_world_core::fight_loop::apply_hate_table_action(
             cur,
             l2_cold_world_core::fight_loop::HateTableAction::Engage {
@@ -728,6 +782,55 @@ impl NpcWorld {
         );
         *cur = next;
         sel.and_then(|s| s.parse::<u32>().ok())
+    }
+
+    /// Conditionally clears hate entries (`RemoveAllHateInfoIF`):
+    /// `All`, `Invalid`, `Below(threshold)`, or `BeyondDistSq { origin, max_dist_sq }`.
+    #[allow(dead_code)]
+    pub(super) fn remove_npc_hate_if<F>(
+        &mut self,
+        npc_id: u32,
+        cond: HateClearCondition,
+        mut resolve_pos: F,
+    ) -> Option<u32>
+    where
+        F: FnMut(u32) -> Option<(f64, f64, f64)>,
+    {
+        if matches!(cond, HateClearCondition::All) {
+            self.npc_hate.remove(&npc_id);
+            return None;
+        }
+        let cur = self.npc_hate.get_mut(&npc_id)?;
+        cur.retain(|(id, hate)| {
+            let Ok(actor_id) = id.parse::<u32>() else {
+                return false;
+            };
+            match cond {
+                HateClearCondition::All => false,
+                HateClearCondition::Invalid => resolve_pos(actor_id).is_some(),
+                HateClearCondition::Below(min_hate) => *hate >= min_hate,
+                HateClearCondition::BeyondDistSq {
+                    origin: (ox, oy, oz),
+                    max_dist_sq,
+                } => match resolve_pos(actor_id) {
+                    Some((ax, ay, az)) => {
+                        let dx = ax - ox;
+                        let dy = ay - oy;
+                        let dz = az - oz;
+                        dx * dx + dy * dy + dz * dz <= max_dist_sq
+                    }
+                    None => false,
+                },
+            }
+        });
+        if cur.is_empty() {
+            self.npc_hate.remove(&npc_id);
+            None
+        } else {
+            let refs: Vec<(&str, f64)> = cur.iter().map(|(id, h)| (id.as_str(), *h)).collect();
+            let (sel, _) = l2_cold_world_core::fight_loop::select_most_hated(&refs);
+            sel.and_then(|s| s.parse::<u32>().ok())
+        }
     }
 
     /// Returns the current hate stored for `actor_id` on `npc_id` (0.0 if absent).
@@ -1444,7 +1547,7 @@ pub(super) fn sync_day_night_spawns(
                         .get_entity(npc_id)
                         .map(|s| s.z.round() as i32)
                         .unwrap_or(0);
-                    let adds = spawn_minions_for_leader(
+                    let adds = spawn_minions_for_leader_with_geo(
                         npc_id,
                         spawn_def.self_id,
                         x.round() as i32,
@@ -1454,6 +1557,7 @@ pub(super) fn sync_day_night_spawns(
                         &mut state.npc_world,
                         &mut state.hot_world,
                         &mut state.aoi_grid,
+                        Some(&mut state.geodata),
                     );
                     spawned_minions.extend(adds);
                 }
@@ -1822,6 +1926,36 @@ pub(super) fn spawn_minions_for_leader(
     hot_world: &mut HotWorldEngine,
     aoi_grid: &mut SpatialGrid2D,
 ) -> Vec<(u32, i32, i32)> {
+    spawn_minions_for_leader_with_geo(
+        leader_oid,
+        boss_template_id,
+        leader_x,
+        leader_y,
+        leader_z,
+        period,
+        npc_world,
+        hot_world,
+        aoi_grid,
+        None,
+    )
+}
+
+/// Variant of [`spawn_minions_for_leader`] that samples fallback minion offsets
+/// from the C4 hollow ring `[-200..=-51] U [50..=199]` and validates up to 10
+/// attempts via bidirectional `MoveStraightTest` when geodata is loaded.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_minions_for_leader_with_geo(
+    leader_oid: u32,
+    boss_template_id: u32,
+    leader_x: i32,
+    leader_y: i32,
+    leader_z: i32,
+    period: SpawnPeriod,
+    npc_world: &mut NpcWorld,
+    hot_world: &mut HotWorldEngine,
+    aoi_grid: &mut SpatialGrid2D,
+    mut geodata: Option<&mut super::geodata::NativeGeodata>,
+) -> Vec<(u32, i32, i32)> {
     if npc_world.minion_leader_by_npc.contains_key(&leader_oid) {
         return Vec::new();
     }
@@ -1848,15 +1982,47 @@ pub(super) fn spawn_minions_for_leader(
                     head: off.head,
                 }
             } else {
-                let angle = (i as f64 / count.max(1) as f64) * std::f64::consts::TAU
-                    + npc_world.rng.next_f64() * 0.4;
-                let dist = 60.0 + npc_world.rng.next_f64() * 80.0;
-                NpcSpawnCoord {
-                    loc_x: leader_x.saturating_add((angle.cos() * dist).round() as i32),
-                    loc_y: leader_y.saturating_add((angle.sin() * dist).round() as i32),
+                let mut chosen = None;
+                let leader_pos = (leader_x, leader_y, leader_z);
+                for _ in 0..10 {
+                    let rx_roll = (npc_world.rng.next_u64() % 300) as u32;
+                    let ry_roll = (npc_world.rng.next_u64() % 300) as u32;
+                    let (ox, oy) = l2_hot_world_core::npc_ai::sample_hollow_minion_offset(
+                        rx_roll, ry_roll,
+                    );
+                    let cand_x = leader_x.saturating_add(ox);
+                    let cand_y = leader_y.saturating_add(oy);
+                    let cand_z = if let Some(geo) = geodata.as_deref_mut() {
+                        geo.floor_z(cand_x, cand_y, leader_z).unwrap_or(leader_z)
+                    } else {
+                        leader_z
+                    };
+                    let ok = if let Some(geo) = geodata.as_deref_mut() {
+                        !geo.has_region_for(cand_x, cand_y)
+                            || geo.can_walk_straight_bidirectional(
+                                leader_pos,
+                                (cand_x, cand_y, cand_z),
+                            )
+                    } else {
+                        true
+                    };
+                    let cand = NpcSpawnCoord {
+                        loc_x: cand_x,
+                        loc_y: cand_y,
+                        loc_z: cand_z,
+                        head: 0,
+                    };
+                    if ok {
+                        chosen = Some(cand);
+                        break;
+                    }
+                }
+                chosen.unwrap_or(NpcSpawnCoord {
+                    loc_x: leader_x,
+                    loc_y: leader_y,
                     loc_z: leader_z,
                     head: 0,
-                }
+                })
             };
             let bp = Arc::new(SpawnBlueprint {
                 template: Arc::clone(&spec.template),
@@ -2326,7 +2492,7 @@ pub(super) fn tick_npc_lifecycle_with_store(
                 show_monster_level,
                 outbound,
             );
-            let minions = spawn_minions_for_leader(
+            let minions = spawn_minions_for_leader_with_geo(
                 npc_id,
                 boss_id,
                 x,
@@ -2336,6 +2502,7 @@ pub(super) fn tick_npc_lifecycle_with_store(
                 &mut state.npc_world,
                 &mut state.hot_world,
                 &mut state.aoi_grid,
+                Some(&mut state.geodata),
             );
             for (mid, mx, my) in minions {
                 state.npc_world.social_assist_spawn_at_ms.insert(mid, now_ms);
@@ -2906,6 +3073,10 @@ pub(super) fn raid_boss_leash_reset_home(
         state.npc_world.npc_hate.remove(&id);
         state.npc_world.npc_effects.remove(&id);
         state.npc_world.npc_last_debuff_at_ms.remove(&id);
+        state.npc_world.npc_pathfind_fails.remove(&id);
+        state.npc_world.npc_next_randomize_hate_ms.remove(&id);
+        state.npc_world.npc_next_minion_timer_ms.remove(&id);
+        state.npc_world.npc_sight_history.remove(&id);
         if let Some(n) = state.npc_world.npcs.get_mut(&id) {
             n.combat = None;
             n.state_attack = false;
@@ -3016,7 +3187,7 @@ pub(super) fn spawn_admin_npc(
         show_monster_level,
         outbound,
     );
-    let minions = spawn_minions_for_leader(
+    let minions = spawn_minions_for_leader_with_geo(
         npc_id,
         template_id,
         sx,
@@ -3026,6 +3197,7 @@ pub(super) fn spawn_admin_npc(
         &mut state.npc_world,
         &mut state.hot_world,
         &mut state.aoi_grid,
+        Some(&mut state.geodata),
     );
     for (mid, mx, my) in minions {
         state
