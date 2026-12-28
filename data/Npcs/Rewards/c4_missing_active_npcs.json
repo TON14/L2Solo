@@ -25666,5 +25666,1748 @@
       }
     ],
     "spoils": []
+  },
+  {
+    "selfId": 12623,
+    "template": {
+      "name": "Offering of the Branded"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 173,
+            "max": 347,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12625,
+    "template": {
+      "name": "Offering of Branded Warrior"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 148,
+            "max": 293,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12626,
+    "template": {
+      "name": "Offering of Branded Follower"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 148,
+            "max": 293,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12627,
+    "template": {
+      "name": "Offering of Branded Berserker"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 228,
+            "max": 455,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12628,
+    "template": {
+      "name": "Offering of Branded Zealot"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 194,
+            "max": 387,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12630,
+    "template": {
+      "name": "Offering of Branded Disciple"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 194,
+            "max": 387,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12631,
+    "template": {
+      "name": "Offering of Branded Saint"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 253,
+            "max": 504,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12633,
+    "template": {
+      "name": "Apostate's Offering"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 305,
+            "max": 611,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12635,
+    "template": {
+      "name": "Apostate's Offering Warrior"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 265,
+            "max": 529,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12636,
+    "template": {
+      "name": "Apostate's Offering Follower"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 265,
+            "max": 529,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12637,
+    "template": {
+      "name": "Apostate's Offering Berserker"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 381,
+            "max": 761,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12638,
+    "template": {
+      "name": "Apostate's Offering Zealot"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 335,
+            "max": 669,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12640,
+    "template": {
+      "name": "Apostate's Offering Disciple"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 335,
+            "max": 669,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12641,
+    "template": {
+      "name": "Apostate's Offering Saint"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 414,
+            "max": 829,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12643,
+    "template": {
+      "name": "Witch's Offering"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 486,
+            "max": 972,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12645,
+    "template": {
+      "name": "Witch's Offering Warrior"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 431,
+            "max": 863,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12646,
+    "template": {
+      "name": "Witch's Offering Follower"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 431,
+            "max": 863,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12647,
+    "template": {
+      "name": "Witch's Offering Berserker"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 585,
+            "max": 1171,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12648,
+    "template": {
+      "name": "Witch's Offering Zealot"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 525,
+            "max": 1049,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12650,
+    "template": {
+      "name": "Witch's Offering Disciple"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 525,
+            "max": 1049,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12651,
+    "template": {
+      "name": "Witch's Offering Saint"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 629,
+            "max": 1257,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12653,
+    "template": {
+      "name": "Dark Omen Offering"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 721,
+            "max": 1443,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12655,
+    "template": {
+      "name": "Dark Omen Offering Warrior"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 651,
+            "max": 1302,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12656,
+    "template": {
+      "name": "Dark Omen Offering Follower"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 651,
+            "max": 1302,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12657,
+    "template": {
+      "name": "Dark Omen Offering Berserker"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 848,
+            "max": 1697,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12658,
+    "template": {
+      "name": "Dark Omen Offering Zealot"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 770,
+            "max": 1541,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12660,
+    "template": {
+      "name": "Dark Omen Offering Disciple"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 770,
+            "max": 1541,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12661,
+    "template": {
+      "name": "Dark Omen Offering Saint"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 902,
+            "max": 1804,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12663,
+    "template": {
+      "name": "Offering of Forbidden Path"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 902,
+            "max": 1804,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12665,
+    "template": {
+      "name": "Offering of Forbidden Path Warrior"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 902,
+            "max": 1804,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12666,
+    "template": {
+      "name": "Offering of Forbidden Path Follower"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 902,
+            "max": 1804,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12667,
+    "template": {
+      "name": "Offering of Forbidden Path Berserker"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 902,
+            "max": 1804,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12668,
+    "template": {
+      "name": "Offering of Forbidden Path Zealot"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 902,
+            "max": 1804,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12670,
+    "template": {
+      "name": "Offering of Forbidden Path Disciple"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 902,
+            "max": 1804,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12671,
+    "template": {
+      "name": "Offering of Forbidden Path Saint"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 57,
+            "name": "Adena",
+            "min": 902,
+            "max": 1804,
+            "chance": 100
+          }
+        ],
+        "overall": 70
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12764,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 955,
+            "name": "Scroll: Enchant Weapon (Grade D)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.2
+      },
+      {
+        "items": [
+          {
+            "selfId": 1060,
+            "name": "Lesser Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 1061,
+            "name": "Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 956,
+            "name": "Scroll: Enchant Armor (Grade D)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 1.5
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12765,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 951,
+            "name": "Scroll: Enchant Weapon (Grade C)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.15
+      },
+      {
+        "items": [
+          {
+            "selfId": 1832,
+            "name": "Greater Antidote",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          },
+          {
+            "selfId": 1061,
+            "name": "Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 1834,
+            "name": "Emergency Dressing",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 952,
+            "name": "Scroll: Enchant Armor (Grade C)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 1.2
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12766,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 951,
+            "name": "Scroll: Enchant Weapon (Grade C)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.2
+      },
+      {
+        "items": [
+          {
+            "selfId": 734,
+            "name": "Haste Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          },
+          {
+            "selfId": 1539,
+            "name": "Greater Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 735,
+            "name": "Potion of Alacrity",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 952,
+            "name": "Scroll: Enchant Armor (Grade C)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 1.8
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12767,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 947,
+            "name": "Scroll: Enchant Weapon (Grade B)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.05
+      },
+      {
+        "items": [
+          {
+            "selfId": 734,
+            "name": "Haste Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          },
+          {
+            "selfId": 1539,
+            "name": "Greater Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 735,
+            "name": "Potion of Alacrity",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 948,
+            "name": "Scroll: Enchant Armor (Grade B)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.7
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12768,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.03
+      },
+      {
+        "items": [
+          {
+            "selfId": 734,
+            "name": "Haste Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          },
+          {
+            "selfId": 1539,
+            "name": "Greater Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 735,
+            "name": "Potion of Alacrity",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 730,
+            "name": "Scroll: Enchant Armor (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.25
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12769,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 955,
+            "name": "Scroll: Enchant Weapon (Grade D)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.2
+      },
+      {
+        "items": [
+          {
+            "selfId": 1060,
+            "name": "Lesser Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 1061,
+            "name": "Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 956,
+            "name": "Scroll: Enchant Armor (Grade D)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 1.5
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12770,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 951,
+            "name": "Scroll: Enchant Weapon (Grade C)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.15
+      },
+      {
+        "items": [
+          {
+            "selfId": 1832,
+            "name": "Greater Antidote",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          },
+          {
+            "selfId": 1061,
+            "name": "Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 1834,
+            "name": "Emergency Dressing",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 952,
+            "name": "Scroll: Enchant Armor (Grade C)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 1.2
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12771,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 951,
+            "name": "Scroll: Enchant Weapon (Grade C)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.2
+      },
+      {
+        "items": [
+          {
+            "selfId": 734,
+            "name": "Haste Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          },
+          {
+            "selfId": 1539,
+            "name": "Greater Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 735,
+            "name": "Potion of Alacrity",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 952,
+            "name": "Scroll: Enchant Armor (Grade C)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 1.8
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12772,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 947,
+            "name": "Scroll: Enchant Weapon (Grade B)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.05
+      },
+      {
+        "items": [
+          {
+            "selfId": 734,
+            "name": "Haste Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          },
+          {
+            "selfId": 1539,
+            "name": "Greater Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 735,
+            "name": "Potion of Alacrity",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 948,
+            "name": "Scroll: Enchant Armor (Grade B)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.7
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 12773,
+    "template": {
+      "name": "Treasures of the Festival"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 729,
+            "name": "Scroll: Enchant Weapon (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.03
+      },
+      {
+        "items": [
+          {
+            "selfId": 734,
+            "name": "Haste Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          },
+          {
+            "selfId": 1539,
+            "name": "Greater Healing Potion",
+            "min": 1,
+            "max": 1,
+            "chance": 50
+          },
+          {
+            "selfId": 735,
+            "name": "Potion of Alacrity",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 10
+      },
+      {
+        "items": [
+          {
+            "selfId": 730,
+            "name": "Scroll: Enchant Armor (Grade A)",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.25
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 13245,
+    "template": {
+      "name": "Fishing Monster Lv10"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 6529,
+            "name": "Baby Duck Rod",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.1159
+      },
+      {
+        "items": [
+          {
+            "selfId": 6535,
+            "name": "Fishing Shot: non-grade",
+            "min": 12,
+            "max": 36,
+            "chance": 35.7143
+          },
+          {
+            "selfId": 6519,
+            "name": "Green Colored Lure - Low Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 25.7143
+          },
+          {
+            "selfId": 6522,
+            "name": "Purple Colored Lure - Low Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 17.1429
+          },
+          {
+            "selfId": 6525,
+            "name": "Yellow Colored Lure - Low Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 21.4285
+          }
+        ],
+        "overall": 33.8149
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 13246,
+    "template": {
+      "name": "Fishing Monster Lv20"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 6530,
+            "name": "Albatross Rod",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.0527
+      },
+      {
+        "items": [
+          {
+            "selfId": 6536,
+            "name": "Fishing Shot: D-grade",
+            "min": 12,
+            "max": 36,
+            "chance": 25
+          },
+          {
+            "selfId": 6519,
+            "name": "Green Colored Lure - Low Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 30
+          },
+          {
+            "selfId": 6522,
+            "name": "Purple Colored Lure - Low Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 20
+          },
+          {
+            "selfId": 6525,
+            "name": "Yellow Colored Lure - Low Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 25
+          }
+        ],
+        "overall": 43.904
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 13247,
+    "template": {
+      "name": "Fishing Monster Lv30"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 6531,
+            "name": "Pelican Rod",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.02
+      },
+      {
+        "items": [
+          {
+            "selfId": 6537,
+            "name": "Fishing Shot: C-grade",
+            "min": 12,
+            "max": 36,
+            "chance": 30
+          },
+          {
+            "selfId": 6520,
+            "name": "Green Colored Lure",
+            "min": 2,
+            "max": 6,
+            "chance": 8.4
+          },
+          {
+            "selfId": 6523,
+            "name": "Purple Colored Lure",
+            "min": 1,
+            "max": 1,
+            "chance": 28
+          },
+          {
+            "selfId": 6526,
+            "name": "Yellow Colored Lure",
+            "min": 1,
+            "max": 1,
+            "chance": 33.6
+          }
+        ],
+        "overall": 39.5841
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 13248,
+    "template": {
+      "name": "Fishing Monster Lv40"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 6532,
+            "name": "KingFisher Rod",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.0108
+      },
+      {
+        "items": [
+          {
+            "selfId": 6538,
+            "name": "Fishing Shot: B-grade",
+            "min": 15,
+            "max": 45,
+            "chance": 13.2231
+          },
+          {
+            "selfId": 6520,
+            "name": "Green Colored Lure",
+            "min": 2,
+            "max": 6,
+            "chance": 20.6612
+          },
+          {
+            "selfId": 6523,
+            "name": "Purple Colored Lure",
+            "min": 1,
+            "max": 1,
+            "chance": 55.0964
+          },
+          {
+            "selfId": 6526,
+            "name": "Yellow Colored Lure",
+            "min": 3,
+            "max": 9,
+            "chance": 11.0193
+          }
+        ],
+        "overall": 32.6943
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 13249,
+    "template": {
+      "name": "Fishing Monster Lv50"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 6533,
+            "name": "Cygnus Pole",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.0041
+      },
+      {
+        "items": [
+          {
+            "selfId": 6539,
+            "name": "Fishing Shot: A-grade",
+            "min": 3,
+            "max": 9,
+            "chance": 34.8837
+          },
+          {
+            "selfId": 6521,
+            "name": "Green Colored Lure - High Grade",
+            "min": 2,
+            "max": 6,
+            "chance": 13.9535
+          },
+          {
+            "selfId": 6524,
+            "name": "Purple Colored Lure - High Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 41.8605
+          },
+          {
+            "selfId": 6527,
+            "name": "Yellow Colored Lure - High Grade",
+            "min": 2,
+            "max": 6,
+            "chance": 9.3023
+          }
+        ],
+        "overall": 48.4811
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 13250,
+    "template": {
+      "name": "Fishing Monster Lv60"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 6533,
+            "name": "Cygnus Pole",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.0061
+      },
+      {
+        "items": [
+          {
+            "selfId": 6539,
+            "name": "Fishing Shot: A-grade",
+            "min": 3,
+            "max": 9,
+            "chance": 34.8837
+          },
+          {
+            "selfId": 6521,
+            "name": "Green Colored Lure - High Grade",
+            "min": 2,
+            "max": 6,
+            "chance": 13.9535
+          },
+          {
+            "selfId": 6524,
+            "name": "Purple Colored Lure - High Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 41.8605
+          },
+          {
+            "selfId": 6527,
+            "name": "Yellow Colored Lure - High Grade",
+            "min": 2,
+            "max": 6,
+            "chance": 9.3023
+          }
+        ],
+        "overall": 58.4811
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 13251,
+    "template": {
+      "name": "Fishing Monster Lv70"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 6534,
+            "name": "Triton Pole",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.0017
+      },
+      {
+        "items": [
+          {
+            "selfId": 6540,
+            "name": "Fishing Shot: S-grade",
+            "min": 3,
+            "max": 9,
+            "chance": 30
+          },
+          {
+            "selfId": 6521,
+            "name": "Green Colored Lure - High Grade",
+            "min": 2,
+            "max": 6,
+            "chance": 15
+          },
+          {
+            "selfId": 6524,
+            "name": "Purple Colored Lure - High Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 45
+          },
+          {
+            "selfId": 6527,
+            "name": "Yellow Colored Lure - High Grade",
+            "min": 2,
+            "max": 6,
+            "chance": 10
+          }
+        ],
+        "overall": 47.1822
+      }
+    ],
+    "spoils": []
+  },
+  {
+    "selfId": 13252,
+    "template": {
+      "name": "Fishing Monster Lv80"
+    },
+    "rewards": [
+      {
+        "items": [
+          {
+            "selfId": 6534,
+            "name": "Triton Pole",
+            "min": 1,
+            "max": 1,
+            "chance": 100
+          }
+        ],
+        "overall": 0.003
+      },
+      {
+        "items": [
+          {
+            "selfId": 6540,
+            "name": "Fishing Shot: S-grade",
+            "min": 3,
+            "max": 9,
+            "chance": 30
+          },
+          {
+            "selfId": 6521,
+            "name": "Green Colored Lure - High Grade",
+            "min": 2,
+            "max": 6,
+            "chance": 15
+          },
+          {
+            "selfId": 6524,
+            "name": "Purple Colored Lure - High Grade",
+            "min": 1,
+            "max": 1,
+            "chance": 45
+          },
+          {
+            "selfId": 6527,
+            "name": "Yellow Colored Lure - High Grade",
+            "min": 2,
+            "max": 6,
+            "chance": 10
+          }
+        ],
+        "overall": 57.1822
+      }
+    ],
+    "spoils": []
   }
 ]

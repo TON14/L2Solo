@@ -25878,7 +25878,7 @@
     "vitals": { "maxHp": 858518, "maxMp": 1975, "revHp": 799.68, "revMp": 2.45, "corpseTime": 14000 },
     "collision": { "radius": 16, "size": 32 },
     "equipment": { "weapon": 0, "shield": 0, "reuseTime": 0 },
-    "clan": { "clanName": "zaken_clan", "helpRadius": 0 },
+    "clan": { "clanName": "", "helpRadius": 300 },
     "rewards": { "exp": 1355.4847222222222, "sp": 423589 }
 },{
     "selfId": 12899,

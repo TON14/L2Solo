@@ -51220,7 +51220,7 @@
       "reuseTime": 0
     },
     "clan": {
-      "clanName": "gustav_clan",
+      "clanName": "gustav_clan, door_clan",
       "helpRadius": 700
     },
     "rewards": {
@@ -66543,6 +66543,3156 @@
     },
     "traits": {
       "race": "construct",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12622,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Elder",
+      "title": "",
+      "level": 34,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 178.9,
+      "pAtkRnd": 30,
+      "pDef": 163.53,
+      "mAtk": 82.16,
+      "mDef": 132.82,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 1164,
+      "maxMp": 430,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 26.4
+    },
+    "equipment": {
+      "weapon": 127,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "door_clan, mercenary_siege_clan",
+      "helpRadius": 500
+    },
+    "rewards": {
+      "exp": 1.51776,
+      "sp": 102
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12623,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of the Branded",
+      "title": "",
+      "level": 32,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 134.88,
+      "pAtkRnd": 10,
+      "pDef": 129.16,
+      "mAtk": 69.64,
+      "mDef": 123.42,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 1056,
+      "maxMp": 398,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 21
+    },
+    "equipment": {
+      "weapon": 218,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 86
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12624,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Archer",
+      "title": "",
+      "level": 28,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 251.26,
+      "pAtkRnd": 10,
+      "pDef": 111,
+      "mAtk": 49.4,
+      "mDef": 106.07,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 66
+    },
+    "vitals": {
+      "maxHp": 859,
+      "maxMp": 334,
+      "revHp": 3.5,
+      "revMp": 1.5,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 14,
+      "size": 25
+    },
+    "equipment": {
+      "weapon": 14,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.2772,
+      "sp": 53
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12625,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Warrior",
+      "title": "",
+      "level": 29,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 122.37,
+      "pAtkRnd": 30,
+      "pDef": 135.71,
+      "mAtk": 53.91,
+      "mDef": 110.23,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 121
+    },
+    "vitals": {
+      "maxHp": 906,
+      "maxMp": 350,
+      "revHp": 3.5,
+      "revMp": 1.5,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 125,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.22,
+      "sp": 55
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12626,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Follower",
+      "title": "",
+      "level": 29,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 107.07,
+      "pAtkRnd": 10,
+      "pDef": 115.35,
+      "mAtk": 53.91,
+      "mDef": 110.23,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 165
+    },
+    "vitals": {
+      "maxHp": 906,
+      "maxMp": 350,
+      "revHp": 3.5,
+      "revMp": 1.5,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 9,
+      "size": 22
+    },
+    "equipment": {
+      "weapon": 316,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.45912,
+      "sp": 66
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12627,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Berserker",
+      "title": "",
+      "level": 37,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 222,
+      "pAtkRnd": 30,
+      "pDef": 182.04,
+      "mAtk": 104.44,
+      "mDef": 147.86,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 47,
+      "run": 127
+    },
+    "vitals": {
+      "maxHp": 1339,
+      "maxMp": 480,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 292,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.6632,
+      "sp": 140
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12628,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Zealot",
+      "title": "",
+      "level": 34,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 156.54,
+      "pAtkRnd": 10,
+      "pDef": 139,
+      "mAtk": 82.16,
+      "mDef": 132.82,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 170
+    },
+    "vitals": {
+      "maxHp": 1164,
+      "maxMp": 430,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 26.4
+    },
+    "equipment": {
+      "weapon": 158,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 96
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12629,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Marksman",
+      "title": "",
+      "level": 32,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 342.53,
+      "pAtkRnd": 10,
+      "pDef": 129.16,
+      "mAtk": 69.64,
+      "mDef": 123.42,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 143
+    },
+    "vitals": {
+      "maxHp": 1056,
+      "maxMp": 398,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 16,
+      "size": 30
+    },
+    "equipment": {
+      "weapon": 273,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 71
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12630,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Disciple",
+      "title": "",
+      "level": 34,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 178.9,
+      "pAtkRnd": 30,
+      "pDef": 163.53,
+      "mAtk": 82.16,
+      "mDef": 132.82,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 182
+    },
+    "vitals": {
+      "maxHp": 1164,
+      "maxMp": 430,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 9,
+      "size": 21.5
+    },
+    "equipment": {
+      "weapon": 129,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 96
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12631,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Branded Saint",
+      "title": "",
+      "level": 39,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 255.08,
+      "pAtkRnd": 30,
+      "pDef": 195.16,
+      "mAtk": 121.9,
+      "mDef": 158.52,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 182
+    },
+    "vitals": {
+      "maxHp": 1463,
+      "maxMp": 514,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 25.3
+    },
+    "equipment": {
+      "weapon": 72,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 138
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12632,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Elder",
+      "title": "",
+      "level": 45,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 377.72,
+      "pAtkRnd": 30,
+      "pDef": 238.24,
+      "mAtk": 188.97,
+      "mDef": 193.51,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 1870,
+      "maxMp": 678,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 27.6
+    },
+    "equipment": {
+      "weapon": 72,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 210
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12633,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering",
+      "title": "",
+      "level": 43,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 291.13,
+      "pAtkRnd": 10,
+      "pDef": 189.77,
+      "mAtk": 163.97,
+      "mDef": 181.34,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 1729,
+      "maxMp": 619,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 22
+    },
+    "equipment": {
+      "weapon": 223,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 186
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12634,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Archer",
+      "title": "",
+      "level": 39,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 566.78,
+      "pAtkRnd": 10,
+      "pDef": 165.88,
+      "mAtk": 121.9,
+      "mDef": 158.52,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 66
+    },
+    "vitals": {
+      "maxHp": 1463,
+      "maxMp": 514,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 11,
+      "size": 21.5
+    },
+    "equipment": {
+      "weapon": 275,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 119
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12635,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Warrior",
+      "title": "",
+      "level": 40,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 273.01,
+      "pAtkRnd": 30,
+      "pDef": 201.95,
+      "mAtk": 131.49,
+      "mDef": 164.03,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 127
+    },
+    "vitals": {
+      "maxHp": 1527,
+      "maxMp": 531,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 20
+    },
+    "equipment": {
+      "weapon": 127,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.2,
+      "sp": 124
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12636,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Follower",
+      "title": "",
+      "level": 40,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 238.88,
+      "pAtkRnd": 10,
+      "pDef": 171.66,
+      "mAtk": 131.49,
+      "mDef": 164.03,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 55,
+      "run": 170
+    },
+    "vitals": {
+      "maxHp": 1527,
+      "maxMp": 531,
+      "revHp": 4.5,
+      "revMp": 1.8,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 11,
+      "size": 16
+    },
+    "equipment": {
+      "weapon": 316,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.4352,
+      "sp": 148
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12637,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Berserker",
+      "title": "",
+      "level": 48,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 453.46,
+      "pAtkRnd": 30,
+      "pDef": 261.85,
+      "mAtk": 231.95,
+      "mDef": 212.68,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 41,
+      "run": 132
+    },
+    "vitals": {
+      "maxHp": 2092,
+      "maxMp": 769,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 11,
+      "size": 32
+    },
+    "equipment": {
+      "weapon": 297,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.6632,
+      "sp": 280
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12638,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Zealot",
+      "title": "",
+      "level": 45,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 330.5,
+      "pAtkRnd": 10,
+      "pDef": 202.5,
+      "mAtk": 188.97,
+      "mDef": 193.51,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 176
+    },
+    "vitals": {
+      "maxHp": 1870,
+      "maxMp": 678,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 25.3
+    },
+    "equipment": {
+      "weapon": 172,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 201
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12639,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Marksman",
+      "title": "",
+      "level": 43,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 739.3,
+      "pAtkRnd": 10,
+      "pDef": 189.77,
+      "mAtk": 163.97,
+      "mDef": 181.34,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 148
+    },
+    "vitals": {
+      "maxHp": 1729,
+      "maxMp": 619,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 13,
+      "size": 25.3
+    },
+    "equipment": {
+      "weapon": 277,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 154
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12640,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Disciple",
+      "title": "",
+      "level": 45,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 377.72,
+      "pAtkRnd": 30,
+      "pDef": 238.24,
+      "mAtk": 188.97,
+      "mDef": 193.51,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 187
+    },
+    "vitals": {
+      "maxHp": 1870,
+      "maxMp": 678,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 74,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 201
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12641,
+    "template": {
+      "kind": "Monster",
+      "name": "Apostate's Offering Saint",
+      "title": "",
+      "level": 50,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 509.66,
+      "pAtkRnd": 30,
+      "pDef": 278.33,
+      "mAtk": 264.5,
+      "mDef": 226.07,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 187
+    },
+    "vitals": {
+      "maxHp": 2245,
+      "maxMp": 830,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 14,
+      "size": 28.8
+    },
+    "equipment": {
+      "weapon": 133,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 269
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12642,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Elder",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 706.38,
+      "pAtkRnd": 30,
+      "pDef": 331.18,
+      "mAtk": 382.41,
+      "mDef": 269,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 2725,
+      "maxMp": 1020,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 133,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 383
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12643,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering",
+      "title": "",
+      "level": 54,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 556.59,
+      "pAtkRnd": 10,
+      "pDef": 266.07,
+      "mAtk": 339.62,
+      "mDef": 254.25,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 2562,
+      "maxMp": 956,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 9,
+      "size": 21.5
+    },
+    "equipment": {
+      "weapon": 226,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 346
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12644,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Archer",
+      "title": "",
+      "level": 50,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1132.46,
+      "pAtkRnd": 10,
+      "pDef": 236.58,
+      "mAtk": 264.5,
+      "mDef": 226.07,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 77
+    },
+    "vitals": {
+      "maxHp": 2245,
+      "maxMp": 830,
+      "revHp": 5.5,
+      "revMp": 2.1,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 11,
+      "size": 21.5
+    },
+    "equipment": {
+      "weapon": 278,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 233
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12645,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Warrior",
+      "title": "",
+      "level": 51,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 539.5,
+      "pAtkRnd": 30,
+      "pDef": 286.79,
+      "mAtk": 282,
+      "mDef": 232.95,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 132
+    },
+    "vitals": {
+      "maxHp": 2323,
+      "maxMp": 861,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 20
+    },
+    "equipment": {
+      "weapon": 72,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.2,
+      "sp": 238
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12646,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Follower",
+      "title": "",
+      "level": 51,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 472.06,
+      "pAtkRnd": 10,
+      "pDef": 243.77,
+      "mAtk": 282,
+      "mDef": 232.95,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 55,
+      "run": 176
+    },
+    "vitals": {
+      "maxHp": 2323,
+      "maxMp": 861,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 11,
+      "size": 16
+    },
+    "equipment": {
+      "weapon": 316,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.4352,
+      "sp": 285
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12647,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Berserker",
+      "title": "",
+      "level": 59,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 820.41,
+      "pAtkRnd": 30,
+      "pDef": 359.37,
+      "mAtk": 453.34,
+      "mDef": 291.9,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 57,
+      "run": 138
+    },
+    "vitals": {
+      "maxHp": 2972,
+      "maxMp": 1118,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 30
+    },
+    "equipment": {
+      "weapon": 301,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.6632,
+      "sp": 495
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12648,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Zealot",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 618.08,
+      "pAtkRnd": 10,
+      "pDef": 281.5,
+      "mAtk": 382.41,
+      "mDef": 269,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 182
+    },
+    "vitals": {
+      "maxHp": 2725,
+      "maxMp": 1020,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 25.3
+    },
+    "equipment": {
+      "weapon": 91,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 368
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12649,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Marksman",
+      "title": "",
+      "level": 54,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1413.42,
+      "pAtkRnd": 10,
+      "pDef": 266.07,
+      "mAtk": 339.62,
+      "mDef": 254.25,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 154
+    },
+    "vitals": {
+      "maxHp": 2562,
+      "maxMp": 956,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 13,
+      "size": 25.3
+    },
+    "equipment": {
+      "weapon": 282,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 287
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12650,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Disciple",
+      "title": "",
+      "level": 56,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 706.38,
+      "pAtkRnd": 30,
+      "pDef": 331.18,
+      "mAtk": 382.41,
+      "mDef": 269,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 193
+    },
+    "vitals": {
+      "maxHp": 2725,
+      "maxMp": 1020,
+      "revHp": 6.5,
+      "revMp": 2.4,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 135,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 368
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12651,
+    "template": {
+      "kind": "Monster",
+      "name": "Witch's Offering Saint",
+      "title": "",
+      "level": 61,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 901.95,
+      "pAtkRnd": 30,
+      "pDef": 378.74,
+      "mAtk": 505.12,
+      "mDef": 307.63,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 193
+    },
+    "vitals": {
+      "maxHp": 3137,
+      "maxMp": 1184,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 14,
+      "size": 28.8
+    },
+    "equipment": {
+      "weapon": 79,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 468
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12652,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Elder",
+      "title": "",
+      "level": 67,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1169.87,
+      "pAtkRnd": 30,
+      "pDef": 439.22,
+      "mAtk": 681.38,
+      "mDef": 356.76,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 3627,
+      "maxMp": 1389,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 79,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 636
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12653,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering",
+      "title": "",
+      "level": 65,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 942.42,
+      "pAtkRnd": 10,
+      "pDef": 355.9,
+      "mAtk": 619.27,
+      "mDef": 340.1,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 3466,
+      "maxMp": 1320,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 9,
+      "size": 21.5
+    },
+    "equipment": {
+      "weapon": 234,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 584
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12654,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Archer",
+      "title": "",
+      "level": 61,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 2004.12,
+      "pAtkRnd": 10,
+      "pDef": 321.93,
+      "mAtk": 505.12,
+      "mDef": 307.63,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 77
+    },
+    "vitals": {
+      "maxHp": 3137,
+      "maxMp": 1184,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 11,
+      "size": 21.5
+    },
+    "equipment": {
+      "weapon": 283,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 405
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12655,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Warrior",
+      "title": "",
+      "level": 62,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 944.28,
+      "pAtkRnd": 30,
+      "pDef": 388.59,
+      "mAtk": 532.36,
+      "mDef": 315.63,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 138
+    },
+    "vitals": {
+      "maxHp": 3220,
+      "maxMp": 1218,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 20
+    },
+    "equipment": {
+      "weapon": 133,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.2,
+      "sp": 411
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12656,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Follower",
+      "title": "",
+      "level": 62,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 826.24,
+      "pAtkRnd": 10,
+      "pDef": 330.3,
+      "mAtk": 532.36,
+      "mDef": 315.63,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 55,
+      "run": 182
+    },
+    "vitals": {
+      "maxHp": 3220,
+      "maxMp": 1218,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 11,
+      "size": 16
+    },
+    "equipment": {
+      "weapon": 316,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.4352,
+      "sp": 492
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12657,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Berserker",
+      "title": "",
+      "level": 70,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1314.35,
+      "pAtkRnd": 30,
+      "pDef": 470.51,
+      "mAtk": 780.25,
+      "mDef": 382.17,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 57,
+      "run": 143
+    },
+    "vitals": {
+      "maxHp": 3862,
+      "maxMp": 1494,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 30
+    },
+    "equipment": {
+      "weapon": 97,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.6632,
+      "sp": 808
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12658,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Zealot",
+      "title": "",
+      "level": 67,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1023.64,
+      "pAtkRnd": 10,
+      "pDef": 373.34,
+      "mAtk": 681.38,
+      "mDef": 356.76,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 187
+    },
+    "vitals": {
+      "maxHp": 3627,
+      "maxMp": 1389,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 25.3
+    },
+    "equipment": {
+      "weapon": 2503,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 610
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12659,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Marksman",
+      "title": "",
+      "level": 65,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 2393.2,
+      "pAtkRnd": 10,
+      "pDef": 355.9,
+      "mAtk": 619.27,
+      "mDef": 340.1,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 160
+    },
+    "vitals": {
+      "maxHp": 3466,
+      "maxMp": 1320,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 13,
+      "size": 25.3
+    },
+    "equipment": {
+      "weapon": 286,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 485
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12660,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Disciple",
+      "title": "",
+      "level": 67,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1169.87,
+      "pAtkRnd": 30,
+      "pDef": 439.22,
+      "mAtk": 681.38,
+      "mDef": 356.76,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 198
+    },
+    "vitals": {
+      "maxHp": 3627,
+      "maxMp": 1389,
+      "revHp": 7.5,
+      "revMp": 2.7,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 142,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 610
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12661,
+    "template": {
+      "kind": "Monster",
+      "name": "Dark Omen Offering Saint",
+      "title": "",
+      "level": 72,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1413.31,
+      "pAtkRnd": 30,
+      "pDef": 491.63,
+      "mAtk": 849.55,
+      "mDef": 399.33,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 198
+    },
+    "vitals": {
+      "maxHp": 4013,
+      "maxMp": 1565,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 14,
+      "size": 28.8
+    },
+    "equipment": {
+      "weapon": 2500,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 752
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12662,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Elder",
+      "title": "",
+      "level": 78,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1715.05,
+      "pAtkRnd": 30,
+      "pDef": 555.61,
+      "mAtk": 1069.35,
+      "mDef": 451.29,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 4429,
+      "maxMp": 1784,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 14,
+      "size": 28.8
+    },
+    "equipment": {
+      "weapon": 2500,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 991
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12663,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path",
+      "title": "",
+      "level": 76,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1412.63,
+      "pAtkRnd": 10,
+      "pDef": 454.11,
+      "mAtk": 994.56,
+      "mDef": 433.94,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 88,
+      "run": 33
+    },
+    "vitals": {
+      "maxHp": 4298,
+      "maxMp": 1710,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 20
+    },
+    "equipment": {
+      "weapon": 236,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.488,
+      "sp": 919
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12664,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Archer",
+      "title": "",
+      "level": 82,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 4248.67,
+      "pAtkRnd": 10,
+      "pDef": 508.4,
+      "mAtk": 1220.77,
+      "mDef": 485.82,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 77
+    },
+    "vitals": {
+      "maxHp": 4664,
+      "maxMp": 1935,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 27
+    },
+    "equipment": {
+      "weapon": 287,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 955
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12665,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Warrior",
+      "title": "",
+      "level": 80,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1814.57,
+      "pAtkRnd": 30,
+      "pDef": 576.92,
+      "mAtk": 1144.95,
+      "mDef": 468.61,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 40,
+      "run": 143
+    },
+    "vitals": {
+      "maxHp": 4551,
+      "maxMp": 1859,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 79,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.2,
+      "sp": 862
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12666,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Follower",
+      "title": "",
+      "level": 80,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1587.75,
+      "pAtkRnd": 10,
+      "pDef": 490.39,
+      "mAtk": 1144.95,
+      "mDef": 468.61,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 11,
+      "run": 198
+    },
+    "vitals": {
+      "maxHp": 4551,
+      "maxMp": 1859,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 10,
+      "size": 23
+    },
+    "equipment": {
+      "weapon": 316,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.4352,
+      "sp": 1031
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12667,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Berserker",
+      "title": "",
+      "level": 81,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1863.64,
+      "pAtkRnd": 30,
+      "pDef": 587.54,
+      "mAtk": 1182.87,
+      "mDef": 477.23,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 44,
+      "run": 148
+    },
+    "vitals": {
+      "maxHp": 4609,
+      "maxMp": 1897,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 13,
+      "size": 35
+    },
+    "equipment": {
+      "weapon": 305,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.6632,
+      "sp": 1239
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12668,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Zealot",
+      "title": "",
+      "level": 78,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1500.67,
+      "pAtkRnd": 10,
+      "pDef": 472.27,
+      "mAtk": 1069.35,
+      "mDef": 451.29,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 238,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 50,
+      "run": 215
+    },
+    "vitals": {
+      "maxHp": 4429,
+      "maxMp": 1784,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 14,
+      "size": 34.8
+    },
+    "equipment": {
+      "weapon": 175,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 951
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12669,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Marksman",
+      "title": "",
+      "level": 76,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 3587.28,
+      "pAtkRnd": 10,
+      "pDef": 454.11,
+      "mAtk": 994.56,
+      "mDef": 433.94,
+      "accur": 0,
+      "evasion": 10,
+      "crit": 80,
+      "atkSpd": 250,
+      "castSpd": 253,
+      "atkRadius": 500
+    },
+    "speed": {
+      "walk": 50,
+      "run": 165
+    },
+    "vitals": {
+      "maxHp": 4298,
+      "maxMp": 1710,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 14,
+      "size": 32.4
+    },
+    "equipment": {
+      "weapon": 289,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.236,
+      "sp": 763
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12670,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Disciple",
+      "title": "",
+      "level": 78,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1715.05,
+      "pAtkRnd": 30,
+      "pDef": 555.61,
+      "mAtk": 1069.35,
+      "mDef": 451.29,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 36,
+      "run": 215
+    },
+    "vitals": {
+      "maxHp": 4429,
+      "maxMp": 1784,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 12,
+      "size": 24
+    },
+    "equipment": {
+      "weapon": 151,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 951
+    },
+    "traits": {
+      "race": "humanoid",
+      "undead": false
+    }
+  },
+  {
+    "selfId": 12671,
+    "template": {
+      "kind": "Monster",
+      "name": "Offering of Forbidden Path Saint",
+      "title": "",
+      "level": 83,
+      "hostile": true
+    },
+    "base": {
+      "str": 40,
+      "dex": 30,
+      "con": 43,
+      "int": 21,
+      "wit": 20,
+      "men": 10
+    },
+    "stats": {
+      "pAtk": 1959.82,
+      "pAtkRnd": 30,
+      "pDef": 608.64,
+      "mAtk": 1258.55,
+      "mDef": 494.37,
+      "accur": 4.75,
+      "evasion": 0,
+      "crit": 40,
+      "atkSpd": 278,
+      "castSpd": 253,
+      "atkRadius": 40
+    },
+    "speed": {
+      "walk": 36,
+      "run": 215
+    },
+    "vitals": {
+      "maxHp": 4717,
+      "maxMp": 1973,
+      "revHp": 8.5,
+      "revMp": 3,
+      "corpseTime": 3000
+    },
+    "collision": {
+      "radius": 14,
+      "size": 28.8
+    },
+    "equipment": {
+      "weapon": 2500,
+      "shield": 0,
+      "reuseTime": 0
+    },
+    "clan": {
+      "clanName": "",
+      "helpRadius": 0
+    },
+    "rewards": {
+      "exp": 1.428,
+      "sp": 1144
+    },
+    "traits": {
+      "race": "humanoid",
       "undead": false
     }
   }
