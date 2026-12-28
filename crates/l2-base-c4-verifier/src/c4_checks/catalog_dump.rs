@@ -6530,16 +6530,22 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
         false,
         3,
-        3072,
+        0,
     ) == Ok(true)
         && l2_clan_core::lifecycle::check_set_clan_crest(
             true,
             l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
             false,
             3,
+            3072,
+        ) == Ok(false)
+        && l2_clan_core::lifecycle::check_set_clan_crest(
+            true,
+            l2_clan_core::lifecycle::CLAN_PRIV_MANAGE_CREST,
+            false,
+            3,
             3073,
-        )
-        .is_err();
+        ) == Err("crest_too_large");
     let n33_ok = oust_exp == 24 * 3_600_000
         && ally_cd_ok
         && crest_ok
@@ -6617,11 +6623,14 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         && cross_ok.ok
         && cross_ok.commission == 50
         && cross_ok.treasury_delta == -1_000
+        && cross_ok.treasury_after == 9_000
         && home_ok.ok
         && home_ok.commission == 0
         && home_ok.treasury_delta == -1_000
+        && home_ok.treasury_after == 9_000
         && !low_treasury.ok
-        && low_treasury.treasury_delta == 0;
+        && low_treasury.treasury_delta == 0
+        && low_treasury.treasury_after == 999;
     record(
         "NEW-3.7",
         n37_ok,
@@ -6775,11 +6784,11 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     let (d6, w6, l6) = l2_siege_core::olympiad::olympiad_point_transfer(6, 6, 3);
     let (da, wa, la) = l2_siege_core::olympiad::olympiad_point_transfer(10, 1, 3);
     let (d0, w0, l0) = l2_siege_core::olympiad::olympiad_point_transfer(0, 0, 3);
-    let ceil_ok = d1 == 1 && w1 + l1 == 2
-        && d4 == 2 && w4 + l4 == 8
-        && d6 == 2 && w6 + l6 == 12
-        && da == 1 && wa + la == 11
-        && d0 == 0 && w0 + l0 == 0;
+    let ceil_ok = d1 == 1 && w1 == 2 && l1 == 0
+        && d4 == 2 && w4 == 6 && l4 == 2
+        && d6 == 2 && w6 == 8 && l6 == 4
+        && da == 1 && wa == 11 && la == 0
+        && d0 == 0 && w0 == 0 && l0 == 0;
     let (feb_s, feb_e) = l2_siege_core::olympiad::olympiad_month_bounds_utc(1_739_577_600_000);
     let feb_days = (feb_e - feb_s) / day;
     record(
@@ -6796,7 +6805,7 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         && l2_siege_core::rules::check_seal_of_ruler(true, true, 4, 85, true, true, true, false)
         && !l2_siege_core::rules::check_seal_of_ruler(true, true, 4, 86, true, true, true, false);
     let max_amt = l2_siege_core::manor::MANOR_MAX_AMOUNT;
-    let trade_at_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+    let base_cap_in = l2_siege_core::manor::ManorTradeInput {
         is_crop: false,
         amount: max_amt,
         quantity: max_amt + 10,
@@ -6806,22 +6815,26 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         treasury: i64::MAX,
         cross_territory: false,
         reward_item_price: 1,
-    });
+    };
+    let trade_at_cap = l2_siege_core::manor::evaluate_manor_trade(&base_cap_in);
     let trade_over_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
         amount: max_amt + 1,
-        ..l2_siege_core::manor::ManorTradeInput {
-            is_crop: false,
-            amount: max_amt,
-            quantity: max_amt + 10,
-            price: 1,
-            reward_type: 0,
-            max_adena: i64::MAX,
-            treasury: i64::MAX,
-            cross_territory: false,
-            reward_item_price: 1,
-        }
+        ..base_cap_in
     });
-    let manor_cap_ok = max_amt == i32::MAX as i64 && trade_at_cap.ok && !trade_over_cap.ok;
+    let crop_at_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        is_crop: true,
+        ..base_cap_in
+    });
+    let crop_over_cap = l2_siege_core::manor::evaluate_manor_trade(&l2_siege_core::manor::ManorTradeInput {
+        is_crop: true,
+        amount: max_amt + 1,
+        ..base_cap_in
+    });
+    let manor_cap_ok = max_amt == i32::MAX as i64
+        && trade_at_cap.ok
+        && !trade_over_cap.ok
+        && crop_at_cap.ok
+        && !crop_over_cap.ok;
     record(
         "NEW-3.15",
         seal_ok && manor_cap_ok,
@@ -7476,6 +7489,14 @@ mod tests {
             Value::Bool(expected_ok),
             "NEW-3.6 probe must match live l2-siege-core HQ HP rule"
         );
+        for passing_id in ["P1-03", "P1-12", "P1-M04", "NEW-1.7", "NEW-2.8", "NEW-2.10", "NEW-3.2", "NEW-3.3", "NEW-3.5", "NEW-3.7", "NEW-3.8", "NEW-3.9"] {
+            assert_eq!(
+                probes.get(passing_id).and_then(|e| e["passed"].as_bool()),
+                Some(true),
+                "passing pure-core probe {passing_id} must evaluate true: {:?}",
+                probes.get(passing_id)
+            );
+        }
 
         // Byte-exact determinism check across two independent runs.
         let out_path2 = std::env::temp_dir().join(format!("l2solo_catalog_test2_{unique}.json"));
