@@ -166,7 +166,8 @@ pub(super) fn can_sow(
     resolve_player_seed_id(store, i64::from(player_id), preferred).is_some()
 }
 
-/// Pre-cast gate for Harvesting (skill 2098): checks dead, sown, owned by caster, not harvested.
+/// Pre-cast gate for Harvesting (skill 2098): checks dead, sown, not harvested,
+/// and owned by caster (or a member of the same party using loot mode type 2).
 pub(super) fn validate_harvest_cast_target(
     state: &WorldState,
     player_id: u32,
@@ -178,7 +179,21 @@ pub(super) fn validate_harvest_cast_target(
     let Some(sown) = npc.sown else {
         return false;
     };
-    npc.dead && !sown.harvested && sown.sower_char_id == i64::from(player_id)
+    if !npc.dead || sown.harvested {
+        return false;
+    }
+    let caster_id = i64::from(player_id);
+    if sown.sower_char_id == caster_id {
+        return true;
+    }
+    // Party type-2 (by-turn / party-shared) permits party mates of the sower to harvest.
+    state
+        .sim
+        .parties
+        .group_for_char(sown.sower_char_id)
+        .is_some_and(|(_, group)| {
+            group.roster.distribution() == 2 && group.roster.contains(caster_id)
+        })
 }
 
 /// Core sowing resolution taking an explicit `roll_pct` in `1..=100` for deterministic testing.
@@ -943,7 +958,7 @@ pub(super) fn handle_bypass_manor(
     let is_lord = is_castle_lord(store, state, char_id, castle.castle_id);
     let action = parts.get(1).copied().unwrap_or("menu");
 
-    // Live 6-minute maintenance lockout ([20:00, 20:06) / [06:00, 06:06) UTC);
+    // Live 10-minute maintenance lockout ([19:55, 20:05) / [05:55, 06:05) UTC);
     // manor_configure_allowed_at keeps 20:00 open to match manor.order_and_trade vectors.
     let in_lockout = is_manor_lockout_window(now_ms);
     let html = match action {
@@ -988,7 +1003,7 @@ pub(super) fn handle_bypass_manor(
             castle,
             store,
             now_ms,
-            "Manor is in its 6-minute maintenance lockout window.",
+            "Manor is in its 10-minute maintenance lockout window.",
         ),
         "buy_harvester" => {
             let res = store.lock().ok().map(|mut st| {
@@ -1062,7 +1077,7 @@ pub(super) fn handle_bypass_manor(
                             store,
                             castle,
                             now_ms,
-                            "Manor is in its 6-minute maintenance lockout window.",
+                            "Manor is in its 10-minute maintenance lockout window.",
                         )
                     } else {
                         let res = store.lock().ok().map(|mut st| {
@@ -1184,7 +1199,7 @@ pub(super) fn handle_bypass_manor(
                             store,
                             castle,
                             now_ms,
-                            "Manor is in its 6-minute maintenance lockout window.",
+                            "Manor is in its 10-minute maintenance lockout window.",
                         );
                         send_npc_html(&mut state.sessions, conn_id, npc_obj, &html, outbound);
                         return;
@@ -2678,7 +2693,9 @@ pub(in crate::game_server) mod tests {
         assert_eq!(i32::from_le_bytes([seed_pkt[3], seed_pkt[4], seed_pkt[5], seed_pkt[6]]), 7);
         let seed_count = i32::from_le_bytes([seed_pkt[7], seed_pkt[8], seed_pkt[9], seed_pkt[10]]);
         assert!(seed_count > 0);
-        assert_eq!(seed_pkt.len(), (11 + (seed_count as usize) * 50 + 3) & !3);
+        let seed_raw = 11 + (seed_count as usize) * 50;
+        let seed_n4 = (seed_raw + 3) & !3;
+        assert_eq!(seed_pkt.len(), seed_n4 + 4 + ((seed_n4 + 4) % 8));
 
         let crop_pkt = build_crop_setting_packet(&world, &store, castle).expect("crop setting packet");
         assert_eq!(crop_pkt.first().copied(), Some(0xfe));
@@ -2686,15 +2703,20 @@ pub(in crate::game_server) mod tests {
         assert_eq!(i32::from_le_bytes([crop_pkt[3], crop_pkt[4], crop_pkt[5], crop_pkt[6]]), 7);
         let crop_count = i32::from_le_bytes([crop_pkt[7], crop_pkt[8], crop_pkt[9], crop_pkt[10]]);
         assert_eq!(crop_count, seed_count);
-        assert_eq!(crop_pkt.len(), (11 + (crop_count as usize) * 52 + 3) & !3);
+        let crop_raw = 11 + (crop_count as usize) * 52;
+        let crop_n4 = (crop_raw + 3) & !3;
+        assert_eq!(crop_pkt.len(), crop_n4 + 4 + ((crop_n4 + 4) % 8));
 
-        // Lockout window shows LOCKOUT in configure HTML, and links lord setting bypasses.
+        // Lockout window shows LOCKOUT in configure HTML across [19:55, 20:05), CLOSED before 20:00, OPEN at 20:05.
+        assert!(render_configure_html(castle, &store, 71_699_000, "").contains("CLOSED"));
+        assert!(render_configure_html(castle, &store, 71_700_000, "").contains("LOCKOUT"));
         let lockout_html = render_configure_html(castle, &store, 72_000_000, "");
         assert!(lockout_html.contains("LOCKOUT"), "20:00 must render LOCKOUT: {lockout_html}");
         assert!(lockout_html.contains("bypass -h manor seed_setting"));
         assert!(lockout_html.contains("bypass -h manor crop_setting"));
-        let open_html = render_configure_html(castle, &store, 72_360_000, "");
-        assert!(open_html.contains("OPEN"), "20:06 must render OPEN: {open_html}");
+        assert!(render_configure_html(castle, &store, 72_299_000, "").contains("LOCKOUT"));
+        let open_html = render_configure_html(castle, &store, 72_300_000, "");
+        assert!(open_html.contains("OPEN"), "20:05 must render OPEN: {open_html}");
 
         // Configure period=1 seed order and wire Goddard Manor Manager (8402).
         let npc_id = castle.manor_npc_ids[0];
@@ -2901,5 +2923,43 @@ pub(in crate::game_server) mod tests {
         assert_eq!(i32::from_le_bytes([msu[9], msu[10], msu[11], msu[12]]), 2098);
         assert_eq!(i32::from_le_bytes([msu[17], msu[18], msu[19], msu[20]]), 500);
         assert!(state.sessions[&conn_id].skill_reuse_until.get(&2098).copied().unwrap_or(0) > now_ms);
+    }
+
+    #[test]
+    fn party_type_2_allows_party_member_harvest_only_with_distribution_2() {
+        let (world, _store, mut state, _conn_id, sower_id) = setup_fixture();
+        let mob_id = 2_000_250_u32;
+        spawn_mob(&world, &mut state, mob_id, 20, false, "Monster", Vec::new());
+        {
+            let mob = state.npc_world.npcs.get_mut(&mob_id).unwrap();
+            mob.dead = true;
+            mob.sown = Some(SownMobState {
+                seed_id: 5016,
+                sower_char_id: i64::from(sower_id),
+                harvested: false,
+            });
+        }
+        let mate_id = 99_501_u32;
+        let outsider_id = 99_502_u32;
+        // Not in party: sower allowed, mate and outsider denied.
+        assert!(validate_harvest_cast_target(&state, sower_id, mob_id));
+        assert!(!validate_harvest_cast_target(&state, mate_id, mob_id));
+        assert!(!validate_harvest_cast_target(&state, outsider_id, mob_id));
+        // Party with distribution=0 (Finders Keepers): mate denied.
+        let pid = state.sim.parties.insert_test_party(
+            i64::from(sower_id),
+            0,
+            &[(i64::from(sower_id), "HeadlessSower"), (i64::from(mate_id), "HeadlessMate")],
+        );
+        assert!(!validate_harvest_cast_target(&state, mate_id, mob_id));
+        // Party with distribution=2 (By Turn): mate allowed, outsider still denied.
+        state.sim.parties.groups_mut_for_test(pid, 2, 0);
+        assert!(validate_harvest_cast_target(&state, sower_id, mob_id));
+        assert!(validate_harvest_cast_target(&state, mate_id, mob_id));
+        assert!(!validate_harvest_cast_target(&state, outsider_id, mob_id));
+        // Already harvested: denied even for sower and party mate.
+        state.npc_world.npcs.get_mut(&mob_id).unwrap().sown.as_mut().unwrap().harvested = true;
+        assert!(!validate_harvest_cast_target(&state, sower_id, mob_id));
+        assert!(!validate_harvest_cast_target(&state, mate_id, mob_id));
     }
 }

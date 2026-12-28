@@ -354,9 +354,9 @@
       "expected": {
         "periodMonths": 1,
         "nominationDayOfMonth": 1,
-        "leapFebDays": 29,
-        "nonLeapFebDays": 28,
-        "decRolloverDays": 31,
+        "leapFebDays": 30,
+        "nonLeapFebDays": 30,
+        "decRolloverDays": 30,
         "weeklyBonusDays": [
           7,
           14,

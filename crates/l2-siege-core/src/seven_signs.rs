@@ -343,13 +343,11 @@ pub fn compute_standings(
     for (team, stones) in [(&mut dusk, dusk_stones), (&mut dawn, dawn_stones)] {
         team.stones = stones;
         team.total = stones.saturating_add(team.festival);
-        let voted_total = team.votes[1]
-            .saturating_add(team.votes[2])
-            .saturating_add(team.votes[3]);
-        if voted_total > 0 {
+        // C4 seal vote percentage uses total cabal members (including non-voters with seal == 0).
+        if team.members > 0 {
             for seal in 1..=3usize {
                 team.percent[seal] = i64::try_from(
-                    (i128::from(team.votes[seal]) * 100) / i128::from(voted_total),
+                    (i128::from(team.votes[seal]) * 100) / i128::from(team.members),
                 )
                 .unwrap_or(i64::MAX);
             }
@@ -368,13 +366,10 @@ pub fn compute_standings(
     let mut owners = [0u8; 4];
     if winner != SIDE_NONE {
         let win_team = if winner == SIDE_DUSK { &dusk } else { &dawn };
-        let voted_total = win_team.votes[1]
-            .saturating_add(win_team.votes[2])
-            .saturating_add(win_team.votes[3]);
-        if voted_total > 0 {
+        if win_team.members > 0 {
             for seal in 1..=3usize {
                 let threshold: i128 = if prior_owners[seal] == winner { 10 } else { 35 };
-                if i128::from(win_team.votes[seal]) * 100 >= threshold * i128::from(voted_total) {
+                if i128::from(win_team.votes[seal]) * 100 >= threshold * i128::from(win_team.members) {
                     owners[seal] = winner;
                 }
             }
@@ -1277,15 +1272,23 @@ mod tests {
         let st_20 = compute_standings(&mk_votes(20, 200), &BTreeMap::new(), [0, SIDE_DAWN, 0, 0]);
         assert_eq!((st_20.dawn.percent[1], st_20.owners[1]), (10, SIDE_DAWN));
 
-        // seal==0 excluded from percentage denominator.
+        // seal==0 non-voters are included in total team.members denominator.
         let p_zero: BTreeMap<i64, SsqPlayerRecord> = (1..=10).map(|id| (id, SsqPlayerRecord {
             side: SIDE_DAWN,
             seal: if id <= 3 { 1 } else { 0 },
             contribution: 10, credit: 0, bonus: 0, count: 1,
         })).collect();
         let st_zero = compute_standings(&p_zero, &BTreeMap::new(), [0; 4]);
-        assert_eq!(st_zero.dawn.percent[1], 100);
-        assert_eq!(st_zero.owners[1], SIDE_DAWN);
+        assert_eq!(st_zero.dawn.percent[1], 30);
+        assert_eq!(st_zero.owners[1], 0);
+        let p_claim: BTreeMap<i64, SsqPlayerRecord> = (1..=3).map(|id| (id, SsqPlayerRecord {
+            side: SIDE_DAWN,
+            seal: if id <= 2 { 1 } else { 0 },
+            contribution: 10, credit: 0, bonus: 0, count: 1,
+        })).collect();
+        let st_claim = compute_standings(&p_claim, &BTreeMap::new(), [0; 4]);
+        assert_eq!(st_claim.dawn.percent[1], 66);
+        assert_eq!(st_claim.owners[1], SIDE_DAWN);
 
         // Festival fee pool redistribution conserves total fees across winning & losing brackets.
         let mut pots = BTreeMap::new();

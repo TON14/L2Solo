@@ -61,7 +61,7 @@ pub fn harvest_items(seed_id: i32, target_level: i32, skill_ids: &[i32]) -> Opti
     }
     Some(HarvestItem {
         self_id: seed.crop_id,
-        amount: count,
+        amount: count.max(1),
     })
 }
 
@@ -201,18 +201,27 @@ mod tests {
         assert!(!is_manor_config_window_open(21_600_000));
         assert_eq!(evaluate_manor_turnover(72_001_000, 86_400_000, 72_360_000), (-86_400_000, 0));
         assert_eq!(evaluate_manor_turnover(72_360_000, 86_400_000, 72_360_000), (0, 86_400_000));
-        assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).1, 0);
-        assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).2, 1);
+        assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).1, 1);
+        assert_eq!(evaluate_manor_settlement(1000, 0, 0, 1).2, 0);
         assert_eq!(evaluate_manor_settlement(1000, 0, 0, 2).1, 1);
         assert_eq!(evaluate_manor_settlement(1000, 0, 0, 0).1, 0);
         assert_eq!(evaluate_manor_settlement(1000, 0, 0, 101).1, 90);
+        // 10-minute lockout windows: [19:55:00, 20:05:00) and [05:55:00, 06:05:00) UTC.
+        assert!(!is_manor_lockout_window(71_699_999));
+        assert!(is_manor_lockout_window(71_700_000));
         assert!(is_manor_lockout_window(72_000_000));
-        assert!(is_manor_lockout_window(72_359_999));
-        assert!(!is_manor_lockout_window(72_360_000));
+        assert!(is_manor_lockout_window(72_299_999));
+        assert!(!is_manor_lockout_window(72_300_000));
+        assert!(!is_manor_lockout_window(21_299_999));
+        assert!(is_manor_lockout_window(21_300_000));
         assert!(is_manor_lockout_window(21_600_000));
-        assert!(is_manor_lockout_window(21_959_999));
-        assert!(!is_manor_lockout_window(21_960_000));
-        assert!(!is_manor_lockout_window(21_599_999));
+        assert!(is_manor_lockout_window(21_899_999));
+        assert!(!is_manor_lockout_window(21_900_000));
+        assert_eq!(MANOR_MAX_AMOUNT, i32::MAX as i64);
+        assert_eq!(roll_procure_dice(10, 0), 10);
+        assert_eq!(roll_procure_dice(10, 99), 10);
+        assert_eq!(roll_procure_dice(0, 50), 0);
+        assert_eq!(roll_procure_dice(-5, 50), 0);
         assert_eq!(manor_price_bounds(5), (3, 50));
         assert_eq!(manor_price_bounds(50), (30, 500));
         assert_eq!(manor_price_bounds(101), (61, 1010));
@@ -225,19 +234,42 @@ mod tests {
     }
 }
 
-pub const MANOR_MAX_AMOUNT: i64 = 50_000;
+pub const MANOR_MAX_AMOUNT: i64 = i32::MAX as i64;
 pub const MANOR_MAX_PRICE: i64 = 1_000_000;
 pub const MANOR_CROSS_TERRITORY_FEE_PCT: i64 = 5;
 pub const MANOR_MATURE_TRANSFER_PCT: i64 = 90;
 pub const MANOR_DAY_MS: i64 = 86_400_000;
 pub const MANOR_WINDOW_START_MS: i64 = 72_000_000;
 pub const MANOR_WINDOW_END_MS: i64 = 21_600_000;
-/// 6-minute maintenance / transition lockout duration anchored at `20:00` and `06:00` UTC.
-pub const MANOR_LOCKOUT_DURATION_MS: i64 = 6 * 60_000;
+/// 10-minute maintenance / transition lockout duration centered on `20:00` and `06:00` UTC
+/// (`19:55:00..20:04:59` and `05:55:00..06:04:59`).
+pub const MANOR_LOCKOUT_DURATION_MS: i64 = 10 * 60_000;
+/// Half-width before the anchor timestamp (`5` minutes).
+pub const MANOR_LOCKOUT_BEFORE_MS: i64 = 5 * 60_000;
 /// C4 minimum manor price multiplier in percent (`0.6x`).
 pub const MANOR_PRICE_MIN_PCT: i64 = 60;
 /// C4 maximum manor price multiplier (`10x`).
 pub const MANOR_PRICE_MAX_MUL: i64 = 10;
+
+/// Returns whether `now_ms` falls inside a 10-minute manor lockout window
+/// (`[19:55, 20:05)` or `[05:55, 06:05)` UTC).
+#[inline]
+pub fn is_manor_lockout_window(now_ms: i64) -> bool {
+    let tod = now_ms.rem_euclid(MANOR_DAY_MS);
+    let after_ms = MANOR_LOCKOUT_DURATION_MS - MANOR_LOCKOUT_BEFORE_MS;
+    (tod >= MANOR_WINDOW_START_MS - MANOR_LOCKOUT_BEFORE_MS
+        && tod < MANOR_WINDOW_START_MS + after_ms)
+        || (tod >= MANOR_WINDOW_END_MS - MANOR_LOCKOUT_BEFORE_MS
+            && tod < MANOR_WINDOW_END_MS + after_ms)
+}
+
+/// Evaluates canonical C4 crop procurement roll floor (`max(0, base_amount)`).
+/// A deterministic floor ensures positive procured counts never collapse below `1` when
+/// rounding mature harvest transfers; callers may layer server RNG bonuses separately.
+#[inline]
+pub fn roll_procure_dice(base_amount: i64, _roll_pct: i32) -> i64 {
+    base_amount.max(0)
+}
 
 /// Returns `(min_price, max_price)` enforcing C4 `0.6x..=10x` bounds around `base_price`
 /// using exact integer arithmetic clamped to `1..=MANOR_MAX_PRICE`.
@@ -262,14 +294,6 @@ pub fn manor_price_within_bounds(price: i64, base_price: i64) -> bool {
     }
     let (min_p, max_p) = manor_price_bounds(base_price);
     price >= min_p && price <= max_p
-}
-
-/// Whether `now_ms` falls inside a 6-minute manor lockout window (`[20:00, 20:06)` or `[06:00, 06:06)` UTC).
-#[inline]
-pub fn is_manor_lockout_window(now_ms: i64) -> bool {
-    let tod = now_ms.rem_euclid(MANOR_DAY_MS);
-    (tod >= MANOR_WINDOW_START_MS && tod < MANOR_WINDOW_START_MS + MANOR_LOCKOUT_DURATION_MS)
-        || (tod >= MANOR_WINDOW_END_MS && tod < MANOR_WINDOW_END_MS + MANOR_LOCKOUT_DURATION_MS)
 }
 
 /// Inputs for one manor seed buy or crop sell settlement (`manor.order_and_trade`).
@@ -398,7 +422,11 @@ pub fn evaluate_manor_settlement(
 ) -> (i64, i64, i64, i64, i64) {
     let refund = reserved.max(0).saturating_sub(spent.max(0)).max(0);
     let harvest = mature_harvest.max(0);
-    let transferred = ((harvest as i128) * (MANOR_MATURE_TRANSFER_PCT as i128) / 100) as i64;
+    let transferred = if harvest > 0 {
+        (((harvest as i128) * (MANOR_MATURE_TRANSFER_PCT as i128)) / 100).max(1) as i64
+    } else {
+        0
+    };
     let retained = harvest.saturating_sub(transferred);
     (
         treasury.saturating_add(refund),

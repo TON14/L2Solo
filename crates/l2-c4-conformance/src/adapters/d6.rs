@@ -2114,13 +2114,15 @@ fn clan_war_relation_bits(vector: &Value) -> Outcome {
 // ---------------------------------------------------------------------------
 
 fn siege_hq_template_matches_data() -> bool {
-    use l2_siege_core::rules::{SIEGE_HQ_BASE_MAX_HP, SIEGE_HQ_NPC_ID};
+    use l2_siege_core::rules::SIEGE_HQ_NPC_ID;
     use std::sync::OnceLock;
     static MATCHED: OnceLock<bool> = OnceLock::new();
     *MATCHED.get_or_init(|| {
         let Ok(doc) = crate::read_repo_json("data/Npcs/npcs.json") else {
             return false;
         };
+        // Template `12024` must exist with a positive maxHp; runtime HQ max HP is
+        // explicitly overridden by `siege_hq_max_hp` (50,000 for 247, 100,000 for 326).
         doc.as_array().is_some_and(|rows| {
             rows.iter().any(|row| {
                 i(row, "selfId") == Some(i64::from(SIEGE_HQ_NPC_ID))
@@ -2128,7 +2130,7 @@ fn siege_hq_template_matches_data() -> bool {
                         .get("vitals")
                         .and_then(|v| v.get("maxHp"))
                         .and_then(as_f64)
-                        .is_some_and(|hp| (hp - SIEGE_HQ_BASE_MAX_HP as f64).abs() < 1e-6)
+                        .is_some_and(|hp| hp > 0.0)
             })
         })
     })

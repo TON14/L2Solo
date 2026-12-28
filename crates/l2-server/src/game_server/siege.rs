@@ -839,6 +839,20 @@ pub(super) fn castle_owner_id_for_clan(state: &WorldState, clan_id: i64) -> i32 
         .unwrap_or(0)
 }
 
+/// Nearest town ejection coordinates for `banish_outsiders` at each C4 castle (`1..=7`).
+fn castle_town_eject_coords(castle_id: u32) -> (i32, i32, i32) {
+    match castle_id {
+        1 => (-14_393, 123_671, -3_144),  // Gludio
+        2 => (19_025, 145_245, -3_107),   // Dion
+        3 => (81_749, 149_171, -3_464),   // Giran
+        4 => (82_992, 53_171, -1_496),    // Oren
+        5 => (147_450, 28_081, -2_294),   // Aden
+        6 => (111_386, 219_413, -3_544),  // Innadril (Heine)
+        7 => (147_728, -56_331, -2_776),  // Goddard
+        _ => (81_749, 149_171, -3_464),
+    }
+}
+
 /// Defender restart coordinates inside `castle_id` from the C4 castle catalog.
 pub(super) fn castle_defender_restart_coords(castle_id: u32) -> Option<(i32, i32, i32)> {
     let pos = if GLUDIO_DEF.id == castle_id {
@@ -1275,15 +1289,18 @@ use std::sync::Arc;
 
 use l2_c4_protocol::door_packets::{encode_door_info, encode_door_status_update};
 use l2_c4_protocol::game_responses::{encode_action_failed, encode_delete_ob, encode_ride};
-use l2_clan_core::lifecycle::{CLAN_PRIV_CS_OPEN_DOOR, CLAN_PRIV_CS_OTHER_RIGHTS};
+use l2_clan_core::lifecycle::{
+    CLAN_PRIV_CS_DISMISS, CLAN_PRIV_CS_OPEN_DOOR, CLAN_PRIV_CS_OTHER_RIGHTS,
+};
 use l2_economy_verified::siege_mass_teleporter_delay_ms;
 use l2_hot_world_core::{EntitySpec, FLAG_ALIVE, FLAG_NPC, FLAG_SIEGE_GUARD};
 use l2_siege_core::catalog_data::{CatalogArtifactDef, CatalogDoorDef, CatalogTowerDef};
 use l2_siege_core::rules::{
-    check_hq_placement, check_seal_of_ruler_within, check_wyvern_mount,
-    evaluate_artifact_capture, evaluate_siege_guard_respawn, scale_siege_door_hp,
-    siege_hq_max_hp, ADVANCED_HEADQUARTERS, HEADQUARTERS, SEAL, SEAL_OF_RULER_EFFECTIVE_RANGE,
-    SIEGE_HQ_NPC_ID, WYVERN_MOUNT_CRYSTAL_COUNT, WYVERN_MOUNT_CRYSTAL_ID, WYVERN_NPC_ID,
+    castle_door_repair_cost, castle_door_upgrade_spec, check_hq_placement,
+    check_seal_of_ruler_within, check_wyvern_mount, evaluate_artifact_capture,
+    evaluate_siege_guard_respawn, scale_siege_door_hp, siege_hq_max_hp, ADVANCED_HEADQUARTERS,
+    HEADQUARTERS, SEAL, SEAL_OF_RULER_EFFECTIVE_RANGE, SIEGE_HQ_NPC_ID, SIEGE_SUMMONS,
+    WYVERN_MOUNT_CRYSTAL_COUNT, WYVERN_MOUNT_CRYSTAL_ID, WYVERN_NPC_ID,
 };
 use l2_siege_core::tax::{
     castle_tax_schedule, compute_castle_tax_report, tax_limit_pct, ADEN_CASTLE_ID, MAX_ADENA,
@@ -1551,7 +1568,7 @@ fn build_structure_template(
             cloned.kind = "Monster".to_string();
         }
         if let Some(hp) = override_hp {
-            if cloned.max_hp < hp {
+            if hp > 0.0 {
                 cloned.max_hp = hp;
             }
         }
@@ -3453,12 +3470,15 @@ pub(super) fn cast_seal_of_ruler(
     Ok(outcome.ownership_transferred)
 }
 
-/// Validates a siege skill cast (`246` Seal of Ruler, `247` Build Headquarters,
-/// or `326` Build Advanced Headquarters) before cast start in `skills.rs`.
+/// Validates whether `skill_id` is a siege-gated skill (`246` Seal of Ruler,
+/// `247`/`326` Headquarters, `13`/`299` siege summons, `4079`/`4230` siege door skills).
 pub(super) fn is_siege_skill(skill_id: u32) -> bool {
-    skill_id == SEAL as u32
-        || skill_id == HEADQUARTERS as u32
-        || skill_id == ADVANCED_HEADQUARTERS as u32
+    let sid = skill_id as i32;
+    sid == SEAL
+        || sid == HEADQUARTERS
+        || sid == ADVANCED_HEADQUARTERS
+        || SIEGE_SUMMONS.contains(&sid)
+        || matches!(skill_id, 4079 | 4230)
 }
 
 
@@ -3536,6 +3556,18 @@ fn validate_siege_skill_target_with_seal_range(
     );
     if !usable {
         return Err("You cannot use this siege skill.");
+    }
+    if SIEGE_SUMMONS.contains(&(skill_id as i32)) {
+        return Ok((px, py, pz, 0.0));
+    }
+    if matches!(skill_id, 4079 | 4230) {
+        let Some(door) = state.npc_world.siege_runtime.doors.get(&target_id) else {
+            return Err("Siege hammer and cannon skills may only target castle doors.");
+        };
+        if door.castle_id != castle_id || door.is_destroyed() || door.invulnerable {
+            return Err("Target door is invalid or already destroyed.");
+        }
+        return Ok((door.x, door.y, door.z, 25.0));
     }
     if skill_id == HEADQUARTERS as u32 || skill_id == ADVANCED_HEADQUARTERS as u32 {
         let on_dry_ground = !l2_world_data::zones::point_in_water_zones(
@@ -3717,6 +3749,8 @@ pub(super) fn apply_siege_skill_landing(
             outbound,
         )
         .map(|_| ())
+    } else if SIEGE_SUMMONS.contains(&(skill_id as i32)) || matches!(skill_id, 4079 | 4230) {
+        Ok(())
     } else {
         Err("Unsupported siege skill.")
     }
@@ -4284,6 +4318,18 @@ fn render_chamberlain_html(
         html.push_str(
             "<a action=\"bypass -h castle-chamberlain door close all\">Close Castle Gates</a><br>",
         );
+        html.push_str(
+            "<a action=\"bypass -h castle-chamberlain door_repair all\">Repair Damaged Gates</a><br>",
+        );
+        html.push_str(
+            "<a action=\"bypass -h castle-chamberlain door_upgrade all 2\">Reinforce Gates (200% HP)</a><br>",
+        );
+        html.push_str(
+            "<a action=\"bypass -h castle-chamberlain vault\">Inspect Castle Vault</a><br>",
+        );
+        html.push_str(
+            "<a action=\"bypass -h castle-chamberlain banish_outsiders\">Banish Outsiders</a><br>",
+        );
     }
     if sup_lvl > 0 {
         if let Some(buffs) = world_data.castle_services.support.get(&sup_lvl) {
@@ -4507,7 +4553,10 @@ pub(super) fn chamberlain_bypass(
         return;
     }
     if npc_role == CastleServiceRole::Chamberlain
-        && matches!(action, "tax" | "func_buy" | "door" | "teleport" | "support")
+        && matches!(
+            action,
+            "tax" | "func_buy" | "door" | "door_upgrade" | "door_repair" | "vault" | "banish_outsiders" | "teleport" | "support"
+        )
         && is_castle_siege_active(state, castle_id)
     {
         castle_service_fail(
@@ -4757,6 +4806,299 @@ pub(super) fn chamberlain_bypass(
                     return;
                 }
             }
+        }
+        "vault" => {
+            if !is_leader && (clan_privs & CLAN_PRIV_CS_OTHER_RIGHTS) == 0 {
+                castle_service_fail(
+                    state,
+                    conn_id,
+                    npc_obj,
+                    "You lack privilege to manage the castle treasury.",
+                    outbound,
+                );
+                return;
+            }
+            match parts.get(2).copied().unwrap_or("status") {
+                "status" => {
+                    let treasury = state
+                        .sim
+                        .sieges
+                        .iter()
+                        .find(|c| c.id == castle_id)
+                        .map_or(0, |c| c.treasury);
+                    format!("Castle treasury balance: {treasury} Adena.")
+                }
+                mode @ ("deposit" | "withdraw") => {
+                    let Some(amount) = parts
+                        .get(3)
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .filter(|&a| a > 0 && a <= MAX_ADENA)
+                    else {
+                        castle_service_fail(
+                            state,
+                            conn_id,
+                            npc_obj,
+                            "Invalid treasury transfer amount.",
+                            outbound,
+                        );
+                        return;
+                    };
+                    let delta = if mode == "deposit" { amount } else { -amount };
+                    let res = runtime
+                        .store
+                        .lock()
+                        .map_err(|_| {
+                            std::io::Error::new(std::io::ErrorKind::Other, "store lock poisoned")
+                        })
+                        .and_then(|mut st| {
+                            st.castle_treasury_transfer_atomic(
+                                char_id,
+                                i64::from(castle_id),
+                                delta,
+                                MAX_ADENA,
+                            )
+                        });
+                    match res {
+                        Ok(new_treasury) => {
+                            if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
+                                c.treasury = new_treasury;
+                            }
+                            send_inventory_refresh(&runtime.store, state, conn_id, char_id, outbound);
+                            format!("Castle treasury updated ({mode} {amount} Adena; balance {new_treasury}).")
+                        }
+                        Err(err) => {
+                            castle_service_fail(state, conn_id, npc_obj, &err.to_string(), outbound);
+                            return;
+                        }
+                    }
+                }
+                _ => {
+                    castle_service_fail(state, conn_id, npc_obj, "Invalid vault command.", outbound);
+                    return;
+                }
+            }
+        }
+        "door_upgrade" => {
+            if !is_leader && (clan_privs & CLAN_PRIV_CS_OPEN_DOOR) == 0 {
+                castle_service_fail(
+                    state,
+                    conn_id,
+                    npc_obj,
+                    "You lack privilege to reinforce castle gates.",
+                    outbound,
+                );
+                return;
+            }
+            let Some(tier) = parts.get(3).and_then(|s| s.parse::<i32>().ok()) else {
+                castle_service_fail(state, conn_id, npc_obj, "Missing door upgrade tier.", outbound);
+                return;
+            };
+            let Some((mult, cost_per_door)) = castle_door_upgrade_spec(tier) else {
+                castle_service_fail(state, conn_id, npc_obj, "Invalid door upgrade tier (use 2, 3, or 5).", outbound);
+                return;
+            };
+            ensure_castle_doors(state, castle_id);
+            let catalog_doors = castle_doors_def(castle_id);
+            let targets: Vec<(u32, i64)> = match parts.get(2).copied() {
+                Some("all") => catalog_doors
+                    .iter()
+                    .filter(|d| !d.invulnerable)
+                    .map(|d| (d.id, d.hp))
+                    .collect(),
+                Some(raw_id) => match raw_id.parse::<u32>() {
+                    Ok(did) => match catalog_doors.iter().find(|d| d.id == did && !d.invulnerable) {
+                        Some(d) => vec![(d.id, d.hp)],
+                        None => {
+                            castle_service_fail(state, conn_id, npc_obj, "Invalid castle door id.", outbound);
+                            return;
+                        }
+                    },
+                    Err(_) => {
+                        castle_service_fail(state, conn_id, npc_obj, "Invalid castle door id.", outbound);
+                        return;
+                    }
+                },
+                None => {
+                    castle_service_fail(state, conn_id, npc_obj, "Missing castle door id.", outbound);
+                    return;
+                }
+            };
+            let total_cost = cost_per_door.saturating_mul(targets.len() as i64);
+            if total_cost <= 0 {
+                castle_service_fail(state, conn_id, npc_obj, "No upgradeable doors found.", outbound);
+                return;
+            }
+            let debit_res = runtime
+                .store
+                .lock()
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "store lock poisoned"))
+                .and_then(|mut st| st.castle_treasury_debit_atomic(i64::from(castle_id), total_cost));
+            let new_treasury = match debit_res {
+                Ok(t) => t,
+                Err(err) => {
+                    castle_service_fail(state, conn_id, npc_obj, &err.to_string(), outbound);
+                    return;
+                }
+            };
+            if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
+                c.treasury = new_treasury;
+            }
+            let scale = state.sim.config.sieges.door_hp_scale;
+            let mut upgraded = Vec::new();
+            for (did, base_hp) in targets {
+                if let Some(&oid) = state.npc_world.siege_runtime.door_by_catalog_id.get(&did) {
+                    if let Some(door) = state.npc_world.siege_runtime.doors.get_mut(&oid) {
+                        let new_max = scale_siege_door_hp(base_hp, scale).saturating_mul(mult);
+                        if new_max > door.max_hp {
+                            door.max_hp = new_max;
+                            door.hp = new_max;
+                            upgraded.push(door.clone());
+                        }
+                    }
+                }
+            }
+            for door in &upgraded {
+                broadcast_door_status(state, door, Some(char_id as u32), outbound);
+            }
+            format!(
+                "Reinforced {} castle door(s) to {}% HP (cost {total_cost} Adena).",
+                upgraded.len(),
+                mult * 100
+            )
+        }
+        "door_repair" => {
+            if !is_leader && (clan_privs & CLAN_PRIV_CS_OPEN_DOOR) == 0 {
+                castle_service_fail(
+                    state,
+                    conn_id,
+                    npc_obj,
+                    "You lack privilege to repair castle gates.",
+                    outbound,
+                );
+                return;
+            }
+            ensure_castle_doors(state, castle_id);
+            let catalog_doors = castle_doors_def(castle_id);
+            let door_ids: Vec<u32> = match parts.get(2).copied() {
+                Some("all") => catalog_doors.iter().map(|d| d.id).collect(),
+                Some(raw_id) => match raw_id.parse::<u32>() {
+                    Ok(did) if catalog_doors.iter().any(|d| d.id == did) => vec![did],
+                    _ => {
+                        castle_service_fail(state, conn_id, npc_obj, "Invalid castle door id.", outbound);
+                        return;
+                    }
+                },
+                None => {
+                    castle_service_fail(state, conn_id, npc_obj, "Missing castle door id.", outbound);
+                    return;
+                }
+            };
+            let mut to_repair = Vec::new();
+            let mut total_cost = 0i64;
+            for did in door_ids {
+                if let Some(&oid) = state.npc_world.siege_runtime.door_by_catalog_id.get(&did) {
+                    if let Some(door) = state.npc_world.siege_runtime.doors.get(&oid) {
+                        let c = castle_door_repair_cost(door.hp, door.max_hp);
+                        if c > 0 {
+                            to_repair.push(oid);
+                            total_cost = total_cost.saturating_add(c);
+                        }
+                    }
+                }
+            }
+            if to_repair.is_empty() || total_cost <= 0 {
+                "All selected castle doors are already at full HP.".to_string()
+            } else {
+                let debit_res = runtime
+                    .store
+                    .lock()
+                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "store lock poisoned"))
+                    .and_then(|mut st| st.castle_treasury_debit_atomic(i64::from(castle_id), total_cost));
+                let new_treasury = match debit_res {
+                    Ok(t) => t,
+                    Err(err) => {
+                        castle_service_fail(state, conn_id, npc_obj, &err.to_string(), outbound);
+                        return;
+                    }
+                };
+                if let Some(c) = state.sim.sieges.iter_mut().find(|c| c.id == castle_id) {
+                    c.treasury = new_treasury;
+                }
+                let mut repaired = Vec::new();
+                for oid in to_repair {
+                    if let Some(door) = state.npc_world.siege_runtime.doors.get_mut(&oid) {
+                        door.hp = door.max_hp;
+                        repaired.push(door.clone());
+                    }
+                }
+                for door in &repaired {
+                    broadcast_door_status(state, door, Some(char_id as u32), outbound);
+                }
+                format!(
+                    "Repaired {} castle door(s) (cost {total_cost} Adena).",
+                    repaired.len()
+                )
+            }
+        }
+        "banish_outsiders" => {
+            if !is_leader && (clan_privs & CLAN_PRIV_CS_DISMISS) == 0 {
+                castle_service_fail(
+                    state,
+                    conn_id,
+                    npc_obj,
+                    "You lack privilege to banish outsiders.",
+                    outbound,
+                );
+                return;
+            }
+            let Some(zone) = castle_grounds_zone(castle_id) else {
+                castle_service_fail(state, conn_id, npc_obj, "Castle grounds unavailable.", outbound);
+                return;
+            };
+            let (tx, ty, tz) = castle_town_eject_coords(castle_id);
+            let owner_clan = state
+                .sim
+                .sieges
+                .iter()
+                .find(|c| c.id == castle_id)
+                .and_then(|c| c.owner_clan_id)
+                .unwrap_or(0);
+            let targets: Vec<u64> = state
+                .sessions
+                .iter()
+                .filter_map(|(&cid, s)| {
+                    if s.phase != ConnPhase::InWorld {
+                        return None;
+                    }
+                    let actor = s.actor.as_ref()?;
+                    if actor.clan_id > 0 && actor.clan_id == owner_clan {
+                        return None;
+                    }
+                    let snap = state.hot_world.get_entity(actor.char_id as u32)?;
+                    zone_contains(zone, f64::from(snap.x), f64::from(snap.y), f64::from(snap.z))
+                        .then_some(cid)
+                })
+                .collect();
+            let count = targets.len();
+            let aoi_radius = state.npc_world.aoi_radius;
+            let show_lvl = state.npc_world.show_monster_level;
+            for target_conn in targets {
+                super::teleport::teleport_to_with_deps(
+                    &runtime.world_data,
+                    &runtime.store,
+                    state,
+                    target_conn,
+                    tx,
+                    ty,
+                    tz,
+                    0,
+                    true,
+                    aoi_radius,
+                    show_lvl,
+                    outbound,
+                );
+            }
+            format!("Banished {count} outsider(s) from the castle.")
         }
         "teleport" => {
             if !is_leader && (clan_privs & CLAN_PRIV_CS_OTHER_RIGHTS) == 0 {
@@ -5575,17 +5917,16 @@ mod tests {
         let _ = state.hot_world.set_position(member_id as u32, hq_x as f32, hq_y as f32, hq_z as f32);
         // Negative control: non-leader rejected.
         assert!(place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 3, 1, HEADQUARTERS as u32, true, &mut out).is_err());
-        // Positive control: leader places HQ (247) -> unlocks location == 3 restart.
-        let expected_hq_hp = runtime
+        // Positive control: leader places HQ (247) -> 50,000 HP override & unlocks location == 3 restart.
+        let _ = runtime
             .world_data
             .npc_templates
             .get(&SIEGE_HQ_NPC_ID)
-            .expect("NPC 12024 template must be loaded")
-            .max_hp;
+            .expect("NPC 12024 template must be loaded");
         let hq_oid = place_siege_hq(&runtime.world_data, &runtime.store, &mut state, 2, 1, HEADQUARTERS as u32, true, &mut out)
             .expect("leader places HQ");
         let spawned_hq = state.hot_world.get_entity(hq_oid).expect("spawned HQ entity");
-        assert_eq!(f64::from(spawned_hq.max_hp), expected_hq_hp, "HQ 247 HP must come from NPC 12024 template");
+        assert_eq!(f64::from(spawned_hq.max_hp), 50_000.0, "HQ 247 HP must use canonical 50,000 override");
         assert!(is_passive_siege_structure(&state, hq_oid), "HQ flag must not retaliate");
         super::combat::enter_npc_combat_for_siege_test(&mut state, hq_oid, attacker_id as u32, 1_500, &mut out);
         assert!(
@@ -6313,7 +6654,7 @@ mod tests {
             "approved defender must persist to SQLite: {persisted_approved:?}"
         );
 
-        // Advanced HQ (326) spawns with double HP (316_000).
+        // Advanced HQ (326) spawns with double HP (100_000).
         state.sim.sieges[0].active = true;
         let (hq_x, hq_y, hq_z) = (-21_500.0, 115_500.0, -2_800.0);
         let _ = state.hot_world.set_position(atk_id as u32, hq_x as f32, hq_y as f32, hq_z as f32);
@@ -6329,7 +6670,7 @@ mod tests {
         )
         .expect("leader places advanced HQ 326");
         let adv_ent = state.hot_world.get_entity(adv_oid).unwrap();
-        assert_eq!(f64::from(adv_ent.max_hp), 316_000.0, "Advanced HQ 326 must have 2x NPC 12024 HP");
+        assert_eq!(f64::from(adv_ent.max_hp), 100_000.0, "Advanced HQ 326 must have 2x base HQ HP (100,000)");
 
         // Skill 326 resolves as siegeFlag (not damage), so live casting reaches apply_siege_skill_landing without soulshot charge.
         let sem326 = l2_skills_core::skill_rules::resolve_rule(
@@ -7610,5 +7951,139 @@ mod tests {
         unregister_siege_golem(&mut state, golem_oid);
         assert!(!is_registered_siege_golem(&state, golem_oid));
         assert_eq!(apply_damage_to_door(&mut state, golem_oid, door_oid, 500, &mut out), 0);
+    }
+
+    #[test]
+    fn chamberlain_treasury_door_upgrade_repair_banish_and_siege_skill_gates() {
+        // is_siege_skill covers 246/247/326 plus 13/299/4079/4230, and rejects unrelated skills.
+        for sid in [246_u32, 247, 326, 13, 299, 4079, 4230] {
+            assert!(is_siege_skill(sid), "expected siege skill {sid}");
+        }
+        for sid in [1_u32, 100, 1177, 2098, 4078] {
+            assert!(!is_siege_skill(sid), "unexpected siege skill {sid}");
+        }
+
+        let (_tmp, runtime) = setup_clan_runtime("chamberlain_new_3_11");
+        let mut state = runtime.state.lock().unwrap();
+        let owner_id = spawn_clan_player(&runtime, &mut state, 1, "headless-account-1", "HeadlessLord", 75);
+        let member_id = spawn_clan_player(&runtime, &mut state, 2, "headless-account-2", "HeadlessMem", 75);
+        let outsider_id = spawn_clan_player(&runtime, &mut state, 3, "headless-account-3", "HeadlessOut", 75);
+        let (owner_clan, other_clan) = {
+            let mut st = runtime.store.lock().unwrap();
+            let c1 = st.create_clan("headless-clan-1", owner_id).unwrap();
+            st.set_clan_level(c1.id, 4).unwrap();
+            st.add_clan_member(c1.id, member_id, 0).unwrap();
+            let c2 = st.create_clan("headless-clan-2", outsider_id).unwrap();
+            st.insert_adena_stack_for_test(owner_id, 20_000_000);
+            st.save_castle_finance(&[crate::persistence::CastleFinanceUpdate {
+                castle_id: 1,
+                tax_percent: 10,
+                treasury: 10_000_000,
+            }])
+            .unwrap();
+            (c1.id, c2.id)
+        };
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = owner_clan;
+        state.sessions.get_mut(&2).unwrap().actor.as_mut().unwrap().clan_id = owner_clan;
+        state.sessions.get_mut(&3).unwrap().actor.as_mut().unwrap().clan_id = other_clan;
+        state.sim.sieges.push(CastleState {
+            id: 1,
+            name: "Gludio".to_string(),
+            owner_clan_id: Some(owner_clan),
+            attacker_clan_id: None,
+            registrations: vec![(other_clan, "attacker".to_string())],
+            active: false,
+            starts_at: 0,
+            ends_at: 7_200_000,
+            lead_ms: 0,
+            interval_ms: 1,
+            duration_ms: 7_200_000,
+            score: 0.0,
+            tax_percent: 10,
+            treasury: 10_000_000,
+            herald_x: 0,
+            herald_y: 0,
+            herald_z: 0,
+            route: None,
+            route_requested: false,
+        });
+        ensure_castle_structures(&runtime.world_data, &mut state, 1);
+
+        // Position leader & member at Gludio Chamberlain (12252); wire talk session.
+        let chmb_oid = 990_001_u32;
+        let (cx, cy, cz) = (-18_115.0_f64, 109_560.0_f64, -2_488.0_f64);
+        spawn_talk_npc_at(&runtime, &mut state, chmb_oid, 12252, cx, cy, cz);
+        for conn in [1_u64, 2] {
+            let pid = state.sessions[&conn].actor.as_ref().unwrap().char_id as u32;
+            let _ = state.hot_world.set_position(pid, cx as f32, cy as f32, cz as f32);
+            set_active_talk(&mut state, conn, chmb_oid, 12252);
+        }
+        let mut out = Vec::new();
+        // Member without privilege rejected on vault / door_upgrade / banish_outsiders.
+        chamberlain_bypass(&runtime, &mut state, 2, &["castle-chamberlain", "vault", "withdraw", "100"], &mut out);
+        assert_eq!(state.sim.sieges[0].treasury, 10_000_000);
+        chamberlain_bypass(&runtime, &mut state, 2, &["castle-chamberlain", "door_upgrade", "19210001", "2"], &mut out);
+        assert_eq!(state.sim.sieges[0].treasury, 10_000_000);
+        chamberlain_bypass(&runtime, &mut state, 2, &["castle-chamberlain", "banish_outsiders"], &mut out);
+
+        // Vault deposit + withdraw conserve Adena atomically.
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "vault", "deposit", "1000000"], &mut out);
+        assert_eq!(state.sim.sieges[0].treasury, 11_000_000);
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "vault", "withdraw", "500000"], &mut out);
+        assert_eq!(state.sim.sieges[0].treasury, 10_500_000);
+        // Over-treasury withdraw rejected cleanly.
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "vault", "withdraw", "99000000"], &mut out);
+        assert_eq!(state.sim.sieges[0].treasury, 10_500_000);
+
+        // Door upgrade (tier 2 = 200% HP, cost 3,000,000) & invalid tier rejected.
+        let door_oid = state.npc_world.siege_runtime.door_by_catalog_id[&19_210_001];
+        let base_hp = state.npc_world.siege_runtime.doors[&door_oid].max_hp;
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_upgrade", "19210001", "4"], &mut out);
+        assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].max_hp, base_hp);
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_upgrade", "19210001", "2"], &mut out);
+        assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].max_hp, base_hp * 2);
+        assert_eq!(state.sim.sieges[0].treasury, 7_500_000);
+
+        // Damage door halfway -> repair restores full HP & charges proportional cost (500,000).
+        let upgraded_hp = state.npc_world.siege_runtime.doors[&door_oid].max_hp;
+        state.npc_world.siege_runtime.doors.get_mut(&door_oid).unwrap().hp = upgraded_hp / 2;
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "door_repair", "19210001"], &mut out);
+        assert_eq!(state.npc_world.siege_runtime.doors[&door_oid].hp, upgraded_hp);
+        assert_eq!(state.sim.sieges[0].treasury, 7_000_000);
+
+        // Banish outsiders ejects non-owner inside castle grounds, leaves owner clan member inside.
+        let g = castle_grounds_zone(1).expect("Gludio grounds zone");
+        let (gx, gy, gz) = (
+            (g.bounds[0] + g.bounds[3]) * 0.5,
+            (g.bounds[1] + g.bounds[4]) * 0.5,
+            (g.bounds[2] + g.bounds[5]) * 0.5,
+        );
+        let _ = state.hot_world.set_position(outsider_id as u32, gx as f32, gy as f32, gz as f32);
+        let _ = state.hot_world.set_position(member_id as u32, gx as f32, gy as f32, gz as f32);
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "banish_outsiders"], &mut out);
+        let out_snap = state.hot_world.get_entity(outsider_id as u32).unwrap();
+        let mem_snap = state.hot_world.get_entity(member_id as u32).unwrap();
+        assert!(!zone_contains(g, f64::from(out_snap.x), f64::from(out_snap.y), f64::from(out_snap.z)), "outsider must be banished");
+        assert!(zone_contains(g, f64::from(mem_snap.x), f64::from(mem_snap.y), f64::from(mem_snap.z)), "owner member must remain");
+
+        // During active siege: chamberlain management rejected and siege door skills validate doors only.
+        state.sim.sieges[0].active = true;
+        chamberlain_bypass(&runtime, &mut state, 1, &["castle-chamberlain", "vault", "withdraw", "100"], &mut out);
+        assert_eq!(state.sim.sieges[0].treasury, 7_000_000);
+        // Move attacker inside Gludio battlefield for siege skill validation.
+        let bf = battlefield_for_castle(1).expect("Gludio battlefield");
+        let (bx, by, bz) = (
+            (bf.bounds[0] + bf.bounds[3]) * 0.5,
+            (bf.bounds[1] + bf.bounds[4]) * 0.5,
+            (bf.bounds[2] + bf.bounds[5]) * 0.5,
+        );
+        runtime.store.lock().unwrap().set_clan_level(other_clan, 4).unwrap();
+        let _ = state.hot_world.set_position(outsider_id as u32, bx as f32, by as f32, bz as f32);
+        assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 13, outsider_id as u32).is_ok());
+        assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 299, outsider_id as u32).is_ok());
+        assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid).is_ok());
+        assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4230, door_oid).is_ok());
+        assert!(validate_siege_skill_target(&runtime.world_data, &runtime.store, &mut state, 3, 4079, chmb_oid).is_err());
+        assert!(apply_siege_skill_landing(&runtime.world_data, &runtime.store, &mut state, 3, 4079, door_oid, &mut out).is_ok());
     }
 }

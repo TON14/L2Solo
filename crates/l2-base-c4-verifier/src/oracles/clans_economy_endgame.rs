@@ -15658,9 +15658,9 @@ fn run_live_siege_hq_and_skills_e2e(
 ) -> Result<String, String> {
     if HEADQUARTERS != 247
         || ADVANCED_HEADQUARTERS != 326
-        || SIEGE_HQ_BASE_MAX_HP != 158_000
-        || siege_hq_max_hp(HEADQUARTERS) != Some(158_000)
-        || siege_hq_max_hp(ADVANCED_HEADQUARTERS) != Some(316_000)
+        || SIEGE_HQ_BASE_MAX_HP != 50_000
+        || siege_hq_max_hp(HEADQUARTERS) != Some(50_000)
+        || siege_hq_max_hp(ADVANCED_HEADQUARTERS) != Some(100_000)
     {
         return Err("canonical siege HQ HP constants drifted".to_string());
     }
@@ -15976,9 +15976,9 @@ fn run_live_siege_hq_and_skills_e2e(
                     "failed to destroy HQ1 oid={hq1_oid} within 180s (max_hp={hq1_max_hp:?}, min_cur_hp={hq1_min_hp:?})"
                 ));
             }
-            if hq1_max_hp != Some(158_000) || hq1_min_hp.is_none_or(|hp| hp >= 158_000) {
+            if hq1_max_hp != Some(50_000) || hq1_min_hp.is_none_or(|hp| hp >= 50_000) {
                 return Err(format!(
-                    "HQ1 (247) StatusUpdate HP mismatch: max_hp={hq1_max_hp:?} min_cur_hp={hq1_min_hp:?} (expected 158000)"
+                    "HQ1 (247) StatusUpdate HP mismatch: max_hp={hq1_max_hp:?} min_cur_hp={hq1_min_hp:?} (expected 50000)"
                 ));
             }
 
@@ -16092,9 +16092,9 @@ fn run_live_siege_hq_and_skills_e2e(
                     break;
                 }
             }
-            if hq2_hp_pair.0 != Some(316_000) || hq2_hp_pair.1.is_none_or(|hp| hp >= 316_000) {
+            if hq2_hp_pair.0 != Some(100_000) || hq2_hp_pair.1.is_none_or(|hp| hp >= 100_000) {
                 return Err(format!(
-                    "Advanced HQ2 (326) StatusUpdate HP mismatch: max_hp={:?} min_cur_hp={:?} (expected 316000)",
+                    "Advanced HQ2 (326) StatusUpdate HP mismatch: max_hp={:?} min_cur_hp={:?} (expected 100000)",
                     hq2_hp_pair.0, hq2_hp_pair.1
                 ));
             }
@@ -16171,7 +16171,7 @@ fn run_live_siege_hq_and_skills_e2e(
             }
 
             Ok(format!(
-                "live_hq_e2e(Lv3_no_skills,Lv4_246_247,noblesse_326,closed_gate_246_rej_msg,nonparticipant_326_rej,no_hq_zone_rej,gem299_rej,hq1_247_oid={hq1_oid}_hp=158000,dup_326_rej,hq1_destroyed_{destroy_ms}ms,no_hq_rp3_rej,hq2_326_oid={hq2_oid}_hp=316000,gem_900->600->300,death_dist={death_dist_from_hq2:.1},hq_restart_dist={dist_hq2:.1},moved_from_death={dist_from_death:.1},revived_hp={})",
+                "live_hq_e2e(Lv3_no_skills,Lv4_246_247,noblesse_326,closed_gate_246_rej_msg,nonparticipant_326_rej,no_hq_zone_rej,gem299_rej,hq1_247_oid={hq1_oid}_hp=50000,dup_326_rej,hq1_destroyed_{destroy_ms}ms,no_hq_rp3_rej,hq2_326_oid={hq2_oid}_hp=100000,gem_900->600->300,death_dist={death_dist_from_hq2:.1},hq_restart_dist={dist_hq2:.1},moved_from_death={dist_from_death:.1},revived_hp={})",
                 revived_ui.hp
             ))
         })();

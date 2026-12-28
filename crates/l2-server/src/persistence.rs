@@ -177,6 +177,17 @@ pub struct ClanHallRow {
     pub next_rent_retry_at: i64,
 }
 
+/// One row of the `clan_hall_functions` table (per-function 1/2/3/7-day billing).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClanHallFunctionRow {
+    pub hall_id: i64,
+    pub kind: String,
+    pub level: i64,
+    pub lease: i64,
+    pub period_days: i64,
+    pub end_time: i64,
+}
+
 /// One row of the `clan_hall_bids` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClanHallBidRow {
@@ -1274,6 +1285,15 @@ impl WorldStore {
                 amount INTEGER NOT NULL,
                 placedAt INTEGER NOT NULL,
                 PRIMARY KEY (hallId, clanId)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS clan_hall_functions (
+                hallId INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                level INTEGER NOT NULL,
+                lease INTEGER NOT NULL,
+                periodDays INTEGER NOT NULL,
+                endTime INTEGER NOT NULL,
+                PRIMARY KEY (hallId, kind)
             ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS pet_data (
                 object_id INTEGER PRIMARY KEY,
@@ -4088,6 +4108,208 @@ impl WorldStore {
         tx.commit().map_err(sql_err)?;
         self.pending.remove(&leader_id);
         Ok(spendable.saturating_sub(total_due.max(0)))
+    }
+
+    pub fn fetch_clan_hall_functions(
+        &self,
+        hall_id: i64,
+    ) -> io::Result<Vec<ClanHallFunctionRow>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT hallId, kind, level, lease, periodDays, endTime \
+                 FROM clan_hall_functions WHERE hallId = ?1 ORDER BY kind",
+            )
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map(params![hall_id], |r| {
+                Ok(ClanHallFunctionRow {
+                    hall_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    level: r.get(2)?,
+                    lease: r.get(3)?,
+                    period_days: r.get(4)?,
+                    end_time: r.get(5)?,
+                })
+            })
+            .map_err(sql_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_err)?;
+        Ok(rows)
+    }
+
+    /// Atomically debits an advance or renewal clan hall function fee from `leader_id`,
+    /// updates the parent `clan_halls` function level columns, and upserts or deletes
+    /// the corresponding `clan_hall_functions` billing row.
+    pub fn apply_clan_hall_function_atomic(
+        &mut self,
+        leader_id: i64,
+        fee: i64,
+        next_row: &ClanHallRow,
+        func_row: Option<&ClanHallFunctionRow>,
+        delete_kind: Option<&str>,
+    ) -> io::Result<i64> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[leader_id])?;
+        let spendable = tx_total_adena(&tx, leader_id)?;
+        if fee > 0 {
+            tx_debit_adena(&tx, leader_id, fee)?;
+        }
+        tx_upsert_clan_hall(&tx, next_row)?;
+        if let Some(kind) = delete_kind {
+            tx.execute(
+                "DELETE FROM clan_hall_functions WHERE hallId = ?1 AND kind = ?2",
+                params![next_row.hall_id, kind],
+            )
+            .map_err(sql_err)?;
+        }
+        if let Some(f) = func_row {
+            tx.execute(
+                "INSERT INTO clan_hall_functions (hallId, kind, level, lease, periodDays, endTime) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(hallId, kind) DO UPDATE SET \
+                     level = excluded.level, lease = excluded.lease, \
+                     periodDays = excluded.periodDays, endTime = excluded.endTime",
+                params![f.hall_id, f.kind, f.level, f.lease, f.period_days, f.end_time],
+            )
+            .map_err(sql_err)?;
+        }
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&leader_id);
+        Ok(spendable.saturating_sub(fee.max(0)))
+    }
+
+    pub fn clear_clan_hall_functions(&mut self, hall_id: i64) -> io::Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM clan_hall_functions WHERE hallId = ?1",
+                params![hall_id],
+            )
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    /// Atomically transfers Adena between `char_id` and `castle_id`'s treasury.
+    /// Positive `delta_treasury` deposits from player into treasury; negative withdraws.
+    /// Returns the updated castle treasury balance.
+    pub fn castle_treasury_transfer_atomic(
+        &mut self,
+        char_id: i64,
+        castle_id: i64,
+        delta_treasury: i64,
+        max_adena: i64,
+    ) -> io::Result<i64> {
+        if delta_treasury == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "transfer amount must be positive",
+            ));
+        }
+        let world_data = self.world_data.clone();
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        flush_pending_chars_in_tx(&tx, &self.pending, &[char_id])?;
+        tx_require_character(&tx, char_id)?;
+        let (tax_percent, treasury) = tx_load_castle_tax_treasury(&tx, castle_id)?;
+        let new_treasury = if delta_treasury > 0 {
+            let next = treasury.checked_add(delta_treasury).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "castle treasury overflow")
+            })?;
+            if next > max_adena {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "castle treasury limit exceeded",
+                ));
+            }
+            tx_debit_adena(&tx, char_id, delta_treasury)?;
+            next
+        } else {
+            let withdraw = delta_treasury.checked_abs().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid withdraw amount")
+            })?;
+            if withdraw > treasury {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "insufficient castle treasury",
+                ));
+            }
+            let player_adena = tx_total_adena(&tx, char_id)?;
+            let next_player = player_adena.checked_add(withdraw).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "adena overflow")
+            })?;
+            if next_player > max_adena {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "player adena limit exceeded",
+                ));
+            }
+            tx_add_item(
+                &tx,
+                world_data.as_deref(),
+                char_id,
+                AddItemSpec {
+                    self_id: 57,
+                    name: "Adena".to_string(),
+                    amount: withdraw,
+                    enchant: 0,
+                    slot: 0,
+                    stackable: true,
+                },
+            )?;
+            treasury - withdraw
+        };
+        tx_save_castle_finance(
+            &tx,
+            &CastleFinanceUpdate {
+                castle_id,
+                tax_percent,
+                treasury: new_treasury,
+            },
+        )?;
+        tx.commit().map_err(sql_err)?;
+        self.pending.remove(&char_id);
+        Ok(new_treasury)
+    }
+
+    /// Atomically debits `cost` from `castle_id`'s treasury and returns the new balance.
+    pub fn castle_treasury_debit_atomic(
+        &mut self,
+        castle_id: i64,
+        cost: i64,
+    ) -> io::Result<i64> {
+        if cost <= 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "debit amount must be positive",
+            ));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        let (tax_percent, treasury) = tx_load_castle_tax_treasury(&tx, castle_id)?;
+        if cost > treasury {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "insufficient castle treasury",
+            ));
+        }
+        let new_treasury = treasury - cost;
+        tx_save_castle_finance(
+            &tx,
+            &CastleFinanceUpdate {
+                castle_id,
+                tax_percent,
+                treasury: new_treasury,
+            },
+        )?;
+        tx.commit().map_err(sql_err)?;
+        Ok(new_treasury)
     }
 
     #[cfg(test)]

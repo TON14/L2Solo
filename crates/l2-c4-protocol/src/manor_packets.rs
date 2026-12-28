@@ -69,7 +69,7 @@ pub fn encode_ex_show_seed_setting(manor_id: i32, entries: &[SeedSettingEntry]) 
         w.write_d(e.next_sales);
         w.write_d(e.next_price);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 /// Encodes C4 `ExShowCropSetting` (`0xfe`, LE `u16` `0x0020`).
@@ -97,7 +97,7 @@ pub fn encode_ex_show_crop_setting(manor_id: i32, entries: &[CropSettingEntry]) 
         w.write_d(e.next_price);
         w.write_c(e.next_reward_type);
     }
-    w.finish(false)
+    w.finish(true)
 }
 
 #[cfg(test)]
@@ -143,8 +143,9 @@ mod tests {
         assert_eq!(r.read_d(), Ok(10));
         assert_eq!(r.read_d(), Ok(200));
         assert_eq!(r.read_d(), Ok(12));
-        assert_eq!(r.remaining(), 3);
-        assert!(s_pkt[s_pkt.len() - 3..].iter().all(|&b| b == 0));
+        // PacketWriter::finish(true): 61 -> 64 (align 4) -> 72 (checksum + 8-byte align).
+        assert_eq!(r.remaining(), 11);
+        assert!(s_pkt[s_pkt.len() - 11..].iter().all(|&b| b == 0));
 
         let c_pkt = encode_ex_show_crop_setting(
             7,
@@ -186,7 +187,8 @@ mod tests {
         assert_eq!(cr.read_d(), Ok(80));
         assert_eq!(cr.read_d(), Ok(70));
         assert_eq!(cr.read_c(), Ok(2));
-        assert_eq!(cr.remaining(), 1);
-        assert!(c_pkt[c_pkt.len() - 1..].iter().all(|&b| b == 0));
+        // PacketWriter::finish(true): 63 -> 64 (align 4) -> 72 (checksum + 8-byte align).
+        assert_eq!(cr.remaining(), 9);
+        assert!(c_pkt[c_pkt.len() - 9..].iter().all(|&b| b == 0));
     }
 }

@@ -3530,11 +3530,12 @@ fn check_new_3_6_chamberlain_and_siege_hq(
     if routes_inspected != 56 {
         gaps.push(format!("routes_inspected={routes_inspected}_expected_56"));
     }
-    // 2. HQ 247 (158_000 HP from NPC 12024) and Advanced HQ 326 (316_000 HP) data + pure-core sanity.
+    // 2. HQ 247 (50_000 HP runtime override) and Advanced HQ 326 (100_000 HP) pure-core sanity;
+    //    `data/Npcs/npcs.json` retains template 12024's raw stat row (158_000).
     if HEADQUARTERS != 247
         || ADVANCED_HEADQUARTERS != 326
-        || siege_hq_max_hp(247) != Some(158_000)
-        || siege_hq_max_hp(326) != Some(316_000)
+        || siege_hq_max_hp(247) != Some(50_000)
+        || siege_hq_max_hp(326) != Some(100_000)
         || classify_siege_skill(326, true, true, true, 4) != (true, false, true)
         || classify_siege_skill(326, true, true, false, 4) != (false, false, true)
     {
@@ -3766,14 +3767,14 @@ fn check_new_3_6_chamberlain_and_siege_hq(
             }
         }
         let (hq1_max, hq1_min) = extract_status_hp_local(&atk1, seq_d1, hq1_oid);
-        if !hq1_dead || hq1_max != Some(158_000) || hq1_min.is_none_or(|hp| hp >= 158_000) {
+        if !hq1_dead || hq1_max != Some(50_000) || hq1_min.is_none_or(|hp| hp >= 50_000) {
             return Err(fail_ev(
                 "HQ1 (247) HP/destruction mismatch",
                 format!("dead={hq1_dead} max_hp={hq1_max:?} min_hp={hq1_min:?}"),
             ));
         }
 
-        // Positive B: summon Advanced HQ (326) -> 300 Gemstone C spent, StatusUpdate max_hp == 316,000!
+        // Positive B: summon Advanced HQ (326) -> 300 Gemstone C spent, StatusUpdate max_hp == 100,000!
         let seq_hq2 = lead.next_seq();
         let atk1_pre_hq2 = atk1.next_seq();
         lead.skill_use(ADVANCED_HEADQUARTERS, false, false).map_err(fail_msg)?;
@@ -3811,14 +3812,14 @@ fn check_new_3_6_chamberlain_and_siege_hq(
             }
             let _ = atk1.poll_packet(Duration::from_millis(120));
             hq2_hp = extract_status_hp_local(&atk1, seq_hit2, hq2_oid);
-            if hq2_hp.0 == Some(316_000) && hq2_hp.1.is_some_and(|hp| hp < 316_000) {
+            if hq2_hp.0 == Some(100_000) && hq2_hp.1.is_some_and(|hp| hp < 100_000) {
                 break;
             }
         }
-        if hq2_hp.0 != Some(316_000) || hq2_hp.1.is_none_or(|hp| hp >= 316_000) {
+        if hq2_hp.0 != Some(100_000) || hq2_hp.1.is_none_or(|hp| hp >= 100_000) {
             return Err(fail_ev(
                 "Advanced HQ2 (326) StatusUpdate max_hp mismatch",
-                format!("max_hp={:?} min_hp={:?} (expected 316000)", hq2_hp.0, hq2_hp.1),
+                format!("max_hp={:?} min_hp={:?} (expected 100000)", hq2_hp.0, hq2_hp.1),
             ));
         }
         atk1.logout_graceful(Duration::from_secs(2));
@@ -5588,21 +5589,23 @@ fn check_new_3_12_manor_lockout_and_reserve(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // 1. 6-min lockout windows [20:00, 20:06) & [06:00, 06:06) + config window.
+    // 1. 10-min lockout windows [19:55, 20:05) & [05:55, 06:05) + config window.
     if !is_manor_config_window_open(20 * 3_600_000 + 30 * 60_000) {
         gaps.push("manor_config_window_closed_at_20_30".to_string());
     }
     if is_manor_config_window_open(12 * 3_600_000) {
         gaps.push("manor_config_window_open_at_12_00".to_string());
     }
-    if !is_manor_lockout_window(20 * 3_600_000)
-        || !is_manor_lockout_window(20 * 3_600_000 + 5 * 60_000 + 59_000)
-        || is_manor_lockout_window(20 * 3_600_000 + 6 * 60_000)
-        || !is_manor_lockout_window(6 * 3_600_000)
-        || !is_manor_lockout_window(6 * 3_600_000 + 5 * 60_000 + 59_000)
-        || is_manor_lockout_window(6 * 3_600_000 + 6 * 60_000)
+    if is_manor_lockout_window(19 * 3_600_000 + 54 * 60_000 + 59_000)
+        || !is_manor_lockout_window(19 * 3_600_000 + 55 * 60_000)
+        || !is_manor_lockout_window(20 * 3_600_000 + 4 * 60_000 + 59_000)
+        || is_manor_lockout_window(20 * 3_600_000 + 5 * 60_000)
+        || is_manor_lockout_window(5 * 3_600_000 + 54 * 60_000 + 59_000)
+        || !is_manor_lockout_window(5 * 3_600_000 + 55 * 60_000)
+        || !is_manor_lockout_window(6 * 3_600_000 + 4 * 60_000 + 59_000)
+        || is_manor_lockout_window(6 * 3_600_000 + 5 * 60_000)
     {
-        gaps.push("manor_6min_lockout_boundary_mismatch".to_string());
+        gaps.push("manor_10min_lockout_boundary_mismatch".to_string());
     }
     // 2. Price bounds 0.6x..=10x exact integer checks (incl. ceil rounding and cap clamp).
     if manor_price_bounds(0) != (0, 0)
@@ -6130,7 +6133,7 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         gaps.push(format!("ssq_10_pos_failed(pct={},owner={})", st_10_pos.dawn.percent[1], st_10_pos.owners[1]));
     }
 
-    // 4. Exclude seal == 0 from percentage denominator.
+    // 4. Include seal == 0 non-voters in total team.members percentage denominator.
     let p_zero: BTreeMap<i64, SsqPlayerRecord> = (1..=10_i64)
         .map(|id| {
             (
@@ -6147,8 +6150,8 @@ fn check_new_3_13_ssq_0xf5_and_rounding(
         })
         .collect();
     let st_zero = compute_standings(&p_zero, &BTreeMap::new(), [0; 4]);
-    if st_zero.dawn.percent[1] != 100 {
-        gaps.push(format!("ssq_seal0_included_in_denom(got={}%,expected=100%)", st_zero.dawn.percent[1]));
+    if st_zero.dawn.percent[1] != 30 {
+        gaps.push(format!("ssq_seal0_excluded_from_denom(got={}%,expected=30%)", st_zero.dawn.percent[1]));
     }
 
     // 5. Festival fee pool redistribution & exact fee conservation.
@@ -6455,17 +6458,17 @@ fn check_new_3_14_olympiad_ceil_points_and_timings(
         gaps.push("olympiad_queue_can_start_thresholds_mismatch".to_string());
     }
 
-    // 3. Calendar month bounds (leap Feb 2024 = 29d, non-leap Feb 2025 = 28d, Dec 2026->Jan 2027 = 31d).
+    // 3. Rolling 30-day cycle bounds regardless of calendar month length.
     let day_ms = 86_400_000_i64;
     let (f24_s, f24_e) = olympiad_month_bounds_utc(1_707_955_200_000); // 2024-02-15T00:00:00Z
     let (f25_s, f25_e) = olympiad_month_bounds_utc(1_739_577_600_000); // 2025-02-15T00:00:00Z
     let (d26_s, d26_e) = olympiad_month_bounds_utc(1_797_292_800_000); // 2026-12-15T00:00:00Z
-    if (f24_e - f24_s) != 29 * day_ms
-        || (f25_e - f25_s) != 28 * day_ms
-        || (d26_e - d26_s) != 31 * day_ms
+    if (f24_e - f24_s) != 30 * day_ms
+        || (f25_e - f25_s) != 30 * day_ms
+        || (d26_e - d26_s) != 30 * day_ms
     {
         gaps.push(format!(
-            "olympiad_calendar_days_mismatch(f24={},f25={},d26={})",
+            "olympiad_cycle_days_mismatch(f24={},f25={},d26={})",
             (f24_e - f24_s) / day_ms,
             (f25_e - f25_s) / day_ms,
             (d26_e - d26_s) / day_ms

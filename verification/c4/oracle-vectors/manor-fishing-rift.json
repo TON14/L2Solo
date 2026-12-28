@@ -884,8 +884,8 @@
           8100,
           9000
         ],
-        "amount": 50001,
-        "quantity": 50001,
+        "amount": 2147483648,
+        "quantity": 2147483648,
         "price": 100,
         "rewardType": 0,
         "maxAdena": 2147483647,
@@ -893,7 +893,7 @@
       },
       "expected": {
         "ok": false,
-        "cost": 5000100,
+        "cost": 214748364800,
         "rewardType": null,
         "rewardCount": null,
         "treasuryDelta": 0,
@@ -1181,8 +1181,8 @@
           8100,
           9000
         ],
-        "amount": 50001,
-        "quantity": 50001,
+        "amount": 2147483648,
+        "quantity": 2147483648,
         "price": 100,
         "rewardType": 1,
         "maxAdena": 2147483647,
@@ -1192,9 +1192,9 @@
       },
       "expected": {
         "ok": false,
-        "cost": 5000100,
+        "cost": 214748364800,
         "rewardType": "primary",
-        "rewardCount": 50001,
+        "rewardCount": 2147483648,
         "treasuryDelta": 0,
         "commission": 0,
         "treasuryAfter": 10000000
