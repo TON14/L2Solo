@@ -750,7 +750,7 @@ impl ClanQuestHandler {
     fn min_clan_level(quest_id: i32) -> Option<i32> {
         match quest_id {
             Self::Q501_ID => Some(3),
-            Self::Q503_ID => Some(4),
+            Self::Q503_ID | 504 => Some(4),
             _ => None,
         }
     }
@@ -4380,8 +4380,8 @@ mod tests {
         );
         assert_eq!(
             active_ids.len(),
-            269,
-            "expected all 269 active quests registered in QuestRegistry, got {}",
+            280,
+            "expected all 280 active quests registered in QuestRegistry, got {}",
             active_ids.len()
         );
 
@@ -4394,7 +4394,7 @@ mod tests {
         }
 
         // Exact per-family reachability counts:
-        // 5 beginner + 36 low-level + 82 scripted + 106 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 269
+        // 5 beginner + 36 low-level + 82 scripted + 117 mid + 25 second-prof + 5 forest + 7 recipe + 1 third-prof + 2 clan = 280
         let beginner: usize = l2_quest_core::beginner_defs::definitions()
             .iter()
             .filter(|d| active_ids.contains(&d.id))
@@ -4424,7 +4424,7 @@ mod tests {
         let clan = usize::from(active_ids.contains(&501)) + usize::from(active_ids.contains(&503));
         assert_eq!(
             (beginner, low_level, scripted, mid, second_prof, forest, recipe, third_prof, clan),
-            (5, 36, 82, 106, 25, 5, 7, 1, 2),
+            (5, 36, 82, 117, 25, 5, 7, 1, 2),
             "per-family active quest counts mismatch"
         );
 
@@ -4432,6 +4432,7 @@ mod tests {
         for npc_id in [
             7029u32, 7141, 7010, 7417, 7115, 7731, 7648, 7103, 8340, 7862, 90002, 7070, 7756,
             7753, 7864, 8522, 8570, 8434, 8442, 7909, 7629, 7009, 7008, 7598,
+            7381, 7620, 8521, 8537, 8554, 8683, 12561,
         ] {
             assert!(handles_npc(npc_id), "handles_npc({npc_id}) must be true");
         }
@@ -6815,6 +6816,307 @@ mod tests {
             }
             let (e1, s1) = char_exp_sp(&rtr, chr);
             assert_eq!((e1 - e0, s1 - s0), (expect_exp, expect_sp), "Q{qid} EXP/SP delta mismatch");
+        }
+    }
+
+    #[test]
+    fn endgame_quests_live_db() {
+        let item_count = |rt: &GameRuntime, char_id: i64, self_id: u32| -> i64 {
+            rt.store
+                .lock()
+                .unwrap()
+                .character_by_id(char_id)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|it| it.self_id == self_id)
+                .map(|it| it.amount)
+                .sum()
+        };
+        let last_html = |cmds: &[OutboundCmd]| -> Option<String> {
+            cmds.iter().rev().find_map(|c| {
+                let OutboundCmd::Send(_, bytes) = c else {
+                    return None;
+                };
+                let body = bytes.get(2..)?;
+                if body.first() != Some(&0x0f) || body.len() < 7 {
+                    return None;
+                }
+                let raw = &body[5..];
+                let mut u16s = Vec::with_capacity(raw.len() / 2);
+                for chunk in raw.chunks_exact(2) {
+                    let w = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    if w == 0 {
+                        break;
+                    }
+                    u16s.push(w);
+                }
+                String::from_utf16(&u16s).ok()
+            })
+        };
+        let register_player = |st: &mut WorldState, conn: u64, ch: i64| {
+            st.char_to_conn.insert(ch, conn);
+            let _ = st.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+                entity_id: ch as u32,
+                flags: l2_hot_world_core::FLAG_ALIVE | l2_hot_world_core::FLAG_REAL_PLAYER,
+                hp: 5000.0,
+                max_hp: 5000.0,
+                mp: 1000.0,
+                max_mp: 1000.0,
+                cp: 1000.0,
+                max_cp: 1000.0,
+                hp_regen: 2.0,
+                mp_regen: 1.0,
+                cp_regen: 1.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                move_speed: 120.0,
+                aggro_radius: 0.0,
+                aggro_eligible_at_ms: 0,
+                lod_tier: 0,
+            });
+            st.aoi_grid.upsert(ch as u32, 0.0, 0.0);
+        };
+        let populate_world = |rt: &GameRuntime, st: &mut WorldState| {
+            let count = super::npc_world::spawn_initial_npcs_for_period(
+                &rt.world_data,
+                &mut st.npc_world,
+                &mut st.hot_world,
+                &mut st.aoi_grid,
+                false,
+            );
+            assert!(count > 1000, "expected full world NPC spawns loaded, got {count}");
+            st.npc_world.rng = l2_hot_combat_core::CombatRng::new(0xC402_A300_0001);
+        };
+        let find_npc = |st: &WorldState, template_id: u32| -> u32 {
+            st.npc_world
+                .npcs
+                .iter()
+                .find_map(|(&nid, n)| (n.template.self_id == template_id && !n.dead).then_some(nid))
+                .unwrap_or_else(|| panic!("expected spawned live NPC template {template_id}"))
+        };
+        let find_any_living_mob = |st: &WorldState, template_id: u32| -> Option<u32> {
+            st.npc_world
+                .npcs
+                .iter()
+                .find_map(|(&nid, n)| (n.template.self_id == template_id && !n.dead).then_some(nid))
+        };
+        let open_quest_menu = |rt: &GameRuntime, st: &mut WorldState, conn: u64, ch: i64, npc_template: u32| -> String {
+            let npc_obj = find_npc(st, npc_template);
+            let nsnap = st.hot_world.get_entity(npc_obj).expect("npc entity snapshot");
+            let _ = st.hot_world.set_position(ch as u32, nsnap.x + 10.0, nsnap.y, nsnap.z);
+            let mut out = Vec::new();
+            super::npc_dialog::on_npc_talk(&rt.world_data, &rt.store, st, conn, npc_obj, &mut out);
+            let mut html = last_html(&out).expect("on_npc_talk must send NpcHtmlMessage (0x0f)");
+            let quest_btn = format!("bypass -h html {npc_template}-quest");
+            if html.contains(&quest_btn) {
+                out.clear();
+                rt.on_html_link(st, conn, &format!("html {npc_template}-quest"), &mut out);
+                if let Some(next) = last_html(&out) {
+                    html = next;
+                }
+            } else {
+                assert!(
+                    html.contains("bypass -h quest "),
+                    "NPC {npc_template} greeting HTML must expose {quest_btn} or direct quest dialog, got: {html}"
+                );
+            }
+            html
+        };
+        let talk_real = |rt: &GameRuntime, st: &mut WorldState, conn: u64, ch: i64, npc_template: u32, qid: i32, ev: &str| -> String {
+            let mut html = open_quest_menu(rt, st, conn, ch, npc_template);
+            let action_link = format!("bypass -h quest {qid} {ev}");
+            let show_link = format!("bypass -h quest {qid} show_quest");
+            if html.contains("Available quests:") || (!html.contains(&action_link) && html.contains(&show_link)) {
+                assert!(
+                    html.contains(&show_link),
+                    "NPC {npc_template} quest menu must contain {show_link}, got: {html}"
+                );
+                let mut out = Vec::new();
+                rt.on_html_link(st, conn, &format!("quest {qid} show_quest"), &mut out);
+                html = last_html(&out).expect("show_quest must render briefing HTML");
+            }
+            assert!(
+                html.contains(&action_link),
+                "Q{qid} dialog at NPC {npc_template} must render {action_link}, got: {html}"
+            );
+            let mut out = Vec::new();
+            rt.on_html_link(st, conn, &format!("quest {qid} {ev}"), &mut out);
+            last_html(&out).unwrap_or_default()
+        };
+        let kill_real = |rt: &GameRuntime, st: &mut WorldState, ch: i64, npc_obj: u32| {
+            let hp = st.hot_world.get_entity(npc_obj).expect("mob snapshot").hp;
+            let dmg = (hp.ceil() as i32).max(1) + 1000;
+            let now_ms = st.wall_clock.now_ms();
+            let mut out = Vec::new();
+            super::combat::apply_damage_to_npc(
+                st,
+                ch as u32,
+                npc_obj,
+                dmg,
+                now_ms,
+                &mut out,
+                Some((&rt.world_data, &rt.store)),
+                false,
+                None,
+                None,
+            );
+        };
+        let respawn_mob = |st: &mut WorldState, mob_tpl: u32| -> bool {
+            let Some(due_ms) = st
+                .npc_world
+                .pending_respawns
+                .iter()
+                .filter(|r| r.0.blueprint.template.self_id == mob_tpl)
+                .map(|r| r.0.at_ms)
+                .min()
+            else {
+                return false;
+            };
+            let now_ms = due_ms.max(st.wall_clock.now_ms());
+            let aoi = st.npc_world.aoi_radius;
+            let show = st.npc_world.show_monster_level;
+            let mut out = Vec::new();
+            super::npc_world::tick_npc_lifecycle(st, now_ms, aoi, show, &mut out);
+            true
+        };
+        let kill_until_drop = |rt: &GameRuntime, st: &mut WorldState, ch: i64, mob_tpl: u32, item_id: u32, want: i64| {
+            let mut killed = 0usize;
+            for _ in 0..800 {
+                if item_count(rt, ch, item_id) >= want {
+                    return;
+                }
+                let oid = match find_any_living_mob(st, mob_tpl) {
+                    Some(oid) => oid,
+                    None => {
+                        if !respawn_mob(st, mob_tpl) {
+                            break;
+                        }
+                        let Some(oid) = find_any_living_mob(st, mob_tpl) else {
+                            break;
+                        };
+                        oid
+                    }
+                };
+                kill_real(rt, st, ch, oid);
+                killed += 1;
+            }
+            assert!(
+                item_count(rt, ch, item_id) >= want,
+                "expected item {item_id} >= {want} from mob {mob_tpl} after {killed} real kills"
+            );
+        };
+
+        // 1. Q504 clan-leader Lv4+ eligibility gate (negative + positive controls).
+        {
+            let (_d, rt, _conn, ch, _) = setup_quest_runtime(60);
+            assert_eq!(check_clan_quest_eligibility(&rt.store, ch, 504), Err("no_clan"));
+            let mut db = rt.store.lock().unwrap();
+            let clan = db.create_clan("BanditTest", ch).unwrap();
+            drop(db);
+            assert_eq!(
+                check_clan_quest_eligibility(&rt.store, ch, 504),
+                Err("clan_level_too_low")
+            );
+            rt.store
+                .lock()
+                .unwrap()
+                .conn_execute_for_test(&format!("UPDATE clans SET level = 4 WHERE id = {}", clan.id));
+            assert_eq!(check_clan_quest_eligibility(&rt.store, ch, 504), Ok(()));
+        }
+
+        // 2. Q171 (Acts of Evil) full real-world NPC + combat chain.
+        let (_d171, rt171, conn171, ch171, _) = setup_quest_runtime(30);
+        {
+            let mut st = rt171.state.lock().unwrap();
+            register_player(&mut st, conn171, ch171);
+            populate_world(&rt171, &mut st);
+            let adena0 = item_count(&rt171, ch171, 57);
+            talk_real(&rt171, &mut st, conn171, ch171, 7381, 171, "start");
+            talk_real(&rt171, &mut st, conn171, ch171, 7207, 171, "arodin_accept");
+            kill_until_drop(&rt171, &mut st, ch171, 496, 4239, 20);
+            talk_real(&rt171, &mut st, conn171, ch171, 7420, 171, "tyra_deliver");
+            talk_real(&rt171, &mut st, conn171, ch171, 7207, 171, "arodin_bill");
+            talk_real(&rt171, &mut st, conn171, ch171, 7381, 171, "alvah_reports");
+            for rep in [4241u32, 4242, 4243, 4244] {
+                kill_until_drop(&rt171, &mut st, ch171, 62, rep, 1);
+            }
+            talk_real(&rt171, &mut st, conn171, ch171, 7381, 171, "alvah_contract");
+            kill_until_drop(&rt171, &mut st, ch171, 438, 4245, 1);
+            kill_until_drop(&rt171, &mut st, ch171, 438, 4246, 1);
+            talk_real(&rt171, &mut st, conn171, ch171, 7381, 171, "alvah_neti");
+            talk_real(&rt171, &mut st, conn171, ch171, 7425, 171, "neti_cert");
+            talk_real(&rt171, &mut st, conn171, ch171, 7437, 171, "rolento_box");
+            talk_real(&rt171, &mut st, conn171, ch171, 7617, 171, "burai_heads");
+            kill_until_drop(&rt171, &mut st, ch171, 66, 4249, 30);
+            talk_real(&rt171, &mut st, conn171, ch171, 7617, 171, "burai_reward");
+            assert_eq!(item_count(&rt171, ch171, 57) - adena0, 8_000, "Burai must pay 8,000 adena");
+            talk_real(&rt171, &mut st, conn171, ch171, 7381, 171, "finish");
+            assert_eq!(quest_record(&st.sessions[&conn171].quest_states, 171).unwrap().state, "completed");
+            assert_eq!(item_count(&rt171, ch171, 57) - adena0, 98_000, "Q171 total adena must be 98,000");
+        }
+
+        // 3. Q299 (Gather Ingredients for Pie) full real-world NPC + combat chain.
+        let (_d299, rt299, conn299, ch299, _) = setup_quest_runtime(36);
+        {
+            let mut st = rt299.state.lock().unwrap();
+            register_player(&mut st, conn299, ch299);
+            populate_world(&rt299, &mut st);
+            let adena0 = item_count(&rt299, ch299, 57);
+            talk_real(&rt299, &mut st, conn299, ch299, 7620, 299, "start");
+            kill_until_drop(&rt299, &mut st, ch299, 935, 7138, 100);
+            talk_real(&rt299, &mut st, conn299, ch299, 7620, 299, "turnin_honey");
+            talk_real(&rt299, &mut st, conn299, ch299, 7063, 299, "get_spice");
+            talk_real(&rt299, &mut st, conn299, ch299, 7620, 299, "turnin_spice");
+            talk_real(&rt299, &mut st, conn299, ch299, 7466, 299, "get_fruit");
+            talk_real(&rt299, &mut st, conn299, ch299, 7620, 299, "finish");
+            assert_eq!(item_count(&rt299, ch299, 7136), 0);
+            let got_any_reward = (item_count(&rt299, ch299, 57) - adena0 == 25_000)
+                || [1865u32, 1870, 1869, 1871]
+                    .iter()
+                    .any(|&id| item_count(&rt299, ch299, id) >= 50);
+            assert!(got_any_reward, "Q299 must grant one of the 5 C4 pie rewards");
+        }
+
+        // 4. Q20/Q631 level gating + Q631 real-world hunt & reward + Q603/Q604/Q625 gates.
+        let (_d64, rt64, conn64, ch64, _) = setup_quest_runtime(64);
+        {
+            let mut st = rt64.state.lock().unwrap();
+            register_player(&mut st, conn64, ch64);
+            populate_world(&rt64, &mut st);
+            let menu = open_quest_menu(&rt64, &mut st, conn64, ch64, 8537);
+            assert!(!menu.contains("quest 20 "), "Lv64 must not see Q20 at Tunatun");
+            assert!(!menu.contains("quest 631 "), "Lv64 must not see Q631 at Tunatun");
+            let menu_argos = open_quest_menu(&rt64, &mut st, conn64, ch64, 8683);
+            assert!(!menu_argos.contains("quest 603 "), "Lv64 must not see Q603 at Eye of Argos");
+            assert!(!menu_argos.contains("quest 604 "), "Lv64 must not see Q604 at Eye of Argos");
+            let menu_jeremy = open_quest_menu(&rt64, &mut st, conn64, ch64, 8521);
+            assert!(!menu_jeremy.contains("quest 625 "), "Lv64 must not see Q625 at Jeremy");
+        }
+        let (_d75, rt75, conn75, ch75, _) = setup_quest_runtime(75);
+        {
+            let mut st = rt75.state.lock().unwrap();
+            register_player(&mut st, conn75, ch75);
+            populate_world(&rt75, &mut st);
+            // Q20 accepts and aborts cleanly at Lv75 Tunatun.
+            talk_real(&rt75, &mut st, conn75, ch75, 8537, 20, "start");
+            assert_eq!(quest_record(&st.sessions[&conn75].quest_states, 20).unwrap().state, "started");
+            talk_real(&rt75, &mut st, conn75, ch75, 8537, 20, "quit");
+            assert!(quest_record(&st.sessions[&conn75].quest_states, 20).is_none_or(|r| r.state != "started"));
+
+            // Q603 accepts at Lv75 Eye of Argos; Q604/Q625 stay hidden without prereq crystals.
+            talk_real(&rt75, &mut st, conn75, ch75, 8683, 603, "start");
+            assert_eq!(quest_record(&st.sessions[&conn75].quest_states, 603).unwrap().state, "started");
+            assert!(!open_quest_menu(&rt75, &mut st, conn75, ch75, 8683).contains("quest 604 "));
+            assert!(!open_quest_menu(&rt75, &mut st, conn75, ch75, 8521).contains("quest 625 "));
+
+            // Q631 full real-world hunt on spawned Alpen Kookaburra (1451) + Enria turn-in.
+            talk_real(&rt75, &mut st, conn75, ch75, 8537, 631, "start");
+            kill_until_drop(&rt75, &mut st, ch75, 1451, 7546, 120);
+            talk_real(&rt75, &mut st, conn75, ch75, 8537, 631, "reward_enria");
+            assert_eq!(item_count(&rt75, ch75, 7546), 0);
+            assert_eq!(item_count(&rt75, ch75, 4042), 10, "Q631 reward_enria must grant 10 Enria");
         }
     }
 }
