@@ -441,6 +441,7 @@ mod tests {
             race: String::new(),
             undead: false,
             passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
         }
     }
 

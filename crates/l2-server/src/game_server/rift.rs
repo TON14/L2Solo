@@ -377,6 +377,7 @@ pub(super) fn synthetic_npc_template(
         race: String::new(),
         undead: false,
         passive_damage_modifiers: Default::default(),
+        passive_abnormal_mods: Default::default(),
     }
 }
 

@@ -7,11 +7,11 @@ use l2_c4_protocol::game_responses::{encode_action_failed, encode_speak};
 use l2_c4_protocol::social_responses::encode_etc_status_update;
 use l2_hot_world_core::FLAG_ALIVE;
 use l2_skills_core::lifecycle::{
-    alignment_requirement_for_skill, check_level_range_for_skill, clear_charges_state,
-    evaluate_active_skill_requirements, firecracker_clearance_for_skill, firecracker_clearance_ok,
-    home_requirement_for_skill, next_charge_add, next_charge_consume, requires_wyvern_mount,
-    resolve_create_item_outcome, SkillRequirementInput, SkillRequirementState,
-    CHARGE_EXPIRY_MS as CORE_CHARGE_EXPIRY_MS,
+    alignment_requirement_for_skill, check_level_range_for_skill, check_sex_satisfied,
+    clear_charges_state, evaluate_active_skill_requirements, firecracker_clearance_for_skill,
+    firecracker_clearance_ok, home_requirement_for_skill, next_charge_add, next_charge_consume,
+    required_sex_for_skill, requires_wyvern_mount, resolve_create_item_outcome,
+    SkillRequirementInput, SkillRequirementState, CHARGE_EXPIRY_MS as CORE_CHARGE_EXPIRY_MS,
 };
 use l2_skills_core::skill_rules::{resolve_rule, SkillSemantic};
 use l2_skills_core::weapon_mask::compute_weapon_mask;
@@ -261,6 +261,15 @@ fn evaluate_item_and_env_conds(
     } else {
         actor_level
     };
+    if let Some(required_sex) = required_sex_for_skill(skill_id) {
+        let actual_sex = store
+            .lock()
+            .ok()
+            .and_then(|st| st.character_by_id(char_id).map(|ch| ch.sex));
+        if !actual_sex.is_some_and(|sex| check_sex_satisfied(required_sex, sex)) {
+            return Some("This item cannot be used by your character's gender.".to_string());
+        }
+    }
     let req_state = SkillRequirementState {
         hp: f64::from(snap.hp),
         max_hp: f64::from(snap.max_hp),

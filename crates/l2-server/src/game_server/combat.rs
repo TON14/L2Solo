@@ -1201,6 +1201,7 @@ fn apply_damage_to_npc(
             state.npc_world.drop_attacker_levels.remove(&npc_id);
             state.npc_world.npc_damage_contrib.remove(&npc_id);
         } else if let Some(s) = state.npc_world.summons.remove(&npc_id) {
+            super::siege::unregister_siege_golem(state, npc_id);
             if state.npc_world.owner_to_summon.get(&s.owner_char_id).copied() == Some(npc_id) {
                 state.npc_world.owner_to_summon.remove(&s.owner_char_id);
             }
@@ -5614,6 +5615,14 @@ fn try_cast_npc_combat_skill(
                     outbound,
                 ) {
                     state.npc_world.npc_last_debuff_at_ms.insert(npc_id, now_ms);
+                    if sk.target_kind != SKILL_TARGET_SELF
+                        && target_id != npc_id
+                        && l2_skills_core::lifecycle::is_fly_away_skill(sk.self_id)
+                    {
+                        let _ = super::skills::apply_fly_away_knockback(
+                            state, npc_id, target_id, 250.0, outbound,
+                        );
+                    }
                 }
             }
         }
@@ -6787,6 +6796,7 @@ pub(super) mod tests {
             race: String::new(),
             undead: false,
             passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
         };
         let town_npc = NpcTemplate {
             self_id: 7009,

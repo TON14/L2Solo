@@ -102,6 +102,7 @@ fn gremlin_template(mob_hp: f64, evasion: f64) -> NpcTemplate {
         race: String::new(),
         undead: false,
         passive_damage_modifiers: Default::default(),
+        passive_abnormal_mods: Default::default(),
     }
 }
 

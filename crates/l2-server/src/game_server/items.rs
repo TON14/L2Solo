@@ -1170,6 +1170,19 @@ impl GameRuntime {
                             Some((None, None, Some(val)))
                         }
                         "cosmeticHairStyle" => {
+                            if let Some(req_sex) =
+                                l2_skills_core::lifecycle::required_sex_for_skill(skill_id as i32)
+                            {
+                                if !l2_skills_core::lifecycle::check_sex_satisfied(req_sex, sex) {
+                                    queue_send(
+                                        &mut state.sessions,
+                                        conn_id,
+                                        &encode_action_failed(),
+                                        outbound,
+                                    );
+                                    return;
+                                }
+                            }
                             let max_hair = if sex == 0 { 4 } else { 6 };
                             if (0..=max_hair).contains(&val) {
                                 Some((None, Some(val), None))

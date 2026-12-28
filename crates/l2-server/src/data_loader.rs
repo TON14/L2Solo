@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use l2_cold_world_core::rng::js_round;
-use l2_hot_combat_core::{is_undead_trait, DamageModifierStats, EffectStatModifiers};
+use l2_hot_combat_core::{is_undead_trait, AbnormalResistMods, DamageModifierStats, EffectStatModifiers};
 use l2_items_core::equipment_skills::weapon_sa_hp_drain_correction;
 use l2_items_core::extractable_items::{parse_extractable_csv, ExtractableEntry};
 use l2_items_core::recipe_items::{parse_recipes_csv, RecipeEntry};
@@ -272,6 +272,9 @@ pub struct NpcTemplate {
     /// attacker target bonuses a bound passive carries. Active NPC effects are
     /// merged at hit time.
     pub passive_damage_modifiers: DamageModifierStats,
+    /// Permanent abnormal vulnerability and rate-limit flags resolved from the
+    /// NPC's passive skill bindings (e.g. `4045`, `4122`).
+    pub passive_abnormal_mods: AbnormalResistMods,
 }
 
 impl NpcTemplate {
@@ -3549,6 +3552,7 @@ fn parse_npc_template(raw: &JsonValue) -> Option<NpcTemplate> {
                 .unwrap_or(""),
         ),
         passive_damage_modifiers: DamageModifierStats::default(),
+        passive_abnormal_mods: AbnormalResistMods::default(),
     })
 }
 
@@ -3677,6 +3681,7 @@ pub(crate) fn npc_template_from_siege_def(
         race: String::new(),
         undead: false,
         passive_damage_modifiers: Default::default(),
+        passive_abnormal_mods: Default::default(),
     }
 }
 
@@ -6156,31 +6161,50 @@ pub fn load_npc_combat_skills(
 /// `bowWpnVuln` 1.1 are multiplicative across bound passives (default 1.0).
 /// Active NPC effects are merged at hit time; the data carries no separate
 /// template natural-vulnerability block.
+/// Resolves permanent NPC damage modifiers and abnormal resistance/rate-limit
+/// modifiers from passive skills bound to each NPC template in a single pass.
+pub fn load_npc_passive_damage_and_abnormal_modifiers(
+    data_dir: &Path,
+) -> Result<(HashMap<u32, DamageModifierStats>, HashMap<u32, AbnormalResistMods>), DataLoadError> {
+    let mut dmg_out: HashMap<u32, DamageModifierStats> = HashMap::new();
+    let mut abn_out: HashMap<u32, AbnormalResistMods> = HashMap::new();
+    let mut cache: HashMap<(i32, i32), Option<(DamageModifierStats, AbnormalResistMods)>> =
+        HashMap::new();
+    for (npc_id, skill_id, level) in collect_npc_skill_bindings(data_dir)? {
+        let resolved = *cache
+            .entry((skill_id, level))
+            .or_insert_with(|| resolved_passive_damage_and_abnormal_modifiers(skill_id, level));
+        let Some((dmg, abn)) = resolved else {
+            continue;
+        };
+        if dmg != DamageModifierStats::default() {
+            dmg_out
+                .entry(npc_id)
+                .or_insert_with(DamageModifierStats::default)
+                .merge(&dmg);
+        }
+        if abn != AbnormalResistMods::default() {
+            abn_out
+                .entry(npc_id)
+                .or_insert_with(AbnormalResistMods::default)
+                .merge(&abn);
+        }
+    }
+    Ok((dmg_out, abn_out))
+}
+
 pub fn load_npc_passive_damage_modifiers(
     data_dir: &Path,
 ) -> Result<HashMap<u32, DamageModifierStats>, DataLoadError> {
-    let mut out: HashMap<u32, DamageModifierStats> = HashMap::new();
-    let mut cache: HashMap<(i32, i32), Option<DamageModifierStats>> = HashMap::new();
-    for (npc_id, skill_id, level) in collect_npc_skill_bindings(data_dir)? {
-        let modifiers = *cache
-            .entry((skill_id, level))
-            .or_insert_with(|| resolved_passive_damage_modifiers(skill_id, level));
-        let Some(modifiers) = modifiers else {
-            continue;
-        };
-        if modifiers == DamageModifierStats::default() {
-            continue;
-        }
-        out.entry(npc_id)
-            .or_insert_with(DamageModifierStats::default)
-            .merge(&modifiers);
-    }
-    Ok(out)
+    Ok(load_npc_passive_damage_and_abnormal_modifiers(data_dir)?.0)
 }
 
-/// Applies one bound passive skill's stats to the target/PvP modifier
-/// snapshot; non-passive skills resolve to `None`.
-pub fn resolved_passive_damage_modifiers(skill_id: i32, level: i32) -> Option<DamageModifierStats> {
+/// Applies one bound passive skill's stats to the damage and abnormal snapshots;
+/// non-passive skills resolve to `None`.
+fn resolved_passive_damage_and_abnormal_modifiers(
+    skill_id: i32,
+    level: i32,
+) -> Option<(DamageModifierStats, AbnormalResistMods)> {
     let semantic = l2_skills_core::skill_rules::resolve_rule(
         skill_id, level, "", 0.0, 0.0, false, 0.0,
     );
@@ -6195,17 +6219,34 @@ pub fn resolved_passive_damage_modifiers(skill_id: i32, level: i32) -> Option<Da
             }
         }
     }
-    Some(DamageModifierStats::from_modifiers(&mods))
+    Some((
+        DamageModifierStats::from_modifiers(&mods),
+        AbnormalResistMods::from_modifiers(&mods),
+    ))
+}
+
+/// Applies one bound passive skill's stats to the target/PvP modifier
+/// snapshot; non-passive skills resolve to `None`.
+pub fn resolved_passive_damage_modifiers(skill_id: i32, level: i32) -> Option<DamageModifierStats> {
+    resolved_passive_damage_and_abnormal_modifiers(skill_id, level).map(|(dmg, _)| dmg)
 }
 
 pub fn apply_npc_passive_damage_modifiers(
     data_dir: &Path,
     templates: &mut HashMap<u32, Arc<NpcTemplate>>,
 ) -> Result<(), DataLoadError> {
-    let modifiers = load_npc_passive_damage_modifiers(data_dir)?;
+    let (dmg_mods, abn_mods) = load_npc_passive_damage_and_abnormal_modifiers(data_dir)?;
     for (self_id, template) in templates.iter_mut() {
-        if let Some(&mods) = modifiers.get(self_id) {
-            Arc::make_mut(template).passive_damage_modifiers = mods;
+        let dmg = dmg_mods.get(self_id).copied();
+        let abn = abn_mods.get(self_id).copied();
+        if dmg.is_some() || abn.is_some() {
+            let tmpl = Arc::make_mut(template);
+            if let Some(m) = dmg {
+                tmpl.passive_damage_modifiers = m;
+            }
+            if let Some(a) = abn {
+                tmpl.passive_abnormal_mods = a;
+            }
         }
     }
     Ok(())
@@ -6902,6 +6943,7 @@ fn synthetic_town_npc_template(
         race: String::new(),
         undead: false,
         passive_damage_modifiers: Default::default(),
+        passive_abnormal_mods: Default::default(),
     }
 }
 
@@ -6952,6 +6994,7 @@ fn synthetic_ziggurat_template(self_id: u32) -> NpcTemplate {
         race: String::new(),
         undead: false,
         passive_damage_modifiers: Default::default(),
+        passive_abnormal_mods: Default::default(),
     }
 }
 

@@ -9106,6 +9106,7 @@ mod tests {
                 race: String::new(),
                 undead: false,
                 passive_damage_modifiers: Default::default(),
+                passive_abnormal_mods: Default::default(),
             },
             crate::data_loader::NpcSpawnArea {
                 self_id: "dion_restore_test".to_string(),

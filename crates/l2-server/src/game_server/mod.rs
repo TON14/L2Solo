@@ -4577,6 +4577,7 @@ mod tests {
             race: String::new(),
             undead: false,
             passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
         };
         let cat_npc = NpcInstance {
             id: 1_033_995,
@@ -4697,6 +4698,7 @@ mod tests {
             race: String::new(),
             undead: false,
             passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
         };
         let helper_tmpl = NpcTemplate {
             self_id: 7009,
@@ -5096,6 +5098,7 @@ mod tests {
             race: String::new(),
             undead: false,
             passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
         };
         world_data.add_test_npc(
             mob_tmpl,
@@ -5629,6 +5632,7 @@ mod tests {
             race: String::new(),
             undead: false,
             passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
         };
         let mystic_spawn = world_data.default_spawn_for_class(10);
         world_data.add_test_npc(

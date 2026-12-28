@@ -1957,6 +1957,7 @@ pub(super) fn tick_npc_lifecycle_with_store(
         despawn_linked_minions_of_leader(state, npc_id, outbound);
         state.npc_world.remove_npc_runtime_state(npc_id);
         if let Some(s) = state.npc_world.summons.remove(&npc_id) {
+            super::siege::unregister_siege_golem(state, npc_id);
             if state.npc_world.owner_to_summon.get(&s.owner_char_id).copied() == Some(npc_id) {
                 state.npc_world.owner_to_summon.remove(&s.owner_char_id);
             }
@@ -4489,6 +4490,7 @@ pub fn probe_npc_and_quest_regen(rev_hp: f64, rev_mp: f64) -> Result<(f32, f32, 
         race: String::new(),
         undead: false,
         passive_damage_modifiers: Default::default(),
+        passive_abnormal_mods: Default::default(),
     };
     world_data.add_test_npc(
         tmpl.clone(),
