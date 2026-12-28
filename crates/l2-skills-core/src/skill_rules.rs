@@ -612,11 +612,11 @@ pub fn stack_order_from_stats(
         "possession" => Some(1.0),
         "SpeedUp" => Some(stat_num("runSpdAdd").unwrap_or(lvl)),
         "pAtk" => Some(stat_num("pAtkMul").unwrap_or(lvl)),
-        "pDef" => Some(stat_num("pDefMul").unwrap_or(lvl)),
+        "pDef" => Some(lvl),
         "pAtkSpeedUp" => Some(stat_num("pAtkSpdMul").unwrap_or(lvl)),
         "mAtkSpeedUp" => Some(stat_num("castSpdMul").unwrap_or(lvl)),
         "mAtk" => Some(stat_num("mAtkMul").unwrap_or(lvl)),
-        "MagicDefUp" => Some(stat_num("mDefMul").unwrap_or(lvl)),
+        "MagicDefUp" => Some(lvl),
         "MaxHPUp" => Some(stat_num("maxHpMul").unwrap_or(lvl)),
         "DmgShield" => Some(lvl),
         _ => None,
@@ -1594,12 +1594,11 @@ mod abnormal_slot_level_tests {
         assert!(has_stat(&s4541, "pAtkSpdMul", 0.5));
         assert!(has_stat(&s4541, "mAtkMul", 0.5));
 
-        // Boss magic/drain/heal/cancel/debuff skills carry C4 is_magic=0 (not silenced by magicMute)
-        // while routing through the magic damage/scaling formula; 4607 stays physical for both.
+        // Boss skills carry C4 is_magic=0 (not silenced by magicMute); those that damage/drain/cancel/debuff
+        // keep uses_magic_formula=true for M.Atk/M.Def scaling, while pure heals/teleport omit it.
         for sid in [
-            4110, 4130, 4139, 4161, 4177, 4178, 4182, 4185, 4191, 4192, 4193, 4194, 4195,
-            4201, 4209, 4218, 4289, 4314, 4316, 4683, 4684, 4690, 4779, 4780, 4781,
-            4782, 4783,
+            4110, 4130, 4139, 4177, 4178, 4182, 4185, 4191, 4192, 4193, 4194, 4195,
+            4201, 4218, 4289, 4314, 4316, 4683, 4684, 4690,
         ] {
             let sem = resolve_rule(sid, 1, "Boss Skill", 0.0, 0.0, true, 600.0);
             assert_eq!(sem.is_magic, Some(false), "skill {sid} must match C4 is_magic=0");
@@ -1608,9 +1607,36 @@ mod abnormal_slot_level_tests {
                 "skill {sid} must keep uses_magic_formula=true"
             );
         }
+        for sid in [4161, 4209, 4779, 4780, 4781, 4782, 4783] {
+            let sem = resolve_rule(sid, 1, "Boss Skill", 0.0, 0.0, true, 600.0);
+            assert_eq!(sem.is_magic, Some(false), "skill {sid} must match C4 is_magic=0");
+            assert!(
+                !sem.uses_magic_formula_effective(false),
+                "non-scaling boss skill {sid} must not carry dead uses_magic_formula=true"
+            );
+        }
         let s4607 = resolve_rule(4607, 1, "Magma Attack", 0.0, 0.0, false, 600.0);
         assert_eq!(s4607.is_magic, Some(false));
         assert!(!s4607.uses_magic_formula_effective(false));
+
+        // pDef and MagicDefUp share C4 integer abnormal_lv scale so weak NPC barriers cannot overwrite Shield/Magic Barrier.
+        let shield_3 = resolve_rule(1040, 3, "Shield", 0.0, 1_200_000.0, true, 400.0);
+        let npc_pdef_2 = resolve_rule(4626, 2, "NPC Physical Barrier", 0.0, 120_000.0, true, -1.0);
+        assert_eq!(shield_3.stack_order, Some(3.0));
+        assert_eq!(npc_pdef_2.stack_order, Some(2.0));
+        assert!(shield_3.stack_order.unwrap() > npc_pdef_2.stack_order.unwrap());
+        assert_eq!(resolve_rule(4266, 3, "", 0.0, 1_200_000.0, true, 400.0).stack_order, Some(3.0));
+        assert_eq!(resolve_rule(2059, 1, "", 0.0, 1_200_000.0, false, -1.0).stack_order, Some(4.0));
+        assert_eq!(resolve_rule(4323, 1, "", 0.0, 3_600_000.0, true, 400.0).stack_order, Some(4.0));
+        assert_eq!(resolve_rule(4392, 1, "", 0.0, 3_600_000.0, true, 400.0).stack_order, Some(2.0));
+        assert_eq!(resolve_rule(4392, 3, "", 0.0, 3_600_000.0, true, 400.0).stack_order, Some(4.0));
+        let mb_2 = resolve_rule(1036, 2, "Magic Barrier", 0.0, 1_200_000.0, true, 400.0);
+        let npc_mdef_2 = resolve_rule(4627, 2, "NPC Magical Barrier", 0.0, 120_000.0, true, -1.0);
+        assert_eq!(mb_2.stack_order, Some(3.0));
+        assert_eq!(npc_mdef_2.stack_order, Some(2.0));
+        assert!(mb_2.stack_order.unwrap() > npc_mdef_2.stack_order.unwrap());
+        assert_eq!(resolve_rule(4396, 1, "", 0.0, 3_600_000.0, true, 400.0).stack_order, Some(3.0));
+        assert_eq!(resolve_rule(4396, 2, "", 0.0, 3_600_000.0, true, 400.0).stack_order, Some(4.0));
 
         // Entangle (102) lv1 is -30% speed (0.70x), lv2+ is -50% (0.50x).
         let s102_1 = resolve_rule(102, 1, "Entangle", 1.0, 120_000.0, true, 600.0);

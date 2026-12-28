@@ -706,6 +706,9 @@ impl EffectImpairments {
         if is("silence") {
             self.silenced = true;
         }
+        if is("physical_mute") {
+            self.physical_muted = true;
+        }
     }
 
     /// Folds one boolean effect stat (`physicalMute`, `magicMute`, `immobile`,

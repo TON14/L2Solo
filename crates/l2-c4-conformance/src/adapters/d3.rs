@@ -3463,6 +3463,7 @@ fn skillreq_conditions_and_reagents(vector: &Value) -> Outcome {
                 .get("inRestrictedTerritory")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            ..Default::default()
         };
         let req = l2_skills_core::lifecycle::SkillRequirementInput {
             hp_cost: req_obj.get("hpCost").and_then(as_f64),
@@ -3522,6 +3523,7 @@ fn skillreq_conditions_and_reagents(vector: &Value) -> Outcome {
                 .get("notTerritory")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            ..Default::default()
         };
         let failure = l2_skills_core::lifecycle::evaluate_active_skill_requirements(&st, &req);
         let allowed = failure.is_none();

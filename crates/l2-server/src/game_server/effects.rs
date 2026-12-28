@@ -2445,7 +2445,7 @@ pub(super) fn apply_skill_effect_to_target_with_mastery(
             semantic.base_land_rate = Some((rate + ench_scale.land_rate_add_pct).min(100.0));
         }
     }
-    let magic = semantic.is_magic.unwrap_or(def.spell);
+    let magic = semantic.uses_magic_formula_effective(def.spell);
     apply_semantic_effect_to_target_with_mastery(
         world_data,
         store,

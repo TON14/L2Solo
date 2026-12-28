@@ -205,6 +205,20 @@ fn parse_sa_proc_def(raw: &crate::json::JsonValue) -> Option<WeaponSaProcDef> {
                 }
             }
         }
+        if let Some(bools) = sem.get("boolStats").and_then(crate::json::JsonValue::as_object) {
+            for (k, v) in bools {
+                if let Some(b) = v.as_bool() {
+                    if let Some(slot) = semantic.stats.iter_mut().find(|(ek, _)| ek == k) {
+                        slot.1 = l2_skills_core::skill_rules::StatValue::Bool(b);
+                    } else {
+                        semantic.stats.push((
+                            k.clone(),
+                            l2_skills_core::skill_rules::StatValue::Bool(b),
+                        ));
+                    }
+                }
+            }
+        }
     }
     if matches!(skill_id, 3075 | 3079) {
         // Canonical C4 Magic Paralyze semantic (`sa.weapon_procs`).
@@ -4682,6 +4696,7 @@ fn tick_player_combat(
                         && !l2_items_core::equipment_skills::is_weapon_sa_hp_drain(
                             hit.weapon_self_id,
                         )
+                        && hit.weapon_self_id != l2_hot_combat_core::CRITICAL_ANGER_WEAPON_SELF_ID
                         && sa_critical_drain_cap(hit.weapon_self_id).is_none()
                     {
                         let still_equipped = state
@@ -4719,27 +4734,41 @@ fn tick_player_combat(
                         {
                             let roll = state.npc_world.rng.next_f64();
                             if sa_proc_triggered(trigger.chance, roll) == Some(true) {
-                                let magic = proc_def.semantic.is_magic.unwrap_or(proc_def.spell);
-                                let magic_level = proc_def.semantic.magic_level.map(f64_to_i32);
-                                // C4 weapon SA procs never inherit armed soulshot/spiritshot land-rate boosts.
-                                let _ = super::effects::apply_semantic_effect_to_target(
-                                    world_data,
-                                    store,
-                                    state,
-                                    player_id,
-                                    hit.target_id,
-                                    proc_def.skill_id,
-                                    proc_def.level,
-                                    &proc_def.name,
-                                    magic,
-                                    proc_def.buff_time_ms as f64,
-                                    magic_level,
-                                    &proc_def.semantic,
-                                    true,
-                                    now_ms,
-                                    state.npc_world.show_monster_level,
-                                    outbound,
-                                );
+                                if proc_def.semantic.skill_type == "cancel" {
+                                    let _ = super::skills::apply_sa_cancel_proc(
+                                        world_data,
+                                        store,
+                                        state,
+                                        player_id,
+                                        hit.target_id,
+                                        proc_def.skill_id,
+                                        proc_def.level,
+                                        now_ms,
+                                        outbound,
+                                    );
+                                } else {
+                                    let magic = proc_def.semantic.is_magic.unwrap_or(proc_def.spell);
+                                    let magic_level = proc_def.semantic.magic_level.map(f64_to_i32);
+                                    // C4 weapon SA procs never inherit armed soulshot/spiritshot land-rate boosts.
+                                    let _ = super::effects::apply_semantic_effect_to_target(
+                                        world_data,
+                                        store,
+                                        state,
+                                        player_id,
+                                        hit.target_id,
+                                        proc_def.skill_id,
+                                        proc_def.level,
+                                        &proc_def.name,
+                                        magic,
+                                        proc_def.buff_time_ms as f64,
+                                        magic_level,
+                                        &proc_def.semantic,
+                                        true,
+                                        now_ms,
+                                        state.npc_world.show_monster_level,
+                                        outbound,
+                                    );
+                                }
                             }
                         }
                     }
@@ -9429,6 +9458,35 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
         assert_eq!(cat.oncast.len(), 60);
         assert_eq!(cat.oncast.get(&5606).map(|b| (b.skill_id, b.level, b.chance)), Some((3049, 1, 30.0)));
         assert_eq!(cat.procs.get(&(3049, 1)).and_then(|p| p.power), Some(8.39));
+        // Every newly added C4 weapon SA proc must resolve to real executable stats/control/DoT or a dispatched handler.
+        let has_num = |p: &WeaponSaProcDef, k: &str, v: f64| {
+            p.semantic.stats.iter().any(|(ek, ev)| ek == k && *ev == l2_skills_core::skill_rules::StatValue::Num(v))
+        };
+        let has_bool = |p: &WeaponSaProcDef, k: &str, v: bool| {
+            p.semantic.stats.iter().any(|(ek, ev)| ek == k && *ev == l2_skills_core::skill_rules::StatValue::Bool(v))
+        };
+        assert!(has_num(cat.procs.get(&(1164, 14)).expect("1164-14"), "pAtkMul", 0.77));
+        assert!(has_num(cat.procs.get(&(1222, 10)).expect("1222-10"), "pAccuracyCombatAdd", -13.0));
+        assert!(cat.procs.get(&(3005, 1)).expect("3005-1").semantic.dot.is_some());
+        assert_eq!(cat.procs.get(&(3025, 1)).expect("3025-1").semantic.skill_type, "damage");
+        assert_eq!(cat.procs.get(&(3059, 2)).expect("3059-2").semantic.skill_type, "drain");
+        assert!(has_num(cat.procs.get(&(3579, 1)).expect("3579-1"), "pDefMul", 0.77));
+        assert_eq!(cat.procs.get(&(3581, 1)).expect("3581-1").semantic.trait_name, "confusion");
+        assert_eq!(cat.procs.get(&(3584, 1)).expect("3584-1").semantic.effect.as_deref(), Some("stun"));
+        let p3586 = cat.procs.get(&(3586, 1)).expect("3586-1");
+        assert!(has_bool(p3586, "physicalMute", true));
+        let mut mute_imp = l2_hot_combat_core::EffectImpairments::default();
+        mute_imp.absorb_control("physical_mute", "mute");
+        assert!(mute_imp.physical_muted, "physical_mute control key must set physical_muted");
+        assert_eq!(cat.procs.get(&(3588, 1)).expect("3588-1").semantic.effect.as_deref(), Some("stun"));
+        assert_eq!(cat.procs.get(&(3590, 1)).expect("3590-1").semantic.effect.as_deref(), Some("silence"));
+        assert_eq!(cat.procs.get(&(3592, 1)).expect("3592-1").semantic.skill_type, "cancel");
+        assert!(has_num(cat.procs.get(&(3594, 1)).expect("3594-1"), "runSpdMul", 0.5));
+        for sid in [3596_u32, 3598] {
+            let p = cat.procs.get(&(sid, 1)).expect("hero heal proc");
+            assert_eq!(p.semantic.skill_type, "healPercent");
+            assert_eq!(p.power, Some(100.0));
+        }
         assert_eq!(cat.cheap_shot.len(), 6);
         assert_eq!(cat.miser.len(), 5);
         // Club of Nature - Magic Mental Shield (7711 -> 1035 lv3) merges base rule effect/stats
@@ -13515,7 +13573,8 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             "4178 must scale down sharply with M.Def (low={dmg_low_mdef}, high_mdef={dmg_high_mdef})"
         );
 
-        // Negative control: a true is_magic=1 skill (NPC_SKILL_FLAG_SPELL) is silenced by magicMute.
+        // Negative control: a true is_magic=1 skill (NPC_SKILL_FLAG_SPELL) is silenced by magicMute,
+        // and positive control: the exact same skill casts when unmuted.
         let true_spell = l2_world_data::NpcCombatSkill {
             self_id: 4261,
             level: 1,
@@ -13544,9 +13603,77 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             buff_muls: [1.0; 7],
             buff_adds: [0.0; 3],
         };
+        let unmuted = l2_hot_combat_core::EffectImpairments::default();
+        assert!(
+            cast_boss_skill(true_spell.clone(), &unmuted, 100.0, 100.0).is_some(),
+            "true is_magic=1 skill 4261 must cast when unmuted"
+        );
         assert!(
             cast_boss_skill(true_spell, &magic_muted, 100.0, 100.0).is_none(),
             "true is_magic=1 skill must be blocked by magicMute"
         );
+
+        // Non-magic boss debuffs (4182/4185) ignore magicMute while real apply_skill_effect_to_target
+        // land-rate rolls scale with M.Atk/M.Def.
+        for debuff_sid in [4182_u32, 4185] {
+            let def = real_wd.skill_def(debuff_sid).expect("boss debuff skill def");
+            let lv = def.resolve_level_def(1).expect("boss debuff lv1");
+            let sem = l2_skills_core::skill_rules::resolve_rule(
+                debuff_sid as i32,
+                lv.level,
+                &def.name,
+                lv.power,
+                f64::from(def.buff),
+                def.spell,
+                f64::from(def.distance),
+            );
+            assert_eq!(sem.is_magic, Some(false), "{debuff_sid} must be immune to magicMute");
+            assert!(
+                l2_hot_combat_core::can_cast(&magic_muted, sem.is_magic.unwrap_or(def.spell)),
+                "{debuff_sid} must remain castable under magicMute"
+            );
+            assert!(
+                sem.uses_magic_formula_effective(def.spell),
+                "{debuff_sid} must use magic M.Atk/M.Def formula for effect landing"
+            );
+            let trial_land_count = |target_m_def: f64| -> usize {
+                let (wd, store, mut state, player_id, npc_a, _helper) = test_world_state(5_000.0);
+                let now_ms = state.wall_clock.now_ms() + 100;
+                let mut tmpl = (*state.npc_world.npcs[&npc_a].template).clone();
+                tmpl.m_atk = 150.0;
+                state.npc_world.npcs.get_mut(&npc_a).unwrap().template = Arc::new(tmpl);
+                if let Some(a) = state.sessions.get_mut(&1).and_then(|s| s.actor.as_mut()) {
+                    a.level = 14;
+                    a.combat.m_def = target_m_def;
+                }
+                let mut hits = 0usize;
+                let mut out = Vec::new();
+                for _ in 0..120 {
+                    state.sessions.get_mut(&1).unwrap().effects.clear();
+                    if super::effects::apply_skill_effect_to_target(
+                        &real_wd,
+                        &store,
+                        &mut state,
+                        npc_a,
+                        player_id,
+                        debuff_sid,
+                        1,
+                        now_ms,
+                        false,
+                        &mut out,
+                    ) {
+                        hits += 1;
+                    }
+                    let _ = &wd;
+                }
+                hits
+            };
+            let low_hits = trial_land_count(20.0);
+            let high_hits = trial_land_count(5_000.0);
+            assert!(
+                low_hits > high_hits,
+                "{debuff_sid} real effect land rate must scale down with target M.Def (low={low_hits}/120 vs high={high_hits}/120)"
+            );
+        }
     }
 }

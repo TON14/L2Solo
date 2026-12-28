@@ -3144,7 +3144,7 @@
       }
     },
     "4904": {
-      "name": "Dasparion's Staff - Mana Up",
+      "name": "Dasparion's Staff",
       "stats": {},
       "conditionalStats": [],
       "oncast": {
@@ -3154,7 +3154,7 @@
       }
     },
     "4905": {
-      "name": "Dasparion's Staff - Acumen",
+      "name": "Dasparion's Staff",
       "stats": {},
       "conditionalStats": [],
       "oncast": {
@@ -6154,7 +6154,10 @@
         "effect": "decrease_p_def",
         "effectType": "debuff",
         "target": "enemy",
-        "trait": "debuff"
+        "trait": "debuff",
+        "stats": {
+          "pDefMul": 0.77
+        }
       }
     },
     "3581-1": {
@@ -6211,7 +6214,10 @@
         "effect": "physical_mute",
         "effectType": "debuff",
         "target": "enemy",
-        "trait": "mute"
+        "trait": "mute",
+        "boolStats": {
+          "physicalMute": true
+        }
       }
     },
     "3588-1": {
@@ -6282,7 +6288,10 @@
         "effect": "slow",
         "effectType": "debuff",
         "target": "enemy",
-        "trait": "slow"
+        "trait": "slow",
+        "stats": {
+          "runSpdMul": 0.5
+        }
       }
     },
     "3596-1": {
@@ -6297,7 +6306,8 @@
         "effectType": "buff",
         "target": "friendly",
         "trait": "heal"
-      }
+      },
+      "power": 100
     },
     "3598-1": {
       "selfId": 3598,
@@ -6311,7 +6321,8 @@
         "effectType": "buff",
         "target": "friendly",
         "trait": "heal"
-      }
+      },
+      "power": 100
     }
   }
 }
