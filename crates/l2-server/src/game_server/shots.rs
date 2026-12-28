@@ -90,9 +90,44 @@ pub(super) fn loaded_shots_for_actor(state: &WorldState, actor_id: u32) -> Loade
 fn set_loaded_shots(state: &mut WorldState, conn_id: u64, loaded: LoadedShots) {
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.soulshot_loaded = loaded.soulshot;
+        session.soulshot_state = if loaded.soulshot {
+            if session.soulshot_state == 2 { 2 } else { 1 }
+        } else {
+            0
+        };
         session.spiritshot_loaded = loaded.spiritshot;
         session.blessed_spiritshot_loaded = loaded.blessed_spiritshot;
     }
+}
+
+/// Applies the C4 Fatal Blow vs Backstab soulshot state transition on hit.
+/// Returns `true` when the blow receives the soulshot P.Atk bonus.
+pub(super) fn apply_blow_soulshot_transition(
+    state: &mut WorldState,
+    conn_id: u64,
+    is_backstab: bool,
+) -> bool {
+    let Some(session) = state.sessions.get_mut(&conn_id) else {
+        return false;
+    };
+    let mut ss_state = session.soulshot_state;
+    let boosted = l2_hot_combat_core::shots::apply_blow_soulshot_transition(
+        &mut ss_state,
+        session.soulshot_loaded,
+        is_backstab,
+    );
+    session.soulshot_state = ss_state;
+    session.soulshot_loaded = ss_state != 0;
+    boosted
+}
+
+/// Returns the raw C4 soulshot sub-state (`0` = empty, `1` = charged, `2` = retained post-blow).
+pub(super) fn soulshot_state(state: &WorldState, conn_id: u64) -> u8 {
+    state
+        .sessions
+        .get(&conn_id)
+        .map(|session| session.soulshot_state)
+        .unwrap_or(0)
 }
 
 /// `Backpack.shotChargeInfo`: item-skill id for the shot item, else the 2039/2047 fallback.

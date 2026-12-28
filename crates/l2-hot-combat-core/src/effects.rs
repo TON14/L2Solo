@@ -272,18 +272,29 @@ pub struct EffectStatModifiers {
     /// Skill reflection chance (overwrite semantics, NOT additive).
     pub reflect_skill_magic: f64,
     pub reflect_skill_physic: f64,
+    pub reflect_skill_other: f64,
     /// Dance MP consumption multiplier (multiplicative `*=`).
     pub dance_mp_consume_mul: f64,
     /// Song MP consumption multiplier (multiplicative `*=`).
     pub song_mp_consume_mul: f64,
+    /// Third MP consumption bucket (`p_magic_mp_cost` non-phys/non-magic, e.g. song/dance/other).
+    pub music_mp_consume_mul: f64,
+    /// Additive MP cost adjustments (`p_magic_mp_cost` `diff` mode for phys/magic/other).
+    pub magic_mp_consume_diff: f64,
+    pub physical_mp_consume_diff: f64,
+    pub music_mp_consume_diff: f64,
     pub absorb_dam: f64,
     pub absorb_dam_mul: f64,
     pub m_reuse_mul: f64,
     pub m_reuse_div: f64,
     pub p_reuse_mul: f64,
     pub p_reuse_div: f64,
+    /// Third reuse-delay bucket (`p_reuse_delay` non-phys/non-magic, e.g. song/dance/other).
+    pub music_reuse_mul: f64,
     pub magic_mp_consume_mul: f64,
     pub physical_mp_consume_mul: f64,
+    /// Percentage aggro-avoidance chance (`p_avoid_agro`, overwrite semantics).
+    pub avoid_agro_pct: f64,
     /// Experience-gain multiplier from active effects and the Expertise grade
     /// penalty (`EffectStats.multiplier(actor, 'expMul')`).
     pub exp_mul: f64,
@@ -428,16 +439,23 @@ impl Default for EffectStatModifiers {
             reflect_dam: 0.0,
             reflect_skill_magic: 0.0,
             reflect_skill_physic: 0.0,
+            reflect_skill_other: 0.0,
             dance_mp_consume_mul: 1.0,
             song_mp_consume_mul: 1.0,
+            music_mp_consume_mul: 1.0,
+            magic_mp_consume_diff: 0.0,
+            physical_mp_consume_diff: 0.0,
+            music_mp_consume_diff: 0.0,
             absorb_dam: 0.0,
             absorb_dam_mul: 1.0,
             m_reuse_mul: 1.0,
             m_reuse_div: 1.0,
             p_reuse_mul: 1.0,
             p_reuse_div: 1.0,
+            music_reuse_mul: 1.0,
             magic_mp_consume_mul: 1.0,
             physical_mp_consume_mul: 1.0,
+            avoid_agro_pct: 0.0,
             exp_mul: 1.0,
             breath_add: 0.0,
             breath_mul: 1.0,
@@ -567,6 +585,7 @@ impl EffectStatModifiers {
             "reflectDam" => self.reflect_dam += value,
             "reflectSkillMagic" => self.reflect_skill_magic = value,
             "reflectSkillPhysic" => self.reflect_skill_physic = value,
+            "reflectSkillOther" => self.reflect_skill_other = value,
             "danceMpConsumeMul" | "danceMpConsume" | "danceMpConsumeRate" => {
                 self.dance_mp_consume_mul *= value
             }
@@ -576,17 +595,24 @@ impl EffectStatModifiers {
             "musicMpConsumeMul" | "musicMpConsume" | "musicMpConsumeRate" => {
                 self.dance_mp_consume_mul *= value;
                 self.song_mp_consume_mul *= value;
+                self.music_mp_consume_mul *= value;
             }
+            "otherMpConsumeMul" => self.music_mp_consume_mul *= value,
+            "magicalMpConsumeDiff" => self.magic_mp_consume_diff += value,
+            "physicalMpConsumeDiff" => self.physical_mp_consume_diff += value,
+            "musicMpConsumeDiff" | "otherMpConsumeDiff" => self.music_mp_consume_diff += value,
             "absorbDam" => self.absorb_dam += value,
             "absorbDamMul" => self.absorb_dam_mul *= value,
             "mReuseMul" => self.m_reuse_mul *= value,
             "mReuseDiv" => self.m_reuse_div *= value,
             "pReuseMul" => self.p_reuse_mul *= value,
             "pReuseDiv" => self.p_reuse_div *= value,
+            "musicReuseMul" | "otherReuseMul" => self.music_reuse_mul *= value,
             "magicalMpConsumeMul" | "magicalMpConsumeRateMul" => {
                 self.magic_mp_consume_mul *= value
             }
             "physicalMpConsumeMul" => self.physical_mp_consume_mul *= value,
+            "avoidAgroPct" => self.avoid_agro_pct = value,
             "expMul" => self.exp_mul *= value,
             "atkCountMaxAdd" => self.atk_count_max_add += value,
             "breathAdd" => self.breath_add += value,
@@ -1809,6 +1835,37 @@ pub fn life_cubic_heal_chance_pct(hp_ratio: f64) -> u32 {
     }
 }
 
+/// Canonical Life Cubic activation chance for the two-most-injured combined HP ratio
+/// `(hp1 + hp2) / (max_hp1 + max_hp2)`. Ratios above `0.90` never trigger a heal;
+/// `<= 0.30` => `53%`, `<= 0.60` => `33%`, `<= 0.90` => `13%`.
+#[inline]
+pub fn life_cubic_pair_heal_chance_pct(combined_hp_ratio: f64) -> u32 {
+    if !combined_hp_ratio.is_finite() || combined_hp_ratio < 0.0 || combined_hp_ratio > 0.90 {
+        0
+    } else if combined_hp_ratio <= 0.30 {
+        53
+    } else if combined_hp_ratio <= 0.60 {
+        33
+    } else {
+        13
+    }
+}
+
+/// Canonical offensive/debuff cubic target HP eligibility thresholds:
+/// Poison (`4`) and Icy Air (`7`) require `hp > 0.80 * max_hp || hp > 4000.0`;
+/// other offensive cubics require `hp > 0.33 * max_hp || hp > 1000.0`.
+#[inline]
+pub fn cubic_target_hp_eligible(cubic_id: i16, hp: f64, max_hp: f64) -> bool {
+    if !hp.is_finite() || !max_hp.is_finite() || hp <= 0.0 || max_hp <= 0.0 {
+        return false;
+    }
+    if matches!(cubic_id, 4 | 7) {
+        hp > max_hp * 0.80 || hp > 4000.0
+    } else {
+        hp > max_hp * 0.33 || hp > 1000.0
+    }
+}
+
 /// Whether an effect is eligible for persist-all serialization at `now_ms`
 /// (`effect.expiry_persistence` target policy).
 #[inline]
@@ -2244,5 +2301,45 @@ mod periodic_tick_tests {
         assert_eq!(apply_abnormal_rate_limit(80.0, false), 80.0);
         assert_eq!(apply_abnormal_rate_limit(-5.0, true), 0.0);
         assert_eq!(apply_abnormal_rate_limit(f64::NAN, true), 0.0);
+    }
+
+    #[test]
+    fn reflect_other_mp_diff_reuse_other_avoid_agro_and_cubic_pair_thresholds() {
+        let mut mods = EffectStatModifiers::default();
+        mods.apply_stat("reflectSkillOther", 25.0);
+        mods.apply_stat("reflectSkillOther", 40.0);
+        assert_eq!(mods.reflect_skill_other, 40.0, "reflectSkillOther overwrites");
+
+        mods.apply_stat("magicalMpConsumeDiff", -5.0);
+        mods.apply_stat("magicalMpConsumeDiff", 2.0);
+        mods.apply_stat("physicalMpConsumeDiff", -3.0);
+        mods.apply_stat("otherMpConsumeMul", 0.8);
+        mods.apply_stat("otherMpConsumeDiff", -4.0);
+        mods.apply_stat("otherReuseMul", 0.7);
+        assert!((mods.magic_mp_consume_diff + 3.0).abs() < 1e-12);
+        assert!((mods.physical_mp_consume_diff + 3.0).abs() < 1e-12);
+        assert!((mods.music_mp_consume_mul - 0.8).abs() < 1e-12);
+        assert!((mods.music_mp_consume_diff + 4.0).abs() < 1e-12);
+        assert!((mods.music_reuse_mul - 0.7).abs() < 1e-12);
+
+        mods.apply_stat("avoidAgroPct", 80.0);
+        mods.apply_stat("avoidAgroPct", 50.0);
+        assert_eq!(mods.avoid_agro_pct, 50.0, "avoidAgroPct overwrites");
+
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.30), 53);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.301), 33);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.60), 33);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.601), 13);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.90), 13);
+        assert_eq!(life_cubic_pair_heal_chance_pct(0.901), 0);
+        assert_eq!(life_cubic_pair_heal_chance_pct(1.0), 0);
+
+        assert!(cubic_target_hp_eligible(4, 801.0, 1000.0));
+        assert!(!cubic_target_hp_eligible(4, 800.0, 1000.0));
+        assert!(cubic_target_hp_eligible(7, 4001.0, 10_000.0));
+        assert!(!cubic_target_hp_eligible(7, 4000.0, 10_000.0));
+        assert!(cubic_target_hp_eligible(1, 331.0, 1000.0));
+        assert!(!cubic_target_hp_eligible(1, 330.0, 1000.0));
+        assert!(cubic_target_hp_eligible(5, 1001.0, 10_000.0));
     }
 }

@@ -380,9 +380,11 @@ fn apply_blow_damage(
         } else {
             0.0
         };
-    // `Attack.prepareSkillDamage`: a loaded soulshot doubles the P.Atk term of
-    // the blow; the loaded flag is cleared at landing by the cast dispatcher.
-    let soulshot = super::shots::loaded_shots(state, conn_id).soulshot;
+    // C4 Fatal Blow vs Backstab soulshot state transition:
+    // Fatal Blow triggers on `charged || state == 2` (1 -> 2, else 0);
+    // Backstab triggers only when `charged` (1|2 -> 2, else 0).
+    let is_backstab = (condition & BLOW_COND_BEHIND) != 0;
+    let soulshot = super::shots::apply_blow_soulshot_transition(state, conn_id, is_backstab);
     let spread_roll = state.npc_world.rng.next_f64();
     // HitRules.physicalSkill multiplies the blow formula by
     // hitModifier(attacker, target) * C4WeaponSA.pvpMultiplier(attacker,

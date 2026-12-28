@@ -153,6 +153,179 @@ pub(super) fn pet_death_war_and_siege(
     (clan_war, active_siege)
 }
 
+/// Pure C4 pet death drop planner (`max 5` items, chaotic if owner `karma >= 1` and
+/// `pk - pk_drop_offset >= 6`, white `1.0%` non-equipped non-weapon off battlefield).
+/// Returns the selected `PetInventoryItemRecord.id` values.
+pub(super) fn compute_pet_death_drops(
+    world_data: &LoadedWorldData,
+    inventory: &[crate::persistence::PetInventoryItemRecord],
+    owner_karma: i32,
+    owner_pk: i32,
+    owner_pk_drop_offset: i32,
+    on_battlefield: bool,
+    rng: &mut l2_hot_combat_core::CombatRng,
+) -> Vec<i64> {
+    if inventory.is_empty() {
+        return Vec::new();
+    }
+    let chaotic = owner_karma >= 1 && (owner_pk - owner_pk_drop_offset) >= 6;
+    if !chaotic && on_battlefield {
+        return Vec::new();
+    }
+    let max_drops = inventory.len().min(5);
+    let raw_rate = (i64::from(owner_karma.max(0)) * 30 / 2480 - 5).clamp(1, 30) as f64;
+    let mut bag_rate = raw_rate;
+    let mut equip_weapon_rate = ((raw_rate as i64) / 3).max(1) as f64;
+    if on_battlefield {
+        bag_rate *= 0.25;
+        equip_weapon_rate *= 0.25;
+    }
+    let mut dropped = Vec::new();
+    for item in inventory.iter().take(200) {
+        if dropped.len() >= max_drops || item.amount <= 0 {
+            break;
+        }
+        // Adena, quest items, non-droppable/shadow items, castle regalia, and
+        // crystal-type 4 / slot-8 pet control items are excluded.
+        if item.self_id == 57
+            || l2_items_core::paperdoll::is_castle_regalia(item.self_id)
+            || l2_items_core::paperdoll::is_drop_restricted(item.self_id)
+        {
+            continue;
+        }
+        let meta = world_data.static_world.get_item_meta(item.self_id);
+        let is_weapon = meta.is_some_and(|m| m.kind.contains("Weapon"));
+        let is_quest = meta.is_some_and(|m| m.kind.contains("Quest"));
+        if is_quest {
+            continue;
+        }
+        let rate = if chaotic {
+            if item.equipped && is_weapon {
+                equip_weapon_rate
+            } else {
+                bag_rate
+            }
+        } else if item.equipped && is_weapon {
+            0.0
+        } else {
+            1.0
+        };
+        if rate > 0.0 && rng.next_f64() * 100.0 < rate {
+            dropped.push(item.id);
+        }
+    }
+    dropped
+}
+
+/// Executes pet death item drops onto the ground at `(x, y, z)`, removing dropped
+/// entries from `summon.pet_inventory` and persisting the updated pet state.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn drop_pet_items_on_death(
+    world_data: &LoadedWorldData,
+    store: &Arc<Mutex<WorldStore>>,
+    state: &mut WorldState,
+    pet_npc_id: u32,
+    owner_char_id: i64,
+    on_battlefield: bool,
+    x: f64,
+    y: f64,
+    z: f64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> usize {
+    let (owner_karma, owner_conn) = state
+        .char_to_conn
+        .get(&owner_char_id)
+        .copied()
+        .and_then(|conn| {
+            let actor = state.sessions.get(&conn)?.actor.as_ref()?;
+            Some((actor.karma, Some(conn)))
+        })
+        .unwrap_or((0, None));
+    let owner_pk = store
+        .lock()
+        .ok()
+        .and_then(|st| st.character_by_id(owner_char_id))
+        .map(|c| c.pk)
+        .unwrap_or(0);
+    let Some(inv_snapshot) = state
+        .npc_world
+        .summons
+        .get(&pet_npc_id)
+        .filter(|s| s.is_pet)
+        .map(|s| s.pet_inventory.clone())
+    else {
+        return 0;
+    };
+    let dropped_ids = compute_pet_death_drops(
+        world_data,
+        &inv_snapshot,
+        owner_karma,
+        owner_pk,
+        0,
+        on_battlefield,
+        &mut state.npc_world.rng,
+    );
+    if dropped_ids.is_empty() {
+        return 0;
+    }
+    let dropped_items: Vec<crate::persistence::PetInventoryItemRecord> = {
+        let Some(s) = state.npc_world.summons.get_mut(&pet_npc_id) else {
+            return 0;
+        };
+        let mut taken = Vec::with_capacity(dropped_ids.len());
+        s.pet_inventory.retain(|it| {
+            if dropped_ids.contains(&it.id) {
+                taken.push(it.clone());
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    };
+    if dropped_items.is_empty() {
+        return 0;
+    }
+    super::summon::persist_pet_state(store, state, pet_npc_id);
+    let aoi_radius = super::combat::WORLD_CLIENT_VIEW_RADIUS;
+    for item in &dropped_items {
+        let wire = world_data.item_wire.get(&item.self_id);
+        let meta = world_data.static_world.get_item_meta(item.self_id);
+        let template = world_data.static_world.get_item(item.self_id);
+        let name = wire
+            .map(|w| w.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| meta.map(|m| m.name.clone()))
+            .unwrap_or_else(|| item.name.clone());
+        let stackable = wire
+            .map(|w| w.stackable)
+            .or_else(|| template.map(|t| t.is_stackable_strict()))
+            .unwrap_or(item.amount > 1);
+        let mass = wire
+            .map(|w| w.mass)
+            .or_else(|| template.map(|t| t.mass))
+            .unwrap_or(0.0);
+        let enchant = if stackable { 0 } else { item.enchant };
+        super::ground_items::spawn_ground_item_and_notify_with_pet(
+            state,
+            owner_conn,
+            aoi_radius,
+            item.self_id,
+            name,
+            item.amount,
+            enchant,
+            stackable,
+            mass,
+            x.round() as i32,
+            y.round() as i32,
+            z.round() as i32,
+            None,
+            outbound,
+        );
+    }
+    dropped_items.len()
+}
+
 pub(super) fn clan_war_between(
     state: &WorldState,
     killer_clan_id: i64,
@@ -4282,5 +4455,57 @@ mod tests {
             }
         }
         assert!(npc_dropped_with_inv, "NPC drop must preserve pet_data.inventory on unsummoned collar");
+    }
+
+    #[test]
+    fn pet_death_drop_rules_max_5_chaotic_white_and_battlefield() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let wd = LoadedWorldData::load_from_dir(&data_dir).expect("load data");
+        let make_row = |id: i64, self_id: u32, equipped: bool| crate::persistence::PetInventoryItemRecord {
+            id,
+            self_id,
+            name: format!("item_{self_id}"),
+            amount: 1,
+            enchant: 0,
+            equipped,
+        };
+        let inv = vec![
+            make_row(1, 57, false),    // adena: excluded
+            make_row(2, 2375, false),  // pet collar: check drop-restricted
+            make_row(3, 1, true),      // equipped short sword (weapon)
+            make_row(4, 1060, false),  // bag potion
+            make_row(5, 1061, false),
+            make_row(6, 1062, false),
+            make_row(7, 1063, false),
+            make_row(8, 1064, false),
+            make_row(9, 1065, false),
+        ];
+        // White owner on battlefield: zero drops.
+        let mut rng = l2_hot_combat_core::CombatRng::new(7);
+        assert!(compute_pet_death_drops(&wd, &inv, 0, 0, 0, true, &mut rng).is_empty());
+
+        // Chaotic owner (karma=5000, pk=6) off battlefield: capped at <= 5, adena excluded.
+        let mut max_seen = 0usize;
+        let mut saw_weapon = false;
+        for seed in 1..200u64 {
+            let mut r = l2_hot_combat_core::CombatRng::new(seed);
+            let drops = compute_pet_death_drops(&wd, &inv, 5000, 6, 0, false, &mut r);
+            assert!(drops.len() <= 5, "pet death drops must cap at 5, got {}", drops.len());
+            assert!(!drops.contains(&1), "adena must never drop from pet");
+            max_seen = max_seen.max(drops.len());
+            if drops.contains(&3) {
+                saw_weapon = true;
+            }
+        }
+        assert!(max_seen > 0, "chaotic pet death must drop items");
+        assert!(saw_weapon, "chaotic pet death may drop equipped weapon");
+
+        // White owner (or pk < 6 even with karma): equipped weapon never drops.
+        for seed in 1..500u64 {
+            let mut r = l2_hot_combat_core::CombatRng::new(seed);
+            let drops = compute_pet_death_drops(&wd, &inv, 5000, 5, 0, false, &mut r);
+            assert!(!drops.contains(&3), "non-chaotic (pk<6) pet death must not drop equipped weapon");
+            assert!(!drops.contains(&1), "adena must never drop");
+        }
     }
 }

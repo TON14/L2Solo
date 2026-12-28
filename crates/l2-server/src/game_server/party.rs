@@ -16,6 +16,7 @@ use l2_c4_protocol::game_responses::{
     encode_party_member_position, encode_party_small_window_delete_all, encode_speak,
     ConsoleParam,
 };
+use l2_c4_protocol::s2c_core_responses::encode_party_dismiss;
 use l2_c4_protocol::social_responses::{
     encode_party_small_window_add, encode_party_small_window_all,
     encode_party_small_window_delete, encode_party_small_window_update, encode_party_spelled,
@@ -847,9 +848,12 @@ fn disband_party_members(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+    // C4 sends PartyDismiss (0x3f) before PartySmallWindowDeleteAll (0x50).
+    let dismiss = encode_party_dismiss(1);
     let del_all = encode_party_small_window_delete_all();
     for &char_id in members {
         release_bot_companion(state, char_id);
+        send_to_char(state, char_id, &dismiss, outbound);
         send_to_char(state, char_id, &del_all, outbound);
         clear_pending_invites_for_char(state, char_id);
     }
@@ -3071,5 +3075,24 @@ mod command_channel_tests {
         runtime.on_ask_for_team_up(&mut state, 1, "HeadlessMsg10", 0, &mut out);
         assert!(has_join_zero(&out, 1));
         assert!(sysmsg_ids(&out, 1).contains(&SYSMSG_PARTY_FULL));
+
+        // Dismiss sends PartyDismiss (0x3f) strictly before PartySmallWindowDeleteAll (0x50).
+        out.clear();
+        runtime.on_request_dismiss_party(&mut state, 1, &mut out);
+        let leader_ops: Vec<u8> = out
+            .iter()
+            .filter_map(|cmd| match cmd {
+                OutboundCmd::Send(1, frame) => {
+                    l2_c4_protocol::unframe_body(frame).ok().and_then(|b| b.first().copied())
+                }
+                _ => None,
+            })
+            .collect();
+        let pos_3f = leader_ops.iter().position(|&op| op == 0x3f).expect("PartyDismiss 0x3f");
+        let pos_50 = leader_ops
+            .iter()
+            .position(|&op| op == 0x50)
+            .expect("PartySmallWindowDeleteAll 0x50");
+        assert!(pos_3f < pos_50, "0x3f must precede 0x50 on dismiss, got {leader_ops:?}");
     }
 }

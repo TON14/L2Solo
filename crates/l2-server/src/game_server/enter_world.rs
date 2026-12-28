@@ -383,6 +383,7 @@ impl GameRuntime {
             session.skill_reuse_level.clear();
             session.auto_soulshots.clear();
             session.soulshot_loaded = false;
+            session.soulshot_state = 0;
             session.spiritshot_loaded = false;
             session.blessed_spiritshot_loaded = false;
             session.walking = false;

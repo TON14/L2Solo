@@ -3661,7 +3661,34 @@ fn hot_physical_skills_use_loaded_soulshot() {
     let _ = land_skill(&mut shot_blow, hit_ms);
     let shot_blow_damage = hp_before - shot_blow.entity_hp(shot_blow.mob_id);
     assert!(shot_blow_damage > control_blow_damage);
-    assert_eq!(session_shots(&shot_blow).0, false, "blow clears soulshot at landing");
+    assert_eq!(shot_blow.session().soulshot_state, 2, "first fatal blow retains soulshot state == 2");
+    assert_eq!(session_shots(&shot_blow).0, true, "retained state == 2 keeps soulshot active for next blow");
+    assert_eq!(owned_amount(&shot_blow, 1835), 9);
+    // Second blow discharges retained state == 2 without spending another shot item.
+    {
+        let sess = shot_blow.state.sessions.get_mut(&1).expect("session");
+        sess.auto_soulshots.clear();
+        sess.skill_reuse_until.remove(&16);
+        sess.soulshot_loaded = false;
+        sess.combat.active_cast = None;
+        sess.combat.swing_end_ms = 0;
+    }
+    if let Some(m) = shot_blow.state.hot_world.get_entity(shot_blow.mob_id) {
+        let _ = shot_blow.state.hot_world.set_vitals(shot_blow.mob_id, m.max_hp, m.max_hp, m.mp, m.max_mp, 0.0, 0.0);
+        let _ = shot_blow.state.hot_world.set_flags(shot_blow.mob_id, m.flags | l2_hot_world_core::FLAG_ALIVE);
+    }
+    if let Some(npc) = shot_blow.state.npc_world.npcs.get_mut(&shot_blow.mob_id) {
+        npc.dead = false;
+    }
+    if let Some(p) = shot_blow.state.hot_world.get_entity(shot_blow.player_id) {
+        let _ = shot_blow.state.hot_world.set_vitals(shot_blow.player_id, p.max_hp, p.max_hp, p.max_mp, p.max_mp, p.cp, p.max_cp);
+    }
+    shot_blow.state.npc_world.rng = l2_hot_combat_core::CombatRng::new(land_seed);
+    let pkts2 = request_skill(&mut shot_blow, 16);
+    let hit_ms2 = skill_started_time_for(&pkts2, 16);
+    let _ = land_skill(&mut shot_blow, hit_ms2);
+    assert_eq!(shot_blow.session().soulshot_state, 0, "second blow discharges retained state 2 -> 0");
+    assert_eq!(session_shots(&shot_blow).0, false, "soulshot cleared after state 2 discharge");
     assert_eq!(owned_amount(&shot_blow, 1835), 9);
 }
 

@@ -1556,16 +1556,16 @@ mod abnormal_slot_level_tests {
         assert_eq!(d4104.interval_ms, 1000);
         assert!(i64::from(d4104.count) * i64::from(d4104.interval_ms) <= 45_000);
 
-        // 4690 & 4738 keep enemy target so cast-range and LOS checks remain enforced.
+        // 4690 & 4738 match canonical C4 self-centered hostile aura target_type.
         let s4690 = resolve_rule(4690, 1, "Valakas Meteor Storm", 834.0, 0.0, true, -1.0);
-        assert_eq!(s4690.target, "enemy");
+        assert_eq!(s4690.target, "self");
         assert_eq!(s4690.source_target.as_deref(), Some("aura"));
         assert_eq!(s4690.radius, 300.0);
         assert_eq!(s4690.is_magic, Some(false));
         assert!(s4690.uses_magic_formula_effective(false));
 
         let s4738 = resolve_rule(4738, 1, "BOSS Spinning Slasher", 23.0, 0.0, false, -1.0);
-        assert_eq!(s4738.target, "enemy");
+        assert_eq!(s4738.target, "self");
         assert_eq!(s4738.source_target.as_deref(), Some("aura"));
         assert_eq!(s4738.radius, 200.0);
 

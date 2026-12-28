@@ -441,6 +441,8 @@ struct ConnSession {
     /// C4 loaded shot flags (`soulshotLoaded`, `spiritshotLoaded`,
     /// `blessedSpiritshotLoaded`); session state, cleared on relogin.
     soulshot_loaded: bool,
+    /// C4 soulshot sub-state for blow skills (`0` = empty, `1` = charged, `2` = retained post-blow).
+    soulshot_state: u8,
     spiritshot_loaded: bool,
     blessed_spiritshot_loaded: bool,
     /// Last wall-clock timestamp (ms) when a passive regen `StatusUpdate (0x0e)`
@@ -575,6 +577,7 @@ impl ConnSession {
             macro_revision: 0,
             auto_soulshots: HashSet::new(),
             soulshot_loaded: false,
+            soulshot_state: 0,
             spiritshot_loaded: false,
             blessed_spiritshot_loaded: false,
             last_regen_broadcast_ms: 0,

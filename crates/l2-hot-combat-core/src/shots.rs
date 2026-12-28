@@ -309,6 +309,41 @@ impl LoadedShots {
     }
 }
 
+/// Applies the C4 blow-skill soulshot state transition (`0` = none, `1` = charged,
+/// `2` = retained post-blow state) and returns whether the blow receives the soulshot bonus.
+///
+/// - Fatal Blow (`is_backstab == false`): triggers on `charged || state == 2`;
+///   `state == 1` transitions to `2` (retained), otherwise discharges to `0`.
+/// - Backstab (`is_backstab == true`): triggers only when `charged`;
+///   `state == 1 || state == 2` keeps `2` (retained), otherwise discharges to `0`.
+#[inline]
+pub fn apply_blow_soulshot_transition(
+    soulshot_state: &mut u8,
+    charged: bool,
+    is_backstab: bool,
+) -> bool {
+    let triggered = if is_backstab {
+        charged
+    } else {
+        charged || *soulshot_state == 2
+    };
+    if !triggered {
+        return false;
+    }
+    if is_backstab {
+        if *soulshot_state == 1 || *soulshot_state == 2 {
+            *soulshot_state = 2;
+        } else {
+            *soulshot_state = 0;
+        }
+    } else if *soulshot_state == 1 {
+        *soulshot_state = 2;
+    } else {
+        *soulshot_state = 0;
+    }
+    true
+}
+
 /// Result of charging one shot action (auto first charge, manual use, attack/skill reload).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShotCharge {
@@ -741,5 +776,30 @@ mod tests {
         assert_eq!(ShotKind::Soulshot.beast_skill_id(), 2033);
         assert_eq!(ShotKind::Spiritshot.beast_skill_id(), 2008);
         assert_eq!(ShotKind::BlessedSpiritshot.beast_skill_id(), 2009);
+    }
+
+    #[test]
+    fn blow_soulshot_transition_splits_fatal_blow_and_backstab() {
+        // Fatal Blow: state 1 -> 2 (boosted); state 2 still boosts and discharges to 0.
+        let mut s = 1u8;
+        assert!(apply_blow_soulshot_transition(&mut s, true, false));
+        assert_eq!(s, 2);
+        assert!(apply_blow_soulshot_transition(&mut s, false, false));
+        assert_eq!(s, 0);
+        assert!(!apply_blow_soulshot_transition(&mut s, false, false));
+        assert_eq!(s, 0);
+
+        // Backstab: requires charged == true; state 1|2 stays 2 while charged.
+        let mut b = 2u8;
+        assert!(!apply_blow_soulshot_transition(&mut b, false, true));
+        assert_eq!(b, 2);
+        assert!(apply_blow_soulshot_transition(&mut b, true, true));
+        assert_eq!(b, 2);
+        let mut b1 = 1u8;
+        assert!(apply_blow_soulshot_transition(&mut b1, true, true));
+        assert_eq!(b1, 2);
+        let mut b0 = 0u8;
+        assert!(apply_blow_soulshot_transition(&mut b0, true, true));
+        assert_eq!(b0, 0);
     }
 }
