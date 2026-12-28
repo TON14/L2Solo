@@ -2,10 +2,10 @@
 //! `MagicSkillLaunched`, MP consumption, and magic damage execution.
 
 use l2_c4_protocol::game_responses::{
-    encode_action_failed, encode_confirm_dlg, encode_console_text, encode_magic_skill_canceld,
-    encode_magic_skill_launched, encode_move_to_location, encode_move_to_pawn, encode_revive,
-    encode_skill_duration_bar, encode_skill_started, encode_social_action, encode_stop_move,
-    encode_target_selected, ConsoleParam,
+    encode_action_failed, encode_confirm_dlg, encode_console_text, encode_dest_selected,
+    encode_magic_skill_canceld, encode_magic_skill_launched, encode_move_to_location,
+    encode_move_to_pawn, encode_revive, encode_skill_duration_bar, encode_skill_started,
+    encode_social_action, encode_stop_move, encode_target_selected, ConsoleParam,
 };
 use l2_c4_protocol::wire::js_num_to_wire_i32;
 use l2_hot_combat_core::{
@@ -1054,16 +1054,8 @@ fn begin_skill_cast(
         stacked_mp,
         magic_skill,
     );
-    let mp_consume1 = if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
-        calc_skill_mp_cost(raw_mp1, mp_mul, 1.0)
-    } else {
-        0.0
-    };
-    let mp_consume2 = if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
-        (calc_skill_mp_cost(raw_mp2, mp_mul, 1.0) + mp_diff).max(0.0)
-    } else {
-        total_mp_cost
-    };
+    let (mp_consume1, mp_consume2) =
+        split_mp_consume_with_diff(raw_mp1, raw_mp2, total_mp_cost, mp_mul, mp_diff);
     if f64::from(psnap.mp) < mp_consume1 + mp_consume2 {
         let msg = encode_console_text(CONSOLE_DEPLETED_MP, &[]);
         queue_send(&mut state.sessions, conn_id, &msg, outbound);
@@ -3450,11 +3442,12 @@ pub(super) fn tick_player_skill_cast(
                     CastLandingKind::None => {
                         if l2_skills_core::lifecycle::is_drain_soul_skill(cast.skill_id) {
                             apply_skill_drain_soul(
-                                world_data, store, state, conn_id, cast.target_id, outbound,
+                                store, state, conn_id, cast.target_id, now_ms, outbound,
                             );
                         } else if l2_skills_core::lifecycle::is_beast_feed_skill(cast.skill_id) {
                             apply_skill_beast_feed(
-                                world_data, store, state, conn_id, cast.skill_id, cast.target_id, outbound,
+                                world_data, store, state, conn_id, cast.skill_id, cast.target_id,
+                                now_ms, outbound,
                             );
                         } else if l2_skills_core::lifecycle::summon_npc_spec(cast.skill_id).is_some() {
                             apply_skill_summon_npc(
@@ -3469,8 +3462,8 @@ pub(super) fn tick_player_skill_cast(
                             || l2_skills_core::lifecycle::is_food_for_pet_skill(cast.skill_id)
                             || l2_skills_core::lifecycle::is_summon_pet_skill(cast.skill_id)
                         {
-                            // Pet/summon shot, food, and collar skills are normally invoked from
-                            // item handlers; direct skill casts acknowledge cleanly without error.
+                            // Deferred: pet/summon shot, food, and collar skills execute from item
+                            // handlers; direct skill casts acknowledge cleanly without item side effects.
                             let _ = cast.skill_id;
                         }
                     }
@@ -5034,16 +5027,48 @@ fn apply_offensive_effect_land_then_reflect(
 }
 
 /// Dispatches active Soul Crystal skill `2096` (`drainSoul`) against an alive eligible target.
+/// Splits skill MP consumption into cast-start (`mp1`) and completion (`mp2`), spilling
+/// negative `mp_diff` from `mp2` into `mp1` (clamped at `0.0`).
+pub(super) fn split_mp_consume_with_diff(
+    raw_mp1: f64,
+    raw_mp2: f64,
+    total_mp_cost: f64,
+    mp_mul: f64,
+    mp_diff: f64,
+) -> (f64, f64) {
+    if raw_mp1 > 0.0 || raw_mp2 > 0.0 {
+        let base1 = calc_skill_mp_cost(raw_mp1, mp_mul, 1.0);
+        let base2 = calc_skill_mp_cost(raw_mp2, mp_mul, 1.0);
+        let after2 = base2 + mp_diff;
+        if after2 < 0.0 {
+            ((base1 + after2).max(0.0), 0.0)
+        } else {
+            (base1, after2)
+        }
+    } else {
+        (0.0, total_mp_cost)
+    }
+}
+
+/// Primes an eligible low-HP (`<= 50%`) target for Soul Crystal absorption on death (`Q350` / skill `2096`).
+/// Never rolls or swaps crystals at cast time; emits `SYSMSG_SOUL_CRYSTAL_UNABLE` (`975`) when ineligible.
 fn apply_skill_drain_soul(
-    world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
     state: &mut WorldState,
     conn_id: u64,
     target_id: u32,
+    now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
     use l2_quest_core::soul_crystal::{
         is_soul_crystal_mob, is_soul_crystal_priming_hp, SYSMSG_SOUL_CRYSTAL_UNABLE,
+    };
+    let Some(char_id) = state
+        .sessions
+        .get(&conn_id)
+        .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+    else {
+        return;
     };
     let Some((npc_self_id, is_alive)) = state
         .npc_world
@@ -5064,17 +5089,16 @@ fn apply_skill_drain_soul(
         .hot_world
         .get_entity(target_id)
         .is_some_and(|s| is_soul_crystal_priming_hp(f64::from(s.hp), f64::from(s.max_hp)));
-    if !hp_ok {
+    if !hp_ok || super::quests::eligible_soul_crystals(store, char_id).is_empty() {
         let pkt = encode_console_text(SYSMSG_SOUL_CRYSTAL_UNABLE, &[]);
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
         return;
     }
-    let _ = super::quests::apply_soul_crystal_absorption(
-        world_data, store, state, conn_id, npc_self_id, outbound,
-    );
+    super::quests::prime_soul_crystal_target(state, target_id, npc_self_id, char_id, now_ms);
 }
 
 /// Dispatches Beast Farm spice feeding skills (`2188` Golden, `2189` Crystal).
+#[allow(clippy::too_many_arguments)]
 fn apply_skill_beast_feed(
     world_data: &LoadedWorldData,
     store: &Arc<Mutex<WorldStore>>,
@@ -5082,6 +5106,7 @@ fn apply_skill_beast_feed(
     conn_id: u64,
     skill_id: u32,
     target_id: u32,
+    now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
     use l2_quest_core::beast_farm::{resolve_beast_feed, BeastEvolution, SpiceKind};
@@ -5095,11 +5120,11 @@ fn apply_skill_beast_feed(
     else {
         return;
     };
-    let Some((npc_self_id, is_alive)) = state
+    let Some((npc_self_id, is_alive, blueprint_opt)) = state
         .npc_world
         .npcs
         .get(&target_id)
-        .map(|n| (n.template.self_id as i32, !n.dead))
+        .map(|n| (n.template.self_id as i32, !n.dead, n.blueprint.clone()))
     else {
         return;
     };
@@ -5130,12 +5155,85 @@ fn apply_skill_beast_feed(
                 outbound,
             );
             if spawned.is_some() {
+                if let Some(bp) = blueprint_opt
+                    && let Some(delay_ms) =
+                        state.npc_world.compute_respawn_delay_for_npc(Some(target_id), &bp)
+                {
+                    state.npc_world.push_scheduled_respawn(
+                        Some(target_id),
+                        bp,
+                        now_ms.saturating_add(delay_ms),
+                    );
+                }
                 super::npc_world::despawn_quest_npc(state, target_id, outbound);
                 let _ = store;
             }
         }
         BeastEvolution::Unchanged | BeastEvolution::NotFeedable => {}
     }
+}
+
+/// Forces an alive, non-peace-zone player target to select `player_id`, sending `MyTargetSelected`
+/// (`0xa6`) to the forced player and broadcasting `TargetSelected` (`0x29`) to viewers.
+fn apply_target_me_player_retarget(
+    world_data: &LoadedWorldData,
+    state: &mut WorldState,
+    player_id: u32,
+    tid: u32,
+    skill_id: u32,
+    is_enemy_target: bool,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if !l2_skills_core::lifecycle::is_target_me_skill(skill_id)
+        || !is_enemy_target
+        || tid == player_id
+    {
+        return;
+    }
+    let Some(&tconn) = state.char_to_conn.get(&i64::from(tid)) else {
+        return;
+    };
+    let Some(tsnap) = state.hot_world.get_entity(tid) else {
+        return;
+    };
+    if tsnap.flags & l2_hot_world_core::FLAG_ALIVE == 0 {
+        return;
+    }
+    let Some(csnap) = state.hot_world.get_entity(player_id) else {
+        return;
+    };
+    if super::pvp::is_peace_zone_blocked(
+        world_data,
+        (f64::from(csnap.x), f64::from(csnap.y), f64::from(csnap.z)),
+        (f64::from(tsnap.x), f64::from(tsnap.y), f64::from(tsnap.z)),
+    ) {
+        return;
+    }
+    let caster_lvl = state
+        .char_to_conn
+        .get(&i64::from(player_id))
+        .and_then(|c| state.sessions.get(c))
+        .and_then(|s| s.actor.as_ref().map(|a| a.level))
+        .unwrap_or(1);
+    let target_lvl = state
+        .sessions
+        .get(&tconn)
+        .and_then(|s| s.actor.as_ref().map(|a| a.level))
+        .unwrap_or(1);
+    let lvl_diff = (caster_lvl - target_lvl).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    if let Some(ts) = state.sessions.get_mut(&tconn) {
+        ts.target_id = Some(player_id as i32);
+    }
+    let dest_pkt = encode_dest_selected(player_id as i32, lvl_diff);
+    queue_send(&mut state.sessions, tconn, &dest_pkt, outbound);
+    let sel_pkt = encode_target_selected(
+        tid as i32,
+        player_id as i32,
+        f64_to_i32(f64::from(tsnap.x)),
+        f64_to_i32(f64::from(tsnap.y)),
+        f64_to_i32(f64::from(tsnap.z)),
+    );
+    super::aoi::broadcast_to_viewers(state, tconn, &sel_pkt, outbound);
 }
 
 /// Collects hostile alive targets within `radius` of `origin_id`, excluding self,
@@ -6221,6 +6319,15 @@ fn apply_skill_aggro(
                                 state, tid, now_ms, outbound,
                             );
                         }
+                        apply_target_me_player_retarget(
+                            world_data,
+                            state,
+                            player_id,
+                            tid,
+                            cast.skill_id,
+                            cast.is_enemy_target,
+                            outbound,
+                        );
                         if sem.effect.is_some() {
                             let _ = super::effects::apply_landed_skill_effect_to_target(
                                 world_data,
@@ -6238,21 +6345,15 @@ fn apply_skill_aggro(
                     }
                     continue;
                 }
-                // i_target_me forced-retarget for player targets (e.g. Vengeance 368).
-                if l2_skills_core::lifecycle::is_target_me_skill(cast.skill_id)
-                    && tid != player_id
-                    && let Some(&tconn) = state.char_to_conn.get(&i64::from(tid))
-                {
-                    let psnap_opt = state.hot_world.get_entity(tid);
-                    if let Some(ts) = state.sessions.get_mut(&tconn) {
-                        ts.target_id = Some(player_id as i32);
-                    }
-                    let (tx, ty, tz) = psnap_opt
-                        .map(|s| (f64_to_i32(f64::from(s.x)), f64_to_i32(f64::from(s.y)), f64_to_i32(f64::from(s.z))))
-                        .unwrap_or((0, 0, 0));
-                    let sel_pkt = encode_target_selected(tid as i32, player_id as i32, tx, ty, tz);
-                    queue_send(&mut state.sessions, tconn, &sel_pkt, outbound);
-                }
+                apply_target_me_player_retarget(
+                    world_data,
+                    state,
+                    player_id,
+                    tid,
+                    cast.skill_id,
+                    cast.is_enemy_target,
+                    outbound,
+                );
                 let Some(npc_level) = npc_level_opt else {
                     continue;
                 };
@@ -15124,7 +15225,9 @@ mod tests {
     #[test]
     fn reflect_bucket2_overwrite_and_land_before_reflect_controls() {
         let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-        let (world_data, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, 50);
+        let world_data = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        assert!(world_data.skill_def(1201).is_some(), "skill 1201 (Dryad Root) must exist");
+        let (_minimal, store, mut state, player_id, mob_id) = mystic_test_world(1000.0, 50);
         let now = 50_000u64;
         // Gear sets magic=10, physic=10; bucket 2 starts at 0.
         if let Some(a) = state.sessions.get_mut(&1).unwrap().actor.as_mut() {
@@ -15191,6 +15294,123 @@ mod tests {
             &world_data, &store, &mut state, player_id, mob_id, 1201, 1, true, true, false, now, &mut out,
         );
         assert!(!applied && !reflected, "resisted debuff must never reflect onto caster");
-        let _ = data_dir;
+
+        // Positive control: with low M.Def and 100% reflect, a landed debuff (1201) redirects to caster.
+        if let Some(n) = state.npc_world.npcs.get_mut(&mob_id) {
+            std::sync::Arc::make_mut(&mut n.template).m_def = 1.0;
+        }
+        state.npc_world.npc_effects.remove(&mob_id);
+        state.npc_world.npc_effects.entry(mob_id).or_default().push(super::super::effects::ActiveEffect {
+            key: "refl_100".to_string(),
+            id: 9913,
+            level: 1,
+            name: "100% Reflect".to_string(),
+            kind: l2_hot_combat_core::EffectKind::Buff,
+            category: "buff".to_string(),
+            stack_family: None,
+            stack_order: 1.0,
+            dispellable: false,
+            toggle: false,
+            stats: vec![("reflectSkillMagic".to_string(), 100.0)],
+            conditional_stats: Vec::new(),
+            bool_stats: Vec::new(),
+            dot: None,
+            hot: None,
+            mana_dot: None,
+            mana_hot: None,
+            source_id: mob_id,
+            expires_at_ms: Some(now + 10_000),
+            sequence: 9913,
+        });
+        state.sessions.get_mut(&1).unwrap().effects.clear();
+        let mut landed_reflected = false;
+        for seed in 1u64..128 {
+            state.npc_world.rng = l2_hot_combat_core::CombatRng::new(seed);
+            let mut out_pos = Vec::new();
+            let (app, refl) = apply_offensive_effect_land_then_reflect(
+                &world_data, &store, &mut state, player_id, mob_id, 1201, 1, true, true, false, now, &mut out_pos,
+            );
+            if app && refl {
+                landed_reflected = true;
+                break;
+            }
+        }
+        assert!(landed_reflected, "landed debuff against 100% reflect must redirect to caster");
+        assert!(
+            state.sessions[&1].effects.iter().any(|e| e.id == 1201),
+            "reflected debuff must land on caster"
+        );
+        assert!(
+            state.npc_world.npc_effects.get(&mob_id).is_none_or(|es| es.iter().all(|e| e.id != 1201)),
+            "reflected debuff must not also land on original target"
+        );
+    }
+
+    #[test]
+    fn mp_consume_diff_negative_spills_into_consume1() {
+        assert_eq!(split_mp_consume_with_diff(10.0, 2.0, 7.0, 1.0, -5.0), (7.0, 0.0));
+        assert_eq!(split_mp_consume_with_diff(3.0, 2.0, 0.0, 1.0, -10.0), (0.0, 0.0));
+        assert_eq!(split_mp_consume_with_diff(10.0, 4.0, 16.0, 1.0, 2.0), (10.0, 6.0));
+    }
+
+    #[test]
+    fn target_me_4705_retargets_with_0xa6_and_blocks_peace_zone() {
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let world_data = LoadedWorldData::load_from_dir(&data_dir).expect("load real data");
+        assert!(
+            world_data.zones.is_in_peace_zone(82698.0, 148638.0, Some(-3473)),
+            "Giran town center must be a peace zone"
+        );
+        let (_minimal, _store, mut state, player_id, _mob_id) = mystic_test_world(1000.0, 50);
+        let tconn = 2u64;
+        let target_id = player_id + 100;
+        let mut ts = ConnSession::new([0u8; 8]);
+        ts.phase = ConnPhase::InWorld;
+        ts.actor = state.sessions[&1].actor.clone();
+        if let Some(a) = ts.actor.as_mut() {
+            a.char_id = i64::from(target_id);
+        }
+        state.sessions.insert(tconn, ts);
+        state.char_to_conn.insert(i64::from(target_id), tconn);
+        let _ = state.hot_world.upsert_entity(l2_hot_world_core::EntitySpec {
+            entity_id: target_id,
+            flags: l2_hot_world_core::FLAG_ALIVE | l2_hot_world_core::FLAG_REAL_PLAYER,
+            hp: 1000.0,
+            max_hp: 1000.0,
+            mp: 500.0,
+            max_mp: 500.0,
+            cp: 100.0,
+            max_cp: 100.0,
+            hp_regen: 1.0,
+            mp_regen: 1.0,
+            cp_regen: 1.0,
+            x: 10.0,
+            y: 0.0,
+            z: 0.0,
+            move_speed: 120.0,
+            aggro_radius: 0.0,
+            aggro_eligible_at_ms: 0,
+            lod_tier: 0,
+        });
+        assert!(
+            !world_data.zones.is_in_peace_zone(100_000.0, 100_000.0, Some(-3000)),
+            "open-field test coords must not be in a peace zone"
+        );
+        let _ = state.hot_world.set_position(player_id, 100_000.0, 100_000.0, -3000.0);
+        let _ = state.hot_world.set_position(target_id, 100_020.0, 100_000.0, -3000.0);
+        let mut out = Vec::new();
+        apply_target_me_player_retarget(&world_data, &mut state, player_id, target_id, 4705, true, &mut out);
+        assert_eq!(state.sessions[&tconn].target_id, Some(player_id as i32));
+        assert!(
+            out.iter().any(|c| matches!(c, OutboundCmd::Send(cid, b) if *cid == tconn && b.get(2) == Some(&0xa6))),
+            "forced retarget must send MyTargetSelected (0xa6) to target"
+        );
+        // Peace-zone negative control (Giran town center).
+        state.sessions.get_mut(&tconn).unwrap().target_id = None;
+        let _ = state.hot_world.set_position(player_id, 82698.0, 148638.0, -3473.0);
+        let _ = state.hot_world.set_position(target_id, 82710.0, 148638.0, -3473.0);
+        out.clear();
+        apply_target_me_player_retarget(&world_data, &mut state, player_id, target_id, 4706, true, &mut out);
+        assert_eq!(state.sessions[&tconn].target_id, None, "peace zone must block forced retarget");
     }
 }

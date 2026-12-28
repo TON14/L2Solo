@@ -38,9 +38,10 @@ use super::*;
 const SUMMON_FOLLOW_DISTANCE: f64 = 80.0;
 const SUMMON_FOLLOW_TICK_MS: u64 = 500;
 use l2_c4_rules_core::pet_rules::{
-    is_pet_hungry_fullness, pet_hunger_stat_multiplier, should_pet_autofeed_fullness,
-    PET_OFFLINE_OWNER_RECALL_MS, PET_STARVATION_WARN_MS, SYSMSG_PET_ATE_FOOD, SYSMSG_PET_HUNGRY,
-    SYSMSG_PET_NOT_HUNGRY, SYSMSG_PET_STARVED_AWAY, SYSMSG_PET_STARVING_WARNING,
+    evaluate_pet_hunger_lifecycle_with_delays, is_pet_hungry_fullness, pet_hunger_stat_multiplier,
+    should_pet_autofeed_fullness, PetHungerAction, PET_OFFLINE_OWNER_RECALL_MS,
+    PET_STARVATION_WARN_MS, SYSMSG_PET_ATE_FOOD, SYSMSG_PET_HUNGRY, SYSMSG_PET_NOT_HUNGRY,
+    SYSMSG_PET_STARVED_AWAY, SYSMSG_PET_STARVING_WARNING,
 };
 const SUMMON_LIFETIME_TICK_MS: u64 = 1000;
 const SUMMON_INTERACTION_DISTANCE: i32 = 150;
@@ -4418,13 +4419,24 @@ pub(super) fn tick_summons(
                         if s.pet_fed == 0 {
                             if let Some(since) = s.starving_since_ms {
                                 let elapsed = now_ms.saturating_sub(since);
-                                if elapsed >= starvation_grace_ms {
-                                    if let (Some(cid), Some(oc)) = (control_item_opt, owner_conn_opt) {
-                                        starved_control = Some((cid, oc));
+                                match evaluate_pet_hunger_lifecycle_with_delays(
+                                    i64::from(s.pet_fed),
+                                    Some(elapsed),
+                                    s.starving_warning_sent,
+                                    None,
+                                    warn_delay_ms,
+                                    starvation_grace_ms,
+                                ) {
+                                    PetHungerAction::DeleteStarved => {
+                                        if let (Some(cid), Some(oc)) = (control_item_opt, owner_conn_opt) {
+                                            starved_control = Some((cid, oc));
+                                        }
                                     }
-                                } else if !s.starving_warning_sent && elapsed >= warn_delay_ms {
-                                    s.starving_warning_sent = true;
-                                    emit_starving_warning = true;
+                                    PetHungerAction::WarnStarving => {
+                                        s.starving_warning_sent = true;
+                                        emit_starving_warning = true;
+                                    }
+                                    PetHungerAction::None | PetHungerAction::RecallOfflineOwner => {}
                                 }
                             } else {
                                 s.starving_since_ms = Some(now_ms);

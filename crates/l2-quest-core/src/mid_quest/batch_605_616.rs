@@ -1082,8 +1082,13 @@ pub fn on_kill(
                 gives.push((f.marks[(ally_lv - 2) as usize], 1));
             }
         }
+        let (next_status, next_vars) = if id == f.alliance_qid && ally_lv >= 2 {
+            (QuestStatus::Started, with_cond(ally_lv))
+        } else {
+            (QuestStatus::Created, BTreeMap::new())
+        };
         let mut out = MidQuestOutcome::none();
-        out.apply_step(step_spec(takes, gives, 0, QuestStatus::Created, BTreeMap::new()))
+        out.apply_step(step_spec(takes, gives, 0, next_status, next_vars))
             .sound(SOUND_FINISH);
         return out;
     }

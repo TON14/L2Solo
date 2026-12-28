@@ -40,6 +40,8 @@ const RAID_CURSE_DURATION_MS: u64 = 60 * 60 * 1000;
 const RAID_PETRIFICATION_DURATION_MS: u64 = 120 * 1000;
 
 pub(super) use l2_hot_combat_core::effects::PeriodicTick;
+use l2_hot_combat_core::effects::resisted_skill_sysmsg_id;
+#[cfg(test)]
 use l2_hot_combat_core::effects::SYSMSG_RESISTED_SKILL;
 
 /// Gear requirements of one active-effect conditional stat block, kept owned so
@@ -971,7 +973,7 @@ fn emit_caster_effect_resisted(
         })
         .unwrap_or_default();
     let msg = encode_console_text(
-        SYSMSG_RESISTED_SKILL,
+        resisted_skill_sysmsg_id(),
         &[
             ConsoleParam::Text(&target_name),
             ConsoleParam::Skill {
@@ -2545,8 +2547,10 @@ pub(super) fn apply_skill_effect_to_target_with_mastery(
         show_monster_level,
         outbound,
     );
-    // Incoming NPC skills onto players (e.g. Catherok 1035 shock 4072 charging Q367 lamps).
-    if let Some(npc_self_id) = state.npc_world.npcs.get(&caster_id).map(|n| n.template.self_id)
+    // Incoming NPC skills onto players (e.g. Catherok 1035 shock 4072 charging Q367 lamps)
+    // only fire when the skill effect actually landed.
+    if applied
+        && let Some(npc_self_id) = state.npc_world.npcs.get(&caster_id).map(|n| n.template.self_id)
         && let Some(&target_conn) = state.char_to_conn.get(&i64::from(target_id))
     {
         super::quests::on_npc_skill_hit_player(

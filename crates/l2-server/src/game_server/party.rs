@@ -38,12 +38,16 @@ use l2_party_core::command_channel::{
 };
 use l2_party_core::{
     allocate_party_loot, evaluate_party_decline, party_dismiss_packet_order,
-    should_send_party_position_update, DismissOutcome, LeaveOutcome, PartyRoster,
-    PARTY_POSITION_UPDATE_DISTANCE, PARTY_REWARD_RADIUS,
-    SYSMSG_ALREADY_IN_PARTY, SYSMSG_BECAME_PARTY_LEADER, SYSMSG_EXPELLED_FROM_PARTY,
+    party_invite_error_sysmsg, should_send_party_position_update, DismissOutcome, LeaveOutcome,
+    PartyInviteRejectReason, PartyRoster, PARTY_DISMISS_OPCODE, PARTY_POSITION_UPDATE_DISTANCE,
+    PARTY_REWARD_RADIUS, SYSMSG_BECAME_PARTY_LEADER, SYSMSG_EXPELLED_FROM_PARTY,
     SYSMSG_INVITED_WRONG_TARGET, SYSMSG_JOINED_PARTY, SYSMSG_LEFT_PARTY,
-    SYSMSG_ONLY_LEADER_CAN_INVITE, SYSMSG_PARTY_FULL, SYSMSG_PLAYER_ON_ANOTHER_TASK,
     SYSMSG_WAITING_FOR_ANOTHER_REPLY,
+};
+#[cfg(test)]
+use l2_party_core::{
+    SYSMSG_ALREADY_IN_PARTY, SYSMSG_ONLY_LEADER_CAN_INVITE, SYSMSG_PARTY_FULL,
+    SYSMSG_PLAYER_ON_ANOTHER_TASK,
 };
 
 use super::*;
@@ -883,13 +887,18 @@ fn disband_party_members(
 ) {
     remove_disbanded_party_from_mpcc(state, group_id, members.iter().copied(), outbound);
     // C4 sends PartyDismiss (0x3f) before PartySmallWindowDeleteAll (0x50).
-    debug_assert_eq!(party_dismiss_packet_order(), [0x3f, 0x50]);
     let dismiss = encode_party_dismiss(1);
     let del_all = encode_party_small_window_delete_all();
     for &char_id in members {
         release_bot_companion(state, char_id);
-        send_to_char(state, char_id, &dismiss, outbound);
-        send_to_char(state, char_id, &del_all, outbound);
+        for opcode in party_dismiss_packet_order() {
+            let pkt = if opcode == PARTY_DISMISS_OPCODE {
+                &dismiss
+            } else {
+                &del_all
+            };
+            send_to_char(state, char_id, pkt, outbound);
+        }
         clear_pending_invites_for_char(state, char_id);
     }
     let conns: Vec<u64> = state.sessions.keys().copied().collect();
@@ -2494,16 +2503,34 @@ impl GameRuntime {
         );
         if !invite_ok {
             if target_char == requester_char {
-                send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::WrongTarget),
+                    &[],
+                    outbound,
+                );
             } else if party_id.is_some() && !is_leader {
-                send_party_invite_error(state, conn_id, SYSMSG_ONLY_LEADER_CAN_INVITE, &[], outbound);
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::OnlyLeaderCanInvite),
+                    &[],
+                    outbound,
+                );
             } else if party_id.is_some() && party_size >= l2_party_core::MAX_PARTY_MEMBERS {
-                send_party_invite_error(state, conn_id, SYSMSG_PARTY_FULL, &[], outbound);
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::PartyFull),
+                    &[],
+                    outbound,
+                );
             } else if target_party.is_some() {
                 send_party_invite_error(
                     state,
                     conn_id,
-                    SYSMSG_ALREADY_IN_PARTY,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::AlreadyInParty),
                     &[ConsoleParam::Text(&target_display_name)],
                     outbound,
                 );
@@ -2511,12 +2538,18 @@ impl GameRuntime {
                 send_party_invite_error(
                     state,
                     conn_id,
-                    SYSMSG_PLAYER_ON_ANOTHER_TASK,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::OnAnotherTask),
                     &[ConsoleParam::Text(&target_display_name)],
                     outbound,
                 );
             } else {
-                send_party_invite_error(state, conn_id, SYSMSG_INVITED_WRONG_TARGET, &[], outbound);
+                send_party_invite_error(
+                    state,
+                    conn_id,
+                    party_invite_error_sysmsg(PartyInviteRejectReason::WrongTarget),
+                    &[],
+                    outbound,
+                );
             }
             return;
         }

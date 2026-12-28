@@ -1445,24 +1445,6 @@ pub const fn is_summon_pet_skill(skill_id: u32) -> bool {
     skill_id == 2046
 }
 
-/// Canonical Chronicle 4 `p_fishing_mastery` (`1315`) multiplier table (levels `1..=27`).
-pub const FISHING_MASTERY_MULTIPLIERS: [f64; 27] = [
-    0.66, 0.9375, 1.26, 1.55, 1.7, 1.85, 2.0, 2.15, 2.3, 2.45, 2.6, 2.75, 2.9, 3.05, 3.2, 3.35,
-    3.5, 3.65, 3.8, 3.95, 4.1, 4.25, 4.4, 4.55, 4.7, 4.85, 5.0,
-];
-
-/// Returns the Chronicle 4 `p_fishing_mastery` multiplier for `expertise_level` (`0` -> `0.0`).
-#[inline]
-pub fn fishing_mastery_multiplier(expertise_level: i32) -> f64 {
-    if expertise_level <= 0 {
-        return 0.0;
-    }
-    let idx = (expertise_level as usize)
-        .saturating_sub(1)
-        .min(FISHING_MASTERY_MULTIPLIERS.len() - 1);
-    FISHING_MASTERY_MULTIPLIERS[idx]
-}
-
 /// Returns the maximum fish level allowed for `expertise_level` (`0` when Fishing Expertise is unlearned).
 #[inline]
 pub fn fishing_mastery_level_cap(expertise_level: i32) -> i32 {
@@ -1854,10 +1836,6 @@ mod tests {
         assert!(is_summon_spirit_shot_skill(2008) && is_summon_spirit_shot_skill(2009));
         assert!(is_food_for_pet_skill(2048) && is_food_for_pet_skill(2180));
         assert!(is_summon_pet_skill(2046));
-        assert_eq!(fishing_mastery_multiplier(0), 0.0);
-        assert_eq!(fishing_mastery_multiplier(1), 0.66);
-        assert_eq!(fishing_mastery_multiplier(27), 5.0);
-        assert_eq!(fishing_mastery_multiplier(99), 5.0);
         assert_eq!(fishing_mastery_level_cap(0), 10);
         assert_eq!(fishing_mastery_level_cap(5), 25);
         assert!(home_requirement_satisfied(HomeRequirement::ClanHall, false, true));
