@@ -2977,12 +2977,53 @@ mod tests {
         });
         state.char_to_conn.insert(spec_char, spec_conn);
         state.sessions.insert(spec_conn, spec_sess);
+        let read_adena_from_items_list = |pkts: &[Vec<u8>]| -> i64 {
+            let il = pkts.iter().find(|p| p[0] == 0x1b).expect("expected ItemsList (0x1b)");
+            let mut r = PacketReader::new(il);
+            let _popup = r.read_h().unwrap();
+            let count = r.read_h().unwrap().max(0) as usize;
+            let mut total = 0i64;
+            for _ in 0..count {
+                let _c1 = r.read_h().unwrap();
+                let _obj = r.read_d().unwrap();
+                let item_id = r.read_d().unwrap();
+                let amt = r.read_d().unwrap();
+                let _c2 = r.read_h().unwrap();
+                let _ct1 = r.read_h().unwrap();
+                let _eq = r.read_h().unwrap();
+                let _bp = r.read_d().unwrap();
+                let _ench = r.read_h().unwrap();
+                let _ct2 = r.read_h().unwrap();
+                if item_id == 57 {
+                    total += i64::from(amt);
+                }
+            }
+            total
+        };
+        let decode_monrace_phase = |cmds: &[OutboundCmd], target_conn: u64| -> Option<(i32, i32)> {
+            cmds.iter().find_map(|c| match c {
+                OutboundCmd::Send(cid, b) if *cid == target_conn => {
+                    let body = unframe_body(b).ok()?;
+                    if body.first().copied() != Some(0xdd) {
+                        return None;
+                    }
+                    let mut r = PacketReader::new(&body);
+                    Some((r.read_d().ok()?, r.read_d().ok()?))
+                }
+                _ => None,
+            })
+        };
         out.clear();
         super::super::monrace::tick_monrace(&mut state, base_ms, &mut out);
-        assert!(
-            out.iter().any(|c| matches!(c, OutboundCmd::Send(10, b) if unframe_body(b).ok().and_then(|v| v.first().copied()) == Some(0xdd))),
-            "initial tick_monrace must send 0xdd to nearby spectator"
+        assert_eq!(
+            decode_monrace_phase(&out, 10),
+            Some((0, 0)),
+            "initial tick_monrace must send Betting 0xdd (0,0) to nearby spectator"
         );
+        // Same phase repeat tick emits no duplicate 0xdd.
+        out.clear();
+        super::super::monrace::tick_monrace(&mut state, base_ms + 1_000, &mut out);
+        assert_eq!(decode_monrace_phase(&out, 10), None, "duplicate 0xdd must not emit in same phase");
 
         out.clear();
         on_npc_talk(&runtime.world_data, &runtime.store, &mut state, conn_id, rm_oid, &mut out);
@@ -3007,8 +3048,8 @@ mod tests {
         assert!(read_html(&out).contains("Purchased ticket #1"));
         let bet_pkts = extract_packets(&out);
         assert!(
-            bet_pkts.iter().any(|p| p[0] == 0x04) && bet_pkts.iter().any(|p| p[0] == 0x1b),
-            "bet must refresh client UserInfo (0x04) and ItemsList (0x1b)"
+            bet_pkts.iter().any(|p| p[0] == 0x04),
+            "bet must refresh client UserInfo (0x04)"
         );
         let adena_after_bet = runtime
             .store
@@ -3022,6 +3063,7 @@ mod tests {
             .map(|i| i.amount)
             .sum::<i64>();
         assert_eq!(adena_after_bet, adena_before_bet - 1000);
+        assert_eq!(read_adena_from_items_list(&bet_pkts), adena_after_bet);
 
         // Negative control: invalid lane rejected without charging Adena.
         out.clear();
@@ -3037,15 +3079,16 @@ mod tests {
         assert!(read_html(&out).contains("paid 700 Adena"));
         let claim_pkts = extract_packets(&out);
         assert!(
-            claim_pkts.iter().any(|p| p[0] == 0x04) && claim_pkts.iter().any(|p| p[0] == 0x1b),
-            "claim must refresh client UserInfo (0x04) and ItemsList (0x1b)"
+            claim_pkts.iter().any(|p| p[0] == 0x04),
+            "claim must refresh client UserInfo (0x04)"
         );
-        // Now verify tick_monrace STILL broadcasts the Finished 0xdd frame to spectator 10!
+        // Now verify tick_monrace STILL broadcasts the Finished 0xdd frame (2,2) to spectator 10!
         out.clear();
         super::super::monrace::tick_monrace(&mut state, finished_ms, &mut out);
-        assert!(
-            out.iter().any(|c| matches!(c, OutboundCmd::Send(10, b) if unframe_body(b).ok().and_then(|v| v.first().copied()) == Some(0xdd))),
-            "tick_monrace must still broadcast 0xdd when _mrbu01 advanced the phase earlier"
+        assert_eq!(
+            decode_monrace_phase(&out, 10),
+            Some((2, 2)),
+            "tick_monrace must still broadcast Finished 0xdd (2,2) when _mrbu01 advanced the phase earlier"
         );
         let adena_after_claim = runtime
             .store
@@ -3059,10 +3102,35 @@ mod tests {
             .map(|i| i.amount)
             .sum::<i64>();
         assert_eq!(adena_after_claim, adena_after_bet + 700);
+        assert_eq!(read_adena_from_items_list(&claim_pkts), adena_after_claim);
         // Double-claim rejected.
         out.clear();
         runtime.on_html_link(&mut state, conn_id, "_mrbu01 claim 1", &mut out);
         assert!(read_html(&out).contains("cannot be claimed"));
+
+        // Negative controls: dead player and vertically out-of-range player (dz > TALK_RANGE) cannot use `_mrbu01`.
+        let set_player_state = |st: &mut WorldState, flags: u32, z: f32| {
+            let _ = st.hot_world.upsert_entity(EntitySpec {
+                entity_id: self_char_id as u32,
+                flags,
+                hp: 80.0, max_hp: 80.0, mp: 30.0, max_mp: 30.0, cp: 32.0, max_cp: 32.0,
+                hp_regen: 1.0, mp_regen: 1.0, cp_regen: 1.0,
+                x: ax as f32, y: ay as f32, z,
+                move_speed: 115.0, aggro_radius: 0.0, aggro_eligible_at_ms: 0, lod_tier: 0,
+            });
+        };
+        set_player_state(&mut state, FLAG_REAL_PLAYER, az as f32);
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_mrbu01 odds", &mut out);
+        assert!(extract_packets(&out).iter().all(|p| p[0] == 0x25), "dead player must be rejected on _mrbu01");
+
+        set_player_state(&mut state, FLAG_ALIVE | FLAG_REAL_PLAYER, (az + 300) as f32);
+        out.clear();
+        runtime.on_html_link(&mut state, conn_id, "_mrbu01 odds", &mut out);
+        assert!(extract_packets(&out).iter().all(|p| p[0] == 0x25), "elevated player (dz > TALK_RANGE) must be rejected on _mrbu01");
+
+        // Restore alive in-range player state for recipe tests.
+        set_player_state(&mut state, FLAG_ALIVE | FLAG_REAL_PLAYER, az as f32);
 
         // 4. `recipe` and `recipenpc` bypasses (grant real skills 172 & 1320 + recipe 1, assert exact opcodes).
         {
@@ -3102,21 +3170,24 @@ mod tests {
         assert!(read_html(&out).contains("Recipe #1"));
         out.clear();
         runtime.on_html_link(&mut state, conn_id, "recipe dwarven", &mut out);
-        assert!(
-            extract_packets(&out).iter().any(|p| p[0] == 0xd6),
-            "recipe dwarven must emit RecipeBookItemList (0xd6)"
-        );
+        let dw_book = extract_packets(&out)
+            .into_iter()
+            .find(|p| p[0] == 0xd6)
+            .expect("recipe dwarven must emit RecipeBookItemList (0xd6)");
+        assert_eq!(PacketReader::new(&dw_book).read_d().unwrap(), 0, "dwarven book flag must be 0");
         out.clear();
         runtime.on_html_link(&mut state, conn_id, "recipe common", &mut out);
-        assert!(
-            extract_packets(&out).iter().any(|p| p[0] == 0xd6),
-            "recipe common must emit RecipeBookItemList (0xd6)"
-        );
+        let cm_book = extract_packets(&out)
+            .into_iter()
+            .find(|p| p[0] == 0xd6)
+            .expect("recipe common must emit RecipeBookItemList (0xd6)");
+        assert_eq!(PacketReader::new(&cm_book).read_d().unwrap(), 1, "common book flag must be 1");
         out.clear();
         runtime.on_html_link(&mut state, conn_id, "recipe 1", &mut out);
-        assert!(
-            extract_packets(&out).iter().any(|p| p[0] == 0xd7),
-            "recipe 1 must emit RecipeItemMakeInfo (0xd7)"
-        );
+        let mk_info = extract_packets(&out)
+            .into_iter()
+            .find(|p| p[0] == 0xd7)
+            .expect("recipe 1 must emit RecipeItemMakeInfo (0xd7)");
+        assert_eq!(PacketReader::new(&mk_info).read_d().unwrap(), 1, "RecipeItemMakeInfo id must be 1");
     }
 }

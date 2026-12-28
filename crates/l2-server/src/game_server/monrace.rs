@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 use l2_c4_protocol::s2c_world_responses::{encode_mon_race_info, MonRaceEntry};
 
 use super::session::queue_send;
-use super::{ConnPhase, OutboundCmd, WorldState};
+use super::{ConnPhase, OutboundCmd, WorldState, FLAG_ALIVE};
 
 pub(super) const MONRACE_CENTER_X: i32 = 12_661;
 pub(super) const MONRACE_CENTER_Y: i32 = 183_400;
@@ -26,6 +26,7 @@ pub(super) const MONRACE_OBJECT_ID_BASE: i32 = 610_001;
 pub(super) const MONRACE_NPC_WIRE_OFFSET: i32 = 1_000_000;
 pub(super) const RACE_MANAGER_NPC_ID: u32 = 7995;
 const MAX_BET_AMOUNT: u64 = 100_000_000;
+const MAX_TICKETS_PER_PLAYER_PER_RACE: usize = 64;
 
 pub(super) const RETURN_RATE_PCT: u64 = 70;
 pub(super) const RESIDENCE_ID: i32 = 2;
@@ -657,11 +658,15 @@ fn nearby_race_manager(state: &WorldState, conn_id: u64) -> Option<(i64, u32)> {
         return None;
     }
     let psnap = state.hot_world.get_entity(actor.char_id as u32)?;
+    if (psnap.flags & FLAG_ALIVE) == 0 {
+        return None;
+    }
     let nsnap = state.hot_world.get_entity(talk.object_id)?;
     let dx = f64::from(psnap.x) - f64::from(nsnap.x);
     let dy = f64::from(psnap.y) - f64::from(nsnap.y);
+    let dz = (f64::from(psnap.z) - f64::from(nsnap.z)).abs();
     let max_r = super::npc_dialog::TALK_RANGE;
-    (dx * dx + dy * dy <= max_r * max_r).then_some((actor.char_id, talk.object_id))
+    (dx * dx + dy * dy <= max_r * max_r && dz <= max_r).then_some((actor.char_id, talk.object_id))
 }
 
 fn render_monrace_menu(mgr: &MonRaceManager, char_id: i64, notice: &str) -> String {
@@ -819,6 +824,28 @@ pub(super) fn handle_bypass_monrace(
                 );
                 return;
             }
+            let cur_count = state
+                .sim
+                .monrace
+                .player_tickets
+                .values()
+                .filter(|(owner, t)| *owner == char_id && t.race_number == state.sim.monrace.race_number)
+                .count();
+            if cur_count >= MAX_TICKETS_PER_PLAYER_PER_RACE {
+                let html = render_monrace_menu(
+                    &state.sim.monrace,
+                    char_id,
+                    "Ticket limit reached for this race.",
+                );
+                super::npc_dialog::send_npc_html(
+                    &mut state.sessions,
+                    conn_id,
+                    npc_obj_id,
+                    &html,
+                    outbound,
+                );
+                return;
+            }
             let lane_idx = usize::from(lane - 1);
             if state.sim.monrace.single_pool.checked_add(amount).is_none()
                 || state.sim.monrace.single_lane_bets[lane_idx]
@@ -868,7 +895,7 @@ pub(super) fn handle_bypass_monrace(
                     let tid = state.sim.monrace.next_ticket_id;
                     state.sim.monrace.next_ticket_id = tid.saturating_add(1);
                     state.sim.monrace.player_tickets.insert(tid, (char_id, ticket));
-                    let _ = super::items::refresh_actor_equipment_and_stats(
+                    if super::items::refresh_actor_equipment_and_stats(
                         &runtime.world_data,
                         &runtime.store,
                         state,
@@ -877,7 +904,11 @@ pub(super) fn handle_bypass_monrace(
                         false,
                         true,
                         outbound,
-                    );
+                    )
+                    .is_none()
+                    {
+                        eprintln!("[monrace] failed to refresh actor {char_id} after bet");
+                    }
                     let html = render_monrace_menu(
                         &state.sim.monrace,
                         char_id,
@@ -892,8 +923,17 @@ pub(super) fn handle_bypass_monrace(
                     );
                 }
                 Err(_) => {
-                    if let Ok(mut st) = runtime.store.lock() {
-                        let _ = st.credit_character_adena_atomic(char_id, amount_i64);
+                    match runtime.store.lock() {
+                        Ok(mut st) => {
+                            if let Err(err) = st.credit_character_adena_atomic(char_id, amount_i64) {
+                                eprintln!(
+                                    "[monrace] failed to refund {amount_i64} Adena to char {char_id}: {err}"
+                                );
+                            }
+                        }
+                        Err(_) => eprintln!(
+                            "[monrace] store lock poisoned while refunding {amount_i64} Adena to char {char_id}"
+                        ),
                     }
                     let fail = l2_c4_protocol::game_responses::encode_action_failed();
                     queue_send(&mut state.sessions, conn_id, &fail, outbound);
@@ -955,8 +995,8 @@ pub(super) fn handle_bypass_monrace(
             if let Some(slot) = state.sim.monrace.player_tickets.get_mut(&ticket_id) {
                 slot.1 = ticket_copy;
             }
-            if payout > 0 {
-                let _ = super::items::refresh_actor_equipment_and_stats(
+            if payout > 0
+                && super::items::refresh_actor_equipment_and_stats(
                     &runtime.world_data,
                     &runtime.store,
                     state,
@@ -965,7 +1005,10 @@ pub(super) fn handle_bypass_monrace(
                     false,
                     true,
                     outbound,
-                );
+                )
+                .is_none()
+            {
+                eprintln!("[monrace] failed to refresh actor {char_id} after claim");
             }
             let notice = if payout > 0 {
                 format!("Claimed ticket #{ticket_id}: paid {payout} Adena.")

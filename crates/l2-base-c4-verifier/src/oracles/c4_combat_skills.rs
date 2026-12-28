@@ -11661,6 +11661,9 @@ fn decode_ex_enchant_skill_list(body: &[u8]) -> Option<Vec<(i32, i32, i32, i64)>
     }
     let count_i32 = i32::from_le_bytes([body[3], body[4], body[5], body[6]]);
     let count = usize::try_from(count_i32).ok()?;
+    if count > (body.len() - 7) / 16 {
+        return None;
+    }
     let mut out = Vec::with_capacity(count);
     let mut pos = 7;
     for _ in 0..count {
@@ -11697,6 +11700,9 @@ fn decode_ex_enchant_skill_info(
     let exp = i64::from(read_d(15));
     let rate = read_d(19);
     let count = usize::try_from(read_d(23)).ok()?;
+    if count > (body.len() - 27) / 16 {
+        return None;
+    }
     let mut reqs = Vec::with_capacity(count);
     let mut pos = 27;
     for _ in 0..count {

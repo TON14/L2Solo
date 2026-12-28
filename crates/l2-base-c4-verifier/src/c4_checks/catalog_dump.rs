@@ -6150,6 +6150,8 @@ fn collect_block_strings_and_calls(block: &syn::Block) -> (BTreeSet<String>, BTr
                 )
             });
             if is_fmt_macro {
+                // Skip non-standard macro bodies silently: `syn` parses real Rust source compiled
+                // by `rustc`, so malformed format macro arguments fail compilation directly.
                 let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
                     collect_str_lits_from_stream(input, &mut self.strings)
                 });
