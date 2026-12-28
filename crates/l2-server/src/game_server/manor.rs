@@ -3690,6 +3690,8 @@ pub(in crate::game_server) mod tests {
             let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
             assert_eq!(expected_total % 8, 0);
             assert_eq!(off + r.remaining(), expected_total);
+            let rem = r.remaining();
+            assert!(r.read_b(rem).unwrap().iter().all(|&b| b == 0));
         };
         let extract_for = |cmds: &[OutboundCmd], cid: u64| -> Vec<Vec<u8>> {
             cmds.iter()

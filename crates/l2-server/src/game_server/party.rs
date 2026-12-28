@@ -868,6 +868,30 @@ fn release_bot_companion(state: &mut WorldState, char_id: i64) {
     super::bots::release_party_companion(&mut state.sim.living, char_id, now);
 }
 
+/// Detaches a disbanded party from its command channel, sending `ExCloseMpcc` (`0xfe:0x26`)
+/// directly to `party_members` (since the party roster may already be cleared) and notifying
+/// any other closed or remaining parties in the channel.
+fn remove_disbanded_party_from_mpcc(
+    state: &mut WorldState,
+    group_id: u64,
+    party_members: impl IntoIterator<Item = i64>,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if let Some((cc_id, _outcome, closed_parties)) =
+        state.sim.parties.remove_party_from_command_channel(group_id)
+    {
+        let close_pkt = encode_ex_close_mpcc();
+        for member in party_members {
+            send_to_char(state, member, &close_pkt, outbound);
+        }
+        let other_closed: Vec<u64> = closed_parties
+            .into_iter()
+            .filter(|&pid| pid != group_id)
+            .collect();
+        broadcast_mpcc_close_and_refresh(state, cc_id, &other_closed, outbound);
+    }
+}
+
 /// Ends a party: every member receives `PartySmallWindowDeleteAll` and loses its
 /// party pointer; the group is removed from the registry (and any command channel).
 fn disband_party_members(
@@ -876,7 +900,7 @@ fn disband_party_members(
     members: &[i64],
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+    remove_disbanded_party_from_mpcc(state, group_id, members.iter().copied(), outbound);
     // C4 sends PartyDismiss (0x3f) before PartySmallWindowDeleteAll (0x50).
     let dismiss = encode_party_dismiss(1);
     let del_all = encode_party_small_window_delete_all();
@@ -957,7 +981,12 @@ pub(super) fn remove_member_from_party(
                 for &member in &remaining {
                     release_bot_companion(state, member);
                 }
-                let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+                remove_disbanded_party_from_mpcc(
+                    state,
+                    group_id,
+                    std::iter::once(removed).chain(remaining.iter().copied()),
+                    outbound,
+                );
                 state.sim.parties.groups.remove(&group_id);
                 super::rift::on_party_member_removed(state, group_id, removed, &remaining, true, outbound);
                 super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
@@ -991,7 +1020,12 @@ pub(super) fn remove_member_from_party(
                 for &member in &remaining {
                     release_bot_companion(state, member);
                 }
-                let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+                remove_disbanded_party_from_mpcc(
+                    state,
+                    group_id,
+                    std::iter::once(removed).chain(remaining.iter().copied()),
+                    outbound,
+                );
                 state.sim.parties.groups.remove(&group_id);
                 super::rift::on_party_member_removed(state, group_id, removed, &remaining, true, outbound);
                 super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
@@ -1095,19 +1129,12 @@ pub(super) fn remove_member_from_party(
                     }
                 }
             }
-            if let Some((cc_id, _outcome, closed_parties)) =
-                state.sim.parties.remove_party_from_command_channel(group_id)
-            {
-                let close_pkt = encode_ex_close_mpcc();
-                for member in std::iter::once(removed).chain(remaining_members.iter().copied()) {
-                    send_to_char(state, member, &close_pkt, outbound);
-                }
-                let other_closed: Vec<u64> = closed_parties
-                    .into_iter()
-                    .filter(|&pid| pid != group_id)
-                    .collect();
-                broadcast_mpcc_close_and_refresh(state, cc_id, &other_closed, outbound);
-            }
+            remove_disbanded_party_from_mpcc(
+                state,
+                group_id,
+                std::iter::once(removed).chain(remaining_members.iter().copied()),
+                outbound,
+            );
             state.sim.parties.groups.remove(&group_id);
             super::rift::on_party_member_removed(state, group_id, removed, &remaining_members, true, outbound);
             super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
@@ -3764,6 +3791,8 @@ mod command_channel_tests {
             let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
             assert_eq!(expected_total % 8, 0);
             assert_eq!(off + r.remaining(), expected_total);
+            let rem = r.remaining();
+            assert!(r.read_b(rem).unwrap().iter().all(|&b| b == 0));
         };
         let (_dir, runtime) = super::clan::tests::setup_clan_runtime("rooms_mpcc_2c4b");
         let mut state = runtime.state.lock().unwrap();
@@ -4021,5 +4050,21 @@ mod command_channel_tests {
         out.clear();
         remove_member_from_party(&mut state, p3_id, c6, PartyRemovalReason::Left, &mut out);
         assert!(find_ex(&bodies_for(&out, 1), 0x0026).is_some(), "party A leader must get 0xfe:0x26 when CC disbands");
+
+        // 10. on_request_dismiss_party (disband_party_members path) inside a 2-party CC emits
+        //     0xfe:0x26 to both the dismissed party and remaining CC party.
+        let p2_re = state.sim.parties.insert_test_party(c4, 0, &[(c4, "RoomP2L"), (c3, "RoomLow")]);
+        state.sessions.get_mut(&4).unwrap().party_id = Some(p2_re);
+        state.sessions.get_mut(&3).unwrap().party_id = Some(p2_re);
+        out.clear();
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomP2L".into(), &mut out);
+        runtime.on_ex_accept_join_mpcc(&mut state, 4, 1, &mut out);
+        out.clear();
+        runtime.on_request_dismiss_party(&mut state, 4, &mut out);
+        assert!(find_ex(&bodies_for(&out, 4), 0x0026).is_some(), "dismissed party B leader must get 0xfe:0x26");
+        assert!(find_ex(&bodies_for(&out, 3), 0x0026).is_some(), "dismissed party B member must get 0xfe:0x26");
+        assert!(find_ex(&bodies_for(&out, 1), 0x0026).is_some(), "remaining CC party A leader must get 0xfe:0x26");
+        assert!(find_ex(&bodies_for(&out, 2), 0x0026).is_some(), "remaining CC party A member must get 0xfe:0x26");
+        assert!(state.sim.parties.command_channel_for_char(c1).is_none());
     }
 }

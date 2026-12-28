@@ -5093,6 +5093,8 @@ pub(super) mod tests {
             let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
             assert_eq!(expected_total % 8, 0);
             assert_eq!(off + r.remaining(), expected_total);
+            let rem = r.remaining();
+            assert!(r.read_b(rem).unwrap().iter().all(|&b| b == 0));
         };
         let (_dir, runtime) = setup_clan_runtime("wire_opcodes_2c4b");
         let mut state = runtime.state.lock().unwrap();
@@ -5180,8 +5182,12 @@ pub(super) mod tests {
         assert!(large_id > 0);
         let cd_pkt = pkts_for(&out, 1)
             .into_iter()
-            .find(|p| p.first() == Some(&0xcd))
-            .expect("expected PledgeStatusChanged 0xcd");
+            .find(|p| {
+                p.len() >= 5
+                    && p[0] == 0xcd
+                    && i32::from_le_bytes([p[1], p[2], p[3], p[4]]) == leader as i32
+            })
+            .expect("expected PledgeStatusChanged 0xcd for leader");
         let mut r = PacketReader::new(&cd_pkt);
         assert_eq!(r.opcode(), Some(0xcd));
         assert_eq!(r.read_d().unwrap(), leader as i32);
