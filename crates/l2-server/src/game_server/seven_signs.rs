@@ -893,11 +893,21 @@ fn festival_dialog_html(
     body.push_str(&link("festival submit-score", "Submit Blood Offerings"));
     body.push_str(&link("festival claim-prize", "Claim Festival prize"));
     body.push_str(&link("festival leave", "Leave Festival"));
-    format!(
+    let html = format!(
         "<html><body><font color=\"LEVEL\">{}</font><br>{}</body></html>",
         escape_html(npc_name),
         body
-    )
+    );
+    let npc_self_id = match side {
+        SIDE_DAWN if bracket < 5 => Some(8127 + u32::from(bracket)),
+        SIDE_DUSK if bracket < 5 => Some(8137 + u32::from(bracket)),
+        _ => None,
+    };
+    if let Some(id) = npc_self_id {
+        super::npc_dialog::with_quest_link(&html, id)
+    } else {
+        html
+    }
 }
 
 fn chamberlain_cert_html(
@@ -5825,5 +5835,47 @@ mod tests {
             l2_hot_world_core::FESTIVAL_SWARM_AGGRO_RANGE as f32
         );
         assert_ne!(mob_snap.flags & FLAG_FESTIVAL_SWARM, 0);
+    }
+
+    #[test]
+    fn ssq_festival_acolyte_exposes_quest_link_for_q635() {
+        let (_tmp, rt, conn_id, char_id) = setup_ssq_runtime("q635_acolyte", 8127, "Festival Guide");
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        assert!(seven_signs_npc_talk(
+            &rt.world_data,
+            &rt.store,
+            &mut state,
+            conn_id,
+            100,
+            8127,
+            "Festival Guide",
+            &mut out,
+        ));
+        let talk_html = html_of(&out);
+        assert!(
+            talk_html.contains(r#"<a action="bypass -h html 8127-quest">Quest</a>"#),
+            "festival acolyte dialog must expose Quest link for Q635: {talk_html}"
+        );
+
+        // Negative control: without a Fragment of Dimension (7079), Q635 refuses passage.
+        out.clear();
+        rt.on_html_link(&mut state, conn_id, "html 8127-quest", &mut out);
+        let q_no_frag = html_of(&out);
+        assert!(
+            q_no_frag.contains("Fragment of Dimension"),
+            "Quest bypass should route into Q635 even without fragment: {q_no_frag}"
+        );
+        assert!(!q_no_frag.contains("bypass -h quest 635 passage"));
+
+        // Positive control: with Fragment of Dimension (7079), Quest bypass offers Q635 passage.
+        give_item(&rt, char_id, 7079, 1);
+        out.clear();
+        rt.on_html_link(&mut state, conn_id, "html 8127-quest", &mut out);
+        let q_ok = html_of(&out);
+        assert!(
+            q_ok.contains("bypass -h quest 635 passage"),
+            "Quest bypass should offer Q635 passage link with fragment held: {q_ok}"
+        );
     }
 }

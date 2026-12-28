@@ -51,10 +51,193 @@ const SAGA_HALISHA_BOSSES: &[i32] = &[
     10339, 10342, 10346, 10349,
 ];
 const SAGA_GUARDIANS: &[i32] = &[5214, 5215, 5216];
-const SAGA_KILL_NPCS: &[i32] = &[
-    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222, 5223, 5224,
-    5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236, 5237, 5238, 5239, 5240,
-    5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249, 10339, 10342, 10346, 10349,
+const SAGA_SEPULCHER_BOSSES: &[i32] = &[13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054];
+
+const Q70_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5286, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q71_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5287, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q72_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5288, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q73_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5289, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q74_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5290, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q75_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5292, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q76_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5293, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q77_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5294, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q78_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5295, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q79_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5299, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q80_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5300, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q81_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5301, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q82_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5296, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q83_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5297, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q84_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5298, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q85_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5267, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q86_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5269, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q87_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5266, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q88_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5250, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q89_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5251, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q90_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5252, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q91_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5313, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q92_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5314, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q93_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5315, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q94_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5257, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q95_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5258, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q96_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5272, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q97_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5271, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q98_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5270, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q99_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5260, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
+];
+const Q100_KILL_NPCS: &[i32] = &[
+    1646, 1647, 1648, 1649, 1650, 1651, 5214, 5215, 5216, 5219, 5220, 5221, 5222,
+    5223, 5224, 5226, 5227, 5228, 5229, 5230, 5231, 5232, 5233, 5234, 5235, 5236,
+    5237, 5238, 5239, 5240, 5241, 5242, 5243, 5244, 5245, 5246, 5247, 5248, 5249,
+    5259, 10339, 10342, 10346, 10349, 13047, 13048, 13049, 13050, 13051, 13052, 13053, 13054,
 ];
 
 const Q70_START_NPCS: &[i32] = &[7849];
@@ -222,40 +405,41 @@ struct SagaSpec {
     target_class_id: i32,
     start_npcs: &'static [i32],
     helper_npc: i32,
+    tablet_3_boss: i32,
 }
 
 const SAGAS: &[SagaSpec] = &[
-    SagaSpec { id: 70, name: "Saga of the Phoenix Knight", parent_class_id: 5, target_class_id: 90, start_npcs: Q70_START_NPCS, helper_npc: 8277 },
-    SagaSpec { id: 71, name: "Saga of Eva's Templar", parent_class_id: 20, target_class_id: 99, start_npcs: Q71_START_NPCS, helper_npc: 8280 },
-    SagaSpec { id: 72, name: "Saga of the Sword Muse", parent_class_id: 21, target_class_id: 100, start_npcs: Q72_START_NPCS, helper_npc: 8537 },
-    SagaSpec { id: 73, name: "Saga of the Duelist", parent_class_id: 2, target_class_id: 88, start_npcs: Q73_START_NPCS, helper_npc: 8281 },
-    SagaSpec { id: 74, name: "Saga of the Dreadnought", parent_class_id: 3, target_class_id: 89, start_npcs: Q74_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 75, name: "Saga of the Titan", parent_class_id: 46, target_class_id: 113, start_npcs: Q75_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 76, name: "Saga of the Grand Khavatari", parent_class_id: 48, target_class_id: 114, start_npcs: Q76_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 77, name: "Saga of the Dominator", parent_class_id: 51, target_class_id: 115, start_npcs: Q77_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 78, name: "Saga of the Doomcryer", parent_class_id: 52, target_class_id: 116, start_npcs: Q78_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 79, name: "Saga of the Adventurer", parent_class_id: 8, target_class_id: 93, start_npcs: Q79_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 80, name: "Saga of the Wind Rider", parent_class_id: 23, target_class_id: 101, start_npcs: Q80_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 81, name: "Saga of the Ghost Hunter", parent_class_id: 36, target_class_id: 108, start_npcs: Q81_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 82, name: "Saga of the Sagittarius", parent_class_id: 9, target_class_id: 92, start_npcs: Q82_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 83, name: "Saga of the Moonlight Sentinel", parent_class_id: 24, target_class_id: 102, start_npcs: Q83_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 84, name: "Saga of the Ghost Sentinel", parent_class_id: 37, target_class_id: 109, start_npcs: Q84_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 85, name: "Saga of the Cardinal", parent_class_id: 16, target_class_id: 97, start_npcs: Q85_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 86, name: "Saga of the Hierophant", parent_class_id: 17, target_class_id: 98, start_npcs: Q86_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 87, name: "Saga of Eva's Saint", parent_class_id: 30, target_class_id: 105, start_npcs: Q87_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 88, name: "Saga of the Archmage", parent_class_id: 12, target_class_id: 94, start_npcs: Q88_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 89, name: "Saga of the Mystic Muse", parent_class_id: 27, target_class_id: 103, start_npcs: Q89_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 90, name: "Saga of the Storm Screamer", parent_class_id: 40, target_class_id: 110, start_npcs: Q90_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 91, name: "Saga of the Arcana Lord", parent_class_id: 14, target_class_id: 96, start_npcs: Q91_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 92, name: "Saga of the Elemental Master", parent_class_id: 28, target_class_id: 104, start_npcs: Q92_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 93, name: "Saga of the Spectral Master", parent_class_id: 41, target_class_id: 111, start_npcs: Q93_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 94, name: "Saga of the Soultaker", parent_class_id: 13, target_class_id: 95, start_npcs: Q94_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 95, name: "Saga of the Hell Knight", parent_class_id: 6, target_class_id: 91, start_npcs: Q95_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 96, name: "Saga of the Spectral Dancer", parent_class_id: 34, target_class_id: 107, start_npcs: Q96_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 97, name: "Saga of the Shillien Templar", parent_class_id: 33, target_class_id: 106, start_npcs: Q97_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 98, name: "Saga of the Shillien Saint", parent_class_id: 43, target_class_id: 112, start_npcs: Q98_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 99, name: "Saga of the Fortune Seeker", parent_class_id: 55, target_class_id: 117, start_npcs: Q99_START_NPCS, helper_npc: 8624 },
-    SagaSpec { id: 100, name: "Saga of the Maestro", parent_class_id: 57, target_class_id: 118, start_npcs: Q100_START_NPCS, helper_npc: 8273 },
+    SagaSpec { id: 70, name: "Saga of the Phoenix Knight", parent_class_id: 5, target_class_id: 90, start_npcs: Q70_START_NPCS, helper_npc: 8277, tablet_3_boss: 5286 },
+    SagaSpec { id: 71, name: "Saga of Eva's Templar", parent_class_id: 20, target_class_id: 99, start_npcs: Q71_START_NPCS, helper_npc: 8280, tablet_3_boss: 5287 },
+    SagaSpec { id: 72, name: "Saga of the Sword Muse", parent_class_id: 21, target_class_id: 100, start_npcs: Q72_START_NPCS, helper_npc: 8537, tablet_3_boss: 5288 },
+    SagaSpec { id: 73, name: "Saga of the Duelist", parent_class_id: 2, target_class_id: 88, start_npcs: Q73_START_NPCS, helper_npc: 8281, tablet_3_boss: 5289 },
+    SagaSpec { id: 74, name: "Saga of the Dreadnought", parent_class_id: 3, target_class_id: 89, start_npcs: Q74_START_NPCS, helper_npc: 8624, tablet_3_boss: 5290 },
+    SagaSpec { id: 75, name: "Saga of the Titan", parent_class_id: 46, target_class_id: 113, start_npcs: Q75_START_NPCS, helper_npc: 8624, tablet_3_boss: 5292 },
+    SagaSpec { id: 76, name: "Saga of the Grand Khavatari", parent_class_id: 48, target_class_id: 114, start_npcs: Q76_START_NPCS, helper_npc: 8624, tablet_3_boss: 5293 },
+    SagaSpec { id: 77, name: "Saga of the Dominator", parent_class_id: 51, target_class_id: 115, start_npcs: Q77_START_NPCS, helper_npc: 8624, tablet_3_boss: 5294 },
+    SagaSpec { id: 78, name: "Saga of the Doomcryer", parent_class_id: 52, target_class_id: 116, start_npcs: Q78_START_NPCS, helper_npc: 8624, tablet_3_boss: 5295 },
+    SagaSpec { id: 79, name: "Saga of the Adventurer", parent_class_id: 8, target_class_id: 93, start_npcs: Q79_START_NPCS, helper_npc: 8624, tablet_3_boss: 5299 },
+    SagaSpec { id: 80, name: "Saga of the Wind Rider", parent_class_id: 23, target_class_id: 101, start_npcs: Q80_START_NPCS, helper_npc: 8624, tablet_3_boss: 5300 },
+    SagaSpec { id: 81, name: "Saga of the Ghost Hunter", parent_class_id: 36, target_class_id: 108, start_npcs: Q81_START_NPCS, helper_npc: 8624, tablet_3_boss: 5301 },
+    SagaSpec { id: 82, name: "Saga of the Sagittarius", parent_class_id: 9, target_class_id: 92, start_npcs: Q82_START_NPCS, helper_npc: 8624, tablet_3_boss: 5296 },
+    SagaSpec { id: 83, name: "Saga of the Moonlight Sentinel", parent_class_id: 24, target_class_id: 102, start_npcs: Q83_START_NPCS, helper_npc: 8624, tablet_3_boss: 5297 },
+    SagaSpec { id: 84, name: "Saga of the Ghost Sentinel", parent_class_id: 37, target_class_id: 109, start_npcs: Q84_START_NPCS, helper_npc: 8624, tablet_3_boss: 5298 },
+    SagaSpec { id: 85, name: "Saga of the Cardinal", parent_class_id: 16, target_class_id: 97, start_npcs: Q85_START_NPCS, helper_npc: 8624, tablet_3_boss: 5267 },
+    SagaSpec { id: 86, name: "Saga of the Hierophant", parent_class_id: 17, target_class_id: 98, start_npcs: Q86_START_NPCS, helper_npc: 8624, tablet_3_boss: 5269 },
+    SagaSpec { id: 87, name: "Saga of Eva's Saint", parent_class_id: 30, target_class_id: 105, start_npcs: Q87_START_NPCS, helper_npc: 8624, tablet_3_boss: 5266 },
+    SagaSpec { id: 88, name: "Saga of the Archmage", parent_class_id: 12, target_class_id: 94, start_npcs: Q88_START_NPCS, helper_npc: 8624, tablet_3_boss: 5250 },
+    SagaSpec { id: 89, name: "Saga of the Mystic Muse", parent_class_id: 27, target_class_id: 103, start_npcs: Q89_START_NPCS, helper_npc: 8624, tablet_3_boss: 5251 },
+    SagaSpec { id: 90, name: "Saga of the Storm Screamer", parent_class_id: 40, target_class_id: 110, start_npcs: Q90_START_NPCS, helper_npc: 8624, tablet_3_boss: 5252 },
+    SagaSpec { id: 91, name: "Saga of the Arcana Lord", parent_class_id: 14, target_class_id: 96, start_npcs: Q91_START_NPCS, helper_npc: 8624, tablet_3_boss: 5313 },
+    SagaSpec { id: 92, name: "Saga of the Elemental Master", parent_class_id: 28, target_class_id: 104, start_npcs: Q92_START_NPCS, helper_npc: 8624, tablet_3_boss: 5314 },
+    SagaSpec { id: 93, name: "Saga of the Spectral Master", parent_class_id: 41, target_class_id: 111, start_npcs: Q93_START_NPCS, helper_npc: 8624, tablet_3_boss: 5315 },
+    SagaSpec { id: 94, name: "Saga of the Soultaker", parent_class_id: 13, target_class_id: 95, start_npcs: Q94_START_NPCS, helper_npc: 8624, tablet_3_boss: 5257 },
+    SagaSpec { id: 95, name: "Saga of the Hell Knight", parent_class_id: 6, target_class_id: 91, start_npcs: Q95_START_NPCS, helper_npc: 8624, tablet_3_boss: 5258 },
+    SagaSpec { id: 96, name: "Saga of the Spectral Dancer", parent_class_id: 34, target_class_id: 107, start_npcs: Q96_START_NPCS, helper_npc: 8624, tablet_3_boss: 5272 },
+    SagaSpec { id: 97, name: "Saga of the Shillien Templar", parent_class_id: 33, target_class_id: 106, start_npcs: Q97_START_NPCS, helper_npc: 8624, tablet_3_boss: 5271 },
+    SagaSpec { id: 98, name: "Saga of the Shillien Saint", parent_class_id: 43, target_class_id: 112, start_npcs: Q98_START_NPCS, helper_npc: 8624, tablet_3_boss: 5270 },
+    SagaSpec { id: 99, name: "Saga of the Fortune Seeker", parent_class_id: 55, target_class_id: 117, start_npcs: Q99_START_NPCS, helper_npc: 8624, tablet_3_boss: 5260 },
+    SagaSpec { id: 100, name: "Saga of the Maestro", parent_class_id: 57, target_class_id: 118, start_npcs: Q100_START_NPCS, helper_npc: 8273, tablet_3_boss: 5259 },
 ];
 
 fn spec_for(id: i32) -> Option<&'static SagaSpec> {
@@ -333,13 +517,14 @@ const fn saga_meta(
     name: &'static str,
     npcs: &'static [i32],
     start_npcs: &'static [i32],
+    kill_npcs: &'static [i32],
 ) -> MidQuestMeta {
     MidQuestMeta {
         id,
         name,
         npcs,
         start_npcs,
-        kill_npcs: SAGA_KILL_NPCS,
+        kill_npcs,
         quest_items: &[],
         quest_spawns: &[],
         has_on_kill: true,
@@ -355,37 +540,37 @@ const fn saga_meta(
 
 pub fn meta(id: i32) -> Option<MidQuestMeta> {
     match id {
-        70 => Some(MidQuestMeta { id: 70, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(70, "Saga of the Phoenix Knight", Q70_NPCS, Q70_START_NPCS) }),
-        71 => Some(MidQuestMeta { id: 71, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(71, "Saga of Eva's Templar", Q71_NPCS, Q71_START_NPCS) }),
-        72 => Some(MidQuestMeta { id: 72, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(72, "Saga of the Sword Muse", Q72_NPCS, Q72_START_NPCS) }),
-        73 => Some(MidQuestMeta { id: 73, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(73, "Saga of the Duelist", Q73_NPCS, Q73_START_NPCS) }),
-        74 => Some(MidQuestMeta { id: 74, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(74, "Saga of the Dreadnought", Q74_NPCS, Q74_START_NPCS) }),
-        75 => Some(MidQuestMeta { id: 75, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(75, "Saga of the Titan", Q75_NPCS, Q75_START_NPCS) }),
-        76 => Some(MidQuestMeta { id: 76, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(76, "Saga of the Grand Khavatari", Q76_NPCS, Q76_START_NPCS) }),
-        77 => Some(MidQuestMeta { id: 77, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(77, "Saga of the Dominator", Q77_NPCS, Q77_START_NPCS) }),
-        78 => Some(MidQuestMeta { id: 78, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(78, "Saga of the Doomcryer", Q78_NPCS, Q78_START_NPCS) }),
-        79 => Some(MidQuestMeta { id: 79, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(79, "Saga of the Adventurer", Q79_NPCS, Q79_START_NPCS) }),
-        80 => Some(MidQuestMeta { id: 80, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(80, "Saga of the Wind Rider", Q80_NPCS, Q80_START_NPCS) }),
-        81 => Some(MidQuestMeta { id: 81, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(81, "Saga of the Ghost Hunter", Q81_NPCS, Q81_START_NPCS) }),
-        82 => Some(MidQuestMeta { id: 82, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(82, "Saga of the Sagittarius", Q82_NPCS, Q82_START_NPCS) }),
-        83 => Some(MidQuestMeta { id: 83, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(83, "Saga of the Moonlight Sentinel", Q83_NPCS, Q83_START_NPCS) }),
-        84 => Some(MidQuestMeta { id: 84, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(84, "Saga of the Ghost Sentinel", Q84_NPCS, Q84_START_NPCS) }),
-        85 => Some(MidQuestMeta { id: 85, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(85, "Saga of the Cardinal", Q85_NPCS, Q85_START_NPCS) }),
-        86 => Some(MidQuestMeta { id: 86, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(86, "Saga of the Hierophant", Q86_NPCS, Q86_START_NPCS) }),
-        87 => Some(MidQuestMeta { id: 87, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(87, "Saga of Eva's Saint", Q87_NPCS, Q87_START_NPCS) }),
-        88 => Some(MidQuestMeta { id: 88, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(88, "Saga of the Archmage", Q88_NPCS, Q88_START_NPCS) }),
-        89 => Some(MidQuestMeta { id: 89, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(89, "Saga of the Mystic Muse", Q89_NPCS, Q89_START_NPCS) }),
-        90 => Some(MidQuestMeta { id: 90, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(90, "Saga of the Storm Screamer", Q90_NPCS, Q90_START_NPCS) }),
-        91 => Some(MidQuestMeta { id: 91, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(91, "Saga of the Arcana Lord", Q91_NPCS, Q91_START_NPCS) }),
-        92 => Some(MidQuestMeta { id: 92, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(92, "Saga of the Elemental Master", Q92_NPCS, Q92_START_NPCS) }),
-        93 => Some(MidQuestMeta { id: 93, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(93, "Saga of the Spectral Master", Q93_NPCS, Q93_START_NPCS) }),
-        94 => Some(MidQuestMeta { id: 94, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(94, "Saga of the Soultaker", Q94_NPCS, Q94_START_NPCS) }),
-        95 => Some(MidQuestMeta { id: 95, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(95, "Saga of the Hell Knight", Q95_NPCS, Q95_START_NPCS) }),
-        96 => Some(MidQuestMeta { id: 96, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(96, "Saga of the Spectral Dancer", Q96_NPCS, Q96_START_NPCS) }),
-        97 => Some(MidQuestMeta { id: 97, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(97, "Saga of the Shillien Templar", Q97_NPCS, Q97_START_NPCS) }),
-        98 => Some(MidQuestMeta { id: 98, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(98, "Saga of the Shillien Saint", Q98_NPCS, Q98_START_NPCS) }),
-        99 => Some(MidQuestMeta { id: 99, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(99, "Saga of the Fortune Seeker", Q99_NPCS, Q99_START_NPCS) }),
-        100 => Some(MidQuestMeta { id: 100, kill_npcs: SAGA_KILL_NPCS, ..saga_meta(100, "Saga of the Maestro", Q100_NPCS, Q100_START_NPCS) }),
+        70 => Some(saga_meta(70, "Saga of the Phoenix Knight", Q70_NPCS, Q70_START_NPCS, Q70_KILL_NPCS)),
+        71 => Some(saga_meta(71, "Saga of Eva's Templar", Q71_NPCS, Q71_START_NPCS, Q71_KILL_NPCS)),
+        72 => Some(saga_meta(72, "Saga of the Sword Muse", Q72_NPCS, Q72_START_NPCS, Q72_KILL_NPCS)),
+        73 => Some(saga_meta(73, "Saga of the Duelist", Q73_NPCS, Q73_START_NPCS, Q73_KILL_NPCS)),
+        74 => Some(saga_meta(74, "Saga of the Dreadnought", Q74_NPCS, Q74_START_NPCS, Q74_KILL_NPCS)),
+        75 => Some(saga_meta(75, "Saga of the Titan", Q75_NPCS, Q75_START_NPCS, Q75_KILL_NPCS)),
+        76 => Some(saga_meta(76, "Saga of the Grand Khavatari", Q76_NPCS, Q76_START_NPCS, Q76_KILL_NPCS)),
+        77 => Some(saga_meta(77, "Saga of the Dominator", Q77_NPCS, Q77_START_NPCS, Q77_KILL_NPCS)),
+        78 => Some(saga_meta(78, "Saga of the Doomcryer", Q78_NPCS, Q78_START_NPCS, Q78_KILL_NPCS)),
+        79 => Some(saga_meta(79, "Saga of the Adventurer", Q79_NPCS, Q79_START_NPCS, Q79_KILL_NPCS)),
+        80 => Some(saga_meta(80, "Saga of the Wind Rider", Q80_NPCS, Q80_START_NPCS, Q80_KILL_NPCS)),
+        81 => Some(saga_meta(81, "Saga of the Ghost Hunter", Q81_NPCS, Q81_START_NPCS, Q81_KILL_NPCS)),
+        82 => Some(saga_meta(82, "Saga of the Sagittarius", Q82_NPCS, Q82_START_NPCS, Q82_KILL_NPCS)),
+        83 => Some(saga_meta(83, "Saga of the Moonlight Sentinel", Q83_NPCS, Q83_START_NPCS, Q83_KILL_NPCS)),
+        84 => Some(saga_meta(84, "Saga of the Ghost Sentinel", Q84_NPCS, Q84_START_NPCS, Q84_KILL_NPCS)),
+        85 => Some(saga_meta(85, "Saga of the Cardinal", Q85_NPCS, Q85_START_NPCS, Q85_KILL_NPCS)),
+        86 => Some(saga_meta(86, "Saga of the Hierophant", Q86_NPCS, Q86_START_NPCS, Q86_KILL_NPCS)),
+        87 => Some(saga_meta(87, "Saga of Eva's Saint", Q87_NPCS, Q87_START_NPCS, Q87_KILL_NPCS)),
+        88 => Some(saga_meta(88, "Saga of the Archmage", Q88_NPCS, Q88_START_NPCS, Q88_KILL_NPCS)),
+        89 => Some(saga_meta(89, "Saga of the Mystic Muse", Q89_NPCS, Q89_START_NPCS, Q89_KILL_NPCS)),
+        90 => Some(saga_meta(90, "Saga of the Storm Screamer", Q90_NPCS, Q90_START_NPCS, Q90_KILL_NPCS)),
+        91 => Some(saga_meta(91, "Saga of the Arcana Lord", Q91_NPCS, Q91_START_NPCS, Q91_KILL_NPCS)),
+        92 => Some(saga_meta(92, "Saga of the Elemental Master", Q92_NPCS, Q92_START_NPCS, Q92_KILL_NPCS)),
+        93 => Some(saga_meta(93, "Saga of the Spectral Master", Q93_NPCS, Q93_START_NPCS, Q93_KILL_NPCS)),
+        94 => Some(saga_meta(94, "Saga of the Soultaker", Q94_NPCS, Q94_START_NPCS, Q94_KILL_NPCS)),
+        95 => Some(saga_meta(95, "Saga of the Hell Knight", Q95_NPCS, Q95_START_NPCS, Q95_KILL_NPCS)),
+        96 => Some(saga_meta(96, "Saga of the Spectral Dancer", Q96_NPCS, Q96_START_NPCS, Q96_KILL_NPCS)),
+        97 => Some(saga_meta(97, "Saga of the Shillien Templar", Q97_NPCS, Q97_START_NPCS, Q97_KILL_NPCS)),
+        98 => Some(saga_meta(98, "Saga of the Shillien Saint", Q98_NPCS, Q98_START_NPCS, Q98_KILL_NPCS)),
+        99 => Some(saga_meta(99, "Saga of the Fortune Seeker", Q99_NPCS, Q99_START_NPCS, Q99_KILL_NPCS)),
+        100 => Some(saga_meta(100, "Saga of the Maestro", Q100_NPCS, Q100_START_NPCS, Q100_KILL_NPCS)),
         _ => None,
     }
 }
@@ -843,6 +1028,41 @@ pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
         return MidQuestOutcome::none();
     }
     let cond = ctx.cond();
+    if cond == 3 && npc_id == spec.tablet_3_boss {
+        let a2 = amulet(spec.id, 2);
+        let a3 = amulet(spec.id, 3);
+        if ctx.has(a3) {
+            return MidQuestOutcome::none();
+        }
+        if ctx.has(a2) {
+            // Keep `a2` intact and `cond == 3` so Tablet 2 still consumes `a2` and reveals `a3`.
+            if ctx.get_int("guardian_2") > 0 {
+                return MidQuestOutcome::none();
+            }
+            let mut out = MidQuestOutcome::none();
+            out.apply_step(step_spec(
+                Vec::new(),
+                Vec::new(),
+                0,
+                0,
+                QuestStatus::Started,
+                with_cond_flag(ctx, 3, "guardian_2", "1"),
+            ))
+            .sound(SOUND_MIDDLE);
+            return out;
+        }
+        let mut out = MidQuestOutcome::none();
+        out.apply_step(step_spec(
+            Vec::new(),
+            vec![(a3, 1)],
+            0,
+            0,
+            QuestStatus::Started,
+            with_cond_flag(ctx, 4, "guardian_2", "1"),
+        ))
+        .sound(SOUND_MIDDLE);
+        return out;
+    }
     if cond == 3 && SAGA_GUARDIANS.contains(&npc_id) && ctx.get_int("guardian_2") <= 0 {
         let mut out = MidQuestOutcome::none();
         out.apply_step(step_spec(
@@ -852,6 +1072,23 @@ pub fn on_kill(id: i32, ctx: &MidQuestContext, npc_id: i32) -> MidQuestOutcome {
             0,
             QuestStatus::Started,
             with_cond_flag(ctx, 3, "guardian_2", "1"),
+        ))
+        .sound(SOUND_MIDDLE);
+        return out;
+    }
+    if cond == 8 && SAGA_SEPULCHER_BOSSES.contains(&npc_id) {
+        let a5 = amulet(spec.id, 5);
+        if ctx.has(a5) {
+            return MidQuestOutcome::none();
+        }
+        let mut out = MidQuestOutcome::none();
+        out.apply_step(step_spec(
+            Vec::new(),
+            vec![(a5, 1)],
+            0,
+            0,
+            QuestStatus::Started,
+            with_cond(ctx, 9),
         ))
         .sound(SOUND_MIDDLE);
         return out;

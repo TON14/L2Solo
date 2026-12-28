@@ -30,7 +30,7 @@ const Q002_LETTER_2: i32 = 1093;
 const Q002_LETTER_3: i32 = 1094;
 const Q002_POETRY_BOOK: i32 = 689;
 const Q002_GREENIS_LETTER: i32 = 693;
-const Q002_BEGINNERS_POTION: i32 = 1073;
+const Q002_MAGE_EARRING: i32 = 113;
 
 // Q003 — Will the Seal be Broken?
 const Q003_TALLOTH: i32 = 7141;
@@ -930,12 +930,12 @@ fn q02_on_talk(ctx: &ScriptedContext, npc_id: i32) -> ScriptedOutcome {
             5 => {
                 let mut out = ScriptedOutcome::none();
                 out.take(Q002_GREENIS_LETTER)
-                    .give(Q002_BEGINNERS_POTION, 5)
+                    .give(Q002_MAGE_EARRING, 1)
                     .sound(SOUND_FINISH)
                     .exit(false);
                 out.with_html(page(
                     "Arujien",
-                    "Thank you. Please accept these beginner potions.",
+                    "Thank you. Please accept this Mage's Earring.",
                     "",
                 ))
             }

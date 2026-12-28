@@ -781,4 +781,81 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn q2_and_q107_grant_expected_c4_rewards() {
+        let mut zero_rng = || 0.0;
+
+        let mut q2 = ScriptedContext {
+            status: QuestStatus::Started,
+            race: 0,
+            level: 5,
+            ..ScriptedContext::default()
+        };
+        q2.variables.insert("cond".to_owned(), 5);
+        q2.item_counts.insert(693, 1);
+        let q2_done = on_talk(2, &q2, 7223, &mut zero_rng);
+        assert!(q2_done.actions.iter().any(|a| matches!(
+            a,
+            QuestAction::GiveItem {
+                item_id: 113,
+                amount: 1
+            }
+        )));
+        assert!(!q2_done.actions.iter().any(|a| matches!(
+            a,
+            QuestAction::GiveItem { item_id: 1073, .. }
+        )));
+
+        let mut q107_c3 = ScriptedContext {
+            status: QuestStatus::Started,
+            race: 3,
+            level: 12,
+            ..ScriptedContext::default()
+        };
+        q107_c3.variables.insert("cond".to_owned(), 3);
+        q107_c3.item_counts.insert(1553, 1);
+        q107_c3.item_counts.insert(1557, 1);
+        let step3 = on_talk(107, &q107_c3, 7568, &mut zero_rng);
+        assert!(step3.actions.iter().any(|a| matches!(a, QuestAction::RewardAdena(100))));
+        assert!(step3.actions.iter().any(|a| matches!(
+            a,
+            QuestAction::GiveItem {
+                item_id: 1554,
+                amount: 1
+            }
+        )));
+
+        let mut q107_c5 = ScriptedContext {
+            status: QuestStatus::Started,
+            race: 3,
+            level: 12,
+            ..ScriptedContext::default()
+        };
+        q107_c5.variables.insert("cond".to_owned(), 5);
+        q107_c5.item_counts.insert(1554, 1);
+        q107_c5.item_counts.insert(1556, 1);
+        let step5 = on_talk(107, &q107_c5, 7568, &mut zero_rng);
+        assert!(step5.actions.iter().any(|a| matches!(a, QuestAction::RewardAdena(200))));
+        assert!(step5.actions.iter().any(|a| matches!(
+            a,
+            QuestAction::GiveItem {
+                item_id: 1555,
+                amount: 1
+            }
+        )));
+
+        // Negative controls: 0 letters held must never award Adena, next order, or advance cond.
+        let mut q107_c3_empty = q107_c3;
+        q107_c3_empty.item_counts.remove(&1557);
+        let empty3 = on_talk(107, &q107_c3_empty, 7568, &mut zero_rng);
+        assert!(empty3.actions.is_empty(), "cond 3 without 1557 must not mutate state");
+        assert!(empty3.html.unwrap_or_default().contains("Letter to Human"));
+
+        let mut q107_c5_empty = q107_c5;
+        q107_c5_empty.item_counts.remove(&1556);
+        let empty5 = on_talk(107, &q107_c5_empty, 7568, &mut zero_rng);
+        assert!(empty5.actions.is_empty(), "cond 5 without 1556 must not mutate state");
+        assert!(empty5.html.unwrap_or_default().contains("Letter to Dark Elf"));
+    }
 }
