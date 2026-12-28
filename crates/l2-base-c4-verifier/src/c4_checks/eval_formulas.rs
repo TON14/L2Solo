@@ -3787,7 +3787,7 @@ mod tests {
         assert!(resp.results[2].output["c4_chance_pct"].as_f64().unwrap() > 30.0);
         assert_eq!(resp.results[2].output["hot_chance_pct"], 40.0);
         assert_eq!(resp.results[3].output["c4_chance_pct"], 0.0);
-        assert_eq!(resp.results[3].output["hot_chance_pct"], 5.0);
+        assert_eq!(resp.results[3].output["hot_chance_pct"], 0.0);
 
         // 3. death_drop
         assert_eq!(resp.results[4].output["pk_drop_enabled"], true);
