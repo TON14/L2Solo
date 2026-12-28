@@ -920,7 +920,7 @@ fn q103_step(ctx: &ScriptedContext, step: &Q103Step) -> ScriptedOutcome {
 }
 
 fn q103_on_event(ctx: &ScriptedContext, event: &str) -> ScriptedOutcome {
-    if event != "start" || ctx.is_started() || ctx.is_completed() || ctx.race != 2 || ctx.level < 11 {
+    if event != "start" || ctx.is_started() || ctx.is_completed() || ctx.race != 2 || ctx.level < 10 {
         return ScriptedOutcome::none();
     }
     let mut out = ScriptedOutcome::none();
@@ -936,14 +936,14 @@ fn q103_on_talk(ctx: &ScriptedContext, npc_id: i32) -> ScriptedOutcome {
         return already_completed();
     }
     if !ctx.is_started() {
-        return ScriptedOutcome::html_only(if npc_id == 7307 && ctx.race == 2 && ctx.level >= 11 {
+        return ScriptedOutcome::html_only(if npc_id == 7307 && ctx.race == 2 && ctx.level >= 10 {
             page(
                 "Karrod",
                 "Will you aid the craftsman?",
                 &link(103, "start", "Accept."),
             )
         } else {
-            page("Karrod", "Only level 11 dark elves may help.", "")
+            page("Karrod", "Only level 10 dark elves may help.", "")
         });
     }
     match (npc_id, ctx.cond()) {
