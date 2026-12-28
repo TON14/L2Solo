@@ -1315,10 +1315,27 @@ fn c4_itemdata_bulk_sync_regressions() {
         let def = item_skills::resolve(item_id).unwrap_or_else(|| panic!("item_skills {item_id}"));
         assert_eq!((def.skill_id, def.level), (skill_id, level), "item_skills {item_id}");
     }
-    for skipped_item in [4677_i32, 6389, 6390, 6391, 6569, 6571, 6573, 6575, 6577, 6645, 6646, 6647] {
+    for (item_id, skill_id, level) in [
+        (4677_i32, 2074_i32, 1_i32),
+        (6389, 2003, 1),
+        (6390, 2004, 1),
+        (6391, 2005, 1),
+        (6569, 2027, 1),
+        (6571, 2028, 1),
+        (6573, 2029, 1),
+        (6575, 2030, 1),
+        (6577, 2026, 1),
+        (6645, 2033, 1),
+        (6646, 2008, 1),
+        (6647, 2009, 1),
+    ] {
+        let def = item_skills::resolve(item_id).unwrap_or_else(|| panic!("aligned item_skills {item_id}"));
+        assert_eq!((def.skill_id, def.level), (skill_id, level), "aligned item_skills {item_id}");
+    }
+    for unlinked_item in [65_i32, 725, 726, 727, 728, 1062] {
         assert!(
-            item_skills::resolve(skipped_item).is_none(),
-            "colliding/enemy-debuff item {skipped_item} must stay unlinked until data/Skills & handlers align"
+            item_skills::resolve(unlinked_item).is_none(),
+            "colliding/unlinked item {unlinked_item} must stay unlinked"
         );
     }
 }

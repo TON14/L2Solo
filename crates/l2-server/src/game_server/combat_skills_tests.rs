@@ -320,6 +320,8 @@ fn build_world(tag: &str, spec: WorldSpec<'_>) -> CombatWorld {
         spawn_initial_npcs(&world_data, &mut npc_world, &mut hot_world, &mut aoi_grid),
         expected_spawns
     );
+    // Reset RNG after spawn aggro-delay draws so `seed_with_first_roll` controls combat rolls.
+    npc_world.rng = CombatRng::new(spec.seed);
     let mob_id = npc_world
         .npcs
         .values()
