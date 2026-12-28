@@ -923,7 +923,7 @@ impl QuestHandler for ScriptedQuestHandler {
 }
 
 // =========================================================================
-// 2. MidQuestHandler (17 active quests)
+// 2. MidQuestHandler (106 active quests)
 // =========================================================================
 
 struct MidQuestHandler {

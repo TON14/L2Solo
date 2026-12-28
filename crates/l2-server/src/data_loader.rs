@@ -7555,6 +7555,7 @@ pub fn load_npc_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataLoadErr
             "c4_quest_ketra_varka.json",
             "c4_high_quest_npcs.json",
             "c4_epic_rune_quest_npcs.json",
+            "c4_tut_fish_quest_npcs.json",
             "clan_halls.json",
             "c4_heine.json",
             "c4_goddard_rune.json",

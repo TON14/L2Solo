@@ -603,6 +603,18 @@ pub const fn is_extractable_fish_item(self_id: u32) -> bool {
     matches!(self_id, 6411..=6431 | 6480..=6482 | 7757)
 }
 
+/// Returns the quest treasure chest item ID caught when reeling in a catch
+/// with a Chronicle 4 special bait lure (`7610..=7613`), or `None` for normal lures.
+pub const fn special_lure_chest_item(lure_item_id: u32) -> Option<u32> {
+    match lure_item_id {
+        7610 => Some(7614), // Wind Fishing Lure -> Chest Caught by Wind Fishing Lure
+        7611 => Some(7615), // Icy Air Fishing Lure -> Chest Caught by Icy Air Fishing Lure
+        7612 => Some(7616), // Earth Fishing Lure -> Chest Caught by Earth Fishing Lure
+        7613 => Some(7617), // Flaming Fishing Lure -> Chest Caught by using a Flaming Fishing Lure
+        _ => None,
+    }
+}
+
 /// Resolves the extractable fish item ID for a caught fish.
 /// Every returned ID exists in `data/ExtractableItems/extractable_items.csv`
 /// so caught fish feed directly into the runtime `fishing.extractable_catch` flow.
@@ -819,6 +831,11 @@ mod tests {
         assert!(!can_award_fish_catch(80, 80, false, 100.0, 50.0, 1000.0));
         assert!(can_award_fish_catch(80, 80, true, 100.0, 50.0, 1000.0));
         assert!(!can_award_fish_catch(10, 80, true, 960.0, 50.0, 1000.0));
+        assert_eq!(special_lure_chest_item(7610), Some(7614));
+        assert_eq!(special_lure_chest_item(7611), Some(7615));
+        assert_eq!(special_lure_chest_item(7612), Some(7616));
+        assert_eq!(special_lure_chest_item(7613), Some(7617));
+        assert_eq!(special_lure_chest_item(6519), None);
     }
 
     #[test]
