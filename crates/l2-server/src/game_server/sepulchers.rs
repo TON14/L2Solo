@@ -282,8 +282,8 @@ fn is_lock_id(npc_self_id: u32) -> bool {
     WINGS.iter().any(|w| w.locks.contains(&npc_self_id))
 }
 
-pub(super) fn is_halisha_boss(self_id: u32) -> bool {
-    goblet_for_halisha(self_id).is_some()
+pub(super) fn is_halisha_or_saga_sepulcher_boss(self_id: u32) -> bool {
+    goblet_for_halisha(self_id).is_some() || (13047..=13054).contains(&self_id)
 }
 
 fn goblet_for_halisha(self_id: u32) -> Option<u32> {
@@ -595,19 +595,19 @@ fn move_char_to(
     state
         .aoi_grid
         .upsert(entity_id, f64::from(dest.0), f64::from(dest.1));
+    super::fishing::cancel_fishing(state, conn_id, "", outbound);
+    super::trade::cancel_active_trade_for_char(state, char_id, outbound);
     if let Some(session) = state.sessions.get_mut(&conn_id) {
         session.player_approach = None;
         session.skill_approach = None;
         session.pickup_approach = None;
         session.target_id = None;
-        session.fishing = None;
         session.combat.reset();
         session.active_npc_talk = None;
         session.active_npc_shop = None;
         session.active_npc_sell_shop = None;
         session.active_warehouse = None;
         session.active_multisell = None;
-        session.active_trade = None;
         session.active_merchant_trade = None;
         session.active_enchant_item = None;
     }
@@ -1417,16 +1417,15 @@ fn depart_char_from_wing(
     outbound: &mut Vec<OutboundCmd>,
 ) {
     if let Some(wing_idx) = state.sim.sepulchers.wing_for_char(char_id) {
-        let (boss_killed, remaining) = {
+        let remaining = {
             let Some(run) = state.sim.sepulchers.wings[wing_idx].as_mut() else {
                 return;
             };
             run.members.retain(|&m| m != char_id);
-            (run.boss_killed, run.members.clone())
+            run.members.clone()
         };
-        let should_close = boss_killed
-            || remaining.is_empty()
-            || !wing_has_online_living_member(state, &remaining);
+        let should_close =
+            remaining.is_empty() || !wing_has_online_living_member(state, &remaining);
         if move_char_to(state, char_id, dest, outbound) {
             refresh_all_aoi(state, aoi, show_lvl, outbound);
         }
@@ -2877,6 +2876,204 @@ mod tests {
             .and_then(|q| q.variables.get("cond"))
             .map(String::as_str);
         assert_eq!(q70_cond, Some("7"), "Halisha kill must reach quests::on_npc_kill for Q70");
+    }
+
+    #[test]
+    fn saga_sepulcher_boss_13047_kill_via_kill_rewards_fires_q70_cond9() {
+        use std::collections::BTreeMap;
+        let (_tmp, rt, members, _pid) = setup_runtime("saga-boss-13047");
+        let c1 = members[0];
+        let vars: BTreeMap<String, String> = [("cond".to_string(), "8".to_string())]
+            .into_iter()
+            .collect();
+        rt.store
+            .lock()
+            .unwrap()
+            .apply_quest_step(
+                c1,
+                70,
+                "created",
+                &BTreeMap::new(),
+                "started",
+                &vars,
+                &[],
+                &[],
+                0,
+                0,
+                None,
+                78,
+            )
+            .unwrap();
+        let loaded_quests = rt.store.lock().unwrap().quests_for_character(c1).unwrap();
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        {
+            let s = state.sessions.get_mut(&1).unwrap();
+            s.actor.as_mut().unwrap().class_id = 5;
+            s.quest_states = loaded_quests;
+            s.quest_states_loaded = true;
+        }
+        let (rx, ry, rz) = WINGS[0].room_centers[4];
+        assert!(state.hot_world.set_position(c1 as u32, rx as f32, ry as f32, rz as f32));
+        state.sim.sepulchers.wings[0] = Some(SepulcherRun {
+            party_id: 78,
+            members: vec![c1],
+            deadline_ms: i64::MAX,
+            stage: 4,
+            wave_variant: Some(1),
+            wave_substage: 1,
+            trigger_npc_id: None,
+            keybox_npc_id: None,
+            lock_npc_id: None,
+            boss_npc_id: None,
+            boss_self_id: None,
+            boss_killed: false,
+            exit_ghost_npc_id: None,
+            wave_alive: HashSet::new(),
+            spawned_npcs: Vec::new(),
+        });
+        let boss_oid = spawn_sepulcher_npc(
+            &rt.world_data,
+            &mut state,
+            0,
+            13047,
+            "R51 Roomboss Clanbuff1",
+            false,
+            rx,
+            ry,
+            rz,
+            0,
+            2000.0,
+            false,
+            &mut out,
+        )
+        .unwrap();
+        state.sim.sepulchers.wings[0]
+            .as_mut()
+            .unwrap()
+            .wave_alive
+            .insert(boss_oid);
+        super::super::kill_rewards::on_npc_killed(
+            &rt.world_data,
+            &rt.store,
+            &mut state,
+            c1 as u32,
+            boss_oid,
+            0,
+            &mut out,
+        );
+        let q70_cond = state
+            .sessions
+            .get(&1)
+            .unwrap()
+            .quest_states
+            .iter()
+            .find(|q| q.quest_id == 70)
+            .and_then(|q| q.variables.get("cond"))
+            .map(String::as_str);
+        assert_eq!(q70_cond, Some("9"), "Saga sepulcher boss 13047 kill must advance Q70 8 -> 9");
+    }
+
+    #[test]
+    fn member_exiting_after_halisha_leaves_party_and_treasure_boxes_intact() {
+        let (_tmp, rt, members, _pid) = setup_runtime("post-boss-exit");
+        let mut state = rt.state.lock().unwrap();
+        let mut out = Vec::new();
+        let (bx, by, bz) = WINGS[0].room_centers[BOSS_STAGE];
+        state.sim.sepulchers.wings[0] = Some(SepulcherRun {
+            party_id: 91,
+            members: members.to_vec(),
+            deadline_ms: i64::MAX,
+            stage: BOSS_STAGE,
+            wave_variant: None,
+            wave_substage: 0,
+            trigger_npc_id: None,
+            keybox_npc_id: None,
+            lock_npc_id: None,
+            boss_npc_id: None,
+            boss_self_id: Some(10339),
+            boss_killed: true,
+            exit_ghost_npc_id: None,
+            wave_alive: HashSet::new(),
+            spawned_npcs: Vec::new(),
+        });
+        let ghost_oid = spawn_sepulcher_npc(
+            &rt.world_data,
+            &mut state,
+            0,
+            NPC_WIGOTH_GHOST_B,
+            "Ghost of Wigoth",
+            true,
+            bx,
+            by,
+            bz,
+            0,
+            2000.0,
+            false,
+            &mut out,
+        )
+        .unwrap();
+        state.sim.sepulchers.wings[0]
+            .as_mut()
+            .unwrap()
+            .exit_ghost_npc_id = Some(ghost_oid);
+        spawn_halisha_treasureboxes(&rt.world_data, &mut state, 0, 2000.0, false, &mut out);
+        assert_eq!(
+            state
+                .npc_world
+                .npcs
+                .values()
+                .filter(|n| n.template.self_id == NPC_HALISHA_TREASUREBOX)
+                .count(),
+            200
+        );
+
+        // Member 1 exits via Ghost of Wigoth -> members 2..4 & all 200 boxes remain!
+        for conn in 1..=4u64 {
+            assert!(state.hot_world.set_position(
+                members[(conn - 1) as usize] as u32,
+                bx as f32,
+                by as f32,
+                bz as f32
+            ));
+            state.sessions.get_mut(&conn).unwrap().active_npc_talk = Some(ActiveNpcTalk {
+                self_id: NPC_WIGOTH_GHOST_B,
+                object_id: ghost_oid,
+                name: "Ghost of Wigoth".to_string(),
+                title: String::new(),
+            });
+        }
+        handle_bypass_sepulcher(&rt, &mut state, 1, &["sepulcher", "tp_outer"], &mut out);
+        assert!(state.sim.sepulchers.wings[0].is_some());
+        assert_eq!(
+            state.sim.sepulchers.wings[0].as_ref().unwrap().members,
+            members[1..].to_vec()
+        );
+        assert_eq!(
+            state
+                .npc_world
+                .npcs
+                .values()
+                .filter(|n| n.template.self_id == NPC_HALISHA_TREASUREBOX)
+                .count(),
+            200
+        );
+
+        // Remaining members 2, 3 leave -> wing stays open until member 4 (last living) exits.
+        handle_bypass_sepulcher(&rt, &mut state, 2, &["sepulcher", "exit"], &mut out);
+        handle_bypass_sepulcher(&rt, &mut state, 3, &["sepulcher", "exit"], &mut out);
+        assert!(state.sim.sepulchers.wings[0].is_some());
+        handle_bypass_sepulcher(&rt, &mut state, 4, &["sepulcher", "exit"], &mut out);
+        assert!(state.sim.sepulchers.wings[0].is_none());
+        assert_eq!(
+            state
+                .npc_world
+                .npcs
+                .values()
+                .filter(|n| n.template.self_id == NPC_HALISHA_TREASUREBOX)
+                .count(),
+            0
+        );
     }
 
     fn spawn_halisha_test_boss(

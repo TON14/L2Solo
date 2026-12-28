@@ -7635,7 +7635,7 @@ pub fn load_sepulcher_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, DataL
     };
     let mut out = Vec::with_capacity(arr.len());
     parse_spawn_areas(arr, &mut out);
-    if out.len() != 119 || out.iter().all(|a| a.spawns.is_empty()) {
+    if out.len() != 119 || out.iter().any(|a| a.spawns.is_empty()) {
         return Err(DataLoadError::InvalidSchema {
             path: p,
             message: format!(
@@ -7670,7 +7670,7 @@ pub fn load_ssq_dynamic_spawns(data_dir: &Path) -> Result<Vec<NpcSpawnArea>, Dat
     };
     let mut out = Vec::with_capacity(arr.len());
     parse_spawn_areas(arr, &mut out);
-    if out.len() != 136 || out.iter().all(|a| a.spawns.is_empty()) {
+    if out.len() != 136 || out.iter().any(|a| a.spawns.is_empty()) {
         return Err(DataLoadError::InvalidSchema {
             path: p,
             message: format!(
