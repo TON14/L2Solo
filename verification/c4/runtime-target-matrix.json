@@ -51,7 +51,7 @@
       "c4SpecModules": 61,
       "c4SpecProofModules": 61,
       "c4SpecAudits": 5452,
-      "ruleTheoremClaims": 5161,
+      "ruleTheoremClaims": 5166,
       "leanLayerGaps": 0,
       "leanLayerStatuses": {
         "none": 0,
@@ -59,7 +59,7 @@
         "unsupported": 0
       },
       "oracleVectorFiles": 103,
-      "oracleVectorCount": 7446
+      "oracleVectorCount": 7456
     },
     "bridgeCoverage": {
       "totalRules": 316,
@@ -463,7 +463,7 @@
     "c4SpecAudits": 5452,
     "c4RefinementAudits": 105,
     "refinementModules": 15,
-    "ruleTheoremClaims": 5161,
+    "ruleTheoremClaims": 5166,
     "pureLeanGapsRemaining": 0,
     "p3Closed": 3,
     "fakeBridges": 0,
@@ -540,7 +540,7 @@
         "c4SpecModules": 61,
         "c4SpecProofModules": 61,
         "c4SpecAudits": 5452,
-        "ruleTheoremClaims": 5161,
+        "ruleTheoremClaims": 5166,
         "leanLayerGaps": 0,
         "leanLayerStatuses": {
           "none": 0,
@@ -548,7 +548,7 @@
           "unsupported": 0
         },
         "oracleVectorFiles": 103,
-        "oracleVectorCount": 7446
+        "oracleVectorCount": 7456
       },
       "bridgeCoverage": {
         "totalRules": 316,
@@ -952,7 +952,7 @@
       "c4SpecAudits": 5452,
       "c4RefinementAudits": 105,
       "refinementModules": 15,
-      "ruleTheoremClaims": 5161,
+      "ruleTheoremClaims": 5166,
       "pureLeanGapsRemaining": 0,
       "p3Closed": 3,
       "fakeBridges": 0,
@@ -1190,7 +1190,7 @@
         "bridgedProven": 25,
         "bridgedRuntimeEquivalence": 2,
         "refinedRules": 9,
-        "ruleTheoremClaims": 5161
+        "ruleTheoremClaims": 5166
       },
       "matrix": {
         "byTargetClass": {
@@ -1243,7 +1243,7 @@
         "c4SpecAudits": 5452,
         "c4RefinementAudits": 105,
         "refinementModules": 15,
-        "ruleTheoremClaims": 5161
+        "ruleTheoremClaims": 5166
       },
       "runtimeOnly": {
         "mismatch": {
@@ -5747,7 +5747,7 @@
       "c4SpecAudits": 5452,
       "c4RefinementAudits": 105,
       "refinementModules": 15,
-      "ruleTheoremClaims": 5161
+      "ruleTheoremClaims": 5166
     },
     "bridgedRuleIds": [
       "adena.wire_cap",
@@ -5797,7 +5797,7 @@
       "c4SpecAudits": 5452,
       "c4RefinementAudits": 105,
       "refinementModules": 15,
-      "ruleTheoremClaims": 5161
+      "ruleTheoremClaims": 5166
     },
     "semanticBlockers": [],
     "fakeBridgeAudit": {
@@ -15196,10 +15196,10 @@
     {
       "ruleId": "aggro.spawn_grace",
       "domain": "D4",
-      "title": "10-second spawn aggro grace for attackable NPCs",
+      "title": "Discrete 3-to-7-second spawn aggro grace for attackable NPCs",
       "targetClass": "C4-canonical-public",
       "authorityLabel": "C4-public",
-      "canonicalRuleOrDefault": "10-second spawn aggro grace for attackable NPCs — eligible(now) = spawnAt + 10000 <= now; respawn re-arms spawnAt = respawnTime; boot uses spawnAt = 0",
+      "canonicalRuleOrDefault": "Discrete 3-to-7-second spawn aggro grace for attackable NPCs — delayMs(roll) = 3000 + (roll % 5) * 1000; eligible(now) = spawnAt + delayMs(roll) <= now; respawn re-arms spawnAt = respawnTime; boot uses spawnAt = 0",
       "evidenceConfidence": "high",
       "publicDivergence": {
         "status": "none-recorded",
@@ -15217,13 +15217,13 @@
         "oracleVectors": [
           "oracle-vectors/aggro-detection.json"
         ],
-        "oracleVectorCount": 4,
+        "oracleVectorCount": 14,
         "conformanceClass": "vector-executable",
         "conformanceStatus": "pass",
         "gapStatus": "closed",
         "handoffPriority": "none"
       },
-      "runtimeExpectation": "Goal v15 one-pass clean-core runtime: no target change required; keep existing runtime behavior aligned to the final reference target (10-second spawn aggro grace for attackable NPCs) and keep oracle/vector parity.",
+      "runtimeExpectation": "Goal v15 one-pass clean-core runtime: align runtime behavior to the final reference target (discrete 3-to-7-second spawn aggro grace for attackable NPCs) and keep oracle/vector parity.",
       "handoffIssue": null,
       "openIssue": null,
       "issueRefs": [],

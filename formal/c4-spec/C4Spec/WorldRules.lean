@@ -175,9 +175,17 @@ def aggroEngages (hostile townGuard dead inCombat eligible los : Bool)
     aggroRangePass siegeGuard festivalActive festivalMember festivalSwarm silent raidBoss
       baseRange horizontalSq dz && los
 
-/-- `NpcAggro.armSpawnGrace`: a newly spawned attackable is eligible only
-after 10,000 ms. -/
-def spawnGraceEligible (spawnAt now : Nat) : Bool := decide (spawnAt + 10000 ≤ now)
+/-- Discrete C4 spawn aggro grace delay in ms (`3..=7 s`: `3000 + (roll % 5) * 1000`). -/
+def spawnAggroDelayMs (roll : Nat) : Nat := 3000 + (roll % 5) * 1000
+
+/-- Whether a newly spawned attackable with `delayMs` grace is eligible at `now`. -/
+def spawnGraceEligibleWithDelay (spawnAt now delayMs : Nat) : Bool :=
+  decide (spawnAt + delayMs ≤ now)
+
+/-- C4 spawn aggro grace: a newly spawned attackable is eligible only after
+its sampled `3..=7 s` delay (`spawnAggroDelayMs roll`). -/
+def spawnGraceEligible (spawnAt now roll : Nat) : Bool :=
+  spawnGraceEligibleWithDelay spawnAt now (spawnAggroDelayMs roll)
 
 /-- `TownGuard.canEngage`: karmic target, town guard (not a siege guard),
 alive, idle, within 1000 units (2-D) and with LOS. -/

@@ -42,7 +42,8 @@ use l2_geodata_core::{
 };
 use l2_hot_combat_core::effects::{cubic_slots, cubic_slots_capped, life_cubic_heal_chance_pct};
 use l2_hot_world_core::aggro_rules::{
-    social_assist_spawn_ready, SOCIAL_ASSIST_SPAWN_DELAY_MS, SPAWN_AGGRO_DELAY_MS,
+    sample_spawn_aggro_delay_ms, social_assist_spawn_ready, spawn_aggro_eligible_with_delay,
+    SOCIAL_ASSIST_SPAWN_DELAY_MS, SPAWN_AGGRO_DELAY_MAX_MS, SPAWN_AGGRO_DELAY_MIN_MS,
 };
 use l2_hot_world_core::npc_ai::{
     is_npc_wander_eligible, npc_should_forget_target_3d, WanderEligibilityInput,
@@ -8283,11 +8284,25 @@ fn check_new_4_5_aggro_delay_and_chase(
     timeout: Duration,
 ) -> Result<String, (String, Option<String>)> {
     let mut gaps = Vec::new();
-    // 1. Canonical C4 constants & 3D boundary checks.
-    // Note: NPC_COMBAT_START_DELAY_MS (1000ms) is post-engage tick delay; SPAWN_AGGRO_DELAY_MS (10_000ms)
-    // is the canonical aggro.spawn_grace blocking rule delay.
-    if SPAWN_AGGRO_DELAY_MS != 10_000 {
-        gaps.push(format!("SPAWN_AGGRO_DELAY_MS={SPAWN_AGGRO_DELAY_MS} != 10000"));
+    // 1. Canonical C4 constants & boundary checks (discrete 3..=7s grace = (roll % 5 + 3) s).
+    // Note: NPC_COMBAT_START_DELAY_MS (1000ms) is post-engage tick delay.
+    if SPAWN_AGGRO_DELAY_MIN_MS != 3_000 {
+        gaps.push(format!("SPAWN_AGGRO_DELAY_MIN_MS={SPAWN_AGGRO_DELAY_MIN_MS} != 3000"));
+    }
+    if SPAWN_AGGRO_DELAY_MAX_MS != 7_000 {
+        gaps.push(format!("SPAWN_AGGRO_DELAY_MAX_MS={SPAWN_AGGRO_DELAY_MAX_MS} != 7000"));
+    }
+    if sample_spawn_aggro_delay_ms(0) != 3_000
+        || sample_spawn_aggro_delay_ms(1) != 4_000
+        || sample_spawn_aggro_delay_ms(2) != 5_000
+        || sample_spawn_aggro_delay_ms(3) != 6_000
+        || sample_spawn_aggro_delay_ms(4) != 7_000
+        || spawn_aggro_eligible_with_delay(0, 2_999, sample_spawn_aggro_delay_ms(0))
+        || !spawn_aggro_eligible_with_delay(0, 3_000, sample_spawn_aggro_delay_ms(0))
+        || spawn_aggro_eligible_with_delay(0, 6_999, sample_spawn_aggro_delay_ms(4))
+        || !spawn_aggro_eligible_with_delay(0, 7_000, sample_spawn_aggro_delay_ms(4))
+    {
+        gaps.push("spawn_aggro_delay_boundary_mismatch".to_string());
     }
     if (NPC_CHASE_GIVEUP_RANGE - 4_000.0).abs() > 1e-6 {
         gaps.push(format!("NPC_CHASE_GIVEUP_RANGE={NPC_CHASE_GIVEUP_RANGE} != 4000.0"));
@@ -8415,8 +8430,8 @@ fn check_new_4_5_aggro_delay_and_chase(
             match found {
                 Some(ni) => {
                     spider = ni;
-                    // Let 10s spawn grace expire before testing territory outside/inside.
-                    c_watch.pump(Duration::from_millis(11_000));
+                    // Let the 3..=7s spawn grace expire before testing territory outside/inside.
+                    c_watch.pump(Duration::from_millis(8_500));
                 }
                 None => break,
             }
@@ -8425,7 +8440,7 @@ fn check_new_4_5_aggro_delay_and_chase(
             gaps.push("could_not_position_near_polygon_edge_for_territory_gate".to_string());
         }
 
-        // Stage 2: Natural respawn aggro grace (10s SPAWN_AGGRO_DELAY_MS) on isolated Giant Spider (103).
+        // Stage 2: Natural respawn aggro grace (3..=7s discrete window) on isolated Giant Spider (103).
         if !kill_mob_with_client(&mut c_test, spider.object_id, spider.x, spider.y, spider.z, 20, timeout).unwrap_or(false) {
             gaps.push("failed_to_kill_spider_103_for_respawn_grace_probe".to_string());
         } else {
@@ -8458,7 +8473,7 @@ fn check_new_4_5_aggro_delay_and_chase(
                 };
                 admin_teleport_and_appear(&mut c_test, tx_in, ty_in, nm.z, timeout).map_err(fail_msg)?;
                 let mut aggroed_early = false;
-                while spawn_at.elapsed() < Duration::from_millis(7_500) {
+                while spawn_at.elapsed() < Duration::from_millis(2_200) {
                     let _ = c_test.poll_packet(Duration::from_millis(120));
                     let _ = c_watch.poll_packet(Duration::from_millis(60));
                     if saw_mob_aggro_event(&c_test, sg_test, nm.object_id, test_id)
@@ -8469,10 +8484,10 @@ fn check_new_4_5_aggro_delay_and_chase(
                     }
                 }
                 if aggroed_early {
-                    gaps.push(format!("spawn_grace_violated_before_7.5s(elapsed={}ms)", spawn_at.elapsed().as_millis()));
+                    gaps.push(format!("spawn_grace_violated_before_2.2s(elapsed={}ms)", spawn_at.elapsed().as_millis()));
                 }
                 let mut aggroed_after = aggroed_early;
-                while !aggroed_after && spawn_at.elapsed() < Duration::from_millis(17_000) {
+                while !aggroed_after && spawn_at.elapsed() < Duration::from_millis(10_500) {
                     let _ = c_test.poll_packet(Duration::from_millis(120));
                     let _ = c_watch.poll_packet(Duration::from_millis(60));
                     if saw_mob_aggro_event(&c_test, sg_test, nm.object_id, test_id)
@@ -8483,7 +8498,7 @@ fn check_new_4_5_aggro_delay_and_chase(
                     }
                 }
                 if !aggroed_after {
-                    gaps.push("spawn_grace_positive_control_did_not_aggro_by_17s".to_string());
+                    gaps.push("spawn_grace_positive_control_did_not_aggro_by_10.5s".to_string());
                 }
             } else {
                 gaps.push("spider_103_did_not_respawn_within_36s".to_string());

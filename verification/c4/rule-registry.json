@@ -45446,9 +45446,9 @@
     {
       "id": "aggro.detection",
       "title": "1 Hz auto-aggro detection: range, Z, silent, raid, siege guard, festival and grace",
-      "description": "1 Hz sweep over live actors. A hostile attackable is eligible when not a town guard, alive, not already in combat and past its 10 s spawn grace. Range: siege guard uses effective physical attack range in 3-D; other NPCs use C4 aggro range from data/Npcs/aggro-ranges.json (fallback 500), 2-D squared distance and |dz| <= 400. Silent Move skips unless raid boss; a siege guard only sees silent actors within 250 units. Seven Signs festival runs only engage members and switch range to 1200 from swarmAt. Town guards are excluded from generic sweeps and use the red-name guard path; geodata LOS gates when loaded.",
+      "description": "1 Hz sweep over live actors. A hostile attackable is eligible when not a town guard, alive, not already in combat and past its 3..=7 s spawn grace. Range: siege guard uses effective physical attack range in 3-D; other NPCs use C4 aggro range from data/Npcs/aggro-ranges.json (fallback 500), 2-D squared distance and |dz| <= 400. Silent Move skips unless raid boss; a siege guard only sees silent actors within 250 units. Seven Signs festival runs only engage members and switch range to 1200 from swarmAt. Town guards are excluded from generic sweeps and use the red-name guard path; geodata LOS gates when loaded.",
       "formula": "eligible = hostile && !townGuard && !dead && !inCombat && aggroEligibleAt<=now; range = siegeGuard ? effectiveAtkRange (3-D) : aggroRange (2-D, |dz|<=400); festival member-only, range=1200 if now>=swarmAt; silent skip unless raidBoss || (siegeGuard && horizontalSq<=250^2); geodata LOS when loaded",
-      "authority": "C4/Lisvus L2AttackableAI aggro (10 s grace, 1 Hz think, silent/raid/siege rules, npc.sql aggro) > pre-cutover NpcAggro/NpcAggroRange/TownGuard",
+      "authority": "C4/Lisvus L2AttackableAI aggro (3..=7 s grace, 1 Hz think, silent/raid/siege rules, npc.sql aggro) > pre-cutover NpcAggro/NpcAggroRange/TownGuard",
       "referenceSources": [
         {
           "citationId": "l2solo-js-npc-aggro",
@@ -45610,8 +45610,8 @@
       "domain": "D4",
       "inScope": true,
       "semanticOwner": "l2-hot-world-core sweep_aggro + l2-server tick_npc_aggro",
-      "c4Authority": "C4/Lisvus L2AttackableAI aggro (10 s grace, 1 Hz think, silent/raid/siege rules, npc.sql aggro) > pre-cutover NpcAggro/NpcAggroRange/TownGuard",
-      "model": "Full aggro engagement predicate proved by general iff theorems: aggroEngages_iff decomposes hostility, town-guard exclusion, alive/combat/grace, range pass and LOS; aggroEngagesAt_iff folds the spawn-grace time gate; rangeAllowsNormal_iff/rangeAllowsSiegeGuard_iff/silentAllows_iff give the 2-D |dz|<=400 and 3-D siege-guard branches and the silent/raid-boss/250-unit rule. Festival member-only 1200 range is owned by aggro.festival_swarm and the 10 s spawn-grace predicate/claims are owned by aggro.spawn_grace (both cross-referenced). Numeric distance and candidate-order vectors remain replay-pinned.",
+      "c4Authority": "C4/Lisvus L2AttackableAI aggro (3..=7 s grace, 1 Hz think, silent/raid/siege rules, npc.sql aggro) > pre-cutover NpcAggro/NpcAggroRange/TownGuard",
+      "model": "Full aggro engagement predicate proved by general iff theorems: aggroEngages_iff decomposes hostility, town-guard exclusion, alive/combat/grace, range pass and LOS; aggroEngagesAt_iff folds the spawn-grace time gate; rangeAllowsNormal_iff/rangeAllowsSiegeGuard_iff/silentAllows_iff give the 2-D |dz|<=400 and 3-D siege-guard branches and the silent/raid-boss/250-unit rule. Festival member-only 1200 range is owned by aggro.festival_swarm and the 3..=7 s spawn-grace predicate/claims are owned by aggro.spawn_grace (both cross-referenced). Numeric distance and candidate-order vectors remain replay-pinned.",
       "rustImpl": {
         "pureCore": [
           "crates/l2-hot-world-core/src/aosoa.rs::sweep_aggro"
@@ -45646,14 +45646,14 @@
           "tickLiveActors"
         ]
       },
-      "dataAudit": "aggro-detection.json: 22 detection cases (range -1/exact/+1, Z +/-400/401, silent normal/raid/siege guard inside/outside 250, siege guard 3-D, town guard, dead/combat/grace/no-LOS, festival member/nonmember/swarm 1200/1201), replayed against NpcAggro.canEngage; aggro-range table audit (1,140 entries, fallback 500, 400 Z, 1200 scan, 250 silent guard, 1000 guard, 10 s grace).",
+      "dataAudit": "aggro-detection.json: 22 detection cases (range -1/exact/+1, Z +/-400/401, silent normal/raid/siege guard inside/outside 250, siege guard 3-D, town guard, dead/combat/grace/no-LOS, festival member/nonmember/swarm 1200/1201), replayed against NpcAggro.canEngage; aggro-range table audit (1,140 entries, fallback 500, 400 Z, 1200 scan, 250 silent guard, 1000 guard, 3..=7 s grace).",
       "leanSpecModule": "formal/c4-spec/C4Spec/WorldRules.lean",
       "leanStatus": "proven",
       "refinementStatus": "none",
       "refinementModule": null,
       "refinementTheorems": [],
       "gapStatus": "partial",
-      "gapNotes": "Confirmed gaps (#296): hot sweep resolves only session players (hot bots and player-owned summons skipped); geodata LOS hard-coded clear; FLAG_SIEGE_GUARD never set by runtime so the 3-D siege-guard branch and canGuardAttack are dead; festival membership/swarm range absent. Other constants (scan 1200, Z 400, 250 silent, 1000 guard, 500 fallback, 10 s grace) match reference. Festival member/range claims live in aggro.festival_swarm; this rule claims the core engagement/range/silent/grace predicate evidence. The 10 s spawn-grace predicate and its boot/9999/10000 claims are owned by aggro.spawn_grace; this rule claims the core engagement/range/silent evidence plus the grace-time fold aggroEngagesAt_iff.",
+      "gapNotes": "Confirmed gaps (#296): hot sweep resolves only session players (hot bots and player-owned summons skipped); geodata LOS hard-coded clear; FLAG_SIEGE_GUARD never set by runtime so the 3-D siege-guard branch and canGuardAttack are dead; festival membership/swarm range absent. Other constants (scan 1200, Z 400, 250 silent, 1000 guard, 500 fallback, 3..=7 s grace) match reference. Festival member/range claims live in aggro.festival_swarm; this rule claims the core engagement/range/silent/grace predicate evidence. The 3..=7 s spawn-grace predicate and its boot/2999/3000/6999/7000 claims are owned by aggro.spawn_grace; this rule claims the core engagement/range/silent evidence plus the grace-time fold aggroEngagesAt_iff.",
       "owner": "m5-coverage",
       "issue": "https://github.com/TON14/L2Solo/issues/296",
       "crossDomains": [
@@ -45668,10 +45668,10 @@
     },
     {
       "id": "aggro.spawn_grace",
-      "title": "10-second spawn aggro grace for attackable NPCs",
-      "description": "Every hostile NPC starts with aggroEligibleAt = spawn time + 10000 ms (L2AttackableAI starts global aggro at -10 and decrements once per second; NpcAggro.SPAWN_AGGRO_DELAY_MS=10000); respawns re-arm from the respawn timestamp; non-hostile NPCs have aggro radius 0. Native uses SPAWN_AGGRO_DELAY_MS=10000 and aggro_spawn_at_ms set on respawn (0 at boot) so eligibility is spawn_at + 10000.",
-      "formula": "eligible(now) = spawnAt + 10000 <= now; respawn re-arms spawnAt = respawnTime; boot uses spawnAt = 0",
-      "authority": "C4/Lisvus L2AttackableAI spawn aggro grace (10 s) > pre-cutover NpcAggro.armSpawnGrace",
+      "title": "Discrete 3-to-7-second spawn aggro grace for attackable NPCs",
+      "description": "Every attackable NPC samples a discrete spawn aggro grace delay in {3000, 4000, 5000, 6000, 7000} ms (3000 + (roll % 5) * 1000 ms) so aggroEligibleAt = spawnAt + delayMs; respawns re-arm spawnAt from the respawn timestamp; non-attackable NPCs keep aggro_eligible_at_ms = 0 and non-hostile NPCs have aggro radius 0.",
+      "formula": "delayMs(roll) = 3000 + (roll % 5) * 1000; eligible(now) = spawnAt + delayMs(roll) <= now; respawn re-arms spawnAt = respawnTime; boot uses spawnAt = 0",
+      "authority": "C4 discrete 3..=7 s spawn aggro grace (overrides pre-cutover 10 s NpcAggro.armSpawnGrace)",
       "referenceSources": [
         {
           "citationId": "l2solo-js-npc-aggro",
@@ -45740,19 +45740,24 @@
       "oracleVectors": [
         "oracle-vectors/aggro-detection.json"
       ],
-      "arithmetic": "integer milliseconds; no RNG",
+      "arithmetic": "integer milliseconds; uniform discrete 1s roll in 0..5",
       "classification": "proven",
       "leanSpec": {
         "crate": "formal/c4-spec",
         "module": "C4Spec/WorldRules.lean",
         "theorems": [
-          "C4Spec.Proofs.WorldRules.spawnGrace_9999",
-          "C4Spec.Proofs.WorldRules.spawnGrace_10000",
+          "C4Spec.Proofs.WorldRules.spawnAggroDelayMs_bounds",
+          "C4Spec.Proofs.WorldRules.spawnGrace_min_2999",
+          "C4Spec.Proofs.WorldRules.spawnGrace_min_3000",
+          "C4Spec.Proofs.WorldRules.spawnGrace_max_6999",
+          "C4Spec.Proofs.WorldRules.spawnGrace_max_7000",
           "C4Spec.Proofs.WorldRules.spawnGraceEligible_iff",
-          "C4Spec.Proofs.WorldRules.spawnGraceEligible_boot"
+          "C4Spec.Proofs.WorldRules.spawnGraceEligible_boot",
+          "C4Spec.Proofs.WorldRules.spawnGraceEligible_never_before_min",
+          "C4Spec.Proofs.WorldRules.spawnGraceEligible_always_after_max"
         ],
         "status": "proven",
-        "notes": "C4Spec depth-round model in C4Spec/WorldRules.lean: 4 public theorem(s) resolving to namespace C4Spec.Proofs.WorldRules; all proofs audited via CheckAxioms (standard axioms only)."
+        "notes": "C4Spec model in C4Spec/WorldRules.lean: 9 public theorem(s) resolving to namespace C4Spec.Proofs.WorldRules; all proofs audited via CheckAxioms (standard axioms only)."
       },
       "knownDivergences": [],
       "citationIds": [
@@ -45764,8 +45769,8 @@
       "domain": "D4",
       "inScope": true,
       "semanticOwner": "l2-hot-world-core sweep_aggro + l2-server npc_world spawn/respawn timestamps",
-      "c4Authority": "C4/Lisvus L2AttackableAI spawn aggro grace (10 s) > pre-cutover NpcAggro.armSpawnGrace",
-      "model": "10 s spawn-grace rule proved by general iff (spawnGraceEligible_iff: eligible iff spawnAt+10000 <= now), boot/respawn boundary lemmas and exact 9999/10000 checks; the 1 Hz arming sweep is runtime-owned and vector-pinned.",
+      "c4Authority": "C4 discrete 3..=7 s spawn aggro grace (overrides pre-cutover 10 s NpcAggro.armSpawnGrace)",
+      "model": "Discrete 3..=7 s spawn-grace rule (spawnAggroDelayMs roll = 3000 + (roll % 5) * 1000) proved by bounds, general iff (spawnGraceEligible_iff), min/max universal bounds (never_before_min, always_after_max), and exact 2999/3000/6999/7000 checks; the 1 Hz arming sweep is runtime-owned and vector-pinned.",
       "rustImpl": {
         "pureCore": [
           "crates/l2-hot-world-core/src/aosoa.rs::sweep_aggro"
@@ -45792,14 +45797,14 @@
           "tickLiveActors"
         ]
       },
-      "dataAudit": "aggro-detection.json: grace at now=9999/10000 and respawn at 14999/15000; existing aosoa and combat grace tests (mob 102) cover the same boundary.",
+      "dataAudit": "aggro-detection.json: 14 spawn-grace vectors covering all 5 discrete boot buckets (2999/3000..6999/7000) and respawn min/max boundaries (5000 + 2999/3000/6999/7000); unit tests in l2-hot-world-core and l2-server npc_world cover the same discrete distribution.",
       "leanSpecModule": "formal/c4-spec/C4Spec/WorldRules.lean",
       "leanStatus": "proven",
       "refinementStatus": "none",
       "refinementModule": null,
       "refinementTheorems": [],
       "gapStatus": "closed",
-      "gapNotes": "No known gap for initial/respawn grace; both boot (spawn_at=0) and respawn semantics match the 10 s reference. Cross-links aggro.detection. The grace-time fold into the engagement predicate (aggroEngagesAt_iff) is claimed by aggro.detection.",
+      "gapNotes": "Updated from fixed 10 s grace to C4 discrete 3..=7 s window across pure core, runtime spawning, conformance vectors/adapter, Lean 4 proofs/CheckAxioms, and verifier boundaries. Cross-links aggro.detection. The grace-time fold into the engagement predicate (aggroEngagesAt_iff) is claimed by aggro.detection.",
       "owner": "m5-coverage",
       "issue": null,
       "crossDomains": [
@@ -66905,7 +66910,7 @@
   ],
   "oracleVectorHashes": {
     "oracle-vectors/aggro-detection.json": {
-      "sha256": "20a11ebf2b93c46d8db7b55e382546b8efba920d01ded7d187711c2c7291ade1",
+      "sha256": "4cf3fde18c0cf173cf13c1e3d87eb99e89c3a0ae37326b23bcf2aec72022d1d6",
       "rules": [
         "aggro.detection",
         "aggro.spawn_grace",

@@ -7302,7 +7302,7 @@
   },
   "oracleVectorFiles": {
     "oracle-vectors/aggro-detection.json": {
-      "sha256": "20a11ebf2b93c46d8db7b55e382546b8efba920d01ded7d187711c2c7291ade1",
+      "sha256": "4cf3fde18c0cf173cf13c1e3d87eb99e89c3a0ae37326b23bcf2aec72022d1d6",
       "rules": [
         "aggro.detection",
         "aggro.spawn_grace",

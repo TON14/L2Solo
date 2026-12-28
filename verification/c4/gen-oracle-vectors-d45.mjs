@@ -778,11 +778,27 @@ function buildAggroDetection(ctx) {
   push("aggro.detection", "aggro-range-table-audit", { source: "data/Npcs/aggro-ranges.json" }, {
     entries: Object.keys(readRepoJson("data/Npcs/aggro-ranges.json").ranges).length, fallback: 500,
     maxRange: Math.max(500, ...Object.values(readRepoJson("data/Npcs/aggro-ranges.json").ranges)),
-    zTolerance: 400, scanRadius: 1200, spawnGraceMs: 10000, silentGuardRadius: 250, townGuardRadius: 1000,
+    zTolerance: 400, scanRadius: 1200, spawnGraceMinMs: 3000, spawnGraceMaxMs: 7000, silentGuardRadius: 250, townGuardRadius: 1000,
   }, "integer", "reference_data_comparison");
-  for (const [id, spawnAt, now] of [["grace-9999", 0, 9999], ["grace-10000", 0, 10000], ["respawn-9s", 5000, 14999], ["respawn-10s", 5000, 15000]]) {
-    push("aggro.spawn_grace", id, { spawnAt, now }, { eligible: spawnAt + 10000 <= now }, "boolean+integer", "reference_formula", {
-      note: "native SPAWN_AGGRO_DELAY_MS=10000, aggro_spawn_at_ms re-armed at respawn; boot uses spawn_at=0 so 10 s from boot.",
+  for (const [id, spawnAt, now, roll] of [
+    ["grace-min-2999", 0, 2999, 0],
+    ["grace-min-3000", 0, 3000, 0],
+    ["grace-roll1-3999", 0, 3999, 1],
+    ["grace-roll1-4000", 0, 4000, 1],
+    ["grace-roll2-4999", 0, 4999, 2],
+    ["grace-roll2-5000", 0, 5000, 2],
+    ["grace-roll3-5999", 0, 5999, 3],
+    ["grace-roll3-6000", 0, 6000, 3],
+    ["grace-max-6999", 0, 6999, 4],
+    ["grace-max-7000", 0, 7000, 4],
+    ["respawn-min-2999", 5000, 7999, 0],
+    ["respawn-min-3000", 5000, 8000, 0],
+    ["respawn-max-6999", 5000, 11999, 4],
+    ["respawn-max-7000", 5000, 12000, 4],
+  ]) {
+    const delayMs = 3000 + (roll % 5) * 1000;
+    push("aggro.spawn_grace", id, { spawnAt, now, roll }, { delayMs, eligible: spawnAt + delayMs <= now }, "boolean+integer", "reference_formula", {
+      note: "C4 discrete spawn aggro grace (3..=7 s: 3000 + (roll % 5) * 1000 ms), aggro_spawn_at_ms re-armed at respawn; boot uses spawn_at=0.",
     });
   }
   for (const [id, kind, name, siegeType] of [
