@@ -5048,8 +5048,11 @@ import C4Spec.WeaponSets
 #print axioms C4Spec.Proofs.WorldRules.aggroEngages_false_of_ineligible
 #print axioms C4Spec.Proofs.WorldRules.aggroEngages_false_of_dead
 #print axioms C4Spec.Proofs.WorldRules.aggroEngages_false_of_combat
-#print axioms C4Spec.Proofs.WorldRules.spawnGrace_9999
-#print axioms C4Spec.Proofs.WorldRules.spawnGrace_10000
+#print axioms C4Spec.Proofs.WorldRules.spawnAggroDelayMs_bounds
+#print axioms C4Spec.Proofs.WorldRules.spawnGrace_min_2999
+#print axioms C4Spec.Proofs.WorldRules.spawnGrace_min_3000
+#print axioms C4Spec.Proofs.WorldRules.spawnGrace_max_6999
+#print axioms C4Spec.Proofs.WorldRules.spawnGrace_max_7000
 #print axioms C4Spec.Proofs.WorldRules.townGuard_range_boundary
 #print axioms C4Spec.Proofs.WorldRules.townGuard_requires_karma
 #print axioms C4Spec.Proofs.WorldRules.townGuard_requires_los
@@ -5101,6 +5104,8 @@ import C4Spec.WeaponSets
 #print axioms C4Spec.Proofs.WorldRules.peaceRefusalPacket_known
 #print axioms C4Spec.Proofs.WorldRules.spawnGraceEligible_iff
 #print axioms C4Spec.Proofs.WorldRules.spawnGraceEligible_boot
+#print axioms C4Spec.Proofs.WorldRules.spawnGraceEligible_never_before_min
+#print axioms C4Spec.Proofs.WorldRules.spawnGraceEligible_always_after_max
 #print axioms C4Spec.Proofs.WorldRules.rangeAllowsNormal_iff
 #print axioms C4Spec.Proofs.WorldRules.rangeAllowsSiegeGuard_iff
 #print axioms C4Spec.Proofs.WorldRules.silentAllows_iff

@@ -1289,7 +1289,8 @@ fn aggro_detection(vector: &Value) -> Outcome {
             "maxRange": max_range,
             "zTolerance": NORMAL_AGGRO_MAX_Z as i64,
             "scanRadius": AGGRO_SCAN_RADIUS as i64,
-            "spawnGraceMs": SPAWN_AGGRO_DELAY_MS as i64,
+            "spawnGraceMinMs": SPAWN_AGGRO_DELAY_MIN_MS as i64,
+            "spawnGraceMaxMs": SPAWN_AGGRO_DELAY_MAX_MS as i64,
             "silentGuardRadius": SILENT_SIEGE_GUARD_RADIUS as i64,
             "townGuardRadius": TOWN_GUARD_AGGRO_RADIUS as i64,
         });
@@ -1889,21 +1890,27 @@ fn aggro_hate_table(vector: &Value) -> Outcome {
 
 fn aggro_spawn_grace(vector: &Value) -> Outcome {
     use l2_hot_world_core::*;
-    // Mirrors l2-server::game_server::npc_world::SPAWN_AGGRO_DELAY_MS
-    // (pub(super) there, so not importable from a dependency crate). The pure
-    // sweep_aggro consumes an absolute eligibility timestamp, so the adapter
-    // supplies the C4 10-second spawn-grace parameter to the engine.
-    const SPAWN_AGGRO_DELAY_MS: u64 = 10_000;
     let Some(inputs) = inputs_of(vector) else {
         return Outcome::Unsupported("missing inputs".to_string());
     };
     let Some(expected) = expected_of(vector) else {
         return Outcome::Unsupported("missing expected".to_string());
     };
-    let (Some(spawn_at), Some(now)) = (u(inputs, "spawnAt"), u(inputs, "now")) else {
-        return Outcome::Unsupported("aggro.spawn_grace: missing spawnAt/now".to_string());
+    let (Some(spawn_at), Some(now), Some(roll)) =
+        (u(inputs, "spawnAt"), u(inputs, "now"), u(inputs, "roll"))
+    else {
+        return Outcome::Unsupported("aggro.spawn_grace: missing spawnAt/now/roll".to_string());
     };
-    let eligible_at = spawn_at.saturating_add(SPAWN_AGGRO_DELAY_MS);
+    let roll_u32 = match u32::try_from(roll) {
+        Ok(r) if r < SPAWN_AGGRO_DELAY_BUCKETS => r,
+        _ => {
+            return Outcome::Unsupported(format!(
+                "aggro.spawn_grace: roll out of range 0..{SPAWN_AGGRO_DELAY_BUCKETS}: {roll}"
+            ));
+        }
+    };
+    let delay_ms = sample_spawn_aggro_delay_ms(roll_u32);
+    let eligible_at = spawn_at.saturating_add(delay_ms);
     let mut engine = match HotWorldEngine::new(1024.0) {
         Ok(e) => e,
         Err(e) => return Outcome::Unsupported(format!("HotWorldEngine::new: {e}")),
@@ -1958,7 +1965,7 @@ fn aggro_spawn_grace(vector: &Value) -> Outcome {
     }
     let pairs = engine.sweep_aggro(now, 1200.0, 400.0, 250.0);
     let eligible = pairs.iter().any(|&(a, n)| a == actor_id && n == npc_id);
-    finish_actual(expected, &json!({"eligible": eligible}))
+    finish_actual(expected, &json!({"delayMs": delay_ms, "eligible": eligible}))
 }
 
 // ---------------------------------------------------------------------------

@@ -15,8 +15,9 @@ pub const TOWN_GUARD_AGGRO_RADIUS: f64 = 1000.0;
 pub const SOCIAL_ASSIST_MAX_Z_DIFFERENCE: f64 = 600.0;
 
 /// Post-spawn grace delay (ms) before a newly spawned/respawned NPC responds
-/// to `CLAN_ATTACKED` social assist (distinct from `SPAWN_AGGRO_DELAY_MS` for
-/// auto-aggro and `NPC_COMBAT_START_DELAY_MS` for post-engage swing start).
+/// to `CLAN_ATTACKED` social assist (distinct from the `3..=7 s` auto-aggro
+/// spawn grace in `SPAWN_AGGRO_DELAY_MIN_MS..=SPAWN_AGGRO_DELAY_MAX_MS` and
+/// `NPC_COMBAT_START_DELAY_MS` for post-engage swing start).
 pub const SOCIAL_ASSIST_SPAWN_DELAY_MS: u64 = 7_000;
 
 /// Whether a helper NPC with recorded spawn timestamp `spawned_at_ms` has
@@ -917,14 +918,52 @@ mod tests {
             ..base
         }));
     }
+
+    #[test]
+    fn spawn_aggro_delay_matches_c4_3_to_7s() {
+        let delays: Vec<u64> = (0..5).map(sample_spawn_aggro_delay_ms).collect();
+        assert_eq!(delays, vec![3_000, 4_000, 5_000, 6_000, 7_000]);
+        assert_eq!(sample_spawn_aggro_delay_ms(5), SPAWN_AGGRO_DELAY_MIN_MS);
+        assert_eq!(sample_spawn_aggro_delay_ms(9), SPAWN_AGGRO_DELAY_MAX_MS);
+
+        assert!(!spawn_aggro_eligible_with_delay(0, 2_999, 3_000));
+        assert!(spawn_aggro_eligible_with_delay(0, 3_000, 3_000));
+        assert!(!spawn_aggro_eligible_with_delay(0, 6_999, 7_000));
+        assert!(spawn_aggro_eligible_with_delay(0, 7_000, 7_000));
+        assert!(!spawn_aggro_eligible_with_delay(5_000, 7_999, 3_000));
+        assert!(spawn_aggro_eligible_with_delay(5_000, 8_000, 3_000));
+        assert!(!spawn_aggro_eligible_with_delay(5_000, 11_999, 7_000));
+        assert!(spawn_aggro_eligible_with_delay(5_000, 12_000, 7_000));
+        assert!(!spawn_aggro_eligible_with_delay(u64::MAX - 100, u64::MAX - 1, 3_000));
+        assert!(spawn_aggro_eligible_with_delay(u64::MAX - 100, u64::MAX, 3_000));
+    }
 }
 
 /// Default hostile NPC aggro range when no template override is present.
 pub const DEFAULT_HOSTILE_AGGRO_RANGE: f64 = 500.0;
 /// Outer spatial scan radius used by auto-aggro sweeps.
 pub const AGGRO_SCAN_RADIUS: f64 = 1200.0;
-/// Post-spawn grace delay (ms) before a hostile NPC may auto-aggro.
-pub const SPAWN_AGGRO_DELAY_MS: u64 = 10_000;
+/// Minimum post-spawn grace delay (ms) before a hostile NPC may auto-aggro.
+/// Matches the default discrete `3..=7 s` window (`(roll % 5 + 3) * 1000`).
+pub const SPAWN_AGGRO_DELAY_MIN_MS: u64 = 3_000;
+/// Maximum post-spawn grace delay (ms) before a hostile NPC may auto-aggro.
+pub const SPAWN_AGGRO_DELAY_MAX_MS: u64 = 7_000;
+/// Number of discrete 1-second buckets in the default `3..=7 s` spawn aggro grace.
+pub const SPAWN_AGGRO_DELAY_BUCKETS: u32 = 5;
+
+/// Maps an integer RNG roll into the discrete C4 spawn aggro grace window
+/// `{3000, 4000, 5000, 6000, 7000}` ms.
+#[inline]
+pub const fn sample_spawn_aggro_delay_ms(roll: u32) -> u64 {
+    SPAWN_AGGRO_DELAY_MIN_MS + ((roll % SPAWN_AGGRO_DELAY_BUCKETS) as u64) * 1_000
+}
+
+/// Whether a newly spawned attackable with `spawn_at_ms` and sampled `delay_ms`
+/// has cleared its spawn aggro grace at `now_ms`.
+#[inline]
+pub const fn spawn_aggro_eligible_with_delay(spawn_at_ms: u64, now_ms: u64, delay_ms: u64) -> bool {
+    spawn_at_ms.saturating_add(delay_ms) <= now_ms
+}
 /// Seven Signs Festival swarm aggro detection range.
 pub const FESTIVAL_SWARM_AGGRO_RANGE: f64 = 1200.0;
 /// Normal NPC vertical aggro tolerance.

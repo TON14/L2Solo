@@ -20,9 +20,11 @@ pub(super) const INITIAL_NPC_OBJECT_ID: u32 = 1_000_000;
 /// Fallback C4 aggro range for NPCs missing from `aggro-ranges.json`
 /// (`NpcAggroRange.DEFAULT_RANGE`).
 pub(super) const DEFAULT_HOSTILE_AGGRO_RANGE: f32 = 500.0;
-/// C4 spawn aggro grace: a newly spawned attackable cannot auto-aggro for its
-/// first ten seconds in the world (`NpcAggro.armSpawnGrace`).
-pub(super) use l2_hot_world_core::aggro_rules::SPAWN_AGGRO_DELAY_MS;
+/// C4 spawn aggro grace: a newly spawned attackable samples a discrete
+/// `3..=7 s` delay before auto-aggroing (`(roll % 5 + 3) * 1000` ms).
+pub(super) use l2_hot_world_core::aggro_rules::{
+    sample_spawn_aggro_delay_ms, SPAWN_AGGRO_DELAY_BUCKETS,
+};
 pub(super) use l2_hot_world_core::npc_ai::NPC_COMBAT_START_DELAY_MS;
 
 /// Immutable spawn blueprint shared via `Arc` across respawns (zero per-entity cloning).
@@ -237,8 +239,9 @@ pub(super) struct NpcWorld {
     /// Configured respawn delay (seconds) for slain raid-boss minions while their boss is alive.
     pub raid_minion_respawn_sec: u32,
     pub rng: CombatRng,
-    /// Wall-clock timestamp used to arm the spawn aggro grace for initial
-    /// spawns (0 at boot; respawns overwrite it with the respawn time).
+    /// Wall-clock timestamp used to arm the discrete `3..=7 s` spawn aggro
+    /// grace for initial spawns (0 at boot; respawns overwrite it with the
+    /// respawn time).
     pub aggro_spawn_at_ms: u64,
     /// Next 1 Hz auto-aggro sweep deadline.
     pub next_aggro_sweep_ms: u64,
@@ -1010,9 +1013,13 @@ pub(super) fn spawn_instance_from_blueprint_with_geodata(
             0.0
         },
         aggro_eligible_at_ms: if tmpl.is_attackable() {
+            let roll = u32::try_from(
+                npc_world.rng.next_u64() % u64::from(SPAWN_AGGRO_DELAY_BUCKETS),
+            )
+            .unwrap_or(0);
             npc_world
                 .aggro_spawn_at_ms
-                .saturating_add(SPAWN_AGGRO_DELAY_MS)
+                .saturating_add(sample_spawn_aggro_delay_ms(roll))
         } else {
             0
         },
@@ -1061,8 +1068,6 @@ pub(super) fn spawn_period_active(period: SpawnPeriod, is_night: bool) -> bool {
     }
 }
 
-/// Switches Day/Night spawns when the game clock crosses a period boundary:
-/// broadcasts `SunSet (0x1d)` / `SunRise (0x1c)` to online players, despawns
 type TerritorySpawnKey = (u32, SpawnPeriod, Vec<(i32, i32, i32, i32)>);
 
 fn territory_spawn_key(
@@ -4647,6 +4652,130 @@ mod tests {
             count_alive(&state, 1548),
             9,
             "pending night 1548 must suppress only its own territory slot at dusk"
+        );
+    }
+
+    #[test]
+    fn spawn_aggro_grace_samples_discrete_3_to_7s() {
+        let mut hostile_tmpl = NpcTemplate {
+            self_id: 999_002,
+            display_id: None,
+            kind: "Monster".to_string(),
+            name: "Grace Probe".to_string(),
+            title: String::new(),
+            level: 10,
+            hostile: true,
+            raid_boss: false,
+            base_str: 40,
+            base_dex: 30,
+            base_con: 43,
+            base_int: 21,
+            base_wit: 20,
+            base_men: 25,
+            p_atk: 10.0,
+            p_atk_rnd: 1.0,
+            p_def: 50.0,
+            m_atk: 10.0,
+            m_def: 50.0,
+            accur: 1.0,
+            evasion: 1.0,
+            crit: 40.0,
+            atk_spd: 253,
+            cast_spd: 333,
+            atk_radius: 40,
+            walk_spd: 50,
+            run_spd: 120,
+            max_hp: 100.0,
+            max_mp: 100.0,
+            rev_hp: 2.0,
+            rev_mp: 1.0,
+            corpse_time_ms: 7000,
+            radius: 10.0,
+            size: 20.0,
+            weapon: 0,
+            shield: 0,
+            armor: 0,
+            reuse_time: 0,
+            exp: 10.0,
+            sp: 1,
+            strong_type_max_hp_mul: 1.0,
+            strong_type_skill_ids: Vec::new(),
+            race: String::new(),
+            undead: false,
+            passive_damage_modifiers: Default::default(),
+            passive_abnormal_mods: Default::default(),
+        };
+        let spawn_at_ms = 5_000_u64;
+        let bp_hostile = Arc::new(SpawnBlueprint {
+            template: Arc::new(hostile_tmpl.clone()),
+            fixed_coord: Some(NpcSpawnCoord {
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                head: 0,
+            }),
+            bounds: Arc::from([]),
+            respawn_sec: 10,
+            bias_sec: 0,
+            period: SpawnPeriod::Always,
+            aggro_radius: 500.0,
+            clan_name: Arc::from(""),
+            help_radius: 0.0,
+            has_spoils: false,
+        });
+        hostile_tmpl.kind = "Citizen".to_string();
+        hostile_tmpl.hostile = false;
+        let bp_non_attackable = Arc::new(SpawnBlueprint {
+            template: Arc::new(hostile_tmpl),
+            fixed_coord: Some(NpcSpawnCoord {
+                loc_x: 0,
+                loc_y: 0,
+                loc_z: 0,
+                head: 0,
+            }),
+            bounds: Arc::from([]),
+            respawn_sec: 10,
+            bias_sec: 0,
+            period: SpawnPeriod::Always,
+            aggro_radius: 0.0,
+            clan_name: Arc::from(""),
+            help_radius: 0.0,
+            has_spoils: false,
+        });
+
+        let mut npc_world = NpcWorld::new(42);
+        npc_world.aggro_spawn_at_ms = spawn_at_ms;
+        let mut hot_world = HotWorldEngine::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+        let mut aoi_grid = SpatialGrid2D::new(DEFAULT_SPATIAL_CELL_SIZE).unwrap();
+
+        let (non_atk_id, _, _, _) =
+            spawn_instance_from_blueprint(&mut npc_world, &mut hot_world, &mut aoi_grid, &bp_non_attackable)
+                .expect("spawn non-attackable");
+        assert_eq!(
+            hot_world.aggro_eligible_at_ms(non_atk_id),
+            Some(0),
+            "non-attackable NPC must not arm spawn aggro grace"
+        );
+
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..64 {
+            let (npc_id, _, _, _) =
+                spawn_instance_from_blueprint(&mut npc_world, &mut hot_world, &mut aoi_grid, &bp_hostile)
+                    .expect("spawn hostile");
+            let elig = hot_world
+                .aggro_eligible_at_ms(npc_id)
+                .expect("aggro_eligible_at_ms");
+            let delay = elig - spawn_at_ms;
+            assert!(
+                (3_000..=7_000).contains(&delay) && delay % 1_000 == 0,
+                "spawn grace delay {delay} outside discrete {{3000..=7000}}"
+            );
+            seen.insert(delay);
+        }
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            vec![3_000, 4_000, 5_000, 6_000, 7_000],
+            "all 5 discrete 1s buckets should be sampled across 64 spawns"
         );
     }
 }
