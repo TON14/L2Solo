@@ -803,11 +803,15 @@ mod arena_tests {
         assert!(in_any(149_460.0, 46_725.0, -3_413.0));
         // Colosseum battle1 (north octagon), battle2 (south octagon), and battle3 (center bridge).
         assert!(in_any(149_460.0, 45_600.0, -3_413.0));
+        assert!(in_any(149_460.0, 45_600.0, -3_498.0));
         assert!(in_any(149_460.0, 45_600.0, -3_298.0));
         assert!(in_any(149_460.0, 47_800.0, -3_413.0));
+        assert!(in_any(149_460.0, 47_800.0, -3_498.0));
         assert!(in_any(149_460.0, 47_800.0, -3_298.0));
         assert!(in_any(149_460.0, 46_725.0, -3_550.0));
         assert!(in_any(149_460.0, 46_725.0, -3_587.0));
+        // battle3-only point (west of battle1's diagonal edge, north of battle2): upper Z is -3387.
+        assert!(in_any(148_150.0, 46_600.0, -3_387.0));
         // Outside each arena (including Colosseum outer corners, peace notches, and Z edges).
         assert!(!in_any(-88_000.0, 142_000.0, -3_753.0));
         assert!(!in_any(-88_000.0, 142_000.0, -3_351.0));
@@ -821,8 +825,11 @@ mod arena_tests {
         assert!(!in_any(151_100.0, 46_725.0, -3_413.0));
         assert!(!in_any(147_800.0, 45_200.0, -3_413.0));
         assert!(!in_any(151_200.0, 48_100.0, -3_413.0));
+        assert!(!in_any(149_460.0, 45_600.0, -3_499.0));
         assert!(!in_any(149_460.0, 45_600.0, -3_297.0));
+        assert!(!in_any(149_460.0, 47_800.0, -3_499.0));
         assert!(!in_any(149_460.0, 47_800.0, -3_297.0));
+        assert!(!in_any(148_150.0, 46_600.0, -3_386.0));
         assert!(!in_any(149_460.0, 46_725.0, -3_588.0));
         assert!(!in_any(f64::NAN, 46_725.0, -3_413.0));
         // Giran and non-Giran predicates are strictly disjoint.

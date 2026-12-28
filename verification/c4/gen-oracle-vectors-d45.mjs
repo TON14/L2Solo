@@ -692,6 +692,8 @@ function buildZonesWater(ctx) {
   push("zone.water_underwater", "water-zone-table-audit", { source: "data/World/c4_water_zones.json" }, {
     zones: water.zones.length, nPoly: water.zones.filter((z) => z.shape === "NPoly").length, cuboid: water.zones.filter((z) => z.shape === "Cuboid").length,
     source: water.source, revision: water.revision,
+    c4ElevationAdjusted: water.c4ElevationAdjusted === true,
+    elevationRevisionNote: water.elevationRevisionNote,
   }, "integer", "reference_data_comparison");
   for (const [id, maxHp, mul, add] of [
     ["drown-maxhp-100", 100, 1, 0], ["drown-maxhp-1", 1, 1, 0], ["drown-maxhp-50", 50, 1, 0], ["drown-maxhp-101", 101, 1, 0],
@@ -701,8 +703,8 @@ function buildZonesWater(ctx) {
     const duration = Math.max(0, Math.floor(60000 * mul + add));
     const raw = Math.max(1, maxHp / 100);
     push("zone.water_underwater", id, { maxHp, breathMul: mul, breathAdd: add }, { durationMs: duration, tickDamageRaw: raw, consoleDamage: Math.floor(raw), tickMs: 1000 }, "f64+integer", "reference_formula", {
-      note: "drowning is absent in the native runtime; breathMul/breathAdd are D3 effect stats and receivedHit is the shared damage path.",
-      currentL2SoloBehavior: "no water-zone loader/state/timer in l2-server; 189 water zones are unread.",
+      note: "drowning duration and tick damage follow C4 breathMul/breathAdd stats; native l2-server loads data/World/c4_water_zones.json (189 volumes) and checks water submersion and drowning in movement.rs.",
+      currentL2SoloBehavior: "loaded via data_loader::load_water_zones (189 volumes, C4 elevation-adjusted) and checked in movement.rs, fishing.rs, combat.rs, skills.rs, and siege.rs.",
     });
   }
 
@@ -719,7 +721,7 @@ function buildZonesWater(ctx) {
   ]) {
     push("zone.arena_giran", id, { x, y, z }, { inside: x >= 72496 && x <= 73472 && y >= 142272 && y <= 143248 && z >= -3850 && z <= -3350 }, "boolean+integer");
   }
-  addFile("zones-water.json", makeFile(rules, { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: ctx.JS_REF_COMMIT, methods: ["reference_formula", "reference_data_comparison"], citationIds: [] }, vectors));
+  addFile("zones-water.json", makeFile(rules, { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: ctx.JS_REF_COMMIT, methods: ["reference_formula", "reference_data_comparison"], citationIds: [], overrideNote: "Water-zone minZ/maxZ (15003, 15023) and Giran Arena Z bounds (-3850..-3350) override pinned commit b7df731ac and l2j-lisvus rev fdc7e33af5d69067b41a6ee7cc7c07fe7aa35975 to match canonical C4 elevations." }, vectors));
 }
 
 // ---- aggro detection / grace / town guard / festival ----
@@ -1854,7 +1856,7 @@ function buildArenaDuel(ctx) {
     const input = { ...buffBase, ...patch };
     push("arena.buff_eligibility", id, input, { eligible: refAutomaticArenaBuff(input) }, "boolean", "reference_formula", { currentL2SoloBehavior: nativeNote });
   }
-  addFile("arena-duel.json", makeFile(rules, { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: ctx.JS_REF_COMMIT, methods: ["reference_formula", "reference_data_comparison"], citationIds: [] }, vectors));
+  addFile("arena-duel.json", makeFile(rules, { generator: "verification/c4/gen-oracle-vectors.mjs", referenceCommit: ctx.JS_REF_COMMIT, methods: ["reference_formula", "reference_data_comparison"], citationIds: [], overrideNote: "Giran Arena Z bounds (-3850..-3350) override pinned commit b7df731ac (-3800..-3600) to match canonical C4 giran_pvp_battle and adjacent giran_pvp_peace1..4 Z bounds." }, vectors));
 }
 
 // ---- D5: party / loot / command channel ----

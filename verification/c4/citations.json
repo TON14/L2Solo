@@ -7345,7 +7345,7 @@
       ]
     },
     "oracle-vectors/arena-duel.json": {
-      "sha256": "cc0e31f9291cd89e9fc9250c33db5d80e65cc48918eeb077d3ac2f03b290390c",
+      "sha256": "1e230d58efb48c41d7d499ca4cdedcfc975d43cb2fc3d5afbf7bac61e0c5e213",
       "rules": [
         "arena.giran_zone",
         "arena.duel_state_machine",
@@ -9268,7 +9268,7 @@
       ]
     },
     "oracle-vectors/zones-water.json": {
-      "sha256": "fd5774de600cb73f9f0483f63ec2d7f5d74c5d4b3a8d7f7176238694cabc04c2",
+      "sha256": "6b18a6bf1a6aad25ab8caea228d8b2edc2625384e52dc96b28c8cb6400d0a4e3",
       "rules": [
         "zone.town_peace_containment",
         "zone.peace_attack_refusal",

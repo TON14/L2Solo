@@ -1,6 +1,8 @@
 {
   "source": "https://gitlab.com/TheDnR/l2j-lisvus/-/raw/fdc7e33af5d69067b41a6ee7cc7c07fe7aa35975/datapack/data/zones/waterZones.xml",
   "revision": "fdc7e33af5d69067b41a6ee7cc7c07fe7aa35975",
+  "c4ElevationAdjusted": true,
+  "elevationRevisionNote": "Base XY footprints from l2j-lisvus waterZones.xml (rev fdc7e33af5d69067b41a6ee7cc7c07fe7aa35975); minZ/maxZ adjusted to canonical C4 water surface and dungeon-entrance shaft elevations (raises 172 volumes by +30u and aligns 17 Cuboid shafts to submerged pool and floor geodata).",
   "zones": [
     {"id":15000,"shape":"NPoly","minX":-131072,"maxX":-98304,"minY":98304,"maxY":131072,"minZ":-4780,"maxZ":-3780},
     {"id":15001,"shape":"NPoly","minX":-131072,"maxX":-98304,"minY":131072,"maxY":163840,"minZ":-4780,"maxZ":-3780},

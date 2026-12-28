@@ -28,7 +28,8 @@
       "l2solo-rust-siege-catalog",
       "lisvus-arena-zone",
       "lisvus-arena-zones"
-    ]
+    ],
+    "overrideNote": "Giran Arena Z bounds (-3850..-3350) override pinned commit b7df731ac (-3800..-3600) to match canonical C4 giran_pvp_battle and adjacent giran_pvp_peace1..4 Z bounds."
   },
   "vectors": [
     {
