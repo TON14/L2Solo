@@ -448,6 +448,7 @@ mod batch_329_357;
 mod batch_330_334;
 mod batch_337_348;
 mod batch_340_378;
+mod batch_359_386;
 mod batch_373;
 mod batch_385_635;
 mod batch_426_fishing;
@@ -470,6 +471,7 @@ pub fn all_ids() -> Vec<i32> {
             + batch_330_334::IDS.len()
             + batch_337_348::IDS.len()
             + batch_340_378::IDS.len()
+            + batch_359_386::IDS.len()
             + batch_373::IDS.len()
             + batch_385_635::IDS.len()
             + batch_426_fishing::IDS.len()
@@ -488,6 +490,7 @@ pub fn all_ids() -> Vec<i32> {
     ids.extend_from_slice(batch_330_334::IDS);
     ids.extend_from_slice(batch_337_348::IDS);
     ids.extend_from_slice(batch_340_378::IDS);
+    ids.extend_from_slice(batch_359_386::IDS);
     ids.extend_from_slice(batch_373::IDS);
     ids.extend_from_slice(batch_385_635::IDS);
     ids.extend_from_slice(batch_426_fishing::IDS);
@@ -509,6 +512,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
         .or_else(|| batch_330_334::meta(id))
         .or_else(|| batch_337_348::meta(id))
         .or_else(|| batch_340_378::meta(id))
+        .or_else(|| batch_359_386::meta(id))
         .or_else(|| batch_373::meta(id))
         .or_else(|| batch_385_635::meta(id))
         .or_else(|| batch_426_fishing::meta(id))
@@ -523,6 +527,8 @@ pub fn attack_npcs(id: i32) -> &'static [i32] {
         batch_234_247::attack_npcs(id)
     } else if batch_337_348::IDS.contains(&id) {
         batch_337_348::attack_npcs(id)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::attack_npcs(id)
     } else {
         &[]
     }
@@ -549,6 +555,8 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         batch_337_348::event_npcs(id, event)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::event_npcs(id, event)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::event_npcs(id, event)
     } else if batch_373::IDS.contains(&id) {
         batch_373::event_npcs(id, event)
     } else if batch_385_635::IDS.contains(&id) {
@@ -589,6 +597,8 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
         batch_337_348::can_talk(id, ctx)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::can_talk(id, ctx)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::can_talk(id, ctx)
     } else if batch_373::IDS.contains(&id) {
         batch_373::can_talk(id, ctx)
     } else if batch_385_635::IDS.contains(&id) {
@@ -634,6 +644,8 @@ pub fn on_event(
         batch_337_348::on_event(id, ctx, event, rng)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::on_event(id, ctx, event, rng)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::on_event(id, ctx, event, rng)
     } else if batch_373::IDS.contains(&id) {
         batch_373::on_event(id, ctx, event, rng)
     } else if batch_385_635::IDS.contains(&id) {
@@ -679,6 +691,8 @@ pub fn on_talk(
         batch_337_348::on_talk(id, ctx, npc_id)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::on_talk(id, ctx, npc_id, rng)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::on_talk(id, ctx, npc_id)
     } else if batch_373::IDS.contains(&id) {
         batch_373::on_talk(id, ctx, npc_id)
     } else if batch_385_635::IDS.contains(&id) {
@@ -709,6 +723,8 @@ pub fn on_attack(
         batch_234_247::on_attack(id, ctx, npc_id, damage)
     } else if batch_337_348::IDS.contains(&id) {
         batch_337_348::on_attack(id, ctx, npc_id, damage, rng)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::on_attack(id, ctx, npc_id, damage, rng)
     } else {
         MidQuestOutcome::none()
     }
@@ -740,6 +756,8 @@ pub fn on_kill(
         batch_337_348::on_kill(id, ctx, npc_id, rng)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::on_kill(id, ctx, npc_id, rng)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::on_kill(id, ctx, npc_id, rng)
     } else if batch_373::IDS.contains(&id) {
         batch_373::on_kill(id, ctx, npc_id, rng)
     } else if batch_385_635::IDS.contains(&id) {
@@ -780,6 +798,8 @@ pub fn on_abort(id: i32, ctx: &MidQuestContext) -> MidQuestOutcome {
         batch_337_348::on_abort(id, ctx)
     } else if batch_340_378::IDS.contains(&id) {
         batch_340_378::on_abort(id, ctx)
+    } else if batch_359_386::IDS.contains(&id) {
+        batch_359_386::on_abort(id, ctx)
     } else if batch_373::IDS.contains(&id) {
         batch_373::on_abort(id, ctx)
     } else if batch_385_635::IDS.contains(&id) {
@@ -808,13 +828,13 @@ mod tests {
     }
 
     #[test]
-    fn all_132_mid_quests_have_unique_ids_and_valid_meta() {
+    fn all_mid_quests_have_unique_ids_and_valid_meta() {
         let ids = all_ids();
-        assert_eq!(ids.len(), 132);
+        assert_eq!(ids.len(), 145);
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 132);
+        assert_eq!(sorted.len(), 145);
         for id in ids {
             let m = meta(id).expect("meta must exist for listed mid quest");
             assert_eq!(m.id, id);

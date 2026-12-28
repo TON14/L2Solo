@@ -157,7 +157,7 @@
       },
       "expected": {
         "liveDeclarativeQuestsRuntimeCovered": 41,
-        "activeQuestsTotal": 252,
+        "activeQuestsTotal": 308,
         "activeQuestsUnchecked": 0,
         "strongTypeBindingsValueAudited": 854,
         "spawnTemplateRowsCountAudited": 4614,
