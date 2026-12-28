@@ -2619,7 +2619,7 @@ mod q344 {
                     0,
                     0,
                     QuestStatus::Started,
-                    cond_map(5),
+                    vars_with(ctx, &[("cond", "5".to_owned())]),
                 ));
                 out.with_html(page(
                     "Sir Kristof Rodemai",
@@ -2645,7 +2645,7 @@ mod q344 {
                     0,
                     0,
                     QuestStatus::Started,
-                    cond_map(6),
+                    vars_with(ctx, &[("cond", "6".to_owned())]),
                 ));
                 out.with_html(page(
                     "Duelist Kaien",
@@ -2669,7 +2669,7 @@ mod q344 {
                     0,
                     0,
                     QuestStatus::Started,
-                    cond_map(7),
+                    vars_with(ctx, &[("cond", "7".to_owned())]),
                 ));
                 out.with_html(page(
                     "High Prefect Garvarentz",
@@ -2693,7 +2693,7 @@ mod q344 {
                     0,
                     0,
                     QuestStatus::Started,
-                    cond_map(8),
+                    vars_with(ctx, &[("cond", "8".to_owned())]),
                 ));
                 out.with_html(page(
                     "High Priest Orven",
@@ -4750,6 +4750,27 @@ mod tests {
         c344.variables.insert("cond".to_owned(), "3".to_owned());
         c344.variables.insert("saved".to_owned(), "100".to_owned());
         assert_eq!(step_of(&on_event(344, &c344, "claim_relic", &mut fixed_rng(0.1))).gives, vec![(4270, 1)]);
+        for (relic_npc, relic_item, expected_cond, expected_gives) in [
+            (7756, 4270, "5", vec![(57, 6500)]),
+            (7623, 4271, "6", vec![(57, 5000), (4044, 1)]),
+            (7704, 4272, "7", vec![(57, 5000), (4043, 1)]),
+            (7857, 4273, "8", vec![(57, 5000), (4042, 1)]),
+        ] {
+            let mut rctx = started_ctx(48, 0, relic_npc, 4);
+            rctx.variables.insert("saved".to_owned(), "100".to_owned());
+            rctx.item_counts.insert(relic_item, 1);
+            let handin_out = on_talk(344, &rctx, relic_npc, &mut fixed_rng(0.0));
+            let handin = step_of(&handin_out);
+            assert_eq!(handin.variables.get("cond").map(String::as_str), Some(expected_cond));
+            assert_eq!(handin.variables.get("saved").map(String::as_str), Some("100"));
+            let mut bctx = started_ctx(48, 0, 7754, expected_cond.parse().unwrap());
+            bctx.variables = handin.variables.clone();
+            let bonus_out = on_event(344, &bctx, "claim_bonus", &mut fixed_rng(0.0));
+            let bonus = step_of(&bonus_out);
+            assert_eq!(bonus.gives, expected_gives);
+            assert_eq!(bonus.variables.get("cond").map(String::as_str), Some("1"));
+            assert_eq!(bonus.variables.get("saved").map(String::as_str), Some("0"));
+        }
 
         // Q345 bones -> Xenovia -> Medium Jar -> Dorothy finish
         let mut c345 = started_ctx(35, 0, 7912, 2);
