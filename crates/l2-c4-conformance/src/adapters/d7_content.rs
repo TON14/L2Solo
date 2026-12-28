@@ -1565,7 +1565,7 @@ pub(crate) fn npc_spawn_catalogue_integrity(vector: &Value) -> Outcome {
                 Ok(a) => a,
                 Err(e) => return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}")),
             };
-            let mut ssq_templates = prod_templates.clone();
+            let mut ssq_templates = prod_templates;
             if let Err(e) = load_seven_signs_npcs(&snap.data_dir, &mut ssq_templates, &[]) {
                 return Outcome::Unsupported(format!("npc.spawn_catalogue_integrity: {e:?}"));
             }

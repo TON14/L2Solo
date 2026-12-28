@@ -2643,7 +2643,7 @@ mod tests {
             );
             let mut s = ConnSession::new([0; 8]);
             s.phase = ConnPhase::InWorld;
-            s.username = Some(third.username.clone());
+            s.username = Some(third.username);
             s.actor = Some(view);
             s.party_id = Some(p3);
             state.sessions.get_mut(&c1).unwrap().party_id = Some(p3);

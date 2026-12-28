@@ -5700,7 +5700,7 @@ mod tests {
         assert_eq!(decoded_seed.manor_id, 3);
         assert_eq!(decoded_seed.entries.len(), 1);
         assert_eq!(decoded_seed.entries[0].reward2_id, 1878);
-        let mut bad_seed = seed_pkt.clone();
+        let mut bad_seed = seed_pkt;
         bad_seed[24] = 2; // slot 2 reward count != 1 must be rejected
         assert!(decode_ex_show_seed_setting(&bad_seed).is_err());
 
@@ -5725,7 +5725,7 @@ mod tests {
         );
         let decoded_crop = decode_ex_show_crop_setting(&crop_pkt).expect("valid crop setting");
         assert_eq!(decoded_crop.entries[0].reward2_id, 1878);
-        let mut bad_crop = crop_pkt.clone();
+        let mut bad_crop = crop_pkt;
         bad_crop[24] = 2;
         assert!(decode_ex_show_crop_setting(&bad_crop).is_err());
 

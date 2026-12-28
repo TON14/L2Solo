@@ -5214,7 +5214,7 @@ mod tests {
             npc_id,
             super::super::npc_world::NpcInstance {
                 id: npc_id,
-                template: tmpl.clone(),
+                template: Arc::clone(&tmpl),
                 blueprint: None,
                 head: 0,
                 dead: false,
