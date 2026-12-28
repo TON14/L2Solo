@@ -2524,7 +2524,7 @@ pub(crate) fn load_quests(data_dir: &Path) -> Result<QuestsDump, String> {
                         attack_npcs: sort_dedup_i32(m.attack_npcs.to_vec()),
                         reward_items: Vec::new(),
                         awards_exp_sp: None,
-                        client_journal: !matches!(id, 201..=208 | 255),
+                        client_journal: true,
                     },
                 );
             }
@@ -7224,8 +7224,8 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
     );
 
     // =========================================================================
-    // 24 FIXED ledger IDs (20 genuine compiled pure-core/catalog checks + 4
-    // runtime-only/unmapped IDs reported honestly as false without fabrication)
+    // 24 FIXED ledger IDs (17 genuine compiled pure-core/catalog checks + 7
+    // runtime-only/constant-only IDs reported honestly as false)
     // =========================================================================
 
     for id in ["P1-16", "NEW-1.13b", "NEW-2.12", "NEW-2.14"] {
@@ -7233,6 +7233,14 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
             id,
             false,
             "unmapped_in_pure_core: rule semantics live outside l2-*-core catalog; verify via live server oracle".to_string(),
+        );
+    }
+
+    for id in ["NEW-2.6", "NEW-3.1", "NEW-4.3"] {
+        record(
+            id,
+            false,
+            "unmapped_in_pure_core: constant-only check (no pure-core predicate yet); verify via live server oracle".to_string(),
         );
     }
 
@@ -7406,17 +7414,6 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         format!("perfect={sh_perf:.5} succeed={sh_succ:.5} block_first_ok={n111_ok}"),
     );
 
-    // NEW-2.6: Pet hunger threshold, hungry combat stat %, and corpse vanish duration.
-    let hunger_pct = l2_c4_rules_core::PET_HUNGER_THRESHOLD_PCT;
-    let hungry_stat_pct = l2_c4_rules_core::PET_HUNGRY_COMBAT_STAT_PCT;
-    let corpse_ms = l2_c4_rules_core::pet_rules::PET_CORPSE_VANISH_MS;
-    let n26_ok = hunger_pct == 55 && hungry_stat_pct == 50 && corpse_ms == 1_200_000;
-    record(
-        "NEW-2.6",
-        n26_ok,
-        format!("hunger_pct={hunger_pct} hungry_stat_pct={hungry_stat_pct} corpse_ms={corpse_ms}"),
-    );
-
     // NEW-2.9: Beast Soulshot / Spiritshot / Blessed Spiritshot item-skill mappings.
     let ss_6645 = l2_items_core::item_skills::resolve(6645).map(|d| d.skill_id);
     let sps_6646 = l2_items_core::item_skills::resolve(6646).map(|d| d.skill_id);
@@ -7427,13 +7424,6 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         n29_ok,
         format!("6645={ss_6645:?} 6646={sps_6646:?} 6647={bsps_6647:?}"),
     );
-
-    // NEW-3.1: Clan warehouse withdrawal privilege bit (CP_CL_VIEW_WAREHOUSE = 0x04).
-    let wh_bit = l2_clan_core::lifecycle::CLAN_PRIV_VIEW_WAREHOUSE;
-    let n31_ok = wh_bit == 4
-        && (l2_clan_core::lifecycle::CLAN_PRIV_ALL & wh_bit) != 0
-        && (l2_clan_core::lifecycle::CLAN_PRIV_JOIN & wh_bit) == 0;
-    record("NEW-3.1", n31_ok, format!("CLAN_PRIV_VIEW_WAREHOUSE={wh_bit}"));
 
     // NEW-3.4: Clan hall regen multipliers and decoupled advance function billing spec.
     let n34_ok = l2_clan_core::clan_hall::evaluate_clan_hall_regen("hp", 20) == (Some(700), 1.2, 0)
@@ -7509,11 +7499,6 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         && !l2_hot_world_core::npc_ai::raid_target_unreachable(false, 0.0, 4_999)
         && l2_hot_world_core::npc_ai::raid_target_unreachable(false, 0.0, 5_000);
     record("NEW-4.2", n42_ok, format!("raid_leash_and_unreachable_ok={n42_ok}"));
-
-    // NEW-4.3: Raid healer threshold (< 50% HP).
-    let healer_thr = l2_hot_world_core::npc_ai::RAID_HEALER_HP_THRESHOLD;
-    let n43_ok = (healer_thr - 0.50).abs() < 1e-6;
-    record("NEW-4.3", n43_ok, format!("RAID_HEALER_HP_THRESHOLD={healer_thr}"));
 
     // NEW-4.4: Raid boss anti-strider curse (4258:1) non-dispellable 1200s 0.5x runSpdMul.
     let sem_4258 = resolve_rule(4258, 1, "Anti Strider Slow", 0.0, 0.0, false, 1000.0);
@@ -7609,7 +7594,7 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         ),
     );
 
-    // NEW-1.8: i_target_me (368), i_transmit_m_power (1285), i_remove_m_power (1289) lack server wiring.
+    // NEW-1.8: 368 only applies NPC hate (no player forced-retarget i_target_me); 1285/1289 use dedicated seed handlers.
     let sem_368 = resolve_rule(368, 1, "Vengeance", 0.0, 30_000.0, false, 0.0);
     let sem_1285 = resolve_rule(1285, 1, "Seed of Fire", 0.0, 20_000.0, true, 0.0);
     let sem_1289 = resolve_rule(1289, 1, "Inferno", 0.0, 0.0, true, 0.0);
@@ -7617,16 +7602,16 @@ fn load_ledger_probes(skills: &[SkillDump]) -> BTreeMap<String, LedgerProbeResul
         "NEW-1.8",
         false,
         format!(
-            "runtime_gap: i_target_me(368:{:?})/i_transmit_m_power(1285:{:?})/i_remove_m_power(1289:{:?}) lack production dispatch in l2-server",
+            "runtime_gap: i_target_me player forced-retarget missing in apply_skill_aggro (368:{:?} handles NPC hate only) and generic i_transmit_m_power/i_remove_m_power dispatch unwired (1285:{:?}/1289:{:?} use dedicated seed handlers)",
             sem_368.effect, sem_1285.effect, sem_1289.effect
         ),
     );
 
-    // NEW-1.12: mp_consume_diff, 3rd-bucket reuse_delay, summon-shot/pet-food/summon-pet, crystallize, fishing mastery.
+    // NEW-1.12: mp_consume_diff, 3rd-bucket reuse_delay, summon-shot/pet-food/summon-pet, fishing mastery.
     record(
         "NEW-1.12",
         false,
-        "runtime_gap: mp_consume_diff, 3rd-bucket reuse_delay, i_summon_soul_shot/i_summon_spirit_shot/i_food_for_pet/i_summon_pet, p_crystallize, and p_fishing_mastery wiring incomplete".to_string(),
+        "runtime_gap: mp_consume_diff, 3rd-bucket reuse_delay, i_summon_soul_shot/i_summon_spirit_shot/i_food_for_pet/i_summon_pet, and p_fishing_mastery wiring incomplete".to_string(),
     );
 
     // NEW-2.13: Cubic debuff land chance uses m_atk instead of sqrt(power)/m_def*11.
@@ -9391,14 +9376,14 @@ const BOAT_DEFS: &[BoatDef] = &[
             let p = probes.get(id).unwrap_or_else(|| panic!("missing partial probe {id}"));
             assert!(!p.passed, "partial item {id} must honestly report false on current HEAD");
         }
-        for id in ["P1-16", "NEW-1.13b", "NEW-2.12", "NEW-2.14"] {
+        for id in ["P1-16", "NEW-1.13b", "NEW-2.6", "NEW-2.12", "NEW-2.14", "NEW-3.1", "NEW-4.3"] {
             let p = probes.get(id).unwrap_or_else(|| panic!("missing unmapped probe {id}"));
             assert!(!p.passed, "unmapped item {id} must honestly report false");
         }
         for id in [
-            "P1-10", "P1-11", "NEW-1.5", "NEW-1.6", "NEW-1.11", "NEW-1.13c", "NEW-2.6", "NEW-2.7",
-            "NEW-2.9", "NEW-3.1", "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2",
-            "NEW-4.3", "NEW-4.4", "NEW-4.5", "NEW-4.6", "NEW-4.7",
+            "P1-10", "P1-11", "NEW-1.5", "NEW-1.6", "NEW-1.11", "NEW-1.13c", "NEW-2.7", "NEW-2.9",
+            "NEW-3.4", "NEW-3.10", "NEW-3.11", "NEW-4.1", "NEW-4.2", "NEW-4.4", "NEW-4.5",
+            "NEW-4.6", "NEW-4.7",
         ] {
             let p = probes.get(id).unwrap_or_else(|| panic!("missing fixed probe {id}"));
             assert!(p.passed, "fixed probe {id} failed: {}", p.detail);
