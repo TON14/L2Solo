@@ -854,6 +854,26 @@ pub(super) fn apply_damage_to_npc_from_party_companion(
     )
 }
 
+/// C4 direct-damage hate scaling (`ATTACKED`): `damage * 100 / (npc_level + 7)`.
+#[inline]
+pub(super) fn scaled_direct_damage_hate(damage: i32, npc_level: i32) -> f64 {
+    if damage <= 0 {
+        return 0.0;
+    }
+    let denom = f64::from(npc_level.max(1).saturating_add(7));
+    (f64::from(damage) * 100.0) / denom
+}
+
+/// C4 social-assist hate scaling (`CLAN_ATTACKED`): `damage * 30 / (helper_level + 7)`.
+#[inline]
+pub(super) fn scaled_social_assist_hate(damage: i32, helper_level: i32) -> f64 {
+    if damage <= 0 {
+        return 0.0;
+    }
+    let denom = f64::from(helper_level.max(1).saturating_add(7));
+    (f64::from(damage) * 30.0) / denom
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_damage_to_npc(
     state: &mut WorldState,
@@ -872,6 +892,7 @@ fn apply_damage_to_npc(
         is_killable,
         is_attackable,
         is_raid_boss,
+        npc_level,
         corpse_time_ms,
         blueprint,
         npc_self_id,
@@ -886,6 +907,7 @@ fn apply_damage_to_npc(
             npc.template.is_killable(),
             npc.template.is_attackable(),
             npc.template.raid_boss,
+            npc.template.level.max(1),
             npc.template.corpse_time_ms,
             npc.blueprint.clone(),
             npc.template.self_id,
@@ -1287,9 +1309,10 @@ fn apply_damage_to_npc(
     }
 
     if is_attackable && !super::siege::is_passive_siege_structure(state, npc_id) {
+        let direct_hate = scaled_direct_damage_hate(hp_lost, npc_level);
         let best_target = state
             .npc_world
-            .record_npc_hate(npc_id, attacker_id, f64::from(hp_lost));
+            .record_npc_hate(npc_id, attacker_id, direct_hate);
         if let Some(best) = best_target {
             if let Some(npc) = state.npc_world.npcs.get_mut(&npc_id) {
                 if let Some(c) = npc.combat.as_mut() {
@@ -1308,7 +1331,7 @@ fn apply_damage_to_npc(
         // Non-lethal hit: raid boss alerts its escort minions; minion alerts its boss + siblings.
         alert_raid_group(state, npc_id, attacker_id, now_ms, outbound);
         // Non-lethal hit: same-clan idle helpers inside `clan.helpRadius` join.
-        notify_social_aggro(state, npc_id, attacker_id, now_ms, outbound);
+        notify_social_aggro_with_damage(state, npc_id, attacker_id, hp_lost, now_ms, outbound);
     }
 
     hp_lost
@@ -3888,6 +3911,17 @@ pub(super) fn notify_social_aggro(
     now_ms: u64,
     outbound: &mut Vec<OutboundCmd>,
 ) {
+    notify_social_aggro_with_damage(state, attacked_npc_id, attacker_id, 0, now_ms, outbound);
+}
+
+pub(super) fn notify_social_aggro_with_damage(
+    state: &mut WorldState,
+    attacked_npc_id: u32,
+    attacker_id: u32,
+    damage: i32,
+    now_ms: u64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
     let Some((attacked_clan, help_radius, ax, ay, az)) = ({
         let npc = state.npc_world.npcs.get(&attacked_npc_id);
         npc.and_then(|npc| {
@@ -3986,7 +4020,33 @@ pub(super) fn notify_social_aggro(
         ) {
             continue;
         }
-        enter_npc_combat(state, helper_id, effective_attacker, now_ms, outbound);
+        let social_hate = if damage > 0 {
+            let helper_level = state
+                .npc_world
+                .npcs
+                .get(&helper_id)
+                .map(|n| n.template.level.max(1))
+                .unwrap_or(1);
+            scaled_social_assist_hate(damage, helper_level)
+        } else {
+            0.0
+        };
+        if social_hate > 0.0 {
+            let _ = state
+                .npc_world
+                .record_npc_hate(helper_id, effective_attacker, social_hate);
+            enter_npc_combat_impl(
+                state,
+                helper_id,
+                effective_attacker,
+                now_ms,
+                outbound,
+                true,
+                true,
+            );
+        } else {
+            enter_npc_combat(state, helper_id, effective_attacker, now_ms, outbound);
+        }
     }
 }
 
@@ -5784,6 +5844,8 @@ fn apply_sa_distrust_proc(
         state,
         caster_id,
         target_id,
+        proc_def.skill_id as i32,
+        proc_def.level,
         magic,
         &proc_def.semantic,
         magic_level,
@@ -13997,5 +14059,71 @@ fn skill_overhit_kill_grants_bonus_exp_system_message_and_consumes_context() {
             assert!(!super::skills::apply_sa_heal_percent_proc(&real_wd, &store, &mut state, player_id, 100.0, now_ms, &mut out));
             assert_eq!(state.hot_world.get_entity(player_id).unwrap().hp, 200.0);
         }
+    }
+
+    #[test]
+    fn c4_direct_and_social_aggro_hate_scaling_keeps_damage_contrib_raw() {
+        assert_eq!(scaled_direct_damage_hate(0, 10), 0.0);
+        assert_eq!(scaled_direct_damage_hate(-5, 10), 0.0);
+        assert_eq!(scaled_social_assist_hate(0, 10), 0.0);
+        assert_eq!(scaled_social_assist_hate(-5, 10), 0.0);
+        assert!((scaled_direct_damage_hate(100, 13) - 500.0).abs() < 1e-9);
+        assert!((scaled_social_assist_hate(100, 13) - 150.0).abs() < 1e-9);
+
+        let (_wd, _store, mut state, player_id, gremlin_id, helper_id) =
+            test_world_state_seeded(1000.0, 1, 0, 0, 13);
+        let set_level = |st: &mut WorldState, id: u32, lv: i32| {
+            let npc = st.npc_world.npcs.get_mut(&id).unwrap();
+            let mut tmpl = (*npc.template).clone();
+            tmpl.kind = "Monster".to_string();
+            tmpl.level = lv;
+            npc.template = Arc::new(tmpl);
+        };
+        set_level(&mut state, gremlin_id, 13);
+        set_level(&mut state, helper_id, 43);
+        set_npc_clan(&mut state, gremlin_id, "Goblin", 600.0);
+        set_npc_clan(&mut state, helper_id, "Goblin", 600.0);
+        state.hot_world.set_position(gremlin_id, 100.0, 100.0, -200.0);
+        state.aoi_grid.upsert(gremlin_id, 100.0, 100.0);
+        state.hot_world.set_position(helper_id, 200.0, 100.0, -200.0);
+        state.aoi_grid.upsert(helper_id, 200.0, 100.0);
+        state.npc_world.social_assist_spawn_at_ms.insert(helper_id, 0);
+
+        // Negative control: while helper is inside 7s social-assist grace, only attacked mob receives scaled hate.
+        let mut out = Vec::new();
+        apply_damage(&mut state, player_id, gremlin_id, 100, 6_999, &mut out);
+        let direct_hate = state.npc_world.get_npc_hate(gremlin_id, player_id);
+        assert!(
+            (direct_hate - 500.0).abs() < 1e-9,
+            "direct hit hate must be 100 * 100 / (13 + 7) = 500, got {direct_hate}"
+        );
+        assert_eq!(
+            state.npc_world.get_npc_hate(helper_id, player_id),
+            0.0,
+            "helper inside 7s grace must gain zero hate"
+        );
+        let contrib = state
+            .npc_world
+            .npc_damage_contrib
+            .get(&gremlin_id)
+            .and_then(|m| m.get(&player_id))
+            .map(|c| c.0)
+            .unwrap_or(0.0);
+        assert!(
+            (contrib - 100.0).abs() < 1e-9,
+            "loot/EXP damage contribution must remain raw hp_lost=100, got {contrib}"
+        );
+
+        // Positive control: past 7s grace, social helper (lv43) gains 100 * 30 / (43 + 7) = 60.0 (no extra +1.0 engage point).
+        apply_damage(&mut state, player_id, gremlin_id, 100, 7_000, &mut out);
+        assert!(
+            (state.npc_world.get_npc_hate(gremlin_id, player_id) - 1000.0).abs() < 1e-9,
+            "second hit must bring direct hate to 1000.0"
+        );
+        let helper_hate = state.npc_world.get_npc_hate(helper_id, player_id);
+        assert!(
+            (helper_hate - 60.0).abs() < 1e-9,
+            "social assist hate must be 100 * 30 / (43 + 7) = 60.0, got {helper_hate}"
+        );
     }
 }

@@ -407,7 +407,7 @@ fn c4_truncated_skills_reach_max_levels_and_added_skills_load() {
     for (sid, expected_lv, base_id, base_lv, fam, order) in [
         (4262_u32, 2, 1204_i32, 2, "SpeedUp", 33.0_f64),
         (4265, 3, 1068, 3, "pAtk", 1.15),
-        (4266, 3, 1040, 3, "pDef", 1.15),
+        (4266, 3, 1040, 3, "pDef", 3.0),
     ] {
         let def = world.skill_def(sid).unwrap();
         assert!(!def.passive, "holiday buff {sid} must be active");

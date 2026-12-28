@@ -48,6 +48,8 @@ const CONSOLE_ACTOR_HIT: i32 = 35;
 const CONSOLE_USED_SKILL: i32 = 46;
 const CONSOLE_INCORRECT_TARGET: i32 = 109;
 const SYSMSG_S1_S2: i32 = 614;
+/// C4 `SystemMessageId`: `Resurrection has already been proposed.`
+const SYSMSG_RESURRECTION_ALREADY_PROPOSED: i32 = 1513;
 /// C4 `SystemMessageId::CANT_SEE_TARGET` ("Cannot see target.").
 const SYSMSG_CANT_SEE_TARGET: i32 = 181;
 const MAGIC_LAUNCH_LEAD_THRESHOLD_MS: u64 = 420;
@@ -5535,6 +5537,8 @@ fn apply_skill_aggro(
                             state,
                             player_id,
                             tid,
+                            cast.skill_id as i32,
+                            cast.skill_level,
                             cast.magic_skill,
                             sem,
                             level_magic_level,
@@ -5635,6 +5639,8 @@ fn apply_skill_aggro(
                         state,
                         player_id,
                         effect_tid,
+                        cast.skill_id as i32,
+                        cast.skill_level,
                         cast.magic_skill,
                         sem,
                         level_magic_level,
@@ -5678,6 +5684,8 @@ fn apply_skill_aggro(
                         state,
                         player_id,
                         tid,
+                        cast.skill_id as i32,
+                        cast.skill_level,
                         cast.magic_skill,
                         sem,
                         level_magic_level,
@@ -7225,12 +7233,7 @@ fn offer_resurrection_confirm_dlg(
     };
     if !accepted {
         if let Some(&caster_conn) = state.char_to_conn.get(&i64::from(caster_id)) {
-            let msg = encode_console_text(
-                SYSMSG_S1_S2,
-                &[ConsoleParam::Text(
-                    "Resurrection has already been proposed.",
-                )],
-            );
+            let msg = encode_console_text(SYSMSG_RESURRECTION_ALREADY_PROPOSED, &[]);
             queue_send(&mut state.sessions, caster_conn, &msg, outbound);
         }
         return;
@@ -7865,7 +7868,7 @@ mod tests {
         let now = state.wall_clock.now_ms();
 
         // 1. 100% poison resist: the land roll fails, no effect is stored and the
-        // caster receives ConsoleText 158 (attack failed).
+        // caster receives SystemMessage 139 ($c1 has resisted your $s2.).
         inject_npc_effect(&mut state, mob_id, vec![("poisonResist", 100.0)], vec![]);
         state.npc_world.rng = CombatRng::new(1);
         let mut out = Vec::new();
@@ -7880,9 +7883,29 @@ mod tests {
             "resisted poison must not be applied"
         );
         let pkts = packets_of(&out);
+        let expected_npc_name = state.npc_world.npcs.get(&mob_id).unwrap().template.name.clone();
         assert!(
-            pkts.iter().any(|p| p[0] == 0x64 && PacketReader::new(p).read_d().unwrap() == 158),
-            "caster must get ConsoleText 158 on a resisted effect"
+            pkts.iter().any(|p| {
+                if p[0] != 0x64 {
+                    return false;
+                }
+                let mut r = PacketReader::new(p);
+                let msg_id = r.read_d().unwrap_or(0);
+                let argc = r.read_d().unwrap_or(0);
+                let p0_kind = r.read_d().unwrap_or(-1);
+                let p0_name = r.read_s().unwrap_or_default();
+                let p1_kind = r.read_d().unwrap_or(-1);
+                let p1_sid = r.read_d().unwrap_or(0);
+                let p1_slv = r.read_d().unwrap_or(0);
+                msg_id == 139
+                    && argc == 2
+                    && p0_kind == 0
+                    && p0_name == expected_npc_name
+                    && p1_kind == 4
+                    && p1_sid == 129
+                    && p1_slv == 1
+            }),
+            "caster must get SystemMessage 139 (target, skill 129 lv1) on a resisted effect"
         );
 
         // 2. Positive control: a vulnerable target lands; Poison 129 Lv1 ticks
@@ -9669,6 +9692,7 @@ mod tests {
         let mut lethal_cast = drain_cast(mob_id, 10.0);
         lethal_cast.skill_id = 344;
         lethal_cast.magic_skill = false;
+        lethal_cast.uses_magic_formula = false;
         lethal_cast.is_drain_skill = false;
         lethal_cast.is_damage_skill = true;
         lethal_cast.magic_level = 76.0;
@@ -10463,6 +10487,16 @@ mod tests {
             "aura AoE hitting a flagged secondary player must PvP-flag the caster"
         );
         // Open Giran Arena PvP (white players, no active duel) includes both opponent and opponent's summon.
+        // Revive the reused mob_id first because the preceding aura_dmg test hit it in the field.
+        if let Some(npc) = state.npc_world.npcs.get_mut(&summon_id) {
+            npc.dead = false;
+        }
+        if let Some(snap) = state.hot_world.get_entity(summon_id) {
+            let _ = state.hot_world.set_flags(summon_id, snap.flags | FLAG_ALIVE);
+            let _ = state
+                .hot_world
+                .set_vitals(summon_id, snap.max_hp, snap.max_hp, snap.mp, snap.max_mp, 0.0, 0.0);
+        }
         state.sessions.get_mut(&ally_conn).unwrap().pvp_flag_until_ms = 0;
         let _ = state.hot_world.set_position(player_id, 73_000.0, 142_620.0, -3_700.0);
         let _ = state.hot_world.set_position(ally, 73_000.0, 142_660.0, -3_700.0);
@@ -12004,7 +12038,7 @@ mod tests {
                         .is_some_and(|b| {
                             b.len() >= 5
                                 && b[0] == 0x64
-                                && i32::from_le_bytes([b[1], b[2], b[3], b[4]]) == 158
+                                && i32::from_le_bytes([b[1], b[2], b[3], b[4]]) == 139
                         }),
                     _ => false,
                 })
@@ -12544,6 +12578,8 @@ mod tests {
                     &mut state,
                     caster_id,
                     target_id,
+                    seed_id as i32,
+                    1,
                     true,
                     &sem,
                     lv.magic_level,
@@ -12572,6 +12608,8 @@ mod tests {
                 &mut state,
                 caster_id,
                 target_id,
+                1201,
+                1,
                 true,
                 &root_sem,
                 root_lv.magic_level,
@@ -12924,6 +12962,7 @@ mod tests {
         let mut lethal_cast = drain_cast(victim, 10.0);
         lethal_cast.skill_id = 344;
         lethal_cast.magic_skill = false;
+        lethal_cast.uses_magic_formula = false;
         lethal_cast.is_drain_skill = false;
         lethal_cast.is_damage_skill = true;
         lethal_cast.lethal = Some(l2_skills_core::skill_rules::LethalDef::KillChance(6.0));
@@ -12986,6 +13025,7 @@ mod tests {
         let mut lethal_cast = drain_cast(victim, 50.0);
         lethal_cast.skill_id = 344;
         lethal_cast.magic_skill = false;
+        lethal_cast.uses_magic_formula = false;
         lethal_cast.is_drain_skill = false;
         lethal_cast.is_damage_skill = true;
         lethal_cast.is_enemy_target = true;
@@ -13219,5 +13259,54 @@ mod tests {
             (snap_after.x.round() as i32, snap_after.y.round() as i32, snap_after.z.round() as i32),
             (83_378, 147_999, -3_400)
         );
+    }
+
+    #[test]
+    fn duplicate_resurrect_offer_emits_sysmsg_1513_and_better_offer_replaces() {
+        let (world_data, store, mut state, caster_id, _mob_id) = mystic_test_world(1000.0, 50);
+        let dead_id = add_second_player(&mut state, &store, &world_data, 2, "HeadlessDeadRes", 1000.0, 0.0);
+        let dead_conn = *state.char_to_conn.get(&i64::from(dead_id)).unwrap();
+        let now = state.wall_clock.now_ms();
+        let flags = state.hot_world.get_entity(dead_id).unwrap().flags;
+        let _ = state.hot_world.set_flags(dead_id, flags & !FLAG_ALIVE);
+        let mut out = Vec::new();
+
+        // First offer (50%) sends ConfirmDlg (0xed).
+        offer_resurrection_confirm_dlg(&mut state, caster_id, dead_id, 50.0, now, &mut out);
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(c, f) if *c == dead_conn && f.get(2) == Some(&0xed))),
+            "initial resurrect offer must emit ConfirmDlg (0xed)"
+        );
+
+        // Lower/equal offer (50%) is rejected with numeric SysMsg 1513 (0 params) and no ConfirmDlg.
+        out.clear();
+        offer_resurrection_confirm_dlg(&mut state, caster_id, dead_id, 50.0, now + 100, &mut out);
+        assert!(
+            out.iter().any(|cmd| match cmd {
+                OutboundCmd::Send(1, f) => l2_c4_protocol::unframe_body(f)
+                    .ok()
+                    .is_some_and(|b| {
+                        b.len() >= 9
+                            && b[0] == 0x64
+                            && i32::from_le_bytes([b[1], b[2], b[3], b[4]]) == 1513
+                            && i32::from_le_bytes([b[5], b[6], b[7], b[8]]) == 0
+                    }),
+                _ => false,
+            }),
+            "duplicate/lower resurrect offer must emit SysMsg 1513 with 0 params"
+        );
+        assert!(
+            !out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(c, f) if *c == dead_conn && f.get(2) == Some(&0xed))),
+            "rejected duplicate resurrect offer must not send ConfirmDlg"
+        );
+
+        // Positive control: strictly better offer (70%) replaces and emits ConfirmDlg (0xed).
+        out.clear();
+        offer_resurrection_confirm_dlg(&mut state, caster_id, dead_id, 70.0, now + 200, &mut out);
+        assert!(
+            out.iter().any(|cmd| matches!(cmd, OutboundCmd::Send(c, f) if *c == dead_conn && f.get(2) == Some(&0xed))),
+            "strictly better resurrect offer must emit ConfirmDlg (0xed)"
+        );
+        assert_eq!(state.sessions[&dead_conn].pending_resurrect.unwrap().restore_pct, 70.0);
     }
 }

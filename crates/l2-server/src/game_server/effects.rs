@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_console_text, encode_magic_skill_canceld,
-    encode_short_buff_status_update, encode_stop_move,
+    encode_short_buff_status_update, encode_stop_move, ConsoleParam,
 };
 use l2_c4_protocol::social_responses::encode_abnormal_status_update;
 use l2_c4_rules_core::{
@@ -32,6 +32,8 @@ use super::*;
 
 const EXPAND_INVENTORY_SKILL_ID: i32 = 1372;
 const CONSOLE_ATTACK_FAILED: i32 = 158;
+/// C4 `SystemMessageId`: `$c1 has resisted your $s2.`
+const SYSMSG_RESISTED_SKILL: i32 = 139;
 const DOT_DEFAULT_INTERVAL_MS: u64 = 3000;
 pub(super) const HOT_DEFAULT_INTERVAL_MS: u64 = 1000;
 pub(super) const RAID_CURSE_SKILL_ID: u32 = 4215;
@@ -930,15 +932,55 @@ fn emit_caster_attack_failed(state: &mut WorldState, caster_id: u32, outbound: &
     }
 }
 
+fn emit_caster_effect_resisted(
+    state: &mut WorldState,
+    caster_id: u32,
+    target_id: u32,
+    skill_id: i32,
+    skill_level: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(&caster_conn) = state.char_to_conn.get(&i64::from(caster_id)) else {
+        return;
+    };
+    let target_name = state
+        .char_to_conn
+        .get(&i64::from(target_id))
+        .and_then(|conn| state.sessions.get(conn))
+        .and_then(|s| s.actor.as_ref().map(|a| a.name.clone()))
+        .or_else(|| {
+            state
+                .npc_world
+                .npcs
+                .get(&target_id)
+                .map(|n| n.template.name.clone())
+        })
+        .unwrap_or_default();
+    let msg = encode_console_text(
+        SYSMSG_RESISTED_SKILL,
+        &[
+            ConsoleParam::Text(&target_name),
+            ConsoleParam::Skill {
+                id: skill_id,
+                level: skill_level,
+            },
+        ],
+    );
+    queue_send(&mut state.sessions, caster_conn, &msg, outbound);
+}
+
 /// Rolls an offensive effect's C4 land chance (`HitRules.effectLandChance`) and
 /// returns `true` when it lands. Self/party buffs and non-offensive effects do
-/// not roll. On a resisted roll the caster receives ConsoleText 158.
+/// not roll. On a resisted roll the caster receives SystemMessage 139
+/// (`$c1 has resisted your $s2.`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn roll_effect_land(
     world_data: &LoadedWorldData,
     state: &mut WorldState,
     caster_id: u32,
     target_id: u32,
+    skill_id: i32,
+    skill_level: i32,
     magic: bool,
     semantic: &SkillSemantic,
     level_magic_level: Option<i32>,
@@ -1029,7 +1071,14 @@ pub(super) fn roll_effect_land(
     if chance > 0.0 && chance >= roll * 100.0 {
         return true;
     }
-    emit_caster_attack_failed(state, caster_id, outbound);
+    emit_caster_effect_resisted(
+        state,
+        caster_id,
+        target_id,
+        skill_id,
+        skill_level,
+        outbound,
+    );
     false
 }
 
@@ -2535,6 +2584,8 @@ fn apply_semantic_effect_to_target_with_mastery(
         state,
         caster_id,
         target_id,
+        skill_id as i32,
+        skill_level,
         magic,
         semantic,
         magic_level,
