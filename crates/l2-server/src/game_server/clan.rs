@@ -1349,12 +1349,12 @@ pub(super) fn invite_clan_to_alliance(
             } else if at_war {
                 Err("Cannot invite a clan that is at war with an alliance member.")
             } else {
-                Ok((ally.id, ally.name, clan.id))
+                Ok((ally.id, ally.name, clan.id, clan.name))
             }
         }
     };
     match check {
-        Ok((ally_id, ally_name, inviter_clan_id)) => {
+        Ok((ally_id, ally_name, inviter_clan_id, inviter_clan_name)) => {
             if let Some(target_sess) = state.sessions.get_mut(&target_conn_id) {
                 target_sess.pending_ally_invite = Some(PendingAllyInvite {
                     ally_id,
@@ -1363,7 +1363,12 @@ pub(super) fn invite_clan_to_alliance(
                     expires_at_ms: now_ms + ALLY_INVITE_TTL_MS,
                 });
             }
-            let ask_pkt = encode_ask_join_ally(i32::try_from(char_id).unwrap_or(0), &char_name);
+            let ask_pkt = encode_ask_join_ally(
+                i32::try_from(char_id).unwrap_or(0),
+                &inviter_clan_name,
+                &ally_name,
+                &char_name,
+            );
             queue_send(&mut state.sessions, target_conn_id, &ask_pkt, outbound);
             clan_html(
                 state,

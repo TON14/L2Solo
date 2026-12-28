@@ -1281,11 +1281,13 @@ fn live_simple_wired_requests_over_tcp() {
     assert_eq!(ui[0], 0x04, "Appeared -> UserInfo");
     expect_silence_ignoring_ambient_move(&mut c, char_id as i32);
 
-    // ShowMap (0xcd) -> ShowMap (0x9d) with map 1665.
+    // ShowMap (0xcd) -> ShowMiniMap (0x9d, cdc) with map 1665 and Seven Signs period byte.
     c.send_packet(packet(0xcd, &[]));
     let map_pkt = recv_ignoring_ambient_move(&mut c, char_id as i32);
     assert_eq!(map_pkt[0], 0x9d);
-    assert_eq!(PacketReader::new(&map_pkt).read_d().unwrap(), 1665);
+    let mut mr = PacketReader::new(&map_pkt);
+    assert_eq!(mr.read_d().unwrap(), 1665);
+    let _period = mr.read_c().unwrap();
 
     // UserCommand 88 -> clan-war list system Speak (kind 10); command 0 is silent.
     c.send_packet(d_packet(0xaa, 88));
@@ -1468,7 +1470,7 @@ fn live_simple_wired_requests_over_tcp() {
         assert!(ch.items.iter().any(|i| i.id == chest_id && i.equipped));
     }
     // Unequipping chest 58 via UseItem (0x14) drops the armor-set passives; destroying it then succeeds.
-    c.send_packet(d_packet(0x14, chest_id as i32));
+    c.send_packet(dd_packet(0x14, chest_id as i32, 0));
     let after_unequip_skills = c.recv_until_opcode(0x58);
     assert_eq!(
         parse_skills_list(&after_unequip_skills),
@@ -1696,6 +1698,7 @@ fn live_walk_run_movement_matches_between_userinfo_and_charinfo_over_tcp() {
     push_d(&mut move_pkt, origin_x);
     push_d(&mut move_pkt, origin_y);
     push_d(&mut move_pkt, origin_z);
+    push_d(&mut move_pkt, 1);
     walker.send_packet(move_pkt);
     let own_move = walker.recv_until_opcode(0x01);
     assert_eq!(PacketReader::new(&own_move).read_d().unwrap(), walker_id as i32);
@@ -1873,7 +1876,11 @@ fn live_unimplemented_request_families_return_correct_guards_over_tcp() {
     }
     failed.push(d_packet(0x8a, 5)); // PetUseItem
     failed.push(dd_packet(0x8b, 5, 1)); // PetDepositItem
-    failed.push(dd_packet(0x8c, 5, 1)); // PetWithdrawItem
+    let mut pw = vec![0x8cu8];
+    push_d(&mut pw, 5);
+    push_d(&mut pw, 1);
+    push_d(&mut pw, 0);
+    failed.push(pw); // PetWithdrawItem
     {
         let mut list_buy = vec![0x91];
         push_d(&mut list_buy, 1);
@@ -2972,7 +2979,7 @@ fn live_shot_loading_manual_use_insufficient_and_relogin_over_tcp() {
     assert_eq!(shot_state(&env, char_id), (false, false, false, vec![]));
 
     // Equip Long Sword via UseItem (0x14) in place of the starter Squire's Sword.
-    c.send_packet(d_packet(0x14, lsword_id as i32));
+    c.send_packet(dd_packet(0x14, lsword_id as i32, 0));
     drain_until_quiet(&mut c);
     {
         let store = env.store.lock().unwrap();
@@ -2984,7 +2991,7 @@ fn live_shot_loading_manual_use_insufficient_and_relogin_over_tcp() {
     // Manual UseItem on 1835: consumes weapon cost 2 (10 -> 8), sets loaded,
     // sends deleteItem ItemsList/load StatusUpdate, shot SkillStarted 2039 and
     // the UseItem wrapper's UserInfo/CharInfo/ItemsList refresh.
-    c.send_packet(d_packet(0x14, soulshot_id as i32));
+    c.send_packet(dd_packet(0x14, soulshot_id as i32, 0));
     assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x1b, "manual shot use -> ItemsList");
     assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x0e, "manual shot use -> load StatusUpdate");
     let charge = recv_ignoring_ambient_move(&mut c, char_id as i32);
@@ -3001,7 +3008,7 @@ fn live_shot_loading_manual_use_insufficient_and_relogin_over_tcp() {
 
     // Manual use while the matching shot is already loaded: no consumption and
     // no charge animation, only the wrapper refresh.
-    c.send_packet(d_packet(0x14, soulshot_id as i32));
+    c.send_packet(dd_packet(0x14, soulshot_id as i32, 0));
     assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x04);
     assert_eq!(recv_ignoring_ambient_move(&mut c, char_id as i32)[0], 0x1b);
     expect_silence_ignoring_ambient_move(&mut c, char_id as i32);

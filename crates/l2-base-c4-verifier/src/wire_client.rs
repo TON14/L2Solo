@@ -1110,7 +1110,7 @@ impl C4WireClient {
     /// Sends `UseItem (0x14)`.
     pub fn use_item(&mut self, object_id: i32) -> Result<(), String> {
         let mut w = PacketWriter::new(0x14);
-        w.write_d(object_id);
+        w.write_d(object_id).write_d(0);
         self.send_packet(w)
     }
 
@@ -1146,7 +1146,8 @@ impl C4WireClient {
             .write_d(to_z)
             .write_d(from_x)
             .write_d(from_y)
-            .write_d(from_z);
+            .write_d(from_z)
+            .write_d(1);
         self.send_packet(w)
     }
 
@@ -1483,7 +1484,7 @@ impl C4WireClient {
     /// Sends `PetWithdrawItem (0x8c)`.
     pub fn pet_withdraw_item(&mut self, object_id: i32, amount: i32) -> Result<(), String> {
         let mut w = PacketWriter::new(0x8c);
-        w.write_d(object_id).write_d(amount);
+        w.write_d(object_id).write_d(amount).write_d(0);
         self.send_packet(w)
     }
 
@@ -1665,7 +1666,8 @@ impl C4WireClient {
             .write_d(dst_z)
             .write_d(src_x)
             .write_d(src_y)
-            .write_d(src_z);
+            .write_d(src_z)
+            .write_d(1);
         self.send_packet(w)
     }
 
@@ -1792,10 +1794,10 @@ impl C4WireClient {
         &mut self,
         message_id: i32,
         answer: i32,
-        requester_id: i32,
+        _requester_id: i32,
     ) -> Result<(), String> {
         let mut w = PacketWriter::new(0xc5);
-        w.write_d(message_id).write_d(answer).write_d(requester_id);
+        w.write_d(message_id).write_d(answer);
         self.send_packet(w)
     }
 

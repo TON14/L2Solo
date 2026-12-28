@@ -481,7 +481,7 @@ fn recv_user_info_with_crest(
 
 fn send_move(client: &mut RawClient, dst_x: i32, dst_y: i32, dst_z: i32, src_x: i32, src_y: i32, src_z: i32) {
     let mut buf = vec![0x01];
-    for value in [dst_x, dst_y, dst_z, src_x, src_y, src_z] {
+    for value in [dst_x, dst_y, dst_z, src_x, src_y, src_z, 1] {
         buf.extend_from_slice(&value.to_le_bytes());
     }
     client.send_packet(buf);
@@ -1242,6 +1242,7 @@ fn weight_penalty_thresholds_etc_status_stats_and_action_restrictions() {
     };
     let mut equip_weapon = vec![0x14];
     equip_weapon.extend_from_slice(&(c_weapon_id as i32).to_le_bytes());
+    equip_weapon.extend_from_slice(&0i32.to_le_bytes());
     clients[1].send_packet(equip_weapon);
     let w1_speed_updated = env.wait_until(Duration::from_millis(1000), |state| {
         let Some(conn) = state.char_to_conn.get(&w1_id).copied() else {

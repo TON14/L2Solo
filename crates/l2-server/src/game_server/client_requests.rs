@@ -16,7 +16,7 @@
 
 use l2_c4_protocol::social_responses::encode_show_board;
 use l2_c4_protocol::game_responses::{
-    encode_action_failed, encode_auto_soul_shot, encode_console_text, encode_show_map,
+    encode_action_failed, encode_auto_soul_shot, encode_console_text, encode_show_map_with_period,
     encode_social_action, encode_speak, encode_walk_and_run, ConsoleParam,
 };
 use l2_hot_world_core::{FLAG_ALIVE, FLAG_MOVING};
@@ -461,7 +461,7 @@ impl GameRuntime {
     /// Handles `FinishRotating` (`0x4b`): explicit no-op matching the reference server.
     pub(super) fn on_finish_rotating(&self) {}
 
-    /// Handles `ShowMap` (`0xcd`): replies `ShowMap` (`0x9d`) with the C4 map id.
+    /// Handles `ShowMap` (`0xcd`): replies `ShowMiniMap` (`0x9d`, `cdc`) with map id and Seven Signs period.
     pub(super) fn on_show_map(
         &self,
         state: &mut WorldState,
@@ -471,7 +471,8 @@ impl GameRuntime {
         if actor_in_world(state, conn_id).is_none() {
             return;
         }
-        let pkt = encode_show_map(SHOW_MAP_ID);
+        let period = state.sim.seven_signs.period;
+        let pkt = encode_show_map_with_period(SHOW_MAP_ID, period);
         queue_send(&mut state.sessions, conn_id, &pkt, outbound);
     }
 

@@ -244,7 +244,8 @@ fn isolated_server_exposes_live_perf_metrics_and_zero_bots() {
         .write_d(-3_100)
         .write_d(-71_300)
         .write_d(258_200)
-        .write_d(-3_100);
+        .write_d(-3_100)
+        .write_d(1);
     client.send(move_pkt.finish(false));
     let _move_echo = client.recv_until(0x01);
 

@@ -134,9 +134,22 @@ pub fn encode_ask_join_pledge(requestor_id: i32, clan_name: &str) -> Vec<u8> {
     encode_d_string(0x32, requestor_id, clan_name)
 }
 
-/// C4 Protocol 656 `AskJoinAlly` (`0xa8`): requestor object id + requestor name.
-pub fn encode_ask_join_ally(requestor_id: i32, requestor_name: &str) -> Vec<u8> {
-    encode_d_string(0xa8, requestor_id, requestor_name)
+/// C4 Protocol 656 `AskJoinAlly` (`0xa8`, `cdSSS`): requestor object id, clan name, alliance name, requestor name.
+pub fn encode_ask_join_ally(
+    requestor_id: i32,
+    requestor_clan_name: &str,
+    ally_name: &str,
+    requestor_name: &str,
+) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(
+        0xa8,
+        16 + (requestor_clan_name.len() + ally_name.len() + requestor_name.len()) * 2,
+    );
+    w.write_d(requestor_id)
+        .write_s(requestor_clan_name)
+        .write_s(ally_name)
+        .write_s(requestor_name);
+    w.finish(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,8 +222,10 @@ pub fn encode_choose_inventory_item(item_id: i32) -> Vec<u8> {
 }
 
 pub fn encode_cipher_init(xor_key: [u8; 8]) -> Vec<u8> {
+    let k0 = i32::from_le_bytes([xor_key[0], xor_key[1], xor_key[2], xor_key[3]]);
+    let k1 = i32::from_le_bytes([xor_key[4], xor_key[5], xor_key[6], xor_key[7]]);
     let mut w = PacketWriter::with_capacity(0x00, 24);
-    w.write_c(0x01).write_b(&xor_key);
+    w.write_c(0x01).write_d(k0).write_d(k1).write_d(0);
     w.finish(true)
 }
 
@@ -280,13 +295,13 @@ pub fn encode_enchant_result(result: i32) -> Vec<u8> {
     encode_single_d(0x81, result)
 }
 
+/// C4 `ExFishingStart` (`0xfe:0x0013`, `chddddd`).
 pub fn encode_ex_fishing_start(
     char_obj_id: i32,
     fish_type: i32,
     x: i32,
     y: i32,
     z: i32,
-    is_night_lure: bool,
 ) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 32);
     w.write_h(0x13)
@@ -294,8 +309,7 @@ pub fn encode_ex_fishing_start(
         .write_d(fish_type)
         .write_d(x)
         .write_d(y)
-        .write_d(z)
-        .write_c(u8::from(is_night_lure));
+        .write_d(z);
     w.finish(true)
 }
 
@@ -307,13 +321,13 @@ pub fn encode_ex_fishing_end(char_obj_id: i32, is_win: bool) -> Vec<u8> {
     w.finish(true)
 }
 
+/// C4 `ExFishingStartCombat` (`0xfe:0x0015`, `chdddcc`).
 pub fn encode_ex_fishing_start_combat(
     char_obj_id: i32,
     time_sec: i32,
     hp: i32,
     mode: u8,
     lure_type: u8,
-    is_deceptive: bool,
 ) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 24);
     w.write_h(0x15)
@@ -321,11 +335,11 @@ pub fn encode_ex_fishing_start_combat(
         .write_d(time_sec)
         .write_d(hp)
         .write_c(mode)
-        .write_c(lure_type)
-        .write_c(u8::from(is_deceptive));
+        .write_c(lure_type);
     w.finish(true)
 }
 
+/// C4 `ExFishingHpRegen` (`0xfe:0x0016`, `chdddcccd`).
 #[allow(clippy::too_many_arguments)]
 pub fn encode_ex_fishing_hp_regen(
     char_obj_id: i32,
@@ -335,7 +349,6 @@ pub fn encode_ex_fishing_hp_regen(
     good_use: u8,
     anim: u8,
     penalty: i32,
-    hp_bar_color: u8,
 ) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0xfe, 32);
     w.write_h(0x16)
@@ -345,8 +358,7 @@ pub fn encode_ex_fishing_hp_regen(
         .write_c(hp_mode)
         .write_c(good_use)
         .write_c(anim)
-        .write_d(penalty)
-        .write_c(hp_bar_color);
+        .write_d(penalty);
     w.finish(true)
 }
 
@@ -610,13 +622,18 @@ pub fn encode_char_delete_ok() -> Vec<u8> {
     encode_empty(0x23)
 }
 
+/// C4 `RestartResponse` (`0x5f`, `cdS`).
 pub fn encode_restart() -> Vec<u8> {
-    encode_single_d(0x5f, 1)
+    let mut w = PacketWriter::with_capacity(0x5f, 16);
+    w.write_d(1).write_s("");
+    w.finish(true)
 }
 
-/// Encodes `RestartResponse(ok = 0)` to deny restart inside active `no_restart` zones.
+/// Encodes `RestartResponse(ok = 0)` (`0x5f`, `cdS`) to deny restart inside active `no_restart` zones.
 pub fn encode_restart_denied() -> Vec<u8> {
-    encode_single_d(0x5f, 0)
+    let mut w = PacketWriter::with_capacity(0x5f, 16);
+    w.write_d(0).write_s("");
+    w.finish(true)
 }
 
 pub fn encode_revive(id: i32) -> Vec<u8> {
@@ -649,19 +666,31 @@ pub fn encode_show_calculator(self_id: i32) -> Vec<u8> {
     encode_single_d(0xdc, self_id)
 }
 
+/// C4 `ShowMiniMap` (`0x9d`, `cdc`): map item id and Seven Signs period byte.
 pub fn encode_show_map(self_id: i32) -> Vec<u8> {
-    encode_single_d(0x9d, self_id)
+    encode_show_map_with_period(self_id, 0)
+}
+
+/// C4 `ShowMiniMap` (`0x9d`, `cdc`) with explicit Seven Signs period byte.
+pub fn encode_show_map_with_period(self_id: i32, seven_signs_period: u8) -> Vec<u8> {
+    let mut w = PacketWriter::with_capacity(0x9d, 16);
+    w.write_d(self_id).write_c(seven_signs_period);
+    w.finish(true)
 }
 
 pub fn encode_show_xmas_seal(self_id: i32) -> Vec<u8> {
     encode_single_d(0xf2, self_id)
 }
 
+/// C4 `SignsSky` (`0xf8`, `ccc`): winner byte (`0` normal, `1` dusk, `2` dawn) and sky flag (`1`).
 pub fn encode_signs_sky(winner: i32) -> Vec<u8> {
+    let winner_byte = match winner {
+        1 => 1u8,
+        2 => 2u8,
+        _ => 0u8,
+    };
     let mut w = PacketWriter::with_capacity(0xf8, 16);
-    if winner == 1 || winner == 2 {
-        w.write_h((256 + winner) as i16);
-    }
+    w.write_c(winner_byte).write_c(1);
     w.finish(true)
 }
 
@@ -705,7 +734,8 @@ pub fn encode_skill_started(
         .write_d(x)
         .write_d(y)
         .write_d(z)
-        .write_d(0);
+        .write_h(0)
+        .write_h(0);
     w.finish(true)
 }
 
@@ -782,12 +812,13 @@ pub fn encode_stop_move(id: i32, x: i32, y: i32, z: i32, head: i32) -> Vec<u8> {
     encode_five_d(0x47, id, x, y, z, head)
 }
 
+/// C4 `StopRotation` (`0x63`, `cdddd`).
 pub fn encode_stop_rotation(object_id: i32, heading: i32, speed: i32) -> Vec<u8> {
     let mut w = PacketWriter::with_capacity(0x63, 24);
     w.write_d(object_id)
         .write_d(heading)
         .write_d(speed)
-        .write_c(0);
+        .write_d(0);
     w.finish(true)
 }
 
@@ -874,20 +905,9 @@ pub fn encode_ex_olympiad_match_end() -> Vec<u8> {
     w.finish(true)
 }
 
-/// C4 `ObservationMode` (`0xdf`).
+/// C4 `ObservationMode` (`0xdf`, `cddddd`): `(x, y, z, yaw, pitch)`.
 pub fn encode_observation_mode(x: i32, y: i32, z: i32) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xdf, 40);
-    w.write_d(x)
-        .write_d(y)
-        .write_d(z)
-        .write_c(0x00)
-        .write_d(0xc0)
-        .write_d(0xc0)
-        .write_d(0x00)
-        .write_d(0x00)
-        .write_d(0x00)
-        .write_d(0x00);
-    w.finish(true)
+    encode_five_d(0xdf, x, y, z, 0, 0)
 }
 
 /// C4 `ObservationReturn` (`0xe0`).
@@ -942,6 +962,8 @@ mod tests {
         assert_eq!(or_.read_d().unwrap(), -20814);
         assert_eq!(or_.read_d().unwrap(), -21439);
         assert_eq!(or_.read_d().unwrap(), -2990);
+        assert_eq!(or_.read_d().unwrap(), 0);
+        assert_eq!(or_.read_d().unwrap(), 0);
 
         let ret = encode_observation_return(147472, -55232, -2728);
         let mut rr = PacketReader::new(&ret);
@@ -1148,7 +1170,7 @@ mod tests {
 
     #[test]
     fn ex_fishing_packets_match_c4_extended_layouts() {
-        let start = encode_ex_fishing_start(101, 0, -82_000, 248_000, -3_850, true);
+        let start = encode_ex_fishing_start(101, 0, -82_000, 248_000, -3_850);
         let mut r = PacketReader::new(&start);
         assert_eq!(r.opcode(), Some(0xfe));
         assert_eq!(r.read_h().unwrap(), 0x13);
@@ -1157,7 +1179,6 @@ mod tests {
         assert_eq!(r.read_d().unwrap(), -82_000);
         assert_eq!(r.read_d().unwrap(), 248_000);
         assert_eq!(r.read_d().unwrap(), -3_850);
-        assert_eq!(r.read_c().unwrap(), 1);
 
         let end = encode_ex_fishing_end(101, true);
         let mut er = PacketReader::new(&end);
@@ -1166,7 +1187,7 @@ mod tests {
         assert_eq!(er.read_d().unwrap(), 101);
         assert_eq!(er.read_c().unwrap(), 1);
 
-        let combat = encode_ex_fishing_start_combat(101, 60, 300, 1, 0, false);
+        let combat = encode_ex_fishing_start_combat(101, 60, 300, 1, 0);
         let mut cr = PacketReader::new(&combat);
         assert_eq!(cr.opcode(), Some(0xfe));
         assert_eq!(cr.read_h().unwrap(), 0x15);
@@ -1175,9 +1196,8 @@ mod tests {
         assert_eq!(cr.read_d().unwrap(), 300);
         assert_eq!(cr.read_c().unwrap(), 1);
         assert_eq!(cr.read_c().unwrap(), 0);
-        assert_eq!(cr.read_c().unwrap(), 0);
 
-        let regen = encode_ex_fishing_hp_regen(101, 58, 220, 1, 2, 1, 14, 1);
+        let regen = encode_ex_fishing_hp_regen(101, 58, 220, 1, 2, 1, 14);
         let mut rr = PacketReader::new(&regen);
         assert_eq!(rr.opcode(), Some(0xfe));
         assert_eq!(rr.read_h().unwrap(), 0x16);
@@ -1188,17 +1208,19 @@ mod tests {
         assert_eq!(rr.read_c().unwrap(), 2);
         assert_eq!(rr.read_c().unwrap(), 1);
         assert_eq!(rr.read_d().unwrap(), 14);
-        assert_eq!(rr.read_c().unwrap(), 1);
     }
 
     #[test]
     fn alliance_response_packets_encode_c4_layout() {
-        let ask = encode_ask_join_ally(777, "LeaderOne");
+        let ask = encode_ask_join_ally(777, "ClanOne", "AllyOne", "LeaderOne");
         let mut ar = PacketReader::new(&ask);
         assert_eq!(ar.opcode(), Some(0xa8));
         assert_eq!(ar.read_d().unwrap(), 777);
+        assert_eq!(ar.read_s().unwrap(), "ClanOne");
+        assert_eq!(ar.read_s().unwrap(), "AllyOne");
         assert_eq!(ar.read_s().unwrap(), "LeaderOne");
-        assert_eq!(ar.remaining(), 7); assert!(ar.read_b(7).unwrap().iter().all(|&b| b == 0));
+        assert_eq!(ar.remaining(), 7);
+        assert!(ar.read_b(7).unwrap().iter().all(|&b| b == 0));
 
         let payload = [0x12u8, 0x34, 0x56, 0x78, 0x9a];
         let crest = encode_ally_crest(0x1000_0042, &payload);

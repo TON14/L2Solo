@@ -579,7 +579,7 @@ proptest! {
         check_valid_encoded_packet(&encode_recipe_item_make_info(a, flag, b, a, -1), 0xd7)?;
         check_valid_encoded_packet(&encode_recipe_shop_manage_list(flag, f, f, &small_f64s, &small_f64s), 0xd8)?;
         check_valid_encoded_packet(&encode_recipe_shop_sell_list(f, f, f, f, &small_f64s), 0xd9)?;
-        check_valid_encoded_packet(&encode_recipe_shop_item_info(a, b, a, b, 1), 0xda)?;
+        check_valid_encoded_packet(&encode_recipe_shop_item_info(a, b, a, b, 1, 0), 0xda)?;
 
         // Social responses (unaligned slices + both Some and None macro entries).
         check_valid_encoded_packet(&encode_abnormal_status_update(&small_ints), 0x7f)?;

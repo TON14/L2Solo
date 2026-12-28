@@ -19,6 +19,10 @@ pub const MAX_RECIPE_SHOP_ENTRIES: usize = 100;
 pub const MAX_INVENTORY_CAPACITY: usize = 148;
 pub const MAX_PRIVATE_STORE_ROWS: usize = 100;
 pub const MAX_MACRO_COMMANDS: usize = 12;
+pub const MAX_MANOR_ROWS: usize = 256;
+pub const MAX_PREVIEW_ITEMS: usize = 64;
+pub const MAX_PETITION_VOTES: usize = 50;
+pub const MAX_SET_PLEDGE_EMBLEM_BYTES: usize = 3072;
 const MIN_MAKE_MACRO_BYTES: usize = 13;
 const MIN_MACRO_COMMAND_BYTES: usize = 9;
 const MAX_CLAN_WAR_NAME_UTF16: usize = 16;
@@ -506,11 +510,282 @@ pub fn decode_block_request(buf: &[u8]) -> Result<Option<BlockRequest>, RequestD
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteHtmlRequest {
+    pub target: String,
+    pub mail_fields: Option<[String; 5]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuySeedRequest {
+    pub manor_id: i32,
+    pub entries: Vec<(i32, i32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuyPreviewRequest {
+    pub unknown: i32,
+    pub list_id: i32,
+    pub item_ids: Vec<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PetitionVoteRequest {
+    pub votes: Vec<i32>,
+    pub comment: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManorCropSaleEntry {
+    pub object_id: i32,
+    pub item_id: i32,
+    pub manor_id: i32,
+    pub count: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManorSetSeedEntry {
+    pub seed_id: i32,
+    pub sales: i32,
+    pub price: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManorSetCropEntry {
+    pub crop_id: i32,
+    pub sales: i32,
+    pub price: i32,
+    pub crop_type: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetPledgeEmblemOutcome {
+    Empty,
+    TooLarge { size: usize },
+    Valid(Vec<u8>),
+}
+
+/// Decodes `WriteHtml` (`0x22`): `S(target)` plus `SSSSS` when targeting `_mail`.
+pub fn decode_write_html(buf: &[u8]) -> Result<WriteHtmlRequest, RequestDecodeError> {
+    let mut r = PacketReader::new_from_offset(buf, 1);
+    let target = r.read_s()?;
+    let mail_fields = if target.starts_with("_mail") && r.remaining() >= 2 {
+        Some([
+            r.read_s()?,
+            r.read_s()?,
+            r.read_s()?,
+            r.read_s()?,
+            r.read_s()?,
+        ])
+    } else {
+        None
+    };
+    Ok(WriteHtmlRequest {
+        target,
+        mail_fields,
+    })
+}
+
+/// Decodes `RequestBuySeed` (`0xc4`): `dd(manor_id, count)` + `count * dd(seed_id, amount)`.
+pub fn decode_buy_seed(buf: &[u8]) -> Result<BuySeedRequest, RequestDecodeError> {
+    let mut r = PacketReader::new_from_offset(buf, 1);
+    let manor_id = r.read_d()?;
+    let count_raw = r.read_d()?;
+    if count_raw < 0 || (count_raw as usize) > MAX_MANOR_ROWS {
+        return Err(RequestDecodeError::InvalidCount(count_raw));
+    }
+    let count = count_raw as usize;
+    let needed = count
+        .checked_mul(8)
+        .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+    if r.remaining() < needed {
+        return Err(RequestDecodeError::InvalidLength {
+            expected: r.offset().saturating_add(needed),
+            actual: buf.len(),
+        });
+    }
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        entries.push((r.read_d()?, r.read_d()?));
+    }
+    Ok(BuySeedRequest { manor_id, entries })
+}
+
+/// Decodes `BuyPreview` (`0xc6`): `ddd(unknown, list_id, count)` + `count * d(item_id)`.
+pub fn decode_buy_preview(buf: &[u8]) -> Result<BuyPreviewRequest, RequestDecodeError> {
+    let mut r = PacketReader::new_from_offset(buf, 1);
+    let unknown = r.read_d()?;
+    let list_id = r.read_d()?;
+    let count_raw = r.read_d()?;
+    if count_raw < 0 || (count_raw as usize) > MAX_PREVIEW_ITEMS {
+        return Err(RequestDecodeError::InvalidCount(count_raw));
+    }
+    let count = count_raw as usize;
+    let needed = count
+        .checked_mul(4)
+        .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+    if r.remaining() < needed {
+        return Err(RequestDecodeError::InvalidLength {
+            expected: r.offset().saturating_add(needed),
+            actual: buf.len(),
+        });
+    }
+    let mut item_ids = Vec::with_capacity(count);
+    for _ in 0..count {
+        item_ids.push(r.read_d()?);
+    }
+    Ok(BuyPreviewRequest {
+        unknown,
+        list_id,
+        item_ids,
+    })
+}
+
+/// Decodes `RequestPetitionVote` (`0xc8`): `d(count)` + `count * d(vote)` + `S(comment)`.
+pub fn decode_petition_vote(buf: &[u8]) -> Result<PetitionVoteRequest, RequestDecodeError> {
+    let mut r = PacketReader::new_from_offset(buf, 1);
+    let count_raw = r.read_d()?;
+    if count_raw < 0 || (count_raw as usize) > MAX_PETITION_VOTES {
+        return Err(RequestDecodeError::InvalidCount(count_raw));
+    }
+    let count = count_raw as usize;
+    let needed = count
+        .checked_mul(4)
+        .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+    if r.remaining() < needed {
+        return Err(RequestDecodeError::InvalidLength {
+            expected: r.offset().saturating_add(needed),
+            actual: buf.len(),
+        });
+    }
+    let mut votes = Vec::with_capacity(count);
+    for _ in 0..count {
+        votes.push(r.read_d()?);
+    }
+    let comment = if r.remaining() >= 2 {
+        r.read_s()?
+    } else {
+        String::new()
+    };
+    Ok(PetitionVoteRequest { votes, comment })
+}
+
+/// Decodes `RequestExProcureCropList` (`0xd0:0x0009`): `d(count)` + `count * dddd`.
+pub fn decode_manor_procure_crop_list(
+    r: &mut PacketReader<'_>,
+) -> Result<Vec<ManorCropSaleEntry>, RequestDecodeError> {
+    let count_raw = r.read_d()?;
+    if count_raw < 0 || (count_raw as usize) > MAX_MANOR_ROWS {
+        return Err(RequestDecodeError::InvalidCount(count_raw));
+    }
+    let count = count_raw as usize;
+    let needed = count
+        .checked_mul(16)
+        .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+    if r.remaining() < needed {
+        return Err(RequestDecodeError::InvalidLength {
+            expected: r.offset().saturating_add(needed),
+            actual: r.offset().saturating_add(r.remaining()),
+        });
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        out.push(ManorCropSaleEntry {
+            object_id: r.read_d()?,
+            item_id: r.read_d()?,
+            manor_id: r.read_d()?,
+            count: r.read_d()?,
+        });
+    }
+    Ok(out)
+}
+
+/// Decodes `RequestExSetSeed` (`0xd0:0x000a`): `dd(manor_id, count)` + `count * ddd`.
+pub fn decode_manor_set_seed(
+    r: &mut PacketReader<'_>,
+) -> Result<(i32, Vec<ManorSetSeedEntry>), RequestDecodeError> {
+    let manor_id = r.read_d()?;
+    let count_raw = r.read_d()?;
+    if count_raw < 0 || (count_raw as usize) > MAX_MANOR_ROWS {
+        return Err(RequestDecodeError::InvalidCount(count_raw));
+    }
+    let count = count_raw as usize;
+    let needed = count
+        .checked_mul(12)
+        .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+    if r.remaining() < needed {
+        return Err(RequestDecodeError::InvalidLength {
+            expected: r.offset().saturating_add(needed),
+            actual: r.offset().saturating_add(r.remaining()),
+        });
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        out.push(ManorSetSeedEntry {
+            seed_id: r.read_d()?,
+            sales: r.read_d()?,
+            price: r.read_d()?,
+        });
+    }
+    Ok((manor_id, out))
+}
+
+/// Decodes `RequestExSetCrop` (`0xd0:0x000b`): `dd(manor_id, count)` + `count * dddc`.
+pub fn decode_manor_set_crop(
+    r: &mut PacketReader<'_>,
+) -> Result<(i32, Vec<ManorSetCropEntry>), RequestDecodeError> {
+    let manor_id = r.read_d()?;
+    let count_raw = r.read_d()?;
+    if count_raw < 0 || (count_raw as usize) > MAX_MANOR_ROWS {
+        return Err(RequestDecodeError::InvalidCount(count_raw));
+    }
+    let count = count_raw as usize;
+    let needed = count
+        .checked_mul(13)
+        .ok_or(RequestDecodeError::InvalidCount(count_raw))?;
+    if r.remaining() < needed {
+        return Err(RequestDecodeError::InvalidLength {
+            expected: r.offset().saturating_add(needed),
+            actual: r.offset().saturating_add(r.remaining()),
+        });
+    }
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        out.push(ManorSetCropEntry {
+            crop_id: r.read_d()?,
+            sales: r.read_d()?,
+            price: r.read_d()?,
+            crop_type: r.read_c()?,
+        });
+    }
+    Ok((manor_id, out))
+}
+
+/// Decodes `RequestExSetPledgeEmblem` (`0xd0:0x0011`): `d(length)` + raw bytes (capped at 3072 B).
+pub fn decode_set_pledge_emblem(
+    r: &mut PacketReader<'_>,
+    max_bytes: usize,
+) -> Result<SetPledgeEmblemOutcome, RequestDecodeError> {
+    let size_raw = r.read_d()?;
+    if size_raw <= 0 {
+        return Ok(SetPledgeEmblemOutcome::Empty);
+    }
+    let size = size_raw as usize;
+    if size > max_bytes {
+        return Ok(SetPledgeEmblemOutcome::TooLarge { size });
+    }
+    let bytes = r.read_b(size)?.to_vec();
+    Ok(SetPledgeEmblemOutcome::Valid(bytes))
+}
+
 /// Canonical typed pure-Rust representation of L2 C4 inbound GameServer requests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameRequest {
     ProtocolVersion { protocol: i32 },
-    MoveToLocation { dst_x: i32, dst_y: i32, dst_z: i32, src_x: i32, src_y: i32, src_z: i32 },
+    /// C4 client opcode `0x01` (`MoveToLocation`: `ddddddd`).
+    MoveToLocation { dst_x: i32, dst_y: i32, dst_z: i32, src_x: i32, src_y: i32, src_z: i32, move_type: i32 },
+    /// C4 client opcode `0x02` (`Say`: `S`).
+    Say { text: String },
     EnterWorld,
     Action { id: i32, loc_x: i32, loc_y: i32, loc_z: i32, action_id: u8 },
     /// C4 client opcode `0x08` (`LoginPacket`: `Sddddd` / `Sdddd` — username, play keys, login keys, optional language).
@@ -529,31 +804,78 @@ pub enum GameRequest {
     CharSelected { slot: i32 },
     EnterCharCreation,
     ItemsList,
+    /// C4 client opcode `0x10` (`EquipItem`: `dd`).
+    EquipItem { object_id: i32, unknown: i32 },
     UnequipItem { slot: i32 },
     DropItem { id: i32, count: i32, loc_x: i32, loc_y: i32, loc_z: i32 },
-    UseItem { id: i32 },
+    /// C4 client opcode `0x13` (`GetItem`: `dd`).
+    GetItem { object_id: i32, unknown: i32 },
+    /// C4 client opcode `0x14` (`UseItem`: `dd`).
+    UseItem { id: i32, ctrl: i32 },
     TradeRequest { target_id: i32 },
     AddTradeItem { trade_id: i32, object_id: i32, count: i32 },
     TradeDone { response: i32 },
     /// C4 client opcode `0x44` (trade request answer; `1` accepts, `0`/`-1` declines).
     AnswerTradeRequest { response: i32 },
     SocialAction { action_id: i32 },
+    /// C4 client opcode `0x1c` (`ChangeMoveType`: `d`).
+    ChangeMoveType { move_type: i32 },
     ChangeWaitType { wait_type: i32 },
     Sell { items_flat: Option<Vec<i32>> },
     Purchase(Option<PurchaseRequest>),
+    /// C4 client opcode `0x20` (`RequestLinkHtml`: `S`).
+    RequestLinkHtml { link: String },
     HtmlLink { link: String },
+    /// C4 client opcode `0x22` (`WriteHtml`: `S` / `SSSSSS`).
+    WriteHtml(WriteHtmlRequest),
+    /// C4 client opcode `0x23` (`CreatePledge`: `S`).
+    CreatePledge { name: String },
     RequestJoinPledge { target_id: i32 },
     RequestAnswerJoinPledge { answer: i32 },
     RequestWithdrawalPledge,
     RequestOustPledgeMember { name: String },
+    /// C4 client opcode `0x28` (`DismissPledge`).
+    DismissPledge,
     AskForTeamUp { name: String, distribution: i32 },
     AnswerForTeamUp { answer: i32 },
     DismissParty,
     /// C4 client opcode `0x2d` (party leader dismisses/disbands the party).
     RequestDismissParty,
     OustPartyMember { name: String },
+    /// C4 client opcode `0x2e` (`MagicSkillList`: `ddd`).
+    MagicSkillList { skill_id: i32, skill_level: i32, unknown: i32 },
+    /// C4 client extended opcode `0xd0:0x0001` (`ReplyOustFromPartyRoom`: `d`).
+    ExOustFromPartyRoom { member_id: i32 },
+    /// C4 client extended opcode `0xd0:0x0002` (`ReplyDismissPartyRoom`).
+    ExDismissPartyRoom,
+    /// C4 client extended opcode `0xd0:0x0003` (`ReplyWithdrawPartyRoom`: `d`).
+    ExWithdrawPartyRoom { room_id: i32 },
     /// C4 client extended opcode `0xd0:0x0004` (`ReplyHandOverPartyMaster`: party leader transfers leadership).
     ChangePartyLeader { name: String },
+    /// C4 client extended opcode `0xd0:0x0008` (`RequestManorList`).
+    ExRequestManorList,
+    /// C4 client extended opcode `0xd0:0x0009` (`ProcureCropList`).
+    ExProcureCropList { entries: Vec<ManorCropSaleEntry> },
+    /// C4 client extended opcode `0xd0:0x000a` (`SetSeed`).
+    ExSetSeed { manor_id: i32, entries: Vec<ManorSetSeedEntry> },
+    /// C4 client extended opcode `0xd0:0x000b` (`SetCrop`).
+    ExSetCrop { manor_id: i32, entries: Vec<ManorSetCropEntry> },
+    /// C4 client extended opcode `0xd0:0x000c` (`WriteHeroWords`: `S`).
+    ExWriteHeroWords { words: String },
+    /// C4 client extended opcode `0xd0:0x000d` (`AskJoinMPCC`: `S`).
+    ExAskJoinMpcc { name: String },
+    /// C4 client extended opcode `0xd0:0x000e` (`AcceptJoinMPCC`: `d`).
+    ExAcceptJoinMpcc { answer: i32 },
+    /// C4 client extended opcode `0xd0:0x000f` (`OustFromMPCC`: `S`).
+    ExOustFromMpcc { name: String },
+    /// C4 client extended opcode `0xd0:0x0010` (`PledgeEmblem`: `d`).
+    ExRequestPledgeEmblem { crest_id: i32 },
+    /// C4 client extended opcode `0xd0:0x0011` (`SetPledgeEmblem`: `d` + bytes).
+    ExSetPledgeEmblem(SetPledgeEmblemOutcome),
+    /// C4 client extended opcode `0xd0:0x0012` (`OlympiadObserverEnd`).
+    ExOlympiadObserverEnd,
+    /// C4 client extended opcode `0xd0:0x0013` (`OlympiadMatchList`).
+    ExOlympiadMatchList,
     SkillUse { skill_id: i32, ctrl: i32, shift: u8 },
     Appeared,
     WarehouseDeposit { pairs_flat: Option<Vec<i32>> },
@@ -563,24 +885,60 @@ pub enum GameRequest {
     /// C4 client opcode `0x9f` (`RequestPackageSend`).
     RequestPackageSend { parsed: Option<(i32, Vec<i32>)> },
     AddShortcut { kind: i32, slot: i32, id: i32, unknown: i32 },
+    /// C4 client opcode `0x34` (`ShortCutUse`).
+    ShortCutUse,
     RemoveShortcut { slot: i32 },
     StopMove { loc_x: i32, loc_y: i32, loc_z: i32, head: i32 },
     DestCancel { unselect_mode: i16 },
     Speak(SpeakRequest),
+    /// C4 client opcode `0x3a` (`SetPartyMemberListOpen`).
+    SetPartyMemberListOpen,
+    /// C4 client opcode `0x3b` (`SetPartyMemberListClose`).
+    SetPartyMemberListClose,
     RequestPledgeMemberList,
+    /// C4 client opcode `0x3d` (`ShowPledgeMemberListClose`).
+    ShowPledgeMemberListClose,
+    /// C4 client opcode `0x3e` (`MagicList`).
+    MagicList,
     SkillsList,
+    /// C4 client opcode `0x40` (`ShowPledgeInfo`).
+    ShowPledgeInfo,
+    /// C4 client opcode `0x41` (`MoveWithDelta`: `ddd`).
+    MoveWithDelta { dx: i32, dy: i32, dz: i32 },
     ActionUse { action_id: i32, ctrl: i32, shift: u8 },
     Restart,
+    /// C4 client opcode `0x47` (`RequestSiegeInfo`).
+    RequestSiegeInfo,
     ValidatePosition { loc_x: i32, loc_y: i32, loc_z: i32, head: i32, vehicle_id: i32 },
+    /// C4 client opcode `0x49` (`SekCostume`).
+    SekCostume,
     StartRotating,
     FinishRotating,
+    /// C4 client opcode `0x4c` (`MoveToLocationBack`: `dddddd`).
+    MoveBackwardToLocation { dst_x: i32, dst_y: i32, dst_z: i32, src_x: i32, src_y: i32, src_z: i32 },
     ClanWarDeclare { name: Option<String> },
+    /// C4 client opcode `0x4e` (`ReplyStartPledgeWar`).
+    ReplyStartPledgeWar,
     ClanWarWithdraw { name: Option<String> },
+    /// C4 client opcode `0x50` (`ReplyStopPledgeWar`).
+    ReplyStopPledgeWar,
+    /// C4 client opcode `0x51` (`SurrenderPledgeWar`).
+    SurrenderPledgeWar,
+    /// C4 client opcode `0x52` (`ReplySurrenderPledgeWar`).
+    ReplySurrenderPledgeWar,
     RequestSetPledgeCrest(SetPledgeCrestOutcome),
+    /// C4 client opcode `0x54` (`TestPledgeCrest`).
+    TestPledgeCrest,
     RequestGiveNickName { name: String, title: String },
+    /// C4 client opcode `0x56` (`TransferPledgePower`).
+    TransferPledgePower,
     ShowBoard,
     EnchantItem { object_id: i32 },
     TrashItem { id: i32, count: i32 },
+    /// C4 client opcode `0x5a` (`TargetUserFromMenu`: `S`).
+    TargetUserFromMenu { name: String },
+    /// C4 client opcode `0x5b` (`SysCmd2`).
+    SysCmd2,
     /// C4 `0x42` boarding request (17B: opcode + `vehicle_id, loc_x, loc_y, loc_z`).
     GetOnVehicle { vehicle_id: i32, loc_x: i32, loc_y: i32, loc_z: i32 },
     /// C4 `0x5c` in-vehicle movement request (29B: opcode + `vehicle_id, dst_x..z, orig_x..z`).
@@ -607,19 +965,58 @@ pub enum GameRequest {
     AnswerFriendInvite { response: i32 },
     FriendList,
     FriendDel { name: String },
+    /// C4 client opcode `0x62` (`RestoreCharacter`: `d`).
+    RestoreCharacter { slot: i32 },
     QuestList,
     QuestAbort { quest_id: i32 },
+    /// C4 client opcode `0x65` (`DestroyQuest`).
+    DestroyQuest,
     RequestPledgeInfo { clan_id: i32 },
+    /// C4 client opcode `0x67` (`PledgeExtendedInfo`: `S`).
+    PledgeExtendedInfo { name: String },
     RequestPledgeCrest { crest_id: i32, clan_id: i32 },
+    /// C4 client opcode `0x69` (`SurrenderPersonally`).
+    SurrenderPersonally,
+    /// C4 client opcode `0x6a` (`Ride`: `dd`).
+    RequestRide { type_id: i32, mount_id: i32 },
     RequestAcquireSkillInfo { id: i32, level: i32, skill_type: i32 },
     RequestAcquireSkill { id: i32, level: i32, skill_type: i32 },
     RestartPoint { location: i32 },
+    /// C4 client opcode `0x6e` (`GmCommand`: `Sdd`).
+    RequestGmCommand { target: String, command: i32, unknown: i32 },
+    /// C4 client opcode `0x6f` (`ListPartyWaiting`: `ddd`).
+    ListPartyWaiting { page: i32, min_level: i32, max_level: i32 },
+    /// C4 client opcode `0x70` (`ReplyManagePartyRoom`: `dddddS`).
+    ManagePartyRoom {
+        room_id: i32,
+        max_members: i32,
+        min_level: i32,
+        max_level: i32,
+        loot_distribution: i32,
+        title: String,
+    },
+    /// C4 client opcode `0x71` (`ReplyJoinPartyRoom`: `dd`).
+    JoinPartyRoom { room_id: i32, unknown: i32 },
     CrystallizeItem { object_id: i32, count: i32 },
     PrivateStoreManageSell,
     PrivateStoreListSell { parsed: Option<(bool, Vec<i32>)> },
+    /// C4 client opcode `0x75` (`PrivateStoreManageCancel`).
+    PrivateStoreManageCancel,
     PrivateStoreQuitSell,
     PrivateStoreTitle { store_type: u8, title: String },
+    /// C4 client opcode `0x78` (`PrivateStoreListReq`).
+    PrivateStoreListReq,
     PrivateStoreBuy { parsed: Option<(i32, Vec<i32>)> },
+    /// C4 client opcode `0x7a` (`ReviveReply`).
+    ReviveReply,
+    /// C4 client opcode `0x7b` (`TutorialLinkHtml`: `S`).
+    TutorialLinkHtml { link: String },
+    /// C4 client opcode `0x7c` (`TutorialPassCmdToServer`: `S`).
+    TutorialPassCmdToServer { command: String },
+    /// C4 client opcode `0x7d` (`TutorialQuestionMarkPressed`: `d`).
+    TutorialQuestionMarkPressed { number: i32 },
+    /// C4 client opcode `0x7e` (`TutorialClientEvent`: `d`).
+    TutorialClientEvent { event_id: i32 },
     PetitionSubmit { content: String, kind: i32 },
     PetitionCancel,
     GmList,
@@ -634,16 +1031,57 @@ pub enum GameRequest {
     PetRename { name: String },
     PetUseItem { object_id: i32 },
     PetDepositItem { object_id: i32, amount: i32 },
-    PetWithdrawItem { object_id: i32, amount: i32 },
+    /// C4 client opcode `0x8c` (`PetWithdrawItem`: `ddd`).
+    PetWithdrawItem { object_id: i32, amount: i32, unknown: i32 },
+    /// C4 client opcode `0x8d` (`DropItemFromPet`).
+    DropItemFromPet,
+    /// C4 client opcode `0x8f` (`PetGetItem`: `d`).
+    PetGetItem { object_id: i32 },
     PrivateStoreManageBuy,
     PrivateStoreListBuy { rows_flat: Option<Vec<i32>> },
+    /// C4 client opcode `0x92` (`PrivateStoreBuyManageCancel`).
+    PrivateStoreBuyManageCancel,
     PrivateStoreQuitBuy,
+    /// C4 client opcode `0x95` (`PrivateStoreBuyListReq`).
+    PrivateStoreBuyListReq,
     PrivateStoreSell { parsed: Option<(i32, Vec<i32>)> },
+    /// C4 client opcode `0x97` (`TimeCheck`).
+    TimeCheck,
+    /// C4 client opcode `0x98` (`StartAllianceWar`).
+    StartAllianceWar,
+    /// C4 client opcode `0x99` (`ReplyStartAllianceWar`).
+    ReplyStartAllianceWar,
+    /// C4 client opcode `0x9a` (`StopAllianceWar`).
+    StopAllianceWar,
+    /// C4 client opcode `0x9b` (`ReplyStopAllianceWar`).
+    ReplyStopAllianceWar,
+    /// C4 client opcode `0x9c` (`SurrenderAllianceWar`).
+    SurrenderAllianceWar,
     RequestSkillCoolTime,
     RequestBlock { action: Option<BlockRequest> },
+    /// C4 client opcode `0xa1` (`RequestCastleSiegeInfo`: `d`).
+    RequestCastleSiegeInfo { castle_id: i32 },
+    /// C4 client opcode `0xa2` (`RequestCastleSiegeAttackerList`: `d`).
+    RequestCastleSiegeAttackerList { castle_id: i32 },
+    /// C4 client opcode `0xa3` (`RequestCastleSiegeDefenderList`: `d`).
+    RequestCastleSiegeDefenderList { castle_id: i32 },
+    /// C4 client opcode `0xa4` (`RequestJoinCastleSiege`: `ddd`).
+    RequestJoinCastleSiege { castle_id: i32, is_attacker: i32, is_joining: i32 },
+    /// C4 client opcode `0xa5` (`RequestConfirmCastleSiegeWaitingList`: `ddd`).
+    RequestConfirmCastleSiegeWaitingList { castle_id: i32, clan_id: i32, ok: i32 },
+    /// C4 client opcode `0xa6` (`RequestSetCastleSiegeTime`: `dd`).
+    RequestSetCastleSiegeTime { castle_id: i32, time_sec: i32 },
+    /// C4 client opcode `0xa8` (`RequestNetPing`: `ddd`).
+    RequestNetPing { ping_id: i32, unk1: i32, unk2: i32 },
+    /// C4 client opcode `0xa9` (`RequestRemainTime`).
+    RequestRemainTime,
     UserCommand { command: i32 },
+    /// C4 client opcode `0xab` (`SnoopQuit`: `d`).
+    SnoopQuit { snoop_id: i32 },
     MultiSellChoose { list_id: i32, entry_id: i32, amount: i32 },
     RecipeBookOpen { book_type: i32 },
+    /// C4 client opcode `0xad` (`RequestRecipeBookItemDelete`: `d`).
+    RequestRecipeBookItemDelete { recipe_id: i32 },
     RecipeItemMakeInfo { recipe_id: i32 },
     RecipeItemMakeSelf { recipe_id: i32 },
     RecipeShopManageList,
@@ -655,6 +1093,8 @@ pub enum GameRequest {
     RecipeShopMakeItem { crafter_id: i32, recipe_id: i32, unknown: i32 },
     /// C4 client opcode `0xb7` (`RequestRecipeShopSellList`: `d(crafter_id)`).
     RecipeShopManagePrev { crafter_id: i32 },
+    /// C4 client opcode `0xb8` (`ObserverEnd`).
+    ObserverEnd,
     Recommend { target_id: i32 },
     HennaList,
     HennaItemInfo { symbol_id: i32 },
@@ -662,12 +1102,33 @@ pub enum GameRequest {
     HennaRemoveList,
     HennaItemRemoveInfo { symbol_id: i32 },
     HennaRemove { symbol_id: i32 },
-    DlgAnswer { message_id: i32, answer: i32, requester_id: i32 },
+    /// C4 client opcode `0xc3` (`RequestSellProcure`, deprecated).
+    RequestSellProcureDeprecated,
+    /// C4 client opcode `0xc4` (`RequestBuySeed`).
+    RequestBuySeed(BuySeedRequest),
+    /// C4 client opcode `0xc5` (`DlgAnswer` / `ConfirmDialog`: `dd`).
+    DlgAnswer { message_id: i32, answer: i32 },
+    /// C4 client opcode `0xc6` (`BuyPreview`).
+    BuyPreview(BuyPreviewRequest),
     RequestPledgePower { parsed: Option<(i32, i32, i32)> },
     MacroMake(Option<MacroMakeRequest>),
     MacroDelete { macro_id: i32 },
     RequestSsqStatus { page: u8 },
+    /// C4 client opcode `0xc8` (`RequestPetitionVote`).
+    RequestPetitionVote(PetitionVoteRequest),
+    /// C4 client opcode `0xc9` (`RequestPledgeWarInfo`).
+    RequestPledgeWarInfo,
+    /// C4 client opcode `0xca` (`ReplyGameGuardInfo`: `dddd`).
+    ReplyGameGuardInfo { d0: i32, d1: i32, d2: i32, d3: i32 },
+    /// C4 client opcode `0xcb` (`ReplyL2FriendList`).
+    ReplyL2FriendList,
+    /// C4 client opcode `0xcc` (`L2FriendSay`: `SS`).
+    L2FriendSay { message: String, target: String },
     ShowMap,
+    /// C4 client opcode `0xce` (`MsnChatLog`: `SSd`).
+    MsnChatLog { text: String, target: String, kind: i32 },
+    /// C4 client opcode `0xcf` (`Reload`).
+    Reload,
     ExtendedAutoSoulShot { item_id: i32, enabled: i32 },
     RequestExEnchantSkillInfo { skill_id: i32, skill_level: i32 },
     RequestExEnchantSkill { skill_id: i32, skill_level: i32 },
@@ -680,6 +1141,7 @@ impl GameRequest {
         match self {
             Self::ProtocolVersion { .. } => "ProtocolVersion",
             Self::MoveToLocation { .. } => "MoveToLocation",
+            Self::Say { .. } => "Say",
             Self::EnterWorld => "EnterWorld",
             Self::Action { .. } => "Action",
             Self::AuthLogin { .. } => "AuthLogin",
@@ -690,28 +1152,51 @@ impl GameRequest {
             Self::CharSelected { .. } => "CharSelected",
             Self::EnterCharCreation => "EnterCharCreation",
             Self::ItemsList => "ItemsList",
+            Self::EquipItem { .. } => "EquipItem",
             Self::UnequipItem { .. } => "UnequipItem",
             Self::DropItem { .. } => "DropItem",
+            Self::GetItem { .. } => "GetItem",
             Self::UseItem { .. } => "UseItem",
             Self::TradeRequest { .. } => "TradeRequest",
             Self::AddTradeItem { .. } => "AddTradeItem",
             Self::TradeDone { .. } => "TradeDone",
             Self::AnswerTradeRequest { .. } => "AnswerTradeRequest",
             Self::SocialAction { .. } => "SocialAction",
+            Self::ChangeMoveType { .. } => "ChangeMoveType",
             Self::ChangeWaitType { .. } => "ChangeWaitType",
             Self::Sell { .. } => "Sell",
             Self::Purchase(_) => "Purchase",
+            Self::RequestLinkHtml { .. } => "RequestLinkHtml",
             Self::HtmlLink { .. } => "HtmlLink",
+            Self::WriteHtml(_) => "WriteHtml",
+            Self::CreatePledge { .. } => "CreatePledge",
             Self::RequestJoinPledge { .. } => "RequestJoinPledge",
             Self::RequestAnswerJoinPledge { .. } => "RequestAnswerJoinPledge",
             Self::RequestWithdrawalPledge => "RequestWithdrawalPledge",
             Self::RequestOustPledgeMember { .. } => "RequestOustPledgeMember",
+            Self::DismissPledge => "DismissPledge",
             Self::AskForTeamUp { .. } => "AskForTeamUp",
             Self::AnswerForTeamUp { .. } => "AnswerForTeamUp",
             Self::DismissParty => "DismissParty",
             Self::RequestDismissParty => "RequestDismissParty",
             Self::OustPartyMember { .. } => "OustPartyMember",
+            Self::MagicSkillList { .. } => "MagicSkillList",
+            Self::ExOustFromPartyRoom { .. } => "ExOustFromPartyRoom",
+            Self::ExDismissPartyRoom => "ExDismissPartyRoom",
+            Self::ExWithdrawPartyRoom { .. } => "ExWithdrawPartyRoom",
             Self::ChangePartyLeader { .. } => "ChangePartyLeader",
+            Self::ExRequestManorList => "ExRequestManorList",
+            Self::ExProcureCropList { .. } => "ExProcureCropList",
+            Self::ExSetSeed { .. } => "ExSetSeed",
+            Self::ExSetCrop { .. } => "ExSetCrop",
+            Self::ExWriteHeroWords { .. } => "ExWriteHeroWords",
+            Self::ExAskJoinMpcc { .. } => "ExAskJoinMpcc",
+            Self::ExAcceptJoinMpcc { .. } => "ExAcceptJoinMpcc",
+            Self::ExOustFromMpcc { .. } => "ExOustFromMpcc",
+            Self::ExRequestPledgeEmblem { .. } => "ExRequestPledgeEmblem",
+            Self::ExSetPledgeEmblem(_) => "ExSetPledgeEmblem",
+            Self::ExOlympiadObserverEnd => "ExOlympiadObserverEnd",
+            Self::ExOlympiadMatchList => "ExOlympiadMatchList",
             Self::SkillUse { .. } => "SkillUse",
             Self::Appeared => "Appeared",
             Self::WarehouseDeposit { .. } => "WarehouseDeposit",
@@ -719,24 +1204,42 @@ impl GameRequest {
             Self::RequestPackageSendableItemList { .. } => "RequestPackageSendableItemList",
             Self::RequestPackageSend { .. } => "RequestPackageSend",
             Self::AddShortcut { .. } => "AddShortcut",
+            Self::ShortCutUse => "ShortCutUse",
             Self::RemoveShortcut { .. } => "RemoveShortcut",
             Self::StopMove { .. } => "StopMove",
             Self::DestCancel { .. } => "DestCancel",
             Self::Speak(_) => "Speak",
+            Self::SetPartyMemberListOpen => "SetPartyMemberListOpen",
+            Self::SetPartyMemberListClose => "SetPartyMemberListClose",
             Self::RequestPledgeMemberList => "RequestPledgeMemberList",
+            Self::ShowPledgeMemberListClose => "ShowPledgeMemberListClose",
+            Self::MagicList => "MagicList",
             Self::SkillsList => "SkillsList",
+            Self::ShowPledgeInfo => "ShowPledgeInfo",
+            Self::MoveWithDelta { .. } => "MoveWithDelta",
             Self::ActionUse { .. } => "ActionUse",
             Self::Restart => "Restart",
+            Self::RequestSiegeInfo => "RequestSiegeInfo",
             Self::ValidatePosition { .. } => "ValidatePosition",
+            Self::SekCostume => "SekCostume",
             Self::StartRotating => "StartRotating",
             Self::FinishRotating => "FinishRotating",
+            Self::MoveBackwardToLocation { .. } => "MoveBackwardToLocation",
             Self::ClanWarDeclare { .. } => "ClanWarDeclare",
+            Self::ReplyStartPledgeWar => "ReplyStartPledgeWar",
             Self::ClanWarWithdraw { .. } => "ClanWarWithdraw",
+            Self::ReplyStopPledgeWar => "ReplyStopPledgeWar",
+            Self::SurrenderPledgeWar => "SurrenderPledgeWar",
+            Self::ReplySurrenderPledgeWar => "ReplySurrenderPledgeWar",
             Self::RequestSetPledgeCrest(_) => "RequestSetPledgeCrest",
+            Self::TestPledgeCrest => "TestPledgeCrest",
             Self::RequestGiveNickName { .. } => "RequestGiveNickName",
+            Self::TransferPledgePower => "TransferPledgePower",
             Self::ShowBoard => "ShowBoard",
             Self::EnchantItem { .. } => "EnchantItem",
             Self::TrashItem { .. } => "TrashItem",
+            Self::TargetUserFromMenu { .. } => "TargetUserFromMenu",
+            Self::SysCmd2 => "SysCmd2",
             Self::GetOnVehicle { .. } => "GetOnVehicle",
             Self::MoveToLocationInVehicle { .. } => "MoveToLocationInVehicle",
             Self::GetOffVehicle { .. } => "GetOffVehicle",
@@ -745,19 +1248,35 @@ impl GameRequest {
             Self::AnswerFriendInvite { .. } => "AnswerFriendInvite",
             Self::FriendList => "FriendList",
             Self::FriendDel { .. } => "FriendDel",
+            Self::RestoreCharacter { .. } => "RestoreCharacter",
             Self::QuestList => "QuestList",
             Self::QuestAbort { .. } => "QuestAbort",
+            Self::DestroyQuest => "DestroyQuest",
             Self::RequestPledgeInfo { .. } => "RequestPledgeInfo",
+            Self::PledgeExtendedInfo { .. } => "PledgeExtendedInfo",
             Self::RequestPledgeCrest { .. } => "RequestPledgeCrest",
+            Self::SurrenderPersonally => "SurrenderPersonally",
+            Self::RequestRide { .. } => "RequestRide",
             Self::RequestAcquireSkillInfo { .. } => "RequestAcquireSkillInfo",
             Self::RequestAcquireSkill { .. } => "RequestAcquireSkill",
             Self::RestartPoint { .. } => "RestartPoint",
+            Self::RequestGmCommand { .. } => "RequestGmCommand",
+            Self::ListPartyWaiting { .. } => "ListPartyWaiting",
+            Self::ManagePartyRoom { .. } => "ManagePartyRoom",
+            Self::JoinPartyRoom { .. } => "JoinPartyRoom",
             Self::CrystallizeItem { .. } => "CrystallizeItem",
             Self::PrivateStoreManageSell => "PrivateStoreManageSell",
             Self::PrivateStoreListSell { .. } => "PrivateStoreListSell",
+            Self::PrivateStoreManageCancel => "PrivateStoreManageCancel",
             Self::PrivateStoreQuitSell => "PrivateStoreQuitSell",
             Self::PrivateStoreTitle { .. } => "PrivateStoreTitle",
+            Self::PrivateStoreListReq => "PrivateStoreListReq",
             Self::PrivateStoreBuy { .. } => "PrivateStoreBuy",
+            Self::ReviveReply => "ReviveReply",
+            Self::TutorialLinkHtml { .. } => "TutorialLinkHtml",
+            Self::TutorialPassCmdToServer { .. } => "TutorialPassCmdToServer",
+            Self::TutorialQuestionMarkPressed { .. } => "TutorialQuestionMarkPressed",
+            Self::TutorialClientEvent { .. } => "TutorialClientEvent",
             Self::PetitionSubmit { .. } => "PetitionSubmit",
             Self::PetitionCancel => "PetitionCancel",
             Self::GmList => "GmList",
@@ -773,15 +1292,35 @@ impl GameRequest {
             Self::PetUseItem { .. } => "PetUseItem",
             Self::PetDepositItem { .. } => "PetDepositItem",
             Self::PetWithdrawItem { .. } => "PetWithdrawItem",
+            Self::DropItemFromPet => "DropItemFromPet",
+            Self::PetGetItem { .. } => "PetGetItem",
             Self::PrivateStoreManageBuy => "PrivateStoreManageBuy",
             Self::PrivateStoreListBuy { .. } => "PrivateStoreListBuy",
+            Self::PrivateStoreBuyManageCancel => "PrivateStoreBuyManageCancel",
             Self::PrivateStoreQuitBuy => "PrivateStoreQuitBuy",
+            Self::PrivateStoreBuyListReq => "PrivateStoreBuyListReq",
             Self::PrivateStoreSell { .. } => "PrivateStoreSell",
+            Self::TimeCheck => "TimeCheck",
+            Self::StartAllianceWar => "StartAllianceWar",
+            Self::ReplyStartAllianceWar => "ReplyStartAllianceWar",
+            Self::StopAllianceWar => "StopAllianceWar",
+            Self::ReplyStopAllianceWar => "ReplyStopAllianceWar",
+            Self::SurrenderAllianceWar => "SurrenderAllianceWar",
             Self::RequestSkillCoolTime => "RequestSkillCoolTime",
             Self::RequestBlock { .. } => "RequestBlock",
+            Self::RequestCastleSiegeInfo { .. } => "RequestCastleSiegeInfo",
+            Self::RequestCastleSiegeAttackerList { .. } => "RequestCastleSiegeAttackerList",
+            Self::RequestCastleSiegeDefenderList { .. } => "RequestCastleSiegeDefenderList",
+            Self::RequestJoinCastleSiege { .. } => "RequestJoinCastleSiege",
+            Self::RequestConfirmCastleSiegeWaitingList { .. } => "RequestConfirmCastleSiegeWaitingList",
+            Self::RequestSetCastleSiegeTime { .. } => "RequestSetCastleSiegeTime",
+            Self::RequestNetPing { .. } => "RequestNetPing",
+            Self::RequestRemainTime => "RequestRemainTime",
             Self::UserCommand { .. } => "UserCommand",
+            Self::SnoopQuit { .. } => "SnoopQuit",
             Self::MultiSellChoose { .. } => "MultiSellChoose",
             Self::RecipeBookOpen { .. } => "RecipeBookOpen",
+            Self::RequestRecipeBookItemDelete { .. } => "RequestRecipeBookItemDelete",
             Self::RecipeItemMakeInfo { .. } => "RecipeItemMakeInfo",
             Self::RecipeItemMakeSelf { .. } => "RecipeItemMakeSelf",
             Self::RecipeShopManageList => "RecipeShopManageList",
@@ -792,6 +1331,7 @@ impl GameRequest {
             Self::RecipeShopMakeInfo { .. } => "RecipeShopMakeInfo",
             Self::RecipeShopMakeItem { .. } => "RecipeShopMakeItem",
             Self::RecipeShopManagePrev { .. } => "RecipeShopManagePrev",
+            Self::ObserverEnd => "ObserverEnd",
             Self::Recommend { .. } => "Recommend",
             Self::HennaList => "HennaList",
             Self::HennaItemInfo { .. } => "HennaItemInfo",
@@ -799,12 +1339,22 @@ impl GameRequest {
             Self::HennaRemoveList => "HennaRemoveList",
             Self::HennaItemRemoveInfo { .. } => "HennaItemRemoveInfo",
             Self::HennaRemove { .. } => "HennaRemove",
+            Self::RequestSellProcureDeprecated => "RequestSellProcureDeprecated",
+            Self::RequestBuySeed(_) => "RequestBuySeed",
             Self::DlgAnswer { .. } => "DlgAnswer",
+            Self::BuyPreview(_) => "BuyPreview",
             Self::RequestPledgePower { .. } => "RequestPledgePower",
             Self::MacroMake(_) => "MacroMake",
             Self::MacroDelete { .. } => "MacroDelete",
             Self::RequestSsqStatus { .. } => "RequestSsqStatus",
+            Self::RequestPetitionVote(_) => "RequestPetitionVote",
+            Self::RequestPledgeWarInfo => "RequestPledgeWarInfo",
+            Self::ReplyGameGuardInfo { .. } => "ReplyGameGuardInfo",
+            Self::ReplyL2FriendList => "ReplyL2FriendList",
+            Self::L2FriendSay { .. } => "L2FriendSay",
             Self::ShowMap => "ShowMap",
+            Self::MsnChatLog { .. } => "MsnChatLog",
+            Self::Reload => "Reload",
             Self::ExtendedAutoSoulShot { .. } => "ExtendedAutoSoulShot",
             Self::RequestExEnchantSkillInfo { .. } => "RequestExEnchantSkillInfo",
             Self::RequestExEnchantSkill { .. } => "RequestExEnchantSkill",
@@ -829,7 +1379,9 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             src_x: r.read_d()?,
             src_y: r.read_d()?,
             src_z: r.read_d()?,
+            move_type: r.read_d()?,
         }),
+        0x02 => Ok(GameRequest::Say { text: r.read_s()? }),
         0x03 => Ok(GameRequest::EnterWorld),
         0x04 => Ok(GameRequest::Action {
             id: r.read_d()?,
@@ -879,6 +1431,10 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0x0d => Ok(GameRequest::CharSelected { slot: r.read_d()? }),
         0x0e => Ok(GameRequest::EnterCharCreation),
         0x0f => Ok(GameRequest::ItemsList),
+        0x10 => Ok(GameRequest::EquipItem {
+            object_id: r.read_d()?,
+            unknown: r.read_d()?,
+        }),
         0x11 => Ok(GameRequest::UnequipItem { slot: r.read_d()? }),
         0x12 => Ok(GameRequest::DropItem {
             id: r.read_d()?,
@@ -887,7 +1443,14 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             loc_y: r.read_d()?,
             loc_z: r.read_d()?,
         }),
-        0x14 => Ok(GameRequest::UseItem { id: r.read_d()? }),
+        0x13 => Ok(GameRequest::GetItem {
+            object_id: r.read_d()?,
+            unknown: r.read_d()?,
+        }),
+        0x14 => Ok(GameRequest::UseItem {
+            id: r.read_d()?,
+            ctrl: r.read_d()?,
+        }),
         0x15 => Ok(GameRequest::TradeRequest { target_id: r.read_d()? }),
         0x16 => Ok(GameRequest::AddTradeItem {
             trade_id: r.read_d()?,
@@ -896,6 +1459,7 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         }),
         0x17 => Ok(GameRequest::TradeDone { response: r.read_d()? }),
         0x1b => Ok(GameRequest::SocialAction { action_id: r.read_d()? }),
+        0x1c => Ok(GameRequest::ChangeMoveType { move_type: r.read_d()? }),
         0x1d => Ok(GameRequest::ChangeWaitType { wait_type: r.read_d()? }),
         0x1e => Ok(GameRequest::Sell {
             items_flat: decode_sell(buf, MAX_INVENTORY_CAPACITY)?,
@@ -904,11 +1468,15 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             buf,
             MAX_INVENTORY_CAPACITY,
         )?)),
+        0x20 => Ok(GameRequest::RequestLinkHtml { link: r.read_s()? }),
         0x21 => Ok(GameRequest::HtmlLink { link: r.read_s()? }),
+        0x22 => Ok(GameRequest::WriteHtml(decode_write_html(buf)?)),
+        0x23 => Ok(GameRequest::CreatePledge { name: r.read_s()? }),
         0x24 => Ok(GameRequest::RequestJoinPledge { target_id: r.read_d()? }),
         0x25 => Ok(GameRequest::RequestAnswerJoinPledge { answer: r.read_d()? }),
         0x26 => Ok(GameRequest::RequestWithdrawalPledge),
         0x27 => Ok(GameRequest::RequestOustPledgeMember { name: r.read_s()? }),
+        0x28 => Ok(GameRequest::DismissPledge),
         0x29 => Ok(GameRequest::AskForTeamUp {
             name: r.read_s()?,
             distribution: r.read_d()?,
@@ -917,6 +1485,11 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0x2b => Ok(GameRequest::DismissParty),
         0x2c => Ok(GameRequest::OustPartyMember { name: r.read_s()? }),
         0x2d => Ok(GameRequest::RequestDismissParty),
+        0x2e => Ok(GameRequest::MagicSkillList {
+            skill_id: r.read_d()?,
+            skill_level: r.read_d()?,
+            unknown: r.read_d()?,
+        }),
         0x2f => Ok(GameRequest::SkillUse {
             skill_id: r.read_d()?,
             ctrl: r.read_d()?,
@@ -935,6 +1508,7 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             id: r.read_d()?,
             unknown: r.read_d()?,
         }),
+        0x34 => Ok(GameRequest::ShortCutUse),
         0x35 => Ok(GameRequest::RemoveShortcut { slot: r.read_d()? }),
         0x36 => Ok(GameRequest::StopMove {
             loc_x: r.read_d()?,
@@ -944,8 +1518,18 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         }),
         0x37 => Ok(GameRequest::DestCancel { unselect_mode: r.read_h()? }),
         0x38 => Ok(GameRequest::Speak(decode_speak(buf)?)),
+        0x3a => Ok(GameRequest::SetPartyMemberListOpen),
+        0x3b => Ok(GameRequest::SetPartyMemberListClose),
         0x3c => Ok(GameRequest::RequestPledgeMemberList),
+        0x3d => Ok(GameRequest::ShowPledgeMemberListClose),
+        0x3e => Ok(GameRequest::MagicList),
         0x3f => Ok(GameRequest::SkillsList),
+        0x40 => Ok(GameRequest::ShowPledgeInfo),
+        0x41 => Ok(GameRequest::MoveWithDelta {
+            dx: r.read_d()?,
+            dy: r.read_d()?,
+            dz: r.read_d()?,
+        }),
         0x42 => Ok(GameRequest::GetOnVehicle {
             vehicle_id: r.read_d()?,
             loc_x: r.read_d()?,
@@ -965,6 +1549,7 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             shift: r.read_c()?,
         }),
         0x46 => Ok(GameRequest::Restart),
+        0x47 => Ok(GameRequest::RequestSiegeInfo),
         0x48 => Ok(GameRequest::ValidatePosition {
             loc_x: r.read_d()?,
             loc_y: r.read_d()?,
@@ -972,28 +1557,45 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             head: r.read_d()?,
             vehicle_id: r.read_d()?,
         }),
+        0x49 => Ok(GameRequest::SekCostume),
         0x4a => Ok(GameRequest::StartRotating),
         0x4b => Ok(GameRequest::FinishRotating),
+        0x4c => Ok(GameRequest::MoveBackwardToLocation {
+            dst_x: r.read_d()?,
+            dst_y: r.read_d()?,
+            dst_z: r.read_d()?,
+            src_x: r.read_d()?,
+            src_y: r.read_d()?,
+            src_z: r.read_d()?,
+        }),
         0x4d => Ok(GameRequest::ClanWarDeclare {
             name: decode_clan_war_name(buf)?,
         }),
+        0x4e => Ok(GameRequest::ReplyStartPledgeWar),
         0x4f => Ok(GameRequest::ClanWarWithdraw {
             name: decode_clan_war_name(buf)?,
         }),
+        0x50 => Ok(GameRequest::ReplyStopPledgeWar),
+        0x51 => Ok(GameRequest::SurrenderPledgeWar),
+        0x52 => Ok(GameRequest::ReplySurrenderPledgeWar),
         0x53 => Ok(GameRequest::RequestSetPledgeCrest(decode_set_pledge_crest(
             buf,
             MAX_SET_PLEDGE_CREST_BYTES,
         ))),
+        0x54 => Ok(GameRequest::TestPledgeCrest),
         0x55 => Ok(GameRequest::RequestGiveNickName {
             name: r.read_s()?,
             title: r.read_s()?,
         }),
+        0x56 => Ok(GameRequest::TransferPledgePower),
         0x57 => Ok(GameRequest::ShowBoard),
         0x58 => Ok(GameRequest::EnchantItem { object_id: r.read_d()? }),
         0x59 => Ok(GameRequest::TrashItem {
             id: r.read_d()?,
             count: r.read_d()?,
         }),
+        0x5a => Ok(GameRequest::TargetUserFromMenu { name: r.read_s()? }),
+        0x5b => Ok(GameRequest::SysCmd2),
         0x5c => Ok(GameRequest::MoveToLocationInVehicle {
             vehicle_id: r.read_d()?,
             dst_x: r.read_d()?,
@@ -1014,13 +1616,21 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0x5f => Ok(GameRequest::AnswerFriendInvite { response: r.read_d()? }),
         0x60 => Ok(GameRequest::FriendList),
         0x61 => Ok(GameRequest::FriendDel { name: r.read_s()? }),
+        0x62 => Ok(GameRequest::RestoreCharacter { slot: r.read_d()? }),
         0x63 => Ok(GameRequest::QuestList),
         0x64 => Ok(GameRequest::QuestAbort { quest_id: r.read_d()? }),
+        0x65 => Ok(GameRequest::DestroyQuest),
         0x66 => Ok(GameRequest::RequestPledgeInfo { clan_id: r.read_d()? }),
+        0x67 => Ok(GameRequest::PledgeExtendedInfo { name: r.read_s()? }),
         0x68 => {
             let (crest_id, clan_id) = decode_pledge_crest(buf)?;
             Ok(GameRequest::RequestPledgeCrest { crest_id, clan_id })
         }
+        0x69 => Ok(GameRequest::SurrenderPersonally),
+        0x6a => Ok(GameRequest::RequestRide {
+            type_id: r.read_d()?,
+            mount_id: r.read_d()?,
+        }),
         0x6b => Ok(GameRequest::RequestAcquireSkillInfo {
             id: r.read_d()?,
             level: r.read_d()?,
@@ -1032,6 +1642,28 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             skill_type: r.read_d()?,
         }),
         0x6d => Ok(GameRequest::RestartPoint { location: r.read_d()? }),
+        0x6e => Ok(GameRequest::RequestGmCommand {
+            target: r.read_s()?,
+            command: r.read_d()?,
+            unknown: r.read_d()?,
+        }),
+        0x6f => Ok(GameRequest::ListPartyWaiting {
+            page: r.read_d()?,
+            min_level: r.read_d()?,
+            max_level: r.read_d()?,
+        }),
+        0x70 => Ok(GameRequest::ManagePartyRoom {
+            room_id: r.read_d()?,
+            max_members: r.read_d()?,
+            min_level: r.read_d()?,
+            max_level: r.read_d()?,
+            loot_distribution: r.read_d()?,
+            title: r.read_s()?,
+        }),
+        0x71 => Ok(GameRequest::JoinPartyRoom {
+            room_id: r.read_d()?,
+            unknown: r.read_d()?,
+        }),
         0x72 => Ok(GameRequest::CrystallizeItem {
             object_id: r.read_d()?,
             count: r.read_d()?,
@@ -1053,11 +1685,13 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             };
             Ok(GameRequest::PrivateStoreListSell { parsed })
         }
+        0x75 => Ok(GameRequest::PrivateStoreManageCancel),
         0x76 => Ok(GameRequest::PrivateStoreQuitSell),
         0x77 => Ok(GameRequest::PrivateStoreTitle {
             store_type: 1,
             title: r.read_s()?,
         }),
+        0x78 => Ok(GameRequest::PrivateStoreListReq),
         0x79 => {
             let parsed = if buf.len() >= 9 {
                 let merchant_id = r.read_d()?;
@@ -1074,6 +1708,11 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             };
             Ok(GameRequest::PrivateStoreBuy { parsed })
         }
+        0x7a => Ok(GameRequest::ReviveReply),
+        0x7b => Ok(GameRequest::TutorialLinkHtml { link: r.read_s()? }),
+        0x7c => Ok(GameRequest::TutorialPassCmdToServer { command: r.read_s()? }),
+        0x7d => Ok(GameRequest::TutorialQuestionMarkPressed { number: r.read_d()? }),
+        0x7e => Ok(GameRequest::TutorialClientEvent { event_id: r.read_d()? }),
         0x7f => Ok(GameRequest::PetitionSubmit {
             content: r.read_s()?,
             kind: r.read_d()?,
@@ -1106,7 +1745,10 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0x8c => Ok(GameRequest::PetWithdrawItem {
             object_id: r.read_d()?,
             amount: r.read_d()?,
+            unknown: r.read_d()?,
         }),
+        0x8d => Ok(GameRequest::DropItemFromPet),
+        0x8f => Ok(GameRequest::PetGetItem { object_id: r.read_d()? }),
         0x90 => Ok(GameRequest::PrivateStoreManageBuy),
         0x91 => {
             let rows_flat = if buf.len() >= 5 {
@@ -1121,11 +1763,13 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             };
             Ok(GameRequest::PrivateStoreListBuy { rows_flat })
         }
+        0x92 => Ok(GameRequest::PrivateStoreBuyManageCancel),
         0x93 => Ok(GameRequest::PrivateStoreQuitBuy),
         0x94 => Ok(GameRequest::PrivateStoreTitle {
             store_type: 3,
             title: r.read_s()?,
         }),
+        0x95 => Ok(GameRequest::PrivateStoreBuyListReq),
         0x96 => {
             let parsed = if buf.len() >= 9 {
                 let merchant_id = r.read_d()?;
@@ -1142,6 +1786,12 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
             };
             Ok(GameRequest::PrivateStoreSell { parsed })
         }
+        0x97 => Ok(GameRequest::TimeCheck),
+        0x98 => Ok(GameRequest::StartAllianceWar),
+        0x99 => Ok(GameRequest::ReplyStartAllianceWar),
+        0x9a => Ok(GameRequest::StopAllianceWar),
+        0x9b => Ok(GameRequest::ReplyStopAllianceWar),
+        0x9c => Ok(GameRequest::SurrenderAllianceWar),
         0x9d => Ok(GameRequest::RequestSkillCoolTime),
         0x9e => Ok(GameRequest::RequestPackageSendableItemList {
             object_id: r.read_d()?,
@@ -1152,13 +1802,38 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0xa0 => Ok(GameRequest::RequestBlock {
             action: decode_block_request(buf)?,
         }),
+        0xa1 => Ok(GameRequest::RequestCastleSiegeInfo { castle_id: r.read_d()? }),
+        0xa2 => Ok(GameRequest::RequestCastleSiegeAttackerList { castle_id: r.read_d()? }),
+        0xa3 => Ok(GameRequest::RequestCastleSiegeDefenderList { castle_id: r.read_d()? }),
+        0xa4 => Ok(GameRequest::RequestJoinCastleSiege {
+            castle_id: r.read_d()?,
+            is_attacker: r.read_d()?,
+            is_joining: r.read_d()?,
+        }),
+        0xa5 => Ok(GameRequest::RequestConfirmCastleSiegeWaitingList {
+            castle_id: r.read_d()?,
+            clan_id: r.read_d()?,
+            ok: r.read_d()?,
+        }),
+        0xa6 => Ok(GameRequest::RequestSetCastleSiegeTime {
+            castle_id: r.read_d()?,
+            time_sec: r.read_d()?,
+        }),
         0xa7 => Ok(GameRequest::MultiSellChoose {
             list_id: r.read_d()?,
             entry_id: r.read_d()?,
             amount: r.read_d()?,
         }),
+        0xa8 => Ok(GameRequest::RequestNetPing {
+            ping_id: r.read_d()?,
+            unk1: r.read_d()?,
+            unk2: r.read_d()?,
+        }),
+        0xa9 => Ok(GameRequest::RequestRemainTime),
         0xaa => Ok(GameRequest::UserCommand { command: r.read_d()? }),
+        0xab => Ok(GameRequest::SnoopQuit { snoop_id: r.read_d()? }),
         0xac => Ok(GameRequest::RecipeBookOpen { book_type: r.read_d()? }),
+        0xad => Ok(GameRequest::RequestRecipeBookItemDelete { recipe_id: r.read_d()? }),
         0xae => Ok(GameRequest::RecipeItemMakeInfo { recipe_id: r.read_d()? }),
         0xaf => Ok(GameRequest::RecipeItemMakeSelf { recipe_id: r.read_d()? }),
         0xb0 => Ok(GameRequest::RecipeShopManageList),
@@ -1180,6 +1855,7 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0xb7 => Ok(GameRequest::RecipeShopManagePrev {
             crafter_id: r.read_d()?,
         }),
+        0xb8 => Ok(GameRequest::ObserverEnd),
         0xb9 => Ok(GameRequest::Recommend { target_id: r.read_d()? }),
         0xba => Ok(GameRequest::HennaList),
         0xbb => Ok(GameRequest::HennaItemInfo { symbol_id: r.read_d()? }),
@@ -1187,39 +1863,87 @@ pub fn decode_game_request(buf: &[u8]) -> Result<GameRequest, RequestDecodeError
         0xbd => Ok(GameRequest::HennaRemoveList),
         0xbe => Ok(GameRequest::HennaItemRemoveInfo { symbol_id: r.read_d()? }),
         0xbf => Ok(GameRequest::HennaRemove { symbol_id: r.read_d()? }),
-        0xc5 => {
-            let message_id = r.read_d()?;
-            let answer = r.read_d()?;
-            let requester_id = if r.remaining() >= 4 { r.read_d()? } else { 0 };
-            Ok(GameRequest::DlgAnswer {
-                message_id,
-                answer,
-                requester_id,
-            })
-        }
+        0xc3 => Ok(GameRequest::RequestSellProcureDeprecated),
+        0xc4 => Ok(GameRequest::RequestBuySeed(decode_buy_seed(buf)?)),
+        0xc5 => Ok(GameRequest::DlgAnswer {
+            message_id: r.read_d()?,
+            answer: r.read_d()?,
+        }),
+        0xc6 => Ok(GameRequest::BuyPreview(decode_buy_preview(buf)?)),
         0xc0 => Ok(GameRequest::RequestPledgePower {
             parsed: decode_pledge_power(buf)?,
         }),
         0xc1 => Ok(GameRequest::MacroMake(decode_macro_make(buf)?)),
         0xc2 => Ok(GameRequest::MacroDelete { macro_id: r.read_d()? }),
         0xc7 => Ok(GameRequest::RequestSsqStatus { page: r.read_c()? }),
+        0xc8 => Ok(GameRequest::RequestPetitionVote(decode_petition_vote(buf)?)),
+        0xc9 => Ok(GameRequest::RequestPledgeWarInfo),
+        0xca => Ok(GameRequest::ReplyGameGuardInfo {
+            d0: r.read_d()?,
+            d1: r.read_d()?,
+            d2: r.read_d()?,
+            d3: r.read_d()?,
+        }),
+        0xcb => Ok(GameRequest::ReplyL2FriendList),
+        0xcc => Ok(GameRequest::L2FriendSay {
+            message: r.read_s()?,
+            target: r.read_s()?,
+        }),
         0xcd => Ok(GameRequest::ShowMap),
+        0xce => Ok(GameRequest::MsnChatLog {
+            text: r.read_s()?,
+            target: r.read_s()?,
+            kind: r.read_d()?,
+        }),
+        0xcf => Ok(GameRequest::Reload),
         0xd0 => {
             let sub = r.read_h()?;
             match sub {
-                4 => Ok(GameRequest::ChangePartyLeader { name: r.read_s()? }),
-                5 => Ok(GameRequest::ExtendedAutoSoulShot {
+                0x0001 => Ok(GameRequest::ExOustFromPartyRoom {
+                    member_id: r.read_d()?,
+                }),
+                0x0002 => Ok(GameRequest::ExDismissPartyRoom),
+                0x0003 => Ok(GameRequest::ExWithdrawPartyRoom {
+                    room_id: r.read_d()?,
+                }),
+                0x0004 => Ok(GameRequest::ChangePartyLeader { name: r.read_s()? }),
+                0x0005 => Ok(GameRequest::ExtendedAutoSoulShot {
                     item_id: r.read_d()?,
                     enabled: r.read_d()?,
                 }),
-                6 => Ok(GameRequest::RequestExEnchantSkillInfo {
+                0x0006 => Ok(GameRequest::RequestExEnchantSkillInfo {
                     skill_id: r.read_d()?,
                     skill_level: r.read_d()?,
                 }),
-                7 => Ok(GameRequest::RequestExEnchantSkill {
+                0x0007 => Ok(GameRequest::RequestExEnchantSkill {
                     skill_id: r.read_d()?,
                     skill_level: r.read_d()?,
                 }),
+                0x0008 => Ok(GameRequest::ExRequestManorList),
+                0x0009 => Ok(GameRequest::ExProcureCropList {
+                    entries: decode_manor_procure_crop_list(&mut r)?,
+                }),
+                0x000a => {
+                    let (manor_id, entries) = decode_manor_set_seed(&mut r)?;
+                    Ok(GameRequest::ExSetSeed { manor_id, entries })
+                }
+                0x000b => {
+                    let (manor_id, entries) = decode_manor_set_crop(&mut r)?;
+                    Ok(GameRequest::ExSetCrop { manor_id, entries })
+                }
+                0x000c => Ok(GameRequest::ExWriteHeroWords { words: r.read_s()? }),
+                0x000d => Ok(GameRequest::ExAskJoinMpcc { name: r.read_s()? }),
+                0x000e => Ok(GameRequest::ExAcceptJoinMpcc { answer: r.read_d()? }),
+                0x000f => Ok(GameRequest::ExOustFromMpcc { name: r.read_s()? }),
+                0x0010 => Ok(GameRequest::ExRequestPledgeEmblem {
+                    crest_id: r.read_d()?,
+                }),
+                0x0011 => Ok(GameRequest::ExSetPledgeEmblem(decode_set_pledge_emblem(
+                    &mut r,
+                    MAX_SET_PLEDGE_EMBLEM_BYTES,
+                )?)),
+                0x0012 => Ok(GameRequest::ExOlympiadObserverEnd),
+                0x0013 => Ok(GameRequest::ExOlympiadMatchList),
                 _ => Ok(GameRequest::ExtendedOther { sub_opcode: sub }),
             }
         }
@@ -1664,12 +2388,14 @@ mod tests {
         assert!(decode_game_request(&[0x5d, 1, 2, 3]).is_err());
 
         assert_eq!(
-            decode_game_request(&[0x8c, 5, 0, 0, 0, 2, 0, 0, 0]).unwrap(),
+            decode_game_request(&[0x8c, 5, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]).unwrap(),
             GameRequest::PetWithdrawItem {
                 object_id: 5,
-                amount: 2
+                amount: 2,
+                unknown: 0,
             }
         );
+        assert!(decode_game_request(&[0x8c, 5, 0, 0, 0, 2, 0, 0, 0]).is_err());
 
         for op in [
             0x4a, 0x4b, 0x57, 0x73, 0x76, 0x80, 0x81, 0x90, 0x93, 0x9d, 0xb0, 0xb3, 0xb4, 0xba, 0xcd,
@@ -1910,8 +2636,8 @@ mod tests {
         );
         assert!(decode_game_request(&[0x44, 1, 0]).is_err(), "truncated AnswerTradeRequest");
         assert_eq!(
-            decode_game_request(&[0x40, 1, 0, 0, 0]).unwrap_err(),
-            RequestDecodeError::UnknownOpcode(0x40)
+            decode_game_request(&[0xf0, 1, 0, 0, 0]).unwrap_err(),
+            RequestDecodeError::UnknownOpcode(0xf0)
         );
 
         let mut w = PacketWriter::new(0x29);
@@ -2139,6 +2865,219 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn c4_656_fixed_mismatches_and_new_c2s_and_ex_roundtrip_and_bounds() {
+        // 0x01 MoveToLocation: 7 dwords (ddddddd), 6 dwords rejected.
+        let mut mv = PacketWriter::new(0x01);
+        for v in [10, 20, 30, 40, 50, 60, 1] {
+            mv.write_d(v);
+        }
+        let mv_raw = mv.finish(false);
+        assert_eq!(
+            decode_game_request(&mv_raw).unwrap(),
+            GameRequest::MoveToLocation {
+                dst_x: 10,
+                dst_y: 20,
+                dst_z: 30,
+                src_x: 40,
+                src_y: 50,
+                src_z: 60,
+                move_type: 1,
+            }
+        );
+        assert!(decode_game_request(&mv_raw[..25]).is_err());
+
+        // 0x14 UseItem: 2 dwords (dd), 1 dword rejected.
+        let mut ui = PacketWriter::new(0x14);
+        ui.write_d(777).write_d(1);
+        let ui_raw = ui.finish(false);
+        assert_eq!(
+            decode_game_request(&ui_raw).unwrap(),
+            GameRequest::UseItem { id: 777, ctrl: 1 }
+        );
+        assert!(decode_game_request(&ui_raw[..5]).is_err());
+
+        // 0xc5 DlgAnswer: 2 dwords (dd), 1 dword rejected.
+        let mut da = PacketWriter::new(0xc5);
+        da.write_d(1510).write_d(1);
+        let da_raw = da.finish(false);
+        assert_eq!(
+            decode_game_request(&da_raw).unwrap(),
+            GameRequest::DlgAnswer {
+                message_id: 1510,
+                answer: 1,
+            }
+        );
+        assert!(decode_game_request(&da_raw[..5]).is_err());
+
+        // Variable-length C->S helpers: valid + negative controls.
+        let mut wh = PacketWriter::new(0x22);
+        wh.write_s("_mail")
+            .write_s("a")
+            .write_s("b")
+            .write_s("c")
+            .write_s("d")
+            .write_s("e");
+        let wh_raw = wh.finish(false);
+        assert_eq!(
+            decode_game_request(&wh_raw).unwrap(),
+            GameRequest::WriteHtml(WriteHtmlRequest {
+                target: "_mail".to_string(),
+                mail_fields: Some([
+                    "a".to_string(),
+                    "b".to_string(),
+                    "c".to_string(),
+                    "d".to_string(),
+                    "e".to_string(),
+                ]),
+            })
+        );
+        let mut bs = PacketWriter::new(0xc4);
+        bs.write_d(1).write_d(1).write_d(5001).write_d(10);
+        assert_eq!(
+            decode_game_request(&bs.finish(false)).unwrap(),
+            GameRequest::RequestBuySeed(BuySeedRequest {
+                manor_id: 1,
+                entries: vec![(5001, 10)],
+            })
+        );
+        let mut bs_bad = PacketWriter::new(0xc4);
+        bs_bad.write_d(1).write_d(2).write_d(5001);
+        assert!(decode_game_request(&bs_bad.finish(false)).is_err());
+
+        let mut bp = PacketWriter::new(0xc6);
+        bp.write_d(0).write_d(12).write_d(2).write_d(100).write_d(200);
+        assert_eq!(
+            decode_game_request(&bp.finish(false)).unwrap(),
+            GameRequest::BuyPreview(BuyPreviewRequest {
+                unknown: 0,
+                list_id: 12,
+                item_ids: vec![100, 200],
+            })
+        );
+        let mut bp_bad = PacketWriter::new(0xc6);
+        bp_bad.write_d(0).write_d(12).write_d(MAX_PREVIEW_ITEMS as i32 + 1);
+        assert!(decode_game_request(&bp_bad.finish(false)).is_err());
+
+        let mut pv = PacketWriter::new(0xc8);
+        pv.write_d(2).write_d(1).write_d(3).write_s("ok");
+        assert_eq!(
+            decode_game_request(&pv.finish(false)).unwrap(),
+            GameRequest::RequestPetitionVote(PetitionVoteRequest {
+                votes: vec![1, 3],
+                comment: "ok".to_string(),
+            })
+        );
+        let mut pv_bad = PacketWriter::new(0xc8);
+        pv_bad.write_d(MAX_PETITION_VOTES as i32 + 1);
+        assert!(decode_game_request(&pv_bad.finish(false)).is_err());
+
+        // New empty C->S opcodes.
+        for op in [
+            0x28u8, 0x34, 0x3a, 0x3b, 0x3d, 0x3e, 0x40, 0x47, 0x49, 0x4e, 0x50, 0x51, 0x52, 0x54,
+            0x56, 0x5b, 0x65, 0x69, 0x75, 0x78, 0x7a, 0x8d, 0x92, 0x95, 0x97, 0x98, 0x99, 0x9a,
+            0x9b, 0x9c, 0xa9, 0xb8, 0xc3, 0xc9, 0xcb, 0xcf,
+        ] {
+            assert!(
+                decode_game_request(&[op]).is_ok(),
+                "empty C->S opcode 0x{op:02x} must decode"
+            );
+        }
+
+        // Sample fixed-layout new C->S opcodes + truncation check.
+        let mut mpr = PacketWriter::new(0x70);
+        mpr.write_d(1).write_d(9).write_d(20).write_d(40).write_d(0).write_s("Party");
+        let mpr_raw = mpr.finish(false);
+        assert_eq!(
+            decode_game_request(&mpr_raw).unwrap(),
+            GameRequest::ManagePartyRoom {
+                room_id: 1,
+                max_members: 9,
+                min_level: 20,
+                max_level: 40,
+                loot_distribution: 0,
+                title: "Party".to_string(),
+            }
+        );
+        assert!(decode_game_request(&mpr_raw[..10]).is_err());
+
+        let mut gmc = PacketWriter::new(0x6e);
+        gmc.write_s("PlayerOne").write_d(1).write_d(2);
+        assert!(decode_game_request(&gmc.finish(false)).is_ok());
+        let mut gg = PacketWriter::new(0xca);
+        gg.write_d(1).write_d(2).write_d(3).write_d(4);
+        assert_eq!(
+            decode_game_request(&gg.finish(false)).unwrap(),
+            GameRequest::ReplyGameGuardInfo { d0: 1, d1: 2, d2: 3, d3: 4 }
+        );
+        let mut fs = PacketWriter::new(0xcc);
+        fs.write_s("hi").write_s("Bob");
+        assert_eq!(
+            decode_game_request(&fs.finish(false)).unwrap(),
+            GameRequest::L2FriendSay {
+                message: "hi".to_string(),
+                target: "Bob".to_string(),
+            }
+        );
+        let mut msn = PacketWriter::new(0xce);
+        msn.write_s("t").write_s("u").write_d(3);
+        assert_eq!(
+            decode_game_request(&msn.finish(false)).unwrap(),
+            GameRequest::MsnChatLog {
+                text: "t".to_string(),
+                target: "u".to_string(),
+                kind: 3,
+            }
+        );
+
+        // All 15 newly added 0xd0 extended C->S sub-opcodes (0x01..0x03, 0x08..0x13).
+        let ex_ok: &[(u16, fn(&mut PacketWriter))] = &[
+            (0x0001, |w| { w.write_d(42); }),
+            (0x0002, |_| {}),
+            (0x0003, |w| { w.write_d(7); }),
+            (0x0008, |_| {}),
+            (0x0009, |w| { w.write_d(1).write_d(10).write_d(20).write_d(1).write_d(3); }),
+            (0x000a, |w| { w.write_d(1).write_d(1).write_d(500).write_d(10).write_d(100); }),
+            (0x000b, |w| { w.write_d(1).write_d(1).write_d(600).write_d(5).write_d(200).write_c(1); }),
+            (0x000c, |w| { w.write_s("Hero!"); }),
+            (0x000d, |w| { w.write_s("Lead"); }),
+            (0x000e, |w| { w.write_d(1); }),
+            (0x000f, |w| { w.write_s("Mem"); }),
+            (0x0010, |w| { w.write_d(99); }),
+            (0x0011, |w| { w.write_d(4).write_b(&[1, 2, 3, 4]); }),
+            (0x0012, |_| {}),
+            (0x0013, |_| {}),
+        ];
+        for &(sub, write_body) in ex_ok {
+            let mut w = PacketWriter::new(0xd0);
+            w.write_h(sub as i16);
+            write_body(&mut w);
+            assert!(
+                decode_game_request(&w.finish(false)).is_ok(),
+                "0xd0:0x{sub:04x} must decode cleanly"
+            );
+        }
+        // Negative controls for variable-length 0xd0 handlers (raw unpadded frames).
+        assert!(decode_game_request(&[0xd0, 0x11, 0x00, 4, 0, 0, 0, 1, 2]).is_err());
+        let mut big_emb = Vec::with_capacity(7);
+        big_emb.extend_from_slice(&[0xd0, 0x11, 0x00]);
+        big_emb.extend_from_slice(&(MAX_SET_PLEDGE_EMBLEM_BYTES as i32 + 1).to_le_bytes());
+        assert_eq!(
+            decode_game_request(&big_emb).unwrap(),
+            GameRequest::ExSetPledgeEmblem(SetPledgeEmblemOutcome::TooLarge {
+                size: MAX_SET_PLEDGE_EMBLEM_BYTES + 1,
+            })
+        );
+        assert!(decode_game_request(&[0xd0, 0x09, 0x00, 2, 0, 0, 0, 1, 0, 0, 0]).is_err());
+        assert!(decode_game_request(&[0xd0, 0x0a, 0x00, 1, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0]).is_err());
+        assert!(
+            decode_game_request(&[
+                0xd0, 0x0b, 0x00, 1, 0, 0, 0, 1, 0, 0, 0, 6, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0
+            ])
+            .is_err()
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -2261,15 +3200,15 @@ mod proofs {
             }
             1 => {
                 let res = decode_game_request(&buf[..3]);
-                if matches!(sub, 4 | 5 | 6 | 7) {
-                    assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                    kani::cover!(true, "ext sub=4/5/6/7 truncated");
+                if matches!(sub, 1..=19) {
+                    assert!(matches!(res, Err(RequestDecodeError::Wire(_))) || matches!(sub, 2 | 8 | 18 | 19));
+                    kani::cover!(true, "ext sub=1..=19 truncated or empty");
                 } else {
                     match res {
                         Ok(GameRequest::ExtendedOther { sub_opcode }) => {
                             assert_eq!(sub_opcode, sub);
                         }
-                        _ => panic!("ext sub!=4/5/6/7 must decode ExtendedOther"),
+                        _ => panic!("ext sub outside 1..=19 must decode ExtendedOther"),
                     }
                     kani::cover!(true, "ext other decoded");
                 }
@@ -2277,7 +3216,7 @@ mod proofs {
             _ => {
                 // Exclude terminated symbolic buffers before calling decode_game_request so CBMC
                 // never executes String::from_utf16_lossy on symbolic UTF-16LE code units.
-                if sub == 4 {
+                if matches!(sub, 4 | 12 | 13 | 15) {
                     let has_nul = (buf[3] == 0 && buf[4] == 0)
                         || (buf[5] == 0 && buf[6] == 0)
                         || (buf[7] == 0 && buf[8] == 0)
@@ -2288,9 +3227,12 @@ mod proofs {
                 let exp_a = i32::from_le_bytes([buf[3], buf[4], buf[5], buf[6]]);
                 let exp_b = i32::from_le_bytes([buf[7], buf[8], buf[9], buf[10]]);
                 match sub {
-                    4 => {
+                    1 => assert_eq!(res, Ok(GameRequest::ExOustFromPartyRoom { member_id: exp_a })),
+                    2 => assert_eq!(res, Ok(GameRequest::ExDismissPartyRoom)),
+                    3 => assert_eq!(res, Ok(GameRequest::ExWithdrawPartyRoom { room_id: exp_a })),
+                    4 | 12 | 13 | 15 => {
                         assert!(matches!(res, Err(RequestDecodeError::Wire(_))));
-                        kani::cover!(true, "ext sub=4 unterminated");
+                        kani::cover!(true, "ext string sub unterminated");
                     }
                     5 => {
                         match res {
@@ -2320,11 +3262,17 @@ mod proofs {
                             _ => panic!("ext sub=7 must decode RequestExEnchantSkill"),
                         }
                     }
+                    8 => assert_eq!(res, Ok(GameRequest::ExRequestManorList)),
+                    9..=11 | 17 => {}
+                    14 => assert_eq!(res, Ok(GameRequest::ExAcceptJoinMpcc { answer: exp_a })),
+                    16 => assert_eq!(res, Ok(GameRequest::ExRequestPledgeEmblem { crest_id: exp_a })),
+                    18 => assert_eq!(res, Ok(GameRequest::ExOlympiadObserverEnd)),
+                    19 => assert_eq!(res, Ok(GameRequest::ExOlympiadMatchList)),
                     _ => match res {
                         Ok(GameRequest::ExtendedOther { sub_opcode }) => {
                             assert_eq!(sub_opcode, sub);
                         }
-                        _ => panic!("ext sub!=4/5/6/7 must decode ExtendedOther"),
+                        _ => panic!("ext sub outside 1..=19 must decode ExtendedOther"),
                     },
                 }
             }

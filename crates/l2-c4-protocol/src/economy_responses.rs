@@ -590,19 +590,22 @@ pub fn encode_recipe_shop_sell_list(
     w.finish(true)
 }
 
+/// C4 `RecipeShopItemInfo` (`0xda`, `cdddddd`).
 pub fn encode_recipe_shop_item_info(
     crafter_id: i32,
     recipe_id: i32,
     mp: i32,
     max_mp: i32,
     status: i32,
+    cost: i32,
 ) -> Vec<u8> {
-    let mut w = PacketWriter::with_capacity(0xda, 32);
+    let mut w = PacketWriter::with_capacity(0xda, 36);
     w.write_d(crafter_id)
         .write_d(recipe_id)
         .write_d(mp)
         .write_d(max_mp)
-        .write_d(status);
+        .write_d(status)
+        .write_d(cost);
     w.finish(true)
 }
 

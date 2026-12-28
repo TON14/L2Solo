@@ -1027,7 +1027,7 @@ mod tests {
 
         let send_use_item = |client: &mut RawClient, obj_id: i32| {
             let mut w = PacketWriter::new(0x14);
-            w.write_d(obj_id);
+            w.write_d(obj_id).write_d(0);
             client.send_packet(w.finish(false));
         };
         let send_enchant_item = |client: &mut RawClient, obj_id: i32| {
