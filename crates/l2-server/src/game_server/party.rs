@@ -11,12 +11,21 @@
 
 use std::collections::HashMap;
 
+use l2_c4_protocol::ex_responses::{
+    encode_ex_ask_join_mpcc, encode_ex_close_mpcc, encode_ex_close_party_room,
+    encode_ex_manage_party_room_member, encode_ex_multi_party_command_channel_info,
+    encode_ex_open_mpcc, encode_ex_party_room_member, CommandChannelPartyEntry,
+    ManagePartyRoomMember, PartyRoomMemberEntry,
+};
 use l2_c4_protocol::game_responses::{
     encode_action_failed, encode_ask_for_team_up, encode_console_text, encode_join_party,
     encode_party_member_position, encode_party_small_window_delete_all, encode_speak,
     ConsoleParam,
 };
 use l2_c4_protocol::s2c_core_responses::encode_party_dismiss;
+use l2_c4_protocol::s2c_world_responses::{
+    encode_party_match_detail, encode_party_match_list, PartyMatchDetail, PartyMatchRoomEntry,
+};
 use l2_c4_protocol::social_responses::{
     encode_party_small_window_add, encode_party_small_window_all,
     encode_party_small_window_delete, encode_party_small_window_update, encode_party_spelled,
@@ -106,7 +115,24 @@ pub(super) struct CommandChannel {
     pub active: bool,
 }
 
-/// Runtime party and command-channel registry stored on [`WorldState`].
+/// One in-memory party matching room (`0x96`, `0x97`, `0xfe:0x0e..=0x10`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PartyMatchRoom {
+    pub id: i32,
+    pub leader_char_id: i64,
+    pub title: String,
+    pub location: i32,
+    pub min_level: i32,
+    pub max_level: i32,
+    pub max_members: i32,
+    pub loot_type: i32,
+    pub members: Vec<i64>,
+}
+
+const PARTY_ROOM_PAGE_SIZE: usize = 10;
+const PARTY_ROOM_MAX_TITLE_CHARS: usize = 48;
+
+/// Runtime party, command-channel, and party-matching room registry stored on [`WorldState`].
 #[derive(Default)]
 pub(super) struct PartyRegistry {
     next_id: u64,
@@ -114,6 +140,9 @@ pub(super) struct PartyRegistry {
     next_cc_id: u64,
     command_channels: HashMap<u64, CommandChannel>,
     party_to_cc: HashMap<u64, u64>,
+    next_room_id: i32,
+    rooms: HashMap<i32, PartyMatchRoom>,
+    char_to_room: HashMap<i64, i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -839,6 +868,30 @@ fn release_bot_companion(state: &mut WorldState, char_id: i64) {
     super::bots::release_party_companion(&mut state.sim.living, char_id, now);
 }
 
+/// Detaches a disbanded party from its command channel, sending `ExCloseMpcc` (`0xfe:0x26`)
+/// directly to `party_members` (since the party roster may already be cleared) and notifying
+/// any other closed or remaining parties in the channel.
+fn remove_disbanded_party_from_mpcc(
+    state: &mut WorldState,
+    group_id: u64,
+    party_members: impl IntoIterator<Item = i64>,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    if let Some((cc_id, _outcome, closed_parties)) =
+        state.sim.parties.remove_party_from_command_channel(group_id)
+    {
+        let close_pkt = encode_ex_close_mpcc();
+        for member in party_members {
+            send_to_char(state, member, &close_pkt, outbound);
+        }
+        let other_closed: Vec<u64> = closed_parties
+            .into_iter()
+            .filter(|&pid| pid != group_id)
+            .collect();
+        broadcast_mpcc_close_and_refresh(state, cc_id, &other_closed, outbound);
+    }
+}
+
 /// Ends a party: every member receives `PartySmallWindowDeleteAll` and loses its
 /// party pointer; the group is removed from the registry (and any command channel).
 fn disband_party_members(
@@ -847,7 +900,7 @@ fn disband_party_members(
     members: &[i64],
     outbound: &mut Vec<OutboundCmd>,
 ) {
-    let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+    remove_disbanded_party_from_mpcc(state, group_id, members.iter().copied(), outbound);
     // C4 sends PartyDismiss (0x3f) before PartySmallWindowDeleteAll (0x50).
     let dismiss = encode_party_dismiss(1);
     let del_all = encode_party_small_window_delete_all();
@@ -928,7 +981,12 @@ pub(super) fn remove_member_from_party(
                 for &member in &remaining {
                     release_bot_companion(state, member);
                 }
-                let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+                remove_disbanded_party_from_mpcc(
+                    state,
+                    group_id,
+                    std::iter::once(removed).chain(remaining.iter().copied()),
+                    outbound,
+                );
                 state.sim.parties.groups.remove(&group_id);
                 super::rift::on_party_member_removed(state, group_id, removed, &remaining, true, outbound);
                 super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
@@ -962,7 +1020,12 @@ pub(super) fn remove_member_from_party(
                 for &member in &remaining {
                     release_bot_companion(state, member);
                 }
-                let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+                remove_disbanded_party_from_mpcc(
+                    state,
+                    group_id,
+                    std::iter::once(removed).chain(remaining.iter().copied()),
+                    outbound,
+                );
                 state.sim.parties.groups.remove(&group_id);
                 super::rift::on_party_member_removed(state, group_id, removed, &remaining, true, outbound);
                 super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
@@ -1066,7 +1129,12 @@ pub(super) fn remove_member_from_party(
                     }
                 }
             }
-            let _ = state.sim.parties.remove_party_from_command_channel(group_id);
+            remove_disbanded_party_from_mpcc(
+                state,
+                group_id,
+                std::iter::once(removed).chain(remaining_members.iter().copied()),
+                outbound,
+            );
             state.sim.parties.groups.remove(&group_id);
             super::rift::on_party_member_removed(state, group_id, removed, &remaining_members, true, outbound);
             super::sepulchers::on_party_member_removed(state, group_id, removed, true, outbound);
@@ -1112,6 +1180,601 @@ pub(super) fn relay_command_channel_speak(
     true
 }
 
+fn party_member_ids_in_parties(state: &WorldState, party_ids: &[u64]) -> Vec<i64> {
+    party_ids
+        .iter()
+        .filter_map(|pid| state.sim.parties.members_of(*pid))
+        .flat_map(|m| m.iter().copied())
+        .collect()
+}
+
+fn build_mpcc_info_packet(state: &WorldState, cc: &CommandChannel) -> Vec<u8> {
+    let char_name = |cid: i64| -> String {
+        state
+            .char_to_conn
+            .get(&cid)
+            .and_then(|conn| state.sessions.get(conn))
+            .and_then(|s| s.actor.as_ref().map(|a| a.name.clone()))
+            .or_else(|| {
+                state
+                    .sim
+                    .parties
+                    .group_for_char(cid)
+                    .and_then(|(_, g)| g.names.get(&cid).cloned())
+            })
+            .unwrap_or_default()
+    };
+    let leader_name = char_name(cc.leader_char_id);
+    let mut total_members: i32 = 0;
+    let mut party_rows: Vec<(String, i32)> = Vec::with_capacity(cc.party_ids.len());
+    for &pid in &cc.party_ids {
+        if let Some(group) = state.sim.parties.groups.get(&pid) {
+            total_members =
+                total_members.saturating_add(i32::try_from(group.roster.len()).unwrap_or(i32::MAX));
+            let p_leader = group.roster.leader();
+            party_rows.push((char_name(p_leader), p_leader as i32));
+        }
+    }
+    let entries: Vec<CommandChannelPartyEntry<'_>> = party_rows
+        .iter()
+        .map(|(name, oid)| CommandChannelPartyEntry {
+            leader_name: name,
+            leader_object_id: *oid,
+        })
+        .collect();
+    encode_ex_multi_party_command_channel_info(&leader_name, total_members, &entries)
+}
+
+fn broadcast_mpcc_open_and_info(
+    state: &mut WorldState,
+    cc_id: u64,
+    newly_opened_parties: &[u64],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let Some(cc) = state.sim.parties.command_channels.get(&cc_id).cloned() else {
+        return;
+    };
+    let open_pkt = encode_ex_open_mpcc();
+    for cid in party_member_ids_in_parties(state, newly_opened_parties) {
+        send_to_char(state, cid, &open_pkt, outbound);
+    }
+    let info_pkt = build_mpcc_info_packet(state, &cc);
+    for cid in party_member_ids_in_parties(state, &cc.party_ids) {
+        send_to_char(state, cid, &info_pkt, outbound);
+    }
+}
+
+fn broadcast_mpcc_close_and_refresh(
+    state: &mut WorldState,
+    cc_id: u64,
+    closed_parties: &[u64],
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let close_pkt = encode_ex_close_mpcc();
+    for cid in party_member_ids_in_parties(state, closed_parties) {
+        send_to_char(state, cid, &close_pkt, outbound);
+    }
+    if let Some(cc) = state.sim.parties.command_channels.get(&cc_id).cloned() {
+        let info_pkt = build_mpcc_info_packet(state, &cc);
+        for cid in party_member_ids_in_parties(state, &cc.party_ids) {
+            send_to_char(state, cid, &info_pkt, outbound);
+        }
+    }
+}
+
+fn room_member_snapshot(state: &WorldState, char_id: i64, role: i32) -> (i32, String, i32, i32, i32, i32) {
+    if let Some(actor) = state
+        .char_to_conn
+        .get(&char_id)
+        .and_then(|conn| state.sessions.get(conn))
+        .and_then(|s| s.actor.as_ref())
+    {
+        (
+            actor.char_id as i32,
+            actor.name.clone(),
+            actor.class_id,
+            actor.level,
+            0,
+            role,
+        )
+    } else {
+        (char_id as i32, String::new(), 0, 1, 0, role)
+    }
+}
+
+fn build_party_room_detail_packet(room: &PartyMatchRoom) -> Vec<u8> {
+    encode_party_match_detail(&PartyMatchDetail {
+        room_id: room.id,
+        max_members: room.max_members,
+        min_level: room.min_level,
+        max_level: room.max_level,
+        loot_type: room.loot_type,
+        location: room.location,
+        title: &room.title,
+    })
+}
+
+fn send_party_room_members_snapshot(
+    state: &mut WorldState,
+    room: &PartyMatchRoom,
+    target_char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let viewer_role = i32::from(room.leader_char_id == target_char_id);
+    let rows: Vec<(i32, String, i32, i32, i32, i32)> = room
+        .members
+        .iter()
+        .map(|&cid| room_member_snapshot(state, cid, i32::from(cid == room.leader_char_id)))
+        .collect();
+    let entries: Vec<PartyRoomMemberEntry<'_>> = rows
+        .iter()
+        .map(|(oid, name, class_id, level, loc, role)| PartyRoomMemberEntry {
+            object_id: *oid,
+            name,
+            class_id: *class_id,
+            level: *level,
+            location: *loc,
+            member_role: *role,
+        })
+        .collect();
+    let pkt = encode_ex_party_room_member(viewer_role, &entries);
+    send_to_char(state, target_char_id, &pkt, outbound);
+}
+
+fn broadcast_party_room_member_manage(
+    state: &mut WorldState,
+    recipients: &[i64],
+    update_type: i32,
+    subject_char_id: i64,
+    subject_role: i32,
+    outbound: &mut Vec<OutboundCmd>,
+) {
+    let (oid, name, class_id, level, loc, role) =
+        room_member_snapshot(state, subject_char_id, subject_role);
+    let pkt = encode_ex_manage_party_room_member(&ManagePartyRoomMember {
+        update_type,
+        object_id: oid,
+        name: &name,
+        class_id,
+        level,
+        location: loc,
+        member_role: role,
+    });
+    for &cid in recipients {
+        send_to_char(state, cid, &pkt, outbound);
+    }
+}
+
+fn leave_or_dismiss_party_room_for_char(
+    state: &mut WorldState,
+    char_id: i64,
+    outbound: &mut Vec<OutboundCmd>,
+) -> bool {
+    let Some(room_id) = state.sim.parties.char_to_room.remove(&char_id) else {
+        return false;
+    };
+    let Some(is_leader) = state
+        .sim
+        .parties
+        .rooms
+        .get(&room_id)
+        .map(|r| r.leader_char_id == char_id)
+    else {
+        return false;
+    };
+    if is_leader {
+        if let Some(room) = state.sim.parties.rooms.remove(&room_id) {
+            let close_pkt = encode_ex_close_party_room();
+            for mid in room.members {
+                state.sim.parties.char_to_room.remove(&mid);
+                send_to_char(state, mid, &close_pkt, outbound);
+            }
+        }
+    } else if let Some(room) = state.sim.parties.rooms.get_mut(&room_id) {
+        room.members.retain(|&m| m != char_id);
+        let remaining = room.members.clone();
+        let close_pkt = encode_ex_close_party_room();
+        send_to_char(state, char_id, &close_pkt, outbound);
+        broadcast_party_room_member_manage(state, &remaining, 2, char_id, 0, outbound);
+    }
+    true
+}
+
+impl GameRuntime {
+    /// Handles `ListPartyWaiting` (`0x6f`): emits `PartyMatchList` (`0x96`).
+    pub(super) fn on_list_party_waiting(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        page: i32,
+        min_level: i32,
+        max_level: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        if !state
+            .sessions
+            .get(&conn_id)
+            .is_some_and(|s| s.phase == ConnPhase::InWorld && s.actor.is_some())
+        {
+            return;
+        }
+        let mut filtered: Vec<PartyMatchRoom> = state
+            .sim
+            .parties
+            .rooms
+            .values()
+            .filter(|r| {
+                (min_level <= 0 || r.max_level >= min_level)
+                    && (max_level <= 0 || r.min_level <= max_level)
+            })
+            .cloned()
+            .collect();
+        filtered.sort_by_key(|r| r.id);
+        let total = i32::try_from(filtered.len()).unwrap_or(i32::MAX);
+        let page_idx = page.max(1) as usize - 1;
+        let start = page_idx.saturating_mul(PARTY_ROOM_PAGE_SIZE);
+        let slice = if start < filtered.len() {
+            &filtered[start..filtered.len().min(start + PARTY_ROOM_PAGE_SIZE)]
+        } else {
+            &[]
+        };
+        let leader_names: Vec<String> = slice
+            .iter()
+            .map(|r| room_member_snapshot(state, r.leader_char_id, 1).1)
+            .collect();
+        let entries: Vec<PartyMatchRoomEntry<'_>> = slice
+            .iter()
+            .zip(leader_names.iter())
+            .map(|(r, leader_name)| PartyMatchRoomEntry {
+                room_id: r.id,
+                title: &r.title,
+                location: r.location,
+                min_level: r.min_level,
+                max_level: r.max_level,
+                member_count: i32::try_from(r.members.len()).unwrap_or(i32::MAX),
+                max_members: r.max_members,
+                leader_name,
+            })
+            .collect();
+        let pkt = encode_party_match_list(page.max(1), total, &entries);
+        queue_send(&mut state.sessions, conn_id, &pkt, outbound);
+    }
+
+    /// Handles `ManagePartyRoom` (`0x70`): creates or updates a party matching room
+    /// and emits `PartyMatchDetail` (`0x97`) + `ExPartyRoomMember` (`0xfe:0x0e`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn on_manage_party_room(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        room_id: i32,
+        max_members: i32,
+        min_level: i32,
+        max_level: i32,
+        loot_distribution: i32,
+        title: String,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some(char_id) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+        else {
+            return;
+        };
+        let clean_title: String = title.trim().chars().take(PARTY_ROOM_MAX_TITLE_CHARS).collect();
+        if !(2..=12).contains(&max_members)
+            || !(1..=80).contains(&min_level)
+            || !(min_level..=80).contains(&max_level)
+            || clean_title.is_empty()
+        {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        }
+        let room_snapshot = if let Some(&existing_id) = state.sim.parties.char_to_room.get(&char_id) {
+            if room_id > 0 && room_id != existing_id {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            }
+            let Some(room) = state.sim.parties.rooms.get_mut(&existing_id) else {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            };
+            if room.leader_char_id != char_id {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            }
+            if max_members < room.members.len() as i32 {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            }
+            room.max_members = max_members;
+            room.min_level = min_level;
+            room.max_level = max_level;
+            room.loot_type = loot_distribution;
+            room.title = clean_title;
+            (room.clone(), true)
+        } else if room_id > 0 {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        } else {
+            state.sim.parties.next_room_id = state.sim.parties.next_room_id.saturating_add(1);
+            let new_id = state.sim.parties.next_room_id.max(1);
+            let room = PartyMatchRoom {
+                id: new_id,
+                leader_char_id: char_id,
+                title: clean_title,
+                location: 0,
+                min_level,
+                max_level,
+                max_members,
+                loot_type: loot_distribution,
+                members: vec![char_id],
+            };
+            state.sim.parties.rooms.insert(new_id, room.clone());
+            state.sim.parties.char_to_room.insert(char_id, new_id);
+            (room, false)
+        };
+        let (room, updated) = room_snapshot;
+        let detail_pkt = build_party_room_detail_packet(&room);
+        for &mid in &room.members {
+            send_to_char(state, mid, &detail_pkt, outbound);
+            send_party_room_members_snapshot(state, &room, mid, outbound);
+        }
+        if updated {
+            broadcast_party_room_member_manage(state, &room.members, 1, char_id, 1, outbound);
+        }
+    }
+
+    /// Handles `JoinPartyRoom` (`0x71`): joins an open matching room and notifies members.
+    pub(super) fn on_join_party_room(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        room_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some((char_id, level)) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| (a.char_id, a.level)))
+        else {
+            return;
+        };
+        if state.sim.parties.char_to_room.contains_key(&char_id) {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        }
+        let existing_members;
+        let room_snapshot;
+        {
+            let Some(room) = state.sim.parties.rooms.get_mut(&room_id) else {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            };
+            if room.members.len() as i32 >= room.max_members
+                || level < room.min_level
+                || level > room.max_level
+            {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            }
+            existing_members = room.members.clone();
+            room.members.push(char_id);
+            room_snapshot = room.clone();
+        }
+        state.sim.parties.char_to_room.insert(char_id, room_id);
+        let detail_pkt = build_party_room_detail_packet(&room_snapshot);
+        send_to_char(state, char_id, &detail_pkt, outbound);
+        send_party_room_members_snapshot(state, &room_snapshot, char_id, outbound);
+        broadcast_party_room_member_manage(state, &existing_members, 0, char_id, 0, outbound);
+    }
+
+    /// Handles `ExOustFromPartyRoom` (`0xd0:0x0001`): room leader only.
+    pub(super) fn on_ex_oust_from_party_room(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        member_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some(char_id) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+        else {
+            return;
+        };
+        let target_id = i64::from(member_id);
+        let Some(&room_id) = state.sim.parties.char_to_room.get(&char_id) else {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        };
+        let remaining = {
+            let Some(room) = state.sim.parties.rooms.get_mut(&room_id) else {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            };
+            if room.leader_char_id != char_id
+                || target_id == char_id
+                || !room.members.contains(&target_id)
+            {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            }
+            room.members.retain(|&m| m != target_id);
+            room.members.clone()
+        };
+        state.sim.parties.char_to_room.remove(&target_id);
+        send_to_char(state, target_id, &encode_ex_close_party_room(), outbound);
+        broadcast_party_room_member_manage(state, &remaining, 2, target_id, 0, outbound);
+    }
+
+    /// Handles `ExDismissPartyRoom` (`0xd0:0x0002`): room leader only.
+    pub(super) fn on_ex_dismiss_party_room(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some(char_id) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+        else {
+            return;
+        };
+        let Some(&room_id) = state.sim.parties.char_to_room.get(&char_id) else {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        };
+        let is_leader = state
+            .sim
+            .parties
+            .rooms
+            .get(&room_id)
+            .is_some_and(|r| r.leader_char_id == char_id);
+        if !is_leader {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        }
+        let _ = leave_or_dismiss_party_room_for_char(state, char_id, outbound);
+    }
+
+    /// Handles `ExWithdrawPartyRoom` (`0xd0:0x0003`): leader dismisses, member leaves.
+    pub(super) fn on_ex_withdraw_party_room(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        room_id: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some(char_id) = state
+            .sessions
+            .get(&conn_id)
+            .filter(|s| s.phase == ConnPhase::InWorld)
+            .and_then(|s| s.actor.as_ref().map(|a| a.char_id))
+        else {
+            return;
+        };
+        let Some(&actual_room_id) = state.sim.parties.char_to_room.get(&char_id) else {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        };
+        if room_id > 0 && room_id != actual_room_id {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        }
+        let _ = leave_or_dismiss_party_room_for_char(state, char_id, outbound);
+    }
+
+    /// Handles `ExAskJoinMpcc` (`0xd0:0x000d`): opens CC if eligible and sends `ExAskJoinMPCC` (`0xfe:0x27`).
+    pub(super) fn on_ex_ask_join_mpcc(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        name: String,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let Some((char_id, clan_id)) = state.sessions.get(&conn_id).and_then(|s| {
+            (s.phase == ConnPhase::InWorld).then_some(())?;
+            let a = s.actor.as_ref()?;
+            Some((a.char_id, a.clan_id))
+        }) else {
+            return;
+        };
+        let target_name = name.trim();
+        let target_ok = {
+            let target = state.sessions.iter().find_map(|(&cid, s)| {
+                let a = s.actor.as_ref()?;
+                (s.phase == ConnPhase::InWorld && a.name.eq_ignore_ascii_case(target_name))
+                    .then_some((cid, a.char_id))
+            });
+            match (
+                target,
+                state.sim.parties.group_for_char(char_id).map(|(pid, _)| pid),
+            ) {
+                (Some((t_conn, t_char)), Some(req_pid)) if t_char != char_id => {
+                    let t_busy = state.sessions.get(&t_conn).is_some_and(|s| {
+                        let dead = state
+                            .hot_world
+                            .get_entity(t_char as u32)
+                            .is_none_or(|snap| (snap.flags & l2_hot_world_core::FLAG_ALIVE) == 0);
+                        dead
+                            || s.active_trade.is_some()
+                            || s.active_merchant_trade.is_some()
+                            || s.active_enchant_item.is_some()
+                            || s.actor.as_ref().is_some_and(|a| a.private_store_type != 0)
+                    });
+                    let t_party = state
+                        .sim
+                        .parties
+                        .group_for_char(t_char)
+                        .map(|(pid, g)| (pid, g.roster.is_leader(t_char)));
+                    matches!(t_party, Some((t_pid, true)) if !t_busy && t_pid != req_pid && !state.sim.parties.party_to_cc.contains_key(&t_pid))
+                }
+                _ => false,
+            }
+        };
+        if !target_ok {
+            send_action_failed(state, conn_id, outbound);
+            return;
+        }
+        if state.sim.parties.command_channel_for_char(char_id).is_none() {
+            let (is_clan_leader, clan_level) = if clan_id > 0 {
+                self.store
+                    .lock()
+                    .ok()
+                    .and_then(|st| st.clan_by_id(clan_id))
+                    .map(|c| (c.leader_id == char_id, c.level))
+                    .unwrap_or((false, 0))
+            } else {
+                (false, 0)
+            };
+            let Ok(cc_id) =
+                state
+                    .sim
+                    .parties
+                    .create_command_channel(char_id, is_clan_leader, clan_level)
+            else {
+                send_action_failed(state, conn_id, outbound);
+                return;
+            };
+            if let Some((pid, _)) = state.sim.parties.group_for_char(char_id) {
+                broadcast_mpcc_open_and_info(state, cc_id, &[pid], outbound);
+            }
+        }
+        self.on_command_channel_command(state, conn_id, &format!("invite {target_name}"), outbound);
+    }
+
+    /// Handles `ExAcceptJoinMpcc` (`0xd0:0x000e`): accepts (`1`) or declines a pending CC invite.
+    pub(super) fn on_ex_accept_join_mpcc(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        answer: i32,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        let sub = if answer == 1 { "accept" } else { "decline" };
+        self.on_command_channel_command(state, conn_id, sub, outbound);
+    }
+
+    /// Handles `ExOustFromMpcc` (`0xd0:0x000f`): CC leader ousts a member party by leader name.
+    pub(super) fn on_ex_oust_from_mpcc(
+        &self,
+        state: &mut WorldState,
+        conn_id: u64,
+        name: String,
+        outbound: &mut Vec<OutboundCmd>,
+    ) {
+        self.on_command_channel_command(state, conn_id, &format!("oust {}", name.trim()), outbound);
+    }
+}
+
 impl GameRuntime {
     /// Handles `.cc create|invite <name>|oust <name>|leave` command-channel actions.
     pub(super) fn on_command_channel_command(
@@ -1147,7 +1810,12 @@ impl GameRuntime {
                     .parties
                     .create_command_channel(char_id, is_clan_leader, clan_level)
                 {
-                    Ok(cc_id) => format!("Command channel #{cc_id} opened."),
+                    Ok(cc_id) => {
+                        if let Some((pid, _)) = state.sim.parties.group_for_char(char_id) {
+                            broadcast_mpcc_open_and_info(state, cc_id, &[pid], outbound);
+                        }
+                        format!("Command channel #{cc_id} opened.")
+                    }
                     Err(_) => {
                         send_action_failed(state, conn_id, outbound);
                         "Cannot create command channel (requires clan leader level 5+ in a party).".to_string()
@@ -1217,6 +1885,8 @@ impl GameRuntime {
                                 expires_ms: now_ms.saturating_add(PARTY_INVITE_TIMEOUT_MS),
                             });
                         }
+                        let ask_pkt = encode_ex_ask_join_mpcc(&char_name);
+                        queue_send(&mut state.sessions, target_conn_id, &ask_pkt, outbound);
                         let notify = encode_speak(
                             target_char_id as i32,
                             10,
@@ -1270,9 +1940,14 @@ impl GameRuntime {
                         .parties
                         .add_party_to_command_channel(invite.requestor_char_id, char_id)
                     {
-                        Ok((cc_id, count, active)) => format!(
-                            "Your party joined command channel #{cc_id} ({count} parties, active={active})."
-                        ),
+                        Ok((cc_id, count, active)) => {
+                            if let Some((t_pid, _)) = state.sim.parties.group_for_char(char_id) {
+                                broadcast_mpcc_open_and_info(state, cc_id, &[t_pid], outbound);
+                            }
+                            format!(
+                                "Your party joined command channel #{cc_id} ({count} parties, active={active})."
+                            )
+                        }
                         Err(_) => {
                             send_action_failed(state, conn_id, outbound);
                             "Cannot join command channel.".to_string()
@@ -1305,7 +1980,8 @@ impl GameRuntime {
                 match target_party_id
                     .map(|pid| state.sim.parties.oust_party_from_command_channel(char_id, pid))
                 {
-                    Some(Ok((cc_id, disbanded, _))) => {
+                    Some(Ok((cc_id, disbanded, closed_parties))) => {
+                        broadcast_mpcc_close_and_refresh(state, cc_id, &closed_parties, outbound);
                         if disbanded {
                             format!("Command channel #{cc_id} disbanded.")
                         } else {
@@ -1321,7 +1997,10 @@ impl GameRuntime {
             "leave" => {
                 let party_id = state.sim.parties.group_for_char(char_id).map(|(pid, _)| pid);
                 match party_id.and_then(|pid| state.sim.parties.remove_party_from_command_channel(pid)) {
-                    Some((cc_id, outcome, _)) => format!("Command channel #{cc_id}: {outcome}."),
+                    Some((cc_id, outcome, closed_parties)) => {
+                        broadcast_mpcc_close_and_refresh(state, cc_id, &closed_parties, outbound);
+                        format!("Command channel #{cc_id}: {outcome}.")
+                    }
                     None => {
                         send_action_failed(state, conn_id, outbound);
                         "Your party is not in a command channel.".to_string()
@@ -1356,6 +2035,7 @@ pub(super) fn on_session_removed(
     };
     if let Some(char_id) = char_id {
         clear_pending_invites_for_char(state, char_id);
+        let _ = leave_or_dismiss_party_room_for_char(state, char_id, outbound);
     }
     if let Some(party_id) = party_id {
         if let Some(char_id) = char_id {
@@ -3099,5 +3779,292 @@ mod command_channel_tests {
             .position(|&op| op == 0x50)
             .expect("PartySmallWindowDeleteAll 0x50");
         assert!(pos_3f < pos_50, "0x3f must precede 0x50 on dismiss, got {leader_ops:?}");
+    }
+
+    #[test]
+    fn party_match_rooms_and_mpcc_ex_opcodes_roundtrip_and_guards() {
+        use l2_c4_protocol::PacketReader;
+
+        let assert_checksum_pad = |r: &mut PacketReader<'_>| {
+            let off = r.offset();
+            let aligned4 = (off + 3) & !3;
+            let expected_total = aligned4 + 4 + ((aligned4 + 4) % 8);
+            assert_eq!(expected_total % 8, 0);
+            assert_eq!(off + r.remaining(), expected_total);
+            let rem = r.remaining();
+            assert!(r.read_b(rem).unwrap().iter().all(|&b| b == 0));
+        };
+        let (_dir, runtime) = super::clan::tests::setup_clan_runtime("rooms_mpcc_2c4b");
+        let mut state = runtime.state.lock().unwrap();
+        let c1 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 1, "headless_rm1", "RoomLead", 50);
+        let c2 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 2, "headless_rm2", "RoomMem", 45);
+        let c3 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 3, "headless_rm3", "RoomLow", 10);
+        let c4 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 4, "headless_rm4", "RoomP2L", 55);
+        let c5 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 5, "headless_rm5", "RoomMid", 48);
+        let c6 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 6, "headless_rm6", "RoomP3L", 60);
+        let c7 = super::clan::tests::spawn_clan_player(&runtime, &mut state, 7, "headless_rm7", "RoomP3M", 58);
+        let c1_class = state.sessions[&1].actor.as_ref().unwrap().class_id;
+        let c2_class = state.sessions[&2].actor.as_ref().unwrap().class_id;
+        let clan_id = {
+            let mut st = runtime.store.lock().unwrap();
+            let c = st.create_clan("MpccClan", c1).unwrap();
+            st.set_clan_level(c.id, 5).unwrap();
+            c.id
+        };
+        state.sessions.get_mut(&1).unwrap().actor.as_mut().unwrap().clan_id = clan_id;
+
+        let bodies_for = |cmds: &[OutboundCmd], cid: u64| -> Vec<Vec<u8>> {
+            cmds.iter()
+                .filter_map(|cmd| match cmd {
+                    OutboundCmd::Send(id, f) if *id == cid => {
+                        l2_c4_protocol::unframe_body(f).ok().map(|b| b.to_vec())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let find_ex = |pkts: &[Vec<u8>], sub: u16| -> Option<Vec<u8>> {
+            pkts.iter()
+                .find(|b| b.len() >= 3 && b[0] == 0xfe && u16::from_le_bytes([b[1], b[2]]) == sub)
+                .cloned()
+        };
+
+        // 1. Create room (0x70) -> PartyMatchDetail (0x97) + ExPartyRoomMember (0xfe:0x0e) full decode.
+        let mut out = Vec::new();
+        runtime.on_manage_party_room(&mut state, 1, 0, 9, 40, 60, 0, "TOI Hunt".into(), &mut out);
+        let p1 = bodies_for(&out, 1);
+        let det = p1.iter().find(|b| b.first() == Some(&0x97)).expect("0x97");
+        let mut r = PacketReader::new(det);
+        let room_id = r.read_d().unwrap();
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (9, 40, 60));
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (0, 0));
+        assert_eq!(r.read_s().unwrap(), "TOI Hunt");
+        assert_checksum_pad(&mut r);
+        let mem = find_ex(&p1, 0x000e).expect("0xfe:0x0e");
+        let mut r = PacketReader::new(&mem);
+        assert_eq!(r.read_h().unwrap(), 0x000e);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 1));
+        assert_eq!(r.read_d().unwrap(), c1 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c1_class, 50, 0, 1));
+        assert_checksum_pad(&mut r);
+
+        // 2. List rooms (0x6f) -> PartyMatchList (0x96) full field decode.
+        out.clear();
+        runtime.on_list_party_waiting(&mut state, 2, 1, 40, 60, &mut out);
+        let list = bodies_for(&out, 2).into_iter().find(|b| b.first() == Some(&0x96)).expect("0x96");
+        let mut r = PacketReader::new(&list);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (1, 1, 1));
+        assert_eq!(r.read_d().unwrap(), room_id);
+        assert_eq!(r.read_s().unwrap(), "TOI Hunt");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (0, 40, 60));
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, 9));
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_checksum_pad(&mut r);
+
+        // 3. Negative control: level 10 rejected from 40..=60 room.
+        out.clear();
+        runtime.on_join_party_room(&mut state, 3, room_id, &mut out);
+        assert!(bodies_for(&out, 3).iter().any(|b| b.first() == Some(&0x25)));
+        assert!(bodies_for(&out, 3).iter().all(|b| b.first() != Some(&0x97)));
+
+        // 4. Positive join (0x71) -> joiner gets 0xfe:0x0e (role 0, 2 rows), leader gets 0xfe:0x10 (update_type=0).
+        out.clear();
+        runtime.on_join_party_room(&mut state, 2, room_id, &mut out);
+        let join_mem = find_ex(&bodies_for(&out, 2), 0x000e).expect("joiner 0xfe:0x0e");
+        let mut r = PacketReader::new(&join_mem);
+        assert_eq!(r.read_h().unwrap(), 0x000e);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (0, 2));
+        assert_eq!(r.read_d().unwrap(), c1 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c1_class, 50, 0, 1));
+        assert_eq!(r.read_d().unwrap(), c2 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomMem");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c2_class, 45, 0, 0));
+        assert_checksum_pad(&mut r);
+
+        let upd = find_ex(&bodies_for(&out, 1), 0x0010).expect("0xfe:0x10 add");
+        let mut r = PacketReader::new(&upd);
+        assert_eq!(r.read_h().unwrap(), 0x0010);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (0, c2 as i32));
+        assert_eq!(r.read_s().unwrap(), "RoomMem");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c2_class, 45, 0, 0));
+        assert_checksum_pad(&mut r);
+
+        // 4b. Positive update (0x70) -> update_type=1 + new detail; shrinking max_members below occupancy rejected.
+        out.clear();
+        runtime.on_join_party_room(&mut state, 5, room_id, &mut out);
+        out.clear();
+        runtime.on_manage_party_room(&mut state, 1, room_id, 2, 40, 60, 0, "TooSmall".into(), &mut out);
+        assert!(bodies_for(&out, 1).iter().any(|b| b.first() == Some(&0x25)));
+        assert_eq!(state.sim.parties.rooms[&room_id].max_members, 9);
+
+        out.clear();
+        runtime.on_manage_party_room(&mut state, 1, room_id, 6, 40, 65, 2, "TOI Core".into(), &mut out);
+        let upd1 = find_ex(&bodies_for(&out, 2), 0x0010).expect("0xfe:0x10 update");
+        let mut r = PacketReader::new(&upd1);
+        assert_eq!(r.read_h().unwrap(), 0x0010);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (1, c1 as i32));
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c1_class, 50, 0, 1));
+        assert_checksum_pad(&mut r);
+        assert_eq!(state.sim.parties.rooms[&room_id].max_members, 6);
+        assert_eq!(state.sim.parties.rooms[&room_id].title, "TOI Core");
+
+        // 4c. Withdraw (0xd0:0x03): spoofed room_id rejected; member leave emits 0xfe:0x0f to leaver & 0xfe:0x10(2) to others.
+        out.clear();
+        runtime.on_ex_withdraw_party_room(&mut state, 5, room_id + 99, &mut out);
+        assert!(bodies_for(&out, 5).iter().any(|b| b.first() == Some(&0x25)));
+        out.clear();
+        runtime.on_ex_withdraw_party_room(&mut state, 5, room_id, &mut out);
+        let leave_close = find_ex(&bodies_for(&out, 5), 0x000f).expect("leaver 0xfe:0x0f");
+        let mut r = PacketReader::new(&leave_close);
+        assert_eq!(r.read_h().unwrap(), 0x000f);
+        assert_checksum_pad(&mut r);
+        let leave_upd = find_ex(&bodies_for(&out, 1), 0x0010).expect("0xfe:0x10 leave");
+        let mut r = PacketReader::new(&leave_upd);
+        assert_eq!(r.read_h().unwrap(), 0x0010);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (2, c5 as i32));
+        assert_eq!(r.read_s().unwrap(), "RoomMid");
+        let c5_class = state.sessions[&5].actor.as_ref().unwrap().class_id;
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c5_class, 48, 0, 0));
+        assert_checksum_pad(&mut r);
+
+        // 5. Negative control: non-leader rejected from update/oust/dismiss.
+        out.clear();
+        runtime.on_manage_party_room(&mut state, 2, room_id, 9, 40, 60, 0, "Hijack".into(), &mut out);
+        assert!(bodies_for(&out, 2).iter().any(|b| b.first() == Some(&0x25)));
+        out.clear();
+        runtime.on_ex_oust_from_party_room(&mut state, 2, c1 as i32, &mut out);
+        assert!(bodies_for(&out, 2).iter().any(|b| b.first() == Some(&0x25)));
+        out.clear();
+        runtime.on_ex_dismiss_party_room(&mut state, 2, &mut out);
+        assert!(bodies_for(&out, 2).iter().any(|b| b.first() == Some(&0x25)));
+
+        // 6. Oust (0xd0:0x01) -> ousted gets ExClosePartyRoom (0xfe:0x0f), leader gets 0xfe:0x10(2).
+        out.clear();
+        runtime.on_ex_oust_from_party_room(&mut state, 1, c2 as i32, &mut out);
+        let close = find_ex(&bodies_for(&out, 2), 0x000f).expect("0xfe:0x0f oust");
+        let mut r = PacketReader::new(&close);
+        assert_eq!(r.read_h().unwrap(), 0x000f);
+        assert_checksum_pad(&mut r);
+        let oust_upd = find_ex(&bodies_for(&out, 1), 0x0010).expect("0xfe:0x10 oust");
+        let mut r = PacketReader::new(&oust_upd);
+        assert_eq!(r.read_h().unwrap(), 0x0010);
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (2, c2 as i32));
+        assert_eq!(r.read_s().unwrap(), "RoomMem");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap(), r.read_d().unwrap()), (c2_class, 45, 0, 0));
+        assert_checksum_pad(&mut r);
+
+        // 7. Rejoin + leader withdraw (0xd0:0x03) dismisses room; then recreate + disconnect cleanup.
+        out.clear();
+        runtime.on_join_party_room(&mut state, 2, room_id, &mut out);
+        out.clear();
+        runtime.on_ex_withdraw_party_room(&mut state, 1, room_id, &mut out);
+        assert!(find_ex(&bodies_for(&out, 2), 0x000f).is_some());
+        assert!(!state.sim.parties.rooms.contains_key(&room_id));
+
+        out.clear();
+        runtime.on_manage_party_room(&mut state, 1, 0, 5, 40, 60, 0, "Temp".into(), &mut out);
+        let room2 = state.sim.parties.char_to_room[&c1];
+        runtime.on_join_party_room(&mut state, 2, room2, &mut out);
+        out.clear();
+        on_session_removed(&mut state, 1, &mut out);
+        assert!(find_ex(&bodies_for(&out, 2), 0x000f).is_some());
+        assert!(!state.sim.parties.rooms.contains_key(&room2));
+
+        // 8. MPCC ExAskJoinMpcc/ExAcceptJoinMpcc/ExOustFromMpcc (0xd0:0x0d..0x0f) + full 0xfe:0x30 decode.
+        let p1_id = state.sim.parties.insert_test_party(c1, 0, &[(c1, "RoomLead"), (c2, "RoomMem")]);
+        let p2_id = state.sim.parties.insert_test_party(c4, 0, &[(c4, "RoomP2L"), (c3, "RoomLow")]);
+        state.sessions.get_mut(&1).unwrap().party_id = Some(p1_id);
+        state.sessions.get_mut(&2).unwrap().party_id = Some(p1_id);
+        state.sessions.get_mut(&4).unwrap().party_id = Some(p2_id);
+        state.sessions.get_mut(&3).unwrap().party_id = Some(p2_id);
+
+        // Negative control: invalid target does NOT auto-create a zombie CC.
+        out.clear();
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomLow".into(), &mut out);
+        assert!(bodies_for(&out, 1).iter().any(|b| b.first() == Some(&0x25)));
+        assert!(state.sim.parties.command_channel_for_char(c1).is_none());
+
+        // Positive invite -> ExOpenMpcc (0xfe:0x25) + ExMultiPartyCommandChannelInfo (0xfe:0x30) + ExAskJoinMpcc (0xfe:0x27).
+        out.clear();
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomP2L".into(), &mut out);
+        assert!(find_ex(&bodies_for(&out, 1), 0x0025).is_some());
+        assert!(find_ex(&bodies_for(&out, 1), 0x0030).is_some());
+        let ask = find_ex(&bodies_for(&out, 4), 0x0027).expect("0xfe:0x27");
+        let mut r = PacketReader::new(&ask);
+        assert_eq!(r.read_h().unwrap(), 0x0027);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_checksum_pad(&mut r);
+
+        // Accept -> decode ALL party rows in 0xfe:0x30.
+        out.clear();
+        runtime.on_ex_accept_join_mpcc(&mut state, 4, 1, &mut out);
+        assert!(find_ex(&bodies_for(&out, 4), 0x0025).is_some());
+        let info = find_ex(&bodies_for(&out, 4), 0x0030).expect("0xfe:0x30");
+        let mut r = PacketReader::new(&info);
+        assert_eq!(r.read_h().unwrap(), 0x0030);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (4, 2));
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!(r.read_d().unwrap(), c1 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomP2L");
+        assert_eq!(r.read_d().unwrap(), c4 as i32);
+        assert_checksum_pad(&mut r);
+
+        // Oust -> ousted party gets ExCloseMpcc (0xfe:0x26).
+        out.clear();
+        runtime.on_ex_oust_from_mpcc(&mut state, 1, "RoomP2L".into(), &mut out);
+        let closed = find_ex(&bodies_for(&out, 4), 0x0026).expect("0xfe:0x26");
+        let mut r = PacketReader::new(&closed);
+        assert_eq!(r.read_h().unwrap(), 0x0026);
+        assert_checksum_pad(&mut r);
+
+        // 9. Party disband MPCC notifications: 3-party -> Party B disbands => Party B gets 0xfe:0x26,
+        //    Party A & Party C get refreshed 0xfe:0x30 with 2 parties.
+        let p3_id = state.sim.parties.insert_test_party(c6, 0, &[(c6, "RoomP3L"), (c7, "RoomP3M")]);
+        state.sessions.get_mut(&6).unwrap().party_id = Some(p3_id);
+        state.sessions.get_mut(&7).unwrap().party_id = Some(p3_id);
+        out.clear();
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomP2L".into(), &mut out);
+        runtime.on_ex_accept_join_mpcc(&mut state, 4, 1, &mut out);
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomP3L".into(), &mut out);
+        runtime.on_ex_accept_join_mpcc(&mut state, 6, 1, &mut out);
+
+        out.clear();
+        remove_member_from_party(&mut state, p2_id, c4, PartyRemovalReason::Left, &mut out);
+        assert!(find_ex(&bodies_for(&out, 3), 0x0026).is_some(), "disbanded party B member must get 0xfe:0x26");
+        let refresh_c = find_ex(&bodies_for(&out, 6), 0x0030).expect("party C must get refreshed 0xfe:0x30");
+        let mut r = PacketReader::new(&refresh_c);
+        assert_eq!(r.read_h().unwrap(), 0x0030);
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!((r.read_d().unwrap(), r.read_d().unwrap()), (4, 2));
+        assert_eq!(r.read_s().unwrap(), "RoomLead");
+        assert_eq!(r.read_d().unwrap(), c1 as i32);
+        assert_eq!(r.read_s().unwrap(), "RoomP3L");
+        assert_eq!(r.read_d().unwrap(), c6 as i32);
+        assert_checksum_pad(&mut r);
+
+        // 2-party remaining: Party C disbands -> Party A gets 0xfe:0x26 (channel disbanded!).
+        out.clear();
+        remove_member_from_party(&mut state, p3_id, c6, PartyRemovalReason::Left, &mut out);
+        assert!(find_ex(&bodies_for(&out, 1), 0x0026).is_some(), "party A leader must get 0xfe:0x26 when CC disbands");
+
+        // 10. on_request_dismiss_party (disband_party_members path) inside a 2-party CC emits
+        //     0xfe:0x26 to both the dismissed party and remaining CC party.
+        let p2_re = state.sim.parties.insert_test_party(c4, 0, &[(c4, "RoomP2L"), (c3, "RoomLow")]);
+        state.sessions.get_mut(&4).unwrap().party_id = Some(p2_re);
+        state.sessions.get_mut(&3).unwrap().party_id = Some(p2_re);
+        out.clear();
+        runtime.on_ex_ask_join_mpcc(&mut state, 1, "RoomP2L".into(), &mut out);
+        runtime.on_ex_accept_join_mpcc(&mut state, 4, 1, &mut out);
+        out.clear();
+        runtime.on_request_dismiss_party(&mut state, 4, &mut out);
+        assert!(find_ex(&bodies_for(&out, 4), 0x0026).is_some(), "dismissed party B leader must get 0xfe:0x26");
+        assert!(find_ex(&bodies_for(&out, 3), 0x0026).is_some(), "dismissed party B member must get 0xfe:0x26");
+        assert!(find_ex(&bodies_for(&out, 1), 0x0026).is_some(), "remaining CC party A leader must get 0xfe:0x26");
+        assert!(find_ex(&bodies_for(&out, 2), 0x0026).is_some(), "remaining CC party A member must get 0xfe:0x26");
+        assert!(state.sim.parties.command_channel_for_char(c1).is_none());
     }
 }

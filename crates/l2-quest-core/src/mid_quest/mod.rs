@@ -444,6 +444,7 @@ mod batch_070_100;
 mod batch_201_255;
 mod batch_234_247;
 mod batch_267_327;
+mod batch_329_357;
 mod batch_330_334;
 mod batch_337_348;
 mod batch_340_378;
@@ -451,6 +452,7 @@ mod batch_359_386;
 mod batch_373;
 mod batch_385_635;
 mod batch_426_fishing;
+mod batch_504_631;
 mod batch_601_633;
 mod batch_605_616;
 mod batch_repeatable_300_631;
@@ -465,6 +467,7 @@ pub fn all_ids() -> Vec<i32> {
             + batch_201_255::IDS.len()
             + batch_234_247::IDS.len()
             + batch_267_327::IDS.len()
+            + batch_329_357::IDS.len()
             + batch_330_334::IDS.len()
             + batch_337_348::IDS.len()
             + batch_340_378::IDS.len()
@@ -472,6 +475,7 @@ pub fn all_ids() -> Vec<i32> {
             + batch_373::IDS.len()
             + batch_385_635::IDS.len()
             + batch_426_fishing::IDS.len()
+            + batch_504_631::IDS.len()
             + batch_601_633::IDS.len()
             + batch_605_616::IDS.len()
             + batch_repeatable_300_631::IDS.len(),
@@ -482,6 +486,7 @@ pub fn all_ids() -> Vec<i32> {
     ids.extend_from_slice(batch_201_255::IDS);
     ids.extend_from_slice(batch_234_247::IDS);
     ids.extend_from_slice(batch_267_327::IDS);
+    ids.extend_from_slice(batch_329_357::IDS);
     ids.extend_from_slice(batch_330_334::IDS);
     ids.extend_from_slice(batch_337_348::IDS);
     ids.extend_from_slice(batch_340_378::IDS);
@@ -489,6 +494,7 @@ pub fn all_ids() -> Vec<i32> {
     ids.extend_from_slice(batch_373::IDS);
     ids.extend_from_slice(batch_385_635::IDS);
     ids.extend_from_slice(batch_426_fishing::IDS);
+    ids.extend_from_slice(batch_504_631::IDS);
     ids.extend_from_slice(batch_601_633::IDS);
     ids.extend_from_slice(batch_605_616::IDS);
     ids.extend_from_slice(batch_repeatable_300_631::IDS);
@@ -502,6 +508,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
         .or_else(|| batch_201_255::meta(id))
         .or_else(|| batch_234_247::meta(id))
         .or_else(|| batch_267_327::meta(id))
+        .or_else(|| batch_329_357::meta(id))
         .or_else(|| batch_330_334::meta(id))
         .or_else(|| batch_337_348::meta(id))
         .or_else(|| batch_340_378::meta(id))
@@ -509,6 +516,7 @@ pub fn meta(id: i32) -> Option<MidQuestMeta> {
         .or_else(|| batch_373::meta(id))
         .or_else(|| batch_385_635::meta(id))
         .or_else(|| batch_426_fishing::meta(id))
+        .or_else(|| batch_504_631::meta(id))
         .or_else(|| batch_601_633::meta(id))
         .or_else(|| batch_605_616::meta(id))
         .or_else(|| batch_repeatable_300_631::meta(id))
@@ -539,6 +547,8 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         batch_234_247::event_npcs(id, event)
     } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::event_npcs(id, event)
+    } else if batch_329_357::IDS.contains(&id) {
+        batch_329_357::event_npcs(id, event)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::event_npcs(id, event)
     } else if batch_337_348::IDS.contains(&id) {
@@ -553,6 +563,8 @@ pub fn event_npcs(id: i32, event: &str) -> MidEventNpcs {
         batch_385_635::event_npcs(id, event)
     } else if batch_426_fishing::IDS.contains(&id) {
         batch_426_fishing::event_npcs(id, event)
+    } else if batch_504_631::IDS.contains(&id) {
+        batch_504_631::event_npcs(id, event)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::event_npcs(id, event)
     } else if batch_605_616::IDS.contains(&id) {
@@ -577,6 +589,8 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
         batch_234_247::can_talk(id, ctx)
     } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::can_talk(id, ctx)
+    } else if batch_329_357::IDS.contains(&id) {
+        batch_329_357::can_talk(id, ctx)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::can_talk(id, ctx)
     } else if batch_337_348::IDS.contains(&id) {
@@ -591,6 +605,8 @@ pub fn can_talk(id: i32, ctx: &MidQuestContext) -> bool {
         batch_385_635::can_talk(id, ctx)
     } else if batch_426_fishing::IDS.contains(&id) {
         batch_426_fishing::can_talk(id, ctx)
+    } else if batch_504_631::IDS.contains(&id) {
+        batch_504_631::can_talk(id, ctx)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::can_talk(id, ctx)
     } else if batch_605_616::IDS.contains(&id) {
@@ -620,6 +636,8 @@ pub fn on_event(
         batch_234_247::on_event(id, ctx, event)
     } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::on_event(id, ctx, event, rng)
+    } else if batch_329_357::IDS.contains(&id) {
+        batch_329_357::on_event(id, ctx, event, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_event(id, ctx, event, rng)
     } else if batch_337_348::IDS.contains(&id) {
@@ -634,6 +652,8 @@ pub fn on_event(
         batch_385_635::on_event(id, ctx, event, rng)
     } else if batch_426_fishing::IDS.contains(&id) {
         batch_426_fishing::on_event(id, ctx, event)
+    } else if batch_504_631::IDS.contains(&id) {
+        batch_504_631::on_event(id, ctx, event, rng)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::on_event(id, ctx, event, rng)
     } else if batch_605_616::IDS.contains(&id) {
@@ -663,6 +683,8 @@ pub fn on_talk(
         batch_234_247::on_talk(id, ctx, npc_id)
     } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::on_talk(id, ctx, npc_id, rng)
+    } else if batch_329_357::IDS.contains(&id) {
+        batch_329_357::on_talk(id, ctx, npc_id, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_talk(id, ctx, npc_id, rng)
     } else if batch_337_348::IDS.contains(&id) {
@@ -677,6 +699,8 @@ pub fn on_talk(
         batch_385_635::on_talk(id, ctx, npc_id, rng)
     } else if batch_426_fishing::IDS.contains(&id) {
         batch_426_fishing::on_talk(id, ctx, npc_id)
+    } else if batch_504_631::IDS.contains(&id) {
+        batch_504_631::on_talk(id, ctx, npc_id)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::on_talk(id, ctx, npc_id, rng)
     } else if batch_605_616::IDS.contains(&id) {
@@ -724,6 +748,8 @@ pub fn on_kill(
         batch_234_247::on_kill(id, ctx, npc_id)
     } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::on_kill(id, ctx, npc_id, rng)
+    } else if batch_329_357::IDS.contains(&id) {
+        batch_329_357::on_kill(id, ctx, npc_id, rng)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_kill(id, ctx, npc_id, rng)
     } else if batch_337_348::IDS.contains(&id) {
@@ -738,6 +764,8 @@ pub fn on_kill(
         batch_385_635::on_kill(id, ctx, npc_id, rng)
     } else if batch_426_fishing::IDS.contains(&id) {
         batch_426_fishing::on_kill(id, ctx, npc_id)
+    } else if batch_504_631::IDS.contains(&id) {
+        batch_504_631::on_kill(id, ctx, npc_id, rng)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::on_kill(id, ctx, npc_id, rng)
     } else if batch_605_616::IDS.contains(&id) {
@@ -762,6 +790,8 @@ pub fn on_abort(id: i32, ctx: &MidQuestContext) -> MidQuestOutcome {
         batch_234_247::on_abort(id, ctx)
     } else if batch_267_327::IDS.contains(&id) {
         batch_267_327::on_abort(id, ctx)
+    } else if batch_329_357::IDS.contains(&id) {
+        batch_329_357::on_abort(id, ctx)
     } else if batch_330_334::IDS.contains(&id) {
         batch_330_334::on_abort(id, ctx)
     } else if batch_337_348::IDS.contains(&id) {
@@ -776,6 +806,8 @@ pub fn on_abort(id: i32, ctx: &MidQuestContext) -> MidQuestOutcome {
         batch_385_635::on_abort(id, ctx)
     } else if batch_426_fishing::IDS.contains(&id) {
         batch_426_fishing::on_abort(id, ctx)
+    } else if batch_504_631::IDS.contains(&id) {
+        batch_504_631::on_abort(id, ctx)
     } else if batch_601_633::IDS.contains(&id) {
         batch_601_633::on_abort(id, ctx)
     } else if batch_605_616::IDS.contains(&id) {
@@ -798,11 +830,11 @@ mod tests {
     #[test]
     fn all_mid_quests_have_unique_ids_and_valid_meta() {
         let ids = all_ids();
-        assert_eq!(ids.len(), 119);
+        assert_eq!(ids.len(), 145);
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 119);
+        assert_eq!(sorted.len(), 145);
         for id in ids {
             let m = meta(id).expect("meta must exist for listed mid quest");
             assert_eq!(m.id, id);
